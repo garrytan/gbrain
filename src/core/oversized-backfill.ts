@@ -43,6 +43,7 @@ import { currentEmbeddingSignature } from './embedding.ts';
 import { budgetLimitedReport } from './held-embedding.ts';
 import type { PageType } from './types.ts';
 import { materializedSnapshot } from './persistence/segmented-apply.ts';
+import { verifiedContentAuthor } from './persistence/content-author-schema.ts';
 
 /** The `page_embedding_budget.reason` a backfilled large page waits under. */
 export const BACKFILL_HOLD_REASON = 'upgrade_backfill';
@@ -128,15 +129,19 @@ async function rewritePage(engine: BrainEngine, page: Candidate, snapshot: NonNu
   const markdown = serializeMarkdown(fm, snapshot.page.compiled_truth ?? '', snapshot.page.timeline ?? '', {
     type: (snapshot.page.type as PageType) ?? 'note', title: snapshot.page.title ?? '', tags: snapshot.tags,
   });
+  // GST-4056: only the oversized marker changes, so the page keeps the verified author of the snapshot's text, and the
+  // rewrite lands only on that revision.
+  const author = await verifiedContentAuthor(engine, page.id, snapshot.revision);
   if (!managed) {
-    await importFromContent(engine, page.slug, markdown, { sourceId: page.source_id, noEmbed: true, forceRechunk: true, preserveGateMarkers: true });
+    await importFromContent(engine, page.slug, markdown, { sourceId: page.source_id, noEmbed: true, forceRechunk: true, preserveGateMarkers: true, content_author: author,
+      expectedBaseRevision: snapshot.revision });
     return;
   }
   const config = loadConfig() ?? { engine: engine.kind };
   const ctx = { engine, config, remote: false, dryRun: false, sourceId: page.source_id, writeWaitMs: resolveCliWriteWaitMs({ config }),
     logger: { info: () => {}, warn: (m: string) => console.error(m), error: (m: string) => console.error(m) } } as unknown as OperationContext;
   await submitPageMutation(ctx, { operation: 'put_page', managedFileImport: true, params: { slug: page.slug, source_id: page.source_id, content: markdown,
-    kind: 'managed_quarantine_clear', expected_revision: snapshot.revision, request_id: randomUUID() } });
+    kind: 'managed_quarantine_clear', expected_revision: snapshot.revision, request_id: randomUUID(), ...(author ? { content_author: author } : {}) } });
 }
 
 export async function runOversizedBackfill(engine: BrainEngine, opts: {
@@ -234,12 +239,12 @@ export async function printOversizedBackfillUpgradeNotice(engine: BrainEngine): 
     const receipt = await runOversizedBackfill(engine, { deadlineMs: 120_000 });
     const lines = ['', ...formatOversizedBackfillReceipt(receipt)];
     if (receipt.embedding_enabled && receipt.held_for_approval > 0) {
-      const { agentBlock } = await import('./agent-markers.ts');
-      lines.push(...agentBlock({
+      const [{ directiveBlock }, { isHumanStdout }] = await Promise.all([import('./agent-markers.ts'), import('./interaction.ts')]);
+      lines.push(...directiveBlock({
         ask: `Embed the ${receipt.held_for_approval} large page(s) that are searchable by keyword now?`,
         why: 'Pages an older gbrain skipped for size are re-indexed and keyword-searchable. Embedding them adds semantic search and calls the paid embedding provider.',
         risk: `About $${(receipt.estimated_usd ?? 0).toFixed(2)} in total; each page is capped by embed.max_usd_per_page and the run by --max-usd (the lowest cap wins).`,
-        consent: 'paid, egress',
+        consent: 'paid',
         actor: 'user',
         next: 'ask_user',
         if_yes: `Preview: ${receipt.commands.preview.join(' ')}. Then, one source at a time, run ${receipt.approvals.join('; ') || 'the approve command the preview prints'}.`,
@@ -248,6 +253,7 @@ export async function printOversizedBackfillUpgradeNotice(engine: BrainEngine): 
       }, {
         showUser: `${receipt.held_for_approval} large page(s) that older gbrain skipped are searchable by keyword now. `
           + `Embedding them for semantic search costs about $${(receipt.estimated_usd ?? 0).toFixed(2)}. Embed them?`,
+        human: isHumanStdout(),
       }).trimEnd().split('\n'));
     }
     for (const line of lines) console.log(line);

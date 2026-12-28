@@ -22,17 +22,23 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
+import { isEngineDegraded, onEngineRecovered } from '../degraded-marker.ts';
+import { engineKey } from '../engine-key.ts';
 import { embeddedKey, embeddedKeyInScope, engineScopeStore, unscopedWithOpenEmbeddedEngines } from '../engine-scope-store.ts';
-import { schemaVersionSeen } from '../migrate-pending.ts';
+import { noteSchemaVersion, schemaVersionSeen } from '../migrate-pending.ts';
 import { requestConfigRows } from '../config-snapshot.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { asciiLower, asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { ACCESS_ID_RE, hasReaders, MEMBER_PAGE_PREFIX, normalizePrincipal, readersAllow, validIdentity } from '../access/principals.ts';
 import { ruleCoversSql, validPrefix, validQualifiedRuleId } from '../access/folder-rules.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
-import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
-import { atomMovedOriginPrivateSql, atomOriginSlugsSql } from '../persistence/atom-origin.ts';
-import { ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
+import { nameKeyPagesSql } from '../entities/basename-dirs.ts';
+import { atomMovedOriginPrivateSql, atomOriginSlugsSql, chronicleOriginNotVisibleSql } from '../persistence/atom-origin.ts';
+import { notMadeFromClosedSourceSql } from '../access/closed-lineage.ts';
+import { OWNER_ONLY_READ_MODE_FN, ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
+import { ACCESS_TABLES_READABLE_SQL, factKeyRuledSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
+import { PAID_CALLS_OFF_KEY, readConfigRows, type ConfigReader } from '../config-values.ts';
+import { meetingEntryReadableSql } from './meeting-timeline-access.ts';
 
 export const REMOTE_PRIVATE_PAGES_KEY = 'search.remote_private_pages';
 
@@ -67,7 +73,7 @@ export const MEMBERS_READ_LINEAGE_KEY = 'access.members_read_lineage';
  * question`) are owner-private. They fail closed; every other page keeps the
  * documented default (absent visibility is world).
  */
-function derivedPageSql(pageAlias: string): string {
+export function derivedPageSql(pageAlias: string): string {
   return `(${pageAlias}.type IN ('atom', 'question') OR (${pageAlias}.type = 'concept' AND ${pageAlias}.frontmatter->>'synthesized_by' IS NOT NULL))`;
 }
 
@@ -128,7 +134,7 @@ export function accessAllowedForAllSql(pageAlias: string, identities: readonly (
  * grant, hatch, lineage setting or owner opt-in relaxes it; empty for the owner.
  */
 function ownerOnlyAllowedSql(pageAlias: string, access: Pick<CallerAccess, 'owner'>): string {
-  return access.owner ? '' : ` AND NOT ${ownerOnlyPageSql(pageAlias, ownerOnlyForm(readSchemaVersion()))}`;
+  return `${access.owner ? '' : ` AND NOT ${ownerOnlyPageSql(pageAlias, ownerOnlyForm(readSchemaVersion()))}`}${notMadeFromClosedSourceSql(callerAccessStore.getStore(), 'pages', pageAlias)}`;
 }
 
 /**
@@ -150,18 +156,16 @@ export function folderRulesAllowedSql(alias: string, satisfied: readonly string[
   return `(${alias}.folder_rule_ids IS NULL${listed}${lineage})${coverageSql(alias)}`;
 }
 
-/**
- * The pending or invalid prefixes of the current record as a conjunct (empty when none); an ill-formed entry hides
- * everything. Outside any caller record the prefixes are read live, so a page under a pending prefix stays hidden;
- * a database role that row-level security keeps from reading them reads every page as covered.
- */
+/** Pending/invalid prefixes of the current record (live when outside a record or liveFolderCoverage is set). */
 function coverageSql(alias: string): string {
-  if (!callerAccessStore.getStore()) return ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable())`;
-  const coverage = currentCallerAccess().folderCoverage;
-  if (!coverage.length) return '';
-  return coverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? ' AND FALSE'
+  const live = ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable())`;
+  const store = callerAccessStore.getStore();
+  if (!store) return `${live} AND ${ACCESS_TABLES_READABLE_SQL}`;
+  const coverage = store.folderCoverage;
+  const fixed = !coverage.length ? '' : coverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? ' AND FALSE'
     : c.prefix === '' ? ` AND ${alias}.source_id <> '${c.source_id}'`
     : ` AND NOT (${alias}.source_id = '${c.source_id}' AND ${ruleCoversSql(`${alias}.slug`, `'${c.prefix}'`)})`).join('');
+  return `${store.liveFolderCoverage ? `${live}${fixed}` : fixed} AND ${ACCESS_TABLES_READABLE_SQL}`;
 }
 
 /** The satisfied rule ids for `identity`: the current record's set when it is the record's identity, else none. */
@@ -189,7 +193,7 @@ export function readersAllowedSql(alias: string, identity: readonly string[], ro
 }
 
 /** A page names readers (valid or not); SQL twin of hasReaders. */
-function namesReadersSql(alias: string): string {
+export function namesReadersSql(alias: string): string {
   return `(${alias}.frontmatter ? 'readable_by')`;
 }
 
@@ -206,7 +210,7 @@ function namesReadersSql(alias: string): string {
  * parts lead with column tests (page_readers IS NULL, type) so the planner's
  * row estimate follows column statistics instead of a default guess.
  */
-function originAllowedSql(p: string): string {
+export function originAllowedSql(p: string): string {
   return `((${p}.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (${p}.frontmatter ? 'derived_from'))
     OR NOT gbrain_access_origin_restricted(${p}.id, ${p}.source_id, ${p}.type, ${p}.frontmatter))`;
 }
@@ -344,7 +348,7 @@ export function privatePagesFilterFragmentFast(pageAlias: string): string {
  * state, so caller-aware fragments still fail closed on restricted pages.
  */
 export interface CallerAccess {
-  identity: readonly string[];
+  identity: readonly string[]; hiddenSources?: readonly string[]; /** The sources this caller's credential reads (access/member-sources.ts readSourcesOf); undefined for a caller without one. */ readSources?: readonly string[];
   /**
    * GBRA-231 (shared agents): the normalized audience a request asserted (member:<id>, group:<g>, guest), or null.
    * Reported in _meta.access and whoami, carried by queued writes and agent jobs. With one entry, `identity` is that
@@ -360,14 +364,19 @@ export interface CallerAccess {
   actor?: Readonly<{ system: string; external_id: string; member: string }> | null;
   /** GBRA-218 (A2): the source-qualified folder-rule ids (`<source>:<rule>`) the identity satisfies, from the applied rulebook. */
   satisfiedRuleIds: readonly string[];
-  /** GBRA-218 (A2): prefixes that read as nobody (a narrowing being stamped, an invalid policy file); prefix '' is the whole source. */
+  /** GBRA-218 (A2): prefixes that read as nobody; liveFolderCoverage also keeps live pending/unreadable SQL checks. */
   folderCoverage: readonly FolderCoverage[];
+  liveFolderCoverage?: boolean;
+  /** The marks were read just before these reads and no source is closed (closed-sources.ts noSourceIsClosed), so they go without the test for text made from one. */
+  nothingClosed?: boolean;
   privateReadableSources: readonly string[];
   privateFactSources: readonly string[];
   hidePrivate: boolean;
   owner: boolean;
   /** GST-3058: set only by dispatch, for a direct remote call from an owner-bound credential with no room declared: the owner's widenings apply (ownerWidened). */
   ownerReads?: boolean;
+  /** Scoped capability grants (GST-6802): force private exclusion even under host-level privacy relaxation hatches. */
+  strictScopedPrivacy?: boolean; honorAliases?: boolean;
   /**
    * GST-2490 / GBRA-108 design 3: a lineage read, one member speaking for itself in a non-mutating operation: the owner
    * always, any other member only under access.members_read_lineage. Derived pages and facts pass when that member reads
@@ -395,8 +404,7 @@ export interface CallerAccess {
    * where every origin is labelled for the caller (gbrain_access_origin_labelled_for). Never on the owner.
    */
   labelledOnly: boolean;
-  applyRemoteReadPolicy: boolean;
-  restricted: boolean;
+  applyRemoteReadPolicy: boolean; restricted: boolean;
   /** The fresh remote policy (readRemotePolicyNow) a remote request read when it started; null outside one. */
   remotePolicy: RemotePolicy | null;
 }
@@ -429,9 +437,12 @@ export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T):
     actor: actor ? Object.freeze({ system: actor.system, external_id: actor.external_id, member: actor.member }) : null,
     satisfiedRuleIds: satisfied.length && satisfied.every(validQualifiedRuleId) ? Object.freeze([...new Set(satisfied)].sort()) : Object.freeze([]),
     folderCoverage: Object.freeze([...(access.folderCoverage ?? base.folderCoverage)].map(c => Object.freeze({ source_id: c.source_id, prefix: c.prefix }))),
+    liveFolderCoverage: access.liveFolderCoverage ?? (base.liveFolderCoverage === true),
+    nothingClosed: access.nothingClosed ?? (access.liveFolderCoverage === undefined && base.nothingClosed === true),
     privateReadableSources: sources.length && sources.every(isValidSourceId) ? Object.freeze([...new Set(sources)]) : Object.freeze([]),
     privateFactSources: factSources.length && factSources.every(isValidSourceId) ? Object.freeze([...new Set(factSources)]) : Object.freeze([]),
-    hidePrivate: access.hidePrivate ?? (fresh ? true : base.hidePrivate),
+    ...(access.hiddenSources ?? (fresh ? undefined : base.hiddenSources) ? { hiddenSources: Object.freeze([...new Set(access.hiddenSources ?? base.hiddenSources ?? [])].filter(isValidSourceId)) } : {}),
+    ...(access.readSources ?? base.readSources ? { readSources: Object.freeze([...(access.readSources ?? base.readSources)!]) } : {}), hidePrivate: access.hidePrivate ?? (fresh ? true : base.hidePrivate),
     owner: access.owner ?? (fresh ? false : base.owner),
     ...lineageReads(access.owner ?? (fresh ? false : base.owner), audienceIdentities.length <= 1,
       access.lineage ?? (fresh ? false : base.lineage), access.ownerReadsRestricted ?? (fresh ? false : base.ownerReadsRestricted),
@@ -440,7 +451,8 @@ export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T):
     applyRemoteReadPolicy: access.applyRemoteReadPolicy ?? base.applyRemoteReadPolicy,
     restricted: access.restricted ?? base.restricted,
     remotePolicy: access.remotePolicy ?? base.remotePolicy,
-    ownerReads: access.ownerReads ?? (fresh ? false : base.ownerReads === true),
+    ownerReads: access.ownerReads ?? (fresh ? false : base.ownerReads === true), strictScopedPrivacy: access.strictScopedPrivacy ?? (fresh ? false : base.strictScopedPrivacy === true),
+    ...(access.honorAliases !== undefined ? { honorAliases: access.honorAliases } : fresh ? {} : base.honorAliases !== undefined ? { honorAliases: base.honorAliases } : {}),
   }), fn);
 }
 
@@ -509,16 +521,16 @@ export function ownerFenceView(holders: readonly string[] | undefined): { keepTa
   return storedFactsShown(holders, false) ? { keepTakes: holders === undefined } : undefined;
 }
 
+/** True when remote read policy applies (untrusted caller or local `--as <member>` preview). */
+export const appliesRemoteReadPolicy = (remote: boolean | undefined): boolean =>
+  remote !== false || (callerAccessStore.getStore()?.applyRemoteReadPolicy === true);
+
 /**
- * GST-2089: whether a fact read stays world-only (visibility = 'world'). Only the trusted local CLI (remote strictly
- * false) and the brain owner (CallerAccess.owner, the page rule) read private facts; provenance, source grants and
- * member access still apply to both. Fact arms decide their visibility list here and nowhere else.
- * GBRA-575: a world-only read is not always world-only row by row. Its caller's private-facts grant
- * (privateFactSources) still admits private facts in the sources that grant names: the visibility list stays
- * ['world'] and factVisibilitySql widens it per row, because a whole-read boolean cannot see which source a row is in.
+ * GST-2089/GBRA-575: whether fact reads stay world-only (visibility = 'world', widened per row by privateFactSources).
+ * Only plain trusted local CLI (remote === false without --as) and the brain owner (CallerAccess.owner) read private facts.
  */
 export function worldOnlyFacts(remote: boolean | undefined): boolean {
-  return remote !== false && !callerIsOwner();
+  return appliesRemoteReadPolicy(remote) && !callerIsOwner();
 }
 
 /**
@@ -783,8 +795,28 @@ export const CONCEPT_INPUTS_PRIVATE_SINCE = 311;
 /** The read's schema version: the one its remote, scope or attested caller record carries, else the one the engine in scope recorded (schemaVersionSeen); undefined when neither. */
 function readSchemaVersion(): number | undefined {
   const { remotePolicy } = currentCallerAccess();
+  return remotePolicy ? remotePolicy.schemaVersion : scopedSchemaVersion();
+}
+
+/** The owner-only SQL form active for the current caller and engine scope; folded into caches keyed on world-visible facts. */
+export function currentOwnerOnlyForm(): OwnerOnlyForm {
+  return ownerOnlyForm(readSchemaVersion());
+}
+
+/** The schema version a read with no remote policy renders by: its engine scope's, else undefined (the `closed` owner-only form). */
+export function scopedSchemaVersion(): number | undefined {
   const scoped = engineScopeStore.getStore();
-  return remotePolicy ? remotePolicy.schemaVersion : scoped ? schemaVersionSeen(scoped) : undefined;
+  return scoped ? schemaVersionSeen(scoped) : undefined;
+}
+
+/**
+ * Runs `fn` as a read that renders by schema version `version`, in a fresh scope that belongs to no engine: the shadow
+ * child, which has no engine scope, replays a read the serving process ran with no caller record under the version it saw.
+ */
+export function withSchemaVersion<T>(version: number, fn: () => T): T {
+  const scope = {};
+  noteSchemaVersion(scope, version);
+  return engineScopeStore.run(scope, fn);
 }
 
 function derivedOriginPrivateSql(p: string, shadowedPages: boolean): string {
@@ -800,22 +832,8 @@ function derivedOriginPrivateSql(p: string, shadowedPages: boolean): string {
           OR ${privateOrigin('derived_input', 'derived_input_origin')} OR ${atomMovedOriginPrivateSql('derived_input')}))`;
   return `(CASE WHEN ${p}.type = 'atom' THEN (${privateOrigin(p, 'derived_origin')} OR ${atomMovedOriginPrivateSql(p)})
     WHEN ${derivedPageSql(p)} THEN ${conceptInputsPrivate}
-    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p)}
+    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p, privateSnapshotFilterFragment, declaredLineagePrivateSql)}
     ELSE false END)`;
-}
-
-/**
- * #5876 (C4a/E7) — a Life Chronicle event is private whenever the meeting,
- * conversation or calendar page it was extracted from (`event.depth`, same
- * source) is private by its own field or its declared lineage, and fails
- * closed when that origin is missing (renamed or purged). Covers events
- * written before the rule existed, at read time.
- */
-function chronicleOriginNotVisibleSql(p: string): string {
-  return `NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
-      AND chronicle_origin.slug = ${p}.frontmatter->'event'->>'depth'
-      AND ${privateSnapshotFilterFragment('chronicle_origin')}
-      AND NOT ${declaredLineagePrivateSql('chronicle_origin')})`;
 }
 
 export type Visibility = 'private' | 'world';
@@ -848,15 +866,71 @@ export function privacyAliasSql(alias: string): string {
     `COALESCE(${asciiLowerSql(edgeTrimSql(`${alias}.frontmatter->>'${key}'`))} IN (${values.map(v => `'${v}'`).join(',')}), false)`).join(' OR ')})`;
 }
 
+class WeakObjectSet<T extends object> {
+  private readonly refs = new Set<WeakRef<T>>();
+  private readonly byTarget = new WeakMap<T, WeakRef<T>>();
+  private readonly registry = new FinalizationRegistry<WeakRef<T>>(ref => { this.refs.delete(ref); });
+  add(target: T): this {
+    if (this.byTarget.has(target)) return this;
+    const ref = new WeakRef(target);
+    this.byTarget.set(target, ref); this.refs.add(ref); this.registry.register(target, ref, ref);
+    return this;
+  }
+  delete(target: T): boolean {
+    const ref = this.byTarget.get(target);
+    if (!ref) return false;
+    this.byTarget.delete(target); this.refs.delete(ref); this.registry.unregister(ref);
+    return true;
+  }
+  has(target: T): boolean { return this.byTarget.has(target); }
+  hasAny(): boolean {
+    for (const ref of this.refs) { if (ref.deref() !== undefined) return true; this.refs.delete(ref); this.registry.unregister(ref); }
+    return false;
+  }
+  get size(): number { let n = 0; for (const _ of this) n++; return n; }
+  clear(): void {
+    for (const ref of this.refs) { const t = ref.deref(); if (t !== undefined) this.byTarget.delete(t); this.registry.unregister(ref); }
+    this.refs.clear();
+  }
+  *[Symbol.iterator](): IterableIterator<T> {
+    for (const ref of this.refs) { const t = ref.deref(); if (t === undefined) { this.refs.delete(ref); this.registry.unregister(ref); } else yield t; }
+  }
+}
+
 /**
- * `visibility.honor_aliases` per brain in this process, as last read by
- * resolveExcludePrivatePages (the resolver every remote read runs before it builds
- * SQL). The fragments are synchronous, so the setting is process-wide and leans
- * private: the aliases are honored unless a brain turned them off and no brain in
- * the process keeps them on. Unset means on.
+ * `visibility.honor_aliases` per brain in this process, as last read by resolveExcludePrivatePages.
+ * Synchronous fragments lean private; entries are keyed by engineKey and held weakly until GC.
  */
-const honorAliasEngines = new Set<BrainEngine>();
-const aliasOptOutEngines = new Set<BrainEngine>();
+const honorAliasEngines = new WeakObjectSet<object>();
+const aliasOptOutEngines = new WeakObjectSet<object>();
+const degradedRecoveryWatched = new WeakSet<object>();
+const isRecoveredRetryError = (err: unknown): boolean =>
+  typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'GBRAIN_RECOVERED_RETRY';
+function recordFailClosed(engine: BrainEngine, includeExpose: boolean): object | undefined {
+  const key = engineKey(engine); cache.delete(key);
+  const embedded = embeddedKey(engine);
+  if (embedded) { const p = embeddedPolicyOf(embedded); p.honorAliases = true; if (includeExpose) p.expose = false; return undefined; }
+  aliasOptOutEngines.delete(key); honorAliasEngines.add(key);
+  if (includeExpose) { exposeEngines.delete(key); strictEngines.add(key); }
+  return key;
+}
+function watchDegradedRecovery(key: object): void {
+  if (!isEngineDegraded(key) || degradedRecoveryWatched.has(key)) return;
+  degradedRecoveryWatched.add(key);
+  const ref = new WeakRef(key);
+  onEngineRecovered(key, () => {
+    const degraded = ref.deref();
+    if (!degraded) return;
+    cache.delete(degraded);
+    const liveRoot = engineKey(degraded);
+    if (liveRoot === degraded) return;
+    const movedHonor = honorAliasEngines.delete(degraded), movedStrict = strictEngines.delete(degraded);
+    if (embeddedKey(liveRoot)) return;
+    if (movedHonor) { aliasOptOutEngines.delete(liveRoot); honorAliasEngines.add(liveRoot); }
+    if (movedStrict) { exposeEngines.delete(liveRoot); strictEngines.add(liveRoot); cache.delete(liveRoot); }
+  });
+}
+
 /**
  * An engine opened from settings keeps its own policy here instead (keyed by engineKey, so it goes with the engine and a
  * per-call engine is never retained): inside its scope its own setting decides, and it never sways the process sets.
@@ -867,29 +941,41 @@ const embeddedPolicyOf = (key: object) => {
   if (!policy) embeddedPolicy.set(key, policy = {});
   return policy;
 };
-const ALIAS_OPT_OUT_VALUES = ['false', '0', 'off', 'no'];
+export const ALIAS_OPT_OUT_VALUES = ['false', '0', 'off', 'no'];
 function honorAliases(): boolean {
+  const override = callerAccessStore.getStore()?.honorAliases; if (override !== undefined) return override;
   const scoped = embeddedKeyInScope();
   if (scoped) return embeddedPolicy.get(scoped)?.honorAliases ?? true;
   if (unscopedWithOpenEmbeddedEngines()) return true;
-  return honorAliasEngines.size > 0 || aliasOptOutEngines.size === 0;
+  return honorAliasEngines.hasAny() || !aliasOptOutEngines.hasAny();
 }
 
-/** Reads this brain's `visibility.honor_aliases` into the process setting (an embedded engine's: its own); true unless it is false/0/off/no. Unreadable keeps the last value. */
-export async function readHonorAliases(engine: BrainEngine): Promise<boolean> {
+/**
+ * Reads this brain's `visibility.honor_aliases` into the process setting (an embedded engine's: its own); true unless
+ * it is false/0/off/no. Throws when the config read fails unless `onError: 'fail_closed'` (used by remote read
+ * enforcement so an unreadable config keeps the fail-closed value instead of opening alias-labelled pages).
+ */
+export async function readHonorAliases(
+  engine: BrainEngine,
+  opts?: { onError?: 'throw' | 'fail_closed'; timeoutMs?: number },
+): Promise<boolean> {
   try {
-    const optOut = ALIAS_OPT_OUT_VALUES.includes((await engine.getConfig(HONOR_ALIASES_KEY))?.trim().toLowerCase() ?? '');
+    const raw = opts?.timeoutMs !== undefined
+      ? await engine.getConfig(HONOR_ALIASES_KEY, { timeoutMs: opts.timeoutMs })
+      : await engine.getConfig(HONOR_ALIASES_KEY);
+    const optOut = ALIAS_OPT_OUT_VALUES.includes(raw?.trim().toLowerCase() ?? '');
     const embedded = embeddedKey(engine);
-    if (embedded) {
-      embeddedPolicyOf(embedded).honorAliases = !optOut;
-      return !optOut;
-    }
-    (optOut ? aliasOptOutEngines : honorAliasEngines).add(engine);
-    (optOut ? honorAliasEngines : aliasOptOutEngines).delete(engine);
+    if (embedded) { embeddedPolicyOf(embedded).honorAliases = !optOut; return !optOut; }
+    const key = engineKey(engine);
+    (optOut ? aliasOptOutEngines : honorAliasEngines).add(key);
+    (optOut ? honorAliasEngines : aliasOptOutEngines).delete(key);
     return !optOut;
-  } catch {
-    const embedded = embeddedKey(engine);
-    return embedded ? embeddedPolicy.get(embedded)?.honorAliases ?? true : !aliasOptOutEngines.has(engine);
+  } catch (error) {
+    if (isRecoveredRetryError(error)) { recordFailClosed(engine, false); throw error; }
+    if (opts?.onError !== 'fail_closed') throw error;
+    const key = recordFailClosed(engine, false);
+    if (key) watchDegradedRecovery(key);
+    return true;
   }
 }
 
@@ -917,7 +1003,49 @@ export function derivationPrivateSql(alias: string): string {
  * this database role cannot read the folder access tables.
  */
 export function folderRestrictedSql(alias: string): string {
-  return `(${alias}.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(${alias}.source_id, ${alias}.slug) OR (SELECT gbrain_access_state_unreadable()))`;
+  return `(${alias}.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(${alias}.source_id, ${alias}.slug) OR (SELECT gbrain_access_state_unreadable()) OR NOT ${ACCESS_TABLES_READABLE_SQL})`;
+}
+
+/** GST-3815: page `p` reads to every reader of `t` (for copying text from `p` onto `t`). Fails closed on unknown state. `privateWithinPrivate`: a private `p` passes for a `t` that states `visibility: private`, but a pinned question, which no grant opens, only for another one. */
+export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMatch = true, prospective = false, skipOwnerOnly = false, privateWithinPrivate = false): string {
+  const unlabelled = (a: string) => `(${a}.page_readers IS NULL AND NOT ${namesReadersSql(a)} AND ${a}.folder_rule_ids IS NULL)`;
+  const readersWithin = `(${p}.page_readers IS NOT NULL AND ${t}.page_readers IS NOT NULL AND ${t}.page_readers <@ ${p}.page_readers)`;
+  const rulesWithin = requireLabelledMatch
+    ? `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND ${p}.folder_rule_ids <@ ${t}.folder_rule_ids)`
+    : `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND (${p}.folder_rule_ids <@ ${t}.folder_rule_ids OR NOT EXISTS (SELECT 1 FROM unnest(${p}.folder_rule_ids) AS pr_rid(id) WHERE NOT (pr_rid.id = ANY(${t}.folder_rule_ids)) AND NOT EXISTS (SELECT 1 FROM access_rules pr_rp JOIN access_rules pr_rt ON pr_rt.source_id = ${t}.source_id AND (${t}.source_id || ':' || pr_rt.rule_id) = ANY(${t}.folder_rule_ids) WHERE pr_rp.source_id = ${p}.source_id AND (${p}.source_id || ':' || pr_rp.rule_id) = pr_rid.id AND (NOT pr_rp.covers_derived OR pr_rt.covers_derived) AND pr_rt.readable_by <@ pr_rp.readable_by))))`;
+  const labelled = requireLabelledMatch ? ` AND (${unlabelled(t)} OR (${t}.page_readers IS NOT NULL AND ${readersWithin}) OR (${t}.page_readers IS NULL AND NOT ${namesReadersSql(t)} AND ${rulesWithin}))` : '';
+  return `(${p}.id = ${t}.id OR ((${privacyPartSql(p)}${privateWithinPrivate ? ` OR (COALESCE(${t}.frontmatter->>'visibility', '') = 'private' AND (NOT (${p}.frontmatter ? 'pinned_question') OR ${t}.frontmatter ? 'pinned_question'))` : ''}) AND ${originAllowedSql(p)}
+    AND ((${p}.page_readers IS NULL AND NOT ${namesReadersSql(p)}) OR ${readersWithin})
+    AND (${p}.folder_rule_ids IS NULL OR ${rulesWithin})${labelled}
+    AND NOT gbrain_access_pending_covers(${p}.source_id, ${p}.slug) AND NOT (SELECT gbrain_access_state_unreadable()) AND ${ACCESS_TABLES_READABLE_SQL}${skipOwnerOnly ? '' : `
+    AND ${ownerOnlyWithinSql(ownerOnlyPageSql, p, t, prospective)}`}))`;
+}
+
+/** GST-3815: row `alias` is owner-only only when page row `t` is; with no schema version the lineage is unknown, so any owner-only data refuses it. */
+function ownerOnlyWithinSql(rowSql: (alias: string, form: OwnerOnlyForm) => string, alias: string, t: string, prospective = false): string {
+  const form = ownerOnlyForm(readSchemaVersion());
+  if (form === 'closed') return `NOT ${rowSql(alias, form)}`;
+  const liveGuard = prospective ? `${t}.id <> -1 AND ` : '';
+  const targetOwnerOnly = form === 'mode'
+    ? `(${ownerOnlySourceSql(`${t}.source_id`)} OR (${liveGuard}(SELECT ${OWNER_ONLY_READ_MODE_FN}()) = 'exact' AND gbrain_owner_only_lineage_strict('pages', ${t}.id)))`
+    : ownerOnlySourceSql(`${t}.source_id`);
+  return `(NOT ${rowSql(alias, form)} OR ${targetOwnerOnly})`;
+}
+
+/** GST-3815: page row `t` names readers or sits under a folder rule, so labelled-only members may read it, as SQL. */
+export function pageAdmitsLabelledOnlySql(t: string): string {
+  return `(${t}.page_readers IS NOT NULL OR ${namesReadersSql(t)} OR ${t}.folder_rule_ids IS NOT NULL)`;
+}
+
+/**
+ * GST-3815: fact row `f` is owner-only only when page row `t` is, and when `t` admits labelled-only members (it names
+ * readers or sits under a folder rule) the fact is held on a page they can be judged on, as SQL. A labelled-only member
+ * reads a fact only through a page labelled for it (labelledOnlyFactSql), so a fact with no holding page never fills such a
+ * `t`. The holding page itself is judged by pageReadsToReadersOfSql.
+ */
+export function factWithinPageReadersSql(f: string, t: string, requireHeldForLabelled = true, prospective = false, skipOwnerOnly = false): string {
+  const oo = skipOwnerOnly ? 'TRUE' : ownerOnlyWithinSql(ownerOnlyFactSql, f, t, prospective);
+  return requireHeldForLabelled ? `(${oo} AND (NOT ${pageAdmitsLabelledOnlySql(t)} OR EXISTS (SELECT 1 FROM pages held_page WHERE held_page.source_id = ${f}.source_id AND held_page.slug = ${f}.source_markdown_slug AND held_page.deleted_at IS NULL)))` : oo;
 }
 
 /**
@@ -962,13 +1090,12 @@ export function privateLinkOriginFilterFragment(linkAlias: string): string {
   ))`;
 }
 
-/** A projection's private event must stay hidden even when its join is source-redacted. */
+/** A projection's private event must stay hidden even when its join is source-redacted; an entry copied from a meeting reads as the meeting. */
 export function privateTimelineEventFilterFragment(timelineAlias: string): string {
-  return `(${timelineAlias}.event_page_id IS NULL OR EXISTS (
-    SELECT 1 FROM pages event_private
-    WHERE event_private.id = ${timelineAlias}.event_page_id
+  return `((${timelineAlias}.event_page_id IS NULL OR EXISTS (
+    SELECT 1 FROM pages event_private WHERE event_private.id = ${timelineAlias}.event_page_id
       AND ${privatePagesFilterFragment('event_private')}
-  ))`;
+  )) AND ${meetingEntryReadableSql(timelineAlias, privatePagesFilterFragment)})`;
 }
 
 /** privateLinkOriginFilterFragment for a remote read: an origin page in a private-readable source passes. */
@@ -980,37 +1107,26 @@ export function privateLinkOriginFilterForCaller(linkAlias: string): string {
   ))`;
 }
 
+/** The owner reads an entry whose meeting is gone and isn't held to a source list. */
+const meetingReader = () => { const access = currentCallerAccess(); return access.owner ? { missing: true } : { sources: access.readSources, hidden: access.hiddenSources }; };
 /** privateTimelineEventFilterFragment for a remote read. */
 export function privateTimelineEventFilterForCaller(timelineAlias: string): string {
   return `((${timelineAlias}.event_page_id IS NULL OR EXISTS (
-    SELECT 1 FROM pages event_private
-    WHERE event_private.id = ${timelineAlias}.event_page_id
-      AND ${privatePagesFilterForCaller('event_private')}
-  ))${ownerOnlyTimelineAllowedSql(timelineAlias)})`;
+    SELECT 1 FROM pages event_private WHERE event_private.id = ${timelineAlias}.event_page_id AND ${privatePagesFilterForCaller('event_private')}
+  )) AND ${meetingEntryReadableSql(timelineAlias, privatePagesFilterForCaller, meetingReader())}${ownerOnlyTimelineAllowedSql(timelineAlias)})`;
 }
 
-/**
- * A timeline row whose own recorded inputs reach owner-only data (a meeting in an owner-only source fanned onto an
- * attendee page in another source) passes only for an owner read; its page is tested apart. Empty for the owner.
- */
+/** A timeline row whose own recorded inputs reach owner-only data (a meeting in an owner-only source fanned onto an
+ * attendee page in another source) passes only for an owner read; its page is tested apart. Empty for the owner. */
 export function ownerOnlyTimelineAllowedSql(timelineAlias: string): string {
-  return currentCallerAccess().owner ? '' : ` AND NOT ${ownerOnlyTimelineSql(timelineAlias, ownerOnlyForm(readSchemaVersion()))}`;
+  return `${currentCallerAccess().owner ? '' : ` AND NOT ${ownerOnlyTimelineSql(timelineAlias, ownerOnlyForm(readSchemaVersion()))}`}${notMadeFromClosedSourceSql(callerAccessStore.getStore(), 'timeline_entries', timelineAlias)}`;
 }
 
 /** A take whose own recorded inputs reach owner-only data passes only for an owner read; its page is tested apart. Empty for the owner. */
 export function ownerOnlyTakeAllowedSql(takeAlias: string): string {
-  return currentCallerAccess().owner ? '' : ` AND NOT ${ownerOnlyTakeSql(takeAlias, ownerOnlyForm(readSchemaVersion()))}`;
+  return `${currentCallerAccess().owner ? '' : ` AND NOT ${ownerOnlyTakeSql(takeAlias, ownerOnlyForm(readSchemaVersion()))}`}${notMadeFromClosedSourceSql(callerAccessStore.getStore(), 'takes', takeAlias)}`;
 }
 
-/**
- * Fact-row twin for ontology provenance: hide an observation whose provenance
- * page (`source_markdown_slug`, looked up in the fact's own source) is
- * private. Non-page provenance (e.g. `manual`) has no page row and passes;
- * deleted page rows still count (fail-closed). Keys on (facts.source_id, slug),
- * so a provenance page living in a DIFFERENT source than the fact is not
- * consulted — fail-open for cross-source provenance, acceptable under source
- * isolation because ontology_propose stamps the fact with ctx.sourceId.
- */
 /**
  * GBRA-218: privateProvenanceFilterFragment for the fact reads a caller gates on `excludePrivate`. The readers part
  * always applies (a world fact held in or extracted from a page that names readers stays hidden from every remote
@@ -1035,7 +1151,18 @@ export function privateProvenanceFilterUnderPolicy(factAlias: string, perCandida
   const policy = member && ACCESS_ID_RE.test(member)
     ? `CASE WHEN pp.slug = '${MEMBER_PAGE_PREFIX}${member}' THEN ${readPolicyFragment('pp', access.identity, hide, access.satisfiedRuleIds, true)} ELSE ${otherwise} END`
     : otherwise;
-  return `(NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${factAlias}.source_markdown_slug AND NOT (${policy})) AND ${privateEntityFilterForCaller(factAlias, perCandidate)}${labelledOnlyFactSql(factAlias)}${ownerOnlyFactAllowedSql(factAlias)})`;
+  return `(${factProvenancePagesAllowedSql(factAlias, policy)}${provenanceOriginRuledSql(factAlias, true)} AND ${privateEntityFilterForCaller(factAlias, perCandidate)}${labelledOnlyFactSql(factAlias)}${ownerOnlyFactAllowedSql(factAlias)})`;
+}
+
+function provenanceOriginRuledSql(factAlias: string, honorCaller: boolean): string {
+  const access = currentCallerAccess(); const member = honorCaller ? (access.actor?.member ?? (access.audienceIdentities.length ? null : access.identity.find(p => p.startsWith('member:'))?.slice('member:'.length))) : null;
+  const ids = honorCaller && access.satisfiedRuleIds.length && access.satisfiedRuleIds.every(validQualifiedRuleId) ? [...new Set(access.satisfiedRuleIds)].sort() : [];
+  const store = callerAccessStore.getStore();
+  const recFor = store && (!store.liveFolderCoverage || access.folderCoverage.length > 0) ? (slugExpr: string) => [
+    store.liveFolderCoverage ? `(EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${factAlias}.source_id, ${slugExpr}))` : '',
+    access.folderCoverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? 'TRUE' : c.prefix === '' ? `${factAlias}.source_id = '${c.source_id}'` : `(${factAlias}.source_id = '${c.source_id}' AND ${ruleCoversSql(slugExpr, `'${c.prefix}'`)})`).join(' OR '),
+  ].filter(Boolean).join(' OR ') : null;
+  return factProvenanceOriginRuledSql(factAlias, { satisfiedArraySql: ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]', ownMemberSlug: member && ACCESS_ID_RE.test(member) ? `${MEMBER_PAGE_PREFIX}${member}` : null, audienceSlugs: honorCaller ? audiencePages(access) : [], lineage: honorCaller && Boolean(lineageReadPage(access)), ownerReadsRestricted: honorCaller && access.ownerReadsRestricted, recordCoverageForSlug: recFor });
 }
 
 /**
@@ -1051,7 +1178,7 @@ export function privateEntityFilterForCaller(factAlias: string, perCandidate = f
   const entityPolicy = currentCallerAccess().labelledOnly ? withCallerAccess({ labelledOnly: false }, () => privatePagesFilterForCaller('entity_pp')) : privatePagesFilterForCaller('entity_pp');
   const held = `CASE WHEN ${factAlias}.entity_slug IS NOT NULL AND ${holdingSlugSql(`${factAlias}.source_markdown_slug`)} THEN ${factAlias}.source_markdown_slug END`;
   // GBRA-574: a bare name key reads as the page later written at <dir>/<key>, so that page's privacy covers it.
-  const keyedSlugs = `ARRAY[${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || ${factAlias}.entity_slug`).join(', ')}]`;
+  const keyedSlugs = nameKeyPagesSql(`${factAlias}.entity_slug`);
   const keyed = `CASE WHEN strpos(${factAlias}.entity_slug, '/') = 0 THEN NOT EXISTS (SELECT 1 FROM pages entity_pp WHERE entity_pp.source_id = ${factAlias}.source_id AND entity_pp.slug = ANY(${keyedSlugs}) AND NOT ${entityPolicy}${perCandidate ? ' OFFSET 0' : ''}) ELSE TRUE END`;
   return `(NOT EXISTS (SELECT 1 FROM pages entity_pp WHERE entity_pp.source_id = ${factAlias}.source_id AND entity_pp.slug IN (${factAlias}.entity_slug, ${held}) AND NOT ${entityPolicy}${perCandidate ? ' OFFSET 0' : ''}) AND ${keyed}${sharedHeldRuledSql(factAlias)})`;
 }
@@ -1068,9 +1195,8 @@ function sharedHeldRuledSql(factAlias: string): string {
   const satisfied = access.restricted ? access.satisfiedRuleIds : [];
   const ids = satisfied.length && satisfied.every(validQualifiedRuleId) ? [...new Set(satisfied)].sort() : [];
   const array = ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]';
-  return ` AND NOT (${factAlias}.entity_slug IS NOT NULL AND ${holdingSlugSql(`${factAlias}.source_markdown_slug`)}`
-    + ` AND (NOT COALESCE(gbrain_access_folder_rules(${factAlias}.source_id, ${factAlias}.entity_slug) <@ ${array}, true)`
-    + ` OR gbrain_access_pending_covers(${factAlias}.source_id, ${factAlias}.entity_slug)))`;
+  return ` AND NOT (${factAlias}.entity_slug IS NOT NULL AND COALESCE(${holdingSlugSql(`${factAlias}.source_markdown_slug`)}, false)`
+    + ` AND (${factKeyRuledSql(factAlias, array)} OR NOT ${ACCESS_TABLES_READABLE_SQL}))`;
 }
 
 /**
@@ -1097,13 +1223,12 @@ export function callerRelaxesPrivacy(): boolean {
 }
 
 export function privateProvenanceFilterFragment(factAlias: string): string {
-  return `(NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id ` +
-    `AND pp.slug = ${factAlias}.source_markdown_slug AND NOT (${privatePagesFilterFragment('pp', true)}))${ownerOnlyFactAllowedSql(factAlias)})`;
+  return `(${factProvenancePagesAllowedSql(factAlias, privatePagesFilterFragment('pp', true))}${provenanceOriginRuledSql(factAlias, false)}${ownerOnlyFactAllowedSql(factAlias)})`;
 }
 
 /** A fact held in or derived from an owner-only source (access/owner-only.ts) passes only for an owner read; empty for the owner. */
 function ownerOnlyFactAllowedSql(factAlias: string): string {
-  return currentCallerAccess().owner ? '' : ` AND NOT ${ownerOnlyFactSql(factAlias, ownerOnlyForm(readSchemaVersion()))}`;
+  return `${currentCallerAccess().owner ? '' : ` AND NOT ${ownerOnlyFactSql(factAlias, ownerOnlyForm(readSchemaVersion()))}`}${notMadeFromClosedSourceSql(callerAccessStore.getStore(), 'facts', factAlias)}`;
 }
 
 /**
@@ -1166,9 +1291,9 @@ export async function findPrivateOnlySlugs(
 }
 
 const CACHE_TTL_MS = 30_000;
-let cache = new WeakMap<BrainEngine, { at: number; expose: boolean }>();
-const exposeEngines = new Set<BrainEngine>();
-const strictEngines = new Set<BrainEngine>();
+let cache = new WeakMap<object, { at: number; expose: boolean }>();
+const exposeEngines = new WeakObjectSet<object>();
+const strictEngines = new WeakObjectSet<object>();
 
 /** GBRA-218: set once a page names readers or a member exists (sticky; a trigger and `gbrain access` write it). */
 export const ACCESS_RESTRICTIONS_KEY = 'access.restrictions_present';
@@ -1213,7 +1338,7 @@ function processPrivacyRelaxed(): boolean {
   const scoped = embeddedKeyInScope();
   if (scoped) return embeddedPolicy.get(scoped)?.expose === true;
   if (unscopedWithOpenEmbeddedEngines()) return false;
-  return exposeEngines.size > 0 && strictEngines.size === 0;
+  return exposeEngines.hasAny() && !strictEngines.hasAny();
 }
 
 /**
@@ -1225,24 +1350,28 @@ function processPrivacyRelaxed(): boolean {
  */
 export async function remotePrivacyRelaxed(engine: BrainEngine): Promise<boolean> {
   if (process.env.GBRAIN_REMOTE_PRIVATE_PAGES === '1') return true; // incident escape hatch
-  const hit = cache.get(engine);
+  const hit = cache.get(engineKey(engine));
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.expose;
-  let expose: boolean;
+  let expose = false;
+  let readOk = false;
   try {
     const v = await engine.getConfig(REMOTE_PRIVATE_PAGES_KEY);
     expose = v === 'visible' || v === 'true' || v === '1';
-  } catch {
+    readOk = true;
+  } catch (error) {
+    if (isRecoveredRetryError(error)) { recordFailClosed(engine, true); throw error; }
     expose = false; // config unreadable → enforce (fail-closed)
   }
-  await readHonorAliases(engine);
-  cache.set(engine, { at: Date.now(), expose });
+  try { await readHonorAliases(engine, { onError: 'fail_closed' }); }
+  catch (error) { if (isRecoveredRetryError(error)) recordFailClosed(engine, true); throw error; }
+  const key = engineKey(engine);
+  if (readOk) cache.set(key, { at: Date.now(), expose });
+  else cache.delete(key);
   const embedded = embeddedKey(engine);
-  if (embedded) {
-    embeddedPolicyOf(embedded).expose = expose;
-    return expose;
-  }
-  (expose ? exposeEngines : strictEngines).add(engine);
-  (expose ? strictEngines : exposeEngines).delete(engine);
+  if (embedded) { embeddedPolicyOf(embedded).expose = expose; return expose; }
+  (expose ? exposeEngines : strictEngines).add(key);
+  (expose ? strictEngines : exposeEngines).delete(key);
+  if (!expose) watchDegradedRecovery(key);
   return expose;
 }
 
@@ -1251,7 +1380,7 @@ export interface ServesPolicy { several: boolean; from: 'config' | 'members'; si
 
 /** `servesUnknown`: the config read failed, so whom the brain serves is not known (never read as one person, GST-363). */
 /** `schemaVersion`: config `version` as the request read it; below v311, or absent, the concept-input test runs inline (derivedOriginPrivateSql). A local read has no policy and uses its engine's recorded version instead. */
-export interface RemotePolicy { privacyRelaxed: boolean; restricted: boolean; ownerMember?: string | null; ownerReadsRestricted?: boolean; membersReadLineage?: boolean; serves?: ServesPolicy; servesUnknown?: boolean; schemaVersion?: number }
+export interface RemotePolicy { privacyRelaxed: boolean; restricted: boolean; ownerMember?: string | null; ownerReadsRestricted?: boolean; membersReadLineage?: boolean; serves?: ServesPolicy; servesUnknown?: boolean; schemaVersion?: number; paidCallsOff?: string | null }
 
 /** GST-363: an explicit access.serves wins over the trigger-kept member count; enforcement is on unless set to false. */
 export function servesPolicyFrom(config: Record<string, string | undefined>): ServesPolicy {
@@ -1267,20 +1396,19 @@ export function servesPolicyFrom(config: Record<string, string | undefined>): Se
 }
 
 /**
- * The remote read policy read fresh, for publication: whether an operator
- * relaxed privacy (the env hatch or the config opt-out, uncached) and whether
- * the brain holds member-access restrictions. Takes any executeRaw engine (a
- * transaction included). An unreadable config counts as not opted out and
- * restricted (fail closed); the env hatch needs no read. Whom the brain serves
- * is then unknown (servesUnknown, GST-363): the requester-scope gate reads the
- * serves keys once more (readServesPolicy) and refuses an unbound read when that
- * fails too, because a timeout or a dropped pooled connection can fail this one
+ * The remote read policy read fresh, for publication: whether an operator relaxed privacy (the env
+ * hatch or the config opt-out, uncached) and whether the brain holds member-access restrictions.
+ * It reads through the typed keyed config read (getConfigValues) when the engine has it, and
+ * through executeRaw otherwise (a bare transaction handle included; readConfigRows). An unreadable config counts as not opted out and restricted (fail closed); the
+ * env hatch needs no read. Whom the brain serves is then unknown (servesUnknown, GST-363): the
+ * requester-scope gate reads the serves keys once more (readServesPolicy) and refuses an unbound
+ * read when that fails too, because a timeout or a dropped pooled connection can fail this one
  * statement while the next read succeeds.
  */
-export async function readRemotePolicyNow(engine: Pick<BrainEngine, 'executeRaw'>): Promise<RemotePolicy> {
+export async function readRemotePolicyNow(engine: ConfigReader): Promise<RemotePolicy> {
   try {
-    const rows = await engine.executeRaw<{ key: string; value: string }>('SELECT key, value FROM config WHERE key = ANY($1::text[])', [[REMOTE_PRIVATE_PAGES_KEY, ACCESS_RESTRICTIONS_KEY, OWNER_MEMBER_KEY, OWNER_READS_RESTRICTED_KEY, MEMBERS_READ_LINEAGE_KEY,
-      SERVES_KEY, SERVES_DERIVED_KEY, SERVES_SINCE_KEY, REQUESTER_SCOPE_ENFORCE_KEY, SCHEMA_VERSION_KEY]]);
+    const rows = await readConfigRows(engine, [REMOTE_PRIVATE_PAGES_KEY, ACCESS_RESTRICTIONS_KEY, OWNER_MEMBER_KEY, OWNER_READS_RESTRICTED_KEY, MEMBERS_READ_LINEAGE_KEY,
+      SERVES_KEY, SERVES_DERIVED_KEY, SERVES_SINCE_KEY, REQUESTER_SCOPE_ENFORCE_KEY, SCHEMA_VERSION_KEY, PAID_CALLS_OFF_KEY]);
     return remotePolicyFrom(Object.fromEntries(rows.map(r => [r.key, r.value])));
   } catch {
     return { privacyRelaxed: process.env.GBRAIN_REMOTE_PRIVATE_PAGES === '1', restricted: true, ownerMember: null, ownerReadsRestricted: false, membersReadLineage: false, servesUnknown: true };
@@ -1288,14 +1416,14 @@ export async function readRemotePolicyNow(engine: Pick<BrainEngine, 'executeRaw'
 }
 
 /** GST-2687: the schema version a scope or attested caller record carries, read now; absent when unreadable, so the read rule stays inline. */
-export async function schemaVersionNow(engine: Pick<BrainEngine, 'executeRaw'>): Promise<Pick<RemotePolicy, 'schemaVersion'>> {
+export async function schemaVersionNow(engine: ConfigReader): Promise<Pick<RemotePolicy, 'schemaVersion'>> {
   const { schemaVersion } = await readRemotePolicyNow(engine);
   return schemaVersion === undefined ? {} : { schemaVersion };
 }
 
 /** GST-363: whom the brain serves, read on its own (the requester-scope gate's re-read after an unreadable policy read). Throws when unreadable. */
-export async function readServesPolicy(engine: Pick<BrainEngine, 'executeRaw'>): Promise<ServesPolicy> {
-  const rows = await engine.executeRaw<{ key: string; value: string }>('SELECT key, value FROM config WHERE key = ANY($1::text[])', [[SERVES_KEY, SERVES_DERIVED_KEY, SERVES_SINCE_KEY, REQUESTER_SCOPE_ENFORCE_KEY]]);
+export async function readServesPolicy(engine: ConfigReader): Promise<ServesPolicy> {
+  const rows = await readConfigRows(engine, [SERVES_KEY, SERVES_DERIVED_KEY, SERVES_SINCE_KEY, REQUESTER_SCOPE_ENFORCE_KEY]);
   return servesPolicyFrom(Object.fromEntries(rows.map(r => [r.key, r.value])));
 }
 
@@ -1316,7 +1444,7 @@ function remotePolicyFrom(config: Record<string, string>): RemotePolicy {
   return { privacyRelaxed: hatch || ['visible', 'true', '1'].includes(config[REMOTE_PRIVATE_PAGES_KEY] ?? ''), restricted: config[ACCESS_RESTRICTIONS_KEY] === '1',
     ownerMember: owner && ACCESS_ID_RE.test(owner) ? owner : null, ownerReadsRestricted: config[OWNER_READS_RESTRICTED_KEY]?.trim() === '1',
     membersReadLineage: config[MEMBERS_READ_LINEAGE_KEY]?.trim() === '1', serves: servesPolicyFrom(config),
-    ...(Number.isFinite(schemaVersion) ? { schemaVersion } : {}) };
+    ...(Number.isFinite(schemaVersion) ? { schemaVersion } : {}), paidCallsOff: config[PAID_CALLS_OFF_KEY] ?? null };
 }
 
 /** GBRA-218: does this brain hold member-access restrictions? Read live (the request snapshot answers it inside a read); unreadable counts as yes. */
@@ -1345,8 +1473,12 @@ export async function resolveExcludePrivatePages(
   remote: boolean | undefined,
 ): Promise<boolean> {
   if (remote === false) return currentCallerAccess().applyRemoteReadPolicy;
-  if (!await remotePrivacyRelaxed(engine)) return true;
   const access = currentCallerAccess();
+  if (access.hidePrivate && access.strictScopedPrivacy === true) {
+    await readHonorAliases(engine, { onError: 'fail_closed' });
+    return true;
+  }
+  if (!await remotePrivacyRelaxed(engine)) return true;
   if (access.audience?.length && access.hidePrivate) return true;
   return await accessRestrictionsPresent(engine) || (!access.owner && await ownerOnlySourcesPresent(engine));
 }

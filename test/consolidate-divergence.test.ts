@@ -81,7 +81,7 @@ for (const backend of testBackends()) {
     beforeEach(async () => {
       await engine.executeRaw(`DELETE FROM facts`);
       await engine.executeRaw(`DELETE FROM takes`);
-      await engine.executeRaw(`DELETE FROM config WHERE key = 'cycle.consolidate.cluster_threshold'`);
+      await engine.executeRaw(`DELETE FROM config WHERE key IN ('cycle.consolidate.cluster_threshold', 'facts.dedup_veto')`);
     });
 
     test('the issue fixtures stay apart at cosine 0.90 and no valid_until is written', async () => {
@@ -100,22 +100,51 @@ for (const backend of testBackends()) {
       expect((await factState(engine)).map(f => [f.consolidated, f.valid_until])).toEqual([[false, null], [false, null], [false, null], [false, null]]);
     });
 
-    test('a known miss is honest: Lisbon/Porto do not diverge by token, so only the 0.95 bar keeps them apart', async () => {
+    test('sb2-02: mid-sentence proper nouns (Lisbon/Porto) stay split at cosine 0.96 with N=3; paraphrases still cluster; switch off restores prior merge', async () => {
       expect(claimsDiverge('The office moved to Lisbon', 'The office moved to Porto')).toBe(false);
       await seedPage(engine, 'acme-example');
       await seedFact(engine, 'acme-example', 'The office moved to Lisbon', vecAt(1), 40);
-      await seedFact(engine, 'acme-example', 'The office moved to Porto', vecAt(0.9), 39);
+      await seedFact(engine, 'acme-example', 'The office moved to Porto', vecAt(0.96), 39);
       await seedFact(engine, 'acme-example', 'acme was founded in a garage', vecAt(0), 38);
-      const below = await runPhaseConsolidate(engine, {});
-      expect(below.details.facts_consolidated).toBe(0);
+      const vetoed = await runPhaseConsolidate(engine, {});
+      expect(vetoed.details.facts_consolidated).toBe(0);
+      expect(vetoed.details.takes_written).toBe(0);
+      expect(vetoed.details.dedup_vetoed).toBe(1);
+      expect(vetoed.details.dedup_veto_reasons).toMatchObject({ proper_noun: 1 });
+      expect((await factState(engine)).map(f => [f.consolidated, f.valid_until])).toEqual([[false, null], [false, null], [false, null]]);
 
+      // Genuine paraphrases at cosine 0.96 still cluster cleanly.
       await engine.executeRaw(`DELETE FROM facts`);
+      await seedFact(engine, 'acme-example', 'acme ships weekly', vecAt(1), 40);
+      await seedFact(engine, 'acme-example', 'acme releases every week', vecAt(0.96), 39);
+      await seedFact(engine, 'acme-example', 'acme was founded in a garage', vecAt(0), 38);
+      const paraphrase = await runPhaseConsolidate(engine, {});
+      expect(paraphrase.details.facts_consolidated).toBe(2);
+      expect(paraphrase.details.takes_written).toBe(1);
+      expect(paraphrase.details.dedup_vetoed).toBeUndefined();
+
+      // Turning facts.dedup_veto off restores legacy clustering for Lisbon/Porto at 0.96.
+      await engine.executeRaw(`DELETE FROM facts`);
+      await engine.executeRaw(`DELETE FROM takes`);
+      await engine.setConfig('facts.dedup_veto', 'off');
       await seedFact(engine, 'acme-example', 'The office moved to Lisbon', vecAt(1), 40);
       await seedFact(engine, 'acme-example', 'The office moved to Porto', vecAt(0.96), 39);
       await seedFact(engine, 'acme-example', 'acme was founded in a garage', vecAt(0), 38);
-      const above = await runPhaseConsolidate(engine, {});
-      expect(above.details.facts_consolidated).toBe(2);
-      expect(above.details.takes_written).toBe(1);
+      const off = await runPhaseConsolidate(engine, {});
+      expect(off.details.facts_consolidated).toBe(2);
+      expect(off.details.takes_written).toBe(1);
+
+      // Signed numbers (-5 vs 5) obey facts.dedup_veto: shadow clusters + counts symbol veto; off clusters silently.
+      await engine.executeRaw(`DELETE FROM facts`);
+      await engine.executeRaw(`DELETE FROM takes`);
+      await engine.setConfig('facts.dedup_veto', 'shadow');
+      await seedFact(engine, 'acme-example', 'Temp dropped to -5 C', vecAt(1), 40);
+      await seedFact(engine, 'acme-example', 'Temp reached 5 C', vecAt(0.96), 39);
+      await seedFact(engine, 'acme-example', 'acme was founded in a garage', vecAt(0), 38);
+      const signedShadow = await runPhaseConsolidate(engine, {});
+      expect(signedShadow.details.facts_consolidated).toBe(2);
+      expect(signedShadow.details.dedup_vetoed).toBe(1);
+      expect(signedShadow.details.dedup_veto_reasons).toMatchObject({ symbol: 1 });
     });
 
     test('untyped facts ignore a lowered cluster_threshold; typed facts at 0.90 still cluster when compatible', async () => {

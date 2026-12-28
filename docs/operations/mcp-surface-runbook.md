@@ -19,28 +19,23 @@ widen it:
 
 | Precedence | Source | `surface_source` |
 |---|---|---|
-| 1 | `GBRAIN_SURFACE` in the server's env (`verbs`, `starter` or `full`) | `env` |
-| 2 | `--surface <verbs\|starter\|full>` | `flag` |
+| 1 | `GBRAIN_SURFACE` in the server's env (`verbs`, `core`, `starter` or `full`) | `env` |
+| 2 | `--surface <verbs\|core\|starter\|full>` | `flag` |
 | 3 | config `mcp_surface` | `config` |
-| 4 | `full` | `default` |
+| 4 | `full` (emits a stderr warning naming `--surface core`) | `default` |
 
-`serve` prints `surface=<x> (source: …)` on stderr at start; `whoami`,
-`gbrain://capabilities` and the status-only `gbrain_status` report `surface`
-and `surface_source`. An invalid `GBRAIN_SURFACE` never stops the server: it
-is ignored with a stderr line, and the first successful tool result carries
-one `surface_env_invalid` info notice naming the surface actually served.
-`serve --http` ignores `GBRAIN_SURFACE` (its ceiling widens only through an
-explicit `--surface` restart; `GBRAIN_MCP_FORCE_SURFACE` narrows it).
+`serve` logs `surface=<x> (source: …)` on stderr (bare `serve` also warns that
+`full` loads ~200 tools (~40K+ tokens) and recommends `--surface core`, 25 tools under 5K tokens; upgrade HTTP `serve` before pinning OAuth clients to `core`);
+`whoami`, `gbrain://capabilities`, and `gbrain_status` report `surface` and
+`surface_source`. Invalid `GBRAIN_SURFACE` logs to stderr and emits one
+`surface_env_invalid` notice. `serve --http` ignores `GBRAIN_SURFACE`.
 
-**Registrations.** Every stdio registration gbrain writes pins `starter`
-(`REGISTRATION_SURFACE` in `src/core/mcp-registration.ts`): readiness's
-`harness_wiring` fix, `gbrain init`'s quickstart line, `gbrain bootstrap
-hooks` for Claude Code, Codex and opencode, and the plugins.
-`gbrain init --surface` and `gbrain bootstrap hooks --surface` pick another.
-`bootstrap hooks` never narrows an existing install: a matching registration
-is kept untouched, and a replaced one keeps its form (a pinned `--surface x`
-stays `x`, a bare `serve` stays bare). The OpenClaw plugin manifest runs a
-bare `serve`, so config `mcp_surface` decides there.
+**Registrations.** Every stdio registration uses `registrationProfile(harness)`
+in `src/core/mcp-registration.ts`: Codex pins `core` (25 pure memory tools,
+<5K tokens); Claude Code, opencode, and others pin `starter --advertise verbs`;
+the Claude Code plugins run `full --advertise verbs` and the Codex plugin `full` (`PLUGIN_PROFILE`; `GBRAIN_SURFACE` replaces the surface and drops the plugin's `--advertise`). `gbrain config set mcp.default_surface_<claude_code|codex|hermes> core|starter|full`
+overrides one harness's default (`config unset` restores it). `bootstrap hooks`
+never narrows an existing entry; the OpenClaw bundle runs bare `serve`.
 
 **Bootstrap starter gaps.** The tools bootstrap's workspace instructions name
 that `starter` lacks, with their CLI equivalents:
@@ -60,7 +55,7 @@ widen as for a hidden tool (`request_tools {"surface":"full"}`) where the
 connection may widen, and otherwise asks the user, because only the operator widens
 a pinned client. `STARTER_CALLABLE_PARAMS` in `src/mcp/surface.ts` lists the few
 hidden parameters a starter caller may still pass, each with its reason (page
-windows, the shared-skill follower, the thin client's source binding, the
+windows, the thin client's source binding, the
 connection check, `remember` `valid_from` (already accepted inside `items`), a delegating client's `submit_agent` `queue`, `model` and
 `allowed_slug_prefixes`, `list_pages` paging with `offset`). An agent job (`submit_agent`)
 records the surface of the connection that submitted it, and its tool calls are refused
@@ -68,13 +63,20 @@ the same way; a job queued before the surface was recorded keeps the full surfac
 it finishes. A queued or running job keeps the surface it was submitted under even if the
 operator later narrows the client; cancelling the job or withdrawing the grant stops it. `request_tools {tools}` describes only the parameters the caller's surface
 may pass. Structured fixes never name a parameter the caller's
-surface refuses (`page_not_found` offers a search instead of `include_deleted`);
-plain-text suggestions may still name one.
+surface refuses (`page_not_found` emits an `include_deleted` fix only when a
+caller-visible soft-deleted tombstone exists and the surface allows
+`include_deleted`, omitting the retry fix otherwise);
+plain-text suggestions may still name one. Tool descriptions returned by
+`tools/list` and `request_tools` also filter static cross-references through
+the session's callable tool predicate, so restricted or narrowed surfaces never
+advertise uncallable tools.
 
-**Session widening.** On the owner's stdio pipe, `request_tools {surface}`
-widens this session's tool set (never past `--access read-only` or
-`GBRAIN_MCP_FORCE_SURFACE`), sends `tools/list_changed`, and returns the new
-tools' schemas so a client that ignores `list_changed` can call them by name.
+**Session widening and opt-in packs.** On the owner's stdio pipe,
+`request_tools {pack}` loads an opt-in pack (`household`, `action-policy`,
+`skills`) and `request_tools {surface}` widens the surface (never past
+`--access read-only` or `GBRAIN_MCP_FORCE_SURFACE`), sending `tools/list_changed`. Codex and OpenClaw never take a new tool in the turn that asked
+for it ([client behaviour](../protocol/AGENT_OPERATOR_v1.md#tool-catalog-changes-toolslist_changed)),
+so for those clients the note says so and names the lasting route instead.
 Nothing is written; a new session starts at the registered surface. Each widen
 writes a `surface_widened from=<x> to=<y> op=request_tools` line on stderr.
 `gbrain config set mcp.allow_session_widen false` turns widening off; the
@@ -122,7 +124,7 @@ resolves to hidden (fail-closed consent posture), never a failed list.
 
 ```bash
 gbrain auth clients --usage            # who needs it? (op counts, surface, last seen)
-gbrain auth rescope-client <client_id> --surface starter   # verbs | starter | full | clear
+gbrain auth rescope-client <client_id> --surface starter   # verbs | core | starter | full | clear
 ```
 
 Usage counts only successful calls (`success` / `success_with_warnings`) —
@@ -131,7 +133,7 @@ never argue its way into a wider surface or the starter derivation.
 
 A memory or coding grant from `gbrain mcp provision` or a `gbrain agent register`
 preset stores `full` with `surface_set_by = install`: it calls the full surface
-but lists only the memory verbs and `request_tools`. An operator rescope (any
+but lists only the memory verbs, `get_page`, `correct` (when it can write) and `request_tools`. An operator rescope (any
 surface) lists that surface in full.
 
 **Expected outcomes:**
@@ -161,7 +163,7 @@ SELECT created_at, params FROM mcp_request_log
 self-registrations):
 
 ```bash
-gbrain config set mcp.default_surface_dcr starter   # verbs | starter | full
+gbrain config set mcp.default_surface_dcr starter   # verbs | core | starter | full
 ```
 
 Dual-plane read (DB > file), applied on each client's next request,
@@ -222,7 +224,7 @@ header. Paste it into `src/mcp/surface.ts` (replacing
 `FALLBACK_DAILY_OPS`) — the script never edits files. Then:
 
 ```bash
-bun test test/mcp-surface.test.ts        # membership + monotonicity: verbs ⊆ starter ⊆ full
+bun test test/mcp-surface.test.ts        # membership + monotonicity: verbs ⊆ core ⊆ starter ⊆ full
 bun run scripts/generate-tool-catalog.ts # refresh the Starter column; freshness guard fails CI otherwise
 ```
 
@@ -340,7 +342,7 @@ Clients read the new text at their next initialize (reconnect the harness).
   it to restore the fail-closed default. Use it when the gate itself
   misbehaves (e.g. a probe error blanking legitimate remote reads) while
   you diagnose.
-- **`GBRAIN_MCP_FORCE_SURFACE=verbs|starter|full`** — narrow-only clamp
+- **`GBRAIN_MCP_FORCE_SURFACE=verbs|core|starter|full`** — narrow-only clamp
   (FOV-6a): it `min()`s into every resolved surface and can NEVER widen
   past the configured ceiling; widening requires an explicit `--surface`
   restart. Use it to clamp a misbehaving deployment down to verbs without
@@ -421,9 +423,11 @@ call '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","a
 ## Temporary code-inspection availability
 
 `code_def`, `code_refs`, `code_callers`, `code_callees`, `code_blast`, and
-`code_flow` are temporarily restricted to explicitly trusted local callers.
-Remote and unset-trust calls receive an availability error before code storage
-or traversal caches are read. Remote search also omits optional code-graph
+`code_flow` are marked `localOnly` and temporarily restricted to explicitly
+trusted local callers. Remote HTTP MCP catalogs (`tools/list`, `request_tools`)
+do not advertise them and remote MCP calls return `unknown_tool`; direct
+in-handler remote or unset-trust calls still receive an availability error
+before code storage or traversal caches are read. Remote search also omits optional code-graph
 expansion. Rebuilding search chunks restores ordinary chunk retrieval; it does
 not lift this separate code-tool restriction. No remote permission override is
 available. Trusted local code commands retain their existing behavior.

@@ -30,6 +30,7 @@ import { loopYield } from '../src/core/persistence/sync-yield.ts';
 import { __resetTreeReuseForTests, LevelReuseMismatch, readTreeLevelReusing, TREE_REUSE_MAX_AGE_MS } from '../src/core/persistence/sync-tree-reuse.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { collected } from './helpers/gc-collect.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid',
@@ -38,13 +39,6 @@ const commit = (root: string, message: string) => { git(root, 'add', '-A'); git(
 const note = (title: string, body: string) => `---\ntype: concept\ntitle: ${title}\n---\n\n${body}\n`;
 const KEY = ['source-a', 'incarnation-1'];
 const sorted = (tree: Map<string, GitTreeEntry>) => [...tree].sort(([a], [b]) => (a < b ? -1 : 1));
-/**
- * #7358: which of `refs` one full collection frees, the collection made from a timer callback. JSC scans the machine stack
- * conservatively: a collection made in the test's own continuation also keeps what the frames under it still hold, a pointer
- * into an earlier pass that no JS can reach (7 runs in about 1,950 on a 4-core machine). A timer callback runs once
- * those frames have returned, and anything JS still reaches (a timer, a cache, a closure) keeps a pass there as well.
- */
-const collected = (refs: ReadonlyArray<WeakRef<object>>) => new Promise<boolean[]>(resolve => setTimeout(() => { Bun.gc(true); resolve(refs.map(ref => ref.deref() === undefined)); }, 0));
 
 describe('readTreeLevelReusing: T across passes', () => {
   let root: string;

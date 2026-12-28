@@ -110,7 +110,9 @@ export async function namesRowDefaults(engine: BrainEngine): Promise<void> {
   const card = (await call(engine, 'entity', { name: 'crm/acme-example' })).body.card;
   expect(acme.referenced_by_count).toBe(card.referenced_by_count);
   expect(acme.referenced_by_count).toBe(8);
-  expect(acme.next).toEqual({ tool: 'entity', arguments: { name: 'crm/acme-example' } });
+  expect(acme.next).toEqual({ tool: 'entity', arguments: { name: 'crm/acme-example', include_meta: true } });
+  const followed = (await call(engine, 'entity', acme.next.arguments)).body.card;
+  expect(followed.referenced_by?.length).toBeGreaterThan(0);
   expect(widget.referenced_by_count).toBe(7);
   expect(acme.records).toBeUndefined();
   expect(nobody).toEqual({ name: 'Nobody Example', found: false });
@@ -150,7 +152,7 @@ export async function recordsOnNamesRows(engine: BrainEngine): Promise<void> {
   // Sibling records side by side, never merged.
   const sheet = acme.siblings.find((s: { slug: string }) => s.slug === 'accounts/acme-example');
   expect(sheet.records).toEqual([expect.objectContaining({ canonical_type: 'contract', total: 1, rows: [expect.objectContaining({ slug: 'contracts/acme-sheet-order' })] })]);
-  expect(sheet.next).toEqual({ tool: 'entity', arguments: { name: 'accounts/acme-example' } });
+  expect(sheet.next).toEqual({ tool: 'entity', arguments: { name: 'accounts/acme-example', include_meta: true } });
   // Per-page cap: 5 of 7, with the total, the reason and a next that returns exactly the remaining 2 with the same metadata projection.
   const w = widget.records[0];
   expect(w).toMatchObject({ canonical_type: 'contract', total: 7, capped: 'per_page' });
@@ -277,7 +279,11 @@ export async function contextPackRecords(engine: BrainEngine): Promise<void> {
 export async function fullCardRecords(engine: BrainEngine): Promise<void> {
   await seedRecordsWorld(engine);
   await engine.setConfig('entity.record_types', 'contract,nonexistent-type');
-  const { body, notices } = await call(engine, 'entity', { name: 'crm/acme-example' });
+  const lean = (await call(engine, 'entity', { name: 'crm/acme-example' })).body;
+  expect(lean.card.referenced_by_count).toBe(8);
+  expect(lean.card.referenced_by).toBeUndefined();
+  expect(lean.card.records[0]).toMatchObject({ canonical_type: 'contract', total: 6 });
+  const { body, notices } = await call(engine, 'entity', { name: 'crm/acme-example', include_meta: true });
   expect(body.card.referenced_by_count).toBe(8);
   expect(body.card.referenced_by.map((g: { canonical_type: string }) => g.canonical_type).sort()).toEqual(['contract', 'deal', 'note']);
   expect(body.card.records[0]).toMatchObject({ canonical_type: 'contract', total: 6 });

@@ -26,9 +26,9 @@
  *     page: a runnable `fix` with the MCP re-invocation), the stdio wire value
  *     for an unknown tool unchanged from v0.60.37, readiness on
  *     gbrain://capabilities
- *   → doctor: agent_contract (E11) warns about the refused unattended run with
- *     the preapproval fix; with that engine-independent log set aside, health
- *     ≥ 90 with capped_by.
+ *   → doctor: agent_contract (E11) has the refused unattended run on record and
+ *     doesn't count it as a dead end (asking before a paid run is normal);
+ *     with that engine-independent log set aside, health ≥ 90 with capped_by.
  * Postgres readiness (F4 keeps the existing degraded-serve path for Postgres):
  * a serve whose database does not exist yet completes the handshake, every
  * tool call returns one classified isError block with a fix, and once the
@@ -40,7 +40,7 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -233,6 +233,7 @@ describeE2E('H4: keyless agent journey on Postgres', () => {
     const latest = await brainQuery(db.url, sql => sql`SELECT value FROM config WHERE key = 'version'`);
     const pending = String(Number(latest[0].value) - 3);
     await brainQuery(db.url, sql => sql`UPDATE config SET value = ${pending} WHERE key = 'version'`);
+    await brainQuery(db.url, sql => sql`UPDATE pages SET links_extracted_at = NULL`);
     const snapshot = () => brainQuery(db.url, async sql => JSON.stringify({
       pages: await sql`SELECT slug, content_hash, updated_at::text AS u FROM pages ORDER BY slug`,
       links: await sql`SELECT count(*)::int AS n FROM links`,
@@ -307,11 +308,10 @@ describeE2E('H4: keyless agent journey on Postgres', () => {
         expect(mistake.suggestion).toContain(`Example: ${op} {"query": `);
 
         if (surface === 'full') {
+          // GST-6435: page_not_found omits the unverified include_deleted retry when no soft-deleted row exists.
           const missing = expectOneBlockError(await call(s, 'get_page', { slug: 'h4-no-such-page' }), 'get_page on a missing slug');
           expect(missing.code).toBe('page_not_found');
-          expect(missing.fix).toMatchObject({ next: 'run', actor: 'agent', consent: [], mcp: { tool: 'get_page', arguments: { slug: 'h4-no-such-page', include_deleted: true } } });
-          const followed = await call(s, missing.fix.mcp.tool, missing.fix.mcp.arguments);
-          expect(expectOneBlockError(followed, 'the fix, followed').code).toBe('page_not_found');
+          expect(missing.fix).toBeUndefined();
         }
 
         // stdio keeps the v0.60.37 wire value for an unknown tool (HTTP's frozen value is unknown_operation).
@@ -334,13 +334,14 @@ describeE2E('H4: keyless agent journey on Postgres', () => {
   test('after the journey: E11 recorded the refusal; health ≥ 90 with capped_by; timings recorded', async () => {
     const report = doc(await runGbrain(h, ['doctor', '--json']));
     const contract = (report.checks as Array<Record<string, any>>).find(c => c.name === 'agent_contract')!;
-    expect(contract.status).toBe('warn');
-    expect(contract.message).toContain('doctor --remediate×1');
-    expect(contract.fix).toMatchObject({ actor: 'user', consent: ['paid'] });
-    expect(contract.fix.argv.slice(0, 3)).toEqual(['gbrain', 'config', 'set']);
-    // The E11 log is a GBRAIN_HOME file (engine-independent) and keeps that deliberate refusal as a warn for 7 days;
-    // the brain's own health is scored with it set aside.
     const events = join(h.home, '.gbrain', 'agent-contract', 'events.jsonl');
+    const refusals = readFileSync(events, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
+      .filter(e => e.code === 'confirmation_required' && e.outcome === 'refused');
+    expect(refusals).toMatchObject([{ command: 'doctor --remediate', effects: ['paid'] }]);
+    expect(contract.status).toBe('ok');
+    expect(contract.details).toMatchObject({ consent_refused: 0 });
+    expect(contract.fix).toBeUndefined();
+    // The E11 log is a GBRAIN_HOME file (engine-independent); the brain's own health is scored with it set aside.
     renameSync(events, `${events}.journey`);
     try {
       const brain = doc(await runGbrain(h, ['doctor', '--json']));

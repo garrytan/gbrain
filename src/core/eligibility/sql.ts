@@ -11,7 +11,11 @@
  * pages join every search arm already has (pageTrustFloorSql on `p`).
  */
 import { QUARANTINE_KEY } from '../quarantine.ts';
-import { TRUST_TIER_RANK, tiersAtOrAbove, trustRankSql, type TrustTier } from '../trust/tier.ts';
+import { rederiveRowIdSql } from '../facts/purge-schema.ts';
+import { FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, factDerivationInputPageJoinSql, factDerivationInputPageMatchSql, factDerivationInputPagesExistSql, factProvenanceSlugSql, factRenamedOriginPageArmsSql, ORIGIN_AUX_TABLES_READABLE_SQL, PAGES_READABLE_SQL, tableReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
+import { withdrawalCoversRowSplitSql } from '../facts/withdrawal-schema.ts';
+import { TrustFloorError } from '../engine-errors.ts';
+import { TRUST_TIER_RANK, isTrustTier, ownerHeldSql, tiersAtOrAbove, trustRankSql, type TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from './policy.ts';
 
 /** Write-gate reason families that make an unconfirmed row ineligible for proactive injection (CEO-20). */
@@ -23,9 +27,10 @@ export type EligibilityTable = 'facts' | 'takes' | 'timeline_entries' | 'pages';
 
 const tierListSql = (tiers: readonly TrustTier[]) => tiers.map(t => `'${t}'`).join(',');
 
-/** `alias.trust_tier` admitted by a floor; 'TRUE' without one. */
+/** `alias.trust_tier` admitted by a floor; 'TRUE' without one. A floor that names no tier throws `TrustFloorError`. */
 export function trustFloorSql(alias: string, floor: TrustTier | undefined): string {
   if (!floor) return 'TRUE';
+  if (!isTrustTier(floor)) throw new TrustFloorError(floor);
   const tiers = tiersAtOrAbove(floor);
   return tiers.length === 6 ? 'TRUE' : `${alias}.trust_tier IN (${tierListSql(tiers)})`;
 }
@@ -38,24 +43,80 @@ const quarantined = (pageAlias: string) => `(COALESCE(${pageAlias}.frontmatter, 
  * source_markdown_slug); takes and timeline entries through page_id. A fact
  * with no source page is never hidden by this rule.
  */
+/**
+ * Read-time guard for facts covered by the withdrawal ledger (`fact_withdrawals`):
+ * hides any row matching the canonical withdrawal rule (current and v1
+ * fingerprints, scope-page and unbacked-name arms, member-page isolation) even
+ * if the row was stored active before forward-only insert guards shipped.
+ */
+export const WITHDRAWALS_READABLE_SQL = tableReadableUnderRlsSql('fact_withdrawals', 'elig_fw');
+
+const ANY_WITHDRAWAL_SQL = 'EXISTS (SELECT 1 FROM fact_withdrawals elig_fw_any LIMIT 1)';
+const ANY_DELETED_PAGE_SQL = 'EXISTS (SELECT 1 FROM pages elig_dany WHERE elig_dany.deleted_at IS NOT NULL LIMIT 1)';
+const ANY_QUARANTINED_PAGE_SQL = `EXISTS (SELECT 1 FROM pages elig_qany WHERE elig_qany.deleted_at IS NULL AND (elig_qany.frontmatter ? '${QUARANTINE_KEY}') LIMIT 1)`;
+const ANY_REDERIVE_SQL = 'EXISTS (SELECT 1 FROM needs_rederive elig_nr_any LIMIT 1)';
+
+function factWithdrawnArmSql(alias: string): string {
+  const split = withdrawalCoversRowSplitSql('elig_fw', alias);
+  return `SELECT 1 FROM (SELECT gbrain_fact_fingerprint(${alias}.fact) AS fp, gbrain_fact_fingerprint_v1(${alias}.fact) AS fp_v1 OFFSET 0) elig_fp WHERE EXISTS (SELECT 1 FROM fact_withdrawals elig_fw WHERE elig_fw.source_id = ${alias}.source_id AND elig_fw.visibility = ${alias}.visibility AND elig_fw.fact_hash IN (elig_fp.fp, elig_fp.fp_v1) AND (${split.keyed} OR (${split.rowUnbacked} AND ${split.subjectReachesUnbacked})))`;
+}
+
+function factWithdrawnClauseSql(alias: string): string {
+  return `(NOT ${ANY_WITHDRAWAL_SQL} OR ${alias}.expired_at IS NOT NULL OR NOT EXISTS (${factWithdrawnArmSql(alias)}))`;
+}
+
+export function withdrawnFactHiddenSql(alias: string): string {
+  return `(${WITHDRAWALS_READABLE_SQL} AND ${factWithdrawnClauseSql(alias)})`;
+}
+
+function factQuarantineExtraArmsSql(alias: string): string[] {
+  const prov = factProvenanceSlugSql(alias);
+  const cond = `elig_qx.deleted_at IS NULL AND (elig_qx.frontmatter ? '${QUARANTINE_KEY}')`;
+  return [
+    `SELECT 1 FROM pages elig_qx WHERE elig_qx.source_id = ${alias}.source_id AND elig_qx.slug = ${prov} AND ${cond}`,
+    `SELECT 1 ${factDerivationInputPageJoinSql(alias, 'elig_qdi', 'elig_qx')} AND ${factDerivationInputPagesExistSql('elig_qdi_any')} AND ${cond}`,
+    ...factRenamedOriginPageArmsSql(alias, 'elig_qx', cond, 'elig_qrn', undefined, false),
+  ];
+}
+
+function factQuarantineClauseSql(alias: string): string {
+  const direct = `(${alias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = ${alias}.source_id AND elig_qp.slug = ${alias}.source_markdown_slug AND elig_qp.deleted_at IS NULL AND (elig_qp.frontmatter ? '${QUARANTINE_KEY}')))`;
+  return `(${direct} AND (NOT ${ANY_QUARANTINED_PAGE_SQL} OR NOT EXISTS (${factQuarantineExtraArmsSql(alias).join(' UNION ALL ')})))`;
+}
+
 export function quarantinedProjectionHiddenSql(table: Exclude<EligibilityTable, 'pages'>, alias: string): string {
   if (table === 'facts') {
-    return `NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = ${alias}.source_id AND elig_qp.slug = ${alias}.source_markdown_slug
-      AND elig_qp.deleted_at IS NULL AND ${quarantined('elig_qp')})`;
+    return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND ${factQuarantineClauseSql(alias)})`;
   }
   return `NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.id = ${alias}.page_id AND ${quarantined('elig_qp')})`;
 }
 
+function factDeletedArmsSql(alias: string): string[] {
+  const prov = factProvenanceSlugSql(alias);
+  const cond = 'elig_dp.deleted_at IS NOT NULL', unowned = `NOT ${ownerHeldSql(alias)}`;
+  return [
+    `SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id AND elig_dp.slug IN (${alias}.source_markdown_slug, ${alias}.entity_slug, CASE WHEN ${unowned} THEN ${prov} END) AND ${cond}`,
+    `SELECT 1 ${factDerivationInputPageJoinSql(alias, 'elig_ddi', 'elig_dp')} AND ${unowned} AND ${factDerivationInputPagesExistSql('elig_ddi_any')} AND ${cond}`,
+    ...factRenamedOriginPageArmsSql(alias, 'elig_dp', cond, 'elig_drn', unowned, false),
+  ];
+}
+
+function factDeletedClauseSql(alias: string): string {
+  return `(NOT ${ANY_DELETED_PAGE_SQL} OR NOT EXISTS (${factDeletedArmsSql(alias).join(' UNION ALL ')}))`;
+}
+
 /**
- * A deleted page takes its projections with it: a fact held on or about a soft-deleted page (its provenance page
- * `source_markdown_slug` or its entity page `entity_slug`, in the fact's own source), and a take or timeline entry of
- * a soft-deleted page, is hidden from every reader until the page is restored. Nothing is changed, so a restore brings
- * every row back as it was.
+ * A deleted page takes its projections with it: a fact held on, extracted from,
+ * or about a soft-deleted page (`source_markdown_slug`, provenance origin slug,
+ * recorded page derivation input, or `entity_slug`, in the fact's own source),
+ * and a take or timeline entry of a soft-deleted page, is hidden from every
+ * reader until the page is restored. Nothing is changed, so a restore brings
+ * every row back as it was. A fact a person confirmed is theirs (#13276): only
+ * the page it is held on or about hides it, not one it was read from.
  */
 export function deletedPageProjectionHiddenSql(table: Exclude<EligibilityTable, 'pages'>, alias: string): string {
   if (table === 'facts') {
-    return `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id
-      AND elig_dp.slug = ANY(ARRAY[${alias}.source_markdown_slug, ${alias}.entity_slug]) AND elig_dp.deleted_at IS NOT NULL)`;
+    return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND ${factDeletedClauseSql(alias)})`;
   }
   return `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.id = ${alias}.page_id AND elig_dp.deleted_at IS NOT NULL)`;
 }
@@ -74,13 +135,85 @@ export function activationSuppressedSql(table: EligibilityTable, alias: string):
 }
 
 /**
- * A row a purge hid because one of its derivation inputs was purged
- * (`needs_rederive`, written by facts/derivation-inputs.ts) never surfaces,
- * even on reads that include expired or inactive rows, until a deriver
- * regenerates it.
+ * Fail-closed RLS guard for `needs_rederive`: when row-level security is active
+ * for the current role on `needs_rederive` (a non-owner NOBYPASSRLS role, or an
+ * owner under FORCE ROW LEVEL SECURITY) and no permissive SELECT policy covers
+ * that role, Postgres would otherwise read 0 rows from `needs_rederive` and
+ * fail open on `NOT EXISTS`. Require either RLS inactive or a permissive
+ * SELECT/ALL policy visible to the current role (matching v322's catalog check,
+ * with no SECURITY DEFINER helper).
  */
+export const REDERIVE_READABLE_SQL = `(NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE'))))`;
+
+/**
+ * A row marked in `needs_rederive` (written by facts/derivation-inputs.ts on
+ * purge or trust/propagation.ts on cross-source tier lowering) never surfaces
+ * on read surfaces, even on reads that include expired or inactive rows.
+ * Marks fail closed until an explicit rebuild or re-derivation removes or
+ * replaces the row; ordinary `put_page` edits do not clear them.
+ */
+function factRederiveArmsSql(alias: string): string[] {
+  const prov = factProvenanceSlugSql(alias);
+  const anyNrPage = `EXISTS (SELECT 1 FROM needs_rederive elig_nrp_any WHERE elig_nrp_any.derived_table = 'pages')`;
+  return [
+    `SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'facts' AND elig_nr.derived_id = ${alias}.id::text`,
+    `SELECT 1 FROM pages elig_nrp JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrp.id::text AND elig_nrp.id = ${rederiveRowIdSql('elig_nr')} WHERE ${anyNrPage} AND elig_nrp.source_id = ${alias}.source_id AND elig_nrp.slug IN (${alias}.source_markdown_slug, ${alias}.entity_slug, ${prov})`,
+    `SELECT 1 FROM derivation_inputs elig_nrdi LEFT JOIN pages elig_nrp ON ${factDerivationInputPageMatchSql('elig_nrdi', 'elig_nrp')} JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = COALESCE(elig_nrp.id::text, elig_nrdi.input_id) WHERE ${anyNrPage} AND ${factDerivationInputPagesExistSql('elig_nrdi_any')} AND elig_nrdi.derived_table = 'facts' AND elig_nrdi.derived_id = ${alias}.id::text AND elig_nrdi.input_table = 'pages'`,
+    `SELECT 1 FROM slug_aliases elig_nra JOIN pages elig_nrp ON elig_nrp.source_id = elig_nra.source_id AND elig_nrp.slug = elig_nra.canonical_slug JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrp.id::text AND elig_nrp.id = ${rederiveRowIdSql('elig_nr')} WHERE ${anyNrPage} AND EXISTS (SELECT 1 FROM slug_aliases elig_nra_any LIMIT 1) AND elig_nra.source_id = ${alias}.source_id AND elig_nra.alias_slug = ${prov}`,
+    `SELECT 1 FROM slug_rename_history elig_nrh JOIN pages elig_nrp ON elig_nrp.source_id = elig_nrh.source_id AND elig_nrp.slug = elig_nrh.new_slug JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrp.id::text AND elig_nrp.id = ${rederiveRowIdSql('elig_nr')} WHERE ${anyNrPage} AND EXISTS (SELECT 1 FROM slug_rename_history elig_nrh_any LIMIT 1) AND elig_nrh.source_id = ${alias}.source_id AND elig_nrh.old_slug = ${prov}`,
+  ];
+}
+
+function factRederiveClauseSql(alias: string): string {
+  return `(NOT ${ANY_REDERIVE_SQL} OR NOT EXISTS (${factRederiveArmsSql(alias).join(' UNION ALL ')}))`;
+}
+
 export function rederiveHiddenSql(table: EligibilityTable, alias: string): string {
-  return `NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = '${table}' AND elig_nr.derived_id = ${alias}.id::text)`;
+  const unmarked = (relation: EligibilityTable, id: string) =>
+    `NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = '${relation}' AND elig_nr.derived_id = ${id}::text)`;
+  const direct = unmarked(table, `${alias}.id`);
+  if (table === 'pages') return `(${REDERIVE_READABLE_SQL} AND ${direct})`;
+  if (table === 'facts') {
+    return `(${PAGES_READABLE_SQL} AND ${FACT_REDERIVE_TABLES_READABLE_SQL} AND ${factRederiveClauseSql(alias)})`;
+  }
+  const ownPage = unmarked('pages', `${alias}.page_id`);
+  return table === 'takes' ? `(${REDERIVE_READABLE_SQL} AND ${direct} AND ${ownPage})`
+    : `(${REDERIVE_READABLE_SQL} AND ${direct} AND ${ownPage} AND (${alias}.event_page_id IS NULL OR ${unmarked('pages', `${alias}.event_page_id`)}))`;
+}
+
+/**
+ * True when page `alias` owns any take row marked in `needs_rederive` (or when
+ * `needs_rederive` is hidden from the current role by RLS with no policy).
+ * Salience reads treat `pages.emotional_weight` as 0 (and `salience_touched_at`
+ * as unset) while any take on the page is marked so neither a stale cached
+ * weight nor an in-flight `recompute_emotional_weight` write can leak a purged
+ * take's signal.
+ */
+export function pageHasMarkedTakeSql(alias: string): string {
+  return `(NOT ${REDERIVE_READABLE_SQL} OR EXISTS (SELECT 1 FROM takes elig_mt JOIN needs_rederive elig_mtnr ON elig_mtnr.derived_table = 'takes' AND elig_mtnr.derived_id = elig_mt.id::text WHERE elig_mt.page_id = ${alias}.id))`;
+}
+
+/**
+ * True when a live page returned by a raw snapshot read (`engine.getPage`) is hidden by
+ * `needs_rederive`. Uses `livePageIdsAt` for live reads and falls back to `pageAwaitsRederive`
+ * when `includeDeleted` is set or `livePageIdsAt` is unavailable on a mock engine.
+ */
+export async function isPageHiddenByRederive(
+  engine: {
+    livePageIdsAt?: (refs: Array<{ slug: string; source_id: string }>) => Promise<number[]>;
+    pageAwaitsRederive?: (pageId: number) => Promise<boolean>;
+  },
+  page: { id: number; slug: string; source_id?: string | null },
+  opts?: { includeDeleted?: boolean },
+): Promise<boolean> {
+  if (!opts?.includeDeleted && typeof engine.livePageIdsAt === 'function') {
+    const live = await engine.livePageIdsAt([{ slug: page.slug, source_id: page.source_id ?? 'default' }]);
+    return !live.includes(page.id);
+  }
+  if (typeof engine.pageAwaitsRederive === 'function') {
+    return engine.pageAwaitsRederive(page.id);
+  }
+  return false;
 }
 
 /**
@@ -89,8 +222,29 @@ export function rederiveHiddenSql(table: EligibilityTable, alias: string): strin
  * Gate holds never reach these tables (write_gate_holds) and purged rows are
  * deleted, so neither needs a clause here.
  */
-export function projectionEligibleSql(table: Exclude<EligibilityTable, 'pages'>, alias: string, policy: ReadEligibility | undefined): string {
-  const clauses = [deletedPageProjectionHiddenSql(table, alias), quarantinedProjectionHiddenSql(table, alias), rederiveHiddenSql(table, alias)];
+export function projectionEligibleSql(
+  table: Exclude<EligibilityTable, 'pages'>,
+  alias: string,
+  policy: ReadEligibility | undefined,
+  opts?: { includeWithdrawn?: boolean; requireWithdrawalsReadable?: boolean; allowSoftDeleted?: boolean },
+): string {
+  const includeWithdrawn = opts?.includeWithdrawn === true;
+  const allowSoftDeleted = opts?.allowSoftDeleted === true;
+  const checkWithdrawalsReadable = !includeWithdrawn || opts?.requireWithdrawalsReadable === true;
+  const factAuxReadable = checkWithdrawalsReadable ? FACT_PROJECTION_TABLES_READABLE_SQL : FACT_REDERIVE_TABLES_READABLE_SQL;
+  const clauses = table === 'facts'
+    ? [
+      `(${PAGES_READABLE_SQL} AND ${factAuxReadable})`,
+      ...(allowSoftDeleted ? [] : [factDeletedClauseSql(alias)]),
+      factQuarantineClauseSql(alias),
+      factRederiveClauseSql(alias),
+      ...(includeWithdrawn ? [] : [factWithdrawnClauseSql(alias)]),
+    ]
+    : [
+      deletedPageProjectionHiddenSql(table, alias),
+      quarantinedProjectionHiddenSql(table, alias),
+      rederiveHiddenSql(table, alias),
+    ];
   if (policy?.floor) clauses.push(trustFloorSql(alias, policy.floor));
   if (policy?.suppressFlagged) clauses.push(`NOT ${activationSuppressedSql(table, alias)}`);
   return clauses.join(' AND ');

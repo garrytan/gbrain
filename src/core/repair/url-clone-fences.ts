@@ -40,6 +40,7 @@ import { gbrainPath } from '../config.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { createFrontmatterBackup, makeFrontmatterBackupRunId } from '../brain-writer.ts';
 import { parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { extractFactsFromFenceText } from '../facts/extract-from-fence.ts';
 import { importFromContent } from '../import-file.ts';
 import { screenImportContent, type ContentRefusal } from '../import-screen.ts';
@@ -50,7 +51,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet, type ApprovedSetKey } from '../persistence/preview-approval.ts';
 import { resolveSlugForPath } from '../sync.ts';
-import { isOwnedClone, trackedChanges, urlCloneReadOnly, urlCloneRepairPreviewArgv } from '../url-clone.ts';
+import { isUrlCloneRecord, trackedChanges, urlCloneReadOnly, urlCloneRepairPreviewArgv } from '../url-clone.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan } from './core.ts';
 
 const DOCS = 'docs/guides/repair.md#url-clone-fences';
@@ -85,7 +86,7 @@ export function proveFenceRowsOnly(head: string | null, work: string | null): Pr
   if (head === null) return { ok: false, class: 'not_in_head', reason: 'HEAD has no such file' };
   const before = parseFactsFence(head);
   const after = parseFactsFence(work);
-  if (before.warnings.length || after.warnings.length) return { ok: false, class: 'unparsed_fence', reason: 'a facts fence does not parse cleanly' };
+  if (fenceRewriteWarnings(before).length || fenceRewriteWarnings(after).length) return { ok: false, class: 'unparsed_fence', reason: 'a facts fence does not parse cleanly' };
   const prefix = before.facts.length < after.facts.length && before.facts.every((row, i) => JSON.stringify(row) === JSON.stringify(after.facts[i]));
   if (!prefix || replaceOrInsertFactsFence(head, renderFactsTable(after.facts)) !== work) {
     return { ok: false, class: 'non_fence_edit', reason: 'the file differs from HEAD by more than appended fence rows' };
@@ -126,7 +127,7 @@ async function survey(engine: BrainEngine, sourceIds: string[]): Promise<{ files
     'SELECT id, incarnation::text AS incarnation, local_path, config FROM sources WHERE id = ANY($1::text[]) ORDER BY id', [sourceIds]);
   for (const source of sources) {
     const root = canonicalRoot(source.local_path);
-    if (!root || !isOwnedClone(source)) continue;
+    if (!root || !isUrlCloneRecord(source)) continue;
     let paths: string[];
     let staged: Set<string>;
     try {
@@ -166,9 +167,7 @@ async function keepRowsDatabaseOnly(engine: BrainEngine, file: ClonedFile, added
     let moved = 0;
     let inserted = 0;
     for (const row of added) {
-      const updated = await tx.executeRaw<{ id: number }>(
-        'UPDATE facts SET row_num = NULL, source_markdown_slug = NULL WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num = $3 RETURNING id',
-        [file.source_id, file.slug, row.rowNum]);
+      const updated = await tx.detachFenceRowFacts(file.source_id, file.slug, row.rowNum);
       moved += updated.length;
       if (updated.length) continue;
       const kept = await tx.executeRaw<{ id: number }>(

@@ -7,6 +7,8 @@
  * long line still pages.
  */
 import { createHash } from 'node:crypto';
+import { stepCodeFence } from '../fence-scan.ts';
+import { isCalendarDay } from '../since.ts';
 
 /**
  * Default window size: about 10k tokens of English (four bytes a token), which
@@ -218,9 +220,25 @@ export interface PageOutline {
   next_from_index?: number;
 }
 
-export const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/;
+/** ATX heading: level, text. Closing hashes count only after a space or tab, so `## C#` is "C#" and `## C ##` is "C" (#13234). */
+export const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]*(?<=[ \t])#+)?[ \t]*$/;
 export const FENCE = /^ {0,3}(```|~~~)/;
-export const DATE = /\b((?:19|20)\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/g;
+const DATE = /\b((?:19|20)\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/g;
+
+export class DateRange {
+  min?: string;
+  max?: string;
+  add(min: string, max = min): void {
+    if (!this.min || min < this.min) this.min = min;
+    if (!this.max || max > this.max) this.max = max;
+  }
+  scan(text: string): void {
+    for (const [day] of text.matchAll(DATE)) {
+      if (isCalendarDay(day)) this.add(day);
+    }
+  }
+  fields(): { date_min?: string; date_max?: string } { return this.min ? { date_min: this.min, date_max: this.max } : {}; }
+}
 
 /** `text` cut to `max` UTF-16 units on a code point, with an ellipsis when cut. */
 export function clip(text: string, max: number): string {
@@ -241,7 +259,7 @@ export function clip(text: string, max: number): string {
  */
 export function pageOutline(buf: Buffer, from = 0, limit = DEFAULT_OUTLINE_LIMIT): PageOutline {
   const headings: Array<{ start: number; n: number; level: number; text: string }> = [];
-  let inFence = false;
+  let codeFence: string | null = null;
   let at = 0;
   let n = 1;
   while (at < buf.length) {
@@ -252,9 +270,11 @@ export function pageOutline(buf: Buffer, from = 0, limit = DEFAULT_OUTLINE_LIMIT
     while (k < end && k - at < 3 && buf[k] === 0x20) k++;
     const lead = buf[k];
     if (lead === 0x23 || lead === 0x60 || lead === 0x7e) {
-      const text = buf.subarray(at, nl === -1 ? end : nl).toString('utf8');
-      if (FENCE.test(text)) inFence = !inFence;
-      else if (!inFence) {
+      const rawText = buf.subarray(at, nl === -1 ? end : nl).toString('utf8');
+      const text = rawText.endsWith('\r') ? rawText.slice(0, -1) : rawText;
+      const step = stepCodeFence(text, codeFence);
+      codeFence = step.open;
+      if (!step.isFenceLine && codeFence === null) {
         const h = HEADING.exec(text);
         if (h) headings.push({ start: at, n, level: h[1].length, text: clip(h[2], HEADING_MAX_CHARS) });
       }
@@ -295,19 +315,15 @@ export function pageOutline(buf: Buffer, from = 0, limit = DEFAULT_OUTLINE_LIMIT
     const lineStart = lineAt(bound.start);
     if (i < from) continue;
     const text = buf.subarray(bound.start, bound.end).toString('utf8');
-    let min: string | undefined;
-    let max: string | undefined;
-    for (const m of text.matchAll(DATE)) {
-      if (!min || m[0] < min) min = m[0];
-      if (!max || m[0] > max) max = m[0];
-    }
+    const range = new DateRange();
+    range.scan(text);
     let lineEnd = lineStart;
     for (let j = text.indexOf('\n'); j !== -1 && j < text.length - 1; j = text.indexOf('\n', j + 1)) lineEnd++;
     entries.push({
       ...(kind === 'headings' ? { heading: bound.heading ?? null, ...(bound.level ? { level: bound.level } : {}) } : {}),
       ...(kind === 'blocks' ? { first_line: clip(firstLine(text), FIRST_LINE_MAX_CHARS) } : {}),
       line_start: lineStart, line_end: Math.min(lineEnd, lines), byte_start: bound.start, byte_end: bound.end,
-      ...(min ? { date_min: min, date_max: max } : {}),
+      ...range.fields(),
     });
   }
   return { kind, entries, total_entries: total, from_index: from, ...(from + entries.length < total ? { next_from_index: from + entries.length } : {}) };

@@ -56,6 +56,7 @@ function singlePageAdapter(kind: SinglePageKind): GenerationAdapter<SinglePageCo
     kind,
     retiredBy: 'generation-restore',
     modelProduced: false,
+    replacesOnly: true,
     lockKeys: key => [{ sourceId: key.sourceId, slug: slugOf(key) }],
     async readInput(engine, key) {
       const snapshot = await engine.readPageSnapshot(slugOf(key), { sourceId: key.sourceId, includeDeleted: true });

@@ -197,13 +197,13 @@ describe('e2e file ownership', () => {
 describe('tier1-graduation job (GBRA-135 L2)', () => {
   const GRADUATION = [...E2E_EXCLUSIONS].filter(f => f.startsWith('test/e2e/graduation-'));
 
-  test('runs every excluded graduation file once, in two weighted shards, on direct Postgres and PgBouncer', () => {
+  test('runs every excluded graduation file once, in three weighted shards, on direct Postgres and PgBouncer', () => {
     const job = jobBlock('tier1-graduation');
     expect(GRADUATION).toHaveLength(15);
     const run = job.split('\n').find(l => l.includes('run: bash scripts/run-e2e.sh '))!;
     expect(run.trim().replace('run: bash scripts/run-e2e.sh ', '').split(' ').sort()).toEqual([...GRADUATION].sort());
-    expect(job).toContain('shard: [1, 2]');
-    expect(job).toContain('SHARD: ${{ matrix.shard }}/2');
+    expect(job).toContain('shard: [1, 2, 3]');
+    expect(job).toContain('SHARD: ${{ matrix.shard }}/3');
     expect(job).toContain('GBRAIN_PGBOUNCER_URL: postgresql://postgres:postgres@localhost:55433/gbrain_test?prepare=false');
     expect(job).toContain('GBRAIN_TEST_RECEIPT_LANE: tier1');
     expect(job).toContain('name: receipts-tier1-graduation-${{ matrix.shard }}');

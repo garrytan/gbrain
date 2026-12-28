@@ -480,6 +480,8 @@ export const DERIVE_PHASE_DB_ONLY_DEFAULTS: readonly string[] = [
   // The drift phase's nightly report (cycle/drift.ts) publishes without a
   // file; only that slug shape, so the rest of a user's reports/ keeps its files.
   'reports/drift-',
+  // Saved think answers (think/index.ts persistSynthesis) publish without a file.
+  'synthesis/',
 ];
 
 /**
@@ -500,6 +502,16 @@ export const DERIVE_PHASE_DB_ONLY_DEFAULTS: readonly string[] = [
  */
 export function effectiveDbOnlyDirs(declared: string[]): string[] {
   return [...new Set([...declared.map((d) => d.toLowerCase()), ...DERIVE_PHASE_DB_ONLY_DEFAULTS])];
+}
+
+export type RecordedFile = { source_path?: string | null; source_uri?: string | null; withheld_source_path?: string | null };
+
+/** Whether a page has a canonical file: one it records, or the one its private transition removed (`withheld_source_path`). */
+export const keepsCanonicalFile = (page: RecordedFile) => Boolean(page.source_path || page.withheld_source_path);
+
+/** A derive-phase page (DERIVE_PHASE_DB_ONLY_DEFAULTS) that never recorded a canonical file; a file withheld while private counts as recorded. */
+export function isNeverFiledDerivedPage(slug: string, page: RecordedFile): boolean {
+  return !keepsCanonicalFile(page) && !page.source_uri && DERIVE_PHASE_DB_ONLY_DEFAULTS.some(prefix => slug.startsWith(prefix));
 }
 
 /**

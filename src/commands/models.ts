@@ -30,6 +30,7 @@
  * provider billing minimums.
  */
 
+import { splitProviderModelId } from '../core/model-id.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { gbrainPath } from '../core/config.ts';
 import {
@@ -46,6 +47,7 @@ import { resolveExtractAtomsModelWithSource } from '../core/cycle/extract-atoms.
 import { resolveFenceRepairModelWithSource } from '../core/fence-repair/model.ts';
 import { resolveContentRepairModelWithSource } from '../core/content-repair/llm.ts';
 import { resolveFactsExtractionModel } from '../core/facts/extract.ts';
+import { resolveQuestionModelWithSource } from '../core/questions/model.ts';
 import {
   NIGHTLY_PROBE_EXTRACTOR_ROUTE,
   NIGHTLY_PROBE_READER_ROUTE,
@@ -58,6 +60,7 @@ import { newerAnthropicModel } from '../core/ai/anthropic-model-ids.ts';
 import type { AIGatewayConfig } from '../core/ai/types.ts';
 
 const TIERS: ModelTier[] = ['utility', 'reasoning', 'deep', 'subagent'];
+const STANDING_QUESTIONS_MODEL_KEY = 'models.standing_questions';
 
 interface PerTaskModelRoute {
   key: string;
@@ -103,7 +106,21 @@ const PER_TASK_KEYS: PerTaskModelRoute[] = [
     narrowResolver: resolveExtractAtomsModelWithSource,
   },
   { key: 'models.drift',                    tier: 'reasoning', description: 'Drift LLM judge (v0.29 scaffold)' },
-  { key: 'models.standing_questions',       tier: 'deep',      description: 'Pinned-question answers (standing_questions phase, questions_pin/refresh)' },
+  {
+    key: STANDING_QUESTIONS_MODEL_KEY,
+    tier: 'deep',
+    description: 'Pinned-question answers (standing_questions phase, questions_pin/refresh); unset: particle:particle-1 for full refreshes when PARTICLE_API_KEY is set, else deep tier (incremental stays on deep tier)',
+    deprecatedConfigKey: 'models.auto_think',
+    narrowResolver: async engine => {
+      const r = await resolveQuestionModelWithSource(engine, { model: null }, { mode: 'full' });
+      if (r.source === 'measured_default') return { model: r.model, source: 'measured', label: 'measured default (full)' };
+      return {
+        model: r.model,
+        source: r.source === 'config_key' || r.source === 'deprecated_key' ? 'config' : r.source === 'tier_config' ? 'tier_config' : 'tier_default',
+        label: sourceLabel(r.source, { configKey: STANDING_QUESTIONS_MODEL_KEY, deprecatedConfigKey: 'models.auto_think', tier: 'deep' }, 'tier.deep'),
+      };
+    },
+  },
   { key: 'models.think',                    tier: 'deep',      description: '`gbrain think` synthesis op' },
   {
     key: 'models.fence_repair',
@@ -219,7 +236,7 @@ function newerAvailable(resolved: string, configKey: string): NewerAvailable | u
   return { family: newer.family, model: newer.id, command: `gbrain config set ${configKey} ${model}` };
 }
 
-async function buildReport(engine: BrainEngine): Promise<ModelsReport> {
+export async function buildModelsReport(engine: BrainEngine): Promise<ModelsReport> {
   const globalDefault = await engine.getConfig('models.default');
 
   const tiers = {} as Record<ModelTier, ModelEntry>;
@@ -801,8 +818,7 @@ export function parseSkipProviders(args: readonly string[]): string[] {
 
 function shouldSkipProvider(modelStr: string, skip: string[]): boolean {
   if (skip.length === 0) return false;
-  const colon = modelStr.indexOf(':');
-  const provider = colon === -1 ? '' : modelStr.slice(0, colon).toLowerCase();
+  const provider = splitProviderModelId(modelStr).provider?.toLowerCase() ?? '';
   return skip.includes(provider);
 }
 
@@ -846,7 +862,7 @@ Tiers: utility (haiku-class) | reasoning (sonnet) | deep (opus) | subagent (Anth
   }
 
   if (sub === 'read') {
-    const report = await buildReport(engine);
+    const report = await buildModelsReport(engine);
     if (json) {
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else {

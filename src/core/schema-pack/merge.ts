@@ -43,13 +43,17 @@ import type { SchemaPackManifest, PackPageType, PackLinkType } from './manifest-
 export interface BorrowedTypes {
   page_types: PackPageType[];
   link_types: PackLinkType[];
+  /** Optional per-borrow_from-entry layers so earlier borrowed packs beat later ones per verb. */
+  link_type_layers?: PackLinkType[][];
 }
 
 /**
  * Merge keyed records child-wins: walk layers highest-precedence-first and
  * keep the FIRST occurrence of each key. Used for the order-insensitive
- * fields (link_types, frontmatter_links, enrichable_types, filing_rules) —
- * these are keyed lookups, so array order carries no behavior.
+ * fields (frontmatter_links, enrichable_types, filing_rules) — these are
+ * keyed lookups, so array order carries no behavior. `link_types` uses
+ * `mergeByKeyPerLayer` below so one verb keeps all of its rules in the
+ * winning layer.
  */
 export function mergeByKey<T>(
   layersHighToLow: ReadonlyArray<ReadonlyArray<T>>,
@@ -64,6 +68,32 @@ export function mergeByKey<T>(
       seen.add(k);
       out.push(item);
     }
+  }
+  return out;
+}
+
+/**
+ * Merge records child-wins PER LAYER: the highest layer that declares a key
+ * claims it and keeps EVERY record it declares under that key, in order;
+ * lower layers' records under a claimed key are dropped. Used for link_types,
+ * where one verb legitimately carries several inference rules (one per
+ * page_type/target_type pair) and inferLinkTypeFromPack scans them all.
+ */
+export function mergeByKeyPerLayer<T>(
+  layersHighToLow: ReadonlyArray<ReadonlyArray<T>>,
+  keyFn: (item: T) => string,
+): T[] {
+  const claimed = new Set<string>();
+  const out: T[] = [];
+  for (const layer of layersHighToLow) {
+    const declaredHere = new Set<string>();
+    for (const item of layer) {
+      const k = keyFn(item);
+      if (claimed.has(k)) continue;
+      declaredHere.add(k);
+      out.push(item);
+    }
+    for (const k of declaredHere) claimed.add(k);
   }
   return out;
 }
@@ -173,7 +203,10 @@ export function mergeInheritedManifest(
     // borrow_from) exactly as the child declared them.
     ...child,
     page_types: mergePageTypes(ancestorsBaseFirst, borrowed.page_types, child),
-    link_types: mergeByKey([child.link_types, borrowed.link_types, ...ancLink], lt => lt.name),
+    link_types: mergeByKeyPerLayer(
+      [child.link_types, ...(borrowed.link_type_layers ?? [borrowed.link_types]), ...ancLink],
+      lt => lt.name,
+    ),
     frontmatter_links: mergeByKey(
       [child.frontmatter_links, ...ancFront],
       // NUL delimiter, not a space: page_type/link_type are unconstrained

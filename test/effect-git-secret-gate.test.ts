@@ -518,11 +518,15 @@ describe('#8896 the Git effect commit is made by plumbing', () => {
     expect(git(root, 'rev-parse', 'HEAD').trim()).toBe(before);
   }, 60_000);
 
-  /** A git that logs each `maintenance` call's arguments and, with `refuseDetach`, rejects --detach the way git before 2.47 does. */
+  /**
+   * A git that logs each `maintenance` call's arguments. With `refuseDetach` it rejects --detach the way git before 2.47
+   * does; without it, it accepts --detach itself (as git 2.47+ does), so the test does not depend on the host's git version.
+   */
   function maintenanceGit(home: string, refuseDetach: boolean): { PATH: string; calls: () => string[] } {
     const path = process.env.PATH ?? '', bin = join(home, 'maint-bin'), log = join(home, 'maintenance.log');
     mkdirSync(bin);
-    const refuse = refuseDetach ? `; case " $* " in *" --detach "*) echo 'error: unknown option detach' >&2; exit 129;; esac` : '';
+    const detach = refuseDetach ? `echo 'error: unknown option detach' >&2; exit 129` : 'exit 0';
+    const refuse = `; case " $* " in *" --detach "*) ${detach};; esac`;
     writeFileSync(join(bin, 'git'), ['#!/bin/sh',
       `case " $* " in *" maintenance "*) echo "$*" >> '${log}'${refuse};; esac`,
       `PATH='${path}' exec '${Bun.which('git')!}' "$@"`, ''].join('\n'), { mode: 0o755 });

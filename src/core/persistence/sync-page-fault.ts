@@ -44,7 +44,7 @@ import { KEEP_DISK_ABANDONED_PREFIX } from './verb-errors.ts';
 
 export { HOLD_ATTEMPTS_NEEDS_HUMAN } from './sync-fault-class.ts';
 
-type HoldEntry = Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'action' | 'driftHistoryUnread'>;
+type HoldEntry = Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'undoneFrom' | 'action' | 'driftHistoryUnread'>;
 
 /**
  * The working-tree bytes of `path` when they are exactly what HEAD commits for it (their blob id equals
@@ -115,7 +115,7 @@ export function dependentHold(entry: HoldEntry, slug: string, pageId: number | n
     message: `${entry.path} changes page ${slug}, which ${predecessor.path} changes earlier in the same sync, and ${predecessor.path} is held (${predecessor.code}); this file waits on it and the next sync after that hold clears imports it.`,
     upstream_version: typeof intent.content === 'string' ? sha256(intent.content) : null,
     meta: { recovery_version: RECOVERY_VERSION, ...(typeof intent.blobOid === 'string' ? { blob_oid: intent.blobOid } : {}), ...(entry.working ? { working: true } : {}),
-      ...(rename ? { rename_from: rename } : {}), ...(entry.action === 'delete' ? { deleted: true as const } : {}), blocked_on: predecessor.path } };
+      ...(rename ? { rename_from: rename } : {}), ...(entry.undoneFrom ? { undone_from: entry.undoneFrom } : {}), ...(entry.action === 'delete' ? { deleted: true as const } : {}), blocked_on: predecessor.path } };
 }
 
 /**
@@ -134,7 +134,7 @@ function base(entry: HoldEntry, slug: string, pageId: number | null, code: 'conc
   const rename: SyncRename | undefined = entry.renameFrom ?? entry.renameHeld;
   return { path: entry.path, source_path: entry.sourcePath, slug, page_id: pageId, code, message, upstream_version: content === null ? null : sha256(content),
     meta: { recovery_version: RECOVERY_VERSION, ...(blobOid ? { blob_oid: blobOid } : {}), ...(entry.working ? { working: true } : {}),
-      ...(rename ? { rename_from: rename } : {}), ...(entry.action === 'delete' ? { deleted: true as const } : {}), ...meta } };
+      ...(rename ? { rename_from: rename } : {}), ...(entry.undoneFrom ? { undone_from: entry.undoneFrom } : {}), ...(entry.action === 'delete' ? { deleted: true as const } : {}), ...meta } };
 }
 
 /**
@@ -225,6 +225,14 @@ export function fileChangedAfterAdmission(done: Pick<WriteRequest, 'state' | 'er
   return done.state !== 'committed' && done.error_code === 'source_changed'
     && (['The imported file changed after sync admission.', 'The canonical file changed after preparation.', 'The canonical file changed during preparation.'].includes(done.error_message ?? '')
       || (done.error_message ?? '').startsWith(KEEP_DISK_ABANDONED_PREFIX));
+}
+
+/** The message of a held deletion refused because HEAD moved past the commit its move check read (sync-prepare.ts). */
+export const HELD_DELETION_HEAD_MOVED = 'A commit landed after this held deletion was checked for a move.';
+
+/** A held deletion refused because a commit landed after its move check: the level moved, so a pass passes it over and checks it again. */
+export function heldDeletionHeadMoved(done: Pick<WriteRequest, 'state' | 'error_code' | 'error_message'>): boolean {
+  return done.state !== 'committed' && done.error_code === 'source_changed' && done.error_message === HELD_DELETION_HEAD_MOVED;
 }
 
 /** A `revision_conflict` receipt whose page really moved (its live revision differs from the frozen one); run-level conflicts stay blocking. */

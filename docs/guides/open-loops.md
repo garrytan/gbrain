@@ -131,7 +131,7 @@ calls nor crowds real correspondence out of the sweep:
 
 | shape | eligible |
 |---|---|
-| `SPAM` / `TRASH` | no — whoever wrote them |
+| `SPAM` / `TRASH` / unsent `DRAFT` | no — unsent drafts, trash, and spam messages are excluded before rendering and loop detection |
 | a substantive message the account owner wrote (`SENT` label or a known owner address; a calendar RSVP or other noise does not count) | **yes, overriding every rule below** |
 | pure noise senders / pure calendar notices | no |
 | `CATEGORY_PROMOTIONS` / `CATEGORY_SOCIAL` / `CATEGORY_FORUMS` (one shared list, `gmail-categories.ts`, applied by both lanes) | no, unless the owner joined in |
@@ -185,6 +185,15 @@ kept for the next sweep. Fix the name (or delete the token) and the next
 sweep picks up where it left off; nothing was spent in between. An id-shaped
 token (`Label_12`, `CATEGORY_FORUMS`) still applies when the list cannot be
 read.
+
+**When a fact can't be saved.** A commitment is saved twice: as an open loop and
+as a fact on the person's page. If that page refuses the fact, for example
+because its `## Facts` table has a row gbrain can't read, the loop is still
+saved and the job's result says `facts_not_saved` with the page and the row
+(`gbrain jobs get <id>`). Repair the row, then save the fact with
+`gbrain remember`. If the fact was still being saved when the job ended, the
+result gives a request to check with `gbrain write-request <id>` instead. The job doesn't run again by itself, because that would pay
+for reading the mail a second time.
 
 **What it may spend.** Extraction runs under a daily cap,
 `loops.extraction_max_usd_per_day` (default $2.00, per UTC day, across every
@@ -255,7 +264,9 @@ gbrain waiting [--top N] [--json] [--stale-ok]
     after repeated import failures, the answer carries
     completeness: "partial" and names each held thread with its retry
     command (gbrain sources retry-held <id>); an empty partial answer says
-    coverage is partial instead of "You are clean".
+    coverage is partial instead of "You are clean". It is partial too while
+    saved mail of the last 30 days was not read for promises: `unread_mail`
+    lists `{source_id, threads}` per source.
 
 gbrain loops list|show <id>          inspect
 gbrain loops done <id> | drop <id>   close (a closed commitment retires its
@@ -268,6 +279,8 @@ gbrain loops unmute thread <id>      the loops it closed are re-checked on the
                                      next sync (--dry-run lists them)
 gbrain loops drop sender <email>     close every open reply-owed loop from one
                                      sender (--dry-run first; cannot be undone)
+gbrain loops hide <id>               keep a loop from other readers of this brain
+gbrain loops share <id>              undo hide
 ```
 
 **Say to your agent:** *"Who is waiting on me?"* / *"open loops"* — routes to
@@ -275,6 +288,12 @@ the google-loops skill, whose daily-operation runbook covers muting: your
 agent runs `gbrain loops mute sender <email>` to stop tracking a sender and
 `gbrain loops unmute sender <email>` to undo it (unmute has no trigger of its
 own; the agent reaches for the command directly).
+
+**Who else sees a loop.** Other people and agents with access to a source get its
+loops with `open_loops`, except loops from a page they can't open and loops you
+hid with `gbrain loops hide <id>`. A hidden loop stays hidden when gbrain reads its
+thread again, as long as gbrain recognizes it as the same loop. If the quoted
+sentence changes, it can come back as a new loop.
 
 `gbrain waiting` and `gbrain loops list` read across **every source in the
 brain** by default (loops live in google sources, not `default` — a
@@ -337,6 +356,22 @@ thread. Off, the default, Updates mail opens loops like any other mail, so a
 cold introduction Gmail files under Updates is never hidden. Withheld threads
 are recorded as `updates_without_reciprocity`.
 
+**Your other mailboxes.** Gmail knows the connected account and its send-as
+aliases as you. Mail you forward in from another address of yours (a work
+mailbox that forwards to this account, for example) would otherwise read as
+someone else writing to you and open a reply-owed loop. List those addresses
+with `gbrain config set loops.owner_addresses "me@example.net, Me <me@example.org>"`
+(key `loops.owner_addresses`, a comma, semicolon or newline list or a JSON
+array, default none; `config set` refuses anything that is not an address).
+From the next Gmail sync, mail from them opens no reply-owed loop, and a reply
+sent from one closes the thread's loop as `reply_detected`, the same as a reply
+from the account itself. Ingest tiers and which threads go to paid loop
+extraction do not change. Loops already open from those addresses are not
+closed for you: preview them with
+`gbrain loops drop sender <email> --source <id> --dry-run`.
+
+**Say to your agent:** *"me@example.net is also me; stop treating mail from it as waiting on me."*
+
 MCP: the `open_loops`, `loops_close`, `loops_mute`, `loops_unmute` ops.
 `loops_mute` returns the closed loop ids in `closed` (dry run: `would_close`)
 and an `undo_command`; `loops_unmute` returns `requeued`, `unverifiable`,
@@ -353,6 +388,16 @@ source's suppression is as much a targeted write as planting one). `open_loops` 
 `source_id` (an MCP client whose transport is bound to another source can
 point the read at the google source, grant-checked for remote callers) and
 `all_sources` (trusted local spans the brain; remote stays in-grant).
+
+**Mail that was not read.** A thread can be saved without a model reading it
+for promises: the sync stopped, the day's amount was used up, no key was set,
+or the job died. Each sweep records those threads, and until one is read
+`waiting` counts it in `unread_mail` instead of saying "You are clean". It only
+counts: nothing is queued or read again because of it. Your agent can read the
+saved mail itself (`gbrain list --type email --source-id <id>`) and tell you what
+you promised. Mail synced before this version counts only if a job for it was
+queued and did not finish. With `loops.extraction_enabled false` or a daily
+amount of 0, nothing counts.
 
 **Who counts as a person.** Grouped output ranks counterparties only. A loop
 with neither a counterparty page nor an email (a `decision_pending` the

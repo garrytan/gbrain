@@ -8,10 +8,12 @@ import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { parseRemoteUrl } from '../git-remote.ts';
 import { isOwnedClone, lfsDownloadsOff } from '../sources-ops.ts';
+import { isInsideManagedClonesDir, isSymlinkLeaf } from '../url-clone.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import type { SourceLifecycleInput } from './source-lifecycle.ts';
 import type { TopologyCloneRecovery } from './topology-clone-model.ts';
 import { compactStoredManifest, getWorktreeBinding, humanManifestProgress, storedManifestScope, worktreeManifest } from './ownership.ts';
+import { workOnlyInCheckout, type RemoteTips } from './checkout-local-work.ts';
 import { hostIdFor } from './identity.ts';
 import { resolveCoordinationLock } from './coordination-lock.ts';
 import { acquireNativeLock, type NativeLockHandle } from './native-lock.ts';
@@ -34,6 +36,7 @@ const recoveryCapacityFix=():Action=>readFix('Shows the configured per-worktree 
 /** Provider seam only for deterministic storage-boundary tests. */
 export interface CloneLifecycleHooks {
   clone?:(url:string,stage:string,budget:number,options:{skipLfs:boolean})=>Promise<void>;
+  remoteTips?:RemoteTips;
   boundary?:(name:'reserved'|'prepared'|'old_moved'|'new_moved'|'committed')=>Promise<void>;
 }
 export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifecycleInput,principal:string,requestId:string,intent:unknown,
@@ -55,7 +58,7 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
     throw opError('owner_unavailable','Reclone must run on the owner of the complete canonical worktree.',
     `This host does not own source ${input.sourceId}'s whole canonical worktree (it is unclaimed, owned elsewhere, or a subdirectory of a shared root), so nothing was recloned. Check the owner and run the reclone on that host.`,
     {fix:writerStatusFix(input.sourceId)});
-  if(input.operation==='reclone'&&(!source||!isOwnedClone({id:input.sourceId,local_path:source.local_path,config:source.config})))throw opError('unmanaged_path','Reclone only replaces a checkout created and managed by GBrain.',
+  if(input.operation==='reclone'&&(!source||!isOwnedClone({id:input.sourceId,local_path:source.local_path,config:source.config})||!isInsideManagedClonesDir(binding!.local_path!)))throw opError('unmanaged_path','Reclone only replaces a checkout created and managed by GBrain.',
     `Source ${input.sourceId}'s checkout was not cloned by gbrain, so reclone will not replace it; nothing changed. Update that checkout with git directly, or ask the user before converting it into a managed clone.`,
     {fix:sourcesListFix()});
   const url=input.remoteUrl??source?.config.remote_url;
@@ -70,11 +73,21 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
   if(typeof requested!=='string'||!isAbsolute(requested)||requested.includes('\0'))throw opError('invalid_params','Clone destination must be an absolute path on the owner.',
     `Pass --path as an absolute directory on this host for source ${input.sourceId} (for example under the home directory); nothing was cloned.`);
   const target=canonicalFilesystemPath(resolve(requested));
+  if(input.operation==='reclone'&&(!isInsideManagedClonesDir(target)||isSymlinkLeaf(requested)))throw opError('unmanaged_path','Reclone only replaces a checkout created and managed by GBrain.',
+    `Source ${input.sourceId}'s checkout resolves outside GBrain's managed clones directory or through a symlink, so reclone will not replace it; nothing changed.`,
+    {fix:sourcesListFix()});
   if(input.operation==='add'&&existsSync(target))throw opError('source_changed','Clone destination already exists. Register its existing path explicitly.',
     `${target} already exists, so it was not cloned over. Register that directory as source ${input.sourceId} if it is the intended checkout, or pass a new --path.`,
     {fix:{argv:['gbrain','sources','add',input.sourceId,'--path',target,'--json'],consent:[],actor:'agent',requires_exclusive:false,
       why:`Registers the existing directory as source ${input.sourceId} without cloning or overwriting it.`,
       verify:{argv:['gbrain','sources','list','--json']}}});
+  const refuseLocalWork=():void=>{
+    const only=input.operation==='reclone'&&existsSync(target)?workOnlyInCheckout(target,url,hooks.remoteTips):[];
+    if(only.length)throw opError('writer_manifest_mismatch','The checkout holds work that a fresh clone would not have, so it was not replaced.',
+      `Nothing was recloned. Only ${target} has: ${only.slice(0,10).join(', ')}${only.length>10?` and ${only.length-10} more`:''}. Ask the user: commit and push what should stay or move it elsewhere, remove the rest, then run gbrain sources reclone ${input.sourceId} again. For a branch or tag the remote already has, run git fetch there first (git fetch --prune drops the copies of branches the remote deleted).`,
+      {fix:writerStatusFix(input.sourceId)});
+  };
+  if(input.dryRun)refuseLocalWork();
   if(input.dryRun)return {dry_run:true,operation:input.operation,source_id:input.sourceId,path:target,source_incarnation:source?.incarnation??null};
   return withTopologyLocks(engine,input.sourceId,async bindings=>{
     if(input.operation==='add'&&bindings.some(binding=>!binding.unbound||binding.local_path!==target))throw opError('overlapping_path','A new clone cannot replace or nest inside an existing canonical worktree.',
@@ -95,6 +108,7 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
     let lockedConfig:unknown=input.config;
     try{
       const before=existsSync(target)?worktreeManifest(target,{progress:humanManifestProgress()}):null;
+      refuseLocalWork();
       const limits=await readJournalLimits(engine);
       const reserved=Math.min(limits.worktreeRecoveryBytes,limits.brainRecoveryBytes);
       const oldBytes=existsSync(target)?await topologyDirectoryBytes(target,reserved):0;
@@ -115,13 +129,19 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
               {fix:writerStatusFix()});
         }
         const sources=await lockTopologyRows(tx,input.sourceId,bindings);
-        const [current]=await tx.executeRaw<{incarnation:string;last_commit:string|null;config:unknown}>('SELECT incarnation,last_commit,config FROM sources WHERE id=$1',[input.sourceId]);
+        const [current]=await tx.executeRaw<{incarnation:string;last_commit:string|null;local_path:string|null;config:unknown}>('SELECT incarnation,last_commit,local_path,config FROM sources WHERE id=$1',[input.sourceId]);
         if(current)lockedConfig=current.config;
         const replay=await priorTopologyChange(tx,principal,requestId,intent);if(replay)return replay;
         if((current?.incarnation??null)!==(source?.incarnation??null)||current?.last_commit!==source?.last_commit
+          ||(current?.local_path??null)!==(source?.local_path??null)
+          ||input.operation==='reclone'&&currentBinding?.local_path!==target
           ||current&&parseSourceConfig(current.config).remote_url!==source?.config.remote_url)throw opError('source_changed','The source changed before clone admission.',
             `Source ${input.sourceId} was added, replaced, synced or repointed while the ${input.operation} was being admitted, so nothing was recorded. Re-read the source, then run the command again if it still applies.`,
             {fix:writerStatusFix(input.sourceId)});
+        if(input.operation==='reclone'&&(!current||!isOwnedClone({id:input.sourceId,local_path:current.local_path,config:parseSourceConfig(current.config)})||!isInsideManagedClonesDir(target)))
+          throw opError('unmanaged_path','Reclone only replaces a checkout created and managed by GBrain.',
+            `Source ${input.sourceId}'s checkout is not a managed clone under GBrain's clones directory, so reclone will not replace it; nothing changed.`,
+            {fix:sourcesListFix()});
         const invalidated=await settleTopologyRequests(tx,sources,bindings.map(row=>row.worktree_id),principal);
         const incarnation=source?.incarnation??randomUUID();
         let canonicalStamp=currentBinding?await topologyCanonicalStamp(tx,worktreeId):'';
@@ -131,7 +151,7 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
           throw opError('recovery_required','The missing checkout has no current verified canonical manifest. Recover it from a verified checkpoint before recloning.',
             `Source ${input.sourceId} has no manifest matching its current canonical content, so a fresh clone could not be verified and nothing was recloned. Show the user the writer status; restoring the checkout from a verified copy is their decision (docs/architecture/topologies.md).`,
             {fix:writerStatusFix(input.sourceId)});
-        const recovery:TopologyCloneRecovery={version:1,kind:'clone',phase:'reserved',operation:input.operation as 'add'|'reclone',sourceId:input.sourceId,
+        const recovery:TopologyCloneRecovery={version:input.operation==='reclone'?2:1,kind:'clone',phase:'reserved',operation:input.operation as 'add'|'reclone',sourceId:input.sourceId,
           incarnation,worktreeId,ownerHostId:hostIdFor(engine),ownerEpoch:String(currentBinding?.owner_epoch??preparedOwner?.owner_epoch??1),target,stage,aside,
           beforeHash:before?.digest??null,afterHash:null,manifest,...(manifest?{hashScope:storedManifestScope(manifest)}:{}),canonicalStamp,checkpoint:source?.last_commit??null,sourceRemoteUrl:source?.config.remote_url as string??null,input,cloneBudget:0};
         recovery.cloneBudget=reserved-oldBytes-Buffer.byteLength(JSON.stringify(recovery))-65_536;
@@ -170,11 +190,11 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
         });
         await (hooks.clone??cloneTopologyCheckout)(url,recovery.stage,recovery.cloneBudget,{skipLfs:lfsDownloadsOff(lockedConfig)});
         const stageBytes=await topologyDirectoryBytes(recovery.stage,recovery.cloneBudget);
-        const candidate=worktreeManifest(recovery.stage,{progress:humanManifestProgress(),scope:recovery.hashScope});
+        const {files,...candidate}=worktreeManifest(recovery.stage,{progress:humanManifestProgress(),scope:recovery.hashScope,withFiles:true});
         if(recovery.manifest&&candidate.digest!==recovery.manifest.digest)throw opError('writer_manifest_mismatch','The cloned checkout differs from the verified canonical manifest, including deletions.',
           `A fresh clone from the remote does not match source ${input.sourceId}'s canonical content exactly (including deletions), so the clone is rolled back and the original kept. Make sure every canonical commit is pushed to the remote, then run gbrain sources reclone ${input.sourceId} again under a new request id.`,
           {fix:writerStatusFix(input.sourceId)});
-        flushTopologyTree(recovery.stage);flushTopologyDirectory(dirname(recovery.stage));
+        flushTopologyTree(recovery.stage,{allowedSymlinks:new Set(Object.entries(files??{}).filter(([,hash])=>hash.startsWith('symlink:')).map(([rel])=>rel))});flushTopologyDirectory(dirname(recovery.stage));
         recovery.afterHash=candidate.digest;recovery.hashScope=candidate.scope??'tree';recovery.phase='prepared';recovery.manifest={...candidate,canonical_stamp:recovery.canonicalStamp};
         if(oldBytes+stageBytes+Buffer.byteLength(JSON.stringify(recovery))+65_536>Number(admission.recovery_bytes))
           throw opError('request_too_large','The complete staged clone and recovery metadata exceed the reserved capacity.',
@@ -193,9 +213,11 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
       if(!accepted)throw error;
       // A commit may have succeeded even when its acknowledgment was lost.
       // Read the durable record before considering cleanup or retry.
-      try{accepted=await finishTopologyClone(engine,accepted.id,{},error);}catch{/* recovery remains durable and blocks this root */}
+      let blocked:unknown;
+      try{accepted=await finishTopologyClone(engine,accepted.id,{remoteTips:hooks.remoteTips},error);}catch(e){blocked=e;/* recovery remains durable and blocks this root */}
       if(accepted.state==='committed')return topologyReceipt(accepted);
       if(accepted.state==='failed')return topologyReceipt(accepted);
+      if(blocked instanceof OperationError&&blocked.code==='recovery_required')throw blocked;
       throw new OperationError('recovery_required','The clone requires recovery before this worktree can publish.',
         `Inspect writer status and repeat lifecycle request_id ${requestId}.`);
     }finally{await newLock?.release();}

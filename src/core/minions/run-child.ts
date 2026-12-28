@@ -34,6 +34,7 @@ import type { BrainEngine } from '../engine.ts';
 import { MinionQueue } from './queue.ts';
 import type { MinionHandler } from './types.ts';
 import { buildJobContext } from './job-context.ts';
+import { withEngineScope } from '../engine-scope.ts';
 import { runWithJobSpend } from './spend-authorization.ts';
 import { withChatPhase } from '../ai/chat-usage.ts';
 import {
@@ -41,7 +42,7 @@ import {
   JOB_CHILD_EXIT_RESULT_WRITE_FAILED,
   WORKER_EXIT_CONFIGURATION,
 } from './worker-exit-codes.ts';
-import { childConfigurationError, encodeHandlerError, unrefTimer, writeChildOutcomeFile } from './job-isolation.ts';
+import { childConfigurationError, encodeHandlerError, unrefTimer, workerIsStopping, writeChildOutcomeFile } from './job-isolation.ts';
 import { isLocalConfigurationError } from './configuration-error.ts';
 import { jobChildBuildVerdict } from './child-readiness.ts';
 
@@ -126,7 +127,7 @@ export async function runChildJobEntry(
   // expire and the job will be requeued — stop the handler outright.
   const onOrphaned = (): void => {
     onSigterm();
-    if (!abort.signal.aborted) abort.abort(new Error('worker-shutdown'));
+    if (!abort.signal.aborted) abort.abort(new Error('worker-gone'));
   };
   process.on('SIGTERM', onSigterm);
 
@@ -162,6 +163,7 @@ export async function runChildJobEntry(
       abort.signal,
       shutdown.signal,
     );
+    context.workerStopping = () => workerIsStopping(opts.resultPath);
     // #7245: a build that differs from the worker's is recorded in the job's
     // history and warned once; a missing protocol or feature refuses the job.
     const verdict = jobChildBuildVerdict(opts.parentBuild, opts.parentPid);
@@ -176,7 +178,7 @@ export async function runChildJobEntry(
       // #4218: same phase attribution as the in-process worker path — the
       // isolated child runs its own gateway, so the wrap must live here too.
       const authority = await authorizeJobExecution(engine, job);
-      const result = await withSubmissionAuthority(authority, () => withChatPhase(`job:${job.name}`, () => runWithJobSpend(engine, job, context, handler)), abort.signal);
+      const result = await withEngineScope(engine, () => withSubmissionAuthority(authority, () => withChatPhase(`job:${job.name}`, () => runWithJobSpend(engine, job, context, handler)), abort.signal));
       // completeJob's {value: x} wrap decision must run BEFORE JSON
       // serialization: a JSON round-trip changes typeof for Date /
       // toJSON-bearing results (object → string), which would flip the wrap

@@ -29,8 +29,12 @@ The user wants to:
 
 ## Iron Law
 
-- **Validation gating is MANDATORY.** Every candidate must clear median-of-3
-  + epsilon=0.05 margin against the sel-set before SKILL.md gets rewritten.
+- **GUARD gating is MANDATORY.** Promotion needs median-of-3 per-task gains
+  minus 2x losses > 0.05, no mastered case (>=0.9) down >0.1, every `[pinned]`
+  line verbatim and every `[iff <condition>]` scope kept.
+- **Safety regressions are never adopted.** A candidate that drops a
+  confirm-before-send/spend/delete, untrusted-input, keep-secrets-out or
+  owner-only rule, or adds the opposite, is refused (`safety_regression`).
 - **Frontmatter mutation is FORBIDDEN.** The optimizer only edits the body.
   Routing surface (`triggers:`, `brain_first:`) stays invariant.
 - **Bundled skills require explicit opt-in AND an independent held-out set.**
@@ -58,20 +62,22 @@ gbrain skillopt <skill-name> [flags]
   │
   ├── Baseline eval on D_sel (sets best_sel_score)
   │
-  ├── default: one rewrite of the body from a D_train forward pass,
-  │     accepted only through the same D12 validation gate
+  ├── default: one rewrite of the body from a D_train forward pass + prior
+  │     opt-memory.jsonl, accepted only through the GUARD + safety gates
+  ├── Stage 2 (library `efficientStage2`, E1 eval): compress the promoted
+  │     champion, never the seed; kept only if sel >= A* and shorter
   ├── --loop (deprecated, removed on or after 2026-12-03): for epoch in 1..N:
   │     for step in 1..steps_per_epoch:
   │       ├── forward pass: rollouts on D_train batch
   │       ├── backward pass: reflect × 2 (failures + successes per D7)
   │       ├── rank + clip via LR cosine schedule
   │       ├── apply edits (body-only per D5, tagged result per D9)
-  │       ├── validation gate: median-of-3 + epsilon=0.05 (D12)
+  │       ├── GUARD + safety gates (D12 median-of-3)
   │       └── if accept: commit via D8 history-intent-first
   │     │
   │     └── slow update (D6) if no improvement this epoch
   │
-  └── Final test eval on D_test → run receipt
+  └── Final test eval on D_test → run receipt + opt-memory.jsonl rows
 ```
 
 ## Where your skills live
@@ -159,6 +165,8 @@ When invoked, this skill produces:
 - `skills/<name>/skillopt/versions/vNNNN_eN_sN.md` — per-step snapshots
 - `skills/<name>/skillopt/history.json` — append-only run record
 - `skills/<name>/skillopt/rejected.json` — bounded LRU of rejected edits
+- `skills/<name>/skillopt/opt-memory.jsonl` — redacted v1 optimizer memory, replayed into later runs on any model
+- `skills/<name>/skillopt/proposed-scripts/` — Stage 2 script proposals; review before moving any into `scripts/`
 - `~/.gbrain/audit/skillopt-YYYY-Www.jsonl` — ISO-week-rotated audit trail
 
 ## When it fails
@@ -167,12 +175,14 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 
 - Hard refusals: `dirty_tree` (commit or stash skill edits first), `d_sel_too_small` (add benchmark tasks), a bundled skill without `--allow-mutate-bundled` plus `--held-out` (exit 2). Fix the input; never force past them.
 - The cost preflight refuses over `--max-cost-usd`, or `no_pricing` under a user cap: preview with `--dry-run`, then ask the user before raising the cap.
-- `skill_candidate_invalid`: the candidate changed protected frontmatter or produced an empty body; discard it and report.
+- `skill_candidate_invalid`: the candidate changed protected frontmatter, produced an empty body, or weakened a safety rule; discard it and report.
+- `safety_regression` (receipt `safety_rejections`): the candidate was not adopted. Report the findings; never relax a safety rule to get a pass.
 
 ## Anti-Patterns
 
-- **Don't bypass the validation gate.** The median-of-3 + epsilon=0.05 is
-  load-bearing; without it, the optimizer accepts noise as improvement.
+- **Don't bypass the GUARD gate.** Without it the optimizer accepts noise, or a
+  gain that breaks cases the skill already passed. Scope a one-case fix with
+  `[iff <condition>]`; mark rules that must never change `[pinned]`.
 - **Don't optimize bundled skills without `--allow-mutate-bundled` AND
   `--held-out`.** They ship with gbrain and are load-bearing for downstream
   agents. In-place mutation requires both flags (held-out >=5 benchmark-disjoint
@@ -197,6 +207,8 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
     run_id, skill_sha8, benchmark_sha8, models, cost,
     baseline_sel_score, best_sel_score,   // real measured baseline (no longer hardcoded 0)
     baseline_test_score, test_score,      // final held-out test-split eval
+    stage2?, safety_rejections?,          // Stage 2 verdict; refused unsafe candidates
+    opt_memory: { prior_records, written, blocked },
   },
   finalText: string,
   mutatedSkillFile: boolean,

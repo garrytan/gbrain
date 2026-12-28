@@ -10,13 +10,15 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import { probeSourceGitState } from '../../../core/git-head.ts';
 // v0.41.32.0: remote staleness reads the stored newest_content_at column via
 // this pure comparator (no git subprocess on the HTTP MCP doctor path).
-import { lagFromContentMs, loadSyncFreshnessSources, resolveStalenessCeilingSeconds } from '../../../core/source-health.ts';
+import { lagFromContentMs, loadSyncFreshnessSources, resolveStalenessCeilingSeconds, syncIncludesWorkingTree } from '../../../core/source-health.ts';
 import { resolveHoursEnv } from '../../../core/env-number.ts';
 import { chunkerStamp } from '../../../core/chunkers/code.ts';
-import { smallBrainBacklogNote } from '../../../core/link-extraction-watermark.ts';
+import { formatSmallBrainBacklogNote } from '../../../core/link-extraction-watermark.ts';
 import { extractionLagVerdict, extractionRoutes, heldExtractionReport, readExtractionLag } from '../../../core/extraction-lag.ts';
+import { StatementDeadlineError } from '../../../core/statement-deadline.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { ATOM_PROVENANCE_CTE, unchangedBodyAtoms } from './atom-body-recheck.ts';
+import { countRetirableStaleAtoms } from '../../../core/repair/stale-atoms.ts';
 import {
   loadStorageConfig,
   effectiveDbOnlyDirs,
@@ -36,9 +38,11 @@ import { isOwnedContentSchemaMissing, ownedContentFreshness } from '../../../cor
 import { readOnlyCatalogPackSourceIds } from '../../../core/shared-skills/adopted-packs.ts';
 import { connectorAuthorities } from '../../../core/persistence/connector-authority.ts';
 import { parseSourceConfig } from '../../../core/sources-load.ts';
+import { EXTRACT_ATOMS_SWITCH, paidStepOff } from '../../../core/paid-step-switch.ts';
 import { checkError } from '../check-fix.ts';
 import { checkpointMovedFix, firstSyncRunning, noSuccessfulSync, receiptContentDirectory, stoppedConnectorIssues, type SyncOutcomeEntry } from '../sync-outcome.ts';
-import { haltReasonsWithUnknown, readRecordedHaltReasons7d, topHaltReason } from '../../../core/extract/rollup-writer.ts';
+import { activeProviderAuthOutageCheck, haltReasonsWithUnknown, readRecordedHaltReasons7d, topHaltReason } from '../../../core/extract/rollup-writer.ts';
+import { doctorVerify } from '../check-fix.ts';
 
 /** Local alias; the shared warn-once memo lives in core so it can't fork per module. */
 const _resolveSyncFreshnessHours = resolveHoursEnv;
@@ -102,14 +106,14 @@ export { EXTRACTION_LAG_WARN_PCT_DEFAULT, EXTRACTION_LAG_MIN_PAGES } from '../..
  */
 export async function checkLinksExtractionLag(
   engine: BrainEngine,
-  opts?: { sourceId?: string; remote?: boolean },
+  opts?: { sourceId?: string; remote?: boolean; deadlineAt?: number },
 ): Promise<Check> {
   const name = 'links_extraction_lag';
   const sourceId = opts?.sourceId;
   try {
     // #6803 (D1): one statement and one verdict shared with the sync nudge; attendance-blocked pages (#5761: stale
     // only by an unresolved attendee, `extract --stale` cannot clear them) are reported apart from lag.
-    const lag = await readExtractionLag(engine, { sourceId });
+    const lag = await readExtractionLag(engine, { sourceId, deadlineAt: opts?.deadlineAt });
     const { total, actionable: stale, attendance_blocked: attendanceBlocked, held = 0 } = lag;
     if (total === 0) {
       return { name, status: 'ok', message: 'Extraction lag not applicable (no pages)' };
@@ -120,7 +124,7 @@ export async function checkLinksExtractionLag(
       return { name, status: 'warn', message: `Extraction lag not graded (${total} pages, too few to assess)${heldNote}`, details: { total, stale, held, source_id: sourceId ?? null }, fix: heldFix };
     }
     if (verdict.skipped) {
-      return { name, status: 'ok', message: `Extraction lag not applicable (${total} pages — too few to assess)${await smallBrainBacklogNote(engine)}` };
+      return { name, status: 'ok', message: `Extraction lag not applicable (${total} pages — too few to assess)${formatSmallBrainBacklogNote(stale)}` };
     }
     const pctStr = verdict.pct.toFixed(0);
     const scope = sourceId ? ` in source '${sourceId}'` : '';
@@ -142,6 +146,7 @@ export async function checkLinksExtractionLag(
     if (heldFix) details.held_fix = heldFix;
     return { name, status: verdict.status, message: `${stale}/${total} pages (${pctStr}%)${scope} ${what}${mentionNote}. ${fixText}${blockedNote}${heldNote}`, details, fix };
   } catch (e) {
+    if (e instanceof StatementDeadlineError) throw e;
     // Pre-v112 brain: links_extracted_at column doesn't exist yet. Graceful OK
     // (migration/bootstrap adds it; nothing to assess until then).
     if (isMissingSchemaObject(e, 'column', 'links_extracted_at')) {
@@ -663,10 +668,15 @@ async function brainShapeCanCarryCycleStamps(engine: BrainEngine): Promise<boole
  * at runtime; this counts DB pages only — labeled in details. No
  * synthesize_concepts sibling this wave (Codex #12: that phase is a stub with
  * no real eligibility predicate; a check would be a fake signal).
+ * #9888: pages of a source with `extract_atoms` off are not backlog; the check names them apart (cycle/source-atom-policy.ts).
  */
-export async function computeExtractAtomsBacklogCheck(
+export async function computeExtractAtomsBacklogCheck(engine: BrainEngine, opts: { sourceIds?: string[] } = {}): Promise<Check> {
+  return (await import('../../../core/cycle/source-atom-policy.ts')).withSourcePolicyNote(engine, await extractAtomsBacklogCheck(engine, opts), opts.sourceIds);
+}
+
+async function extractAtomsBacklogCheck(
   engine: BrainEngine,
-  opts: { sourceIds?: string[] } = {},
+  opts: { sourceIds?: string[] },
 ): Promise<Check> {
   const name = 'extract_atoms_backlog';
   const approx = 'page backlog only; transcript corpus not counted';
@@ -683,6 +693,14 @@ export async function computeExtractAtomsBacklogCheck(
     const { extractAtomsPhaseStaleWarning } = await import('../../../core/cycle/extract-atoms-stamp.ts');
     const gate = await resolvePackPhaseGate(engine, 'extract_atoms').catch(() => ({ declared: false, consent_required: false }));
     const declared = gate.declared && !gate.consent_required;
+
+    if (await paidStepOff(engine, EXTRACT_ATOMS_SWITCH)) {
+      return {
+        name, status: 'ok',
+        message: `atom extraction is off (${EXTRACT_ATOMS_SWITCH}); ${backlog} page(s) would be eligible`,
+        details: { backlog, pack_declares_phase: declared, switched_off: true, known_approximation: approx },
+      };
+    }
 
     if (backlog === 0) {
       return {
@@ -909,20 +927,19 @@ export async function computeAtomProvenanceDriftCheck(
     if (drifted === 0) return { name, status: 'ok', message: `${total} atom(s), all provenance-resolved${su}`, details };
 
     if (drifted >= MIN_DRIFTED && ratio > WARN_RATIO) {
-      const fix =
-        "preview the atoms that are safe to retire with gbrain repair stale-atoms (source gone, or source edited and " +
-        "already re-extracted), then apply with the --expect hash it prints. Atoms of an edited page that was not " +
-        "re-extracted yet are the extract_atoms backlog, not stale";
-      return {
-        name, status: 'warn',
-        message:
-          `${drifted}/${total} atom(s) (${details.drift_pct}%) reference a source_hash no live page carries ` +
-          `— ${sourceChanged} whose source page still exists (edited), ${sourceGone} whose source page is gone` +
-          (oldestDays != null ? `; oldest ${oldestDays}d` : '') + su +
-          `. Past metadata- and fence-only edits whose extracted edition a recent version still holds, this compares source_hash only; it does not re-check whether ` +
-          `the atom's source_quote still appears in the page, so edited-source atoms may still be accurate. Fix: ${fix}`,
-        details,
-      };
+      // #8848: warn only on what gbrain repair stale-atoms can retire; an edited page not extracted again is the extract_atoms backlog.
+      const retirable = await countRetirableStaleAtoms(engine, (await engine.listAllSources({ includeArchived: true })).map(source => source.id));
+      const retirableTotal = retirable.origin_gone + retirable.origin_changed, awaiting = Math.max(0, drifted - retirableTotal);
+      const counted = { ...details, retirable: retirableTotal, retirable_gone: retirable.origin_gone, retirable_changed: retirable.origin_changed, awaiting_reextraction: awaiting };
+      const backlog = awaiting > 0 ? `; ${awaiting} belong to edited pages not extracted again yet (the extract_atoms backlog, drained by extract_atoms, not by this repair)` : '';
+      const drift = `${drifted}/${total} atom(s) (${details.drift_pct}%) reference a source_hash no live page carries — ${sourceChanged} whose source page still exists (edited), ` +
+        `${sourceGone} whose source page is gone${oldestDays != null ? `; oldest ${oldestDays}d` : ''}${su}`;
+      if (retirableTotal < MIN_DRIFTED || retirableTotal / total <= WARN_RATIO) {
+        return { name, status: 'ok', message: `${drift}. ${retirableTotal} of them can be retired now (below warn threshold)${backlog}`, details: counted };
+      }
+      return { name, status: 'warn', details: counted, message: `${drift}. ${retirableTotal} of them (${retirable.origin_gone} source gone, ${retirable.origin_changed} source edited and already re-extracted) ` +
+        `are stale and can be retired${backlog}. This compares source_hash only; it does not re-check whether ` +
+        `the atom's source_quote still appears in the page. Fix: preview them with gbrain repair stale-atoms, then apply with the --expect hash it prints` };
     }
 
     return {
@@ -977,12 +994,10 @@ export async function computeExtractHealthCheck(
       rollup_write_failures: number;
       last_updated_at: Date | string | null;
       last_halt_age_days: number | string | null;
+      recent_completed_count: number | string | null;
     };
 
-    // #4482: expected_limit_count (migration v141) counts runs that stopped
-    // at an EXPECTED budget/deadline cap — successful partial progress, not
-    // failures. Pre-v141 brains lack the column; retry without it (caps read
-    // as 0, i.e. "unknown" — old conflated halt rows keep today's semantics).
+    // #4482: expected_limit_count (v141) counts expected budget/deadline caps; pre-v141 brains retry without it.
     const rollupQuery = (withExpected: boolean) =>
       `SELECT
          kind,
@@ -991,12 +1006,13 @@ export async function computeExtractHealthCheck(
          SUM(eval_fail_count) AS eval_fail_count,
          SUM(halt_count) AS halt_count,
          SUM(round_completed_count) AS round_completed_count,
+         COALESCE(SUM(${withExpected ? 'round_completed_count + expected_limit_count' : 'round_completed_count'}) FILTER (WHERE day >= (now() AT TIME ZONE 'UTC')::date - 1), 0) AS recent_completed_count,
          ${withExpected ? 'SUM(expected_limit_count)' : '0'} AS expected_limit_count,
          SUM(rollup_write_failures) AS rollup_write_failures,
          MAX(updated_at) AS last_updated_at,
-         CURRENT_DATE - MAX(day) FILTER (WHERE halt_count > 0) AS last_halt_age_days
+         (now() AT TIME ZONE 'UTC')::date - MAX(day) FILTER (WHERE halt_count > 0) AS last_halt_age_days
        FROM extract_rollup_7d
-       WHERE day >= CURRENT_DATE - 7
+       WHERE day >= (now() AT TIME ZONE 'UTC')::date - 7
        GROUP BY kind
        ORDER BY kind`;
     let rows: RollupRow[];
@@ -1006,8 +1022,8 @@ export async function computeExtractHealthCheck(
       if (!isMissingSchemaObject(err, 'column', 'expected_limit_count')) throw err;
       rows = await engine.executeRaw<RollupRow>(rollupQuery(false), []);
     }
-    // #5495: recorded halt reasons per kind over the same 7 days (migration v239).
-    const recordedReasons = await readRecordedHaltReasons7d(engine);
+    const recentReasons = new Map<string, Record<string, number>>();
+    const recordedReasons = await readRecordedHaltReasons7d(engine, recentReasons);
 
     if (rows.length === 0) {
       return {
@@ -1070,8 +1086,9 @@ export async function computeExtractHealthCheck(
       0,
     );
 
-    // High halt rates: per F-OUT-19 doctor surfaces extractor health
-    // distinctly from rollup write health.
+    const recentCompleted = new Map(rows.map(r => [r.kind, Number(r.recent_completed_count) || 0]));
+    const authOutage = activeProviderAuthOutageCheck(kinds, recentReasons, recentCompleted, totalRollupFailures, doctorVerify(name));
+    if (authOutage) return authOutage;
     const highHaltKinds = kinds.filter(k => k.halt_rate > 0.10);
 
     if (highHaltKinds.length > 0) {
@@ -1268,6 +1285,7 @@ export async function checkSyncFreshness(
     let upstream_unknown_count = 0, upstream_behind_count = 0;
     const staleIds: string[] = [];
     const stoppedConnectors = await stoppedConnectorIssues(engine, sources, now - failMs).catch(() => new Map());
+    const includeWorkingTree = await syncIncludesWorkingTree(engine);
     for (const source of sources) {
       if (ownedContent.has(source.id)) { writer_owned_count++; continue; }
       if (catalogPacks.ids.has(source.id)) { read_only_pack_count++; continue; }
@@ -1329,9 +1347,9 @@ export async function checkSyncFreshness(
       const stopped = stoppedConnectors.get(source.id);
       if (stopped) { issues.push(stopped.issue); stale_count++; hasFailures ||= stopped.fail; hasWarnings ||= !stopped.fail; continue; }
       if (!source.last_sync_at) {
-        const never = contentDirectory ? receiptContentDirectory(contentDirectory, display) : await noSuccessfulSync(engine, source.id, display, managed);
+        const never = contentDirectory ? receiptContentDirectory(contentDirectory, display) : await noSuccessfulSync(engine, source.id, display, managed, now - failMs, stalenessCeilingSeconds * 1000);
         issues.push(never.issue); outcomes.push(never.entry);
-        hasFailures = true;
+        if (never.entry.code === 'sync_first_run_in_progress' || never.entry.code === 'sync_usage_limited') hasWarnings = true; else hasFailures = true;
         stale_count++;
         continue;
       }
@@ -1380,11 +1398,7 @@ export async function checkSyncFreshness(
       // masked (D7): it disables the fallback too.
       let cloneUnavailable = false;
       if (localOnly) {
-        const gitState = probeSourceGitState(
-          source.local_path,
-          source.last_commit,
-          { requireCleanWorkingTree: 'ignore-untracked' },
-        );
+        const gitState = probeSourceGitState(source.local_path, source.last_commit, { requireCleanWorkingTree: includeWorkingTree === false ? 'ignore-untracked-when-detached' : 'ignore-untracked' });
         const chunkerMatch = source.chunker_version === currentChunkerVersion;
         if (gitState === 'unchanged' && chunkerMatch) {
           unchanged_count++;

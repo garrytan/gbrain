@@ -8,6 +8,7 @@
  * brain whose config row holds only the new-install default) still gets
  * embedding_disabled, as does an explicit --no-embedding.
  */
+import { splitProviderModelId } from '../core/model-id.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { resolveRecipe } from '../core/ai/model-resolver.ts';
@@ -21,8 +22,7 @@ export async function keptEmbeddingIdentity(engine: BrainEngine, aiOpts: Resolve
   if (await engine.getConfig('embedding_disabled').catch(() => null) === 'true') return null;
   let embedded = false;
   for (const table of await readPrimaryEmbeddingStores(engine)) {
-    const [row] = await engine.executeRaw<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM ${table} WHERE embedding IS NOT NULL) AS present`);
-    if (row?.present) { embedded = true; break; }
+    if (await engine.hasStoredVectors(table)) { embedded = true; break; }
   }
   if (!embedded) return null;
   const stored = await readStoredEmbeddingIdentity(engine).catch(() => null);
@@ -45,6 +45,6 @@ export async function recordInitEmbedding(engine: BrainEngine, model: string, di
 /** The notice init prints instead of the deferred-setup hint when it kept the database's identity. */
 export function keptEmbeddingNotice(kept: KeptEmbedding): string {
   let key = 'the provider API key';
-  try { key = resolveRecipe(kept.model.includes(':') ? kept.model : `openai:${kept.model}`).recipe.auth_env?.required?.[0] ?? key; } catch { /* unknown provider: generic wording */ }
+  try { key = resolveRecipe(splitProviderModelId(kept.model).provider !== null ? kept.model : `openai:${kept.model}`).recipe.auth_env?.required?.[0] ?? key; } catch { /* unknown provider: generic wording */ }
   return `  Embedding: kept this database's ${kept.model} (${kept.dimensions}d) instead of disabling embeddings; no provider key was found. Set ${key}, then run gbrain embed --stale to embed pages written meanwhile.`;
 }

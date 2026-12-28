@@ -168,13 +168,15 @@ describe('checkpoint compaction (cathedral 5)', () => {
     expect(noManifest.systemPromptAddition).not.toContain('Compaction checkpoint');
   });
 
-  it('CK5: ENGINE_API_VERSION is 0.3.0 and ownsCompaction stays false', async () => {
+  it('CK5: ENGINE_API_VERSION is 0.3.0 and ownsCompaction tracks context folding default/opt-out', async () => {
     const { ENGINE_API_VERSION } = await import('../src/core/context-engine.ts');
     expect(ENGINE_API_VERSION).toBe('0.3.0');
     tmpDir = makeWorkspace();
     const engine = createGBrainContextEngine({ workspaceDir: tmpDir });
     expect(engine.info.version).toBe('0.3.0');
-    expect(engine.info.ownsCompaction).toBe(false);
+    expect(engine.info.ownsCompaction).toBe(true);
+    const optOut = createGBrainContextEngine({ workspaceDir: tmpDir, contextFolding: false });
+    expect(optOut.info.ownsCompaction).toBe(false);
   });
 
   it('CK6 [plan-mandated]: hash-keyed poll — a stale manifest never settles; the matching seg settles and stops polling', async () => {
@@ -512,6 +514,45 @@ describe('memorable receipts from compact() (openclaw lane)', () => {
     expect(line).toMatchObject({ outcome: 'degraded', reason: 'secret_scan_refused', pattern: 'high_entropy_assignment' });
     expect(line.fingerprint).toMatch(/^sha256:[0-9a-f]{16}$/);
     expect(line.hint).toContain('next window');
+  });
+
+  /** A session that reads a library between two tool calls. */
+  async function librarySession(after: object[]): Promise<string> {
+    const { fenceLibraryExcerpt } = await import('../src/core/libraries/envelope.ts');
+    const text = fenceLibraryExcerpt({ librarySlug: 'sf-call-1906', citationId: 'cit:v1:sf-call-1906:0123456789abcdef:newspaper-ocr:sn00000001%3A1906-04-19%3Ap1#raw_bytes=0-120;slice=0123456789abcdef', text: 'Synthetic report.' });
+    const line = (message: object) => JSON.stringify({ type: 'message', timestamp: 't1', message });
+    const sessionFile = join(home!, 'oc-mem.jsonl');
+    wf(sessionFile, [sessionLine, msg('Looking it up.'),
+      line({ role: 'assistant', content: [{ type: 'toolCall', id: 'o0', name: 'write', arguments: { content: 'before the library' } }] }),
+      line({ role: 'assistant', content: [{ type: 'toolCall', id: 'o1', name: 'gbrain__query', arguments: { query: 'camps' } }] }),
+      line({ role: 'toolResult', toolCallId: 'o1', toolName: 'gbrain__query', content: [{ type: 'text', text }] }),
+      ...after.map(line)].join('\n') + '\n');
+    return sessionFile;
+  }
+
+  it('MR6: the receipt names the tools of an OpenClaw session and holds no input, also after library text', async () => {
+    tmpDir = makeWorkspace();
+    await optIn();
+    const sessionFile = await librarySession([{ role: 'assistant', content: [{ type: 'toolCall', id: 'o2', name: 'write', arguments: { content: 'after the library' } }] }]);
+    await createGBrainContextEngine({ workspaceDir: tmpDir }).compact({ sessionId: 'oc-mem', sessionFile });
+    const [receipt] = await receipts();
+    expect(JSON.parse(receipt!.tool_calls_json)).toEqual([
+      { name: 'write', input: null }, { name: 'gbrain__query', input: null }, { name: 'write', input: null }]);
+  });
+
+  it('MR5: the same refusal for a hit in withheld text', async () => {
+    tmpDir = makeWorkspace();
+    const marker = await optIn();
+    const value = 'q7Rk2ZpX9vLm4TnB8sWc';
+    const sessionFile = await librarySession([{ role: 'assistant', content: [{ type: 'text', text: `Password: ${value}` }] }, { role: 'user', content: `The last one was ${value}.` }]);
+    const result = await createGBrainContextEngine({ workspaceDir: tmpDir }).compact({ sessionId: 'oc-mem', sessionFile });
+    expect(result.ok).toBe(true);
+    const spool = join(home!, '.gbrain', 'transcripts', 'corpus', 'sourced');
+    const saved = require('node:fs').readdirSync(spool).filter((f: string) => f.endsWith('.txt')).map((f: string) => readFileSync(join(spool, f), 'utf8')).join('\n');
+    expect(saved).toContain('The last one was <REDACTED:');
+    expect(saved).not.toContain(value);
+    expect(await receipts()).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it('MR3: enabled flag WITHOUT the disclosure stamp (out-of-band write) ⇒ no receipt, no spawn', async () => {

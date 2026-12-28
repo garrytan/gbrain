@@ -1,11 +1,9 @@
 /**
  * Engine capabilities: what a storage engine can do, by name.
  *
- * `BrainEngine.capabilities` is the read-only set an engine reports. PGLite and
- * Postgres report everything they have today; a new engine (the optional Rust
- * engine, docs/designs/RUST_ENGINE.md "Capability gating") reports only what it
- * implements, and callers ask for a capability instead of branching on
- * `engine.kind`.
+ * `BrainEngine.capabilities` is the read-only set an engine reports. PGLite and Postgres report
+ * everything they have today; a new engine reports only what it implements, and callers ask for a
+ * capability instead of branching on `engine.kind`.
  *
  * `REQUIRED_CAPABILITIES` records what each operation, CLI command, cycle phase
  * and minion handler needs. Anything not listed needs `raw_sql`, so an engine
@@ -16,11 +14,13 @@
 
 export const ENGINE_CAPABILITIES = [
   // Raw SQL entry points: executeRaw, executeRawDirect, withReservedConnection.
-  // The Rust engine never reports it (D18: no SQL dialect).
   'raw_sql',
 
   // Subsystems that still reach the database through raw SQL.
   'persistence_journal',
+  // The managed checkout side of a write: worktree admission (refresh fence, owner and binding checks), the
+  // refresh barrier, writes held behind an import, grouped admission and the background owner check.
+  'managed_persistence',
   'minion_queue',
   'access_control',
   'belief_ledger',
@@ -53,10 +53,16 @@ export const ENGINE_CAPABILITIES = [
   'health',
   'raw_data',
   'eval_capture',
+  /** Search telemetry, MCP usage, retrieval feedback and the budget ledger (key tag `a`). */
+  'telemetry',
+  /** Cross-source entity identity groups (migration v137; key tag `i`). */
+  'entity_identities',
   'ingest_log',
   'dream_verdicts',
   'contradictions',
   'ontology',
+  /** The session cursor and checkpoint manifest of context_pack and delta (`session_context_state`, key tag `y`). */
+  'session_state',
 ] as const;
 
 export type Capability = (typeof ENGINE_CAPABILITIES)[number];
@@ -120,4 +126,15 @@ export function missingCapabilities(
   name: string,
 ): Capability[] {
   return requiredCapabilities(consumer, name).filter(c => !engine.capabilities.has(c));
+}
+
+/**
+ * True only when `engine` reports a capability set without `raw_sql`. Reads of tables such an engine does not have
+ * (persistence custody, planner statistics) skip with their "nothing there" answer instead of refusing. SQL
+ * executors' dialect flags and callable proxy properties are not engine capability sets; transaction handles
+ * without a set count as raw SQL, so PGLite and Postgres always run their SQL.
+ */
+export function lacksRawSql(engine: object): boolean {
+  const caps = (engine as { capabilities?: EngineCapabilities }).capabilities;
+  return typeof caps === 'object' && caps !== null && typeof caps.has === 'function' && !caps.has('raw_sql');
 }

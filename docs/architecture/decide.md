@@ -15,16 +15,14 @@ no behavior change) and nothing requires passing through it.
 `win` and a passing gate, the same set `enable --recommended` uses: today
 `triage` and `conflict`) when a TypeSafe key is present and the operator set
 nothing explicit for the slot. Such a slot carries `keyDefault: true`, uses
-the pinned provider, and `checkEgress(..., { slot })` treats the key as
-consent for that slot's classes and the private opt-in for its conversation
-and fact items (never pages). Explicit settings win: the slot's mode or
+the pinned provider. Explicit settings win: the slot's mode or
 provider, `decide.provider none`, `decide.egress.private deny`, a `deny`
 consent key for the slot's class. Callers that omit `typesafeKey` (and every
 eval run) get no defaults. Call sites that read live config pass
 `hasTypesafeKey()`: `loadDecideState`, the dream-cycle slots, the sweep and
 `loadDecideConfig`. A slot requested
 `on` that cannot act (no calibration, drift, a changed policy, the
-action-precision gate, missing consent) runs with **off behavior** for that
+action-precision gate, a data class turned off) runs with **off behavior** for that
 call, writes a receipt with the reason, and shows `on (inactive: <reason>)`
 plus the one fix command in `gbrain decide status` and `gbrain doctor`.
 
@@ -137,8 +135,7 @@ requests.
 through the typed decide-store engine members (`insertDecideReceipts`,
 `insertDecideSpend`, `readDecideState`, `upsertDecideState`,
 `ensureDecideState`, the calibration and receipt-stats members and so on),
-whose SQL lives once in `src/core/engine-sql/decide-store.ts` and which a
-non-SQL engine serves natively (`rust/docs/store/decide-store.md`).
+whose SQL lives once in `src/core/engine-sql/decide-store.ts`.
 `decision_receipts` rows hold hashes only (`subject_ref`, `state_hash`,
 `question_hash` are HMAC-SHA256 under a per-brain salt kept in `decide_state`,
 which no config surface reads), the thresholded number, the outcome, and the
@@ -219,12 +216,13 @@ pins this table to the code.
 
 ## Egress (one contract for every path)
 
-`egress.ts` `checkEgress`: a third-party provider receives a data class only
-with consent (`decide.egress.typesafe.<class>`, written by `gbrain decide
-enable` after it shows what leaves the machine; for S1 `on`, the reranker
-selection is the consent for query and candidate text, as with Voyage).
-`decide.egress.deny_sources` applies to every provider. Private content never
-leaves without `decide.egress.private=allow`: page candidates are checked by
+`egress.ts` `checkEgress`: configuring the provider is the permission, so an
+unset `decide.egress.*` key means allow, for private content too. The gate
+applies what the owner turned off: a data class
+(`decide.egress.typesafe.<class>=deny`; for S1 `on`, the reranker selection
+decides for query and candidate text, as with Voyage),
+`decide.egress.deny_sources` on every provider, and private content under
+`decide.egress.private=deny`: page candidates are then checked by
 one batched query per decision with `privatePagesFilterFragment` (including
 the #5525 derived-origin rule), facts by their own visibility (default
 private), conversation text is private. Refused questions are answered by
@@ -270,6 +268,7 @@ acceptance never run for a remote caller.
 | S7 decision deadline / segment map | 60 s per transcript; top 8 windows, 300-char quotes | no |
 | S8 source windows / coverage floor | 3 per claim; 0.25 of the claim's content words | no (`GROUNDING_MAX_WINDOWS`, `GROUNDING_KEYWORD_FLOOR`) |
 | S8 deadlines | 30 s per page, 10 min per dream phase | no |
+| S9 conflict neighbour cosine band | calibrated defaults: `voyage:voyage-4@1024` `[0.70, null)`, `openai:text-embedding-3-large@1536` `[0.65, null)`; uncalibrated fallback `[0.80, null)` (`CONFLICT_MIN_COSINE`; `similar-active.ts` and `review-lane.ts` stay at 0.80) | `decide.slots.conflict.cosine_bands` (JSON map of `"<provider:model>@<dims>"` to `{"min": 0..1, "max": null}` or an exclusive upper bound in `(min, 1]`) |
 | S4 k | per slot lane | documented with each slot |
 | S2 wait for the intent answer | 250 ms (measured: 39% of live Jev answers arrive after 150 ms, 3% after 250 ms; docs/eval/system-one/) | `decide.slots.intent.wait_ms` |
 | S4 k | min(10, evidence count), shrunk to fit 32k | no (`ANSWERABLE_MAX_K`) |

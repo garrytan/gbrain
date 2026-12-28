@@ -1,5 +1,7 @@
 import { parseSubmissionAuthority, type SubmissionAuthority } from './submission-authority.ts';
 import { parseSpendAuthorization, type JobSpendContext, type SpendAuthorization } from './spend-record.ts';
+import type { MadeFrom } from '../cycle/dream-visibility.ts';
+import type { DoomLoopConfigSnapshot, DoomLoopDiagnostic } from './doom-loop.ts';
 /**
  * Minions — BullMQ-inspired Postgres-native job queue for GBrain.
  *
@@ -273,6 +275,8 @@ export interface MinionWorkerOpts {
   /** GST-2529: how long a watchdog-marked job waits before this worker stops claiming to drain and run it alone. Default 60000.
    *  The worker looks for such a job at most every 5 s and otherwise claims in plain priority order. */
   watchdogSuspectWaitMs?: number;
+  /** Claim only this job and its descendants (#12400): an in-process worker started for one job never runs the rest of the queue. */
+  onlyJobTree?: number;
 }
 
 // --- Job Context (passed to handlers) ---
@@ -301,6 +305,8 @@ export interface MinionJobContext {
    *  sequence on its child) listen to this in addition to `signal`. Most handlers can
    *  ignore it — workers give them the full 30s cleanup race to finish naturally. */
   shutdownSignal: AbortSignal;
+  /** Set in an isolated job child, where every stop arrives as the same SIGTERM: whether the worker itself is stopping. */
+  workerStopping?: () => boolean;
   /** Update structured progress (not just 0-100). */
   updateProgress(progress: unknown): Promise<void>;
   /** Accumulate token usage for this job. */
@@ -654,6 +660,18 @@ export interface SubagentHandlerData {
    */
   dream_output?: DreamOutputSpec;
   /**
+   * The job writes from a page marked private, so every page it writes carries `visibility: private` from its first
+   * write (cycle/dream-visibility.ts), and it appends no timeline entry to another page. Trusted field
+   * (PROTECTED_JOB_NAMES).
+   */
+  private_output?: boolean;
+  /**
+   * What a dream child writes from. Each write checks it again, and once one of these pages is private the job writes as
+   * with `private_output`. Trusted field (PROTECTED_JOB_NAMES). A job queued by an older build without it is checked by
+   * its `dream_output.raw_source` or `corpus_source.raw_source`, and its outputs again by the submitting phase.
+   */
+  made_from?: MadeFrom;
+  /**
    * #7850: the session-corpus file a dream synthesis child writes for, the corpus dir and the source incarnation discovery
    * resolved it to. The child resolves the file again (read-only) before any model call and refuses
    * (`session_source_changed: <reason>`) when the session no longer resolves to `source_id` or the incarnation changed; a
@@ -702,6 +720,12 @@ export interface SubagentHandlerData {
    * Read by audit + diagnostic surfaces (jobs get / dashboard).
    */
   self_fix_cluster?: string;
+  /**
+   * GST-5462 (sb2-07): per-job doom-loop config override. Trusted local jobs
+   * may configure thresholds; remote submit_agent callers are clamped so they
+   * can never disable or loosen operator thresholds.
+   */
+  doom_loop?: Partial<DoomLoopConfigSnapshot>;
 }
 
 /**
@@ -785,6 +809,7 @@ export type SubagentStopReason =
   | 'max_turns'   // hit max_turns budget before end_turn
   | 'max_tokens'  // final turn hit the output-token cap — result text is TRUNCATED (#2778)
   | 'refusal'     // detected via stop_reason + content shape
+  | 'doom_loop'   // stopped after repeated identical tool outcomes (GST-5462)
   | 'error';      // unrecoverable (empty response retry exhausted, etc.)
 
 /**
@@ -843,6 +868,8 @@ export interface SubagentResult {
    * completion that `require_writes` must not dead-letter.
    */
   oneshot_skipped?: boolean;
+  /** GST-5462: diagnostic summary when stop_reason === 'doom_loop'. */
+  doom_loop?: DoomLoopDiagnostic;
 }
 
 /**
@@ -867,4 +894,28 @@ export function jobActorSql(first: number, alias?: string): string {
   const actingFor = `${grant}->'actingFor'`;
   const audience = `COALESCE(CASE WHEN jsonb_typeof(${actingFor}) = 'array' THEN (SELECT string_agg(DISTINCT e COLLATE "C", ',' ORDER BY e COLLATE "C") FROM jsonb_array_elements_text(${actingFor}) e) WHEN ${actingFor} IS NOT NULL THEN '!' END, '') = $${first + 3}::text`;
   return [...['system', 'external_id', 'member'].map((key, i) => `COALESCE(${grant}->'actor'->>'${key}', '') = $${first + i}::text`), audience].join(' AND ');
+}
+
+/**
+ * GST-4010: the remote caller a fenced job read or control matches (ops/jobs.ts agentOwnerFence). `principal` is the
+ * verifier-derived credential every remote submission records as submission_authority.principal; `clientId` matches the
+ * `__owner_client_id` stamp of agent rows queued before submission authority existed; `actor` is jobActorSql's.
+ */
+export interface JobOwner { principal: { kind: string; id: string } | null; clientId: string | null; actor: JobActor }
+
+/**
+ * SQL: the job belongs to the JobOwner in the seven parameters starting at `$first` (jobOwnerParams). A job with a
+ * recorded principal matches on that principal only, so caller-visible data can never claim a remote job; a job with
+ * none (local or pre-authority rows) matches only its `__owner_client_id` stamp. Either way its actor and audience must
+ * equal the caller's. `alias` is a code-provided table alias.
+ */
+export function jobOwnedSql(first: number, alias?: string): string {
+  const t = alias ? `${alias}.` : '';
+  const principal = `${t}submission_authority->'principal'`;
+  return `((${principal}->>'kind' = $${first}::text AND ${principal}->>'id' = $${first + 1}::text)
+      OR (${principal} IS NULL AND ${t}data->>'__owner_client_id' = $${first + 2}::text)) AND ${jobActorSql(first + 3, alias)}`;
+}
+
+export function jobOwnerParams(owner: JobOwner): unknown[] {
+  return [owner.principal?.kind ?? null, owner.principal?.id ?? null, owner.clientId, ...owner.actor];
 }

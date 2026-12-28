@@ -23,7 +23,14 @@
  */
 
 import { describe, test, expect } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildWorkersSnapshot } from '../src/commands/status.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { operations, operationsByName } from '../src/core/operations.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 function makeCtx(engine: any): any {
   return {
@@ -95,6 +102,63 @@ describe('get_status_snapshot handler shape (schema_version 2)', () => {
     expect(typeof workers.live_lock_active).toBe('boolean');
     // Stubbed engine returns no completed rows.
     expect(workers.last_completed_at).toBeNull();
+  });
+
+  test('#10205: detects live embedded Autopilot worker for default queue without widening schema_version 2 detected_via', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-autopilot-status-10205-'));
+    try {
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        const config = join(home, '.gbrain');
+        const runtime = join(config, 'runtime');
+        mkdirSync(runtime, { recursive: true });
+        writeFileSync(join(config, 'autopilot.lock'), String(process.pid));
+        const key = createHash('sha256').update('default').digest('hex').slice(0, 24);
+        const statePath = join(runtime, `autopilot-${key}.json`);
+        const state = { owner_pid: process.pid, worker_pid: process.pid, runtime_id: 'fixture', processing_state: 'ready' };
+        writeFileSync(statePath, JSON.stringify(state));
+        const engine = { executeRaw: async () => [] } as unknown as BrainEngine;
+        const opts = { pidFile: join(home, 'missing.pid') };
+        expect(await buildWorkersSnapshot(engine, opts)).toMatchObject({
+          supervisor_alive: true, detected_via: null, live_lock_active: false,
+        });
+        expect((await buildWorkersSnapshot(engine, { ...opts, queue: 'shell' })).supervisor_alive).toBe(false);
+        writeFileSync(statePath, JSON.stringify({ ...state, processing_state: 'starting', worker_pid: null }));
+        expect((await buildWorkersSnapshot(engine, opts)).supervisor_alive).toBe(false);
+
+        // Multi-brain Postgres isolation: another Postgres DB must not inherit this host Autopilot worker.
+        writeFileSync(statePath, JSON.stringify(state));
+        const { databaseUrlFingerprint } = await import('../src/core/autopilot-heartbeat.ts');
+        const urlA = 'postgresql://postgres:pw@127.0.0.1:5432/brain_a';
+        const urlB = 'postgresql://postgres:pw@127.0.0.1:5432/brain_b';
+        writeFileSync(join(config, 'autopilot.heartbeat.json'), JSON.stringify({
+          pid: process.pid,
+          written_at: new Date().toISOString(),
+          phase: 'sleep',
+          interval_s: 300,
+          base_interval_s: 300,
+          next_tick_at: new Date(Date.now() + 300_000).toISOString(),
+          engine: 'postgres',
+          brain_id: '11111111-1111-4111-8111-111111111111',
+          db_url_sha256: databaseUrlFingerprint(urlA),
+        }));
+        const pgEngineB = {
+          kind: 'postgres',
+          databaseUrl: urlB,
+          readPersistenceBrainId: async () => '22222222-2222-4222-8222-222222222222',
+          executeRaw: async () => [],
+        } as unknown as BrainEngine;
+        const pgEngineA = {
+          kind: 'postgres',
+          databaseUrl: urlA,
+          readPersistenceBrainId: async () => '11111111-1111-4111-8111-111111111111',
+          executeRaw: async () => [],
+        } as unknown as BrainEngine;
+        expect((await buildWorkersSnapshot(pgEngineB, opts)).supervisor_alive).toBe(false);
+        expect((await buildWorkersSnapshot(pgEngineA, opts)).supervisor_alive).toBe(true);
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test('amendment 26: a failing queue section degrades to {error: unavailable} without failing the snapshot', async () => {

@@ -28,19 +28,24 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { MAX_TURN_TEXT_CHARS } from '../facts/extract.ts';
 import type { runFactsPipeline } from '../facts/backstop.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
 import { parseCorpusTurns, type CorpusTurn } from './corpus-turns.ts';
+import { classifyNoiseTurn, projectSpansOntoSlice, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { findSessionStartPullSpans, projectTextSpans } from './ambient-recall-strip.ts';
 import { VERSION } from '../../version.ts';
 import {
-  CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FAILURE_SUFFIX, corpusFailureHeld, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
-  corpusFileCompletion, corpusFileFinished, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
+  CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, corpusFailureJson, corpusFailureStopped, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP,
+  corpusFileCompletion, corpusFileFinished, corpusFileSessionId, corpusFileStamp, parseCorpusProgress, parseWbFileName, readCorpusFailure, sessionCorpusFileName, type CorpusFailureRecord,
 } from './corpus-segments.ts';
+import { breakStaleLock, corpusLockText, corpusMarksAreOwn, replaceFile } from './corpus-marks.ts';
 
 export { parseCorpusTurns, type CorpusTurn };
+
+/** Every mark a sweep writes, replaces or removes beside a corpus file. */
 
 /** Per-file window cap per sweep; longer files converge over later sweeps. */
 export const CORPUS_WINDOWS_PER_SWEEP = 8;
@@ -52,7 +57,6 @@ export const CORPUS_PROGRESS_LEASE_STALE_MS = 60 * 60 * 1000;
 const LOCK_STALE_MS = 30_000;
 const LOCK_ATTEMPTS = 40;
 const LOCK_RETRY_MS = 25;
-const MAX_RECORDED_TURNS = 20_000;
 const MAX_ENTITY_SLUGS = 500;
 
 type PipelineResult = Awaited<ReturnType<typeof runFactsPipeline>>;
@@ -64,6 +68,9 @@ export interface CorpusWindow {
   endTurn: number;
   /** Offset into that turn's body where the window stops; null when the turn finished. */
   endOffset: number | null;
+  /** Shadow-mode telemetry (set only when scrubberMode === 'shadow'). */
+  shadowWouldSkip?: boolean;
+  shadowStrippedBytes?: number;
 }
 
 export interface CorpusFileStat {
@@ -75,6 +82,7 @@ export interface CorpusFileStat {
 export interface CorpusProgress {
   version: 1;
   generation: number;
+  /** Every turn read so far, never shortened: a turn missing here is read and paid for again on every sweep. */
   turns: Array<{ start: number; end: number; sha256: string }>;
   continuation: { turn_sha256: string; stripped_offset: number } | null;
   windows_done: number;
@@ -104,13 +112,16 @@ export interface CorpusWindowRun {
    * #6786 `unavailable`: the extractor answered a non-terminal skip (no
    * servable model); nothing was recorded for that window. #6785 `backoff` /
    * `dead_lettered`: the next window failed after its model call before and
-   * waits out its retry delay, or reached CORPUS_WINDOW_FAILURE_CAP.
+   * waits out its retry delay, or reached CORPUS_WINDOW_FAILURE_CAP. `switched_off`: `switchedOff` stopped the next window.
    */
-  status: 'complete' | 'partial' | 'aborted' | 'contended' | 'changed' | 'source_changed' | 'unavailable' | 'backoff' | 'dead_lettered';
+  status: 'complete' | 'partial' | 'aborted' | 'contended' | 'changed' | 'source_changed' | 'unavailable' | 'backoff' | 'dead_lettered' | 'switched_off';
   windowsDone: number;
   windowsRemaining: number;
   /** Cumulative across every sweep that worked on this file. */
   result: PipelineResult;
+  /** GST-5464 shadow telemetry when scrubberMode === 'shadow'. */
+  shadowWouldSkip?: number;
+  shadowStrippedBytes?: number;
 }
 
 let invalidKnobWarned = false;
@@ -164,29 +175,78 @@ export function planCorpusWindows(
   from: { turn: number; offset: number },
   maxChars: number = MAX_TURN_TEXT_CHARS,
   skip: ReadonlySet<string> = new Set(),
+  opts?: { scrubberMode?: AgentNoiseScrubberMode },
 ): CorpusWindow[] {
+  const mode = opts?.scrubberMode ?? 'on';
+  const scrubOn = mode === 'on';
+  const scrubShadow = mode === 'shadow';
   const windows: CorpusWindow[] = [];
   let parts: string[] = [];
+  let modelParts: string[] = [];
+  let shadowSurviving = 0;
+  let shadowStrippedBytes = 0;
   let len = 0;
   let last: { turn: number; offset: number | null } = { turn: from.turn - 1, offset: null };
   const flush = (): void => {
-    windows.push({ text: parts.join('\n\n'), endTurn: last.turn, endOffset: last.offset });
+    windows.push({
+      text: modelParts.join('\n\n'),
+      endTurn: last.turn,
+      endOffset: last.offset,
+      ...(scrubShadow ? { shadowWouldSkip: parts.length > 0 && shadowSurviving === 0, shadowStrippedBytes } : {}),
+    });
     parts = [];
+    modelParts = [];
+    shadowSurviving = 0;
+    shadowStrippedBytes = 0;
     len = 0;
   };
+  const firstUserTurn = turns.findIndex(turn => turn.role === 'user');
   for (let t = from.turn; t < turns.length; t++) {
-    const { header, body } = turns[t];
+    const { header, body, role } = turns[t];
     let offset = t === from.turn ? Math.min(from.offset, body.length) : 0;
     if (offset >= body.length || skip.has(turns[t].sha256)) {
       last = { turn: t, offset: null };
       continue;
     }
+    // Annotate complete-turn exclusion spans & noise class ONCE without mutating
+    // `body` or shifting legacy `.progress` stripped_offset coordinates (GST-5464, #8586).
+    const recallSpans = t === firstUserTurn ? findSessionStartPullSpans(body) : [];
+    const cls = (scrubOn || scrubShadow) ? classifyNoiseTurn(body, { trustedAssistant: role === 'assistant' }) : null;
+    const emitSlice = (sliceStart: number, slice: string): void => {
+      if (!cls) {
+        const kept = recallSpans.length ? projectTextSpans(slice, sliceStart, recallSpans) : slice;
+        if (!recallSpans.length || kept.trim().length > 0) modelParts.push(header + kept);
+        return;
+      }
+      if (scrubShadow) {
+        const kept = recallSpans.length ? projectTextSpans(slice, sliceStart, recallSpans) : slice;
+        if (!recallSpans.length || kept.trim().length > 0) modelParts.push(header + kept);
+        const baseBytes = Buffer.byteLength(kept, 'utf8');
+        if (!cls.noise) {
+          const projected = recallSpans.length
+            ? projectTextSpans(slice, sliceStart, [...cls.spans, ...recallSpans])
+            : projectSpansOntoSlice(slice, sliceStart, cls.spans);
+          shadowStrippedBytes += Math.max(0, baseBytes - Buffer.byteLength(projected, 'utf8'));
+          if (projected.trim().length > 0) shadowSurviving++;
+        } else {
+          shadowStrippedBytes += baseBytes;
+        }
+        return;
+      }
+      if (cls.noise) return;
+      const projected = recallSpans.length
+        ? projectTextSpans(slice, sliceStart, [...cls.spans, ...recallSpans])
+        : projectSpansOntoSlice(slice, sliceStart, cls.spans);
+      if (projected.trim().length > 0) modelParts.push(header + projected);
+    };
     while (offset < body.length) {
       const sep = parts.length ? 2 : 0;
       const room = maxChars - len - sep - header.length;
       const rest = body.length - offset;
       if (rest <= room) {
-        parts.push(header + body.slice(offset));
+        const slice = body.slice(offset);
+        parts.push(header + slice);
+        emitSlice(offset, slice);
         len += sep + header.length + rest;
         last = { turn: t, offset: null };
         break;
@@ -196,7 +256,9 @@ export function planCorpusWindows(
         continue;
       }
       const cut = cutPoint(body, offset, offset + room);
-      parts.push(header + body.slice(offset, cut));
+      const slice = body.slice(offset, cut);
+      parts.push(header + slice);
+      emitSlice(offset, slice);
       len += sep + header.length + (cut - offset);
       offset = cut;
       last = { turn: t, offset: cut < body.length ? cut : null };
@@ -215,8 +277,9 @@ export function resumePoint(turns: CorpusTurn[], progress: CorpusProgress | null
   let turn = 0;
   while (turn < turns.length && done.has(turns[turn].sha256)) turn++;
   const cont = progress.continuation;
-  const offset = cont && turn < turns.length && turns[turn].sha256 === cont.turn_sha256
-    ? Math.min(cont.stripped_offset, turns[turn].body.length)
+  // #13619: an offset past the turn's end is not this turn's, so the turn is read again instead of counted as read.
+  const offset = cont && turn < turns.length && turns[turn].sha256 === cont.turn_sha256 && cont.stripped_offset <= turns[turn].body.length
+    ? cont.stripped_offset
     : 0;
   return { turn, offset };
 }
@@ -229,6 +292,24 @@ export async function readCorpusProgress(full: string): Promise<CorpusProgress |
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw e;
   }
+}
+
+/**
+ * The turns at the start of a new file that the model already got from the session's own file. A session closed and opened
+ * again is saved from the same start a second time: by its next compaction, or under the source that was found since
+ * (#13871). What was read into another source is read again for this one, and so is what no model has answered (#6786).
+ */
+async function readInSessionFile(full: string, turns: CorpusTurn[], source?: CorpusProgressSource): Promise<Pick<CorpusProgress, 'turns' | 'entity_slugs'> | null> {
+  const name = basename(full);
+  for (const stamp of new Set([corpusFileStamp(name), CORPUS_UNRESOLVED_STAMP])) {
+    const file = join(dirname(full), sessionCorpusFileName(corpusFileSessionId(name), stamp));
+    const progress = file === full ? null : await readCorpusProgress(file).catch(() => null); // silent-read-ok: without that record the new file is read from its start, as before
+    if (!progress || (source && progress.source && (progress.source.id !== source.id || progress.source.incarnation !== source.incarnation))) continue;
+    const saved = parseCorpusTurns(await readFile(file, 'utf8').catch(() => ''));
+    const read = saved.slice(0, resumePoint(saved, { ...rewindNonTerminal(progress), generation: 0 }).turn);
+    if (read.length > 0 && read.length <= turns.length && read.every((t, i) => t.sha256 === turns[i].sha256)) return { turns: mergeTurns([], read), entity_slugs: progress.entity_slugs };
+  }
+  return null;
 }
 
 /** The earliest file time trusted as when a session was written. */
@@ -261,14 +342,14 @@ export function sameCorpusFileStat(a: CorpusFileStat | null, b: CorpusFileStat):
 async function acquireLock(lockPath: string): Promise<boolean> {
   for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt++) {
     try {
-      await writeFile(lockPath, `${process.pid}\n`, { flag: 'wx', mode: 0o600 });
+      await writeFile(lockPath, corpusLockText(), { flag: 'wx', mode: 0o600 });
       return true;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return false;
     }
     const age = await stat(lockPath).then((s) => Date.now() - s.mtimeMs, () => 0);
-    if (age > LOCK_STALE_MS) await rm(lockPath, { force: true }).catch(() => {});
-    else await new Promise((r) => setTimeout(r, LOCK_RETRY_MS));
+    try { if (age > LOCK_STALE_MS && breakStaleLock(lockPath)) continue; } catch { /* another sweep cleared it first */ }
+    await new Promise((r) => setTimeout(r, LOCK_RETRY_MS));
   }
   return false;
 }
@@ -289,10 +370,7 @@ async function updateProgress(
     const proposed = next(cur);
     if (!proposed) return null;
     const written: CorpusProgress = { ...proposed, generation: (cur?.generation ?? 0) + 1 };
-    const path = full + CORPUS_PROGRESS_SUFFIX;
-    const tmp = `${path}.tmp-${process.pid}`;
-    await writeFile(tmp, JSON.stringify(written) + '\n', { mode: 0o600 });
-    await rename(tmp, path);
+    replaceFile(full + CORPUS_PROGRESS_SUFFIX, JSON.stringify(written) + '\n');
     return written;
   } finally {
     await rm(lockPath, { force: true }).catch(() => {});
@@ -336,7 +414,7 @@ export async function adoptFinishedCorpusFile(full: string): Promise<boolean> {
   const turns = parseCorpusTurns(raw);
   const written = await updateProgress(full, (cur) => cur ? null : {
     ...freshProgress(),
-    turns: turns.slice(-MAX_RECORDED_TURNS).map(({ start, end, sha256: h }) => ({ start, end, sha256: h })),
+    turns: turns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h })),
     finished: st,
   });
   return written !== null;
@@ -381,14 +459,14 @@ export async function retireCorpusTurns(full: string, hashes: readonly string[])
     const added = hashes.filter((h) => !known.has(h));
     const retired = new Set(cur?.retired_turns ?? []);
     if (cur && added.length === 0 && hashes.every((h) => retired.has(h))) return null;
-    return { ...(cur ?? freshProgress()), turns: [...(cur?.turns ?? []), ...added.map((h) => ({ start: 0, end: 0, sha256: h }))].slice(-MAX_RECORDED_TURNS),
+    return { ...(cur ?? freshProgress()), turns: [...(cur?.turns ?? []), ...added.map((h) => ({ start: 0, end: 0, sha256: h }))],
       retired_turns: mergeRetired(cur, hashes) };
   });
   return written !== null || (await readCorpusProgress(full)) !== null;
 }
 
 function mergeRetired(cur: CorpusProgress | null, hashes: readonly string[]): string[] {
-  return [...new Set([...(cur?.retired_turns ?? []), ...hashes])].slice(-MAX_RECORDED_TURNS);
+  return [...new Set([...(cur?.retired_turns ?? []), ...hashes])];
 }
 
 /** #6091: turns that must never reach extraction, wherever a rewrite puts them. */
@@ -399,7 +477,7 @@ export function retiredTurns(progress: CorpusProgress | null): ReadonlySet<strin
 function mergeTurns(recorded: CorpusProgress['turns'], turns: CorpusTurn[]): CorpusProgress['turns'] {
   const known = new Set(recorded.map((t) => t.sha256));
   const added = turns.filter((t) => !known.has(t.sha256)).map(({ start, end, sha256: h }) => ({ start, end, sha256: h }));
-  return [...recorded, ...added].slice(-MAX_RECORDED_TURNS);
+  return [...recorded, ...added];
 }
 
 /** A failed window is retried on the next sweep, then after this delay, doubling per failure (10, 20, 40 minutes). */
@@ -421,6 +499,7 @@ function windowKey(turns: CorpusTurn[], at: { turn: number; offset: number }): s
  * (a record from before #9279 carries no build), so an upgrade that fixes the
  * refusal extracts it with no command. That automatic retry happens once per
  * record (upgrade_retried); after it only an operator retry runs the window.
+ * #13277: a window whose facts wait for a page's table (`pages`) stays stopped, whatever its count, until `repaired`.
  */
 export function corpusFailureGate(
   record: CorpusFailureRecord | null,
@@ -428,13 +507,15 @@ export function corpusFailureGate(
   incarnation: string | null,
   fingerprint: string | null,
   nowMs: number,
+  repaired = false,
 ): 'run' | 'backoff' | 'dead_lettered' {
   if (!record || record.key !== key || record.source_incarnation !== incarnation) return 'run';
+  if (record.pages?.length && !repaired) return 'dead_lettered';
   if (record.count >= CORPUS_WINDOW_FAILURE_CAP) {
     const rebuilt = CORPUS_DETERMINISTIC_FAILURE_CODES.includes(record.last_code) && record.build !== VERSION && record.upgrade_retried !== true;
     return rebuilt || rearms(record, fingerprint) ? 'run' : 'dead_lettered';
   }
-  if (record.count === 1) return 'run';
+  if (record.count <= 1) return 'run';
   return nowMs < record.last_at + CORPUS_WINDOW_RETRY_BASE_MS * 2 ** (record.count - 2) ? 'backoff' : 'run';
 }
 
@@ -447,9 +528,9 @@ function rearms(record: CorpusFailureRecord, fingerprint: string | null): boolea
  * stopped right now. Selection serves these files last, so stopped files
  * never take every batch slot from healthy ones.
  */
-export function corpusFileParked(full: string, fingerprint: string | null, nowMs: number): boolean {
+export async function corpusFileParked(full: string, failures: CorpusFailureOptions): Promise<boolean> {
   const record = readCorpusFailure(full);
-  return !!record && corpusFailureGate(record, record.key, record.source_incarnation, fingerprint, nowMs) !== 'run';
+  return !!record && await failureGate(record, record.key, record.source_incarnation, failures) !== 'run';
 }
 
 /** Whether a failure record's window (`<turn sha256>@<offset>`) still lies at or after `cursor` in `turns`. */
@@ -483,28 +564,60 @@ export async function corpusFrontierKey(full: string, name: string): Promise<str
  * included), an abort, or capture switched off mid-call (the next sweep
  * retires the file) costs nothing to retry and is not counted. `paid` says
  * whether a chat call was admitted, for a caller that must count a failure
- * after the extraction returned.
+ * after the extraction returned. #13277: an extraction that lost a page's
+ * facts returns its failure record as `refused`, and the window waits: the
+ * count says only whether it may be paid for again, never that it is done
+ * (#13438). An unreadable facts table stops it at once (`pages`), until the
+ * table can be read. On a managed brain a refusal is stored with its facts and
+ * replayed unpaid, thrown when no page of the batch took them; the facts of a
+ * page deleted since have nowhere to go, so they hold nothing.
  */
 export async function extractUnderFailureCount<T>(
   failure: { full: string; record: CorpusFailureRecord | null; key: string; incarnation: string | null; fingerprint: string | null; nowMs: () => number; signal?: AbortSignal },
   extract: () => Promise<T>,
-): Promise<{ value: T; paid: boolean }> {
+): Promise<{ value: T; paid: boolean; refused?: CorpusFailureRecord }> {
   let paid = false;
+  const record = (error: unknown, pages?: CorpusFailureRecord['pages']) =>
+    recordCorpusFailure(failure.full, failure.record, failure.key, failure.incarnation, failure.fingerprint, failure.nowMs(), error, { paid, pages });
+  const refusal = async ({ fence_refused, refused, refused_gone: gone, refused_fences: pages }: Partial<PipelineResult>): Promise<CorpusFailureRecord | null> => {
+    const code = pages?.length ? CORPUS_FACTS_REFUSED : refused?.find((r) => !gone?.includes(r.slug))?.code ?? (fence_refused ? 'facts_write_failed' : null);
+    return code ? record({ code }, pages) : null;
+  };
   try {
     // Inherit: an outer guard admits first, so this one only sees admitted calls.
     const value = await withAIInvocationGuard(async (call) => {
       if (call.kind === 'chat') paid = true;
       return { settle: async () => {} };
     }, extract, { inherit: true });
-    return { value, paid };
+    const refused = await refusal((value ?? {}) as Partial<PipelineResult>);
+    return { value, paid, ...(refused ? { refused } : {}) };
   } catch (e) {
-    const counts = paid && !failure.signal?.aborted && !(e instanceof Error && e.name === 'AbortError')
-      && (e as { code?: unknown } | null)?.code !== 'ambient_capture_off';
-    if (counts) {
-      await recordCorpusFailure(failure.full, failure.record, failure.key, failure.incarnation, failure.fingerprint, failure.nowMs(), e).catch(() => {});
+    if (failure.signal?.aborted || (e instanceof Error && e.name === 'AbortError') || (e as { code?: unknown } | null)?.code === 'ambient_capture_off') throw e;
+    const stored = (await import('../persistence/facts-maintenance.ts')).storedFactRefusals(e);
+    if (stored) {
+      if (await refusal(stored)) throw e;
+      return { value: { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] } as T, paid };
     }
+    if (paid) await record(e).catch(() => {});
     throw e;
   }
+}
+
+const refusedStatus = (record: CorpusFailureRecord) => corpusFailureStopped(record) ? 'dead_lettered' : 'backoff';
+
+/** How the caller of a window run decides about its failure record. */
+export interface CorpusFailureOptions {
+  /** #6785: the extraction-config fingerprint that may re-arm a capped window once (null: never), and the clock. */
+  fingerprint: string | null;
+  now?: () => number;
+  /** #13277: whether every table the record waits for (`pages`) can be read now. Unset: such a window keeps waiting. */
+  repaired?: (record: CorpusFailureRecord) => Promise<boolean>;
+}
+
+/** corpusFailureGate, asking about the record's tables only when the window at `key` waits for them. */
+async function failureGate(record: CorpusFailureRecord | null, key: string, incarnation: string | null, failures: CorpusFailureOptions | undefined) {
+  const waits = !!record?.pages?.length && record.key === key && record.source_incarnation === incarnation;
+  return corpusFailureGate(record, key, incarnation, failures?.fingerprint ?? null, (failures?.now ?? Date.now)(), waits && await failures?.repaired?.(record!) === true);
 }
 
 function failureCode(e: unknown): string {
@@ -514,16 +627,16 @@ function failureCode(e: unknown): string {
 }
 
 /**
- * #6785: count one failed attempt of the window at `key` (caller holds the
+ * #6785: record one failed attempt of the window at `key` (caller holds the
  * file's `.in-progress` claim). Another window or incarnation starts a new
  * count; the error label never resets it. A capped window re-armed by a
  * fingerprint change starts over once. #9279: a deterministic failure
  * (CORPUS_DETERMINISTIC_FAILURE_CODES) stops the window at once, stamped with
  * this build, instead of paying for four more identical refusals. A failure on
- * the automatic retry of a held window marks it upgrade_retried; a transient
- * one there starts a fresh count, so it still gets the ordinary retries, and
- * the window stays held (its file kept) until it commits or an operator retries.
- * Returns the record written.
+ * the automatic retry of such a window marks it upgrade_retried; a transient
+ * one there starts a fresh count, so it still gets the ordinary retries.
+ * #13277: `pages` stops the window until their tables can be read. Only an
+ * attempt that `paid` for a chat call counts. Returns the record written.
  */
 export async function recordCorpusFailure(
   full: string,
@@ -533,14 +646,18 @@ export async function recordCorpusFailure(
   fingerprint: string | null,
   nowMs: number,
   error: unknown,
+  { paid = true, pages }: { paid?: boolean; pages?: CorpusFailureRecord['pages'] } = {},
 ): Promise<CorpusFailureRecord> {
   const same = !!prev && prev.key === key && prev.source_incarnation === incarnation;
-  const rearm = same && prev!.count >= CORPUS_WINDOW_FAILURE_CAP && rearms(prev!, fingerprint);
+  const capped = same && prev!.count >= CORPUS_WINDOW_FAILURE_CAP;
+  const rearm = capped && rearms(prev!, fingerprint);
   const code = failureCode(error);
   const deterministic = CORPUS_DETERMINISTIC_FAILURE_CODES.includes(code);
-  const held = same && corpusFailureHeld(prev);
-  const retried = same && (prev!.upgrade_retried === true || (held && prev!.build !== VERSION));
-  const count = same && !rearm && !(held && !deterministic) ? prev!.count + 1 : 1;
+  const stoppedAtOnce = capped && CORPUS_DETERMINISTIC_FAILURE_CODES.includes(prev!.last_code);
+  const retried = same && (prev!.upgrade_retried === true || (stoppedAtOnce && prev!.build !== VERSION));
+  // The first failure of another kind after a deterministic one starts the paid retries; the ones after it count toward the cap.
+  const before = same && !rearm && !(stoppedAtOnce && !deterministic) ? prev!.count : 0;
+  const count = before + (paid ? 1 : 0);
   const record: CorpusFailureRecord = {
     version: 1,
     key,
@@ -553,13 +670,20 @@ export async function recordCorpusFailure(
     rearmed: same ? prev!.rearmed || rearm : false,
     ...(deterministic ? { build: VERSION } : {}),
     ...(retried ? { upgrade_retried: true } : {}),
-    ...(deterministic || held ? { held: true } : {}),
+    ...(pages?.length ? { pages } : {}),
   };
-  const path = full + CORPUS_FAILURE_SUFFIX;
-  const tmp = `${path}.tmp-${process.pid}`;
-  await writeFile(tmp, JSON.stringify(record) + '\n', { mode: 0o600 });
-  await rename(tmp, path);
+  await writeCorpusFailure(full, record);
   return record;
+}
+
+async function writeCorpusFailure(full: string, record: CorpusFailureRecord): Promise<void> {
+  replaceFile(full + CORPUS_FAILURE_SUFFIX, corpusFailureJson(record));
+}
+
+/** The person's retry: the window may be tried again at once. The record stays, so its file is kept until the retry commits (#13438). */
+export async function resetCorpusFailure(full: string, record: CorpusFailureRecord): Promise<void> {
+  const { pages: _pages, upgrade_retried: _retried, ...rest } = record;
+  await writeCorpusFailure(full, { ...rest, count: 0, rearmed: false });
 }
 
 /** Remove the failure record once its window committed. */
@@ -576,7 +700,7 @@ export async function runCorpusTurn(opts: {
   full: string;
   signal?: AbortSignal;
   incarnation: string | null;
-  failures?: { fingerprint: string | null; now?: () => number };
+  failures?: CorpusFailureOptions;
   /** Incremented before each attempted extraction, thrown or not: the caller's window budget. */
   attempted?: { count: number };
   extract: () => Promise<PipelineResult>;
@@ -584,14 +708,15 @@ export async function runCorpusTurn(opts: {
   const fingerprint = opts.failures?.fingerprint ?? null;
   const clock = opts.failures?.now ?? Date.now;
   const record = readCorpusFailure(opts.full);
-  const gate = corpusFailureGate(record, CORPUS_TURN_FAILURE_KEY, opts.incarnation, fingerprint, clock());
+  const gate = await failureGate(record, CORPUS_TURN_FAILURE_KEY, opts.incarnation, opts.failures);
   if (gate !== 'run') return { status: gate };
   if (opts.attempted) opts.attempted.count++;
-  const { value: result } = await extractUnderFailureCount(
+  const { value: result, refused } = await extractUnderFailureCount(
     { full: opts.full, record, key: CORPUS_TURN_FAILURE_KEY, incarnation: opts.incarnation, fingerprint, nowMs: clock, signal: opts.signal },
     opts.extract,
   );
   if (result.skipped_reason && CORPUS_NON_TERMINAL_SKIPS.includes(result.skipped_reason)) return { status: 'unavailable' };
+  if (refused) return { status: refusedStatus(refused) };
   if (record) await clearCorpusFailure(opts.full).catch(() => {});
   return { status: 'complete', result };
 }
@@ -629,13 +754,16 @@ export async function runCorpusWindows(opts: {
   maxWindows: number;
   extract: (text: string) => Promise<PipelineResult>;
   overBudget: () => boolean;
+  /** Asked before each paid window: extraction was turned off since the run began (#13619). */
+  switchedOff?: () => Promise<boolean>;
   signal: AbortSignal;
   /** #6268: the file's resolved source; binds on the first run, refuses a resume under another. */
   source?: CorpusProgressSource;
-  /** #6785: the extraction-config fingerprint that may re-arm a capped window once (null: never), and the clock. */
-  failures?: { fingerprint: string | null; now?: () => number };
+  failures?: CorpusFailureOptions;
   /** Incremented before each attempted window, thrown or not: the caller's window budget. */
   attempted?: { count: number };
+  /** GST-5464: agent noise scrubber mode (defaults to 'on'). */
+  scrubberMode?: AgentNoiseScrubberMode;
 }): Promise<CorpusWindowRun> {
   const { full, fileStat, signal, source } = opts;
   const incarnation = source?.incarnation ?? null;
@@ -644,44 +772,52 @@ export async function runCorpusWindows(opts: {
   const owner = `${process.pid}:${randomUUID()}`;
   const now = Date.now();
   let sourceChanged = false;
+  const turns = parseCorpusTurns(opts.raw);
+  const read = await readCorpusProgress(full) ? null : await readInSessionFile(full, turns, source);
   let state = await updateProgress(full, (cur) => {
     if (source && cur?.source && (cur.source.id !== source.id || cur.source.incarnation !== source.incarnation)) {
       sourceChanged = true;
       return null;
     }
     if (cur?.lease && cur.lease.owner !== owner && now - cur.lease.at < CORPUS_PROGRESS_LEASE_STALE_MS) return null;
-    return { ...(cur ? rewindNonTerminal(cur) : freshProgress()), ...(source && !cur?.source ? { source } : {}), lease: { owner, at: now } };
+    return { ...(cur ? rewindNonTerminal(cur) : { ...freshProgress(), ...read }), ...(source && !cur?.source ? { source } : {}), lease: { owner, at: now } };
   });
-  const turns = parseCorpusTurns(opts.raw);
+  const scrubOpts = { scrubberMode: opts.scrubberMode ?? ('on' as const) };
   if (!state) {
     const cur = await readCorpusProgress(full).catch(() => null);
-    const remaining = planCorpusWindows(turns, resumePoint(turns, cur), MAX_TURN_TEXT_CHARS, retiredTurns(cur)).filter((w) => w.text).length;
+    const remaining = planCorpusWindows(turns, resumePoint(turns, cur), MAX_TURN_TEXT_CHARS, retiredTurns(cur), scrubOpts).filter((w) => w.text).length;
     return { status: sourceChanged ? 'source_changed' : 'contended', windowsDone: 0, windowsRemaining: remaining, result: resultOf(cur ?? { ...freshProgress(), generation: 0 }) };
   }
 
   let cursor = resumePoint(turns, state);
-  const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state));
+  const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), scrubOpts);
   let failure = readCorpusFailure(full);
   let done = 0;
+  let shadowWouldSkip = 0;
+  let shadowStrippedBytes = 0;
   let status: CorpusWindowRun['status'] = 'complete';
   let holding = true;
   try {
     for (let w = 0; w < windows.length; w++) {
       const win = windows[w];
+      if (win.shadowWouldSkip) shadowWouldSkip++;
+      if (win.shadowStrippedBytes) shadowStrippedBytes += win.shadowStrippedBytes;
       const key = windowKey(turns, cursor);
       let r: PipelineResult | null = null;
       let paid = false;
       if (win.text) {
         if (done >= opts.maxWindows) { status = 'partial'; break; }
         if (opts.overBudget() || signal.aborted) { status = 'aborted'; break; }
-        const gate = corpusFailureGate(failure, key, incarnation, fingerprint, clock());
+        const gate = await failureGate(failure, key, incarnation, opts.failures);
         if (gate !== 'run') { status = gate; break; }
+        if (await opts.switchedOff?.()) { status = 'switched_off'; break; }
         const text = win.text;
         if (opts.attempted) opts.attempted.count++;
         const attempt = await extractUnderFailureCount({ full, record: failure, key, incarnation, fingerprint, nowMs: clock, signal }, () => opts.extract(text));
         r = attempt.value;
         paid = attempt.paid;
         if (r.skipped_reason && CORPUS_NON_TERMINAL_SKIPS.includes(r.skipped_reason)) { status = 'unavailable'; break; }
+        if (attempt.refused) { status = refusedStatus(attempt.refused); break; }
       }
       if (signal.aborted) { status = 'aborted'; break; }
       const finishedTurns = turns.slice(cursor.turn, win.endOffset === null ? win.endTurn + 1 : win.endTurn);
@@ -694,7 +830,7 @@ export async function runCorpusWindows(opts: {
         const slugs = r ? [...new Set([...cur.entity_slugs, ...r.entity_slugs])].slice(-MAX_ENTITY_SLUGS) : cur.entity_slugs;
         return {
           ...cur,
-          turns: [...cur.turns, ...finishedTurns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h }))].slice(-MAX_RECORDED_TURNS),
+          turns: [...cur.turns, ...finishedTurns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h }))],
           continuation: win.endOffset === null ? null : { turn_sha256: turns[win.endTurn].sha256, stripped_offset: win.endOffset },
           windows_done: cur.windows_done + (r ? 1 : 0),
           finished: isLast ? fileStat : null,
@@ -747,12 +883,33 @@ export async function runCorpusWindows(opts: {
       if (released) state = released;
     }
   }
-  const remaining = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state)).filter((w) => w.text).length;
+  const remaining = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), scrubOpts).filter((w) => w.text).length;
   // Rewritten while extracting: the snapshot's progress stands, but the file
   // is not done; its new turns wait for the next run.
   if (status === 'complete' && !sameCorpusFileStat(fileStat, corpusFileStat(await stat(full)))) status = 'changed';
-  return { status, windowsDone: done, windowsRemaining: status === 'complete' || status === 'changed' ? 0 : remaining, result: resultOf(state) };
+  return {
+    status,
+    windowsDone: done,
+    windowsRemaining: status === 'complete' || status === 'changed' ? 0 : remaining,
+    result: resultOf(state),
+    ...(shadowWouldSkip > 0 ? { shadowWouldSkip } : {}),
+    ...(shadowStrippedBytes > 0 ? { shadowStrippedBytes } : {}),
+  };
 }
+
+/** The file's next window alone, for a compact that reads inline; the sweep reads the rest (#13619). */
+export async function runNextCorpusWindow(full: string, opts: Omit<Parameters<typeof runCorpusWindows>[0], 'full' | 'fileStat' | 'raw' | 'maxWindows'>): Promise<CorpusWindowRun> {
+  return runCorpusWindows({ ...opts, full, fileStat: corpusFileStat(await stat(full)), raw: await readFile(full, 'utf-8'), maxWindows: 1 });
+}
+
+/**
+ * Why a run that read no window left the file waiting. #6786: no servable model is not an outcome. #13277: a page that
+ * refused its facts, or a failed read, is counted and retried; the file is never marked as read.
+ */
+export const UNREAD_WINDOW_REASONS: Partial<Record<CorpusWindowRun['status'], string>> = {
+  aborted: 'aborted', unavailable: 'extract_skipped_chat_unavailable', backoff: 'facts_refused', dead_lettered: 'facts_refused',
+  contended: 'claimed_elsewhere', source_changed: 'corpus_source_changed', switched_off: 'extraction_disabled',
+};
 
 /**
  * The sweep's candidate list: files without a final `.ingested` (#6786: a
@@ -762,7 +919,8 @@ export async function runCorpusWindows(opts: {
  * permitting) so only later growth is extracted. Returns the candidates (at
  * most `batchLimit`), the files `parked` says are backing off or stopped
  * (#6785: at most `batchLimit`, served after every candidate so they never
- * starve healthy files), and how many files are already done.
+ * starve healthy files), how many files are already done, and how many are left alone because another file has the
+ * name of one of their marks.
  */
 export async function selectCorpusCandidates(
   dir: string,
@@ -770,22 +928,25 @@ export async function selectCorpusCandidates(
   entrySet: Set<string>,
   batchLimit: number,
   overBudget: () => boolean,
-  parked: (full: string) => boolean = () => false,
-): Promise<{ candidates: string[]; deferred: string[]; alreadyIngested: number }> {
+  parked: (full: string) => boolean | Promise<boolean> = () => false,
+): Promise<{ candidates: string[]; deferred: string[]; alreadyIngested: number; foreignMarks: number }> {
   const candidates: string[] = [];
   const deferred: string[] = [];
   let alreadyIngested = 0;
+  let foreignMarks = 0;
+  // #13401: a name of the user's own may read as a mark; its file is left alone rather than its mark replaced.
   for (const name of txtFiles) {
     const full = join(dir, name);
     let state: ReturnType<typeof corpusFileCompletion> = 'pending';
     if (entrySet.has(name + '.ingested')) {
       try { state = corpusFileCompletion(full, name); } catch { state = 'changed'; }
-      if (state === 'legacy' && !overBudget()) await adoptFinishedCorpusFile(full).catch(() => false);
+      if (state === 'legacy' && !overBudget() && corpusMarksAreOwn(full)) await adoptFinishedCorpusFile(full).catch(() => false);
     }
     if (corpusFileFinished(state)) alreadyIngested++;
-    else if (entrySet.has(name + CORPUS_FAILURE_SUFFIX) && parked(full)) {
+    else if (!corpusMarksAreOwn(full)) foreignMarks++;
+    else if (entrySet.has(name + CORPUS_FAILURE_SUFFIX) && await parked(full)) {
       if (deferred.length < batchLimit) deferred.push(name);
     } else if (candidates.length < batchLimit) candidates.push(name);
   }
-  return { candidates, deferred, alreadyIngested };
+  return { candidates, deferred, alreadyIngested, foreignMarks };
 }

@@ -499,7 +499,7 @@ for (const kind of testBackends()) {
 
     test('whoami advertises room support', async () => {
       const out = await call('owner', 'whoami', {});
-      expect((out.json as { features?: unknown }).features).toEqual({ room: true });
+      expect((out.json as { features?: unknown }).features).toEqual({ room: true, known_names_v1: true });
     }, 60_000);
   });
 }

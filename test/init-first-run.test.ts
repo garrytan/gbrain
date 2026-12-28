@@ -6,8 +6,10 @@
  * filesystem.
  */
 import { describe, expect, test } from 'bun:test';
-import { archiveLine, buildInitFirstRunNotices, setupFirstRunNotices, upkeepLine } from '../src/commands/init-first-run.ts';
+import { archiveLine, buildInitFirstRunNotices, setupFirstRunNotices, TELEMETRY_FOLLOWUP_LINE, TELEMETRY_LINE, upkeepLine } from '../src/commands/init-first-run.ts';
 import { costMatrixSentence } from '../src/core/search/mode-advice.ts';
+import { renderCliNotices } from '../src/core/agent-markers.ts';
+import { cliRenderContext, inertText, renderNotice } from '../src/core/agent-output.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const searchMode = { mode: 'balanced' as const, reason: 'Balanced default for a new brain.' };
@@ -178,6 +180,22 @@ describe('setupFirstRunNotices (gbrain setup <harness>)', () => {
     }
   });
 
+  test('when the harness CLI binary is missing (harnessInstalled: false), never claims the harness is wired now', () => {
+    const [claude] = setupFirstRunNotices(fromInit({ searchMode, writeback: true }), 'Claude Code', { harnessInstalled: false, harnessBinary: 'claude' });
+    expect(claude.why).not.toContain('Claude Code is wired, so memory works now');
+    expect(claude.user_message).not.toContain('Claude Code is wired, so memory works now');
+    expect(claude.why).toContain('no `claude` binary was found');
+    expect(claude.user_message).toContain('gbrain is set up and Claude Code config files were written, but no `claude` binary was found');
+    expect(claude.user_message).toContain('Install Claude Code (or add `claude` to PATH if it is already installed elsewhere), then open a new Claude Code session');
+    expect(claude.user_message).toContain(costMatrixSentence());
+
+    const [codex] = setupFirstRunNotices(fromInit({ searchMode }), 'Codex', { harnessInstalled: false, harnessBinary: 'codex' });
+    expect(codex.why).not.toContain('Codex is wired, so memory works now');
+    expect(codex.user_message).not.toContain('Codex is wired, so memory works now');
+    expect(codex.why).toContain('no `codex` binary was found');
+    expect(codex.user_message).toContain('Install Codex (or add `codex` to PATH if it is already installed elsewhere), then start a new Codex session');
+  });
+
   test('nothing left to relay → no notice; foreign or missing notices are ignored', () => {
     expect(setupFirstRunNotices([{ code: 'first_run_decisions', kind: 'ask', why: 'x', decisions: [wiring] }], 'Claude Code')).toEqual([]);
     expect(setupFirstRunNotices([{ code: 'other', kind: 'info', why: 'x' }, null], 'Claude Code')).toEqual([]);
@@ -220,3 +238,107 @@ describe('the conversation archive line (GST-2768)', () => {
     expect(n.user_message).toContain('Nothing needs an answer now');
   });
 });
+
+describe('opt-in usage telemetry in the first-run bundle', () => {
+  test('asked only while unanswered via the 2-step prompt recommending community while keeping default unanswered/off', () => {
+    expect(buildInitFirstRunNotices({ searchMode }).flatMap(n => n.decisions ?? []).map(d => d.id)).not.toContain('telemetry');
+    const [bundle] = buildInitFirstRunNotices({ telemetry: true });
+    const decision = bundle.decisions!.find(d => d.id === 'telemetry')!;
+    expect(decision.default).toBe('unanswered');
+    expect(decision.recommended).toBe('community');
+    expect(decision.options.map(o => o.id)).toEqual(['community', 'anonymous', 'off', 'unanswered']);
+    expect(decision.options.find(o => o.id === 'unanswered')!.argv).toBeUndefined();
+    expect(decision.options.map(o => o.argv?.join(' ')).filter(Boolean)).toEqual([
+      'gbrain telemetry community',
+      'gbrain telemetry anonymous',
+      'gbrain telemetry off',
+    ]);
+    expect(decision.options.find(o => o.id === 'community')!.label).toContain('Help gbrain get better! (recommended)');
+    expect(decision.options.find(o => o.id === 'anonymous')!.label).toContain('Sure, anonymous is fine');
+    expect(decision.options.find(o => o.id === 'off')!.label).toContain('No thanks, fully off');
+    for (const o of decision.options.filter(opt => opt.id !== 'community')) {
+      expect(o.label.toLowerCase()).not.toContain('recommended');
+    }
+    expect(decision.default_reason).toContain('off (nothing is sent)');
+    expect(decision.default_reason).toContain('community is recommended');
+    expect(TELEMETRY_LINE).toContain('setup, upgrade, and doctor results');
+    expect(TELEMETRY_LINE).toContain('daily command, operation, and error-code counts');
+    expect(TELEMETRY_LINE).toContain('gbrain version, OS, and a random install ID');
+    expect(TELEMETRY_LINE).toContain('Never pages, queries, file paths, source names, or error messages');
+    expect(TELEMETRY_LINE).toContain('gbrain telemetry show');
+    expect(TELEMETRY_LINE).toContain('off sends nothing and deletes the local queue');
+    expect(TELEMETRY_LINE).toContain('docs/guides/telemetry.md');
+    expect(TELEMETRY_LINE).toContain('A) Help gbrain get better! (recommended)');
+    expect(TELEMETRY_LINE).toContain('B) No thanks');
+    expect(TELEMETRY_FOLLOWUP_LINE).toContain('Anonymous mode sends the same usage with no install ID.');
+    expect(TELEMETRY_FOLLOWUP_LINE).toContain('A) Sure, anonymous is fine');
+    expect(TELEMETRY_FOLLOWUP_LINE).toContain('B) No thanks, fully off');
+    expect(decision.question).toContain(TELEMETRY_LINE);
+    expect(decision.question).toContain(TELEMETRY_FOLLOWUP_LINE);
+    expect(decision.question).toContain('gbrain telemetry community');
+    expect(decision.question).toContain('gbrain telemetry anonymous');
+    expect(decision.question).toContain('gbrain telemetry off');
+    expect(decision.question).toContain('never pick one yourself');
+    expect(decision.question).toContain('--yes, --json, and unattended runs leave it unanswered (off)');
+    expect(bundle.user_message).toContain(TELEMETRY_LINE);
+    expect(bundle.user_message).not.toContain('Nothing needs an answer now');
+    expect(bundle.why).toContain('ask the 2-step telemetry question once');
+    expect(bundle.why).not.toContain('do not hold the install open');
+  });
+
+  test('setup relays the 2-step telemetry question actively without burying it behind "Nothing needs an answer now" or clipping any field', () => {
+    const alone = setupFirstRunNotices(buildInitFirstRunNotices({ telemetry: true }), 'Codex');
+    expect(alone).toHaveLength(1);
+    expect(alone[0].decisions!.map(d => d.id)).toEqual(['telemetry']);
+    expect(alone[0].decisions![0]!.recommended).toBe('community');
+    expect(alone[0].user_message).toContain(TELEMETRY_LINE);
+    expect(alone[0].user_message).not.toContain('Nothing needs an answer now');
+
+    // Full keyed bundle + missing harness binary + telemetry stays untruncated across [AGENT] and [SHOW USER].
+    const fullInputs = {
+      searchMode: { mode: 'conservative' as const, reason: 'No chat key.' },
+      writeback: true,
+      upkeep: { embedding: true },
+      archive: { state: 'on' as const, embedding: true },
+      telemetry: true,
+    };
+    const [initBundle] = buildInitFirstRunNotices(fullInputs);
+    for (const harness of ['Claude Code', 'Codex']) {
+      const [n] = setupFirstRunNotices([{ ...initBundle, contract_version: 1 }], harness, {
+        reportBack: false,
+        harnessInstalled: false,
+        harnessBinary: harness === 'Codex' ? 'codex' : 'claude',
+      });
+      expect(n.user_message).not.toContain('Nothing needs an answer now');
+      expect(n.user_message!.endsWith(TELEMETRY_LINE)).toBe(true);
+      const rendered = renderNotice(n, cliRenderContext());
+      expect(rendered.user_message).toBe(inertText(n.user_message!, Number.MAX_SAFE_INTEGER));
+      const { stdout } = renderCliNotices([rendered], { json: false, tty: false });
+      expect(stdout).toContain('recommended: community');
+      expect(stdout).toContain(TELEMETRY_FOLLOWUP_LINE);
+      expect(stdout).toContain('B) No thanks\n[/SHOW USER]');
+      expect(stdout).not.toContain('…');
+      const { stderr } = renderCliNotices([rendered], { json: false, tty: true });
+      expect(stderr).toContain('(default: unanswered, recommended: community)');
+    }
+  });
+});
+describe('the [SHOW USER] relay of the first-run summary', () => {
+  const showUser = (block: string) => block.split('[SHOW USER]\n')[1]!.split('\n[/SHOW USER]')[0]!;
+
+  test('setup and init relay the whole summary, through to "Nothing needs an answer now", never cut mid-text', () => {
+    const inputs = { searchMode: { mode: 'conservative' as const, reason: 'No chat key.' }, writeback: true, upkeep: { embedding: false }, archive: { state: 'on' as const, embedding: false } };
+    const [initBundle] = buildInitFirstRunNotices(inputs);
+    for (const harness of ['Claude Code', 'Codex']) {
+      const [n] = setupFirstRunNotices([{ ...initBundle, contract_version: 1 }], harness, { reportBack: false });
+      expect(n.user_message!.length).toBeGreaterThan(1_000);
+      const { stdout } = renderCliNotices([renderNotice(n, cliRenderContext())], { json: false, tty: false });
+      const relayed = showUser(stdout!);
+      expect(relayed).toBe(inertText(n.user_message!, Number.MAX_SAFE_INTEGER));
+      expect(relayed.endsWith("Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.")).toBe(true);
+    }
+    const { stdout } = renderCliNotices([renderNotice(initBundle, cliRenderContext())], { json: false, tty: false });
+    expect(showUser(stdout!).endsWith("and I'll apply it.")).toBe(true);
+  });
+});
+

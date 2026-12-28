@@ -22,7 +22,7 @@ import { withPageTierKept } from '../trust/fence-append.ts';
 import { openSegmentedStaging, segmentWriteScope, stageOccurrenceChunks } from './ingest.ts';
 import { readPageBodyPolicy, stageBatchBytes } from './limits.ts';
 import { SEGMENTED_CHUNKER_VERSION } from './segment-chunks.ts';
-import type { JsonObject, ManifestRow, SegmentChunkInput } from './types.ts';
+import type { JsonObject, ManifestRow, ManifestRowInput, SegmentChunkInput } from './types.ts';
 
 export interface SegmentedRechunkPage {
   source_id: string;
@@ -52,12 +52,12 @@ export interface SegmentedRechunkReceipt {
 /** @internal Work counts for the re-chunk tests: staging batches chunked, batches that flipped, rows staged and vectors reused. */
 export const rechunkWork = { batches: 0, flips: 0, staged: 0, reused: 0 };
 
-interface RechunkPageRow {
+export interface RechunkPageRow {
   id: number; slug: string; source_id: string; title: string; type: string; page_kind: string; frontmatter: JsonObject | null;
   body_generation: number | string; body_flags: JsonObject | null; chunker_version: number | null; contextual_retrieval_mode: string | null;
   corpus_generation: string | null; knowledge_revision: string; sealed: boolean; updated_us: string; deleted_at: string | null;
   content_hash: string; body_bytes: number | string; truth_bytes: number | string; body_lines: number | string; segment_count: number;
-  segmenter_version: number; truth_lead: string | null; timeline_lead: string | null;
+  segmenter_version: number; truth_lead: string | null; timeline_lead: string | null; content_author: string | null;
 }
 
 class PageMoved extends Error {}
@@ -65,7 +65,8 @@ class PageMoved extends Error {}
 const PAGE_SQL = `SELECT id, slug, source_id, title, type, page_kind, frontmatter, body_generation, body_flags, chunker_version,
     contextual_retrieval_mode, corpus_generation, knowledge_revision::text AS knowledge_revision,
     (text_projection_revision = knowledge_revision) IS TRUE AS sealed, (extract(epoch FROM updated_at) * 1000000)::bigint::text AS updated_us, deleted_at, content_hash, body_bytes, truth_bytes,
-    body_lines, segment_count, segmenter_version, truth_lead, timeline_lead
+    body_lines, segment_count, segmenter_version, truth_lead, timeline_lead,
+    CASE WHEN content_author_hash = content_hash THEN content_author END AS content_author
   FROM pages WHERE id=$1 AND body_storage='segmented'`;
 
 /** Sealed, live segmented pages below the current segmented chunker, in a stable order. */
@@ -79,7 +80,7 @@ async function candidates(engine: BrainEngine, scope: { sourceId?: string; slug?
 }
 
 /** The tier and corpus generation the page's stored vectors were embedded under, so reuse admits them as a write would. */
-const reuseTier = (page: RechunkPageRow) => page.contextual_retrieval_mode === 'title'
+export const reuseTier = (page: RechunkPageRow) => page.contextual_retrieval_mode === 'title'
   ? { tier: 'title' as const, corpusGeneration: page.corpus_generation } : { tier: 'none' as const, corpusGeneration: null };
 
 const chunkKey = (c: { chunk_source: string; chunk_text: string; raw_byte_start: number; raw_byte_end: number;
@@ -99,7 +100,7 @@ interface BatchPlan {
 }
 
 /** Chunk one batch of occurrences with today's chunker (nothing staged) and compare with the stored rows. */
-async function planBatch(exec: BrainEngine, page: RechunkPageRow, batch: readonly ManifestRow[], fenceBudget: FenceChunkBudget): Promise<BatchPlan> {
+export async function planBatch(exec: BrainEngine, page: RechunkPageRow, batch: readonly ManifestRowInput[], fenceBudget: FenceChunkBudget): Promise<BatchPlan> {
   const held: SegmentChunkInput[] = [];
   const frontmatter = page.frontmatter ?? {};
   await stageOccurrenceChunks(exec, { pageId: page.id, sourceId: page.source_id, slug: page.slug, generation: Number(page.body_generation),
@@ -137,14 +138,14 @@ async function planBatch(exec: BrainEngine, page: RechunkPageRow, batch: readonl
   return plan;
 }
 
-async function readPage(exec: Pick<BrainEngine, 'executeRaw'>, id: number): Promise<RechunkPageRow | null> {
+export async function readRechunkPage(exec: Pick<BrainEngine, 'executeRaw'>, id: number): Promise<RechunkPageRow | null> {
   return (await exec.executeRaw<RechunkPageRow>(PAGE_SQL, [id]))[0] ?? null;
 }
 
 /** Under the page lock: the page is still the sealed, live generation this run expects, else it moved. */
 async function lockedPage(tx: BrainEngine, ref: { id: number; sourceId: string; slug: string }, generation: number): Promise<RechunkPageRow> {
   await tx.lockPageKeys([{ sourceId: ref.sourceId, slug: ref.slug }]);
-  const page = await readPage(tx, ref.id);
+  const page = await readRechunkPage(tx, ref.id);
   if (!page || Number(page.body_generation) !== generation || !page.sealed || page.deleted_at) throw new PageMoved();
   return page;
 }
@@ -167,9 +168,9 @@ async function flipBatch(tx: BrainEngine, page: RechunkPageRow, plan: BatchPlan,
   await tx.executeRaw("SELECT set_config('gbrain.materializing_revision', $1, true)", [page.knowledge_revision]);
   const applied = await withPageTierKept(tx, { sourceId: page.source_id, slug: page.slug }, () => applySegmentedBody(tx, {
     slug: page.slug, sourceId: page.source_id, pageId: page.id, promotion: false, retireMaxRows,
-    meta: { title: page.title, type: page.type as never, frontmatter: page.frontmatter ?? {}, page_kind: page.page_kind as never },
+    meta: { title: page.title, type: page.type as never, frontmatter: page.frontmatter ?? {}, page_kind: page.page_kind as never, content_author: page.content_author },
     prepared: { stagingId, expectedGeneration: generation, newGeneration: next, createRows: null, createChunks: null, closeOccurrences: [],
-      retireChunkOccurrences: plan.changed, unchunked: 0, priorStale: false, bodyUnchanged: false, stagedChunkIndexes: indexes,
+      retireChunkOccurrences: plan.changed, unchunked: 0, priorStale: false, bodyUnchanged: false, textUnchanged: false, stagedChunkIndexes: indexes,
       rows: { texts: 0, manifest: 0, chunks: indexes.length },
       body: { content_hash: page.content_hash, body_bytes: Number(page.body_bytes), truth_bytes: Number(page.truth_bytes),
         body_lines: Number(page.body_lines), segment_count: page.segment_count, segmenter_version: page.segmenter_version,
@@ -186,7 +187,7 @@ async function flipBatch(tx: BrainEngine, page: RechunkPageRow, plan: BatchPlan,
 }
 
 async function rechunkPage(engine: BrainEngine, id: number, apply: boolean, retireMaxRows: number): Promise<SegmentedRechunkPage | null> {
-  const first = await readPage(engine, id);
+  const first = await readRechunkPage(engine, id);
   if (!first) return null;
   const rows = await engine.readManifest(first.id);
   const out: SegmentedRechunkPage = { source_id: first.source_id, slug: first.slug, chunker_version: Number(first.chunker_version ?? 0),

@@ -7,12 +7,14 @@ import type { Action } from '../agent-output.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { digest, sha256 } from './digest.ts';
-import { canonicalFilesystemPath } from './root-registry.ts';
+import { canonicalFilesystemPath, relocateManagedRootRecords } from './root-registry.ts';
 import { OWNERSHIP_MARKER_GLOBS, PHYSICAL_ROOT_MARKER } from './root-metadata.ts';
-import { ownerMarkerMissingError } from './owner-marker.ts';
+import { ownerMarkerMissingError, ownershipReservationMissingError } from './owner-marker.ts';
 
 export { OWNERSHIP_MARKER_GLOBS, PHYSICAL_ROOT_MARKER, isPhysicalRootMetadata } from './root-metadata.ts';
 const RESERVATION_PREFIX = '.gbrain-owner-';
+/** stat().ino as a string; WSL2 VirtioFS over NTFS reports a negative signed 64-bit inode (#10737). */
+const SIGNED_INODE = /^-?\d+$/;
 /**
  * Appends the marker globs to the exclude file of every Git checkout holding
  * `directories` (resolved with `git rev-parse --git-path`, so a linked
@@ -81,7 +83,7 @@ function readPrivate(path: string): unknown | null {
   let fd: number | undefined;
   try {
     if (lstatSync(path).isSymbolicLink()) throw physicalRootError();
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); // a FIFO must not block the owner walk
     const info = fstatSync(fd);
     if (!info.isFile() || info.size > 16_384) throw physicalRootError();
     if (process.platform !== 'win32' && (info.mode & 0o077) !== 0) throw ownershipRecordNotPrivateError();
@@ -122,7 +124,8 @@ function readReservationRecord(root: string, allowInsideLock = false, directory 
   if (value === null) return null;
   if (value.version !== 1 || ![value.token,value.brainId,value.worktreeId,value.hostId].every(uuid)
     || value.root !== root || typeof value.coordinationPath !== 'string' || !isAbsolute(value.coordinationPath) || value.coordinationPath.includes('\0')
-    || ![value.initialDevice,value.initialInode,value.initialBirth].every(part => part === null || typeof part === 'string' && /^\d+$/.test(part))) throw physicalRootError();
+    || ![value.initialDevice,value.initialBirth].every(part => part === null || typeof part === 'string' && /^\d+$/.test(part))
+    || !(value.initialInode === null || typeof value.initialInode === 'string' && SIGNED_INODE.test(value.initialInode))) throw physicalRootError();
   if (canonicalFilesystemPath(value.coordinationPath) !== value.coordinationPath) throw physicalRootError();
   if (!allowInsideLock && coordinationPathInsideRoot(root, value.coordinationPath)) throw physicalRootError('The stable coordination lock must live outside the canonical checkout. '
     + 'A reservation an older release wrote with its lock inside the checkout (GBRAIN_HOME inside the source root) is repaired by the next claim of this checkout on the host that reserved it; do not delete it.');
@@ -161,7 +164,8 @@ export function readPhysicalRootStamp(root: string): PhysicalRootStamp | null {
   const value = readPrivate(join(root, PHYSICAL_ROOT_MARKER)) as PhysicalRootStamp | null;
   if (value && (value.version !== 1 || ![value.token,value.brainId,value.worktreeId].every(uuid)
     || typeof value.root !== 'string' || !isAbsolute(value.root)
-    || ![value.device,value.inode,value.birth].every(part => typeof part === 'string' && /^\d+$/.test(part)))) throw physicalRootError();
+    || ![value.device,value.birth].every(part => typeof part === 'string' && /^\d+$/.test(part))
+    || typeof value.inode !== 'string' || !SIGNED_INODE.test(value.inode))) throw physicalRootError();
   return value;
 }
 export function restorePhysicalRootReservation(value: PhysicalRootReservation): void {
@@ -290,6 +294,49 @@ export function physicalRootMovedError(): OperationError {
   return error;
 }
 const shellQuote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`;
+export interface ForeignPhysicalRoot {
+  root: string; markers: string[]; reservationPath: string | null; stampPath: string | null;
+  ownerBrainId: string; worktreeId: string; thisBrainId: string;
+}
+export function describeForeignPhysicalRoot(path: string, thisBrainId: string): ForeignPhysicalRoot | null {
+  const start = canonicalFilesystemPath(path);
+  for (let current = start; ; current = dirname(current)) {
+    try {
+      const reservation = readPhysicalRootReservation(current), stamp = readPhysicalRootStamp(current);
+      const owner = reservation ?? (stamp?.root === current ? stamp : null);
+      if (owner && owner.brainId !== thisBrainId) {
+        const reservationPath = reservation ? physicalRootReservationPath(current) : null;
+        const stampPath = stamp?.root === current && stamp.brainId === owner.brainId ? join(current, PHYSICAL_ROOT_MARKER) : null;
+        const markers = [reservationPath, stampPath].filter((marker): marker is string => marker !== null);
+        return { root: current, markers, reservationPath, stampPath, ownerBrainId: owner.brainId, worktreeId: owner.worktreeId, thisBrainId };
+      }
+    } catch (error) {
+      if (current === start && error instanceof OperationError && error.detail === 'ownership_record_not_private') throw error;
+    }
+    if (dirname(current) === current) return null;
+  }
+}
+export function foreignPhysicalRootError(): OperationError {
+  const error = physicalRootError('Another brain owns this directory.');
+  error.detail = 'foreign_ownership_marker';
+  error.docs = 'docs/guides/write-refusals.md#foreign-ownership-marker';
+  error.suggestion = 'Nothing changed. Run the source add or writer claim command with --dry-run on the brain host to identify the owner and see the recovery options.';
+  return error;
+}
+/** `requestedPath`: the directory the user asked for. The owning root (possibly an ancestor, such as a whole home) is named, but the read-only import exit offers only what was asked for. */
+export function foreignPhysicalRootRefusal(foreign: ForeignPhysicalRoot, exit: { sourceId: string; operation: 'add' | 'claim'; requestedPath?: string }): OperationError {
+  const error = foreignPhysicalRootError();
+  const root = shellQuote(foreign.root), requested = shellQuote(exit.requestedPath ?? foreign.root), markers = foreign.markers.map(shellQuote).join(' and ');
+  const command = exit.operation === 'add' ? 'gbrain sources add' : 'gbrain sources writer claim';
+  error.message = `The directory ${root} belongs to brain ${foreign.ownerBrainId}, not this brain (${foreign.thisBrainId}). Ownership is recorded in ${markers}.`;
+  error.suggestion = `Two managed brains cannot write the same directory. To import its files read-only into this brain without claiming write ownership, run gbrain import ${requested} --no-embed. `
+    + 'To hand over a live directory, first preview deactivation in the owning brain\'s home with gbrain sources writer deactivate --dry-run and follow its instructions. '
+    + `Only if brain ${foreign.ownerBrainId} is permanently retired or deleted, remove ${markers} and rerun your ${command} ${shellQuote(exit.sourceId)} command.`;
+  error.fix = { ask_user: true, actor: 'user', consent: [], requires_exclusive: false, docs: error.docs,
+    why: 'Only the user can confirm whether the owning brain still uses this directory.',
+    user_message: `Brain ${foreign.ownerBrainId} owns ${root}. Do you want to import a read-only copy${requested === root ? '' : ` of ${requested}`}, transfer the live directory, or confirm the owning brain is permanently retired?` };
+  return error;
+}
 /**
  * #8625: the local CLI refusal for a moved checkout, with the exit built from existing verbs. A worktree that still has
  * sources: a symlink at the old path, `set-path` for each source (the #5914 relocation), then the symlink removed. One
@@ -349,7 +396,10 @@ export function physicalRootMovedRefusal(moved: MovedPhysicalRoot, exit: { sourc
 const DIRECTORY_CHANGED_MESSAGE = 'The checkout directory at the recorded root is not the one this owner stamped (its inode or birth time changed) while the owner token, brain, worktree, root and device still match. '
   + 'Inspect writer status and use the deliberate self-transfer that confirms a relocated root to re-stamp this same path.';
 /** A stored refusal message (a write receipt keeps code and message only) that is the #5914 directory-changed refusal. */
-export const isPhysicalRootDirectoryChangedMessage = (message: string | null | undefined): boolean => message === DIRECTORY_CHANGED_MESSAGE;
+const NEW_DEVICE_DIRECTORY_MESSAGE = 'The checkout directory at the recorded root is not the one this owner stamped (it is a new directory on another filesystem device, as a brain copied into a container is) while the owner token, brain, worktree and root still match. '
+  + 'Inspect writer status and use the deliberate self-transfer that confirms a relocated root to re-stamp this same path.';
+export const isNewDeviceDirectoryMessage = (message: string | null | undefined): boolean => message === NEW_DEVICE_DIRECTORY_MESSAGE;
+export const isPhysicalRootDirectoryChangedMessage = (message: string | null | undefined): boolean => message === DIRECTORY_CHANGED_MESSAGE || message === NEW_DEVICE_DIRECTORY_MESSAGE;
 /**
  * #7671: the relocated-root self-transfer as the refusal's fix, a host-admin step: prepare, then accept. `root` and
  * `epoch` are filled when the caller holds the binding; otherwise they are inputs read from writer status.
@@ -367,8 +417,8 @@ export function relocatedRootTransferFix(sourceId: string, binding?: { root: str
     consent: [], actor: 'host_admin', requires_exclusive: false, why: 'Accepts the self-transfer: ownership stays on this host and writes to the source resume; retry the refused write with the same request_id.' } };
 }
 /** The #5914 exit for a directory recreated at its recorded path; filled with the source and root by lockWorktree (ownership.ts). */
-export function physicalRootDirectoryChangedError(): OperationError {
-  const error = physicalRootError(DIRECTORY_CHANGED_MESSAGE);
+export function physicalRootDirectoryChangedError(message = DIRECTORY_CHANGED_MESSAGE): OperationError {
+  const error = physicalRootError(message);
   error.detail = 'physical_root_directory_changed';
   error.suggestion = 'On the brain host, run gbrain sources writer status <source> and note admin_state, then gbrain sources writer transfer prepare <source> --self-transfer --confirm-relocated-root '
     + '--admin-intent writer_transfer_prepare --expected-state <admin_state>, then gbrain sources writer transfer accept <source> --path <root> --expected-epoch <epoch> --manifest <manifest digest printed by prepare> '
@@ -389,7 +439,12 @@ export function assertPhysicalRootStamp(directory: string, reservation: Physical
   if (value.inode !== info.ino.toString() || !samePhysicalBirth(value.birth, info.birthtimeNs)) {
     // #6501 door parity with the device change below: a well-formed stamp whose directory identity alone moved names the #5914 exit;
     // a malformed birth stamp is a damaged record, not a recreated directory, and keeps the generic refusal.
-    if (value.device === info.dev.toString() && typeof value.birth === 'string' && /^\d+$/.test(value.birth)) throw physicalRootDirectoryChangedError();
+    // GBRA-789: a new inode on another device whose stamp and reservation both name the old device is a brain copied to a new
+    // filesystem (a container) and takes the same exit; a stamp that disagrees with its reservation or a malformed device stays generic.
+    const wellFormedBirth = typeof value.birth === 'string' && /^\d+$/.test(value.birth);
+    if (wellFormedBirth && value.device === info.dev.toString()) throw physicalRootDirectoryChangedError();
+    if (wellFormedBirth && value.inode !== info.ino.toString() && typeof value.device === 'string' && /^\d+$/.test(value.device)
+      && reservation.initialDevice === value.device) throw physicalRootDirectoryChangedError(NEW_DEVICE_DIRECTORY_MESSAGE);
     throw physicalRootError();
   }
   if (value.device !== info.dev.toString()) {
@@ -519,14 +574,36 @@ export function relocatePhysicalRoot(recorded: string, target: string, records: 
   assertPhysicalRootStamp(target, reservation);
   try { unlinkSync(physicalRootReservationPath(recorded)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   flushDirectory(dirname(physicalRootReservationPath(recorded)));
+  try {
+    relocateManagedRootRecords(records.reservation.brainId, recorded, target, records.reservation.worktreeId);
+  } catch { /* silent-read-ok: best-effort — refreshManagedFilesystemRoots records target and cleanupRetiredManagedMarkers retries stale unlinks */ }
   excludeOwnershipMarkers([target, dirname(target)]);
   return reservation;
+}
+/**
+ * #10260: the stamp in `root` when the reservation beside `root` is gone and the stamp still names `root` and this exact
+ * directory (device, inode and birth time all equal), else null: the state the plain self-transfer repairs. `brainId`
+ * and `worktreeId`, when given, must match too. Refusal evidence only; the self-transfer verifies ownership itself.
+ */
+export function lostReservationStamp(root: string, identity: { brainId?: string; worktreeId?: string } = {}): PhysicalRootStamp | null {
+  try {
+    if (readReservationRecord(root) !== null) return null;
+    const stamp = readPhysicalRootStamp(root);
+    if (!stamp || stamp.root !== root || identity.brainId !== undefined && stamp.brainId !== identity.brainId
+      || identity.worktreeId !== undefined && stamp.worktreeId !== identity.worktreeId) return null;
+    const info = statSync(root, { bigint: true });
+    return info.isDirectory() && stamp.device === info.dev.toString() && stamp.inode === info.ino.toString() && stamp.birth === info.birthtimeNs.toString() ? stamp : null;
+  } catch (error) {
+    if (error instanceof OperationError && error.detail === 'ownership_record_not_private') throw error;
+    return null;
+  }
 }
 export function assertPhysicalRoot(path: string, identity: { worktreeId: string; coordinationPath?: string | null }): void {
   try {
     const root = realpathSync(path);
     if (root !== path || lstatSync(path).isSymbolicLink()) throw physicalRootError();
     const reservation = readPhysicalRootReservation(root);
+    if (!reservation && lostReservationStamp(root, { worktreeId: identity.worktreeId })) throw ownershipReservationMissingError();
     if (!reservation || reservation.worktreeId !== identity.worktreeId || identity.coordinationPath && reservation.coordinationPath !== identity.coordinationPath) throw physicalRootError();
     assertPhysicalRootStamp(root, reservation);
     excludeMarkersInLaterCheckout(root);

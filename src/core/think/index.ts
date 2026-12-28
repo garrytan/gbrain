@@ -24,11 +24,11 @@ import type { SearchResult } from '../types.ts';
 import { runGather, renderPagesBlockDetailed, pagesBlockExcerptLen, takesHitToTakeForPrompt, selectRelevantExcerpt } from './gather.ts';
 import { readThinkPagesBudget } from './pages-budget.ts';
 import { dropHeldFenceRows, stampPageTrust, stampRowTrust } from '../eligibility/stamp.ts';
-import { fenceTranscriptText, neutralizeToolCalls, quoteLabel } from '../search/transcript-quote.ts';
+import { fenceTranscriptText, loadOperatorMeetings, neutralizeToolCalls, quoteLabel, type OperatorMeetingSet } from '../search/transcript-quote.ts';
 import { renderTakesBlock } from './sanitize.ts';
 import { buildThinkSystemPrompt, buildThinkUserMessage } from './prompt.ts';
 import { resolveCitations, type ParsedCitation } from './cite-render.ts';
-import { resolveOwnerHolder } from '../owner-holder.ts';
+import { resolveOwnerHolders } from '../owner-holder.ts';
 import { resolveModel } from '../model-config.ts';
 import { chat as gatewayChat, probeChatModel, isThinkingModel, type ChatResult } from '../ai/gateway.ts';
 import { withDefaultChatPhase } from '../ai/chat-usage.ts';
@@ -42,11 +42,25 @@ import { deliverEvidence, effectivePlan, resolveEvidencePlan, EVIDENCE_BLOCK_CHA
 import { evidenceTitlesEnabled } from '../search/evidence-date.ts';
 import { startThinkDecide, thinkAbstainResult, type ThinkAbstention } from './decide.ts';
 import { classifyIntent } from './intent.ts';
-import { deriveTrust, type TaintRef } from '../trust/taint.ts';
+import { declareDerivation, deriveTrust, type TaintRef } from '../trust/taint.ts';
+import { namesHiddenLink, quotesHiddenRows, readsHiddenInput } from '../trust/hidden-inputs.ts';
+import { savedPageLabels } from '../trust/page-write.ts';
 import { withGuestAnswer, type GuestStamp } from '../guests/marker.ts';
+import { paidCallsAreOff } from '../paid-calls-off.ts';
 import { publishSinglePage, THINK_SYNTHESIS_KIND } from '../generations/adapters/single-page.ts';
+import { maintenancePreflight, publishMaintenancePage } from '../persistence/prepared-maintenance.ts';
+import { serializeMarkdown } from '../markdown.ts';
 
 /** Anthropic Messages client interface — same shape used by subagent.ts so test stubs can be shared. */
+export {
+  composeFromEvidenceCards,
+  renderEvidenceCardsBlock,
+  type ComposeCardsClient,
+  type ComposeFromCardsOpts,
+  type ComposeFromCardsResult,
+  type EvidenceCard,
+} from './compose-cards.ts';
+
 export interface ThinkLLMClient {
   create(params: Anthropic.MessageCreateParamsNonStreaming, opts?: { signal?: AbortSignal }): Promise<Anthropic.Message>;
 }
@@ -242,6 +256,8 @@ export interface ThinkResult {
    * names, and a calibration profile (no page or fact id, so the answer is unknown). Never feeds trust derivation.
    */
   room_extra?: Array<{ table: 'pages'; sourceId: string; slug: string } | { table: 'calibration'; id: number }>;
+  /** The prompt held a facts or takes row that other readers don't see on its page, or a link that only hidden pages state (only a trusted local run gathers such text). The op layer strips it. */
+  quotes_hidden?: boolean;
   /** Only set when --save was true and the caller persisted a synthesis page. */
   savedSlug?: string;
   /**
@@ -473,6 +489,7 @@ export function composeExtractiveFallback(
   pages: SearchResult[],
   question: string,
   untrusted = false,
+  operatorMeetings?: OperatorMeetingSet, // GST-4961: meetings verified as the operator's own notes are not chat pages
 ): ExtractiveFallback | null {
   if (pages.length === 0) return null;
   const top = pages.slice(0, EXTRACTIVE_TOP_PAGES);
@@ -485,8 +502,8 @@ export function composeExtractiveFallback(
     const title = String(page.title ?? '') || slug;
     const slugIdentity = slug.split('/').pop()?.replace(/[-_]/g, ' ') ?? '';
     const raw = String(page.chunk_text ?? page.compiled_truth ?? page.snippet ?? '');
-    const quote = untrusted ? quoteLabel({ ...p, chunk_text: raw }, true) : null;
-    const content = quote !== null && quoteLabel({ ...p, chunk_text: raw }) !== null ? neutralizeToolCalls(raw) : raw;
+    const quote = untrusted ? quoteLabel({ ...p, chunk_text: raw }, true, operatorMeetings) : null;
+    const content = quote !== null && quoteLabel({ ...p, chunk_text: raw }, false, operatorMeetings) !== null ? neutralizeToolCalls(raw) : raw;
     const excerpt = selectRelevantExcerpt(
       content, question, EXTRACTIVE_EXCERPT_LEN, `${title} ${slugIdentity}`,
     ).trim();
@@ -571,18 +588,19 @@ function stampCitationSources(citations: ParsedCitation[], pages: SearchResult[]
 }
 
 async function renderThinkPages(engine: BrainEngine, opts: RunThinkOpts, pages: SearchResult[], timeZone: string, warnings: string[]): Promise<{ pagesBlock: string; evidenceTruncated: boolean; evidenceDelivery?: DeliveryMeta }> {
-  const [plan, budget, titles] = await Promise.all([
+  const [plan, budget, titles, operatorMeetings] = await Promise.all([
     resolveEvidencePlan(engine, {
       remote: opts.remote, returnUnit: undefined, returnWindow: undefined, budget: undefined,
       snippetChars: undefined, snippetCap: 0, configKey: THINK_RETURN_UNIT_CONFIG_KEY, op: 'think',
     }),
     readThinkPagesBudget(engine, warnings), // #5461
     evidenceTitlesEnabled(engine), // GBRA-205
+    loadOperatorMeetings(engine, pages), // GST-4961
   ]);
   const excerptLen = pagesBlockExcerptLen(pages.length, undefined, budget);
   const applied = effectivePlan(plan, pages);
   if (!applied) {
-    const rendered = renderPagesBlockDetailed(pages, excerptLen, opts.question, { timeZone, titles });
+    const rendered = renderPagesBlockDetailed(pages, excerptLen, opts.question, { timeZone, titles, operatorMeetings });
     return { pagesBlock: rendered.text, evidenceTruncated: rendered.truncated };
   }
   const delivered = await deliverEvidence(engine, pages, applied, {
@@ -591,11 +609,11 @@ async function renderThinkPages(engine: BrainEngine, opts: RunThinkOpts, pages: 
     requireSafeChunks: opts.remote !== false,
   });
   // GST-2900: delivery re-reads page text from the database, so the held fence rows are dropped again (GST-2891).
-  const results = worldOnlyFacts(opts.remote) ? await dropHeldFenceRows(engine, delivered.results) : delivered.results;
+  const results = worldOnlyFacts(opts.remote) ? await dropHeldFenceRows(engine, delivered.results, delivered.delivery.date_header === true) : delivered.results;
   const rendered = applied.unit === 'auto'
     ? renderPagesBlockDetailed(results, excerptLen, opts.question,
-      { verbatim: r => r.delivered?.reason !== 'not_conversation' && r.delivered?.reason !== 'conversation_over_budget', verbatimLen: EVIDENCE_BLOCK_CHAR_CAP, timeZone, titles })
-    : renderPagesBlockDetailed(results, EVIDENCE_BLOCK_CHAR_CAP, opts.question, { verbatim: true, timeZone, titles });
+      { verbatim: r => r.delivered?.reason !== 'not_conversation' && r.delivered?.reason !== 'conversation_over_budget', verbatimLen: EVIDENCE_BLOCK_CHAR_CAP, timeZone, titles, operatorMeetings })
+    : renderPagesBlockDetailed(results, EVIDENCE_BLOCK_CHAR_CAP, opts.question, { verbatim: true, timeZone, titles, operatorMeetings });
   return { pagesBlock: rendered.text, evidenceTruncated: rendered.truncated, evidenceDelivery: delivered.delivery };
 }
 
@@ -606,7 +624,7 @@ async function renderThinkPages(engine: BrainEngine, opts: RunThinkOpts, pages: 
  * QUESTION_EMBED_FAILED with the raw error on stderr only (D6).
  */
 async function embedThinkQuestion(engine: BrainEngine, opts: RunThinkOpts, warnings: string[]): Promise<Float32Array | undefined> {
-  if (!opts.embedQuestion) return undefined;
+  if (!opts.embedQuestion || (paidCallsAreOff() && !(await import('../ai/gateway.ts')).isAvailable('embedding'))) return undefined;
   const { factEmbeddingDisabled } = await import('../embedding-disabled.ts');
   if (await factEmbeddingDisabled(engine)) {
     warnings.push((await import('../interop-notices.ts')).QUESTION_EMBED_OPTED_OUT);
@@ -620,6 +638,44 @@ async function embedThinkQuestion(engine: BrainEngine, opts: RunThinkOpts, warni
     return undefined;
   }
 }
+async function loadThinkCalibrationBlock(
+  engine: BrainEngine,
+  opts: RunThinkOpts,
+  warnings: string[],
+): Promise<{ holder: string; patternStatements: string[]; activeBiasTags: string[]; brier?: number | null } | undefined> {
+  try {
+    const { getLatestProfile } = await import('../../commands/calibration.ts');
+    const resolvedOwner = await resolveOwnerHolders(engine, {
+      override: opts.calibrationHolder,
+      configValue: await engine.getConfig('emotional_weight.user_holder'),
+      remote: opts.remote !== false,
+    });
+    const profile = await getLatestProfile(engine, {
+      holder: resolvedOwner.canonical,
+      holders: resolvedOwner.holders,
+      ...(opts.allowedSources?.length
+        ? { sourceIds: opts.allowedSources }
+        : opts.sourceId
+          ? { sourceId: opts.sourceId }
+          : {}),
+    });
+    if (profile) {
+      return {
+        holder: profile.holder,
+        patternStatements: profile.pattern_statements,
+        activeBiasTags: profile.active_bias_tags,
+        brier: profile.brier,
+      };
+    }
+    warnings.push('NO_CALIBRATION_PROFILE');
+  } catch (err) {
+    // D6: code-only on the wire; raw exception text goes to server logs.
+    warnings.push('CALIBRATION_FETCH_FAILED');
+    process.stderr.write(`[think] calibration fetch failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
+  return undefined;
+}
+
 /**
  * Run the think pipeline. Returns a ThinkResult — caller decides whether
  * to print, persist as synthesis page, or surface as MCP response.
@@ -674,6 +730,9 @@ export async function runThink(
     anchor: opts.anchor,
     questionEmbedding,
     ...(window ? { window } : {}),
+    ...(resolvedWindow?.source ? { windowSource: resolvedWindow.source } : {}),
+    ...(opts.since !== undefined ? { since: opts.since } : {}),
+    ...(opts.until !== undefined ? { until: opts.until } : {}),
     takesHoldersAllowList: opts.remote === false ? opts.takesHoldersAllowList : opts.takesHoldersAllowList ?? (ownerWidened() ? undefined : ['world']),
     excludePrivate: opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote),
     remote: opts.remote,
@@ -707,34 +766,9 @@ export async function runThink(
   // v0.36.1.0 (E1) — optional calibration profile retrieval. When enabled
   // and a profile exists, inject it per D22 (after retrieval, before question).
   // When enabled and no profile, fall back to baseline + warn.
-  let calibrationBlockOpts:
-    | { holder: string; patternStatements: string[]; activeBiasTags: string[]; brier?: number | null }
-    | undefined;
-  if (opts.withCalibration) {
-    try {
-      const { getLatestProfile } = await import('../../commands/calibration.ts');
-      const profile = await getLatestProfile(engine, {
-        holder: resolveOwnerHolder({
-          override: opts.calibrationHolder,
-          configValue: await engine.getConfig('emotional_weight.user_holder'),
-        }),
-      });
-      if (profile) {
-        calibrationBlockOpts = {
-          holder: profile.holder,
-          patternStatements: profile.pattern_statements,
-          activeBiasTags: profile.active_bias_tags,
-          brier: profile.brier,
-        };
-      } else {
-        warnings.push('NO_CALIBRATION_PROFILE');
-      }
-    } catch (err) {
-      // D6: code-only on the wire; raw exception text goes to server logs.
-      warnings.push('CALIBRATION_FETCH_FAILED');
-      process.stderr.write(`[think] calibration fetch failed: ${err instanceof Error ? err.message : String(err)}\n`);
-    }
-  }
+  const calibrationBlockOpts = opts.withCalibration
+    ? await loadThinkCalibrationBlock(engine, opts, warnings)
+    : undefined;
 
   // v0.40.2.0 — trajectory injection for temporal / knowledge_update
   // intents. Default ON (Eng D1). `think.trajectory_enabled` config flag
@@ -754,7 +788,7 @@ export async function runThink(
         const candidates = extractCandidateEntities(opts.question, retrievedSlugs);
         if (candidates.length > 0) {
           const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
-          const { formatTrajectoryBlock } = await import('../trajectory-format.ts');
+          const { formatTrajectoryBlock, mergeTrajectoryPoints } = await import('../trajectory-format.ts');
           const sourceIdScalar = opts.sourceId ?? 'default';
           const excludePrivate = opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote);
           // Per-candidate trajectory fetch. Concurrency cap = 3; each call
@@ -769,23 +803,29 @@ export async function runThink(
             const batch = candidateQueue.splice(0, 3);
             const settled = await Promise.allSettled(
               batch.map(async (cand) => {
-                const resolved = await resolveEntitySlugWithSource(engine, sourceIdScalar, cand.raw);
+                const resolved = await resolveEntitySlugWithSource(engine, sourceIdScalar, cand.raw, {
+                  ...(opts.until !== undefined ? { until: opts.until, liveReadPolicy: true } : {}),
+                  excludePrivate,
+                });
                 if (!resolved) return null;
                 if (resolved.source === 'fallback_slugify') return null;
                 if (seenSlugs.has(resolved.slug)) return null;
                 seenSlugs.add(resolved.slug);
                 // 5s per-candidate timeout (cleared on settle); a timeout
                 // is an empty trajectory, any other error rejects as before.
+                // One read per kind: 'all' also returns the entity's plain facts, which the block leaves out, and 100 newer
+                // ones fill the limit (#13377).
+                const read = (kind: 'metric' | 'event') => engine.findTrajectory({
+                  entitySlug: resolved.slug,
+                  ...(opts.sourceId !== undefined ? { sourceId: opts.sourceId } : {}),
+                  ...(opts.allowedSources !== undefined ? { sourceIds: opts.allowedSources } : {}),
+                  ...(opts.remote !== undefined ? { remote: worldOnlyFacts(opts.remote) } : {}),
+                  excludePrivate,
+                  kind,
+                  limit: 100,
+                });
                 const points = await withTimeout(
-                  engine.findTrajectory({
-                    entitySlug: resolved.slug,
-                    ...(opts.sourceId !== undefined ? { sourceId: opts.sourceId } : {}),
-                    ...(opts.allowedSources !== undefined ? { sourceIds: opts.allowedSources } : {}),
-                    ...(opts.remote !== undefined ? { remote: worldOnlyFacts(opts.remote) } : {}),
-                    excludePrivate,
-                    kind: 'all',
-                    limit: 100,
-                  }),
+                  Promise.all([read('metric'), read('event')]).then(reads => mergeTrajectoryPoints(...reads)),
                   5000,
                   'findTrajectory',
                 ).catch((err: unknown) => {
@@ -886,25 +926,28 @@ export async function runThink(
       // is pure and cheap (no IO): same predicate tryBuildGatewayClient used.
       const probe = probeChatModel(normalizeModelId(modelUsed));
       const modelProblem = !probe.ok && probe.reason !== 'unavailable';
+      const paidOff = !modelProblem && paidCallsAreOff();
       warnings.push(
-        modelProblem ? `MODEL_NOT_USABLE:${(probe as { reason: string }).reason}` : 'NO_ANTHROPIC_API_KEY',
+        paidOff ? 'PAID_CALLS_OFF' : modelProblem ? `MODEL_NOT_USABLE:${(probe as { reason: string }).reason}` : 'NO_ANTHROPIC_API_KEY',
       );
       const detail = !probe.ok ? probe.detail : '';
       const fix = !probe.ok && probe.fix ? ` Fix: ${probe.fix}` : '';
       // [WP2/E2] non-empty gather still has value — attach the extractive
       // digest so callers (the synthesize verb) can surface it instead of
       // the stub answer. Null on empty gather (never fabricate).
-      const stubExtractive = composeExtractiveFallback(gather.pages, opts.question, opts.remote !== false);
+      const stubExtractive = composeExtractiveFallback(gather.pages, opts.question, opts.remote !== false, await loadOperatorMeetings(engine, gather.pages));
       // Degrade gracefully: return the gather without synthesis. Better than throwing.
       return {
         question: opts.question,
         ...withGuestAnswer(gather.pages, { answer: modelProblem
           ? `(model "${modelUsed}" not usable — ${detail}${fix})`
+          : paidOff ? '(paid model calls are off for this connection; these are the pages found)'
           : '(no LLM available — set ANTHROPIC_API_KEY or pass `client`)' }),
         citations: [],
         gaps: [
           modelProblem
             ? `model "${modelUsed}" not usable (${(probe as { reason: string }).reason}); gather succeeded but synthesis skipped`
+            : paidOff ? 'paid model calls are off for this connection; gather succeeded but synthesis skipped'
             : 'no LLM available; gather succeeded but synthesis skipped',
         ],
         pagesGathered: gather.pages.length,
@@ -1035,7 +1078,7 @@ export async function runThink(
   // [WP2/E2] compose failed + non-empty gather → attach extractive material
   // (callers decide whether to surface it; null on empty gather — ENG-19).
   const extractive = synthesisStatus !== 'ok'
-    ? composeExtractiveFallback(gather.pages, opts.question, opts.remote !== false)
+    ? composeExtractiveFallback(gather.pages, opts.question, opts.remote !== false, await loadOperatorMeetings(engine, gather.pages))
     : null;
 
   return {
@@ -1058,8 +1101,15 @@ export async function runThink(
     feedback_evidence: gather.pages.map(pg => ({ source_id: pg.source_id ?? 'default', slug: pg.slug, content_hash: pg.content_hash ?? null })),
     taint_refs: [...gather.pages.map(pg => ({ table: 'pages' as const, sourceId: pg.source_id ?? 'default', slug: pg.slug })),
       ...gather.takes.map(t => ({ table: 'takes' as const, id: t.take_id })), ...trajectoryFactIds.map(id => ({ table: 'facts' as const, id }))],
+    quotes_hidden: opts.remote === false && (await quotesHiddenRows(engine, gather.pages.flatMap(pg => pg.page_id ? [Number(pg.page_id)] : []), pagesBlock)
+      || await namesHiddenLink(engine, [
+        ...gather.pages.flatMap(({ source_id: source = 'default', relational }) => (relational?.edges ?? []).map(e => ({ sourceId: source, from: e.stored_from, toSourceId: source, to: e.stored_to, type: e.link_type }))),
+        ...(graphBlock ? gather.graphLinks ?? [] : []).filter(l => gather.graphSlugs.slice(0, 30).some(slug => slug === l.from || slug === l.to)),
+      ], opts.sourceId ?? 'default')),
     room_extra: [...(graphBlock ? (gather.graphRefs ?? gather.graphSlugs.map(slug => ({ slug, sourceId: opts.sourceId ?? 'default' })))
       .filter(r => gather.graphSlugs.slice(0, 30).includes(r.slug)).map(r => ({ table: 'pages' as const, sourceId: r.sourceId, slug: r.slug })) : []),
+      // The graph evidence of a page names the pages its links join.
+      ...gather.pages.flatMap(pg => (pg.relational?.edges ?? []).flatMap(e => [e.stored_from, e.stored_to]).map(slug => ({ table: 'pages' as const, sourceId: pg.source_id ?? 'default', slug }))),
       ...(calibrationBlockOpts ? [{ table: 'calibration' as const, id: 0 }] : [])],
     ...(extractive ? { extractive } : {}),
     usage, ...(evidenceDelivery ? { evidence_delivery: evidenceDelivery } : {}),
@@ -1138,16 +1188,27 @@ function synthesisSlug(question: string, today: string): string {
   return `synthesis/${slugSafe}-${today}`;
 }
 
+/** True when the prompt of a `think` answer held text that other readers of `sourceId` don't get, so what is saved from it must not be open to them. */
+export async function answerReadsHidden(engine: BrainEngine, answer: Pick<ThinkResult, 'taint_refs' | 'room_extra' | 'quotes_hidden'>, sourceId: string): Promise<boolean> {
+  const extra = answer.room_extra ?? [];
+  return answer.quotes_hidden === true || extra.some(ref => ref.table === 'calibration')
+    || readsHiddenInput(engine, [...answer.taint_refs ?? [], ...extra.flatMap(ref => ref.table === 'pages' ? [ref] : [])], sourceId);
+}
+
 /**
  * Persist a synthesis page + its evidence. Returns the saved slug.
  * Synthesis pages are written under `synthesis/<slugified-question>-<date>.md` as a single-item `think_synthesis`
  * generation (GBRA-161 PR 5): bound to the revision the run found before gathering (`persist_base`, else read now), so a
  * page that changed meanwhile is fenced (`generation_fenced`), and the page it replaces is versioned first.
+ * GST-3612: a managed brain publishes the page through the maintenance coordinator (a receipted, revision-bound
+ * `managed_maintenance_page` request at the synthesis's derived tier, database-only like the unmanaged page); a page that
+ * changed meanwhile refuses `revision_conflict`, and a request still publishing throws `write_pending` with its receipt.
+ * An answer made from a hidden row, or `scope.private` (the caller asked for it), writes the page with `visibility: private` in the same write as its text.
  */
 export async function persistSynthesis(
   engine: BrainEngine,
   result: ThinkResult,
-  scope: { sourceId?: string; allowedSources?: string[] } = {},
+  scope: { sourceId?: string; allowedSources?: string[]; private?: boolean } = {},
 ): Promise<{ slug: string; evidenceInserted: number; warnings: string[] }> {
   // #1698: never persist an empty synthesis. Returned signal (NOT a throw, F3) so
   // the MCP `think` op can return the gather result + warning instead of a bare error
@@ -1172,23 +1233,31 @@ export async function persistSynthesis(
 
   const derivation = await deriveTrust(engine, result.taint_refs ?? [], { channel: 'derive:think' });
   const sourceId = scope.sourceId ?? 'default';
+  const hidden = await answerReadsHidden(engine, result, sourceId);
   const base = result.persist_base;
-  const expectedRevision = base && base.slug === slug && base.sourceId === sourceId ? base.revision
-    : (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }))?.revision ?? null;
-  const { pageId } = await publishSinglePage(engine, { kind: THINK_SYNTHESIS_KIND, sourceId, slug, expectedRevision, derivation, page: {
-    title: result.question.slice(0, 200),
+  const prior = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+  const expectedRevision = base && base.slug === slug && base.sourceId === sourceId ? base.revision : prior?.revision ?? null;
+  const title = result.question.slice(0, 200);
+  const frontmatter = {
     type: 'synthesis',
-    compiled_truth: body,
-    frontmatter: {
-      type: 'synthesis',
-      question: result.question,
-      model: result.modelUsed,
-      date: today,
-      pages_gathered: result.pagesGathered,
-      takes_gathered: result.takesGathered,
-      ...(result.persist?.unverified_claims.length ? { unverified_claims: result.persist.unverified_claims.map(c => ({ ...c, sources: ['think evidence'], detected_at: today })) } : {}),
-    },
-  } });
+    question: result.question,
+    model: result.modelUsed,
+    date: today,
+    pages_gathered: result.pagesGathered,
+    takes_gathered: result.takesGathered,
+    ...savedPageLabels(prior?.page, hidden || scope.private ? 'now' : undefined),
+    ...(result.persist?.unverified_claims.length ? { unverified_claims: result.persist.unverified_claims.map(c => ({ ...c, sources: ['think evidence'], detected_at: today })) } : {}),
+  };
+  const maintenance = await maintenancePreflight(engine, sourceId);
+  let pageId: number | null;
+  if (maintenance) {
+    await publishMaintenancePage(engine, maintenance, slug, serializeMarkdown(frontmatter, body, '', { type: 'synthesis', title, tags: [] }),
+      { expectedRevision, file: false, derivation: declareDerivation(derivation.trust, derivation.inputs) });
+    pageId = (await engine.readPageSnapshot(slug, { sourceId }))?.page.id ?? null;
+  } else {
+    pageId = (await publishSinglePage(engine, { kind: THINK_SYNTHESIS_KIND, sourceId, slug, expectedRevision, derivation,
+      page: { title, type: 'synthesis', compiled_truth: body, frontmatter } })).pageId;
+  }
 
   const persisted = await persistCitations(engine, pageId!, result.citations, scope);
   return { slug, evidenceInserted: persisted.inserted, warnings: persisted.warnings };

@@ -1,6 +1,6 @@
 /**
- * `gbrain skills index build|status|remove`, `gbrain skills resolve` and
- * `gbrain skills library`: the skill resolver's CLI (library:
+ * `gbrain skills index build|status|remove`, `gbrain skills resolve`,
+ * `gbrain skills library` and `pin`: the skill resolver's CLI (library:
  * src/core/skills/resolver/). The router (src/cli/command-route.ts) sends these `skills` subcommands here
  * before any engine or brain is touched; plain `gbrain skills` keeps
  * listing skills through `list_skills`.
@@ -24,10 +24,12 @@ import {
   ResolverError, HARNESSES, errorTurnOutput, GBRAIN_VERSION, type BuildInput, type TurnInput,
 } from '../core/skills/resolver/index.ts';
 import { validCatalogName } from '../core/skills/resolver/paths.ts';
+import type { Explain } from '../core/skills/resolver/resolve.ts';
 import { readResolverConfig, resolverHarnesses, resolverSection } from '../core/setup/skill-resolver-config.ts';
 import { configuredTopGate } from '../core/skills/resolver/config.ts';
-import { catalogSkillIds, pinProblem, PINS_MAX, readPins, renderPinnedBlock, sessionStartPinnedBlock, writePins } from '../core/setup/skill-pins.ts';
-import { refreshOpenclawPins } from '../core/setup/openclaw-skill-plugin.ts';
+import { catalogSkillIds, PIN_CLASSES, pinProblem, PINS_MAX, readPins, renderPinnedBlock, sessionStartPinnedBlock, writePins, type PinClass } from '../core/setup/skill-pins.ts';
+import { openclawLoaderVersion, refreshOpenclawPins } from '../core/setup/openclaw-skill-plugin.ts';
+import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../core/setup/openclaw-skill-plugin-code.ts';
 import { PI_SKILL_CATALOG, refreshPiPins } from '../core/setup/pi-skill-extension.ts';
 import { HERMES_PINS_CATALOG, syncHermesPins } from '../core/setup/hermes-skill-pins.ts';
 import { CURSOR_PINS_CATALOG_PREFIX, cursorPinnedBlock, refreshCursorPins } from '../core/setup/cursor-skill-pins.ts';
@@ -37,7 +39,11 @@ export const SKILLS_RESOLVER_CLI = {
   index: { subcommands: ['build', 'status', 'remove'], valued: ['--catalog', '--dir', '--from-json', '--claude-plugins', '--routing', '--harness', '--scope', '--session'], booleans: ['--bundled', '--json', '--shadow'] },
   resolve: { subcommands: [], valued: ['--catalog', '--text', '--previous', '--input-json', '--session', '--harness', '--exclude', '--top-k', '--min-match', '--top-gate', '--shadow-log', '--explain-target', '--expect-catalog', '--load-hint'], booleans: ['--shadow', '--json', '--fail-open', '--reset-session', '--names-only'] },
   library: { subcommands: [], valued: ['--out'], booleans: ['--json'] },
-  pin: { subcommands: ['add', 'remove', 'list'], valued: ['--catalog', '--line'], booleans: ['--json'] },
+  pin: { subcommands: ['add', 'remove', 'list'], valued: ['--catalog', '--line', '--class'], booleans: ['--json', '--brief', '--every-turn'] },
+  'save-dir': { subcommands: [], valued: ['--harness', '--agent', '--skills-dir', '--skill', '--saver'], booleans: ['--json'] },
+  saved: { subcommands: [], valued: ['--saver'], booleans: ['--pending', '--json'] },
+  saves: { subcommands: [], valued: ['--after', '--limit', '--harness'], booleans: ['--refresh', '--json'] },
+  hooks: { subcommands: ['run'], valued: ['--batch'], booleans: ['--json'] },
 } as const;
 
 const HELP_INDEX = `Usage: gbrain skills index <build|status|remove> [options]
@@ -59,7 +65,7 @@ No brain connection is needed.
   --claude-plugins <dir>  the skills of the enabled user-scope Claude Code plugins under
                      <dir> (~/.claude), named <plugin>:<skill>
   --routing <file>   one RESOLVER-style routing table; rows add trigger text to skills
-  --harness <h>      openclaw, claude-code, codex, hermes, qm, pi or cursor (recorded in the receipt)
+  --harness <h>      openclaw, claude-code, codex, hermes, qm, pi, cursor, gemini or muse (recorded in the receipt)
   --scope project    a cloned repository's skills: blocks show ids and names only
   --session <id>     status: that session's turn count and token budget
 
@@ -72,15 +78,17 @@ const HELP_RESOLVE = `Usage: gbrain skills resolve [--catalog <name>]... (--text
         [--explain-target <id>] [--fail-open] [--json]
 
 Pick the few skills that fit one user turn (or none) and print the <relevant_skills>
-block for the harness to show the model. Word matching only: nothing leaves this machine,
+block for the harness to show the model. Word matching, plus skill vectors when the catalog
+has them: then the message goes to the brain's embedding provider (config.json embedding_model),
+as it does with the model picker on (skills.resolver.router). Otherwise nothing leaves this machine,
 and no brain connection is needed.
 
   --catalog <name>     the catalog to rank (repeatable to merge; default: the only one)
   --text <t>           the user message (or send turn JSON with --input-json -)
   --session <id>       the harness session: suggestions are not repeated within it, and its
                        block tokens are capped by skills.resolver.session_token_budget (8000)
-  --harness <h>        picks the load line: openclaw, claude-code, codex, hermes, qm, pi or cursor
-  --top-k <n>          at most n suggestions (1-8, default 5)
+  --harness <h>        picks the load line: openclaw, claude-code, codex, hermes, qm, pi, cursor, gemini or muse
+  --top-k <n>          at most n primary matches (1-8, default 5); composed dependencies may add suggestions
   --exclude <ids>      comma-separated skill ids to leave out
   --min-match <s>      drop candidates weaker than this match: named, name, triggers,
                        routing, description or body (default: every match). It filters;
@@ -107,12 +115,16 @@ shows on every turn, and never suggested twice. gbrain ships no pins; a catalog 
 none gets no pinned block. Pins live in config.json (skills.resolver.pins.<catalog>),
 so turning the resolver off keeps them.
 
-  gbrain skills pin add <skill-id> --catalog <name> [--line "<when to use it, 100 chars>"] [--json]
+  gbrain skills pin add <skill-id> --catalog <name> [--line "<when to use it, 100 chars>"] [--class owner|conversation|owner,conversation] [--brief|--every-turn] [--json]
   gbrain skills pin remove <skill-id> --catalog <name> [--json]
   gbrain skills pin list --catalog <name> [--json]
 
   --catalog <name>  the catalog the skill must be in (openclaw-<agent>, claude-code-user, ...)
   --line <text>     one trigger-first line shown beside the id (no < or >)
+  --class <list>    OpenClaw: the session classes the pin shows in, owner (the agent owner's own
+                    sessions, the default) and conversation (groups, channels, other people's DMs)
+  --brief           OpenClaw: show the pin once per owner session (the session-start brief, again
+                    after a compaction or a reset) instead of on every turn; --every-turn moves it back
 
 An OpenClaw agent picks up a pin change on its next turn, with no reload; Claude Code
 and Codex get claude-code-user's and codex-user's pins at their next session start.
@@ -139,13 +151,13 @@ function toOpError(e: ResolverError) {
     e.fix.argv ? { fix: { argv: e.fix.argv, consent: [], actor: 'agent', why: e.fix.suggestion, requires_exclusive: false } } : {});
 }
 
-function usage(message: string, suggestion: string): never {
+export function usage(message: string, suggestion: string): never {
   exitCliError(usageError(message, suggestion), CMD);
 }
 
-interface Parsed { flags: Map<string, string[]>; bools: Set<string>; positionals: string[] }
+export interface Parsed { flags: Map<string, string[]>; bools: Set<string>; positionals: string[] }
 
-function parseFlags(args: string[], valued: readonly string[], booleans: readonly string[], help: string): Parsed {
+export function parseFlags(args: string[], valued: readonly string[], booleans: readonly string[], help: string): Parsed {
   const flags = new Map<string, string[]>();
   const bools = new Set<string>();
   const positionals: string[] = [];
@@ -163,7 +175,7 @@ function parseFlags(args: string[], valued: readonly string[], booleans: readonl
   return { flags, bools, positionals };
 }
 
-const one = (p: Parsed, f: string) => { const v = p.flags.get(f); if (v && v.length > 1) usage(`${f} was given more than once.`, `Pass ${f} once.`); return v?.[0]; };
+export const one = (p: Parsed, f: string) => { const v = p.flags.get(f); if (v && v.length > 1) usage(`${f} was given more than once.`, `Pass ${f} once.`); return v?.[0]; };
 
 async function readStdinCapped(max: number): Promise<string | null> {
   if (process.stdin.isTTY) return null;
@@ -173,7 +185,7 @@ async function readStdinCapped(max: number): Promise<string | null> {
   usage(r.kind === 'timeout' ? 'stdin sent no data before the read timed out.' : 'stdin could not be read: ' + (r.kind === 'error' ? r.error.message : 'cancelled') + '.', 'Send one turn (or one catalog of at most 64 MB) on stdin and close it.');
 }
 
-function write(text: string): Promise<boolean> {
+export function write(text: string): Promise<boolean> {
   if (!text) return Promise.resolve(true);
   return new Promise(res => { try { process.stdout.write(text, err => res(!err)); } catch { res(false); } });
 }
@@ -312,18 +324,22 @@ async function runResolve(args: string[]): Promise<void> {
   }
   let delivered: boolean;
   if (json) delivered = await write(`${JSON.stringify(result.explain ? { ...out, explain: result.explain } : out)}\n`);
-  else if (result.explain) {
-    const x = result.explain;
-    delivered = await write([
-      `${x.target}: ${x.indexed ? `indexed in ${x.catalog}` : x.skip_reason ? `not indexed (${x.skip_reason})` : 'not in the catalog'}`,
-      x.indexed ? `rank: ${x.rank ?? 'no match'}${x.score !== null ? `, score ${x.score}` : ''}` : '',
-      Object.keys(x.fields).length ? `matched: ${Object.entries(x.fields).map(([f, t]) => `${f} (${t.join(', ')})`).join('; ')}` : '',
-      x.excluded ? 'excluded by --exclude' : '', x.deduped ? 'already suggested in this session (deduped)' : '', `in block: ${x.in_block ? 'yes' : 'no'}`,
-      x.session ? `session: turn ${x.session.turn}, ${x.session.spent}/${x.session.budget} block tokens spent, ${x.session.remaining} left` : '',
-    ].filter(Boolean).join('\n') + '\n');
-  } else delivered = await write(out.block ? `${out.block}\n` : '');
+  else if (result.explain) delivered = await write(explainText(result.explain));
+  else delivered = await write(out.block ? `${out.block}\n` : '');
   if (delivered) await result.commit();
   if (out.error && !failOpen) process.exit(1);
+}
+
+/** The plain-text `--explain-target` answer (`--json` prints the same fields). */
+export function explainText(x: Explain): string {
+  return [
+    `${x.target}: ${x.indexed ? `indexed in ${x.catalog}` : x.skip_reason ? `not indexed (${x.skip_reason})` : 'not in the catalog'}`,
+    x.indexed ? `rank: ${x.rank ?? 'no match'}${x.score !== null ? `, score ${x.score}` : ''}` : '',
+    Object.keys(x.fields).length ? `matched: ${Object.entries(x.fields).map(([f, t]) => `${f} (${t.join(', ')})`).join('; ')}` : '',
+    x.vector ? `meaning: cosine ${x.vector.cosine.toFixed(3)}, floor ${x.vector.floor}` : '',
+    x.excluded ? 'excluded by --exclude' : '', x.deduped ? 'already suggested in this session (deduped)' : '', `in block: ${x.in_block ? 'yes' : 'no'}`,
+    x.session ? `session: turn ${x.session.turn}, ${x.session.spent}/${x.session.budget} block tokens spent, ${x.session.remaining} left` : '',
+  ].filter(Boolean).join('\n') + '\n';
 }
 
 async function runLibrary(args: string[]): Promise<void> {
@@ -361,6 +377,13 @@ async function runPin(args: string[]): Promise<void> {
     const name = p.positionals[0];
     if (!name || p.positionals.length > 1) usage(`gbrain skills pin ${sub} takes one skill id.`, `Example: gbrain skills pin ${sub} <skill-id> --catalog ${catalog}`);
     const line = one(p, '--line');
+    const classArg = one(p, '--class');
+    const classes = classArg === undefined ? undefined : [...new Set(classArg.split(',').map((c) => c.trim()))] as PinClass[];
+    if (classes && (!classes.length || classes.some((c) => !PIN_CLASSES.includes(c)))) usage('--class takes owner, conversation or owner,conversation.', 'Example: --class owner,conversation');
+    if (classes && !catalog.startsWith('openclaw-')) usage('--class is for OpenClaw catalogs (openclaw-<agent>).', 'Drop --class.');
+    const brief = p.bools.has('--brief'), everyTurn = p.bools.has('--every-turn');
+    if (brief && everyTurn) usage('Pass --brief or --every-turn, not both.', 'Drop one of them.');
+    if ((brief || everyTurn) && !catalog.startsWith('openclaw-')) usage(`${brief ? '--brief' : '--every-turn'} is for OpenClaw catalogs (openclaw-<agent>).`, `Drop ${brief ? '--brief' : '--every-turn'}.`);
     if (sub === 'add') {
       const problem = pinProblem({ name, ...(line !== undefined ? { line } : {}) });
       if (problem) usage(problem, 'Fix the value and retry.');
@@ -369,9 +392,15 @@ async function runPin(args: string[]): Promise<void> {
       if (!known.has(name)) exitCliError(opError('skill_resolver_pin_unknown', `"${name}" is not a skill in ${catalog}; nothing was written.`, `Check the id with gbrain skills index status --catalog ${catalog}, then retry.`, { docs: 'docs/guides/skill-resolver.md#skill_resolver_pin_unknown' }), CMD, { json });
       const others = pins.filter((x) => x.name !== name);
       if (others.length >= PINS_MAX) usage(`${catalog} already has ${PINS_MAX} pins.`, 'Remove one first.');
-      pins = [...others, { name, ...(line !== undefined ? { line } : {}) }];
+      const kept = classes ? (classes.length !== 1 || classes[0] !== 'owner' ? PIN_CLASSES.filter((c) => classes.includes(c)) : undefined) : pins.find((x) => x.name === name)?.classes;
+      const inBrief = brief || (!everyTurn && !!pins.find((x) => x.name === name)?.brief);
+      if (inBrief && kept?.includes('conversation')) usage('A brief pin shows only in the owner\'s sessions, so it cannot have the conversation class.', 'Drop --class conversation, or pass --every-turn.');
+      const keptLine = line ?? (brief || everyTurn ? pins.find((x) => x.name === name)?.line : undefined);
+      pins = [...others, { name, ...(keptLine !== undefined ? { line: keptLine } : {}), ...(kept ? { classes: kept } : {}), ...(inBrief ? { brief: true as const } : {}) }];
     } else {
       if (line !== undefined) usage('--line is for pin add.', 'Drop --line.');
+      if (classes) usage('--class is for pin add.', 'Drop --class.');
+      if (brief || everyTurn) usage(`${brief ? '--brief' : '--every-turn'} is for pin add.`, `Drop ${brief ? '--brief' : '--every-turn'}.`);
       pins = pins.filter((x) => x.name !== name);
     }
     writePins(read, catalog, pins);
@@ -381,17 +410,22 @@ async function runPin(args: string[]): Promise<void> {
   const laneOn = !!laneHarness && resolverHarnesses(read.state === 'ok' ? read.doc : null).includes(laneHarness);
   const laneHook = laneOn ? (await import('../core/setup/skill-resolver-hook.ts')).inspectSkillResolverHook(laneHarness).state : null;
   const rendered = cursor ? cursorPinnedBlock(home, catalog) : laneHarness ? sessionStartPinnedBlock(home, laneHarness, pins) : renderPinnedBlock(pins, { harness: catalog.startsWith('openclaw-') ? 'openclaw' : catalog === HERMES_PINS_CATALOG ? 'hermes' : catalog === PI_SKILL_CATALOG ? 'pi' : undefined, known: catalogSkillIds(home, catalog) });
-  const agents = sub === 'list' ? [] : refreshOpenclawPins(home);
+  const refreshed = sub === 'list' ? [] : refreshOpenclawPins(home);
+  const agents = refreshed ?? [];
+  const loader = catalog.startsWith('openclaw-') && pins.some((x) => x.brief) ? openclawLoaderVersion() : null;
+  const outdated = loader !== null && loader < OPENCLAW_SKILL_PLUGIN_CODE_VERSION;
   const piUpdated = sub !== 'list' && catalog === PI_SKILL_CATALOG && refreshPiPins(home);
   const hermesOn = catalog === HERMES_PINS_CATALOG && sub !== 'list' && resolverHarnesses(read.state === 'ok' ? read.doc : null).includes('hermes');
   const soul = hermesOn ? syncHermesPins({ home, hermesHome: (await import('../core/setup/skill-resolver-hook.ts')).hermesHomeDir(), dryRun: false }) : null;
   const cursorRule = cursor && sub !== 'list' ? refreshCursorPins(home, catalog) : null;
-  const doc = { catalog, pins, rendered: rendered.ids, unknown: rendered.unknown, cut: rendered.cut, block_tokens: rendered.tokens, ...(agents.length ? { openclaw_agents_updated: agents } : {}), ...(soul ? { hermes_soul: soul } : {}), ...(piUpdated ? { pi_state_updated: true } : {}), ...(laneHook === 'wired' ? { session_start_harness: laneHarness } : {}), ...(cursorRule ? { cursor_rule: { project: cursorRule.project, steps: cursorRule.steps, ...(cursorRule.error ? { error: cursorRule.error } : {}) } } : {}) };
+  const doc = { catalog, pins, rendered: rendered.ids, unknown: rendered.unknown, cut: rendered.cut, block_tokens: rendered.tokens, ...(agents.length ? { openclaw_agents_updated: agents } : {}), ...(refreshed === null ? { openclaw_refresh_pending: { user_message: 'Another gbrain setup openclaw run held the OpenClaw state lock, so the new pins are saved but not rendered for OpenClaw yet: run gbrain setup openclaw --skills-index-only once it finishes.' } } : {}), ...(outdated ? { openclaw_plugin_outdated: { installed: loader, current: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, user_message: 'Rerun the setup openclaw command you installed with (same --workspace, --name and --agent flags), then restart the gateway.' } } : {}), ...(soul ? { hermes_soul: soul } : {}), ...(piUpdated ? { pi_state_updated: true } : {}), ...(laneHook === 'wired' ? { session_start_harness: laneHarness } : {}), ...(cursorRule ? { cursor_rule: { project: cursorRule.project, steps: cursorRule.steps, ...(cursorRule.error ? { error: cursorRule.error } : {}) } } : {}) };
   if (json) { await write(`${JSON.stringify(doc)}\n`); return; }
   await write([
     pins.length ? `${catalog}: ${pins.length} pin(s)` : `${catalog}: no pins`,
-    ...pins.map((x) => `  ${x.name}${x.line ? ` — ${x.line}` : ''}${rendered.unknown.includes(x.name) ? ' (not in the catalog: left out, skill_resolver_pin_unknown)' : rendered.cut.includes(x.name) ? ' (over the token cap: left out)' : ''}`),
+    ...pins.map((x) => `  ${x.name}${x.line ? ` — ${x.line}` : ''}${catalog.startsWith('openclaw-') ? ` [${[...(x.classes ?? ['owner']), ...(x.brief ? ['brief'] : [])].join(', ')}]` : ''}${rendered.unknown.includes(x.name) ? ' (not in the catalog: left out, skill_resolver_pin_unknown)' : rendered.cut.includes(x.name) ? ' (over the token cap: left out)' : ''}`),
     agents.length ? `OpenClaw agent(s) ${agents.join(', ')} use the new pins from their next turn.` : '',
+    refreshed === null ? 'Another gbrain setup openclaw run held the OpenClaw state lock, so OpenClaw does not have the new pins yet: run gbrain setup openclaw --skills-index-only once it finishes.' : '',
+    outdated ? `The installed OpenClaw plugin code (version ${loader}) is older than this gbrain's and does not deliver --brief pins: rerun gbrain setup openclaw with the flags you installed with, then restart the gateway.` : '',
     piUpdated ? 'Pi uses the new pins from its next run.' : '',
     laneHarness ? `${laneHarness === 'codex' ? 'Codex' : 'Claude Code'} ${laneHook === 'wired' ? 'gets these pins at its next session start (startup, resume, clear or compaction)' : laneOn ? `gets these pins at its next session start once its SessionStart hook is ${laneHook === 'untrusted' ? 'trusted' : 'refreshed'}: gbrain setup ${laneHarness} --skill-loading resolve` : `gets these pins at its next session start once skill loading is on: gbrain setup ${laneHarness} --skill-loading resolve`}.` : '',
     soul ? `Hermes: ${soul.action} ${soul.detail}${soul.action === 'skip' ? '' : '; Hermes reads SOUL.md at session start'}.` : '',
@@ -405,5 +439,13 @@ export async function runSkillResolver(args: string[]): Promise<void> {
   if (sub === 'resolve') return runResolve(rest);
   if (sub === 'library') return runLibrary(rest);
   if (sub === 'pin') return runPin(rest);
-  process.stdout.write(`${HELP_RESOLVE}\n${HELP_INDEX}\n${HELP_PIN}\n${HELP_LIBRARY}`);
+  const saves = await import('./skill-saves.ts');
+  if (sub === 'save-dir') return saves.runSaveDir(rest);
+  if (sub === 'saved') return saves.runSaved(rest);
+  if (sub === 'saves') return saves.runSaves(rest);
+  if (sub === 'hooks') return saves.runHooks(rest);
+  if (sub !== undefined && sub !== 'help' && sub !== '--help' && sub !== '-h') {
+    exitCliError(usageError(`Unknown subcommand "skills ${sub}".`, `Use gbrain skills ${Object.keys(SKILLS_RESOLVER_CLI).join(', ')}; plain gbrain skills lists skills.`, { code: 'unknown_command' }), CMD);
+  }
+  process.stdout.write(`${HELP_RESOLVE}\n${HELP_INDEX}\n${HELP_PIN}\n${HELP_LIBRARY}\n${saves.HELP_SAVE_DIR}\n${saves.HELP_SAVED}\n${saves.HELP_SAVES}\n${saves.HELP_HOOKS}`);
 }

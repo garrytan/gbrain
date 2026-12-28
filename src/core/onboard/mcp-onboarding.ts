@@ -99,10 +99,10 @@ export type OnboardClass = 'stale_chunks' | 'link_coverage' | 'timeline_coverage
 
 /** The calls each class may attach to. Every name is a catalogue op; each class reaches the verbs and starter surfaces. */
 export const ONBOARD_CALL_AFFINITY: Readonly<Record<OnboardClass, readonly string[]>> = {
-  stale_chunks: ['search', 'query', 'recall', 'context_pack'],
+  stale_chunks: ['search', 'query', 'recall'],
   link_coverage: ['get_backlinks', 'traverse_graph', 'entity'],
   timeline_coverage: ['get_timeline', 'entity', 'get_page'],
-  no_takes: ['think', 'takes_list', 'recall', 'context_pack'],
+  no_takes: ['think', 'takes_list', 'recall'],
 };
 
 /** `features_auto_fix` rides link-graph calls only; the embedding gap is `onboard_stale_chunks`. */
@@ -144,7 +144,23 @@ interface OnboardState {
 const fresh = (): OnboardState => ({ snapshot: null, firstRun: null, calls: 0, started: false, refreshing: null, idle: () => true, now: Date.now });
 let st: OnboardState = fresh();
 
-const optedOut = () => process.env.GBRAIN_NO_ONBOARD_NUDGE === '1';
+const envTruthy = (v: string | undefined): boolean => {
+  if (!v) return false;
+  const norm = v.trim().toLowerCase();
+  return norm === '1' || norm === 'true' || norm === 'yes' || norm === 'on';
+};
+
+const readProcessEnv = (): NodeJS.ProcessEnv => process.env;
+
+/** True when `GBRAIN_NO_ONBOARD_NUDGE` is set to a truthy value (1/true/yes/on). */
+export function isOnboardNudgeMuted(env?: NodeJS.ProcessEnv): boolean {
+  return envTruthy((env ?? readProcessEnv()).GBRAIN_NO_ONBOARD_NUDGE);
+}
+
+const optedOut = () => {
+  const env = readProcessEnv();
+  return isOnboardNudgeMuted(env) || envTruthy(env.GBRAIN_NON_INTERACTIVE);
+};
 
 async function cachePath(): Promise<string> {
   const { resolveBrainId } = await import('../brain-resolver.ts');
@@ -212,6 +228,8 @@ async function refresh(engine: BrainEngine, counts: boolean): Promise<void> {
     const timer = setTimeout(() => controller.abort(), REFRESH_BUDGET_MS);
     timer.unref?.();
     const c = await collectOnboardOpportunities(engine, controller.signal, yieldTurn).finally(() => clearTimeout(timer));
+    // The features scan counts far more and has no limit of its own, so a brain too large for the counts gets neither again before the TTL.
+    const overBudget = controller.signal.aborted;
     await yieldTurn();
     let staleUsd: number | null = null;
     if ((c.staleChunks ?? 0) > 0) {
@@ -220,13 +238,13 @@ async function refresh(engine: BrainEngine, counts: boolean): Promise<void> {
     }
     await yieldTurn();
     let features: CachedFeature[] = [];
-    try {
+    if (!overBudget) try {
       const { pitchableFeatures } = await import('../../commands/features.ts');
       features = await pitchableFeatures(engine);
     } catch { /* features coaching is optional */ }
     const snapshot: OnboardSnapshot = { at: st.now(), counts: c, stale_usd: staleUsd, features };
     st.snapshot = snapshot;
-    if (!c.partial) await persist(snapshot);
+    if (!c.partial || overBudget) await persist(snapshot);
   } catch { /* coaching never breaks serve */ }
 }
 
@@ -382,7 +400,9 @@ export async function mcpOnboardingNotices(
       const notice = featuresAutoFixNotice(s.features);
       if (notice) out.push(notice);
     }
-    return out;
+    // Onboarding PR 2: after a confirmed first-session delivery through this serve, only coaching goes quiet.
+    const { firstSessionCoachingQuiet } = await import('./first-session.ts');
+    return firstSessionCoachingQuiet() ? out.filter(n => n.kind !== 'coaching') : out;
   } catch {
     return [];
   }

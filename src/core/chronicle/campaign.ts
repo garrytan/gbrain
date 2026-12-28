@@ -13,6 +13,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { PricingOverrides } from '../budget/budget-tracker.ts';
 import { usageCostUsd } from '../budget/reservation-cost.ts';
 import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, type ChronicleLedgerRow } from './contract.ts';
+import { SUPERSEDED_EXTRACTION_SQL } from './ledger.ts';
 import { JUDGE_BODY_CHARS, JUDGE_PROMPT_CHARS } from './extract-events.ts';
 
 /** The only stamped pricing policy: the stamped per-attempt cap is enforced (an unpriced model refuses). */
@@ -64,7 +65,7 @@ export async function queueCampaignRow(engine: BrainEngine,
        AND NOT (c.state IN ('pending','failed') AND c.attempts > 0 AND c.next_attempt_at IS NOT NULL AND c.next_attempt_at > now())
        AND (c.state <> 'extracted' OR EXISTS (SELECT 1 FROM chronicle_page_state newer
          WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
-           AND newer.state='extracted' AND newer.updated_at > c.updated_at))
+           AND ${SUPERSEDED_EXTRACTION_SQL} AND newer.updated_at > c.updated_at))
      RETURNING page_id`,
     [w.sourceId, w.pageId, w.contentHash, CHRONICLE_EXTRACTOR_VERSION, w.slug, stamp.campaignId, stamp.attemptCapUsd,
       stamp.maxAttempts, CAMPAIGN_PRICING_POLICY, stamp.maxUsd, CHRONICLE_DEFAULTS.maxAttempts]);

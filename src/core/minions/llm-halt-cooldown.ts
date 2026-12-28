@@ -40,6 +40,10 @@ import {
   type GlobalLlmErrorClass,
 } from '../ai/errors.ts';
 import { RateLeaseUnavailableError } from './rate-leases.ts';
+import { jobRefusal } from './refusal.ts';
+import { JobDeferredError, UnrecoverableError } from './errors.ts';
+import { stripFactsAttributionSuffix } from './error-classify.ts';
+import { OperationError } from '../ops/contract.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { getChatModel } from '../ai/gateway.ts';
 
@@ -49,6 +53,7 @@ export const HALT_COOLDOWN_BASE_MS: Record<GlobalLlmErrorClass, number> = {
   billing: 5 * 60_000, // deterministic until quota/credit is restored
   rate_limit: 60_000, // bursts clear on their own — probe sooner
   model_not_found: 5 * 60_000, // deterministic until an operator changes the model
+  spend_hook: 0, // never armed: the job itself waits (spend-hook-pause.ts), and other jobs may be allowed
 };
 export const HALT_COOLDOWN_MAX_MS = 30 * 60_000;
 /** Defer cadence while a probe is in flight (plus jitter). */
@@ -175,8 +180,8 @@ export function withGlobalLlmHaltCooldown(
       cooldowns.delete(key);
       return result;
     } catch (err) {
-      // Deferrals thrown by a nested wrapper must pass through untouched.
-      if (err instanceof RateLeaseUnavailableError) {
+      // Deferrals thrown by a nested wrapper or handler must pass through untouched.
+      if (err instanceof RateLeaseUnavailableError || err instanceof JobDeferredError) {
         // But a PROBE that deferred never settled the outage question: release
         // the probe slot (and the lapsed gate) or probeInFlight stays latched
         // forever and every later job — including the requeued probe itself —
@@ -185,14 +190,23 @@ export function withGlobalLlmHaltCooldown(
           const s = cooldowns.get(key);
           if (s) {
             s.probeInFlight = false;
-            s.until = 0;
+            // Only clear the lapsed gate when a nested rate-lease wrapper handled it;
+            // a JobDeferredError (e.g. pre-extraction writer_lock_unavailable) never probed
+            // the provider, so keep s.until positive so the next job remains a single bounded probe.
+            if (err instanceof RateLeaseUnavailableError) s.until = 0;
           }
         }
         throw err;
       }
-      const tracker = trackerFor(key);
-      const decision = tracker.observe(err);
-      const cls = haltedClassOf(decision);
+      const isWriteRefusal = err instanceof OperationError
+        || err instanceof UnrecoverableError
+        || jobRefusal(err) !== null;
+      const strippedMsg = err instanceof Error ? stripFactsAttributionSuffix(err.message) : null;
+      const observeErr = err instanceof Error && strippedMsg !== null && strippedMsg !== err.message
+        ? Object.assign(Object.create(Object.getPrototypeOf(err)), err, { name: err.name, message: strippedMsg, cause: err.cause })
+        : err;
+      const halted = isWriteRefusal ? null : haltedClassOf(trackerFor(key).observe(observeErr));
+      const cls = halted === 'spend_hook' ? null : halted;
       if (cls) {
         armCooldown(key, cls, now(), isProbe);
       } else if (isProbe) {

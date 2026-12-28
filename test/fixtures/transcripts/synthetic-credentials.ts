@@ -58,6 +58,9 @@ const v = {
   replicate: j('r', '8_', synth(37)),
   gbrain: j('gbrain', '_at_', HEX64),
   jwt: j('ey', 'JhbGciOiJIUzI1NiJ9', '.', 'ey', 'JzdWIiOiJzeW50aGV0aWMifQ', '.', 'SYNTHETICsignature0000'),
+  share1p: j('SYNTH', '1pShare', 'Key9xQm4', 'Lp7Vz2Kn', '8Rw5Ht1B', 'c6Yd3Fj0'),
+  shareBwId: j('SYNTH', 'bwSendId012345678'),
+  shareBwKey: j('SYNTH', '9xQm4Lp7Vz2Kn8Rw5'),
   bearer: j('SYNTHETIC', 'opaqueBearer0000fake'),
   dbPass: j('Synth', 'PgPass01'),
   urlPass: j('Synth', 'UrlPass9'),
@@ -144,6 +147,11 @@ export const SYNTHETIC_CREDENTIAL_CORPUS: readonly CredentialCorpusEntry[] = [
   { id: 'digitalocean', kind: 'digitalocean', shape: 'env dump', messages: [`DIGITALOCEAN_ACCESS_TOKEN=${v.digitalocean}`], secrets: [v.digitalocean] },
   { id: 'gbrain-token', kind: 'gbrain_token', shape: 'MCP config', messages: [`{"mcpServers": {"gbrain": {"headers": {"X-Token": "${v.gbrain}"}}}}`], secrets: [v.gbrain] },
   { id: 'jwt', kind: 'jwt', shape: 'tool output', messages: [`decoded session: ${v.jwt} (expires in 1h)`], secrets: [v.jwt] },
+  {
+    id: 'password-manager-share-link', kind: 'password_manager_share_link', shape: 'chat prose',
+    messages: [`shared creds via https://share.1password.com/s#${v.share1p} and https://send.bitwarden.com/#${v.shareBwId}/${v.shareBwKey}`],
+    secrets: [v.share1p, v.shareBwKey],
+  },
   {
     id: 'curl-bearer', kind: 'bearer', shape: 'curl command with headers',
     messages: [`curl -s -H "Authorization: Bearer ${v.bearer}" -H 'Accept: application/json' https://api.acme-example.test/v1/me`],

@@ -12,7 +12,7 @@ import { createHash, randomUUID } from 'crypto';
 import { importFenceTally } from '../../core/fence-repair/report.ts';
 import { recordSyncRunTrend } from '../../core/fence-repair/census-store.ts';
 import { existsSync, lstatSync } from 'fs';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import type { SyncResult } from '../sync.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { serr } from '../../core/console-prefix.ts';
@@ -20,7 +20,8 @@ import { currentCompanyBrainSync } from '../../core/company-brain/profile.ts';
 import { RECOVERY_VERSION } from '../../core/frontmatter-recovery.ts';
 import { importSizeLimit, contentRefusalFromReceipt, isContentRefusal, type ContentRefusal } from '../../core/import-screen.ts';
 import { slugConflictHoldMessage, type ImportResult } from '../../core/import-file.ts';
-import { classifyImportHold, parseMarkdown } from '../../core/markdown.ts';
+import { FrontmatterLanguageError } from '../../core/data-frontmatter.ts';
+import { classifyImportHold, parseMarkdown, sourceGitScope } from '../../core/markdown.ts';
 import { noncanonicalPrivateHold } from '../../core/persistence/visibility-request.ts';
 import { noncanonicalReadersHold } from '../../core/persistence/readers-request.ts';
 import { readSourceFileSync } from '../../core/minions/source-filesystem.ts';
@@ -35,7 +36,9 @@ import type { SyncActivePack } from './sync-run.ts';
 import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { bindOrigin } from '../../core/persistence/origin-guard.ts';
-import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, type ClassicFileHold } from '../../core/classic-file-holds.ts';
+import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, isUnchangedSinceHead, type ClassicFileHold } from '../../core/classic-file-holds.ts';
+import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
+import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 
 /** The file at a repo-relative path from git or a hold row, or null when it is missing or resolves outside the source root. */
 function fileUnderRoot(root: string, path: string): string | null {
@@ -55,6 +58,8 @@ export interface LegacyHolds {
   readonly active: boolean;
   /** Holds outstanding when the run started, by path. */
   readonly existing: ReadonlyMap<string, GitHoldRecord>;
+  /** Of those, the ones whose recorded rename is undone in this run's tree: it does not apply this run, and stays recorded. */
+  readonly undone: Set<string>;
   readonly retryPaths: ReadonlySet<string>;
   /** Held paths this run re-screens though Git did not touch them. */
   readonly rescreen: string[];
@@ -83,7 +88,7 @@ export async function openLegacyHolds(engine: BrainEngine, sourceId: string | un
   const retry = await readGitHoldRetryPaths(engine, id, row.incarnation);
   return {
     sourceId: id, incarnation: row.incarnation, runId: `legacy-${randomUUID()}`, observedAt: new Date().toISOString(), policy,
-    active: policy.mode === 'hold', existing: new Map((listed[0]?.holds ?? []).map(record => [record.path, record])), retryPaths: new Set(retry),
+    active: policy.mode === 'hold', existing: new Map((listed[0]?.holds ?? []).map(record => [record.path, record])), retryPaths: new Set(retry), undone: new Set(),
     rescreen: [], gone: [], retryTaken: [], heldPaths: [], recoveredPaths: [], counts: { screened: 0, commentValues: 0 }, fences: importFenceTally(id),
   };
 }
@@ -111,7 +116,21 @@ function currentVersion(filePath: string): string | null | undefined {
  * the commit. `gitRoot` bounds a symlink target as in or out of the repository.
  * `selected` is null for a path outside this run's scope (left alone).
  */
-export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitRoot?: string; touched: ReadonlySet<string>; selected: (path: string) => boolean | null }): void {
+/** Lazily read the repo's skip-worktree set once per hold-settlement pass so N held sparse files never spawn 2N git calls. */
+function makeSkipWorktreeLookup(root: string): () => { inGit: boolean; skipWorktree: ReadonlySet<string> | null } {
+  let cached: { inGit: boolean; skipWorktree: ReadonlySet<string> | null } | undefined;
+  return () => {
+    if (!cached) {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- root is the synced source root directory
+      const inGit = sourceGitScope(resolve(root)) !== null;
+      cached = { inGit, skipWorktree: inGit ? listSkipWorktreePaths(root) : null };
+    }
+    return cached;
+  };
+}
+
+export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitRoot?: string; touched: ReadonlySet<string>; selected: (path: string) => boolean | null; unreadableDirs?: ReadonlyArray<UncheckablePath> }): void {
+  const getGit = makeSkipWorktreeLookup(input.root);
   for (const path of holds.retryPaths) if (!holds.existing.has(path)) holds.retryTaken.push(path);
   for (const [path, record] of holds.existing) {
     // GBRA-133: an unsupported_path hold stays while its exact bytes name a file, and clears once they do not.
@@ -128,10 +147,15 @@ export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitR
     const selected = input.selected(path);
     if (selected === null) continue;
     if (CLASSIC_FILE_HOLD_CODES.has(record.code)) {
-      const now = selected ? classifyClassicFile(input.root, path, input.gitRoot ?? input.root) : null;
+      const { inGit, skipWorktree } = selected ? getGit() : { inGit: false, skipWorktree: null };
       // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path is a repo-relative hold path; lstat reads metadata only
       const present = (() => { try { return !!lstatSync(join(input.root, path)); } catch { return false; } })();
+      if (selected && inGit && skipWorktree === null && !present && record.code === 'absent_from_worktree' && record.meta.reason === 'skip_worktree') {
+        continue;
+      }
+      const now = selected ? classifyClassicFile(input.root, path, input.gitRoot ?? input.root, { skipWorktree }) : null;
       if (!selected || (!now && !present)) {
+        if (selected && probeUncheckablePath(input.root, path, input.unreadableDirs) !== null) continue;
         holds.gone.push(path);
       } else if (!holds.active || (now && now.code === record.code && now.reason === record.meta.reason && !holds.retryPaths.has(path))) {
         continue;
@@ -143,6 +167,17 @@ export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitR
     }
     const filePath = fileUnderRoot(input.root, path);
     if (!selected || !filePath) {
+      if (selected && probeUncheckablePath(input.root, path, input.unreadableDirs) !== null) continue;
+      if (selected) {
+        const { inGit, skipWorktree } = getGit();
+        if (inGit && skipWorktree === null) continue;
+        const classic = classifyPreservedSourcePath(input.root, path, { gitRoot: input.gitRoot ?? input.root, skipWorktree });
+        if (classic) {
+          if (holds.active) holds.rescreen.push(path);
+          if (holds.retryPaths.has(path)) holds.retryTaken.push(path);
+          continue;
+        }
+      }
       holds.gone.push(path);
       if (holds.retryPaths.has(path)) holds.retryTaken.push(path);
       continue;
@@ -171,7 +206,7 @@ export function screenLegacyFile(filePath: string, relPath: string, activePack?:
   if (!read) return { refusal: { code: 'file_too_large', message: `File too large (${lstatSync(filePath).size} bytes, max ${importSizeLimit(filePath)}).` }, upstreamVersion: null };
   if (hasMalformedPathSegment(relPath) || isCodeFilePath(relPath)) return { refusal: null, upstreamVersion: read.upstreamVersion };
   const parsed = parseMarkdown(read.content, relPath, { validate: true, ...(activePack ? { activePack } : {}) });
-  const refusal = classifyImportHold(parsed, { expectedSlug: slugifyPath(relPath) || null, slugConflictMessage: (_found, expected) => slugConflictHoldMessage(relPath, expected) })
+  const refusal = classifyImportHold(parsed, { expectedSlug: slugifyPath(relPath) || null, createsPage: true, slugConflictMessage: (_found, expected) => slugConflictHoldMessage(relPath, expected) })
     ?? noncanonicalPrivateHold(read.content, parsed.frontmatter) ?? noncanonicalReadersHold(read.content, parsed.frontmatter);
   return { refusal, upstreamVersion: read.upstreamVersion };
 }
@@ -307,6 +342,41 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
 }
 
 /**
+ * #12406: a held rename is undone while its from-path is committed again with the page's own id, title and text, and the
+ * file committed at its to-path shares none of them. This run then does not move the page onto that unrelated file. The hold
+ * keeps the rename if the file is held again, so a later run decides anew. Short of this proof (either file missing or edited
+ * since HEAD, a new file at the from-path, a page too large to compare) the rename applies as before.
+ */
+export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds, root: string): Promise<void> {
+  for (const [path, record] of holds.existing) {
+    const origin = record.meta.rename_from;
+    if (!origin || isCodeFilePath(path) || ![origin.sourcePath, path].every(at => isUnchangedSinceHead(root, at))) continue;
+    const page = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
+    if (page?.id !== origin.pageId || page.body_storage === 'segmented') continue;
+    const [before, now] = [origin.sourcePath, path].map(at => pageFacts(root, at));
+    const own = { id: page.frontmatter?.id ?? null, title: page.title, text: `${page.compiled_truth}\n${page.timeline ?? ''}` };
+    if (before && now && before.id === own.id && before.title === own.title && before.text === own.text
+      && (now.id === null || now.id !== own.id) && now.title !== own.title && now.text !== own.text) holds.undone.add(path);
+  }
+}
+
+/** The rename the hold on `path` still owes its page, unless it is undone. */
+const owedRename = (holds: LegacyHolds, path: string): SyncRename | undefined => holds.undone.has(path) ? undefined : holds.existing.get(path)?.meta.rename_from;
+
+/** The id, title and text sync would import from the file at `path`; null when it is missing, too large or unreadable. */
+function pageFacts(root: string, path: string): { id: unknown; title: string; text: string } | null {
+  const filePath = fileUnderRoot(root, path);
+  if (!filePath || typeof currentVersion(filePath) !== 'string') return null;
+  try {
+    const file = parseMarkdown(readImportContent(filePath)!.content, path);
+    return { id: file.frontmatter.id ?? null, title: file.title, text: `${file.compiled_truth}\n${file.timeline}` };
+  } catch (error) { // silent-read-ok: a first line such as `--- draft` names a frontmatter language gbrain doesn't read (#13849); the import screen holds that file
+    if (error instanceof FrontmatterLanguageError) return null;
+    throw error;
+  }
+}
+
+/**
  * Folds the holds into the run's manifest: a held rename destination that is
  * re-screened (or touched by Git) becomes a rename from its recorded origin,
  * so the page moves with its id once the file imports; a rename away from a
@@ -314,7 +384,7 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
  */
 export function applyHoldsToManifest(holds: LegacyHolds | null, filtered: { added: string[]; modified: string[]; renamed: Array<{ from: string; to: string }> }): void {
   if (!holds?.active) return;
-  const pending = (path: string) => holds.existing.get(path)?.meta.rename_from;
+  const pending = (path: string) => owedRename(holds, path);
   for (const rename of filtered.renamed) {
     const origin = pending(rename.from);
     if (!origin) continue;
@@ -365,7 +435,7 @@ export async function redecideUnreadableRenames(engine: BrainEngine, holds: Lega
   if (!holds.active) return;
   const existing = holds.existing as Map<string, GitHoldRecord>;
   for (const [path, record] of existing) {
-    const origin = record.meta.rename_from;
+    const origin = owedRename(holds, path);
     const lists = [filtered.added, filtered.modified, holds.rescreen];
     if (record.code !== UNREADABLE_RENAME || !origin || !lists.some(list => list.includes(path))) continue;
     const verdict = await decide({ from: origin.sourcePath, to: path, pageId: origin.pageId });
@@ -385,8 +455,7 @@ export async function redecideUnreadableRenames(engine: BrainEngine, holds: Lega
 
 /** The rename a hold on `to` (or on an earlier destination of the same origin) still owes. */
 function pendingRename(holds: LegacyHolds, from: string, to: string): SyncRename | undefined {
-  return holds.existing.get(to)?.meta.rename_from
-    ?? [...holds.existing.values()].find(record => record.meta.rename_from?.sourcePath === from)?.meta.rename_from;
+  return [to, ...holds.existing.keys()].map(path => owedRename(holds, path)).find((owed, i) => owed && (i === 0 || owed.sourcePath === from));
 }
 
 async function currentPage(engine: BrainEngine, sourceId: string, where: { id: number } | { slug: string }): Promise<{ id: number; slug: string; revision: string } | undefined> {
@@ -404,9 +473,16 @@ async function currentPage(engine: BrainEngine, sourceId: string, where: { id: n
  * as `rename_held` instead of overwriting those changes.
  */
 export async function holdRenameDestination(engine: BrainEngine, holds: LegacyHolds | null,
-  input: { from: string; to: string; filePath: string; oldSlug: string | undefined; activePack?: SyncActivePack }): Promise<boolean> {
-  if (!holds?.active || !existsSync(input.filePath)) return false;
+  input: { from: string; to: string; filePath: string; oldSlug: string | undefined; activePack?: SyncActivePack; classicDest?: ClassicFileHold | null; isPathSafe?: boolean }): Promise<boolean> {
+  if (!holds?.active) return false;
   const pending = pendingRename(holds, input.from, input.to);
+  if (input.classicDest) {
+    const page = pending || input.oldSlug === undefined ? undefined : await currentPage(engine, holds.sourceId, { slug: input.oldSlug });
+    const renameFrom = pending ?? (page ? { sourcePath: input.from, slug: page.slug, pageId: page.id, revision: page.revision } : undefined);
+    await recordLegacyHold(engine, holds, { path: input.to, refusal: input.classicDest, upstreamVersion: null, renameFrom });
+    return true;
+  }
+  if (input.isPathSafe === false || !existsSync(input.filePath)) return false;
   const screen = screenLegacyFile(input.filePath, input.to, input.activePack);
   if (screen.refusal) {
     const page = pending || input.oldSlug === undefined ? undefined : await currentPage(engine, holds.sourceId, { slug: input.oldSlug });
@@ -432,12 +508,14 @@ async function holdChangedRename(engine: BrainEngine, holds: LegacyHolds, to: st
  * (same id) before the walk imports it. One whose old page changed since is
  * held as `rename_held` (the walk skips it), never imported as a second page.
  */
-export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | null, root: string): Promise<void> {
+export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | null, root: string, gitRoot: string = root): Promise<void> {
   if (!holds?.active) return;
+  await markUndoneRenames(engine, holds, root);
   for (const record of holds.existing.values()) {
-    const origin = record.meta.rename_from;
+    const origin = owedRename(holds, record.path);
     const filePath = fileUnderRoot(root, record.path);
     if (!origin || !filePath) continue;
+    if (classifyClassicFile(root, record.path, gitRoot)) continue;
     const screen = screenLegacyFile(filePath, record.path);
     if (screen.refusal) continue;
     const current = await currentPage(engine, holds.sourceId, { id: origin.pageId });
@@ -460,12 +538,37 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
  * Full sync is authoritative for the tree it walked: a held path it walked
  * without holding or failing (imported, unchanged or no longer refused), or
  * whose file is gone, clears; every retry request was re-screened.
+ * #13029: unwalked paths that remain held under classic file rules (sparse
+ * skip-worktree, symlink, symlinked ancestor, non-regular, permission denied)
+ * keep their holds so widening the cone or replacing the symlink imports them.
  */
-export async function settleFullSyncHolds(engine: BrainEngine, holds: LegacyHolds | null, input: { root: string; walked: ReadonlySet<string>; failed: ReadonlySet<string> }): Promise<void> {
+export async function settleFullSyncHolds(engine: BrainEngine, holds: LegacyHolds | null, input: { root: string; gitRoot?: string; walked: ReadonlySet<string>; failed: ReadonlySet<string>; unreadableDirs?: ReadonlyArray<UncheckablePath> }): Promise<void> {
   if (!holds) return;
-  for (const path of holds.existing.keys()) {
+  const gitRoot = input.gitRoot ?? input.root;
+  const getGit = makeSkipWorktreeLookup(input.root);
+  for (const [path, record] of holds.existing) {
     if (input.failed.has(path)) continue;
-    if (bytePathHoldGone(input.root, path) ?? (input.walked.has(path) || !fileUnderRoot(input.root, path))) await clearLegacyHold(engine, holds, path);
+    const byteGone = bytePathHoldGone(input.root, path);
+    if (byteGone !== null) {
+      if (byteGone) await clearLegacyHold(engine, holds, path);
+      continue;
+    }
+    if (input.walked.has(path)) {
+      await clearLegacyHold(engine, holds, path);
+      continue;
+    }
+    const { inGit, skipWorktree } = getGit();
+    const classic = classifyPreservedSourcePath(input.root, path, { gitRoot, skipWorktree });
+    if (classic) {
+      if (holds.active && (record.code !== classic.code || record.meta.reason !== classic.reason)) {
+        await holdClassicFile(engine, holds, path, classic);
+      }
+      continue;
+    }
+    if (inGit && skipWorktree === null) continue;
+    if (!fileUnderRoot(input.root, path) && probeUncheckablePath(input.root, path, input.unreadableDirs) === null) {
+      await clearLegacyHold(engine, holds, path);
+    }
   }
   holds.retryTaken.push(...holds.retryPaths);
   await settleLegacyHolds(engine, holds);
@@ -474,5 +577,5 @@ export async function settleFullSyncHolds(engine: BrainEngine, holds: LegacyHold
 /** Origins of pages a held rename still owes; a full walk never deletes them. */
 export async function heldRenameOrigins(engine: BrainEngine, sourceId: string): Promise<Set<string>> {
   const listed = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
-  return new Set((listed[0]?.holds ?? []).flatMap(record => record.meta.rename_from ? [record.meta.rename_from.sourcePath] : []));
+  return new Set((listed[0]?.holds ?? []).flatMap(record => [record.meta.rename_from, record.meta.undone_from].flatMap(r => r ? [r.sourcePath] : [])));
 }

@@ -34,6 +34,9 @@
       "calibration": [
         "./commands/calibration.ts"
       ],
+      "claims": [
+        "./commands/claims.ts"
+      ],
       "code-callees": [
         "./commands/code-callees.ts"
       ],
@@ -58,6 +61,9 @@
       "core": [
         "./commands/core.ts"
       ],
+      "correct": [
+        "./commands/correct.ts"
+      ],
       "dedupe": [
         "./commands/dedupe.ts"
       ],
@@ -75,8 +81,8 @@
         "./commands/embed.ts",
         "./core/held-embedding.ts"
       ],
-      "enrich": [
-        "./commands/enrich.ts"
+      "episodes": [
+        "./commands/episodes.ts"
       ],
       "eval": [
         "./commands/eval-takes-quality.ts",
@@ -109,8 +115,15 @@
       "guests": [
         "./commands/guests.ts"
       ],
+      "household": [
+        "./commands/household.ts"
+      ],
       "identity": [
-        "./commands/identity.ts"
+        "./commands/identity.ts",
+        "./core/cli-options.ts"
+      ],
+      "imessage-attachment": [
+        "./commands/imessage-attachment.ts"
       ],
       "import": [
         "./commands/import.ts",
@@ -121,8 +134,19 @@
       "jobs": [
         "./commands/jobs.ts"
       ],
+      "ledger": [
+        "./commands/ledger.ts"
+      ],
+      "library": [
+        "./commands/library.ts"
+      ],
       "loops": [
-        "./commands/loops.ts"
+        "./commands/loops.ts",
+        "./core/config.ts",
+        "./core/cli-options.ts",
+        "./core/cli-socket/protocol.ts",
+        "./core/mcp-client.ts",
+        "./cli/source-scope.ts"
       ],
       "lsd": [
         "./commands/lsd.ts"
@@ -150,14 +174,29 @@
       "onboard": [
         "./commands/onboard.ts"
       ],
+      "onboarding": [
+        "./commands/onboarding.ts"
+      ],
       "orphans": [
         "./commands/orphans.ts"
       ],
       "pages": [
         "./commands/pages.ts"
       ],
+      "people": [
+        "./commands/people.ts"
+      ],
+      "policy": [
+        "./commands/policy.ts"
+      ],
       "pricing": [
         "./commands/pricing.ts"
+      ],
+      "profile": [
+        "./commands/profile.ts"
+      ],
+      "propose": [
+        "./commands/propose.ts"
       ],
       "quarantine": [
         "./commands/trust.ts",
@@ -201,6 +240,9 @@
       ],
       "retrieval-upgrade": [
         "./commands/migrate-embeddings.ts"
+      ],
+      "rules": [
+        "./commands/rules.ts"
       ],
       "salience": [
         "./commands/salience.ts"
@@ -246,6 +288,9 @@
         "./core/trust/label-lowerings.ts",
         "./core/trust/backfill.ts"
       ],
+      "value": [
+        "./commands/value.ts"
+      ],
       "wakeshift": [
         "./commands/wakeshift.ts"
       ],
@@ -254,6 +299,9 @@
       ],
       "whoknows": [
         "./commands/whoknows.ts"
+      ],
+      "works": [
+        "./commands/works.ts"
       ]
     }
   },

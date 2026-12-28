@@ -44,6 +44,27 @@ export type CredentialErrorCode =
   | 'code_reused'
   | 'invalid_client'
   | 'no_refresh_token'
+  // Personal mode and vault custody
+  | 'personal_account_required'
+  | 'client_user_mismatch'
+  | 'client_record_mismatch'
+  | 'client_swap_refused'
+  | 'identity_unproven'
+  | 'write_scope_refused'
+  | 'import_invalid'
+  | 'vault_lock_busy'
+  | 'vault_generation_changed'
+  | 'refresh_lease_busy'
+  // generic credential vault CLI (gbrain creds set / status)
+  | 'creds_env_missing'
+  | 'creds_secret_empty'
+  | 'creds_stdin_tty'
+  | 'creds_input_invalid'
+  | 'creds_already_exists'
+  | 'creds_internal'
+  | 'vault_tracked_by_git'
+  | 'vault_key_unavailable'
+  | 'vault_recovery_unconfirmed'
   // API usage
   | 'api_not_enabled'
   | 'rate_limited'
@@ -58,11 +79,20 @@ export type CredentialErrorCode =
   | 'upstream';
 
 const DOC_BASE = 'https://github.com/garrytan/gbrain/blob/master/docs/guides/google-connect.md';
+const CREDS_DOC_BASE = 'https://github.com/garrytan/gbrain/blob/master/docs/guides/credential-vault.md';
+
+function credsCli(...args: string[]): string {
+  return ['gbrain', 'creds', ...args].join(' ');
+}
 
 interface CatalogEntry {
   problem: string;
   cause: string;
   fix: string;
+  /** True only when fix contains a %s placeholder that should receive detail (e.g. api_not_enabled). */
+  interpolateFix?: boolean;
+  /** Optional per-code documentation URL overriding the default Google connect anchor. */
+  doc_url?: string;
 }
 
 /**
@@ -155,10 +185,61 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
     cause: 'A prior consent for this client already exists, and Google only re-issues refresh tokens when consent is re-prompted.',
     fix: 'Re-run connect (the flow always sends prompt=consent); if it persists, remove the app at myaccount.google.com/permissions and reconnect.',
   },
+  personal_account_required: {
+    problem: 'Personal mode needs the Google account it is for.',
+    cause: 'A Personal-mode client only works for the one Google account that created it, so gbrain binds each client to one account before consent.',
+    fix: 'Re-run with the account: `gbrain google setup --personal --account <email>`.',
+  },
+  client_user_mismatch: {
+    problem: 'This Personal-mode client belongs to a different Google account%s.',
+    cause: 'Google lets only the account that created a Personal-mode client sign in with it. Each mailbox needs its own one-click client, created while signed in as that mailbox.',
+    fix: 'Open the Personal-mode link printed by `gbrain google setup --personal --account <email>` while signed in as that account, create the client there, and connect with its JSON.',
+  },
+  client_record_mismatch: {
+    problem: 'The OAuth client that minted this account\'s tokens is no longer on file%s.',
+    cause: 'Refresh tokens only work with the client that minted them. The stored client was replaced or removed without re-consenting this account, so gbrain refuses to refresh with a different client.',
+    fix: 'Re-consent the account with its own client: `gbrain google connect --reauth <email>` (or `gbrain google setup --personal --account <email>`).',
+  },
+  client_swap_refused: {
+    problem: 'The new OAuth client was not saved because its consent did not finish%s.',
+    cause: 'A client replacement is only written together with a verified grant (a refresh token, the right account and read-only scopes). The account keeps its previous working client.',
+    fix: 'Re-run the connect and finish the consent in the browser; nothing changed in the vault.',
+  },
+  identity_unproven: {
+    problem: 'gbrain could not prove which Google account these tokens belong to%s.',
+    cause: 'Before a grant replaces anything in the vault, its account must be proven by Google (a valid ID token or the OpenID userinfo answer) and must match --account.',
+    fix: 'Check that the consent requested `openid email` and that --account names the account that consented, then retry. Nothing was written.',
+  },
+  write_scope_refused: {
+    problem: 'Google returned a token that can change your data, and gbrain refused to store it%s.',
+    cause: 'gbrain only persists read-only (ingest) access tokens. The grant on file includes a scope that can write (for example gmail.modify or calendar.events), and Google did not narrow the refreshed token to read-only.',
+    fix: 'Reconnect with read-only scopes: `gbrain google connect --reauth <email>` (gbrain requests only read-only scopes and does not merge earlier grants). Nothing was stored.',
+  },
+  import_invalid: {
+    problem: 'The credential import was refused before anything was written%s.',
+    cause: '`gbrain google connect --import -` reads one JSON object on stdin: the client JSON (or client_id and client_secret), a refresh_token and the account. Every field is validated, and the refresh token is tried once, before the vault changes.',
+    fix: 'Fix the named field and pipe the JSON again; nothing changed in the vault.',
+  },
+  vault_lock_busy: {
+    problem: 'Another gbrain process is writing the credential vault%s.',
+    cause: 'Vault writes take a short lock and never proceed without it, so a token can never be written or handed out unlocked.',
+    fix: 'Retry in a few seconds. If it persists, check for a stuck gbrain process holding ~/.gbrain/credentials.json.lock.',
+  },
+  vault_generation_changed: {
+    problem: 'The account was reconnected or disconnected while this token write was in flight%s.',
+    cause: 'Every token write carries the grant generation it read. A disconnect or a new consent changed it, so this older write was dropped instead of overwriting the newer state.',
+    fix: 'Nothing to do; retry the command to use the current grant.',
+  },
+  refresh_lease_busy: {
+    problem: 'Another gbrain process is refreshing this account\'s token%s.',
+    cause: 'Refreshes of one grant are serialized so a rotated refresh token is never lost; the other refresh did not finish in time.',
+    fix: 'Retry in a few seconds.',
+  },
   api_not_enabled: {
     problem: 'The Google API for this service is not enabled in your project.',
     cause: 'Each API (Gmail, Calendar, People) must be enabled once per Google Cloud project.',
     fix: 'Enable it, then retry: %s',
+    interpolateFix: true,
   },
   rate_limited: {
     problem: 'Google rate-limited the request.',
@@ -243,6 +324,60 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
     cause: 'The source names a private-senders file, so it refuses to import anything it cannot check against that list.',
     fix: 'Restore the file (one address or @domain per line), or re-add the source without --private-senders-file.',
   },
+  creds_env_missing: {
+    problem: 'Credential environment variable is not set%s; nothing stored.',
+    cause: 'creds set --from-env requires an environment variable that is present and non-empty in this process.',
+    fix: `Export a non-empty value into the named environment variable and re-run ${credsCli('set', '<provider>', '--from-env', '<VAR>')} (or pipe it with --stdin).`,
+    doc_url: `${CREDS_DOC_BASE}#creds_env_missing`,
+  },
+  creds_secret_empty: {
+    problem: 'Credential secret value is empty, whitespace-only, or multi-line%s; nothing stored.',
+    cause: 'creds set fails closed on blank, whitespace-only, control-character, or multi-line values so broken credentials are never saved.',
+    fix: `Supply a single-line non-empty secret via --from-env <VAR> or piped --stdin, then re-run ${credsCli('set', '<provider>', '--from-env', '<VAR>')}.`,
+    doc_url: `${CREDS_DOC_BASE}#creds_secret_empty`,
+  },
+  creds_stdin_tty: {
+    problem: 'Refusing --stdin on an interactive terminal%s; nothing stored.',
+    cause: 'Reading a secret from a TTY blocks waiting for input and risks echoing or mis-capturing terminal characters.',
+    fix: `Pipe the secret on stdin (printf '%s' "$VAR" | ${credsCli('set', '<provider>', '--stdin')}) or pass --from-env <VAR>.`,
+    doc_url: `${CREDS_DOC_BASE}#creds_stdin_tty`,
+  },
+  creds_input_invalid: {
+    problem: 'Invalid credential command arguments%s; nothing stored.',
+    cause: 'Secrets must arrive exclusively via --from-env <VAR> or piped --stdin (never as positional arguments), with a valid provider slug and kind.',
+    fix: `Run ${credsCli('set', '--help')} and pass exactly one of --from-env <VAR> or --stdin.`,
+    doc_url: `${CREDS_DOC_BASE}#creds_input_invalid`,
+  },
+  creds_already_exists: {
+    problem: 'Credential already exists%s; nothing stored.',
+    cause: 'Overwriting a stored credential bumps grant_generation and revokes synced device copies on next sync, so overwrite requires explicit --replace.',
+    fix: `Re-run ${credsCli('set', '<provider>', '--replace', '--from-env', '<VAR>')} (or with --stdin) to overwrite and bump grant_generation.`,
+    doc_url: `${CREDS_DOC_BASE}#creds_already_exists`,
+  },
+  vault_tracked_by_git: {
+    problem: 'Git would commit the file this secret is saved in, or can\'t say%s; nothing stored.',
+    cause: 'The GBrain folder is inside a Git checkout, and the file is already tracked or its .gitignore leaves it out. The next commit or push would publish the secret.',
+    fix: 'In that folder run `git rm --cached <file>`, make sure a .gitignore covers it, commit, then save again. If Git can\'t say, run `git status` there and fix what it reports. If the file was ever pushed, replace every key in it at its provider.',
+    doc_url: `${CREDS_DOC_BASE}#vault_tracked_by_git`,
+  },
+  vault_key_unavailable: {
+    problem: 'The saved keys are encrypted, and GBrain can\'t open them%s. Nothing was changed.',
+    cause: 'The machine key is missing or changed, the encrypted file is damaged, or a restored key hasn\'t been accepted yet.',
+    fix: 'Run `gbrain custody doctor`; it names what is missing. With a lost machine key, run `gbrain custody machine-key new` and enter the recovery key. On another computer, first restore the backup made with `gbrain custody backup`, then accept `saved-keys` from it.',
+    doc_url: `${CREDS_DOC_BASE}#vault_key_unavailable`,
+  },
+  vault_recovery_unconfirmed: {
+    problem: 'The saved keys were not encrypted%s, because no recovery key is confirmed.',
+    cause: 'Without a saved recovery key, a lost machine key would make every saved key unreadable for good.',
+    fix: 'Run `gbrain custody init --recovery-out <file>`, save that key in two places away from this computer, then run `gbrain custody recovery confirm`. That encrypts the saved keys too.',
+    doc_url: `${CREDS_DOC_BASE}#vault_recovery_unconfirmed`,
+  },
+  creds_internal: {
+    problem: 'Unexpected credential vault error%s.',
+    cause: 'An internal vault error occurred; all error output and any trace file were scrubbed so no secret value is exposed.',
+    fix: `Inspect the scrubbed trace file if present, verify permissions on ~/.gbrain/credentials.json (0600), and retry ${credsCli('status', '--json')}.`,
+    doc_url: `${CREDS_DOC_BASE}#creds_internal`,
+  },
   upstream: {
     problem: 'Google returned an unexpected error%s.',
     cause: 'Transient upstream failure or an unhandled response shape.',
@@ -262,16 +397,18 @@ export class CredentialError extends Error {
     const problem = entry.problem.includes('%s')
       ? entry.problem.replace('%s', detail ?? '')
       : entry.problem;
-    const fix = entry.fix.includes('%s') ? entry.fix.replace('%s', detail ?? '') : entry.fix;
+    const fix =
+      entry.interpolateFix && entry.fix.includes('%s')
+        ? entry.fix.replace('%s', detail ?? '')
+        : entry.fix;
     super(`${problem} ${fix}`);
     this.name = 'CredentialError';
     this.code = code;
     this.problem = problem;
     this.cause_text = entry.cause;
     this.fix = fix;
-    // The guide's troubleshooting entries are table rows under one heading,
-    // not per-code headings — anchor to the section so links land somewhere.
-    this.doc_url = `${DOC_BASE}#troubleshooting`;
+    // Per-code doc_url when supplied; otherwise Google's troubleshooting table.
+    this.doc_url = entry.doc_url ?? `${DOC_BASE}#troubleshooting`;
     if (causeErr !== undefined) (this as { cause?: unknown }).cause = causeErr;
   }
 

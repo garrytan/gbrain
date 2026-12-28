@@ -21,7 +21,7 @@ describe('heavy door supply chain and coverage gates', () => {
     expect(steps.find(step => step.name === 'Run heavy tests')?.env?.GBRAIN_HEAVY_LOG_DIR)
       .toBe('${{ runner.temp }}/gbrain-heavy-logs');
     expect(steps.find(step => step.name === 'Stage heavy-test logs into workspace')?.run)
-      .toContain('cp -r "$RUNNER_TEMP/gbrain-heavy-logs"/. heavy-artifacts/');
+      .toContain('cp -R "$RUNNER_TEMP/gbrain-heavy-logs"/. heavy-artifacts/');
   });
 
   test('Hermes fetches the reviewed immutable installer and verifies it before execution', () => {

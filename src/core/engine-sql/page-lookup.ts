@@ -22,6 +22,8 @@
  */
 import type { FindPagesQuery, FoundPage, FoundPages, UntrustedReadPolicy } from '../page-find.ts';
 import type { PageCountQuery, PageCounts, TypeGrouper } from '../page-counts.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { utcInstant } from '../search/date-bounds.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { buildHardExcludeClause } from '../search/sql-ranking.ts';
 import type { ScopedRead } from './brands.ts';
@@ -35,7 +37,7 @@ function visiblePages(scope: { sourceId?: string; sourceIds?: string[]; untruste
       ? sqlFragment`AND p.source_id = ${scope.sourceId}`
       : sqlFragment``;
   const policy = scope.untrusted ? trustedSql(`AND ${pageReadFilter('p', scope.untrusted, [], true)}`) : sqlFragment``;
-  return sqlFragment`p.deleted_at IS NULL AND NOT s.archived ${source} ${policy}`;
+  return sqlFragment`p.deleted_at IS NULL AND NOT s.archived AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${source} ${policy}`;
 }
 
 const normalizeFound = compileRowNormalizer<FoundPage & { total: number }>({ total: 'bigint' });
@@ -71,7 +73,7 @@ const normalizeDistinct = compileRowNormalizer<{ grp: string | null; is_total: b
 
 export async function countPagesBy(exec: ScopedRead, query: PageCountQuery, groupTypes?: TypeGrouper): Promise<PageCounts> {
   const since = query.since
-    ? sqlFragment`AND COALESCE(p.effective_date, p.updated_at, p.created_at) >= ${query.since}::text::timestamptz`
+    ? sqlFragment`AND COALESCE(p.effective_date, p.updated_at, p.created_at) >= ${utcInstant(query.since)}::text::timestamptz`
     : sqlFragment``;
   const where = sqlFragment`${visiblePages(query)} ${since}`;
   const bySourceType = (await exec.run(sqlFragment`

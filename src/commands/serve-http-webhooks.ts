@@ -12,6 +12,7 @@ import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middlew
 import { safeHexEqual } from '../core/timing-safe.ts';
 import { isValidRepoName } from '../core/github-source.ts';
 import type { BrainEngine } from '../core/engine.ts';
+import { paidCallerId, paidCallsOffError, paidCallsOffFor } from '../core/paid-calls-off.ts';
 import type { AuthInfo } from '../core/operations.ts';
 import { executeRawJsonb } from '../core/sql-query.ts';
 import { MinionQueue } from '../core/minions/queue.ts';
@@ -410,6 +411,13 @@ function mountIngest(app: Express, ctx: ServeHttpContext): void {
   );
 }
 
+async function refusedPaidCallsOff(engine: BrainEngine, authInfo: AuthInfo, res: Response): Promise<boolean> {
+  if (!await paidCallsOffFor(engine, paidCallerId(authInfo))) return false;
+  const refusal = paidCallsOffError('POST /ingest');
+  res.status(403).json({ error: refusal.code, code: refusal.code, message: refusal.message, suggestion: 'Save it with the put_page or capture tool instead; a page saved there waits without paid work.', why: refusal.why });
+  return true;
+}
+
 async function handleIngest(
   ctx: ServeHttpContext,
   ingestQueue: MinionQueue,
@@ -440,6 +448,7 @@ async function handleIngest(
     return;
   }
   if (await refusedDefaultSourceMember(engine, authInfo, res)) return;
+  if (await refusedPaidCallsOff(engine, authInfo, res)) return;
   if (authInfo.allowedOperations != null || authInfo.grantProjectionDegraded) {
     res.status(403).json({
       error: 'permission_denied',
@@ -797,12 +806,13 @@ function mountGitHubWebhook(app: Express, ctx: ServeHttpContext): void {
         return;
       }
 
-      // Source lookup via the v87 partial expression index on
-      // config->>'github_repo'. fast even on large brains.
+      // Source lookup via the v92 partial expression index on
+      // config->>'github_repo'. #10064: the planner only picks a partial index
+      // when the query states its predicate (config ? 'github_repo').
       let source: { id: string; config: Record<string, unknown> | string } | null = null;
       try {
         const rows = await engine.executeRaw<{ id: string; config: Record<string, unknown> | string }>(
-          `SELECT id, config FROM sources WHERE config->>'github_repo' = $1 LIMIT 1`,
+          `SELECT id, config FROM sources WHERE config ? 'github_repo' AND config->>'github_repo' = $1 LIMIT 1`,
           [fullName],
         );
         source = rows[0] ?? null;

@@ -1,19 +1,20 @@
 import type { BrainEngine } from '../engine.ts';
-import { OperationError, opError } from '../ops/contract.ts';
+import { OperationError } from '../ops/contract.ts';
 import { getCode } from '../retry-matcher.ts';
 import { parseRowCells, isSeparatorRow, stripStrikethrough } from '../fence-shared.ts';
-import { withdrawalFenceBlocks, ambiguousWithdrawalFenceSegments } from './withdrawal-overlay.ts';
+import { WITHDRAWAL_LIMITS, ambiguousWithdrawalFenceSegments, chunkJsonRows, withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 import { fenceTooLargeError, readStoredFence } from '../page-body/read-range.ts';
 import { FENCE_MAX_BYTES } from '../page-body/limits.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import type { BodyRegion } from '../page-body/types.ts';
+import { claimChunkKeySql, claimKeySql, holdsFactsFenceSql } from './withdrawal-schema.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import type { WithdrawalDiscoveryCandidate, WithdrawalDiscoveryKey } from '../engine-sql/withdrawal-discovery.ts';
 
-export const WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 10_000, batch: 128, matchRows: 16_384, matchBytes: 8 * 1024 * 1024 } as const;
+export { WITHDRAWAL_LIMITS, chunkJsonRows, withdrawalMatchBatches };
 export interface WithdrawalTarget { slug: string; page_id: number; revision: string }
 /** `subject` is the ledger subject ('*' = every entity); `claim` is the fact text when the caller already holds it. */
 export interface WithdrawalClaim { visibility: string; fact_hash: string; subject?: string | null; claim?: string | null }
+interface ChunkRow { id: number; page_id: number; slug: string; chunk_text: string }
 interface KeyedClaim { visibility: string; fact_hash: string; subject: string; norm: string | null }
 
 const RECOVERY = 'See docs/guides/concurrent-writes.md#withdrawal-recovery.';
@@ -21,6 +22,16 @@ const RECOVERY = 'See docs/guides/concurrent-writes.md#withdrawal-recovery.';
 function refuse(code = 'withdrawal_capacity'): never {
   throw new OperationError(code, 'Withdrawal discovery could not prove a bounded complete target set. This attempt committed no withdrawal or page changes; earlier durable intent remains retained.',
     `Do not retry unchanged or split/delete the source. Keep mutation workers quiesced and inspect the source with the host operator; repair malformed fact fences before retrying. ${RECOVERY}`);
+}
+
+/** #13271: the search for the claim ran out of time, which says nothing about the pages or their fences. */
+export const WITHDRAWAL_TIME_LIMIT = { message: 'Looking for this claim across the source hit a time limit, so this attempt changed nothing.',
+  suggestion: `Retry when the database is less busy. ${RECOVERY}` } as const;
+/** The same for a forget. No way around it is offered: on another page, people who cannot read the fact now could read it. */
+export const FORGET_TIME_LIMIT = { message: 'Looking for this claim across the source hit a time limit, so nothing was changed and the fact is still active.',
+  suggestion: `Retry when the database is less busy. Do not save the text on another page to forget it there: people who cannot read it now could read it on that page. ${RECOVERY}` } as const;
+function refuseTimeLimit(limit: { message: string; suggestion: string } = WITHDRAWAL_TIME_LIMIT): never {
+  throw new OperationError('withdrawal_capacity', limit.message, limit.suggestion);
 }
 
 async function refuseAffected(engine: BrainEngine, sourceId: string, affected: Set<number>): Promise<never> {
@@ -32,28 +43,28 @@ async function refuseAffected(engine: BrainEngine, sourceId: string, affected: S
 
 export function ambiguousFenceClaims(body: string): Array<{ claim: string; visibility: string | null }> {
   const claims: Array<{ claim: string; visibility: string | null }> = [];
-  for (const segment of ambiguousWithdrawalFenceSegments(body)) for (const line of segment.split('\n')) {
-    const cells = parseRowCells(line);
-    if (!cells || isSeparatorRow(cells) || cells[1]?.trim().toLowerCase() === 'claim') continue;
-    const { text, struck } = stripStrikethrough((cells[1] ?? '').trim());
-    if (!struck && text) claims.push({ claim: text, visibility: ['private', 'world'].includes(cells[4]?.toLowerCase()) ? cells[4].toLowerCase() : null });
+  for (const segment of ambiguousWithdrawalFenceSegments(body)) {
+    let sawHeader = false;
+    let claimIdx = 1;
+    let visIdx = 4;
+    for (const line of segment.split('\n')) {
+      const cells = parseRowCells(line);
+      if (!cells || isSeparatorRow(cells)) continue;
+      const lower = cells.map(c => c.trim().toLowerCase());
+      if (!sawHeader && !/^\d+$/.test(lower[0] ?? '') && lower.includes('claim') && lower.includes('kind')) {
+        sawHeader = true;
+        claimIdx = lower.indexOf('claim');
+        visIdx = lower.indexOf('visibility');
+        continue;
+      }
+      if (/^\d+$/.test(lower[0] ?? '')) sawHeader = true;
+      if (lower[claimIdx] === 'claim') continue;
+      const { text, struck } = stripStrikethrough((cells[claimIdx] ?? '').trim());
+      const rawVis = visIdx >= 0 ? cells[visIdx]?.toLowerCase() : undefined;
+      if (!struck && text) claims.push({ claim: text, visibility: rawVis && ['private', 'world'].includes(rawVis) ? rawVis : null });
+    }
   }
   return claims;
-}
-
-/**
- * One facts fence a forced cut split is matched whole, in one check bounded by WITHDRAWAL_LIMITS.matchRows/matchBytes:
- * a fence over that bound refuses, naming the fence and how to bring it under the bound.
- */
-function splitFenceTooLarge(sourceId: string, slug: string, rows: number, bytes: number): never {
-  throw opError('withdrawal_capacity',
-    `Page ${slug} (source ${sourceId}) has a facts fence split across stored segments with ${rows} rows (${bytes} bytes to check), over the ${WITHDRAWAL_LIMITS.matchRows}-row / ${WITHDRAWAL_LIMITS.matchBytes / 1024 ** 2} MiB limit withdrawal discovery checks one split fence within. Source size and the withdrawal ledger are not the limit; this fence is. Nothing was committed; earlier durable intent remains retained.`,
-    `Split that facts fence into smaller fences of at most ${WITHDRAWAL_LIMITS.matchRows} rows each (close it with ${FACTS_FENCE_END}, open the next with ${FACTS_FENCE_BEGIN} and the header row), write the page again, then retry. ${RECOVERY}`,
-    { reason: 'split_fence_rows', why: `Discovery reads a fence a forced segment cut splits whole and checks every row of it at once, up to ${WITHDRAWAL_LIMITS.matchRows} rows.`,
-      fix: { ask_user: true, actor: 'user', consent: [], requires_exclusive: false,
-        why: 'Only an edit of the page brings the fence under the bound; it changes the page layout, not its facts.',
-        user_message: `Page ${slug} has a facts fence of ${rows} rows, more than the ${WITHDRAWAL_LIMITS.matchRows} rows a withdrawal checks in one fence. Split it into fences of at most ${WITHDRAWAL_LIMITS.matchRows} rows each and write the page again? Then retry the withdrawal.`,
-        verify: { argv: ['gbrain', 'get', '--source', sourceId, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: sourceId, body: 'none' } } } } });
 }
 
 /** A fence's claims as discovery matches them: every row of a clean block, and every ambiguous row. */
@@ -77,10 +88,10 @@ function fenceClaims(id: number, slug: string, body: string): Array<{ id: number
 async function* splitFactsFences(engine: BrainEngine, sourceId: string, keyed: readonly KeyedClaim[], subjects: string[] | null, deadline: number):
   AsyncIterable<{ id: number; slug: string; fence: string }> {
   for (let after: [number, string, number] = [0, '', -1]; ;) {
-    if (performance.now() > deadline) refuse();
+    if (performance.now() > deadline) refuseTimeLimit();
     const fences = await engine.readWithdrawalDiscovery({ kind: 'split_fence_slots', sourceId, subjects, after, limit: WITHDRAWAL_LIMITS.batch });
     for (const f of fences) {
-      if (performance.now() > deadline) refuse();
+      if (performance.now() > deadline) refuseTimeLimit();
       // Its slots hold part of the fence (a cut inside a marker leaves the marker's bytes outside them), so slots over the
       // bound prove the fence is, before any of it is read.
       if (Number(f.bytes) > FENCE_MAX_BYTES) throw fenceTooLargeError(f.slug, sourceId, Number(f.bytes));
@@ -124,24 +135,21 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
     JOIN pages p ON p.source_id=f.source_id AND p.slug=COALESCE(f.source_markdown_slug,f.entity_slug)`, [sourceId, keys]);
   for (const row of provenance) affected.add(row.id);
   if (affected.size > WITHDRAWAL_LIMITS.targets) await refuseAffected(engine, sourceId, affected);
-  const match = async (incoming: WithdrawalDiscoveryCandidate[], splitFence?: string) => {
-    if (!incoming.length) return;
-    const bytes = Buffer.byteLength(JSON.stringify(incoming));
-    if (incoming.length > WITHDRAWAL_LIMITS.matchRows || bytes > WITHDRAWAL_LIMITS.matchBytes) {
-      if (splitFence !== undefined) splitFenceTooLarge(sourceId, splitFence, incoming.length, bytes);
-      refuse();
+  const match = async (candidates: WithdrawalDiscoveryCandidate[]) => {
+    for (const incoming of withdrawalMatchBatches(candidates)) {
+      if (performance.now() > deadline) refuseTimeLimit();
+      const matches = await engine.readWithdrawalDiscovery({ kind: 'claim_matches', incoming, keys: keyList });
+      if (matches.some(row => row.ambiguous)) refuse('withdrawal_provenance');
+      for (const row of matches) affected.add(row.id);
+      if (affected.size > WITHDRAWAL_LIMITS.targets) await refuseAffected(engine, sourceId, affected);
     }
-    const matches = await engine.readWithdrawalDiscovery({ kind: 'claim_matches', incoming, keys: keyList });
-    if (matches.some(row => row.ambiguous)) refuse('withdrawal_provenance');
-    for (const row of matches) affected.add(row.id);
-    if (affected.size > WITHDRAWAL_LIMITS.targets) await refuseAffected(engine, sourceId, affected);
   };
   const shortlist = (text: string) => `lower(${text}) LIKE ALL(k.patterns)`;
   for (let after = 0; ;) {
-    if (performance.now() > deadline) refuse();
+    if (performance.now() > deadline) refuseTimeLimit();
     const pages = await engine.executeRaw<{ id: number; slug: string; compiled_truth: string; timeline: string }>(`SELECT p.id,p.slug,p.compiled_truth,p.timeline FROM pages p
       WHERE p.source_id=$1 AND p.id>$3 AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))
-        AND (strpos(p.compiled_truth,'gbrain:facts:')>0 OR strpos(p.timeline,'gbrain:facts:')>0)
+        AND ${holdsFactsFenceSql('p.')}
         AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])
           WHERE (k.subject='*' OR k.subject=p.slug) AND ((${shortlist('p.compiled_truth')}) OR (${shortlist('p.timeline')})))
       ORDER BY p.id LIMIT $4`, [sourceId, keys, after, WITHDRAWAL_LIMITS.batch, subjects]);
@@ -153,7 +161,7 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
   // read, and only each slot's bytes; a fence split by a forced cut is joined across it (splitFactsFences).
   const slotText = `convert_from(substring(t.body from (s->>'start')::int + 1 for (s->>'end')::int - (s->>'start')::int),'UTF8')`;
   for (let after = [0, 0]; ;) {
-    if (performance.now() > deadline) refuse();
+    if (performance.now() > deadline) refuseTimeLimit();
     const rows = await engine.executeRaw<{ id: number; occurrence_id: string; slug: string; fences: string[] }>(`SELECT p.id,m.occurrence_id::text AS occurrence_id,p.slug,
         ARRAY(SELECT ${slotText} FROM jsonb_array_elements(m.facts_slots) s WHERE NOT s ? 'open_start') AS fences
       FROM page_body_manifest m JOIN pages p ON p.id=m.page_id JOIN page_segment_texts t ON t.source_id=m.source_id AND t.sha256=m.sha256
@@ -166,34 +174,64 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
     if (rows.length < WITHDRAWAL_LIMITS.batch) break;
     after = [Number(rows[rows.length - 1].id), Number(rows[rows.length - 1].occurrence_id)];
   }
-  for await (const split of splitFactsFences(engine, sourceId, keyed, subjects, deadline)) await match(fenceClaims(split.id, split.slug, split.fence), split.slug);
-  for (let after = 0; ;) {
-    if (performance.now() > deadline) refuse();
-    const chunks = await engine.executeRaw<{ id: number; page_id: number; slug: string; chunk_text: string }>(`SELECT c.id,c.page_id,p.slug,c.chunk_text
-      FROM content_chunks c JOIN pages p ON p.id=c.page_id
-      WHERE p.source_id=$1 AND c.id>$3 AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))
+  for await (const split of splitFactsFences(engine, sourceId, keyed, subjects, deadline)) await match(fenceClaims(split.id, split.slug, split.fence));
+  const matchChunks = (chunks: ChunkRow[]) => match(chunks.flatMap(chunk => {
+    const rows = [{ id: chunk.page_id, slug: chunk.slug, claim: chunk.chunk_text, visibility: null as string | null, ambiguous: false }];
+    for (const line of chunk.chunk_text.split('\n')) {
+      const cells = parseRowCells(line.slice(Math.max(0, line.indexOf('|'))));
+      if (!cells || isSeparatorRow(cells) || !cells[1]) continue;
+      const { text, struck } = stripStrikethrough(cells[1]);
+      if (!struck) rows.push({ id: chunk.page_id, slug: chunk.slug, claim: text, visibility: ['private', 'world'].includes(cells[4]) ? cells[4] : null, ambiguous: false });
+    }
+    return rows;
+  }));
+  // chunk-visibility-ok: a withdrawal must find every stored copy of the claim, staged and retired rows too; only page ids leave this file
+  const chunkSql = (which: string) => `SELECT c.id,c.page_id,p.slug,c.chunk_text FROM content_chunks c JOIN pages p ON p.id=c.page_id
+      WHERE p.source_id=$1 AND ${which}`;
+  if (subjects !== null || keyed.some(k => k.norm === null)) for (let after = 0; ;) {
+    if (performance.now() > deadline) refuseTimeLimit();
+    const chunks = await engine.executeRaw<ChunkRow>(`${chunkSql('c.id>$3')} AND ($4::text[] IS NULL OR p.slug=ANY($4::text[]))
         AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])
           WHERE (k.subject='*' OR k.subject=p.slug) AND ${shortlist('c.chunk_text')})
-      ORDER BY c.id LIMIT $4`, [sourceId, keys, after, WITHDRAWAL_LIMITS.batch, subjects]);
-    await match(chunks.flatMap(chunk => {
-      const rows = [{ id: chunk.page_id, slug: chunk.slug, claim: chunk.chunk_text, visibility: null as string | null, ambiguous: false }];
-      for (const line of chunk.chunk_text.split('\n')) {
-        const cells = parseRowCells(line.slice(Math.max(0, line.indexOf('|'))));
-        if (!cells || isSeparatorRow(cells) || !cells[1]) continue;
-        const { text, struck } = stripStrikethrough(cells[1]);
-        if (!struck) rows.push({ id: chunk.page_id, slug: chunk.slug, claim: text, visibility: ['private', 'world'].includes(cells[4]) ? cells[4] : null, ambiguous: false });
-      }
-      return rows;
-    }));
+      ORDER BY c.id LIMIT $5`, [sourceId, keys, after, subjects, WITHDRAWAL_LIMITS.batch]);
+    await matchChunks(chunks);
     if (chunks.length < WITHDRAWAL_LIMITS.batch) break;
     after = chunks[chunks.length - 1].id;
+  } else {
+    // One pass names the chunks that hold every token of a claim, then each is read and matched once. It covers all of a
+    // small source's chunks, and only those a claim can sit in (claimChunkKeySql) on a large one. While the key's index is
+    // missing or half built, a large source is read whole too: without it every key would read the table. OFFSET 0 keeps
+    // each lookup on its index, whatever the planner knows about the keys, and drops other sources' chunks, which the
+    // key cannot tell apart, before their text is searched.
+    // chunk-visibility-ok: a withdrawal must find every stored copy of the claim, staged and retired rows too; only page ids leave this file
+    const large = (await engine.executeRaw(`SELECT 1 FROM pages p CROSS JOIN LATERAL (SELECT 1 FROM content_chunks WHERE page_id=p.id OFFSET 0) c
+      WHERE p.source_id=$1 AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('idx_content_chunks_claim_key') AND indisvalid) OFFSET $2 LIMIT 1`, [sourceId, WITHDRAWAL_LIMITS.smallSourceChunks])).length > 0;
+    // chunk-visibility-ok: a withdrawal must find every stored copy of the claim, staged and retired rows too; only page ids leave this file
+    const covered = large ? `(SELECT '' AS key UNION SELECT left(h.key,n)
+        FROM jsonb_to_recordset($2::text::jsonb) k(norm text) CROSS JOIN LATERAL (SELECT ${claimKeySql('k.norm')} AS key) h CROSS JOIN LATERAL generate_series(1,length(h.key)) n) r
+      CROSS JOIN LATERAL (SELECT k.id,k.page_id,k.chunk_text FROM (SELECT id,page_id,chunk_text FROM content_chunks WHERE ${claimChunkKeySql('chunk_text')}=r.key OFFSET 0) k
+        JOIN pages o ON o.id=k.page_id AND o.source_id=$1 OFFSET 0) c`
+      : '(SELECT id FROM pages WHERE source_id=$1) p CROSS JOIN LATERAL (SELECT id,page_id,chunk_text FROM content_chunks WHERE page_id=p.id OFFSET 0) c';
+    const ids = await engine.executeRaw<{ id: number }>(`SELECT c.id FROM ${covered}
+      WHERE EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(patterns text[]) WHERE ${shortlist('c.chunk_text')})`, [sourceId, keys]);
+    const sorted = ids.map(row => row.id).sort((a, b) => a - b);
+    for (let i = 0; i < sorted.length; i += WITHDRAWAL_LIMITS.batch) {
+      if (performance.now() > deadline) refuseTimeLimit();
+      await matchChunks(await engine.executeRaw<ChunkRow>(chunkSql('c.id=ANY($2::int[])'), [sourceId, sorted.slice(i, i + WITHDRAWAL_LIMITS.batch)]));
+    }
   }
   const targets: WithdrawalTarget[] = await engine.readWithdrawalDiscovery({ kind: 'target_pages', sourceId, ids: [...affected] });
-  if (performance.now() > deadline || Buffer.byteLength(JSON.stringify(targets)) > WITHDRAWAL_LIMITS.targetBytes) refuse();
+  if (performance.now() > deadline) refuseTimeLimit();
+  if (Buffer.byteLength(JSON.stringify(targets)) > WITHDRAWAL_LIMITS.targetBytes) refuse();
   return targets.sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
 }
 
 export function withdrawalDiscoveryFailure(error: unknown): never {
-  if (getCode(error) === '57014') refuse();
+  if (getCode(error) === '57014') refuseTimeLimit();
+  throw error;
+}
+
+export function forgetDiscoveryFailure(error: unknown): never {
+  if (getCode(error) === '57014' || (error instanceof OperationError && error.message === WITHDRAWAL_TIME_LIMIT.message)) refuseTimeLimit(FORGET_TIME_LIMIT);
   throw error;
 }

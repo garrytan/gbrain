@@ -45,6 +45,8 @@ function runGbrain(mode: string | undefined): { stdout: string; stderr: string; 
   const env: Record<string, string> = { ...process.env } as Record<string, string>;
   delete env.NODE_ENV; // un-gate the startup hook (production code skips it under test)
   delete env.GBRAIN_SKIP_STARTUP_HOOKS;
+  delete env.DATABASE_URL;
+  delete env.GBRAIN_DATABASE_URL;
   env.GBRAIN_HOME = home;
   if (mode === undefined) delete env.GBRAIN_SELF_UPGRADE_MODE;
   else env.GBRAIN_SELF_UPGRADE_MODE = mode;
@@ -136,6 +138,8 @@ describe('self-upgrade marker on a real invocation', () => {
     writeCache(`UPGRADE_AVAILABLE ${VERSION} 0.99.0`);
     const env: Record<string, string> = { ...process.env } as Record<string, string>;
     delete env.NODE_ENV;
+    delete env.DATABASE_URL;
+    delete env.GBRAIN_DATABASE_URL;
     env.GBRAIN_HOME = home;
     env.GBRAIN_SELF_UPGRADE_MODE = 'notify';
     const r = Bun.spawnSync(['bun', 'src/cli.ts', '--quiet', 'config', 'get', 'self_upgrade.mode'], {

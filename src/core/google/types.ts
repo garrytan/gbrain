@@ -137,6 +137,13 @@ export interface GoogleSourceState {
    * re-listed window skips threads that did not change.
    */
   gmail_window_seen?: Record<string, { v: string; ms: number }>;
+  /**
+   * #10630: per floor walk (backfill or gap), the threads it landed below its floor, each with the newest listed message
+   * id it landed at and that message's time. A walk listed again at that version counts the thread as settled without
+   * fetching it, so a second holding more threads than one sweep reaches still passes. Threads the floor passes are
+   * dropped, at most 5,000 are kept, and the walk's entry is removed once it is done.
+   */
+  gmail_floor_settled?: Partial<Record<'gmail_backfill_floor_ms' | 'gmail_gap_floor_ms', Record<string, { v: string; ms: number }>>>;
   /** Short hashes of the private-senders entries the pages were last tiered against. */
   private_senders_hashes?: string[];
   /**
@@ -320,6 +327,10 @@ export interface GmailMessageMeta {
   calendarMethod?: string | null;
   /** Extracted, HTML-stripped, quote-trimmed, capped body text. */
   bodyText: string;
+  /** True when the message body was truncated to the render cap during ingestion. */
+  bodyTruncated?: boolean;
+  /** True when the connector omitted this message's body (e.g. conversation cut to fit). */
+  omitted?: boolean;
   attachmentInspection?: GmailAttachmentInspection;
 }
 
@@ -361,6 +372,10 @@ export interface GmailThreadData {
   account: string;
   /** Chronological (oldest first). */
   messages: GmailMessageMeta[];
+  /** Number of unsent DRAFT / TRASH / SPAM messages stripped by the reader, when > 0. */
+  excludedMessageCount?: number;
+  /** Earliest non-draft message date + subject so page slugs stay stable if earlier messages are trashed/spammed. */
+  pathAnchor?: { internalDateMs: number; subject: string };
 }
 
 export interface CalendarEventData {
@@ -429,4 +444,44 @@ export function splitAddressList(raw: string): string[] {
     .split(',')
     .map((part) => bareAddress(part))
     .filter((a) => a.includes('@'));
+}
+
+/** Whether a Gmail message's labels mark an unsent draft (DRAFT without SENT). */
+export function isUnsentGmailDraft(labelIds: Iterable<string>): boolean {
+  let hasDraft = false;
+  for (const label of labelIds) {
+    if (label === 'SENT') return false;
+    if (label === 'DRAFT') hasDraft = true;
+  }
+  return hasDraft;
+}
+
+/**
+ * Whether a Gmail message must be excluded from thread ingestion, rendering,
+ * and open-loop detection: any TRASH or SPAM message, or any unsent DRAFT
+ * (DRAFT without SENT).
+ */
+export function isExcludedGmailMessage(labelIds: Iterable<string>): boolean {
+  let hasDraft = false;
+  let hasSent = false;
+  for (const label of labelIds) {
+    if (label === 'TRASH' || label === 'SPAM') return true;
+    if (label === 'DRAFT') hasDraft = true;
+    else if (label === 'SENT') hasSent = true;
+  }
+  return hasDraft && !hasSent;
+}
+
+/**
+ * Whether a stored email page's merged frontmatter `labels` array carries any
+ * excluded Gmail label (`DRAFT`, `TRASH`, or `SPAM`). Unlike per-message
+ * labels, a page's `labels` is the union across all messages, so a pre-fix
+ * mixed thread with both a SENT message and an unsent DRAFT carries both
+ * labels and must still be treated as excluded/stale until re-rendered.
+ */
+export function hasExcludedGmailPageLabel(labelIds: Iterable<string>): boolean {
+  for (const label of labelIds) {
+    if (label === 'DRAFT' || label === 'TRASH' || label === 'SPAM') return true;
+  }
+  return false;
 }

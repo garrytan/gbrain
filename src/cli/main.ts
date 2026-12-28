@@ -10,6 +10,7 @@ import { installSigchldHandler } from '../core/zombie-reap.ts';
 installSigchldHandler();
 
 import { readFileSync, existsSync, unlinkSync } from 'fs';
+import { resolveCallerPath } from '../core/caller-path.ts';
 import { readStdinBounded as readStdinPayload } from '../core/interaction.ts';
 import { spawn } from '../core/spawn.ts';
 import {
@@ -22,7 +23,7 @@ import {
   justUpgradedPath,
 } from '../core/self-upgrade.ts';
 import { maybeEmitChannelNotice } from '../core/release-channel-notice.ts';
-import { loadConfig, loadConfigFileOnly, loadConfigWithEngine, isThinClient, getDbUrlSource, envShadowDetected, MERGED_CONFIG_BY_ENGINE } from '../core/config.ts';
+import { loadConfig, loadConfigFileOnly, loadConfigWithEngine, isThinClient, getDbUrlSource, envShadowDetected, MERGED_CONFIG_BY_ENGINE } from '../core/config.ts'; import { FILE_CONFIG_BY_ENGINE } from '../core/published-config.ts'; import { overlayMountConfig, tryLoadConfig } from './safe-config.ts'; import { diagnoseInvalidGbrainHome } from '../core/gbrain-home-guard.ts';
 import {
   classifyPgAccessError as classifyDbAccessError,
   diagnoseDbConfig as diagnoseDbConfigForMarker,
@@ -33,18 +34,21 @@ import { resolveBrainId as resolveBrainIdForDbMarker } from '../core/brain-resol
 import { captureHookSessionCwd } from '../core/session-cwd.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { AIGatewayConfig } from '../core/ai/types.ts';
+import { timelineScopeLabel } from '../core/timeline-grading.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { OperationError, type OperationMeta } from '../core/ops/contract.ts';
+import { OperationError, type OperationMeta, opError, opOwnsSource } from '../core/ops/contract.ts';
 import { cliOps } from './op-manifest.ts';
+import { enterCommandSpendRun, nameSpendRunEngine } from '../core/spend-hook/setting.ts';
 import { openRequestConfigSnapshot, withoutRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { resolveSourceIdEngineFree } from '../core/source-resolver.ts';
-import { installCliRoutingFor } from './fix-routing-provider.ts';
+import { installCliRoutingFor, noteResolvedBrain } from './fix-routing-provider.ts';
 import type { Operation, OperationContext } from '../core/operations.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { isScopeErrorCode } from '../core/error-catalogue.ts';
 import { shouldForceExitAfterMain, finishCliTeardown, flushThenExit, currentExitCode, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { printCuratedHelp } from './help/render.ts';
 import { OWN_EQUALS_PARSERS, READER_ALIASES, findUnknownFlag, splitFlagEquals } from './flag-equals.ts';
+import { refuseIgnoredDryRun } from './dry-run-policy.ts';
 import { buildCliAliases, cliAliases, findUnknownOpFlag, validateCommandFlags } from './flag-validation.ts';
 import { cliSurface } from './skill-surface.ts';
 import { setSkillSurfaceProvider } from '../core/skill-health.ts';
@@ -53,12 +57,12 @@ import { curatedFlagError } from './help/validate.ts';
 import { cliCommandOf, exitCliError, exitOnRepairFailed, reportInBandFailure, unknownFlagError, usageError, writeCliError, writeCliNotice, writeFatalCliError } from './cli-error.ts';
 import type { Notice } from '../core/agent-output.ts';
 import { migrationsNotice, pendingUpgradeMigrationsNotice } from './migrations-notice.ts';
-import { opError, opOwnsSource } from '../core/ops/contract.ts';
+import { isSkillBundleWriter, skillBundlePreviewError } from '../core/shared-skills/bundle-preview.ts';
 import { PAGE_MAX_BYTES } from '../core/page-size-policy.ts';
-import { opBooleanValue, opFlagValue, opParamValue, opStructuredValue } from './op-param-values.ts';
-import { parseGlobalFlags, setCliOptions, getCliOptions } from '../core/cli-options.ts';
+import { missingOpFlagValue, opBooleanValue, opFlagValue, opParamValue, opStructuredValue, parseTrailingPostDashJsonOrThrow } from './op-param-values.ts';
+import { parseGlobalFlags, setCliOptions, getCliOptions, shownCommand, THIN_CLIENT_BRAIN_FLAG_MESSAGE } from '../core/cli-options.ts';
 import { runCliPreflight } from '../core/cli-preflight.ts';
-import { isBooleanLiteral, isKnownOpFlag } from '../core/op-flag-tokens.ts';
+import { hasDryRunFlag, isBooleanLiteral, isKnownOpFlag } from '../core/op-flag-tokens.ts';
 import { conceptNudge } from '../core/search/query-intent.ts';
 import { redactRetrievalOutput } from '../core/search/output-redaction.ts';
 import { pageCapLine } from '../core/search/remote-page-cap.ts';
@@ -66,7 +70,7 @@ import { formatSearchExact } from './search-exact-format.ts';
 import { routeCommand } from './command-route.ts';
 import type { CliOptions } from '../core/cli-options.ts';
 import { RemoteMcpError, extractResponseMeta } from '../core/remote-mcp-error.ts';
-import { assertSingleSourceScopeFlag, checkHostHonoredParams, hintAmbientNarrowing, type AmbientSourceBinding } from './source-scope.ts';
+import { assertSingleSourceScopeFlag, checkHostHonoredParams, hintAmbientNarrowing, provenanceSourceFlagError, type AmbientSourceBinding } from './source-scope.ts';
 import { formatFindPages, formatStatsBy } from './format-page-lookup.ts';
 import { maybePromptForUpgrade } from '../core/thin-client-upgrade-prompt.ts';
 import { CLI_FLAG_REGISTRY } from '../core/cli-flag-registry.generated.ts';
@@ -75,6 +79,7 @@ import { printRouterHelp } from './router-help.ts';
 import { strictArgsRefusal, strictSpecFor } from './strict-args.ts';
 import { migrationCliArgumentError } from '../core/embedding-migration-cli.ts';
 import { VERSION } from '../version.ts';
+import { armCliTelemetryExitHook, recordCliExitOnce } from './telemetry-hook.ts'; import { noteFirstRun } from '../core/telemetry/new-install.ts';
 import { bigintToStringReplacer } from '../core/utils.ts';
 import {
   CLI_ONLY,
@@ -86,9 +91,10 @@ import {
 } from './command-table.ts';
 import { formatRememberResult } from './remember-format.ts';
 import { formatEntityResult, markEntityMiss } from './entity-format.ts';
-import { applyCliOpNotices, captureCapacityNotices, captureOpNotice, captureRetrievalNotices, retrievalIncompleteLine, withExplainTargetJson, withRoutedDegradedStamp } from './op-notices.ts';
+import { applyCliOpNotices, captureCapacityNotices, captureOpNotice, captureRetrievalNotices, keepHostNotices, retrievalIncompleteLine, withExplainTargetJson, withRoutedNotices } from './op-notices.ts';
 import { admitAcrossCliCalls } from '../core/notice-ledger.ts';
 import { searchTimingsDocument, searchTimingsLine, timeCliPhase } from './search-timings.ts';
+import { AMBIENT_FREE_SCOPE_OPS, ambientFreeThinClientScope, knownNamesRemoteError, memberReadBesideServe, takeExplicitSource } from './known-names-cli.ts'; import { isOneShotReadOperation } from './one-shot-read.ts';
 
 // db-availability loop: best-effort brain-id for the GBRAIN_DB_ACCESS marker,
 // so a MOUNT's DB failure reads as `brain=<id>` instead of masquerading as a
@@ -150,9 +156,12 @@ const SELF_HELP_WITHOUT_ENGINE: Record<string, true | (() => Promise<(engine: ne
     (await import('../commands/compile-context.ts')).runCompileContext as never,
   // runLoops / runWaiting answer --help before touching the engine.
   loops: async () => (await import('../commands/loops.ts')).runLoops as never,
+  household: async () => (await import('../commands/household.ts')).runHousehold as never,
   beliefs: async () => (await import('../commands/beliefs.ts')).runBeliefs as never,
   'edge-proposals': async () => (await import('../commands/edge-proposals.ts')).runEdgeProposals as never,
   'memory-proposals': async () => (await import('../commands/memory-proposals.ts')).runMemoryProposals as never,
+  policy: async () => (await import('../commands/policy.ts')).runPolicy as never, // usage prints before the engine
+  ledger: async () => (await import('../commands/ledger.ts')).runLedger as never, // usage prints before the engine
   questions: async () => (await import('../commands/questions.ts')).runQuestions as never, // --help before the engine
   access: async () => (await import('../commands/access.ts')).runAccess as never, // GBRA-218: usage prints before the engine
   // runSources's `--help`/`-h`/undefined-subcommand branch calls printHelp()
@@ -168,10 +177,10 @@ const SELF_HELP_WITHOUT_ENGINE: Record<string, true | (() => Promise<(engine: ne
   agent: async () => (await import('../commands/agent.ts')).runAgent as never,
   // D3: post-connect records whose handler answers --help before the engine; run through the table.
   advisor: true, anomalies: true, feedback: true, backfill: true, 'book-mirror': true, 'edges-backfill': true, embed: true, features: true,
-  founder: true, 'graph-query': true, orphans: true, salience: true, think: true,
+  founder: true, profile: true, 'graph-query': true, orphans: true, salience: true, think: true,
   brainstorm: true, lsd: true, migrate: true, pages: true, pricing: true, 'retrieval-upgrade': true, whoknows: true, core: true, trust: true, wakeshift: true,
   secrets: true,
-  dedupe: true, identity: true, 'apple-contacts': true,
+  dedupe: true, identity: true, 'apple-contacts': true, 'imessage-attachment': true, works: true, library: true, onboarding: true, value: true, propose: true,
 };
 
 /** Returns true when the command's own help was printed. */
@@ -208,7 +217,7 @@ function maybeEmitUpdateMarker(command: string, args: readonly string[]): void {
       process.env.GBRAIN_SKIP_STARTUP_HOOKS = '1';
       return;
     }
-    if (getCliOptions().quiet) return;
+    if (getCliOptions().quiet || diagnoseInvalidGbrainHome()) return;
 
     // JUST_UPGRADED: one-time confirmation after an upgrade (any mode).
     try {
@@ -288,16 +297,17 @@ function maybeEmitUpdateMarker(command: string, args: readonly string[]): void {
 }
 
 async function main() {
-  // cwd-.env quarantine → ~/.gbrain/.env → #3688 guardrails loader (fail-closed).
-  await runCliPreflight();
+  // cwd-.env quarantine → ~/.gbrain/.env → #3688 guardrails loader (fail-closed), then canonical exit seam.
+  await runCliPreflight(); armCliTelemetryExitHook();
 
   // Parse global flags (--quiet / --progress-json / --progress-interval)
   // BEFORE command dispatch, so `gbrain --progress-json doctor` works.
   // The stripped argv is what the command sees.
   const rawArgs = process.argv.slice(2);
   const { cliOpts, rest: args } = parseGlobalFlags(rawArgs);
+  noteFirstRun(args[0], rawArgs); // before anything of gbrain's is written
+  if (hasDryRunFlag(rawArgs)) cliOpts.rawDryRun = true;
   setCliOptions(cliOpts);
-
   let command = args[0];
   installCliRoutingFor(() => command, args);
   // #8426: a serve the hook launcher started reads the session directory from GBRAIN_HOOK_CWD, before any brain or source resolution.
@@ -319,7 +329,7 @@ async function main() {
     const gateMeta = CLI_ONLY.has(routedForGate.command) ? undefined : cliOps.get(routedForGate.command) ?? cliAliases.get(routedForGate.command);
     enforcedClass = await (await import('./enforced-member.ts')).enforcedGate({
       command: routedForGate.command, args: routedForGate.subArgs, opName: gateMeta?.name,
-      helpRequested: cliHelpRequested(command, args.slice(1)), asFlag: cliOpts.as !== undefined, thinClient: isThinClient(loadConfig()),
+      helpRequested: cliHelpRequested(command, args.slice(1)), asFlag: cliOpts.as !== undefined, thinClient: isThinClient(tryLoadConfig()),
     });
   }
 
@@ -331,6 +341,7 @@ async function main() {
 
   // #6114: decided once, before startup side effects; help never runs the command (grammar: cli/subcommands.ts).
   const helpRequested = cliHelpRequested(command, args.slice(1));
+  refuseIgnoredDryRun(args); // #13431: before the first side effect, and also when --help is in the line
 
   if (command === 'extract' && !args.some(arg => arg === '--help' || arg === '-h')
     && args.some(arg => ['--repair-attendance', '--apply-preview', '--backup-verified', '--confirm', '--checkpoint'].includes(arg.split('=')[0]))) {
@@ -342,13 +353,11 @@ async function main() {
   // v0.42 self-upgrade: ride this invocation as an update heartbeat. Cache-read-
   // only, fail-open, never blocks. Skips the update path's own commands + sets
   // GBRAIN_SKIP_STARTUP_HOOKS for their children. Runs for every real command.
-  if (!helpRequested) {
+  let backupNagEmitted = false;
+  if (command === 'custody') process.env.GBRAIN_SKIP_STARTUP_HOOKS = '1'; else if (!helpRequested) { // custody prints only its own result and starts no other process
     maybeEmitUpdateMarker(command, args);
-
-    // Monthly backup-coverage nag (cache-read-only, bounded by the nag gate;
-    // guards + skip set live inside the helper — one place, every call site).
     const { maybeEmitBackupNag } = await import('../core/backup/status-file.ts');
-    maybeEmitBackupNag(command, { quiet: getCliOptions().quiet === true });
+    backupNagEmitted = maybeEmitBackupNag(command, { quiet: getCliOptions().quiet === true });
     // #5137: once per process, when an env key shadows a different config key; never from hook commands.
     if (command !== 'hook') (await import('../core/ai/key-warnings.ts')).warnShadowedProviderKeys();
   }
@@ -361,9 +370,9 @@ async function main() {
   const routed = routeCommand(command, args.slice(1));
   command = routed.command;
   let subArgs = routed.subArgs;
-  dispatchedCommand = command;
+  dispatchedCommand = command; dispatchedArgs = subArgs; enterCommandSpendRun(command, subArgs);
   if (cliOpts.as !== undefined && !helpRequested) (await import('./as-preview.ts')).refuseAsOutsideOperations(command, subArgs, !CLI_ONLY.has(command) && (cliOps.has(command) || cliAliases.has(command))); // GBRA-218
-  if (cliOpts.room !== undefined && !helpRequested && (CLI_ONLY.has(command) || !(cliOps.has(command) || cliAliases.has(command)))) process.stderr.write((await import('./room.ts')).roomNotMarkedLine(command)); // GBRA-498: never refused
+  if (cliOpts.room !== undefined && !helpRequested && (CLI_ONLY.has(command) || !(cliOps.has(command) || cliAliases.has(command)))) process.stderr.write((await import('./room.ts')).roomNotMarkedLine(shownCommand(command))); // GBRA-498: never refused
   {
     const { directPoolProfileForCommand, setDirectPoolProfile } = await import('../core/direct-pool-profile.ts');
     setDirectPoolProfile(directPoolProfileForCommand(command, subArgs));
@@ -375,10 +384,11 @@ async function main() {
   // (the `pipeline_error: [chat(...)] The operation was aborted.` class in
   // ingest_log). Daemons keep the in-process queue: their event loop
   // outlives the work. See src/core/facts/cli-process-mode.ts.
-  if (!['serve', 'jobs', 'autopilot'].includes(command)) {
+  if (!['serve', 'jobs', 'autopilot', 'relay'].includes(command)) {
     const { markShortLivedCliProcess } = await import('../core/facts/cli-process-mode.ts');
     markShortLivedCliProcess();
   }
+  if (command !== 'serve' && command !== 'hook' && isThinClient(tryLoadConfig())) (await import('../core/mcp-client.ts')).onRemoteNotices(keepHostNotices); // #13245
 
   // Per-command --help; the scan stops at `--` (`agent run -- --help` submits the prompt). Router
   // commands print usage here, so `<cmd> <sub> --help` never reaches the subcommand (#6114).
@@ -418,7 +428,7 @@ async function main() {
   if (strictRefusal) exitCliError(strictRefusal, command);
 
   // A command that opens the local PGLite brain compiles its WASM off the main thread while its modules load (connect awaits the same promise).
-  const prewarm = (cliOps.has(command) || cliAliases.has(command) || findCliCommand(command)?.phase === 'post-connect' || findCliCommand(command)?.dispatchedBy === 'deferred-persistence') && loadConfig();
+  const prewarm = (cliOps.has(command) || cliAliases.has(command) || findCliCommand(command)?.phase === 'post-connect' || findCliCommand(command)?.dispatchedBy === 'deferred-persistence') && tryLoadConfig();
   if (prewarm && prewarm.engine === 'pglite' && prewarm.database_path) void import('../core/pglite-embedded-assets.ts').then(m => m.getEmbeddedPgliteOptions()).catch(() => {});
 
   // T5 — `gbrain search modes|stats|tune` is the read-only config dashboard,
@@ -431,7 +441,7 @@ async function main() {
     // Gap-closure wave [OV6]: thin clients route the read-only dashboard
     // forms via search_modes/search_stats/search_tune instead of fabricating
     // a scratch PGLite; --reset/--apply/diagnose fall through to the refusal.
-    const cfgSearch = loadConfig();
+    const cfgSearch = tryLoadConfig();
     if (isThinClient(cfgSearch)) {
       const { routeThinClientCommand } = await import('../commands/thin-client-routing.ts');
       if (await routeThinClientCommand(cfgSearch!, 'search', subArgs)) return;
@@ -500,11 +510,12 @@ async function main() {
       const flagOp = cliOps.get(command) ?? cliAliases.get(command);
       const curated = findCliCommand(command)?.help;
       const known = curated ? (await curated()).help.flags.map(f => f.name) : CLI_FLAG_REGISTRY[command] ?? Object.keys(flagOp?.params ?? {}).map(k => `--${k.replace(/_/g, '-')}`);
-      exitCliError(unknownFlagError(command, unknown, message, known), command, { legacy: { status: 'error', reason: 'invalid_flag', message } });
+      exitCliError(provenanceSourceFlagError(flagOp, command, unknown, message, subArgs, isThinClient(tryLoadConfig())) ?? unknownFlagError(command, unknown, message, known), command, { legacy: { status: 'error', reason: 'invalid_flag', message } });
     }
     const curated = await curatedFlagError(command, subArgs);
     if (curated) exitCliError(curated, command);
   }
+  if (!helpRequested && process.stderr.isTTY && process.stdout.isTTY && (cliOps.has(command) || cliAliases.has(command) || CLI_ONLY.has(command))) (await import('../core/onboard/week1-discovery.ts')).maybeEmitWeek1Discovery(command, rawArgs, { quiet: cliOpts.quiet, progressJson: cliOpts.progressJson, backupNagEmitted, as: cliOpts.as });
 
   // DB-free durability pull (v0.42.44 D2): the harden cron calls
   // `gbrain sources pull --path <dir>` every ~30 min. It must NOT open PGLite
@@ -517,12 +528,17 @@ async function main() {
     return;
   }
 
-  if (cliOpts.as === undefined && cliOpts.room === undefined && !enforcedClass && ['search', 'query', 'get', 'recall'].includes(command) && await (await import('./cli-socket-client.ts')).maybeServeFromCliSocket(command, subArgs)) return; // warm serve socket (opt-in)
+  if (cliOpts.as === undefined && cliOpts.room === undefined && !enforcedClass && (['search', 'query', 'get', 'recall'].includes(command) || (command === 'episodes' && subArgs[0] === 'query' && !helpRequested)) && await (await import('./cli-socket-client.ts')).maybeServeFromCliSocket(command, subArgs)) return; // warm serve socket (opt-in)
   // CLI-only commands
   if (CLI_ONLY.has(command) && enforcedClass && !helpRequested && command !== 'errors' && command !== 'protocol') {
     await (await import('./enforced-member.ts')).runEnforcedCliOnly(command, subArgs, { handleCliOnly, connectEngine });
     return;
   }
+  if (command === 'episodes' && subArgs[0] === 'query' && !helpRequested) {
+    const { rewriteEpisodeQuerySourceFlag } = await import('./commands/episodes.ts');
+    return runSharedOperation(command, rewriteEpisodeQuerySourceFlag(subArgs.slice(1)), cliOpts);
+  }
+  if (!['serve', 'jobs', 'autopilot', 'mcp', 'hook'].includes(command)) (await import('../core/persistence/commit-at-exit.ts')).markCommitsAtExit();
   if (CLI_ONLY.has(command)) {
     const endRead = (await import('./slow-read.ts')).beginCommandRead(command, subArgs); try { await handleCliOnly(command, subArgs); } finally { endRead(); }
     return;
@@ -543,17 +559,18 @@ let enforcedClass: import('./enforced-member-classes.ts').EnforcedClass | undefi
 async function runSharedOperation(command: string, subArgs: string[], cliOpts: CliOptions): Promise<void> {
   (await import('../core/persistence/claim-phase.ts')).markOneShotCommand();
   // Shared operations (fall through to aliases, e.g. link-add -> add_link)
-  const meta = cliOps.get(command) ?? cliAliases.get(command);
-  if (!meta) exitCliError(usageError(`Unknown command: ${command}`, 'Run `gbrain --help` for available commands.', { code: 'unknown_command' }), command);
+  const meta = command === 'episodes' ? { name: 'episode_query' } : cliOps.get(command) ?? cliAliases.get(command);
+  if (command === 'enrich') exitCliError(usageError('gbrain enrich was removed because it could replace what you wrote on a page. Ask your agent to fill in thin pages from your notes; gbrain learned names them.', 'Run `gbrain learned`.', { code: 'unknown_command' }), command);
+  if (!meta) exitCliError(usageError(`Unknown command: ${shownCommand(command)}`, 'Run `gbrain --help` for available commands.', { code: 'unknown_command' }), shownCommand(command));
   const { loadOperation } = await import('../core/operation-load.ts');
   const op = (await loadOperation(meta.name))!;
-
+  if (isSkillBundleWriter(op.name) && cliOpts.rawDryRun) exitCliError(skillBundlePreviewError(op.name), command);
   // v0.31.1 (Issue #734, CDX-1): parse CLI args BEFORE engine connect so
   // the routing seam below can decide local-vs-remote without paying a
   // PGLite migration replay on thin-client installs. The arg parser, image transform and required-param
   // check are engine-free, so they run outside the engine try/catch. Wave B: put --file runs first (cli/commands/append.ts).
-  if (op.name === 'put_page' && subArgs.some(a => /^--file(=|$)/.test(a)) && await (await import('./commands/append.ts')).runPutFile(op, subArgs, { parse: parseOpArgs, connect: () => connectEngine(), format: formatResult })) return;
-  const params = parseOpArgs(op, subArgs);
+  if (op.name === 'put_page' && subArgs.some(a => /^--file(=|$)/.test(a)) && await (await import('./commands/append.ts')).runPutFile(op, subArgs, { parse: parseOpArgs, connect: () => connectEngine({ readOnly: false }), format: formatResult })) return;
+  const params = op.name === 'edit_page' ? await (await import('./edit-file-args.ts')).parseEditOpArgs(op, subArgs, parseOpArgs, command) : parseOpArgs(op, subArgs);
 
   // #3513: stdin fill moved out of parseOpArgs so a non-TTY stdin with no
   // piped input can't block the parse forever — the bounded read leaves the
@@ -582,27 +599,21 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   // `query` op's positional `query` is required only when --image is
   // NOT supplied. The runtime altRequired check below overrides the
   // generic required-flag check for that op.
+  const cfgPre = tryLoadConfig();
+  if (isThinClient(cfgPre) && op.localOnly) refuseThinClient(command, cfgPre!.remote_mcp!.mcp_url);
   const queryHasAlt = op.name === 'query' && typeof params.image === 'string' && params.image.length > 0;
   for (const [key, def] of Object.entries(op.params)) {
     if (def.required && params[key] === undefined) {
-      if (queryHasAlt && key === 'query') continue;
+      if ((queryHasAlt || (op.name === 'query' && isRustNext(cfgPre))) && key === 'query') continue;
       const cliName = op.cliHints?.name || op.name;
       const positional = op.cliHints?.positional || [];
       const usage = positional.map(p => `<${p}>`).join(' ');
       exitCliError(usageError(`Missing required parameter '${key}' for 'gbrain ${cliName}'.`, `Usage: gbrain ${cliName} ${usage}`.trimEnd() + ` (see \`gbrain ${cliName} --help\`).`), command);
     }
   }
-
-  // v0.31.1 (Issue #734, CDX-1 routing seam): on thin-client installs,
-  // route every non-localOnly op through callRemoteTool instead of opening
-  // the empty local PGLite. localOnly ops can't run on a thin client at all
-  // (no local engine, server intentionally hides them) — refuse with hint.
-  // Fix for the silent-empty-results bug class that motivated this whole release.
-  const cfgPre = loadConfig();
+  if (op.name === 'edit_page') (await import('./edit-file-args.ts')).validateEditCliParamsOrExit(params, command);
+  if (isRustNext(cfgPre) && (await import('../core/brain-resolver.ts')).resolveBrainId(cliOpts.brain) === 'host') return (await import('./rust-next/command.ts')).runRustNextOperation(op.name, cfgPre!, params, cliOpts, enforcedClass !== undefined, formatResult).catch(e => exitCliError(e, command));
   if (isThinClient(cfgPre)) {
-    if (op.localOnly) {
-      refuseThinClient(command, cfgPre!.remote_mcp!.mcp_url);
-    }
     // A thin client has no local mounts — an explicit --brain cannot be
     // honored and must not be silently dropped (same loud-beats-silent rule
     // as applyThinClientSourceScope's --source refusal). Ambient tiers
@@ -629,6 +640,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   } catch (e: unknown) {
     exitCliError(e, command);
   }
+  takeExplicitSource(op, params); // G8: --source travels as source_id, so ambient routing never narrows known_names
 
   // The live PGLite owner exposes canonical operations over a dedicated
   // local socket. Delegate before opening a competing engine connection.
@@ -640,8 +652,9 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
     }, formatResult)) return;
   }
 
-  // No live serve owns the selected brain; connect through the normal lock path.
-  const engine = await timeCliPhase('connect', () => connectEngine({ oneShotRead: op.scope === 'read' }));
+  const busy = await memberReadBesideServe(op.name, cliOpts.as, cfgPre, cliOpts.brain); if (busy) exitCliError(busy, command); // G8: a member read is not the serve's owner answer
+  const oneShotRead = isOneShotReadOperation(op, params); // No live serve owns the selected brain; connect through the normal lock path.
+  const engine = await timeCliPhase('connect', () => connectEngine({ oneShotRead, readOnly: op.mutating === true && params.dry_run === true }));
   // #2084: the teardown contract (bounded drain of every background-work sink,
   // bounded disconnect, computed-deadline backstop) lives in finishCliTeardown
   // — see src/core/cli-force-exit.ts for the full design. The hard-deadline
@@ -662,17 +675,19 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   // timeout the abandoned handler may hold ref'd sockets — harmless here,
   // because the import.meta.main seam exits explicitly on every one-shot path.
   const READ_OP_TIMEOUT_MS = 180_000;
-  const configSnapshot = op.scope === 'read' ? takeStartupConfigSnapshot(engine) ?? openRequestConfigSnapshot(engine) : null;
+  const configSnapshot = oneShotRead ? takeStartupConfigSnapshot(engine) ?? openRequestConfigSnapshot(engine) : null;
   const asPreview = await (await import('./as-preview.ts')).openAsPreview(engine, cliOpts.as, command, op.mutating === false); // GBRA-218 local --as <member>; GST-2490: owner lineage on reads only
   // GST-2476 G2: an enforced read runs as the member's stdio server would answer it; an enforced write is checked first.
   const enforced = enforcedClass ? await import('./enforced-member.ts') : null;
   if (enforced) await enforced.checkEnforcedOpArgs(engine, command, op, params);
+  let liveEpisodeCtx: Awaited<ReturnType<typeof makeContext>> | undefined;
+  const liveEpisodeStartedAt = Date.now();
 
   try {
     const { withTimeout, OperationTimeoutError } = await import('../core/timeout.ts');
     const { withRequestIdentityMemo } = await import('../core/persistence/identity.ts');
     const wallclockMs = getCliOptions().timeoutMs ?? READ_OP_TIMEOUT_MS;
-    const onWallclockTimeout = (e: InstanceType<typeof OperationTimeoutError>) => {
+    const onWallclockTimeout = async (e: InstanceType<typeof OperationTimeoutError>) => {
       const hint = getCliOptions().timeoutMs
         ? ''
         : ` (default ${e.ms}ms; pass --timeout=Ns to override)`;
@@ -681,6 +696,8 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
       // through the verdict channel — a raw process.exitCode write is invisible
       // to the exit seam and PGLite's WASM runtime can scribble over it.
       setCliExitVerdict(124);
+      // silent-read-ok: best-effort timeout hook telemetry never blocks CLI timeout exit
+      if (!enforced && liveEpisodeCtx?.remote === false) await import('../core/episodes/live-hooks.ts').then(m => m.recordColdCliEpisodeOutcome({ enforced: false, engine, ctx: liveEpisodeCtx, opName: op.name, params, startedAtMs: liveEpisodeStartedAt, ok: false, timedOut: true })).catch(() => undefined);
     };
 
     // Context build does DB I/O (resolveSourceId) and runs for EVERY op —
@@ -689,13 +706,14 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
     let ctx: Awaited<ReturnType<typeof makeContext>>;
     try {
       ctx = await withTimeout(
-        timeCliPhase('context', () => (configSnapshot ? configSnapshot.run(() => makeContext(engine, params, op)) : makeContext(engine, params, op)).then(c => asPreview.context(c))),
+        timeCliPhase('context', () => (configSnapshot ? configSnapshot.run(() => makeContext(engine, params, op)) : makeContext(engine, params, op)).then(c => asPreview.context(c, params))),
         wallclockMs,
         `gbrain ${command}: context`,
       );
+      liveEpisodeCtx = ctx;
     } catch (e: unknown) {
       if (e instanceof OperationTimeoutError) {
-        onWallclockTimeout(e);
+        await onWallclockTimeout(e);
         return; // the finally drains + disconnects; the import.meta.main seam exits
       }
       throw e;
@@ -705,13 +723,13 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
     const enforcedReadOf = enforced && enforcedClass === 'read'
       ? (p: Record<string, unknown>) => enforced.enforcedRead(engine, command, op.name, p, { sourceId: ctx.sourceId, localFederatedSourceIds: ctx.localFederatedSourceIds, config: ctx.config, ...(op.name === 'entity' ? { retrieval: (m: unknown) => captureRetrievalMeta('retrieval', m) } : {}) }) // entity alone reads the lookup marker back
       : null;
-    if (enforced && enforcedClass === 'write') await enforced.checkEnforcedWrite(engine, command, op.name, params, ctx.sourceId);
+    if (enforced && enforcedClass === 'write') { await enforced.checkEnforcedWrite(engine, command, op.name, params, ctx.sourceId); ctx.enforcedWriteMember = enforced.enforcedMemberValue(); }
     if (enforcedReadOf) {
       try {
         rawResult = await withTimeout(enforcedReadOf(params), wallclockMs, `gbrain ${command}`);
       } catch (e: unknown) {
         if (e instanceof OperationTimeoutError) {
-          onWallclockTimeout(e);
+          await onWallclockTimeout(e);
           return;
         }
         throw e;
@@ -720,7 +738,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
       try {
         rawResult = await withTimeout(
           configSnapshot!.run(() => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params)))).catch(async (e: unknown) => { // large pages: a segmented page streams to stdout
-            if (op.name !== 'get_page') throw e;
+            if (op.name !== 'get_page' || cliOpts.as !== undefined) throw e;
             const { streamSegmentedGet, SEGMENTED_STREAMED } = await import('./page-render.ts');
             if (await streamSegmentedGet(engine, params, e, writeStdoutFinal)) return SEGMENTED_STREAMED;
             throw e;
@@ -730,14 +748,15 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
         );
       } catch (e: unknown) {
         if (e instanceof OperationTimeoutError) {
-          onWallclockTimeout(e);
+          await onWallclockTimeout(e);
           return; // the finally drains + disconnects; the import.meta.main seam exits
         }
         throw e;
       }
     } else {
-      rawResult = await withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params)));
-      if (op.mutating) await captureCapacityNotices(engine); // #6696 (A4)
+      const runOp = () => (configSnapshot ? configSnapshot.run(() => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params)))) : withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params))));
+      rawResult = op.mutating && !params.dry_run ? await (await import('../core/persistence/write-wait.ts')).runDirectOpWithWriteWait(op, params, runOp) : await runOp();
+      if (op.mutating && !params.dry_run && !isReadOnlyEngine(engine)) await captureCapacityNotices(engine); // #6696 (A4)
       if (enforced && enforcedClass === 'write') await enforced.recordEnforcedReceipts(op.name, rawResult, params);
     }
     if (op.name === 'get_page' && rawResult === (await import('./page-render.ts')).SEGMENTED_STREAMED) { if (cliOpts.room !== undefined) process.stderr.write((await import('./room.ts')).roomNotMarkedLine(command)); return; }
@@ -751,17 +770,19 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
       process.stderr.write(enforced.WITHHELD_LINE(command));
       return;
     }
-    const paged = op.name === 'get_page' && await (await import('./page-render.ts')).finishAsOfRead(async p => normalizeLocalResult(enforcedReadOf ? await enforcedReadOf(p) : await op.handler(ctx, p)) as Record<string, any>, result as Record<string, any>, params, writeStdoutFinal); // GBRA-217
+    const paged = op.name === 'get_page' && await (await import('./page-render.ts')).finishAsOfRead(async p => normalizeLocalResult(enforcedReadOf ? await enforcedReadOf(p) : await configSnapshot!.run(() => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, p))))) as Record<string, any>, result as Record<string, any>, params, writeStdoutFinal); // GBRA-217
     const output = paged ? '' : require('./guest-lines.ts').withGuestLines(op.name, result, params, formatResult(op.name, result, params));
     // Awaited delivery (#3423): queued stdout writes past 64KiB lose their
     // tail to a slow pipe reader when the exit grace lapses — see
     // writeStdoutFinal.
     if (output) await writeStdoutFinal(output);
     if (noticeText) process.stderr.write(noticeText);
+    if (!enforced && liveEpisodeCtx?.remote === false && ((result as { status?: unknown })?.status === 'error' || (op.name === 'remember' && Boolean(params.replaces)) || typeof params.voice_ref === 'string')) await import('../core/episodes/live-hooks.ts').then(m => m.recordColdCliEpisodeOutcome({ enforced: false, engine, ctx: liveEpisodeCtx, opName: op.name, params, startedAtMs: liveEpisodeStartedAt, ok: true, result })).catch(() => undefined); // silent-read-ok: best-effort CLI hook
     reportInBandFailure(result, command);
     markEntityMiss(op.name, result, lastRetrievalMeta);
     maybePrintConceptNudge(op.name, params);
   } catch (e: unknown) {
+    if (!enforced && liveEpisodeCtx?.remote === false) await import('../core/episodes/live-hooks.ts').then(m => m.recordColdCliEpisodeOutcome({ enforced: false, engine, ctx: liveEpisodeCtx, opName: op.name, params, startedAtMs: liveEpisodeStartedAt, ok: false, error: e })).catch(() => undefined); // silent-read-ok: best-effort CLI error hook
     // v0.42.20.0 (codex D4): on error, set exitCode + return so the `finally`
     // STILL runs (drains every background-work sink + disconnects). A bare
     // process.exit(1) here would skip the finally → skip the drain + disconnect
@@ -773,7 +794,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
     if (enforced && enforcedClass === 'write' && e instanceof OperationError && e.writeRequest) await enforced.recordEnforcedReceipts(op.name, e.writeRequest, params);
     const receipt = !(e instanceof OperationError) || !!e.writeRequest;
     if (!receipt || !await reportPersistenceCliError(e, params.json === true || !!(e as OperationError)?.writeRequest)) {
-      setCliExitVerdict(writeCliError(e, command));
+      setCliExitVerdict(writeCliError(e, command, typeof params.json === 'boolean' ? { json: params.json } : undefined));
     }
   } finally {
     // 1s per-sink drain budget: read paths with no pending work pay the ~0ms
@@ -835,14 +856,16 @@ async function runThinClientRouted(
 
   try {
     const { callRemoteTool, unpackToolResult } = await import('../core/mcp-client.ts');
-    const raw = await timeCliPhase('remote', () => callRemoteTool(cfg, op.name, params, {
+    const wireParams = op.params.json ? params : (({ json: _json, ...rest }) => rest)(params);
+    const raw = await timeCliPhase('remote', () => callRemoteTool(cfg, op.name, wireParams, {
       timeoutMs,
       signal: sigintController.signal,
       ...(op.mutating ? { writeWaitMs: currentCliWriteWait().waitMs } : {}), ...(cliOpts.room !== undefined ? { meta: { room: cliOpts.room } } : {}),
     }).catch(async (e: unknown) => { // large pages: a page too big for one response is paged to its end, verified, then printed
+      if (op.name === 'known_names') throw await knownNamesRemoteError(cfg, e, timeoutMs);
       if (op.name !== 'get_page') throw e;
       const { printPagedPage, remoteErrorCode, wantsWholePage } = await import('./page-render.ts');
-      if (remoteErrorCode(e) !== 'page_too_large_for_inline' || !wantsWholePage(params)) throw e;
+      if (remoteErrorCode(e) !== 'page_too_large_for_inline' || !wantsWholePage(params, e)) throw e;
       await printPagedPage(async p => unpackToolResult(await callRemoteTool(cfg, 'get_page', p, { timeoutMs, signal: sigintController.signal })), params, writeStdoutFinal);
       return null;
     }));
@@ -851,10 +874,10 @@ async function runThinClientRouted(
     // unpacking (old servers lack _meta — capture is simply skipped).
     const envelopeMeta = extractResponseMeta(raw);
     if (envelopeMeta?.retrieval) captureRetrievalMeta('retrieval', envelopeMeta.retrieval);
-    checkHostHonoredParams(op, params, raw);
-    const { result, stderr: stampText } = cliOpts.room === undefined ? withRoutedDegradedStamp(op.name, unpackToolResult(raw), envelopeMeta, params.json === true) : await (await import('./room.ts')).routedWithRoom(op.name, unpackToolResult(raw), envelopeMeta, params.json === true, cliOpts.room); // GBRA-498: the host's marks, or every item unknown
+    checkHostHonoredParams(op, wireParams, raw);
+    const { result, stderr: stampText } = cliOpts.room === undefined ? withRoutedNotices(op.name, unpackToolResult(raw), envelopeMeta, params.json === true) : await (await import('./room.ts')).routedWithRoom(op.name, unpackToolResult(raw), envelopeMeta, params.json === true, cliOpts.room); // GBRA-498: the host's marks, or every item unknown
     if (op.name === 'get_page' && await (await import('./page-render.ts')).finishAsOfRead(async p => unpackToolResult(await callRemoteTool(cfg, 'get_page', p, { timeoutMs, signal: sigintController.signal })) as Record<string, any>, // GBRA-217: an older host's
-      result as Record<string, any>, params, writeStdoutFinal, { client: VERSION, host: identityCache.get(cfg.remote_mcp!.mcp_url)?.identity.version ?? null })) return; // reply fails closed
+      result as Record<string, any>, params, writeStdoutFinal, { client: VERSION, host: identityCache.get(cfg.remote_mcp!.mcp_url)?.identity.version ?? null })) { if (stampText) process.stderr.write(stampText); return; } // reply fails closed
     hintAmbientNarrowing(op, params, result, ambientScope);
     const skew = (await import('../core/search/evidence-delivery.ts')).deliveryVersionSkewWarning(op.name, params, envelopeMeta?.retrieval as Record<string, unknown> | undefined, result);
     if (skew) process.stderr.write(skew + '\n');
@@ -876,7 +899,7 @@ async function runThinClientRouted(
       // envelope on stdout while transport failures keep their human text on stderr.
       const scopeDenied = isScopeErrorCode(e.detail?.code, e.detail?.canonical_code, e.detail?.reason);
       if ((e.reason === 'tool_error' && !scopeDenied) || e.detail?.code === 'serve_status_only') { process.off('SIGINT', onSigint); exitCliError(e, op.cliHints?.name ?? op.name); }
-      const failExit = params.json === true ? writeCliError(e, op.cliHints?.name ?? op.name, { stderr: false }) : 1;
+      const failExit = params.json === true ? writeCliError(e, op.cliHints?.name ?? op.name, { json: true, stderr: false }) : 1;
       const url = cfg.remote_mcp!.mcp_url;
       switch (e.reason) {
         case 'config':
@@ -1059,7 +1082,8 @@ export function resolveQueryImage(
   imagePath: string,
   explicitMime?: string,
 ): { path: string; base64: string; mime: string } {
-  const bytes = readFileSync(imagePath);
+  const resolvedPath = resolveCallerPath(imagePath, process.env, process.cwd());
+  const bytes = readFileSync(resolvedPath);
   if (bytes.length > 20 * 1024 * 1024) {
     throw new Error(`Error: image too large (${bytes.length} bytes, max 20MB).`);
   }
@@ -1078,16 +1102,16 @@ export function resolveQueryImage(
     const ext = Object.keys(mimeFromExt).find(e => lower.endsWith(e));
     mime = ext ? mimeFromExt[ext] : 'image/jpeg';
   }
-  return { path: imagePath, base64, mime };
+  return { path: resolvedPath, base64, mime };
 }
 
 export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, unknown> {
   // `gbrain search --explain`: the CLI-local formatter flag also asks the op for score attribution.
-  const params: Record<string, unknown> = (op.name === 'search' || op.name === 'query') && (getCliOptions().explain || args.includes('--explain')) ? { explain: true } : {};
+  const params = new Map<string, unknown>((op.name === 'search' || op.name === 'query') && (getCliOptions().explain || args.includes('--explain')) ? [['explain', true]] : []);
   const positional = op.cliHints?.positional || [];
   let posIdx = 0;
 
-  let endOfOptions = false; // D6: a bare `--` ends options (as in findUnknownOpFlag); later tokens are positionals
+  let endOfOptions = false, postDashPositionals = 0; // D6: a bare `--` ends options (as in findUnknownOpFlag); later tokens are positionals
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--' && !endOfOptions) { endOfOptions = true; continue; }
@@ -1103,13 +1127,13 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
         // path (which would eat the NEXT token). #9918: an inline boolean takes only true or
         // false; any other value is refused (it read as true, so `--purge=0` hard-deleted).
         if (key === 'json' || key === 'dry_run') {
-          params[key] = opBooleanValue(op, key, arg.slice(eq + 1));
+          params.set(key, opBooleanValue(op, key, arg.slice(eq + 1)));
           continue;
         }
         const def = op.params[key];
-        if (def) {
+        if (def || key === 'source') {
           const raw = arg.slice(eq + 1);
-          params[key] = def.type === 'boolean' ? opBooleanValue(op, key, raw) : opFlagValue(op, key, def, raw, params[key]);
+          params.set(key, def?.type === 'boolean' ? opBooleanValue(op, key, raw) : opFlagValue(op, key, def, raw, params.get(key)));
           continue;
         }
       }
@@ -1117,7 +1141,7 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
         const positiveKey = arg.slice(5).replace(/-/g, '_');
         const positiveDef = op.params[positiveKey];
         if (positiveDef?.type === 'boolean') {
-          params[positiveKey] = false;
+          params.set(positiveKey, false);
           continue;
         }
       }
@@ -1131,7 +1155,7 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
         // a boolean flag is that flag's value — consume it, matching the
         // inline `=false` spelling that already worked. Any OTHER following
         // token keeps the old semantics (flag = true, token stays positional).
-        params[key] = isBooleanLiteral(args[i + 1]) ? args[++i] === 'true' : true;
+        params.set(key, isBooleanLiteral(args[i + 1]) ? args[++i] === 'true' : true);
       } else if (key === 'json' || key === 'dry_run') {
         // CLI-local booleans, intentionally NOT on the operation contract
         // exposed over MCP/tools: json is the formatter flag; dry_run feeds
@@ -1141,7 +1165,7 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
         // rehearsal request (the resurrected #2185 class the red team caught).
         // #4602: a literal true/false is the one exception — it is this
         // flag's value (never a plausible positional), same as above.
-        params[key] = isBooleanLiteral(args[i + 1]) ? args[++i] === 'true' : true;
+        params.set(key, isBooleanLiteral(args[i + 1]) ? args[++i] === 'true' : true);
       } else if (i + 1 < args.length) {
         // #5700: a known flag of this command in the value slot is a missing
         // argument, not a value (see op-flag-tokens.ts).
@@ -1155,31 +1179,31 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
         // notes.md --content "..."` — the file path landed in `content`
         // positionally, then --content clobbered it). Warn to stderr; when
         // the discarded value names an existing file, point at capture --file.
-        const prevValue = params[key];
-        params[key] = opFlagValue(op, key, paramDef, args[++i], prevValue);
-        if (prevValue !== undefined && prevValue !== params[key] && !paramDef?.cliKeyValue) {
+        const prevValue = params.get(key);
+        params.set(key, opFlagValue(op, key, paramDef, args[++i], prevValue));
+        if (prevValue !== undefined && prevValue !== params.get(key) && !paramDef?.cliKeyValue) {
           let fileHint = '';
           try {
             if (typeof prevValue === 'string' && prevValue && existsSync(prevValue)) {
               fileHint = ` If '${prevValue}' is a file you meant to ingest, use: gbrain capture --file ${prevValue} --slug <slug>`; // nosemgrep: javascript.express.security.injection.raw-html-format.raw-html-format -- stderr text, never HTML
             }
           } catch { /* best-effort hint */ }
-          process.stderr.write(
-            `Warning: --${key.replace(/_/g, '-')} overwrites the positional value '${String(prevValue)}'.${fileHint}\n`,
-          );
+          process.stderr.write(`Warning: --${key.replace(/_/g, '-')} overwrites the positional value '${String(prevValue)}'.${fileHint}\n`);
         }
+      } else if ((paramDef || key === 'source') && op.cliHints?.stdin !== key) {
+        throw missingOpFlagValue(op, key, arg);
       }
-    } else if (posIdx < positional.length) {
+    } else if (posIdx < positional.length && params.get(positional[posIdx]) === undefined) {
       const key = positional[posIdx++];
-      const paramDef = op.params[key];
-      params[key] = opParamValue(op, key, paramDef, arg, true);
-    }
+      params.set(key, opParamValue(op, key, op.params[key], arg, true));
+      if (endOfOptions) postDashPositionals++;
+    } else i = parseTrailingPostDashJsonOrThrow(op, args, i, params, positional, postDashPositionals);
   }
 
   for (const [key, def] of Object.entries(op.params)) {
-    if (params[key] !== undefined) params[key] = opStructuredValue(key, def, params[key]);
+    if (params.get(key) !== undefined) params.set(key, opStructuredValue(key, def, params.get(key)));
   }
-  return params;
+  return Object.fromEntries(params);
 }
 
 /**
@@ -1258,7 +1282,7 @@ export async function readStdinBounded(): Promise<string | null> {
 // source_id flips the lookup from host catalog to brain-resident-pack
 // (getResidentSkillDetail). Ambient env/dotfile scope must never leak into
 // these; an explicit --source-id still passes through untouched above.
-const NON_SCOPE_SOURCE_ID_OPS = new Set(['get_skill']);
+const NON_SCOPE_SOURCE_ID_OPS = new Set(['get_skill', 'list_skills']);
 
 /**
  * Returns the ambient binding (GBRAIN_SOURCE / .gbrain-source) mapped onto `source_id`
@@ -1272,12 +1296,12 @@ export function applyThinClientSourceScope(
 ): AmbientSourceBinding | null {
   if (opOwnsSource(op)) return null;
   assertSingleSourceScopeFlag(op, params);
-  const explicit = typeof params.source === 'string' && params.source.length > 0
-    ? (params.source as string)
-    : null;
+  if (params.source === '' || params.source_id === '') throw missingOpFlagValue(op, params.source === '' ? 'source' : 'source_id', params.source === '' ? '--source' : '--source-id');
+  const explicit = typeof params.source === 'string' ? params.source : null;
   delete params.source; // never a wire param on these ops — don't leak it
   // Explicit per-call scope already on the wire wins over ambient tiers.
   if (params.source_id !== undefined || params.all_sources === true) return null;
+  if (AMBIENT_FREE_SCOPE_OPS.has(op.name)) return ambientFreeThinClientScope(params, explicit, cwd); // G8: never the ambient binding
   const resolved = resolveSourceIdEngineFree(explicit, cwd);
   if (!resolved) return null;
   if (!('source_id' in op.params) || NON_SCOPE_SOURCE_ID_OPS.has(op.name)) {
@@ -1316,7 +1340,7 @@ export { findUnknownFlag, buildCliAliases, cliAliases, findUnknownOpFlag, valida
 setSkillSurfaceProvider(cliSurface);
 
 
-const SELECTED_CONFIG_BY_ENGINE = new WeakMap<BrainEngine, GBrainConfig>();
+const SELECTED_CONFIG_BY_ENGINE = FILE_CONFIG_BY_ENGINE;
 
 /**
  * Adversarial-review fixup (PR #4186): which BrainEngine instances came from
@@ -1359,7 +1383,7 @@ export const __testing = {
   main,
 };
 
-export async function makeContext(engine: BrainEngine, params: Record<string, unknown>, op?: Pick<Operation, 'params'>): Promise<OperationContext> {
+export async function makeContext(engine: BrainEngine, params: Record<string, unknown>, op?: Pick<Operation, 'params'> & { name?: string; mutating?: boolean; cliHints?: { name?: string } }): Promise<OperationContext> {
   // v0.31.8 (D11): resolve sourceId via the canonical 6-tier chain. Honors
   // --source / GBRAIN_SOURCE / .gbrain-source / path-match / brain default /
   // 'default'. Wrapped in try/catch so a doctor / single-source brain that
@@ -1377,7 +1401,7 @@ export async function makeContext(engine: BrainEngine, params: Record<string, un
   // CLI ops don't take --source). Falls through to env/dotfile/path-match.
   // An op that owns `source` (opOwnsSource) receives it as its own param.
   const explicit = op && opOwnsSource(op) ? null : (params.source as string | undefined) ?? null;
-  const { resolveSourceWithTier, localFederatedSourceIds, SourceTargetError } = await import('../core/source-resolver.ts');
+  const { resolveSourceWithTier, localFederatedSourceIds, SourceTargetError, refusedSourceTarget, assertCanonicalCheckoutForWrite } = await import('../core/source-resolver.ts');
   try {
     // GBRA-156: the source resolution reads config through the table the connect-time merge already read.
     const { commandStartupConfig, withRequestConfigSnapshot } = await import('../core/config-snapshot.ts');
@@ -1395,12 +1419,13 @@ export async function makeContext(engine: BrainEngine, params: Record<string, un
     // Ambient user-selected targets (GBRAIN_SOURCE / .gbrain-source /
     // sources.default) are just as authoritative as --source. Only structural
     // pre-init failures retain the legacy default fallback.
-    if (explicit || err instanceof SourceTargetError) throw err;
+    if (explicit || err instanceof SourceTargetError || await refusedSourceTarget(engine, err)) throw err;
     // Ambient resolution failed (e.g. sources table doesn't exist on a fresh
     // pre-init brain). Leave sourceId unset; engine read methods fall through
     // to the cross-source view (D16 back-compat path).
     sourceId = undefined;
   }
+  if (!enforcedClass && process.env.GBRAIN_ENFORCED_MEMBER === undefined && op?.mutating === true && sourceImplicit && !sourceFromCheckout && params.source_id === undefined) await assertCanonicalCheckoutForWrite(engine, op, params, sourceImplicit, sourceFromCheckout, false, await (await import('../core/persistence/unsourced-put-fork.ts')).localWriterAllowedSourceIds(engine));
   // #1475 — the operation context must carry the DB plane, not just file/env.
   // `gbrain config set` writes DB-plane keys and `gbrain config get` reads
   // them back, but every op-side gate reads `ctx.config` — so building this
@@ -1433,7 +1458,9 @@ export async function makeContext(engine: BrainEngine, params: Record<string, un
   // back to the file plane keeps the command usable, but swallowing it without
   // a word would turn "the DB plane silently did nothing" back into a mystery —
   // which is the whole shape of #1475. Warn and continue.
-  const fileConfig = loadConfig() || { engine: 'postgres' as const };
+  const callerConfig = tryLoadConfig();
+  const mountConfig = MOUNT_ENGINES.has(engine) ? SELECTED_CONFIG_BY_ENGINE.get(engine) : null;
+  const fileConfig = mountConfig ? overlayMountConfig(mountConfig, callerConfig) : callerConfig ?? { engine: 'postgres' as const };
   let mergedConfig = MERGED_CONFIG_BY_ENGINE.get(engine) ?? fileConfig;
   if (!MERGED_CONFIG_BY_ENGINE.has(engine) && !MOUNT_ENGINES.has(engine)) {
     try {
@@ -1468,7 +1495,7 @@ export async function makeContext(engine: BrainEngine, params: Record<string, un
     // brain (that would be an untrusted-caller cross-brain hole over MCP).
     brainId: activeBrainId,
     ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
-    ...(sourceImplicit ? { localSourceImplicit: true, ...(sourceFromCheckout ? { localSourceFromCheckout: true } : {}) } : {}),
+    ...(sourceImplicit && !enforcedClass && process.env.GBRAIN_ENFORCED_MEMBER === undefined ? { localSourceImplicit: true, ...(sourceFromCheckout ? { localSourceFromCheckout: true } : {}) } : {}),
     // T15/FOV-1: capture the retrieval meta for formatResult's empty-result
     // render (the local-engine twin of the MCP _meta.retrieval channel).
     emitResponseMeta: captureRetrievalMeta,
@@ -1587,48 +1614,47 @@ export function formatResult(
       const answerId = typeof meta?.answer_id === 'string' ? meta.answer_id : undefined;
       if (answerId && results.length > 0) process.stderr.write(`answer: ${answerId} (rate with: gbrain rate ${answerId} 1-5)\n`);
       const capLine = pageCapLine(meta, '--limit'), savedFacts: string = require('../mcp/saved-facts-notice.ts').cliSavedFacts(getCliOptions().room === undefined ? meta : null, params.json === true); // --room marks no saved fact, so none prints
-      if (capLine) process.stderr.write(capLine + '\n');
+      for (const line of [capLine, require('../core/search/keyword-count-text.ts').cliKeywordCountLine(results, meta), require('../core/search/term-evidence.ts').cliTermEvidenceLine(meta)]) if (line) process.stderr.write(line + '\n'); // #9412 + GST-5393
       if (params.json === true) {
         const incompleteNotice = retrievalIncompleteLine(meta);
         if (incompleteNotice) process.stderr.write(incompleteNotice);
         // --explain --json: the same per-row score_details object MCP `explain: true` returns.
         if (getCliOptions().explain) for (const r of results) r.score_details ??= require('../core/search/explain-formatter.ts').buildScoreDetails(r);
-        return JSON.stringify(room.wrap(withExplainTargetJson(params, meta, searchTimingsDocument(answerId ? results.map(r => ({ ...r, answer_id: answerId })) : results, meta))), null, 2) + '\n';
+        return JSON.stringify(require('../core/libraries/render.ts').withCliLibraryEvidenceJson(room.wrap(withExplainTargetJson(params, meta, searchTimingsDocument(answerId ? results.map(r => ({ ...r, answer_id: answerId })) : results, meta))), getCliOptions().room === undefined ? meta : null), null, 2) + '\n';
       }
-      // T15/FOV-1: an empty result names its cause when the pipeline told us
-      // (degradation stages from _meta.retrieval / the local meta capture) —
-      // a bare "No results." was indistinguishable from a degraded pipeline.
-      const cliOpts = getCliOptions();
+      const cliOpts = getCliOptions(), libBlock: string = require('../core/libraries/render.ts').formatCliLibraryEvidenceBlock(cliOpts.room === undefined ? meta : null);
       process.stderr.write(searchTimingsLine(meta));
       const timingsLine = cliOpts.explain && meta?.timings ? require('../core/search/stage-timings.ts').formatTimingsSummary(meta.timings) + '\n' : '';
-      if (results.length === 0) return savedFacts ? `No page results.\n${savedFacts}${timingsLine}` : `No results.${describeEmptyRetrieval()}\n` + timingsLine;
-      // v0.40.4 — --explain switches to per-stage attribution formatter.
+      if (results.length === 0) return (savedFacts || libBlock) ? `No page results.\n${savedFacts}${libBlock}${timingsLine}` : `No results.${describeEmptyRetrieval()}\n` + timingsLine;
       if (cliOpts.explain) {
-        // Lazy import keeps formatResult's startup hot path narrow for
-        // the common non-explain case.
         const { formatResultsExplain } = require('../core/search/explain-formatter.ts');
-        // v0.48.2: thread the captured retrieval meta so the header lines
-        // (autocut decision, `degraded: reranker_skipped (no_key)`) render.
-        return formatResultsExplain(results, meta ?? undefined) + savedFacts;
+        return formatResultsExplain(results, meta ?? undefined) + savedFacts + libBlock;
       }
-      return retrievalIncompleteLine(meta) + results.map(require('./search-row-format.ts').formatSearchRow).join('\n') + '\n' + savedFacts;
+      return retrievalIncompleteLine(meta) + results.map(r => require('./search-row-format.ts').formatSearchRow(r, params.query)).join('\n') + '\n' + savedFacts + libBlock;
     }
     case 'get_tags': {
       const tags = result as string[];
       return tags.length > 0 ? tags.join(', ') + '\n' : 'No tags.\n';
     }
     case 'find_pages': return formatFindPages(result);
+    case 'at_risk': return `${(result as { text?: string }).text ?? ''}\n`;
+    case 'learned_keep':
+    case 'learned_undo': return require('../core/learning/decide.ts').formatDecisions(result);
+    case 'learned': return (result as { stats?: unknown }).stats ? require('../core/learning/stats.ts').formatLearnedStats((result as { stats: unknown }).stats) : require('../core/learning/read.ts').formatLearned(result);
     case 'get_stats': {
       const s = result as any;
       if (Array.isArray(s?.groups)) return formatStatsBy(s);
-      const lines = [
-        `Pages:     ${s.page_count}`,
+      const lines = [`Pages:     ${s.page_count}`];
+      if (typeof s.archived_page_count === 'number') {
+        lines.push(`Archived:  ${s.archived_page_count} pages in archived sources`);
+      }
+      lines.push(
         `Chunks:    ${s.chunk_count}`,
         `Embedded:  ${s.embedded_count}`,
         `Links:     ${s.link_count}`,
         `Tags:      ${s.tag_count}`,
         `Timeline:  ${s.timeline_entry_count}`,
-      ];
+      );
       if (s.pages_by_type) {
         lines.push('', 'By type:');
         for (const [k, v] of Object.entries(s.pages_by_type)) {
@@ -1671,7 +1697,7 @@ export function formatResult(
         lines.push(`Timeline coverage (entity pages): ${entityNa}`);
       }
       if (h.timeline_coverage_score !== undefined) {
-        lines.push(`Timeline density (entity and event pages): ${h.timeline_coverage_score}/15 (brain-score component)`);
+        lines.push(`Timeline density (${timelineScopeLabel(h.timeline_graded_scope)}): ${h.timeline_coverage_score}/15 (brain-score component)`);
       }
       if (Array.isArray(h.most_connected) && h.most_connected.length > 0) {
         lines.push('Most connected entities:');
@@ -1755,12 +1781,11 @@ export function formatResult(
  */
 const THIN_CLIENT_REFUSE_HINTS: Record<string, string> = {
   call: '`call` dispatches against a local engine. Use the named CLI command or an authorized MCP tool through your agent, or run `gbrain call` on the host.',
-  sync: 'sync runs on the host. Use the dedicated `sync_brain` MCP operation, or run `gbrain sync` on the host.',
+  sync: 'sync runs on the brain host (the sync_brain MCP op is localOnly). With an admin grant on a git-backed filesystem source you can queue a host sync via `gbrain jobs submit sync` (submit_job); for connector sources or repo-less brains, ask the host operator to run `gbrain sync` on the brain host.',
   embed: 'embed runs on the host. Run `gbrain embed` or `gbrain cycle` on the host machine.',
   embeddings: 'embeddings enable changes the brain host config. Run `gbrain embeddings enable` (or the readiness fix) on the host machine.',
   extract: 'extract runs on the host. Run `gbrain extract` or `gbrain cycle` on the host machine.',
   'extract-conversation-facts': 'extract-conversation-facts runs on the host (requires local engine + chat gateway). Run on the host machine.',
-  enrich: 'enrich runs on the host (requires local engine + chat gateway for grounded synthesis). Run on the host machine.',
   migrate: "migrate runs on the host's local engine. Run on the host machine.",
   'retrieval-upgrade': "retrieval-upgrade (embedding migration) rebuilds the host brain's schema + re-embeds. Run on the host machine.",
   'apply-migrations': 'schema migrations run on the host. SSH and run there.',
@@ -1789,10 +1814,10 @@ const THIN_CLIENT_REFUSE_HINTS: Record<string, string> = {
   // scratch-DB audit additions
   pricing: "pricing registers model prices in the host brain's config and is trusted-local only (a remote caller could void a cost cap). Ask the brain's operator to run `gbrain pricing set <model> ...` on the host.",
   config: "config reads/writes the host brain's config plane. Edit the host's .gbrain/config.json (file-plane keys) or run on the host with GBRAIN_HOME set. self_upgrade.* keys are machine-local and work here.",
-  jobs: '`jobs list`, `jobs get <id>`, and `jobs stats` are thin-client routable; this subcommand runs against the host queue. Use the submit_job / list_jobs / get_job / get_job_stats MCP tools from your agent, or run on the host with GBRAIN_HOME set.',
+  jobs: '`jobs list`, `jobs get <id>`, `jobs wait <id>`, `jobs stats`, `jobs submit <sync|import|lint|lint-fix>`, `jobs cancel <id>`, and `jobs retry <id>` are thin-client routable (admin scope). This subcommand or flag runs against the host queue — ask the host operator to run it on the brain host.',
   // Gap-closure wave [OV6]: routable subcommands are intercepted before this
   // hint fires — these fire only for the host-bound remainder.
-  search: '`search modes|stats|tune` route to the brain host automatically (search_modes / search_stats / search_tune MCP ops). The modes reset form, modes with the source flag (the reset dry-run), and tune apply mutate or preview host config, and `diagnose` runs live retrieval — run those on the host.',
+  search: '`search modes` (read scope) and `search stats|tune` (admin scope) route to the brain host automatically (search_modes / search_stats / search_tune MCP ops). The modes reset form, modes with the source flag (the reset dry-run), and tune apply mutate or preview host config, and `diagnose` runs live retrieval — run those on the brain host.',
   cache: '`cache stats` routes to the brain host automatically (cache_stats MCP op). clear/prune mutate the host cache — run those on the host.',
   repair: 'repair runs on the brain host (it publishes coordinated page writes against the local engine). Run `gbrain repair` on the brain host.',
   projections: 'projections drain rebuilds text projections against the local engine. Run `gbrain projections drain` on the brain host.',
@@ -1800,25 +1825,34 @@ const THIN_CLIENT_REFUSE_HINTS: Record<string, string> = {
   advisor: 'advisor ranks next actions from the host brain. Use the `advisor` MCP tool from your agent (when the host publishes it), or run `gbrain advisor` on the host.',
   export: 'export dumps the host brain to disk and has no MCP equivalent. Run `gbrain export` on the host, or read pages with the `get_page` MCP tool.',
   wakeshift: '`wakeshift watch job|write|cron` and `wakeshift accept-terms` route to the brain host automatically (watch_job / watch_write_request / watch_cron / accept_wakeshift_terms MCP tools). enable, disable, status and test read or change the brain host\'s Wakeshift key and settings: run those on the brain host.',
-  recall: '`recall --query`/`--budget-tokens` without `--budget-policy` runs the recall op locally. Add `--budget-policy facts_first` to send it to the brain host (`recall` MCP op).',
+  works: 'Published-works registration and sync run on the brain host; remote agents read published works via search and get_page.',
+  library: 'Reference library attach/index/grant/revoke/disconnect run on the brain host; remote agents read authorized libraries via query, search, recall, library_list, and library_cite.',
+  'extraction-review': 'extraction-review is localOnly and runs on the brain host. Remote callers can use `gbrain extract-entities` / `gbrain extraction-pending` (CLI + MCP) or the MCP-only `extract_facts` tool; ask the host operator to run `gbrain extraction-review` on the brain host.',
+  agent: 'agent subcommands (`register`, `run`, `logs`) run on the brain host. For remote delegation with a `delegating-agent` grant, call the `submit_agent` and `get_agent_job` MCP tools instead.',
+  import: 'import reads files on the brain host. With an admin grant on a git-backed filesystem source you can queue a host import via `gbrain jobs submit import`; otherwise ask the host operator to run `gbrain import` on the brain host.',
+  models: 'models inspects and configures provider models on the brain host. Ask the host operator to run `gbrain models` on the brain host.',
+  'book-mirror': 'book-mirror writes a local mirror from the brain host. Ask the host operator to run `gbrain book-mirror` on the brain host.',
+  brainstorm: 'brainstorm runs against the local engine on the brain host. Ask the host operator to run `gbrain brainstorm` on the brain host.',
+  lsd: 'lsd runs against the local engine on the brain host. Ask the host operator to run `gbrain lsd` on the brain host.',
+  calibration: 'calibration runs against the local engine on the brain host (use `gbrain takes calibration` for remote read-only take calibration). Ask the host operator to run `gbrain calibration` on the brain host.',
+  'conversation-parser': 'conversation-parser scan writes into the brain host engine (`list-builtins` and `validate` work locally without a brain). Ask the host operator to run `gbrain conversation-parser scan` on the brain host.',
 };
 
 /**
  * v0.31.1: emit a pinpoint refusal hint for a thin-client-incompatible
- * command and exit 1. Falls back to the canonical generic message when no
- * specific hint is registered (defensive — every member of
- * THIN_CLIENT_REFUSED_COMMANDS should have a hint).
+ * command and exit 1. Falls back to a host-only message (never claiming a
+ * remote MCP twin exists for a refused/localOnly command).
  */
 function refuseThinClient(command: string, mcpUrl: string): never {
   const hint = THIN_CLIENT_REFUSE_HINTS[command];
   const message = hint
     ? `\`gbrain ${command}\` is not routable (thin-client of ${mcpUrl}); run it on the brain host.`
-    : `\`gbrain ${command}\` requires a local engine. This install is a thin client of ${mcpUrl}.`;
+    : `\`gbrain ${command}\` requires a local engine (thin-client of ${mcpUrl}); run it on the brain host.`;
   exitCliError(opError('requires_local_engine', message,
-    hint ?? `Run \`${command}\` on the remote host, or use the corresponding MCP tool from your agent.`, {
+    hint ?? `Ask the brain host operator to run \`gbrain ${command}\` on the brain host (this machine is a thin client of ${mcpUrl} with no local engine).`, {
       ...(hint ? { why: hint } : {}),
       fix: { argv: ['gbrain', command, ...thinRefusalSubcommand(command)], consent: [], actor: 'host_admin', requires_exclusive: false,
-        why: 'The brain database lives on the brain host; this machine only forwards MCP calls.' },
+        why: 'The brain database lives on the brain host; run this command on the brain host (this machine only forwards MCP calls).' },
     }), command);
 }
 
@@ -1829,13 +1863,12 @@ function thinRefusalSubcommand(command: string): string[] {
   return argv.includes(command) && /^[a-z][a-z0-9-]*$/.test(next) ? [next, ...(command === 'trust' && /^(?:(?:f|t|h|e|a|tp)\d{1,18}|p:[a-z0-9_-]{1,64}\/[a-z0-9][a-z0-9/_.-]{0,200})$/.test(ref) ? [ref] : [])] : [];
 }
 
-const THIN_CLIENT_BRAIN_FLAG_MESSAGE = '--brain is not supported on a thin-client install: the remote server is a single brain.';
 
 const ENGINE_CONNECT_HOOKS: EngineConnectHooks = { SELECTED_CONFIG_BY_ENGINE, completeStartup: completeEngineStartup };
 /** Dispatcher-owned pieces the command modules under src/cli/commands/ receive (see CliDispatchContext). */
 const CLI_DISPATCH_CONTEXT: CliDispatchContext = {
-  connectEngine,
-  completeStartup: completeEngineStartup,
+  connectEngine, completeStartup: completeEngineStartup,
+  hydrateDbPlaneConfig: async (engine) => { const cfg = SELECTED_CONFIG_BY_ENGINE.get(engine); if (cfg && !MOUNT_ENGINES.has(engine)) await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, cfg, MERGED_CONFIG_BY_ENGINE); },
   dbMarkerBrainId,
   SELECTED_CONFIG_BY_ENGINE,
   cliModuleUrl: new URL('../cli.ts', import.meta.url).href,
@@ -1850,6 +1883,7 @@ const CLI_DISPATCH_CONTEXT: CliDispatchContext = {
 async function dispatchPreConnectCommand(command: string, args: string[]): Promise<boolean> {
   const record = findCliCommand(command);
   if (!record || record.phase === 'post-connect' || record.dispatchedBy) return false;
+  if (command === 'remote' && getCliOptions().brain && isThinClient(tryLoadConfig()) && args[0] && !args.includes('--help') && !args.includes('-h')) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), 'remote');
   await (await record.load()).run(args, CLI_DISPATCH_CONTEXT);
   return true;
 }
@@ -1923,7 +1957,7 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
   // per-subcommand MCP routing (engine-free); unhandled subcommands fall
   // through to the refusal.
   if (THIN_CLIENT_REFUSED_COMMANDS.has(command) || command === 'cache' || command === 'quarantine') {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     if (isThinClient(cfg)) {
       const { routeThinClientCommand } = await import('../commands/thin-client-routing.ts');
       if (await routeThinClientCommand(cfg!, command, args)) return true;
@@ -1941,6 +1975,7 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
   // `transcripts recent` reads through a live PGLite serve that owns the brain.
   if (command === 'transcripts' && args[0] === 'recent' && !hasHelpFlag(args)
     && await (await import('../commands/transcripts.ts')).runDelegatedTranscriptsRecent(args.slice(1))) return true;
+  if (command === 'transcripts' && args[0] === 'audit-unwritten') { await (await import('../commands/transcripts-audit-unwritten.ts')).runTranscriptsAuditUnwritten(args.slice(1), { connectEngine }); return true; }
 
   // cathedral-6: `agent register` guards run PRE-connectEngine. A thin client
   // would otherwise build a scratch PGLite and mint dead credentials into it;
@@ -1948,7 +1983,7 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
   // hang ~30s before any handler code could print guidance. (`agent` itself
   // stays out of THIN_CLIENT_REFUSED_COMMANDS — run/logs work elsewhere.)
   if (command === 'agent' && args[0] === 'register' && !hasHelpFlag(args)) {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     const wantsJson = args.includes('--json');
     const refuse = (reason: string, message: string) => {
       if (wantsJson) {
@@ -1959,12 +1994,8 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
       process.exit(1);
     };
     if (isThinClient(cfg)) {
-      // Shared verbatim with the in-handler belt-and-braces re-check. Lazy
-      // import: this guard runs pre-connect for `agent register` only, and a
-      // top-level import would eager-load the register module on every CLI
-      // start.
       const { THIN_CLIENT_REGISTER_MESSAGE } = await import('../commands/agent-register.ts');
-      refuse('thin_client', THIN_CLIENT_REGISTER_MESSAGE);
+      await (await import('../commands/thin-client-routing.ts')).refuseThinClientAgentRegister(THIN_CLIENT_REGISTER_MESSAGE, wantsJson);
     }
     if (cfg && !cfg.database_url && cfg.database_path) {
       const { probeLivePgliteHolder } = await import('../core/bootstrap/uninstall.ts');
@@ -1999,11 +2030,9 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
   if (command === 'mcp') {
     const { runMcp, mcpNeedsEngine } = await import('../commands/mcp.ts');
     if (!mcpNeedsEngine(args)) { await runMcp(args); return true; }
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     if (isThinClient(cfg)) {
-      console.log(JSON.stringify({ status: 'error', reason: 'host_administration_required', message: 'Provision on the brain host, or use --admin-token-file to authenticate to its running server.' }));
-      setCliExitVerdict(1);
-      return true;
+      await (await import('../commands/thin-client-routing.ts')).refuseThinClientMcp(thinRefusalSubcommand('mcp'), true);
     }
     if (cfg?.database_path && !cfg.database_url) {
       const { probeLivePgliteHolder } = await import('../core/bootstrap/uninstall.ts');
@@ -2038,8 +2067,8 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
   // doesn't even attempt the connect (T3=A in plans/radiant-napping-lerdorf.md).
   // The handler self-configures the AI gateway from loadConfig() + process.env.
   if (command === 'eval' && args[0] === 'cross-modal') {
-    const [{ runEvalCrossModal }, { readCrossModalSlotConfigFrom }] = await Promise.all([import('../commands/eval-cross-modal.ts'), import('../core/cycle/nightly-probe-routes.ts')]);
-    setCliExitVerdict(await runEvalCrossModal(args.slice(1), { slotConfig: () => readCrossModalSlotConfigFrom(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, { probeOnly: true })) }));
+    const [{ runEvalCrossModal }, { readCrossModalPricingOverridesFrom, readCrossModalSlotConfigFrom }] = await Promise.all([import('../commands/eval-cross-modal.ts'), import('../core/cycle/nightly-probe-routes.ts')]);
+    setCliExitVerdict(await runEvalCrossModal(args.slice(1), { slotConfig: () => readCrossModalSlotConfigFrom(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, { probeOnly: true })), pricingOverridesLoader: () => readCrossModalPricingOverridesFrom(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, { probeOnly: true })) }));
     return true;
   }
 
@@ -2151,7 +2180,7 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
   // `find_experts` MCP op (the v0.31.1 routing seam). Local mode falls
   // through to the engine-connected path below.
   if (command === 'eval' && args[0] === 'whoknows') {
-    const cfgPre = loadConfig();
+    const cfgPre = tryLoadConfig();
     if (isThinClient(cfgPre)) {
       const { runEvalWhoknows } = await import('../commands/eval-whoknows.ts');
       setCliExitVerdict(await runEvalWhoknows(null, args.slice(1)));
@@ -2166,7 +2195,7 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
   // subArgs slice already — no need to re-slice past the command.)
   if (command === 'status') {
     if (args.includes('--funnel')) { setCliExitVerdict((await import('../commands/status-funnel.ts')).runStatusFunnel(args).exitCode); return true; }
-    const cfgPre = loadConfig();
+    const cfgPre = tryLoadConfig();
     if (cfgPre && isThinClient(cfgPre)) {
       const { runStatus } = await import('../commands/status.ts');
       const result = await runStatus(null, args);
@@ -2211,16 +2240,6 @@ async function routeEngineFreeHelp(command: string, args: string[]): Promise<boo
   if (command === 'capture' && (args.includes('--help') || args.includes('-h'))) {
     const { runCapture } = await import('../commands/capture.ts');
     await runCapture(null, args);
-    return true;
-  }
-
-  // v0.41.39 (#1700): same pattern for `enrich --help`. enrich is in
-  // CLI_ONLY_SELF_HELP so the generic stub stays out of the way; this
-  // pre-engine-bind branch exposes the HELP constant without a configured
-  // brain. runEnrich's --help path returns before touching the engine.
-  if (command === 'enrich' && (args.includes('--help') || args.includes('-h'))) {
-    const { runEnrich } = await import('../commands/enrich.ts');
-    await runEnrich(null as never, args);
     return true;
   }
 
@@ -2371,25 +2390,24 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   // LiveServeLockError — instead the sync runs INSIDE the serve over its IPC
   // socket (commands/sync-delegate.ts). Handled === delegated or politely
   // refused (exit verdict set inside); false falls through unchanged.
-  if (command === 'sync' && args[0] === 'trigger' && await (await import('../commands/sync-delegate.ts')).maybeTriggerThroughServe(loadConfig(), args.slice(1))) return null;
+  if (command === 'sync' && args[0] === 'trigger' && await (await import('../commands/sync-delegate.ts')).maybeTriggerThroughServe(tryLoadConfig(), args.slice(1))) return null;
   if (command === 'sync' && !syncOperator && args[0] !== 'trigger') {
-    const cfgSync = loadConfig();
+    const cfgSync = tryLoadConfig();
     if (await (await import('../commands/sync-persistence-delegate.ts')).maybeDelegateSyncToPersistence(cfgSync, args)) return null;
-    if (cfgSync?.engine === 'pglite' && cfgSync.database_path && !cfgSync.database_url) {
-      const { maybeDelegateSyncToServe } = await import('../commands/sync-delegate.ts');
-      if (await maybeDelegateSyncToServe(cfgSync.database_path, args)) return null;
-    }
+    const syncDir = (await import('../core/persistence/resident-owner.ts')).localBrainDir(cfgSync);
+    if (syncDir && await (await import('../commands/sync-delegate.ts')).maybeDelegateSyncToServe(syncDir, args)) return null;
   }
 
-  if (command === 'sources' && args[0] === 'refresh' && !hasHelpFlag(args) && await (await import('../commands/sources-refresh-delegate.ts')).maybeDelegateSourcesRefresh(loadConfig(), args.slice(1))) return null;
+  if (command === 'sources' && args[0] === 'refresh' && !hasHelpFlag(args) && await (await import('../commands/sources-refresh-delegate.ts')).maybeDelegateSourcesRefresh(tryLoadConfig(), args.slice(1))) return null;
   if (command === 'reindex-code') {
-    if (await (await import('../commands/reindex-code-delegate.ts')).maybeDelegateReindexCode(loadConfig(), args)) return null;
+    if (await (await import('../commands/reindex-code-delegate.ts')).maybeDelegateReindexCode(tryLoadConfig(), args)) return null;
   }
-  if (command === 'trust' && await (await import('../commands/trust.ts')).maybeDelegateTrust(loadConfig(), args)) return null;
-  if (command === 'extract' && args.includes('--stale') && !hasHelpFlag(args) && await (await import('../commands/extract-stale-delegate.ts')).maybeDelegateExtractStale(loadConfig(), args)) return null;
+  if (command === 'trust' && await (await import('../commands/trust.ts')).maybeDelegateTrust(tryLoadConfig(), args)) return null;
+  if (command === 'identity' && await (await import('../commands/identity.ts')).maybeDelegateOwnerCard(tryLoadConfig(), args)) return null;
+  if (command === 'extract' && args.includes('--stale') && !hasHelpFlag(args) && await (await import('../commands/extract-stale-delegate.ts')).maybeDelegateExtractStale(tryLoadConfig(), args)) return null;
 
   if (command === 'embed' && args.includes('--facts')) {
-    if (await (await import('../commands/embed-facts-delegate.ts')).maybeDelegateFactEmbed(loadConfig(), args)) return null;
+    if (await (await import('../commands/embed-facts-delegate.ts')).maybeDelegateFactEmbed(tryLoadConfig(), args)) return null;
   }
 
   // Serve-delegated sweep preflight (#677) — same shape as sync above: a live
@@ -2397,11 +2415,9 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   // to exit 1 with LiveServeLockError. The lock owner runs the sweep over its
   // IPC socket instead (commands/sweep-delegate.ts).
   if (command === 'sweep') {
-    const cfgSweep = loadConfig();
-    if (cfgSweep?.engine === 'pglite' && cfgSweep.database_path && !cfgSweep.database_url) {
-      const { maybeDelegateSweepToServe } = await import('../commands/sweep-delegate.ts');
-      if (await maybeDelegateSweepToServe(cfgSweep.database_path, args)) return null;
-    }
+    const cfgSweep = tryLoadConfig();
+    const sweepDir = (await import('../core/persistence/resident-owner.ts')).localBrainDir(cfgSweep);
+    if (sweepDir && await (await import('../commands/sweep-delegate.ts')).maybeDelegateSweepToServe(sweepDir, args)) return null;
   }
 
   // Thin-client `jobs` dispatch: `list` and `get` route over MCP (v0.32
@@ -2413,26 +2429,27 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   // host-queue-bound, so refuse with a pinpoint hint instead of building
   // the scratch store.
   if (command === 'jobs') {
-    const cfgJobs = loadConfig();
+    const cfgJobs = tryLoadConfig();
     if (isThinClient(cfgJobs)) {
+      if (getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), 'jobs');
       const jobsSub = args[0];
       if (jobsSub === 'list' || jobsSub === 'get' || jobsSub === 'wait') {
         const { runJobs } = await import('../commands/jobs.ts');
         await runJobs(null, args);
         return null;
       }
-      if (jobsSub === 'stats') {
-        // Gap-closure wave [OV6]: queue health routes via get_job_stats.
+      if (jobsSub === 'stats' || jobsSub === 'submit' || jobsSub === 'cancel' || jobsSub === 'retry') {
+        // Gap-closure wave [OV6] + GST-6066: queue health & single-job control route via MCP ops.
         const { routeThinClientCommand } = await import('../commands/thin-client-routing.ts');
         if (await routeThinClientCommand(cfgJobs!, 'jobs', args)) return null;
       }
       refuseThinClient('jobs', cfgJobs!.remote_mcp!.mcp_url);
     }
     if (args[0] === 'supervisor' && args[1] === 'status') {
-      const { DEFAULT_PID_FILE } = await import('../core/minions/supervisor.ts');
+      const { resolveExistingSupervisorPidFile } = await import('../core/minions/supervisor.ts');
       const { readSupervisorPid } = await import('../core/minions/supervisor-pid.ts');
       const pidFileIndex = args.indexOf('--pid-file');
-      const pidFile = pidFileIndex >= 0 ? args[pidFileIndex + 1] ?? DEFAULT_PID_FILE : DEFAULT_PID_FILE;
+      const pidFile = pidFileIndex >= 0 ? args[pidFileIndex + 1] ?? resolveExistingSupervisorPidFile() : resolveExistingSupervisorPidFile();
       if (readSupervisorPid(pidFile).running) {
         const { runJobs } = await import('../commands/jobs.ts');
         await runJobs(null, args);
@@ -2461,7 +2478,7 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   // detect isThinClient BEFORE connectEngine (docs/architecture/thin-client.md).
   // --save/--take stay server-gated; runThinkCli already warns.
   if (command === 'think') {
-    const cfgThink = loadConfig();
+    const cfgThink = tryLoadConfig();
     if (cfgThink && isThinClient(cfgThink)) {
       const { runThinkCli } = await import('../commands/think.ts');
       await runThinkCli(null as never, args);
@@ -2471,21 +2488,19 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
 
   // These handlers already call their MCP twin on a thin client and never touch
   // the engine there; run them engine-free instead of opening one (#5102).
-  if ((command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder') &&
-    isThinClient(loadConfig())) {
+  if ((command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile' || command === 'loops') &&
+    isThinClient(tryLoadConfig())) {
+    if (command === 'loops' && getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), command);
     await dispatchConnectedCommand(command, null as never, args);
     return null;
   }
 
-  // Every recall form but an in-process --query/--budget-tokens call has a
-  // thin-client path; that one reaches connectEngine, which refuses it.
-  if (command === 'recall' && isThinClient(loadConfig())) {
-    const { recallNeedsLocalEngine, runRecall } = await import('../commands/recall.ts');
-    if (!recallNeedsLocalEngine(args)) {
-      if (getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), command);
-      await runRecall(null as never, args);
-      return null;
-    }
+  // Every recall form (including --query / --budget-tokens) routes over MCP on a thin client.
+  if (command === 'recall' && isThinClient(tryLoadConfig())) {
+    const { runRecall } = await import('../commands/recall.ts');
+    if (getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), command);
+    await runRecall(null as never, args, { timeoutMs: getCliOptions().timeoutMs ?? undefined });
+    return null;
   }
   return { args, syncWatchdog };
 }
@@ -2497,6 +2512,13 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
  * @cliPipelineStage
  */
 async function connectCliOnlyEngine(command: string, args: string[]): Promise<BrainEngine | null> {
+  if (command === 'pages' && args[0] === 'move' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+    await (await import('./rust-next/move.ts')).runRustNextMove(loadConfig()!, args.slice(1)); return null;
+  } catch (e) { exitCliError(e, command); }
+  if ((command === 'serve' || command === 'embed') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+    if (command === 'serve') return await (await import('./rust-next/serve.ts')).runRustNextServe(loadConfig()!, args);
+    await (await import('./rust-next/embed.ts')).runRustNextEmbed(loadConfig()!, args); return null;
+  } catch (e) { exitCliError(e, command); }
   // All remaining CLI-only commands need a DB connection.
   // db-availability loop (4c): `serve` alone survives a dead POSTGRES here —
   // degraded mode keeps the MCP server present in the harness (the classified
@@ -2510,12 +2532,12 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
   // F4: a serve (stdio or --http) with no brain / a missing or repair-failed brain / unreadable config
   // answers in status-only mode instead of exiting; it re-probes through the throw-only connect.
   // Engine graduation (§6.4): a serve (re)launched while a run owns the host brain exits 75 with graduation_in_progress.
-  if (command === 'serve' && (dbMarkerBrainId() ?? 'host') === 'host') (await import('../core/persistence/graduation-serve-guard.ts')).exitIfGraduationRunning();
   const serveStatus = command === 'serve' ? await import('../commands/serve-status.ts') : null;
-  const serveStatusEligible = !!serveStatus?.statusModeEligible(args, (dbMarkerBrainId() ?? 'host') === 'host');
+  const serveIsHost = serveStatus ? await serveStatus.settleServeBrain(args, resolveBrainIdForDbMarker, getCliOptions().brain ?? null) : false;
+  if (serveIsHost) (await import('../core/persistence/graduation-serve-guard.ts')).exitIfGraduationRunning(); const serveStatusEligible = !!serveStatus?.statusModeEligible(args, serveIsHost);
   const preConnectReason = serveStatusEligible ? serveStatus!.preConnectStatusReason() : null;
   if (preConnectReason) {
-    await serveStatus!.runStatusModeServe(preConnectReason, null, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS));
+    await serveStatus!.runStatusModeServe(preConnectReason, null, args, how => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts<EngineConnectOptions>(how, command, args, getCliOptions().rawDryRun, tryLoadConfig()?.engine)));
     return null;
   }
   try {
@@ -2523,7 +2545,7 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
     // A one-shot `recall` only reads the brain (its --since-last-run cursor is a file); --watch polls for minutes.
     let oneShotRead = false;
     if (command === 'recall') oneShotRead = !args.includes('--watch');
-    engine = await connectEngine({ probeOnly: findCliCommand(command)?.startup === 'observational' || (command === 'jobs' && args[0] === 'supervisor' && args[1] === 'status'), oneShotRead });
+    engine = await connectEngine({ probeOnly: findCliCommand(command)?.startup === 'observational' || (command === 'jobs' && args[0] === 'supervisor' && args[1] === 'status'), oneShotRead, liveServeWaitMs: liveServeWaitMsForCliCommand(command, args, process.env) });
   } catch (serveConnectError) {
     if (command === 'wakeshift' && args[0] === 'emit') return await (await import('../commands/wakeshift.ts')).reportEmitConnectFailure(args.slice(1), serveConnectError, dbMarkerBrainId());
     if (command === 'jobs' && args[0] === 'child-readiness') {
@@ -2550,7 +2572,7 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
           const { loadMounts } = await import('../core/brain-registry.ts');
           return loadMounts().find((m) => m.id === id)?.engine ?? null;
         }
-        return loadConfig()?.engine ?? null;
+        return tryLoadConfig()?.engine ?? null;
       } catch {
         return null;
       }
@@ -2562,15 +2584,16 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
     }
     const connectStatusReason = serveStatusEligible ? serveStatus!.statusReasonForError(serveConnectError) : null;
     if (connectStatusReason) {
-      await serveStatus!.runStatusModeServe(connectStatusReason, serveConnectError, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS));
+      await serveStatus!.runStatusModeServe(connectStatusReason, serveConnectError, args, how => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts<EngineConnectOptions>(how, command, args, getCliOptions().rawDryRun, tryLoadConfig()?.engine)));
       return null;
     }
     if (command === 'serve' &&
       process.env.GBRAIN_SERVE_DEGRADED !== '0' &&
       process.env.GBRAIN_SERVE_DEGRADED !== 'false' &&
-      resolvedEngineKind === 'postgres') {
+      resolvedEngineKind === 'postgres' &&
+      !(await import('../core/foreign-database-guard.ts')).isForeignDatabaseError(serveConnectError)) {
       try {
-        const d = classifyDbAccessError(serveConnectError, { url: loadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
+        const d = classifyDbAccessError(serveConnectError, { url: tryLoadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
         console.error(`${formatDbMarker(d)}\n${d.message}\n${d.remediation} Run: gbrain db-repair`);
       } catch { /* marker is best-effort; degraded serve still starts */ }
       const { createDegradedEngine } = await import('../core/degraded-engine.ts');
@@ -2657,7 +2680,10 @@ async function dispatchReadOnlyCommand(engine: BrainEngine, command: string, arg
 // re-exported) so cli.ts's own connectEngine() call sites bind it locally.
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 export { buildGatewayConfig };
-import { connectEngineForServe, noBrainError, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
+import { isRustNext } from '../core/rust-next/kind.ts';
+import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
+import { isReadOnlyEngine } from '../core/read-only-state.ts';
+import { withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
 
 /**
  * Which brain this process's engine targets. Set by connectEngine after brain
@@ -2668,7 +2694,7 @@ import { connectEngineForServe, noBrainError, takeStartupConfigSnapshot, type En
 let activeBrainId: string = 'host';
 
 /** The command main() dispatched; connectEngine's thin-client refusal names it. */
-let dispatchedCommand = '';
+let dispatchedCommand = '', dispatchedArgs: string[] = [];
 
 /**
  * Connect to a mounted brain (brain axis, non-host). Routes through
@@ -2685,21 +2711,20 @@ let dispatchedCommand = '';
  * keys + model tiers) — embedding/expansion spend stays the caller's, and
  * a mount's DB-plane model config is never merged into the caller's gateway.
  */
-async function connectMountEngine(brainId: string): Promise<BrainEngine> {
-  const config = loadConfig();
+async function connectMountEngine(brainId: string, opts?: EngineConnectOptions): Promise<BrainEngine> {
+  const config = tryLoadConfig();
   if (config) {
     const { configureGateway } = await import('../core/ai/gateway.ts');
     configureGateway(buildGatewayConfig(config));
   }
-  const { loadRegistry } = await import('../core/brain-registry.ts');
-  const handle = await loadRegistry().getBrain(brainId);
+  const { loadRegistry } = await import('../core/brain-registry.ts'); const registry = loadRegistry(); const cap = (process.argv.includes('--no-retry-connect') || process.env.GBRAIN_NO_RETRY_CONNECT === '1') ? 0 : opts?.liveServeWaitMs;
+  const handle = await retryOnLiveServeLock((ms) => registry.getBrain(brainId, { ...(cap === undefined ? {} : { closingWaitCapMs: ms }), ...(opts?.readOnly ? { readOnly: true, ownedDisconnect: true } : {}), ...(opts?.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}), ...(opts?.allowAuditLog ? { allowAuditLog: true } : {}) }), cap ?? 0);
   activeBrainId = brainId;
   // Fixup (PR #4186): mark this specific engine as a mount engine so
   // makeContext's DB-plane fallback (see MOUNT_ENGINES above) never re-merges
   // a mount's config into the caller's context, regardless of what other
   // engine — host or another mount — this process may also be holding.
-  MOUNT_ENGINES.add(handle.engine);
-  SELECTED_CONFIG_BY_ENGINE.set(handle.engine, handle.config);
+  MOUNT_ENGINES.add(handle.engine); SELECTED_CONFIG_BY_ENGINE.set(handle.engine, overlayMountConfig(handle.config, config));
   return handle.engine;
 }
 
@@ -2710,9 +2735,9 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   // the source axis in makeContext. connectEngine is the single choke point
   // every local CLI command routes through (shared ops, CLI-only commands,
   // and the search-dashboard path), so routing lands here once.
-  const { resolveBrainId } = await import('../core/brain-resolver.ts');
-  const brainId = resolveBrainId(getCliOptions().brain);
-  if (brainId !== 'host') return exitOnRepairFailed(() => connectMountEngine(brainId));
+  const { resolveOpenedBrain } = await import('../core/brain-storage.ts');
+  const cliOpts = getCliOptions(), brainId = resolveOpenedBrain(cliOpts.brain); noteResolvedBrain(brainId);
+  if (brainId !== 'host') { const mountKind = (await import('../core/brain-registry.ts')).loadMounts().find((m) => m.id === brainId)?.engine; const mOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, mountKind); if (!mOpts?.oneShotRead && !mOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId, mOpts)); }
 
   const config = loadConfig();
   if (!config) {
@@ -2736,31 +2761,30 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   if (isThinClient(config) && !config.database_url) {
     refuseThinClient(dispatchedCommand, config.remote_mcp!.mcp_url);
   }
-  // The throw-only connect (src/core/engine-connect.ts) behind the CLI's exits.
-  return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, opts));
+  const effectiveOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, config.engine);
+  if (!effectiveOpts?.oneShotRead && !effectiveOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, effectiveOpts));
 }
 
 /** Startup after the probe-only connect: migrations, retired-marker cleanup, DB-plane config merge. Mounts: none. */
 async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOptions = {}): Promise<void> {
-  const config = SELECTED_CONFIG_BY_ENGINE.get(engine);
-  if (!config || MOUNT_ENGINES.has(engine)) return;
-
-  // v0.41.6.0 D4: race-tolerant CLI-side migration runner. Replaces the
-  // pre-v0.41.6.0 `try { hasPendingMigrations && initSchema() } catch warn`
-  // block that fired the alarming "Schema probe/migrate failed: deadlock
-  // detected" warning on EVERY sync when two CLIs raced on schema probe.
-  // The retry+poll loop quiets the warning when the race resolves
-  // itself (the common case); the revised wording fires only when
-  // migrations are genuinely stuck.
+  nameSpendRunEngine(engine); const config = SELECTED_CONFIG_BY_ENGINE.get(engine); if (!config || MOUNT_ENGINES.has(engine)) return;
+  // #12629: refuse bare DATABASE_URL pointing at a foreign app schema BEFORE readOnly return and notice-swallowing try/catch.
+  if (!opts.probeOnly || opts.readOnly || isReadOnlyEngine(engine)) await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(engine, { source: getDbUrlSource() });
+  if (opts.probeOnly || opts.readOnly || isReadOnlyEngine(engine)) { await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, config, MERGED_CONFIG_BY_ENGINE, { allowInvalidModels: dispatchedCommand === 'config' || dispatchedCommand === 'models' || dispatchedCommand === 'doctor' }); return; }
+  // v0.41.6.0 D4: race-tolerant CLI-side migration runner; retry+poll quiets
+  // concurrent deadlock races and warns only when migrations stay stuck.
+  let schemaUnclear = false;
   try {
     // migrate.ts loads every migration module; only a brain that is behind needs it.
-    const { hasPendingMigrations } = await import('../core/migrate-pending.ts');
+    const { hasPendingMigrations, schemaVersionSeen } = await import('../core/migrate-pending.ts');
+    const { LATEST_SCHEMA_VERSION } = await import('../core/schema-migrations/latest.generated.ts');
     const result = await hasPendingMigrations(engine)
       ? await withoutRequestConfigSnapshot(async () => (await import('../core/migrate.ts')).tryRunPendingMigrations(engine))
       : { status: 'not_needed' as const };
+    schemaUnclear = result.status === 'persistent' || result.status === 'error' || !(schemaVersionSeen(engine)! <= LATEST_SCHEMA_VERSION); // unset when `version` isn't a number
     if (result.status === 'persistent') {
       writeCliNotice(migrationsNotice('Schema migrations are pending: another process attempted them but they did not complete within the retry window (usually transient). If it persists, check `gbrain doctor` for stale advisory locks and `gbrain jobs supervisor status` for crashed migration workers.'));
-    } else if (result.status === 'error' && !(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(result.error)) {
+    } else if (result.status === 'error' && !(await import('../core/engine-capability-errors.ts')).isCapabilityMissing(result.error)) {
       // Non-deadlock error during initSchema. Surface the message and continue;
       // subsequent operations will resurface the real schema error in context.
       // A capability refusal (no migrations to run) is no notice: reads refuse typed.
@@ -2769,8 +2793,12 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
     // 'ok', 'not_needed', 'race_resolved' → silent (the common-case outcomes).
   } catch (err) {
     // Last-resort defense in case the helper itself throws unexpectedly.
-    if (!(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(err)) writeCliNotice(migrationsNotice(`Schema probe failed (unexpected): ${(err as Error).message}`));
+    schemaUnclear = true;
+    if (!(await import('../core/engine-capability-errors.ts')).isCapabilityMissing(err)) writeCliNotice(migrationsNotice(`Schema probe failed (unexpected): ${(err as Error).message}`));
   }
+
+  // #13352: with another application's tables in the way there is no brain here, and the command would write into them.
+  if (schemaUnclear) await (await import('../core/taken-table-names.ts')).refuseForeignTables(engine);
 
   const pendingUpgrade = await pendingUpgradeMigrationsNotice(engine, dispatchedCommand, VERSION);
   if (pendingUpgrade) writeCliNotice(pendingUpgrade);
@@ -2778,15 +2806,29 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
   // #5628: drop this host's markers of a retired managed epoch before any filesystem guard check. A one-shot read runs no guard check.
   if (!opts.oneShotRead) try { await (await import('../core/persistence/deactivation.ts')).cleanupRetiredManagedMarkers(engine); } catch { /* status reports pending markers */ }
 
-  await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, config, MERGED_CONFIG_BY_ENGINE);
+  await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, config, MERGED_CONFIG_BY_ENGINE, { allowInvalidModels: dispatchedCommand === 'config' || dispatchedCommand === 'models' || dispatchedCommand === 'doctor' });
+
+  // The owner's send rules in force now keep applying until the owner releases them (policy/saved-rules.ts).
+  if (!opts.oneShotRead) try { await (await import('../core/policy/saved-rules.ts')).holdSavedRules(engine); } catch (err) {
+    // A command that could change what a rule applies to stops here; serve checks again before each write, and policy and doctor are how the owner repairs it.
+    const message = `The saved send rules could not be copied while enforcement is on: ${(err as Error).message}.`;
+    if (!['serve', 'policy', 'doctor'].includes(dispatchedCommand)) throw opError('unavailable', message, 'Nothing ran. Try again; if it keeps failing, run gbrain doctor --json.');
+    process.stderr.write(`[policy] ${message}\n`);
+  }
+  // Before this process's first paid call: limits the user set in GBrain are copied to the program `spend.hook` runs, once per brain and machine.
+  try {
+    const moved = await (await import('../core/spend-hook/move-caps.ts')).moveUserCaps(engine, MERGED_CONFIG_BY_ENGINE.get(engine) ?? config, opts.oneShotRead);
+    if (moved) writeCliNotice({ code: 'spend_limits_moved', kind: 'safety', why: 'The spending limits set in GBrain, and the program that takes them over.', user_message: moved });
+    const ends = (await import('../core/spend-hook/removal.ts')).flagEndsNotice(process.argv.slice(2));
+    if (ends) writeCliNotice({ code: 'spend_limits_end', kind: 'safety', why: 'A dollar limit typed for this command, and when GBrain stops keeping it.', user_message: ends });
+  } catch { /* the settings couldn't be read: GBrain's own limits still hold, and the next command tries again */ }
 
   // The one-time behavior-change disclosure on the CLI channel (stderr). `serve`
   // delivers it per MCP channel; `doctor` reads it without marking it shown.
   if (dispatchedCommand !== 'serve' && dispatchedCommand !== 'doctor') {
     try {
-      const { takeLocalBehaviorNotice } = await import('../core/behavior-change-notice.ts');
-      const notice = await takeLocalBehaviorNotice(engine, 'cli', { cfg: MERGED_CONFIG_BY_ENGINE.get(engine) ?? config });
-      if (notice) writeCliNotice(notice);
+      const { emitCliStartupNotices } = await import('./retired-feature-warnings-delivery.ts');
+      await emitCliStartupNotices(engine, MERGED_CONFIG_BY_ENGINE.get(engine) ?? config, writeCliNotice);
     } catch { /* a disclosure never breaks a command */ }
   }
 }
@@ -2808,7 +2850,10 @@ const OP_HELP_EXAMPLES: Record<string, string[]> = {
   query: ['gbrain query "what changed at acme-example" --types meeting --since 2026-01-01 --until 2026-03-31', 'gbrain query "open deals" --where stage=seed,series-a --json --timings'],
   list_pages: ['gbrain list --type deal --slug-prefix deals/ --where stage=seed --updated-after 2026-01-01 --sort updated_asc'],
   // #6255: the receipt command's routing flags and states.
-  get_write_request: ['gbrain write-request --brain host -- <request_id> [--json]  # queued/running: pending, read again after retry_after_ms; committed/conflict/failed/cancelled: final'],
+  get_write_request: ['gbrain write-request --brain host [--json] -- <request_id>  # queued/running: pending, read again after retry_after_ms; committed/conflict/failed/cancelled: final'],
+  edit_page: ['gbrain edit people/alice-example --expected-revision <rev> --edits-file ./edits.json --json  # or --edits / --section / --section-file / -',
+    'gbrain edit projects/example --section \'{"heading":"Status","mode":"append","content":"- Tests are green"}\'  # adds text; no revision needed'],
+  capabilities: ['gbrain capabilities --ops query,edit_page,open_loops --json'],
   traverse_graph: [
     'gbrain graph people/alice-example --depth 2',
     'gbrain graph people/alice-example --source business --direction both',
@@ -2837,6 +2882,7 @@ export function printOpHelp(op: OperationMeta, invokedName?: string) {
       const prefix = isPos ? `  <${key}>` : `  --${key.replace(/_/g, '-')}`;
       console.log(`${prefix.padEnd(28)} ${def.description || ''}${req}`);
     }
+    if (op.name === 'edit_page') console.log("  --edits-file               Read edits JSON array from file or '-' for stdin.\n  --section-file             Read section JSON object from file or '-' for stdin.");
   }
   const examples = OP_HELP_EXAMPLES[op.name];
   if (examples) console.log(`\nExamples:\n${examples.map((line) => `  ${line}`).join('\n')}`);
@@ -2859,7 +2905,9 @@ export function printOpHelp(op: OperationMeta, invokedName?: string) {
 export function runCli(): void {
   main().then(
     () => {
-      if (shouldForceExitAfterMain()) flushThenExit(currentExitCode());
+      if (!shouldForceExitAfterMain()) return;
+      recordCliExitOnce(currentExitCode());
+      flushThenExit(currentExitCode());
     },
     exitOnFatalCliError,
   );
@@ -2874,9 +2922,10 @@ export function runCli(): void {
 export function exitOnFatalCliError(e: any): void {
   let exitCode = 1;
   try {
-    exitCode = writeFatalCliError(e, { dbUrl: loadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
+    exitCode = writeFatalCliError(e, { dbUrl: tryLoadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
   } catch {
     console.error(e?.message || e);
   }
+  recordCliExitOnce(exitCode, e);
   flushThenExit(exitCode);
 }

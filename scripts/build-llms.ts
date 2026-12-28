@@ -9,8 +9,10 @@
  *   - llms-full.txt  — concatenated full content of non-optional entries.
  *
  * Deterministic: no timestamps, sorted within categories by config order.
- * Warns (does not fail) if llms-full.txt exceeds FULL_SIZE_BUDGET. CI catches
- * drift via test/build-llms.test.ts.
+ * Warns (does not fail) if llms-full.txt exceeds FULL_SIZE_BUDGET.
+ *
+ * `--check` writes nothing and exits 1 when a committed file is stale; verify
+ * shows that without stopping (scripts/lib/check-shown.ts).
  *
  * Fork override: set LLMS_REPO_BASE to regenerate with a different URL base.
  */
@@ -27,11 +29,33 @@ import {
   type DocEntry,
   type DocSection,
 } from "./llms-config";
+import { shownLine } from "./lib/check-shown.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function urlFor(entry: DocEntry): string {
   return `${PROJECT.rawBaseUrl}/${entry.path}`;
+}
+
+export const INTERNAL_ARTIFACT_PREFIXES = [
+  "internal/",
+  "docs/eval/",
+  "docs/designs/",
+  "docs/research/",
+  "docs/test-audit/",
+  "docs/fix-wave-notes/",
+  "docs/plans/",
+  "docs/superpowers/",
+  "docs/incidents/",
+  "docs/issues/",
+  "docs/proposals/",
+  "docs/v0.38-smoke-test-report.md",
+] as const;
+
+export function isInternalArtifactPath(path: string): boolean {
+  return INTERNAL_ARTIFACT_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(prefix),
+  );
 }
 
 function isDirectoryPath(path: string): boolean {
@@ -91,6 +115,7 @@ function renderLlmsFullTxt(): { content: string; sizes: Array<{ path: string; by
     for (const entry of section.entries) {
       if (entry.includeInFull === false) continue;
       if (isDirectoryPath(entry.path)) continue;
+      if (isInternalArtifactPath(entry.path)) continue;
 
       const absPath = join(repoRoot, entry.path);
       if (!existsSync(absPath)) {
@@ -122,6 +147,11 @@ function renderLlmsFullTxt(): { content: string; sizes: Array<{ path: string; by
 function validateConfig(): void {
   for (const section of SECTIONS) {
     for (const entry of section.entries) {
+      if (isInternalArtifactPath(entry.path)) {
+        throw new Error(
+          `llms-config must not include internal artifact path: ${entry.path}`,
+        );
+      }
       const absPath = join(repoRoot, entry.path);
       if (!existsSync(absPath)) {
         throw new Error(
@@ -154,11 +184,44 @@ export function buildLlmsFiles(): {
   return { llmsTxt, llmsFullTxt, sizes };
 }
 
+/** Internal pages linked from or inlined in the two public files, one line each. */
+export function internalContent(llmsTxt: string, llmsFullTxt: string): string[] {
+  const headings = llmsFullTxt.split(/[\n\r\u2028\u2029]/).flatMap((line) => {
+    const mark = /^ {0,3}#{1,6}[ \t]+/.exec(line);
+    return mark ? [line.slice(mark[0].length)] : [];
+  });
+  return INTERNAL_ARTIFACT_PREFIXES.flatMap((prefix) => [
+    ...(llmsTxt.split(prefix).slice(0, -1).some((before, i) => !/[\w.-]$/.test(i ? prefix + before : before)) ? [`llms.txt links an internal page (${prefix})`] : []),
+    ...(headings.some((heading) => heading.startsWith(prefix)) ? [`llms-full.txt inlines an internal page (${prefix})`] : []),
+  ]);
+}
+
 function main(): void {
   const { llmsTxt, llmsFullTxt, sizes } = buildLlmsFiles();
 
   const llmsPath = join(repoRoot, "llms.txt");
   const llmsFullPath = join(repoRoot, "llms-full.txt");
+
+  if (process.argv.includes("--check")) {
+    const committed = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+    const committedTxt = committed(llmsPath);
+    const committedFull = committed(llmsFullPath);
+    const internal = internalContent(committedTxt, committedFull);
+    if (internal.length > 0) {
+      for (const line of internal) console.error(`FAIL: ${line}`);
+      console.error("Why:  these files are public; internal pages are never published through them.");
+      console.error("Fix:  bun run build:llms, then commit both files.");
+      process.exit(1);
+    }
+    if (committedTxt === llmsTxt && committedFull === llmsFullTxt) {
+      console.log("llms.txt + llms-full.txt: up to date");
+      return;
+    }
+    console.error("FAIL: llms.txt or llms-full.txt is stale or missing.");
+    console.error("Fix:  bun run build:llms, then commit both files.");
+    console.error(shownLine("bun run build:llms"));
+    process.exit(1);
+  }
 
   writeFileSync(llmsPath, llmsTxt);
   writeFileSync(llmsFullPath, llmsFullTxt);

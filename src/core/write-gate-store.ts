@@ -3,6 +3,11 @@
  * the holding table for quarantined facts and takes (`write_gate_holds`),
  * DDL in `write-gate-schema.ts`.
  *
+ * A hold remembers its page's permanent id (`page_id`), so renaming the page
+ * cannot lift it; a hold recorded before any page took its slug stays unbound
+ * and matches by slug until a page is created there (engine-sql/hold-binding.ts
+ * binds it). The readers and sweeps share `write-gate-binding.ts`.
+ *
  * Writers record inside their publication transaction (pass the `tx`), so a
  * rolled-back write leaves no orphan receipt. Only flag and quarantine
  * verdicts are recorded; `allow` and `reject` write nothing here. Owner
@@ -32,14 +37,44 @@ const RECORDED: ReadonlySet<string> = new Set(['flag', 'quarantine']);
 const recorded = (a: WriteGateAssessment): a is WriteGateAssessment & { contentHash: string } => RECORDED.has(a.verdict) && a.contentHash !== null;
 
 function reasonList(a: WriteGateAssessment): string[] {
-  return a.hits.map(h => `${h.field}:${h.pattern}`);
+  return [...new Set(a.hits.map(h => `${h.field}:${h.pattern}`))];
 }
 
 const RECEIPT_COLUMNS = 'target_table, target_id, source_id, content_hash, tier, detector_version, verdict, reason_families, reasons, detector_error, request_id';
-const RECEIPT_UPSERT = `ON CONFLICT (target_table, target_id, content_hash, detector_version) DO UPDATE
+const RECEIPT_UPSERT_BASE = `ON CONFLICT (target_table, target_id, content_hash, detector_version) DO UPDATE
   SET last_seen_at = now(), verdict = EXCLUDED.verdict, tier = EXCLUDED.tier, reason_families = EXCLUDED.reason_families,
-      reasons = EXCLUDED.reasons, detector_error = EXCLUDED.detector_error, request_id = COALESCE(EXCLUDED.request_id, write_gate_receipts.request_id)
+      reasons = EXCLUDED.reasons, detector_error = EXCLUDED.detector_error, request_id = COALESCE(EXCLUDED.request_id, write_gate_receipts.request_id)`;
+const RECEIPT_UPSERT_LEGACY = `${RECEIPT_UPSERT_BASE}
   RETURNING id::text AS id`;
+const RECEIPT_UPSERT = `${RECEIPT_UPSERT_BASE},
+      acknowledged_at = CASE WHEN write_gate_receipts.verdict IS DISTINCT FROM EXCLUDED.verdict
+        OR write_gate_receipts.reason_families IS DISTINCT FROM EXCLUDED.reason_families
+        OR write_gate_receipts.tier IS DISTINCT FROM EXCLUDED.tier
+        OR write_gate_receipts.detector_error IS DISTINCT FROM EXCLUDED.detector_error THEN NULL ELSE write_gate_receipts.acknowledged_at END,
+      acknowledged_by = CASE WHEN write_gate_receipts.verdict IS DISTINCT FROM EXCLUDED.verdict
+        OR write_gate_receipts.reason_families IS DISTINCT FROM EXCLUDED.reason_families
+        OR write_gate_receipts.tier IS DISTINCT FROM EXCLUDED.tier
+        OR write_gate_receipts.detector_error IS DISTINCT FROM EXCLUDED.detector_error THEN NULL ELSE write_gate_receipts.acknowledged_by END,
+      acknowledged_revision = CASE WHEN write_gate_receipts.verdict IS DISTINCT FROM EXCLUDED.verdict
+        OR write_gate_receipts.reason_families IS DISTINCT FROM EXCLUDED.reason_families
+        OR write_gate_receipts.tier IS DISTINCT FROM EXCLUDED.tier
+        OR write_gate_receipts.detector_error IS DISTINCT FROM EXCLUDED.detector_error THEN NULL ELSE write_gate_receipts.acknowledged_revision END
+  RETURNING id::text AS id`;
+
+/** Probe whether write_gate_receipts carries the v356 acknowledgment columns along the active search_path. */
+export async function hasReceiptAckColumns(engine: Exec): Promise<boolean> {
+  const rows = await engine.executeRaw<{ n: number }>(
+    `SELECT count(*)::int AS n FROM pg_catalog.pg_attribute
+      WHERE attrelid = pg_catalog.to_regclass('write_gate_receipts')
+        AND attname IN ('acknowledged_at', 'acknowledged_by', 'acknowledged_revision')
+        AND NOT attisdropped`,
+  );
+  return Number(rows[0]?.n ?? 0) === 3;
+}
+
+async function receiptUpsertSql(tx: Exec): Promise<string> {
+  return (await hasReceiptAckColumns(tx)) ? RECEIPT_UPSERT : RECEIPT_UPSERT_LEGACY;
+}
 
 function receiptParams(a: WriteGateAssessment, requestId: string | null | undefined): unknown[] {
   return [a.contentHash, a.tier, a.detectorVersion, a.verdict, a.families, reasonList(a), a.detectorError, requestId ?? null];
@@ -50,9 +85,10 @@ export async function recordWriteGateReceipt(tx: Exec, input: {
   targetTable: WriteGateTargetTable; targetId: string | number; sourceId?: string | null; assessment: WriteGateAssessment; requestId?: string | null;
 }): Promise<number | null> {
   if (!recorded(input.assessment)) return null;
+  const upsert = await receiptUpsertSql(tx);
   const rows = await tx.executeRaw<{ id: string }>(
     `INSERT INTO write_gate_receipts (${RECEIPT_COLUMNS})
-     VALUES ($9, $10, $11, $1, $2, $3, $4, $5::text[], $6::text[], $7, $8) ${RECEIPT_UPSERT}`,
+     VALUES ($9, $10, $11, $1, $2, $3, $4, $5::text[], $6::text[], $7, $8) ${upsert}`,
     [...receiptParams(input.assessment, input.requestId), input.targetTable, String(input.targetId), input.sourceId ?? null]);
   return rows[0] ? Number(rows[0].id) : null;
 }
@@ -62,11 +98,12 @@ export async function recordPageGateReceipt(tx: Exec, input: {
   slug: string; sourceId: string; assessment: WriteGateAssessment; requestId?: string | null;
 }): Promise<number | null> {
   if (!recorded(input.assessment)) return null;
+  const upsert = await receiptUpsertSql(tx);
   const rows = await tx.executeRaw<{ id: string }>(
     `INSERT INTO write_gate_receipts (${RECEIPT_COLUMNS})
      SELECT 'pages', p.id::text, p.source_id, $1, $2, $3, $4, $5::text[], $6::text[], $7, $8
        FROM pages p WHERE p.source_id = $9 AND p.slug = $10 AND p.deleted_at IS NULL
-     ${RECEIPT_UPSERT}`,
+     ${upsert}`,
     [...receiptParams(input.assessment, input.requestId), input.sourceId, input.slug]);
   return rows[0] ? Number(rows[0].id) : null;
 }
@@ -92,6 +129,13 @@ export interface WriteGateHoldInput {
   sourceId: string;
   /** The page the row would have landed on ('' when not page-bound). */
   slug?: string | null;
+  /**
+   * The permanent id of that page, when the producer already read it before gating. The hold is bound to this page
+   * whatever it is called by the time the hold is written; when the page no longer exists, or the producer holds no
+   * page, the page at (sourceId, slug) is looked up inside the same INSERT, and with no page there the hold stays
+   * unbound and matches by slug until a page is created.
+   */
+  pageId?: number | null;
   /** The row exactly as the writer would have inserted it. */
   payload: Record<string, unknown>;
   /** Gated text fields of the row, for the dedupe fingerprint. */
@@ -101,26 +145,43 @@ export interface WriteGateHoldInput {
   requestId?: string | null;
 }
 
+const HOLD_COLUMNS = 'kind, source_id, slug, fingerprint, detector_version, tier, reason_families, reasons, detector_error, payload, write_origin, request_id, page_id';
+// $1..$12 are the hold's own values; every variant selects them with the page id (or NULL) as the last column.
+const HOLD_VALUES = '$1::text, $2::text, $3::text, $4::text, $5::integer, $6::text, $7::text[], $8::text[], $9::boolean, $10::text::jsonb, $11::text::jsonb, $12::text';
+const HOLD_REOPEN = `DO UPDATE
+       SET status = 'held', decided_at = NULL, decided_by = NULL, last_seen_at = now(), seen_count = write_gate_holds.seen_count + 1,
+           slug = EXCLUDED.slug, tier = EXCLUDED.tier, reason_families = EXCLUDED.reason_families, reasons = EXCLUDED.reasons, payload = EXCLUDED.payload,
+           write_origin = EXCLUDED.write_origin, request_id = COALESCE(EXCLUDED.request_id, write_gate_holds.request_id)
+     RETURNING id::text AS id`;
+// A reopened hold takes the slug with the payload (the payload names the page by the slug it was gated under, and a release rebases that name
+// to the bound page's current one only while the two agree). The two dedupe keys are disjoint (write-gate-schema.ts): each statement names the index of the kind of hold it writes.
+const BOUND_KEY = 'ON CONFLICT (source_id, page_id, fingerprint, detector_version) WHERE page_id IS NOT NULL';
+const UNBOUND_KEY = 'ON CONFLICT (source_id, slug, fingerprint, detector_version) WHERE page_id IS NULL AND page_candidates IS NULL';
+
 /**
  * Hold a quarantined fact or take instead of inserting it, plus its receipt.
- * The same content arriving again (same source, slug, fingerprint and
- * detector version) re-opens the existing hold rather than adding a row.
+ * The same content arriving again for the same page (bound hold) or the same
+ * slug (unbound hold), with the same fingerprint and detector version,
+ * re-opens the existing hold rather than adding a row. The page is the id the
+ * producer passed, else the page at (source, slug) found inside the INSERT, so
+ * no page lock is taken.
  */
 export async function recordWriteGateHold(tx: Exec, input: WriteGateHoldInput): Promise<{ holdId: number; receiptId: number | null }> {
   const a = input.assessment;
-  const rows = await tx.executeRaw<{ id: string }>(
-    `INSERT INTO write_gate_holds (kind, source_id, slug, fingerprint, detector_version, tier, reason_families, reasons, detector_error, payload, write_origin, request_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7::text[], $8::text[], $9, $10::text::jsonb, $11::text::jsonb, $12)
-     ON CONFLICT (source_id, slug, fingerprint, detector_version) DO UPDATE
-       SET status = 'held', decided_at = NULL, decided_by = NULL, last_seen_at = now(), seen_count = write_gate_holds.seen_count + 1,
-           tier = EXCLUDED.tier, reason_families = EXCLUDED.reason_families, reasons = EXCLUDED.reasons, payload = EXCLUDED.payload,
-           write_origin = EXCLUDED.write_origin, request_id = COALESCE(EXCLUDED.request_id, write_gate_holds.request_id)
-     RETURNING id::text AS id`,
-    [input.kind, input.sourceId, input.slug ?? '', holdFingerprint(input.kind, input.texts), a.detectorVersion, a.tier, a.families, reasonList(a),
-      a.detectorError, JSON.stringify(input.payload), input.origin ? JSON.stringify(input.origin) : null, input.requestId ?? null]);
-  const holdId = Number(rows[0]!.id);
   const fingerprint = holdFingerprint(input.kind, input.texts);
-  noteBelief({ kind: 'held', holdKind: input.kind, fingerprint, holdId, slug: input.slug ?? '', tier: a.tier, valueHash: fingerprint });
+  const slug = input.slug ?? '';
+  const values = [input.kind, input.sourceId, slug, fingerprint, a.detectorVersion, a.tier, a.families, reasonList(a),
+    a.detectorError, JSON.stringify(input.payload), input.origin ? JSON.stringify(input.origin) : null, input.requestId ?? null];
+  const bound = (page: string, extra: unknown[]) => tx.executeRaw<{ id: string }>(
+    `INSERT INTO write_gate_holds (${HOLD_COLUMNS}) SELECT ${HOLD_VALUES}, p.id FROM pages p WHERE ${page} ${BOUND_KEY} ${HOLD_REOPEN}`, [...values, ...extra]);
+  let rows: Array<{ id: string }> = [];
+  if (input.pageId != null) rows = await bound('p.id = $13::bigint AND p.source_id = $2', [input.pageId]);
+  if (!rows.length && slug !== '') rows = await bound('p.source_id = $2 AND p.slug = $3', []);
+  if (!rows.length) {
+    rows = await tx.executeRaw<{ id: string }>(`INSERT INTO write_gate_holds (${HOLD_COLUMNS}) VALUES (${HOLD_VALUES}, NULL) ${UNBOUND_KEY} ${HOLD_REOPEN}`, values);
+  }
+  const holdId = Number(rows[0]!.id);
+  noteBelief({ kind: 'held', holdKind: input.kind, fingerprint, holdId, slug, tier: a.tier, valueHash: fingerprint });
   const receiptId = await recordWriteGateReceipt(tx, { targetTable: 'write_gate_holds', targetId: holdId, sourceId: input.sourceId, assessment: { ...a, verdict: 'quarantine' }, requestId: input.requestId });
   return { holdId, receiptId };
 }
@@ -131,6 +192,10 @@ export interface WriteGateHold {
   kind: WriteGateHoldKind;
   source_id: string;
   slug: string;
+  /** The page's permanent id; null for a hold no page was tied to (it matches by slug, or by `page_candidates`). */
+  page_id: number | null;
+  /** Pages an upgrade could not choose between; the hold is held for each. Null for every hold a writer recorded. */
+  page_candidates: number[] | null;
   tier: string;
   detector_version: number;
   detector_error: boolean;
@@ -148,11 +213,12 @@ export interface WriteGateHold {
 }
 
 const ISO = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
-const HOLD_SELECT = `SELECT id::text AS id, kind, source_id, slug, tier, detector_version, detector_error, reason_families, reasons, payload, write_origin,
+const HOLD_SELECT = `SELECT id::text AS id, kind, source_id, slug, page_id::text AS page_id, page_candidates::text[] AS page_candidates, tier, detector_version, detector_error, reason_families, reasons, payload, write_origin,
   request_id, status, seen_count, ${ISO('created_at')} AS created_at, ${ISO('last_seen_at')} AS last_seen_at, ${ISO('decided_at')} AS decided_at, decided_by
   FROM write_gate_holds`;
 
-type HoldRow = Omit<WriteGateHold, 'id' | 'ref' | 'payload' | 'write_origin'> & { id: string; payload: unknown; write_origin: unknown };
+type HoldRow = Omit<WriteGateHold, 'id' | 'ref' | 'payload' | 'write_origin' | 'page_id' | 'page_candidates'> & { id: string; payload: unknown; write_origin: unknown;
+  page_id: string | null; page_candidates: string[] | null };
 
 function jsonObject(value: unknown): Record<string, unknown> | null {
   const parsed = typeof value === 'string' ? JSON.parse(value) as unknown : value;
@@ -162,7 +228,7 @@ function jsonObject(value: unknown): Record<string, unknown> | null {
 function toHold(row: HoldRow): WriteGateHold {
   const id = Number(row.id);
   return {
-    ...row, id, ref: `h${id}`, detector_version: Number(row.detector_version), seen_count: Number(row.seen_count),
+    ...row, id, ref: `h${id}`, page_id: row.page_id === null ? null : Number(row.page_id), page_candidates: row.page_candidates?.map(Number) ?? null, detector_version: Number(row.detector_version), seen_count: Number(row.seen_count),
     payload: jsonObject(row.payload) ?? {}, write_origin: jsonObject(row.write_origin) as WriteGateOrigin | null,
   };
 }
@@ -227,14 +293,51 @@ export function dropWriteGateHold(tx: Exec, id: number, decidedBy: string): Prom
   return decideHold(tx, id, 'dropped', decidedBy);
 }
 
-/** Delete receipts not seen for `olderThanDays` (default 365). Holds keep their receipts while held. */
-export async function pruneWriteGateReceipts(engine: Exec, olderThanDays = WRITE_GATE_RECEIPT_RETENTION_DAYS): Promise<number> {
-  const rows = await engine.executeRaw<{ id: string }>(
-    `DELETE FROM write_gate_receipts r
-      WHERE r.last_seen_at < now() - make_interval(days => $1)
-        AND NOT (r.target_table = 'write_gate_holds' AND EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.id::text = r.target_id AND h.status = 'held'))
-      RETURNING r.id::text AS id`, [olderThanDays]);
-  return rows.length;
+/**
+ * Delete receipts not seen for `olderThanDays` (default 365).
+ * Never deletes receipts still needed for:
+ *  - pending holds (`write_gate_holds.status = 'held'`),
+ *  - live low-tier pages, facts, takes, or timeline entries (which need their
+ *    receipt for active review items, proactive suppression under `suppress`,
+ *    and revision-bound acknowledgment verification).
+ */
+const RECEIPT_PRUNE_EVIDENCE = ['write_gate_receipts', 'write_gate_holds', 'pages', 'facts', 'takes', 'timeline_entries'] as const;
+
+export async function pruneWriteGateReceipts(
+  engine: Exec & Partial<Pick<BrainEngine, 'transaction'>>,
+  olderThanDays = WRITE_GATE_RECEIPT_RETENTION_DAYS,
+): Promise<number> {
+  // Mirror write-gate-recheck.ts: never prune when row-level security could hide surviving low-tier rows or holds.
+  const hidden = await engine.executeRaw<{ rel: string }>(
+    `SELECT t.rel FROM unnest($1::text[]) WITH ORDINALITY AS t(rel, n)
+      WHERE pg_catalog.to_regclass(t.rel) IS NOT NULL AND pg_catalog.row_security_active(pg_catalog.to_regclass(t.rel))
+      ORDER BY t.n`,
+    [[...RECEIPT_PRUNE_EVIDENCE]],
+  );
+  if (hidden.length > 0) return 0;
+  const lowTiers = "'agent_written','unknown','external_untrusted'";
+  const targetBigint = "CASE WHEN r.target_id ~ '^[0-9]{1,18}$' THEN r.target_id::bigint END";
+  const deleteSql = `WITH deleted AS (
+       DELETE FROM write_gate_receipts r
+        WHERE r.last_seen_at < now() - make_interval(days => $1)
+          AND NOT (r.target_table = 'write_gate_holds' AND EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.id = ${targetBigint} AND h.status = 'held'))
+          AND NOT (r.target_table = 'pages' AND EXISTS (SELECT 1 FROM pages p WHERE p.id = ${targetBigint} AND p.trust_tier IN (${lowTiers})))
+          AND NOT (r.target_table = 'facts' AND EXISTS (SELECT 1 FROM facts f WHERE f.id = ${targetBigint} AND f.trust_tier IN (${lowTiers})))
+          AND NOT (r.target_table = 'takes' AND EXISTS (SELECT 1 FROM takes t WHERE t.id = ${targetBigint} AND t.trust_tier IN (${lowTiers})))
+          AND NOT (r.target_table = 'timeline_entries' AND EXISTS (SELECT 1 FROM timeline_entries te JOIN pages p ON p.id = te.page_id WHERE te.id = ${targetBigint} AND te.trust_tier IN (${lowTiers})))
+        RETURNING 1
+     ) SELECT count(*)::int AS n FROM deleted`;
+  const runDelete = async (exec: Exec): Promise<number> => {
+    const [row] = await exec.executeRaw<{ n: number }>(deleteSql, [olderThanDays]);
+    return Number(row?.n ?? 0);
+  };
+  if (typeof engine.transaction === 'function') {
+    return engine.transaction(async tx => {
+      await tx.executeRaw('SET LOCAL row_security = off');
+      return runDelete(tx);
+    });
+  }
+  return runDelete(engine);
 }
 
 /**
@@ -255,6 +358,8 @@ export interface GatedRowDecision {
 export interface GatedRowContext {
   sourceId: string;
   slug?: string | null;
+  /** The permanent id of the page, when the caller already read it (see WriteGateHoldInput.pageId). */
+  pageId?: number | null;
   /** The row exactly as the writer would insert it (kept in the hold). */
   payload: Record<string, unknown>;
   input: WriteGateInput;
@@ -267,7 +372,7 @@ function decide(kind: WriteGateHoldKind, assessment: WriteGateAssessment, texts:
   if (assessment.verdict !== 'quarantine') return { assessment, action: 'insert', hold: null, requestId };
   return {
     assessment, action: 'hold', requestId,
-    hold: { kind, sourceId: ctx.sourceId, slug: ctx.slug ?? '', payload: ctx.payload, texts, assessment, origin: ctx.input.origin ?? null, requestId: ctx.input.requestId ?? null },
+    hold: { kind, sourceId: ctx.sourceId, slug: ctx.slug ?? '', pageId: ctx.pageId ?? null, payload: ctx.payload, texts, assessment, origin: ctx.input.origin ?? null, requestId: ctx.input.requestId ?? null },
   };
 }
 

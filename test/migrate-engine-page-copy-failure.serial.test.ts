@@ -57,6 +57,7 @@ describe('copyPageToTarget — undefined-column normalization (#3194)', () => {
       // raw UPDATE right after putPage.
       executeRaw: async () => [],
       setPageAliases: async () => {}, // #6286: frontmatter aliases travel with the page
+      queuePageProjectionJob: async () => {}, // the copied page's projection is queued through the typed member
     } as unknown as BrainEngine;
     const source = {
       getChunksWithEmbeddings: async () => [],
@@ -104,6 +105,7 @@ describe('copyPageToTarget — undefined-column normalization (#3194)', () => {
       // raw UPDATE right after putPage.
       executeRaw: async () => [],
       setPageAliases: async () => {}, // #6286: frontmatter aliases travel with the page
+      queuePageProjectionJob: async () => {}, // the copied page's projection is queued through the typed member
     } as unknown as BrainEngine;
     const source = {
       getChunksWithEmbeddings: async () => [],
@@ -282,11 +284,13 @@ describe('runMigrateEngine — per-page failures are surfaced, not swallowed (#3
       await runMigrateEngine(source, ['--to', 'pglite', '--path', targetDbPath]);
       expect(currentExitCode()).toBe(1);
 
-      // The target actually has the row (putPage succeeded) even though
-      // the whole page-copy was counted as failed.
+      // #13003: each page is copied in one transaction, so the row putPage
+      // wrote is rolled back and no half-copied page stays on the target.
+      // A page that did land without being recorded is covered in
+      // migrate-engine-takes-recopy-13003.serial.test.ts.
       verifyEngine = new PGLiteEngine();
       await verifyEngine.connect({ database_path: targetDbPath });
-      expect(await verifyEngine.getPage('only-page')).not.toBeNull();
+      expect(await verifyEngine.getPage('only-page')).toBeNull();
       await verifyEngine.disconnect();
       verifyEngine = null;
 

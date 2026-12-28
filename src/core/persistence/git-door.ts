@@ -48,7 +48,7 @@ import type { Notice } from '../agent-output.ts';
 import { literalPathspecs } from '../git-env.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { commitMessage, commitMessageArgs, fileDigests, git, gitBytes, gitFailure, gitStepTimeoutMs, ignoredTargetError, reclaimAbandonedIndexLock, stripspace, withSession, type GitSession } from './effect-git.ts';
-import { adoptedBy, type GitCommitNote } from './effect-model.ts';
+import { adoptedBy, type GitCommitNote, type GitHeadPin } from './effect-model.ts';
 import { persistenceHome } from './identity.ts';
 import { ignoreCandidates } from './ignore-rules.ts';
 import { hashFile } from './large-file.ts';
@@ -99,6 +99,8 @@ export interface DoorFile {
   /** The planned state: the sha256 of the bytes the publication wrote at `path`, or null for a removal. */
   planned: string | null;
   note?: GitCommitNote;
+  /** GST-5715: pre-publication HEAD baseline pin verified under the writer lock on every attempt. */
+  expectedHeadPin?: GitHeadPin;
 }
 
 /**
@@ -129,11 +131,12 @@ export async function commitThroughDoor(root: string, files: DoorFile[], writerL
 }
 
 interface TreeEntry { mode: string; oid: Buffer }
-interface Target { rel: string; name: string; dir: string; planned: string | null; note?: GitCommitNote; mode?: string; oid?: string; head?: string }
+interface Target { rel: string; name: string; dir: string; planned: string | null; note?: GitCommitNote; expectedHeadPin?: GitHeadPin; mode?: string; oid?: string; head?: string }
 /** The index entries of the targets (`<mode> <oid>`, or `unmerged`) and the index file's identity when they were read. */
 interface IndexSnapshot { signature: string; entries: Map<string, string> }
 
 const TREE_MODE = '40000';
+const CANONICAL_FILE_MODES = new Set(['100644', '100755']);
 const latin1 = (text: string) => Buffer.from(text, 'utf8').toString('latin1');
 
 interface Found { start: number; end: number; mode: string; oid: Buffer }
@@ -166,11 +169,20 @@ function lookupTree(raw: Buffer, oidBytes: number, names: string[]): Map<string,
 
 /**
  * A raw tree with `edits` applied (an entry set, or removed by null) and every other entry's bytes kept, in Git's
- * entry order: a new name is inserted where it sorts (a directory sorts as if its name ended in '/').
+ * entry order: a new name is inserted where it sorts (a directory sorts as if its name ended in '/'). The one
+ * exception is a legacy regular-file mode such as group-writable 100664 (#8321), which `hash-object -t tree` refuses:
+ * a kept entry with one is written as 100755 when its owner-execute bit is set, else 100644, the modes Git's own index
+ * and porcelain commit record for the same file.
  */
 function rewriteTree(dir: Dir, oidBytes: number): Buffer {
   const ops: { start: number; end: number; bytes: Buffer }[] = [];
   const inserts: { key: Buffer; bytes: Buffer }[] = [];
+  eachEntry(dir.raw, oidBytes, (start, space, nul) => {
+    const mode = dir.raw.toString('latin1', start, space);
+    if (/^100[0-7]{3}$/.test(mode) && !CANONICAL_FILE_MODES.has(mode) && !dir.edits.has(dir.raw.toString('latin1', space + 1, nul))) {
+      ops.push({ start, end: space, bytes: Buffer.from(parseInt(mode, 8) & 0o100 ? '100755' : '100644', 'latin1') });
+    }
+  });
   for (const [name, entry] of dir.edits) {
     const before = dir.found.get(name);
     const bytes = entry ? Buffer.concat([Buffer.from(`${entry.mode} ${name}\0`, 'latin1'), entry.oid]) : Buffer.alloc(0);
@@ -213,8 +225,9 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
     const rel = relative(root, nativeFileTarget(root, file.path, 'git_target_unsafe')).split(sep).join('/');
     const full = `${prefix}${rel}`;
     const slash = full.lastIndexOf('/');
-    const target = targets.get(rel) ?? { rel, dir: slash < 0 ? '' : full.slice(0, slash), name: latin1(full.slice(slash + 1)), planned: file.planned };
+    const target = targets.get(rel) ?? { rel, dir: slash < 0 ? '' : full.slice(0, slash), name: latin1(full.slice(slash + 1)), planned: file.planned, expectedHeadPin: file.expectedHeadPin };
     target.note ??= file.note;
+    target.expectedHeadPin ??= file.expectedHeadPin;
     targets.set(rel, target);
   }
   const start = await git(session, ['rev-parse', '-q', '--verify', `${branch}^{commit}`]);
@@ -247,9 +260,12 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
       const head = resolved.stdout.trim();
       if (head !== start.stdout.trim()) {
         const [before, now] = [await committed(start.stdout.trim()), await committed(head)];
+        fileModeTrusted ??= (await git(session, ['config', '--type=bool', '--default=true', 'core.fileMode'])).stdout.trim() !== 'false';
         const moved = [...targets.values()].filter(target => {
           const key = `${prefix}${target.rel}`, entry = now.get(key);
-          return entry !== before.get(key) && (target.oid ? !entry?.endsWith(` ${target.oid}`) : entry !== undefined);
+          if (entry === before.get(key)) return false;
+          if (!target.oid) return entry !== undefined;
+          return fileModeTrusted ? entry !== `${target.mode} blob ${target.oid}` : !(entry === `100644 blob ${target.oid}` || entry === `100755 blob ${target.oid}`);
         }).map(target => target.rel);
         if (moved.length) throw targetChanged(root, moved, 'changed in a commit that landed while this write was being committed');
       }
@@ -287,10 +303,25 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
 
       const changed: Target[] = [];
       const fresh: Target[] = [];
+      const pinMismatched: string[] = [];
       for (const target of targets.values()) {
         const dir = dirs.get(target.dir)!;
         const before = dir.found.get(target.name);
         const indexMode = before && /^100[0-7]{3}$/.test(before.mode) ? (parseInt(before.mode, 8) & 0o100 ? '100755' : '100644') : before?.mode;
+        const beforeOid = before && before.mode !== TREE_MODE ? before.oid.toString('hex') : null;
+        if (target.expectedHeadPin) {
+          // GST-5715: verify HEAD baseline pin on EVERY attempt (attempt 0 + ref-CAS retry), never mistaking a tree entry for absent.
+          const alreadyLanded = target.oid
+            ? Boolean(before && before.mode !== TREE_MODE && indexMode === target.mode && beforeOid === target.oid)
+            : !before;
+          if (!alreadyLanded) {
+            const pin = target.expectedHeadPin;
+            const matchesPin = pin.mode === 'absent'
+              ? !before
+              : Boolean(before && before.mode !== TREE_MODE && indexMode === pin.mode && beforeOid === pin.head_blob_before);
+            if (!matchesPin) pinMismatched.push(target.rel);
+          }
+        }
         target.head = before && before.mode !== TREE_MODE ? `${indexMode} ${before.oid.toString('hex')}` : undefined;
         if (target.oid) {
           if (!before || before.mode === TREE_MODE) fresh.push(target);
@@ -306,6 +337,7 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
         }
         changed.push(target);
       }
+      if (pinMismatched.length) throw targetChanged(root, pinMismatched, 'HEAD changed away from the prepared baseline blob before this write could commit');
       if (fresh.length) await refuseIgnored(session, root, fresh);
       const indexed = await readIndex(session, index, [...targets.values()]);
       const staged = [...targets.values()].filter(target => indexed.entries.get(target.rel) !== target.head);
@@ -476,7 +508,37 @@ async function replacedEntries(session: GitSession, commit: string, targets: Tar
  * reclaimed under the caller's writer lock before the refresh gives up.
  */
 async function syncIndex(session: GitSession, root: string, prefix: string, index: string, targets: Target[], commit: string, seen: IndexSnapshot): Promise<void> {
-  let failure = '', restaged: Target[] = [], held = false, fd: number | null = null;
+  let restaged: Target[] = [];
+  const failure = await rewriteIndex(session, index, async (copy, lock) => {
+    if (indexSignature(index) !== seen.signature) {
+      const now = await readIndex({ ...session, indexFile: copy }, copy, targets);
+      restaged = targets.filter(target => now.entries.get(target.rel) !== seen.entries.get(target.rel));
+    }
+    const synced = targets.filter(target => !restaged.includes(target));
+    const kept = synced.filter(target => target.oid), removed = synced.filter(target => !target.oid);
+    if (!synced.length) return false;
+    const updated = await git({ ...session, indexFile: copy }, ['update-index', '--add', '--force-write-index', ...kept.flatMap(target => ['--cacheinfo', `${target.mode},${target.oid},${prefix}${target.rel}`]),
+      ...(removed.length ? ['--force-remove', '--', ...removed.map(target => target.rel)] : [])]);
+    if (updated.code !== 0) throw new Error(updated.stderr.trim().slice(0, 300) || `exit ${updated.code}`);
+    await doorSeams.indexLockHeld?.(lock);
+    return true;
+  });
+  if (!failure && !restaged.length) return;
+  const error = failure
+    ? opError('git_unavailable', `The strict source's commit ${commit.slice(0, 12)} landed, but the index of ${root} was not updated for ${targets.map(target => target.rel).join(', ')}.`,
+      `git update-index failed (${failure}). Git holds the write; until the index is refreshed, git status lists those paths as staged reversions and a commit made from that index would undo them. Run git reset -q -- <those paths> in that checkout on the brain host.`)
+    : opError('git_unavailable', `The strict source's commit ${commit.slice(0, 12)} landed, but the index of ${root} was left as it was for ${restaged.map(target => target.rel).join(', ')}: a change was staged there during the write.`,
+      'Git holds the write, and the staged change was not overwritten; git diff --cached -- <path> in that checkout shows it against the new commit. Commit it, or unstage it with git restore --staged -- <path> (the file stays on disk).');
+  landedFailures.add(error);
+  throw error;
+}
+
+/**
+ * Runs `edit` on a copy of the index while holding Git's own index lock, and puts the copy in place of the index when it
+ * returns true and the copy was written anew. '' when that went through or nothing was to change; otherwise why the index is as it was.
+ */
+export async function rewriteIndex(session: GitSession, index: string, edit: (copy: string, lock: string) => Promise<boolean>): Promise<string> {
+  let held = false, fd: number | null = null;
   const lock = `${index}.lock`, copy = `${index}.gbrain-${process.pid}-${randomBytes(6).toString('hex')}`;
   const take = () => {
     try { return openSync(lock, 'wx'); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null; throw error; }
@@ -486,48 +548,26 @@ async function syncIndex(session: GitSession, root: string, prefix: string, inde
     const reclaimed = fd === null ? reclaimAbandonedIndexLock(session, lock) : true;
     if (fd === null && reclaimed === true) fd = take();
     held = fd !== null;
-    if (!held) failure = `Unable to create '${lock}': File exists; another git process holds the index lock${reclaimed === true ? '' : ` (not reclaimed: ${reclaimed})`}`;
-    if (held) {
-      sweepIndexCopies(index);
-      const moved = indexSignature(index) !== seen.signature;
-      // Git never rewrites an index in place (it writes <file>.lock and renames it), so a hard link is a safe copy.
-      if (existsSync(index)) try { linkSync(index, copy); } catch { copyFileSync(index, copy); }
-      if (moved) {
-        const now = await readIndex({ ...session, indexFile: copy }, copy, targets);
-        restaged = targets.filter(target => now.entries.get(target.rel) !== seen.entries.get(target.rel));
-      }
-      const synced = targets.filter(target => !restaged.includes(target));
-      const kept = synced.filter(target => target.oid), removed = synced.filter(target => !target.oid);
-      if (synced.length) {
-        const updated = await git({ ...session, indexFile: copy }, ['update-index', '--add', '--force-write-index', ...kept.flatMap(target => ['--cacheinfo', `${target.mode},${target.oid},${prefix}${target.rel}`]),
-          ...(removed.length ? ['--force-remove', '--', ...removed.map(target => target.rel)] : [])]);
-        if (updated.code !== 0) failure = updated.stderr.trim().slice(0, 300) || `exit ${updated.code}`;
-        else {
-          await doorSeams.indexLockHeld?.(lock);
-          const open = fd!;
-          fd = null;
-          indexCommitIo.close(open);
-          await renameIndex(copy, lock);
-          await renameIndex(lock, index);
-          held = false;
-        }
-      }
-    }
-  } catch (error) { failure = error instanceof Error ? error.message : String(error); }
+    if (!held) return `Unable to create '${lock}': File exists; another git process holds the index lock${reclaimed === true ? '' : ` (not reclaimed: ${reclaimed})`}`;
+    sweepIndexCopies(index);
+    // Git never rewrites an index in place (it writes <file>.lock and renames it), so a hard link is a safe copy.
+    let linked = false;
+    if (existsSync(index)) try { linkSync(index, copy); linked = true; } catch { copyFileSync(index, copy); }
+    if (!await edit(copy, lock) || linked && statSync(copy).ino === statSync(index).ino) return '';
+    const open = fd!;
+    fd = null;
+    indexCommitIo.close(open);
+    await renameIndex(copy, lock);
+    await renameIndex(lock, index);
+    held = false;
+    return '';
+  } catch (error) { return error instanceof Error ? error.message : String(error); }
   finally {
     if (fd !== null) try { closeSync(fd); } catch { /* the descriptor is released whether or not close reports an error */ }
     rmSync(copy, { force: true });
     rmSync(`${copy}.lock`, { force: true });
     if (held) rmSync(lock, { force: true });
   }
-  if (!failure && !restaged.length) return;
-  const error = failure
-    ? opError('git_unavailable', `The strict source's commit ${commit.slice(0, 12)} landed, but the index of ${root} was not updated for ${targets.map(target => target.rel).join(', ')}.`,
-      `git update-index failed (${failure}). Git holds the write; until the index is refreshed, git status lists those paths as staged reversions and a commit made from that index would undo them. Run git reset -q -- <those paths> in that checkout on the brain host.`)
-    : opError('git_unavailable', `The strict source's commit ${commit.slice(0, 12)} landed, but the index of ${root} was left as it was for ${restaged.map(target => target.rel).join(', ')}: a change was staged there during the write.`,
-      'Git holds the write, and the staged change was not overwritten; git diff --cached -- <path> in that checkout shows it against the new commit. Commit it, or unstage it with git restore --staged -- <path> (the file stays on disk).');
-  landedFailures.add(error);
-  throw error;
 }
 
 const RENAME_RETRY_MS = [1, 10, 20, 40, 100];

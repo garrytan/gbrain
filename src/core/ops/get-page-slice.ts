@@ -10,7 +10,8 @@
  *                          of the page's headings.
  *   grep: "<term>"         the paragraphs (blank-line-separated blocks) holding
  *   context: N             a line that contains the term (plain substring,
- *                          case-insensitive, never a regex), each with N
+ *                          case-insensitive, never a regex; an inner a|b also
+ *                          matches each side, see grepAlternatives), each with N
  *                          paragraphs either side (default 1, at most 5);
  *                          windows that overlap or touch merge into one block.
  *                          Capped at GREP_MAX_MATCHES matching paragraphs and
@@ -24,16 +25,25 @@
  * is scanned line by line, so a segmented page is never held whole: memory is
  * the returned text plus one segment and at most context paragraphs.
  */
+import { stepCodeFence } from '../fence-scan.ts';
+import { TIMELINE_LINE_RE } from '../timeline-citations.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { opError } from './contract.ts';
 import { invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
 import { resultByteCap } from '../egress-budget.ts';
-import { FENCE, HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
+import { HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
+import {
+  SECTION_HEADINGS_LISTED,
+  scanMarkdownSectionsStream,
+  type MarkdownSectionSpan,
+} from '../markdown-sections.ts';
+
+export { SECTION_HEADINGS_LISTED };
 
 export const GET_PAGE_SLICE_PARAMS: Record<string, ParamDef> = {
-  section: { type: 'string', description: 'Only the section under this heading (case-insensitive, first match), with its heading_path.', fullSurfaceOnly: true },
-  grep: { type: 'string', description: 'Only the paragraphs containing this text (case-insensitive substring, not a regex), with line numbers and total_matches.', fullSurfaceOnly: true },
-  context: { type: 'number', appliesWith: 'grep', description: 'Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5).', fullSurfaceOnly: true },
+  section: { type: 'string', description: 'Heading section (first match), with heading_path and edit_target.' },
+  grep: { type: 'string', description: 'Only the paragraphs containing this text (case-insensitive substring, not a regex; an inner "a|b" also matches either side), with line numbers and total_matches.', fullSurfaceOnly: true },
+  context: { type: 'number', appliesWith: 'grep', description: 'Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, max 5).', fullSurfaceOnly: true },
 };
 
 export const DEFAULT_GREP_CONTEXT = 1;
@@ -42,14 +52,11 @@ export const MAX_GREP_CONTEXT = 5;
 export const GREP_MAX_MATCHES = 50;
 /** Characters of page text one section or grep returns (fewer when the connection's egress cap is smaller). */
 export const SLICE_MAX_CHARS = 100_000;
-/** Headings a section miss lists. */
-export const SECTION_HEADINGS_LISTED = 20;
 const MAX_QUERY_CHARS = 500;
 /** A line longer than this is scanned in pieces that share its line number. */
 const LINE_PIECE_BYTES = 1024 * 1024;
 /** Room a sliced response keeps for its metadata inside the egress cap. */
 const RESERVE_BYTES = 64 * 1024;
-const TIMELINE_LINE = '<!-- timeline -->';
 const NL = 0x0a;
 
 export type SliceRequest = { kind: 'section'; heading: string } | { kind: 'grep'; term: string; context: number };
@@ -142,8 +149,6 @@ async function* documentLines(stream: AsyncIterable<Buffer>): AsyncGenerator<Lin
   if (carryBytes > 0) yield { text: take(Buffer.alloc(0)), line, continued };
 }
 
-const fold = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
-
 /** Characters this caller may receive in one slice. */
 export async function sliceCharBudget(ctx: OperationContext): Promise<number> {
   const cap = await resultByteCap({ remote: ctx.remote, transport: ctx.transport, engine: ctx.engine, config: ctx.config });
@@ -153,53 +158,45 @@ export async function sliceCharBudget(ctx: OperationContext): Promise<number> {
 
 interface SliceTarget { slug: string; source_id: string }
 
-/** The response fields of a section read, or the invalid_params miss naming the page's headings. */
-export async function readSection(page: SliceTarget, stream: AsyncIterable<Buffer>, heading: string, budget: number,
-  wrap: (text: string) => string): Promise<Record<string, unknown>> {
-  const want = fold(heading.replace(/^\s*#{1,6}(?=\s)/, ''));
-  const stack: Array<{ level: number; text: string }> = [];
-  const listed: string[] = [];
-  let headings = 0;
-  let fence = false;
-  let hit: { level: number; text: string; path: string[]; line_start: number } | null = null;
+export interface SectionReadResult {
+  fields: Record<string, unknown>;
+  hit: MarkdownSectionSpan;
+  matchCount: number;
+}
+
+/** Section read over the shared streaming byte-range scanner, returning both response fields and exact read-view span. */
+export async function readSectionWithSpan(
+  page: SliceTarget,
+  stream: AsyncIterable<Buffer>,
+  heading: string,
+  budget: number,
+  wrap: (text: string) => string,
+  opts?: { stopAfterFirstMatch?: boolean },
+): Promise<SectionReadResult> {
   const kept: string[] = [];
   let chars = 0, lastKept = 0, lastText = 0, omitted = 0, firstOmitted = 0;
-  for await (const l of documentLines(stream)) {
-    let h: RegExpExecArray | null = null;
-    if (!l.continued) {
-      if (FENCE.test(l.text)) fence = !fence;
-      else if (!fence) h = HEADING.exec(l.text);
-      if (!fence && l.text.trim() === TIMELINE_LINE) {
-        if (hit) break;
-        stack.length = 0;
-        continue;
+  const scan = await scanMarkdownSectionsStream(stream, {
+    targetHeading: heading,
+    stopAfterFirstMatch: opts?.stopAfterFirstMatch === true,
+    timelinePolicy: 'continue-if-unmatched',
+    onFirstMatchLine: (lineText, line, continued) => {
+      if (!lineText.trim()) return;
+      lastText = line;
+      const piece = (continued || !kept.length ? '' : '\n'.repeat(line - lastKept)) + lineText;
+      if (omitted || chars + piece.length > budget) {
+        if (!omitted) firstOmitted = line;
+        omitted += piece.length;
+        return;
       }
-    }
-    if (h) {
-      const level = h[1]!.length;
-      const text = h[2]!;
-      if (hit && level <= hit.level) break;
-      while (stack.length && stack[stack.length - 1]!.level >= level) stack.pop();
-      if (!hit) {
-        headings++;
-        if (listed.length < SECTION_HEADINGS_LISTED) listed.push(clip(text, HEADING_MAX_CHARS));
-        if (fold(text) === want) hit = { level, text, path: [...stack.map(s => s.text), text], line_start: l.line };
-      }
-      stack.push({ level, text });
-    }
-    if (!hit || !l.text.trim()) continue;
-    lastText = l.line;
-    const piece = (l.continued || !kept.length ? '' : '\n'.repeat(l.line - lastKept)) + l.text;
-    if (omitted || chars + piece.length > budget) {
-      if (!omitted) firstOmitted = l.line;
-      omitted += piece.length;
-      continue;
-    }
-    kept.push(piece);
-    chars += piece.length;
-    lastKept = l.line;
-  }
+      kept.push(piece);
+      chars += piece.length;
+      lastKept = line;
+    },
+  });
+  const hit = scan.matches[0];
   if (!hit) {
+    const headings = scan.totalHeadings;
+    const listed = scan.listedHeadings;
     const more = headings > listed.length ? ` (first ${listed.length} of ${headings})` : '';
     throw opError('invalid_params',
       `get_page: page ${page.slug} has no heading ${JSON.stringify(clip(heading, HEADING_MAX_CHARS))}. ${headings ? `Headings${more}: ${listed.map(t => JSON.stringify(t)).join(', ')}.` : 'It has no headings.'}`,
@@ -209,23 +206,45 @@ export async function readSection(page: SliceTarget, stream: AsyncIterable<Buffe
           { argv: ['gbrain', 'get', '--source', page.source_id, '--body', 'outline', '--', page.slug], mcp: { tool: 'get_page', arguments: { slug: page.slug, source_id: page.source_id, body: 'outline' } } }) });
   }
   const text = wrap(kept.join(''));
-  const lineEnd = Math.max(lastText, hit.line_start);
-  return {
+  const lineEnd = Math.max(lastText, hit.lineStart);
+  const fields: Record<string, unknown> = {
     body: 'section',
-    section: { heading: hit.text, level: hit.level, heading_path: hit.path, line_start: hit.line_start, line_end: lineEnd, text },
+    section: { heading: hit.heading, level: hit.level, heading_path: hit.headingPath, line_start: hit.lineStart, line_end: lineEnd, text },
     chars: text.length,
     truncated: omitted > 0,
+    ...(scan.matches.length > 1 ? { duplicate_headings_count: scan.matches.length } : {}),
     ...(omitted ? { omitted_chars: omitted, next: { tool: 'get_page', arguments: { slug: page.slug, source_id: page.source_id, body: 'window', lines: { from: firstOmitted, count: lineEnd - firstOmitted + 1 } } } } : {}),
   };
+  return { fields, hit, matchCount: scan.matches.length };
 }
 
-interface Paragraph { line_start: number; line_end: number; text: string; match: boolean }
+/** The response fields of a section read, or the invalid_params miss naming the page's headings. */
+export async function readSection(page: SliceTarget, stream: AsyncIterable<Buffer>, heading: string, budget: number,
+  wrap: (text: string) => string): Promise<Record<string, unknown>> {
+  return (await readSectionWithSpan(page, stream, heading, budget, wrap)).fields;
+}
+
+interface Paragraph { line_start: number; line_end: number; text: string; match: boolean; clipped?: boolean }
 interface Block { line_start: number; line_end: number; match_starts: number[]; parts: string[] }
+
+/**
+ * The alternatives an inner pipe in a grep term names, lowercased, or none. Agents write grep -E style alternation
+ * ("uptime|SLA"), and a literal-only search for that string finds nothing and reads as "not on this page", so a term
+ * with a pipe between non-space text also matches each side (regex escapes such as `\$` dropped). The literal term
+ * always matches too, so a page that really holds "a|b" still matches. A spaced pipe (`a | b`, a table row) or a
+ * leading or trailing pipe names no alternatives.
+ */
+export function grepAlternatives(term: string): string[] {
+  if (!/\S\|\S/.test(term) || /^\s*\||\|\s*$|\s\||\|\s/.test(term)) return [];
+  const parts = [...new Set(term.split('|').map(p => p.replace(/\\(.)/g, '$1').trim().toLowerCase()).filter(Boolean))];
+  return parts.length > 1 ? parts : [];
+}
 
 /** The response fields of a grep read: merged blocks of matching paragraphs and their context, capped, with total_matches. */
 export async function readGrep(stream: AsyncIterable<Buffer>, term: string, context: number, budget: number,
   wrap: (text: string) => string): Promise<Record<string, unknown>> {
-  const needle = term.toLowerCase();
+  const alternatives = grepAlternatives(term);
+  const needles = [term.toLowerCase(), ...alternatives];
   const blocks: Block[] = [];
   let current: Block | null = null;
   let afterLeft = 0;
@@ -243,6 +262,8 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
       const room = budget - chars - sep.length;
       if (room <= 0) return false;
       piece = sep + head(p.text, room);
+    } else if (p.clipped) {
+      full = clipped = true;
     }
     b.parts.push(piece);
     chars += piece.length;
@@ -283,17 +304,24 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
   };
   let para: Paragraph | null = null;
   let paraIsRow = false;
-  let inFence = false;
+  let openFence: string | null = null;
+  const overlap = needles.reduce((max, n) => Math.max(max, n.length), 0) - 1;
+  let previousTail = '';
   for await (const l of documentLines(stream)) {
-    if (!l.continued && /^\s*(```|~~~)/.test(l.text)) inFence = !inFence;
+    if (!l.continued) {
+      previousTail = '';
+      openFence = stepCodeFence(l.text, openFence).open;
+    }
     if (!l.continued && !l.text.trim()) {
       if (para) close(para);
       para = null;
       continue;
     }
     // A table has no blank lines, so each row is its own record instead of one paragraph (#9104).
-    const row = !l.continued && !inFence && l.text.trimStart().startsWith('|');
-    if (para && !l.continued && (row || paraIsRow)) {
+    const row = !l.continued && openFence === null && l.text.trimStart().startsWith('|');
+    // Neither does a timeline: each dated entry is its own record, with the indented detail lines under it (#14736).
+    const entry = !l.continued && openFence === null && TIMELINE_LINE_RE.test(l.text);
+    if (para && !l.continued && (row || entry || paraIsRow)) {
       close(para);
       para = null;
     }
@@ -302,16 +330,26 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
       paraIsRow = row;
     }
     const sep = para.text && !l.continued ? '\n' : '';
-    if (para.text.length <= budget) para.text += sep + head(l.text, budget + 1 - para.text.length);
+    if (para.text.length <= budget) {
+      const slice = head(l.text, budget + 1 - para.text.length);
+      if (slice.length < l.text.length) para.clipped = true;
+      para.text += sep + slice;
+    } else {
+      para.clipped = true;
+    }
     para.line_end = l.line;
-    if (!para.match && l.text.toLowerCase().includes(needle)) para.match = true;
+    if (!para.match) {
+      const low = previousTail + l.text.toLowerCase();
+      previousTail = overlap > 0 ? low.slice(-overlap) : '';
+      if (needles.some(n => low.includes(n))) para.match = true;
+    }
   }
   if (para) close(para);
   const out = blocks.filter(b => b.match_starts.length)
     .map(b => ({ line_start: b.line_start, line_end: b.line_end, match_starts: b.match_starts, text: wrap(b.parts.join('')) }));
   return {
     body: 'grep',
-    grep: { term, context, total_matches: total, returned_matches: returned, omitted_matches: total - returned, blocks: out },
+    grep: { term, ...(alternatives.length ? { alternatives } : {}), context, total_matches: total, returned_matches: returned, omitted_matches: total - returned, blocks: out },
     chars: out.reduce((n, b) => n + b.text.length, 0),
     truncated: total > returned || clipped,
   };

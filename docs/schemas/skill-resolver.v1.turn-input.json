@@ -30,9 +30,11 @@
         "hermes",
         "qm",
         "pi",
-        "cursor"
+        "cursor",
+        "gemini",
+        "muse"
       ],
-      "description": "Picks the load line, and whether suggestion lines carry the SKILL.md path (codex, openclaw, pi, cursor)."
+      "description": "Picks the load line, and whether suggestion lines carry the SKILL.md path (codex, openclaw, pi, cursor, gemini, muse)."
     },
     "top_k": {
       "type": "integer",
@@ -67,9 +69,10 @@
         "triggers",
         "routing",
         "description",
+        "vector",
         "body"
       ],
-      "description": "The weakest match_strength to suggest (strongest first: named, name, triggers, routing, description, body). Weaker matches are dropped before the cut to top_k, so stronger ones still fill the block: it filters candidates and never empties the block. Omit it to keep every match."
+      "description": "The weakest match_strength to suggest (strongest first: named, picked, name, triggers, routing, description, vector, body). Weaker matches are dropped before the cut to top_k, so stronger ones still fill the block: it filters candidates and never empties the block. Omit it to keep every match."
     },
     "top_gate": {
       "type": "number",
@@ -81,6 +84,26 @@
       "type": "boolean",
       "default": false,
       "description": "The session was compacted: start its dedupe and budget again."
+    },
+    "scheduled_resume": {
+      "type": "boolean",
+      "description": "True when a schedule, not the user, continues the session."
+    },
+    "task_lifecycle": {
+      "enum": [
+        "pause",
+        "cancel",
+        "retry"
+      ]
+    },
+    "active_task_ttl_ms": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "How long the session's task stays current; 30 minutes unless set."
+    },
+    "actor_id": {
+      "type": "string",
+      "maxLength": 256
     }
   }
 }

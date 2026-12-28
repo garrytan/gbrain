@@ -24,6 +24,13 @@ on:
         type: boolean
         default: false
         required: false
+      # The macOS cells (docs/ci-event-parity.md#macos-runners) run nightly, not on a dispatch; this runs them on one.
+      # full-ci sets it for a pull request labelled macos-validation.
+      macos:
+        description: Run the macOS cells (native-locks darwin, security-regressions macos-26) on this run
+        type: boolean
+        default: false
+        required: false
       # Diagnostic modes (docs/TESTING.md#stress-gate, docs/TESTING.md#race-hunt):
       # either one runs only its lane, never the full suite, and its result never
       # opens, updates or closes an issue.
@@ -71,8 +78,11 @@ jobs:
   # Trunk Dynamic CI filter (docs/ci-event-parity.md#trunk-dynamic-ci). It asks Trunk
   # which of the gated cheap-tier jobs below this pull-request push needs and writes
   # one output per gated job key; each gated job runs unless its output is exactly
-  # 'false'. It fails open: a missing token, a Trunk outage or a job with no verdict
-  # runs the job.
+  # 'false'. It waits on changes and omits native-locks from job-keys whenever
+  # changes.outputs.native-scope is 'smoke' (when changes already skips native-locks
+  # on the pull request), so Trunk is not asked about native-locks when changes skips
+  # it (the other three gated keys stay unchanged).
+  # It fails open: a missing token, a Trunk outage or a job with no verdict runs the job.
   # Event parity (docs/ci-event-parity.md#trunk-dynamic-ci): pull_request only. On a
   # push, merge-queue entry, schedule or dispatch (the full-ci run) this job is
   # skipped, every output is empty, and every gated job runs as before.
@@ -80,6 +90,7 @@ jobs:
   # Mode setting on Trunk's Dynamic CI settings page, not this file.
   # scripts/check-dynamic-ci.ts guards the wiring.
   dynamic-ci:
+    needs: [changes]
     if: github.event_name == 'pull_request'
     runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 5
@@ -89,17 +100,16 @@ jobs:
     outputs:
       security-regressions: ${{ steps.dynamic-ci.outputs.security-regressions }}
       native-locks: ${{ steps.dynamic-ci.outputs.native-locks }}
-      persistence-validation: ${{ steps.dynamic-ci.outputs.persistence-validation }}
       stress-changed-tests: ${{ steps.dynamic-ci.outputs.stress-changed-tests }}
       enumeration-census-tests: ${{ steps.dynamic-ci.outputs.enumeration-census-tests }}
     steps:
       - id: dynamic-ci
-        uses: trunk-io/dynamic-ci@5bcddbf3615c2b032c21eed1b514c91164bda4a8  # v1 (v0.1.7)
+        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef  # v1 (v0.1.13)
         continue-on-error: true
         timeout-minutes: 3
         with:
           token: ${{ secrets.TRUNK_API_TOKEN }}
-          job-keys: security-regressions,native-locks,persistence-validation,stress-changed-tests,enumeration-census-tests
+          job-keys: ${{ needs.changes.outputs.native-scope == 'smoke' && 'security-regressions,stress-changed-tests,enumeration-census-tests' || 'security-regressions,native-locks,stress-changed-tests,enumeration-census-tests' }}
           enable-annotation: 'true'
 
   # Planning gate for the native platform matrix. Pull requests that touch
@@ -123,6 +133,11 @@ jobs:
       census: ${{ steps.census.outputs.census }}
       reuse: ${{ steps.reuse.outputs.reuse }}
       reuse-source-run-id: ${{ steps.reuse.outputs.source_run_id }}
+      unit: ${{ steps.unit.outputs.unit }}
+      # Named exception (docs/ci-event-parity.md#macos-runners): the macOS cells (native-locks' darwin-arm64 and darwin-x64,
+      # security-regressions' macos-26) wait on GitHub's five shared macOS runners, so only the nightly Test schedule
+      # always runs them. A dispatch asks the macos-scope job below; pull requests, pushes and the merge queue never do.
+      macos: ${{ github.event_name == 'schedule' && 'run' || 'skip' }}
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -136,6 +151,8 @@ jobs:
             scripts/select-e2e.ts
             scripts/ci-reuse.ts
             scripts/lib/gh-issue.ts
+            scripts/ci-unit-suite-gate.ts
+            .gstack/ship-policy.json
           sparse-checkout-cone-mode: false
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
@@ -149,6 +166,8 @@ jobs:
             scripts/select-e2e.ts
             scripts/ci-reuse.ts
             scripts/lib/gh-issue.ts
+            scripts/ci-unit-suite-gate.ts
+            .gstack/ship-policy.json
           sparse-checkout-cone-mode: false
       - if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -246,15 +265,226 @@ jobs:
           set -euo pipefail
           census=run
           if [[ "$CHANGED_FILES" =~ ^[0-9]{1,4}$ ]] && [ "$CHANGED_FILES" -lt 3000 ] \
-            && files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename') \
+            && files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
             && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$CHANGED_FILES" ] \
-            && [ "$(printf '%s\n' "$files" | bun scripts/select-e2e.ts --classify-only --changed-files -)" = DOC_ONLY ]; then
+            && [ "$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bun scripts/select-e2e.ts --classify-only --changed-files -)" = DOC_ONLY ]; then
             census=skip
           fi
           echo "enumeration and census tests: $census"
           echo "census=$census" >> "$GITHUB_OUTPUT"
+      # The unit-suite-gate scope (docs/ci-event-parity.md#unit-suite-gate): skip when the pull request changes only
+      # changelog entries or only release stamps, so its unit-suite-gate passes without a full run; anything else, or a
+      # file list that cannot be read in full, is run.
+      - id: unit
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+        run: |
+          set -euo pipefail
+          unit=run
+          if [[ "$CHANGED_FILES" =~ ^[0-9]{1,4}$ ]] && [ "$CHANGED_FILES" -lt 3000 ] \
+            && gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | {filename, status, patch, previous_filename}' > "$RUNNER_TEMP/pr-files.ndjson"; then
+            unit=$(bun scripts/ci-unit-suite-gate.ts scope --files "$RUNNER_TEMP/pr-files.ndjson" --changed "$CHANGED_FILES" --policy .gstack/ship-policy.json) || unit=run
+          fi
+          echo "unit=$unit" >> "$GITHUB_OUTPUT"
+      # Restore rolling unit and serial shard weights once and freeze them into
+      # a workflow artifact so every matrix shard and rerun sees the exact same
+      # partition (cold cache falls back deterministically in scripts/sharding.ts).
+      - name: Restore unit shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/test-weights.json
+            .context/shard-weights/test-weights.history.json
+            .context/shard-weights/test-weights.metadata.json
+          key: ${{ format('shard-weights-v1-unit-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-unit-
+      - name: Restore serial shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/serial-weights.json
+            .context/shard-weights/serial-weights.history.json
+            .context/shard-weights/serial-weights.metadata.json
+          key: ${{ format('shard-weights-v1-serial-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-serial-
+      - name: Freeze shard weights for this run
+        run: |
+          mkdir -p .context/shard-weights
+          : > .context/shard-weights/.frozen
+      - name: Upload frozen shard weights
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: shard-weights
+          path: |
+            .context/shard-weights/.frozen
+            .context/shard-weights/*-weights.json
+          include-hidden-files: true
+          retention-days: 14
+          overwrite: true
 
-  # Re-run checks for every event, except a master push reusing a passed full-suite run of its exact tree (scripts/ci-reuse.ts). Only dependencies and PGLite snapshots are cached.
+  # What a full-ci dispatch leaves out, in its own job because gstack-pregate counts its GSTACK_SKIP line only while this
+  # job's own inputs match master byte for byte: the workflow, the scope scripts it checks out, the pregate profile and
+  # every repository path this block names. Keeping that set small means a pull request that is behind master on
+  # unrelated CI files (a release's manifest bump, another lane's scripts) still gets its skip. Named exceptions in the
+  # CI event-parity doc (macOS runners):
+  # - macos: the macOS cells run only on a release branch, with the macos or native_only input, or when the dispatched
+  #   pull request, or one that a gbrain-train/* branch adds, carries the macos-validation label.
+  # - windows: win32-arm64 and the Windows ACL probe run when the open pull request's diff (or, for a PR-less
+  #   gbrain-train/* shadow branch, its own pull requests' files or its master...HEAD compare diff) can change platform
+  #   behavior (ci-macos-scope.sh). Any other PR-less ref, multiple open pull requests, a pull request onto another
+  #   base, a moved head, a >=300-file compare diff or an unreadable file list runs them.
+  # This block must name no doc path and run no package script: each would join that set.
+  macos-scope:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      macos: ${{ steps.macos.outputs.macos }}
+      windows: ${{ steps.macos.outputs.windows }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          sparse-checkout: |
+            scripts/ci-native-scope.sh
+            scripts/ci-macos-scope.sh
+          sparse-checkout-cone-mode: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          sparse-checkout: |
+            scripts/ci-native-scope.sh
+            scripts/ci-macos-scope.sh
+          sparse-checkout-cone-mode: false
+      - id: macos
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          REF_NAME: ${{ github.ref_name }}
+          FORCE: ${{ (inputs.macos == true || inputs.native_only == true) && 'true' || '' }}
+        run: |
+          set -euo pipefail
+          # Which macOS cells: none, unless a release, an input or the label asks for them. A label that can't be read counts as set.
+          macos=skip
+          if [ -n "$FORCE" ] || [[ "$REF_NAME" == release/* ]]; then
+            macos=run
+          else
+            if [[ "$REF_NAME" =~ ^gbrain-train/[a-z]+[0-9]+((-[0-9]{4,6})+)-[0-9a-f]{8}$ ]]; then
+              numbers=${BASH_REMATCH[1]//-/ }
+            else
+              numbers=$(gh api "repos/$REPO/pulls?head=$OWNER:$REF_NAME&state=open&per_page=2" --jq '.[].number') || macos=run
+            fi
+            for n in $numbers; do
+              labels=$(gh api "repos/$REPO/pulls/$n" --jq '.labels[].name') || labels='macos-validation'
+              if grep -Fxq macos-validation <<< "$labels"; then macos=run; fi
+            done
+          fi
+          windows=run
+          if [ -z "$FORCE" ]; then
+            fields='"\(.head.sha) \(.changed_files) \(.base.ref)"'
+            if number=$(gh api "repos/$REPO/pulls?head=$OWNER:$REF_NAME&state=open&per_page=2" --jq 'if type != "array" then error("expected array") elif length == 0 then "none" elif length == 1 then (.[0].number | tostring) else "many" end'); then
+              if [[ "$number" =~ ^[0-9]+$ ]]; then
+                if pr=$(gh api "repos/$REPO/pulls/$number" --jq "$fields"); then
+                  read -r head changed base <<< "$pr"
+                  # A pull request onto another base (a stacked PR, rust-engine/main) is judged against that base, not master: run.
+                  if [ "$head" = "$GITHUB_SHA" ] && [ "$base" = master ] && [[ "$changed" =~ ^[0-9]{1,4}$ ]] && [ "$changed" -lt 3000 ] \
+                    && files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
+                    && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] \
+                    && [ "$(gh api "repos/$REPO/pulls/$number" --jq "$fields")" = "$pr" ]; then
+                    # The head is read again after the list, so a push in between runs the cells. A renamed file is judged by its old path too.
+                    windows=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || windows=run
+                    echo "pull request #$number at $head: $changed changed files"
+                  fi
+                fi
+              elif [ "$number" = none ] \
+                && [ "${GITHUB_REF:-}" = "refs/heads/$REF_NAME" ] \
+                && [[ "$REF_NAME" =~ ^gbrain-train/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] \
+                && [[ "$REF_NAME" != *".."* ]] \
+                && [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+                && head_sha=$(git rev-parse --verify --quiet HEAD) \
+                && [ "$head_sha" = "$GITHUB_SHA" ]; then
+                # A train tests its own pull requests on top of the ones in front, which have runs of their own, so only its own
+                # files decide: gbrain-train/u<place>-<pull request>[-<pull request>...]-<tree>. When a named pull request can't
+                # be read or its head isn't in this commit, the whole diff against master decides.
+                own_files() {
+                  local n head changed base list
+                  [[ "$REF_NAME" =~ ^gbrain-train/u[0-9]+((-[0-9]{4,6})+)-[0-9a-f]{8}$ ]] || return 1
+                  for n in ${BASH_REMATCH[1]//-/ }; do
+                    read -r head changed base <<< "$(gh api "repos/$REPO/pulls/$n" --jq "$fields")" || return 1
+                    [ "$base" = master ] && [[ "$changed" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$changed" -lt 3000 ] || return 1
+                    [ "$(gh api "repos/$REPO/compare/$head...$GITHUB_SHA?per_page=1" --jq .behind_by)" = 0 ] || return 1
+                    list=$(gh api --paginate "repos/$REPO/pulls/$n/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') || return 1
+                    [ "$(printf '%s\n' "$list" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] || return 1
+                    printf '%s\n' "$list"
+                  done
+                }
+                if files=$(own_files); then
+                  windows=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || windows=run
+                  echo "train $REF_NAME at $GITHUB_SHA: judged by its own pull requests' files"
+                # PR-less ephemeral merge-train shadow branch: diff master...$GITHUB_SHA via compare API; fail closed on error or >=300-file truncation.
+                elif files=$(gh api "repos/$REPO/compare/master...$GITHUB_SHA?per_page=1" --jq 'if (.status != "ahead" and .status != "diverged") or (.ahead_by | type) != "number" or (.ahead_by <= 0) or (.files | type) != "array" or (.files | length) == 0 or (.files | length) >= 300 or any(.files[]; ((.filename // "") | type) != "string" or (.filename // "") == "" or (.previous_filename != null and (.previous_filename | type) != "string")) then error("unusable compare") else .files[] | [.filename, .previous_filename // ""] | @tsv end'); then
+                  changed=$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')
+                  if [ "$changed" -gt 0 ] && [ "$changed" -lt 300 ]; then
+                    windows=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || windows=run
+                    echo "shadow branch $REF_NAME at $GITHUB_SHA: $changed changed files"
+                  fi
+                fi
+              fi
+            fi
+          fi
+          # gstack-pregate's rule (gateInputsChanged), read from master's copies: the workflow and the profile's scripts must
+          # match; so must every repository path master's gate job block names, and package.json when that block runs a
+          # package script. A head that lacks master's copy of one, or edits one the scope lets through, runs the cell, so no
+          # line printed here is one it refuses. The gate job's name comes from master's profile, so this holds while the
+          # profile moves from one gate job to another.
+          if [ "$windows" = skip ]; then
+            differs() {
+              local a b
+              a=$(git rev-parse --verify --quiet "origin/master:$1") || a=
+              b=$(git rev-parse --verify --quiet "HEAD:$1") || b=
+              [ "$a" != "$b" ] || [ -z "$a$2" ]
+            }
+            if git fetch --quiet --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master \
+              && profile=$(git show origin/master:.gstack/pregate.json | jq -ec '.run_profiles["native-locks.yml/native"].skippable') \
+              && required=$(jq -er '.scripts[]' <<< "$profile") && gate=$(jq -er '.gate' <<< "$profile") \
+              && block=$(git show origin/master:.github/workflows/test.yml \
+                | awk -v gate="$gate:" '/^jobs:/ { jobs = 1; next } /^[^[:space:]]/ { jobs = 0; on = 0 } jobs && /^  [[:alnum:]_-]+:[[:space:]]*$/ { on = $1 == gate } on') \
+              && [ -n "$block" ]; then
+              named=$(grep -oE '[[:alnum:]_./-]+' <<< "$block" | grep -E '/|\.(sh|ts|js|mjs|cjs|py|rb)$' | sed -E 's#^\.?/+##' | sort -u) || named=
+              if grep -Eq '(^|[^[:alnum:]_])(bun|npm|pnpm|yarn)[[:space:]]+(run[[:space:]]+)?[[:alnum:]_:-]+' <<< "$block"; then named="package.json $named"; fi
+              for f in .github/workflows/test.yml $required; do
+                if differs "$f" ""; then echo "win32-arm64 runs: $f differs from master"; windows=run; break; fi
+              done
+              for f in $named; do
+                if [ "$windows" = skip ] && differs "$f" optional; then echo "win32-arm64 runs: $f differs from master"; windows=run; fi
+              done
+            else
+              echo "win32-arm64 runs: master's gate inputs could not be read"
+              windows=run
+            fi
+          fi
+          echo "macOS cells: $macos; win32-arm64: $windows"
+          # The native-locks.yml/native pregate profile counts a dispatch's left-out win32-arm64 cell only with its line from this
+          # job (skippable.dispatch); the name is the cell's exact job name. It names no macOS cell, so a missing one never blocks.
+          if [ "$windows" = skip ]; then echo "GSTACK_SKIP native-locks / win32-arm64 / Bun 1.4.4"; fi
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+
+  # Re-run checks for every event, except a master push reusing a passed full-suite run of its exact tree (the changes job's reuse step). Only dependencies and PGLite snapshots are cached.
   gitleaks:
     if: ${{ github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base) }}
     runs-on: ubicloud-standard-2-ubuntu-2404
@@ -319,8 +549,8 @@ jobs:
 
   # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
   security-regressions:
-    needs: [changes, dynamic-ci]
-    if: ${{ !cancelled() && needs.dynamic-ci.outputs.security-regressions != 'false' && needs.changes.result == 'success' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base)) }}
+    needs: [changes, dynamic-ci, macos-scope]
+    if: ${{ !cancelled() && needs.dynamic-ci.outputs.security-regressions != 'false' && needs.changes.result == 'success' && (github.event_name != 'workflow_dispatch' || needs.macos-scope.result == 'success') && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base)) }}
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubicloud-standard-2-ubuntu-2404' || matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -329,11 +559,10 @@ jobs:
         os: [ubuntu-latest, macos-26, windows-latest]
         bun: ['1.4.4']
         # Event parity: every supported Bun version on every OS, with one named
-        # exception (docs/ci-event-parity.md#macos-runners): the macos-26 cell is left
-        # out of a pull request's cheap tier and of a master push that reuses
-        # a passed full run of its exact tree. The full-ci dispatch, every
-        # other push, the nightly and the merge queue run it.
-        exclude: ${{ fromJSON((github.event_name == 'pull_request' || needs.changes.outputs.reuse == 'true') && '[{"os":"macos-26"}]' || '[]') }}
+        # exception (docs/ci-event-parity.md#macos-runners): the macos-26 cell runs only
+        # where the changes job (or on a full-ci dispatch the macos-scope job) selects the macOS cells: every night, and
+        # on a dispatch for a release, with macos: true or for a pull request labelled macos-validation.
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.macos-scope.outputs.macos || needs.changes.outputs.macos) != 'run') && '[{"os":"macos-26"}]' || '[]') }}
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -386,6 +615,10 @@ jobs:
         run: bun test --timeout 60000 test/backup-stale-socket-5312.test.ts
       - name: Hidden console windows from detached processes (#4992)
         run: bun test --timeout 300000 test/windows-hidden-console.test.ts test/spawn-windows-hide.test.ts test/scripts/windows-hide-guard.test.ts
+      # TypeScript 7 is a separate native program per platform; the typecheck jobs run it on Linux and macOS.
+      - name: The type checker starts on Windows
+        if: runner.os == 'Windows'
+        run: bun run typecheck --version
       # A PGLite data dir too deep for afunix's 108-byte sun_path binds its sockets in the per-user run dir instead,
       # under a non-ASCII profile path, with a 20-cycle bind/close stability probe (Bun Windows IPC crash class, #6462).
       - name: Long Windows PGLite IPC paths use the per-user run dir (#6573)
@@ -394,7 +627,9 @@ jobs:
 
   # bun audit blocks on pushes, schedules, manual runs, and pull requests or
   # merge-queue entries that change bun.lock, admin/bun.lock, patches/ or a
-  # package.json dependency field (or carry the `dependency-audit` label).
+  # package.json dependency field (or carry the `dependency-audit` label), and
+  # on every release/* pull request, which also gets the OSV scan here because
+  # the osv-scan check isn't one the branch rules require.
   # Elsewhere a new upstream advisory is a warning, so it cannot turn every
   # open PR red at once; the push and nightly runs still fail on it (B11).
   # Named exception with its rule (docs/ci-event-parity.md#dependency-audit-rule): a
@@ -425,6 +660,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          HEAD_REF: ${{ github.head_ref }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
@@ -432,7 +668,9 @@ jobs:
           set -euo pipefail
           if [ "$EVENT" != pull_request ] && [ "$EVENT" != merge_group ]; then
             printf 'blocking=true\nreason=%s runs always block\n' "$EVENT" >> "$GITHUB_OUTPUT"
-          elif printf '%s' "$LABELS" | grep -q '"dependency-audit"'; then
+          elif [[ "${HEAD_REF:-}" == release/* ]]; then
+            printf 'blocking=true\nreason=release pull requests always block\n' >> "$GITHUB_OUTPUT"
+          elif grep -q '"dependency-audit"' <<< "$LABELS"; then
             printf 'blocking=true\nreason=the dependency-audit label is set\n' >> "$GITHUB_OUTPUT"
           else
             files=''
@@ -449,6 +687,11 @@ jobs:
             printf '%s' "$files" | bash scripts/ci-manifest-diff.sh dependency-scope >> "$GITHUB_OUTPUT"
           fi
           cat "$GITHUB_OUTPUT"
+      # The scan osv-scanner.yml runs. Before the installs, so it reads only committed manifests.
+      - name: OSV scan (release pull requests)
+        if: ${{ startsWith(github.head_ref, 'release/') }}
+        timeout-minutes: 3
+        run: docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/google/osv-scanner-action@sha256:48406c58197201fe55e56615ad9d414f85063da320e204d0b0ed460fb3908dba -r ./
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -540,6 +783,13 @@ jobs:
       # default regardless of per-test third-arg timeouts. Runs directly
       # (not via verify's CHECKS array) to avoid a package.json edit.
       - run: bash scripts/check-bun-test-timeout.sh
+      # The release binary is compiled with --bytecode --format=esm (release.yml). This builds that
+      # compile line with and without the two flags and requires the same stdout, stderr and exit
+      # codes from a fixed command set on a temp PGLite brain; only clock, ids and timings are
+      # masked (about 40 s).
+      - name: Bytecode release build prints the same output as a plain build
+        timeout-minutes: 5
+        run: bun scripts/check-bytecode-parity.ts
       # #5810: every tracked *.sh must parse under bash 3.2 (macOS /bin/bash).
       # The real parser runs in the digest-pinned bash:3.2 image; REQUIRE
       # turns a missing Docker into a failure instead of a skip, and makes the
@@ -551,6 +801,20 @@ jobs:
         run: |
           bun run check:bash32
           bash scripts/run-with-receipt.sh verify-tests bash32 -- bun test --timeout 60000 test/scripts/check-bash32.test.ts
+      # A pinned, checksummed release of the reference age program opens the files gbrain writes, and gbrain
+      # opens its files. The guide's script and gbrain must agree on every good, damaged and forged backup. The unit
+      # shards have no age and skip these files; here a missing one fails. test/custody-stock-age.test.ts has its own
+      # lane, which fails when any of its tests is skipped, so the stress gate knows that it runs here.
+      - name: Encrypted credential files open with stock age
+        env:
+          GBRAIN_TEST_REQUIRE_AGE: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: |
+          GBRAIN_TEST_AGE_BIN="$(bash scripts/ci-install-age.sh "$RUNNER_TEMP/age")"
+          export GBRAIN_TEST_AGE_BIN
+          bash scripts/run-with-receipt.sh verify-tests custody-guide -- bun test --timeout 120000 test/custody-guide-script.test.ts
+          bash scripts/run-with-receipt.sh stock-age stock-age -- bun test --timeout 120000 test/custody-stock-age.test.ts
+          bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" stock-age
       # recipes/agent-voice's vitest unit suite (109 tests) ran in no workflow;
       # pinned vitest + ws into a temp prefix, ~10s.
       - name: agent-voice recipe unit tests (vitest)
@@ -574,13 +838,11 @@ jobs:
     # 121 s in verify's pool and timed out at the cap. A timed-out tsc also
     # writes no tsbuildinfo, so every rerun restored the same stale state.
     # Step timeout from measurement: 3 x the worst cold CI time (121 s) is
-    # about 6 minutes per attempt. tsc is single-threaded, so 4 vCPUs (16 GB)
-    # do the work of verify's 8. A cold tsc of the tree peaks at about 6.5 GB
-    # RSS (6.51 GB on gbrain#9184's head, 2026-11-11), close to the heap cap
-    # in package.json's typecheck script; an incremental run seeded from a
-    # distant head's tsbuildinfo goes past it and aborts (exit 134).
-    # scripts/ci-typecheck.sh then runs it once more from cold, so the step
-    # and job allow two attempts.
+    # about 6 minutes per attempt. Those times are TypeScript 5.9.3. Since
+    # 2026-12-23 the script runs TypeScript 7, which checks in parallel: cold,
+    # 24-38 s and 6.2 GB on 4 cores. An attempt that aborts or times out from a
+    # restored state runs once more from cold (scripts/ci-typecheck.sh), so the
+    # step and job allow two attempts.
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 21
     steps:
@@ -636,14 +898,15 @@ jobs:
   # operation, command, flag, error code, doctor check, caller or route without its
   # reviewed entry, or changes a golden (scripts/ci-census-tests.sh prints them; the
   # crew runs the same command by hand). No aggregate, merge rule or reuse check
-  # reads it. Two shards of about 175 s of mined weight each on 2 vCPUs, like one
-  # of the two unit shards a 4-vCPU test runner packs.
+  # reads it. Six timing-balanced shards (~112 s of mined weight each on 2 vCPUs
+  # across ~203 files / ~674 s total mined weight, above the ~83 s single-file
+  # floor) keep PR census off the cheap-tier critical path.
   # Event parity (docs/ci-event-parity.md#enumeration-and-census-tests): pull
   # requests only, and not on a doc-only diff. Every full run (the full-ci
   # dispatch, every push to master, the nightly schedule) runs these files in the
   # unit shards.
   enumeration-census-tests:
-    name: enumeration and census tests (${{ matrix.shard }}/2)
+    name: enumeration and census tests (${{ matrix.shard }}/6)
     needs: [changes, dynamic-ci]
     if: ${{ !cancelled() && needs.dynamic-ci.outputs.enumeration-census-tests != 'false' && needs.changes.result == 'success' && (github.event_name == 'pull_request' && needs.changes.outputs.census != 'skip') }}
     runs-on: ubicloud-standard-2-ubuntu-2404
@@ -651,7 +914,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -678,9 +941,16 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
-      - name: Run shard ${{ matrix.shard }} of 2
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
+      - name: Run shard ${{ matrix.shard }} of 6
         timeout-minutes: 10
-        run: bash scripts/ci-census-tests.sh --run ${{ matrix.shard }} 2
+        env:
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
+        run: bash scripts/ci-census-tests.sh --run ${{ matrix.shard }} 6
 
   # Event parity (docs/ci-event-parity.md#full-ci-on-pull-requests): full profile only. A
   # pull request runs the cheap tier; this job runs in the full-ci dispatch on its
@@ -743,11 +1013,17 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
       - run: bun run test:serial
         env:
           SHARD: ${{ matrix.shard }}/4
           COVERAGE_DIR: ${{ runner.temp }}/coverage
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -985,6 +1261,11 @@ jobs:
       - run: bash scripts/run-with-receipt.sh slow entity-card-perf -- bun test test/entity-card-perf.slow.test.ts --timeout=300000 --coverage --coverage-reporter=lcov --coverage-dir=${{ runner.temp }}/coverage/perf-b
         env:
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+      # Owner-contact enrich order at 100k pages: about 2.6 GB resident, too much
+      # to pack beside two unit shards on one runner (scripts/test-shard.sh).
+      - run: bash scripts/run-with-receipt.sh slow enrich-owner-contact-perf -- bun test test/enrich-owner-contact-perf.slow.test.ts --timeout=300000 --coverage --coverage-reporter=lcov --coverage-dir=${{ runner.temp }}/coverage/perf-d
+        env:
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
       # Export at scale: pull requests prove bounded keyset enumeration, sidecars
       # and fence normalization on 10,001 pages (~30s); pushes, schedules and
       # manual runs keep the 100,001-page scale (~4-10 minutes, one core).
@@ -1046,36 +1327,45 @@ jobs:
     # 568 for 18 solo jobs) mined ~12,640s of file time, ~1.4x the solo
     # weights.
     #
-    # 40 shards (UNIT_SHARDS in scripts/sharding.ts): the median of five
-    # complete master Test runs (44245233913 to 44277593744, 2026-11-18) mined
-    # ~22,060s of file time, ~551s per shard; at 36 that was ~613s, over the
-    # budget. From 40 shards up the largest shard is test/setup.test.ts alone
-    # (~572s), which no shard count lowers. The runs of 2026-11-16 (42579477361
+    # 64 shards (UNIT_SHARDS in scripts/sharding.ts, GST-4399): at 46 the
+    # longest two-shard job ran 702-839s of a 14.5-minute Test run (46450912014,
+    # 46462106272), the run's critical path once the macOS cells are scoped out;
+    # 64 puts the mined weight at ~400s a shard. Before that: at 40, the one
+    # `gbrain setup` suite file alone filled a shard (~590s of the 600s
+    # budget), which no shard count lowers, so it was split into the
+    # test/setup-*.test.ts files and the count rose to 42. On 2026-11-27
+    # test/setup-brain-layout.test.ts alone took 595s of a nightly shard
+    # (45958630948), so it is split by shape as well, and the median of
+    # five master Test runs put the largest shard at 601s at 42, 574s at
+    # 44 and 549s at 46 (GST-4082). The median of five complete master Test runs (44245233913 to
+    # 44277593744, 2026-11-18) mined ~22,060s of file time, ~551s per shard at
+    # 40; at 36 that was ~613s, over the budget. The runs of 2026-11-16 (42579477361
     # to 43825374906) mined ~20,220s, ~562s per shard at 36. A
-    # shard's mined weight must fit this job's 22 minutes twice over, after a
-    # minute of setup, with a minute to spare
-    # (UNIT_SHARD_BUDGET_MS, 600s; test/scripts/unit-shard-budget.test.ts).
+    # shard's mined weight (UNIT_SHARD_BUDGET_MS, 600s;
+    # test/scripts/unit-shard-budget.test.ts) must fit this job twice over,
+    # after a minute of setup, with a minute to spare, inside the 45-minute
+    # timeout that leaves a machine twice as slow room to finish.
     # At 18 the packed weights put every shard at ~702s; at 10 (~950s per
     # shard) shards ran 0.8-1.4x their prediction and shard 5 was cancelled
     # at the timeout on master run 39121354115.
     #
     # Partition policy is weight-aware LPT bin-packing via scripts/sharding.ts
-    # (replaces FNV-1a path hash). Weights live in scripts/test-weights.json,
-    # mined from real CI logs via scripts/mine-shard-weights.ts. Missing
-    # weights fall back to the corpus p75 — new test files work immediately.
+    # (replaces FNV-1a path hash). Weights live in CI cache and are frozen once
+    # per run by the changes job (scripts/ci-shard-weights.ts); missing weights
+    # fall back deterministically to uniform / p75 — cold runs work immediately.
     # 4 vCPUs: a shard is one bun process (1.1-1.5 busy cores on average), but
     # on 2 vCPUs the unit shard mean rose from 542s to 608s on PR #6013 and
     # made Test the PR critical path, so shards stay on 4.
     runs-on: ubicloud-standard-4-ubuntu-2404
-    # 22, not 15: under parallel PR load the PGLite WASM cold-starts stretch a
-    # shard past 15 min while every test is still passing — the timeout then
-    # cancels the job and the test-status gate reads it as a failure. 13 runs
-    # died this way on 2026-07-21/22 alone.
-    timeout-minutes: 22
+    # 45, not 22: over the 19 complete Test runs ending 2026-12-26 the slowest shard job took
+    # 19.7 min (run 52005342720), and run 51991088315 was cut off at 22 min a second after all
+    # 3,297 of its tests passed on a slow machine. Twice the slowest observed job, plus setup,
+    # leaves a machine twice as slow time to finish; a hanging test is still stopped here.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shards: [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10], [11, 12], [13, 14], [15, 16], [17, 18], [19, 20], [21, 22], [23, 24], [25, 26], [27, 28], [29, 30], [31, 32], [33, 34], [35, 36], [37, 38], [39, 40]]
+        shards: [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10], [11, 12], [13, 14], [15, 16], [17, 18], [19, 20], [21, 22], [23, 24], [25, 26], [27, 28], [29, 30], [31, 32], [33, 34], [35, 36], [37, 38], [39, 40], [41, 42], [43, 44], [45, 46], [47, 48], [49, 50], [51, 52], [53, 54], [55, 56], [57, 58], [59, 60], [61, 62], [63, 64]]
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1116,11 +1406,16 @@ jobs:
           echo "nproc: $(nproc)"
           echo "loadavg: $(cat /proc/loadavg)"
           awk '/^cpu /{print "steal_jiffies", $9}' /proc/stat
-          lscpu | grep -m1 'Model name'
+          grep -m1 'Model name' < <(lscpu)
           (while true; do free -m | awk '/^Mem:/{print $3, $7}' >> "$RUNNER_TEMP/mem.log"; sleep 5; done) > /dev/null 2>&1 &
-      - name: Run test shards ${{ join(matrix.shards, ' and ') }} of 40
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shards/weights
+      - name: Run test shards ${{ join(matrix.shards, ' and ') }} of 64
         shell: bash
-        run: bash scripts/test-shard-pack.sh 40 ${{ join(matrix.shards, ' ') }}
+        run: bash scripts/test-shard-pack.sh 64 ${{ join(matrix.shards, ' ') }}
         env:
           GBRAIN_SHARD_PACK_DIR: ${{ runner.temp }}/shards
       - name: Runner diagnostics (after shard)
@@ -1130,7 +1425,7 @@ jobs:
           echo "nproc: $(nproc)"
           echo "loadavg: $(cat /proc/loadavg)"
           awk '/^cpu /{print "steal_jiffies", $9}' /proc/stat
-          lscpu | grep -m1 'Model name'
+          grep -m1 'Model name' < <(lscpu)
           echo "memory MB: peak used $(sort -n -k1 "$RUNNER_TEMP/mem.log" | tail -1 | cut -d' ' -f1), least available $(sort -n -k2 "$RUNNER_TEMP/mem.log" | head -1 | cut -d' ' -f2), total $(free -m | awk '/^Mem:/{print $2}')"
       - name: Upload receipts (shard ${{ matrix.shards[0] }})
         if: always()
@@ -1187,7 +1482,7 @@ jobs:
 
 
   # ──────────────────────────────────────────────────────────────────────
-  # coverage-report: merges the PR corpus (40 unit + 4 serial + 2 slow
+  # coverage-report: merges the PR corpus (64 unit + 4 serial + 2 slow
   # lanes) into one honest number, renders it to the step summary, and runs
   # the diff + baseline gates in report-only mode (COVERAGE_GATE_ENFORCE=0).
   # ADVISORY during the report-only window: deliberately NOT in test-status's
@@ -1212,12 +1507,14 @@ jobs:
         continue-on-error: true
         with:
           fetch-depth: 0  # diff gate needs origin/master; baseline gate reads git show origin/master:
+          filter: tree:0
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 6
         with:
           fetch-depth: 0  # diff gate needs origin/master; baseline gate reads git show origin/master:
+          filter: tree:0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -1240,7 +1537,7 @@ jobs:
           bun scripts/merge-lcov.ts \
             --out-lcov "$RUNNER_TEMP/coverage-merged/lcov.info" \
             --out-json "$RUNNER_TEMP/coverage-merged/summary.json" \
-            --manifest-expect shard-1,shard-2,shard-3,shard-4,shard-5,shard-6,shard-7,shard-8,shard-9,shard-10,shard-11,shard-12,shard-13,shard-14,shard-15,shard-16,shard-17,shard-18,shard-19,shard-20,shard-21,shard-22,shard-23,shard-24,shard-25,shard-26,shard-27,shard-28,shard-29,shard-30,shard-31,shard-32,shard-33,shard-34,shard-35,shard-36,shard-37,shard-38,shard-39,shard-40,serial-1,serial-2,serial-3,serial-4,slowperf,slowbrainbench \
+            --manifest-expect shard-1,shard-2,shard-3,shard-4,shard-5,shard-6,shard-7,shard-8,shard-9,shard-10,shard-11,shard-12,shard-13,shard-14,shard-15,shard-16,shard-17,shard-18,shard-19,shard-20,shard-21,shard-22,shard-23,shard-24,shard-25,shard-26,shard-27,shard-28,shard-29,shard-30,shard-31,shard-32,shard-33,shard-34,shard-35,shard-36,shard-37,shard-38,shard-39,shard-40,shard-41,shard-42,shard-43,shard-44,shard-45,shard-46,shard-47,shard-48,shard-49,shard-50,shard-51,shard-52,shard-53,shard-54,shard-55,shard-56,shard-57,shard-58,shard-59,shard-60,shard-61,shard-62,shard-63,shard-64,serial-1,serial-2,serial-3,serial-4,slowperf,slowbrainbench \
             "$RUNNER_TEMP/coverage-artifacts"
       - name: Coverage summary → step summary
         run: bun scripts/render-coverage-summary.ts --summary "$RUNNER_TEMP/coverage-merged/summary.json" --structural scripts/structural-suites.tsv >> "$GITHUB_STEP_SUMMARY"
@@ -1272,8 +1569,8 @@ jobs:
   # than smoke); the full-ci dispatch, every push and the nightly run them all.
   # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
   native-locks:
-    needs: [changes, dynamic-ci]
-    if: ${{ !cancelled() && needs.dynamic-ci.outputs.native-locks != 'false' && needs.changes.result == 'success' && needs.changes.outputs.reuse != 'true' && ((github.event_name != 'pull_request' || needs.changes.outputs.native-scope != 'smoke') && (github.event_name != 'workflow_dispatch' || (inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    needs: [changes, dynamic-ci, macos-scope]
+    if: ${{ !cancelled() && needs.dynamic-ci.outputs.native-locks != 'false' && needs.changes.result == 'success' && (github.event_name != 'workflow_dispatch' || needs.macos-scope.result == 'success') && needs.changes.outputs.reuse != 'true' && ((github.event_name != 'pull_request' || needs.changes.outputs.native-scope != 'smoke') && (github.event_name != 'workflow_dispatch' || (inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
     uses: ./.github/workflows/native-locks.yml
     # statuses: the darwin-x64 cells' diag/native-heartbeat/<cell> commit statuses (native-locks.yml); actions: read for its
     # heartbeat-finalize job, which reads the run's job conclusions.
@@ -1283,22 +1580,35 @@ jobs:
       statuses: write
     with:
       scope: ${{ needs.changes.outputs.native-scope }}
+      # On a full-ci dispatch the macos-scope job decides both; the changes job decides the darwin cells on every other event.
+      darwin: ${{ github.event_name == 'workflow_dispatch' && needs.macos-scope.outputs.macos || needs.changes.outputs.macos }}
+      windows: ${{ github.event_name == 'workflow_dispatch' && needs.macos-scope.outputs.windows || 'run' }}
 
   # Event parity (docs/ci-event-parity.md#full-ci-on-pull-requests): a pull request (cheap
   # tier) calls it only when its diff can change persistence or managed sync, and
   # then runs only the crash robot and convergence; the full-ci dispatch, every
   # push and the nightly run every lane.
-  # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
+  # Not gated here: persistence-validation.yml asks Trunk Dynamic CI about the crash
+  # robot and convergence one by one (docs/ci-event-parity.md#trunk-dynamic-ci), so one
+  # lane's history never decides for the other. It needs the token passed in and
+  # pull-requests: read for its filter job.
   persistence-validation:
-    needs: [changes, dynamic-ci]
-    if: ${{ !cancelled() && needs.dynamic-ci.outputs.persistence-validation != 'false' && needs.changes.result == 'success' && needs.changes.outputs.reuse != 'true' && ((github.event_name != 'pull_request' || needs.changes.outputs.convergence != 'skip') && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    needs: [changes]
+    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.reuse != 'true' && ((github.event_name != 'pull_request' || needs.changes.outputs.convergence != 'skip') && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    permissions:
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/persistence-validation.yml
     with:
       convergence: ${{ needs.changes.outputs.convergence || 'run' }}
+    secrets:
+      TRUNK_API_TOKEN: ${{ secrets.TRUNK_API_TOKEN }}
 
   # PR stress gate (docs/TESTING.md#stress-gate): every added or modified test
   # file, plus direct importers of changed test/helpers/ files by the fan-in
-  # rule, runs 10 times with a fresh database per iteration. Named exception
+  # rule, runs once per pull-request push with a fresh database per iteration
+  # (10 times on merge_group and a stress dispatch; ready-check.yml runs a pull
+  # request's 10 before it lands). Named exception
   # (docs/TESTING.md#event-parity): outside pull_request and merge_group it
   # succeeds with "not a PR event", since push and nightly runs execute every
   # file. Its conclusion is success or failure, never skipped, so test-status
@@ -1371,9 +1681,15 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-browsers-${{ runner.os }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
-      - name: Install the pinned Chromium browser and OS dependencies (bounded, retried once)
+      # No --with-deps: the runner image already has every library the headless
+      # shell loads, so that flag only apt-installed nine optional CJK, Thai and
+      # X11 font packages the suite never renders, and an Ubuntu mirror outage
+      # held it for the whole budget (2026-11-29). A library missing from a
+      # future image fails the first launch with Playwright's own list of what
+      # to install.
+      - name: Install the pinned Chromium browser (bounded, retried once)
         timeout-minutes: 10
-        run: bun scripts/ci-bounded-run.ts --idle-s 120 --total-s 560 --retry-s 10 --hint "an apt mirror or browser CDN stall; this normally takes 15-50s" -- bunx playwright install --with-deps --only-shell chromium
+        run: bun scripts/ci-bounded-run.ts --idle-s 120 --total-s 560 --retry-s 10 --hint "a browser CDN stall; this normally takes 15-50s" -- bunx playwright install --only-shell chromium
       - name: Save the pinned Chromium browser
         if: steps.playwright-browsers.outputs.cache-hit != 'true'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
@@ -1596,6 +1912,7 @@ jobs:
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/full-suite
           MANIFEST: ${{ runner.temp }}/ci-manifest/ci-manifest.json
+          EXECUTED_RECEIPTS: ${{ needs.executed-receipts.result }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           WORKFLOW: ${{ github.workflow }}
@@ -1607,6 +1924,47 @@ jobs:
           path: ${{ runner.temp }}/full-suite/tree.json
           retention-days: 30
           overwrite: true
+
+  # One always-run check with a fixed name (docs/ci-event-parity.md#unit-suite-gate): it fails when the unit suite
+  # failed, was cancelled or was skipped without a reason, and passes when the suite passed or was rightly skipped (a
+  # master push reusing a passed full run, or a pull request changing only changelog entries or release stamps). On
+  # any other pull request it is named unit-suite-not-run, and a scoped dispatch (native-only, race hunt, stress) skips
+  # it under that name, so only a run that judged the suite ever reports unit-suite-gate. Its name carries no Bun
+  # version or shard count.
+  # Event parity (docs/ci-event-parity.md#unit-suite-gate): every event.
+  unit-suite-gate:
+    name: ${{ ((github.event_name == 'pull_request' && needs.changes.outputs.unit != 'skip') || (github.event_name == 'workflow_dispatch' && (inputs.native_only == true || inputs.race_hunt == true || inputs.stress_files != '' || inputs.stress_base != ''))) && 'unit-suite-not-run' || 'unit-suite-gate' }}
+    needs: [changes, test]
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base)) }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-unit-suite-gate.ts
+          sparse-checkout-cone-mode: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-unit-suite-gate.ts
+          sparse-checkout-cone-mode: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Judge the unit suite
+        env:
+          EVENT: ${{ github.event_name }}
+          TEST_RESULT: ${{ needs.test.result }}
+          REUSE: ${{ needs.changes.outputs.reuse }}
+          UNIT: ${{ needs.changes.outputs.unit }}
+        run: bun scripts/ci-unit-suite-gate.ts judge
 
   # The cheap tier's result (docs/ci-event-parity.md#full-ci-on-pull-requests). It never
   # reports test-status or full-suite; its name and step summary say the full
@@ -1653,7 +2011,6 @@ jobs:
           DCI_SECURITY: ${{ needs.dynamic-ci.outputs.security-regressions }}
           DCI_STRESS: ${{ needs.dynamic-ci.outputs.stress-changed-tests }}
           DCI_NATIVE: ${{ needs.dynamic-ci.outputs.native-locks }}
-          DCI_PERSISTENCE: ${{ needs.dynamic-ci.outputs.persistence-validation }}
         run: bash scripts/ci-cheap-tier.sh
 
   # Master-push reuse marker (scripts/ci-reuse.ts, scripts/release-gate.ts): exists
@@ -1699,3 +2056,80 @@ jobs:
         env:
           NATIVE_RESULT: ${{ needs.native-locks.result }}
         run: test "$NATIVE_RESULT" = success
+
+  # Event parity (docs/TESTING.md#event-parity): master push and nightly schedule
+  # only; refreshes the rolling unit and serial shard-weight caches from green
+  # shard timings without committing to git. Advisory (continue-on-error: true).
+  save-shard-weights:
+    needs: [changes, test, serial-tests]
+    if: ${{ !cancelled() && needs.changes.outputs.reuse != 'true' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Restore prior unit shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/test-weights.json
+            .context/shard-weights/test-weights.history.json
+            .context/shard-weights/test-weights.metadata.json
+          key: ${{ format('shard-weights-v1-unit-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-unit-
+      - name: Restore prior serial shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/serial-weights.json
+            .context/shard-weights/serial-weights.history.json
+            .context/shard-weights/serial-weights.metadata.json
+          key: ${{ format('shard-weights-v1-serial-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-serial-
+      - name: Download unit timing logs
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: timings-unit-*
+          path: ${{ runner.temp }}/timings-unit
+      - name: Download serial timings
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: timings-serial-*
+          path: ${{ runner.temp }}/timings-serial
+      - name: Update rolling unit and serial shard weights
+        id: update-weights
+        run: |
+          bun scripts/ci-shard-weights.ts update --lane unit --from-dir "$RUNNER_TEMP/timings-unit" --out-dir .context/shard-weights --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --github-output-key unit_updated
+          bun scripts/ci-shard-weights.ts update --lane serial --from-dir "$RUNNER_TEMP/timings-serial" --out-dir .context/shard-weights --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --github-output-key serial_updated
+      - name: Save unit shard weights
+        if: steps.update-weights.outputs.unit_updated == 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/test-weights.json
+            .context/shard-weights/test-weights.history.json
+            .context/shard-weights/test-weights.metadata.json
+          key: ${{ format('shard-weights-v1-unit-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}
+      - name: Save serial shard weights
+        if: steps.update-weights.outputs.serial_updated == 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/serial-weights.json
+            .context/shard-weights/serial-weights.history.json
+            .context/shard-weights/serial-weights.metadata.json
+          key: ${{ format('shard-weights-v1-serial-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}

@@ -524,6 +524,34 @@ describe('security fix wave shapes are linear (A1 walks, A2, A3, A5; ENG-15, ENG
     expect(scalingRatio(() => scanText(values(500 / SCALE)), () => scanText(values(500)))).toBeLessThan(MAX_RATIO);
   }, RATIO_TIMEOUT_MS);
 
+  test('password_manager_share_link: 1 MB of repeated fragment-less hosts, malformed # runs, and 500 valid links: 10x each costs < 30x the time', () => {
+    const sep = ':' + '//';
+    const noFrag = (n: number) => [`https${sep}share.1password.com/s `.repeat(n), '#'].join('');
+    expect(scanText(noFrag(20_000))).toEqual([]);
+    expect(scalingRatio(() => scanText(noFrag(20_000 / SCALE)), () => scanText(noFrag(20_000)))).toBeLessThan(MAX_RATIO);
+
+    const badBw = (n: number) => `https${sep}send.bitwarden.com/#${'a'.repeat(140)} `.repeat(n);
+    expect(scanText(badBw(5_000))).toEqual([]);
+    expect(scalingRatio(() => scanText(badBw(5_000 / SCALE)), () => scanText(badBw(5_000)))).toBeLessThan(MAX_RATIO);
+
+    const badVault = (n: number) => `https${sep}vault.bitwarden.com/#/send/${'a'.repeat(140)}/${'a'.repeat(40)} `.repeat(n);
+    expect(scanText(badVault(5_000))).toEqual([]);
+    expect(scalingRatio(() => scanText(badVault(5_000 / SCALE)), () => scanText(badVault(5_000)))).toBeLessThan(MAX_RATIO);
+
+    const key = (i: number) => ['Synth', '9xQm4Lp7Vz2Kn8Rw5Ht1Bc6Yd3', i.toString(36).padStart(8, 'K')].join('');
+    const valid = (n: number) => Array.from({ length: n }, (_, i) => `https${sep}share.1password.com/s#${key(i)}`).join(' ');
+    expect(scanText(valid(500)).length).toBe(500);
+    expect(scalingRatio(() => scanText(valid(500 / SCALE)), () => scanText(valid(500)))).toBeLessThan(MAX_RATIO);
+
+    const encodedFail = (n: number) => `https%3A%2F%2Fshare.1password.com%2Fs%3F${'a%20'.repeat(100)}%23short `.repeat(n);
+    expect(scanText(encodedFail(1_000))).toEqual([]);
+    expect(scalingRatio(() => scanText(encodedFail(1_000 / SCALE)), () => scanText(encodedFail(1_000)))).toBeLessThan(MAX_RATIO);
+
+    const longLowEntropy = (n: number) => `https${sep}send.bitwarden.com/#id/${'A'.repeat(n)}`;
+    expect(scanText(longLowEntropy(200_000))).toEqual([]);
+    expect(scalingRatio(() => scanText(longLowEntropy(200_000 / SCALE)), () => scanText(longLowEntropy(200_000)))).toBeLessThan(MAX_RATIO);
+  }, RATIO_TIMEOUT_MS);
+
   test('high_entropy_assignment: 250 quoted and 250 unquoted 4096-char values on one line, and 4100-char runs of trailing punctuation: < 300ms', () => {
     const quoted = Array.from({ length: 250 }, (_, i) => `password="${entropic(4096, i)}"`).join(' ');
     let result!: ReturnType<typeof redactFindings>;

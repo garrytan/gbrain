@@ -19,7 +19,6 @@ import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
 import { parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -35,11 +34,6 @@ const FENCE = `<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight |
 /** The default put of the engine's own arm: native and chunking on Rust, the typed put (no chunking) on the SQL arms. */
 async function defaultPut(engine: BrainEngine, backend: ParityBackend): Promise<void> {
   const page = { type: 'note', title: 'Heron Overview', compiled_truth: `heron overview of the marsh\n\n${FENCE}\n`, timeline: '' } as const;
-  if (backend === 'rust') {
-    const own = arms().find((arm) => arm.backend === 'rust')!.engine as unknown as RustEngine;
-    await own.openStore('putPage').brain.putPage(WORLD, page, {});
-    return;
-  }
   await engine.putPage(WORLD, page);
 }
 
@@ -73,8 +67,8 @@ describe('protected fence text and the search members', () => {
     },
   );
 
-  // The Rust store does not serve these three under `excludePrivate` yet: each case stops on the typed refusal there (so
-  // no secret can come out), and on both SQL engines the secret stays out.
+  // The Rust store does not serve `searchKeywordChunks` or `getChunkWindows` under `excludePrivate` yet: those cases
+  // stop on the typed refusal there (so no secret can come out), and on both SQL engines the secret stays out.
   const noLeak = async (engine: BrainEngine, backend: ParityBackend, read: (q: string) => Promise<unknown[]>) => {
     await defaultPut(engine, backend);
     const leaked = await served(backend, async () => leaks([...await read('heron'), ...await read(FENCED_WORD)]));
@@ -88,10 +82,26 @@ describe('protected fence text and the search members', () => {
     (engine, backend) => noLeak(engine, backend, (q) => engine.searchKeywordChunks(q, { limit: 20, excludePrivate: true })),
   );
 
+  // The Rust store serves searchKeywordPages under `excludePrivate`, as it does searchKeyword, so this case ends on an
+  // answer there and not on a refusal. Like the searchKeyword case it seeds a sealed control page through the typed put,
+  // which is also what puts `putPage` among the calls the Rust arm records.
   parityTest(
     'searchKeywordPages under excludePrivate never returns the fenced secret of a default-put page',
     { methods: ['putPage', 'searchKeywordPages'] },
-    (engine, backend) => noLeak(engine, backend, (q) => engine.searchKeywordPages(q, { limit: 20, excludePrivate: true }, { limit: 20 })),
+    async (engine, backend) => {
+      await seedPage(engine, {
+        slug: CLEAN,
+        input: { type: 'note', title: 'Heron Field Notes', compiled_truth: 'heron field notes', timeline: '' },
+        chunks: [chunk(0, 'heron field notes')],
+      });
+      await defaultPut(engine, backend);
+      const search = (q: string) => served(backend, () => engine.searchKeywordPages(q, { limit: 20, excludePrivate: true }, { limit: 20 }));
+      const byPage = await search('heron');
+      const bySecret = await search(FENCED_WORD);
+      expect({ byPage: leaks(byPage), bySecret: leaks(bySecret) }).toEqual({ byPage: false, bySecret: false });
+      expect(byPage.map((r) => r.slug)).toEqual([CLEAN]);
+      return { byPage: byPage.map((r) => r.slug), bySecret: bySecret.map((r) => r.slug) };
+    },
   );
 
   // The Rust store serves searchTitles under `excludePrivate`, as it does searchKeyword, so this case ends on an answer

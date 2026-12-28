@@ -20,7 +20,7 @@
 # sets" for the rationale.
 #
 # Partition: weight-aware LPT bin-packing via scripts/sharding.ts. Reads
-# per-file runtime weights from scripts/test-weights.json (mined from real
+# per-file runtime weights from .context/shard-weights/test-weights.json (or
 # CI logs by scripts/mine-shard-weights.ts). Files absent from the map
 # fall back to the corpus median, so adding a new test file works
 # immediately without regenerating weights — worst case it lands in the
@@ -32,6 +32,8 @@
 
 set -euo pipefail
 unset SHARD # Routing belongs to this wrapper, never to nested test runners.
+SHARD_WEIGHTS_DIR="${GBRAIN_SHARD_WEIGHTS_DIR:-}"
+unset GBRAIN_SHARD_WEIGHTS_DIR # Weight cache dir belongs to partitioning only, never to child tests.
 
 DRY_RUN_LIST=0
 if [ "${1:-}" = "--dry-run-list" ]; then
@@ -74,7 +76,10 @@ receipts_init unit
 # keep-in-matrix bar.
 # export-scale.slow.test.ts (571s at its 100,001-page master scale) rides the
 # slow-entity-resolve-perf job, which sets GBRAIN_TEST_EXPORT_SCALE_PAGES per
-# event. reconcile-crash-*.slow.test.ts (244s) is not duplicated here: the
+# event. enrich-owner-contact-perf.slow.test.ts seeds 100k pages in PGLite
+# (about 2.6 GB resident) and rides the same job: inside a packed shard pair
+# it took a 16 GB runner past its memory (test (11, 12) at 46 shards).
+# reconcile-crash-*.slow.test.ts (244s) is not duplicated here: the
 # persistence-validation invariants job already runs it on PGLite for every
 # event, before and after activation.
 # evals/ is included: its *.test.ts files (eval-harness unit tests) were
@@ -89,6 +94,7 @@ ALL_FILES=$(find test evals -name '*.test.ts' \
   -not -name 'entity-card-perf.slow.test.ts' \
   -not -name 'eval-brainbench-e2e.slow.test.ts' \
   -not -name 'export-scale.slow.test.ts' \
+  -not -name 'enrich-owner-contact-perf.slow.test.ts' \
   -not -name 'reconcile-crash-*.slow.test.ts' \
   -not -path 'test/e2e/*' | sort)
 
@@ -100,13 +106,20 @@ fi
 # Delegate the LPT partition to scripts/sharding.ts. Stream the file list
 # via stdin to keep argv small (676+ files would overflow argv in some
 # shells / OSes).
-SHARD_FILES=$(printf '%s\n' "$ALL_FILES" | bun run scripts/sharding.ts "$SHARD_INDEX" "$TOTAL_SHARDS")
+SHARD_FILES=$(printf '%s\n' "$ALL_FILES" | GBRAIN_SHARD_WEIGHTS_DIR="$SHARD_WEIGHTS_DIR" bun run scripts/sharding.ts "$SHARD_INDEX" "$TOTAL_SHARDS" --lane unit --spread-memory-heavy)
 
 if [ "$DRY_RUN_LIST" = "1" ]; then
   printf '%s' "$SHARD_FILES"
   [ -n "$SHARD_FILES" ] && echo ""  # trailing newline if non-empty
   exit 0
 fi
+
+# Isolate each shard's gbrain home so an ambient GBRAIN_HOME or paired shards
+# running concurrently under scripts/test-shard-pack.sh never share state files
+# such as backup-status.json. Leave HOME untouched for Bun/Cargo caches.
+SHARD_GBRAIN_HOME=$(mktemp -d "${TMPDIR:-/tmp}/gbrain-shard-${SHARD_INDEX}.XXXXXX")
+trap 'rm -rf "$SHARD_GBRAIN_HOME"' EXIT
+export GBRAIN_HOME="$SHARD_GBRAIN_HOME"
 
 # Snapshot fast-path (after the dry-run exit so list-only calls stay
 # instant): ~370 PGLite-booting matrix files pay ~3.1s cold init each
@@ -119,11 +132,11 @@ SHARD_COUNT=$(printf '%s\n' "$SHARD_FILES" | grep -c '^' || true)
 # grep -c on empty input returns 0 even with trailing newline edge cases
 [ -z "$SHARD_FILES" ] && SHARD_COUNT=0
 
-# Predicted weight of this shard (read-only over scripts/test-weights.json,
+# Predicted weight of this shard (read-only over the cached unit weights,
 # same p75 fallback the partition used). A measured shard far above it is a
 # runner or process-wide slowdown (GBRA-79: a leaked GBRAIN_PGLITE_SNAPSHOT
 # delete cold-booted every later engine), not a partition problem.
-SHARD_WEIGHT=$(printf '%s\n' "$SHARD_FILES" | bun run scripts/sharding.ts --sum 2>/dev/null || echo "predicted weight unavailable")
+SHARD_WEIGHT=$(printf '%s\n' "$SHARD_FILES" | GBRAIN_SHARD_WEIGHTS_DIR="$SHARD_WEIGHTS_DIR" bun run scripts/sharding.ts --sum --lane unit 2>/dev/null || echo "predicted weight unavailable")
 echo "shard $SHARD_INDEX/$TOTAL_SHARDS: ${SHARD_COUNT}/${ALL_COUNT} files (LPT-balanced); $SHARD_WEIGHT"
 
 if [ "$SHARD_COUNT" -eq 0 ]; then

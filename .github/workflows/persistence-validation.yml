@@ -8,12 +8,50 @@ on:
       convergence:
         type: string
         default: run
+    secrets:
+      # Trunk Dynamic CI (docs/ci-event-parity.md#trunk-dynamic-ci). Optional: with no
+      # token the filter fails open and every lane runs.
+      TRUNK_API_TOKEN:
+        required: false
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  # Trunk Dynamic CI filter (docs/ci-event-parity.md#trunk-dynamic-ci): it asks Trunk
+  # whether this pull-request push needs crash-robot and convergence and writes one output per job;
+  # each runs unless its output is exactly 'false'. It fails open: a missing token (a
+  # fork's pull request gets no secrets), a Trunk outage or a job with no verdict runs
+  # the job. In Learning mode it records verdicts and skips nothing.
+  # Event parity (docs/ci-event-parity.md#trunk-dynamic-ci): pull_request only; github.event_name is the
+  # caller's here, so on a push, the nightly run or a dispatch (full-ci, or this workflow
+  # by hand) it is skipped, its outputs are empty, and every lane runs as before.
+  # Unlike test.yml's filter, a failed job here (a lost runner, the job timeout, the action
+  # failing to download) would fail the whole call and turn cheap-tier red, so the job
+  # carries continue-on-error too; crash-robot and convergence still run past it.
+  # scripts/check-dynamic-ci.ts guards the wiring.
+  dynamic-ci:
+    if: github.event_name == 'pull_request'
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      crash-robot: ${{ steps.dynamic-ci.outputs.crash-robot }}
+      convergence: ${{ steps.dynamic-ci.outputs.convergence }}
+    steps:
+      - id: dynamic-ci
+        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef  # v1 (v0.1.13)
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          token: ${{ secrets.TRUNK_API_TOKEN }}
+          job-keys: crash-robot,convergence
+          enable-annotation: 'true'
+
   # Event parity (docs/ci-event-parity.md#full-ci-on-pull-requests): full profile only; a
   # pull request (cheap tier) runs only the crash robot and convergence here. The
   # full-ci dispatch on its head, every push and the nightly run this lane.
@@ -170,24 +208,28 @@ jobs:
           bun --no-env-file test --timeout=180000 test/persistence-sync-origin-native.test.ts
           bun --no-env-file test --timeout=180000 test/persistence-sync-options.serial.test.ts
           bun --no-env-file test --timeout=180000 test/persistence-sync-company.serial.test.ts
-      - name: Require canonical reconciliation through direct and pooled PostgreSQL
-        timeout-minutes: 5
+      - name: Require canonical reconciliation and pooled-PG topology through direct and pooled PostgreSQL
+        timeout-minutes: 8
         env:
           DATABASE_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           GBRAIN_PGBOUNCER_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:55433/gbrain_test
           GBRAIN_PGBOUNCER_DIRECT_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
           GBRAIN_CI_REQUIRE_PGBOUNCER: '1'
-        run: >-
-          bun --no-env-file test --timeout=120000
-          test/persistence-reconcile.test.ts
-          test/persistence-reconcile-additive-5974.test.ts
-          test/e2e/reconcile-pgbouncer.test.ts
-          test/e2e/publication-deadline-pgbouncer.test.ts
-          test/e2e/transaction-cancel-held-lock.test.ts
-          test/e2e/pgbouncer-pipelined-read-pool.test.ts
-          test/e2e/pgbouncer-transaction-pipeline-6930.test.ts
-          test/e2e/extract-atoms-page-state.test.ts
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/pooled-pg-topology-receipts
+        run: |
+          bun --no-env-file test --timeout=120000 \
+            test/persistence-reconcile.test.ts \
+            test/persistence-reconcile-additive-5974.test.ts \
+            test/e2e/reconcile-pgbouncer.test.ts \
+            test/e2e/publication-deadline-pgbouncer.test.ts \
+            test/e2e/transaction-cancel-held-lock.test.ts \
+            test/e2e/pgbouncer-pipelined-read-pool.test.ts \
+            test/e2e/pgbouncer-transaction-pipeline-6930.test.ts \
+            test/e2e/extract-atoms-page-state.test.ts
+          bash scripts/run-with-receipt.sh pooled-pg-topology pgbouncer -- \
+            bun --no-env-file test --timeout=180000 test/e2e/pooled-pg-topology-regression.test.ts
+          bun scripts/require-executed-tests.ts "${GBRAIN_TEST_RECEIPT_DIR}" pooled-pg-topology
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -201,9 +243,9 @@ jobs:
   # file; the PGLite arm also runs in the unit lane). The list is test/postgres-unit-arms.txt;
   # scripts/check-postgres-lane-coverage.ts fails a new DATABASE_URL-gated arm
   # until it is listed there or wrapped in a test/e2e registerPostgresTests
-  # file. The twenty-eight shards (ARM_SHARDS in scripts/postgres-unit-arms.ts) are
-  # balanced by measured runtime (scripts/postgres-arm-weights.json, mined
-  # from this job's ARM_FILE lines). Each job runs two files at a time, each
+  # file. The forty shards (ARM_SHARDS in scripts/postgres-unit-arms.ts) are
+  # balanced by measured runtime (cached per-run via prepare-pg-arms-weights
+  # and refreshed on master by save-pg-arms-weights). Each job runs two files at a time, each
   # worker against its own PostgreSQL service; a shard's two-worker makespan,
   # doubled for a slow runner, must end a minute inside the step's 20 minutes
   # (ARM_SHARD_BUDGET_MS, 570 s). On 2026-11-14 (gbrain#9342) the list filled
@@ -215,22 +257,61 @@ jobs:
   # shards bring that list's largest to 545.0 s. On 2026-11-19 a re-mine from the
   # arms jobs of five complete full runs, with gbrain#9730's arm files, put
   # 26,609 s of file time on the list, which fills 24 shards to 557.4 s (97.8%);
-  # 28 shards bring the largest to 478.4 s (83.9%). The job runs both arms of
-  # every listed file: the unit shards skip *.slow.test.ts, so this lane is the
-  # only GitHub lane that runs the PGLite side of the listed slow
-  # testBackends() suites.
+  # 28 shards bring the largest to 478.4 s (83.9%). On 2026-11-28 gbrain#10598 and
+  # gbrain#10600 together put two of the 28 shards over (570.4 s and 570.2 s);
+  # 32 shards bring the largest to 499.6 s (87.7%). On 2026-11-30 (GST-4399) the
+  # longest arms job ran 594 s of a 14.5-minute Test run (46450912014), the
+  # last lane of the critical path; 40 shards bring the largest to ~360 s. The PGLite
+  # side of a listed file already runs in the unit shards (scripts/test-shard.sh
+  # includes *.slow.test.ts) or the serial lane, so --skip-repeated-pglite leaves
+  # it out here for every file where no test can compare the two engines
+  # (scripts/postgres-side-files.ts); the other files run both sides.
+  # Event parity (docs/TESTING.md#event-parity): full profile only; restores
+  # rolling pg-arms shard weights once and freezes them into a workflow artifact
+  # so all 40 matrix shards share the exact same partition.
+  prepare-pg-arms-weights:
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - name: Restore pg-arms shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/postgres-arm-weights.json
+            .context/shard-weights/postgres-arm-weights.history.json
+            .context/shard-weights/postgres-arm-weights.metadata.json
+          key: ${{ format('shard-weights-v1-pg-arms-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-pg-arms-
+      - name: Freeze pg-arms shard weights for this run
+        run: |
+          mkdir -p .context/shard-weights
+          : > .context/shard-weights/.frozen
+      - name: Upload frozen pg-arms shard weights
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: shard-weights-pg-arms
+          path: |
+            .context/shard-weights/.frozen
+            .context/shard-weights/*-weights.json
+          include-hidden-files: true
+          retention-days: 14
+          overwrite: true
+
   # Event parity (docs/ci-event-parity.md#full-ci-on-pull-requests): full profile only; a
   # pull request (cheap tier) runs only the crash robot and convergence here. The
   # full-ci dispatch on its head, every push and the nightly run this lane.
   unit-postgres-arms:
-    name: Unit-lane PostgreSQL arms ${{ matrix.shard }}/28 / Bun ${{ matrix.bun }}
+    name: Unit-lane PostgreSQL arms ${{ matrix.shard }}/40 / Bun ${{ matrix.bun }}
+    needs: [prepare-pg-arms-weights]
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
         bun: ['1.4.4']
         # Event parity: every event, pull requests and merge-queue runs
         # included, runs every supported Bun version (docs/TESTING.md#event-parity).
@@ -276,16 +357,33 @@ jobs:
       # against its own service. Each file writes its own executed-test receipt
       # (JUnit included) for the executed-receipts ledger and nightly-watch's
       # failure manifest, and its output prints whole inside one ::group:: block.
+      - name: Download frozen pg-arms shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights-pg-arms
+          path: ${{ runner.temp }}/shard-weights
       - name: Require PostgreSQL arms of unit-lane suites
         timeout-minutes: 20
         env:
           GBRAIN_ARM_DATABASE_URLS: >-
             postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
             postgres://gbrain_test:gbrain_test@127.0.0.1:5433/gbrain_test
+          GBRAIN_ARM_OWN_DATABASES: '1'
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: pg-arms-bun-${{ matrix.bun }}
-        run: bun scripts/postgres-unit-arms.ts run ${{ matrix.shard }} 28
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
+          GBRAIN_ARM_TIMINGS_OUT: ${{ runner.temp }}/timings/pg-arms-${{ matrix.shard }}.json
+        run: bun scripts/postgres-unit-arms.ts run ${{ matrix.shard }} 40 --skip-repeated-pglite
+      - name: Upload pg-arms timings
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: timings-pg-arms-${{ matrix.shard }}-bun-${{ matrix.bun }}
+          path: ${{ runner.temp }}/timings/pg-arms-${{ matrix.shard }}.json
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -365,9 +463,15 @@ jobs:
   # Pull requests run a 150 s budget (Postgres skips the seams and the pooler
   # disconnect fault that can wait out a dead owner's claim lease, listed in the
   # manifest); pushes, schedules and manual runs crash every seam.
+  # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
   crash-robot:
     name: Crash robot / ${{ matrix.engine }} / Bun ${{ matrix.bun }}
-    runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: [dynamic-ci]
+    if: ${{ !cancelled() && needs.dynamic-ci.outputs.crash-robot != 'false' }}
+    # PGLite crashes every seam of every sequence, four runs at a time on 8 vCPUs: at two on 4 vCPUs it ran
+    # 651 s plus a 115 s replay, the longest lane of a full Test run (46450912014, GST-4399). Postgres keeps two
+    # on 4. The plan is fixed before any crash runs, so the width changes only the wall clock (#8036).
+    runs-on: ${{ matrix.engine == 'pglite' && 'ubicloud-standard-8-ubuntu-2404' || 'ubicloud-standard-4-ubuntu-2404' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -432,9 +536,11 @@ jobs:
           ROBOT_SCOPE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'pr' || 'full' }}
           ROBOT_SECONDS: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (matrix.engine == 'postgres' && '620' || '820') || (matrix.engine == 'postgres' && '880' || '1200') }}
           ROBOT_EXPLORE: ${{ github.event_name == 'schedule' && 'nightly' || '' }}
+          ROBOT_CONCURRENCY: ${{ matrix.engine == 'pglite' && '4' || '2' }}
         run: >-
           bun --no-env-file scripts/persistence/validate.ts --engine=${{ matrix.engine }}
           --schedules=0 --operations=0 --no-crashes --robot-scope="$ROBOT_SCOPE" --robot-seconds="$ROBOT_SECONDS"
+          --robot-concurrency="$ROBOT_CONCURRENCY"
           ${ROBOT_EXPLORE:+--explore-day=$(( $(date -u +%s) / 86400 ))}
           --manifest=.context/persistence-robot.json
       - name: Replay every shrunk crash-robot failure and the history fixture
@@ -544,9 +650,11 @@ jobs:
   # when scripts/ci-convergence-scope.sh selects its diff (test.yml `changes`);
   # every merge-queue run, every push to master and the nightly Test schedule
   # run it.
+  # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
   convergence:
-    name: Managed-sync convergence / Bun ${{ matrix.bun }}
-    if: ${{ inputs.convergence != 'skip' }}
+    name: Managed-sync convergence (${{ matrix.modes }}) / Bun ${{ matrix.bun }}
+    needs: [dynamic-ci]
+    if: ${{ !cancelled() && needs.dynamic-ci.outputs.convergence != 'false' && (inputs.convergence != 'skip') }}
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 45
     strategy:
@@ -555,6 +663,11 @@ jobs:
         bun: ['1.4.4']
         # Event parity: every event, pull requests and merge-queue runs
         # included, runs every supported Bun version (docs/TESTING.md#event-parity).
+        # The chaos modes (test/sync-convergence.serial.test.ts MODES), three cells balanced by measured time
+        # (Test run 46324787264, one 970 s cell: a,b,c 348 s; lease, systemic, e, c-db 326 s; knock-on, f, g, d
+        # 296 s). Every event runs all three; test/scripts/convergence-split.test.ts fails when a mode is in no
+        # cell or in two.
+        modes: ['a,b,c', 'lease,systemic,e,c-db', 'knock-on,f,g,d']
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -605,6 +718,7 @@ jobs:
           GBRAIN_TEST_CONVERGENCE_LATENCY_MS: '10'
           GBRAIN_TEST_CONVERGENCE_KILLS: '6'
           GBRAIN_TEST_CONVERGENCE_SEED: '6650'
+          GBRAIN_TEST_CONVERGENCE_MODES: ${{ matrix.modes }}
           GBRAIN_TEST_CONVERGENCE_SYNC_TIMEOUT_MS: '900000'
           GBRAIN_TEST_CONVERGENCE_SCENARIO_TIMEOUT_MS: '1620000'
           GBRAIN_TEST_CONVERGENCE_LOG_DIR: ${{ runner.temp }}/convergence
@@ -616,6 +730,56 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: convergence-bun-${{ matrix.bun }}
+          name: convergence-bun-${{ matrix.bun }}-${{ matrix.modes }}
           path: ${{ runner.temp }}/convergence
           if-no-files-found: warn
+
+  # Event parity (docs/TESTING.md#event-parity): master push and nightly schedule
+  # only; refreshes the rolling pg-arms shard-weight cache from green shard
+  # timings without committing to git. Advisory (continue-on-error: true).
+  save-pg-arms-weights:
+    needs: [unit-postgres-arms]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Restore prior pg-arms shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/postgres-arm-weights.json
+            .context/shard-weights/postgres-arm-weights.history.json
+            .context/shard-weights/postgres-arm-weights.metadata.json
+          key: ${{ format('shard-weights-v1-pg-arms-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-pg-arms-
+      - name: Download pg-arms timings
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: timings-pg-arms-*
+          path: ${{ runner.temp }}/timings-pg-arms
+      - name: Update rolling pg-arms shard weights
+        id: update-weights
+        run: bun scripts/ci-shard-weights.ts update --lane pg-arms --from-dir "$RUNNER_TEMP/timings-pg-arms" --out-dir .context/shard-weights --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --github-output-key pg_arms_updated
+      - name: Save pg-arms shard weights
+        if: steps.update-weights.outputs.pg_arms_updated == 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/postgres-arm-weights.json
+            .context/shard-weights/postgres-arm-weights.history.json
+            .context/shard-weights/postgres-arm-weights.metadata.json
+          key: ${{ format('shard-weights-v1-pg-arms-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}

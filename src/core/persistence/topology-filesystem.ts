@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { flushDirectory, flushFile } from '../fs-durable.ts';
 import type { Action } from '../agent-output.ts';
 import { opError, OperationError } from '../ops/contract.ts';
@@ -46,9 +46,15 @@ export async function topologyDirectoryBytes(root:string,limit=Number.MAX_SAFE_I
   }
   return bytes;
 }
-export function flushTopologyTree(root:string):void{
+/**
+ * Flushes every file and directory of the staged checkout. `allowedSymlinks` names the root-relative links the
+ * manifest verified as tracked by Git: they are left alone (never followed; the parent directory's flush persists the
+ * entry). Any other link, and a root that is itself a link, refuses.
+ */
+export function flushTopologyTree(root:string,opts:{allowedSymlinks?:ReadonlySet<string>}={}):void{
   const visit=(path:string)=>{
     const info=lstatSync(path);
+    if(info.isSymbolicLink()&&path!==root&&opts.allowedSymlinks?.has(relative(root,path).split(sep).join('/')))return;
     if(info.isSymbolicLink())throw opError('writer_manifest_unsafe','Canonical checkout recovery refuses symbolic links.',
       `The staged checkout contains a symbolic link at ${path}, and canonical recovery never follows links. Replace it with a regular file or directory in the repository, then inspect the pending recovery in writer status.`,
       {fix:recoveryFix('Shows the pending lifecycle request this staged checkout belongs to, read-only.')});

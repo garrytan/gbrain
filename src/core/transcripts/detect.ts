@@ -23,6 +23,7 @@ import { codexAdapter } from './codex.ts';
 import { openclawAdapter } from './openclaw.ts';
 import { hermesAdapter } from './hermes.ts';
 import { grokAdapter } from './grok.ts';
+import { geminiCliAdapter, geminiTmpRoot } from './gemini-cli.ts';
 import { chatgptExportAdapter } from './chatgpt-export.ts';
 import { claudeExportAdapter } from './claude-export.ts';
 
@@ -34,12 +35,15 @@ export interface HarnessRoot {
   root: string;
   /** Glob-ish suffix filter applied during discovery. */
   extension: '.jsonl' | '.db';
+  /** Optional multi-extension filter (overrides `extension` when present, e.g. Gemini CLI `.jsonl` + `.json`). */
+  extensions?: readonly string[];
 }
 
 /** The static discovery surface. Injectable (`overrides`) for tests. */
 export function harnessRoots(overrides?: HarnessRoot[]): HarnessRoot[] {
   if (overrides) return overrides;
   const home = homedir();
+  const env = process.env;
   return [
     { format: 'claude-code', root: join(home, '.claude', 'projects'), extension: '.jsonl' },
     { format: 'codex', root: join(home, '.codex', 'sessions'), extension: '.jsonl' },
@@ -48,15 +52,23 @@ export function harnessRoots(overrides?: HarnessRoot[]): HarnessRoot[] {
     // DEFAULT_DB_PATH = <hermes home>/state.db; HERMES_HOME honored).
     {
       format: 'hermes',
-      root: process.env.HERMES_HOME ?? join(home, '.hermes'),
+      root: env.HERMES_HOME ?? join(home, '.hermes'),
       extension: '.db',
     },
     // Grok Build keeps one chat_history.jsonl per session under
     // <grok home>/sessions/<url-encoded-cwd>/<uuid>/ (GROK_HOME honored).
     {
       format: 'grok',
-      root: join(process.env.GROK_HOME ?? join(home, '.grok'), 'sessions'),
+      root: join(env.GROK_HOME ?? join(home, '.grok'), 'sessions'),
       extension: '.jsonl',
+    },
+    // Gemini CLI keeps streaming JSONL and legacy JSON sessions under
+    // (GEMINI_CONFIG_DIR || (GEMINI_CLI_HOME || HOME)/.gemini)/tmp/<project>/chats/.
+    {
+      format: 'gemini-cli',
+      root: geminiTmpRoot(env),
+      extension: '.jsonl',
+      extensions: ['.jsonl', '.json'],
     },
   ];
 }
@@ -80,6 +92,7 @@ export function transcriptAdapters(): TranscriptAdapter[] {
     codexAdapter,
     claudeCodeAdapter,
     grokAdapter,
+    geminiCliAdapter,
     claudeExportAdapter,
     chatgptExportAdapter,
   ];

@@ -22,6 +22,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { tryAcquireDbLock } from '../src/core/db-lock.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { configureGateway, getCurrentBudgetTracker, resetGateway } from '../src/core/ai/gateway.ts';
+import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
 
 let engine: PGLiteEngine;
 
@@ -470,5 +471,42 @@ describe('embed-backfill handler — #4571 unpriced embedding models', () => {
     const result = await handler(fakeJob({ sourceId: 'default' }));
     expect(result.status).toBe('success');
     expect(result.budgetCapUsd).toBeUndefined();
+  });
+
+  test('returned BudgetExhausted(no_pricing) from runStale settles fail-closed as budget_exhausted without retry', async () => {
+    configureUnpricedEmbeddingModel();
+    await engine.setConfig('embed.backfill_max_usd', '2');
+    const handler = makeEmbedBackfillHandler(engine, {
+      runStale: async () => ({
+        ...drainBase,
+        done: false,
+        embedded: 0,
+        chunksProcessed: 0,
+        remaining: 3,
+        budgetExhausted: new BudgetExhausted('unpriced', { reason: 'no_pricing', spent: 0, cap: 2 }),
+      }),
+    });
+
+    const result = await handler(fakeJob({ sourceId: 'default' }));
+    expect(result.status).toBe('budget_exhausted');
+    expect(result.budgetCapUsd).toBe(2);
+    expect(result.spentUsd).toBe(0);
+    expect(result.embedded).toBe(0);
+  });
+
+  test('returned BudgetExhausted(cost) with zero embedded and zero spend preserves #4283 incomplete-job throw', async () => {
+    await engine.setConfig('embed.backfill_max_usd', '0.00000001');
+    const handler = makeEmbedBackfillHandler(engine, {
+      runStale: async () => ({
+        ...drainBase,
+        done: false,
+        embedded: 0,
+        chunksProcessed: 0,
+        remaining: 3,
+        budgetExhausted: new BudgetExhausted('cap below first chunk', { reason: 'cost', spent: 0, cap: 1e-8 }),
+      }),
+    });
+
+    await expect(handler(fakeJob({ sourceId: 'default' }))).rejects.toThrow(/embed-backfill: incomplete/);
   });
 });

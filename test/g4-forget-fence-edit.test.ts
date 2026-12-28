@@ -5,7 +5,8 @@
  *   - Interrupted before its commit, recovery restores every file of its version 3 record and the replay commits once;
  *     interrupted after it, the committed files are kept and the replay completes against them.
  *   - Remember linking a fact saved without an entity strikes its memory/unattributed row in the same commit (D3).
- *   - No writer derives ledger rows from markers: a brain rebuilt from Git records no withdrawal, and a remote page write
+ *   - No writer derives ledger rows from markers: a brain rebuilt from Git takes a withdrawal from its file under
+ *     .gbrain/withdrawals (facts/withdrawal-files.ts) and none from the struck rows alone, and a remote page write
  *     carrying a struck forgotten: row records nothing, blocks no remember and stays inert after a rebuild.
  * Runs on PGLite and, with DATABASE_URL, on Postgres.
  */
@@ -78,7 +79,11 @@ for (const backend of testBackends()) describe(`[${backend}] G4: forget is a fen
       expect(done.persistence).toMatchObject({ git_state: 'committed' });
       // The commit holding both struck files existed inside the publication transaction, before the row.
       expect(seen.files).toEqual(['memory/unattributed.md', 'notes/a.md']);
-      expect(done.persistence.git_commit).toBe(git(root, 'rev-parse', 'HEAD').trim());
+      expect(done.persistence.git_commit).toBe(commitsTouching(root, 'notes/a.md')[0]);
+      // The withdrawal's own file is the one commit after it, and carries no text of the claim.
+      expect(git(root, 'rev-parse', 'HEAD~1').trim()).toBe(done.persistence.git_commit);
+      expect(git(root, 'show', '--format=', 'HEAD')).not.toContain(CLAIM);
+      expect(git(root, 'show', '--name-only', '--format=', 'HEAD').trim()).toStartWith('.gbrain/withdrawals/');
     } finally { installFaultHook(undefined); }
     for (const rel of ['memory/unattributed.md', 'notes/a.md']) {
       const text = readFileSync(join(root, rel), 'utf8');
@@ -159,7 +164,7 @@ for (const backend of testBackends()) describe(`[${backend}] G4: forget is a fen
     expect(await ledger(engine, CLAIM)).toEqual([]);
   }, { databaseUrl, setup }), 180_000);
 
-  test('a brain rebuilt from Git records no withdrawal: the markers stay in the files and no ledger row is derived', async () => {
+  test('a brain rebuilt from Git takes a withdrawal from its file: the markers stay in the pages and no ledger row is derived from them', async () => {
     const copy = mkdtempSync(join(tmpdir(), 'gbrain-g4-rebuild-'));
     try {
       await managedBrain(async ({ engine, ctx, root }) => {
@@ -170,12 +175,18 @@ for (const backend of testBackends()) describe(`[${backend}] G4: forget is a fen
         expect(git(root, 'status', '--porcelain')).toBe('');
         expect(readFileSync(join(root, 'notes/a.md'), 'utf8')).toContain(`~~${CLAIM}~~`);
         execFileSync('git', ['clone', '-q', root, join(copy, 'repo')]);
+        git(join(copy, 'repo'), 'rm', '-rq', '.gbrain/withdrawals');
+        git(join(copy, 'repo'), '-c', 'user.name=Example Writer', '-c', 'user.email=writer@example.invalid', 'commit', '-qm', 'struck rows only');
       }, { databaseUrl, setup });
       await managedBrain(async ({ engine, root }) => {
         expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
         expect(readFileSync(join(root, 'notes/a.md'), 'utf8')).toContain(`~~${CLAIM}~~`);
         expect(await ledger(engine, CLAIM)).toEqual([]);
         expect(await isFactWithdrawn(engine, 'default', 'world', CLAIM, null)).toBe(false);
+        git(root, '-c', 'user.name=Example Writer', '-c', 'user.email=writer@example.invalid', 'revert', '--no-edit', 'HEAD');
+        await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+        expect(await ledger(engine, CLAIM)).toEqual(['*']);
+        expect(await isFactWithdrawn(engine, 'default', 'world', CLAIM, null)).toBe(true);
       }, { databaseUrl, setup: ({ root }) => { rmSync(root, { recursive: true, force: true }); execFileSync('git', ['clone', '-q', join(copy, 'repo'), root]); } });
     } finally { rmSync(copy, { recursive: true, force: true }); }
   }, 240_000);
@@ -190,6 +201,26 @@ for (const backend of testBackends()) describe(`[${backend}] G4: forget is a fen
     const refused = await call(ctx, 'forget', { id: String(id) }).catch((error: { code?: string; detail?: string; message?: string }) => error);
     expect({ code: refused.code, detail: refused.detail, message: refused.message })
       .toEqual({ code: 'unavailable', detail: 'unbound_source', message: 'This source has no designated canonical owner.' });
+    expect(readFileSync(join(root, 'notes/a.md'), 'utf8')).toBe(before);
+    expect(await ledger(engine, CLAIM)).toEqual([]);
+    expect((await engine.executeRaw<{ active: boolean }>('SELECT expired_at IS NULL AS active FROM facts WHERE id=$1', [id]))[0]!.active).toBe(true);
+  }, { databaseUrl, setup }), 180_000);
+
+  test('#10067: on a read-only mirror with no owner, forget still refuses a claim a page file carries, and says it is a mirror', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect(await call(ctx, 'put_page', { slug: 'notes/a', content: note('A', [`| 1 | ${CLAIM} | fact | 1.0 | world | medium | 2026-01-01 |  | test |  |`]) })).toMatchObject({ state: 'committed' });
+    const { settleManagedGitEffects } = await import('./helpers/managed-brain.ts');
+    await settleManagedGitEffects(engine);
+    const id = (await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE source_id='default' AND fact=$1 AND expired_at IS NULL`, [CLAIM]))[0]!.id;
+    await unbind(engine);
+    await engine.executeRaw(`UPDATE sources SET config = config || '{"mirror_read_only":"true"}'::jsonb WHERE id='default'`);
+    const before = readFileSync(join(root, 'notes/a.md'), 'utf8');
+    const refused = await call(ctx, 'forget', { id: String(id) }).catch((error: { code?: string; detail?: string; message?: string; suggestion?: string; fix?: Record<string, unknown> }) => error);
+    expect({ code: refused.code, detail: refused.detail }).toEqual({ code: 'unavailable', detail: 'read_only_mirror' });
+    expect(refused.message).toBe(`Source 'default' is a read-only mirror with no canonical owner, so forget cannot withdraw fact ${id}: a page file in the mirror carries it, and gbrain never writes the mirror's checkout.`);
+    expect(refused.suggestion).toContain('Nothing was withdrawn. Remove the claim at the authoritative source');
+    expect(refused.suggestion).toContain('gbrain sync --source default');
+    expect(refused.suggestion).toContain('gbrain sources mirror-writable default --dry-run');
+    expect(refused.fix).toMatchObject({ ask_user: true, actor: 'user' });
     expect(readFileSync(join(root, 'notes/a.md'), 'utf8')).toBe(before);
     expect(await ledger(engine, CLAIM)).toEqual([]);
     expect((await engine.executeRaw<{ active: boolean }>('SELECT expired_at IS NULL AS active FROM facts WHERE id=$1', [id]))[0]!.active).toBe(true);

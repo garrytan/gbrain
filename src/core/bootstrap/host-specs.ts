@@ -19,7 +19,7 @@
  * gbrain code.
  */
 
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
@@ -98,7 +98,7 @@ export const TARGETS: Record<string, HostSpecTarget> = {
       '(CODEX_HOME || ~/.codex)/config.toml — codex resolves CODEX_HOME as ' +
       'the config dir itself. Streamable-HTTP servers are configured with ' +
       '`url` plus an inline `http_headers = { Authorization = "Bearer <t>" }` ' +
-      'table or `bearer_token_env_var` — inline `bearer_token` was accepted ' +
+      'table, `http_headers_helper` (local command printing JSON headers; opt-in via gbrain connect helper mode), or `bearer_token_env_var` — inline `bearer_token` was accepted ' +
       'by 0.147.x but is REJECTED AT CONFIG LOAD by >=0.149 (#4574, bricking ' +
       'every codex session on the machine); the http_headers shape loads on ' +
       'both. The config parser uses deny-unknown-fields, so writers must emit ' +
@@ -208,6 +208,16 @@ export const CLAUDE_HOOK_SUBCOMMAND: Record<ClaudeHookEvent, string> = {
 export const CLAUDE_HOOK_OUTPUT_CAP_CHARS = 10000;
 
 /**
+ * Local conservative cap on Codex `SessionStart` decoded `additionalContext`
+ * in UTF-8 bytes, aligned with Codex's documented ~2,500 approximate-token
+ * default (`ceil(UTF-8 bytes / 4)`, `APPROX_BYTES_PER_TOKEN = 4`;
+ * learn.chatgpt.com/docs/hooks, openai/codex#22861, openai/codex#34393).
+ * Provisional as of 2026-12-07 pending a live versioned Codex CLI probe;
+ * enforced client-side without adding unknown keys to Codex `hooks.json`.
+ */
+export const CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES = 10000;
+
+/**
  * Default per-event `timeout` (SECONDS — the settings-file unit) written by
  * the hook installer. Each sits above the command's own self-deadline
  * (session-start ≤1.5s, user-prompt ≤800ms) so the harness timeout is the
@@ -282,6 +292,48 @@ function claudeConfigBase(): string {
 
 export function claudeUserSettingsPath(): string {
   return join(claudeConfigBase(), 'settings.json');
+}
+
+/**
+ * The gbrain plugin and its persona variants (plugin-variants/), which all
+ * serve the `gbrain` MCP server, in fixed per-turn hook precedence: when
+ * several are enabled, only the first one's hook runs (pluginHookYields).
+ */
+export const PLUGIN_LANE_NAMES = ['gbrain', 'gbrain-coding', 'gbrain-daily'] as const;
+
+export const pluginNamesFor = (name: string): readonly string[] => (name === 'gbrain' ? PLUGIN_LANE_NAMES : [name]);
+
+/**
+ * Marketplace-qualified id when an ENABLED Claude Code plugin providing
+ * server `name` exists in `~/.claude/settings.json` (`enabledPlugins`:
+ * `"<plugin>@<mkt>": true` — the shape verified on a live install), else
+ * null (for `gbrain`, the first enabled of PLUGIN_LANE_NAMES). User-level
+ * file only; project-scope enablement is out of best-effort scope.
+ */
+export function claudePluginProvidesName(settingsPath: string, name: string): string | null {
+  for (const plugin of pluginNamesFor(name)) {
+    const id = claudePluginEnabled(settingsPath, plugin);
+    if (id) return id;
+  }
+  return null;
+}
+
+export function claudePluginEnabled(settingsPath: string, name: string): string | null {
+  if (!existsSync(settingsPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(settingsPath, 'utf8')) as {
+      enabledPlugins?: Record<string, unknown>;
+    };
+    const enabled = parsed.enabledPlugins;
+    if (!enabled || typeof enabled !== 'object') return null;
+    const prefix = `${name}@`;
+    for (const [key, value] of Object.entries(enabled)) {
+      if (key.startsWith(prefix) && value === true) return key;
+    }
+    return null;
+  } catch { // silent-read-ok: detection fails open, an unreadable settings file means no plugin is known
+    return null;
+  }
 }
 
 function claudeManagedSettingsDir(): string {

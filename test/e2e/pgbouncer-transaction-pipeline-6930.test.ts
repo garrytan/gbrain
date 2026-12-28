@@ -428,3 +428,4 @@ describe.skipIf(!(pooled && pooledAdmin))('GBRA-156: a search read transaction s
     expect(read.t >= end(begin)).toBe(true);
   }, 60_000);
 });
+

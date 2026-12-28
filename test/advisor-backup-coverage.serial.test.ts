@@ -104,11 +104,12 @@ interface SourceFixture {
   local_path: string;
 }
 
-/** Minimal engine stub: sources + pages queries via executeRaw. */
+/** Minimal engine stub: source queries and the typed live-page count. */
 function makeEngine(opts: { sources?: SourceFixture[]; pageCount?: number } = {}) {
   const calls: string[] = [];
   const engine = {
     kind: 'pglite',
+    countBrainLivePages: async () => opts.pageCount ?? 0,
     executeRaw: async (sql: string) => {
       calls.push(sql);
       if (/from\s+sources/i.test(sql)) {

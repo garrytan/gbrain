@@ -10,6 +10,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ERROR_CATALOGUE, catalogueError, catalogueStructuredError, type CatalogueName } from '../src/core/error-catalogue.ts';
 import { serializeError } from '../src/core/errors.ts';
+import { renderErrorCodesCatalogMarkdown, renderErrorCodesMarkdown } from '../src/core/error-docs.ts';
+import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const ROOT = join(import.meta.dir, '..');
 
@@ -18,8 +20,14 @@ function headingAnchor(heading: string): string {
   return heading.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
 }
 
+/** Generated pages are read as they would be generated now; the committed copies are only compared by the freshness check. */
+const GENERATED: Record<string, () => string> = {
+  'docs/guides/error-codes.md': renderErrorCodesMarkdown,
+  'docs/reference/error-codes-catalog.md': renderErrorCodesCatalogMarkdown,
+};
+
 function anchorsOf(path: string): Set<string> {
-  const text = readFileSync(join(ROOT, path), 'utf8').replace(/^```[\s\S]*?^```/gm, '');
+  const text = (GENERATED[path]?.() ?? readFileSync(join(ROOT, path), 'utf8')).replace(/^```[\s\S]*?^```/gm, '');
   const anchors = new Set<string>();
   for (const [, heading] of text.matchAll(/^#{1,6}\s+(.+)$/gm)) anchors.add(headingAnchor(heading!));
   for (const [, id] of text.matchAll(/<a id="([^"]+)"><\/a>/g)) anchors.add(id!);
@@ -106,10 +114,14 @@ describe('error code registry (agent contract v1)', () => {
 
   test('every registry docs anchor resolves', async () => {
     const { CODES, codeEntry } = await import('../src/core/error-catalogue.ts');
+    const guideAnchors = anchorsOf('docs/guides/error-codes.md');
+    const catalogAnchors = anchorsOf('docs/reference/error-codes-catalog.md');
     const unresolved: string[] = [];
     for (const code of Object.keys(CODES)) {
       const [path, anchor] = codeEntry(code)!.docs.split('#');
       if (!anchorsOf(path!).has(anchor!)) unresolved.push(`${code} → ${path}#${anchor}`);
+      if (!guideAnchors.has(code)) unresolved.push(`${code} missing anchor in docs/guides/error-codes.md`);
+      if (!catalogAnchors.has(code)) unresolved.push(`${code} missing anchor in docs/reference/error-codes-catalog.md`);
     }
     expect(unresolved).toEqual([]);
   });
@@ -119,8 +131,7 @@ describe('error code registry (agent contract v1)', () => {
     expect(Object.keys(CODES).filter(c => !/^[a-z][a-z0-9_]*$/.test(c) || /^(mcp|http|cli|stdio)_/.test(c))).toEqual([]);
   });
 
-  test('docs/guides/error-codes.md is fresh (bun run build:error-codes)', async () => {
-    const { renderErrorCodesMarkdown } = await import('../src/core/error-docs.ts');
-    expect(readFileSync(join(ROOT, 'docs/guides/error-codes.md'), 'utf8')).toBe(renderErrorCodesMarkdown());
+  test('docs/guides/error-codes.md and docs/reference/error-codes-catalog.md are compared with a fresh render', () => {
+    expectCleanOrShown(['bun', 'scripts/build-error-codes.ts', '--check']);
   });
 });

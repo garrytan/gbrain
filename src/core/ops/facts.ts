@@ -1,14 +1,23 @@
 import { searchAnswerFeedback } from '../feedback/record.ts';
 import { recordFunnelEvent, recordRecallOutcome } from '../funnel.ts';
 import { parseRelationalPlan } from '../search/relational-plan.ts';
+import { RECALL_TELEMETRY_MODE, recordLookupTelemetry } from '../search/telemetry.ts';
+import { markSearchOutcomeCacheHit, recordSearchOutcomeRetrievalMeta, withSearchOutcome } from '../search/outcome-telemetry.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
-import { countEvidenceTokens, deliverEvidence, effectivePlan, resolveEvidencePlan, type DeliveryMeta, type EvidencePlan } from '../search/evidence-delivery.ts';
-import { withFactDateHeaders } from '../search/evidence-date.ts';
-import { fenceTranscriptRows, fenceTranscriptText, neutralizeTranscriptRows, quoteFacts } from '../search/transcript-quote.ts';
+import { refuseUnknownCursor, ROWS_CURSOR_PARAM } from './rows-cursor.ts';
+import { fittedBudget } from '../search/answer-size.ts';
+import { RECALL_PASSAGES } from '../search/question-passages.ts';
+import { countEvidenceTokens, deliverEvidence, effectivePlan, resolveEvidencePlan, showMatchingPassages, withLongPagePolicy, type DeliveryMeta, type EvidencePlan } from '../search/evidence-delivery.ts';
+import { INCLUDE_META_PARAM, includeFullMeta, recallDeliveredField, shouldKeepDeliveryMeta } from '../lean-meta.ts';
+import { attachChunkDateHeaders, withFactDateHeaders } from '../search/evidence-date.ts';
+import { contentChunkDate } from '../search/chunk-header.ts';
+import { fenceTranscriptText, quoteFacts, quoteSearchRows } from '../search/transcript-quote.ts';
 import { randomUUID } from 'node:crypto';
 import { readHolders } from './context.ts';
+import { parseJsonStringArray } from '../op-flag-tokens.ts';
+import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 /**
  * Hot-memory (facts) operation cluster — pure move from operations.ts
  * (v0.46.x tranche 3): extract_facts, the extended `recall` verb, the
@@ -23,15 +32,18 @@ import { readHolders } from './context.ts';
  * from '../operations.ts' here (cycle).
  */
 
-import type { Operation, OperationContext } from './contract.ts';
+import type { Operation, OperationContext, ParamDef } from './contract.ts';
 import type { Notice } from '../agent-output.ts';
 import { OperationError, opError, verbError } from './contract.ts';
 import { invalidParam, paramUse } from './op-fix.ts';
-import { parseSourceIdParam, sourceScopeOpts, stampEvidenceSafe } from './context.ts';
+import { localFederatedScope, parseSourceIdParam, sourceScopeOpts, stampEvidenceSafe } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { boundRecallChars, MEMORY_RECALL_MAX_CHARS, parseMaxChars } from './qm-memory.ts';
+import { LIBRARY_QUERY_PARAMS, searchAttachedLibrariesForOp } from './libraries.ts';
 import { markKeywordHits } from '../search/evidence.ts';
 import { hybridSearchCached, stampContentFlags, type HybridSearchOpts } from '../search/hybrid.ts';
+import { filterExcludedRows, LITERAL_QUERY_OPERATORS, matchesNegativeFilter, type ParsedQueryOperators } from '../search/query-operators.ts';
+import { emitQueryOperatorNotices, parseAndValidateQueryOperators, safeOperatorsMeta } from '../search/operator-errors.ts';
 import { dedupResults } from '../search/dedup.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
 import { packToBudget, estimateTokens, resultTokens } from '../search/token-budget.ts';
@@ -56,9 +68,11 @@ import { withDecideContested, type ContestedLookup } from '../facts/contested-cl
 import type { TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { parseSinceParam } from '../facts/since-parse.ts';
+import type { DateBounds } from '../search/date-bounds.ts';
 import { callerSessionKey } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
-import { groupFactsByEntity, parseQuestionParam, questionRecallNotices, rankFactsByQuestion, recallHintNotice, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsByQuestion, recallPeriod, requirePagesForUntil, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
 
 // ============================================================
 // v0.31 — Hot memory ops: extract_facts / recall / forget_fact
@@ -76,7 +90,7 @@ const extract_facts: Operation = {
     session_id: { type: 'string', description: 'Opaque session id (e.g. topic-id from MCP _meta.session_id, or CLI --session). Stored on each fact for the recall --session filter. Not an auth surface. NOTE (#4206): the session survives on the DB row at insert time, but the `## Facts` fence has no session column — a fence rebuild/reconcile re-derives rows session-less. Treat fence-backed facts as session-less across rebuilds.' },
     entity_hints: { type: 'array', items: { type: 'string' }, description: `Existing canonical entity slugs the agent has already resolved. Helps the extractor pick the right slug. Only the first ${ENTITY_HINTS_CAP} are forwarded to the extractor (#4209) — the response reports entity_hints_used / entity_hints_dropped; pass the most load-bearing slugs first.` },
     is_dream_generated: { type: 'boolean', description: 'When true, extraction is skipped (anti-loop). Caller flips this on for pages with dream_generated:true frontmatter.' },
-    valid_from: { type: 'string', description: '#4206: ISO 8601 event time for the extracted facts — use when the turn is historical (importing an old transcript) so facts do not get stamped with import time. Fallback only: a date the extractor derives from the turn itself wins. Default: now().' },
+    valid_from: { type: 'string', description: '#4206: ISO 8601 event time for the extracted facts — use when the turn is historical (importing an old transcript) so facts do not get stamped with import time. Fallback only: a date the extractor derives from the turn itself wins. Omitted: the event date stays unknown.' },
     source_slug: { type: 'string', description: "#4206: slug of the page/transcript this turn came from (e.g. 'meetings/2026-04-03'). Written to facts.context so recall/context_pack/delta consumers see the provenance." },
     visibility: { type: 'string', description: 'Default visibility for extracted facts. private (default) | world.' },
   },
@@ -208,8 +222,9 @@ const extract_facts: Operation = {
       fact_ids: r.fact_ids,
       ...(r.write_requests ? { write_requests: r.write_requests } : {}),
       ...(r.withdrawn_skipped ? { withdrawn_skipped: r.withdrawn_skipped } : {}),
-      ...(r.refused?.length ? { refused: r.refused } : {}),
+      ...(r.refused?.length ? { refused: r.refused } : {}), ...(r.fence_refused ? { fence_refused: r.fence_refused } : {}),
       ...(r.would_dedup_same_page ? { would_dedup_same_page: r.would_dedup_same_page } : {}),
+      ...(r.dedup_vetoed ? { dedup_vetoed: r.dedup_vetoed } : {}),
       ...hintAccounting,
     };
   },
@@ -226,11 +241,11 @@ function packingArm<T>(candidates: T[], kept: T[], cost: (item: T) => number) {
  * withheld (`withheld`), never returned unquoted; the results still come back.
  */
 async function quoteRecall<F extends { id: number; fact: string; source?: string | null }>(ctx: OperationContext, facts: F[],
-  redacted: ReadonlyArray<Partial<F>>, results: SearchResult[], delivery: DeliveryMeta | undefined) {
-  if (ctx.remote === false) return { facts, withheld: false, results };
+  redacted: ReadonlyArray<Partial<F>>, results: SearchResult[], delivery: DeliveryMeta | undefined, chunkDateHeader = false) {
+  if (!appliesRemoteReadPolicy(ctx.remote)) return { facts, withheld: false, results };
   const recount = delivery ? { count: (text: string) => countEvidenceTokens(text, delivery.tokenizer), delivery } : undefined;
   const quoted = await quoteFacts(ctx.engine, facts.map((f, i) => ({ ...f, ...redacted[i] })), true).catch(() => null);
-  return { facts: quoted ?? [], withheld: quoted === null && facts.length > 0, results: fenceTranscriptRows(neutralizeTranscriptRows(results, delivery?.date_header === true), recount, true) };
+  return { facts: quoted ?? [], withheld: quoted === null && facts.length > 0, results: await quoteSearchRows(ctx.engine, results, { header: delivery?.date_header === true || chunkDateHeader, recount, untrusted: true }) };
 }
 
 /** A delivered fact's typed claim; a quoted fact's claim strings are fenced like its text (quoteFacts), the value is a number. */
@@ -287,11 +302,11 @@ function recallBudgetPacking<F extends { fact: string }>(policy: unknown, queryT
  * keeps legacy chunk packing (facts pack first, so a whole session would
  * otherwise lose to them).
  */
-function recallEvidencePlan(ctx: OperationContext, p: Record<string, unknown>): Promise<EvidencePlan | null> {
+async function recallEvidencePlan(ctx: OperationContext, p: Record<string, unknown>): Promise<EvidencePlan | null> {
   return resolveEvidencePlan(ctx.engine, {
     legacyBudget: p.budget_policy !== undefined || (typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0),
     remote: ctx.remote, viaSubagent: ctx.viaSubagent, returnUnit: p.return_unit, returnWindow: p.return_window,
-    budget: p.budget_tokens, snippetChars: undefined, snippetCap: 0, op: 'recall',
+    budget: p.budget_tokens, snippetChars: undefined, snippetCap: 0, op: 'recall', fitted: await fittedBudget(ctx, p),
   });
 }
 
@@ -300,16 +315,18 @@ const recall: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: { retrieval: { localVerbatim: ['facts'] } },
-  description: 'Read facts by entity, since or session_id; `query` also searches pages. Remote callers: world facts only. One card: entity; reasoning: synthesize.',
+  description: 'Facts by entity, since or session_id; `query` also searches pages; for a period: since + until. Remote: world facts only. Card: entity; reasoning: synthesize.',
   params: {
-    entity: { type: 'string', description: 'Entity slug; its facts.' },
-    question: { type: 'string', description: 'Rank facts by relevance to it.' },
-    query: { type: 'string', description: 'Also search pages (results[]).' },
-    budget_tokens: { type: 'number', description: 'Token budget; facts pack first.' },
+    entity: { type: 'string', description: 'Entity slug.' },
+    question: { type: 'string', description: 'As query, in prose.' },
+    query: { type: 'string', description: 'Search pages and rank facts.' },
+    budget_tokens: { type: 'number', description: 'Token budget (facts first).' },
     budget_policy: { type: 'string', enum: ['facts_first', 'query_first'], description: 'Default facts_first.', fullSurfaceOnly: true },
-    source_id: { type: 'string', description: 'One readable source.' },
+    source_id: { type: 'string', description: 'One source.' },
     source_ids: { ...SOURCE_IDS_PARAM, fullSurfaceOnly: true },
-    since: { type: 'string', description: 'ISO 8601 or "8 hours ago".' },
+    since: { type: 'string', description: 'ISO 8601 or 8 hours ago.' },
+    until: { type: 'string', description: 'Period end; its pages come first.' },
+    include_undated: { type: 'boolean', description: 'With since: also facts with no event date saved inside the window.', fullSurfaceOnly: true },
     session_id: { type: 'string', description: "This session's facts." },
     include_expired: { type: 'boolean', description: 'Also expired; question ranks them.', fullSurfaceOnly: true },
     supersessions: { type: 'boolean', description: 'Supersession log only.', fullSurfaceOnly: true },
@@ -318,13 +335,17 @@ const recall: Operation = {
     include_pending: { type: 'boolean', description: 'Pending count.', fullSurfaceOnly: true },
     return_unit: { type: 'string', enum: ['chunk', 'window', 'section', 'page', 'auto'], description: 'results[] unit (see search).', fullSurfaceOnly: true },
     return_window: { type: 'number', description: 'Window 1-3.', fullSurfaceOnly: true },
+    include_meta: INCLUDE_META_PARAM,
     min_trust: MIN_TRUST_PARAM,
+    cursor: ROWS_CURSOR_PARAM,
     max_chars: { type: 'integer', minimum: MEMORY_RECALL_MAX_CHARS.min, description: `Cap on fact (then results) text, ${MEMORY_RECALL_MAX_CHARS.min}-${MEMORY_RECALL_MAX_CHARS.max}; whole items only, truncated says if cut.`, fullSurfaceOnly: true },
+    ...LIBRARY_QUERY_PARAMS,
   },
   scope: 'read',
   verb: true,
   annotations: { title: 'recall (memory read)', readOnlyHint: true },
   handler: async (ctx, p) => {
+    refuseUnknownCursor(ctx, 'recall', p);
     const maxChars = p.max_chars === undefined || p.max_chars === null ? null : parseMaxChars(p.max_chars);
     const sourceId = ctx.sourceId ?? 'default';
     const limit = clampRecallLimit(p.limit);
@@ -408,17 +429,29 @@ const recall: Operation = {
     // rejected instead of silently widening the window: a caller that asked
     // for "facts since T" must never receive every fact (or none) because
     // T was malformed.
-    const since = p.since !== undefined ? parseSinceParam(p.since) : null;
-    if (p.since !== undefined && !since) {
+    const sinceDate = p.since !== undefined ? parseSinceParam(p.since) : null;
+    if (p.since !== undefined && !sinceDate) {
       throw verbError(
         'invalid_params',
         `since is not a parseable timestamp or duration: "${String(p.since).slice(0, 60)}"`,
         'Pass an ISO 8601 datetime (e.g. "2026-08-11T00:00:00Z"), Unix epoch millis, a duration such as "8 hours ago" / "2d", or a relative phrase such as "6 weeks ago" / "last month".',
       );
     }
-    const question = parseQuestionParam(p);
+    const { since, pageDates } = recallPeriod(sinceDate, p.until);
     const entityParam = typeof p.entity === 'string' && p.entity.length > 0 ? (p.entity as string) : null;
     const sessionParam = typeof p.session_id === 'string' && p.session_id.length > 0 ? (p.session_id as string) : null;
+    const queryText = typeof p.query === 'string' && p.query.trim().length > 0 ? p.query.trim() : null;
+    const explicitQuestion = parseQuestionParam(p);
+    const opOpts = { sourceId: typeof p.source_id === 'string' ? p.source_id : undefined, protocolVersion: MEMORY_VERBS_VERSION };
+    const queryOps = queryText ? parseAndValidateQueryOperators(queryText, 'recall', opOpts) : undefined;
+    if (queryOps) emitQueryOperatorNotices(ctx, queryOps);
+    const activeFactOps = queryOps;
+    // #10225 + GST-5929: unqualified query ranks facts; unqualified question also searches pages (literal prose, no operator syntax).
+    const noFactSelector = !entityParam && !sessionParam && !since && !grep && p.supersessions !== true;
+    const question = explicitQuestion ?? (queryOps && !entityParam && !sessionParam && !since && p.supersessions !== true && !lacksRawSql(ctx.engine)
+      ? queryOps.cleanQuery.slice(0, QUESTION_MAX_CHARS) : null);
+    const pageQuery = queryText ?? (explicitQuestion && noFactSelector ? explicitQuestion : null);
+    requirePagesForUntil(p, pageQuery !== null);
     let ranking: QuestionRecall | null = null;
     // Shared per-source opts for the fact-list arms (visibility, grep and the
     // audit exclusion all filter at the ENGINE level, before each source's
@@ -431,7 +464,7 @@ const recall: Operation = {
     };
 
     if (question !== null && !readsNoSource) {
-      ranking = await rankFactsByQuestion(ctx, { question, params: p, factSources, limit, entity: entityParam, sessionId: sessionParam, since, grep, includeExpired, scope: factScope });
+      ranking = await rankFactsByQuestion(ctx, { question, params: p, factSources, limit, entity: entityParam, sessionId: sessionParam, since, grep, includeExpired, scope: factScope, fromQuery: explicitQuestion === null, includeUndated: p.include_undated === true, operators: activeFactOps });
       ({ rows, ambiguousEntity } = ranking); mergedSources = ranking.mergedSources ?? null;
       for (const notice of questionRecallNotices(ranking, ctx.brainId)) ctx.emitNotice?.(notice);
     } else if (p.supersessions === true) {
@@ -440,7 +473,7 @@ const recall: Operation = {
       // private newest row consume a limit slot and hide an older world row.
       rows = mergeNewest(
         await Promise.all(factSources.map(src =>
-          ctx.engine.listSupersessions(src, { since: since ?? undefined, limit, visibility, excludePrivate, eligibility }),
+          ctx.engine.listSupersessions(src, { since: since ?? undefined, limit: activeFactOps?.hasExclusions ? Math.min(limit * 2, MAX_SEARCH_LIMIT) : limit, visibility, excludePrivate, eligibility }),
         )),
         // v0.46 (#3014): matches the engine's ORDER BY COALESCE(expired_at,
         // valid_until) — ontology supersessions carry valid_until only.
@@ -453,20 +486,20 @@ const recall: Operation = {
       // exactly like the since-only arm: "what happened to this entity (or
       // in this session) since T" is a question about when the underlying
       // events occurred, not about when a batch extraction wrote the rows.
-      const { resolveEntitySlug } = await import('../entities/resolve.ts');
+      const { resolveEntityForCaller } = await import('../entities/resolve.ts');
       const resolvedLists = await Promise.all(factSources.map(async (src) => {
-        const entitySlug = entityParam ? ((await resolveEntitySlug(ctx.engine, src, entityParam)) ?? entityParam) : undefined;
-        const rows = await readEntityFacts(ctx, src, entitySlug, MAX_SEARCH_LIMIT,
-          s => ctx.engine.listFactsSince(src, since, { ...listOpts, eventTime: true, entitySlug: s, sessionId: sessionParam ?? undefined }));
+        const entitySlug = entityParam ? ((await resolveEntityForCaller(ctx.engine, src, entityParam, { excludePrivate }))?.slug ?? entityParam) : undefined;
+        const rows = await readEntityFacts(ctx, src, entitySlug, entityParam, MAX_SEARCH_LIMIT,
+          s => ctx.engine.listFactsSince(src, since, { ...listOpts, eventTime: true, includeUndated: p.include_undated === true, entitySlug: s, sessionId: sessionParam ?? undefined }));
         return { slug: entitySlug, rows };
       }));
       ({ ambiguousEntity, mergedSources } = await namesakesOrMerge(ctx, entityParam ? await unlinkedNamesakes(ctx.engine, resolvedLists.map(l => l.rows.map(r => ({ ...r, entity_slug: l.slug ?? r.entity_slug })))) : null));
       rows = ambiguousEntity ? [] : mergeNewest(resolvedLists.map(l => l.rows), byEventTime);
     } else if (entityParam) {
-      const { resolveEntitySlug } = await import('../entities/resolve.ts');
+      const { resolveEntityForCaller } = await import('../entities/resolve.ts');
       const resolvedLists = await Promise.all(factSources.map(async (src) => {
-        const slug = (await resolveEntitySlug(ctx.engine, src, entityParam)) ?? entityParam;
-        return { slug, rows: await readEntityFacts(ctx, src, slug, MAX_SEARCH_LIMIT, s => ctx.engine.listFactsByEntity(src, s!, { ...listOpts, sessionId: sessionParam ?? undefined })) };
+        const slug = (await resolveEntityForCaller(ctx.engine, src, entityParam, { excludePrivate }))?.slug ?? entityParam;
+        return { slug, rows: await readEntityFacts(ctx, src, slug, entityParam, MAX_SEARCH_LIMIT, s => ctx.engine.listFactsByEntity(src, s!, { ...listOpts, sessionId: sessionParam ?? undefined })) };
       }));
       ({ ambiguousEntity, mergedSources } = await namesakesOrMerge(ctx, await unlinkedNamesakes(ctx.engine, resolvedLists.map(l => l.rows.map(r => ({ ...r, entity_slug: l.slug }))))));
       rows = ambiguousEntity ? [] : mergeNewest(resolvedLists.map(l => l.rows), (rec) => rec.valid_from ?? rec.created_at);
@@ -481,7 +514,7 @@ const recall: Operation = {
       // No filter: return recent across the granted source(s).
       rows = mergeNewest(
         await Promise.all(factSources.map(src =>
-          ctx.engine.listFactsSince(src, new Date(0), { ...listOpts, eventTime: true }),
+          ctx.engine.listFactsSince(src, new Date(0), { ...listOpts, eventTime: true, includeUndated: true }),
         )),
         byEventTime,
       );
@@ -499,8 +532,7 @@ const recall: Operation = {
     // Engines apply grep in SQL (pre-limit). This client-side pass stays only
     // as the filter for the supersessions branch, which bypasses FactListOpts.
     if (grep && p.supersessions === true) rows = rows.filter(r => r.fact.toLowerCase().includes(grep));
-
-    // #7043: copies of one claim (the fact arms read MAX_SEARCH_LIMIT rows) collapse after the visibility filters, before the limit cut.
+    if (!ranking && activeFactOps?.hasExclusions) rows = rows.filter(r => !matchesNegativeFilter(r.fact, activeFactOps));
     if (!ranking) rows = (await collapseFactReads(ctx.engine, rows)).slice(0, limit);
     // v0.32: optional pending-consolidation count piggy-backed on the recall
     // response. Single round trip on thin-client; omitted when not requested
@@ -527,38 +559,39 @@ const recall: Operation = {
     // ── MEMORY_VERBS v1 — query arm (G1B superset). Hybrid search over pages
     // when `query` is present; degrades to keyword-only with a note (never an
     // error) when no embedding provider is configured [F-B].
-    const queryText = typeof p.query === 'string' && p.query.trim().length > 0 ? p.query.trim() : null;
     const budgetTokens =
       typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0
         ? Math.floor(p.budget_tokens)
         : null;
 
-    if (queryText && question === null && !entityParam && !sessionParam && !since && p.supersessions !== true) ctx.emitNotice?.(recallHintNotice(p, queryText));
     let searchResults: SearchResult[] = [];
     let searchDegraded: string | undefined;
-    let delivery: DeliveryMeta | undefined;
-    const evidencePlan = queryText ? await recallEvidencePlan(ctx, p) : null;
+    let pageSearchCounted = false;
+    let delivery: DeliveryMeta | undefined, chunkDateHeader = false, chunkDateUnavailable = false;
+    const evidencePlan = pageQuery ? await recallEvidencePlan(ctx, p) : null;
     const rankCutOpts: Pick<HybridSearchOpts, 'pageRankCut'> = evidencePlan?.rankCut ? { pageRankCut: evidencePlan.rankCut } : {};
-    if (queryText && !readsNoSource) {
-      // #3242 parity (#4707): the page-search arm widens an unqualified
-      // no-grant caller across the transport-computed federated set, exactly
-      // like search/query/get_page/list_pages/resolve_slugs. sourceScopeOpts
-      // alone pinned this arm to the scalar source, so a `federated: true`
-      // source was invisible to recall while visible to every sibling read op.
-      const searchScope = { ...scope, ...(eligibility.floor ? { minTrust: eligibility.floor } : {}) };
-      // #4352 — recall's page-search arm enforces `visibility: private` for
-      // untrusted callers with the excludePrivate resolved above.
-      ({ rows: searchResults, keywordOnly: searchDegraded } = await recallPageRows(ctx, queryText, limit, excludePrivate, searchScope, rankCutOpts));
+    if (pageQuery && !readsNoSource) {
+      // #3242 parity (#4707): widen unqualified callers across federated sources; #4352: enforce private visibility.
+      const searchScope = { ...scope, ...(eligibility.floor ? { minTrust: eligibility.floor } : {}), ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) };
+      const pageCleanQuery = queryOps?.cleanQuery ?? pageQuery;
+      ({ rows: searchResults, keywordOnly: searchDegraded, searched: pageSearchCounted } = await recallPageRows(ctx, pageQuery, limit, excludePrivate, searchScope, rankCutOpts, pageDates, queryOps));
       bumpLastRetrievedAt(ctx.engine, searchResults.map(r => r.page_id));
+      const readScope = { ...searchScope, excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote) };
+      let passages: ReadonlySet<number> | undefined;
+      if ((await withLongPagePolicy(ctx.engine, evidencePlan))?.passages) ({ results: searchResults, passages } = await showMatchingPassages(ctx.engine, searchResults, pageCleanQuery, readScope, RECALL_PASSAGES, { fitted: evidencePlan?.answerTokens !== undefined }));
       const applied = recallDeliveryPlan(effectivePlan(evidencePlan, searchResults), p.budget_policy, queryText, budgetTokens, rows);
-      if (applied) ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, { ...searchScope, excludePrivate, requireSafeChunks: ctx.remote !== false }));
-      searchResults = await stampPageTrust(ctx.engine, searchResults, eligibility.floor, undefined, worldOnlyFacts(ctx.remote));
-    }
+      if (applied) {
+        ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, readScope, { query: pageCleanQuery, ...(passages ? { passages } : {}) }));
+        if (queryOps?.hasExclusions) searchResults = filterExcludedRows(searchResults, queryOps, delivery?.date_header === true);
+      }
+      searchResults = await stampPageTrust(ctx.engine, searchResults, eligibility.floor, undefined, worldOnlyFacts(ctx.remote), delivery?.date_header === true);
+      if (!applied && searchResults.length > 0) ({ rows: searchResults, dateHeader: chunkDateHeader, unavailable: chunkDateUnavailable } = await attachChunkDateHeaders(ctx.engine, searchResults));
+    } else if (activeFactOps) { const opMeta = safeOperatorsMeta(activeFactOps); if (opMeta) ctx.emitResponseMeta?.('retrieval', { operators: opMeta }); }
 
     // Pack what is delivered: results redacted for all; facts for remote only (localVerbatim).
     const view = redactRetrievalOutput([{ facts: rows.map(r => ({ fact: r.fact, context: r.context, source: r.source })), results: searchResults }], {}).results[0];
     searchResults = view.results;
-    const quoted = await quoteRecall(ctx, rows, view.facts, searchResults, delivery); rows = quoted.facts; searchResults = quoted.results;
+    const quoted = await quoteRecall(ctx, rows, view.facts, searchResults, delivery, chunkDateHeader); rows = quoted.facts; searchResults = quoted.results;
 
     let packedFacts = rows;
     let packedResults = searchResults;
@@ -594,6 +627,7 @@ const recall: Operation = {
     const budgetPacking = recallBudgetPacking(p.budget_policy, queryText, budgetTokens, { rows, packedFacts, searchResults, packedResults }, recallResultCost(delivery)), contested: ContestedLookup = {};
 
     let observedUnavailable = false;
+    const fullMeta = includeFullMeta(ctx, p);
     const out = {
       facts: await withDecideContested(ctx.engine, await withFactDateHeaders(ctx.engine, await stampRowTrust(ctx.engine, 'facts', packedFacts.map(r => ({ // #5575 A6 trust labels; GBRA-216 dp contested
         id: r.id,
@@ -606,7 +640,7 @@ const recall: Operation = {
         // Pre-v46 brains return 'medium' via the row mapper's fallback so the
         // contract stays total.
         notability: r.notability,
-        valid_from: r.valid_from.toISOString(),
+        valid_from: r.valid_from?.toISOString() ?? null,
         valid_until: r.valid_until?.toISOString() ?? null,
         expired_at: r.expired_at?.toISOString() ?? null,
         superseded_by: r.superseded_by,
@@ -627,32 +661,34 @@ const recall: Operation = {
         provenance: r.source, ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}), ...(r.quoted ? { quoted: r.quoted } : {}), ...recallClaimColumns(r),
         ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}), ...(r.collapsed_count ? { collapsed_count: r.collapsed_count } : {}),
         ...(ranking ? { relevance: ranking.relevance.get(r.id), ...(ranking.weighting ? { rank_score: ranking.weighting.rank.get(r.id), confidence_factor: ranking.weighting.factor.get(r.id) } : {}) } : {}),
-      })), f => f.id), { excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged }, () => { observedUnavailable = true; }), { remote: ctx.remote !== false, excludePrivate, eligibility }, contested),
+      })), f => f.id), { excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged }, () => { observedUnavailable = true; }), { remote: worldOnlyFacts(ctx.remote), excludePrivate, eligibility }, contested),
       total: packedFacts.length,
       facts_order: ranking ? 'relevance' : 'newest',
       ...(quoted.withheld ? { facts_degraded: { reason: 'saved_facts_withheld' } } : ranking?.degraded || contested.degraded || observedUnavailable
         ? { facts_degraded: { ...(observedUnavailable ? { reason: 'fact_observed_date_unavailable' } : {}), ...contested.degraded, ...ranking?.degraded } } : {}),
-      ...(ranking?.calibration ? { facts_calibration: ranking.calibration } : {}), ...(ranking?.belowFloor ? { facts_below_floor: ranking.belowFloor } : {}),
+      ...(chunkDateUnavailable ? { date_header_unavailable: true } : {}), ...(ranking?.calibration ? { facts_calibration: ranking.calibration } : {}), ...(ranking?.belowFloor ? { facts_below_floor: ranking.belowFloor } : {}),
       ...grouped?.fields, ...(ambiguousEntity ? { ambiguous_entity: { candidates: ambiguousEntity, suggestion: AMBIGUOUS_ENTITY_SUGGESTION } } : {}),
       ...(mergedSources ? { merged_sources: mergedSources } : {}), // GST-2898 D3-B: the facts carry each source_id
       ...(pending_consolidation_count !== undefined ? { pending_consolidation_count } : {}),
       // MEMORY_VERBS v1 envelope (G1B superset — additive on every response).
       protocol_version: MEMORY_VERBS_VERSION,
-      ...(queryText
+      ...(queryText || searchResults.length > 0
         ? {
-            results: packedResults.map(r => ({
-              slug: r.slug,
-              title: r.title,
-              chunk: r.chunk_text,
-              evidence: r.evidence,
-              create_safety: r.create_safety,
-              provenance: r.slug,
-              // #4830: a row without a source takes the scope's single source; a federated read leaves it absent.
-              ...((r.source_id ?? scalarSource) ? { source_id: r.source_id ?? scalarSource } : {}),
-              ...(r.delivered ? { delivered: r.delivered } : {}), ...(r.quoted ? { quoted: r.quoted } : {}),
-              ...(r.relational ? { relational: r.relational } : {}),
-              ...(r.trust_tier ? { trust_tier: r.trust_tier, origin: r.origin, ...(r.unconfirmed ? { unconfirmed: true } : {}) } : {}),
-            })),
+            results: packedResults.map(r => {
+              const delivered = recallDeliveredField(r.delivered, fullMeta);
+              const contentDate = contentChunkDate(r);
+              return {
+                slug: r.slug, title: r.title, chunk: r.chunk_text, evidence: r.evidence, create_safety: r.create_safety, provenance: r.slug,
+                ...(contentDate ? { effective_date: contentDate, effective_date_source: r.effective_date_source } : {}),
+                ...((r.source_id ?? scalarSource) ? { source_id: r.source_id ?? scalarSource } : {}), // #4830: scalar source or absent on federated
+                ...(delivered ? { delivered } : {}), ...(r.quoted ? { quoted: r.quoted } : {}),
+                ...(r.matched_alias ? { matched_alias: r.matched_alias } : {}),
+                ...(r.more_matches ? { more_matches: r.more_matches } : {}),
+                ...(r.relational ? { relational: r.relational } : {}),
+                ...(r.superseded ? { superseded: true, ...(r.superseded_by ? { superseded_by: r.superseded_by } : {}) } : {}), ...(r.superseded_claim ? { superseded_claim: r.superseded_claim } : {}),
+                ...(r.trust_tier ? { trust_tier: r.trust_tier, origin: r.origin, ...(r.unconfirmed ? { unconfirmed: true } : {}) } : {}),
+              };
+            }),
             ...(searchDegraded ? { search_degraded: searchDegraded } : {}),
             ...(searchDegraded ? {} : await searchAnswerFeedback(ctx, 'recall', packedResults)),
           }
@@ -661,38 +697,38 @@ const recall: Operation = {
         ? { budget_tokens: budgetTokens, budget_used: budgetUsed, dropped_count: droppedCount }
         : {}),
       ...(budgetPacking ? { budget_packing: budgetPacking } : {}),
-      ...(delivery ? { delivery } : {}),
+      ...(delivery && (fullMeta || shouldKeepDeliveryMeta(delivery)) ? { delivery } : {}),
+      ...((await searchAttachedLibrariesForOp(ctx, p, { queryText: queryText ?? '', trustFloor: eligibility.floor }).then((lb) => (lb ? { library_evidence: lb } : {})))),
     };
     recordRecallOutcome(out);
+    if (!pageSearchCounted) recordLookupTelemetry(ctx.engine, RECALL_TELEMETRY_MODE);
     return maxChars === null ? out : boundRecallChars(out, maxChars);
   },
 };
 
 /**
  * One source's facts about an entity, read under every slug they may be saved
- * under (the page, its identity siblings and its bare subject slug,
+ * under (the page, its identity siblings, its bare subject slug and the key of `named`, the name asked for,
  * mentions/siblings.ts), newest event first, cut at `limit`.
  */
 async function readEntityFacts<R extends { valid_from?: Date | string | null; created_at?: Date | string | null }>(ctx: OperationContext, src: string,
-  slug: string | undefined, limit: number, read: (slug: string | undefined) => Promise<R[]>): Promise<R[]> {
+  slug: string | undefined, named: string | null | undefined, limit: number, read: (slug: string | undefined) => Promise<R[]>): Promise<R[]> {
   const { factEntitySlugs } = await import('../mentions/siblings.ts');
-  const slugs = slug ? await factEntitySlugs(ctx.engine, src, slug, { excludePrivate: ctx.remote !== false }).catch(() => [slug]) : [undefined];
+  const slugs = slug ? await factEntitySlugs(ctx.engine, src, slug, { named, excludePrivate: appliesRemoteReadPolicy(ctx.remote) }).catch(() => [slug]) : [undefined];
   const time = (r: R) => { const v = r.valid_from ?? r.created_at; return (v instanceof Date ? v.getTime() : v ? Date.parse(String(v)) : 0) || 0; };
   return (await Promise.all(slugs.map(read))).flat().sort((a, b) => time(b) - time(a)).slice(0, limit);
 }
 
 const AMBIGUOUS_ENTITY_SUGGESTION = 'These are different entities in different sources. Pass source_id to read one, or link them with entity_identity_link if they are the same.';
 
-/** Parse an `entities` param (comma-string or array) to a trimmed name list. */
-function parseEntityList(v: unknown): string[] {
-  if (Array.isArray(v)) return v.filter((x) => typeof x === 'string' && x.trim()).map((x) => (x as string).trim());
-  if (typeof v === 'string') return v.split(',').map((s) => s.trim()).filter(Boolean);
-  return [];
+const ENTITIES_ANY_OF: ParamDef[] = [{ type: 'array', items: { type: 'string' } }, { type: 'string' }];
+function parseEntityList(v: unknown, op = 'context_pack'): string[] {
+  const list = typeof v === 'string' ? parseJsonStringArray(v) ?? v.split(',') : v ?? [];
+  if (Array.isArray(list) && list.every((x) => typeof x === 'string')) return list.map((x) => x.trim()).filter(Boolean);
+  throw verbError('invalid_params', `${op}: entities must be an array of strings or a comma-separated string.`, 'Pass entities as a string array, e.g. ["people/alice-example", "companies/acme-example"], or as "people/alice-example, companies/acme-example".');
 }
 
-// #4761: the budget packers price the RENDERED line (+ its newline), never the
-// raw fields — see renderCardLine & co. in context/turn-context.ts. packToBudget
-// treats budget <= 0 as NO CAP, so a sub-floor budget must drop explicitly.
+// #4761: price the RENDERED line (+ newline), never raw fields; packToBudget treats <= 0 as uncapped, so drop explicitly.
 const lineCost = (line: string) => estimateTokens(line + '\n');
 const dropAll = <T>(items: T[]) => ({ items: [] as T[], meta: { budget: 0, used: 0, dropped: items.length, kept: 0 } });
 
@@ -702,10 +738,11 @@ const dropAll = <T>(items: T[]) => ({ items: [] as T[], meta: { budget: 0, used:
  * the facts' own ids, so hot memory (and every MCP `_meta`) stays unchanged.
  * Fail-soft like the rest of the pack: a failed read leaves `provenance` null.
  */
-async function withProvenance<T extends { id: number }>(engine: BrainEngine, sourceId: string, facts: T[]): Promise<Array<T & { provenance: string | null }>> {
+async function withProvenance<T extends { id: number }>(engine: BrainEngine, sourceScope: string | readonly string[], facts: T[]): Promise<Array<T & { provenance: string | null }>> {
   if (facts.length === 0) return [];
   const rows = await engine.executeRaw<{ id: number | string; source: string | null }>(
-    'SELECT id, source FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[])', [sourceId, facts.map((f) => f.id)],
+    Array.isArray(sourceScope) ? 'SELECT id, source FROM facts WHERE source_id = ANY($1::text[]) AND id = ANY($2::bigint[])' : 'SELECT id, source FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[])',
+    [Array.isArray(sourceScope) ? [...sourceScope] : sourceScope, facts.map((f) => f.id)],
   ).catch(() => []);
   const byId = new Map(rows.map((r) => [Number(r.id), r.source]));
   return facts.map((f) => ({ ...f, provenance: byId.get(f.id) ?? null }));
@@ -719,10 +756,10 @@ const context_pack: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: { retrieval: { localVerbatim: ['facts'] } },
-  description: 'Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Call at session start and after compaction.',
+  description: 'Core memory, cards, threads, facts (max 8 entities, zero LLM). Call at session start or compaction.',
   params: {
-    entities: { type: 'string', description: 'Comma-separated names or slugs (max 8).' },
-    budget_tokens: { type: 'number', description: 'Token budget; cards pack first.' },
+    entities: { type: 'string', anyOf: ENTITIES_ANY_OF, description: 'Slugs/names as array or CSV (max 8).' },
+    budget_tokens: { type: 'number', description: 'Token cap.' },
     since: { type: 'string', description: 'Open-thread events after this ISO time.', fullSurfaceOnly: true },
     session_id: { type: 'string', description: 'Opaque session id.', fullSurfaceOnly: true },
     include_private: { type: 'boolean', description: 'Local trusted callers only.', fullSurfaceOnly: true },
@@ -734,6 +771,10 @@ const context_pack: Operation = {
     entity_refs: { type: 'array', items: { type: 'object', properties: { source_id: { type: 'string' }, slug: { type: 'string' } } },
       description: 'Source-qualified entities: [{"source_id":"wiki","slug":"people/alice-example"}].', fullSurfaceOnly: true },
     prefer_source_id: { type: 'string', description: 'Source to try first (thin clients send .gbrain-source here); never narrows.', fullSurfaceOnly: true },
+    profile: { type: 'boolean', description: 'true: add your own profile (facets, constraints, relationships, preferences).', fullSurfaceOnly: true },
+    include_rules: { type: 'boolean', description: 'true: add your confirmed standing rules (rules field).', fullSurfaceOnly: true, actsWhenTrue: true },
+    at_risk: { type: 'boolean', description: 'true: add what needs you this week at home and on your teams (at_risk field).', fullSurfaceOnly: true, actsWhenTrue: true },
+    project: { type: 'string', description: 'Authorized project scope for project-scoped bounded memory items.', fullSurfaceOnly: true },
   },
   scope: 'read',
   verb: true,
@@ -756,24 +797,29 @@ const context_pack: Operation = {
     // Echo the CAPPED list (pre-landing review): the assembler bundles at most
     // PACK_DEFAULT_MAX_ENTITIES, so echoing more would claim entities were
     // bundled that produced no cards.
-    const names = parseEntityList(p.entities).slice(0, PACK_DEFAULT_MAX_ENTITIES);
+    const allNames = parseEntityList(p.entities);
+    const names = allNames.slice(0, PACK_DEFAULT_MAX_ENTITIES);
     // #6723: names resolve across the readable sources (home first) unless source_id pins one; entity_refs name their source.
     const { ambientMissNotice, entityRefs, entitySources } = await import('../verbs/entity-source.ts');
     const walk = await entitySources(ctx, p, 'context_pack');
     const named = (await import('../access/scope-read.ts')).currentReadMode() !== undefined;
     const sourceId = named ? walk.home : ctx.sourceId ?? 'default';
-    const refs = (await entityRefs(ctx, p.entity_refs, PACK_DEFAULT_MAX_ENTITIES)).slice(0, PACK_DEFAULT_MAX_ENTITIES - names.length);
+    const allRefs = await entityRefs(ctx, p.entity_refs, PACK_DEFAULT_MAX_ENTITIES);
+    const refs = allRefs.slice(0, PACK_DEFAULT_MAX_ENTITIES - names.length);
     const entities = [...names, ...refs.map((r) => r.name)];
     // Fail-closed: private only when EXPLICITLY requested AND the caller is
-    // trusted-local (ctx.remote === false). A remote caller never widens.
-    const includePrivate = p.include_private === true && ctx.remote === false;
+    // trusted-local without a remote read policy preview.
+    const includePrivate = p.include_private === true && !appliesRemoteReadPolicy(ctx.remote);
     const budgetTokens =
       typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0
         ? Math.floor(p.budget_tokens)
         : null;
-    // #5575 (CEO-20, CEO-18): a proactive surface under the connection's floor.
+    const boundedMod = await import('../context/context-pack-bounded.ts');
+    const preAuthOpaque = await boundedMod.precheckPackBoundedAuth(ctx, { protocolVersion: MEMORY_VERBS_VERSION, requestedSources: [...walk.sources, ...refs.map((r) => r.sourceId)], entities, budgetTokens });
+    if (preAuthOpaque) return preAuthOpaque;
+    const packNotices: Notice[] = [];
     const eligibility = await proactiveEligibility(ctx, 'context_pack', { minTrust: p.min_trust });
-    const includeQuarantined = p.include_quarantined === true && (ctx.remote === false || hasScope(ctx.auth?.scopes ?? [], 'admin') || hasScope(ctx.auth?.scopes ?? [], MEMORY_CONFIRM_SCOPE));
+    const includeQuarantined = p.include_quarantined === true && (!appliesRemoteReadPolicy(ctx.remote) || hasScope(ctx.auth?.scopes ?? [], 'admin') || hasScope(ctx.auth?.scopes ?? [], MEMORY_CONFIRM_SCOPE));
     // Wave 5 D5 pull brief: only when the caller names a counterparty (the
     // push switch is not read; nothing changes for a caller that does not
     // pass it). Open loops are trusted-local only; the change arm is
@@ -784,42 +830,39 @@ const context_pack: Operation = {
       : await assembleContextPack(ctx.engine, {
         sourceId,
         since,
-        entities: names,
+        // Past the cap too: the assembler reads the first ones and its text names the rest.
+        entities: allNames,
         sources: walk.sources,
-        entityRefs: refs,
-        sessionId: typeof p.session_id === 'string' ? p.session_id : undefined,
+        entityRefs: allRefs,
+        sessionId: typeof p.session_id === 'string' ? p.session_id : ctx.sessionId,
         includePrivate,
         maxEntities: PACK_DEFAULT_MAX_ENTITIES,
         eligibility,
         // #5575 ENG-15: same rule as get_page: quarantined cards only on an authorized explicit ask.
         includeQuarantined,
-        untrusted: ctx.remote !== false,
+        untrusted: appliesRemoteReadPolicy(ctx.remote),
+        fallbackToKeyword: true, boundedMemory: { enabled: false, surface: 'context_pack_pull' },
       });
     // Always-loaded core tier (core-memory.ts): owner-designated pages of
     // `default` plus this source, inside the caller's grant; it packs first.
     const { loadCoreBlock } = await import('../core-memory.ts');
-    const allowed = named ? [sourceId] : ctx.auth?.allowedSources?.length ? ctx.auth.allowedSources : null;
-    const core = await loadCoreBlock(ctx.engine, { sessionSourceId: sourceId, allowedSources: allowed, excludePrivate: !includePrivate, forCaller: true, eligibility, remote: ctx.remote })
+    const allowed = named ? [sourceId] : ctx.auth?.allowedSources?.length ? ctx.auth.allowedSources : ctx.remote === false && appliesRemoteReadPolicy(ctx.remote) ? (ctx.localFederatedSourceIds ?? [sourceId]) : null;
+    const core = await loadCoreBlock(ctx.engine, { sessionSourceId: sourceId, allowedSources: allowed, excludePrivate: !includePrivate, forCaller: true, eligibility, remote: appliesRemoteReadPolicy(ctx.remote) })
       .catch(() => null);
     const coreText = core?.text ?? '';
     const coreTokens = estimateTokens(coreText);
     const withheld = (res.suppressed?.withheld ?? 0) + (core?.activation_withheld ?? 0);
     const suppressionNotice = activationSuppressionNotice(withheld, 'this context pack');
-    if (suppressionNotice) ctx.emitNotice?.(suppressionNotice);
-
-    // Pack, price and render the redacted presentation sets (one echo
-    // dictionary); local callers get the delivered facts back raw below.
+    if (suppressionNotice) packNotices.push(suppressionNotice);
     const rawFacts = await withProvenance(ctx.engine, sourceId, res.facts ?? []);
-    // F1 records (pull verb only; the ambient push path never reads them): the count and enrolled-type records of each card.
     const { readPackReferences, renderRecordLines, RECORDS_HEADER } = await import('../verbs/entity-references.ts');
     type PackRefs = Awaited<ReturnType<typeof readPackReferences>>;
     const packRefs: PackRefs = await readPackReferences(ctx.engine, sourceId, res.cards ?? [], { remote: !includePrivate, eligibility, surfaceCeiling: ctx.surfaceCeiling,
-      emitNotice: (n) => ctx.emitNotice?.(n) })
-      .catch((): PackRefs => ({ bySlug: new Map(), notice: null }));
-    if (packRefs.notice) ctx.emitNotice?.(packRefs.notice);
+      emitNotice: (n) => packNotices.push(n) }).catch((): PackRefs => ({ bySlug: new Map(), notice: null }));
+    if (packRefs.notice) packNotices.push(packRefs.notice);
     const ambientNotice = ambientMissNotice('context_pack', walk, (res.cards ?? []).filter((c) => c.entity.source_id !== walk.ambient?.sourceId && !refs.some((r) => r.sourceId === c.entity.source_id && r.name === c.entity.slug))
       .map((c) => ({ name: c.entity.title, foundIn: c.entity.source_id })));
-    if (ambientNotice) ctx.emitNotice?.(ambientNotice);
+    if (ambientNotice) packNotices.push(ambientNotice);
     // F3 (`entity.row_page_status`, default on): each card and newer-mentions row carries its page's frontmatter `status` (pull verb only).
     const { readRowPageStatus } = await import('../entity-references-config.ts');
     const { readPageStatusByRef } = await import('../mentions/referrers.ts');
@@ -848,12 +891,18 @@ const context_pack: Operation = {
     const threadsOf = (c: (typeof cards)[number]) =>
       (c.open_threads ?? []).filter((t) => !since || (t.date !== null && isAfter(t.date, since)));
     let droppedCount: number | undefined;
+    const profilePack = p.profile === true ? await (await import('../profile/read.ts')).contextPackProfile(ctx, walk.sources, budgetTokens === null ? null : budgetTokens - packHeaderCost() - coreTokens - (pullBrief?.text ? estimateTokens(pullBrief.text) : 0), eligibility) : null;
+    let gapLine = res.gapLine;
     if (budgetTokens !== null) {
       // #4761: reserve the envelope + headers, then price each card as its
       // rendered line plus its rendered (since-filtered) thread lines.
-      const itemBudget = budgetTokens - packHeaderCost() - coreTokens - (pullBrief?.text ? estimateTokens(pullBrief.text) : 0);
+      const room = budgetTokens - packHeaderCost() - coreTokens - (pullBrief?.text ? estimateTokens(pullBrief.text) : 0) - (profilePack?.used ?? 0);
+      // #13257: what was not read is said inside the budget too. What only did not fit is counted in dropped_count.
+      const gapCost = gapLine ? lineCost('') + lineCost(gapLine) : 0;
+      if (gapCost > room) gapLine = undefined;
+      const itemBudget = gapLine ? room - gapCost : room;
       const cardCost = (c: (typeof cards)[number]) =>
-        lineCost(renderCardLine(c, walk.home, ctx.remote !== false)) + threadsOf(c).reduce((n, t) => n + lineCost(renderThreadLine(t)), 0);
+        lineCost(renderCardLine(c, walk.home, appliesRemoteReadPolicy(ctx.remote))) + threadsOf(c).reduce((n, t) => n + lineCost(renderThreadLine(t)), 0);
       const cardPack = itemBudget > 0 ? packToBudget(cards, cardCost, itemBudget) : dropAll(cards);
       cards = cardPack.items;
       // #6724: a dropped card's facts go with it; entity facts pack before hot memory, and a fact in both is priced once.
@@ -870,7 +919,7 @@ const context_pack: Operation = {
       const mentionBudget = remaining - factPack.meta.used - lineCost('') - lineCost(NEWER_MENTIONS_HEADER);
       const withMentions = cards.filter((c) => c.newer_mentions);
       const mentionPack = mentionBudget > 0
-        ? packToBudget(withMentions, (c) => renderNewerMentionLines(c, walk.home, ctx.remote !== false).reduce((n, l) => n + lineCost(l), 0), mentionBudget)
+        ? packToBudget(withMentions, (c) => renderNewerMentionLines(c, walk.home, appliesRemoteReadPolicy(ctx.remote)).reduce((n, l) => n + lineCost(l), 0), mentionBudget)
         : dropAll(withMentions);
       const keptMentions = new Set(mentionPack.items);
       cards = cards.map((c) => (c.newer_mentions && !keptMentions.has(c) ? { ...c, newer_mentions: undefined } : c));
@@ -890,12 +939,12 @@ const context_pack: Operation = {
     // structured arrays report — the assembler's pre-budget rendering would
     // overrun the declared budget_tokens. budget_used reports that text.
     const recordLines = cards.flatMap(renderRecordLines);
-    const basePack = entities.length === 0 ? '' : budgetTokens !== null ? renderPack(cards, open_threads, facts, undefined, walk.home, entityFacts, ctx.remote !== false) : res.text;
+    const basePack = entities.length === 0 ? '' : budgetTokens !== null ? renderPack(cards, open_threads, facts, undefined, walk.home, entityFacts, appliesRemoteReadPolicy(ctx.remote), gapLine) : res.text;
     const packText = recordLines.length ? [basePack, ['', RECORDS_HEADER, ...recordLines].join('\n')].filter(Boolean).join('\n') : basePack;
-    const text = [coreText, pullBrief?.text ?? '', packText].filter(Boolean).join('\n\n');
+    const text = [coreText, pullBrief?.text ?? '', profilePack?.text ?? '', packText].filter(Boolean).join('\n\n');
     const budgetUsed = budgetTokens !== null ? estimateTokens(text) : undefined;
 
-    return {
+    return boundedMod.finalizePackOpWithBoundedMemory(ctx, {
       protocol_version: MEMORY_VERBS_VERSION,
       entities,
       cards: cards.map((c) => ({
@@ -919,7 +968,7 @@ const context_pack: Operation = {
         ...(c.references_unavailable ? { references_unavailable: c.references_unavailable } : {}),
       })),
       open_threads,
-      facts: (ctx.remote === false ? rawFacts.slice(0, facts.length) : facts).map((f) => ({
+      facts: (!appliesRemoteReadPolicy(ctx.remote) ? (() => { const byId = new Map(rawFacts.map((r) => [r.id, r])); return facts.map((f) => byId.get(f.id) ?? f); })() : facts).map((f) => ({
         fact: f.fact,
         kind: f.kind,
         entity_slug: f.entity_slug,
@@ -932,6 +981,8 @@ const context_pack: Operation = {
         provenance: f.provenance,
         ...(f.trust_tier ? { trust_tier: f.trust_tier, origin: f.origin } : {}),
         ...(f.quoted ? { quoted: f.quoted } : {}),
+        ...(f.lane ? { lane: f.lane } : {}),
+        ...(f.reinforced_days ? { reinforced_days: f.reinforced_days } : {}),
       })),
       entity_facts: entityFacts.map((f) => ({
         source_id: f.source_id, slug: f.slug, fact_id: String(f.id), fact: f.fact, kind: f.kind, entity_slug: f.entity_slug, valid_from: f.valid_from,
@@ -939,7 +990,7 @@ const context_pack: Operation = {
         ...(f.trust_tier ? { trust_tier: f.trust_tier, origin: f.origin } : {}),
         ...(f.quoted ? { quoted: f.quoted } : {}),
       })),
-      text,
+      text, ...(profilePack ? { profile: profilePack.block } : {}),
       ...(pullBrief ? { brief: pullBrief.view } : {}),
       ...(withheld ? { suppressed: suppressionSummary(withheld) } : {}),
       ...(core && core.enabled ? { core: { text: core.text, chars_used: core.chars_used, chars_limit: core.chars_limit, pages: core.pages,
@@ -951,7 +1002,10 @@ const context_pack: Operation = {
       // C4: optional pinned answers (fresh sentences) and the withheld count (src/core/questions/service.ts).
       ...(await (await import('../questions/service.ts')).pinnedAnswersForPack(ctx, (res.cards ?? []).map((c) => ({ source_id: c.entity.source_id, slug: c.entity.slug })))
         .catch(() => null)),
-    };
+      ...(await (await import('../policy/check.ts')).policyStateForPack(ctx.engine, appliesRemoteReadPolicy(ctx.remote)).catch(() => null)),
+      ...(p.include_rules === true ? await (await import('../rules/section.ts')).rulesForPack(ctx, p.source_id).catch(() => ({ rules_error: 'rules_unavailable' })) : {}),
+      ...(p.at_risk === true ? { at_risk: await (await import('../household/at-risk.ts')).atRiskForPack(ctx, walk.sources, eligibility, includePrivate) } : {}),
+    }, { res, sourceId, allowedSources: walk.sources, refSources: refs.map((r) => r.sourceId), entities, includePrivate, includeQuarantined, eligibility, project: typeof p.project === 'string' && p.project.trim() ? p.project.trim() : undefined, budgetTokens, droppedCount, cards, facts, entityFacts, brief: pullBrief?.view, bufferedNotices: packNotices });
   },
 };
 
@@ -965,7 +1019,7 @@ const delta: Operation = {
     since: { type: 'string', description: 'ISO 8601 start time.' },
     since_slug: { type: 'string', description: 'Legacy: next_cursor.slug.', fullSurfaceOnly: true },
     cursor: { type: 'string', description: 'next_cursor.cursor (exact).' },
-    entities: { type: 'string', description: 'Entities for thread events (max 8).', fullSurfaceOnly: true },
+    entities: { type: 'string', anyOf: ENTITIES_ANY_OF, description: 'Entities for thread events (array or CSV, max 8).', fullSurfaceOnly: true },
     budget_tokens: { type: 'number', description: 'Token budget; pages pack first.' },
     session_id: { type: 'string', description: 'Session id; keeps a cursor.' },
     include_private: { type: 'boolean', description: 'Local trusted callers only.', fullSurfaceOnly: true },
@@ -1027,12 +1081,9 @@ const delta: Operation = {
     // anything else (true, undefined via cast bypass) is remote. Remote callers
     // use their auth client id; an auth-LESS or blank-id remote (stdio MCP)
     // gets the shared 'remote' sentinel — never collapsed into 'local'. GST-359: plus the person an attested or audience call serves.
-    const clientId = ctx.remote === false ? null : callerSessionKey(ctx.auth?.clientId?.trim() || 'remote');
-    const includePrivate = p.include_private === true && ctx.remote === false;
-    const budgetTokens =
-      typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0
-        ? Math.floor(p.budget_tokens)
-        : null;
+    const clientId = !appliesRemoteReadPolicy(ctx.remote) ? null : callerSessionKey(ctx.remote === false ? `as_preview:${[...currentCallerAccess().identity].sort().join(',') || 'anonymous'}` : ctx.auth?.clientId?.trim() || 'remote');
+    const includePrivate = p.include_private === true && !appliesRemoteReadPolicy(ctx.remote);
+    const budgetTokens = typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0 ? Math.floor(p.budget_tokens) : null;
     const explicitSlug = typeof p.since_slug === 'string' ? p.since_slug : undefined;
     const read = sessionId ? await readDeltaSessionState(ctx.engine, sourceId, clientId, sessionId) : null;
 
@@ -1042,9 +1093,11 @@ const delta: Operation = {
     type Pos = import('../context/delta-cursor.ts').DeltaPosition;
     const start: Pos | null = cur.resolveDeltaStart({ cursorPos, explicitSince, explicitSlug, session: read?.status === 'loaded' ? read.state : null });
     const stateful = sessionId !== null;
+    const allEntityNames = parseEntityList(p.entities, 'delta');
+    const entityNames = allEntityNames.slice(0, PACK_DEFAULT_MAX_ENTITIES);
     const retryArgs: Record<string, unknown> = {
       ...(stateful ? { session_id: sessionId } : { cursor: start ? cur.encodeDeltaCursor(start) : undefined }),
-      ...(typeof p.entities === 'string' ? { entities: p.entities } : {}),
+      ...(typeof p.entities === 'string' ? { entities: p.entities } : allEntityNames.length ? { entities: allEntityNames } : {}),
       ...(budgetTokens !== null ? { budget_tokens: budgetTokens } : {}),
       ...(includePrivate ? { include_private: true } : {}),
     };
@@ -1075,37 +1128,36 @@ const delta: Operation = {
         lastWakeAt: now, factsCursor: { at: now, id: null }, degradedWakes: 'reset',
       });
       await gcSessionContextState(ctx.engine);
+      const roSession = !wrote.ok && wrote.error === 'read_only', firstCursor = cur.encodeDeltaCursor(first);
       ctx.emitNotice?.({
-        code: 'empty_retrieval',
-        kind: 'info',
-        why: `delta started this session's cursor now (${now}); this call and later calls return only changes after it. To read earlier changes, replay statelessly with since (no session_id), which leaves this cursor alone.`,
-        fix: { argv: ['gbrain', 'delta', '--since', '<since>'], mcp: { tool: 'delta', arguments: { since: '<since>' } },
-          inputs: [{ name: 'since', how: 'the ISO 8601 time to read changes from, e.g. 24 hours ago' }],
-          consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the changes before this session started without moving its cursor.', docs: DELTA_REPLAY_DOCS },
+        code: 'empty_retrieval', kind: 'info',
+        why: roSession ? `this connection is read-only, so delta did not persist the session cursor (${now}); pass next_cursor.cursor (or since) on later calls so changes are not skipped.` : `delta started this session's cursor now (${now}); this call and later calls return only changes after it. To read earlier changes, replay statelessly with since (no session_id), which leaves this cursor alone.`,
+        fix: roSession ? { argv: ['gbrain', 'delta', '--cursor', firstCursor], mcp: { tool: 'delta', arguments: { cursor: firstCursor } }, consent: [], actor: 'agent', requires_exclusive: false, why: 'Passes the cursor explicitly on a read-only connection.', docs: DELTA_REPLAY_DOCS } : { argv: ['gbrain', 'delta', '--since', '<since>'], mcp: { tool: 'delta', arguments: { since: '<since>' } }, inputs: [{ name: 'since', how: 'the ISO 8601 time to read changes from, e.g. 24 hours ago' }], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the changes before this session started without moving its cursor.', docs: DELTA_REPLAY_DOCS },
       });
-      if (!wrote.ok) emitIncomplete('session_state', bumpLocalDegraded(sourceId, clientId, sessionId, true));
+      if (!wrote.ok && !roSession) emitIncomplete('session_state', bumpLocalDegraded(sourceId, clientId, sessionId, true));
       return {
         protocol_version: MEMORY_VERBS_VERSION,
         since: now, pages: [], facts: [], threads: [], text: '', has_more: false,
-        next_cursor: { since: now, slug: '', cursor: cur.encodeDeltaCursor(first) },
-        ...(wrote.ok ? {} : { degraded_reason: 'session_state' }),
+        next_cursor: { since: now, slug: '', cursor: firstCursor },
+        ...(roSession ? { cursor_persisted: false } : {}),
+        ...(!wrote.ok && !roSession ? { degraded_reason: 'session_state' } : {}),
         ...(budgetTokens !== null ? { budget_tokens: budgetTokens, budget_used: 0, dropped_count: 0 } : {}),
         ...(p.beliefs === true ? { beliefs: { source_id: sourceId, since: now, until: now, coverage_from: null, changes: [], truncated: false } } : {}),
       };
     }
 
-    const effectiveSince = start.pages.since;
+    const effectiveSince = start.pages.since, deltaSources = !sessionId && ctx.remote === false ? localFederatedScope(ctx).sourceIds : undefined;
     const res = await assembleDeltaContext(ctx.engine, {
-      sourceId,
+      sourceId, ...(deltaSources && deltaSources.length > 1 ? { sources: deltaSources } : {}),
       since: effectiveSince,
       ...(start.pages.slug !== undefined ? { sinceSlug: start.pages.slug } : {}),
       factsAfter: start.facts,
-      entities: parseEntityList(p.entities),
+      entities: entityNames,
       sessionId: sessionId ?? undefined,
       includePrivate,
       maxEntities: PACK_DEFAULT_MAX_ENTITIES,
       eligibility: await resolveReadEligibility(ctx, { minTrust: p.min_trust }),
-      untrusted: ctx.remote !== false,
+      untrusted: appliesRemoteReadPolicy(ctx.remote),
     });
 
     // Pages arrive OLDEST first by (updated_at, slug), facts OLDEST first by
@@ -1113,7 +1165,7 @@ const delta: Operation = {
     // (one echo dictionary). The cursors read the raw rows at the delivered
     // index and local callers get the delivered facts back raw below.
     const rawPages = res.deltaPages ?? [];
-    const rawFacts = await withProvenance(ctx.engine, sourceId, res.facts ?? []);
+    const rawFacts = await withProvenance(ctx.engine, deltaSources && deltaSources.length > 1 ? deltaSources : sourceId, res.facts ?? []);
     const view = redactRetrievalOutput([{ pages: rawPages, facts: rawFacts, threads: res.openThreads ?? [] }], {}).results[0];
     let pages = view.pages;
     let facts = view.facts;
@@ -1127,13 +1179,12 @@ const delta: Operation = {
     const fetchedPages = pages.length;
     const fetchedFacts = facts.length;
     if (budgetTokens !== null) {
-      // packToBudget keeps a contiguous PREFIX (order-preserving, stops at the
-      // first overflow), which both arms' delivered-prefix cursors depend on.
-      // #4761: reserve the envelope + headers and every thread line, then cost
-      // each page/fact as its rendered line.
-      itemBudget =
-        budgetTokens - deltaHeaderCost(effectiveSince) - threads.reduce((n, t) => n + lineCost(renderThreadLine(t)), 0);
-      const pagePack = itemBudget > 0 ? packToBudget(pages, (pg) => lineCost(renderPageLine(pg)), itemBudget) : dropAll(pages);
+      // packToBudget keeps a contiguous PREFIX (for delivered-prefix cursors);
+      // #4761 reserves envelope/headers/threads and costs each rendered line.
+      itemBudget = budgetTokens - deltaHeaderCost(effectiveSince) - threads.reduce((n, t) => n + lineCost(renderThreadLine(t)), 0);
+      const pageCost = (pg: (typeof pages)[number]) => lineCost(renderPageLine(pg));
+      const rawPagePack = itemBudget > 0 ? packToBudget(pages, pageCost, itemBudget) : dropAll(pages);
+      const pagePack = deltaSources && deltaSources.length > 1 ? cur.trimFederatedPagePack(rawPages, rawPagePack, pageCost) : rawPagePack;
       pages = pagePack.items;
       const remaining = itemBudget - pagePack.meta.used;
       const factPack = remaining > 0 ? packToBudget(facts, (f) => lineCost(renderFactLine(f)), remaining) : dropAll(facts);
@@ -1200,25 +1251,24 @@ const delta: Operation = {
       throw e;
     }
 
-    let degradedReason = res.degradedReason;
+    let degradedReason = res.degradedReason, cursorPersisted = true;
     if (sessionId) {
       const wrote = await upsertSessionContextState(ctx.engine, sourceId, clientId, sessionId, {
-        lastWakeAt: pagesNext.since,
-        cursorSlug: pagesNext.slug ?? '',
-        factsCursor: { at: factsNext.at, id: factsNext.id },
-        degradedWakes: incomplete ? 'increment' : 'reset',
+        lastWakeAt: pagesNext.since, cursorSlug: pagesNext.slug ?? '', factsCursor: { at: factsNext.at, id: factsNext.id }, degradedWakes: incomplete ? 'increment' : 'reset',
       });
-      if (!wrote.ok) degradedReason = degradedReason ? `${degradedReason},session_state` : 'session_state';
-      const consecutive = wrote.ok ? (bumpLocalDegraded(sourceId, clientId, sessionId, false), wrote.degradedWakes) : bumpLocalDegraded(sourceId, clientId, sessionId, true);
+      if (!wrote.ok && wrote.error === 'read_only') {
+        cursorPersisted = false;
+        const exactNext = cur.encodeDeltaCursor(next);
+        ctx.emitNotice?.({ code: 'empty_retrieval', kind: 'info', why: 'this connection is read-only, so delta did not advance the stored session cursor; pass next_cursor.cursor on the next call to avoid replaying this window.', fix: { argv: deltaArgv({ cursor: exactNext }), mcp: { tool: 'delta', arguments: { cursor: exactNext } }, consent: [], actor: 'agent', requires_exclusive: false, why: 'Advances statelessly from next_cursor.cursor on a read-only connection.', docs: DELTA_REPLAY_DOCS } });
+      } else if (!wrote.ok) degradedReason = degradedReason ? `${degradedReason},session_state` : 'session_state';
+      const consecutive = wrote.ok ? (bumpLocalDegraded(sourceId, clientId, sessionId, false), wrote.degradedWakes) : wrote.error === 'read_only' ? 1 : bumpLocalDegraded(sourceId, clientId, sessionId, true);
       if (degradedReason) emitIncomplete(degradedReason, consecutive);
-    } else if (degradedReason) {
-      emitIncomplete(degradedReason, 1);
-    }
+    } else if (degradedReason) emitIncomplete(degradedReason, 1);
 
     // A budget too small for even ONE waiting item would return has_more
     // forever; say so with the budget that fits the next item.
     if (budgetTokens !== null && pages.length === 0 && facts.length === 0 && (pagesDropped > 0 || factsDropped > 0)) {
-      const nextItem = fetchedPages > 0 ? lineCost(renderPageLine(view.pages[0])) : fetchedFacts > 0 ? lineCost(renderFactLine(view.facts[0])) : 0;
+      const nextItem = fetchedPages > 0 ? cur.leadingPageGroupCost(rawPages, view.pages, Boolean(deltaSources && deltaSources.length > 1), (pg) => lineCost(renderPageLine(pg))) : fetchedFacts > 0 ? lineCost(renderFactLine(view.facts[0])) : 0;
       const needed = budgetTokens - itemBudget + nextItem;
       const bigger = { ...retryArgs, budget_tokens: needed };
       ctx.emitNotice?.({
@@ -1235,7 +1285,7 @@ const delta: Operation = {
     // structured arrays reflect — the assembler's render predates both.
     let text = renderDelta(pages, facts, threads, effectiveSince);
     const diff = p.beliefs === true ? await (await import('../belief/changes.ts')).deltaBeliefs(ctx.engine, { sourceId, since: effectiveSince, until: horizon,
-      remote: !includePrivate, worldOnly: (await import('../search/private-visibility.ts')).worldOnlyFacts(ctx.remote), takesHolders: readHolders(ctx), entities: parseEntityList(p.entities) }, budgetTokens !== null ? beliefBudget : null, text, TURN_CONTEXT_ENVELOPE) : null;
+      remote: !includePrivate, worldOnly: (await import('../search/private-visibility.ts')).worldOnlyFacts(ctx.remote), takesHolders: readHolders(ctx), entities: allEntityNames }, budgetTokens !== null ? beliefBudget : null, text, TURN_CONTEXT_ENVELOPE) : null;
     if (diff) text = diff.text;
     const budgetUsed = budgetTokens !== null ? estimateTokens(text) : undefined;
 
@@ -1243,7 +1293,7 @@ const delta: Operation = {
       protocol_version: MEMORY_VERBS_VERSION,
       since: effectiveSince,
       pages,
-      facts: (ctx.remote === false ? rawFacts.slice(0, facts.length) : facts).map((f) => ({
+      facts: (!appliesRemoteReadPolicy(ctx.remote) ? rawFacts.slice(0, facts.length) : facts).map((f) => ({
         id: f.id,
         fact: f.fact,
         kind: f.kind,
@@ -1264,6 +1314,7 @@ const delta: Operation = {
       // Stateless resume: pass `cursor` back (exact, both arms). Older clients
       // pass `since` + `since_slug` (conservative: may re-see, never skips).
       next_cursor: { since: legacy.since, slug: legacy.slug ?? '', cursor: cur.encodeDeltaCursor(next) },
+      ...(cursorPersisted ? {} : { cursor_persisted: false }),
       // Replay audit trail: where each arm started and where it resumes.
       cursor_arms: {
         pages: { start: { since: start.pages.since, slug: start.pages.slug ?? null }, next: { since: pagesNext.since, slug: pagesNext.slug ?? null } },
@@ -1328,7 +1379,7 @@ function deltaArgv(args: Record<string, unknown>): string[] {
     if (v === undefined) continue;
     const flag = `--${k.replace(/_/g, '-')}`;
     if (v === true) argv.push(flag);
-    else argv.push(flag, String(v));
+    else argv.push(flag, Array.isArray(v) ? JSON.stringify(v) : String(v));
   }
   return argv;
 }
@@ -1432,8 +1483,9 @@ export function parseTtlParam(raw: unknown): Date | null {
   );
 }
 
+const meteredRecall: Operation = { ...recall, handler: (ctx, p) => withSearchOutcome('recall', ctx, p, c => recall.handler(c, p)) };
 export const factsOperations: Operation[] = [
-  extract_facts, recall, context_pack, delta, forget_fact,
+  extract_facts, meteredRecall, context_pack, delta, forget_fact,
 ];
 
 /** Why recall's page-search arm runs keyword-only, or null: the brain opted out (no query text sent), or no provider. */
@@ -1445,51 +1497,39 @@ async function recallKeywordOnlyReason(ctx: OperationContext): Promise<string | 
 
 /**
  * recall's page arm: keyword-only when the brain opted out of embedding or has no provider (`keywordOnly` names
- * why), otherwise hybrid. GBRA-200: its degraded stages (an embed timeout, a failed arm, the keyword rank bound)
+ * why), otherwise hybrid, plus the pages that use another name of the subject asked about, like search. GBRA-200: its degraded stages (an embed timeout, a failed arm, the keyword rank bound)
  * ride _meta.retrieval.degraded like search's, so a partial recall is stamped instead of silent.
  */
 async function recallPageRows(
   ctx: OperationContext, queryText: string, limit: number, excludePrivate: boolean,
-  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, rankCutOpts: Pick<HybridSearchOpts, 'pageRankCut'>,
-): Promise<{ rows: SearchResult[]; keywordOnly?: string }> {
+  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; suppressFlagged?: boolean }, rankCutOpts: Pick<HybridSearchOpts, 'pageRankCut'>,
+  dates: DateBounds, operators?: ParsedQueryOperators,
+): Promise<{ rows: SearchResult[]; keywordOnly?: string; searched: boolean }> {
   const keywordOnly = await recallKeywordOnlyReason(ctx);
   const stages: DegradedStageEntry[] = [];
-  const rows = keywordOnly
-    ? await keylessRecallRows(ctx, queryText, limit, excludePrivate, searchScope, rankCutOpts, stages)
-    : await hybridSearchCached(ctx.engine, queryText, {
-      limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
-      takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
-      onMeta: m => { stages.push(...(m.degraded ?? [])); },
-    });
-  if (stages.length) ctx.emitResponseMeta?.('retrieval', { degraded: stages });
-  return { rows, ...(keywordOnly ? { keywordOnly } : {}) };
-}
-
-/**
- * Keyless recall's page arm: direct keyword FTS, except that a planned
- * multi-relation question (planner on) goes through hybridSearch's keyless
- * path, which runs keyword + title + the relational chain (zero LLM).
- */
-async function keylessRecallRows(
-  ctx: OperationContext, queryText: string, limit: number, excludePrivate: boolean,
-  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier },
-  rankCutOpts: Pick<HybridSearchOpts, 'pageRankCut'> = {},
-  stages: DegradedStageEntry[] = [],
-): Promise<SearchResult[]> {
-  if (await keylessChainQuestion(ctx, queryText)) {
-    return hybridSearchCached(ctx.engine, queryText, {
-      limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
-      takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
-      onMeta: m => { stages.push(...(m.degraded ?? [])); },
-    });
+  const searched = !keywordOnly || await keylessChainQuestion(ctx, operators?.cleanQuery ?? queryText);
+  const takesHoldersAllowList = readHolders(ctx);
+  const search = async (bounds: DateBounds) => searched
+    ? await hybridSearchCached(ctx.engine, queryText, {
+      ...(operators ? {} : LITERAL_QUERY_OPERATORS),
+      limit, expansion: false, excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
+      takesHoldersAllowList, ...searchScope, ...bounds, ...rankCutOpts,
+      onMeta: m => { stages.push(...(m.degraded ?? [])); if (m.cache?.status === 'hit') markSearchOutcomeCacheHit(); },
+    })
+    : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, { ...searchScope, ...bounds }, stages, operators, takesHoldersAllowList);
+  const cleanQuery = operators?.cleanQuery ?? queryText;
+  const { recallRowsUnderOtherNames } = await import('./recall-collapse.ts');
+  const { startEntityResolution } = await import('./search.ts');
+  const resolving = startEntityResolution(ctx, cleanQuery, { ...searchScope, excludePrivate });
+  let rows = await search({});
+  if (searched && rows.some(r => r.superseded && r.superseded_by)) {
+    rows = await (await import('./recall-collapse.ts')).promoteRecallSuperseders(ctx, rows, limit, excludePrivate, searchScope, stages, operators, takesHoldersAllowList);
   }
-  const rows = dedupResults(await ctx.engine.searchKeyword(queryText, { limit, excludePrivate, requireSafeChunks: ctx.remote !== false, ...searchScope,
-    onKeywordIncomplete: reason => { stages.push({ stage: 'keyword_candidates_incomplete', reason }); } }));
-  // #3783 — direct FTS path: every row is a keyword hit by construction.
-  markKeywordHits(rows);
-  stampEvidenceSafe(rows);
-  await stampContentFlags(ctx.engine, rows, { ...searchScope, excludePrivate });
-  return rows;
+  rows = await recallRowsUnderOtherNames(ctx, rows, cleanQuery, limit, excludePrivate, searchScope, resolving, operators);
+  if (dates.beforeDate) rows = (await import('./recall-collapse.ts')).periodFirst(await search(dates), rows, limit);
+  const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
+  if (stages.length) recordSearchOutcomeRetrievalMeta({ degraded: stages }); if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
+  return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };
 }
 
 /** Keyless recall routes a planned multi-relation question through the relational chain when the planner is on. */

@@ -23,7 +23,7 @@ import { gbrainPath } from '../config.ts';
 
 import type { BrainEngine } from '../engine.ts';
 import { BUILTIN_VALIDATORS, FIX_HINTS } from './validators/index.ts';
-import type { ValidationFinding } from './writer.ts';
+import type { PageValidationContext, ValidationFinding } from './writer.ts';
 
 const getLintLogFile = () => gbrainPath('validator-lint.jsonl');
 const LINT_CONFIG_KEY = 'writer.lint_on_put_page';
@@ -39,6 +39,14 @@ export interface PostWriteLintOpts {
   sourceId?: string;
   /** Federated read scope; when non-empty, takes precedence over sourceId. */
   sourceIds?: string[];
+  /** Enforce caller privacy/member-access visibility on nested validation reads. */
+  excludePrivate?: boolean;
+  /** Whether the caller is authorized to read quarantined targets (false treats them as unavailable). */
+  canReadQuarantined?: boolean;
+  /** Optional caller-scoped availability predicate passed through to linkValidator. */
+  isTargetAvailable?: PageValidationContext['isTargetAvailable'];
+  /** Skip DB target-existence lookups inside linkValidator (keeps pure-syntax warnings only). */
+  skipTargetLookup?: boolean;
 }
 
 export interface PostWriteLintResult {
@@ -104,6 +112,10 @@ export async function runPostWriteLint(
     engine,
     sourceId: opts.sourceId,
     sourceIds: opts.sourceIds,
+    ...(opts.excludePrivate !== undefined ? { excludePrivate: opts.excludePrivate } : {}),
+    ...(opts.canReadQuarantined !== undefined ? { canReadQuarantined: opts.canReadQuarantined } : {}),
+    ...(opts.isTargetAvailable !== undefined ? { isTargetAvailable: opts.isTargetAvailable } : {}),
+    ...(opts.skipTargetLookup !== undefined ? { skipTargetLookup: opts.skipTargetLookup } : {}),
   };
 
   const findings: ValidationFinding[] = [];

@@ -131,6 +131,21 @@ B: permanent separation per the couples session
     expect(r.stderr).toContain('4 PII pattern hit(s)');
   });
 
+  test('flags PII in internal/docs/proposals/*.md as well', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-pii-lint-internal-'));
+    try {
+      spawnSync('git', ['init', '-q'], { cwd: dir });
+      mkdirSync(join(dir, 'internal', 'docs', 'proposals'), { recursive: true });
+      writeFileSync(join(dir, 'internal', 'docs', 'proposals', 'test.md'), 'Context: findings resolved in garrytan/brain.\n');
+      const r = spawnSync('bash', [SCRIPT_PATH], { cwd: dir, encoding: 'utf8' });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('internal/docs/proposals/test.md');
+      expect(r.stderr).toContain('garrytan/brain');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('no proposals dir → exits 0 (not a failure)', () => {
     const r = runLintIn(null);
     expect(r.exitCode).toBe(0);

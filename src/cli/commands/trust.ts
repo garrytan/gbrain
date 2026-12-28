@@ -68,6 +68,10 @@ async function runMarkerRepair(engine: BrainEngine, rest: string[], args: string
   const slugs = rest.flatMap((arg, i) => arg === '--slug' && rest[i + 1] && !rest[i + 1]!.startsWith('--') ? [rest[i + 1]!] : []);
   const expect = value('--expect');
   const sourceId = value('--source') ?? null;
+  if (rest.includes('--source') && (!sourceId || sourceId.startsWith('-'))) {
+    await refuse(args, '--source needs a source id.', 'Run gbrain trust backfill --repair-unknown-markers --source <id>, or omit --source to preview every source.');
+    return;
+  }
   if ((slugs.length > 0) !== (expect !== undefined) || (expect !== undefined && (!expect || expect.startsWith('--')))) {
     await refuse(args, 'Applying the marker repair needs both the pages (--slug, repeatable) and the preview hash (--expect).',
       'Run gbrain trust backfill --repair-unknown-markers to preview, then run the command it prints after "Apply with:", naming only the pages you judge accidental.');
@@ -156,7 +160,13 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
   }
   if (!dryRun) await ctx.completeStartup?.(engine);
   const { runTrustBackfill } = await import('../../core/trust/backfill.ts');
-  const report = await runTrustBackfill(engine, { dryRun, resume: rest.includes('--resume'), ...(batchSize ? { batchSize } : {}) });
+  let report: TrustBackfillReport;
+  try {
+    report = await runTrustBackfill(engine, { dryRun, resume: rest.includes('--resume'), ...(batchSize ? { batchSize } : {}) });
+  } catch (error) {
+    if (await reportTrustCliError(error, jsonRequested(args))) return;
+    throw error;
+  }
   if (jsonRequested(args)) await writeStdoutFinal(`${JSON.stringify(report, null, 2)}\n`);
   else console.log(render(report));
 }

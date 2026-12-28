@@ -15,7 +15,6 @@ import { makeChronicleExtractHandler } from '../core/minions/handlers/chronicle-
 import { makeCyclePhaseHandler } from '../core/minions/handlers/cycle-phase.ts';
 import { makeEmbedCatchUpHandler } from '../core/minions/handlers/embed-catch-up.ts';
 import { makeEmbedHandler } from '../core/minions/handlers/embed.ts';
-import { makeEnrichHandler } from '../core/minions/handlers/enrich.ts';
 import { makeExtractAtomsDrainHandler } from '../core/minions/handlers/extract-atoms-drain.ts';
 import { makeExtractConversationFactsHandler } from '../core/minions/handlers/extract-conversation-facts.ts';
 import { makeExtractNerHandler } from '../core/minions/handlers/extract-ner.ts';
@@ -30,12 +29,12 @@ import { makeLintFixHandler } from '../core/minions/handlers/lint-fix.ts';
 import { makeLintHandler } from '../core/minions/handlers/lint.ts';
 import { makeLoopsExtractHandler } from '../core/minions/handlers/loops-extract.ts';
 import { makeOrphansHandler } from '../core/minions/handlers/orphans.ts';
-import { makePurgeHandler } from '../core/minions/handlers/purge.ts';
+import { APPROVED_PURGE_JOB, makePurgeHandler } from '../core/minions/handlers/purge.ts';
 import { makeReindexHandler } from '../core/minions/handlers/reindex.ts';
 import { repairJsonbHandler } from '../core/minions/handlers/repair-jsonb.ts';
 import { makeSyncRetryFailedHandler } from '../core/minions/handlers/sync-retry-failed.ts';
 import { makeSyncHandler } from '../core/minions/handlers/sync.ts';
-import { makeUnifyTypesHandler } from '../core/minions/handlers/unify-types.ts';
+import { CHECKED_UNIFY_TYPES_JOB, makeUnifyTypesHandler } from '../core/minions/handlers/unify-types.ts';
 import { runJobsAuthorizeLegacy } from './jobs/authorize-legacy.ts';
 import { runJobsSubmit } from './jobs/submit.ts';
 import { runJobsWait } from './jobs/wait.ts';
@@ -104,7 +103,6 @@ export async function refreshGatewayForJob(engine: BrainEngine): Promise<void> {
 export const GATEWAY_REFRESH_JOB_NAMES = new Set([
   'embed',
   'extract-conversation-facts',
-  'enrich',
   'facts-absorb',
   'contextual_reindex_per_chunk',
   'autopilot-cycle',
@@ -164,7 +162,7 @@ USAGE
                             [--backoff-jitter 0..1] [--timeout-ms Nms]
                             [--lock-duration-ms Nms]
                             [--idempotency-key K] [--queue Q] [--dry-run]
-                            [--yes] [--max-usd USD|off]  (enrich, subagent: paid)
+                            [--yes] [--max-usd USD|off]  (subagent: paid)
                             [--redact-secrets]   (shell only; scrubs inherit
                                                   values from stdout/stderr)
   gbrain jobs list [--status S] [--queue Q] [--limit N] [--json]
@@ -377,13 +375,13 @@ OPTIONS
   watch: `gbrain jobs watch — live queue dashboard
 
 USAGE
-  gbrain jobs watch [--json] [--follow] [--refresh-ms=N]
+  gbrain jobs watch [--json] [--follow] [--refresh-ms N]
 
 OPTIONS
   --json           JSON snapshots instead of the human dashboard
   --follow         Keep refreshing (default: on for TTY, off otherwise)
-  --refresh-ms=N   Refresh cadence in ms (default 1000). Equals form only —
-                   'watch' does not accept a space-separated value.
+  --refresh-ms N   Refresh cadence in ms (default 1000, minimum 100).
+                   Accepts --refresh-ms N or --refresh-ms=N.
 `,
   'authorize-legacy': `gbrain jobs authorize-legacy — review old queued work locally
 
@@ -435,12 +433,12 @@ EXIT CODES
   prune: `gbrain jobs prune — delete old terminal jobs
 
 USAGE
-  gbrain jobs prune [--older-than 30d] [--dry-run]
+  gbrain jobs prune [--older-than 30d] [--dry-run] [--allow-bulk-purge]
 
 OPTIONS
-  --older-than AGE  Delete completed/failed/dead/cancelled jobs older than
-                    AGE in days (default 30d; bare N or Nd — hour forms
-                    are not supported)
+  --older-than AGE  Delete completed, dead, and cancelled jobs across every
+                    queue older than AGE in days (default 30d; bare N or Nd;
+                    failed jobs are kept)
   --dry-run         Report what would be deleted without deleting
 `,
 };
@@ -546,7 +544,8 @@ export async function registerBuiltinHandlers(
   registerBuiltinJob(worker, engine, 'extract-conversation-facts', makeExtractConversationFactsHandler(engine));
   registerBuiltinJob(worker, engine, 'chronicle_extract', makeChronicleExtractHandler(engine));
   registerBuiltinJob(worker, engine, 'loops_extract', makeLoopsExtractHandler(engine));
-  registerBuiltinJob(worker, engine, 'enrich', makeEnrichHandler(engine));
+  // Filling thin pages is gone: a job an older version queued finishes here without doing anything, instead of waiting forever.
+  worker.register('enrich', async () => ({ status: 'skipped', reason: 'feature_removed' }));
   worker.register('lint-fix', makeLintFixHandler(engine));
   worker.register('integrity-auto', integrityAutoHandler);
   worker.register('sync-retry-failed', makeSyncRetryFailedHandler(engine));
@@ -604,7 +603,7 @@ export async function registerBuiltinHandlers(
   // IngestionEvent payloads from the daemon's dispatcher (file-watcher,
   // inbox-folder, cron-scheduler sources) and from serve --http's
   // POST /ingest route (webhook source). Routes through importFromContent
-  // to land as a brain page under inbox/YYYY-MM-DD-<hash6> (or the
+  // to land as a brain page under inbox/YYYY-MM-DD-<hash16> (or the
   // caller-provided slug).
   // ============================================================
   const { makeIngestCaptureHandler } = await import('../core/minions/handlers/ingest-capture.ts');
@@ -628,6 +627,7 @@ export async function registerBuiltinHandlers(
   worker.register('doctor-refresh', async () => (await import('./doctor/last-known.ts')).runDoctorRefresh(engine));
   worker.register('integrity', integrityHandler);
   worker.register('purge', makePurgeHandler(engine));
+  worker.register(APPROVED_PURGE_JOB, makePurgeHandler(engine));
 
   // PROTECTED — internally spawn subagent children
   registerBuiltinJob(worker, engine, 'synthesize', makeCyclePhaseHandler(engine, 'synthesize'));
@@ -661,6 +661,7 @@ export async function registerBuiltinHandlers(
   worker.register('extract-timeline-from-meetings', makeExtractTimelineFromMeetingsHandler(engine));
   registerBuiltinJob(worker, engine, 'embed-catch-up', makeEmbedCatchUpHandler(engine));
   worker.register('unify-types', makeUnifyTypesHandler(engine));
+  worker.register(CHECKED_UNIFY_TYPES_JOB, makeUnifyTypesHandler(engine));
 
   // v0.42.0.0 SkillOpt Minion handler — for --background CLI invocations.
   // PROTECTED by name so MCP submission rejects (only trusted CLI can

@@ -27,7 +27,7 @@ concurrency:
 jobs:
   bench:
     name: OpenClaw skill resolver bench (${{ matrix.load == 0 && 'idle' || 'loaded' }})
-    runs-on: ubicloud-standard-4-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false

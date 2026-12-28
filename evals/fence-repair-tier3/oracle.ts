@@ -28,6 +28,7 @@ import { analyzeFences } from '../../src/core/fence-repair/repair-tiers.ts';
 import { extractRawRows, primaryFence } from '../../src/core/fence-repair/raw-rows.ts';
 import type { Tier3Request } from '../../src/core/fence-repair/llm.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { TIER_DEFAULTS } from '../../src/core/model-config.ts';
 import type { Fixture } from './generate-fixtures.ts';
 import { fixtureTarget, runCase } from './run-case.ts';
 
@@ -73,7 +74,7 @@ export const oracleAnswers: AnswerFn = (f, req, variant) => {
 };
 
 const result = (text: string): ChatResult => ({ text, blocks: [], stopReason: 'end',
-  usage: { input_tokens: 600, output_tokens: 120, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-opus-4-7', providerId: 'anthropic' });
+  usage: { input_tokens: 600, output_tokens: 120, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: TIER_DEFAULTS.deep, providerId: 'anthropic' });
 
 export interface OracleResult { violations: string[]; notes: string[] }
 
@@ -82,7 +83,7 @@ export async function runOracle(fixtures: readonly Fixture[], answer: AnswerFn):
   await engine.connect({});
   await engine.initSchema();
   const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
-  const deps = { ledger: dailyLedger(engine, FENCE_REPAIR_LEDGER), store: attemptStore(engine), model: 'anthropic:claude-opus-4-7', capSource: 'default' as const,
+  const deps = { ledger: dailyLedger(engine, FENCE_REPAIR_LEDGER), store: attemptStore(engine), model: TIER_DEFAULTS.deep, capSource: 'default' as const,
     perPageUsd: FENCE_REPAIR_DEFAULT_MAX_USD_PER_PAGE, perDayUsd: 1000, timeoutMs: 30_000, now: () => new Date() };
   const violations: string[] = [];
   const notes: string[] = [];

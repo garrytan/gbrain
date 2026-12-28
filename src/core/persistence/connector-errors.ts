@@ -70,6 +70,11 @@ export function connectorAccountChanged(sourceId: string, kind: ConnectorKind, c
     replace = `add a new source (gbrain sources add <new-id> --kind apple-contacts --helper-host <host> --token-file <path>), then archive this one: gbrain sources archive ${sourceId}`;
     break;
   }
+  case 'published-works': {
+    restore = `check the configured feeds and owner settings for ${sourceId}, then retry: gbrain sync --source ${sourceId}`;
+    replace = `add a new source (gbrain sources add <new-id> --kind published-works), then archive this one: gbrain sources archive ${sourceId}`;
+    break;
+  }
   default: return assertNever(kind);
   }
   // Account emails and installation ids stay in the local suggestion: job records persist and serve the message remotely.

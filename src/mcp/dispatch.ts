@@ -6,33 +6,39 @@
  * + missing-context bugs; this module exists to prevent that recurring.
  */
 
+import { settleSavedKeyModels } from '../core/ai/gateway.ts';
+import { remoteAccessRefusal } from './engine-access-refusal.ts'; import { continuityWorkerRefusal } from './continuity-guard.ts';
+import { randomUUID } from 'node:crypto';
+import { formatLibraryEvidenceBlock } from '../core/libraries/render.ts';
 import { savedFactsNoticeBlock, wholeItemsWithin, type SavedFactNotice } from './saved-facts-notice.ts';
 import { writeReceiptCapacityNotices } from '../core/persistence/capacity-snapshot.ts';
+import { fileSharedCapacityCache } from '../cli/capacity-shared-cache.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { operations, OperationError, enforceBoundClientOpAllowList, opError } from '../core/operations.ts';
 import type { OperationContext, AuthInfo } from '../core/operations.ts';
 import { asSegmentedWriteRefusal } from '../core/page-body/page-shape.ts';
 import type { Operation, OperationMeta } from '../core/ops/contract.ts';
-import { loadConfig } from '../core/config.ts';
 import { withRequestConfigSnapshot, withoutRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { currentCallerAccess, withCallerAccess } from '../core/search/private-visibility.ts';
-import { appliedAccessSummary, identityLookupUnavailable, remoteCallerAccess } from '../core/access/caller.ts';
+import { appliedAccessSummary, boundIdentity, identityLookupUnavailable, remoteCallerAccess, requireStdioMember, stdioBindingUnread } from '../core/access/caller.ts';
 import { credentialScopeFor, requesterScopeGate, requesterScopeRefuses, requiresRequesterScope, withServesReread, type RequesterScopeNotice } from '../core/access/requester-scope.ts';
 import type { GuestChannels } from '../core/guests/admission.ts';
-import { assessRoom, readRoomDeclaration, roomResponseCapNotice, type RoomChannels, type RoomDeclaration } from '../core/access/room.ts';
+import { assessRoom, readRoomDeclaration, roomResponseCapNotice, withUnjudgedLibraries, type RoomChannels, type RoomDeclaration } from '../core/access/room.ts';
 import { audienceInArguments, audienceInArgumentsError, logAudienceAssertion, parseAudience, type AudienceAuditEvent, type AudienceChannels, type AudiencePrincipal } from '../core/access/audience.ts';
 import { ACTOR_ARGUMENT, actorNotAttested, EXTERNAL_ID_RE, resolveAttestedActor, type ActorChannels } from '../core/access/actor.ts';
 import { attestedReadMode, scopeReadAccess, scopeReadLabelledOnlyRefused, withReadMode, type ReadMode } from '../core/access/scope-read.ts';
-import { attestedReadScope } from '../core/access/member-sources.ts';
+import { attestedReadScope, boundMemberId, memberFloorScope, readSourcesOf } from '../core/access/member-sources.ts';
 import { collectReturnedPages, readLogged, readLogMember, recordAccessRead, resultCode } from '../core/access/read-log.ts';
 import { QM_PERSONAL_OPS, qmMemoryToolResult, recallArguments, unlinkedRecallResult } from '../core/ops/qm-memory.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { VERB_NAMES, MEMORY_VERBS_VERSION } from '../core/verbs.ts';
-import { cliRenderContext, orderNotices, redactForTransport, renderAction, renderNotice, toAgentError, toolErrorResult, toolResultWithNotices, type Notice, type RenderContext } from '../core/agent-output.ts';
+import { cliRenderContext, orderNotices, redactForTransport, renderAction, renderNotice, toAgentError, toolErrorResult, toolResultWithNotices, type Notice, type RenderContext, type RenderedNotice } from '../core/agent-output.ts';
 import { cliOnlyRefusal, isCallable } from '../core/ops/callable.ts';
-import { hostFix, scopeDeniedError } from '../core/ops/op-fix.ts';
+import { hostFix, scopeDeniedError, workScopeRefusal } from '../core/ops/op-fix.ts';
 import { mutedNoticeCodes, processNoticeLedger, __resetProcessNoticeLedgerForTests, type NoticeLedger, type NoticeAudience } from '../core/notice-ledger.ts';
+import { applySessionAdvisoryDedup, attachAdvisoryCallSidecar, type SessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
 import { logVerbUsage, recordsFiring, type RecordsFiring } from '../core/verbs/usage-log.ts';
 import { searchCountLine } from '../core/search/keyword-paging.ts';
 import { pageCapLine } from '../core/search/remote-page-cap.ts';
@@ -40,11 +46,11 @@ import { dateLabelLine } from '../core/search/date-labels.ts';
 import { emptyRead, hiddenTakesNotice, localTranscriptsNotice, recallInteropNotices, wantsTranscriptHint } from '../core/interop-notices.ts';
 import { degradedStampFor, degradedStampLine, emptyRetrievalStages, KEYWORD_ONLY_BY_CHOICE_EMPTY, type DegradedStamp } from '../core/degraded-stamp.ts';
 import { assertUnscopedReadReachesPages } from '../core/sources-not-readable.ts';
-import { accessPolicyNotices } from '../core/access/policy-notice.ts';
-import { hiddenToolHint, hiddenToolNext, hiddenToolRoute, itemParamKeys, paramCallable, paramNotOnSurface, type ToolConnection } from './hidden-tool-hint.ts';
+import { accessPolicyNotices, closedSourceNotices } from '../core/access/policy-notice.ts';
+import { grantedCompatOpsForAuth, hiddenToolHint, hiddenToolNext, hiddenToolRoute, itemParamKeys, nestedHiddenParamKeys, nestedParamCallable, paramCallable, paramNotOnSurface, type ToolConnection } from './hidden-tool-hint.ts';
 import { opAllowedForBoundClient } from '../core/ops/context.ts';
 import { takePostUpgradeMcpNotice } from '../core/post-upgrade-notice.ts';
-import { takeHttpBehaviorNotice, takeLocalBehaviorNotice } from '../core/behavior-change-notice.ts';
+import { takeMcpSessionBehaviorAndRetiredNotices } from '../cli/retired-feature-warnings-delivery.ts';
 import { takeChatFallbackHopNotices } from '../core/ai/fallback-hop-queue.ts';
 import { mcpOnboardingNotices } from '../core/onboard/mcp-onboarding.ts';
 import { takeFactsDrainNotice } from '../core/facts/drain.ts';
@@ -60,16 +66,28 @@ import {
 } from './validate-params.ts';
 import { backupCheckDisabled, backupNagGate, backupNoticeText, loadBackupStatus } from '../core/backup/status-file.ts';
 import { maybeRefreshBackupStatusInProcess } from '../core/backup/coverage.ts';
-import { operationScopesAllowed } from '../core/scope.ts';
+import { isWorkOnly, isWorkOperation, operationScopesAllowed } from '../core/scope.ts';
 import { enforceReadTrustFloor } from '../core/eligibility/registry.ts';
 import { invalidateHotMemoryForEngine } from '../core/facts/meta-hook.ts';
+import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withSearchConnectionBudget } from '../core/search/connection-budget.ts';
 import { isEngineDegraded } from '../core/degraded-marker.ts';
 import { admittedPendingReceipt, isWriteReceipt, publicWriteReceipt, type WriteReceipt } from '../core/persistence/types.ts';
 import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter, withRequestIdentityMemo, withVerifiedLocalRegistration } from '../core/persistence/identity.ts';
-import { frameOverCap, resultTooLargeError } from '../core/egress-budget.ts';
+import { fitRefusalNotices, frameOverCap, resultTooLargeError } from '../core/egress-budget.ts';
+import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanResponseMeta, resolveDispatchMetaMode, stripResponseMetaParams } from '../core/lean-meta.ts';
 import { withRemoteCaller } from '../core/remote-caller.ts';
+import { paidCallerId, paidCallsOffAtStart, paidCallsOffNotice, withPaidCallsOff, type PaidCallsOffScope } from '../core/paid-calls-off.ts';
+import { withSpendRun } from '../core/spend-hook/setting.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
+import { countOperation } from '../core/telemetry/client.ts';
+import { budgetMcpRecallResult } from './recall-inline-budget.ts';
+import { fitRows, FITTED_TOOLS, moreMatchesLine, nextRowsCall, partOfPageLine, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
+import { answerBytes, namesSize } from '../core/search/answer-size.ts';
+import { targetInPart, type ExplainTargetDiagnosis } from '../core/search/explain-target.ts';
+import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
+import { EPISODE_QUERY_OP_NAME, EPISODES_PUBLISH_GATE_KEY, episodesCallerEligible } from './publish-gates.ts';
+import { episodeRefusal } from './episode-admission.ts';
 
 // WP3: normalization + validation moved to validate-params.ts (direct unit
 // surface). Re-exported here so existing imports/tests keep working.
@@ -84,7 +102,7 @@ let cachedClassifyUrl: string | null | undefined;
 function configuredDbUrlForClassify(): string | null {
   if (cachedClassifyUrl === undefined) {
     try {
-      cachedClassifyUrl = loadConfig()?.database_url ?? null;
+      cachedClassifyUrl = tryLoadConfig()?.database_url ?? null;
     } catch {
       cachedClassifyUrl = null;
     }
@@ -122,6 +140,8 @@ let backupNoticeCheckedMs = 0;
 export function __resetBackupNoticeForTests(): void {
   backupNoticeShown = false;
   backupNoticeCheckedMs = 0;
+  cachedClassifyBrainId = undefined;
+  cachedClassifyUrl = undefined;
   __resetProcessNoticeLedgerForTests();
 }
 
@@ -183,8 +203,8 @@ export interface ToolResult {
 }
 
 export interface DispatchOpts {
-  /** Wakeshift: the MCP caller as the transport saw it (OperationContext.mcpCaller); never from tool arguments. */
-  mcpCaller?: OperationContext['mcpCaller'];
+  /** Scoped MCP capability grant context; undefined for unscoped callers. */
+  scopedGrant?: ScopedGrantContext; mcpCaller?: OperationContext['mcpCaller'];
   /** GST-359 C1: the x-qm-actor header the HTTP transport read (a trusted system names the person); stdio never sets it. */
   actor?: ActorChannels;
   /**
@@ -201,6 +221,7 @@ export interface DispatchOpts {
   guest?: GuestChannels;
   /** GBRA-498 (internal): the room this call declared, resolved by dispatchToolCall; never set by a transport. */
   roomDeclaration?: RoomDeclaration;
+  publishGates?: Record<string, boolean>;
   /** GBRA-498 (internal): the call named an attested actor, so its answer is never marked for a room. */
   roomAttested?: boolean;
   /** #6696 (A5): set by the trusted transport for the user's own agent calls; never from wire params. */
@@ -222,8 +243,11 @@ export interface DispatchOpts {
    * 'http', and an unset marker is treated as non-local, fail-closed.
    */
   transport?: OperationContext['transport'];
+  /** 'cli': the caller is this host's command line behind another transport marker (the owner's socket), so it runs a fix's command itself. */ fixesFor?: 'cli';
   /** The transport's inbound frame cap (OperationContext.inboundFrameBytes). */
   inboundFrameBytes?: number;
+  /** false: a read the brain host makes with a member's key to prove what it reads (gbrain household template --status), never logged as that member's read. */
+  readLog?: boolean;
   /**
    * v0.28: per-token allow-list for the takes.holder field. Threaded by
    * the HTTP/stdio transport from `access_tokens.permissions.takes_holders`.
@@ -279,6 +303,8 @@ export interface DispatchOpts {
    * facts never ride into a reply other people read.
    */
   hotMemoryOff?: boolean;
+  hotMemoryOn?: boolean;
+  includeMeta?: boolean;
   /**
    * v0.31 (eD3): hook called by the dispatcher AFTER op.handler succeeds
    * to compute `_meta.brain_hot_memory` for the response. Wrapped in its
@@ -301,8 +327,8 @@ export interface DispatchOpts {
    * was replaced by dispatchToolCall.
    */
   auth?: AuthInfo;
-  /** Agent contract v1 (A6): HTTP's per-server notice ledger (ServeHttpContext); stdio uses the process ledger. */
-  noticeLedger?: NoticeLedger;
+  /** Agent contract v1 (A6): HTTP's per-server notice ledger (ServeHttpContext); stdio uses the process ledger; optional per-session advisory dedup. */
+  noticeLedger?: NoticeLedger; advisoryDedup?: SessionAdvisoryDedup;
   /**
    * MEMORY_VERBS v1 surface enforcement [c2]. When set, a tool name outside
    * the set returns the unknown_tool envelope BEFORE resolution — fail-closed
@@ -318,7 +344,7 @@ export interface DispatchOpts {
    * per-request EFFECTIVE surface (D2 ceiling resolution, recomputed per
    * request — amendment 20).
    */
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   /**
    * WP4 (D2): the SERVER surface ceiling for this transport (force-clamped),
    * threaded into `OperationContext.surfaceCeiling` for the request_tools
@@ -326,7 +352,7 @@ export interface DispatchOpts {
    * branch rejects widening past it. Unset (local CLI / direct dispatch) is
    * treated as 'full'.
    */
-  surfaceCeiling?: 'verbs' | 'starter' | 'full';
+  surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full';
   /** The stdio session surface (OperationContext.stdioSurface); its allow-set is the one `allowedOps` mirrors. */
   stdioSurface?: OperationContext['stdioSurface'];
   /** GST-363: OperationContext.stdioMember, from the stdio server's own argv (serve --stdio-member); no other transport sets it. */
@@ -335,18 +361,22 @@ export interface DispatchOpts {
   enforcedMember?: true;
   /** Threaded into OperationContext.revealTools (stdio session tool reveal). */
   revealTools?: (names: string[]) => void;
+  /** Threaded into OperationContext.notifyToolListChanged (HTTP: tools/list_changed on this request's stream). */
+  notifyToolListChanged?: () => Promise<void>;
   /**
    * D2: whether this connection's tools/list shows a callable tool (the
    * advertised surface can list fewer tools than the callable set). Unset =
    * every callable tool counts as listed.
    */
   isListed?: (op: OperationMeta) => Promise<boolean>;
+  /** stdio: whether the latest tools/list answer served this tool (the list the client last read). */
+  servedToClient?: (name: string) => boolean;
   /** #5232: commit wait for coordinated writes (OperationContext.writeWaitMs); unset = agent default. */
   writeWaitMs?: number;
   /** PR B: the owner socket answers a write deferred behind a refresh as the write_pending error, so its CLI exits 10 and polls. */
   pendingAsError?: boolean;
-  /** Large pages: the caller sent X-Gbrain-Client (OperationContext.thinClient). Shape only, never authority. */
-  thinClient?: boolean;
+  /** Shape-only X-Gbrain-Client hints (thinClient, legacyBridgeCatalog); never authority. */
+  thinClient?: boolean; legacyBridgeCatalog?: boolean;
   /** C1: search/query row shape chosen by the transport (OperationContext.resultRows); unset = lean for remote callers. */
   resultRows?: OperationContext['resultRows'];
 }
@@ -452,7 +482,7 @@ export function summarizeMcpParams(opName: string, params: unknown): ParamSummar
  * facts that match the query, search's keyword count line, the remote page cap line and the row-date label. Each rides as its own text block after the
  * results (content[0] stays the bare result array for thin clients).
  */
-export function retrievalNoticeBlocks(result: unknown, retrieval: unknown): string[] {
+export function retrievalNoticeBlocks(result: unknown, retrieval: unknown, tool = 'search', question?: string): string[] {
   if (retrieval === null || typeof retrieval !== 'object') return [];
   const empty = Array.isArray(result) && result.length === 0 ? buildEmptyRetrievalBlock(retrieval) : null;
   const r = retrieval as {
@@ -469,16 +499,18 @@ export function retrievalNoticeBlocks(result: unknown, retrieval: unknown): stri
       r.other_names.map(n => `${n.alias} = ${n.name} (declared in ${n.slug})`), '; ', OTHER_NAMES_NOTICE_MAX_CHARS);
     blocks.push(`${text}${more ? ` (+${more} more)` : ''}.`);
   }
-  const factsBlock = savedFactsNoticeBlock(r.saved_facts);
+  const factsBlock = savedFactsNoticeBlock(r.saved_facts, question);
   if (factsBlock) blocks.push(factsBlock);
   // F2: which set the rows are and which set the keyword count covers, on every search call.
-  const countLine = searchCountLine(result, retrieval);
+  const countLine = searchCountLine(result, retrieval, tool);
   if (countLine) blocks.push(countLine);
   const capLine = pageCapLine(retrieval);
   if (capLine) blocks.push(capLine);
   // F4: what each row's effective_date is (document, event or fallback date), never contractual validity.
   const dateLine = dateLabelLine(result);
   if (dateLine) blocks.push(dateLine);
+  const libBlock = formatLibraryEvidenceBlock((r as { library_evidence?: import('../core/libraries/types.ts').LibraryEvidenceBundle }).library_evidence);
+  if (libBlock) blocks.push(libBlock);
   if (typeof r.answer_id === 'string' && r.feedback?.rateable === true) blocks.push(rateLine(r.answer_id, typeof r.feedback.how_to_rate === 'string'));
   return blocks;
 }
@@ -625,7 +657,7 @@ export function requestLogStatusForResult(result: ToolResult): RequestLogStatus 
 export function unknownToolEnvelope(name: string, opts: DispatchOpts, legacyError?: 'unknown_operation', notices: Notice[] = []): ToolResult {
   const allowedOps = opts.allowedOps;
   const candidates = operations
-    .filter(op => !op.localOnly && !op.publishGateKey && (allowedOps ? allowedOps.has(op.name) : true))
+    .filter(op => !op.localOnly && !op.publishGateKey && !(opts.transport === 'stdio' && !opts.auth && op.scope === 'agent') && (allowedOps ? allowedOps.has(op.name) : true))
     .map(op => op.name);
   const nearest = suggestNearest(name, candidates);
   const hint = hiddenToolHint(operations.find(o => o.name === name), { ...opts, readOnly: opts.stdioSurface?.readOnly }, toolConnection(opts).canWiden); // F6: owner's stdio pipe only
@@ -642,8 +674,7 @@ export function unknownToolEnvelope(name: string, opts: DispatchOpts, legacyErro
  * call it. Preapprovals never apply over MCP (they are a CLI consent path).
  */
 export function dispatchRenderContext(opts: DispatchOpts): RenderContext {
-  const transport = opts.transport === 'stdio' ? 'stdio' : opts.remote === false ? 'cli' : 'http';
-  const surface = opts.surface ?? 'full';
+  const transport = opts.fixesFor ?? (opts.transport === 'stdio' ? 'stdio' : opts.remote === false ? 'cli' : 'http'), surface = opts.surface ?? 'full', extraOps = opts.stdioSurface ? opts.stdioSurface.enabledPackOps : grantedCompatOpsForAuth(opts.auth, surface, opts.surfaceCeiling);
   const byName = new Map(operations.map(op => [op.name, op]));
   // A1: CLI fixes name the served brain and the request's source (ids only; the HTTP pass strips paths).
   const brain = servedBrainId();
@@ -655,8 +686,8 @@ export function dispatchRenderContext(opts: DispatchOpts): RenderContext {
     isCallable: (opName: string, args?: Record<string, unknown>) => {
       const op = byName.get(opName);
       return !!op && isCallable(op, {
-        transport, surface, scopes: opts.auth?.scopes ?? [], publishGates: {}, allowedOps: opts.allowedOps,
-      }) && (transport === 'cli' || (opAllowedForBoundClient(opts.auth, op) && [...Object.keys(args ?? {}), ...itemParamKeys(op, args ?? {})].every(key => paramCallable(op, key, surface))));
+        transport, surface, scopes: opts.auth?.scopes ?? [], publishGates: opts.publishGates ?? {}, allowedOps: opts.allowedOps, extraOps,
+      }) && (transport === 'cli' || ((op.name !== EPISODE_QUERY_OP_NAME || episodesCallerEligible(opts.auth, { transport })) && opAllowedForBoundClient(opts.auth, op) && [...Object.keys(args ?? {}), ...itemParamKeys(op, args ?? {})].every(key => paramCallable(op, key, surface)) && nestedHiddenParamKeys(op, args ?? {}, surface).every(path => nestedParamCallable(op, path, surface))));
     },
     preapproved: () => false,
     ...(opts.auth?.clientId ? { principal: opts.auth.clientId } : {}),
@@ -712,7 +743,7 @@ export function toolConnection(opts: DispatchOpts): ToolConnection {
       ? auth?.principal?.kind === 'oauth_client' && auth.surfaceSetBy !== 'operator'
       : opts.stdioSurface?.widenAllowed !== false),
     isCallable: render.isCallable,
-    grantAllows: op => opAllowedForBoundClient(auth, op) && (!http || operationScopesAllowed(auth?.scopes ?? [], op)),
+    grantAllows: op => opAllowedForBoundClient(auth, op) && (http ? operationScopesAllowed(auth?.scopes ?? [], op) : op.scope !== 'agent'),
   };
 }
 
@@ -797,7 +828,7 @@ async function sessionGrantDiagnosis(engine: BrainEngine, opts: DispatchOpts) {
   const auth = opts.auth!;
   const { resolveGrantDiagnosis } = await import('../core/harness/capabilities.ts');
   const revision = Number.isSafeInteger(auth.grantRevision) ? String(auth.grantRevision) : 'none';
-  const compute = () => resolveGrantDiagnosis(auth, engine, opts.config ?? loadConfig() ?? { engine: 'postgres' }, { surfaceCeiling: opts.surfaceCeiling });
+  const compute = () => resolveGrantDiagnosis(auth, engine, opts.config ?? tryLoadConfig() ?? { engine: 'postgres' }, { surfaceCeiling: opts.surfaceCeiling });
   if (!auth.principal) return compute();
   return (opts.noticeLedger ?? processNoticeLedger()).memoize(`grant_diagnosis|${grantSessionKey(auth, auth.principal, opts.sessionId)}|${revision}`, compute);
 }
@@ -828,16 +859,10 @@ function recordRerankDegradation(responseMeta: Record<string, unknown>, opts: Di
  * success and failure results alike. Never throws.
  */
 async function sessionSafetyNotices(engine: BrainEngine, opts: DispatchOpts, config: OperationContext['config']): Promise<Notice[]> {
-  const out: Notice[] = [];
+  const out: Notice[] = []; if (isReadOnlyEngine(engine)) return out;
   try {
-    if (opts.transport === 'stdio' && opts.remote !== false) {
-      const behavior = await takeLocalBehaviorNotice(engine, 'stdio', { cfg: config ?? null });
-      if (behavior) out.push(behavior);
-      out.push(...takeChatFallbackHopNotices());
-    } else if (opts.transport === 'http') {
-      const behavior = await takeHttpBehaviorNotice(engine, opts.auth?.clientId, { cfg: config ?? null });
-      if (behavior) out.push(behavior);
-    }
+    out.push(...(await takeMcpSessionBehaviorAndRetiredNotices(engine, opts.transport, opts.remote, opts.auth?.clientId, config ?? null)));
+    if (opts.transport === 'stdio' && opts.remote !== false) out.push(...takeChatFallbackHopNotices());
   } catch { /* a notice never breaks a tool call */ }
   return out;
 }
@@ -866,7 +891,7 @@ function appendToolTail(out: ToolResult, tail: ToolTail): void {
 }
 
 /** The one error result path: toAgentError → exactly one content block. */
-export function errorResult(e: unknown, opts: DispatchOpts, extra: { op?: string; mutating?: boolean; idempotent?: boolean; notices?: Notice[] } = {}): ToolResult {
+export function errorResult(e: unknown, opts: DispatchOpts, extra: { op?: string; mutating?: boolean; idempotent?: boolean; notices?: Notice[]; renderedNotices?: RenderedNotice[] } = {}): ToolResult {
   const carried = !!extra.notices?.length && e instanceof OperationError;
   if (carried) e.notices = [...(e.notices ?? []), ...extra.notices!];
   const render = dispatchRenderContext(opts);
@@ -875,10 +900,10 @@ export function errorResult(e: unknown, opts: DispatchOpts, extra: { op?: string
     outcome: extra.mutating ? 'unknown' : 'failed', render,
     db: { url: configuredDbUrlForClassify(), brainId: brainIdForClassify() },
   });
-  if (!extra.notices?.length || carried) return toolErrorResult(envelope);
+  if ((!extra.notices?.length || carried) && !extra.renderedNotices?.length) return toolErrorResult(envelope);
   // Any other throw (a plain Error, a DB fault) still carries the notices the call collected (A6: one block, `notices` key).
   const { contract_version, ...rest } = envelope;
-  const added = extra.notices.map(n => redactForTransport(renderNotice(n, render), render.transport));
+  const added = [...(carried ? [] : (extra.notices ?? []).map(n => redactForTransport(renderNotice(n, render), render.transport))), ...(extra.renderedNotices ?? []).map(n => redactForTransport(n, render.transport))];
   return toolErrorResult({ ...rest, notices: orderNotices([...(envelope.notices ?? []), ...added]), contract_version });
 }
 
@@ -917,10 +942,9 @@ export function requestMetaSessionId(requestParams: unknown): string | undefined
   return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
 }
 
-/** GBRA-156: `_meta.hot_memory: "off"` on the request (pass `request.params`) or inside the tool arguments (pass the arguments). */
-export function hotMemoryOffIn(params: unknown): boolean {
-  return (params as { _meta?: { hot_memory?: unknown } } | undefined)?._meta?.hot_memory === 'off';
-}
+/** GBRA-156: `_meta.hot_memory: "off"` on the request or inside tool arguments. */
+export function hotMemoryOffIn(params: unknown): boolean { return (params as { _meta?: { hot_memory?: unknown } } | undefined)?._meta?.hot_memory === 'off'; }
+export { hotMemoryOnIn, includeMetaIn };
 
 /**
  * Read `_meta.session_id` out of the tool arguments when present. The MCP
@@ -951,7 +975,7 @@ export function buildOperationContext(
   let render: RenderContext | undefined;
   return {
     engine,
-    config: opts.config ?? loadConfig() ?? { engine: 'postgres' },
+    config: opts.config ?? tryLoadConfig() ?? { engine: 'postgres' },
     logger: opts.logger || stderrLogger,
     dryRun: !!params.dry_run,
     remote: opts.remote ?? true,
@@ -965,20 +989,24 @@ export function buildOperationContext(
     sourceId: opts.sourceId ?? 'default',
     ...(sessionId ? { sessionId } : {}),
     ...(opts.localFederatedSourceIds ? { localFederatedSourceIds: opts.localFederatedSourceIds } : {}),
-    ...(opts.localSourceImplicit && opts.remote === false ? { localSourceImplicit: true, ...(opts.localSourceFromCheckout ? { localSourceFromCheckout: true } : {}) } : {}),
+    ...(opts.localSourceImplicit && opts.remote === false && !opts.enforcedMember ? { localSourceImplicit: true, ...(opts.localSourceFromCheckout ? { localSourceFromCheckout: true } : {}) } : {}),
     ...(opts.explicitReadBinding ? { explicitReadBinding: opts.explicitReadBinding } : {}),
     ...(opts.surfaceCeiling ? { surfaceCeiling: opts.surfaceCeiling } : {}), ...(opts.surface ? { surface: opts.surface } : {}),
     ...(opts.stdioSurface ? { stdioSurface: opts.stdioSurface } : {}),
     ...(opts.stdioMember !== undefined && opts.transport === 'stdio' && !opts.auth ? { stdioMember: opts.stdioMember } : {}),
     ...(opts.guest && opts.remote !== false ? { guestChannels: opts.guest } : {}),
     ...(opts.revealTools ? { revealTools: opts.revealTools } : {}),
+    ...(opts.notifyToolListChanged ? { notifyToolListChanged: opts.notifyToolListChanged } : {}),
     ...(opts.writeWaitMs !== undefined ? { writeWaitMs: opts.writeWaitMs } : {}),
     ...(opts.admissionOrigin ? { admissionOrigin: opts.admissionOrigin } : {}),
     ...(opts.agentLabel ? { agentLabel: opts.agentLabel } : {}),
     ...(opts.resultRows ? { resultRows: opts.resultRows } : {}),
-    ...(opts.thinClient ? { thinClient: true } : {}),
+    ...(opts.thinClient ? { thinClient: true } : {}), ...(opts.legacyBridgeCatalog ? { legacyBridgeCatalog: true } : {}),
+    ...(opts.includeMeta !== undefined ? { includeMeta: opts.includeMeta } : {}),
     ...(opts.mcpCaller ? { mcpCaller: opts.mcpCaller } : {}),
+    ...(opts.roomDeclaration ? { roomDeclared: true } : {}),
     isCallable: (opName: string, args?: Record<string, unknown>) => (render ??= dispatchRenderContext(opts)).isCallable(opName, args),
+    toolAccess: { connection: () => toolConnection(opts), ...(opts.isListed ? { isListed: opts.isListed } : {}), ...(opts.servedToClient ? { servedToClient: opts.servedToClient } : {}) },
     auth: opts.auth,
   };
 }
@@ -997,25 +1025,29 @@ export async function dispatchToolCall(
   params: Record<string, unknown> | undefined,
   opts: DispatchOpts = {},
 ): Promise<ToolResult> {
-  // #6721: a read op answers every config read from one snapshot of the table
-  // (config-snapshot.ts); a write reads config live, so it sees its own writes.
-  // GBRA-156: and reads the brain identity and each local writer's credential once for its pre-submission checks.
-  // GBRA-156: a remote read sees private pages only in the sources its grant names under private_pages: granted_sources; GBRA-575: private facts under private_facts, only on a credential's own read (no audience, actor, scope read or enforced member).
-  // Writes, local callers and every path outside this call keep the empty set, so they hide or see exactly what they did.
-  // context_pack and delta stay world-only for every caller unless a trusted local one passes include_private, so no grant widens them.
-  // GBRA-498: a room declaration only marks the answer; its argument is taken out here, before any validation,
-  // handler, cache, retry call or stored write intent sees it, and a trusted local caller's is ignored.
-  const roomRead = readRoomDeclaration(opts.remote === false ? undefined : opts.room, params);
+  // #6721: a read op answers every config read from one snapshot of the table (config-snapshot.ts); a write reads config live, so it sees its own writes. GBRA-156: and reads the brain identity and each local writer's credential once for its
+  // pre-submission checks. GBRA-156: a remote read sees private pages only in the sources its grant names under private_pages: granted_sources; GBRA-575: private facts under private_facts, only on a credential's own read (no audience, actor, scope
+  // read or enforced member). Writes, local callers and every path outside this call keep the empty set, so they hide or see exactly what they did. context_pack and delta stay world-only for every caller unless a trusted local one passes
+  // include_private, so no grant widens them. GBRA-498: a room declaration only marks the answer; its argument is taken out here, before any validation, handler, cache, retry call or stored write intent sees it, and a trusted local caller's is
+  // ignored. An engine without `access_control` answers only the trusted local caller (mcp/engine-access-refusal.ts).
+  const accessRefusal = remoteAccessRefusal(engine, name, opts.scopedGrant ? true : opts.remote); if (accessRefusal) return opts.scopedGrant ? scopeRefusalForEngine(opts.scopedGrant, name) : errorResult(accessRefusal, opts, { op: name });
+  if (opts.scopedGrant) return dispatchScopedToolCall(engine, name, params, opts, dispatchToolCall); const workRefusal = opts.remote === false ? null : workScopeRefusal(name, opts.auth); if (workRefusal) return errorResult(workRefusal, opts, { op: name });
+  const roomRead = currentScopedGrant() ? { args: params, declaration: null } : readRoomDeclaration(opts.remote === false ? undefined : opts.room, params);
   params = roomRead.args;
   const roomDeclaration = opts.remote === false ? undefined : roomRead.declaration ?? undefined;
-  const op = operations.find(o => o.name === name);
+  const op = operations.find(o => o.name === name); if (params?.dry_run === true && op?.mutating === true) engine = (await import('../core/read-only-engine.ts')).createReadOnlyEngine(engine, 'mcp:dispatch:' + name + ':dry_run');
+  if (op && (opts.transport === 'stdio' || opts.transport === 'http')) countOperation(op.name, opts.transport);
+  await settleSavedKeyModels(engine).catch(() => undefined); // a key saved since the last call can change which default models serve
   const readOnly = op?.mutating === false;
+  const { fullMeta, wantHotMemory } = resolveDispatchMetaMode(opts, params); params = stripResponseMetaParams(params);
   const args = op && params ? normalizeOptionalParams(op, params) : params;
   const [privateSources, privateFactSources] = readOnly && opts.remote !== false && !WORLD_ONLY_PACK_OPS.has(name) ? [opts.auth?.privatePages?.sources, opts.auth?.privateFacts?.sources] : [];
-  const resolved = opts.metaHook && (opts.hotMemoryOff === true || hotMemoryOffIn(params)) ? { ...opts, metaHook: undefined } : opts;
+  const resolved: DispatchOpts = { ...opts, includeMeta: fullMeta, ...(opts.metaHook && (!wantHotMemory || isWorkOperation(name) || isWorkOnly(opts.auth)) ? { metaHook: undefined } : {}) };
   // GBRA-218: a remote call also carries its credential's member identity, which every caller-aware read checks page readers against.
   // GBRA-231: or the audience a shared agent's harness asserts, resolved (and refused) on every call before any work.
-  const run = async () => {
+  const run = () => withSpendRun({ id: `call:${randomUUID()}`, command: name, source: opts.sourceId ?? null, engine,
+    remote: opts.remote !== false, client: opts.auth ? paidCallerId(opts.auth) : null }, runCall);
+  const runCall = async () => {
     if (opts.remote === false) return qmMemoryToolResult(name, await withCallerAccess({ privateReadableSources: [], privateFactSources: [] }, () => withRequestIdentityMemo(() => dispatchResolvedCall(engine, name, params, resolved))));
     // GST-359 C1: or the person a trusted system attests (x-qm-actor), decided here too, before any work (access/actor.ts).
     let audience: AudiencePrincipal[] | null = null;
@@ -1030,6 +1062,8 @@ export async function dispatchToolCall(
       audience: [...(attested?.access?.audience ?? audience ?? [])], transport: opts.transport ?? 'unknown',
       principal: opts.auth?.principal ? `${opts.auth.principal.kind}:${opts.auth.principal.id}` : opts.transport === 'stdio' ? 'local_stdio' : 'unknown',
       ...(actorNamed ? { actor: { system: 'qm', ...(header && EXTERNAL_ID_RE.test(header) ? { external_id: header } : {}), ...(reason ? { reason } : {}) } } : {}) });
+    // An op this connection cannot reach (hidden by its surface, localOnly off stdio, or cliOnly over MCP) keeps its own refusal instead of the access ones below.
+    const reachable = !!op && (!opts.allowedOps || opts.allowedOps.has(name)) && (!op.localOnly || opts.transport === 'stdio') && !op.cliOnly;
     try {
       if (audienceInArguments(args)) throw audienceInArgumentsError();
       audience = parseAudience(opts.onBehalfOf);
@@ -1038,16 +1072,18 @@ export async function dispatchToolCall(
       // GST-1158 E1: an attested read that names sources reads as the scope (access/scope-read.ts), or as the person on an attest_read person credential.
       readMode = attested?.actor ? attestedReadMode(name, attested.params, attested.read) : null;
       if (readMode === 'scope' && attested?.access?.labelledOnly) throw scopeReadLabelledOnlyRefused(name);
-      access = readMode === 'scope' ? await scopeReadAccess(engine) : attested?.access ?? await remoteCallerAccess(engine, opts.auth, privateSources, opts.transport, audience, opts.transport === 'stdio' && !opts.auth ? opts.stdioMember : undefined, readOnly);
+      access = readMode === 'scope' ? await scopeReadAccess(engine) : attested?.access ?? await remoteCallerAccess(engine, opts.auth, privateSources, opts.transport, audience, opts.transport === 'stdio' && !opts.auth ? opts.stdioMember : undefined, readOnly, name === 'whoami' || !reachable);
       // GBRA-284: an attested call reads its grant minus other members' personal sources, a scope read minus every personal source (access/member-sources.ts).
       if (attested?.actor) scoped = await attestedReadScope(engine, resolved, attested.actor.member, readMode === 'scope');
+      // GST-3747: a read of the federated floor drops the personal sources of anyone but the key's member and, for an on_behalf_of audience, of anyone but each person it names.
+      else if (readOnly || op?.scope === 'read') scoped = await memberFloorScope(engine, resolved, async () => boundMemberId(await boundIdentity(engine, opts.auth, opts.transport, opts.transport === 'stdio' && !opts.auth ? opts.stdioMember : undefined)), audience);
+      // GST-7150: whoami still explains a stdio binding whose member is not enabled, without that connection's hot memory.
+      if (name === 'whoami' && scoped.metaHook && opts.transport === 'stdio' && !opts.auth && !await requireStdioMember(engine, opts.stdioMember).then(() => true, () => false)) scoped = { ...scoped, metaHook: undefined };
       if (roomDeclaration) scoped = { ...scoped, roomDeclaration, roomAttested: !!attested?.actor };
-      if (opts.enforcedMember) access = { ...access, hidePrivate: true, owner: false, privateReadableSources: [] };
+      if (opts.enforcedMember || currentScopedGrant()) access = { ...access, hidePrivate: true, owner: false, privateReadableSources: [], ...(currentScopedGrant() ? { strictScopedPrivacy: true, remotePolicy: { ...(access.remotePolicy ?? { restricted: true }), privacyRelaxed: false } } : {}) };
       // GST-363: on a brain that serves several people, a read from a connection bound to nobody is refused (or, in its grace, noticed) before any work.
-      // An op this connection cannot reach (hidden by its surface, localOnly off stdio, or cliOnly over MCP) keeps its own refusal instead.
-      const reachable = !!op && (!opts.allowedOps || opts.allowedOps.has(name)) && (!op.localOnly || opts.transport === 'stdio') && !op.cliOnly;
       try {
-        if (!attested?.actor && reachable && requiresRequesterScope(op, opts.auth)) {
+        if (!attested?.actor && !currentScopedGrant() && reachable && requiresRequesterScope(op, opts.auth)) {
           const credential = opts.auth ? await credentialScopeFor(engine, opts.auth) : undefined;
           access = await withServesReread(engine, access, credential);
           scopeNotice = requesterScopeGate(op, access, credential, opts.transport);
@@ -1061,14 +1097,20 @@ export async function dispatchToolCall(
         if (dbFailure instanceof OperationError) throw dbFailure;
         return errorResult(dbFailure, opts, { op: name });
       }
+      if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name))) {
+        const refusal = await episodeRefusal(engine, opts, op, roomDeclaration != null || audience != null || audienceInArguments(params) || !!currentScopedGrant());
+        if (refusal) return errorResult(refusal, opts, { op: name });
+        scoped = { ...scoped, publishGates: { ...scoped.publishGates, [EPISODES_PUBLISH_GATE_KEY]: true } };
+      }
     } catch (thrown) {
+      if (stdioBindingUnread(thrown)) return errorResult(thrown, opts, { op: name });
       const e = identityLookupUnavailable(thrown) ?? thrown;
-      // GST-359: a call that names a person gets every failure here (a lock timeout reading its link included) in the
-      // envelope QM reads, never a thrown call; a coded refusal (access_identity_unavailable) is an error result, before
-      // anything is admitted; anything else keeps the caller's own error path.
+      if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name)) && !(e instanceof OperationError && (e.code === 'requester_scope_required' || e.code === 'requester_scope_unknown' || e.code === 'access_member_disabled'))) {
+        return errorResult(await episodeRefusal(engine, opts), opts, { op: name });
+      }
       if (!(e instanceof OperationError) || !/^(on_behalf_of_|actor_|requester_scope_(required|unknown)$)/.test(String(e.code))) {
         if (actorNamed) return withStructuredError(errorResult(e, opts, { op: name }));
-        if (e instanceof OperationError) return errorResult(e, opts, { op: name });
+        if (e instanceof OperationError || (e as { code?: unknown } | null)?.code === 'GBRAIN_RECOVERED_RETRY') return errorResult(e, opts, { op: name });
         throw e;
       }
       assertion(e.code as AudienceAuditEvent['outcome'], e.reason);
@@ -1077,23 +1119,21 @@ export async function dispatchToolCall(
     }
     if (audience || attested?.actor) assertion('accepted');
     const callParams = attested ? attested.params : args;
-    return withCallerAccess({ ...access, privateFactSources: privateFactSources && !audience && !attested?.actor && readMode === null && !opts.enforcedMember ? privateFactSources : [], ...(access.owner && opts.auth && opts.transport !== 'stdio' && !roomDeclaration && !audience && !attested?.actor && readMode === null && !opts.enforcedMember ? { ownerReads: true } : {}) }, async () => {
+    return withCallerAccess({ ...access, ...readSourcesOf(scoped, !!(access.identity?.length || audience?.length || opts.stdioMember)), privateFactSources: privateFactSources && !audience && !attested?.actor && readMode === null && !opts.enforcedMember ? privateFactSources : [], ...(access.owner && opts.auth && opts.transport !== 'stdio' && !roomDeclaration && !audience && !attested?.actor && readMode === null && !opts.enforcedMember ? { ownerReads: true } : {}) }, async () => {
       // GST-2476 gap 1: a member's or audience's read is logged after the response (access/read-log.ts); every other read only pays the test.
-      const logged = readOnly && readLogged(access, opts.enforcedMember);
+      const logged = readOnly && opts.readLog !== false && readLogged(access, opts.enforcedMember);
       const { value: out, pageIds } = await collectReturnedPages(logged, () => withRequestIdentityMemo(() => withReadMode(readMode, () => dispatchResolvedCall(engine, name, callParams, scoped))));
       if (logged) recordAccessRead(engine, { member: readLogMember(access), audience: access.audience ? [...access.audience] : null, operation: name, transport: opts.enforcedMember ? 'cli' : opts.transport ?? 'unknown', result_code: resultCode(out), page_ids: pageIds });
-      // _meta.access (MCP_META_CHANNELS.md): the view this call was answered under, for the harness; own producer, isolated.
-      try { out._meta = { ...(out._meta ?? {}), access: await appliedAccessSummary(engine, scoped.auth, [scoped.sourceId, ...(scoped.localFederatedSourceIds ?? [])]) }; } catch { /* the key is absent */ }
-      if (scopeNotice) {
-        const applied = (out._meta?.access ?? {}) as Record<string, unknown>;
-        out._meta = { ...(out._meta ?? {}), access: { ...applied, requester_scope: { ...scopeNotice, fix: renderAction(scopeNotice.fix, dispatchRenderContext(opts)) } } };
-      }
+      // _meta.access (MCP_META_CHANNELS.md): omitted for lean unbound single-user calls; active access or include_meta attaches it.
+      const applied = currentScopedGrant() ? undefined : await appliedAccessSummary(engine, scoped.auth, [scoped.sourceId, ...(scoped.localFederatedSourceIds ?? [])]).then(a => ({ ...a })).catch(() => undefined);
+      const accessMeta = egressAccessMeta(applied, scopeNotice ? { ...scopeNotice, fix: renderAction(scopeNotice.fix, dispatchRenderContext(opts)) } : undefined, fullMeta);
+      if (accessMeta) out._meta = { ...(out._meta ?? {}), access: accessMeta };
       const personal = !!attested?.actor;
       const shaped = qmMemoryToolResult(name, out, personal);
       // GST-1158 F2: a personal read's structuredContent repeats its JSON, so the final frame is measured again.
       if (!personal || shaped === out || shaped.isError || !QM_PERSONAL_OPS.has(name) || op?.mutating !== false) return shaped;
-      const over = await frameOverCap(shaped, { remote: true, transport: opts.transport === 'stdio' ? 'stdio' : 'http', engine, config: opts.config ?? loadConfig() });
-      return over ? qmMemoryToolResult(name, errorResult(resultTooLargeError(name, callParams ?? {}, over), opts, { op: name, mutating: false, idempotent: op.idempotent === true }), true) : shaped;
+      const over = await frameOverCap(shaped, { remote: true, transport: opts.transport === 'stdio' ? 'stdio' : 'http', engine, config: opts.config ?? tryLoadConfig() });
+      return over ? fitRefusalNotices(Array.isArray(out._meta?.gbrain_notices) ? out._meta.gbrain_notices as RenderedNotice[] : [], over.cap, carried => qmMemoryToolResult(name, errorResult(resultTooLargeError(name, callParams ?? {}, over), scoped, { op: name, mutating: false, idempotent: op.idempotent === true, renderedNotices: carried }), true)) : shaped;
     });
   };
   if (name === 'search' || name === 'query') return withSearchConnectionBudget(() => withRequestConfigSnapshot(engine, run));
@@ -1174,19 +1214,55 @@ async function roomCapFallback(build: (meta: Record<string, unknown>, extra: Not
   return null;
 }
 
+/** The body and text blocks of one answer, sized for the agent's client (answer-fit.ts), and `meta.retrieval` brought in line with its rows; every other tool's pass unchanged. */
+async function fitAnswer(name: string, result: unknown, params: Record<string, unknown>, at: RowsCursor | null, notices: readonly Notice[], meta: { retrieval?: unknown }, ctx: OperationContext, opts: DispatchOpts): Promise<{ body: unknown; blocks: (retrieval: unknown) => string[] }> {
+  const { retrieval } = meta;
+  const question = typeof params.query === 'string' ? params.query : undefined;
+  const whole = { body: result, blocks: (r: unknown) => retrievalNoticeBlocks(result, r, name, question) };
+  if (!FITTED_TOOLS.has(name)) return whole;
+  const maxBytes = await answerBytes(ctx, params);
+  if (name === 'recall') {
+    if (maxBytes === null && !at) return whole;
+    let reached: RowsCursor | null = null;
+    const body = budgetMcpRecallResult(result, params, { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page'),
+      maxBytes: maxBytes === null ? Number.MAX_SAFE_INTEGER : maxBytes - RECALL_BLOCKS_BYTES, wholeRows: namesSize(params), enough: maxBytes === null || namesSize(params) ? undefined : RECALL_ENOUGH, after: at ?? undefined, onLeft: r => { reached = r; } });
+    const line = recallLine(body, params, at, reached, result);
+    const more = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? moreMatchesLine(name, (body as { results?: unknown[] }).results ?? []) : null;
+    return { body, blocks: r => [...(line ? [line] : []), ...(more ? [more] : []), ...retrievalNoticeBlocks(body, r, name, question)] };
+  }
+  if (!Array.isArray(result) || result.length === 0) return whole;
+  const beside = [...whole.blocks(retrieval), ...notices.map(n => JSON.stringify(n))].reduce((n, text) => n + Buffer.byteLength(text, 'utf8'), 0);
+  const fitted = fitRows(name, result, params, retrieval, at, maxBytes, beside + JSON.stringify(params).length + NEXT_LINE_BYTES);
+  // A later part repeats nothing the first one said: only its place in the list.
+  const blocks = (r: unknown) => (at ? [searchCountLine(fitted.rows, (r as { match?: unknown } | undefined)?.match === 'keyword' ? r : null, name)].filter(line => line !== null) : retrievalNoticeBlocks(fitted.rows, r, name, question));
+  const from = at?.rows ?? 0;
+  const { explain: _e, explain_target: _t, ...search } = params;
+  const seen = fitted.retrieval as { explain_target?: ExplainTargetDiagnosis } | null | undefined;
+  const target = targetInPart(seen?.explain_target, result, from, from + fitted.rows.length, name as 'search' | 'query', row => nextRowsCall(search, String(row)));
+  if (target !== seen?.explain_target) meta.retrieval = { ...seen, explain_target: target };
+  else if (fitted.retrieval !== retrieval) meta.retrieval = fitted.retrieval;
+  const part = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? partOfPageLine(name, fitted.rows) : null;
+  const more = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? moreMatchesLine(name, fitted.rows) : null;
+  return { body: fitted.rows, blocks: r => [...(fitted.line ? [fitted.line] : []), ...(part ? [part] : []), ...(more ? [more] : []), ...blocks(r)] };
+}
+
+/** One part of a `recall` that names no size: the answer stands in the first pages, and every row is paid for. Short pages leave room for more of them. */
+const RECALL_ENOUGH = { results: 8, bytes: 9_700 };
+/** Room for recall's notices beside its body. */
+const RECALL_BLOCKS_BYTES = 1_000;
+/** Room for the lines that name the next part and the whole page behind a truncated row. */
+const NEXT_LINE_BYTES = 1_150;
+
 function assembleToolResult(
-  call: { name: string; result: unknown; batchError: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts },
+  call: { name: string; result: unknown; batchError: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts; params: Record<string, unknown> },
   body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined,
 ): ToolResult {
   const built: ToolResult = call.batchError ? toolErrorResult(body as never) : toolResultWithNotices(body, shown, dispatchRenderContext(call.opts));
   const evidenceBlocks = call.evidence(meta.retrieval);
   if (evidenceBlocks.length > 0) built.content.splice(1, 0, ...evidenceBlocks.map(text => ({ type: 'text' as const, text })));
-  // _meta assembly (WP2 amendment 9): one producer per top-level key,
-  // each isolated — handler-emitted keys (retrieval, warnings) attach
-  // BEFORE and independently of the metaHook, so a hot-memory hook
-  // failure can never drop the retrieval channel. Per-key merge, never
-  // wholesale assignment. See docs/protocol/MCP_META_CHANNELS.md.
-  attachResponseMeta(built, meta, degradedStampFor(call.name, call.result, meta, stamped)); if (call.tail) appendToolTail(built, call.tail);
+  // _meta assembly (WP2 amendment 9): evidence & degradedStampFor read full meta; lean egress strips routine diagnostics only.
+  const full = call.opts.includeMeta ?? includeFullMeta({ remote: call.opts.remote ?? true, thinClient: call.opts.thinClient }, call.params);
+  attachResponseMeta(built, full ? meta : leanResponseMeta(meta), degradedStampFor(call.name, call.result, meta, stamped)); if (call.tail) appendToolTail(built, call.tail);
   if (hook && Object.keys(hook).length > 0) built._meta = { ...(built._meta ?? {}), ...hook };
   return built;
 }
@@ -1214,9 +1290,9 @@ async function dispatchResolvedCall(
     });
   };
 
-  // [c2] surface enforcement at the SHARED layer: a hidden op is uncallable
-  // on every transport, not just unlisted. Same envelope as unknown ops so
-  // the surface doesn't leak which names exist.
+  const continuityBlocked = continuityWorkerRefusal(name, opts.remote, params);
+  if (continuityBlocked) return continuityBlocked;
+  // [c2] surface enforcement at the SHARED layer: hidden ops are uncallable on every transport.
   if (opts.allowedOps && !opts.allowedOps.has(name)) {
     return unknownToolEnvelope(name, opts, undefined, await grantBlockedNotices(engine, opts, true));
   }
@@ -1271,7 +1347,7 @@ async function dispatchResolvedCall(
     }
   }
 
-  const safeParams = normalizeOptionalParams(op, params || {});
+  const { params: safeParams, at: rowsAt } = takeRowsCursor(name, normalizeOptionalParams(op, params || {}));
   const offSurface = opts.remote === false ? null : paramNotOnSurface(op, safeParams, toolConnection(opts), isVerb ? MEMORY_VERBS_VERSION : undefined); if (offSurface) { logVerb(false); return errorResult(offSurface, opts, { op: name }); } // #9669
   const validationFailure = findInvalidParam(op, safeParams);
   if (validationFailure) {
@@ -1292,7 +1368,7 @@ async function dispatchResolvedCall(
   // warn grace period would commit a row with the misnamed field dropped.
   const unknownParamWarnings = findUnknownParams(op, safeParams);
   if (unknownParamWarnings.length > 0) {
-    const strictMode = op.mutating === true ? 'reject' : await resolveStrictParamsMode(engine, opts.config ?? loadConfig());
+    const strictMode = op.mutating === true ? 'reject' : await resolveStrictParamsMode(engine, opts.config ?? tryLoadConfig());
     // GBRA-431: a misspelled scope or filter on a read would answer unnarrowed, so it rejects in every mode.
     const narrowing = strictMode === 'reject' ? [] : narrowingUnknownParams(unknownParamWarnings, Object.keys(op.params));
     if (strictMode === 'reject' || narrowing.length > 0) {
@@ -1359,9 +1435,12 @@ async function dispatchResolvedCall(
   // failure renders the envelope's `notices` key (one block).
   const notices: Notice[] = [];
   ctx.emitNotice = (n) => { if (n) notices.push(n); };
-  let tail: ToolTail | undefined; ctx.emitToolTail = (t) => { tail = t; }; // Wakeshift's addition, appended last on success
+  let tail: ToolTail | undefined; ctx.emitToolTail = (t) => { tail = t; }; const advisorySidecar = attachAdvisoryCallSidecar(ctx);
 
+  let paidOff: PaidCallsOffScope | null = null;
+  const paidOffNotices = () => paidOff?.touched && !currentScopedGrant() ? [paidCallsOffNotice()] : [];
   try {
+    if (ctx.remote !== false && await paidCallsOffAtStart(engine, paidCallerId(opts.auth), currentCallerAccess().remotePolicy?.paidCallsOff)) paidOff = { touched: false };
     if (ctx.remote !== false && op.requiredScopes?.length) {
       let scopes = ctx.auth?.scopes;
       if (!scopes && ctx.transport === 'stdio') {
@@ -1392,7 +1471,7 @@ async function dispatchResolvedCall(
         if (!(error instanceof OperationError) || error.code !== 'writer_registration_required' || op.requiredScopes?.length) throw error;
       }
     }
-    const result = await withRemoteCaller(ctx.remote !== false, async () => registration
+    const result = applySessionAdvisoryDedup(opts.advisoryDedup, name, await withPaidCallsOff(paidOff, () => withRemoteCaller(ctx.remote !== false, async () => registration
       ? await withVerifiedLocalRegistration(engine, registration, async verified => {
         if (!verified.remote) throw opError('permission_denied', 'This registration is not an agent-facing connection.',
           `${name} on this stdio connection needs the agent-facing stdio writer registration, which only the user can create in a terminal on the brain host.`,
@@ -1400,11 +1479,12 @@ async function dispatchResolvedCall(
             'Previews the agent-facing stdio registration; the user reruns it without --dry-run (with --replace and the complete grant when a registration exists).') });
         return op.handler(ctx, safeParams);
       })
-      : await op.handler(ctx, safeParams));
-    if (emptyRead(name, result)) await assertUnscopedReadReachesPages(name, safeParams, ctx);
-    // Hot memory built before a write (forget, remember, …) is never served after it, on every transport;
-    // #6696 (A4): the write's receipt carries the capacity notices (60 s snapshot, at most hourly per scope).
-    if (op.mutating) { invalidateHotMemoryForEngine(engine); notices.push(...await writeReceiptCapacityNotices(engine, ctx)); }
+      : await op.handler(ctx, safeParams))), { sidecar: advisorySidecar, auth: opts.auth, transport: opts.transport, sessionId: ctx.sessionId, sourceId: ctx.sourceId, applyRemoteReadPolicy: ctx.applyRemoteReadPolicy, render: dispatchRenderContext(opts) }, safeParams);
+    if (result && typeof result === 'object' && (result as { bounded_memory?: { outcome?: string } }).bounded_memory?.outcome === 'opaque_unknown') { earlyMeta?.catch(() => undefined); return assembleToolResult({ name, result, batchError: false, evidence: () => [], tail: undefined, opts, params: safeParams }, result, [], [], {}, undefined); } // silent-read-ok: discard earlyMeta on opaque_unknown
+    notices.push(...paidOffNotices());
+    const closed = await closedSourceNotices(engine, ctx); notices.push(...closed); if (!closed.length && emptyRead(name, result)) await assertUnscopedReadReachesPages(name, safeParams, ctx);
+    // Hot memory built before a write is invalidated on every transport; #6696 (A4) capacity notices ride the receipt.
+    if (op.mutating && !ctx.dryRun && !isReadOnlyEngine(engine)) { invalidateHotMemoryForEngine(engine); notices.push(...await writeReceiptCapacityNotices(engine, ctx, { muted: mutedNoticeCodes(opts.auth?.clientId ?? (opts.transport === 'stdio' ? 'stdio' : undefined)), sharedCache: fileSharedCapacityCache })); }
     // [E4] verb success metrics: budget drops + entity hit/miss when present.
     {
       const r = result as { dropped_count?: number; found?: boolean; status?: string } | null;
@@ -1423,15 +1503,15 @@ async function dispatchResolvedCall(
     // consumers read the same facts from _meta.retrieval below.
     const emptyBlock = Array.isArray(result) && result.length === 0 && responseMeta.retrieval
       ? buildEmptyRetrievalBlock(responseMeta.retrieval) : null;
-    if (emptyBlock) notices.push({ code: 'empty_retrieval', kind: emptyBlock.includes('degraded:') ? 'degraded' : 'info', why: emptyBlock });
+    if (emptyBlock && !closed.length && !currentScopedGrant()) notices.push({ code: 'empty_retrieval', kind: emptyBlock.includes('degraded:') ? 'degraded' : 'info', why: emptyBlock });
     // Cat 40 (#5932) evidence blocks (type-filter notice, other names, saved facts) are retrieval
     // data, not advice: they stay plain extra text blocks right after content[0], as measured.
-    const evidence = (retrieval: unknown) => retrievalNoticeBlocks(result, retrieval).slice(emptyBlock ? 1 : 0);
+    const evidence = (retrieval: unknown) => fit.blocks(retrieval).slice(emptyBlock ? 1 : 0);
     // Lane F (F3): degraded recall and a source binding that narrowed an empty read.
     const rerankDegradedCalls = recordRerankDegradation(responseMeta, opts);
-    notices.push(...recallInteropNotices(name, result, responseMeta, safeParams,
+    if (!currentScopedGrant()) notices.push(...recallInteropNotices(name, result, responseMeta, safeParams,
       { config: ctx.config, transport: dispatchRenderContext(opts).transport, binding: ctx.explicitReadBinding, rerankDegradedCalls }));
-    notices.push(...accessPolicyNotices(name, ctx), ...await hiddenContentNotices(engine, name, result, ctx, opts));
+    if (!currentScopedGrant()) notices.push(...accessPolicyNotices(name, ctx, closed.length > 0), ...await hiddenContentNotices(engine, name, result, ctx, opts));
     // Monthly backup-coverage: one AGGREGATE notice per process (counts only —
     // never a local path or source id). The refresher runs on the stdio
     // transport ONLY — the WP1/D7 locality axis localOnly ops use; 'http' or
@@ -1451,43 +1531,39 @@ async function dispatchResolvedCall(
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) { const up = takePostUpgradeMcpNotice(); if (up) notices.push(up); } // F7
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) notices.push(...await mcpOnboardingNotices({ engine, op: name, result, meta: responseMeta, config: ctx.config, render: dispatchRenderContext(opts) }));
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) { const drain = takeFactsDrainNotice(); if (drain) notices.push(drain); } // Lane D facts drain
-    if (!batchError) notices.push(...await sessionSafetyNotices(engine, opts, ctx.config), ...await grantBlockedNotices(engine, opts, false));
-    let { hookOut, room } = opts.roomDeclaration && ctx.remote !== false && !batchError ? await markForRoom(engine, opts, name, result, responseMeta.retrieval, ctx, metaHook && (earlyMeta ?? runMetaHook(metaHook, name, ctx))) : { hookOut: undefined, room: null };
+    if (!batchError && !currentScopedGrant()) notices.push(...await sessionSafetyNotices(engine, opts, ctx.config), ...await grantBlockedNotices(engine, opts, false));
+    const fit = await fitAnswer(name, result, safeParams, rowsAt, notices, responseMeta, ctx, opts), budgeted = fit.body;
+    let { hookOut, room } = !currentScopedGrant() && opts.roomDeclaration && ctx.remote !== false && !batchError ? await markForRoom(engine, opts, name, budgeted, responseMeta.retrieval, ctx, metaHook && (earlyMeta ?? runMetaHook(metaHook, name, ctx))) : { hookOut: undefined, room: null };
     const admitted = admitNotices(room ? [...notices, ...room.notices] : notices, opts);
     const assemble = (body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined) =>
-      assembleToolResult({ name, result, batchError, evidence, tail, opts }, body, shown, stamped, meta, hook);
-    if (opts.transport === 'stdio') {
-      maybeRefreshBackupStatusInProcess(engine);
-    }
-    // v0.31 (eD3 + eE4): best-effort _meta.brain_hot_memory injection.
-    // The hook is wrapped in its own try/catch — any DB blip / cache miss /
-    // helper crash degrades to no hook keys rather than flipping the whole
-    // tool call to error.
-    if (metaHook && !hookOut) hookOut = await (earlyMeta ?? runMetaHook(metaHook, name, ctx));
+      assembleToolResult({ name, result: budgeted, batchError, evidence, tail, opts, params: safeParams }, body, shown, stamped, meta, hook);
+    if (opts.transport === 'stdio' && !ctx.dryRun && !isReadOnlyEngine(engine)) maybeRefreshBackupStatusInProcess(engine);
+    // v0.31 (eD3 + eE4): best-effort _meta.brain_hot_memory injection (absorbs errors).
+    if (metaHook && !hookOut && !currentScopedGrant()) hookOut = await (earlyMeta ?? runMetaHook(metaHook, name, ctx));
     if (hookOut?.failure !== undefined) ctx.logger.warn(`[mcp] _meta hook failed for ${name}: ${hookOut.failure}; degrading to no hook keys`);
     const cap = (built: ToolResult) => op.mutating ? Promise.resolve(null) : frameOverCap(built, { remote: ctx.remote, transport: ctx.transport, engine, config: ctx.config });
     const out = room
       ? assemble(room.result, admitted, [...notices, ...room.stamped], { ...responseMeta, ...(room.retrieval ? { retrieval: room.retrieval } : {}), room: room.meta }, (room.hotMemory ?? hookOut?.meta) as Record<string, unknown> | undefined)
-      : assemble(result, admitted, notices, responseMeta, hookOut?.meta);
+      : assemble(budgeted, admitted, notices, responseMeta, hookOut?.meta);
     // Large pages: the egress backstop measures the final frame; a read over the connection's cap is refused whole, never cut.
     const over = await cap(out);
-    const fallback = over && room ? await roomCapFallback((meta, extra) => assemble(result, [...admitted.filter(n => !n.code.startsWith('room_')), ...extra], [...notices, ...extra], meta, hookOut?.meta), cap, responseMeta) : null;
+    const fallback = over && room ? await roomCapFallback((meta, extra) => assemble(budgeted, [...admitted.filter(n => !n.code.startsWith('room_')), ...extra], [...notices, ...extra], meta, hookOut?.meta), cap, withUnjudgedLibraries(responseMeta, 'response_cap')) : null;
     if (fallback) return fallback;
-    if (over) return errorResult(resultTooLargeError(name, safeParams, over), opts, { op: name, mutating: false, idempotent: op.idempotent === true });
+    if (over) return fitRefusalNotices(admitted, over.cap, carried => errorResult(resultTooLargeError(name, safeParams, over), opts, { op: name, mutating: false, idempotent: op.idempotent === true, notices: carried }));
     return out;
   } catch (thrown: unknown) {
     // A transient failure of the member-identity lookup at submission is the retryable access_identity_unavailable.
     const e = identityLookupUnavailable(thrown) ?? thrown;
-    logVerb(false);
-    if (op.mutating) invalidateHotMemoryForEngine(engine); // a failed write may have committed part of its work
+    logVerb(false); if (!notices.some(n => n.code === 'source_closed')) notices.push(...await closedSourceNotices(engine, ctx));
+    if (op.mutating && !ctx.dryRun && !isReadOnlyEngine(engine)) invalidateHotMemoryForEngine(engine); // a failed write may have committed part of its work
     // Agent contract v1 (A1): every failure — OperationError, classified DB
     // access errors, uncaught throws — goes through the one total normaliser,
     // which redacts raw messages, keeps verbs on their frozen v1 codes, and
     // never tells a mutating op with an unknown outcome to retry.
-    notices.push(...await sessionSafetyNotices(engine, opts, ctx.config));
-    notices.push(...await grantBlockedNotices(engine, opts, refusedByGrant(e)));
+    if (!currentScopedGrant()) notices.push(...await sessionSafetyNotices(engine, opts, ctx.config));
+    notices.push(...await grantBlockedNotices(engine, opts, refusedByGrant(e)), ...paidOffNotices());
     attachRetryCall(op, name, safeParams, e);
     if (op.mutating) asSegmentedWriteRefusal(e);
-    return deferredWriteResult(e, notices, opts) ?? errorResult(e, opts, { op: name, mutating: op.mutating === true, idempotent: op.idempotent === true, notices: admitNotices(notices, opts) });
+    return deferredWriteResult(e, notices, opts) ?? errorResult(e, opts, { op: name, mutating: op.mutating === true, idempotent: op.idempotent === true && !(safeParams.request_id === undefined && e instanceof OperationError && admittedPendingReceipt(e.toJSON())), notices: admitNotices(notices, opts) });
   }
 }

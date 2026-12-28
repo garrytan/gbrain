@@ -19,6 +19,7 @@ import { planManagedGeneration } from '../generations/managed.ts';
 import { admitInPlaceGeneration, resumeRetireMembers } from '../generations/managed-retire.ts';
 import { SYNTHESIS_KIND, synthesisAdapter, synthesisOwnerKey, type SynthesisGenerationContext } from '../generations/adapters/synthesis.ts';
 import { matchPredecessor, type PredecessorMatch, type SynthesisPage } from '../generations/synthesis-coverage.ts';
+import { isCheckoutRefreshRefusal } from '../persistence/refresh-hold.ts';
 import { removeDreamPageFile } from './derived-write-through.ts';
 import { resolveTranscriptKeys, transcriptRoot } from './extract-atoms-generation.ts';
 
@@ -48,7 +49,7 @@ export interface SynthesisActivationDetails {
 export interface SynthesisActivationInput {
   sourceId: string;
   maintenance: MaintenanceAuthority | null;
-  brainDir: string;
+  brainDir: string | null;
   transcripts: ReadonlyArray<{ filePath: string; contentHash: string; content: string; basename: string }>;
   refs: ReadonlyArray<{ slug: string; source_id: string; raw_source?: string }>;
   outcomes: ReadonlyArray<{ jobId: number; status: string }>;
@@ -73,7 +74,10 @@ async function pages(engine: BrainEngine, sourceId: string, slugs: readonly stri
 export async function activateSynthesisGenerations(engine: BrainEngine, input: SynthesisActivationInput): Promise<SynthesisActivationDetails> {
   const details: SynthesisActivationDetails = { activated: 0, partial: 0, retired: [], unmatched: [], held: [], failed: [], file_holds: [], resumed_members: 0 };
   const { sourceId, maintenance } = input;
-  if (maintenance) details.resumed_members = await resumeRetireMembers(engine, maintenance, SYNTHESIS_KIND);
+  if (maintenance) details.resumed_members = await resumeRetireMembers(engine, maintenance, SYNTHESIS_KIND).catch((error: unknown) => {
+    if (!isCheckoutRefreshRefusal(error)) throw error;
+    return 0; // #13989: the pending members stay listed and the next run resumes them.
+  });
   const submitted = input.transcripts.filter(t => [...input.jobRawSource.values()].includes(t.filePath));
   if (!submitted.length) return details;
   const retireOn = await retirePreviousEnabled(engine);
@@ -119,7 +123,7 @@ export async function activateSynthesisGenerations(engine: BrainEngine, input: S
         if (outcome.state === 'held') { details.held.push({ owner_key: key.ownerKey, reason: outcome.reason }); continue; }
         if (outcome.state === 'unchanged') continue;
         retired = outcome.retired;
-        for (const slug of retired) {
+        if (input.brainDir !== null) for (const slug of retired) {
           const file = await removeDreamPageFile(engine, input.brainDir, slug, sourceId, sourceId);
           if (file.held) details.file_holds.push(file.held);
         }

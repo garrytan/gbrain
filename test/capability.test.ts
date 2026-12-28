@@ -113,6 +113,12 @@ describe('detectCapabilities — matrix', () => {
     expect(caps.extraction).toEqual({ available: true, provider: 'openai' });
   });
 
+  test('deepseek-key-only, no config → extraction available via deepseek (key-aware default)', () => {
+    const caps = detectCapabilities({ config: null, env: { DEEPSEEK_API_KEY: 'sk-test' } });
+    expect(caps.extraction).toEqual({ available: true, provider: 'deepseek' });
+    expect(caps.mode).toBe('keyed');
+  });
+
   test('voyage key + voyage embedding pin → embeddings yes, extraction no, mode keyed', () => {
     // Init writes the voyage embedding pin to config; the Voyage key powers
     // semantic search but NOT extraction (no chat touchpoint).

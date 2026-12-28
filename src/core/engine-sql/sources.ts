@@ -1,3 +1,4 @@
+import {rehomeNeedsRederiveSql} from '../facts/purge-schema.ts';
 /**
  * Sources: one SQL implementation for both engines (refactor wave 1,
  * W1-extended). Statement text is PostgresEngine's master text (SQL-text
@@ -9,7 +10,24 @@ import type { SourceDetailRow, SourceRow } from '../engine.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
-import { sqlFragment, trustedSql } from './fragment.ts';
+import type { RawQuery } from './executor.ts';
+import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import { renderFragment } from './fragment.ts';
+import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
+import { scrubCapturedSource } from '../persistence/capture-scrub.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
+
+function parseSourceConfig(raw: unknown): Record<string, unknown> {
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+    } catch {
+      return {};
+    }
+  }
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+}
 
 export async function listAllSources(exec: LegacyUnscopedRead, opts?: {
   includeArchived?: boolean;
@@ -36,7 +54,7 @@ export async function listAllSources(exec: LegacyUnscopedRead, opts?: {
       name: (r.name as string | null) ?? null,
       local_path: (r.local_path as string | null) ?? null,
       last_sync_at: r.last_sync_at ? new Date(r.last_sync_at as string) : null,
-      config: typeof r.config === 'string' ? JSON.parse(r.config) : ((r.config as Record<string, unknown> | null) ?? {}),
+      config: parseSourceConfig(r.config),
     }));
   }
 
@@ -80,8 +98,34 @@ export async function updateSourceConfig(exec: SqlExecutor, sourceId: string, pa
     return affectedRows > 0;
   }
 
+/** One active source with its raw config (`listActiveSourceConfigs`). */
+export interface ActiveSourceConfigRow { id: string; config: unknown; archived: boolean }
+
+/**
+ * The active sources with their raw config, by id: the read that scopes a legacy remote caller to the sources it may see
+ * (`SELECT id, config, archived FROM sources WHERE archived = false ORDER BY id`, as master issued it). Unscoped on master.
+ */
+export async function listActiveSourceConfigs(exec: RawQuery): Promise<ActiveSourceConfigRow[]> {
+  return exec.executeRaw<ActiveSourceConfigRow>(`SELECT id, config, archived FROM sources WHERE archived = false ORDER BY id`);
+}
+
+/** One source row with the columns a source check reads: its checkout path, raw config and archived flag. */
+export interface SourceCheckRow { id: string; local_path: string | null; config: unknown; archived: boolean }
+
+/** The source row, or null (`SELECT id, local_path, config, archived FROM sources WHERE id=$1`). Unscoped on master. */
+export async function readSourceRow(exec: RawQuery, sourceId: string): Promise<SourceCheckRow | null> {
+  const [row] = await exec.executeRaw<SourceCheckRow>('SELECT id, local_path, config, archived FROM sources WHERE id=$1', [sourceId]);
+  return row ?? null;
+}
+
+/** The source row read `FOR UPDATE`, so it cannot change before the caller's transaction ends; null when absent. */
+export async function lockSourceRow(exec: SqlExecutor, sourceId: string): Promise<SourceCheckRow | null> {
+  const [row] = await exec.executeRaw<SourceCheckRow>('SELECT id, local_path, config, archived FROM sources WHERE id=$1 FOR UPDATE', [sourceId]);
+  return row ?? null;
+}
+
 /** One source with the columns import and contextual retrieval read, or null for an unknown id. Rows come back as the driver returns them. */
-export async function getSource(exec: LegacyUnscopedRead, sourceId: string): Promise<SourceDetailRow | null> {
+export async function getSource(exec: RawQuery, sourceId: string): Promise<SourceDetailRow | null> {
   const rows = await exec.executeRaw<SourceDetailRow>(
     `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at,
             contextual_retrieval_mode, trust_frontmatter_overrides
@@ -98,4 +142,360 @@ export async function getSource(exec: LegacyUnscopedRead, sourceId: string): Pro
 export async function listSourceLocalPaths(exec: LegacyUnscopedRead): Promise<string[]> {
   const { rows } = await exec.query<{ local_path: string }>(`SELECT local_path FROM sources WHERE local_path IS NOT NULL AND local_path <> ''`);
   return rows.map(r => r.local_path);
+}
+
+export * from './owner-only-sources.ts';
+
+export async function listLocalPathSources(exec: RawQuery): Promise<LocalPathSourceRow[]> {
+  return exec.executeRaw<LocalPathSourceRow>(`SELECT id, local_path, archived FROM sources WHERE local_path IS NOT NULL`);
+}
+
+/**
+ * Every source row ordered by id, each carrying whether `default` holds any page (live or soft-deleted), in one
+ * statement (the request config snapshot's `sources` read, #7147; #11856 keeps recoverable tombstones in `default`
+ * from flipping bare routing to a sole side source). Unscoped on master.
+ */
+export async function listSourceRoutingRows(exec: RawQuery): Promise<SourceRoutingRow[]> {
+  return exec.executeRaw<SourceRoutingRow>(
+    `SELECT id, local_path, archived, config, EXISTS (SELECT 1 FROM pages WHERE source_id = 'default') AS default_has_pages FROM sources ORDER BY id`,
+  );
+}
+
+/**
+ * Live pages in `default`, live pages elsewhere, and the number of non-default sources holding a live page (the
+ * default-write guard). Soft-deleted pages are left out. Unscoped on master.
+ */
+export async function countDefaultSourceSplit(exec: RawQuery): Promise<DefaultSourceSplit> {
+  const rows = await exec.executeRaw<{
+    default_pages: number | string | bigint | null;
+    non_default_pages: number | string | bigint | null;
+    non_default_sources: number | string | bigint | null;
+  }>(
+    `SELECT
+       COALESCE(SUM(CASE WHEN source_id = 'default' THEN 1 ELSE 0 END), 0) AS default_pages,
+       COALESCE(SUM(CASE WHEN source_id <> 'default' THEN 1 ELSE 0 END), 0) AS non_default_pages,
+       COUNT(DISTINCT source_id) FILTER (WHERE source_id <> 'default') AS non_default_sources
+     FROM pages
+     WHERE deleted_at IS NULL`,
+  );
+  const r = rows[0];
+  return {
+    defaultPages: Number(r?.default_pages) || 0,
+    nonDefaultPages: Number(r?.non_default_pages) || 0,
+    nonDefaultSources: Number(r?.non_default_sources) || 0,
+  };
+}
+
+/**
+ * Sets the source's last sync time to the database clock (`now()`): the stamp a clean `gbrain import` of a folder
+ * source makes (#1691). Returns whether a source was stamped; an unknown source changes nothing. One statement: the
+ * sync paths that also stamp an incarnation or newest_content_at keep their own writes until they move here.
+ */
+export async function markSourceSynced(exec: SqlExecutor, sourceId: string): Promise<boolean> {
+  const rows = await exec.executeRaw<{ id: string }>('UPDATE sources SET last_sync_at = now() WHERE id = $1 RETURNING id', [sourceId]);
+  return rows.length > 0;
+}
+
+/**
+ * One distinct directory a live page of another live source was imported from (`listImportOriginDirs`): the page's
+ * `file://` origin with its last path segment removed, and the source's checkout path.
+ */
+export interface ImportOriginDirRow { source_id: string; dir_uri: string; local_path: string | null }
+
+/** Up to `IMPORT_SAMPLE_LIMIT` slugs in slug order, each row carrying the number of slugs that matched in all (`total`). */
+export interface SlugSampleRow { total: number; slug: string }
+
+/** How many slugs the duplicate-import reads sample per source. */
+export const IMPORT_SAMPLE_LIMIT = 5; // the two samples below say `LIMIT 5` in constant text; keep them in step
+
+/**
+ * The distinct (source, origin directory) pairs of the live pages whose importer-recorded `source_uri` is a `file://` URI,
+ * in every live (non-archived) source except `excludeSourceId` (GST-4957 registration check, as master issued it through
+ * `executeRaw`). The directory is the URI without its last `/` or `\` segment (a URI ending in a separator keeps it). The
+ * statement states no order, so the caller sorts. Unscoped on master.
+ */
+export async function listImportOriginDirs(exec: RawQuery, excludeSourceId: string): Promise<ImportOriginDirRow[]> {
+  return exec.executeRaw<ImportOriginDirRow>(
+    `SELECT DISTINCT p.source_id,
+            regexp_replace(p.source_uri, '[/\\\\][^/\\\\]+$', '') AS dir_uri,
+            s.local_path
+       FROM pages p
+       JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
+      WHERE p.deleted_at IS NULL
+        AND p.source_id <> $1
+        AND p.source_uri LIKE 'file://%'`,
+    [excludeSourceId],
+  );
+}
+
+/**
+ * The live pages of one source whose origin directory (as `listImportOriginDirs` derives it) is one of `dirUris`: the
+ * first `IMPORT_SAMPLE_LIMIT` slugs in slug order, each row with the count of all of them. No rows when none match.
+ * Unscoped on master.
+ */
+export async function sampleImportedDirSlugs(exec: RawQuery, sourceId: string, dirUris: string[]): Promise<SlugSampleRow[]> {
+  return exec.executeRaw<SlugSampleRow>(
+    `WITH matched AS (
+       SELECT slug FROM pages
+        WHERE source_id = $1
+          AND deleted_at IS NULL
+          AND regexp_replace(source_uri, '[/\\\\][^/\\\\]+$', '') = ANY($2::text[])
+     )
+     SELECT (SELECT count(*)::int FROM matched) AS total, slug
+       FROM matched
+      ORDER BY slug
+      LIMIT 5`,
+    [sourceId, dirUris],
+  );
+}
+
+/**
+ * The live pages of one source that a legacy `default` page repeats: same slug and the same non-null `content_hash`, the
+ * `default` copy live with no `source_uri` and `default` itself live (not archived) and never synced (no `last_sync_at`,
+ * no `last_commit`). The first `IMPORT_SAMPLE_LIMIT` slugs in slug order, each row with the count of all of them.
+ * Unscoped on master.
+ */
+export async function sampleDefaultHashTwinSlugs(exec: RawQuery, targetSourceId: string): Promise<SlugSampleRow[]> {
+  return exec.executeRaw<SlugSampleRow>(
+    `WITH shared AS (
+       SELECT p1.slug
+         FROM pages p1
+         JOIN pages p2
+           ON p2.slug = p1.slug
+          AND p2.source_id = 'default'
+          AND p2.deleted_at IS NULL
+          AND p2.source_uri IS NULL
+          AND p2.content_hash IS NOT NULL
+          AND p2.content_hash = p1.content_hash
+         JOIN sources sd
+           ON sd.id = 'default'
+          AND sd.archived IS NOT TRUE
+          AND sd.last_sync_at IS NULL
+          AND sd.last_commit IS NULL
+        WHERE p1.source_id = $1
+          AND p1.deleted_at IS NULL
+     )
+     SELECT (SELECT count(*)::int FROM shared) AS total, slug
+       FROM shared
+      ORDER BY slug
+      LIMIT 5`,
+    [targetSourceId],
+  );
+}
+
+/** A source with a local path and its archived flag (`listLocalPathSources`). */
+export interface LocalPathSourceRow { id: string; local_path: string; archived: boolean }
+
+/** One source row for request-scoped source resolution, with the brain-wide `default` emptiness flag (`listSourceRoutingRows`). */
+export interface SourceRoutingRow { id: string; local_path: string | null; archived: boolean; config: unknown; default_has_pages: boolean }
+
+/** Live page counts of `default` against every other source (`countDefaultSourceSplit`). */
+export interface DefaultSourceSplit { defaultPages: number; nonDefaultPages: number; nonDefaultSources: number }
+
+/**
+ * #9068: CTEs that remove what names a removed source's pages outside a foreign key, for `sourceId`, each only
+ * when `gate` holds: the source's retrieval_event_pages, retrieval_event_links, retrieval_feedback and
+ * context_volunteer_events rows, and each eval candidate's captured slugs that no other source the candidate covers
+ * still has a page for (retrieval_weights and mention_gazetteer_entries cascade from sources). #9146: also the
+ * source's core_edit_notices and write_gate_holds with the holds' receipts (take_proposals, open_loops, page_aliases,
+ * slug_aliases and slug_rename_history cascade from sources). Every removal runs
+ * them in the statement that deletes the sources row (gated on that delete), so the source and those rows go
+ * together, then again in a later statement: that statement reads past a feedback write or eval capture that held one
+ * of the source's page rows while the delete waited for it (a later one finds no page).
+ */
+export function removedSourceScrubCtes(sourceId: string, gate: SqlFragment): SqlFragment {
+  const elsewhereU = sqlFragment`EXISTS (SELECT 1 FROM pages pg WHERE pg.slug = u.s AND pg.source_id = ANY(c.source_ids) AND pg.source_id <> ${sourceId})`;
+  const elsewhereR = sqlFragment`EXISTS (SELECT 1 FROM pages pg WHERE pg.slug = r.s AND pg.source_id = ANY(c.source_ids) AND pg.source_id <> ${sourceId})`;
+  return sqlFragment`scrub_retrieval_event_pages AS (DELETE FROM retrieval_event_pages WHERE source_id = ${sourceId} AND ${gate}),
+       scrub_retrieval_event_links AS (DELETE FROM retrieval_event_links WHERE source_id = ${sourceId} AND ${gate}),
+       scrub_retrieval_feedback AS (DELETE FROM retrieval_feedback WHERE source_id = ${sourceId} AND ${gate}),
+       scrub_context_volunteer_events AS (DELETE FROM context_volunteer_events WHERE source_id = ${sourceId} AND ${gate}),
+       scrub_core_edit_notices AS (DELETE FROM core_edit_notices WHERE source_id = ${sourceId} AND ${gate}),
+       scrub_write_gate_holds AS (DELETE FROM write_gate_holds WHERE source_id = ${sourceId} AND ${gate} RETURNING id::text AS id),
+       scrub_write_gate_receipts AS (DELETE FROM write_gate_receipts r USING scrub_write_gate_holds h WHERE r.target_table = 'write_gate_holds' AND r.target_id = h.id),
+       scrub_eval_candidates AS (UPDATE eval_candidates c
+      SET retrieved_slugs = ARRAY(SELECT u.s FROM unnest(c.retrieved_slugs) WITH ORDINALITY AS u(s, n) WHERE ${elsewhereU} ORDER BY u.n)
+      WHERE ${sourceId} = ANY(c.source_ids) AND EXISTS (SELECT 1 FROM unnest(c.retrieved_slugs) AS r(s) WHERE NOT ${elsewhereR}) AND ${gate})`;
+}
+
+/**
+ * The source lifecycle's remove/purge statements (it runs them in its own topology transaction): delete one
+ * incarnation's sources row with the removedSourceScrubCtes rows, and the later ungated rescrub. Text and params.
+ */
+export function sourceIncarnationDeleteStatement(sourceId: string, incarnation: string): { text: string; params: unknown[] } {
+  return renderFragment(sqlFragment`WITH gone AS (DELETE FROM sources WHERE id = ${sourceId} AND incarnation = ${incarnation}::uuid RETURNING id),
+       ${removedSourceScrubCtes(sourceId, sqlFragment`EXISTS (SELECT 1 FROM gone)`)} SELECT 1`);
+}
+export function removedSourceRescrubStatement(sourceId: string): { text: string; params: unknown[] } {
+  return renderFragment(sqlFragment`WITH ${removedSourceScrubCtes(sourceId, sqlFragment`true`)} SELECT 1`);
+}
+
+export async function lockSourceForUpdate(exec: SqlExecutor, sourceId: string): Promise<void> {
+  await exec.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [sourceId]);
+}
+
+export interface PageSizeRow { slug: string; bytes: number | string | null; segmented: boolean; frontmatter: Record<string, unknown> | null; state: 'held' | 'capped' | null; reason: string | null }
+
+const PAGE_SIZE_ROWS_SQL = `SELECT p.slug, (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END)::bigint AS bytes, p.body_storage = 'segmented' AS segmented, p.frontmatter, b.state, b.reason
+       FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id
+      WHERE p.source_id = $1 AND p.deleted_at IS NULL
+        AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > $2 OR p.body_storage = 'segmented' OR b.page_id IS NOT NULL) ORDER BY p.slug COLLATE "C"`;
+
+const PAGE_SIZE_ROWS_FOR_SLUGS_SQL = `SELECT p.slug, (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END)::bigint AS bytes, p.body_storage = 'segmented' AS segmented, p.frontmatter, b.state, b.reason
+       FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id
+      WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($3::text[])
+        AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > $2 OR p.body_storage = 'segmented' OR b.page_id IS NOT NULL) ORDER BY p.slug COLLATE "C"`;
+
+export async function readPageSizeRows(exec: LegacyUnscopedRead, sourceId: string, maxBytes: number, slugs: readonly string[] | null): Promise<PageSizeRow[]> {
+  return slugs
+    ? exec.executeRaw<PageSizeRow>(PAGE_SIZE_ROWS_FOR_SLUGS_SQL, [sourceId, maxBytes, [...slugs]])
+    : exec.executeRaw<PageSizeRow>(PAGE_SIZE_ROWS_SQL, [sourceId, maxBytes]);
+}
+
+export async function holdPageEmbedding(exec: SqlExecutor, pageId: number, reason: string): Promise<void> {
+  await exec.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason) VALUES ($1, 'held', $2)
+    ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()`, [pageId, reason]);
+}
+
+export interface SourceInsert { id: string; name: string; local_path: string | null; config: Record<string, unknown> }
+
+export async function insertSource(exec: SqlExecutor, row: SourceInsert): Promise<void> {
+  await exec.run(sqlFragment`
+    INSERT INTO sources (id, name, local_path, config)
+         VALUES (${row.id}, ${row.name}, ${row.local_path}, ${jsonbParam(row.config)})
+  `);
+}
+
+export interface SyncCheckpointAdvance {
+  sourceId: string;
+  /** The source incarnation the run started under; another incarnation changes nothing. */
+  incarnation: string;
+  /** The commit the checkpoint moves to (`last_commit`); null re-stamps a checkpoint still at a null `from` (a first sync's unfinished slice). */
+  commit: string | null;
+  /** The `last_commit` the run started from (null before the first sync). */
+  from: string | null;
+  /** Also accept a checkpoint already at `commit` (an overtaken run, and every pass stamp). */
+  acceptAtCommit: boolean;
+  /** The slug mode the run used; written to `config.slug_root_mode`. */
+  slugMode: string;
+  /** An empty scope: both modes give the same slugs, so a pinned mode stays and never refuses. */
+  keepPinnedSlugMode: boolean;
+}
+
+export async function advanceSyncCheckpoint(exec: SqlExecutor, input: SyncCheckpointAdvance): Promise<{ advanced: boolean; pinnedSlugMode: string | null }> {
+  const { rows: changed } = await exec.run<{ id: string }>(advanceSyncCheckpointFragment(input));
+  if (changed.length > 0) return { advanced: true, pinnedSlugMode: null };
+  if (input.keepPinnedSlugMode) return { advanced: false, pinnedSlugMode: null };
+  const [row] = await exec.executeRaw<{ mode: string | null }>(PINNED_SLUG_MODE_SQL, [input.sourceId, input.incarnation]);
+  return { advanced: false, pinnedSlugMode: row?.mode != null && row.mode !== input.slugMode ? row.mode : null };
+}
+
+const PINNED_SLUG_MODE_SQL = "SELECT config->>'slug_root_mode' AS mode FROM sources WHERE id = $1 AND incarnation = $2::uuid";
+
+function advanceSyncCheckpointFragment(input: SyncCheckpointAdvance): SqlFragment {
+  return sqlFragment`
+    UPDATE sources SET last_commit = ${input.commit}, last_sync_at = now(),
+      config = jsonb_set(${trustedSql(SOURCE_CONFIG_OBJECT_SQL)}, '{slug_root_mode}',
+        to_jsonb(CASE WHEN ${input.keepPinnedSlugMode}::boolean THEN COALESCE(config->>'slug_root_mode', ${input.slugMode}::text) ELSE ${input.slugMode}::text END)),
+      newest_content_at = (SELECT MAX(updated_at) FROM pages WHERE source_id = ${input.sourceId} AND deleted_at IS NULL)
+    WHERE id = ${input.sourceId} AND incarnation = ${input.incarnation}::uuid
+      AND (last_commit IS NOT DISTINCT FROM ${input.from}::text OR (${input.acceptAtCommit}::boolean AND last_commit = ${input.commit}))
+      AND (${input.keepPinnedSlugMode}::boolean OR config->>'slug_root_mode' IS NULL OR config->>'slug_root_mode' = ${input.slugMode})
+    RETURNING id`;
+}
+
+export const ADVANCE_SYNC_CHECKPOINT_SQL: readonly string[] = [
+  renderFragment(advanceSyncCheckpointFragment({ sourceId: '', incarnation: '', commit: null, from: null, acceptAtCommit: false, slugMode: '', keepPinnedSlugMode: false } as SyncCheckpointAdvance)).text,
+  PINNED_SLUG_MODE_SQL,
+];
+
+export async function countSourcePages(exec: LegacyUnscopedRead, sourceId: string, opts?: { includeDeleted?: boolean }): Promise<number> {
+  const sql = opts?.includeDeleted === true
+    ? 'SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1'
+    : 'SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL';
+  const [row] = await exec.executeRaw<{ n: number }>(sql, [sourceId]);
+  return Number(row?.n ?? 0);
+}
+
+export const EXPIRED_ARCHIVE_SQL = `archived = true AND archived_at > '1970-01-02'::timestamptz
+  AND archive_expires_at > '1970-01-02'::timestamptz AND archive_expires_at <= now()`;
+
+const PAGES_CASCADE_SQL = `EXISTS (
+  SELECT 1 FROM pg_constraint c JOIN pg_trigger t ON t.tgconstraint = c.oid AND t.tgrelid = c.confrelid
+   WHERE c.contype = 'f' AND c.conrelid = 'pages'::regclass AND c.confrelid = 'sources'::regclass AND c.confdeltype = 'c'
+     AND c.conkey = ARRAY[(SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = 'pages'::regclass AND a.attname = 'source_id')]
+     AND t.tgfoid = 'pg_catalog."RI_FKey_cascade_del"'::regproc
+     AND (t.tgenabled = 'A' OR (t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica')))`;
+
+export interface SourceDeleteResult { deleted: boolean; stranded: number }
+
+export async function deleteSourceRecord(exec: SqlExecutor, id: string, opts: { expiredArchiveOnly?: boolean } = {}): Promise<SourceDeleteResult> {
+  const expired = opts.expiredArchiveOnly ? sqlFragment`AND ${trustedSql(EXPIRED_ARCHIVE_SQL)}` : sqlFragment``;
+  const kept = Symbol('source kept');
+  let stranded = 0;
+  // One transaction: the facts of a source that stays are left as they were.
+  const deleted = await exec.transaction(async tx => {
+    if ((await tx.run(sqlFragment`SELECT 1 FROM sources WHERE id = ${id} ${expired} FOR UPDATE`)).rows.length) await keepFactReadersWithoutPages(tx, { leaving: id });
+    const { rows } = await tx.run<{ id: string | null; stranded: number }>(sqlFragment`
+    WITH rehomed AS (${trustedSql(rehomeNeedsRederiveSql('$1'))}),
+       stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = ${id} AND NOT ${trustedSql(PAGES_CASCADE_SQL)}),
+       gone AS (DELETE FROM sources WHERE id = ${id} ${expired} AND (SELECT n FROM stranded) = 0 RETURNING id, incarnation),
+       unbound AS (DELETE FROM persistence_source_bindings b USING gone
+                    WHERE b.source_id = gone.id AND b.source_incarnation = gone.incarnation),
+       cursors AS (DELETE FROM op_checkpoints c USING gone
+                    WHERE c.op = 'managed-sync' AND c.completed_keys->0->>'sourceId' = gone.id),
+       ${removedSourceScrubCtes(id, sqlFragment`EXISTS (SELECT 1 FROM gone)`)}
+     SELECT id, 0 AS stranded FROM gone
+     UNION ALL SELECT NULL, n FROM stranded WHERE n > 0 AND EXISTS (SELECT 1 FROM sources WHERE id = ${id} ${expired})`);
+    stranded = Number(rows.find(row => row.id === null)?.stranded ?? 0);
+    if (stranded || !rows.length) throw kept;
+    return true;
+  }).catch(error => { if (error !== kept) throw error; return false; });
+  if (!deleted) return { deleted, stranded };
+  // The source cascade's Postgres shadow capture can still retain old page bodies after the source row is gone.
+  await scrubCapturedSource(exec, id);
+  await exec.run(sqlFragment`WITH ${removedSourceScrubCtes(id, sqlFragment`NOT EXISTS (SELECT 1 FROM sources WHERE id = ${id})`)} SELECT 1`);
+  return { deleted: true, stranded: 0 };
+}
+
+export async function listSourceIds(exec: LegacyUnscopedRead): Promise<string[]> {
+  const rows = await exec.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id COLLATE "C"');
+  return rows.map(r => r.id);
+}
+export * from './sources-part6a.ts';
+
+export * from './sources-producers6a.ts';
+
+/**
+ * Whether a writer binding claims the source's current incarnation (classic sync refuses a claimed source while managed
+ * persistence is off). False for an unknown source. The text is the statement sync-authority.ts ran through executeRaw.
+ */
+export const SOURCE_CLAIMED_SQL = `SELECT
+    EXISTS(SELECT 1 FROM persistence_source_bindings WHERE source_id=s.id AND source_incarnation=s.incarnation) AS claimed
+    FROM sources s WHERE s.id=$1`;
+
+/** True when a writer binding claims the source's current incarnation; false when none does or the source is unknown. Unscoped on master. */
+export async function isSourceClaimed(exec: LegacyUnscopedRead, sourceId: string): Promise<boolean> {
+  const [row] = await exec.executeRaw<{ claimed: boolean }>(SOURCE_CLAIMED_SQL, [sourceId]);
+  return row?.claimed === true;
+}
+
+/** A (commit, path) pair a purge recorded as redacted (`reason_purge_tombstones`). */
+export interface ReasonPurgeTombstone { commit_sha: string; path: string }
+
+/**
+ * The source's reason-purge tombstones: the one `pair` when given (a snapshot insert checks its own pair), else every pair
+ * by commit then path (the sync reason scan and the purged-reason repair). Unscoped on master.
+ */
+export async function readReasonPurgeTombstones(exec: LegacyUnscopedRead, sourceId: string, pair?: ReasonPurgeTombstone): Promise<ReasonPurgeTombstone[]> {
+  return pair
+    ? exec.executeRaw<ReasonPurgeTombstone>('SELECT commit_sha, path FROM reason_purge_tombstones WHERE source_id = $1 AND commit_sha = $2 AND path = $3', [sourceId, pair.commit_sha, pair.path])
+    : exec.executeRaw<ReasonPurgeTombstone>('SELECT commit_sha, path FROM reason_purge_tombstones WHERE source_id = $1 ORDER BY commit_sha, path', [sourceId]);
+}
+
+/** The slugs of one source's live quarantined pages, in no set order: the pages link and timeline extraction skips (quarantine.ts `quarantinedSlugs`). */
+export async function listQuarantinedSlugs(exec: LegacyUnscopedRead, sourceId: string): Promise<string[]> {
+  const { rows } = await exec.run<{ slug: string }>(
+    sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND NOT ${trustedSql(quarantineFilterFragment('pages'))}`);
+  return rows.map(row => row.slug);
 }

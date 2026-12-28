@@ -168,7 +168,7 @@ export function nextPagesPos(input: {
   return next;
 }
 
-export interface RawFactRef { id: number; at: string; repId: number }
+export interface RawFactRef { id: number; at: string; repId: number; suppressed?: boolean }
 
 /**
  * Next facts position, computed from the RAW rows (duplicate collapse emits a
@@ -188,11 +188,12 @@ export function nextFactsPos(input: {
 }): { next: FactsPos; oldestUndelivered: string | null } {
   const { start, complete, raw, overflowRow, deliveredRepIds, horizon, advanceOnEmpty } = input;
   if (!complete) return { next: start, oldestUndelivered: null };
-  const oldestUndelivered = raw.find((r) => !deliveredRepIds.has(r.repId))?.at ?? overflowRow?.at ?? null;
+  const isCovered = (r: RawFactRef) => r.suppressed === true || deliveredRepIds.has(r.repId);
+  const oldestUndelivered = raw.find((r) => !isCovered(r))?.at ?? overflowRow?.at ?? null;
   if (raw.length === 0 && !overflowRow) return { next: advanceOnEmpty ? maxFacts(start, { at: horizon, id: 0 }) : start, oldestUndelivered };
   let next = start;
   for (const r of raw) {
-    if (!deliveredRepIds.has(r.repId) || toMicroIso(r.at) > horizon) break;
+    if (!isCovered(r) || toMicroIso(r.at) > horizon) break;
     next = { at: r.at, id: r.id };
   }
   return { next, oldestUndelivered };
@@ -258,4 +259,49 @@ export function legacyDeltaCursor(input: {
     return { legacy: { since: microBefore(oldestUndelivered), slug: '' }, clamped: true };
   }
   return { legacy, clamped: false };
+}
+
+/**
+ * Multi-source delta pages can share the exact keyset `(toMicroIso(updated_at), slug)`
+ * across distinct sources. Budget truncation must never split such a tie group,
+ * because advancing `next_cursor` to `(updated_at, slug)` would skip the dropped peer.
+ */
+export function trimFederatedPagePack<T>(
+  raw: readonly { updated_at: string; slug: string }[],
+  pack: { items: T[]; meta: { budget: number; used: number; dropped: number; kept: number } },
+  costOf: (item: T) => number,
+): { items: T[]; meta: { budget: number; used: number; dropped: number; kept: number } } {
+  const n = pack.items.length;
+  if (n === 0 || n >= raw.length) return pack;
+  const droppedAt = toMicroIso(raw[n]!.updated_at);
+  const droppedSlug = raw[n]!.slug;
+  let cut = n;
+  let freed = 0;
+  while (cut > 0 && raw[cut - 1]!.slug === droppedSlug && toMicroIso(raw[cut - 1]!.updated_at) === droppedAt) {
+    cut--;
+    freed += costOf(pack.items[cut]!);
+  }
+  if (cut === n) return pack;
+  return {
+    items: pack.items.slice(0, cut),
+    meta: { budget: pack.meta.budget, used: Math.max(0, pack.meta.used - freed), dropped: raw.length - cut, kept: cut },
+  };
+}
+
+/** Cost of the leading page tie-group (1 page single-source; all peers sharing (updated_at, slug) when federated). */
+export function leadingPageGroupCost<T>(
+  raw: readonly { updated_at: string; slug: string }[],
+  items: readonly T[],
+  federated: boolean,
+  costOf: (item: T) => number,
+): number {
+  if (items.length === 0 || raw.length === 0) return 0;
+  let total = costOf(items[0]!);
+  if (!federated) return total;
+  const at = toMicroIso(raw[0]!.updated_at);
+  const slug = raw[0]!.slug;
+  for (let i = 1; i < items.length && i < raw.length && raw[i]!.slug === slug && toMicroIso(raw[i]!.updated_at) === at; i++) {
+    total += costOf(items[i]!);
+  }
+  return total;
 }

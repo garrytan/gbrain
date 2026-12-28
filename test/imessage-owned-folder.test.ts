@@ -154,6 +154,24 @@ for (const kind of testBackends()) describe(`owned folder (${kind})`, () => {
     expect(await pageCount(id)).toBe(2);
   });
 
+  test('what the owner set on a day page is in its file too, so a rebuild from the folder keeps it', async () => {
+    const { repo, id, cfg, folder } = await setup();
+    const fake = mac();
+    await run(id, cfg, fake);
+    const file = dayFile(ALICE, 1);
+    await engine.executeRaw("UPDATE pages SET frontmatter=frontmatter || '{\"readable_by\":[\"alice-example\"]}'::jsonb WHERE source_id=$1 AND slug=$2", [id, slugifyPath(file)]);
+    fake.chats[0]!.messages.push({ rowid: 13, at: at(1, 9), text: 'Here now.' });
+    await run(id, cfg, fake);
+    const text = readFileSync(join(folder, file), 'utf8');
+    expect(text).toContain('Here now.');
+    expect(text).toContain('readable_by: ["alice-example"]');
+    const [page] = await engine.executeRaw<{ readers: unknown }>("SELECT frontmatter->'readable_by' AS readers FROM pages WHERE source_id=$1 AND slug=$2", [id, slugifyPath(file)]);
+    expect(page!.readers).toEqual(['alice-example']);
+    const before = commits(repo);
+    await run(id, cfg, fake);
+    expect(commits(repo)).toBe(before);
+  });
+
   test('a hand-edited day file is left alone and that day stays database-only, with a notice', async () => {
     const { repo, id, cfg, folder } = await setup();
     const fake = mac();
@@ -586,5 +604,22 @@ for (const kind of testBackends()) describe(`owned folder (${kind})`, () => {
     expect(commits(repo)).toBe(c1);
     expect(spawnSync('ls', ['-A', outside], { encoding: 'utf8' }).stdout).toBe('');
     expect((await stateOf(id)).record_status).toMatchObject({ record: 'database', reason: 'conflict' });
+  });
+
+  test('deleting a chat\'s only recent message while older messages remain removes its owned file and page', async () => {
+    const { repo, id, cfg, folder } = await setup();
+    const fake = mac();
+    await run(id, cfg, fake);
+    const groupFile = join(folder, dayFile(GROUP, 1));
+    expect(existsSync(groupFile)).toBe(true);
+    expect(await pageCount(id)).toBe(3);
+    // Replace GROUP's recent message with an old message outside the active_since window so the active catalog omits GROUP.
+    fake.chats[1]!.messages = [{ rowid: 1, at: at(60, 9), text: 'Ancient message outside window', from: 'Bob Example' }];
+    const c1 = commits(repo);
+    const res = await run(id, cfg, fake, { now: NOW + 60_000 });
+    expect(res.deleted).toBe(1);
+    expect(existsSync(groupFile)).toBe(false);
+    expect(await pageCount(id)).toBe(2);
+    expect(commits(repo)).toBe(c1 + 1);
   });
 });

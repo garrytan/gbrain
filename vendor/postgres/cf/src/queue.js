@@ -16,6 +16,19 @@ function Queue(initial = []) {
     },
     push: (x) => (xs.push(x), x),
     peek: () => xs[index],
+    pop: () => {
+      if (xs.length === index)
+        return undefined
+
+      const out = xs.pop()
+
+      if (index === xs.length) {
+        index = 0
+        xs = []
+      }
+
+      return out
+    },
     shift: () => {
       const out = xs[index++]
 

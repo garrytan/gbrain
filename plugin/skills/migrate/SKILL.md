@@ -18,6 +18,8 @@ mutating: true
 when_to_use: "Use when the user asks: \"migrate from\", \"import from obsidian\", \"import from notion\", \"connect our company brain\", \"connect our existing company brain\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Migrate Skill
 
 Universal migration from any wiki, note tool, or brain system into GBrain.

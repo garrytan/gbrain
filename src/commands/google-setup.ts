@@ -12,7 +12,7 @@
 import { credentialId, openVault } from '../core/creds/vault.ts';
 import { GOOGLE_PROVIDER, GoogleTokenProvider } from '../core/creds/providers/google.ts';
 import { ALL_GOOGLE_SERVICES } from '../core/google/types.ts';
-import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { currentExitCode, setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { parseServicesCsv, runGoogleConnect } from './google.ts';
 
 export async function runGoogleSetup(args: string[]): Promise<void> {
@@ -22,9 +22,13 @@ export async function runGoogleSetup(args: string[]): Promise<void> {
 
   const vault = openVault();
 
-  // Step 1 — connect (skipped when the account already has tokens).
+  // Step 1 — connect (skipped when the account already has tokens). With
+  // --personal, an account still on a shared (byo or relay) client reconnects
+  // onto its own Personal-mode client; its source and pages stay as they are.
+  const personal = args.includes('--personal');
+  const existingEntry = account ? await vault.get(credentialId(GOOGLE_PROVIDER, account)) : null;
   const existingAccount = account
-    ? (await vault.get(credentialId(GOOGLE_PROVIDER, account)))?.meta.account ?? null
+    ? (personal && existingEntry?.meta.client_mode !== 'personal' ? null : existingEntry?.meta.account ?? null)
     : ((await vault.list({ provider: GOOGLE_PROVIDER }))[0]?.account ?? null);
   if (!existingAccount) {
     // Strip tail-only flags before delegating: parseConnectFlags hard-exits
@@ -36,6 +40,9 @@ export async function runGoogleSetup(args: string[]): Promise<void> {
       connectArgs.push(args[i]);
     }
     await runGoogleConnect(connectArgs);
+    // Connect that still waits on the user (a client, a consent) leaves its exit
+    // verdict set; the old entry must not be probed or synced in the meantime.
+    if (currentExitCode() !== 0) return;
     // connect exits non-zero when it needs user input; a completed connect
     // falls through here. Re-resolve the account it landed.
     const metas = await vault.list({ provider: GOOGLE_PROVIDER });
@@ -64,13 +71,13 @@ export async function runGoogleSetup(args: string[]): Promise<void> {
         process.stdout.write(JSON.stringify({ ok: false, status: 'api_access_blocked', account, api_access: { ...access, fix },
           ...(narrower ? { reachable_services_command: narrower } : {}) }, null, 2) + '\n');
       } else {
-        const { agentBlock } = await import('../core/agent-markers.ts');
+        const [{ directiveBlock }, { isHumanStderr }] = await Promise.all([import('../core/agent-markers.ts'), import('../core/interaction.ts')]);
         process.stderr.write([`Google account ${account} cannot reach every service yet; nothing was registered or synced.`,
           ...access.problems.map((p) => p.code === 'api_not_enabled'
             ? `  - ${p.api_title} (${p.api}) is disabled for Google Cloud project ${p.project ?? 'unknown'}. Enable it: ${p.enable_url}`
             : `  - ${p.service}: access was not granted. Run: gbrain google connect --reauth ${account}`),
           'Then re-run: gbrain google setup', ...(narrower ? [`Or set up only the services it can reach now: ${narrower}`] : [])].join('\n') + '\n'
-          + agentBlock({ why: fix.why, actor: fix.actor, next: fix.next, verify: 'gbrain google status --json' }, { showUser: fix.user_message ?? '' }));
+          + directiveBlock({ why: fix.why, actor: fix.actor, next: fix.next, verify: 'gbrain google status --json' }, { showUser: fix.user_message ?? '', human: isHumanStderr() }));
       }
       setCliExitVerdict(2);
       return;

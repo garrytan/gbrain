@@ -19,6 +19,7 @@
 
 import { createHash } from 'node:crypto';
 import { stripPastedContent } from '../transcripts/pasted-content.ts';
+import { classifyNoiseTurn, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 
 /** Every gate skip is a BY-DESIGN filter outcome, not a failure — heartbeat
  * writers classify these `outcome: 'ok'` so alerting on 'degraded' never
@@ -33,11 +34,12 @@ export const WRITEBACK_SKIP_REASONS = [
   'quoted_or_tool_output',
   'bulk_paste',
   'pasted_content',
+  'agent_envelope_only',
 ] as const;
 export type WritebackSkipReason = (typeof WRITEBACK_SKIP_REASONS)[number];
 
 export type WritebackGateResult =
-  | { ok: true; normalized: string; hash24: string }
+  | { ok: true; normalized: string; hash24: string; shadowWouldSkip?: boolean; shadowStrippedBytes?: number }
   | { ok: false; reason: WritebackSkipReason };
 
 /** Min chars for a substantive turn; CJK-dense turns say more with less
@@ -111,7 +113,7 @@ export function turnHash24(normalized: string): string {
   return createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 24);
 }
 
-export function gateWritebackTurn(text: unknown): WritebackGateResult {
+export function gateWritebackTurn(text: unknown, opts?: { scrubberMode?: AgentNoiseScrubberMode }): WritebackGateResult {
   if (typeof text !== 'string') return { ok: false, reason: 'empty' };
   const trimmed = text.trim();
 
@@ -131,8 +133,21 @@ export function gateWritebackTurn(text: unknown): WritebackGateResult {
   // 4. pasted_content (#5812): Claude Code paste blocks are someone else's
   //    words, so every later rule and the banked text see only the user's
   //    own words. A turn that was only pasted text banks nothing.
-  const own = stripPastedContent(trimmed).text.trim();
-  if (own.length === 0) return { ok: false, reason: 'pasted_content' };
+  const afterPaste = stripPastedContent(trimmed).text.trim();
+  if (afterPaste.length === 0) return { ok: false, reason: 'pasted_content' };
+  let own = afterPaste;
+  const scrubberMode = opts?.scrubberMode ?? 'on';
+  let shadowWouldSkip: boolean | undefined;
+  let shadowStrippedBytes: number | undefined;
+  if (scrubberMode === 'on') {
+    const cls = classifyNoiseTurn(afterPaste, { trustedAssistant: false });
+    if (cls.noise) return { ok: false, reason: 'agent_envelope_only' };
+    if (cls.spans.length > 0) own = cls.scrubbed.trim();
+  } else if (scrubberMode === 'shadow') {
+    const cls = classifyNoiseTurn(afterPaste, { trustedAssistant: false });
+    shadowWouldSkip = cls.noise;
+    shadowStrippedBytes = Math.max(0, Buffer.byteLength(afterPaste, 'utf8') - Buffer.byteLength(cls.scrubbed, 'utf8'));
+  }
   if (own.length < (CJK_RE.test(own) ? MIN_TURN_CHARS_CJK : MIN_TURN_CHARS)) {
     return { ok: false, reason: 'too_short' };
   }
@@ -165,5 +180,10 @@ export function gateWritebackTurn(text: unknown): WritebackGateResult {
 
   // Quoted lines are someone else's words (#8410): bank only the rest.
   const normalized = normalizeTurnText(dropQuotedLines(own));
-  return { ok: true, normalized, hash24: turnHash24(normalized) };
+  return {
+    ok: true,
+    normalized,
+    hash24: turnHash24(normalized),
+    ...(shadowWouldSkip !== undefined ? { shadowWouldSkip, shadowStrippedBytes: shadowStrippedBytes ?? 0 } : {}),
+  };
 }

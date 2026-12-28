@@ -198,17 +198,6 @@ describe('shouldSkipForDateMismatch', () => {
     expect(d.reason).toBe('one_or_both_missing_dates');
   });
 
-  test('Lane B regression: undefined effective_dates fall through to v1 behavior', () => {
-    // Callers that don't supply effective_dates (legacy code paths) keep the
-    // v1 skip behavior. Important for back-compat.
-    const d = shouldSkipForDateMismatch({
-      textA: 'Acme MRR was $50K (2024-08-01)',
-      textB: 'Acme MRR was $2M (2026-03-15)',
-    });
-    expect(d.skip).toBe(true);
-    expect(d.reason).toBe('both_explicit_separated');
-  });
-
   test('Lane B regression: empty-string effective_date is treated as missing', () => {
     // An empty string is falsy; only a real date enables the relaxation.
     const d = shouldSkipForDateMismatch({

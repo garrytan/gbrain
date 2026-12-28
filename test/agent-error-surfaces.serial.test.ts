@@ -157,9 +157,16 @@ beforeAll(async () => {
   process.env.GBRAIN_HOME = homeB;
   const init = await gbrain(homeA, ['init', '--pglite', '--no-embedding', '--json']);
   if (init.exitCode !== 0) throw new Error(`init failed: ${init.stdout}\n${init.stderr}`);
+  // GST-6435: page_not_found emits the --include-deleted fix only when a soft-deleted row exists.
+  const putA = await gbrain(homeA, ['call', 'put_page', JSON.stringify({ slug: MISSING, content: '---\ntype: note\ntitle: Missing Example\n---\n\nArchived.' })]);
+  if (putA.exitCode !== 0) throw new Error(`seed MISSING failed: ${putA.stdout}\n${putA.stderr}`);
+  const delA = await gbrain(homeA, ['call', 'delete_page', JSON.stringify({ slug: MISSING, force: true })]);
+  if (delA.exitCode !== 0) throw new Error(`soft-delete MISSING failed: ${delA.stdout}\n${delA.stderr}`);
   engineB = new PGLiteEngine();
   await engineB.connect({});
   await engineB.initSchema();
+  await engineB.putPage(MISSING, { type: 'note', title: 'Missing Example', compiled_truth: 'Archived.', timeline: '' });
+  await engineB.softDeletePage(MISSING);
   serve = await startServeHttp(engineB);
   adminToken = await legacyToken(engineB, ['read', 'write', 'admin']);
   oauth = await registerOAuthClient(serve, await ownerCookie(serve), 'read write admin');

@@ -31,13 +31,13 @@
  * leaves pending fingerprints the next run treats as owned, so a resume never
  * duplicates an entry, and an untrusted hook never runs.
  */
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { ownedEntryFingerprint } from '../bootstrap/adopted-connections.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
 import { codexConfigPath } from '../bootstrap/host-specs.ts';
-import { appendCodexTomlTable, readCodexTomlTable, removeCodexTomlTable, type CodexTomlValue } from '../bootstrap/codex-toml.ts';
+import { appendCodexTomlTable, codexToolPolicy, inspectCodexTomlTable, prependCodexTomlTopLevelInt, readCodexTomlTable, removeCodexTomlTable, removeCodexTomlTopLevelInt, replaceCodexTomlTable, type CodexTomlValue, type SubtableSyncSpec } from '../bootstrap/codex-toml.ts';
 import {
   CODEX_SETUP_EVENTS,
   CODEX_SETUP_LANE_TOKEN,
@@ -51,10 +51,20 @@ import {
 import { stdioServeArgv } from '../mcp-registration.ts';
 import { withStdioMember } from '../stdio-member-flag.ts';
 import type { McpSurface } from '../../mcp/surface.ts';
-import { SetupAbortInjected, type SetupConsent, type SetupStep } from './claude-code.ts';
-import { ensureHookLauncher, hookLauncherPath } from './hook-launcher.ts';
+import { isPlainServeEntryOf, SetupAbortInjected, type SetupConsent, type SetupStep } from './claude-code.ts';
+import { ensureHookLauncher, hookLauncherPath, launcherStdioCommand } from './hook-launcher.ts';
 
 export const CODEX_SETUP_RECEIPT_VERSION = 2;
+
+/**
+ * Codex (0.147+) gives MCP servers not marked `required` one shared 1 s window to start when it builds a turn's tool
+ * list, then leaves out every server still starting, for the whole of a one-shot `codex exec`. `gbrain serve` takes
+ * about 0.8 s to answer `initialize` and `tools/list` on a fast machine, so a slower one loses gbrain's tools for that
+ * session. `0` makes Codex wait for each server up to its own `startup_timeout_sec` (Codex 0.151+; 0.147 to 0.150
+ * ignore the key, except that `codex exec --strict-config` refuses it). It is a top-level key: setup writes it only
+ * when absent, never changes a value the user set, and `--remove` deletes only its own `0`.
+ */
+export const CODEX_STARTUP_GRACE_KEY = 'mcp_optional_startup_grace_ms';
 
 type Hashes = Partial<Record<CodexSetupEvent, string>>;
 interface TrustRecord { key: string; hash: string }
@@ -70,7 +80,15 @@ export interface CodexSetupReceipt {
   gbrain_home_env?: string;
   launcher: string;
   source_id: string | null;
+  /** GST-4069: the brain the table pins with GBRAIN_BRAIN_ID (absent: the session's directory picks it). */
+  brain_id?: string;
   surface: McpSurface;
+  /**
+   * I1: `explicit` when --surface (or GBRAIN_SURFACE) chose the surface or setup adopted an entry it did not write;
+   * `default` when it follows the Codex default (registrationProfile('codex')), which a re-run moves it to. Absent on a
+   * receipt written before setup recorded it: a re-run keeps that entry and prints the line that would move it.
+   */
+  surface_origin?: 'explicit' | 'default';
   /** The registration's `--advertise` (absent: tools/list shows the whole surface). */
   advertise?: McpSurface;
   config_path: string;
@@ -81,6 +99,8 @@ export interface CodexSetupReceipt {
   mcp_plugin?: string;
   hooks: { owned: Hashes; pending: Hashes; edited: Hashes };
   trust: { owned: TrustRecords; pending: TrustRecords; edited: TrustRecords };
+  /** `written`: setup set `mcp_optional_startup_grace_ms = 0` (CODEX_STARTUP_GRACE_KEY); `--remove` deletes it while it is still 0. */
+  startup_grace?: 'written';
   consent: SetupConsent & { recorded_at: string };
   brain_created_by_setup: boolean;
   native_harness_verified: false;
@@ -94,9 +114,13 @@ export interface CodexSetupPlan {
   brainHome: string;
   gbrainHomeEnv?: string;
   sourceId: string | null;
+  /** GST-4069: GBRAIN_BRAIN_ID in the table, so its sessions open this brain wherever they start; unset leaves it to the session's directory. */
+  brainId?: string;
   surface: McpSurface;
   /** `serve --advertise`; null lists the whole surface. */
   advertise: McpSurface | null;
+  /** I1: recorded in the receipt as surface_origin; unset keeps a pre-origin receipt as it was. */
+  surfaceOrigin?: 'explicit' | 'default';
   events: CodexSetupEvent[];
   /** GST-363: `serve --stdio-member`: this entry's sessions read as that member. Only a named --stdio-member or the entry setup already wrote sets it. */
   stdioMember?: string;
@@ -111,14 +135,16 @@ export interface CodexInspection {
   receiptPath: string;
   prior: CodexSetupReceipt | null;
   hostedReceipt: { mcp_url?: string } | null;
-  /** stdioMember: the --stdio-member of an entry setup owns (current or owned), which a rewrite carries forward. */
-  mcp: { state: 'absent' | 'current' | 'owned' | 'remote' | 'unowned'; url?: string; stdioMember?: string };
+  /** stdioMember: the --stdio-member of an entry setup owns (current or owned), which a rewrite carries forward. adoptable: a plain `gbrain serve` table of this install that another tool wrote (isPlainServeEntryOf in claude-code.ts). */
+  mcp: { state: 'absent' | 'current' | 'owned' | 'remote' | 'adoptable' | 'unowned'; url?: string; stdioMember?: string };
   /** Events already wired by gbrain's bootstrap Codex lane (token-owned). */
   otherLaneEvents: string[];
   /** Owned events whose group the user edited: preserved, never rewritten. */
   edited: Hashes;
   hooksCurrent: boolean;
   trustCurrent: boolean;
+  /** CODEX_STARTUP_GRACE_KEY: `ours` = setup's 0, `user` = a value setup did not write (kept as is), `absent` = unset. */
+  grace: { state: 'ours' | 'user' | 'absent'; value?: unknown };
 }
 
 export function codexSetupPaths(name: string): { configPath: string; hooksPath: string; receiptPath: string } {
@@ -140,6 +166,18 @@ export function readCodexSetupReceipt(receiptPath: string): { setup: CodexSetupR
 
 const writeReceipt = (path: string, receipt: CodexSetupReceipt) => atomicWriteTextFile(path, `${JSON.stringify(receipt, null, 2)}\n`, { forceMode: 0o600 });
 
+/** Another setup install in the same config dir (`--name`) records the grace key as setup's, so it stays setup's and stays put. */
+function graceOwnedElsewhere(receiptPath: string): boolean {
+  const dir = dirname(receiptPath);
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return false; } // silent-read-ok: no readable receipt dir means no sibling install can claim the key
+  return names.some((f) => {
+    if (!f.startsWith('.gbrain-connection-codex-') || !f.endsWith('.json') || join(dir, f) === receiptPath) return false;
+    try { const r = JSON.parse(readFileSync(join(dir, f), 'utf8')) as Partial<CodexSetupReceipt>; return r.startup_grace === 'written' && r.status !== 'removed'; }
+    catch { return false; } // silent-read-ok: an unreadable or malformed sibling receipt records no claim on the key
+  });
+}
+
 /**
  * Provider key and endpoint names Codex forwards from its own environment to
  * serve. Codex starts stdio servers with a scrubbed environment, so a key the
@@ -159,12 +197,14 @@ export const CODEX_FORWARDED_PROVIDER_ENV: readonly string[] = [
   'VOYAGE_API_KEY', 'ZHIPUAI_API_KEY',
 ];
 
-export function desiredCodexMcpEntry(plan: Pick<CodexSetupPlan, 'launcher' | 'brainHome' | 'surface' | 'advertise' | 'gbrainHomeEnv' | 'sourceId' | 'stdioMember'>): Record<string, CodexTomlValue> {
+export function desiredCodexMcpEntry(plan: Pick<CodexSetupPlan, 'launcher' | 'brainHome' | 'surface' | 'advertise' | 'gbrainHomeEnv' | 'sourceId' | 'brainId' | 'stdioMember'>, platform: NodeJS.Platform = process.platform, bash?: () => string | null): Record<string, CodexTomlValue> {
   const env: Record<string, string> = {};
   if (plan.gbrainHomeEnv) env.GBRAIN_HOME = plan.gbrainHomeEnv;
   if (plan.sourceId) env.GBRAIN_SOURCE = plan.sourceId;
+  if (plan.brainId) env.GBRAIN_BRAIN_ID = plan.brainId;
   // Codex starts stdio servers in the session's directory, so serve starts through the launcher too (#8426).
-  return { command: hookLauncherPath(plan.brainHome), args: stdioServeArgv(plan.launcher, plan.surface, plan.advertise, plan.stdioMember), ...(Object.keys(env).length ? { env } : {}),
+  const start = launcherStdioCommand(hookLauncherPath(plan.brainHome), platform, bash);
+  return { command: start.command, args: [...start.args, ...stdioServeArgv(plan.launcher, plan.surface, plan.advertise, plan.stdioMember)], ...(Object.keys(env).length ? { env } : {}),
     env_vars: [...CODEX_FORWARDED_PROVIDER_ENV] };
 }
 
@@ -196,17 +236,130 @@ function desiredTrust(hooksPath: string, groups: Partial<Record<CodexSetupEvent,
   });
 }
 
+/** Subtables beneath [mcp_servers.<name>] that setup preserves verbatim (user env overrides and Codex/GSkills tool policy). */
+const TOLERATED_CODEX_SUBTABLES = ['env', 'tools'] as const;
+/** Env keys written and updated by `gbrain setup codex` inside [mcp_servers.<name>] (or its .env subtable). */
+const MANAGED_CODEX_ENV_KEYS = new Set(['GBRAIN_HOME', 'GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID']);
+/** Env keys that select which brain or database gbrain opens; any conflict stays in the ownership fingerprint so setup never reports a misrouted server as current. */
+const ROUTING_CODEX_ENV_KEYS = new Set(['GBRAIN_HOME', 'GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID', 'GBRAIN_DATABASE_URL', 'DATABASE_URL', 'HOME', 'USERPROFILE']);
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isStringRecord = (v: unknown): v is Record<string, string> => isRecord(v) && Object.values(v).every((val) => typeof val === 'string');
+
+/**
+ * Strip valid, separately-declared `[mcp_servers.<name>.tools.*]` and non-routing keys of
+ * `[mcp_servers.<name>.env]` subtables so ownership fingerprinting compares only what setup owns,
+ * while preserving genuine conflicts on server keys or brain/database routing env pins.
+ */
+function coreCodexMcpEntry(entry: unknown, subtables: Record<string, unknown> | undefined): unknown {
+  if (!isRecord(entry) || !subtables) return entry;
+  const core: Record<string, unknown> = { ...entry };
+  if ('tools' in subtables && codexToolPolicy(entry.tools) !== null) delete core.tools;
+  if ('env' in subtables && isStringRecord(entry.env)) {
+    const routing: Record<string, string> = {};
+    for (const [k, v] of Object.entries(entry.env)) if (ROUTING_CODEX_ENV_KEYS.has(k)) routing[k] = v;
+    if (Object.keys(routing).length > 0) core.env = routing;
+    else delete core.env;
+  }
+  return core;
+}
+
+function managedEnvMatches(subtableEnv: unknown, desiredEnv: Record<string, string> | undefined): boolean {
+  if (!isStringRecord(subtableEnv)) return false;
+  for (const key of ROUTING_CODEX_ENV_KEYS) {
+    if (subtableEnv[key] !== desiredEnv?.[key]) return false;
+  }
+  return true;
+}
+
+/** True when config.toml has no `[mcp_servers.<name>]` server definition, only valid appendable tolerated subtables compatible with `desired`. */
+function isToleratedSubtablesOnly(
+  entry: unknown,
+  subtables: Record<string, unknown> | undefined,
+  desiredEnv: Record<string, string> | undefined,
+): boolean {
+  if (!isRecord(entry) || !subtables) return false;
+  const keys = Object.keys(entry);
+  if (keys.length === 0 || keys.some((k) => k !== 'tools' && k !== 'env')) return false;
+  if ('tools' in entry && codexToolPolicy(entry.tools) === null) return false;
+  if ('env' in entry) {
+    if (!isStringRecord(entry.env)) return false;
+    // Allow an existing .env subtable without a server table only if no routing key conflicts with this install.
+    for (const key of ROUTING_CODEX_ENV_KEYS) {
+      if (key in entry.env && entry.env[key] !== desiredEnv?.[key]) return false;
+    }
+  }
+  return true;
+}
+
+function envSubtableHasComments(configPath: string, name: string): boolean {
+  if (!existsSync(configPath)) return false;
+  const lines = readFileSync(configPath, 'utf8').replace(/\r\n/g, '\n').split('\n');
+  const start = lines.findIndex((l) => {
+    const trimmed = l.trim();
+    if (!trimmed.startsWith('[') || trimmed.startsWith('[[')) return false;
+    try {
+      const parsed = Bun.TOML.parse(trimmed) as Record<string, unknown>;
+      const servers = Object.keys(parsed).length === 1 && isRecord(parsed.mcp_servers) ? parsed.mcp_servers : null;
+      const srv = servers && Object.keys(servers).length === 1 && isRecord(servers[name]) ? servers[name] : null;
+      return srv !== null && Object.keys(srv).length === 1 && isRecord(srv.env) && Object.keys(srv.env).length === 0;
+    } catch { return false; }
+  });
+  if (start < 0) return false;
+  let end = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
+  if (end < 0) end = lines.length;
+  while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1]!)) end--;
+  return lines.slice(start + 1, end).some((l) => /^\s*#/.test(l));
+}
+
+/**
+ * Describe any subtables that would survive removing `[mcp_servers.<name>]` and leave Codex with a
+ * transport-less server entry (empty headers, tool policies, user env keys, or commented env subtables).
+ * Returns null when removing the server (and dropping any managed-only env subtable) leaves nothing behind.
+ */
+function orphanedSubtableDetail(name: string, configPath: string, subtables: Record<string, unknown> | undefined): string | null {
+  if (!subtables) return null;
+  const names: string[] = [];
+  const actions: string[] = [];
+  if ('tools' in subtables) {
+    names.push(`[mcp_servers.${name}.tools.*]`);
+    actions.push(`delete [mcp_servers.${name}.tools.*]`);
+  }
+  if ('env' in subtables && isRecord(subtables.env)) {
+    const keys = Object.keys(subtables.env);
+    const extraKeys = keys.filter((k) => !MANAGED_CODEX_ENV_KEYS.has(k));
+    const managedPins = keys.filter((k) => MANAGED_CODEX_ENV_KEYS.has(k));
+    if (extraKeys.length > 0 && managedPins.length > 0) {
+      names.push(`[mcp_servers.${name}.env]`);
+      actions.push(`remove the extra key(s) (${extraKeys.join(', ')}) from [mcp_servers.${name}.env] (keeping ${managedPins.join(', ')})`);
+    } else if (extraKeys.length > 0 || managedPins.length === 0 || envSubtableHasComments(configPath, name)) {
+      names.push(`[mcp_servers.${name}.env]`);
+      actions.push(managedPins.length > 0
+        ? `remove the comment lines inside [mcp_servers.${name}.env] (keeping ${managedPins.join(', ')})`
+        : `delete [mcp_servers.${name}.env]`);
+    }
+  }
+  if (names.length === 0) return null;
+  return `[mcp_servers.${name}] has subtable settings (${names.join(', ')}) outside setup's table; removing the server would leave them without a transport. In ${configPath}, ${actions.join(' and ')}, then re-run --remove.`;
+}
+
 /** Read-only: what setup would find and own. Throws on an unparseable config or hooks file. */
 export function inspectCodexSetup(plan: CodexSetupPlan): CodexInspection {
   const paths = codexSetupPaths(plan.name);
   const { setup: prior, hosted } = readCodexSetupReceipt(paths.receiptPath);
-  const entry = readCodexTomlTable(paths.configPath, ['mcp_servers', plan.name]);
-  const desired = ownedEntryFingerprint(desiredCodexMcpEntry(plan));
-  const entryFp = entry === undefined ? null : ownedEntryFingerprint(entry);
-  const mcp: CodexInspection['mcp'] = entry === undefined ? { state: 'absent' }
+  const inspected = inspectCodexTomlTable(paths.configPath, ['mcp_servers', plan.name]);
+  const entry = inspected.value;
+  const desiredEntry = desiredCodexMcpEntry(plan);
+  const desiredEnv = isStringRecord(desiredEntry.env) ? desiredEntry.env : undefined;
+  const desired = ownedEntryFingerprint(desiredEntry);
+  const core = coreCodexMcpEntry(entry, inspected.subtables);
+  const entryFp = core === undefined ? null : ownedEntryFingerprint(core);
+  const absentServer = entry === undefined || (!inspected.hasOwnHeader && isToleratedSubtablesOnly(entry, inspected.subtables, desiredEnv));
+  const mcp: CodexInspection['mcp'] = absentServer ? { state: 'absent' }
     : entryFp === desired ? withStdioMember({ state: 'current' }, entry)
       : typeof (entry as Record<string, unknown>)?.url === 'string' ? { state: 'remote', url: (entry as Record<string, string>).url }
-        : prior && [prior.entry_hash, prior.pending_entry_hash].includes(entryFp) ? withStdioMember({ state: 'owned' }, entry) : { state: 'unowned' };
+        : prior && [prior.entry_hash, prior.pending_entry_hash].includes(entryFp) ? withStdioMember({ state: 'owned' }, entry)
+          : inspected.hasOwnHeader && !prior?.entry_hash && isPlainServeEntryOf(core, { launcher: plan.launcher, gbrainHomeEnv: plan.gbrainHomeEnv }) ? { state: 'adoptable' } : { state: 'unowned' };
 
   const census = codexHookCensus(paths.hooksPath);
   const groups = desiredGroups(plan);
@@ -244,7 +397,10 @@ export function inspectCodexSetup(plan: CodexSetupPlan): CodexInspection {
     }
   }
   const otherLaneEvents = [...new Set(census.filter((g) => g.lane === 'bootstrap').map((g) => g.event))];
-  return { ...paths, prior, hostedReceipt: hosted, mcp, otherLaneEvents, edited, hooksCurrent, trustCurrent };
+  const graceValue = readCodexTomlTable(paths.configPath, [CODEX_STARTUP_GRACE_KEY]);
+  const grace: CodexInspection['grace'] = graceValue === undefined ? { state: 'absent' }
+    : graceValue === 0 && (prior?.startup_grace === 'written' || graceOwnedElsewhere(paths.receiptPath)) ? { state: 'ours', value: 0 } : { state: 'user', value: graceValue };
+  return { ...paths, prior, hostedReceipt: hosted, mcp, otherLaneEvents, edited, hooksCurrent, trustCurrent, grace };
 }
 
 export interface CodexApplyResult { steps: CodexSetupStep[]; receipt: CodexSetupReceipt; changed: boolean; preserved: CodexPreserved[]; notes: string[] }
@@ -295,7 +451,9 @@ export async function applyCodexSetup(
     const notes: string[] = [];
     const mcpDone = opts.pluginOwner !== null || found.mcp.state === 'current';
     const consentSame = prior?.consent !== undefined && consentValues(prior.consent) === consentValues(consent);
-    if (prior?.status === 'installed' && consentSame && mcpDone && found.hooksCurrent && found.trustCurrent && !opts.brainCreated) {
+    const originSame = prior?.surface_origin === plan.surfaceOrigin;
+    const brainSame = (prior?.brain_id ?? null) === (opts.pluginOwner ? null : plan.brainId ?? null);
+    if (prior?.status === 'installed' && consentSame && originSame && brainSame && mcpDone && found.hooksCurrent && found.trustCurrent && found.grace.state !== 'absent' && !opts.brainCreated) {
       steps.push({ step: 'receipt', action: 'keep', detail: `${paths.receiptPath} already records this install` });
       steps.push({ step: 'mcp', action: opts.pluginOwner ? 'skip' : 'keep', detail: opts.pluginOwner ? `the '${opts.pluginOwner}' plugin serves '${plan.name}'` : `[mcp_servers.${plan.name}] in ${paths.configPath} is current` });
       steps.push({ step: 'hooks', action: 'keep', detail: plan.events.length ? `${plan.events.join(', ')} in ${paths.hooksPath} are current` : 'no hooks wanted' });
@@ -307,13 +465,15 @@ export async function applyCodexSetup(
     const receipt: CodexSetupReceipt = {
       harness: 'codex', connection: 'local-stdio', setup_receipt_version: CODEX_SETUP_RECEIPT_VERSION, status: 'prepared',
       name: plan.name, gbrain_home: plan.brainHome, ...(plan.gbrainHomeEnv ? { gbrain_home_env: plan.gbrainHomeEnv } : {}),
-      launcher: plan.launcher, source_id: plan.sourceId, surface: plan.surface, ...(plan.advertise ? { advertise: plan.advertise } : {}),
+      launcher: plan.launcher, source_id: plan.sourceId, ...(plan.brainId && !opts.pluginOwner ? { brain_id: plan.brainId } : {}), surface: plan.surface, ...(plan.surfaceOrigin ? { surface_origin: plan.surfaceOrigin } : {}),
+      ...(plan.advertise ? { advertise: plan.advertise } : {}),
       config_path: paths.configPath, hooks_path: paths.hooksPath,
       entry_hash: prior?.entry_hash ?? null, pending_entry_hash: opts.pluginOwner ? null : desiredHash,
-      ...(prior?.mcp_adopted ? { mcp_adopted: true } : {}),
+      ...(prior?.mcp_adopted || found.mcp.state === 'adoptable' ? { mcp_adopted: true } : {}),
       ...(opts.pluginOwner ? { mcp_plugin: opts.pluginOwner } : {}),
       hooks: { owned: prior?.hooks.owned ?? {}, pending: want, edited: found.edited },
       trust: { owned: prior?.trust.owned ?? {}, pending: prior?.trust.pending ?? {}, edited: prior?.trust.edited ?? {} },
+      ...(found.grace.state === 'user' ? {} : { startup_grace: 'written' as const }),
       consent: { ...consent, recorded_at: now },
       brain_created_by_setup: (prior?.brain_created_by_setup ?? false) || opts.brainCreated,
       native_harness_verified: false,
@@ -332,15 +492,33 @@ export async function applyCodexSetup(
       if (!prior?.entry_hash && !prior?.pending_entry_hash) receipt.mcp_adopted = true;
       steps.push({ step: 'mcp', action: 'keep', detail: `[mcp_servers.${plan.name}] in ${paths.configPath} is current${receipt.mcp_adopted ? ' (adopted: it was already there, so --remove keeps it)' : ''}` });
     } else {
-      if (found.mcp.state === 'owned' && removeCodexTomlTable(paths.configPath, ['mcp_servers', plan.name]) === 'unlocatable') {
-        throw new Error(`[mcp_servers.${plan.name}] in ${paths.configPath} is setup's but was re-rendered in a shape setup cannot rewrite safely; remove that table by hand, then run setup again.`);
+      const adopt = found.mcp.state === 'adoptable', replace = found.mcp.state === 'owned' || adopt;
+      const comment = `gbrain setup (${plan.name}): owned by fingerprint; \`gbrain setup codex --remove\` deletes it while unchanged`;
+      const liveTable = inspectCodexTomlTable(paths.configPath, ['mcp_servers', plan.name]);
+      const hasEnvSubtable = Boolean(liveTable.subtables && 'env' in liveTable.subtables);
+      const desiredEnv = isStringRecord(desired.env) ? desired.env : undefined;
+      const writeValue: Record<string, CodexTomlValue> = hasEnvSubtable
+        ? Object.fromEntries(Object.entries(desired).filter(([k]) => k !== 'env'))
+        : desired;
+      const syncSubtable: SubtableSyncSpec | undefined = hasEnvSubtable && !managedEnvMatches(liveTable.subtables?.env, desiredEnv)
+        ? { key: 'env', managedKeys: MANAGED_CODEX_ENV_KEYS, values: desiredEnv ?? {} }
+        : undefined;
+      const tableOpts = { preserveSubtables: TOLERATED_CODEX_SUBTABLES, ...(syncSubtable ? { syncSubtable } : {}) };
+      if (replace && replaceCodexTomlTable(paths.configPath, ['mcp_servers', plan.name], writeValue, comment, tableOpts) === 'unlocatable') {
+        throw new Error(`[mcp_servers.${plan.name}] in ${paths.configPath} is ${adopt ? 'a plain gbrain serve table' : 'setup\'s'} but was rendered in a shape setup cannot rewrite safely; remove that table by hand, then run setup again.`);
       }
-      appendCodexTomlTable(paths.configPath, ['mcp_servers', plan.name], desired, `gbrain setup (${plan.name}): owned by fingerprint; \`gbrain setup codex --remove\` deletes it while unchanged`);
-      delete receipt.mcp_adopted;
-      steps.push({ step: 'mcp', action: 'write', detail: `[mcp_servers.${plan.name}] in ${paths.configPath}` });
+      if (!replace) appendCodexTomlTable(paths.configPath, ['mcp_servers', plan.name], writeValue, comment, tableOpts);
+      if (adopt) receipt.mcp_adopted = true; else if (found.mcp.state !== 'owned') delete receipt.mcp_adopted;
+      steps.push({ step: 'mcp', action: 'write', detail: `[mcp_servers.${plan.name}] in ${paths.configPath}${adopt ? ' (adopted: it was a plain gbrain serve table of this install, now started through the launcher; --remove keeps it)' : ''}` });
     }
     if (!opts.pluginOwner) receipt.entry_hash = desiredHash;
     receipt.pending_entry_hash = null;
+    if (found.grace.state === 'absent') {
+      prependCodexTomlTopLevelInt(paths.configPath, CODEX_STARTUP_GRACE_KEY, 0, `gbrain setup (${plan.name}): Codex waits for gbrain to start instead of leaving its tools out of a session; \`gbrain setup codex --remove\` deletes it while it is 0`);
+      steps.push({ step: 'mcp', action: 'write', detail: `${CODEX_STARTUP_GRACE_KEY} = 0 in ${paths.configPath}: Codex waits for '${plan.name}' to start (up to its startup_timeout_sec) instead of leaving its tools out of a session after 1 second` });
+    } else if (found.grace.state === 'user' && found.grace.value !== 0) {
+      steps.push({ step: 'mcp', action: 'preserve', detail: `${paths.configPath} sets ${CODEX_STARTUP_GRACE_KEY} = ${String(found.grace.value)}; kept, so a session where '${plan.name}' starts slower than that runs without its tools (0 makes Codex wait)` });
+    }
     save();
     if (opts.abortAfter === 'mcp') throw new SetupAbortInjected('mcp');
 
@@ -454,17 +632,29 @@ export async function removeCodexSetup(receipt: CodexSetupReceipt, receiptPath: 
       steps.push({ step: 'hooks', action: 'preserve', detail: `${event} in ${receipt.hooks_path} was edited after setup wrote it; kept` });
     }
 
-    const entry = readCodexTomlTable(receipt.config_path, ['mcp_servers', receipt.name]);
-    const entryFp = entry === undefined ? null : ownedEntryFingerprint(entry);
+    const inspected = inspectCodexTomlTable(receipt.config_path, ['mcp_servers', receipt.name]);
+    const entry = inspected.value;
+    const core = coreCodexMcpEntry(entry, inspected.subtables);
+    const entryFp = core === undefined ? null : ownedEntryFingerprint(core);
+    const serverAbsent = entry === undefined || (!inspected.hasOwnHeader && inspected.subtables !== undefined && isRecord(entry) && Object.keys(entry).every((k) => k === 'env' || k === 'tools'));
+    const orphanDetail = orphanedSubtableDetail(receipt.name, receipt.config_path, inspected.subtables);
     if (receipt.mcp_plugin) {
       steps.push({ step: 'mcp', action: 'skip', detail: `the '${receipt.mcp_plugin}' plugin serves '${receipt.name}'; setup wrote no table` });
-    } else if (entry === undefined) {
+    } else if (serverAbsent) {
       steps.push({ step: 'mcp', action: 'skip', detail: `no [mcp_servers.${receipt.name}] in ${receipt.config_path}` });
-    } else if (receipt.mcp_adopted && entryFp === receipt.entry_hash) {
+    } else if (receipt.mcp_adopted && [receipt.entry_hash, receipt.pending_entry_hash].includes(entryFp)) {
       preserved.push({ kind: 'mcp', reason: 'adopted' });
       steps.push({ step: 'mcp', action: 'preserve', detail: `[mcp_servers.${receipt.name}] existed before setup ran; kept` });
     } else if ([receipt.entry_hash, receipt.pending_entry_hash].includes(entryFp)) {
-      if (removeCodexTomlTable(receipt.config_path, ['mcp_servers', receipt.name], { dryRun: opts.dryRun }) === 'unlocatable') {
+      if (orphanDetail !== null) {
+        // Parity with src/core/harness/install.ts: Codex rejects a server table whose subtables lack command/url.
+        preserved.push({ kind: 'mcp', reason: 'conflict' });
+        steps.push({ step: 'mcp', action: 'preserve', detail: orphanDetail });
+      } else if (removeCodexTomlTable(receipt.config_path, ['mcp_servers', receipt.name], {
+        dryRun: opts.dryRun,
+        preserveSubtables: TOLERATED_CODEX_SUBTABLES,
+        syncSubtable: { key: 'env', managedKeys: MANAGED_CODEX_ENV_KEYS, values: {}, dropIfEmpty: true },
+      }) === 'unlocatable') {
         preserved.push({ kind: 'mcp', reason: 'unlocatable' });
         steps.push({ step: 'mcp', action: 'preserve', detail: `[mcp_servers.${receipt.name}] could not be located as one table; kept` });
       } else steps.push({ step: 'mcp', action: 'remove', detail: `[mcp_servers.${receipt.name}] from ${receipt.config_path}` });
@@ -473,12 +663,27 @@ export async function removeCodexSetup(receipt: CodexSetupReceipt, receiptPath: 
       steps.push({ step: 'mcp', action: 'preserve', detail: `[mcp_servers.${receipt.name}] in ${receipt.config_path} changed after setup wrote it; kept` });
     }
 
+    const mcpKeptOwned = preserved.some((p) => p.kind === 'mcp' && p.reason === 'conflict');
+    if (receipt.startup_grace === 'written' && !mcpKeptOwned) {
+      const grace = readCodexTomlTable(receipt.config_path, [CODEX_STARTUP_GRACE_KEY]);
+      if (grace === 0 && graceOwnedElsewhere(receiptPath)) {
+        steps.push({ step: 'mcp', action: 'keep', detail: `${CODEX_STARTUP_GRACE_KEY} in ${receipt.config_path}: another gbrain setup install in this config still uses it` });
+      } else if (grace === 0 && removeCodexTomlTopLevelInt(receipt.config_path, CODEX_STARTUP_GRACE_KEY, 0, { dryRun: opts.dryRun }) === 'removed') {
+        steps.push({ step: 'mcp', action: 'remove', detail: `${CODEX_STARTUP_GRACE_KEY} from ${receipt.config_path}` });
+      } else if (grace !== undefined) {
+        steps.push({ step: 'mcp', action: 'preserve', detail: `${CODEX_STARTUP_GRACE_KEY} in ${receipt.config_path} ${grace === 0 ? 'could not be located as one line' : 'changed after setup wrote it'}; kept` });
+      }
+    }
+
     let receiptRemoved = false;
     if (!opts.dryRun) {
-      if (preserved.some((p) => p.reason === 'edited')) {
-        writeReceipt(receiptPath, { ...receipt, status: 'removed', entry_hash: null, pending_entry_hash: null,
+      if (mcpKeptOwned || preserved.some((p) => p.reason === 'edited')) {
+        writeReceipt(receiptPath, { ...receipt, status: mcpKeptOwned ? 'installed' : 'removed',
+          entry_hash: mcpKeptOwned ? entryFp : null,
+          pending_entry_hash: null,
+          startup_grace: mcpKeptOwned ? receipt.startup_grace : undefined,
           hooks: { owned: {}, pending: {}, edited }, trust: { owned: {}, pending: {}, edited: trustEdited }, updated_at: new Date().toISOString() });
-        steps.push({ step: 'receipt', action: 'write', detail: `${receiptPath} (removed; remembers the edited entries so a later setup leaves them alone)` });
+        steps.push({ step: 'receipt', action: 'write', detail: `${receiptPath} (${mcpKeptOwned ? 'server still owned; remembers preserved entries so a later setup or --remove still sees them' : 'removed; remembers the edited entries so a later setup leaves them alone'})` });
       } else {
         if (existsSync(receiptPath)) unlinkSync(receiptPath);
         receiptRemoved = true;

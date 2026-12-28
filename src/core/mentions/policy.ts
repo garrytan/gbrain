@@ -37,6 +37,8 @@ export interface MentionPolicy {
   typeRemoves: string[];
   /** Names never linked (`mentions.ignore`), matched case-insensitively. */
   ignore: string[];
+  /** Single-word common words or default-ignored brands explicitly opted into plain-text auto-linking (`mentions.allow`). */
+  allow?: string[];
   /** Page slugs that get no gazetteer entry, by title or alias (`mentions.exclude_slugs`, #5829). */
   excludeSlugs: string[];
   /** Names never derived as an alias for any page (`mentions.alias_deny`). */
@@ -53,6 +55,14 @@ function isOff(value: string | null): boolean {
   return value != null && FALSE_VALUES.has(value.trim().toLowerCase());
 }
 
+/**
+ * Active (not archived) source ids. An archived source can be restored, so mention producers read no names from it, scan
+ * no page of it and leave every link that starts or ends in it as stored (#11441).
+ */
+export async function activeSourceIds(engine: Pick<BrainEngine, 'listAllSources'>): Promise<Set<string>> {
+  return new Set((await engine.listAllSources()).map(source => source.id));
+}
+
 /** A JSON array or a comma/newline-separated list of strings. */
 export function parseNameList(value: unknown): string[] {
   if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string').map(v => v.trim()).filter(Boolean);
@@ -64,7 +74,7 @@ export function parseNameList(value: unknown): string[] {
   return text.split(/[,\n]/).map(v => v.trim()).filter(Boolean);
 }
 
-const POLICY_KEYS = ['auto_link', 'mentions.auto_link', 'mentions.entity_types', 'mentions.ignore', 'mentions.exclude_slugs',
+const POLICY_KEYS = ['auto_link', 'mentions.auto_link', 'mentions.entity_types', 'mentions.ignore', 'mentions.allow', 'mentions.exclude_slugs',
   'mentions.alias_deny', 'mentions.multiword_aliases', 'mentions.sibling_merge'] as const;
 
 /**
@@ -84,7 +94,7 @@ async function readPolicyKeys(engine: Pick<BrainEngine, 'getConfig'> & Partial<P
 }
 
 export async function readMentionPolicy(engine: Pick<BrainEngine, 'getConfig'> & Partial<Pick<BrainEngine, 'getConfigValues'>>): Promise<MentionPolicy> {
-  const [global, own, types, ignore, excludeSlugs, aliasDeny, multiword, siblings] = await readPolicyKeys(engine);
+  const [global, own, types, ignore, allow, excludeSlugs, aliasDeny, multiword, siblings] = await readPolicyKeys(engine);
   const typeAdds: string[] = [];
   const typeRemoves: string[] = [];
   for (const entry of parseNameList(types)) {
@@ -93,7 +103,7 @@ export async function readMentionPolicy(engine: Pick<BrainEngine, 'getConfig'> &
   }
   const disabledBy = isOff(global) ? 'auto_link' : isOff(own) ? 'mentions.auto_link' : null;
   return { enabled: disabledBy === null, disabledBy, typeAdds: typeAdds.filter(Boolean), typeRemoves: typeRemoves.filter(Boolean), ignore: parseNameList(ignore),
-    excludeSlugs: parseNameList(excludeSlugs), aliasDeny: parseNameList(aliasDeny), multiwordAliases: !isOff(multiword), siblingMerge: !isOff(siblings) };
+    allow: parseNameList(allow), excludeSlugs: parseNameList(excludeSlugs), aliasDeny: parseNameList(aliasDeny), multiwordAliases: !isOff(multiword), siblingMerge: !isOff(siblings) };
 }
 
 /** Linkable entity types for one pack (null = no pack resolved), sorted. */

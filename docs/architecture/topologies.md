@@ -10,6 +10,20 @@ recipes. Pair this doc with `docs/architecture/brains-and-sources.md` (which
 covers the in-brain organization axes) — that doc is about WHICH database;
 this doc is about WHERE that database lives.
 
+> **Engine direction (GBrain v1 today vs. GBrain v2 target):** Today all three
+> topologies run on GBrain v1's supported SQL engines — PGLite locally by
+> default and PostgreSQL + `pgvector` for large, shared, or hosted setups
+> (zero live behavior change, `0` components authorized for deletion today).
+> **GBrain v2** targets **one native Rust engine everywhere** (`local`,
+> `server`, and `hosted` — one local executable and owner-controlled
+> directory for local users), retiring **both** PostgreSQL and PGLite once all
+> seven independent evidence bars pass (including **hosted replication and
+> high availability**, which remain open prerequisites before retiring
+> PostgreSQL on server/hosted topologies). During transition, PostgreSQL and
+> PGLite remain supported strictly for comparison, migration, and rollback
+> with explicit exit conditions; permanent three-engine parity is not the
+> destination. See [Rust Engine Roadmap](./rust-roadmap.md).
+
 ## Quick decision tree
 
 ```
@@ -103,16 +117,17 @@ instead of a local DB connection:
     "issuer_url": "https://brain-host.local:3001",
     "mcp_url":    "https://brain-host.local:3001/mcp",
     "oauth_client_id": "neuromancer-...",
-    "oauth_client_secret": "..."  // or set GBRAIN_REMOTE_CLIENT_SECRET
+    "oauth_client_secret": "..."  // omitted when supplied via GBRAIN_REMOTE_CLIENT_SECRET
   }
 }
 ```
 
 The CLI dispatch guard refuses every DB-bound command (`sync`, `embed`,
-`extract`, `migrate`, `serve`, `enrich`, `jobs`, `sources`, `pages`,
+`extract`, `migrate`, `serve --http`, `jobs`, `sources`, `pages`,
 `files`, `eval`, and the rest of the local-only surface — the full hint
-table is `THIN_CLIENT_REFUSE_HINTS` in `src/cli.ts`) on a thin-client
-install with a clear error pointing at the remote host. `gbrain doctor`
+table is `THIN_CLIENT_REFUSE_HINTS` in `src/cli/main.ts`) on a thin-client
+install with a clear error pointing at the remote host. Bare `gbrain serve`
+relays stdio MCP calls to that host. `gbrain doctor`
 runs a dedicated thin-client check set (OAuth discovery, token round-trip,
 MCP smoke). See [`thin-client.md`](./thin-client.md) for the routing seam.
 
@@ -139,26 +154,44 @@ gbrain auth register-client neuromancer-dept \
 
 The `register-client` command prints a `client_id` and `client_secret`.
 Note both. **Scope must include `admin`** for `run_doctor` (used by
-`gbrain remote doctor`) and generic background jobs. `submit_job` accepts
-only `sync`, `import`, `lint`, and `lint-fix` with the authenticated source's
-registered root, so the host refuses the `autopilot-cycle` job that
-`gbrain remote ping` submits; run maintenance on the brain host. See the
+`gbrain remote doctor`) and generic background jobs (`gbrain jobs submit|cancel|retry`,
+`gbrain remote ping --sync`). `gbrain remote ping` itself is a read-only
+connectivity check (`whoami`, falling back to authenticated `tools/list`) that
+works on read-only grants and repo-less brains; `submit_job` accepts only
+`sync`, `import`, `lint`, and `lint-fix` with the authenticated source's
+registered root. See the
 [authorization upgrade guide](../guides/authorization-upgrade.md#generic-remote-background-jobs).
 
 **Step 2 — On the thin client (neuromancer):**
 
+Create an owner-only `~/.gbrain/.env` (or `$GBRAIN_HOME/.gbrain/.env` when
+`GBRAIN_HOME` is set) with a plain `KEY=VALUE` line — no `export` prefix —
+so the OAuth secret never appears in command-line arguments or shell history:
+
+```text
+# ~/.gbrain/.env (chmod 600)
+GBRAIN_REMOTE_CLIENT_SECRET=<client_secret>
+```
+
 ```bash
+chmod 600 ~/.gbrain/.env
+
 gbrain init --mcp-only \
   --issuer-url https://brain-host.local:3001 \
   --mcp-url https://brain-host.local:3001/mcp \
-  --oauth-client-id <id> \
-  --oauth-client-secret <secret>
+  --oauth-client-id <client_id>
 ```
 
-Pre-flight smoke runs three probes (OAuth discovery, token round-trip,
-MCP initialize). If any fails, init exits with an actionable error. On
-success, `~/.gbrain/config.json` gets `remote_mcp` set and NO local DB
-is created.
+All four thin-client inputs also read environment variables from the process
+environment or `~/.gbrain/.env`: `GBRAIN_REMOTE_ISSUER_URL`,
+`GBRAIN_REMOTE_MCP_URL`, `GBRAIN_REMOTE_CLIENT_ID`, and
+`GBRAIN_REMOTE_CLIENT_SECRET`. Pre-flight smoke runs three probes (OAuth
+discovery, token round-trip, MCP initialize). If any fails, init exits with an
+actionable error. On success, `~/.gbrain/config.json` (mode `0600`) gets
+`remote_mcp` with `issuer_url`, `mcp_url`, and `oauth_client_id`, and NO
+local DB is created. `init --mcp-only` does not save an env-sourced secret to
+`config.json` and does not write `~/.gbrain/.env` (see
+[Storing the OAuth secret](#storing-the-oauth-secret)).
 
 **Step 3 — Configure your agent's MCP client.**
 
@@ -198,14 +231,53 @@ friction where an orchestrator keeps trying to create a local DB. Use
 
 ### Storing the OAuth secret
 
-Three storage paths in priority order:
+Resolution order at runtime (highest priority first):
 
-1. **`GBRAIN_REMOTE_CLIENT_SECRET` env var** (preferred for headless agents).
-   When set, overrides whatever's in the config file. The init flow doesn't
-   persist a config-file copy when the env var was the source.
-2. **`~/.gbrain/config.json` with 0600 perms** (default for interactive
-   setup; mirrors how Supabase keys are stored today).
-3. macOS Keychain integration is not supported (roadmap item).
+1. **Process environment (`GBRAIN_REMOTE_CLIENT_SECRET`)** — preferred for
+   headless agents, services, and harness `env` blocks; overrides both
+   `~/.gbrain/.env` and `config.json`.
+2. **`~/.gbrain/.env` (`$GBRAIN_HOME/.gbrain/.env` when `GBRAIN_HOME` is set)** —
+   operator-owned secrets file loaded automatically at CLI startup (including
+   by `gbrain init --mcp-only`, `gbrain doctor`, `gbrain serve`, and routed
+   commands) into any unset process variable. Use plain `KEY=VALUE` lines
+   (`GBRAIN_REMOTE_CLIENT_SECRET=<client_secret>`; `export KEY=...` is not
+   parsed), restrict permissions with `chmod 600 ~/.gbrain/.env`, and never
+   place it in a project working-directory `.env`. Overrides `config.json`
+   when set.
+3. **`~/.gbrain/config.json` (`remote_mcp.oauth_client_secret`, mode `0600`)** —
+   used when `GBRAIN_REMOTE_CLIENT_SECRET` is unset in both the process
+   environment and `~/.gbrain/.env`.
+4. macOS Keychain integration is not supported (roadmap item).
+
+**Avoid command-line arguments and know the persistence limits:**
+
+- Passing `--oauth-client-secret <secret>` puts the secret in process command
+  arguments (visible to other local users on shared hosts) and in interactive
+  shell history. Prefer `GBRAIN_REMOTE_CLIENT_SECRET` in the process
+  environment or `chmod 600 ~/.gbrain/.env`.
+- `gbrain init --mcp-only` **never creates or edits `~/.gbrain/.env`** and
+  **omits `oauth_client_secret` from `config.json`** whenever
+  `GBRAIN_REMOTE_CLIENT_SECRET` (from the process environment or
+  `~/.gbrain/.env`) equals the resolved secret — even if
+  `--oauth-client-secret` is also passed with that same value
+  (`oauth_secret_in_config: false` in `--json`).
+- Because an env-sourced secret is not persisted to `config.json`, supplying
+  `GBRAIN_REMOTE_CLIENT_SECRET` only in a one-shot shell command lets
+  `init --mcp-only` succeed, but later `gbrain` commands fail with
+  `No client_secret available` unless the variable stays in
+  `~/.gbrain/.env` or in each later process's environment.
+- At runtime only `GBRAIN_REMOTE_CLIENT_SECRET` overrides `config.json`;
+  `GBRAIN_REMOTE_ISSUER_URL`, `GBRAIN_REMOTE_MCP_URL`, and
+  `GBRAIN_REMOTE_CLIENT_ID` are read only by `init --mcp-only` and saved
+  into `config.json`.
+- `gbrain init --mcp-only` has no `--oauth-client-secret-file` or
+  `--oauth-client-secret-stdin` flag. For managed thin-CLI harness installs
+  (for example Grok Bot, OpenClaw, or Muse),
+  `gbrain connect <mcp-url> --harness <harness> --credentials-file <path> --install --root <dir>`
+  reads from a private handoff file into `0600` `config.json` (and refuses a
+  conflicting `GBRAIN_REMOTE_*` entry in `.gbrain/.env` so `.env` cannot
+  silently shadow the managed install); see
+  [Connect a hosted brain](../guides/hosted-harness-access.md).
 
 The access token the thin client mints is cached in
 `~/.gbrain/remote-tokens/` (one 0600 file per client, bearer and expiry only,
@@ -297,11 +369,12 @@ gbrain init --pglite \
 `voyage-code-3` is Voyage's code-specialized embedding model with
 head-to-head numbers above their general flagships on code retrieval
 ([voyageai.com/blog](https://voyageai.com/blog)). For already-initialized
-brains, switch with the one-command wipe-and-reinit (preserves every
-other config field):
+brains, migrate in place (keeps every page, fact and setting; the first
+command shows the cost):
 
 ```bash
-gbrain reinit-pglite --embedding-model voyage:voyage-code-3 --embedding-dimensions 1024
+gbrain migrate embeddings --to voyage:voyage-code-3 --dim 1024 --dry-run
+gbrain migrate embeddings --to voyage:voyage-code-3 --dim 1024 --yes --max-cost-usd <amount>
 gbrain reindex-code --yes
 ```
 
@@ -495,6 +568,12 @@ content receipt of every moved gbrain-owned content source (nested sources by re
 their own transaction and report them as `content_receipts`; a receipt an older release left
 behind is rebound by `gbrain repair content-receipt-root` ([repair guide](../guides/repair.md#content-receipt-root)).
 
+**Git durability follows the owner.** A cross-host accept records the previous owner's
+[`git_durability`](#git-durability) on the successor's binding: `disabled` as is, `enabled` only when
+the read-only push probe `git-durability --enable` runs passes on the accepted checkout; otherwise
+nothing is recorded and the accept result carries the `git_durability_not_enabled` warning, with the
+probe failure and the enable command, as `writer activate` does.
+
 <a id="transfer-manifest-scope"></a>**What the manifest covers.** In a Git checkout, the transfer, `sources
 set-path` (rebind), clone and reclone manifest covers the files Git tracks
 (`git ls-files --cached`), hashed from their bytes in the working tree; a
@@ -514,6 +593,16 @@ on the owner host instead of copying ignored files. Upgrading removes the
 per-file path and hash maps releases before v0.60.69 stored with prepared
 transfers and clone recovery records (migration v218); only digests and counts
 remain.
+
+If the successor is a different Git repository, keep each repository's
+[commit ledger](../guides/shared-checkout-git.md#commit-ledger) in its own
+Git common directory. The transfer manifest verifies tracked working-tree
+files, and two repositories can match that manifest while having different
+commit histories. Create any commits in the successor through
+`gbrain git commit-push` rather than copying the predecessor's ledger: a
+copied ledger gives `foreign_writers` the predecessor's covered-window start
+(`ledger_start`) when it checks the successor, so pre-existing local commits
+in the successor can read as foreign instead of uncovered.
 
 Live, young or foreign legacy locks block activation regardless of expiry. For
 exact dead same-host holders only, preview with
@@ -544,10 +633,14 @@ gbrain sources writer transfer accept default --brain host --self-transfer \
 directory deleted and recreated at its recorded path (a restore from backup, a
 container rebuilt without its volume, a Migration Assistant copy) keeps its
 path but not its inode and birth time, so every verb refused
-`recovery_required`, self-transfer included. Two deliberate exits exist, and
-neither relaxes anything else:
+`recovery_required`, self-transfer included. The recovery depends on which
+ownership records remain:
 
-- *Same path, new directory:* add `--confirm-relocated-root` to both
+- *Removed source, fresh clone at the same path:* the worktree can still be
+  reserved even though it has no source to transfer. Use a non-overlapping
+  path or review a brain-wide switch to classic mode. See
+  [unbound recreated root](../guides/write-refusals.md#unbound-recreated-root).
+- *Bound source, same path, new directory:* add `--confirm-relocated-root` to both
   self-transfer phases. It waives only the inode and birth-time comparison, and
   only when the token, brain id, worktree id, root and coordination path of the
   stamp and the **outside-root reservation** all agree; a copied in-root stamp
@@ -558,6 +651,19 @@ neither relaxes anything else:
   between prepare and accept refuses with detail `stale_record`, so prepare
   again from a fresh status. The flag without `--self-transfer` is a usage
   error.
+- <a id="lost-reservation"></a>*Same path and directory, reservation gone (#10260):* when
+  the reservation beside the root was deleted (a file-sync client or a cleanup
+  of the parent folder) and the stamp still names this owner, the recorded root
+  and the directory's exact device, inode and birth time, every verb refuses
+  `recovery_required` with detail `ownership_reservation_missing` and a `fix`.
+  Run the self-transfer **without** `--confirm-relocated-root`: prepare checks
+  the stamp against this brain and the worktree this host owns under the
+  worktree lock, accept re-creates the reservation with the stamp's token
+  (exclusive create, so a racing claimant wins and accept refuses). An active
+  source sync imported from Git whose repository (found from its folder, as sync
+  finds it) no longer holds its last imported commit refuses
+  `checkout_git_missing`, at prepare and again at accept, until the repository
+  is restored.
 - *Recorded path now a symlink to the moved checkout:* run
   `gbrain sources set-path <source> <recorded-or-real-path>` on the owner host.
   When the recorded path resolves to the target and the reservation under the
@@ -611,6 +717,10 @@ home (see [where the coordination lock lives](#coordination-lock)): set
 `GBRAIN_COORDINATION_HOME` to a mounted directory outside the checkout so the lock
 survives recreation, because the default `~/.gbrain/persistence` usually sits on the
 container's ephemeral filesystem.
+A prebuilt brain copied into each container (its checkout and the reservation beside
+it) is a new directory at its recorded path, usually on a new filesystem device: its
+first write refuses with `physical_root_directory_changed`, and the relocated-root
+self-transfer that refusal names re-stamps it once per container.
 
 <a id="coordination-lock"></a>**Where the coordination lock lives.** Every
 canonical checkout has one native lock file that all of its writers share, and
@@ -730,9 +840,29 @@ is classic. Reactivation is the normal claim and activate runbook above.
 **Say to your agent:** *"Switch this brain back to classic mode, but show me the
 dry run first."*
 
-<a id="pre-activation-claims"></a>**A source claimed before activation.** Claiming a source fences classic
-`gbrain sync` of it even while managed persistence was never activated, so sync
-refuses `writer_coordinator_required` (#6122). On such a brain, the dry run
+<a id="pre-activation-claims"></a>**A source claimed before activation.** On PGLite the first save into a
+folder claims it by itself. That claim does not stop `gbrain sync`: on a brain
+whose managed persistence was never activated, sync runs in classic mode while
+it holds the folder's writer lock, so a save waits for a running sync and a
+sync waits for a running save (#13375). There is nothing to run or switch on.
+A sync that finds the folder still busy after 10 seconds stops without
+importing anything; run it again. The very first save into a folder waits the
+same 10 seconds for a running sync, then refuses `writer_lock_unavailable`
+without saving; send it again. If a crash cut a save in half and its file was
+changed afterwards, sync stops with `recovery_required` until you chose a
+version with `gbrain repair stuck-recovery`.
+
+A claim someone made with `gbrain sources writer claim` is different: it fences
+classic `gbrain sync` of the source until activation, so sync refuses
+`writer_coordinator_required` (#6122). So does any claim on Postgres, a folder
+owned by another host, a different folder now standing at the claimed path, and
+a claim made by an older gbrain when nothing shows that a save made it, which
+includes a second source inside a folder that was already claimed. `gbrain doctor`
+names each such folder and its reason as `claimed_folder_sync`. An older gbrain
+kept no trace of a `writer claim` on a folder a save had already claimed, so
+sync runs there after the upgrade; claim it again to keep sync out. Pages that
+sync deletes under any claim made before the upgrade stay restorable: the
+automatic purge keeps them until someone runs `gbrain pages purge-deleted`. On such a brain, the dry run
 reports the claims as `pre_activation_claims` (with `source_bindings` counting
 them) and, when nothing blocks, an `apply_command`; running it releases every
 claim: the claimed worktrees are retired, source and host bindings are removed
@@ -740,7 +870,8 @@ and a committed `writer_deactivate` receipt (`outcome.pre_activation: true`) is
 recorded. The brain stays classic and its mode epoch does not change; the next
 `gbrain sync` runs in classic mode, and the source can be claimed again later.
 The CLI writer registration that receipt needs is created if the brain has none
-yet, as activation would. The other choice is to finish the claim and activate
+yet, as activation would. Work a save left queued (its Git commit, its
+embedding) is finished first, for up to 30 seconds. The other choice is to finish the claim and activate
 runbook above.
 
 1. Quiesce every writer on every host, as for activation: stop `gbrain serve`,
@@ -856,6 +987,15 @@ the host that owns the binding can change it (`writer_registration_required`
 elsewhere), and never during a pending recovery or transfer
 (`recovery_required`). The setting is not a backup: the owner still never pulls
 or rebases the checkout.
+
+No `gbrain serve` has to run for this. A command that writes pages commits and
+pushes the Git effects still queued on its host before it exits, for at most 10
+seconds, unless a running `serve`, `jobs` or `autopilot` does it. It names what
+is left on stderr, and the next command tries again. Embeddings and other work
+that calls a provider stay in the queue. `gbrain hook` commands don't wait for
+Git. `--disable`, and `sources mirror-readonly`, also stop commits and pushes that
+are already queued, and return once a push that had begun has ended, or say that
+it is still running (#13794).
 
 <a id="files-that-are-not-pages"></a>**Files that are not pages.** The owner's
 Git effect commits only the page paths it wrote (a `commit-tree` of them) and then
@@ -996,6 +1136,10 @@ with live-owner dream delegation.
 Status: planned (GBRA-248). None of this runs yet, and nothing reads the
 setting below. Today one process serves one brain; to serve several, run one
 process per brain ([running gbrain on servers today](../guides/servers-today.md)).
+This section describes the transitional v1 TypeScript/SQL embedded-host seam;
+GBrain v2's long-term target is one native Rust engine across `local`,
+`server`, and `hosted` once hosted replication/HA and all independent
+retirement evidence bars are satisfied ([Rust Engine Roadmap](./rust-roadmap.md)).
 
 The embedded core lets a host such as a hosted service run many customers'
 brains in one server process. Each brain is opened from a settings object, and
@@ -1085,6 +1229,7 @@ content-directory and no-root shapes.
 
 ## See also
 
+- [`docs/architecture/rust-roadmap.md`](./rust-roadmap.md) — GBrain v2 single native Rust engine north star, transitional exit conditions, and reconciled retirement inventory
 - `docs/guides/bootstrap.md` — `gbrain bootstrap`, the paved-road paste-in
   install for Topology 1 with a desktop coding agent (interview, hooks,
   MCP registration, verify).

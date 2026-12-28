@@ -134,6 +134,30 @@ describe('concurrent connector publish and direct write', () => {
   }, 120_000);
 });
 
+describe('a write that commits after its caller stopped waiting (run 51935371531)', () => {
+  // `remember` was still pending when its caller gave up and committed before the step's check, which took the new
+  // revision for a lost write.
+  test('may move its page before the step is checked; a move no write names is still a lost write', async () => {
+    await robotBrain(async ({ world }) => {
+      const schedule = crossBoundarySequences(ROBOT_TOPOLOGY).find(s => s.label === 'overlapping_slugs_two_sources')!;
+      const put = schedule.ops[0]!; const remember = schedule.ops.find(d => d.kind === 'remember')!;
+      const model = new ReferenceModel(world);
+      world.descriptors = new Map(schedule.ops.map(d => [d.id, d]));
+      await runSteps(world, model, { ...schedule, ops: [put], groups: [] });
+      const seen = await executeOp(world, remember);
+      expect(seen.status).toBe('committed');
+      const unnamed = ReferenceModel.fromJSON(world, JSON.parse(JSON.stringify(model)));
+      model.beginStep(false);
+      await model.observe(remember, { ...seen, status: 'pending', values: {} });
+      await model.checkGlobal('after the late remember');
+      expect(model.violations).toEqual([]);
+      unnamed.beginStep(false);
+      await unnamed.checkGlobal('after a write nobody named');
+      expect(unnamed.violations.map(v => v.class)).toEqual(['lost_write']);
+    });
+  }, 120_000);
+});
+
 describe('a sync op whose user commit did not land (run 41092788952)', () => {
   // The robot ignored git's exit status: a user commit that never landed still ran the sync and was folded as a
   // committed write of the user's marker, so the group check called the page lost. Another Git process holding the
@@ -344,7 +368,7 @@ describe('lock order', () => {
   }, 120_000);
 });
 
-// TODOS.md "A held sync lock reaches agents as internal_error": fails until the agent rows map the lock errors.
+// TODOS.md "A held sync lock reaches agents as internal_error" (open bugs pinned by a skipped test): fails until the agent rows map the lock errors.
 test.skip('a held sync lock reaches agents as the retryable sync_in_progress code', () => {
   const envelope = toAgentError(new LockUnavailableError('gbrain-sync:robot-gh'), { transport: 'http', op: 'sync_brain', mutating: true,
     idempotent: true, outcome: 'unknown', render: dispatchRenderContext({ transport: 'http', remote: true } as DispatchOpts) });

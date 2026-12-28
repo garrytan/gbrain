@@ -26,10 +26,14 @@ check() {
   fi
 }
 
-check "llms.txt + llms-full.txt are fresh" "bun run build:llms" bun test --timeout 60000 test/build-llms.test.ts
+check "llms.txt + llms-full.txt keep their contracts" "bun run build:llms" bun test --timeout 60000 test/build-llms.test.ts
+check "llms.txt + llms-full.txt are fresh" "bun run build:llms" bun scripts/build-llms.ts --check
 check "KEY_FILES and TESTING.md byte caps / current-state voice" "follow the check's message, then rerun bun run check:doc-history" bun run check:doc-history
-check "documented scripts/ and test/ paths exist" "fix or delete the reference the test names" bun run check:docs-repo-paths
+check "README.md does not grow without explicit opt-in" "follow the check's message, then rerun bun run check:readme-append" bun run check:readme-append
+check "documented scripts/ and test/ paths exist" "fix or delete the reference the check names" bun run check:docs-repo-paths
 check "skill references resolve" "follow the check's message, then rerun bun run check:skill-refs" bun run check:skill-refs
+check "CLI reference is fresh" "bun run build:cli-reference" bun run check:cli-reference
+check "MCP tool reference is fresh" "bun run build:tool-reference" bun run check:tool-reference
 check "privacy guard" "replace real names with placeholders (alice-example, acme-example), then rerun bun run check:privacy" bun run check:privacy
 check "fixture privacy guard" "replace real names with placeholders, then rerun bun run check:fixture-privacy" bun run check:fixture-privacy
 

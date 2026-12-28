@@ -13,6 +13,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { beliefStreamSlugs, beliefTransaction } from '../belief/writers.ts';
 import {
   applyProposalAction, type PairProposal, type PairProposalStore, type ProposalActionResult,
@@ -21,7 +23,6 @@ import { currentWriteTrust, withCoordinatedWrite, withTrustPromotion, withWriteA
 import { normalizeDimension, NOT_CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { verbError, type OperationError } from '../ops/contract.ts';
 import type { Principal } from '../persistence/model.ts';
-import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import {
   decisionResult, getTrustProposal, insertTrustProposal, pendingTrustProposalsFor, registerTrustProposalHandler, SHARE_HELD_GUARD, transitionTrustProposal, trustProposalRef,
   type TrustDecision, type TrustDecisionContext, type TrustProposalAction, type TrustProposalRow,
@@ -29,7 +30,9 @@ import {
 import { tierRaiseFix } from './confirm.ts';
 import { queueTierProjection } from './page-write.ts';
 import { propagateTierLowering } from './propagation.ts';
-import { compareTrust, effectiveWriteTrust, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from './tier.ts';
+import { compareTrust, effectiveWriteTrust, storedTrustTier, type TrustTier, type WriteTrust } from './tier.ts';
+import { remoteEntityFloorSql } from '../access/member-facts.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 
 /** I3: a write at `writer` may supersede, expire or forget a row at `target` only when it is at least as trusted. */
@@ -56,11 +59,7 @@ export async function lexicalContestCandidate(engine: BrainEngine, sourceId: str
   input: { fact: string; kind: string; visibility: string; entity_slug: string | null; page_slug?: string }, writer: TrustTier): Promise<{ id: number; trust_tier: TrustTier } | null> {
   if (!input.entity_slug) return null;
   // GST-359 C2: a member's fact contests only facts on its own member page; no other write contests one there.
-  const rows = await engine.executeRaw<{ id: number; fact: string; trust_tier: string }>(
-    `SELECT id, fact, trust_tier FROM facts WHERE source_id = $1 AND entity_slug = $2 AND kind = $3 AND visibility = $4
-       AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND ${trustRankSql('trust_tier')} > ${trustRankSql('$5::text')}
-       AND ${input.page_slug ? 'source_markdown_slug = $6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
-     ORDER BY id DESC LIMIT 200`, [sourceId, input.entity_slug, input.kind, input.visibility, writer, input.page_slug ?? null]);
+  const rows = await engine.listLexicalContestCandidates({ sourceId, entitySlug: input.entity_slug, kind: input.kind, visibility: input.visibility, pageSlug: input.page_slug, writer });
   const mine = slotTokens(input.fact);
   let best: { id: number; trust_tier: TrustTier; score: number } | null = null;
   for (const row of rows) {
@@ -81,13 +80,8 @@ export async function lexicalContestCandidate(engine: BrainEngine, sourceId: str
  */
 export async function restatedPrivateCopy(engine: BrainEngine, sourceId: string, claim: string, entity: string | null, writer: TrustTier):
   Promise<{ id: number; visibility: string; trust_tier: TrustTier } | null> {
-  const [row] = await engine.executeRaw<{ id: number; visibility: string; trust_tier: string }>(
-    `SELECT f.id, f.visibility, f.trust_tier FROM facts f WHERE f.source_id = $1 AND f.fact = $2 AND f.visibility <> 'world'
-       AND f.entity_slug IS NOT DISTINCT FROM $4::text AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${trustRankSql('f.trust_tier')} > ${trustRankSql('$3::text')}
-       AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.fact = $2 AND w.visibility = 'world' AND w.expired_at IS NULL
-         AND w.entity_slug IS NOT DISTINCT FROM $4::text
-         AND (w.valid_until IS NULL OR w.valid_until > now()))
-     ORDER BY f.id LIMIT 1`, [sourceId, claim, writer, entity]);
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const [row] = await withEngineScope(engine, () => engine.listRestatedPrivateCopies({ sourceId, claim, entity, writer }));
   return row ? { id: Number(row.id), visibility: row.visibility, trust_tier: storedTrustTier(row.trust_tier) } : null;
 }
 
@@ -127,7 +121,7 @@ export async function recordContestedTake(tx: BrainEngine, input: { sourceId: st
  * `forget_requires_owner` carrying its ref. The frozen `forget.expired`
  * meaning is untouched: nothing was expired. A retry reuses the same proposal.
  */
-export async function forgetRequiresOwner(engine: BrainEngine, input: { sourceId: string; factId: number; factTier: TrustTier; writerTier: TrustTier; principal: Principal; reason: string | null }): Promise<OperationError> {
+export async function forgetRequiresOwner(engine: BrainEngine, input: { sourceId: string; factId: number; factTier: TrustTier; writerTier: TrustTier; principal: Principal; reason: string | null; copy?: boolean }): Promise<OperationError> {
   // W1 #6783 §6.2: the refusal's own transaction records trust.contested on the fact, so a refused request still leaves a record.
   const trust = effectiveWriteTrust({ channel: input.writerTier, origin: { channel: 'mcp:forget' } });
   const { id } = await beliefTransaction(engine, { sourceId: input.sourceId, slugs: await beliefStreamSlugs(engine, 'facts', [input.factId]),
@@ -138,7 +132,7 @@ export async function forgetRequiresOwner(engine: BrainEngine, input: { sourceId
   const ref = trustProposalRef(id);
   // Frozen MEMORY_VERBS v1 pair: `error` stays scope_denied, `code` is the canonical forget_requires_owner.
   const error = verbError('scope_denied',
-    `forget_requires_owner: fact #${input.factId} is ${input.factTier}; an agent cannot forget it. Proposal ${ref} asks the owner.`,
+    `forget_requires_owner: ${input.copy ? `the same claim as fact #${input.factId} is also saved as ${input.factTier}` : `fact #${input.factId} is ${input.factTier}`}; an agent cannot forget it. Proposal ${ref} asks the owner.`,
     `Do not retry. Tell the user fact #${input.factId} needs their decision: they can forget it with gbrain trust confirm ${ref} on the brain host.`,
     JSON.stringify({ proposal_ref: ref, fact_id: String(input.factId) }));
   error.canonical = 'forget_requires_owner';
@@ -150,7 +144,9 @@ export async function forgetRequiresOwner(engine: BrainEngine, input: { sourceId
 
 /** Pre-admission check for a remote forget: a guarded target becomes a `forget` proposal and the verb error. */
 export async function guardRemoteForget(engine: BrainEngine, input: { sourceId: string; factId: number; principal: Principal; reason: string | null; excludePrivate?: boolean }): Promise<void> {
-  const [fact] = await engine.executeRaw<{ trust_tier: string }>(`SELECT trust_tier FROM facts WHERE id = $1 AND source_id = $2 AND visibility = 'world'${input.excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}`, [input.factId, input.sourceId]);
+  if (input.excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const run = () => engine.executeRaw<{ trust_tier: string }>(`SELECT trust_tier FROM facts WHERE id = $1 AND source_id = $2 AND visibility = 'world' AND ${projectionEligibleSql('facts', 'facts', undefined, { allowSoftDeleted: true })}${input.excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${remoteEntityFloorSql('facts', true)}` : ''}`, [input.factId, input.sourceId]);
+  const [fact] = input.excludePrivate ? await withEngineScope(engine, run) : await run();
   if (!fact || !supersessionGuarded('agent_written', fact.trust_tier)) return;
   throw await forgetRequiresOwner(engine, { ...input, factTier: storedTrustTier(fact.trust_tier), writerTier: 'agent_written' });
 }
@@ -197,7 +193,9 @@ const fromPair = (status: string) => (status === 'stale' ? 'superseded' : status
 function pairOf(row: TrustProposalRow): PairProposal | null {
   if ((row.action !== 'supersede_fact') || row.related_id === null) return null;
   const supersede = row.after_state.supersede as { before?: unknown; after?: unknown } | undefined;
+  const filed = (row.before_state.visibility as { from?: unknown } | undefined)?.from;
   return {
+    ...(typeof filed === 'string' ? { filed_visibility: filed } : {}),
     id: row.id, source_id: row.source_id, old_fact_id: row.target_id, new_fact_id: row.related_id, status: toPair(row.status) as PairProposal['status'],
     before_state: supersede?.before ? JSON.stringify(supersede.before) : null, after_state: supersede?.after ? JSON.stringify(supersede.after) : null,
   };

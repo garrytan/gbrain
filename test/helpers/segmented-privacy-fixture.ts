@@ -132,7 +132,7 @@ export async function overlaidStoredBody(engine: BrainEngine, slug: string, page
   const stored = await materializeSegmentedBody(engine, pageId, 'default');
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: 'default' });
   const query = <T>(sql: string, params?: unknown[]) => engine.executeRaw<T>(sql, params);
-  return overlayCanonicalBodies(query, stored.compiled_truth, stored.timeline, snapshot?.withdrawals ?? [], { sourceId: 'default', marker: snapshot?.globalPurges });
+  return overlayCanonicalBodies(query, stored.compiled_truth, stored.timeline, snapshot?.withdrawals ?? [], { sourceId: 'default', marker: snapshot?.globalPurges, withdrawalMarker: snapshot?.globalWithdrawals });
 }
 
 /** The read projection whole-body sanitization gives the same stored body (page-window/document.ts). */

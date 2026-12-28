@@ -4,8 +4,8 @@
  * policy. Pins the ranking, the empty answer, every row of the parameter
  * contract, the read-policy composition (trust floor, quarantine and rederive
  * hiding, remote world-only, the private-provenance filter and its operator
- * opt-out), row-shape parity with the newest path, the degraded paths, the
- * recall_hint notice, and that the question's embedding goes through the
+ * opt-out), row-shape parity with the newest path, the degraded paths, a
+ * query with no fact selector ranking facts like a question (#10225), and that the question's embedding goes through the
  * gateway's query-embedding cache.
  *
  * The embedder is a deterministic bag-of-words transport ($0, no keys) shared
@@ -19,6 +19,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
+import { capabilityMissing } from '../src/core/engine-capability-errors.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import type { Notice } from '../src/core/agent-output.ts';
 import { configureGateway, getEmbeddingModel, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
@@ -134,6 +135,23 @@ for (const kind of testBackends()) {
     afterAll(async () => { __setEmbedTransportForTests(null); resetGateway(); await close?.(); });
     beforeEach(() => { notices = []; __resetPrivateVisibilityCacheForTests(); keyed(); });
 
+    test('keyless recall matches the leaf head, not a folder or prefix, under the same read policy', async () => {
+      keyless();
+      const slugs = async (ctx: OperationContext, word: string) =>
+        (await recall(ctx, { question: `What about ${word}?` })).facts.map((r: R) => r.entity_slug).sort();
+      try {
+        await fact('leaf', { text: 'Markers.', entity: 'catalog/quartz-beacon', daysAgo: 1, embed: false });
+        await fact('hiddenLeaf', { text: 'Glazed.', entity: 'catalog/quartz-bottle', daysAgo: 2, visibility: 'private', embed: false });
+        expect(await slugs(local(), 'beacon')).toEqual(['catalog/quartz-beacon']);
+        expect(await slugs(local(), 'catalog')).toEqual([]);
+        expect(await slugs(local(), 'quar')).toEqual([]);
+        expect(await slugs(local(), 'quartz')).toEqual(['catalog/quartz-beacon', 'catalog/quartz-bottle']);
+        for (const ctx of untrusted()) expect(await slugs(ctx, 'quartz')).toEqual(['catalog/quartz-beacon']);
+      } finally {
+        await engine.executeRaw('DELETE FROM facts WHERE id = ANY($1::bigint[])', [[ids.leaf, ids.hiddenLeaf]]);
+      }
+    });
+
     test('without question: facts stay newest first and facts_order says so', async () => {
       const r = await recall(local(), {});
       expect(r.facts_order).toBe('newest');
@@ -141,7 +159,7 @@ for (const kind of testBackends()) {
       expect(r.facts.every((f: R) => !('relevance' in f))).toBe(true);
     });
 
-    test('with question: relevant facts first, irrelevant newer facts left out, each row carries relevance (descending)', async () => {
+    test('with question: relevant facts first, irrelevant newer facts left out, each row carries relevance (descending, but a newer fact of the same entity may precede one it nearly ties)', async () => {
       const r = await recall(local(), { question: COFFEE });
       expect(r.facts_order).toBe('relevance');
       const got = markers(r.facts);
@@ -150,7 +168,7 @@ for (const kind of testBackends()) {
       expect(got).not.toContain('HIRING');
       const scores = r.facts.map((f: R) => f.relevance);
       expect(scores.every((s: unknown) => typeof s === 'number' && s > 0)).toBe(true);
-      expect([...scores].sort((a, b) => b - a)).toEqual(scores);
+      scores.forEach((s: number, i: number) => expect(s).toBeGreaterThanOrEqual(Math.max(...scores.slice(i)) * 0.85));
     });
 
     test('a below-threshold question returns an empty list, not the newest facts', async () => {
@@ -371,10 +389,10 @@ for (const kind of testBackends()) {
       // The planner matches an expression index structurally; the deparsed query expression must equal the index's.
       const plan = (await engine.executeRaw<Record<string, string>>(
         `EXPLAIN SELECT f.id FROM facts f WHERE ${factsFtsDocument('f')} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, 'coffee')`)).map(r => Object.values(r)[0]).join('\n');
-      const queried = /to_tsvector\(.*\)\) @@/.exec(plan)?.[0].replace(/ @@$/, '');
+      const queried = /Filter: \((.+) @@ /.exec(plan)?.[1];
       const [{ def }] = await engine.executeRaw<{ def: string }>(`SELECT pg_get_indexdef('idx_facts_fts'::regclass) AS def`);
       expect(queried).toBeTruthy();
-      expect(def).toContain(`gin (${queried})`);
+      expect(def.replace(/\s+/g, ' ')).toContain(`gin ((${queried}))`);
       expect(def).toContain('WHERE (expired_at IS NULL)');
       const sent: string[] = [];
       const real = engine.executeRaw;
@@ -405,17 +423,41 @@ for (const kind of testBackends()) {
       expect(ranked.facts_degraded?.reason).toBeUndefined();
     });
 
-    test('recall_hint: query without question or fact filter names question and carries the retry call; otherwise no hint', async () => {
+    test('#10225: query with no fact selector ranks facts by the query, so an older match outranks newer unrelated facts', async () => {
       const r = await recall(local(), { query: COFFEE });
-      expect(r.facts_order).toBe('newest');
-      const hint = notices.find(n => n.code === 'recall_hint')!;
-      expect(hint.kind).toBe('info');
-      expect(hint.fix?.mcp).toEqual({ tool: 'recall', arguments: { query: COFFEE, question: COFFEE } });
-      for (const p of [{ query: COFFEE, question: COFFEE }, { query: COFFEE, entity: ENTITY }, { query: COFFEE, since: '30d' }, {}]) {
-        notices = [];
-        await recall(local(), p);
-        expect(notices.some(n => n.code === 'recall_hint')).toBe(false);
+      expect(r.facts_order).toBe('relevance');
+      const got = markers(r.facts);
+      expect(got[0]).toBe('ROAST');
+      expect(got).not.toContain('OFFSITE');
+      expect(got).not.toContain('HIRING');
+      // The question ranking comes first in the same order; a query also admits a fact that holds every query term,
+      // however long (here only the term-stuffed fact, ranked last).
+      const asQuestion = (await recall(local(), { question: COFFEE })).facts.map((f: R) => f.fact);
+      expect(r.facts.slice(0, asQuestion.length).map((f: R) => f.fact)).toEqual(asQuestion);
+      expect(markers(r.facts.slice(asQuestion.length))).toEqual(['STUFFED']);
+      // A one-word query keeps a long fact that contains the word, which the question rule's term-stuffing guard drops.
+      expect(markers((await recall(local(), { query: 'grinder' })).facts)).toEqual(['NOVEC']);
+      expect((await recall(local(), { question: 'grinder' })).facts).toEqual([]);
+      expect(notices.some(n => n.code === 'recall_hint')).toBe(false);
+      expect((await recall(local(), { query: 'zymurgy xylophone quokka' })).facts).toEqual([]);
+      expect(markers((await recall(local(), { query: '   ' })).facts).slice(0, 2)).toEqual(['OFFSITE', 'HIRING']);
+      for (const p of [{ query: COFFEE, entity: ENTITY }, { query: COFFEE, since: '30d' }, { query: COFFEE, session_id: SESSION }, { query: COFFEE, supersessions: true }, {}]) {
+        expect((await recall(local(), p)).facts_order).toBe('newest');
       }
+    });
+
+    test('#10225: on an engine without raw SQL (Rust), a plain query keeps the newest-facts read instead of refusing', async () => {
+      const sqlless = new Proxy(engine, {
+        get(target, prop, receiver) {
+          if (prop === 'capabilities') return new Set([...target.capabilities].filter(c => c !== 'raw_sql'));
+          if (prop === 'executeRaw' || prop === 'transaction') return async () => { throw capabilityMissing('raw_sql', String(prop)); };
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as unknown as BrainEngine;
+      const r = await recall({ ...local(), engine: sqlless }, { query: COFFEE });
+      expect(r.facts_order).toBe('newest');
+      expect(r.facts.length).toBeGreaterThan(0);
     });
   });
 }

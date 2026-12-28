@@ -11,11 +11,14 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
+import { opError } from '../core/ops/contract.ts';
+import { BULK_PURGE_OVERRIDE_FLAG, assertBulkPurgeSafe } from '../core/persistence/bulk-purge-breaker.ts';
 
 interface PruneOpts {
   help?: boolean;
   olderThanMs?: number;
   dryRun?: boolean;
+  allowBulkPurge?: boolean;
 }
 
 function parseDurationToMs(s: string): number | null {
@@ -56,6 +59,9 @@ function parseArgs(args: string[]): PruneOpts {
       }
       case '--dry-run':
         opts.dryRun = true;
+        break;
+      case '--allow-bulk-purge':
+        opts.allowBulkPurge = true;
         break;
     }
   }
@@ -108,6 +114,30 @@ export async function runEvalPrune(engine: BrainEngine, args: string[]): Promise
       console.log('[dry-run] (count may be undercounted — the scan hit the 100k row limit)');
     }
     return;
+  }
+
+  if (!opts.allowBulkPurge) {
+    const SCAN_CAP = 100_000;
+    const rows = await engine.listEvalCandidates({
+      since: new Date(0),
+      limit: SCAN_CAP,
+    });
+    if (rows.length >= SCAN_CAP) {
+      throw opError(
+        'bulk_purge_aborted',
+        `Refused to prune eval_candidates because the table reached the ${SCAN_CAP}-row preview cap and the >50% deletion share cannot be bounded safely; nothing was deleted.`,
+        `Inspect with --dry-run first, then re-run gbrain eval prune with ${BULK_PURGE_OVERRIDE_FLAG} if bulk pruning is intended.`,
+        { detail: `eval_candidates: >= ${SCAN_CAP} rows (override: ${BULK_PURGE_OVERRIDE_FLAG})` },
+      );
+    }
+    const wouldDelete = rows.filter(r => new Date(r.created_at) < cutoff).length;
+    assertBulkPurgeSafe({
+      storeName: 'eval_candidates',
+      deleteCount: wouldDelete,
+      totalCount: rows.length,
+      command: 'gbrain eval prune',
+      allowBulkPurge: opts.allowBulkPurge,
+    });
   }
 
   const deleted = await engine.deleteEvalCandidatesBefore(cutoff);

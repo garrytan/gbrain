@@ -41,7 +41,8 @@ beforeAll(async () => {
     await installFixtureChunks(tx, 'notes/telescope', [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: text }]);
     for (let i = 0; i < 4; i++) {
       await tx.insertFact({
-        fact: `Garden observation ${i}: `.padEnd(144, 'x'), source: 'synthetic', visibility: 'world',
+        // The facts match the query: a query-only recall ranks facts by it (#10225).
+        fact: `Zebra telescope garden observation ${i}: `.padEnd(144, 'x'), source: 'synthetic', visibility: 'world',
         entity_slug: 'topics/garden', source_session: `garden-session-${i}`, valid_from: new Date(`2026-09-01T00:00:0${i}Z`),
       }, { source_id: 'default' });
     }
@@ -128,7 +129,7 @@ describe('recall policy through actual CLI and stdio MCP', () => {
     const body = JSON.parse(result.stdout);
     expect(body.facts).toHaveLength(4);
     expect(body.facts.some((row: any) => row.fact === 'Peer source fact.')).toBe(false);
-    expect(body.results.map((row: any) => row.chunk)).toEqual(['The zebra telescope calibration code is QX-17. Store it in the blue case.']);
+    expect(body.results.map((row: any) => row.chunk)).toEqual(['[observed unknown]\nThe zebra telescope calibration code is QX-17. Store it in the blue case.']);
   });
 
   test('gbrain protocol --json advertises optional recall input and response policy fields', () => {
@@ -150,7 +151,7 @@ describe('recall policy through actual CLI and stdio MCP', () => {
     expect(result.status).toBe(0);
     const body = JSON.parse(result.stdout);
     expect(body.results.map((r: any) => r.slug)).toEqual(['notes/telescope']);
-    expect(body.budget_used).toBe(59);
+    expect(body.budget_used).toBe(63);
     expect(body.budget_packing).toMatchObject({ policy: 'query_first', applied: true });
   });
 
@@ -237,7 +238,7 @@ describe('recall policy through actual CLI and stdio MCP', () => {
     const result = JSON.parse(candidate.stdout);
     expect(result.results.map((r: any) => r.slug)).toEqual(['notes/telescope']);
     expect(result.budget_packing).toMatchObject({ policy: 'query_first', applied: true, reason: 'packed' });
-    expect(result.budget_used).toBe(59);
+    expect(result.budget_used).toBe(63);
   });
 
   test('a fresh stdio process advertises the enum and returns identical packed evidence', async () => {
@@ -257,7 +258,7 @@ describe('recall policy through actual CLI and stdio MCP', () => {
       const result = JSON.parse(content.find(item => item.type === 'text')!.text);
       expect(result.results.map((r: any) => r.slug)).toEqual(['notes/telescope']);
       expect(result.budget_packing).toMatchObject({ policy: 'query_first', applied: true, reason: 'packed' });
-      expect(result.budget_used).toBe(59);
+      expect(result.budget_used).toBe(63);
       expect(result.dropped_count).toBe(3);
       for (const [source_id, code] of [['ghost-example', 'scope_denied'], ['__all__', 'invalid_params'], ['Bad Source', 'invalid_params']]) {
         const failure = await client.callTool({ name: 'recall', arguments: { source_id, budget_policy: 'query_first' } });

@@ -40,6 +40,10 @@ const HELP_TOP = `gbrain skillpack <subcommand> [options]
 
 Subcommands:
   list                       Print every skill bundled in openclaw.plugin.json.
+  conventions <dir>          Write the shared conventions the bundled skills
+                             link to (../conventions/) into <dir>/conventions,
+                             for a single-file binary with no skills folder.
+                             Never overwrites a file you changed.
 
   scaffold <name|source>     Copy a bundled skill OR a third-party skillpack
                              into your agent repo. Additive; refuses to
@@ -118,7 +122,7 @@ Removed in v0.33 (use migrate-fence to upgrade, then \`scaffold\`):
 `;
 
 /** Every subcommand runSkillpack dispatches; the switch below handles each one, and scripts/build-public-surface.ts reads the promised ones from here. */
-export const SKILLPACK_SUBCOMMANDS = ['list', 'scaffold', 'reference', 'pin', 'unpin', 'restore', 'status', 'sync', 'setup', 'migrate-fence', 'scrub-legacy-fence-rows', 'harvest', 'diff', 'check', 'health', 'search', 'info', 'registry', 'doctor', 'init', 'init-brain-pack', 'pack', 'endorse', 'remove', 'install', 'uninstall'] as const;
+export const SKILLPACK_SUBCOMMANDS = ['list', 'conventions', 'scaffold', 'reference', 'pin', 'unpin', 'restore', 'status', 'sync', 'setup', 'migrate-fence', 'scrub-legacy-fence-rows', 'harvest', 'diff', 'check', 'health', 'search', 'info', 'registry', 'doctor', 'init', 'init-brain-pack', 'pack', 'endorse', 'remove', 'install', 'uninstall'] as const;
 
 export async function runSkillpack(args: string[]): Promise<void> {
   const sub = args[0];
@@ -174,6 +178,11 @@ export async function runSkillpack(args: string[]): Promise<void> {
     case 'check':
       await routeCheck(rest);
       return;
+    case 'conventions': {
+      const { cmdConventions } = await import('./skillpack/conventions.ts');
+      await cmdConventions(rest);
+      return;
+    }
     case 'health': {
       const { cmdHealth } = await import('./skillpack/health.ts');
       await cmdHealth(rest);
@@ -632,8 +641,22 @@ async function cmdSearch(args: string[]): Promise<void> {
     }
   }
 
-  const { loadRegistry, searchPacks } = await import('../core/skillpack/registry-client.ts');
-  const loaded = await loadRegistry({ url: urlOverride, refresh });
+  const { loadRegistry, redactRegistryUrl, resolveRegistryUrl, searchPacks, RegistryClientError } = await import('../core/skillpack/registry-client.ts');
+  let loaded;
+  try {
+    loaded = await loadRegistry({ url: urlOverride, refresh });
+  } catch (err) {
+    if (err instanceof RegistryClientError) {
+      const registryUrl = redactRegistryUrl(resolveRegistryUrl({ url: urlOverride }));
+      if (json) {
+        console.log(JSON.stringify({ ok: false, error: err.code, message: err.message, registry_url: registryUrl }, null, 2));
+      } else {
+        console.error(`Error: ${err.message}`);
+      }
+      process.exit(2);
+    }
+    throw err;
+  }
   const results = searchPacks(loaded, { query, tier });
 
   if (json) {
@@ -702,8 +725,22 @@ async function cmdInfo(args: string[]): Promise<void> {
     process.exit(2);
   }
 
-  const { loadRegistry, findPackWithTier } = await import('../core/skillpack/registry-client.ts');
-  const loaded = await loadRegistry({ url: urlOverride, refresh });
+  const { loadRegistry, redactRegistryUrl, resolveRegistryUrl, findPackWithTier, RegistryClientError } = await import('../core/skillpack/registry-client.ts');
+  let loaded;
+  try {
+    loaded = await loadRegistry({ url: urlOverride, refresh });
+  } catch (err) {
+    if (err instanceof RegistryClientError) {
+      const registryUrl = redactRegistryUrl(resolveRegistryUrl({ url: urlOverride }));
+      if (json) {
+        console.log(JSON.stringify({ ok: false, error: err.code, message: err.message, registry_url: registryUrl }, null, 2));
+      } else {
+        console.error(`Error: ${err.message}`);
+      }
+      process.exit(2);
+    }
+    throw err;
+  }
   const found = findPackWithTier(loaded, name);
   if (!found) {
     console.error(`Error: no skillpack named "${name}" in ${loaded.registry_url}.`);
@@ -795,11 +832,14 @@ async function cmdRegistry(args: string[]): Promise<void> {
     fs.mkdirSync(require('path').dirname(cfgPath), { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n');
     fs.renameSync(tmp, cfgPath);
-    console.log(`Set skillpack.registry_url = ${setUrl}`);
+    if (!json) {
+      const { redactRegistryUrl: redactSetUrl } = await import('../core/skillpack/registry-client.ts');
+      console.log(`Set skillpack.registry_url = ${redactSetUrl(setUrl)}`);
+    }
   }
 
-  const { loadRegistry, resolveRegistryUrl } = await import('../core/skillpack/registry-client.ts');
-  const url = resolveRegistryUrl({});
+  const { loadRegistry, redactRegistryUrl, resolveRegistryUrl } = await import('../core/skillpack/registry-client.ts');
+  const url = redactRegistryUrl(resolveRegistryUrl({}));
   try {
     const loaded = await loadRegistry({ refresh });
     if (json) {
@@ -827,8 +867,14 @@ async function cmdRegistry(args: string[]): Promise<void> {
     }
     process.exit(0);
   } catch (err) {
-    console.error(`Error: ${(err as Error).message}`);
-    console.error(`Currently configured registry: ${url}`);
+    const code = (err as { code?: string })?.code ?? 'registry_error';
+    const message = (err as Error).message;
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: code, message, registry_url: url }, null, 2));
+    } else {
+      console.error(`Error: ${message}`);
+      console.error(`Currently configured registry: ${url}`);
+    }
     process.exit(2);
   }
 }
@@ -1279,11 +1325,13 @@ async function cmdHarvest(args: string[]): Promise<void> {
       console.log(`harvest ${slug}: ${result.status}`);
       if (result.filesCopied.length)
         console.log(`  files: ${result.filesCopied.length} copied`);
+      else if (result.status === 'harvested')
+        console.log('  files: 0 copied (harvest never replaces a file gbrain already has)');
       if (result.pairedSources.length)
         console.log(`  paired sources: ${result.pairedSources.join(', ')}`);
       if (result.manifestUpdated) console.log('  openclaw.plugin.json updated');
       if (result.lintHits.length) {
-        console.log('  privacy-lint hits (harvest rolled back):');
+        console.log('  privacy-lint hits (nothing copied):');
         for (const h of result.lintHits) console.log(`    ${h}`);
       }
     }

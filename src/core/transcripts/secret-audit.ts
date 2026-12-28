@@ -19,8 +19,9 @@ import { TRANSCRIPT_LANE_SCAN_OPTS, scanText } from '../secret-scan.ts';
 /**
  * Bump when the transcript-lane detectors change, so doctor asks for a fresh audit. 6: cookie_header, .netrc and the
  * key-label join (GST-2768). 7: a multi-line .netrc stanza, a curl -b on a continued line and a JSON-escaped quoted cookie.
+ * 8: decryption keys in password-manager share links (#10896).
  */
-export const TRANSCRIPT_SECRET_AUDIT_VERSION = 7;
+export const TRANSCRIPT_SECRET_AUDIT_VERSION = 8;
 export const TRANSCRIPT_SECRET_AUDIT_KEY = 'transcripts.secret_audit';
 const BATCH = 25;
 const LINES_PER_PAGE = 20;

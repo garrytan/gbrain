@@ -49,7 +49,7 @@ export interface AggregateResult {
   dimensions: Record<string, DimensionRoll>;
   /** Mean of dimension means; undefined if inconclusive. */
   overall: number | undefined;
-  /** Top 10 deduplicated improvements across all successful models. */
+  /** Up to 10 deduplicated improvements across all successful models (may be empty). */
   topImprovements: string[];
   /** Slot-level error notes (carried through to receipt). */
   errors: Array<{ modelId: string; error: string }>;
@@ -119,7 +119,7 @@ export function aggregate(input: AggregateInput): AggregateResult {
     dimRolls.length > 0
       ? round1(dimRolls.reduce((a, b) => a + b.mean, 0) / dimRolls.length)
       : 0;
-  const allDimsPass = dimRolls.every(d => !d.failReason);
+  const allDimsPass = dimRolls.length > 0 && dimRolls.every(d => !d.failReason);
   const verdict: 'pass' | 'fail' = allDimsPass ? 'pass' : 'fail';
 
   const topImprovements = dedupImprovements(

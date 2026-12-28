@@ -1,12 +1,13 @@
 import type { BrainEngine } from '../engine.ts';
-import { isMissingSchemaObject } from '../utils.ts';
+import { engineKey } from '../engine-key.ts';
+import { loadScopedLiveSlugAliases } from '../engine-sql/links-fence-targets.ts';
 import type { ParsedPage } from '../import-file.ts';
 import { buildBasenameIndex, extractPageLinks, isGlobalBasenameEnabled, makeResolver, type ExtractPageLinksOptions,
   type PageLinksResult } from '../link-extraction.ts';
 import { loadActivePackForLocalEngine } from '../schema-pack/best-effort.ts';
 import { DerivedLinkEndpointChangedError } from '../derived-links.ts';
-import { capturedLinkEndpoints, indexLinkSources, loadLinkSourcePolicy, makeLinkSourceResolver } from '../link-reconciliation.ts';
-import { collectWantedLinks, isWantedPagesEnabled, possibleWantedRows, wantedReadAt } from '../wanted-links.ts';
+import { capturedLinkEndpoints, indexLinkSources, isSelfSupersedesLinkRow, loadLinkSourcePolicy, makeLinkSourceResolver } from '../link-reconciliation.ts';
+import { collectWantedLinks, isTranscriptOriginForWantedLinks, isWantedPagesEnabled, possibleWantedRows, wantedReadAt } from '../wanted-links.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { readLineGrammarSettings, type LineGrammarSettings } from '../line-grammar.ts';
 import { primeRelationSemantics } from '../link-semantics-pack.ts';
@@ -16,6 +17,7 @@ import { SegmentDerivationRaced } from '../page-body/segment-derive.ts';
 import { temporalBodyOf, type TemporalBody } from '../link-temporal-apply.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
 import { isQuarantined } from '../quarantine.ts';
+import { TextScanLimitError } from '../text-scan.ts';
 
 /** A body that moved under an incremental read: null, so the caller takes the full pass. */
 const raced = (error: unknown): null => {
@@ -23,22 +25,14 @@ const raced = (error: unknown): null => {
   throw error;
 };
 
-async function liveSlugAliases(engine: BrainEngine, sourceId: string, targets: string[]): Promise<Map<string, string>> {
-  if (!targets.length) return new Map();
-  try {
-    const rows = await engine.executeRaw<{ alias_slug: string; canonical_slug: string }>(`SELECT a.alias_slug, a.canonical_slug FROM slug_aliases a
-      WHERE a.source_id=$1 AND a.alias_slug IN (SELECT unnest($2::text[]))
-        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=a.source_id AND p.slug=a.alias_slug AND p.deleted_at IS NULL)
-        AND EXISTS (SELECT 1 FROM pages c WHERE c.source_id=a.source_id AND c.slug=a.canonical_slug AND c.deleted_at IS NULL)`, [sourceId, [...new Set(targets)]]);
-    return new Map(rows.map(row => [row.alias_slug, row.canonical_slug]));
-  } catch (error) {
-    if (isMissingSchemaObject(error, 'table', 'slug_aliases')) return new Map();
-    throw error;
-  }
+/** The renames of a source that `targets` still name, by the rule of `loadScopedLiveSlugAliases`. */
+export async function liveSlugAliases(engine: BrainEngine, sourceId: string, targets: string[]): Promise<Map<string, string>> {
+  const found = await loadScopedLiveSlugAliases(engine, sourceId, targets.map(targetSlug => ({ sourceId, targetSlug })));
+  return new Map([...found].map(([key, canonical]) => [key.slice(sourceId.length + 1), canonical]));
 }
 
 interface SourceSlugIndex { count: number; hash: bigint; maxId: number; index: Map<string, string[]> }
-const sourceSlugIndexes = new WeakMap<BrainEngine, Map<string, Promise<SourceSlugIndex | null>>>();
+const sourceSlugIndexes = new WeakMap<object, Map<string, Promise<SourceSlugIndex | null>>>();
 const SLUG_FINGERPRINT = 'count(*)::int AS n, coalesce(sum(hashtextextended(slug, 0)), 0)::text AS h, coalesce(max(id), 0)::int AS m';
 
 async function refreshSourceSlugIndex(engine: BrainEngine, sourceId: string, state: SourceSlugIndex | null): Promise<SourceSlugIndex> {
@@ -64,9 +58,10 @@ async function refreshSourceSlugIndex(engine: BrainEngine, sourceId: string, sta
  * changed, adds the new rows when only inserts happened, else rebuilds; so a
  * write from any process is seen exactly as the per-page slug read saw it.
  */
-async function sourceBasenameIndex(engine: BrainEngine, sourceId: string): Promise<Map<string, string[]>> {
-  const bySource = sourceSlugIndexes.get(engine) ?? new Map<string, Promise<SourceSlugIndex | null>>();
-  sourceSlugIndexes.set(engine, bySource);
+export async function sourceBasenameIndex(engine: BrainEngine, sourceId: string): Promise<Map<string, string[]>> {
+  const key = engineKey(engine);
+  const bySource = sourceSlugIndexes.get(key) ?? new Map<string, Promise<SourceSlugIndex | null>>();
+  sourceSlugIndexes.set(key, bySource);
   const next = (bySource.get(sourceId) ?? Promise.resolve(null)).then(state => refreshSourceSlugIndex(engine, sourceId, state));
   bySource.set(sourceId, next.catch(() => null));
   return (await next).index;
@@ -78,11 +73,13 @@ async function sourceBasenameIndex(engine: BrainEngine, sourceId: string): Promi
  * The origin read and each source's residual read use (source_id, slug).
  */
 export const LINK_ENDPOINTS_SQL = `WITH own AS (
-    SELECT slug, source_id, type, knowledge_revision FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL),
+    SELECT slug, source_id, type, knowledge_revision, source_kind,
+      to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
+    FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL),
   elsewhere AS (SELECT array_agg(k) AS refs FROM unnest($2::text[]) k WHERE k=ANY($3::text[]) OR NOT EXISTS (SELECT 1 FROM own WHERE own.slug=k))
-  SELECT slug, source_id, type, knowledge_revision FROM own
+  SELECT slug, source_id, type, knowledge_revision, source_kind, updated_at_iso FROM own
   UNION ALL
-  SELECT p.slug, p.source_id, p.type, p.knowledge_revision FROM elsewhere e, sources s, LATERAL (SELECT slug, source_id, type, knowledge_revision
+  SELECT p.slug, p.source_id, p.type, p.knowledge_revision, NULL::text AS source_kind, NULL::text AS updated_at_iso FROM elsewhere e, sources s, LATERAL (SELECT slug, source_id, type, knowledge_revision
     FROM pages WHERE source_id=s.id AND slug=ANY(e.refs) AND deleted_at IS NULL OFFSET 0) p
   WHERE s.id<>$1`;
 
@@ -93,15 +90,17 @@ export const LINK_ENDPOINTS_SQL = `WITH own AS (
  * only the runs whose inputs changed are read, the rest come from their page_segment_derivations rows; a body that moves
  * during the read falls back to the full pass. Its temporal inputs are collected here; publication never reads a segmented body.
  */
-export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
-  page: Pick<ParsedPage, 'type' | 'compiled_truth' | 'timeline' | 'frontmatter'> & { id?: number }, sourceId: string, primeSemantics = false) {
+async function prepareFinishedLinks(engine: BrainEngine, slug: string,
+  page: Pick<ParsedPage, 'type' | 'compiled_truth' | 'timeline' | 'frontmatter'> & { id?: number; source_kind?: string | null }, sourceId: string, primeSemantics = false) {
   if (primeSemantics) await primeRelationSemantics(engine);
   const readAt = await wantedReadAt(engine);
   const resolver = makeResolver(engine, { mode: 'live', sourceId, basenameIndex: () => sourceBasenameIndex(engine, sourceId) });
   // One settings snapshot for the whole extraction; publication validates it (derived-links.ts). An unreadable
   // setting leaves the page's links unpublished (stale) rather than extracted under defaults.
   const settings: LineGrammarSettings | null = await readLineGrammarSettings(engine).catch(() => null);
+  const policy = await loadLinkSourcePolicy(engine, sourceId);
   const opts = { globalBasename: await isGlobalBasenameEnabled(engine),
+    ...(policy.skipBodyLinks ? { skipBodyLinks: true } : {}),
     lineGrammar: { enabled: settings?.enabled ?? false, allowUndeclaredTypes: settings?.allowUndeclaredTypes ?? false },
     pack: (await loadActivePackForLocalEngine(engine, { sourceId }))?.manifest ?? null };
   if (!opts.pack || !settings) return { pageKeys: [{ sourceId, slug }], attendanceComplete: true, settings,
@@ -121,41 +120,59 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
     return extractSegmentedPageLinks(engine, segmented, resolver, { ...o, roleText });
   };
   const referenced = new Set([slug]);
-  const initial = await extract({ ...opts, onResolvedFrontmatterTarget: target => referenced.add(target) });
+  const foreignTargets = new Set<string>();
+  const initial = await extract({ ...opts, onResolvedFrontmatterTarget: (target, targetSrc) => {
+    referenced.add(target);
+    if (targetSrc && targetSrc !== sourceId) foreignTargets.add(target);
+  } });
   // A link written against a renamed page's old slug follows its slug alias, like get_page does.
-  const aliases = await liveSlugAliases(engine, sourceId, initial.candidates.map(c => c.targetSlug));
-  const retarget = <T extends { targetSlug: string; targetSourceId?: string }>(c: T): T =>
-    aliases.has(c.targetSlug) && (c.targetSourceId ?? sourceId) === sourceId ? { ...c, targetSlug: aliases.get(c.targetSlug)! } : c;
-  const keys = [...new Set([...referenced, ...initial.candidates.map(retarget).flatMap(c => [c.targetSlug, c.fromSlug ?? slug])])].sort();
+  // Cross-source alias lookups are gated strictly on link policy and exclude archived foreign sources.
+  const crossSourceAllowed = policy.allowCrossSource || policy.crossSource;
+  const aliasPairs = initial.candidates.flatMap(c => {
+    const targetSrc = c.targetSourceId ?? sourceId;
+    return targetSrc === sourceId || crossSourceAllowed ? [{ sourceId: targetSrc, targetSlug: c.targetSlug }] : [];
+  });
+  const aliases = await loadScopedLiveSlugAliases(engine, sourceId, aliasPairs);
+  const retarget = <T extends { targetSlug: string; targetSourceId?: string }>(c: T): T => {
+    const targetSrc = c.targetSourceId ?? sourceId;
+    if (targetSrc !== sourceId && !crossSourceAllowed) return c;
+    const canonical = aliases.get(`${targetSrc}\u0000${c.targetSlug}`);
+    return canonical ? { ...c, targetSlug: canonical } : c;
+  };
+  const retargetedInitial = initial.candidates.map(retarget);
+  const keys = [...new Set([...referenced, ...retargetedInitial.flatMap(c => [c.targetSlug, c.fromSlug ?? slug])])].sort();
+  for (const c of retargetedInitial) if (c.targetSourceId && c.targetSourceId !== sourceId) foreignTargets.add(c.targetSlug);
   // Another source's same-slug page only decides a slug the origin lacks (a counted cross_source drop) or one a link names there.
-  const endpointRows = await engine.executeRaw<{ slug: string; source_id: string; type: string; knowledge_revision: string }>(LINK_ENDPOINTS_SQL,
-    [sourceId, keys, [...new Set(initial.candidates.filter(c => c.targetSourceId && c.targetSourceId !== sourceId).map(c => c.targetSlug))]]);
+  const endpointRows = await engine.executeRaw<{ slug: string; source_id: string; type: string; knowledge_revision: string; source_kind?: string | null; updated_at_iso?: string | null }>(LINK_ENDPOINTS_SQL,
+    [sourceId, keys, [...foreignTargets]]);
   const endpoints = indexLinkSources(endpointRows);
-  const policy = await loadLinkSourcePolicy(engine, sourceId);
   const metadata = new Map(endpointRows.map(row => [`${row.source_id}\0${row.slug}`, row]));
   endpoints.allSlugs.add(slug);
   endpoints.slugToSources.set(slug, [...new Set([sourceId, ...(endpoints.slugToSources.get(slug) ?? [])])]);
   // #4680: the source policy decides the target's source (shared with the reconciliation sweep).
   const sources = makeLinkSourceResolver(slug, sourceId, endpoints, policy);
   const { candidates, unresolved, attendanceComplete, temporalBody } = await extract(
-    { ...opts, temporal: true, targetType: (targetSlug, targetSourceId) => {
+    { ...opts, temporal: true, targetType: (written, targetSourceId) => {
+      const { targetSlug } = retarget({ targetSlug: written, targetSourceId });
       const resolved = sources.resolve({ targetSlug, targetSourceId, linkType: '', context: '' });
       return resolved.ok ? (targetSlug === slug && resolved.toSourceId === sourceId ? page.type
         : metadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type) : undefined;
     } });
+  const originRow = metadata.get(`${sourceId}\0${slug}`);
+  const suppressWanted = isTranscriptOriginForWantedLinks({ source_kind: page.source_kind ?? originRow?.source_kind, frontmatter: page.frontmatter });
   // The rows the store keeps (#6228/#6225), so the receipt's wanted preview never names a target no page can have.
-  const wanted = { producers: ['body', 'frontmatter'] as const, readAt, rows: await isWantedPagesEnabled(engine)
+  const wanted = { producers: ['body', 'frontmatter'] as const, readAt, rows: !suppressWanted && await isWantedPagesEnabled(engine)
     ? await possibleWantedRows(engine, sourceId, collectWantedLinks({ candidates: candidates.map(retarget), frontmatterUnresolved: unresolved,
       originSourceId: sourceId, crossSourceAllowed: sources.crossSourceAllowed, resolve: sources.resolve }))
     : [] };
   let skippedCrossSource = 0;
   const rows = candidates.map(retarget).flatMap(candidate => {
     const admitted = sources.admit(candidate);
-    if (admitted.ok) return [admitted.row];
+    if (admitted.ok) return isSelfSupersedesLinkRow(admitted.row) ? [] : [admitted.row];
     if (admitted.reason === 'cross_source') skippedCrossSource++;
     return [];
   });
-  return { attendanceComplete, settings, pageKeys: [{ sourceId, slug }, ...rows.flatMap(row => [
+  return { attendanceComplete, settings, originUpdatedAtIso: originRow?.updated_at_iso ?? null, originKnowledgeRevision: originRow?.knowledge_revision ?? null, pageKeys: [{ sourceId, slug }, ...rows.flatMap(row => [
     { sourceId: row.from_source_id!, slug: row.from_slug }, { sourceId: row.to_source_id!, slug: row.to_slug },
   ])], apply: async (tx: BrainEngine) => {
     if (!attendanceComplete) return { created: 0, removed: 0, errors: 1, unresolved_count: Math.max(1, unresolved.length) };
@@ -182,4 +199,19 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
       return { created: 0, removed: 0, errors: 1, unresolved_count: Math.max(1, unresolved.length) };
     }
   } };
+}
+
+/**
+ * prepareFinishedLinks, or, for a page whose text took too long to read (`unfinished`), a preparation that keeps the
+ * page's earlier links and reports an error, so a write still commits and the page stays stale for link extraction.
+ */
+export async function prepareAutomaticLinks(...args: Parameters<typeof prepareFinishedLinks>) {
+  try {
+    return { ...await prepareFinishedLinks(...args), unfinished: null };
+  } catch (error) {
+    if (!(error instanceof TextScanLimitError)) throw error;
+    const [, slug, , sourceId] = args;
+    return { pageKeys: [{ sourceId, slug }], attendanceComplete: true, settings: null, unfinished: error,
+      apply: async () => ({ created: 0, removed: 0, errors: 1, unresolved_count: 1 }) };
+  }
 }

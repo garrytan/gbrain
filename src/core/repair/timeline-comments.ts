@@ -63,7 +63,7 @@ async function cleanRows(engine: BrainEngine, page: { id: number; slug: string; 
         WHERE page_id=$1 AND event_page_id IS NULL AND date=$2::date AND source=$3 AND summary=$4 AND id<>$5 LIMIT 1`,
       [page.id, row.date, next.source, next.summary, row.id]) : [];
       if (!next.summary || twin) await tx.executeRaw('DELETE FROM timeline_entries WHERE id=$1', [row.id]);
-      else await tx.executeRaw('UPDATE timeline_entries SET source=$2, summary=$3, detail=$4 WHERE id=$1', [row.id, next.source, next.summary, next.detail]);
+      else await tx.rewriteTimelineRow({ id: row.id, source: next.source, summary: next.summary, detail: next.detail });
       fixed++;
     }
     return fixed;

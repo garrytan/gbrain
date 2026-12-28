@@ -29,6 +29,7 @@
 
 import { FAILSAFE_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml as yamlLoad } from './data-frontmatter.ts';
+import { isDeprecated, yamlFields } from './skills/resolver/frontmatter.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -49,6 +50,10 @@ export interface ParsedFrontmatter {
   tools?: string[];
   /** Routing triggers list. */
   triggers?: string[];
+  /** Companion hardening docs in the skill's own folder (authoritative overrides for locked <4 KB SKILL.md prefixes). */
+  hardening_docs?: string[];
+  /** `deprecated: true`: the skill loads when named and is left out of the trigger index. */
+  deprecated?: boolean;
   /**
    * Machine-checkable preconditions this skill needs before it can run;
    * each is a `kind:arg` token — see skillpack/preconditions.ts.
@@ -107,11 +112,14 @@ export function parseSkillFrontmatter(content: string): ParsedFrontmatter | null
   const mutMatch = raw.match(/^mutating:\s*(true|false)\s*$/m);
   if (mutMatch) out.mutating = mutMatch[1] === 'true';
 
+  if (/^\s*["']?deprecated["']?\s*:/m.test(raw)) out.deprecated = isDeprecated(yamlFields(raw), raw);
+
   // --- writes_to / tools / triggers (arrays, inline or block) ---
   out.writes_to = parseArrayField(raw, 'writes_to');
   out.tools = parseArrayField(raw, 'tools');
   out.triggers = parseArrayField(raw, 'triggers');
   out.requires = parseArrayField(raw, 'requires');
+  out.hardening_docs = parseArrayField(raw, 'hardening_docs');
 
   // --- brain_first (strict canonical) ---
   parseBrainFirst(raw, out);

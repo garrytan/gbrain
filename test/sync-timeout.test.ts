@@ -1,17 +1,4 @@
-/**
- * v0.41.13.0 — unit tests for the sync --timeout / --max-age fix wave.
- *
- * Coverage diagram (v4 plan):
- *   Unit (no DB):  parseDurationSeconds, partial JSON shape, runOne timer
- *                  cleanup invariants (R1/R3 regression checks).
- *   PGLite:        AbortSignal threading at every checkpoint, migration v97
- *                  backfill, deleteLockRowIfStale semantics. (Separate file.)
- *
- * Test-isolation rule (CLAUDE.md R1): no process.env mutations. No
- * top-level module mocks (R2 — `mock.module` calls leak across files in the
- * shard process). Engine lifecycle follows the canonical PGLite block in
- * the separate PGLite-only test file.
- */
+/** The duration parser behind `gbrain sync --timeout` and `--max-age`. */
 import { describe, test, expect } from 'bun:test';
 import { parseDurationSeconds } from '../src/core/sync-concurrency.ts';
 
@@ -94,20 +81,5 @@ describe('parseDurationSeconds (v0.41.13.0 T16)', () => {
       // JSON.stringify('0') → '"0"' so the message contains the quoted token
       expect((e as Error).message).toContain('"0"');
     }
-  });
-});
-
-describe('SyncResult partial envelope (v0.41.13.0 T1)', () => {
-  // R3 regression: existing union members stay valid. Test that the type
-  // shape is additive — every existing status value still satisfies the
-  // SyncResult type and consumers that switch on .status still see all the
-  // historical arms.
-  test('partial is additive over the existing status union', () => {
-    // Compile-time only: TypeScript would reject this assignment if the
-    // status union narrowed in a way that broke existing values.
-    const existing: Array<
-      'up_to_date' | 'synced' | 'first_sync' | 'dry_run' | 'blocked_by_failures'
-    > = ['up_to_date', 'synced', 'first_sync', 'dry_run', 'blocked_by_failures'];
-    expect(existing).toHaveLength(5);
   });
 });

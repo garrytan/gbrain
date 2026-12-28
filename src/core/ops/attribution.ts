@@ -17,8 +17,11 @@ import { opError, type Operation, type OperationContext } from './contract.ts';
 import type { McpCall } from '../agent-output.ts';
 import { opTransport, paramUse, readFix } from './op-fix.ts';
 import { readHolders, readPolicyOpts } from './context.ts';
+import { isPageHiddenByRederive, projectionEligibleSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { storedTrustTier, type TrustTier, type WriteOrigin } from '../trust/tier.ts';
-import { ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privateFactFilterForReader, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, ownerOnlyTakeAllowedSql, privateFactFilterForReader, privateTimelineEventFilterForCaller, worldOnlyFacts } from '../search/private-visibility.ts';
 
 const DOCS = 'docs/mcp/ADMIN.md#write-attribution';
 
@@ -32,10 +35,17 @@ interface StoredAttribution {
 
 interface StoredTrust { trust_tier: string | null; write_origin: unknown }
 /** jsonb reads back as an object on both engines; a text-shaped value (a driver path that hands jsonb back undecoded) is parsed. */
-function originObject(value: unknown): WriteOrigin | null {
+function originObject(value: unknown, remote = false): WriteOrigin | null {
   if (value === null || value === undefined) return null;
-  if (typeof value === 'string') { try { return JSON.parse(value) as WriteOrigin; } catch { return null; } }
-  return typeof value === 'object' ? value as WriteOrigin : null;
+  let obj: WriteOrigin | null = null;
+  if (typeof value === 'string') { try { obj = JSON.parse(value) as WriteOrigin; } catch { return null; } }
+  else if (typeof value === 'object') obj = value as WriteOrigin;
+  if (!obj) return null;
+  if (remote && typeof obj.source_uri === 'string' && /^file:/i.test(obj.source_uri.trim())) {
+    const { source_uri: _redacted, ...rest } = obj;
+    return rest;
+  }
+  return obj;
 }
 
 const iso = (value: Date | string | null | undefined): string | null =>
@@ -43,7 +53,7 @@ const iso = (value: Date | string | null | undefined): string | null =>
 
 /** Trusted local callers and `admin` holders see who wrote what; plain readers never do. */
 export function canReadWriteAttribution(ctx: OperationContext): boolean {
-  return ctx.remote === false || hasScope(ctx.auth?.scopes ?? [], 'admin');
+  return !appliesRemoteReadPolicy(ctx.remote) || hasScope(ctx.auth?.scopes ?? [], 'admin');
 }
 
 /** Resolve stored snapshots to views: one query per joined table, whatever the input size. */
@@ -156,12 +166,12 @@ const get_write_attribution: Operation = {
     const timeline = positiveInt(ctx, p.timeline, 'timeline');
     if ([fact, take, timeline].filter(v => v !== undefined).length > 1) {
       throw opError('invalid_params', `Pass at most one of ${paramName(ctx, 'fact')}, ${paramName(ctx, 'take')} or ${paramName(ctx, 'timeline')}.`,
-        'Make one call per row; fix attributes the first row you named.',
+        'Make one call per row; fix attributes one of the rows you named.',
         { docs: DOCS, ...(SLUG.test(slug) ? { fix: attributionCall(slug, { fact, take, timeline }) } : {}) });
     }
     const policy = await readPolicyOpts(ctx);
     const page = await ctx.engine.getPage(slug, policy);
-    if (!page?.id) {
+    if (!page?.id || await isPageHiddenByRederive(ctx.engine, page)) {
       throw opError('page_not_found', `No page '${slug}' is visible to this caller.`,
         'Find the exact slug by searching (fix), then call again with it. Pages outside your source grant read as missing.',
         { docs: DOCS, ...(SLUG.test(slug) ? { fix: readFix('Searches for pages near the slug you passed.', { argv: ['gbrain', 'search', slug], mcp: { tool: 'search', arguments: { query: slug } } }) } : {}) });
@@ -176,7 +186,11 @@ const get_write_attribution: Operation = {
     let created: StoredAttribution;
     let last: StoredAttribution;
     let trust: StoredTrust = { trust_tier: live?.trust_tier ?? null, write_origin: live?.write_origin ?? null };
-    const row = rowTarget(ctx, page.id, page.slug, sourceId, { fact, take, timeline }, policy.excludePrivate === true);
+    const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+    if (remoteRead && schemaVersionSeen(ctx.engine) === undefined) await recordSchemaVersionIfKnown(ctx.engine);
+    const row = remoteRead
+      ? withEngineScope(ctx.engine, () => rowTarget(ctx, page.id, page.slug, sourceId, { fact, take, timeline }, policy.excludePrivate === true))
+      : rowTarget(ctx, page.id, page.slug, sourceId, { fact, take, timeline }, policy.excludePrivate === true);
     if (row) {
       const [found] = await ctx.engine.executeRaw<{ id: number; w_req: string | null; w_kind: string | null; w_id: string | null; created_at: Date | string | null;
         l_req: string | null; l_kind: string | null; l_id: string | null; last_written_at: Date | string | null } & StoredTrust>(row.sql, row.params);
@@ -207,7 +221,7 @@ const get_write_attribution: Operation = {
     return {
       target, created: createdView, last: lastView,
       // CEO-1: the stored tier and its origin record (for a derived row, a bounded sample of the inputs that set it).
-      trust_tier: storedTrustTier(trust.trust_tier), write_origin: originObject(trust.write_origin),
+      trust_tier: storedTrustTier(trust.trust_tier), write_origin: originObject(trust.write_origin, appliesRemoteReadPolicy(ctx.remote)),
       live_revision: { knowledge_revision: live?.revision ?? null, written_by: liveView },
       ...(versions ? { versions } : {}),
     };
@@ -219,20 +233,21 @@ function rowTarget(ctx: OperationContext, pageId: number, slug: string, sourceId
   const cols = `write_request_id::text AS w_req, write_principal_kind AS w_kind, write_principal_id AS w_id, created_at,
     last_write_request_id::text AS l_req, last_write_principal_kind AS l_kind, last_write_principal_id AS l_id, last_written_at,
     trust_tier, write_origin`;
+  const remote = appliesRemoteReadPolicy(ctx.remote);
   if (ids.fact !== undefined) {
     return { kind: 'fact', label: `fact #${ids.fact}`, list: { tool: 'recall', arguments: { entity: slug } },
       sql: `SELECT id, ${cols} FROM facts WHERE id = $1 AND source_id = $2 AND (entity_slug = $3 OR source_markdown_slug = $3)
-        ${worldOnlyFacts(ctx.remote) ? "AND visibility = 'world'" : ''} ${excludePrivate ? `AND ${privateFactFilterForReader('facts')}` : ''}`, params: [ids.fact, sourceId, slug] };
+        ${worldOnlyFacts(ctx.remote) ? "AND visibility = 'world'" : ''} ${remote ? `AND ${projectionEligibleSql('facts', 'facts', undefined)}` : ''} ${excludePrivate ? `AND ${privateFactFilterForReader('facts')}` : ''}`, params: [ids.fact, sourceId, slug] };
   }
   if (ids.take !== undefined) {
     const holders = readHolders(ctx);
     return { kind: 'take', label: `take at row ${ids.take}`, list: { tool: 'takes_list', arguments: { page_slug: slug } },
-      sql: `SELECT id, ${cols} FROM takes WHERE page_id = $1 AND row_num = $2 ${holders ? 'AND holder = ANY($3::text[])' : ''}${excludePrivate ? ownerOnlyTakeAllowedSql('takes') : ''}`,
+      sql: `SELECT id, ${cols} FROM takes WHERE page_id = $1 AND row_num = $2 ${holders ? 'AND holder = ANY($3::text[])' : ''}${remote ? ` AND ${projectionEligibleSql('takes', 'takes', undefined)}` : ''}${excludePrivate ? ownerOnlyTakeAllowedSql('takes') : ''}`,
       params: holders ? [pageId, ids.take, holders] : [pageId, ids.take] };
   }
   if (ids.timeline !== undefined) {
     return { kind: 'timeline_entry', label: `timeline entry #${ids.timeline}`, list: { tool: 'get_timeline', arguments: { slug } },
-      sql: `SELECT id, ${cols} FROM timeline_entries WHERE id = $1 AND page_id = $2${excludePrivate ? ownerOnlyTimelineAllowedSql('timeline_entries') : ''}`, params: [ids.timeline, pageId] };
+      sql: `SELECT id, ${cols} FROM timeline_entries WHERE id = $1 AND page_id = $2${remote ? ` AND ${projectionEligibleSql('timeline_entries', 'timeline_entries', undefined)}` : ''}${excludePrivate ? ` AND ${privateTimelineEventFilterForCaller('timeline_entries')}` : ''}`, params: [ids.timeline, pageId] };
   }
   return undefined;
 }

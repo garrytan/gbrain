@@ -9,7 +9,7 @@
  */
 import type { OperationError } from '../../core/ops/contract.ts';
 import type { CliHelpFlag, CliHelpSpec } from '../command-table.ts';
-import { flagValueError } from '../flag-values.ts';
+import { flagValueError, intInRange, requirement } from '../flag-values.ts';
 import { loadCuratedHelp } from './render.ts';
 
 /** A value for `flag` taken from the spec's examples, else a placeholder. */
@@ -25,8 +25,11 @@ function exampleValue(spec: CliHelpSpec, flag: CliHelpFlag): string {
   return '<n>';
 }
 
+const ranged = (flag: CliHelpFlag) => flag.min !== undefined || flag.max !== undefined;
+
 function valueOk(flag: CliHelpFlag, raw: string): boolean {
   if (flag.type === 'enum') return flag.values?.includes(raw) === true;
+  if (ranged(flag)) return intInRange(raw, flag);
   return raw.trim() !== '' && Number.isFinite(Number(raw));
 }
 
@@ -34,17 +37,29 @@ export async function curatedFlagError(command: string, args: readonly string[])
   const spec = await loadCuratedHelp(command);
   if (!spec) return null;
   const typed = new Map(spec.flags.filter(f => f.type === 'number' || f.type === 'enum').map(f => [f.name, f]));
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === '--') break;
-    const eq = arg.indexOf('=');
-    const flag = typed.get(eq > 0 ? arg.slice(0, eq) : arg);
-    if (!flag) continue;
-    const raw = eq > 0 ? arg.slice(eq + 1) : args[i + 1];
-    if (eq < 0 && raw !== undefined && !raw.startsWith('--')) i++;
-    if (raw !== undefined && !raw.startsWith('--') && valueOk(flag, raw)) continue;
-    const accepts = flag.type === 'enum' ? `one of ${flag.values!.join('|')}` : 'a number';
-    return flagValueError(flag.name, raw, accepts, exampleValue(spec, flag));
+  const checkSlice = (start: number, stopAtDash: boolean, only?: string): OperationError | null => {
+    for (let i = start; i < args.length; i++) {
+      const arg = args[i]!;
+      if (stopAtDash && arg === '--') break;
+      const eq = arg.indexOf('=');
+      const name = eq > 0 ? arg.slice(0, eq) : arg;
+      if (only && name !== only) continue;
+      const flag = typed.get(name);
+      if (!flag) continue;
+      const raw = eq > 0 ? arg.slice(eq + 1) : args[i + 1];
+      if (eq < 0 && raw !== undefined && !raw.startsWith('--')) i++;
+      if (raw !== undefined && !raw.startsWith('--') && valueOk(flag, raw)) continue;
+      const accepts = flag.type === 'enum' ? `one of ${flag.values!.join('|')}` : ranged(flag) ? requirement('integer', flag) : 'a number';
+      return flagValueError(flag.name, raw, accepts, exampleValue(spec, flag));
+    }
+    return null;
+  };
+  const err = checkSlice(0, true);
+  if (err) return err;
+  // serve reads --port past a bare `--` via args.indexOf, so validate it before connecting too.
+  if (command === 'serve' && args.includes('--http')) {
+    const dash = args.indexOf('--');
+    if (dash >= 0) return checkSlice(dash + 1, false, '--port');
   }
   return null;
 }

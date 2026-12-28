@@ -23,6 +23,7 @@ import { readContentChunksEmbeddingDim } from './embedding-dim-check.ts';
 import type { BrainEngine } from './engine.ts';
 import type { Chunk, ChunkInput, StaleChunkRow } from './types.ts';
 import { embedBatchWithBackoff, restampIfDemotedToTitleTier } from './embed-retry.ts';
+import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { wrapChunkTextsForStoredMode } from './embedding-context.ts';
 import { healOversizedPageChunks, healedChunksToStaleRows } from './embed-oversize-heal.ts';
 import { healAndReportOverLength } from './embed-overlength-heal.ts';
@@ -36,7 +37,10 @@ import { embeddingSendBlocked, embeddingsDisabled } from './embedding-disabled.t
 import { resolveStaleEmbedConcurrency } from './embed-concurrency.ts';
 import { AbortError } from './abort-check.ts';
 import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStatus } from './content-drift-sweep.ts';
-import { meterPageBatch, spendGrant } from './page-embedding-budget.ts';
+import { meterPageBatch, spendGrantKeepingPaid } from './page-embedding-budget.ts';
+import { stopAtWrongWidth, WRONG_WIDTH_STOP } from './ai/embedding-answer-faults.ts';
+import { BudgetExhausted } from './budget/budget-tracker.ts';
+import { isCostCapAbort } from './embed-cost-cap.ts';
 import { acquirePageEmbeddingLease, stillPendingChunks } from './page-embedding-lease.ts';
 import { chunkGenerationFilter, chunkVisibleFilter, currentTextProjectionFilter } from './search/safe-chunks.ts';
 import { embedSegmentedPage, embedSegmentedRows, readSegmentedEmbedPage, type SegmentedEmbedOpts } from './page-body/segmented-embedding.ts';
@@ -155,6 +159,10 @@ export interface EmbedStaleResult {
   done: boolean;
   /** True iff the loop exited because `signal.aborted` fired. */
   aborted: boolean;
+  /** Set when a BudgetTracker cap stopped the drain (after persisting any already-paid partial vectors). */
+  budgetExhausted?: BudgetExhausted;
+  /** `wrong_width` (#12110): the provider's vectors don't fit the brain's column, so the drain stopped at the first one. */
+  reason?: string;
 }
 
 /** Per-drain stamp context: the signature plus the registry-active column
@@ -273,20 +281,46 @@ export async function probeEmbedder(
  * worker: stored-CR-mode wrapping, metadata carry, full-restale signature
  * stamp, title-tier restamp.
  */
+function mergeEmbeddingsForPage(
+  existing: ReadonlyArray<Chunk>,
+  stale: ReadonlyArray<{ chunk_index: number }>,
+  embeddings: ReadonlyArray<Float32Array | null>,
+): ChunkInput[] {
+  const byIdx = new Map<number, Float32Array>();
+  for (let j = 0; j < stale.length; j++) {
+    const vec = embeddings[j];
+    if (vec) byIdx.set(stale[j]!.chunk_index, vec);
+  }
+  return existing.map((c) => carryChunkMetadata(c, {
+    chunk_index: c.chunk_index,
+    chunk_text: c.chunk_text,
+    chunk_source: c.chunk_source,
+    embedding: byIdx.get(c.chunk_index) ?? undefined,
+    token_count: c.token_count || Math.ceil(c.chunk_text.length / 4),
+  }));
+}
+
 /**
  * Wave B: when the batch's page is segmented, embed these rows by keyset
  * (`embedSegmentedRows`, never through its body or every chunk), stamp the
  * page's provenance when it is complete, and return true; false for an inline page.
  */
-async function embedSegmentedStaleRows(engine: BrainEngine, stale: readonly StaleChunkRow[], result: { embedded: number; pagesProcessed: number },
-  opts: Omit<SegmentedEmbedOpts, 'beforeInstall'> & { stamp?: ProvenanceStamp; pacer: DbPacer; assertOwned?: (tx?: BrainEngine) => Promise<void>; stopped: () => boolean }): Promise<boolean> {
+async function embedSegmentedStaleRows(engine: BrainEngine, stale: readonly StaleChunkRow[], result: { embedded: number; pagesProcessed: number; failures?: number },
+  opts: Omit<SegmentedEmbedOpts, 'beforeInstall'> & { stamp?: ProvenanceStamp; pacer: DbPacer; assertOwned?: (tx?: BrainEngine) => Promise<void>; callerCancelled: () => boolean; onBudgetExhausted?: (err: BudgetExhausted) => void }): Promise<boolean> {
   const page = await observed(opts.pacer, () => readSegmentedEmbedPage(engine, { id: stale[0]!.page_id }));
   if (!page) return false;
-  const installed = (await embedSegmentedRows(engine, page, stale, { ...opts,
-    beforeInstall: async tx => { await opts.assertOwned?.(tx); if (opts.stopped()) throw new AbortError(); } }))?.installed;
-  if (opts.stamp && installed) await stampIfPageProvenanceComplete(engine, page.slug, page.source_id, opts.stamp);
+  const done = await embedSegmentedRows(engine, page, stale, { ...opts,
+    beforeInstall: async tx => { await opts.assertOwned?.(tx); if (opts.callerCancelled()) throw new AbortError(); } });
+  const installed = done?.installed;
+  if (opts.stamp && installed && !done?.budgetStopped && done?.failure === undefined) await stampIfPageProvenanceComplete(engine, page.slug, page.source_id, opts.stamp);
   result.embedded += installed ?? 0;
   if (installed) result.pagesProcessed += 1;
+  if (done?.budgetError) opts.onBudgetExhausted?.(done.budgetError);
+  if (done?.failure !== undefined) {
+    // The caller counts every listed row as failed; the installed ones are not.
+    result.failures = (result.failures ?? 0) - done.installed;
+    throw done.failure;
+  }
   return true;
 }
 
@@ -299,10 +333,10 @@ export async function embedStalePages(
     embedFn?: (texts: string[], o: { abortSignal?: AbortSignal }) => Promise<Float32Array[]>;
     embeddingSignature?: string;
   } = {},
-): Promise<{ embedded: number; pagesProcessed: number; aborted: boolean }> {
+): Promise<{ embedded: number; pagesProcessed: number; aborted: boolean; reason?: string }> {
   const embedFn = opts.embedFn ?? (async (texts: string[], fnOpts: { abortSignal?: AbortSignal }) =>
     embedBatchWithBackoff(texts, { abortSignal: fnOpts.abortSignal }));
-  const result = { embedded: 0, pagesProcessed: 0, aborted: false };
+  const result: { embedded: number; pagesProcessed: number; aborted: boolean; reason?: string } = { embedded: 0, pagesProcessed: 0, aborted: false };
   // #9715: a brain with embedding off (either plane) sends no page text, whichever phase or repair asked.
   if (await embeddingSendBlocked(engine)) return result;
   // S2: stale = NULL in the registry-ACTIVE column (the one upsertChunks
@@ -326,6 +360,7 @@ export async function embedStalePages(
         if (stamp) await stampIfPageProvenanceComplete(engine, slug, sourceId, stamp);
         result.embedded += page.embedded;
         if (page.embedded) result.pagesProcessed += 1;
+        if (page.failure !== undefined) throw page.failure;
         continue;
       }
       const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, slug]);
@@ -352,42 +387,65 @@ export async function embedStalePages(
       const metered = await meterPageBatch(engine, pageRow, existing.filter(c => staleIdx.has(c.chunk_index)), { signature: opts.embeddingSignature ?? null });
       if (!metered) continue;
       const stale = metered.chunks;
-      const embeddings = await spendGrant(metered.grant, () => embedFn(
+      const { vectors: embeddings, stopped } = await spendGrantKeepingPaid(metered.grant, stale.length, () => embedFn(
         wrapChunkTextsForStoredMode(pageRow, stale),
         { abortSignal: opts.signal },
       ));
-      const staleIdxToEmbedding = new Map<number, Float32Array>();
-      for (let j = 0; j < stale.length; j++) {
-        staleIdxToEmbedding.set(stale[j].chunk_index, embeddings[j]);
-      }
-      const merged: ChunkInput[] = existing.map((c) => carryChunkMetadata(c, {
-        chunk_index: c.chunk_index,
-        chunk_text: c.chunk_text,
-        chunk_source: c.chunk_source,
-        embedding: staleIdxToEmbedding.get(c.chunk_index) ?? undefined,
-        token_count: c.token_count || Math.ceil(c.chunk_text.length / 4),
-      }));
+      const merged = mergeEmbeddingsForPage(existing, stale, embeddings);
       const install = await engine.transaction(async tx => {
         await lease.assertHeld(tx);
         const installed = await installPageEmbeddings(tx, prepared, merged,
-          opts.embeddingSignature && stale.length === existing.length ? opts.embeddingSignature : undefined);
-        if (stale.length === existing.length && installed.complete) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, slug, sourceId);
+          stopped === undefined && opts.embeddingSignature && stale.length === existing.length ? opts.embeddingSignature : undefined);
+        if (stopped === undefined && stale.length === existing.length && installed.complete) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, slug, sourceId);
         return installed;
       });
-      if (!install.complete && install.installed === 0) continue;
-      result.embedded += install.installed;
-      result.pagesProcessed += 1;
+      if (install.complete || install.installed > 0) {
+        result.embedded += install.installed;
+        result.pagesProcessed += 1;
+      }
+      if (stopped instanceof BudgetExhausted) {
+        if (opts.signal?.aborted) result.aborted = true;
+        return result;
+      }
+      if (stopped !== undefined) throw stopped;
     } catch (e) {
       if (opts.signal?.aborted) {
         result.aborted = true;
         return result;
       }
+      if (stopAtWrongWidth(result, e, line => process.stderr.write(`${line}\n`))) return result;
       process.stderr.write(`\n  [embed-stale] error on ${sourceId}/${slug}: ${e instanceof Error ? e.message : String(e)}\n`);
     }
   }
   return result;
 }
 
+async function tallyRemainingStaleWork(
+  engine: BrainEngine,
+  result: EmbedStaleResult,
+  opts: { sourceId: string; signature?: string; projectionBlocked: number },
+): Promise<number> {
+  const blocked = await countArchivedEmbeddingWork(engine, { sourceId: opts.sourceId, signature: opts.signature });
+  if (blocked) { result.blocked = blocked; result.failures = (result.failures ?? 0) + blocked; }
+  if (opts.projectionBlocked) result.blocked = (result.blocked ?? 0) + opts.projectionBlocked;
+  return engine.countStaleChunks({ sourceId: opts.sourceId, ...(opts.signature && { signature: opts.signature }) });
+}
+
+function groupStaleRowsByKey<T extends { source_id: string; slug: string }>(batch: readonly T[]): Map<string, T[]> {
+  const byKey = new Map<string, T[]>();
+  for (const row of batch) {
+    const key = `${row.source_id}::${row.slug}`;
+    const list = byKey.get(key);
+    if (list) list.push(row);
+    else byKey.set(key, [row]);
+  }
+  return byKey;
+}
+
+/**
+ * A spend refusal only stops claiming new keys; a request a sibling already sent was paid for, so its install
+ * checks key on abort and deadline alone (GST-4106).
+ */
 export async function embedStaleForSource(
   engine: BrainEngine,
   sourceId: string,
@@ -416,7 +474,15 @@ export async function embedStaleForSource(
   };
   if (await embeddingSendBlocked(engine)) return await embeddingsDisabled(engine) ? { ...result, done: true } : { ...result, done: true, complete: false };
   const signature = opts.embeddingSignature;
-  const stopped = () => !!signal?.aborted || Date.now() >= (opts.deadline ?? Infinity);
+  let refused: unknown;
+  let budgetRefusal: BudgetExhausted | undefined;
+  const recordBudgetStop = (keySourceId: string, slug: string, err: BudgetExhausted): void => {
+    if (budgetRefusal !== undefined) return;
+    budgetRefusal = err;
+    process.stderr.write(`\n  [embed-stale] error on ${keySourceId}/${slug}: ${err.message}\n`);
+  };
+  const deadlinePassed = () => Date.now() >= (opts.deadline ?? Infinity), callerCancelled = () => (Boolean(signal?.aborted) && !isCostCapAbort(signal)) || deadlinePassed();
+  const cancelled = () => !!signal?.aborted || deadlinePassed(), stopped = () => refused !== undefined || budgetRefusal !== undefined || cancelled();
   if (stopped()) return { ...result, aborted: true };
   await opts.assertOwned?.();
   if (stopped()) return { ...result, aborted: true };
@@ -526,10 +592,7 @@ export async function embedStaleForSource(
       }),
     );
     if (batch.length === 0) {
-      const blocked = await countArchivedEmbeddingWork(engine, { sourceId, signature });
-      if (blocked) { result.blocked = blocked; result.failures = (result.failures ?? 0) + blocked; }
-      if (projectionBlocked) result.blocked = (result.blocked ?? 0) + projectionBlocked;
-      const remaining = await engine.countStaleChunks({ sourceId, ...(signature && { signature }) });
+      const remaining = await tallyRemainingStaleWork(engine, result, { sourceId, signature, projectionBlocked });
       if (remaining || result.chunksProcessed || result.blocked) {
         result.remaining = remaining;
         result.complete = remaining === 0 && !result.blocked;
@@ -544,28 +607,19 @@ export async function embedStaleForSource(
     afterChunkIndex = last.chunk_index;
     result.lastCursor = { afterPageId, afterChunkIndex };
 
-    // Group by composite key (source_id::slug). Within a source-scoped run
-    // every row carries the same source_id, but the helper accepts batches
-    // shaped by `listStaleChunks` which carry source_id per row for parity
-    // with the cross-source CLI path.
-    const byKey = new Map<string, typeof batch>();
-    for (const row of batch) {
-      const key = `${row.source_id}::${row.slug}`;
-      const list = byKey.get(key);
-      if (list) list.push(row);
-      else byKey.set(key, [row]);
-    }
+    const byKey = groupStaleRowsByKey(batch);
 
     const keys = Array.from(byKey.keys());
     let nextIdx = 0;
 
     async function embedOneKey(key: string): Promise<void> {
+      if (result.reason === WRONG_WIDTH_STOP) return;
       let stale = byKey.get(key)!;
       const keySourceId = stale[0]?.source_id ?? sourceId;
       const slug = stale[0].slug;
       try {
         await opts.assertOwned?.();
-        if (stopped() || await embedSegmentedStaleRows(engine, stale, result, { embedFn, signal, signature, stamp, pacer, assertOwned: opts.assertOwned, stopped })) return;
+        if (stopped() || await embedSegmentedStaleRows(engine, stale, result, { embedFn, signal, signature, stamp, pacer, assertOwned: opts.assertOwned, callerCancelled, onBudgetExhausted: err => recordBudgetStop(keySourceId, slug, err) })) return;
         await using lease = await acquirePageEmbeddingLease(engine, stale[0].page_id, { signal, deadline: opts.deadline });
         if (lease.busy) return;
         // SUP-3874: split legacy oversized chunk_text before embedding.
@@ -599,47 +653,41 @@ export async function embedStaleForSource(
         const metered = await meterPageBatch(engine, pageRow, existing.filter(c => !c.embedded_at), { signature });
         if (!metered) return;
         if (metered.grant) stale = metered.chunks.map(c => ({ ...(selected.get(c.chunk_index) ?? { source_id: keySourceId, slug, page_id: pageRow.id }), ...c }));
-        await opts.assertOwned?.();
-        if (stopped()) return;
-        const embeddings = await spendGrant(metered.grant, () => embedFn(wrapChunkTextsForStoredMode(pageRow, stale), { abortSignal: signal }));
-        if (stopped()) return;
+        let ready = false;
+        try { await opts.assertOwned?.(); ready = !stopped(); } finally { if (!ready) await metered.grant?.settle({ ok: false }).catch(() => {}); }
+        if (!ready) return;
+        const { vectors: embeddings, stopped: callStopped } = await spendGrantKeepingPaid(metered.grant, stale.length, () =>
+          embedFn(wrapChunkTextsForStoredMode(pageRow, stale), { abortSignal: signal }));
+        const installAborted = callerCancelled;
+        if (installAborted()) return;
         const dimensions = signature ? splitEmbeddingSignature(signature).dims
           : prepared.embeddingColumn.name === 'embedding' ? (await readContentChunksEmbeddingDim(engine)).dims : prepared.embeddingColumn.dimensions;
-        if (embeddings.length !== stale.length || embeddings.some(v => !v || v.length !== dimensions || !v.every(Number.isFinite))) {
+        if (embeddings.length !== stale.length || embeddings.some(v => v === null ? callStopped === undefined : (v.length !== dimensions || !v.every(Number.isFinite)))) {
           throw new Error('Embedding provider returned an incomplete or invalid batch');
         }
-
-        const staleIdxToEmbedding = new Map<number, Float32Array>();
-        for (let j = 0; j < stale.length; j++) {
-          staleIdxToEmbedding.set(stale[j].chunk_index, embeddings[j]);
-        }
-        const merged: ChunkInput[] = existing.map((c) => carryChunkMetadata(c, {
-          chunk_index: c.chunk_index,
-          chunk_text: c.chunk_text,
-          chunk_source: c.chunk_source,
-          embedding: staleIdxToEmbedding.get(c.chunk_index) ?? undefined,
-          token_count: c.token_count || Math.ceil(c.chunk_text.length / 4),
-        }));
-        // The keyset's last batch stamps complete DB provenance (#4825),
-        // with context demotion in the same transaction as its vector writes.
+        const merged = mergeEmbeddingsForPage(existing, stale, embeddings);
         const install = await observed(pacer, () => engine.transaction(async tx => {
           await opts.assertOwned?.(tx);
-          if (stopped()) throw new AbortError();
+          if (installAborted()) throw new AbortError();
           await lease.assertHeld(tx);
           const installed = await installPageEmbeddings(tx, prepared, merged);
-          if (stamp) await stampIfPageProvenanceComplete(tx, slug, keySourceId, stamp);
-          if (stale.length === existing.length && installed.complete) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, slug, keySourceId);
+          if (callStopped === undefined && stamp) await stampIfPageProvenanceComplete(tx, slug, keySourceId, stamp);
+          if (callStopped === undefined && stale.length === existing.length && installed.complete) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, slug, keySourceId);
           await opts.assertOwned?.(tx);
-          if (stopped()) throw new AbortError();
+          if (installAborted()) throw new AbortError();
           return installed;
         }));
         result.embedded += install.installed;
         if (install.complete || install.installed > 0) result.pagesProcessed += 1;
+        if (callStopped !== undefined) { stale = stale.filter((_, i) => !embeddings[i]); throw callStopped; }
       } catch (e: unknown) {
+        if (isAIInvocationPolicyError(e)) { refused ??= e; return; }
+        if (e instanceof BudgetExhausted) { recordBudgetStop(keySourceId, slug, e); return; }
         result.failures = (result.failures ?? 0) + stale.length;
         // Aborted mid-fetch is expected; treat as graceful exit.
         if (stopped()) return;
         await opts.assertOwned?.();
+        if (stopAtWrongWidth(result, e, line => process.stderr.write(`${line}\n`))) return;
         // Otherwise log and skip — the chunk stays NULL and next call retries.
         process.stderr.write(
           `\n  [embed-stale] error on ${keySourceId}/${slug}: ${
@@ -654,9 +702,8 @@ export async function embedStaleForSource(
       while (nextIdx < keys.length && !stopped()) {
         const idx = nextIdx++;
         await embedOneKey(keys[idx]);
-        // Cooperative DB-contention pace between keys (no-op when unpaced).
-        // pace() throws AbortError on cancel — treat as graceful worker exit;
-        // the for(;;) loop sees signal.aborted and returns aborted next tick.
+        // Cooperative DB-contention pace between keys (no-op when unpaced); its AbortError
+        // on cancel is a graceful worker exit, and the for(;;) loop returns aborted next tick.
         try {
           await pacer.pace(signal);
         } catch (e) {
@@ -668,7 +715,17 @@ export async function embedStaleForSource(
 
     const numWorkers = Math.min(concurrency, keys.length);
     await Promise.all(Array.from({ length: numWorkers }, () => worker()));
+    if (refused !== undefined) throw refused;
+    if (callerCancelled()) return { ...result, aborted: true };
+    if (budgetRefusal !== undefined) {
+      result.remaining = await tallyRemainingStaleWork(engine, result, { sourceId, signature, projectionBlocked });
+      return { ...result, budgetExhausted: budgetRefusal, complete: false };
+    }
     if (stopped()) return { ...result, aborted: true };
+    if (result.reason === WRONG_WIDTH_STOP) {
+      result.remaining = await tallyRemainingStaleWork(engine, result, { sourceId, signature, projectionBlocked });
+      return { ...result, complete: false, done: true };
+    }
 
     if (opts.onProgress) {
       opts.onProgress({
@@ -680,10 +737,7 @@ export async function embedStaleForSource(
 
     // Short batch = end of stale set; advance and exit.
     if (batch.length < batchSize) {
-      const blocked = await countArchivedEmbeddingWork(engine, { sourceId, signature });
-      if (blocked) { result.blocked = blocked; result.failures = (result.failures ?? 0) + blocked; }
-      if (projectionBlocked) result.blocked = (result.blocked ?? 0) + projectionBlocked;
-      result.remaining = await engine.countStaleChunks({ sourceId, ...(signature && { signature }) });
+      result.remaining = await tallyRemainingStaleWork(engine, result, { sourceId, signature, projectionBlocked });
       result.complete = result.remaining === 0 && !result.blocked;
       result.done = true;
       return result;

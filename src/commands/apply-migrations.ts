@@ -14,7 +14,7 @@
 
 import { VERSION } from '../version.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { gbrainPath, loadConfig } from '../core/config.ts';
+import { gbrainPath, isThinClient, loadConfig } from '../core/config.ts';
 import { LiveServeLockError, PgliteBusyError, peekLock } from '../core/pglite-lock.ts';
 import {
   acquireMigrationOrchestrationLock,
@@ -24,7 +24,7 @@ import {
   type MigrationOrchestrationLock,
 } from '../core/migration-orchestration-lock.ts';
 import { loadCompletedMigrations, appendCompletedMigration, type CompletedMigrationEntry } from '../core/preferences.ts';
-import { migrations, compareVersions, type Migration, type OrchestratorOpts } from './migrations/index.ts';
+import { migrations, compareVersions, type Migration, type OrchestratorOpts, type OrchestratorResult } from './migrations/index.ts';
 import { setRunEngineSharing, withRunEngineSession } from './migrations/run-engine.ts';
 import { migrationDeclinedError, readDeclinedMigrations, readHostWorkMigrations } from './migrations/opt-out.ts';
 import {
@@ -40,6 +40,7 @@ import {
   hostWorkOwedForVersion,
   hostWorkOwedMessage,
   MAX_CONSECUTIVE_PARTIALS,
+  trailingPartialCount,
   wedgedLedgerHint,
   type OwedConflict,
 } from '../core/migration-ledger.ts';
@@ -50,9 +51,10 @@ import { shellQuote, type Action, type Effect } from '../core/agent-output.ts';
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
 import { consentGate } from '../core/consent-cli.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
-import { exitCliError, usageError, writeCliError } from '../cli/cli-error.ts';
+import { exitCliError, unknownFlagError, usageError, writeCliError } from '../cli/cli-error.ts';
 import {
   checkSchemaAfterOrchestrators,
+  schemaBeforeRecheck,
   connectAtSchemaVersion,
   connectForForcedSchema,
   redactDbError,
@@ -87,8 +89,6 @@ interface ApplyMigrationsArgs {
   forceOrchestrator?: boolean;
   forceSchema?: boolean;
   forceAll?: boolean;
-  /** v0.30.1 (D6 / X3): bypass verify-hook drift detection on a single run. */
-  skipVerify?: boolean;
   /** #4364: exit 1 when the DB pre-flight probe fails instead of proceeding filesystem-only. */
   requireDb: boolean;
   /** #7108: operator-only statement budget (minutes, 0 = none) for this run's schema migrations. */
@@ -96,26 +96,82 @@ interface ApplyMigrationsArgs {
   help: boolean;
 }
 
+const APPLY_MIGRATIONS_VALUE_FLAGS = new Set([
+  '--mode', '--content-root', '--export-source', '--accept-reviewed-inventory',
+  '--migration', '--host-dir', '--force-retry', '--statement-timeout',
+]);
+const APPLY_MIGRATIONS_BOOLEAN_FLAGS = new Set([
+  '--list', '--dry-run', '--json', '--export-db-only', '--confirm-quiesced',
+  '--backup-confirmed', '--acknowledge-no-backup', '--yes', '--non-interactive',
+  '--no-autopilot-install', '--force-orchestrator', '--force-schema',
+  '--force-all', '--force', '--require-db', '--help', '-h',
+]);
+
 function parseArgs(args: string[]): ApplyMigrationsArgs {
-  const has = (flag: string) => args.includes(flag);
-  const val = (flag: string): string | undefined => {
-    const i = args.indexOf(flag);
-    return i >= 0 && i + 1 < args.length ? args[i + 1] : undefined;
-  };
+  const knownFlags = [...APPLY_MIGRATIONS_BOOLEAN_FLAGS, ...APPLY_MIGRATIONS_VALUE_FLAGS].filter(f => f.startsWith('--'));
+  const seen = new Set<string>();
+  const values = new Map<string, string | undefined>();
+  const accepted: Record<string, string> = {};
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--') {
+      if (i + 1 < args.length) {
+        exitCliError(usageError(
+          `'gbrain ${COMMAND}' does not accept positional arguments after '--'.`,
+          'Pass flags directly, e.g.: gbrain apply-migrations --yes',
+        ), COMMAND);
+      }
+      break;
+    }
+    if (APPLY_MIGRATIONS_VALUE_FLAGS.has(arg)) {
+      const next = i + 1 < args.length ? args[i + 1] : undefined;
+      if (next === undefined || next.startsWith('-')) {
+        exitCliError(usageError(
+          `${arg} requires a value.`,
+          `Example: gbrain ${COMMAND} ${arg} <value>`,
+        ), COMMAND);
+      }
+      seen.add(arg);
+      if (arg === '--accept-reviewed-inventory') {
+        const match = /^([^=\s]+)=([a-f0-9]{64})$/.exec(next);
+        if (!match) exitCliError(usageError('--accept-reviewed-inventory takes <source-id>=<64-hex inventory digest>, copied from the migration\'s conflict message.',
+          'Example: gbrain apply-migrations --migration 0.53.0 --accept-reviewed-inventory default=<digest> --yes'), COMMAND);
+        accepted[match![1]] = match![2];
+      } else if (!values.has(arg)) {
+        values.set(arg, next);
+      }
+      i += 1;
+      continue;
+    }
+    if (APPLY_MIGRATIONS_BOOLEAN_FLAGS.has(arg)) {
+      seen.add(arg);
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      const bare = arg.split('=', 1)[0]!;
+      if (arg.includes('=') && APPLY_MIGRATIONS_VALUE_FLAGS.has(bare)) {
+        exitCliError(usageError(
+          `${bare} takes a separate value: ${bare} <value>`,
+          `Example: gbrain ${COMMAND} ${bare} <value>`,
+        ), COMMAND);
+      }
+      if (arg.includes('=') && APPLY_MIGRATIONS_BOOLEAN_FLAGS.has(bare)) {
+        exitCliError(usageError(
+          `${bare} is a switch and does not take a value.`,
+          `Write ${bare} on its own, or leave it out.`,
+        ), COMMAND);
+      }
+      exitCliError(unknownFlagError(COMMAND, bare, `unknown flag ${bare} for 'gbrain ${COMMAND}'`, knownFlags), COMMAND);
+    }
+  }
+  const has = (flag: string) => seen.has(flag);
+  const val = (flag: string): string | undefined => values.get(flag);
   const mode = val('--mode') as ApplyMigrationsArgs['mode'];
   const exporting = has('--export-db-only');
   if (exporting && !val('--content-root') || has('--backup-confirmed') && has('--acknowledge-no-backup')) {
     exitCliError(usageError('DB-only export requires --content-root and exactly one explicit backup choice for a non-dry run.',
       'Example: gbrain apply-migrations --migration <version> --export-db-only --content-root <path> --backup-confirmed --dry-run --json'), COMMAND);
   }
-  const accepted: Record<string, string> = {};
-  args.forEach((arg, i) => {
-    if (arg !== '--accept-reviewed-inventory') return;
-    const match = /^([^=\s]+)=([a-f0-9]{64})$/.exec(args[i + 1] ?? '');
-    if (!match) exitCliError(usageError('--accept-reviewed-inventory takes <source-id>=<64-hex inventory digest>, copied from the migration\'s conflict message.',
-      'Example: gbrain apply-migrations --migration 0.53.0 --accept-reviewed-inventory default=<digest> --yes'), COMMAND);
-    accepted[match![1]] = match![2];
-  });
   const budget = val('--statement-timeout');
   if (has('--statement-timeout') && !/^\d+$/.test(budget ?? '')) {
     exitCliError(usageError('--statement-timeout takes whole minutes (0 removes the limit) for this run\'s schema migrations.',
@@ -143,7 +199,6 @@ function parseArgs(args: string[]): ApplyMigrationsArgs {
     forceOrchestrator: has('--force-orchestrator'),
     forceSchema: has('--force-schema'),
     forceAll: has('--force-all') || has('--force'),
-    skipVerify: has('--skip-verify'),
     requireDb: has('--require-db'),
     ...(budget !== undefined && has('--statement-timeout') ? { statementTimeoutMinutes: Number(budget) } : {}),
     help: has('--help') || has('-h'),
@@ -196,8 +251,6 @@ Usage:
                                          runMigrations from current config.version.
   gbrain apply-migrations --force        (alias --force-all) Apply both
                                          --force-orchestrator and --force-schema.
-  gbrain apply-migrations --skip-verify  Bypass post-condition verify hooks on
-                                         non-idempotent migrations (D6 escape hatch).
 
 Flags:
   --require-db                           Exit 1 when the database is unreachable
@@ -612,6 +665,50 @@ async function applyParsed(cli: ApplyMigrationsArgs, args: string[]): Promise<{ 
     return { exitCode: undefined };
   }
 
+  if (isThinClient(config)) {
+    let cleared = false;
+    if (!cli.list && !cli.dryRun) {
+      try {
+        cleared = clearThinClientStaleV06031(loadCompletedMigrations());
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const failure = opError(
+          'storage_error',
+          `Could not clear stale thin-client v0.60.31 migration ledger state: ${msg}`,
+          'Check write permissions on your local ~/.gbrain/migrations/completed.jsonl file, then re-run: gbrain post-upgrade',
+        );
+        if (cli.json) {
+          await writeJsonDocument(JSON.stringify({ status: 'repair_failed', installed, error: failure.message, recover: failure.suggestion }));
+        } else {
+          console.error(failure.message);
+          console.error(failure.suggestion);
+        }
+        return { exitCode: 1, failure };
+      }
+    }
+    const message = 'Thin-client install (no local database); host brain manages migrations.';
+    const sharedPreview = cli.dryRun && cli.specificMigration === '0.53.0'
+      ? await migrations.find(m => m.version === '0.53.0')?.preview?.({ dryRun: true, yes: cli.yes, noAutopilotInstall: cli.noAutopilotInstall })
+      : null;
+    if (cli.json) {
+      await writeJsonDocument(JSON.stringify({
+        status: 'skipped_thin_client',
+        installed,
+        previews: sharedPreview ? [{ version: '0.53.0', report: sharedPreview }] : [],
+        ...(cleared ? { cleared_stale_migrations: ['0.60.31'] } : {}),
+        message,
+      }));
+    } else {
+      if (cleared) console.error('Cleared stale thin-client partial ledger state for v0.60.31 (no local database on thin clients).');
+      if (sharedPreview && typeof sharedPreview === 'object' && 'pending_actions' in sharedPreview && Array.isArray((sharedPreview as { pending_actions?: unknown }).pending_actions)) {
+        for (const action of (sharedPreview as { pending_actions: string[] }).pending_actions) console.log(action);
+      } else {
+        console.log(message);
+      }
+    }
+    return { exitCode: 0 };
+  }
+
   if (cli.dryRun && (cli.forceRetry || cli.forceOrchestrator || cli.forceSchema || cli.forceAll)) {
     const would: string[] = [];
     if (cli.forceRetry) {
@@ -661,6 +758,11 @@ async function applyParsed(cli: ApplyMigrationsArgs, args: string[]): Promise<{ 
       report.failure = opError('migrations_running', error.message,
         'Wait for the other apply-migrations run to finish, then run `gbrain apply-migrations` again (it resumes where that run stopped).');
       exitCode = MIGRATIONS_RUNNING_EXIT_CODE;
+    } else if ((await import('../core/foreign-database-guard.ts')).isForeignDatabaseError(error)) {
+      console.error(`apply-migrations refused: ${error.message}`);
+      report.doc.status = 'refused';
+      report.failure = error;
+      exitCode = 1;
     } else {
       throw error;
     }
@@ -686,7 +788,7 @@ async function runLockedMigrations(
   const { doc } = report;
   const fail = (status: string, failure: OperationError): void => { doc.status = status; report.failure = failure; };
   const refusal: SchemaRefusal = {};
-  const migrateSchema = (eng: BrainEngine, from: number) => migrateSchemaThroughInit(eng, from, refusal);
+  const migrateSchema = (eng: BrainEngine, from: number, forceReplay = false) => migrateSchemaThroughInit(eng, from, refusal, { ifNeeded: !forceReplay, forceReplay });
   // Bug 3 — --force-retry: write an explicit reset marker for a wedged
   // migration, then return. User re-runs `gbrain apply-migrations --yes`
   // to actually re-attempt.
@@ -743,13 +845,14 @@ async function runLockedMigrations(
       const { engine: eng, version, behind } = await connectForForcedSchema(cfg);
       if (behind) { fail('refused', behind); return 1; }
       console.log('Running schema migrations from current config.version...');
-      const result = await migrateSchema(eng, version);
+      const result = await migrateSchema(eng, version, true);
       console.log(`Applied ${result.applied} schema migration(s); now at v${result.current}.`);
       doc.schema = result;
       await eng.disconnect();
     } catch (err) {
       console.error(`--force-schema failed: ${(err as Error).message}`);
-      fail('failed', err instanceof OperationError && err.code === 'foreign_table' ? err : opError('migration_failed', `--force-schema failed: ${(err as Error).message}`,
+      const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+      fail('failed', err instanceof OperationError && (err.code === 'foreign_table' || isForeignDatabaseError(err)) ? err : opError('migration_failed', `--force-schema failed: ${(err as Error).message}`,
         'Fix the database error above, then run `gbrain apply-migrations --force-schema` again.', { reason: 'schema_failed' }));
       return 1;
     }
@@ -863,7 +966,8 @@ async function runLockedMigrations(
         { pid: peek.pid, transport: peek.http ? 'http' : 'stdio' });
     }
   }
-
+  const behind = await schemaBeforeRecheck({ cfg: owned, authorized, recheck: toRun.some(m => m.reconcile), onlyRecheck: pendingWork.length === 0, apply: migrateSchema });
+  if (behind) return failSchemaBehind(report, args, behind, refusal.foreignTable);
   // Run each orchestrator in registry order. An orchestrator failure aborts
   // the rest of the chain; fixing the failure and re-running picks up where
   // we left off (per-phase idempotency markers + resume from "partial").
@@ -920,11 +1024,9 @@ async function runLockedMigrations(
         break;
       }
 
-      // Persist the terminal outcome. appendCompletedMigration no-ops when
-      // the last entry for this version is already 'complete' (idempotency
-      // guard), so repeated clean runs don't spam the ledger.
+      // Persist the terminal outcome (idempotent on 'complete'; thin-client skips stay unrecorded).
       try {
-        if (recordCheckpoint) appendCompletedMigration({
+        if (recordCheckpoint && !isThinClientSkip(result)) appendCompletedMigration({
           version: m.version,
           status: result.status, // 'complete' | 'partial'
           phases: result.phases,
@@ -994,11 +1096,14 @@ interface SchemaRefusal { foreignTable?: OperationError }
  * schema blob before the pending migrations, so a blob-owned table that is missing is back first (#9191). A
  * `foreign_table` refusal (#9190) is kept for the run's failure.
  */
-async function migrateSchemaThroughInit(eng: BrainEngine, from: number, refusal: SchemaRefusal): Promise<{ applied: number; current: number }> {
+async function migrateSchemaThroughInit(eng: BrainEngine, from: number, refusal: SchemaRefusal, opts: { ifNeeded?: boolean; forceReplay?: boolean } = {}): Promise<{ applied: number; current: number }> {
+  const { assertNotForeignDatabase, isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+  const { getDbUrlSource } = await import('../core/config.ts');
   try {
-    await eng.initSchema();
+    await assertNotForeignDatabase(eng, { source: getDbUrlSource() });
+    await eng.initSchema(opts);
   } catch (err) {
-    if (err instanceof OperationError && err.code === 'foreign_table') refusal.foreignTable = err;
+    if (err instanceof OperationError && (err.code === 'foreign_table' || isForeignDatabaseError(err))) refusal.foreignTable = err;
     throw err;
   }
   const current = parseInt(await eng.getConfig('version') || String(from), 10);
@@ -1055,6 +1160,8 @@ async function preflightSchema(
       }
     }
   } catch (err) {
+    const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+    if (isForeignDatabaseError(err)) throw err;
     // Non-fatal by default: if DB is unreachable, orchestrator migrations can
     // still run their filesystem-only phases. #4364: keep the (redacted)
     // reason so --list/--dry-run say UNREACHABLE and --require-db fails hard —
@@ -1167,6 +1274,24 @@ function migrationConsentRequest(cli: ApplyMigrationsArgs, toRun: readonly Migra
     argv: ['gbrain', COMMAND, ...args.filter(a => a !== '--json')],
     preview_argv: ['gbrain', COMMAND, '--dry-run'],
   };
+}
+
+function isThinClientSkip(result: OrchestratorResult): boolean {
+  return result.phases.length > 0 && result.phases.every(p => p.status === 'skipped' && p.detail === 'thin_client');
+}
+
+function clearThinClientStaleV06031(completed: readonly CompletedMigrationEntry[]): boolean {
+  const byVersion = indexCompletedEntries([...completed]);
+  const status = ledgerStatusForVersion('0.60.31', byVersion);
+  if (status !== 'partial' && status !== 'wedged') return false;
+  const history = byVersion.get('0.60.31') ?? [];
+  const trailing = history.slice(history.length - trailingPartialCount(history));
+  const staleThinClient = trailing.length > 0 && trailing.every(
+    entry => !entry.phases?.length || entry.phases.every(p => p.status !== 'failed' || p.name === 'connect' || /No database URL|ECONNREFUSED|cannot connect|no local database/i.test(p.detail ?? '')),
+  );
+  if (!staleThinClient) return false;
+  appendCompletedMigration({ version: '0.60.31', status: 'retry', reason: 'thin_client_no_local_db' });
+  return true;
 }
 
 /** Exported for unit tests only. Do not use from production code. */

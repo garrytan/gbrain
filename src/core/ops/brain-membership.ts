@@ -26,7 +26,7 @@ export const brainMembershipOperations: Operation[] = [
     outputRedaction: 'no_stored_text',
     scope: 'read', mutating: true, requiredScopes: ['skills_member_self'],
     cliHints: { name: 'leave-brain', positional: [] },
-    params: { installation_id: { type: 'string', required: true, description: 'Own server-issued installation UUID to leave.' }, enrollment_epoch: { type: 'number', required: true, description: 'Current enrollment epoch; a previous installation cannot leave its replacement.' } },
+    params: { installation_id: { type: 'string', required: true, description: 'Own server-issued installation UUID to leave.' }, enrollment_epoch: { type: 'number', required: true, description: 'Current enrollment epoch (must match active install).' } },
     handler: (ctx, params) => leaveBrain(ctx, params as Parameters<typeof leaveBrain>[1]),
   },
 ];

@@ -38,6 +38,8 @@ export interface AmbientWritebackOpts {
   extractFactsAvailable: boolean | 'unknown';
   /** Who turned it on: the brain (default) or the user, for this conversation only (memory_conversation_mode). */
   origin?: 'brain' | 'conversation';
+  /** False when the credential's operation grant excludes `recall` (e.g. remember/forget-only); defaults to true. */
+  recallAvailable?: boolean;
 }
 
 export function buildAmbientWritebackSection(opts: AmbientWritebackOpts): string {
@@ -61,19 +63,23 @@ export function buildAmbientWritebackSection(opts: AmbientWritebackOpts): string
     : opts.visibility === 'world'
     ? 'Pass visibility: "world" explicitly on every save. "world" means readable by agents authorized on THIS brain — not the public internet. Never widen a private fact on your own.'
     : 'Pass visibility: "private" explicitly on every save — this brain\'s operator keeps facts private by default (omitting visibility would silently widen: remember defaults to world). Private facts are readable by the local CLI only, not by remote sessions: you, and every other MCP or HTTP session, cannot recall or forget a fact you save as private. Never widen to world on your own.';
+  const lookupLine = opts.recallAvailable === false
+    ? 'Avoid saving a duplicate of a claim already covered in this conversation; when updating a known fact on the same entity, pass its id as replaces.'
+    : "Look up first: call recall on the claim without entity so copies filed under another entity appear. Skip only if the target write source already stores the same claim for the same subject; if it changed in that source, pass the old fact's id as replaces (same entity), or save the new one and forget an obsolete entity-scoped copy.";
   const header = opts.origin === 'conversation'
     ? `Memory writeback for the rest of this conversation (the user asked for it — mode: ${opts.mode}):`
     : `Ambient memory writeback (enabled by this brain's operator — mode: ${opts.mode}):`;
   return `${header}
 1. Treat every substantive statement the user makes about themselves, their people, projects, or plans as a memory candidate. ${candidatePolicy}
-2. Save with remember: ONE claim per call; set kind (event | preference | commitment | belief | fact) and set entity whenever a person, company, or project is the subject (e.g. people/alice-example, companies/acme-example).
-3. ${multiFact}
-4. Include concise provenance on every save: harness name, session or thread id when available, and the date (e.g. "codex session 8f3a, 2026-09-01").
-5. Durable facts (preferences, corrections, decisions, commitments, relationships, project state): omit ttl — they never expire.
-6. Transient facts (current health, location, travel, mood, near-term schedule): ${transientLine}
-7. Skip: greetings, acknowledgements, questions that carry no new facts, tool output, quoted third-party material, and pasted or imported text — unless the user explicitly asks you to remember it.
-8. Never store your own inference, diagnosis, speculation, or interpretation as a user fact. Never store raw transcripts.
-9. ${visibilityLine}
-10. Stay within the authenticated brain and source scope; write nowhere else.
-11. Write silently — no routine "saved to memory" receipts; mention memory only when the user asks.`;
+2. ${lookupLine}
+3. Save with remember: ONE claim per call; set kind (event | preference | commitment | belief | fact) and set entity whenever a person, company, or project is the subject (e.g. people/alice-example, companies/acme-example).
+4. ${multiFact}
+5. Include concise provenance on every save: harness name, session or thread id when available, and the date (e.g. "codex session 8f3a, 2026-09-01").
+6. Durable facts (preferences, corrections, decisions, commitments, relationships, project state): omit ttl — they never expire.
+7. Transient facts (current health, location, travel, mood, near-term schedule): ${transientLine}
+8. Skip: greetings, acknowledgements, questions that carry no new facts, tool output, quoted third-party material, and pasted or imported text — unless the user explicitly asks you to remember it.
+9. Never store your own inference, diagnosis, speculation, or interpretation as a user fact. Never store raw transcripts.
+10. ${visibilityLine}
+11. Stay within the authenticated brain and source scope; write nowhere else.
+12. Write silently — no routine "saved to memory" receipts; mention memory only when the user asks.`;
 }

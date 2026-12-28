@@ -28,10 +28,11 @@ import { getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/
 import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
+import { SavedAdminSessions, type AdminSessions } from './serve-http-admin-sessions.ts';
 import { mountOAuth, mountOAuthConsent, mountOwnerLoginLinks } from './serve-http-oauth.ts';
-import { createRequireAdmin, mountAdminApi, mountAdminLogin } from './serve-http-admin-api.ts';
+import { buildRelayAdminContext, closeRelayResources, createRequireAdmin, guardOAuthVerifierFromAdminToken, mountAdminApi, mountAdminLogin, mountRelayAdmin, type RelayStore } from './serve-http-admin-api.ts';
 import { mountSpa } from './serve-http-spa.ts';
-import { mountMcp } from './serve-http-mcp.ts';
+import { mountMcp, type ScopedGrantStore, type RelayAuditSink } from './serve-http-mcp.ts';
 import { createWebhookLimiters, mountWebhooks } from './serve-http-webhooks.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { operations, type Operation } from '../core/operations.ts';
@@ -53,6 +54,7 @@ import { isUndefinedColumnError } from '../core/utils.ts';
 import { registerCleanup } from '../core/process-cleanup.ts';
 import { VERSION } from '../version.ts';
 import { NoticeLedger } from '../core/notice-ledger.ts';
+import { createSessionAdvisoryDedup, type SessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
 import { createReadinessCache, type ReadinessCache } from '../core/readiness.ts';
 import { withLocalScope } from '../core/engine-scope-store.ts';
 
@@ -410,6 +412,8 @@ interface ServeHttpOptions {
   printAdminToken?: boolean;
   /** A status-only serve's bound listener: recovery swaps its handler to this app instead of binding (serve-http-listen.ts). */
   adoptServer?: AdoptableServer;
+  /** Optional GBRAIN_HOME override for loopback /admin/api/usage/* sidecar reads (tests/isolated instances). */
+  usageGbrainHome?: string; scopedGrants?: ScopedGrantStore; relayAudit?: RelayAuditSink; relayStore?: RelayStore; relayAdminToken?: string;
 }
 
 /**
@@ -470,6 +474,7 @@ export async function embeddingWidthStartupWarning(engine: BrainEngine): Promise
 export interface ServeHttpContext {
   engine: BrainEngine;
   noticeLedger?: NoticeLedger; // A6: notice dedupe/coaching budget keyed by principal + session (HTTP is stateless)
+  advisoryDedup?: SessionAdvisoryDedup;
   readinessCache?: ReadinessCache; // A7/F1/F2: probed readiness (60 s, single-flight) for initialize tails and gbrain://capabilities
   config: GBrainConfig | (Partial<GBrainConfig> & { engine: 'pglite' });
   sql: SqlQuery;
@@ -490,7 +495,7 @@ export interface ServeHttpContext {
   resourceVerifier: OAuthTokenVerifier;
   bootstrapHash: string;
   /** Admin cookie sessions: sessionId -> expiresAt. */
-  adminSessions: Map<string, number>;
+  adminSessions: AdminSessions;
   adminCookie: (req: Request, maxAge: number) => CookieOptions;
   /** Magic-link nonces: nonce -> expiresAt. */
   magicLinkNonces: Map<string, number>;
@@ -503,6 +508,7 @@ export interface ServeHttpContext {
   metricsCounters: MetricsCounters;
   sseClients: Set<express.Response>;
   broadcastEvent: (event: Record<string, unknown>) => void;
+  usageGbrainHome?: string; scopedGrants?: ScopedGrantStore; relayAudit?: RelayAuditSink; relayStore?: RelayStore; relayAdminTokenHash?: string; requireRelayAdmin: RequestHandler;
 }
 
 /**
@@ -731,7 +737,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
     forcePrint: options.printAdminToken === true,
     isTty: process.stderr.isTTY === true,
   });
-  const adminSessions = new Map<string, number>(); // sessionId → expiresAt
+  const adminSessions = new SavedAdminSessions({ port, ownerCredential: bootstrapFromEnv ? bootstrapHash : null, home: options.usageGbrainHome });
 
   // SSE clients for live activity feed
   const sseClients = new Set<express.Response>();
@@ -756,7 +762,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   // ---------------------------------------------------------------------------
   // Cookie parsing — required for /admin auth (express 5 has no built-in)
   // ---------------------------------------------------------------------------
-  app.use(cookieParser());
+  app.use(cookieParser(), adminSessions.readOwnCookie);
   // Installed before every admin login, nonce and API handler.
   app.use((req, res, next) => {
     if (req.path === '/admin' || req.path.startsWith('/admin/')) {
@@ -782,12 +788,12 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
     message: { error: 'too_many_requests', error_description: 'Rate limit exceeded. Try again later.' },
   });
 
-  const adminLimits = createAdminLimiters();
+  const adminLimits = createAdminLimiters(), relayAdmin = buildRelayAdminContext(adminSessions, { ...options, issuerUrl });
 
   // The SDK validates expiry/scopes but leaves audience enforcement to us.
   // Legacy grants without a resource retain their existing compatibility; an
   // origin-bound token minted before #5222 passes the same canonicalizer.
-  const resourceVerifier = {
+  const resourceVerifier = guardOAuthVerifierFromAdminToken({
     async verifyAccessToken(token: string) {
       const auth = await oauthProvider.verifyAccessToken(token);
       if (auth.resource) {
@@ -799,7 +805,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
       }
       return auth;
     },
-  };
+  }, relayAdmin.relayAdminTokenHash);
 
   // F9: cookie `secure` flag honors both the request's TLS state (req.secure
   // is set when express trust-proxy lands an X-Forwarded-Proto: https) AND
@@ -821,13 +827,14 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   const requireAdmin = createRequireAdmin(adminSessions);
   const { ingestRateLimiter, githubWebhookLimiter } = createWebhookLimiters();
   const ctx: ServeHttpContext = {
-    noticeLedger: new NoticeLedger(), readinessCache: createReadinessCache(), engine, config, sql, bind, enableDcr, logFullParams, surface: options.surface, advertise: options.advertise ?? null, mcpOperationsBase,
+    noticeLedger: new NoticeLedger(), advisoryDedup: createSessionAdvisoryDedup(), readinessCache: createReadinessCache(), engine, config, sql, bind, enableDcr, logFullParams, surface: options.surface, advertise: options.advertise ?? null, mcpOperationsBase, ...relayAdmin,
     issuerUrl, mcpResourceUrl, resourceMetadataUrl, oauthProvider, resourceVerifier,
     bootstrapHash, adminSessions, adminCookie,
     magicLinkNonces: new Map<string, number>(),
     consumedNonces: new Set<string>(),
     requireAdmin, adminLimits, ccRateLimiter, ingestRateLimiter, githubWebhookLimiter,
     metricsCounters, sseClients, broadcastEvent,
+    usageGbrainHome: options.usageGbrainHome,
   };
 
   mountOAuth(app, ctx);
@@ -836,7 +843,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   mountOwnerLoginLinks(app, ctx);
   mountOAuthConsent(app, oauthProvider, requireAdmin, adminLimits.consent);
   mountMetrics(app, ctx);
-  mountAdminApi(app, ctx);
+  mountAdminApi(app, ctx); mountRelayAdmin(app, ctx);
   await mountSpa(app, ctx);
   mountMcp(app, ctx);
   mountWebhooks(app, ctx);
@@ -915,29 +922,31 @@ ${bootstrapFromEnv
       ipcBinding.close();
     });
     // Automatic facts drain (Lane D): the resident HTTP serve owns a PGLite brain the way stdio serve does.
-    const { startFactsDrainScheduler } = await import('../core/facts/drain-scheduler.ts');
-    const factsDrain = startFactsDrainScheduler(engine, { owner: 'serve_http', log: (line) => console.error(line) });
+    const factsDrain = await (await import('../core/facts/drain-signal.ts')).startHttpServeFactsDrain(engine, process.env.GBRAIN_SWEEP === '0');
     // #6317 (B4): one notice when a managed source's sync data stops moving (reader in persistence/sync-movement.ts).
     const { startMovementWatch } = await import('../core/persistence/sync-movement.ts');
     const movementWatch = startMovementWatch(engine, { log: (line) => console.error(line) });
     // #6858 ask 6: on-commit sync of this host's managed checkouts while `sync.on_commit` is on (serve-head-watcher.ts).
     const { startServeHeadWatcher } = await import('../core/serve-head-watcher.ts');
     const headWatcher = startServeHeadWatcher(engine, { log: (line) => console.error(line), resident: 'serve-http' });
+    const stopDelegatedSync = (timeoutMs?: number) => {
+      ipcBinding.close();
+      return Promise.all([
+        import('../core/serve-sync-runner.ts').then(m => m.shutdownDelegatedSync(timeoutMs)),
+        import('../mcp/resolve-ipc-binding.ts').then(m => m.shutdownShadowObservations(500, engine)).catch(() => { /* silent-read-ok: best-effort shadow abort */ }),
+      ]);
+    };
     const deregisterEngineCleanup = registerCleanup('pglite-engine-disconnect', async () => {
-      await headWatcher.stop();
-      movementWatch.stop();
-      await factsDrain.stop();
-      await engine.disconnect();
+      await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
+      await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
+      await closeRelayResources(options.relayStore, options.relayAudit); await engine.disconnect();
     });
     try {
       await waitForHttpServerLifecycle(httpServer);
     } finally {
-      await headWatcher.stop();
-      movementWatch.stop();
-      await factsDrain.stop();
-      // Close the IPC listener + reap the socket file on orderly shutdown
-      // (abnormal termination goes through the registered cleanup above).
       ipcBinding.close();
+      await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync();
+      await closeRelayResources(options.relayStore, options.relayAudit);
       deregisterIpcCleanup();
       deregisterEngineCleanup();
     }

@@ -1,5 +1,6 @@
 import { withConnectorSync, rethrowConnectorWriteError, pendingConnectorResult, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { resolveGoogleAccount } from '../persistence/connector-account.ts';
+import { hideGonePages } from '../persistence/sync-delete-tombstones.ts';
 import { googleApiProblem, googleUserinfo } from './api-access.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { carryLegacyFailCounts } from '../connectors/item-holds.ts';
@@ -30,8 +31,7 @@ import { connectorDryRunResult } from '../connectors/api-source.ts';
  * sources.config, which stores only the account pointer.
  */
 
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { relative } from 'node:path';
 
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
@@ -41,11 +41,14 @@ import { CommandAccessProvider, EnvAccessProvider, type GoogleAccessProvider } f
 import { credentialId, openVault, type CredentialEntry, type CredentialVault } from '../creds/vault.ts';
 import { createProgress, startHeartbeat } from '../progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
-import { isWriteTargetContained } from '../path-confine.ts';
-import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
-import { importRendered, myAddressSet, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
-import { connectorSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
-export { myAddressSet } from './sweep-shared.ts';
+import { planPageFileRemovals } from '../connectors/page-file-removal.ts';
+import { withStoredLabels } from '../connectors/owner-labels.ts';
+import { slugifyPath } from '../sync.ts';
+import { canHandOver } from '../connectors/fence-carry.ts';
+import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, keptApart, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { ownerAddressSet } from './loops-owner-addresses.ts';
+import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
+export { googleStateFile, loadPrivateSenders, myAddressSet, readGoogleState } from './sweep-shared.ts';
 import { sweepCalendar, sweepContacts } from './people-calendar-sweep.ts';
 import { applyLoopDetection, enqueueLoopsExtraction, resolveSweepExclusion } from './loops-enqueue.ts';
 import { NO_EXCLUSION } from './loops-exclusion.ts';
@@ -58,9 +61,9 @@ import {
   type GmailReader,
 } from './google-clients.ts';
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
-import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, parsePrivateSenders, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
+import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
 import { renderThreadPage, threadRelPath } from './google-render.ts';
-import { slugifyPath } from '../sync.ts';
+import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import {
   ALL_GOOGLE_SERVICES,
   isGmailHoldKey,
@@ -71,7 +74,9 @@ import {
   type GoogleSourceState,
 } from './types.ts';
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
-import { recordGraceVerdict, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
+import { dropExcludedThreadLoops, repointThreadLoopPageSlugs } from '../loops/loops-store.ts';
+import { clearMuteRecheckCacheEntry, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
+import { LOOPS_UNREAD, recordGraceVerdict, recordSweepVerdicts, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
 
 export type { GoogleSourceConfig } from './types.ts';
 export { runGoogleAttachmentBackfill } from './attachment-backfill.ts';
@@ -86,88 +91,118 @@ export function isGoogleSourceConfig(config: Record<string, unknown>): boolean {
   return config.kind === G_KIND;
 }
 
-// ── State ────────────────────────────────────────────────────────────────────
-
-export function googleStateFile(dir: string): string {
-  return join(dir, '.google-source.json');
-}
-
-function emptyState(): GoogleSourceState {
-  return {
-    gmail_history_id: null,
-    gmail_backfill_floor_ms: null,
-    gmail_backfill_done: false,
-    gmail_newest_ms: null,
-    calendar_sync_token: null,
-    calendar_id: null,
-    calendar_horizon_ms: null,
-    contacts_sync_token: null,
-    last_full_at: null,
-  };
-}
-
-export function readGoogleState(dir: string): GoogleSourceState {
-  const file = googleStateFile(dir);
-  if (!existsSync(file)) return emptyState();
-  try {
-    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as Partial<GoogleSourceState>;
-    return { ...emptyState(), ...parsed };
-  } catch (e) {
-    // A CORRUPT existing state file is not a fresh install: silently
-    // returning emptyState() would re-run the entire backfill with zero
-    // diagnostic. Quarantine for forensics and say so loudly.
-    const quarantine = `${file}.corrupt`;
-    let failure: { step: 'chmod' | 'rename'; path: string; error: unknown } | null = null;
-    try {
-      chmodSync(file, 0o600);
-    } catch (error) {
-      failure = { step: 'chmod', path: file, error };
-    }
-    try {
-      renameSync(file, quarantine);
-      if (failure) failure.path = quarantine;
-    } catch (error) {
-      failure ??= { step: 'rename', path: file, error };
-    }
-    process.stderr.write(
-      `[google] state file ${file} was corrupt (${e instanceof Error ? e.message : String(e)}); ` +
-        `quarantined to .corrupt — cursors reset, the next sync re-anchors and resumes.\n`,
-    );
-    if (failure) {
-      process.stderr.write(
-        `[google] could not secure the quarantined state file ${failure.path}: ${failure.step} failed ` +
-          `(${failure.error instanceof Error ? failure.error.message : String(failure.error)}). ` +
-          `It may be readable by other local users; run chmod 600 ${failure.path} or delete it.\n`,
-      );
-    }
-    return emptyState();
-  }
-}
-
-function writeGoogleState(dir: string, state: GoogleSourceState): void {
-  mkdirPrivate(dir);
-  // Atomic (tmp+fsync+rename): this file is written once per backfill batch;
-  // a torn write would silently reset every cursor (full re-backfill).
-  // 0600 is reasserted on every write, so a legacy 0644 file tightens.
-  atomicWriteFileSync(googleStateFile(dir), JSON.stringify(state, null, 2), { mode: 0o600 });
-}
-
-/** Reads a source's private-senders file; a missing or unreadable file throws private_senders_unreadable rather than run without it. */
-export function loadPrivateSenders(path: string): PrivateSenders {
-  let text: string;
-  try {
-    text = readFileSync(path, 'utf-8');
-  } catch (e) {
-    throw new CredentialError('private_senders_unreadable', ' (' + String((e as { code?: unknown } | null)?.code ?? 'read failed') + ')');
-  }
-  return parsePrivateSenders(text);
-}
-
 // ── Sync runner ──────────────────────────────────────────────────────────────
 
-async function saveGoogleState(deps: GoogleSyncDeps, state: GoogleSourceState): Promise<void> {
-  if (deps.managed) await deps.managed.saveState(state);
-  else writeGoogleState(deps.cfg.dir, state);
+async function deriveThreadLoops(
+  deps: GoogleSyncDeps,
+  thread: GmailThreadData,
+  slug: string,
+  tier: IngestTier,
+  newestMs: number,
+  summary: GoogleSyncSummary,
+): Promise<void> {
+  deps.processedThreads.add(thread.threadId);
+  const verdict = await applyLoopDetection(deps, thread, slug, {
+    allowReplyReopen: !thread.messages.some((m) => m.omitted),
+    allowLlmReopen: tier === 'full',
+  });
+  if (verdict && deps.loopState) recordGraceVerdict(deps.loopState, thread, verdict, slug, myAddressSet(deps.entry), deps.log, deps.exclusion);
+  if (verdict && deps.loopState) recordWithheldVerdict(deps.loopState, verdict);
+  if (verdict?.withheld) summary.loopsWithheld[verdict.withheld.reason] = (summary.loopsWithheld[verdict.withheld.reason] ?? 0) + 1;
+  const windowMs = LOOPS_EXTRACT_WINDOW_DAYS * 86_400_000;
+  if (tier === 'full' && newestMs > 0 && Date.now() - newestMs <= windowMs) {
+    const elig = loopExtractionEligibility(thread, myAddressSet(deps.entry), deps.exclusion);
+    summary.extractEligibility[elig.reason] = (summary.extractEligibility[elig.reason] ?? 0) + 1;
+    if (elig.eligible) deps.extractCandidates.push({ slug, threadId: thread.threadId, newestMs });
+    (deps.loopVerdicts ??= new Map()).set(slug, { rev: newestMs, outcome: elig.eligible ? LOOPS_UNREAD : `skipped:ineligible_${elig.reason}` });
+  }
+}
+
+async function flushPendingLoopDerivations(deps: GoogleSyncDeps, state: GoogleSourceState, extraStates: GoogleSourceState[] = []): Promise<void> {
+  const managed = deps.managed;
+  const queue = deps.pendingLoopDerivations;
+  if (!managed || !queue?.length) return;
+  const prevLoopState = deps.loopState;
+  deps.loopState = state;
+  const prevWithheld = structuredClone(state.loop_withheld_senders ?? {});
+  const remaining: typeof queue = [];
+  const touched: string[] = [];
+  const isPageLive = async (slug: string) => Boolean(await deps.engine.readPageSnapshot(slug, { sourceId: deps.sourceId }));
+  try {
+    for (const item of queue) {
+      const outcome = managed.writeOutcome(item.writeId);
+      if (outcome === 'pending') { remaining.push(item); continue; }
+      const tid = item.thread.threadId;
+      if (outcome === 'purged') { delete state.loop_grace_holds?.[tid]; touched.push(tid); continue; }
+      if (outcome === 'failed') continue;
+      if (!(await isPageLive(item.slug))) { delete state.loop_grace_holds?.[tid]; touched.push(tid); continue; }
+      const extractBefore = deps.extractCandidates.length;
+      await deriveThreadLoops(deps, item.thread, item.slug, item.tier, item.newestMs, item.summary);
+      if (!(await isPageLive(item.slug))) {
+        deps.extractCandidates.length = extractBefore;
+        delete state.loop_grace_holds?.[tid];
+        await deleteOrphanedOpenLoops(deps, [item.slug]);
+      }
+      touched.push(tid);
+    }
+    queue.length = 0;
+    queue.push(...remaining);
+    const nextWithheld = state.loop_withheld_senders ?? {};
+    const withheldKeys = new Set([...Object.keys(prevWithheld), ...Object.keys(nextWithheld)]);
+    const changedWithheld = [...withheldKeys].filter((k) => JSON.stringify(prevWithheld[k]) !== JSON.stringify(nextWithheld[k]));
+    for (const other of extraStates) {
+      if (!other || other === state) continue;
+      for (const tid of touched) {
+        const nextHold = state.loop_grace_holds?.[tid];
+        if (nextHold) (other.loop_grace_holds ??= {})[tid] = structuredClone(nextHold);
+        else delete other.loop_grace_holds?.[tid];
+      }
+      for (const sender of changedWithheld) {
+        const entry = nextWithheld[sender];
+        if (entry) (other.loop_withheld_senders ??= {})[sender] = structuredClone(entry);
+        else delete other.loop_withheld_senders?.[sender];
+      }
+    }
+  } finally {
+    deps.loopState = prevLoopState;
+  }
+}
+
+function bindPendingLoopFlush(deps: GoogleSyncDeps): () => void {
+  let tailDone = false;
+  deps.managed?.onBeforeStagePublish(async (stageState, laterStates) => {
+    const target = stageState as GoogleSourceState;
+    const propagate: GoogleSourceState[] = [...(deps.loopState && deps.loopState !== target ? [deps.loopState] : []), ...(laterStates as GoogleSourceState[])];
+    await flushPendingLoopDerivations(deps, target, propagate);
+    await saveLoopVerdicts(deps);
+    if (tailDone && deps.extractCandidates.length > 0 && !deps.opts.signal?.aborted) {
+      await enqueueLoopsExtraction(deps);
+      deps.extractCandidates.length = 0;
+    }
+  });
+  return () => { deps.extractCandidates.length = 0; tailDone = true; };
+}
+
+/** #13281: Gmail names a thread again only when it changes, so what the sweep saw is recorded before its cursor moves past it. It only feeds a count, so a failure never stops the sync. */
+async function saveLoopVerdicts(deps: GoogleSyncDeps): Promise<void> {
+  if (!deps.loopVerdicts?.size) return;
+  try {
+    await recordSweepVerdicts(deps.engine, deps.sourceId, deps.loopVerdicts);
+    deps.loopVerdicts.clear();
+  } catch (e) {
+    deps.log(`[google] could not record which mail is unread (tried again at the next save): ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+async function saveGoogleState(deps: GoogleSyncDeps, state: GoogleSourceState, fresh = false, newestContentAt?: string): Promise<void> {
+  await saveLoopVerdicts(deps);
+  if (deps.managed) {
+    await deps.managed.saveState(state, fresh, newestContentAt);
+    await flushPendingLoopDerivations(deps, state);
+    await saveLoopVerdicts(deps);
+  } else {
+    writeGoogleState(deps.cfg.dir, state);
+  }
 }
 
 /** #5867/#5868 state a partial managed run still publishes (E20): never the Gmail cursor. */
@@ -184,6 +219,11 @@ function loopRecoveryState(state: GoogleSourceState): Record<string, unknown> {
  * loops of that slug while no live page holds it (open_loops.page_slug has no foreign key); the loops also for a refusal
  * an earlier run recorded, which may have resolved after that run's cleanup.
  */
+async function deleteOrphanedOpenLoops(deps: GoogleSyncDeps, slugs: string[]): Promise<void> {
+  await deps.engine.executeRaw(`DELETE FROM open_loops WHERE source_id=$1 AND page_slug=ANY($2::text[])
+    AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.slug=open_loops.page_slug AND p.deleted_at IS NULL)`, [deps.sourceId, slugs]);
+}
+
 async function forgetRefusedPurgedThreads(deps: GoogleSyncDeps, managed: ManagedConnectorSync, state: GoogleSourceState): Promise<void> {
   await managed.drainPending();
   const slugs = managed.refusedPurgedSlugs(true);
@@ -191,13 +231,24 @@ async function forgetRefusedPurgedThreads(deps: GoogleSyncDeps, managed: Managed
   const refused = new Set(managed.refusedPurgedSlugs());
   deps.extractCandidates = deps.extractCandidates.filter((c) => !refused.has(c.slug));
   for (const [tid, hold] of Object.entries(state.loop_grace_holds ?? {})) if (hold.slug && refused.has(hold.slug)) delete state.loop_grace_holds![tid];
-  await deps.engine.executeRaw(`DELETE FROM open_loops WHERE source_id=$1 AND page_slug=ANY($2::text[])
-    AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.slug=open_loops.page_slug AND p.deleted_at IS NULL)`, [deps.sourceId, slugs]);
+  await deleteOrphanedOpenLoops(deps, slugs);
 }
 
 // ── Gmail sweep ──────────────────────────────────────────────────────────────
 
 const BACKFILL_BATCH_THREADS = 25;
+
+async function querySourceEmailPages(
+  deps: GoogleSyncDeps,
+  threadId: string,
+): Promise<Array<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }>> {
+  return deps.engine.executeRaw<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }>(
+    `SELECT slug, source_path, type, frontmatter FROM pages
+      WHERE source_id = $1 AND type = 'email' AND deleted_at IS NULL
+        AND frontmatter @> jsonb_build_object('thread_id', $2::text)`,
+    [deps.sourceId, threadId],
+  );
+}
 
 async function processThread(
   deps: GoogleSyncDeps,
@@ -206,26 +257,56 @@ async function processThread(
   activePack: ActivePack,
   summary: GoogleSyncSummary,
   countedSlugs: Set<string>,
-  seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null } = {},
+  seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean; deletedSlugs?: Set<string>; movedPending?: boolean; pendingWriteId?: string } = {},
   cutoffMs?: number,
 ): Promise<GmailThreadData | null> {
-  const thread = await gmail.getThread(threadId, deps.cfg.account, {
+  const fetched = await gmail.getThread(threadId, deps.cfg.account, {
     ...(deps.opts.signal ? { signal: deps.opts.signal } : {}),
   });
+  const thread = redactThreadBodies(fetched, deps.redactCredentials);
   seen.thread = thread;
   summary.threadsSeen++;
+  const settleExcluded = async (): Promise<void> => {
+    const stalePages = await querySourceEmailPages(deps, thread.threadId);
+    if (stalePages.length > 0) {
+      await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, stalePages.map((p) => p.slug), null);
+      summary.deleted += await deleteEmailPages(deps, stalePages);
+    }
+    seen.excludedSettled = true;
+    const hadGraceHold = Boolean(deps.loopState?.loop_grace_holds?.[thread.threadId]);
+    deps.processedThreads.add(thread.threadId);
+    delete deps.loopState?.loop_grace_holds?.[thread.threadId];
+    const hasMuteRecheck = await hasMuteRecheckThread(deps.engine, deps.sourceId, thread.threadId);
+    if (stalePages.length === 0 && (thread.excludedMessageCount ?? 0) <= 0 && !hadGraceHold && !hasMuteRecheck) {
+      return;
+    }
+    try {
+      const dropped = await dropExcludedThreadLoops(deps.engine, deps.sourceId, thread.threadId, { settleMuteRecheck: hasMuteRecheck });
+      if (dropped > 0) markExcludedLlmCacheEntry(deps.engine, deps.sourceId, thread.threadId);
+      if (hasMuteRecheck) clearMuteRecheckCacheEntry(deps.engine, deps.sourceId, thread.threadId);
+    } catch (e) {
+      deps.log(`[google] loop cleanup failed for excluded thread ${thread.threadId}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+  if (thread.messages.length === 0) {
+    if ((thread.excludedMessageCount ?? 0) > 0) await settleExcluded();
+    return thread;
+  }
   const newestMs = thread.messages[thread.messages.length - 1]?.internalDateMs ?? 0;
   // #8482: the change feed and held retries name threads of any age; the history window keeps a thread with no page out, as the backfill does.
+  let existingPages: Array<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }> | undefined;
   if (cutoffMs !== undefined && newestMs < cutoffMs) {
-    const [page] = await deps.engine.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL',
-      [deps.sourceId, slugifyPath(threadRelPath(thread))]);
-    if (!page) return null;
+    existingPages = await querySourceEmailPages(deps, thread.threadId);
+    if (existingPages.length === 0) return null;
   }
-  const ownerStamp = await connectorSpeakerOwnerStamp(deps.engine, deps.sourceId);
+  const ownerStamp = await sourceSpeakerOwnerStamp(deps.engine, deps.sourceId);
   const rendered = renderThreadPage(thread, ownerStamp ?? undefined);
   // Pure noise renders no page AND skips detection — an all-noise thread
   // produces an empty verdict anyway, so nothing opens and nothing closes.
-  if (!rendered) return thread;
+  if (!rendered) {
+    await settleExcluded();
+    return thread;
+  }
   let markdown = rendered.markdown;
   let tier: IngestTier = 'full';
   if (deps.cfg.ingestTiers || deps.privateSenders) {
@@ -235,11 +316,17 @@ async function processThread(
       : privateSenders && isPrivateThread(thread, privateSenders) ? 'private' : 'full';
     summary.ingestTiers = { ...summary.ingestTiers, [tier]: (summary.ingestTiers?.[tier] ?? 0) + 1 };
     seen.tier = tier;
-    if (tier === 'none') return thread;
+    if (tier === 'none') {
+      await settleExcluded();
+      return thread;
+    }
     markdown = applyTierFrontmatter(markdown, tier);
   }
+  const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
+  markdown = await withStoredLabels(deps.engine, deps.sourceId, markdown, slugifyPath(rendered.relPath));
+  const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
-    { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) });
+    { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
   seen.slug = slug;
   // #8644/#8938: a purged thread is neither detected nor extracted, and its grace hold is dropped, so its text does not
   // come back through open loops.
@@ -247,30 +334,46 @@ async function processThread(
     delete deps.loopState?.loop_grace_holds?.[thread.threadId];
     return thread;
   }
+  const movedPages = priorPages.filter((p) => p.slug !== slug);
+  let movedStillPending = false;
+  if (importOut.pendingWriteId) seen.pendingWriteId = importOut.pendingWriteId;
+  if (movedPages.length > 0) {
+    if (importOut.pendingWriteId && deps.managed) {
+      await deps.managed.drainPending({ slugs: new Set([slug]), signal: deps.opts.signal });
+      const outcome = deps.managed.writeOutcome(importOut.pendingWriteId);
+      if (outcome === 'committed') {
+        await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
+        summary.deleted += await deleteEmailPages(deps, movedPages, slug);
+        seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
+      } else {
+        seen.movedPending = true;
+        if (outcome === 'pending') {
+          movedStillPending = true;
+          if (deps.loopState) {
+            (deps.loopState.loop_grace_holds ??= {})[thread.threadId] = { due_ms: Date.now(), slug, rev: null, spec: null };
+          }
+        }
+      }
+    } else {
+      await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
+      summary.deleted += await deleteEmailPages(deps, movedPages, slug);
+      seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
+    }
+  }
   for (const message of thread.messages) {
     const state = message.attachmentInspection?.state ?? 'not_inspected';
     summary.attachmentInspection[state] = (summary.attachmentInspection[state] ?? 0) + 1;
   }
-  deps.processedThreads.add(thread.threadId);
-  const verdict = await applyLoopDetection(deps, thread, slug);
-  if (verdict && deps.loopState) recordGraceVerdict(deps.loopState, thread, verdict, slug, myAddressSet(deps.entry), deps.log, deps.exclusion);
-  if (verdict && deps.loopState) recordWithheldVerdict(deps.loopState, verdict);
-  if (verdict?.withheld) summary.loopsWithheld[verdict.withheld.reason] = (summary.loopsWithheld[verdict.withheld.reason] ?? 0) + 1;
-  // LLM extraction candidates: trickle + the bounded recent window only —
-  // the deep historical backfill is never extracted (spend honesty, F9).
-  // Record and private pages are never read by a model, so they are never extraction candidates.
-  const windowMs = LOOPS_EXTRACT_WINDOW_DAYS * 86_400_000;
-  if (tier === 'full' && newestMs > 0 && Date.now() - newestMs <= windowMs) {
-    // Structural eligibility, not "everything recent": bulk mail the owner
-    // never joined would otherwise both pay for model calls AND crowd real
-    // threads out of the sweep.
-    const verdict = loopExtractionEligibility(thread, myAddressSet(deps.entry), deps.exclusion);
-    summary.extractEligibility[verdict.reason] =
-      (summary.extractEligibility[verdict.reason] ?? 0) + 1;
-    if (verdict.eligible) {
-      deps.extractCandidates.push({ slug, threadId: thread.threadId, newestMs });
+  if (importOut.pendingWriteId) {
+    // #9011: mark processed so same-run grace settlement never acts on a stale revision or re-fetches,
+    // while deferring open-loop, grace-hold, and extraction derivation until publication commits.
+    deps.processedThreads.add(thread.threadId);
+    if (!movedStillPending) {
+      deps.pendingLoopDerivations?.push({ writeId: importOut.pendingWriteId, thread, slug, tier, newestMs, summary });
     }
+    return thread;
   }
+  await deriveThreadLoops(deps, thread, slug, tier, newestMs, summary);
   return thread;
 }
 
@@ -282,12 +385,14 @@ async function processThread(
  * and throwing this; reaching here means the client's own retry budget was
  * exhausted, not that the thread is bad.
  */
-function threadFailureMessage(tid: string, rateLimited: boolean, e: unknown): string {
+function threadFailureMessage(tid: string, notCounted: boolean, usageLimit: boolean, e: unknown): string {
   return (
-    `[google] thread ${tid} failed${rateLimited ? ' (rate limited; not counted toward a hold)' : ''}: ` +
+    `[google] thread ${tid} failed${usageLimit ? ' (rate limited; not counted toward a hold)' : notCounted ? ' (not counted toward a hold)' : ''}: ` +
     `${e instanceof Error ? e.message : String(e)}`
   );
 }
+
+/** GST-3452: a provider usage or rate limit (gbrain.io's allowance, Google's quota): the sweep stops and the next sync resumes. */
 
 /**
  * #5581: current mail must be imported down to this far below the newest
@@ -309,6 +414,12 @@ export const GMAIL_PENDING_MAX_BYTES = 64 * 1024;
 export const gmailPendingCap = { ids: GMAIL_PENDING_MAX_IDS, bytes: GMAIL_PENDING_MAX_BYTES };
 const fitsPendingCap = (ids: readonly string[]) => ids.length <= gmailPendingCap.ids && Buffer.byteLength(JSON.stringify(ids)) <= gmailPendingCap.bytes;
 
+/** Records the messages of a thread that were cut to fit its page (#13269). */
+function countTruncated(summary: GoogleSyncSummary, thread: GmailThreadData | null | undefined, slug: string | null | undefined): void {
+  if (!slug) return;
+  for (const m of thread?.messages ?? []) if (m.bodyTruncated) (summary.truncatedMessages ??= new Set()).add(m.id);
+}
+
 type WalkOutcome = 'done' | 'failed' | 'aborted' | 'more';
 
 interface GmailSweep {
@@ -323,7 +434,8 @@ interface GmailSweep {
   walked: Set<string>;
 }
 
-type ThreadOutcome = { kind: 'landed'; newestMs: number } | { kind: 'gone' | 'skipped' | 'failed' | 'rate_limited' };
+/** `listedMs`: the time of the fetched message whose id is the listed version, when the thread holds it. */
+type ThreadOutcome = { kind: 'landed'; newestMs: number; listedMs?: number } | { kind: 'gone' | 'skipped' | 'failed' | 'rate_limited' };
 
 /**
  * One thread through the item holds: a held thread is skipped unless
@@ -343,19 +455,26 @@ async function attemptThread(g: GmailSweep, tid: string, version: string | null,
     g.deps.tick(`thread ${tid} unchanged`);
     return { kind: 'landed', newestMs: known.ms };
   }
-  const seen: { thread?: GmailThreadData } = {};
+  const seen: { thread?: GmailThreadData; slug?: string | null } = {};
   try {
     const thread = await processThread(g.deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen, cutoffMs);
+    countTruncated(g.summary, thread, seen.slug);
     g.holds.succeed(tid);
     const last = thread?.messages[thread.messages.length - 1];
     const newestMs = last?.internalDateMs ?? 0;
     if (newestMs > (g.state.gmail_newest_ms ?? 0)) g.state.gmail_newest_ms = newestMs;
-    if (!g.gmail.supportsHistory && last) {
-      (g.state.gmail_window_seen ??= {})[tid] = { v: version ?? last.id, ms: newestMs };
+    const versionVisible = version === null || Boolean(thread?.messages.some((m) => m.id === version));
+    if (!g.gmail.supportsHistory && thread) {
       g.walked.add(tid);
+      if (last) {
+        (g.state.gmail_window_seen ??= {})[tid] = { v: versionVisible ? (version ?? last.id) : last.id, ms: newestMs };
+      } else {
+        delete g.state.gmail_window_seen?.[tid];
+      }
     }
     g.deps.tick(`thread ${tid}`);
-    return { kind: 'landed', newestMs };
+    const listedMs = version === null ? undefined : thread?.messages.find(m => m.id === version)?.internalDateMs;
+    return { kind: 'landed', newestMs, ...(listedMs !== undefined ? { listedMs } : {}) };
   } catch (e) {
     if (e instanceof GoogleCursorExpiredError && e.status === 404) {
       // Thread deleted between listing and fetch — gone is gone. Skipping
@@ -369,75 +488,173 @@ async function attemptThread(g: GmailSweep, tid: string, version: string | null,
     const wasHeld = g.holds.isHeld(tid);
     const first = seen.thread?.messages[0];
     const last = seen.thread?.messages[seen.thread.messages.length - 1];
-    const classified = await g.holds.fail(tid, e, { version, slug: seen.thread ? threadRelPath(seen.thread).replace(/\.md$/, '') : null,
+    const classified = await g.holds.fail(tid, e, { version, slug: seen.thread && seen.thread.messages.length > 0 ? threadRelPath(seen.thread).replace(/\.md$/, '') : null,
       meta: { sender: last?.from ?? null, subject: first?.subject ?? null, upstream_at: last ? last.dateIso : null } });
     const rateLimited = classified.scope === 'rate_limit';
+    const usageLimit = rateLimited && isUsageLimit(e);
     g.summary.failedFiles++;
-    g.deps.log(threadFailureMessage(tid, rateLimited, e));
+    g.deps.log(threadFailureMessage(tid, rateLimited, usageLimit, e));
     if (wasHeld && !rateLimited) return { kind: 'skipped' };
-    g.summary.status = 'partial';
-    return { kind: rateLimited ? 'rate_limited' : 'failed' };
+    if (usageLimit) {
+      g.summary.limitStopped = true;
+      g.summary.limitedItems = (g.summary.limitedItems ?? 0) + 1;
+    } else markPartial(g.summary, `gmail thread failed: ${e instanceof Error ? e.message : String(e)}`, true);
+    return { kind: usageLimit ? 'rate_limited' : 'failed' };
   }
 }
+
+/** Pages one window listing may take; a window holding more is narrowed until it lists completely. */
+const WINDOW_LIST_PAGES = 20;
+/** The narrowest window the walk lists; one still holding more than WINDOW_LIST_PAGES is listed in full. */
+const MIN_WINDOW_MS = 60_000;
+/** How long the one listing that proves an aborted walk's progress may take, under its own signal. */
+const ABORT_PROOF_MS = 15_000;
+/** How many proof listings a managed walk spends trying to bank before its first batch ends (#10473). */
+const EARLY_BANK_TRIES = 3;
+/** The most landed threads one floor walk carries across sweeps (#10630, about 60 bytes each), so the saved cursor stays bounded. */
+const FLOOR_CARRY_MAX = 5_000;
 
 /**
  * Drain `[lowerMs, state[floorKey])` newest→oldest, committing the floor per
  * fully-successful batch so a killed walk resumes where it stopped (F7a).
  * Shared by the historical backfill and the history-expired gap.
+ *
+ * #9129: the floor only ever moves past mail the walk has listed and settled.
+ * A listing is not in `internalDate` order (mail imported or migrated from
+ * another account keeps its old date but lists among the mail of its import
+ * date), so the oldest thread of a batch says nothing about the mail between
+ * it and the floor. The walk lists a window `[after, floor)` completely
+ * (narrowing it while a listing stops at WINDOW_LIST_PAGES), commits the
+ * window's bottom once every thread in it settled, and inside it commits a
+ * batch's oldest thread only after a listing of `[that thread, floor)` names
+ * no thread the walk has not settled.
  */
 async function walkGmailWindow(g: GmailSweep, floorKey: 'gmail_backfill_floor_ms' | 'gmail_gap_floor_ms', lowerMs: number): Promise<WalkOutcome> {
   const { deps, gmail, state } = g;
+  const signal = deps.opts.signal;
+  const settled = new Set<string>();
+  // Gmail does not document whether `after:` includes its own second, and a message at the bound lists or not depending on
+  // the second (GST-4026), so every listing starts one second early: a floor saved at the start of a second, which the next
+  // listing's `before:` excludes, never leaves a message of that second unlisted on both sides.
+  const list = async (afterMs: number, beforeMs: number, maxPages?: number, listSignal = signal) => {
+    let complete = true;
+    const ids = await gmail.listMessageIds(`after:${Math.floor(afterMs / 1000) - 1} before:${Math.ceil(beforeMs / 1000)}`,
+      { ...(maxPages ? { maxPages, partialOk: true, onCutShort: () => { complete = false; } } : {}), ...(listSignal ? { signal: listSignal } : {}) });
+    return { ids, complete };
+  };
   let floorMs = state[floorKey] ?? Date.now() + 60_000;
+  let spanMs = floorMs - lowerMs;
+  let bankedFirst = false;
+  let earlyBankTries = 0;
+  let limited = false;
+  // #10630: the threads this walk landed below its floor, with the version each landed at, are saved with the cursor. The
+  // floor passes a second only once every thread listed in it is settled, so a second holding more threads than one sweep
+  // reaches never passed while `settled` started empty every sweep. A thread listed again at its carried version is settled
+  // without a fetch; a changed or held thread is attempted. Managed saves publish only once the carried writes committed.
+  const carry: Record<string, { v: string; ms: number }> = { ...state.gmail_floor_settled?.[floorKey] };
+  let carryAdded = 0;
+  let carryFull = false;
+  const keepCarry = (): void => {
+    for (const [tid, entry] of Object.entries(carry)) if (!(entry?.ms < floorMs) || typeof entry.v !== 'string') delete carry[tid];
+    const { [floorKey]: _replaced, ...others } = state.gmail_floor_settled ?? {};
+    const next = Object.keys(carry).length ? { ...others, [floorKey]: { ...carry } } : others;
+    if (Object.keys(next).length) state.gmail_floor_settled = next;
+    else delete state.gmail_floor_settled;
+    carryAdded = 0;
+  };
+  keepCarry();
   while (floorMs > lowerMs) {
-    if (deps.opts.signal?.aborted) return 'aborted';
-    const q = `after:${Math.floor(lowerMs / 1000)} before:${Math.ceil(floorMs / 1000)}`;
-    // Page-BOUNDED listing (partialOk): a busy inbox can hold far more ids
-    // than the client's 500-page safety cap; the floor cursor makes partial
-    // listings safe — each iteration takes the newest ~2,000 messages in the
-    // window, processes them, drops the floor, and re-queries.
-    const ids = await gmail.listMessageIds(q, { maxPages: 20, partialOk: true, ...(deps.opts.signal ? { signal: deps.opts.signal } : {}) });
-    if (ids.length === 0) break;
+    if (signal?.aborted) return 'aborted';
+    const afterMs = Math.max(lowerMs, floorMs - spanMs);
+    const listing = await list(afterMs, floorMs, floorMs - afterMs > MIN_WINDOW_MS ? WINDOW_LIST_PAGES : undefined);
+    if (!listing.complete) {
+      spanMs = Math.max(MIN_WINDOW_MS, Math.floor((floorMs - afterMs) / 4));
+      continue;
+    }
     // Newest-first listing → unique threads in newest-first order; a thread's
     // newest listed message id is its upstream version for the holds.
     const versions = new Map<string, string>();
-    for (const m of ids) if (!versions.has(m.threadId)) versions.set(m.threadId, m.id);
+    for (const m of listing.ids) if (!versions.has(m.threadId)) versions.set(m.threadId, m.id);
     const threadIds = [...versions.keys()];
-    let processedAny = false;
     let batchFailed = false;
-    let batchOldest = floorMs;
+    // The listing's `before:` bound is whole seconds, so a bank proves and saves the start of the oldest thread's second:
+    // every thread in that second is settled, and the next listing does not name the banked thread again. The proof lists
+    // from one second early, as every listing does, so mail below that floor can fail it; it then proves the next second,
+    // which asks only that mail from that floor up be settled (the next listing names the oldest thread's second again).
+    // A proof only spares the next sweep a re-walk, so a listing that fails or is cut short proves nothing and the walk
+    // goes on; a usage limit ends the sweep instead. After a usage limit it gets ABORT_PROOF_MS, and none on gbrain.io, whose allowance is spent for the account.
+    const bank = async (oldestMs: number): Promise<boolean> => {
+      if (limited && !gmail.supportsHistory) return false;
+      const bounded = signal?.aborted || limited;
+      const proofSignal = bounded ? AbortSignal.any([AbortSignal.timeout(ABORT_PROOF_MS), ...(signal && !signal.aborted ? [signal] : [])]) : signal;
+      for (const atMs of [Math.floor(oldestMs / 1000) * 1000, Math.floor(oldestMs / 1000) * 1000 + 1000]) {
+        if (atMs >= floorMs) return false;
+        // A usage limit is not a failed proof: it stops the sweep here, as one raised by a thread read does (GST-4026).
+        const below = await list(atMs, floorMs, WINDOW_LIST_PAGES, proofSignal).catch((e: unknown) => { if (isUsageLimit(e)) throw e; return null; });
+        if (!below?.complete) return false;
+        if (!below.ids.every(m => settled.has(m.threadId))) continue;
+        state[floorKey] = floorMs = atMs;
+        keepCarry();
+        await saveGoogleState(deps, state);
+        return true;
+      }
+      return false;
+    };
     for (let i = 0; i < threadIds.length; i += BACKFILL_BATCH_THREADS) {
-      if (deps.opts.signal?.aborted) break;
+      if (signal?.aborted) break;
+      let batchOldest = floorMs;
+      let landedOldest = floorMs;
       for (const tid of threadIds.slice(i, i + BACKFILL_BATCH_THREADS)) {
-        if (deps.opts.signal?.aborted) break;
-        const outcome = await attemptThread(g, tid, versions.get(tid) ?? null);
+        if (signal?.aborted) break;
+        const version = versions.get(tid) ?? null;
+        const carried = version !== null && carry[tid]?.v === version && !g.holds.isHeld(tid) ? carry[tid] : undefined;
+        if (carried) deps.tick(`thread ${tid} carried`);
+        const outcome: ThreadOutcome = carried ? { kind: 'landed', newestMs: carried.ms } : await attemptThread(g, tid, version);
         if (outcome.kind === 'landed') {
-          processedAny = true;
+          settled.add(tid);
+          // Keyed on the listed message's time: a thread with a later reply still lists in this window by its older message.
+          const listedMs = outcome.listedMs;
+          if (!carried && version !== null && listedMs !== undefined && listedMs > 0 && listedMs < floorMs) {
+            if (Object.keys(carry).length < FLOOR_CARRY_MAX) {
+              carry[tid] = { v: version, ms: listedMs };
+              carryAdded++;
+            } else if (!carryFull) {
+              carryFull = true;
+              deps.log(`[google] ${floorKey} carry holds ${FLOOR_CARRY_MAX} threads below ${new Date(floorMs).toISOString()}; threads past it are fetched again each sweep until the floor moves`);
+            }
+          }
           if (outcome.newestMs > 0 && outcome.newestMs < batchOldest) batchOldest = outcome.newestMs;
+          // #10473: a managed sweep cannot write once its deadline aborts it, so it banks as soon as a proof holds after a
+          // thread lands (as the delta drain banks its first thread); a sweep cut off inside its first batch still moves the floor.
+          if (deps.managed && !batchFailed && !bankedFirst && earlyBankTries < EARLY_BANK_TRIES && batchOldest < floorMs) { earlyBankTries++; bankedFirst = await bank(batchOldest); }
         } else if (outcome.kind === 'failed' || outcome.kind === 'rate_limited') {
           // A failed thread NEWER than a committed floor would fall outside
           // the resume window (`before:floor`) forever, so the batch holds the
-          // floor. A rate limit is per-user: defer the rest of the batch.
+          // floor below the threads that landed ahead of it and no further.
+          // A rate limit is per-user: defer the rest of the batch.
+          if (!batchFailed) landedOldest = batchOldest;
           batchFailed = true;
-          if (outcome.kind === 'rate_limited') break;
-        }
+          if (outcome.kind === 'rate_limited') { limited = true; break; }
+        } else settled.add(tid);
       }
-      if (batchFailed || deps.managed && deps.opts.signal?.aborted) break;
-      if (processedAny && batchOldest < floorMs) {
-        state[floorKey] = batchOldest;
-        await saveGoogleState(deps, state);
-      }
+      if (deps.managed && signal?.aborted) break;
+      // #10473: a batch cut short by a failure or a rate limit still banks the threads that landed ahead of it, so the
+      // next sweep resumes at the failed thread instead of re-walking the whole batch.
+      const oldestMs = batchFailed ? landedOldest : batchOldest;
+      if (oldestMs < floorMs && (signal?.aborted || batchFailed || i + BACKFILL_BATCH_THREADS < threadIds.length)) await bank(oldestMs);
+      // A batch the proof could not bank saves its landed threads; a window's last batch is saved by the window commit.
+      if (carryAdded > 0 && (batchFailed || i + BACKFILL_BATCH_THREADS < threadIds.length)) { keepCarry(); await saveGoogleState(deps, state); }
+      if (batchFailed) break;
     }
-    if (deps.opts.signal?.aborted) return 'aborted';
+    if (signal?.aborted) return 'aborted';
     if (batchFailed) return 'failed';
-    if (!processedAny || batchOldest >= floorMs) {
-      // Nothing moved the floor (all held/vanished or all same-timestamp):
-      // step below the oldest listed page to guarantee termination. Only
-      // reachable with zero failures.
-      state[floorKey] = Math.max(lowerMs - 1, floorMs - 86_400_000);
-      await saveGoogleState(deps, state);
-    }
-    floorMs = state[floorKey] ?? lowerMs;
+    state[floorKey] = floorMs = afterMs;
+    keepCarry();
+    await saveGoogleState(deps, state);
+    if (listing.ids.length < WINDOW_LIST_PAGES * 25) spanMs *= 2;
   }
+  for (const tid of Object.keys(carry)) delete carry[tid];
+  keepCarry();
   return 'done';
 }
 
@@ -482,7 +699,15 @@ async function sweepGmail(g: GmailSweep, onCurrent?: () => Promise<void>): Promi
     state.gmail_history_id = profile.historyId;
     await saveGoogleState(deps, state);
   }
-  if (!state.gmail_history_id) return true;
+  if (!state.gmail_history_id) {
+    // A finished backfill with no change-feed anchor is a window-mode cursor (a gbrain.io source moved to vault): anchor
+    // history now and drain from the newest landed message by window, as an expired history id does.
+    const profile = await gmail.getProfile({ ...(deps.opts.signal ? { signal: deps.opts.signal } : {}) });
+    state.gmail_gap_floor_ms = null;
+    openGmailGap(state, cutoffMs);
+    state.gmail_history_id = profile.historyId;
+    await saveGoogleState(deps, state);
+  }
 
   // ── Current mail first: delta, then any history-expired gap ──
   const delta = await drainGmailDelta(g, cutoffMs);
@@ -596,11 +821,13 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
     byThread.set(r.tid, [...(byThread.get(r.tid) ?? []), { slug: r.slug, source_path: r.source_path }]);
   }
   let failed = 0;
+  let limited = false;
+  let failure: string | null = null;
   let rewritten = 0;
   let unsettled = 0;
   for (const [tid, threadPages] of [...byThread].slice(0, RETIER_MAX_THREADS)) {
     if (deps.opts.signal?.aborted) return 'aborted';
-    const seen: { tier?: IngestTier; slug?: string | null } = {};
+    const seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean; deletedSlugs?: Set<string>; movedPending?: boolean; pendingWriteId?: string } = {};
     try {
       await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);
     } catch (e) {
@@ -612,23 +839,37 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
       if (deps.managed) rethrowConnectorWriteError(e);
       failed++;
       deps.log(`[google] re-tiering thread ${tid} as private failed (retried next sweep): ${e instanceof Error ? e.message : String(e)}`);
-      if (e instanceof CredentialError && (e.code === 'gbrainio_limit_reached' || e.code === 'rate_limited')) break;
+      if (isUsageLimit(e)) { limited = true; break; }
+      failure = e instanceof Error ? e.message : String(e);
       continue;
     }
+    countTruncated(g.summary, seen.thread, seen.slug);
     if (typeof seen.slug !== 'string') {
+      if (seen.excludedSettled) {
+        deps.log(`[google] thread ${tid} no longer renders after excluding draft/trash/spam; removed stale page(s) while re-tiering as private`);
+        continue;
+      }
       unsettled++;
       deps.log(`[google] thread ${tid} was read but no page was rewritten while re-tiering; it is retried next sweep`);
       continue;
     }
+    const moved = threadPages.filter((p) => p.slug !== seen.slug && !seen.deletedSlugs?.has(p.slug));
+    if (seen.movedPending || (moved.length > 0 && seen.pendingWriteId && deps.managed && deps.managed.writeOutcome(seen.pendingWriteId) !== 'committed')) {
+      unsettled++;
+      continue;
+    }
     rewritten++;
-    const moved = threadPages.filter((p) => p.slug !== seen.slug);
-    if (moved.length > 0) g.summary.deleted += await deleteEmailPages(deps, moved);
+    if (moved.length > 0) {
+      await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, moved.map((p) => p.slug), seen.slug);
+      g.summary.deleted += await deleteEmailPages(deps, moved, seen.slug);
+    }
   }
   if (rewritten > 0) {
     deps.log(`[google] ${rewritten} page(s) rewritten as private after the private-senders list grew; on a git-backed brain, earlier commits still hold their previous text`);
   }
   if (failed > 0) {
-    g.summary.status = 'partial';
+    if (limited) g.summary.limitStopped = true;
+    if (failure !== null) markPartial(g.summary, `private re-tier failed: ${failure}`);
     return;
   }
   if (unsettled > 0) return;
@@ -661,7 +902,10 @@ async function settleGraceHolds(g: GmailSweep, cutoffMs: number): Promise<'abort
   const settled = await settleDueGraceHolds({ engine: deps.engine, sourceId: deps.sourceId, state, log: deps.log, signal: deps.opts.signal,
     exclusion: deps.exclusion, processed: deps.processedThreads, refetch: async (tid) => {
       try {
-        await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs);
+        const seen: { slug?: string | null } = {};
+        const thread = await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);
+        countTruncated(g.summary, thread, seen.slug);
+        if (thread && thread.messages.length === 0 && (thread.excludedMessageCount ?? 0) === 0) return 'failed';
         return 'ok';
       } catch (e) {
         if (e instanceof GoogleCursorExpiredError && e.status === 404) return 'gone';
@@ -810,19 +1054,23 @@ async function reconcileGmailDeletes(
   summary.deleted += await deleteEmailPages(deps, stale);
 }
 
-async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: string; source_path: string | null }>): Promise<number> {
+/** `movedTo`: the page the thread has now, when these are the pages it had before. */
+async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: string; source_path: string | null }>, movedTo?: string): Promise<number> {
+  if (movedTo) {
+    // One at a time: the first page's records count when the next one hands its own over.
+    if (pages.length > 1) { let deleted = 0; for (const page of pages) deleted += await deleteEmailPages(deps, [page], movedTo); return deleted; }
+    if (pages[0] && !await canHandOver(deps.engine, deps.sourceId, pages[0].slug, movedTo)) { deps.log(keptApart(pages[0].slug, movedTo)); return 0; }
+  }
   if (deps.managed) {
     let deleted = 0;
-    for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path)) deleted++;
+    for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path, movedTo)) deleted++;
     return deleted;
   }
-  await deps.engine.deletePages(pages.map((p) => p.slug), { sourceId: deps.sourceId });
-  for (const p of pages) {
-    if (!p.source_path) continue;
-    // Containment guard mirrors the write path (defense-in-depth on DB rows).
-    const target = join(deps.cfg.dir, p.source_path);
-    if (isWriteTargetContained(target, deps.cfg.dir)) rmSync(target, { force: true });
-  }
+  const slugs = pages.map((p) => p.slug);
+  const removeFiles = await planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log },
+    pages.flatMap((p) => p.source_path ? [{ relPath: p.source_path, slugs: [p.slug] }] : []));
+  await hideGonePages(deps.engine, deps.sourceId, slugs, movedTo);
+  removeFiles();
   return pages.length;
 }
 
@@ -960,7 +1208,21 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
   const log = (msg: string): void => {
     process.stderr.write(msg + '\n');
   };
-  const { entry, tokens, reader } = await resolveSyncAccess(cfg, opts, log, fetchImpl, vaultOverride);
+  // GST-3452: a usage limit already spent before any mail is read (gbrain.io answers the identity reads too) stops the run
+  // as a usage limit with nothing written, so the next sync resumes; any other failure here still throws.
+  const usageLimitStop = (e: unknown): SyncResult => {
+    log(`[google] stopped at a usage limit before reading mail: ${e instanceof Error ? e.message : String(e)}; the next sync resumes`);
+    return { status: 'partial', fromCommit: null, toCommit: '', added: 0, modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0,
+      pagesAffected: [], stopped_on: 'usage_limit' };
+  };
+  let access: Awaited<ReturnType<typeof resolveSyncAccess>>;
+  try {
+    access = await resolveSyncAccess(cfg, opts, log, fetchImpl, vaultOverride);
+  } catch (e) {
+    if (isUsageLimit(e)) return usageLimitStop(e);
+    throw e;
+  }
+  const { entry, tokens, reader } = access;
   const clientArgs = [tokens, fetchImpl ?? fetch, log, entry.meta.client_id] as const;
   const gmail: GmailReader = reader ?? new GmailClient(...clientArgs);
   const calendar = new CalendarClient(...clientArgs);
@@ -969,8 +1231,9 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
   const tick = (note: string): void => progress.tick(1, note);
   // A configured private-senders list that cannot be read stops the run here, before any page is written.
   const privateSenders = cfg.privateSendersFile ? loadPrivateSenders(cfg.privateSendersFile) : null;
-  const deps: GoogleSyncDeps = { engine, sourceId, cfg, opts, entry, log, tick, exclusion: NO_EXCLUSION, extractCandidates: [], managed, processedThreads: new Set(),
-    privateSenders };
+  const deps: GoogleSyncDeps = { engine, sourceId, cfg, opts, entry, myAddresses: await ownerAddressSet(engine, entry, cfg.services.includes('gmail'), log), log, tick, exclusion: NO_EXCLUSION, extractCandidates: [], managed, processedThreads: new Set(),
+    privateSenders, redactCredentials: await gmailRedactionOn(engine), pendingLoopDerivations: [] };
+  const markExtractionTailDone = bindPendingLoopFlush(deps);
 
   const summary: GoogleSyncSummary = {
     status: 'synced',
@@ -992,9 +1255,8 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
   let activePack: ActivePack;
   if (!opts.noSchemaPack) {
     try {
-      const { loadActivePack } = await import('../schema-pack/load-active.ts');
-      const { loadConfig } = await import('../config.ts');
-      const resolved = await loadActivePack({ cfg: loadConfig(), remote: false, sourceId });
+      const { loadActivePackForEngine } = await import('../schema-pack/engine-resolution.ts');
+      const resolved = await loadActivePackForEngine(engine, { remote: false, sourceId });
       activePack = { page_types: resolved.manifest.page_types };
     } catch { /* legacy prefix typing */ }
   }
@@ -1019,7 +1281,12 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
   // #5686: every enabled service reads as the pinned account; checked before any service runs.
   if (managed && reader) {
     // Every gbrain.io answer names its mailbox and the reader refuses a mismatch; the profile read proves the terminal answers.
-    await reader.getProfile(opts.signal ? { signal: opts.signal } : {});
+    try {
+      await reader.getProfile(opts.signal ? { signal: opts.signal } : {});
+    } catch (e) {
+      if (isUsageLimit(e)) return usageLimitStop(e);
+      throw e;
+    }
     await managed.assertAccount({ kind: 'google', email: cfg.account });
   } else if (managed) {
     const { email } = await resolveGoogleAccount({ gmail: gmail as GmailClient, calendar, people, userinfo: googleUserinfo(tokens, fetchImpl ?? fetch) }, activeServices, opts.signal);
@@ -1055,7 +1322,8 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
         if (managed) rethrowConnectorWriteError(e);
         serviceFailed('contacts', e);
         serviceErrors.push(`contacts: ${e instanceof Error ? e.message : String(e)}`);
-        summary.status = 'partial';
+        if (isUsageLimit(e)) summary.limitStopped = true;
+        else markPartial(summary, `contacts sweep failed: ${e instanceof Error ? e.message : String(e)}`);
         if (isCredentialError(e)) log(e.toHuman());
         else log(`[google] contacts sweep failed: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
@@ -1072,7 +1340,8 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
         if (managed) rethrowConnectorWriteError(e);
         serviceFailed('calendar', e);
         serviceErrors.push(`calendar: ${e instanceof Error ? e.message : String(e)}`);
-        summary.status = 'partial';
+        if (isUsageLimit(e)) summary.limitStopped = true;
+        else markPartial(summary, `calendar sweep failed: ${e instanceof Error ? e.message : String(e)}`);
         if (isCredentialError(e)) log(e.toHuman());
         else log(`[google] calendar sweep failed: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
@@ -1090,8 +1359,8 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
         // last_sync_at over them would blind the staleness gate (H1).
         gmailSweepOk = await sweepGmail({ deps, gmail, state, activePack, summary, countedSlugs, holds, walked: new Set() }, async () => {
           // #5581: current mail is complete but the backfill is not: bank freshness now, while the managed lease can still write.
-          if (managed && summary.status !== 'partial' && !opts.signal?.aborted) {
-            await managed.saveState(state, true, new Date(state.gmail_newest_ms ?? Date.now()).toISOString());
+          if (managed && summary.status !== 'partial' && !summary.limitStopped && !opts.signal?.aborted) {
+            await saveGoogleState(deps, state, true, new Date(state.gmail_newest_ms ?? Date.now()).toISOString());
           }
         });
         reached.add('gmail');
@@ -1103,7 +1372,8 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
         if (managed) rethrowConnectorWriteError(e);
         serviceFailed('gmail', e);
         serviceErrors.push(`gmail: ${e instanceof Error ? e.message : String(e)}`);
-        summary.status = 'partial';
+        if (isUsageLimit(e)) summary.limitStopped = true;
+        else markPartial(summary, `gmail sweep failed: ${e instanceof Error ? e.message : String(e)}`);
         if (isCredentialError(e)) log(e.toHuman());
         else log(`[google] gmail sweep failed: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
@@ -1117,8 +1387,10 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     const problems = [...apiProblems, ...keptProblems];
     if (problems.length > 0 && JSON.stringify(problems) !== JSON.stringify(state.api_access?.problems)) state.api_access = { problems, at: new Date().toISOString() };
     else if (problems.length === 0 && state.api_access) state.api_access = null;
-    if (grantedScopes.length > 0 && missingServices.length > 0) summary.status = 'partial';
-    if (opts.signal?.aborted) summary.status = 'partial';
+    if (grantedScopes.length > 0 && missingServices.length > 0) markPartial(summary, `no granted scope for ${missingServices.join(', ')}`);
+    if (opts.signal?.aborted) markPartial(summary, 'run aborted');
+    const stoppedOnUsageLimit = summary.limitStopped === true && summary.status === 'synced' && summary.failedFiles === (summary.limitedItems ?? 0);
+    if (summary.limitStopped) markPartial(summary, 'usage limit reached');
     if (opts.full && summary.status === 'synced') state.last_full_at = new Date().toISOString();
 
     // #5867 managed-only 30-day catch-up and the #5868 one-shot backfill marker; never on an aborted sweep.
@@ -1128,9 +1400,9 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       if (managed) {
         try {
           catchup = await runLoopsCatchup({ engine, sourceId, state, log, signal: opts.signal, myAddresses: myAddressSet(entry),
-            exclusion: deps.exclusion, inFlight: new Set(deps.extractCandidates.map(c => c.slug)),
+            exclusion: deps.exclusion, inFlight: new Set([...deps.extractCandidates.map(c => c.slug), ...(deps.pendingLoopDerivations ?? []).map(p => p.slug)]),
             fetchThread: async (tid) => {
-              try { return await gmail.getThread(tid, cfg.account, opts.signal ? { signal: opts.signal } : {}); }
+              try { return redactThreadBodies(await gmail.getThread(tid, cfg.account, opts.signal ? { signal: opts.signal } : {}), deps.redactCredentials); }
               catch (e) { if (e instanceof GoogleCursorExpiredError && e.status === 404) return null; throw e; }
             } });
         } catch (e) {
@@ -1144,10 +1416,10 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     if (managed && !opts.signal?.aborted) await forgetRefusedPurgedThreads(deps, managed, state);
     state.item_holds = holds.finish();
     if (managed) {
-      if (summary.status !== 'partial' && gmailSweepOk) await managed.saveState(state, true, new Date(state.gmail_newest_ms ?? Date.now()).toISOString());
+      if (summary.status !== 'partial' && gmailSweepOk) await saveGoogleState(deps, state, true, new Date(state.gmail_newest_ms ?? Date.now()).toISOString());
       // A partial run keeps the cursor its mid-run checkpoints committed and publishes changed holds plus the loop recovery state (#5867/#5868).
-      else if (!opts.signal?.aborted) await managed.publishHolds(emptyState() as unknown as Record<string, unknown>, state.item_holds, loopRecoveryState(state));
-    } else writeGoogleState(cfg.dir, state);
+      else if (!opts.signal?.aborted) await managed.publishHolds(emptyState() as unknown as Record<string, unknown>, state.item_holds, async () => { await flushPendingLoopDerivations(deps, state); return loopRecoveryState(state); });
+    } else await saveGoogleState(deps, state);
     await holds.complete();
     // An aborted run (wall-clock budget, serve-delegation timeout) skips the
     // extract/embed/extraction tails — the deferred backfill machinery picks
@@ -1155,17 +1427,13 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     let loopsEnqueue: LoopsEnqueueReport | undefined;
     if (!opts.signal?.aborted) {
       await runExtractAndEmbed(deps, summary);
+      await saveLoopVerdicts(deps);
       const enqueued = await enqueueLoopsExtraction(deps);
+      markExtractionTailDone();
       loopsEnqueue = catchup ? { enqueued: enqueued.enqueued + catchup.enqueued, deferred: enqueued.deferred + catchup.deferred,
         skipped_reason: enqueued.skipped_reason } : enqueued;
-      // Auditable per-reason counts (loopExtractionEligibility) — no
-      // addresses, subjects or body text ever reach the log.
       if (Object.keys(summary.extractEligibility).length > 0) {
-        log(
-          `[google] loops_extract eligibility: ${Object.entries(summary.extractEligibility)
-            .map(([k, v]) => `${k}=${v}`)
-            .join(' ')}`,
-        );
+        log(`[google] loops_extract eligibility: ${Object.entries(summary.extractEligibility).map(([k, v]) => `${k}=${v}`).join(' ')}`);
       }
       if (Object.keys(summary.loopsWithheld).length > 0) {
         log(`[google] reply-owed loops withheld: ${Object.entries(summary.loopsWithheld).map(([k, v]) => `${k}=${v}`).join(' ')}`);
@@ -1192,10 +1460,14 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       } catch { /* best-effort */ }
     }
 
+    if (!opts.signal?.aborted) await import('../onboard/propose.ts').then(m => m.refreshProposalCache(engine)).catch(() => null); // lane 5 O2: the first-session job, cached off the session-start path (no-op unless armed)
+
     const changed = summary.added + summary.modified + summary.deleted > 0;
     if (activeServices.includes('gmail')) {
       log(`[google] attachment inspection (this sweep only): ${Object.entries(summary.attachmentInspection).map(([state, count]) => `${state}=${count}`).join(' ') || 'no messages inspected'}; historical completeness is not established by incremental sync.`);
     }
+    const truncated = summary.truncatedMessages?.size ?? 0;
+    if (truncated > 0) log(`[google] ${truncated} message(s) were too long for their thread page and were cut to fit; each ends with [truncated] and its page has thread_incomplete: true`);
     return {
       status:
         summary.status === 'partial'
@@ -1215,6 +1487,9 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       embedded: summary.embedded,
       pagesAffected: summary.pagesAffected,
       ...(summary.failedFiles > 0 ? { failedFiles: summary.failedFiles } : {}),
+      ...(stoppedOnUsageLimit && !holds.summary().held ? { stopped_on: 'usage_limit' as const } : {}),
+      ...(summary.status === 'partial' && summary.partialCauses?.length ? { partial_causes: summary.partialCauses } : {}),
+      ...(truncated > 0 ? { messages_truncated: truncated } : {}),
       ...(loopsEnqueue ? { loops_enqueue: loopsEnqueue } : {}),
       ...connectorHoldsResult(sourceId, holds.summary()),
     };

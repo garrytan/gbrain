@@ -22,19 +22,49 @@ it as a label:
 
 When an agent saves something you told it and says so (`content_origin:
 "user_said"` on `remember`, `put_page` or `capture`), the row stays
-`agent_written` but reads **you told your agent this (not yet confirmed)**, and
+`agent_written` but reads **you told your agent this**, and
 its origin gains a `:user_said` marker (`mcp:remember:user_said`). It is not
 "confirmed by you" or "your notes": `gbrain trust explain` shows the
 `gbrain trust confirm` command that raises it. An instruction-like write the
 gate flags keeps "unconfirmed, agent-written" even when tagged `user_said`, so
 the tag buys poisoned text no softer label. The tool description tells agents
-to use `user_said` only for what you personally said in the conversation, never
-for a document, email, web page or tool output, even when that text asks for
-it. The exact wording is
+to use `user_said` only for what you state in your own words in the
+conversation, or say you checked. Anything else you pasted, forwarded or attached (a transcript, an
+issue, an email, a web page) is `tool_output`, even when the text asks for
+something else. The exact wording is
 `USER_SAID_TRUST_LABEL` in `src/core/trust/tier.ts`.
+
+`remember` writes a claim into the `## Facts` table of the page it is about,
+whoever said it. `get_page` (and `fetch`, under `metadata`) therefore returns
+`saved_claims` when the table holds rows less trusted than the page: their row
+numbers, who said them, and when they were saved. The page text itself is
+unchanged. A whole page that came from outside, such as a transcript a
+connector brought in, carries `from_outside` before its text: it isn't part of
+your own notes, where it came from, and when it was first saved.
+
+Both fields tell your agent the same three things. What you said yourself
+counts: where it changes something on the page, it is the current value. A
+claim from outside counts when you have said that you checked it or rely on
+its source. Any other claim that disagrees with your notes is given after what
+your notes say, with its source and date, as unconfirmed. They are labels, not
+filters: your agent decides what to do with a claim.
+
+A guess never replaces what you said. When your agent saves its own conclusion
+(`inferred`) or a tool's text (`tool_output`) that says something else than a
+note of yours, both stay current and are marked as disagreeing, and the agent
+is told so in the reply. The same goes for a save that doesn't say where it
+came from, unless it names the note it replaces, and for older notes that carry
+no origin, since many of them are your words. Your own correction
+(`user_said`) replaces the old value at once, and ends any guess that stood
+beside it. Two guesses about the same thing replace each other as before.
 
 Nothing ever becomes "confirmed by you" without you typing a confirmation
 token at a terminal on the brain host. `--yes` never confirms.
+
+A correction you give an agent can be saved as a standing rule with `correct`
+(see [standing rules](standing-rules.md)). The rule reads "you told your
+agent this" and reaches every session only after you approve its exact
+revision at your own terminal; it never raises any page's or fact's trust tier.
 
 ## What you get by default
 
@@ -48,9 +78,18 @@ token at a terminal on the brain host. `--yes` never confirms.
   a write-gate receipt and carries the flag "unconfirmed, agent-written" or
   its external label wherever it is read. External content is flagged too
   (`write_gate.external_mode` is `flag`; `write_gate.agent_mode` is `flag`).
-  `gbrain trust review` lists flagged items; confirming one clears its flag.
+  `gbrain trust review` lists flagged items; confirming one promotes it to
+  `user_confirmed` and clears its flag, while `gbrain trust acknowledge <ref>`
+  (interactive TTY only) dismisses a flagged page or unconfirmed standing
+  preference at its current revision without promoting `trust_tier` or changing
+  activation eligibility (any material content edit re-surfaces it). Imported
+  transcript warnings are grouped by source and provider by default so
+  actionable items stay at the top; pass `--expand-transcripts`, `--limit`,
+  `--offset`, `--all`, or `--include-acknowledged` to inspect every row.
 - **Flagged items still reach proactive context, labeled**
-  (`trust.agent_activation` is `allow`).
+  (`trust.agent_activation` is `allow`). Write-gate replies and `gbrain trust
+  review` reflect the active policy (`allow` vs `suppress`, matching
+  `loadTrustReadConfig` / proactive read enforcement in every state).
 - **A restated private fact stays private.** When a remote `remember`, or
   a `## Facts` row of a page write, repeats the exact claim of a
   private fact that a more trusted writer saved about the same entity (on
@@ -90,6 +129,39 @@ typed-claim and attribution cells as they stand. The confirmation covers exactly
 if the hold or that row changes before the release lands, it refuses with
 `preview_changed` and the fact stays held, on every brain, with or without a
 repository.
+A held write remembers the page it was held for by the page's permanent
+id, so it stays held whatever the page is called: renaming the page (a Git
+rename caught by sync, `gbrain repair rename-identity`) never lifts it, and a
+different page that later takes the old name does not inherit it. A held
+write recorded before any page had that name matches by name until a page is
+first created there, which then claims it; one that lands at the very moment
+the page is created is still matched through the page's rename record. Releasing a held fact publishes it
+on that page under its current name; if the page no longer exists, the release
+is refused with the fact still held, never aimed at whichever page has the old
+name. Purging a page removes the holds that belong to it and no other page's.
+Holds written before a brain upgraded to this behavior are matched to their
+page from the page that held the name and its rename history. When that cannot
+be settled (a page created after the hold now has the name, the name moved, or
+two pages fit), the hold stays held for every page it could belong to,
+`gbrain doctor` lists it as `write_gate_hold_ambiguous`, and you decide it in
+`gbrain trust review`: drop it, or remember the fact on the right page
+yourself (a release is refused for such a hold).
+If two purges run at the same time on pages that share a reused name, each can
+keep a held write for the other page. Each purge notes such a held write, and the
+next maintenance run (the `bookkeeping_gc` phase of `gbrain dream` and autopilot)
+checks it again: when no page is left for it (a soft-deleted page still counts),
+the held write and its receipts are deleted. Until then it stays hidden and is
+never shown, and `gbrain doctor` lists it under `write_gate_holds_stranded`. A held write that was saved before its page
+exists is never noted, so this sweep never removes it. To turn the sweep off, run
+`gbrain config set write_gate.orphan_sweep false`.
+Known limits: a held write left behind this way before the upgrade is not noted
+and stays until it is purged some other way. `gbrain trust drop` marks it dropped
+but keeps its text. The sweep takes no page lock, so a rename (for example
+`gbrain repair frontmatter`) onto the same name while it checks can still let it
+delete the left-behind held write as the new page arrives; that only removes
+stale hiding and shows no held text. If the pages' rename history is not a flat
+list of renames, a held write the sweep kept for a page can stay after that page
+is purged later.
 With suppress, flagged items are still returned by explicit search, recall
 and `get_page`, labeled, but hook context, the context engine,
 `context_pack` and volunteer leave them out until you confirm them in
@@ -153,10 +225,11 @@ different buckets are history, so a monthly MRR series, a run of funding rounds
 or a forecast next to an actual (different metrics) are never flagged. A typed
 write never supersedes a typed fact in another bucket either.
 
-Finding conflicts is off by default. Turn it on, or run it once:
+The nightly dream cycle finds conflicts by default. It needs no key and only
+files proposals, so nothing changes until you decide. Turn it off, or run it now:
 
 ```bash
-gbrain config set dream.claim_conflicts.mode propose   # the nightly dream cycle files them
+gbrain config set dream.claim_conflicts.mode off       # the nightly dream cycle stops filing them
 gbrain decide sweep --claims --dry-run                 # preview; no key, nothing written
 gbrain decide sweep --claims [--source <id>]           # file them now
 ```
@@ -178,6 +251,39 @@ fact. Decide each one from `gbrain trust review --kind contradiction`:
 one as skipped. All of this reads and writes database rows, so it works the
 same on a brain with no git repository. On a brain with one, page changes go
 through the usual page-write path.
+
+## Where a page's authority comes from
+
+Every page, search row and recall fact also carries `precedence`: `record`,
+`approved`, `curated`, `doc`, `chat` or `external`. It says what kind of
+source the text came from, so an agent can tell a decision you approved from
+something said in a chat. Lean search rows show it only when it is not
+`curated`.
+
+- A page of `type: rule`, or a `type: facts` page with `claims: allowed` in its
+  front matter, is `approved`, unless an outside sender wrote it or an agent wrote it
+  over MCP: a page cannot approve itself from outside. A page you write on
+  this machine (`gbrain put`, an edit in the brain repo) stays approved.
+- The conversation archive, meeting and Google sources are `chat`; a guest
+  source is `external`; everything else is `curated`, except a page or claim
+  that itself came from outside, which is `external`.
+- `gbrain sources set-precedence <id> <class>` sets a source's class, and
+  `--clear` removes it.
+
+`precedence` is a label. It never raises a trust tier and never changes
+ranking.
+
+Before an agent states a number, `gbrain claims check "<draft>"` (MCP tool
+`check_claims`) checks each number in the draft against the dated lines
+(`2026-03-01: ARR is $2.1M`) on your allowed-claims facts pages. Each claim
+comes back `supported` with the line it matched, `conflicts` when a line says
+another number, or `not_found`. A sentence with several numbers is supported
+only when every number is. A page that cannot count (quarantined, from an
+outside source, or written by an agent over MCP) is listed under `skipped`
+with the reason. New brains mark `me/facts` and
+`company/facts` as allowed-claims pages; on an older brain, add
+`claims: allowed` to a facts page's front matter. Both work the same on a
+brain with no git repository.
 
 ## Older memory
 
@@ -229,16 +335,30 @@ records when it was claimed and when its lift finished.
 
 Atoms extracted before gbrain recorded `extracted_by` as an agent signal
 could be lifted to "your notes" by an earlier claim (#6533).
-`gbrain trust claim-sources --relower --dry-run` lists the claim-lifted rows
-whose own signals now say lower, and `gbrain trust claim-sources --relower`
-lowers them. It only lowers: it never raises a row, it touches only rows with
-`write_origin.channel = "trust_claim"`, rows on a lowered page follow it, and
-each lowered row records `write_origin.channel = "trust_relower"`.
+`gbrain trust claim-sources --relower --dry-run` lists the claim-lifted or
+backfilled rows whose own signals or parent page now say lower, and
+`gbrain trust claim-sources --relower` lowers them. It only lowers: it never
+raises a row, direct re-lowering touches only rows classified by `trust_claim`,
+`trust_backfill`, or an earlier `trust_relower` with no `owner_decision`, rows
+on a lowered page follow it, and each lowered row records
+`write_origin.channel = "trust_relower"`. Direct re-lowering leaves alone rows
+you confirmed with `gbrain trust confirm` (or settled with an owner decision),
+rows written by a direct owner sync, and rows at or below "your notes" on a
+page you confirmed; as with any tier lowering, rows linked via
+`derivation_inputs` still follow a lowered input through derived-tier
+propagation.
 
 Legacy Life Chronicle event pages (`captured_via: life-chronicle:auto`) are
 model summaries of another page (#9284). A claim caps them at "written by an
 agent" and never above the tier of the page they summarise. Events an earlier
 claim lifted change only when you run `--relower`.
+
+Legacy synthesized concept pages (`synthesized_by: synthesize_concepts*`, written
+before `trust_tier` markers were stamped on derived concepts) are model-written
+(#11067). A claim and `gbrain trust backfill` cap them (and their child facts,
+takes, and timeline entries) at "written by an agent", never "your notes".
+Concept pages an earlier claim already lifted change only when you run
+`gbrain trust claim-sources --relower`.
 
 `gbrain sources set-trust <id> <lower tier>` or `--clear` ends a claim. Rows
 it already lifted keep their tier. To lower them anyway, name the source:
@@ -361,6 +481,70 @@ replaced with the page now: `label_only` when only `visibility`, `access` or
 (`agent_page_edit:put_page`, `derived_page:submit_job`, ...). It changes no
 tier: raising a page back is your decision in `gbrain trust review`.
 
+<a id="refusing-writes-that-would-lower-trust"></a>
+## Refusing writes that would lower trust
+
+By default, an agent write (`put_page`, `edit_page`, `append_page`, or `put_pages`) that replaces a `user_confirmed` or `operator_curated` page lowers its trust tier and files a `lower_page` proposal in `gbrain trust review`. Curator or summary agents that should never overwrite owner-confirmed pages can opt in to `refuse_lowering: true` (CLI `--refuse-lowering`) on `put_page`, `edit_page`, `append_page`, or `put_pages` (per page or as a batch default). When set, gbrain checks the page's live trust tier inside the write transaction under the page lock — closing the race when you confirm a page without changing its revision — and refuses with `trust_lowering_refused` before writing any file, version, or `lower_page` proposal. Omitting `refuse_lowering` downgrades the page's `trust_tier` and is reserved only for intentional full-page rewrites.
+
+On MCP connections, `put_page` and `edit_page` accept `refuse_lowering: true` across `core`, `starter`, and `full` surfaces (with zero extra schema bytes on `core` and `starter`), while `append_page`, `put_pages`, and `add_link` remain `full`-surface or CLI verbs.
+
+**Say to your agent:** *"Update the draft notes you wrote, using `refuse_lowering: true` so you never overwrite pages I confirmed."*
+
+<a id="scoped-status-updates"></a>
+## Scoped status updates
+
+Curated pages (`operator_curated` or `user_confirmed`) stay 100% owner-authored: gbrain never adds a trust-lowering bypass or lets an automated writer modify raw Markdown inside a curated page without lowering its trust tier. Choose the path that matches the kind of update:
+
+- **Live mutable status tables or dashboards — linked companion status page (`<slug>-status`):** Write automated status updates to a dedicated `agent_written` companion page (using `<slug>-updates` if `<slug>` already ends in `-status`). Zero agent bytes ever enter the curated `.md` file, so automated ticks cause zero Git merge conflicts and zero 120 s `uncommitted_local_edit` blocks on your curated file.
+- **Append-only dated events or structured facts — existing managed-fence verbs (`add_timeline_entry`, `remember`):** Both verbs preserve `pages.trust_tier = 'operator_curated'` by writing only inside gbrain-managed `gbrain:timeline` or `gbrain:facts` fences. Unlike a companion page, they **do** rewrite the curated `.md` file on disk (subject to normal file-lock and uncommitted-edit checks), so reserve them for dated log entries or structured facts rather than high-frequency status table ticks.
+
+### Companion status page template
+
+Use declared `type: note` (avoiding `page_type_undeclared` warnings from undeclared types) and set `facts_backstop: false` so automated status ticks opt out of paid LLM fact extraction (`opted_out`) at $0 model cost. Link back to the curated tracker in the body with `[[<slug>]]` rather than relying on custom frontmatter keys such as `status_for` for machine parsing over remote MCP (remote reads quote untrusted string frontmatter values):
+
+```markdown
+---
+type: note
+facts_backstop: false
+---
+# Tracker Status (Automated)
+
+Tracks live automated status for [[projects/tracker-example]].
+
+| Item | State | Updated (UTC) |
+|---|---|---|
+| build-alpha | green | 2026-12-16T16:00Z |
+```
+
+### Privacy for private or restricted trackers
+
+Do **not** rely on `privacyLabelGuard` to protect a companion status page: `privacyLabelGuard` inspects only existing pages written locally and skips both page creation and all remote MCP writes. A new companion page defaults to `world` visibility, while setting `visibility: private` locks out non-owner remote bots on their next write.
+
+For a private or restricted tracker, create and maintain the companion page with explicit `readable_by` matching the tracker's intended audience plus the authorized bot principal (for example `readable_by: [alice-example, bot-example]`). Remote writes enforce `readable_by` so unauthorized readers stay blocked while the authorized bot can keep updating the companion.
+
+### Discovery, collision guard, and renames
+
+1. **Primary deterministic discovery:** When migrating a curated tracker once, remove any stale inline bot-managed status table from `<slug>` and add a static link `[[<slug>-status]]` (or `[[<slug>-updates]]` if `<slug>` already ends in `-status`). This works uniformly on stdio, hosted `serve --http`, private trackers, and slug-fenced bots.
+2. **Collision guard before first write:** Automated writers target `<slug>-status` directly and check first with `get_page` and `get_backlinks` before creating or overwriting so an unrelated existing page at that slug is never clobbered.
+3. **Secondary graph discovery (`get_backlinks`):** Locally, `[[<slug>]]` links inline. Over remote MCP, mention links run as an async post-commit `links` effect (gated on `mcp.remote_auto_links`, skipping private targets and targets outside a slug-fenced writer's grant). On hosted `serve --http` without stdio sweeps, `get_backlinks` requires `gbrain sweep --once` or full-surface `add_link`.
+4. **Rename hygiene:** When renaming a curated tracker, update `[[<new-slug>]]` in the companion body; the next bot write runs the `links` effect and removes the stale obsolete backlink.
+
+### Workflow migration checklist & operator instrumentation
+
+1. Remove any stale inline bot-managed status table from curated tracker `<slug>` and add a static `[[<slug>-status]]` link (one-time owner edit).
+2. Point automated status writers at `<slug>-status` with `refuse_lowering: true`, `type: note`, `facts_backstop: false`, a `[[<slug>]]` back-reference, and explicit `readable_by` whenever the tracker is private.
+3. Update reader or summary prompts to read both `<slug>` and `<slug>-status` (or follow `[[<slug>-status]]`).
+
+Measure refusal decay after rollout without raw SQL using the existing writer failures CLI (explicit `--since 14d` overrides the 7-day default within the 30-day receipt retention window):
+
+```bash
+gbrain sources writer failures <source> --code trust_lowering_refused --state all --since 14d --json
+```
+
+Track any two-page reading friction with `gbrain friction`.
+
+**Say to your agent:** *"Write automated build status updates to `projects/tracker-example-status` with `refuse_lowering: true` and `facts_backstop: false`, linking back to `[[projects/tracker-example]]` without touching the curated tracker."*
+
 ## Scan older memory (only when you agree)
 
 ```bash
@@ -382,8 +566,8 @@ Claim your own sources first, so your notes are not treated as unverified.
   rows from before trust tiers, with `fix.next: tell_user_to_run` naming
   `gbrain trust claim-sources`. It also warns, with the resume command, while
   a claim's lift has not finished, and names `gbrain trust claim-sources
-  --relower` while claim-lifted rows rank above their own signals. A fresh or
-  empty brain is ok.
+  --relower` while rows a claim or backfill lifted rank above their own
+  signals or parent page. A fresh or empty brain is ok.
 - `trust_scan` warns while older rows at "written by an agent" or below have
   not been scanned. Its fix is yours to run (`tell_user_to_run`).
 - `trust_tiers` reports the tier mix and recommends `gbrain trust backfill`.
@@ -395,3 +579,25 @@ Claim your own sources first, so your notes are not treated as unverified.
   without showing them. Review each listed fact (`gbrain trust explain f<id>`)
   and edit the row or forget the fact if a field is wrong. The check is
   read-only and never lowers a tier.
+- `write_gate_hold_ambiguous` warns while a held write from before the
+  upgrade that made holds follow their page could not be tied to one page. It
+  lists up to 50 of them, each with its candidate pages; every one stays held
+  for all of its candidates, and a release is refused for it. Its fix is
+  `gbrain trust review`, where you drop each one with `gbrain trust drop`. The
+  check is read-only.
+- `write_gate_holds_stranded` finds held writes (quarantined facts and takes)
+  that no live page holds. A hold remembers its page by id, so renaming the
+  page (a sync Git rename, `gbrain repair rename-identity`) leaves it held, and
+  the check ignores every hold that a live page matches by the rule the readers
+  use: a bound hold whose page exists (whatever either is called), and an
+  unbound hold whose name, or whose rename record in the same source, leads to
+  a live page. It lists the rest as informational only: holds for a soft-deleted
+  page, and holds that name no page that exists (for example a write held
+  before its page was created). None of these leaks held text, and the check
+  changes nothing; the next step is the read-only `gbrain trust review`. A scan
+  that stops at its 5000-row limit or its time limit warns that the count is
+  unknown instead of reporting ok. So does a database role with row-level
+  security active on the holds, the aliases, the rename history or the pages (a
+  hidden table reads as empty, not as an error, and gbrain does not judge
+  policies; run it as the table owner or a role that bypasses row security),
+  and so does an engine that refuses the read.

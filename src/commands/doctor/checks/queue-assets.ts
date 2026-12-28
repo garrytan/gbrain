@@ -7,7 +7,6 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
-import * as db from '../../../core/db.ts';
 import { startHeartbeat } from '../../../core/progress.ts';
 import { computeQueueHealthCheck } from './queue-jobs.ts';
 import { checkSubagentCapability } from './search-eval.ts';
@@ -114,31 +113,65 @@ async function runIndexAudit(ctx: DoctorContext): Promise<Check[]> {
       });
     } else {
       try {
-        const sql = db.getConnection();
-        const rows = await sql`
-          SELECT schemaname, relname AS table, indexrelname AS index,
-                 idx_scan, pg_size_pretty(pg_relation_size(indexrelid)) AS size
-            FROM pg_stat_user_indexes
-           WHERE schemaname = 'public'
-             AND idx_scan = 0
-           ORDER BY pg_relation_size(indexrelid) DESC
-           LIMIT 21
-        `;
-        if (rows.length === 0) {
-          checks.push({ name: 'index_audit', status: 'ok', message: 'All public indexes have recorded scans' });
-        } else {
-          // #7145: 21 rows means more than the 20 listed.
-          const list = rows.slice(0, 20).map((r: any) => `${r.index}(${r.size})`).join(', ');
-          checks.push({
-            name: 'index_audit',
-            status: 'warn',
-            details: { exact: rows.length <= 20 },
-            message: `${rows.length > 20 ? '20+' : rows.length} zero-scan index(es): ${list}. ` +
-                     `Consider investigating whether they're used on YOUR workload (fresh brains naturally show zero scans until queries accumulate). ` +
-                     `Do not drop without confirming.`,
-          });
+        // #9966/#10413/#10510/#10512: separate PostgreSQL index health (invalid or unready
+        // live public indexes, including partitioned parents without pg_stat_user_indexes rows)
+        // from workload usage (healthy zero-scan plain indexes). Unusable indexes sort first so
+        // the 20-name display limit never buries a failed build behind larger unread indexes.
+        const rows = await engine.executeRaw<{
+          name: string;
+          size: string | null;
+          unusable: boolean;
+          zero_scan_count: number;
+          unusable_count: number;
+        }>(`
+          WITH candidates AS (
+            SELECT idx.relname AS name, pg_relation_size(i.indexrelid) AS bytes,
+                   NOT (i.indisvalid AND i.indisready) AS unusable
+              FROM pg_catalog.pg_index i
+              JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+              JOIN pg_catalog.pg_namespace ns ON ns.oid = idx.relnamespace
+              LEFT JOIN pg_catalog.pg_stat_user_indexes s ON s.indexrelid = i.indexrelid
+             WHERE ns.nspname = 'public' AND i.indislive
+               AND (NOT (i.indisvalid AND i.indisready)
+                 OR (s.idx_scan = 0 AND NOT (i.indisprimary OR i.indisunique)))
+          )
+          SELECT name, pg_size_pretty(bytes) AS size, unusable,
+                 (count(*) FILTER (WHERE NOT unusable) OVER ())::int AS zero_scan_count,
+                 (count(*) FILTER (WHERE unusable) OVER ())::int AS unusable_count
+            FROM candidates
+           ORDER BY unusable DESC, bytes DESC NULLS LAST, name
+           LIMIT 20
+        `);
+        const zeroScanCount = Number(rows[0]?.zero_scan_count ?? 0);
+        const unusableCount = Number(rows[0]?.unusable_count ?? 0);
+        const formatSample = (wantUnusable: boolean) => {
+          const listed = rows
+            .filter((row) => row.unusable === wantUnusable)
+            .map((row) => (row.size ? `${row.name}(${row.size})` : row.name));
+          return listed.length ? ` Sample: ${listed.join(', ')}.` : '';
+        };
+        const messages = [
+          unusableCount > 0
+            ? `${unusableCount} invalid or unready public index(es).${formatSample(true)} Check for in-progress index builds before repairing.`
+            : 'No invalid or unready public indexes.',
+        ];
+        if (zeroScanCount > 0) {
+          messages.push(
+            `${zeroScanCount} healthy zero-scan index(es), workload advisory.${formatSample(false)} ` +
+            'Confirm usage on your workload before dropping any index.',
+          );
         }
-      } catch (e) {
+        checks.push({
+          name: 'index_audit',
+          status: unusableCount > 0 ? 'warn' : 'ok',
+          details: {
+            exact: zeroScanCount + unusableCount === rows.length,
+            zero_scan_count: zeroScanCount,
+            unusable_count: unusableCount,
+          },
+          message: messages.join(' '),
+        });
+      } catch (e) { // capability-refusal-ok: an opt-in audit reports any failed read, a refusal included, as a warn naming it
         const msg = e instanceof Error ? e.message : String(e);
         checks.push({ name: 'index_audit', status: 'warn', message: `Index audit failed: ${msg}` });
       }

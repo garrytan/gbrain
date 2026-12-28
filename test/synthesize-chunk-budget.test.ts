@@ -11,9 +11,15 @@
  *      180K fallback — a 5x prompt-budget cut on 1M-context models.
  */
 
-import { describe, test, expect } from 'bun:test';
+import { afterAll, describe, test, expect } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { resolveChatContextTokens } from '../src/core/ai/model-resolver.ts';
-import { computeChunkCharBudget } from '../src/core/cycle/synthesize.ts';
+import { __testing as synthTesting, computeChunkCharBudget } from '../src/core/cycle/synthesize.ts';
+import { discoverTranscripts, readSingleTranscript } from '../src/core/cycle/transcript-discovery.ts';
+import { ensureCorpusSpoolDir, sessionCorpusFileName } from '../src/core/context/corpus-segments.ts';
+import { writeSpeakerSidecar } from '../src/core/context/session-speaker.ts';
 
 // Mirror the module's constants (deliberately duplicated: a silent change to
 // either should fail this suite, not be absorbed by it).
@@ -74,5 +80,68 @@ describe('computeChunkCharBudget — model resolution', () => {
     expect(computeChunkCharBudget('claude-sonnet-5', 200_000)).toBe(
       Math.floor(200_000 * CHARS_PER_TOKEN),
     );
+  });
+});
+
+describe('#8080 synthesis labels an agent-launched session', () => {
+  const corpus = mkdtempSync(join(tmpdir(), 'gbrain-synth-speaker-8080-'));
+  afterAll(() => rmSync(corpus, { recursive: true, force: true }));
+  const body = (topic: string) => `[user]\nPlease draft the release notes for ${topic}.\n\n${'[assistant]\nDrafting the notes now.\n\n'.repeat(10)}`;
+  const spool = ensureCorpusSpoolDir(corpus);
+  const worker = join(spool, sessionCorpusFileName('sess-worker', 'default'));
+  const owner = join(spool, sessionCorpusFileName('sess-owner', 'default'));
+  writeFileSync(worker, body('the worker task'));
+  writeFileSync(owner, body('the owner task'));
+  writeSpeakerSidecar(spool, 'sess-worker', { principal: 'build-bot', source: 'env' }, 'claude-code');
+
+  test('discovery carries the session speaker; an owner session has none', () => {
+    const found = new Map(discoverTranscripts({ corpusDir: corpus, minChars: 10 }).map(t => [t.filePath, t]));
+    expect(found.get(worker)?.speaker).toBe('build-bot');
+    expect(found.get(owner)?.speaker).toBeUndefined();
+    expect(readSingleTranscript(worker, { minChars: 10 })?.speaker).toBe('build-bot');
+  });
+
+  test("the synthesis prompt says the user turns are the agent's brief; an owner session's prompt is unchanged", () => {
+    const found = new Map(discoverTranscripts({ corpusDir: corpus, minChars: 10 }).map(t => [t.filePath, t]));
+    const prompt = (path: string) => synthTesting.buildSynthesisPrompt(found.get(path)!, found.get(path)!.content, 0, 1);
+    expect(prompt(worker)).toContain('- Speaker: this session was launched by the automated agent "build-bot"');
+    expect(prompt(worker)).toContain('attribute them to Agent build-bot');
+    expect(prompt(owner)).not.toContain('Speaker:');
+  });
+});
+
+describe('undated captured transcript prompt (#10696)', () => {
+  const undated = {
+    filePath: '/corpus/session-001.src-default.txt',
+    basename: 'session-001.src-default',
+    content: '[user]\nStatus check',
+    contentHash: 'abcdef1234567890',
+    inferredDate: null,
+  };
+
+  test('grounded prompt labels the cycle date as processing date, not today, for undated transcripts', () => {
+    const prompt = synthTesting.buildSynthesisPrompt(
+      undated as never, '[user]\nStatus check', 0, 1, '', 'wiki', '', '', [],
+      undefined, undefined, 'oneshot', '2026-11-26', false, true,
+    );
+    expect(prompt).toContain('Observation date: unknown');
+    expect(prompt).not.toMatch(/today is 2026-11-26/i);
+    expect(prompt).toContain('this transcript is being processed on 2026-11-26, which is not the conversation date');
+  });
+
+  test("dated transcripts keep their observation date and non-grounded prompts keep Today's date", () => {
+    const dated = { ...undated, inferredDate: '2026-11-20' };
+    const groundedDated = synthTesting.buildSynthesisPrompt(
+      dated as never, '[user]\nStatus check', 0, 1, '', 'wiki', '', '', [],
+      undefined, undefined, 'oneshot', '2026-11-26', false, true,
+    );
+    expect(groundedDated).toContain('2026-11-20');
+    expect(groundedDated).not.toContain('being processed on 2026-11-26');
+
+    const ungrounded = synthTesting.buildSynthesisPrompt(
+      undated as never, '[user]\nStatus check', 0, 1, '', 'wiki', '', '', [],
+      undefined, undefined, 'oneshot', '2026-11-26', false, false,
+    );
+    expect(ungrounded).toContain("Today's date: 2026-11-26");
   });
 });

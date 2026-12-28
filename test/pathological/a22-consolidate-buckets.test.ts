@@ -62,7 +62,7 @@ describe('A-22 consolidate isolates one bucket whose consolidation is refused', 
     test(`[${backend}] once the entity page is public again its bucket consolidates`, async () => {
       await managedSource(databaseUrl, s => seed(s), async ({ engine, sourceId, put }) => {
         expect((await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 })).details.buckets_failed).toBe(1);
-        await put('people/alice-example', PAGE('people/alice-example'));
+        await put('people/alice-example', PAGE('people/alice-example', 'visibility: world\n'));
         const result = await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 });
         expect(result.status).toBe('ok');
         expect(result.details.buckets_failed).toBe(0);

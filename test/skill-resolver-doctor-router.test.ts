@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { skillResolverCheck, skillResolverView, type SkillResolverRouterView } from '../src/commands/doctor/checks/skill-resolver.ts';
 import { logsDir } from '../src/core/skills/resolver/paths.ts';
-import { dailyLogFile, LANE_LOG } from '../src/core/skills/resolver/daily-log.ts';
+import { dailyLogFile, LANE_LOG, OPENCLAW_LOG, readRecentDailyLog } from '../src/core/skills/resolver/daily-log.ts';
 
 const scratch: string[] = [];
 afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }); });
@@ -31,6 +31,31 @@ describe('doctor and the model picker', () => {
     expect(c.status).toBe('warn');
     expect((c.details as any).code).toBe('skill_router_daily_cap');
     expect(c.fix?.argv).toEqual(['gbrain', 'config', 'set', 'skills.resolver.router_max_usd_per_day', '1']);
+  });
+
+  test('today\'s spend at or over a positive daily cap warns even without a recorded daily_cap refusal (#11112)', () => {
+    const over = check({ turns: 2000, picker: 2000, fallbacks: {}, last: null, spent_usd: 1.10, cap_usd: 1.00 });
+    expect(over.status).toBe('warn');
+    expect((over.details as any).code).toBe('skill_router_daily_cap');
+    expect(over.message).toContain('1.1000 of 1.00 USD');
+    expect(over.fix?.argv).toEqual(['gbrain', 'config', 'set', 'skills.resolver.router_max_usd_per_day', '2']);
+
+    const exact = check({ turns: 50, picker: 50, fallbacks: {}, last: null, spent_usd: 1.00, cap_usd: 1.00 });
+    expect(exact.status).toBe('warn');
+    expect((exact.details as any).code).toBe('skill_router_daily_cap');
+
+    const atMax = check({ turns: 50, picker: 50, fallbacks: {}, last: null, spent_usd: 105, cap_usd: 100 });
+    expect(atMax.status).toBe('warn');
+    expect((atMax.details as any).code).toBe('skill_router_daily_cap');
+    expect(atMax.fix?.actor).toBe('user');
+    expect(atMax.fix?.argv).toBeUndefined();
+
+    // Below-cap spend with no refusal stays ok, even above the 80% near-cap threshold.
+    expect(check({ turns: 2000, picker: 2000, fallbacks: {}, last: null, spent_usd: 0.90, cap_usd: 1.00 }).status).toBe('ok');
+    // Stale spend from a prior UTC day does not trigger today's cap warning.
+    expect(check({ turns: 2000, picker: 2000, fallbacks: {}, last: null, spent_usd: 1.10, cap_usd: 1.00, day: '2026-11-22', today: '2026-11-23' }).status).toBe('ok');
+    // Deliberate cap of 0 remains ok.
+    expect(check({ turns: 10, picker: 0, fallbacks: {}, last: null, spent_usd: 0.10, cap_usd: 0 }).status).toBe('ok');
   });
 
   test('a cap below one call\'s largest cost warns while today\'s newest turn was refused, even with nothing spent', () => {
@@ -84,5 +109,41 @@ describe('doctor and the model picker', () => {
     const c = check({ turns: 20, picker: 10, fallbacks: { timeout: 10 }, last: 'timeout' });
     expect((c.details as any).code).toBe('skill_router_timeout');
     expect(c.fix?.argv).toBeUndefined();
+  });
+
+  test('an OpenClaw-only install with per_harness.openclaw.router on surfaces openclaw-<date>.jsonl picker fallbacks in doctor', async () => {
+    const h = mkdtempSync(join(tmpdir(), 'skrouter-doctor-oc-'));
+    scratch.push(h);
+    const now = Date.now();
+    const cfg = join(h, 'config.json');
+    writeFileSync(cfg, JSON.stringify({ skills: { resolver: { per_harness: { openclaw: { router: true } } } } }));
+    utimesSync(cfg, new Date(now - 7_200_000), new Date(now - 7_200_000));
+    mkdirSync(logsDir(h), { recursive: true });
+    const row = JSON.stringify({ at: new Date(now - 60_000).toISOString(), agent: 'main', outcome: 'no_match', ms: 4, router: { by: 'words', code: 'missing_key', ms: 1 } });
+    writeFileSync(join(logsDir(h), dailyLogFile(OPENCLAW_LOG, now)), row + '\n');
+    const view = await skillResolverView(h);
+    expect(view?.router).toMatchObject({ turns: 1, picker: 0, fallbacks: { missing_key: 1 }, last: 'missing_key' });
+    const result = skillResolverCheck(view)!;
+    expect(result.status).toBe('warn');
+    expect((result.details as any).code).toBe('skill_router_missing_key');
+  });
+
+  test('readRecentDailyLog performs a byte-bounded positional tail read on large uncapped OpenClaw logs', async () => {
+    const h = mkdtempSync(join(tmpdir(), 'skrouter-doctor-tail-'));
+    scratch.push(h);
+    const now = Date.now();
+    const cfg = join(h, 'config.json');
+    writeFileSync(cfg, JSON.stringify({ skills: { resolver: { per_harness: { openclaw: { router: true } } } } }));
+    utimesSync(cfg, new Date(now - 7_200_000), new Date(now - 7_200_000));
+    mkdirSync(logsDir(h), { recursive: true });
+    // Multi-byte UTF-8 filler (>2 MiB) followed by one valid router fallback row at the tail.
+    const filler = '🎉'.repeat(550_000) + '\n';
+    const tailRow = JSON.stringify({ at: new Date(now - 30_000).toISOString(), agent: 'main', outcome: 'no_match', ms: 4, router: { by: 'words', code: 'timeout', ms: 200 } }) + '\n';
+    writeFileSync(join(logsDir(h), dailyLogFile(OPENCLAW_LOG, now)), filler + tailRow);
+    const bounded = readRecentDailyLog(logsDir(h), OPENCLAW_LOG, 1024, now)!;
+    expect(Buffer.byteLength(bounded, 'utf8')).toBeLessThanOrEqual(1024);
+    expect(bounded).toContain('"code":"timeout"');
+    const view = await skillResolverView(h);
+    expect(view?.router).toMatchObject({ turns: 1, picker: 0, fallbacks: { timeout: 1 }, last: 'timeout' });
   });
 });

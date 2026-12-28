@@ -332,6 +332,39 @@ import { v328 } from './v328-owner-only-reads-complete.ts';
 import { v329 } from './v329-serves-since-subsecond.ts';
 import { v330 } from './v330-entity-identity-reviews-evidence.ts';
 import { v331 } from './v331-access-read-log.ts';
+import { v332 } from './v332-engine-writer-observations.ts';
+import { v333 } from './v333-hold-page-id.ts';
+import { v334 } from './v334-learning-items.ts';
+import { v335 } from './v335-pages-spelling-key-index.ts';
+import { v336 } from './v336-files-follow-page-slug.ts';
+import { v337 } from './v337-write-gate-hold-rechecks.ts';
+import { v338 } from './v338-oauth-refresh-rotations.ts';
+import { v339 } from './v339-facts-valid-from-nullable.ts';
+import { v340 } from './v340-engine-writer-observations-write-protocol.ts';
+import { v341 } from './v341-atom-scan-input-digest.ts';
+import { v342 } from './v342-content-author-attribution.ts';
+import { v343 } from './v343-content-author-backfill.ts';
+import { v344 } from './v344-persistence-request-window-indexes.ts';
+import { v345 } from './v345-managed-read-indexes.ts';
+import { v346 } from './v346-model-batches.ts';
+import { v347 } from './v347-people-candidates.ts';
+import { v348 } from './v348-backfill-needs-rederive-source-id.ts';
+import { v349 } from './v349-index-unfinished-persistence-effects.ts';
+import { v350 } from './v350-scope-page-withdrawal-guards.ts';
+import { v351 } from './v351-conversation-publication-clock.ts';
+import { v352 } from './v352-facts-keyword-leaf.ts';
+import { v353 } from './v353-pages-source-lower-path-index.ts';
+import { v354 } from './v354-chunk-fts-projection.ts';
+import { v355 } from './v355-engineering-episodes.ts';
+import { v356 } from './v356-write-gate-receipt-acknowledgments.ts';
+import { v357 } from './v357-continuity-ledger.ts';
+import { v358 } from './v358-derived-coverage-state.ts';
+import { v359 } from './v359-vector-halfvec-index.ts';
+import { v360 } from './v360-libraries.ts';
+import { v361 } from './v361-keep-closing-marks.ts';
+import { v362 } from './v362-kept-pages.ts';
+import { v363 } from './v363-pages-person-keys-index.ts';
+import { v364 } from './v364-fact-withdrawals-hash-index.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -662,4 +695,37 @@ export const MIGRATIONS: Migration[] = [
   v329,
   v330,
   v331,
+  v332,
+  v333,
+  v334,
+  v335,
+  v336,
+  v337,
+  v338,
+  v339,
+  v340,
+  v341,
+  v342,
+  v343,
+  v344,
+  v345,
+  v346,
+  v347,
+  v348,
+  v349,
+  v350,
+  v351,
+  v352,
+  v353,
+  v354,
+  v355,
+  v356,
+  v357,
+  v358,
+  v359,
+  v360,
+  v361,
+  v362,
+  v363,
+  v364,
 ];

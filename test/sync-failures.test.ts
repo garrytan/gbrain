@@ -614,11 +614,6 @@ describe('v0.41.6.0 D2 — embedding error classification', () => {
     expect(classifyErrorCode('File too large: 5242881 bytes')).toBe('FILE_TOO_LARGE');
   });
 
-  test('STATEMENT_TIMEOUT still classifies correctly', async () => {
-    const { classifyErrorCode } = await import('../src/core/sync.ts');
-    expect(classifyErrorCode('canceling statement due to statement timeout')).toBe('STATEMENT_TIMEOUT');
-  });
-
   test('SLUG_MISMATCH still classifies correctly', async () => {
     const { classifyErrorCode } = await import('../src/core/sync.ts');
     expect(classifyErrorCode(

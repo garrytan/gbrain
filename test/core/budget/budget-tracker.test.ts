@@ -248,16 +248,16 @@ describe('BudgetTracker.reserve', () => {
       }),
     ).not.toThrow();
     t.reserve({
-      modelId: 'claude-cli:claude-haiku-4-5-20251001',
+      modelId: 'claude-cli:claude-haiku-5-5',
       estimatedInputTokens: 1_000_000,
       maxOutputTokens: 0,
       kind: 'chat',
     });
     const audit = readAudit();
     expect(audit.map((e) => e.event)).toEqual(['reserve', 'reserve']);
-    // $1.00/1M input tokens (ANTHROPIC_PRICING['claude-haiku-4-5-20251001']);
-    // the alias and the dated id project the same cost.
-    expect(audit[0].projected_cost_usd).toBeCloseTo(1.0, 6);
+    // 1M input tokens bill at claude-haiku-5-5's long-prompt rate, $0.50/1M;
+    // the alias and the id it resolves to project the same cost.
+    expect(audit[0].projected_cost_usd).toBeCloseTo(0.5, 6);
     expect(audit[1].projected_cost_usd).toBe(audit[0].projected_cost_usd);
   });
 
@@ -578,6 +578,73 @@ describe('BudgetTracker outstanding reservations (#4365)', () => {
     t.record({ modelId: 'claude-haiku-4-5-20251001', inputTokens: 1000, outputTokens: 0, kind: 'chat' });
     // Admission math is unaffected: $0.002 spent + $0.06 projected fits.
     expect(() => t.reserve(estimate)).not.toThrow();
+  });
+});
+
+describe('BudgetTracker.admitReservation (wait for settlements, split, then refuse)', () => {
+  // Haiku 4.5 at $1/M input: 100K input tokens project $0.10.
+  const call = (tokens: number) => ({ modelId: 'claude-haiku-4-5-20251001', estimatedInputTokens: tokens, maxOutputTokens: 0, kind: 'chat' as const });
+  const settle = (t: BudgetTracker, reservation: ReturnType<BudgetTracker['reserve']>, tokens: number) =>
+    t.record({ modelId: 'claude-haiku-4-5-20251001', inputTokens: tokens, outputTokens: 0, kind: 'chat', reservation });
+
+  test('a call that does not fit beside an in-flight one waits for it to settle instead of ending the run', async () => {
+    const t = new BudgetTracker({ maxCostUsd: 0.15, label: 'test', auditPath, capSource: 'derived' });
+    let exhausted = 0; t.onExhausted(() => exhausted++);
+    const first = t.reserve(call(100_000));
+    let admitted = false;
+    const second = t.admitReservation(call(100_000)).then(a => { admitted = true; return a; });
+    await Promise.resolve();
+    expect(admitted).toBe(false);
+    settle(t, first, 25_000);
+    expect(await second).toMatchObject({ kind: 'admitted', reservation: expect.any(String) });
+    expect(exhausted).toBe(0);
+    expect(readAudit().some(e => e.event === 'reserve_denied')).toBe(false);
+  });
+
+  test('a call too large for the cap even alone answers split without logging or firing; unsplittable, it is refused once nothing is in flight', async () => {
+    const t = new BudgetTracker({ maxCostUsd: 0.15, label: 'test', auditPath, capSource: 'derived' });
+    let exhausted = 0; t.onExhausted(() => exhausted++);
+    const inFlight = t.reserve(call(100_000));
+    expect(await t.admitReservation(call(200_000), { allowSplit: true })).toEqual({ kind: 'split' });
+    expect(exhausted).toBe(0);
+    const refused = t.admitReservation(call(200_000)).catch(err => err);
+    await Promise.resolve();
+    expect(exhausted).toBe(0); // the in-flight call settles first
+    settle(t, inFlight, 100_000);
+    const err = await refused;
+    expect(err).toBeInstanceOf(BudgetExhausted);
+    expect(err).toMatchObject({ reason: 'cost', capSource: 'derived', cap: 0.15, outstanding: 0 });
+    expect(err.spent).toBeCloseTo(0.1, 9);
+    expect(err.projected).toBeCloseTo(0.2, 9);
+    expect(err.message).toContain('outstanding');
+    expect(err.message).not.toContain('--max-cost');
+    expect(exhausted).toBe(1);
+    expect(readAudit().filter(e => e.event === 'reserve_denied')).toHaveLength(1);
+  });
+
+  test('a hold nothing settles is not waited on, and an aborted wait rejects with the signal reason', async () => {
+    const held = new BudgetTracker({ maxCostUsd: 0.15, label: 'test', auditPath });
+    held.holdUsd(0.1, 'claude-haiku-4-5-20251001', 'batch.hold');
+    expect(await held.admitReservation(call(100_000), { allowSplit: true })).toEqual({ kind: 'split' });
+    await expect(held.admitReservation(call(100_000))).rejects.toBeInstanceOf(BudgetExhausted);
+
+    const t = new BudgetTracker({ maxCostUsd: 0.15, label: 'test', auditPath });
+    const inFlight = t.reserve(call(100_000));
+    const controller = new AbortController();
+    const waiting = t.admitReservation(call(100_000), { signal: controller.signal }).catch(err => err);
+    controller.abort(new Error('stopped'));
+    expect(await waiting).toMatchObject({ message: 'stopped' });
+    // The abandoned waiter left nothing behind: the next settlement admits a new call.
+    settle(t, inFlight, 1_000);
+    expect(await t.admitReservation(call(100_000))).toMatchObject({ kind: 'admitted' });
+  });
+
+  test('uncapped and unpriced calls are admitted exactly as reserve() admits them', async () => {
+    expect(await new BudgetTracker({ label: 'test', auditPath }).admitReservation(call(100_000))).toEqual({ kind: 'admitted', reservation: undefined });
+    const derived = new BudgetTracker({ maxCostUsd: 1, label: 'test', auditPath, capSource: 'derived' });
+    expect(await derived.admitReservation({ ...call(1), modelId: 'unknown-example:model' })).toEqual({ kind: 'admitted', reservation: undefined });
+    const user = new BudgetTracker({ maxCostUsd: 1, label: 'test', auditPath });
+    await expect(user.admitReservation({ ...call(1), modelId: 'unknown-example:model' })).rejects.toMatchObject({ reason: 'no_pricing' });
   });
 });
 

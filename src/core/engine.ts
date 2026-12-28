@@ -1,3 +1,9 @@
+import type { Part6aProducers } from './engine-members/part6a-producers.ts';
+import type { Part6aMembers } from './engine-members/part6a.ts';
+import type { CoreEditNoticeRow } from './engine-sql/trust-tier-reads.ts';
+import type { ChronicleJudgeKey, ChronicleRowKey, ChronicleRowUpsert } from './engine-sql/chronicle-ledger.ts';
+import type { ChronicleLedgerRow } from './chronicle/contract.ts';
+import type { ChronicleStore } from './engine-sql/chronicle-executor.ts';
 import type { ExportPageKey, ExportPageKeyQuery, ExportPageRow, ExportWithdrawalRow, NormalizedFenceLines, SegmentedPageHead, BodyManifestRow, BodyManifestMeta, BodyManifestOutline } from './engine-sql/export-reads.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
 import type * as DecideStoreSql from './engine-sql/decide-store.ts';
@@ -8,6 +14,7 @@ import type { OwnerOnlyTriggerState } from './access/owner-only-marks.ts';
 import type { GetVersionsOpts, PageVersionRows } from './page-state/version-types.ts';
 import type { PageSnapshotBatch } from './page-snapshot-batch.ts';
 import type { EntityKeyRow, EntityKeyRowsOpts } from './engine-sql/entity-keys.ts';
+import type { KnownNamesRow, KnownNamesStatementOpts } from './engine-sql/known-names.ts';
 import type { ApplyIdentityDecisionsInput, ApplyIdentityDecisionsResult, IdentityDecisionsRead, IdentityMemberRef } from './engine-sql/identity-decisions.ts';
 import type { LinkReadScope } from './link-validity.ts';
 import type { ChunkWindowRequest, ChunkWindowOpts, ChunkWindowPage } from './search/chunk-windows.ts';
@@ -16,7 +23,7 @@ import type { EmbeddingState, EmbeddingStateCounts, EmbeddingStateRow } from './
 import type { DerivedLinkBatchItem, DerivedLinkOrigin, DerivedLinkReplacementOptions } from './derived-links.ts';
 import type { FindPagesQuery, FoundPages } from './page-find.ts';
 import type { PageCountQuery, PageCounts, TypeGrouper } from './page-counts.ts';
-import type { GeneratedPageRow, PageCollapseFactRow } from './engine-sql/search-reads.ts';
+import type { GeneratedPageRow, PageCollapseFactRow, PageTwinRow } from './engine-sql/search-reads.ts';
 import type { OnboardSignal } from './engine-sql/health.ts';
 import type { EntityTypeFilter } from './schema-pack/entity-types.ts';
 import type { ChunkMove } from './page-state/chunk-moves.ts';
@@ -28,7 +35,7 @@ import type { TakeFenceRow } from './engine-sql/takes.ts';
 import type { CodeTraversalCacheClear, CodeTraversalCacheKey, CodeTraversalCacheRow } from './engine-sql/code-traversal-cache.ts';
 import type { LedgerSource } from './engine-sql/belief.ts';
 import type {
-  AccessTokenRow, AdmissionSourceRow, AttachSourcePathOptions, PendingProposalRow, ProposalListQuery, SharedSkillPackRoot, SourceStateOptions, SourceStateRow, WorktreeBinding,
+  OpCheckpointRecord, AccessTokenRow, AdmissionSourceRow, AttachSourcePathOptions, PendingProposalRow, ProposalListQuery, SharedSkillPackRoot, SourceStateOptions, SourceStateRow, WorktreeBinding,
 } from './engine-sql/write-misc.ts';
 import type { EffectiveDateFallbackRow, EffectiveDateSampleCounts, OwnTimelineRow, PageTimelineRow, SegmentedTimelinePages, TimelineOrphanPage, TimelineRowDeletion } from './engine-sql/timeline-reads.ts';
 import type * as DecideProposalsSql from './engine-sql/decide-proposals.ts';
@@ -40,6 +47,7 @@ import type { WithdrawalDiscoveryKind, WithdrawalDiscoveryRead, WithdrawalDiscov
 import type { CaseSensitiveAliasRow, EntityAliasRow, PageAliasRow } from './engine-sql/alias-fanout-reads.ts';
 import type { FieldUsageQuery, FieldUsageTypeSample } from './engine-sql/field-usage.ts';
 export type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions, PageMutationPrecondition, PageWithdrawal } from './page-state/types.ts';
+export type { PageInput } from './types.ts';
 import type {
   Page, PageInput, PageFilters, GetPageOpts, PageReadScope, PageReadPolicy,
   Chunk, ChunkInput, ChunkReuseRow, StaleChunkRow, StalePageRow, ChunklessPageRow,
@@ -63,23 +71,6 @@ import type {
   AdjacencyRow,
   EnrichCandidatesOpts, EnrichCandidate,
 } from './types.ts';
-
-/**
- * v0.27.1: file row for binary-asset metadata. Mirrors the `files` table
- * shape on both engines (Postgres has had it since v0.18; PGLite gets it
- * via migration v36).
- */
-/**
- * Options for `traverseGraph`.
- *
- * `frontierCap`: when set, each breadth-first layer adds at most N new
- * pages, chosen after deduplication in (slug, id) order. Default: unset = no
- * per-layer cap (the walk is still bounded by TRAVERSE_WALK_ROW_CAP).
- *
- * NOTE: no truncation signal is exposed yet. The per-layer cap now dedupes
- * before it limits, which was the precondition in TODOS.md → "T8 truncation
- * signal"; restoring the callback is still open there.
- */
 /**
  * v0.38: bare row shape returned by `BrainEngine.listAllSources()`.
  * Kept lean (no per-source page_count) so the autopilot tick stays O(1)
@@ -93,7 +84,6 @@ export interface SourceRow {
   last_sync_at: Date | null;
   config: Record<string, unknown>;
 }
-
 /** One `sources` row with the columns import and contextual retrieval read (`BrainEngine.getSource`); values as the driver returns them. */
 export interface SourceDetailRow {
   id: string;
@@ -108,6 +98,16 @@ export interface SourceDetailRow {
   /** Per-source mount-frontmatter trust gate. */
   trust_frontmatter_overrides?: boolean;
 }
+/** A source's config and incarnation (`readSourceIncarnation`). */
+export interface SourceIncarnationRow { config: unknown; incarnation: string }
+/** `readPageTrustRows` input: page ids, and (source_id, slug) keys read live unless `includeDeleted`. */
+export interface PageTrustLookup { ids?: readonly number[]; keys?: ReadonlyArray<{ source_id: string; slug: string }>; includeDeleted?: boolean }
+/** One page's trust fields; `byId` marks a row found by id, `flagged` an activation-suppressed page, `guest` a page in a guest source. */
+export interface PageTrustRow { id: number; source_id: string; slug: string; trust_tier: string; write_origin: unknown; flagged: boolean; guest: boolean; precedence?: unknown; byId: boolean }
+/** `readRowTrustRows` input: a row table and the row ids to read. */
+export interface RowTrustLookup { table: 'facts' | 'takes' | 'timeline_entries'; ids: readonly number[] }
+/** One fact, take or timeline row's trust fields; `flagged` marks an activation-suppressed row, `contested` its first pending supersede proposal (`tp<id>:challenger|challenged`, never set on a timeline row). */
+export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null; precedence?: unknown }
 
 /**
  * One `gbrain_cycle_locks` row as `readCycleLocks` returns it: the lease the lock id names. Timestamps are the
@@ -227,6 +227,8 @@ export interface TransactionOptions {
   pipelineEarly?: (statement: string) => boolean;
   /** GBRA-156: Postgres opens `BEGIN READ ONLY` (a write inside fails with 25006); search's reads pass it. Ignored by PGLite and when nested. */
   readOnly?: boolean;
+  /** GST-7031: allow short DDL transactions (e.g. index rename swaps) to use the direct DDL pool even on one-shot CLI profiles. */
+  ddl?: boolean;
 }
 
 /** One wanted row as replaceWantedLinkRows writes it (wanted-links-store.ts `WantedLinkInput`). */
@@ -246,7 +248,6 @@ export interface WantedLinkRowsReplacement {
   readAt?: string;
 }
 
-/** Input row for addLinksBatch. Optional fields default to '' (matches NOT NULL DDL). */
 export interface LinkBatchInput {
   from_slug: string;
   to_slug: string;
@@ -470,6 +471,43 @@ import type { StaleTakeOpts, StaleTakeRow, TakeEmbeddingInput } from './takes-ro
 import type { BodyFlipInput, BodyFlipResult, BodyRegion, BodyStagingInput, BodyStagingState, ManifestRow, ManifestRowInput, SegmentChunkInput,
   SegmentedPageMeta, SegmentSweepOptions, SegmentSweepResult, SegmentTextInput } from './page-body/types.ts';
 import type { SegmentDerivationInput, SegmentDerivationKind, SegmentDerivationRow } from './page-body/derivations.ts';
+import type { SegmentRegionHit, SegmentRegionRow } from './engine-sql/segmented-regions.ts';
+import type { ListReadMembers } from './engine-members/list-reads.ts';
+import type { SetupIdentityMembers } from './engine-members/setup-identity.ts';
+import type { FactsStatementMembers } from './engine-members/facts-statements.ts';
+import type { Part5FacadeMembers } from './engine-members/part5-facade-members.ts';
+import type { C1PrivacyMembers } from './engine-members/c1-privacy.ts';
+import type { C1CountMembers } from './engine-members/c1-count.ts';
+import type { ReadStatementMembers } from './engine-members/read-statements.ts';
+import type { FactsRepairMembers } from './engine-members/facts-repair-composition.ts';
+import type { PersistenceMembers } from './engine-members/persistence.ts';
+import type { DecideStoreMembers } from './engine-members/decide-store.ts';
+import type { LedgerMembers } from './engine-members/ledgers.ts';
+import type { GovernanceMembers } from './engine-members/governance.ts';
+import type { DecideMembers } from './engine-members/decide.ts';
+import type { JobsMembers } from './engine-members/jobs.ts';
+import type { DoctorMembers } from './engine-members/doctor.ts';
+import type { MentionPassMembers } from './engine-members/mentions.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, ImportOriginDirRow, LocalPathSourceRow, SlugSampleRow, SourceCheckRow, SourceRoutingRow } from './engine-sql/sources.ts';
+import type { IgnoredLabelPageRow } from './engine-sql/entity-reads.ts';
+import type * as AccessMembersSql from './engine-sql/access-members.ts';
+import type * as ContradictionsCycleSql from './engine-sql/contradictions-cycle.ts';
+import type { NewTrustProposal, TrustProposalFilter, TrustProposalRow } from './engine-sql/trust-proposals.ts';
+import type { ImportedPageSeal, PageIndexingState, PageOriginRow, PageOriginTarget } from './engine-sql/write-guards.ts';
+import type { PageEmbeddingBudgetRow, PageEmbeddingReservation, PageEmbeddingReserveInput } from './engine-sql/page-embedding-budget.ts';
+import type { EmbeddingCompletionOpts, EmbeddingCompletionRow } from './engine-sql/embedding-install.ts';
+import type { WriteVisibilityProbe } from './engine-sql/page-visibility.ts';
+import type { NotifierStatusRow } from './engine-sql/notifier.ts';
+import type { WorktreeClaimStore } from './engine-sql/worktree-claim.ts';
+import type { WriterAdminStateOptions, WriterAdminStore } from './engine-sql/writer-admin.ts';
+import type { LinkContextAsk, LinkContextMatch, LinkContextOriginPage } from './engine-sql/link-reads.ts';
+import type { FrozenHitKey, FrozenHitRow, UnsealedPageScope } from './engine-sql/chunk-reads.ts';
+import type { SlugAliasRow } from './engine-sql/alias-fanout-reads.ts';
+import type { SegmentedEmbedPage, SegmentedEmbedRef } from './page-body/types.ts';
+import type { PublicationJournalStore } from './engine-sql/publication-journal.ts';
+import type { StoredWorktreeManifest } from './persistence/worktree-manifest.ts';
+import type * as SegmentedPurgeWritesSql from './engine-sql/segmented-purge-writes.ts';
+import type { LinkTargetPage, LinksRearm, OwnedLink, WriterReadPolicy } from './engine-sql/remote-links.ts';
 export type { StaleTakeOpts, StaleTakeRow, TakeEmbeddingInput } from './takes-row-types.ts';
 
 /** Resolution metadata for resolveTake. */
@@ -662,7 +700,8 @@ export interface FactRow {
    */
   notability: 'high' | 'medium' | 'low';
   context: string | null;
-  valid_from: Date;
+  /** Event time; null when the event date is unknown (#10288), which reads order by created_at. */
+  valid_from: Date | null;
   valid_until: Date | null;
   expired_at: Date | null;
   superseded_by: number | null;
@@ -702,7 +741,7 @@ export interface NewFact {
   entity_slug?: string | null;
   visibility?: FactVisibility;          // default 'private'
   context?: string | null;
-  valid_from?: Date;                   // default now()
+  valid_from?: Date | null;            // null or omitted: event date unknown, stored NULL (#10288)
   valid_until?: Date | null;
   /**
    * v0.46 (#3014) — explicit expiry timestamp. When set, the row is
@@ -780,9 +819,12 @@ export interface FactListOpts {
    * not by when the underlying event occurred. Off by default, so the
    * facts meta-hook's hot-memory injection cache (`facts/meta-hook.ts`,
    * a 24h recency window re-ranked by decayed confidence) keeps its
-   * creation-time semantics unchanged.
+   * creation-time semantics unchanged. #10288: an event-time read matches
+   * only facts with a known event date unless `includeUndated` is set.
    */
   eventTime?: boolean;
+  /** With `eventTime`: also return facts whose event date is unknown (valid_from NULL), placed by created_at. For unbounded timelines only, never a window. */
+  includeUndated?: boolean;
   /**
    * When true, exclude the durable audit checkpoint rows that
    * extract-conversation-facts writes into the facts table
@@ -917,7 +959,70 @@ export function clampSearchLimit(limit: number | undefined, defaultLimit = 20, c
   return Math.min(Math.floor(limit), cap);
 }
 
-export interface BrainEngine {
+/** The source row a memory write admits against (`readSourceWriteRow`): `kind` and `role` are `config->>'kind'` and `config->>'role'`. */
+export interface SourceWriteRow { incarnation: string; archived: boolean; local_path: string | null; kind: string | null; role: string | null }
+/** `factReadableUnder`: one fact, read with any visibility (the owner) or the caller's world rule, under a read eligibility. */
+export interface FactReadableSpec {
+  id: number; sourceId: string; anyVisibility: boolean;
+  eligibility: import('./eligibility/policy.ts').ReadEligibility | undefined; excludePrivate: boolean;
+}
+/**
+ * `readForgetTarget`: the fact a forget names. `ownPage` (a member's own member page) reads only a private fact on that
+ * page while the live page names the member; otherwise `worldOnly` keeps world facts and `remoteFloor` adds the remote
+ * provenance floor. `lock` takes the row FOR UPDATE.
+ */
+export interface ForgetTargetSpec { id: number; sourceId: string; worldOnly: boolean; remoteFloor: boolean; lock: boolean; ownPage: string | null }
+/** The fact row `readForgetTarget` answers. */
+export interface ForgetTargetRow { id: number; entity_slug: string | null; source_markdown_slug: string | null; row_num: number | null; expired_at: Date | null; trust_tier: string | null }
+/** `readLinkedFactCopies`: the copies of fact `id`'s claim on other entities; `worldOnly` keeps world ones, `remoteFloor` adds the remote provenance floor. */
+export interface LinkedFactCopiesSpec { id: number; sourceId: string; worldOnly: boolean; remoteFloor: boolean }
+/** One copy `readLinkedFactCopies` answers. */
+export interface LinkedFactCopy { id: number; entity_slug: string }
+/**
+ * `readFactWithdrawalClaim`: the fact a withdrawal admits, never an extraction outcome marker. `worldOnly` keeps
+ * world facts and a private fact on `memberPage` (a member's own page, checked by the caller); `remoteFloor` adds the
+ * remote provenance floor. `lock` reads the row FOR UPDATE inside the caller's transaction (the withdrawal itself).
+ */
+export interface FactWithdrawalClaimSpec { id: number; sourceId: string; worldOnly: boolean; memberPage: string | null; remoteFloor: boolean; lock?: boolean }
+/** The claim `readFactWithdrawalClaim` answers: its visibility, text, fingerprint, withdrawal subject and whether it expired. */
+export interface FactWithdrawalClaim { visibility: 'private' | 'world'; fact: string; fact_hash: string; subject: string; expired: boolean }
+/** `ownerReachesFact`: the owner's member identity and the folder rules it satisfies. */
+export interface OwnerReachSpec { id: number; sourceId: string; identity: readonly string[]; satisfied: readonly string[] }
+/** `readGuestSourceRow`: the source's guest_sources row (null fields without one) and whether row-level security hides guest_sources. */
+export interface GuestSourceLookupRow { hidden: boolean; source_id: string | null; writers: string[] | null; trust_ceiling: string | null }
+/** `readPageTrustRows` input: page ids, and (source_id, slug) keys read live unless `includeDeleted`. */
+export interface PageTrustLookup { ids?: readonly number[]; keys?: ReadonlyArray<{ source_id: string; slug: string }>; includeDeleted?: boolean }
+/** One page's trust fields; `byId` marks a row found by id, `flagged` an activation-suppressed page, `guest` a page in a guest source. */
+export interface PageTrustRow { id: number; source_id: string; slug: string; trust_tier: string; write_origin: unknown; flagged: boolean; guest: boolean; byId: boolean }
+/** `readRowTrustRows` input: a row table and the row ids to read. */
+export interface RowTrustLookup { table: 'facts' | 'takes' | 'timeline_entries'; ids: readonly number[] }
+/** One fact, take or timeline row's trust fields; `flagged` marks an activation-suppressed row, `contested` its first pending supersede proposal (`tp<id>:challenger|challenged`, never set on a timeline row). */
+export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null }
+/** A live page with its frontmatter aliases and knowledge revision (`listLinkPageMetadata`). */
+export interface LinkPageMetadataRow { slug: string; source_id: string; type: string; title: string; aliases?: unknown; knowledge_revision: string }
+/** One stored non-event timeline row (`listStoredTimelineRows`); `date` is `YYYY-MM-DD`. */
+export interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string | null }
+/** A page and the knowledge revision `filterPagesAtRevision` checks it is still at. */
+export interface PageAtRevisionRef { source_id: string; slug: string; revision: string }
+
+/** One `sources` row as `listSourceRecords` returns it; `archived` and `newest_content_at` are absent on a schema that lacks them. */
+export interface SourceRecordRow {
+  id: string; name: string; local_path: string | null; last_commit: string | null; last_sync_at: Date | null;
+  /** Postgres returns an object; PGLite may return JSON text. */
+  config: Record<string, unknown> | string;
+  created_at: Date; archived?: boolean; newest_content_at?: Date | null;
+}
+
+export interface InitSchemaOptions {
+  /** Fresh-schema embedding layout (engine graduation); a stored DB identity still wins. */
+  embedding?: { dimensions: number; model: string };
+  /** Skip DDL replay/migrations inside the schema lock when already at head with a matching schema fingerprint. */
+  ifNeeded?: boolean;
+  /** Explicit repair override: always run base-schema replay even when `ifNeeded` is set. */
+  forceReplay?: boolean;
+}
+
+export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsRepairMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, DecideStoreMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
@@ -934,7 +1039,7 @@ export interface BrainEngine {
    * for parity so the call is never a silent no-op.
    */
   reconnect(ctx?: { error?: unknown }): Promise<void>;
-  initSchema(): Promise<void>;
+  initSchema(opts?: InitSchemaOptions): Promise<void>;
   /** GBRA-467: run `fn` under the cross-process schema migration lock; callers use schema-migration-lock.ts. */
   holdSchemaMigrationLock?<T>(fn: (assertHeld: () => Promise<void>) => Promise<T>): Promise<T>;
   transaction<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T>;
@@ -947,7 +1052,7 @@ export interface BrainEngine {
    * for semantics and usage constraints. Release is automatic. `route: 'ordinary'` skips the direct route. `selfContained`:
    * `fn` uses only `conn` and never waits on the pool (like a transaction), so a one-connection ordinary pool may lend it.
    */
-  withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: 'ordinary'; selfContained?: boolean }): Promise<T>;
+  withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: 'ordinary'; selfContained?: boolean; signal?: AbortSignal }): Promise<T>;
 
   // Pages CRUD
   /**
@@ -1039,8 +1144,9 @@ export interface BrainEngine {
    *
    * Unlike `deletePages` it scrubs nothing else: the page purge, its main
    * caller, scrubs those stores itself and records them in its receipt.
+   * `sharedFacts`: facts that stay open to everyone (keepFactReadersWithoutPages).
    */
-  deletePage(slug: string, opts?: { sourceId?: string }): Promise<void>;
+  deletePage(slug: string, opts?: { sourceId?: string; sharedFacts?: readonly number[] }): Promise<void>;
   /**
    * v0.41.19.0 — batch delete: single SQL round-trip via
    * `DELETE FROM pages WHERE slug = ANY($1::text[]) AND source_id = $2
@@ -1170,6 +1276,8 @@ export interface BrainEngine {
   listPages(filters?: PageFilters): Promise<Page[]>;
   /** #7191: live pages whose slug, source path or title matches a find pattern (SQL in engine-sql/page-lookup.ts). */
   findPages(query: FindPagesQuery): Promise<FoundPages>;
+  /** gskills G8 (known_names): each live person-like page in the given sources with its title, frontmatter aliases, X handles and page_aliases, under the caller's read policy; one statement (engine-sql/known-names.ts). */
+  listKnownNames(opts: KnownNamesStatementOpts): Promise<KnownNamesRow[]>;
   /** #7191: live page counts per (source, type), with distinct-slug totals per type group when `groupTypes` is set. */
   countPagesBy(query: PageCountQuery, groupTypes?: TypeGrouper): Promise<PageCounts>;
   /**
@@ -1200,8 +1308,8 @@ export interface BrainEngine {
 
   /** Duplicate finder: live, unretired pages of these types in unarchived sources with only the named frontmatter keys, keyset-paged by (source_id, slug) (SQL in engine-sql/entity-keys.ts). */
   listEntityKeyRows(opts: EntityKeyRowsOpts): Promise<EntityKeyRow[]>;
-  /** The owner's identity decisions (migration v325) and the members a "same" decision could not link yet (SQL in engine-sql/identity-decisions.ts). */
-  listIdentityDecisions(): Promise<IdentityDecisionsRead>;
+  /** The owner's identity decisions (migration v325) and the members a "same" decision could not link yet; `renamesOf` adds the renames away from these names (SQL in engine-sql/identity-decisions.ts). */
+  listIdentityDecisions(renamesOf?: ReadonlyArray<IdentityMemberRef>): Promise<IdentityDecisionsRead>;
   /** The given pages that not every reader may read: readers named, a folder rule or a private label (SQL in engine-sql/identity-decisions.ts). */
   listRestrictedIdentityMembers(members: ReadonlyArray<IdentityMemberRef>): Promise<IdentityMemberRef[]>;
   /** Writes and removes identity decisions and reconciles their 'dedupe:confirm' identity rows, in one transaction. */
@@ -1265,17 +1373,71 @@ export interface BrainEngine {
   updateSourceConfig(sourceId: string, patch: Record<string, unknown>): Promise<boolean>;
 
   /** One source row (id, name, local_path, last_commit, last_sync_at, config, created_at, contextual_retrieval_mode, trust_frontmatter_overrides), or null when no source has that id. */
-  getSource(sourceId: string): Promise<SourceDetailRow | null>;
+  getSource(sourceId: string, opts?: { timeoutMs?: number }): Promise<SourceDetailRow | null>;
 
   /**
    * Local paths of every source that has one (non-null, non-empty), in no particular order. The filesystem lock
    * (`withSourceFilesystemLock`) canonicalizes each to pick the outermost worktree root an import locks.
    */
   listSourceLocalPaths(): Promise<string[]>;
+  /** Source resolution reads (SQL and contracts in engine-sql/sources.ts): sources with a local path and `archived`; every source row with `default`'s emptiness flag; the default-write guard's page split. */
+  listLocalPathSources(): Promise<LocalPathSourceRow[]>;
+  listSourceRoutingRows(): Promise<SourceRoutingRow[]>;
+  countDefaultSourceSplit(): Promise<DefaultSourceSplit>;
+  /**
+   * The duplicate-import check's reads (src/core/duplicate-import-check.ts, SQL in engine-sql/sources.ts): the distinct
+   * (source, origin directory) pairs of live pages imported from a `file://` path into live sources other than
+   * `excludeSourceId`; the first five slugs (with the full count) of one source's live pages imported from any of
+   * `dirUris`; the first five slugs (with the full count) of a source's live pages that an unsynced legacy `default` page repeats by slug and content hash.
+   */
+  listImportOriginDirs(excludeSourceId: string): Promise<ImportOriginDirRow[]>;
+  sampleImportedDirSlugs(sourceId: string, dirUris: string[]): Promise<SlugSampleRow[]>;
+  sampleDefaultHashTwinSlugs(targetSourceId: string): Promise<SlugSampleRow[]>;
+  /** One source's id, local_path, raw config and archived flag, or null; `lockSourceRow` reads it FOR UPDATE (engine-sql/sources.ts). */
+  readSourceRow(sourceId: string): Promise<SourceCheckRow | null>;
+  /** Sets the source's last sync time to now; false for an unknown source, which changes nothing (engine-sql/sources.ts). */
+  markSourceSynced(sourceId: string): Promise<boolean>;
+  /** Every source with the columns `loadAllSources` reads, `default` first then by id; a schema without `archived`/`newest_content_at` omits them. */
+  listSourceRecords(): Promise<SourceRecordRow[]>;
+  /** The active sources with their raw config, by id (the read that scopes a legacy remote caller). */
+  listActiveSourceConfigs(): Promise<ActiveSourceConfigRow[]>;
+  /**
+   * Live pages of one source, by slug or updated since a database timestamp, that carry a privacy label gbrain does not
+   * recognize and no visibility key (`ignoredPrivacyLabelSql`), at most `limit` (default 100,000), in no set order.
+   */
+  readIgnoredPrivacyLabelPages(sourceId: string, scope: { slugs: readonly string[] } | { since: string },
+    opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean }): Promise<IgnoredLabelPageRow[]>;
+  /** The type and frontmatter of the live page at `slug` in the source, or null; `timeoutMs` bounds Postgres (default 1 s). */
+  readLivePageFrontmatter(sourceId: string, slug: string, opts?: { timeoutMs?: number }): Promise<IgnoredLabelPageRow | null>;
+  /** Whether this connection's role owns the gbrain tables (so it can apply migrations); false only when it provably does not. */
+  ownsSchemaTables(): Promise<boolean>;
+  /** The source's guest_sources row and whether row-level security hides guest_sources; throws the missing-table error on an old schema. */
+  readGuestSourceRow(sourceId: string): Promise<GuestSourceLookupRow>;
 
   /**
-   * Page-write reads and upkeep that belong to no other domain (SQL and contracts in engine-sql/write-misc.ts). A Rust
-   * brain has no native method for these yet, so each refuses with engine_capability_missing.
+   * Each source of `sourceIds` (every source when null) that is not archived, in id order, at most 200, with its notifier
+   * row, whether the owner host's lease is live and how many wanted markers are still due (notifier/status.ts).
+   */
+  readNotifierStatusRows(sourceIds: string[] | null): Promise<NotifierStatusRow[]>;
+
+  /** Whether a resident has recorded commit notifier coverage for any source (notifier/status.ts, the freshness notice). */
+  hasNotifierCoverage(): Promise<boolean>;
+  /** Owner-only reads (access/owner-only.ts): does any source carry the owner-only rule; one source's raw config, or null. */
+  readOwnerOnlySourcesPresent(): Promise<boolean>;
+  readOwnerOnlySourceConfig(sourceId: string): Promise<{ config: unknown } | null>;
+  lockSourceRow(sourceId: string): Promise<SourceCheckRow | null>;
+  /** A source's config and incarnation, or null for an unknown id. */
+  readSourceIncarnation(sourceId: string): Promise<SourceIncarnationRow | null>;
+  /** Whether the source's current incarnation has a company-brain ingestion receipt. */
+  hasCompanyBrainReceipt(sourceId: string): Promise<boolean>;
+  /** The guest sources (config `guest: true` or a guest_sources row) among `sourceIds`, in no particular order. */
+  listGuestSourceIds(sourceIds: readonly string[]): Promise<string[]>;
+  /** Trust tier, write origin, activation flag and guest flag of pages by id and by (source_id, slug). */
+  readPageTrustRows(lookup: PageTrustLookup): Promise<PageTrustRow[]>;
+  /** Trust tier, write origin, activation flag and pending-supersede ref of fact, take or timeline rows by id; an id with no row reads none. */
+  readRowTrustRows(lookup: RowTrustLookup): Promise<RowTrustRow[]>;
+  /**
+   * Page-write reads and upkeep that belong to no other domain (SQL and contracts in engine-sql/write-misc.ts).
    */
   readSourceState(sourceId: string, opts?: SourceStateOptions): Promise<SourceStateRow | null>;
   readAdmissionSource(sourceId: string): Promise<AdmissionSourceRow | null>;
@@ -1283,24 +1445,69 @@ export interface BrainEngine {
   listSharedSkillPackRoots(hostId: string): Promise<SharedSkillPackRoot[]>;
   /** The source's writer binding with host `hostId`'s paths (null host columns for a null or unbound host); null when unbound. */
   getWorktreeBinding(sourceId: string, hostId: string | null): Promise<WorktreeBinding | null>;
+  /**
+   * The unmanaged writer claim's store (engine-sql/worktree-claim.ts). Call it on a transaction engine: it turns on
+   * durable commit, locks the brain row, and every store call runs in that transaction. `claimWorktreeBinding(engine,
+   * body)` opens the transaction and the store.
+   */
+  worktreeClaimStore(): Promise<WorktreeClaimStore>;
+  /**
+   * The writer topology a reviewed `--expected-state` binds to, as jsonb text (engine-sql/writer-admin.ts); the digest
+   * is its SHA-256 (persistence/admin-intent.ts). `lock` holds the topology until the transaction commits.
+   */
+  readWriterAdminState(opts?: WriterAdminStateOptions): Promise<string>;
+  /** A worktree's recorded manifest, read before a transfer accept's transaction; null when it has none or is missing. */
+  readWorktreeManifest(worktreeId: string): Promise<StoredWorktreeManifest | null>;
+  /**
+   * The writer-admin store for writer lock and unlock and transfer prepare, accept and cancel (engine-sql/writer-admin.ts).
+   * Call it on a transaction engine: it turns on durable commit, and every store call runs in that transaction.
+   * `writerAdminTransaction(engine, body)` opens the transaction and the store.
+   */
+  writerAdminStore(): Promise<WriterAdminStore>;
+  /** The chronicle executor's ledger, campaign and event reads and writes (engine-sql/chronicle-executor.ts); on a transaction engine, in that transaction. */
+  chronicleStore(): Promise<ChronicleStore>;
+  /**
+   * The request-row reads and writes of a bound (worktree) publication around its files (engine-sql/publication-journal.ts).
+   * Called on a transaction engine, every store call runs in that transaction.
+   */
+  publicationJournalStore(): Promise<PublicationJournalStore>;
   hasExtractedEvents(sourceId: string, pageId: number): Promise<boolean>;
+  /** Records one chronicle ledger decision; false when its guards leave the existing row as it was. */
+  upsertChronicleRow(w: ChronicleRowUpsert): Promise<boolean>;
+  /** The chronicle ledger row at its primary key, every column, or null. */
+  readChronicleRow(key: ChronicleRowKey): Promise<ChronicleLedgerRow | null>;
+  /** Whether an automatic, extractable decision of the page at the extractor version is still pending. */
+  hasPendingAutoChronicleRow(sourceId: string, pageId: number, extractorVersion: number): Promise<boolean>;
+  /** The automatic chronicle judge reservations taken in the last 24 hours. */
+  countRecentChronicleReservations(): Promise<number>;
+  /** Takes one automatic chronicle judge slot when fewer than `limit` were taken in the last 24 hours; false at the limit. Serialized across hosts. */
+  reserveChronicleJudgeSlot(limit: number, key: ChronicleJudgeKey): Promise<boolean>;
+  /** Deletes the chronicle judge reservations older than 48 hours. */
+  pruneChronicleReservations(): Promise<void>;
+  /** Sets a config key only when it has none (`ON CONFLICT (key) DO NOTHING`). */
+  insertConfigIfAbsent(key: string, value: string): Promise<void>;
+  /** The stored `truth_lead` of a page by id (a segmented page's body prefix), or null. */
+  readPageTruthLead(pageId: number): Promise<string | null>;
   listActiveAccessMembers(): Promise<string[]>;
   /** Whether any access member, live or not, carries the labelled-only grant; a failed read throws (engine-sql/write-misc.ts). */
   hasLabelledOnlyMember(): Promise<boolean>;
+  /**
+   * whoami's `shared`: whether an enabled member other than `ownerMemberId`, or a live token or OAuth client bound to
+   * one, exists (engine-sql/write-misc.ts). An empty owner counts every enabled member. Read-only.
+   */
+  hasNonOwnerAccessHolder(ownerMemberId: string): Promise<boolean>;
   /** Every legacy access token (`auth list`), revoked ones too, newest first. */
   listAccessTokens(): Promise<AccessTokenRow[]>;
-  /**
-   * Whether a resident notifier recorded coverage for some source (freshnessReported). A schema from before the
-   * notifier tables rejects with the missing-table error its caller catches; a Rust brain refuses with
-   * engine_capability_missing until a native method lands.
-   */
-  notifierCoverageRecorded(): Promise<boolean>;
   /** One resumable op's completed checkpoint keys, deduplicated; `corruptParent` when a legacy array was not an array (op-checkpoint.ts). */
   readOpCheckpointKeys(op: string, fingerprint: string): Promise<{ keys: string[]; corruptParent: boolean }>;
+  /** The checkpoint parent deleted, its paths with it; a missing row is a no-op (op-checkpoint.ts clearOpCheckpoint). */
+  deleteOpCheckpoint(op: string, fingerprint: string): Promise<void>;
   /** The get_health memo's page clock: a string that changes whenever a page is written (health-memo.ts). */
   readHealthMemoClock(): Promise<string>;
   /** The live sources whose own contextual-retrieval mode is per_chunk_synopsis, by id (synopsis-sweep.ts). */
   listSynopsisSourceIds(): Promise<string[]>;
+  /** The enabled member linked to (system, externalId), with its groups, or null (access/actor.ts linkedMember). */
+  readLinkedMember(system: string, externalId: string): Promise<AccessMembersSql.LinkedMemberRow | null>;
   expireMemoryProposals(reason: string): Promise<number>;
   listAwaitingMemoryProposals(limit: number): Promise<Array<Record<string, unknown>>>;
   /** The memory proposal a principal holds under `requestId` (a uuid), as its stored row, or null. */
@@ -1343,6 +1550,12 @@ export interface BrainEngine {
    * sources of pages and dedup by slug+source_id.
    */
   listCorpusSample(opts: CorpusSampleOpts): Promise<DomainBankRow[]>;
+
+  /**
+   * Records now as the last retrieval of each listed page that exists (the page_retrievals row `bumpLastRetrievedAt`
+   * writes after a read returned it), at most once per 5 minutes per page. Ids that name no page are skipped; an empty
+   * list writes nothing. */
+  bumpPageRetrievals(pageIds: number[]): Promise<void>;
 
   // Search
   searchKeyword(query: string, opts?: SearchOpts): Promise<SearchResult[]>;
@@ -1393,20 +1606,29 @@ export interface BrainEngine {
   hasSupersedeEdges(): Promise<boolean>;
   /** Superseded page id -> slug of a live same-source page that supersedes it; under a policy all three pages must be readable. */
   supersedingPageSlugs(pageIds: number[], policy?: PageReadPolicy): Promise<Map<number, string>>;
+  /** Visible same-source `supersedes` edges targeting `pageIds` with provenance, trust tiers and timestamps (GST-6937). */
+  supersedingPageEdges(pageIds: number[], policy?: PageReadPolicy): Promise<import('./types.ts').SupersedingEdgeRow[]>;
   /** The refs that are the canonical slug of a `slug_aliases` row, on a page the policy may read. */
   aliasCanonicalRefs(refs: Array<{ slug: string; source_id: string }>, policy?: PageReadPolicy): Promise<Array<{ source_id: string; canonical_slug: string }>>;
   /** Collapse facts per existing page id: redirect target, bounded body length and, for `bodyIds`, body md5 and lead. */
   pageCollapseFacts(ids: number[], bodyIds: number[]): Promise<PageCollapseFactRow[]>;
+  /** The live pages at `slug` in non-archived sources (one per source) with their source's freshness, for the twin pick (GST-4957); `excludePrivate` applies the caller's page policy. */
+  readPageTwinCandidates(slug: string, opts?: { sourceIds?: readonly string[]; excludePrivate?: boolean }): Promise<PageTwinRow[]>;
+  /** Source freshness per existing page id (soft-deleted pages included), for collapse's twin pick (GST-4957). */
+  readPageTwinMeta(ids: readonly number[]): Promise<PageTwinRow[]>;
   /** Up to two live slugs in a source that are `word` or end in `/word`. */
-  slugsEndingIn(sourceId: string, word: string): Promise<string[]>;
+  slugsEndingIn(sourceId: string, word: string, policy?: PageReadPolicy): Promise<string[]>;
   /** The pages among `ids` gbrain generated (`dream_generated: true` or type `extract_receipt`). */
   generatedPagesIn(ids: number[]): Promise<GeneratedPageRow[]>;
   /** Ids of the live pages at the given (source id, slug) refs. */
   livePageIdsAt(refs: Array<{ slug: string; source_id: string }>): Promise<number[]>;
   /** The pages among `fromIds` with a ranking link to a page in `toIds`. */
-  pagesLinkingTo(fromIds: number[], toIds: number[]): Promise<number[]>;
+  pagesLinkingTo(fromIds: number[], toIds: number[], policy?: PageReadPolicy): Promise<number[]>;
   /** One brain-wide MCP onboarding count (SQL in engine-sql/health.ts). */
   countOnboardSignal(signal: OnboardSignal, entityTypes: EntityTypeFilter, opts?: { signal?: AbortSignal }): Promise<number>;
+  /** The stored link rows and origin page bodies behind returned link contexts, for a world-only caller (eligibility/fence-overlay.ts worldLinkContexts). */
+  readLinkContextMatches(asks: readonly LinkContextAsk[]): Promise<LinkContextMatch[]>;
+  readLinkContextOriginPages(ids: readonly number[]): Promise<LinkContextOriginPage[]>;
   /** Doctor's effective-date sample and timeline clock, the projection's stored-timeline read and delete, repair timeline's reads, the orphan prune's walk (SQL and contracts in engine-sql/timeline-reads.ts). */
   sampleEffectiveDates(): Promise<EffectiveDateSampleCounts>;
   sampleEffectiveDateSources(): Promise<EffectiveDateFallbackRow[]>;
@@ -1424,6 +1646,8 @@ export interface BrainEngine {
   readPageAliasRows(sourceIds: readonly string[], slugs: readonly string[]): Promise<PageAliasRow[]>;
   /** The entity card's alias rows: every alias row of a listed slug in the source, by alias (no tie order). */
   readEntityAliasRows(sourceId: string, slugs: readonly string[]): Promise<EntityAliasRow[]>;
+  /** Every `slug_aliases` row of the source, for link extraction's renamed-slug map (no order). */
+  listSlugAliases(sourceId: string): Promise<SlugAliasRow[]>;
 
   // Chunks
   /**
@@ -1652,7 +1876,7 @@ export interface BrainEngine {
    * `attendance` (#5761) excludes or selects pages whose attendance marker
    * equals their current knowledge revision.
    */
-  countStalePagesForExtraction(opts?: { sourceId?: string; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only'; wantedProducers?: readonly string[] }): Promise<number>;
+  countStalePagesForExtraction(opts?: { sourceId?: string; slugs?: readonly string[]; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only'; wantedProducers?: readonly string[] }): Promise<number>;
   /**
    * List a keyset page (ordered by `id`, `id > afterPageId`) of stale pages
    * WITH their content so the caller extracts without an N+1 `getPage`. Same
@@ -2016,7 +2240,7 @@ export interface BrainEngine {
    * Drives the new applyRecencyBoost post-fusion stage. Returns NULL for refs
    * with no row; map omits them.
    */
-  getEffectiveDates(refs: Array<{slug: string; source_id: string}>, opts?: PageReadScope): Promise<Map<string, Date>>;
+  getEffectiveDates(refs: Array<{slug: string; source_id: string}>, opts?: PageReadScope & { afterDate?: string; afterDateInclusive?: boolean }): Promise<Map<string, Date>>;
   /**
    * v0.29.1: for a list of (slug, source_id) refs, return the salience score
    * (emotional_weight × 5 + ln(1 + take_count)) per ref. Single SQL query.
@@ -2329,7 +2553,6 @@ export interface BrainEngine {
    * housekeeping — reads already treat expired rows as misses (#4069).
    */
   sweepDreamVerdicts(): Promise<number>;
-
   // ============================================================
   // v0.32.6 Contradiction probe — batched takes fetch + cache + trends
   // ============================================================
@@ -2447,6 +2670,10 @@ export interface BrainEngine {
    * cache.ts — keeps the table bounded without requiring a cron.
    */
   sweepContradictionCache(): Promise<number>;
+  /** The live chunks with these ids that the caller's read policy (and trust floor) admits, for the scoped contradiction reader. Reads content_chunks, pages. */
+  listLiveChunksByIds(ids: number[], policy: PageReadPolicy, floor: import('./trust/tier.ts').TrustTier | undefined): Promise<ContradictionsCycleSql.LiveChunkRow[]>;
+  /** The active takes with these ids that the caller's read policy (holder allow-list, trust floor) admits. Reads takes, pages. */
+  listLiveTakesByIds(ids: number[], policy: PageReadPolicy, floor: import('./trust/tier.ts').TrustTier | undefined): Promise<ContradictionsCycleSql.LiveTakeRow[]>;
 
   // ============================================================
   // v0.31 Hot memory — facts table operations
@@ -2583,7 +2810,7 @@ export interface BrainEngine {
    * optional `entitySlug` / `sessionId` filters AND onto the time window in
    * the same SQL query, before LIMIT, so a caller composing "this entity (or
    * session) since T" gets the newest matching rows rather than a
-   * post-filtered slice of the newest-N.
+   * post-filtered slice of the newest-N. Always omits `embedding` (returns `null`).
    */
   listFactsSince(
     source_id: string,
@@ -2596,6 +2823,7 @@ export interface BrainEngine {
    * (`id: null` = strictly after the timestamp), OLDEST first, each row with
    * `created_at_iso` at column precision. Honors activeOnly, visibility,
    * fingerprint, limit, and the opt-in recall narrowing (entitySlug, sessionId, grep, excludeAuditRows) that --since-last-run paging uses.
+   * Always omits `embedding` (returns `null`).
    */
   listFactsKeyset(
     source_id: string,
@@ -2603,7 +2831,7 @@ export interface BrainEngine {
     opts?: RecallFactReadOpts,
   ): Promise<FactRow[]>;
 
-  /** List facts captured under a session id within a source. */
+  /** List facts captured under a session id within a source. Always omits `embedding` (returns `null`). */
   listFactsBySession(
     source_id: string,
     sessionId: string,
@@ -2644,12 +2872,13 @@ export interface BrainEngine {
    * bucket by full-text rank instead (C2 `facts.candidate_fusion`).
    * `attributedTo` (the new fact's speaker) drops rows a different known
    * speaker asserted before the k cap, in every arm; NULL rows stay candidates; `excludeMemberPages` drops member pages.
+   * `endableAs` (the new fact's visibility) keeps only facts such a save can end: its visibility, on the subject's page or on none.
    */
   findCandidateDuplicates(
     source_id: string,
     entitySlug: string,
     factText: string,
-    opts?: { k?: number; embedding?: Float32Array; embeddingModel?: string | null; arm?: 'keyword'; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string },
+    opts?: { k?: number; embedding?: Float32Array; embeddingModel?: string | null; arm?: 'keyword'; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string; endableAs?: FactVisibility },
   ): Promise<FactRow[]>;
 
   /**
@@ -2686,10 +2915,14 @@ export interface BrainEngine {
   stageSegmentTexts(sourceId: string, texts: readonly SegmentTextInput[], opts?: { stagingId?: string }): Promise<{ inserted: number }>;
   /** Segment texts by sha256 for one source, keyed by lowercase hex; missing shas are absent. */
   readSegmentTexts(sourceId: string, sha256s: readonly Uint8Array[]): Promise<Map<string, Uint8Array>>;
+  /** Stored offsets of the live segmented occurrences for served search hits. */
+  readSegmentRegions(hits: readonly SegmentRegionHit[]): Promise<SegmentRegionRow[]>;
   /** Insert manifest rows (staged rows carry `stagingId`), in bounded statements. */
   stageManifestRows(rows: readonly ManifestRowInput[]): Promise<void>;
   /** Manifest metadata (never text) of generation `generation` (default: the page's live body_generation), or of a staging, in seq order; `lastN` returns the tail rows of `region` (or the page). */
   readManifest(pageId: number, opts?: { generation?: number; stagingId?: string; region?: BodyRegion; lastN?: number }): Promise<ManifestRow[]>;
+  /** A segmented page that is live, sealed and in a live source, by id or by source and slug; null otherwise, an inline page included (`readSegmentedEmbedPage`). */
+  readSegmentedEmbedPage(ref: SegmentedEmbedRef): Promise<SegmentedEmbedPage | null>;
   /** Insert chunk rows of new occurrences under `generation` (invisible until the flip); chunk_index continues past the page's maximum under a per-page transaction advisory lock. Returns the assigned chunk indexes in input order. */
   stageSegmentChunks(pageId: number, generation: number, chunks: readonly SegmentChunkInput[], opts?: { embeddingColumn?: ResolvedColumn }): Promise<number[]>;
   /** Insert the row of a new segmented page at body_generation 0 (never visible outside the transaction that flips it to 1). */
@@ -2716,6 +2949,8 @@ export interface BrainEngine {
   upsertSegmentDerivations(rows: readonly SegmentDerivationInput[]): Promise<void>;
   /** Delete a page's rows (every kind, or `kind`) whose occurrence is not in `liveOccurrenceIds`; returns the count. */
   retireSegmentDerivations(pageId: number, liveOccurrenceIds: readonly number[], opts?: { kind?: SegmentDerivationKind }): Promise<number>;
+  /** Deletes the derivation rows a rewritten segment may hold (segment-derive.ts deleteRewrittenDerivations); answers how many. */
+  deleteRewrittenSegmentDerivations(spec: SegmentedPurgeWritesSql.RewrittenDerivationsDelete): Promise<number>;
 
   // Versions
   /**
@@ -2737,6 +2972,11 @@ export interface BrainEngine {
    * wrong row when the slug exists in 2+ sources.
    */
   revertToVersion(slug: string, versionId: number, opts?: { sourceId?: string }): Promise<void>;
+  /**
+   * GST-2497 (engine-sql/version-prune.ts): keeps a holding page's newest LARGE_PAGE_VERSIONS_KEPT inline versions, deletes
+   * at most HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE older ones, marks the history it cut; answers how many it deleted.
+   */
+  pruneHoldingPageVersions(pageId: number): Promise<number>;
 
   // Stats + health
   /**
@@ -2858,10 +3098,60 @@ export interface BrainEngine {
   getPageSealState(pageId: number): Promise<{ chunker_version: number | null } | null>;
   /** Record where a live page's file lives (`source_path`, and `source_uri` when given); a page already holding both writes nothing. */
   refreshPageOrigin(slug: string, opts: { sourceId: string; sourcePath: string; sourceUri?: string | null }): Promise<void>;
+  // Page write guards (engine-sql/write-guards.ts): the origin check and bind, the ingest stamp and the import seal.
+  /** The page `target` names, live or a tombstone (by `pageId` within the source, else by `slug`), or null. */
+  readPageOrigin(target: PageOriginTarget): Promise<PageOriginRow | null>;
+  /** An import's closing seal: the chunker version always, the text seal when the page is at `seal.revision`; the page id, or null. */
+  sealImportedPage(slug: string, seal: ImportedPageSeal): Promise<{ id: number } | null>;
+  /** Page `pageId`'s chunker version, corpus generation and page kind (a text projection's indexing context), live or a tombstone; null for no such page. */
+  readPageIndexingState(pageId: number): Promise<PageIndexingState | null>;
+  /**
+   * The page embedding ledger on the paid path (engine-sql/page-embedding-budget.ts; page-embedding-budget.ts owns the
+   * policy): the page's hold marker and ledger row, the hold record, the approval that opens a hold, the grant under the
+   * row lock and the settle inside the grant's reservation window.
+   */
+  readPageEmbeddingBudget(pageId: number): Promise<PageEmbeddingBudgetRow>;
+  recordPageEmbeddingHold(pageId: number, reason: string): Promise<void>;
+  openPageEmbeddingHold(pageId: number): Promise<void>;
+  reservePageEmbedding(pageId: number, input: PageEmbeddingReserveInput): Promise<PageEmbeddingReservation>;
+  settlePageEmbeddingReservation(pageId: number, settle: { window: string | null; reservedUsd: number; bookedUsd: number; unpricedCalls: number }): Promise<void>;
+  /**
+   * The embedding effect's install path (engine-sql/embedding-install.ts): the page's visible chunks and which carry a
+   * current vector, the effect claim under its row lock, the embedding switch's share lock and one batch of the install.
+   */
+  readEmbeddingCompletion(pageId: number, opts: EmbeddingCompletionOpts): Promise<EmbeddingCompletionRow[]>;
+  lockEffectClaimRow(effectId: number | string): Promise<{ state: string; execution_token: string | null } | null>;
+  lockEmbeddingSwitch(): Promise<void>;
+  installChunkEmbeddings(pageId: number, column: ResolvedColumn, batch: string): Promise<void>;
+  /** The opening read of a remote page write's visibility check: labelled-only members, what a reader identity could open on the page the empty-identity policy hides, owner-only sources. */
+  readWriteVisibilityProbe(sourceId: string, slug: string): Promise<WriteVisibilityProbe | undefined>;
+  /** A stored writer's slug fence now (an OAuth client's bound prefixes, or its delegated ones for a delegated write; a local writer's grant ceiling), or null. */
+  readWriterSlugFence(principal: { kind: string; id: string }, opts?: { delegated?: boolean }): Promise<unknown>;
+  // The remote links effect and its batch re-arm (engine-sql/remote-links.ts).
+  /** The links effect transaction's settings: synchronous commit, a 1s lock wait and a 5s statement limit. */
+  setEffectTransactionLimits(): Promise<void>;
+  /** The edges `linkSource` owns from page `originPageId`, with each target's slug. */
+  readOwnedLinks(linkSource: string, originPageId: number | string): Promise<OwnedLink[]>;
+  /** Removes the edges among `ids` that `linkSource` owns from page `originPageId`; returns how many. */
+  deleteOwnedLinks(originPageId: number | string, linkSource: string, ids: readonly (number | string)[]): Promise<number>;
+  /** The live pages of the source among `slugs`: readable under the writer's policy (null: every page) and shown by the privacy part. */
+  readLinkTargetPages(sourceId: string, slugs: readonly string[], policy: WriterReadPolicy | null): Promise<LinkTargetPage[]>;
+  /** Re-arms, once each, the `links` effects of requests published together; returns how many. */
+  rearmLinksEffects(opts: LinksRearm): Promise<number>;
   /** A live page's stored body size (segmented `body_bytes`, else the UTF-8 bytes of its body columns), or null (engine-sql/large-page.ts). */
   readStoredBodyBytes(slug: string, sourceId: string): Promise<number | null>;
   /** Page `pageId`'s body and truth sizes (deleted or not), append_page's read after its write, or null (engine-sql/large-page.ts). */
   readPageBodySizes(pageId: number): Promise<PageBodySizes | null>;
+  /**
+   * Trust decisions (engine-sql/trust-proposals.ts): inserts a pending proposal, or returns the pending one already recorded
+   * for the same (action, target, related) with `created: false`. The proposer principal and request come from the
+   * transaction's attribution settings.
+   */
+  insertTrustProposal(input: NewTrustProposal): Promise<{ id: number; created: boolean }>;
+  /** One trust proposal by id, or null; `lock` takes it `FOR UPDATE` for the decision that follows. */
+  getTrustProposal(id: number, lock?: boolean): Promise<TrustProposalRow | null>;
+  /** Trust proposals by status (`pending` by default; `all`), source, action and creation time, oldest first (500 by default, at most 5000). */
+  listTrustProposals(filter?: TrustProposalFilter): Promise<TrustProposalRow[]>;
 
   /**
    * v0.35.5 — narrow UPDATE of `pages.compiled_truth`, `pages.timeline`, and
@@ -2932,7 +3222,7 @@ export interface BrainEngine {
   ): Promise<{ migrated: number }>;
 
   // Config
-  getConfig(key: string): Promise<string | null>;
+  getConfig(key: string, opts?: { timeoutMs?: number }): Promise<string | null>;
   setConfig(key: string, value: string): Promise<void>;
   /**
    * v0.32.3 — delete a config row. Returns the number of rows deleted (0 or 1).
@@ -2947,17 +3237,17 @@ export interface BrainEngine {
    */
   listConfigKeys(prefix: string): Promise<string[]>;
   /**
-   * Read the whole config table in one round trip, as a key -> value map.
+   * Read the settings rows of the config table in one round trip, as a key -> value map.
    *
    * `loadConfigWithEngine()` needs ~44 config keys on every connect. Read one
    * key at a time that is 44 round trips, which costs nothing on PGLite and
    * dominates the wall clock on a hosted Postgres: `gbrain stats` against a
    * Supabase brain spent seconds on reads the server answered in under 3ms
-   * total. The config table is a handful of rows, so fetching all of it is
-   * cheaper than fetching any meaningful subset of it.
+   * total. High-volume conversation archive ledger rows (`transcripts.archive.ledger.*`)
+   * are excluded server-side so megabyte-scale ledger payloads never cross the wire.
    *
-   * Callers that need a single key still use getConfig(). This is for the
-   * bulk-read path only.
+   * Callers that need archive ledger rows or full-table copies use `readArchiveLedger`,
+   * `getConfig`, `listConfigKeys` + `getConfigValues`, or direct SQL.
    */
   getAllConfig(): Promise<Record<string, string>>;
 
@@ -2966,6 +3256,12 @@ export interface BrainEngine {
    * absent. Reads the table itself, not the request config snapshot (`getConfig` / `getAllConfig` honor that).
    */
   getConfigValues(keys: readonly string[]): Promise<Array<{ key: string; value: string }>>;
+  /**
+   * One config key's stored value (null without a row), never from the request snapshot: inside `transaction()` on its
+   * connection, so a value read twice in one transaction is the same (persistence/sync-admission.ts readSyncAdmission);
+   * outside one, under a preparer's read deadline, it ends there as the raw statement did (bounded-reads.ts).
+   */
+  readStoredConfigValue(key: string): Promise<string | null>;
 
   /**
    * The `enabled` value of every `persistence_brain` singleton row, as stored (a healthy brain has exactly one boolean).
@@ -3003,8 +3299,8 @@ export interface BrainEngine {
   /** The brain's persistence identity (`persistence_brain.brain_id`), or null when the schema holds no such row. */
   readPersistenceBrainId(): Promise<string | null>;
 
-  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`. */
-  readLocalWriterRow(id: string, opts?: { lock?: boolean }): Promise<LocalWriterRow | undefined>;
+  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`, `configKey` adds that config key's value as `config_value`. */
+  readLocalWriterRow(id: string, opts?: { lock?: boolean; configKey?: string }): Promise<LocalWriterRow | undefined>;
 
   /** Registers a local writer unless its id or credential hash is already registered; true when this call inserted the row. */
   insertLocalWriterRow(row: LocalWriterInsert): Promise<boolean>;
@@ -3026,14 +3322,17 @@ export interface BrainEngine {
   readLedgerSource(sourceId: string, opts?: { batch?: boolean }): Promise<LedgerSource | null>;
   /** The sources with a belief event about `subjectKey` in their current incarnation, by id (engine-sql/belief.ts). */
   listCoveredSources(subjectKey: string): Promise<string[]>;
-  /** reindex-search-vector's row inventory (SQL in engine-sql/search-vector.ts); the trigger replacement and backfills stay in the command (they write). */
+  /** reindex-search-vector's steps (SQL in engine-sql/search-vector.ts and search-vector-backfill.ts). */
   countSearchVectorRows(): Promise<{ pages: number; chunks: number }>;
+  /** Whether a live page in scope is below the safe-chunk fence, under search's type and slug-prefix filters. */
+  hasUnsealedPages(scope: UnsealedPageScope): Promise<boolean>;
+  resolveFrozenHits(hits: FrozenHitKey[], scope: PageReadScope): Promise<FrozenHitRow[]>;
 
   /**
    * Whether a page known by its slug sits under an applied folder rule, a pending or invalid folder prefix, or the
    * database role cannot read the folder access tables. A failed read throws; callers that count it as restricted catch.
    */
-  isFolderRestricted(sourceId: string, slug: string): Promise<boolean>;
+  isFolderRestricted(sourceId: string, slug: string, opts?: { timeoutMs?: number }): Promise<boolean>;
 
   // Migration support
   runMigration(version: number, sql: string): Promise<void>;
@@ -3084,7 +3383,7 @@ export interface BrainEngine {
   executeRawDirect<T = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; jitOff?: boolean },
   ): Promise<T[]>;
 
   /**
@@ -3148,6 +3447,16 @@ export interface BrainEngine {
     acquisitionToken: string;
     maxAgeSeconds: number;
   }): Promise<{ deleted: boolean; lastRefreshedAt: Date | null }>;
+
+  /**
+   * Page embedding leases (`embed-page:<page id>`, page-embedding-lease.ts owns the policy). Take: insert the row, or
+   * take over an expired one (no steal grace); false while another holder's unexpired row stands. Renew: push the
+   * expiry out when the row still carries `acquisitionToken`, false when the lease was lost; a holder renews inside its
+   * install transaction. Release: delete this holder's row and every expired `embed-page:` row. Database clock.
+   */
+  takePageEmbeddingLease(leaseId: string, opts: { holderPid: number; holderHost: string; acquisitionToken: string; ttlMinutes: number }): Promise<boolean>;
+  renewPageEmbeddingLease(leaseId: string, opts: { acquisitionToken: string; ttlMinutes: number }): Promise<boolean>;
+  releasePageEmbeddingLease(leaseId: string, opts: { acquisitionToken: string }): Promise<void>;
   // Queue health reads (lane 5 group A; engine-sql/jobs-health.ts): what doctor's queue checks, the advisor and the submit probe ask.
   /** The `queue_health` check's counts: stalled-forever, deep, watchdog-killed, prompt_too_long and old embed-backfill jobs. */
   readQueueHealthSignals(spec: QueueHealthSpec): Promise<QueueHealthSignals>;
@@ -3171,8 +3480,6 @@ export interface BrainEngine {
   listVersionTrustTiers(ids: readonly number[]): Promise<Array<{ id: number; trust_tier: string | null }>>;
   /** The type and tier of the write that replaced each listed version (the next snapshot, or the live page), by id. */
   listVersionReasonWriters(ids: readonly number[]): Promise<Array<{ id: number; type: string | null; tier: string | null }>>;
-  /** The stored type of each listed page, deleted or not, by id (the quoting reads); unknown ids answer nothing. */
-  listPageTypesByIds(ids: readonly number[]): Promise<PageTypeRef[]>;
   /** One read withdrawal discovery makes (WithdrawalDiscoveryRead: claim keys, fence and chunk matches, split fence slots, targets, sample slugs). */
   readWithdrawalDiscovery<K extends WithdrawalDiscoveryKind>(read: Extract<WithdrawalDiscoveryRead, { kind: K }>): Promise<WithdrawalDiscoveryRows[K]>;
   /** The id and slug of the segmented pages among `slugs` in the source (engine-sql/withdrawal-pages.ts). */
@@ -3340,10 +3647,16 @@ export interface BrainEngine {
   closeOpenLoop(sourceId: string | null, id: number, status: Exclude<OpenLoopStatus, 'open'>, closedBy: string): Promise<OpenLoopsSql.OpenLoopDbRow | null>;
   /** The loops that pass every filter, newest activity first, then id descending, at most `limit` (1 to 1000, 200 by default). */
   listOpenLoops(opts?: OpenLoopListOpts): Promise<OpenLoopsSql.OpenLoopDbRow[]>;
+  /** The open loops of `loopType` in `sourceId` per counterparty email among `emails`, one row per email with any, in no set order, with no limit (ops/loops.ts withheld noise). */
+  countOpenLoopsByCounterpartyEmail(sourceId: string, emails: readonly string[], loopType: string): Promise<OpenLoopsSql.CounterpartyEmailLoopCount[]>;
+  /** The applied-capture records older than `ttlDays` days deleted; how many (ingestion/applied-captures.ts, the dream cycle's bookkeeping purge). */
+  purgeStaleAppliedCaptures(ttlDays: number): Promise<number>;
+  /** The unacknowledged remote-edit notices of core pages, the newest per page, by source then slug in byte order, at most 50; only `sourceIds` when not null. */
+  listPendingCoreEditNotices(sourceIds: readonly string[] | null): Promise<CoreEditNoticeRow[]>;
   /** The open loops whose counterparty page is (sourceId, slug), newest activity first, at most `limit` (entity-card.ts). */
   readEntityOpenLoops(slug: string, sourceId: string, limit: number): Promise<OpenLoopsSql.EntityOpenLoopRow[]>;
   // ============================================================
-  // Decide proposals (group C; engine-sql/decide-proposals.ts, rust/docs/store/decide-proposals.md)
+  // Decide proposals (group C; engine-sql/decide-proposals.ts)
   // ============================================================
   /** Insert a supersede proposal. Returns its id, or null when its sweep slot or claim-sweep fact pair already carries one. */
   insertDecideProposal(p: DecideProposalsSql.NewProposal): Promise<number | null>;
@@ -3360,62 +3673,14 @@ export interface BrainEngine {
   /** Insert a review proposal. Returns its id, or null when the (kind, source, a, b, subject) proposal exists. */
   insertDecideReviewProposal(p: DecideProposalsSql.NewReviewProposal): Promise<number | null>;
   /** Review proposals in a status (`all` for every one), by id. */
-  listDecideReviewProposals(status: string): Promise<DecideProposalsSql.ReviewProposalRecord[]>;
-  /** One review proposal; `lock` takes the row lock inside a transaction (a store with no row locks reads it plain). */
-  getDecideReviewProposal(id: number, lock?: boolean): Promise<DecideProposalsSql.ReviewProposalRecord | null>;
-  /** Compare-and-set a review proposal's status; false when it is no longer `from`. */
-  transitionDecideReviewProposal(id: number, from: string, to: string): Promise<boolean>;
-  /** The pending review proposals of one sweep, by id; withdrawals only when asked. */
-  listDecideReviewProposalIds(sweepId: string, includeWithdrawals: boolean): Promise<number[]>;
-  /** The doctor's review rates: per kind the pending count, oldest pending age in days and 30-day decisions, over both proposal tables. */
-  readProposalReviewRates(): Promise<DecideProposalsSql.ProposalReviewCounts[]>;
-  /** Review-queue rows of one kind and source that are due and not exhausted, oldest due first. */
-  listDueDecideReviewQueue(kind: string, sourceId: string, limit: number): Promise<DecideProposalsSql.ReviewQueueRow[]>;
-  /** Queue a review pair (idempotent), drop a queue row or defer it with a reason; the number of rows it touched. */
-  applyDecideReviewQueue(op: DecideProposalsSql.ReviewQueueOp): Promise<number>;
-  /** Due conflict-sweep retries of a source, oldest due first. */
-  listDueDecideSweepDeferred(sourceId: string, limit: number): Promise<Array<{ fact_id: number; attempts: number }>>;
-  /** Defer a swept fact, hand over relinked facts or clear a fact's retry row; the number of rows it touched. */
-  applyDecideSweepDeferred(sourceId: string, op: DecideProposalsSql.SweepDeferredOp): Promise<number>;
-  // Group A (decide store): `decide_state`, `decide_spend`, `decision_receipts`, `decide_calibrations` (engine-sql/decide-store.ts).
-  /** The value kept under a decide state key, or null. */
-  readDecideState(key: string): Promise<string | null>;
-  /** Keep a value under a decide state key, replacing an earlier one. */
-  upsertDecideState(key: string, value: string): Promise<void>;
-  /** Forget a decide state key (absent is fine). */
-  deleteDecideState(key: string): Promise<void>;
-  /** Keep the value only when the key is empty, then answer the stored value (null if it cannot be read back). */
-  ensureDecideState(key: string, value: string): Promise<string | null>;
-  /** Record spend rows; a request id already recorded keeps its first row, and a refused row records none. */
-  insertDecideSpend(rows: readonly DecideStoreSql.DecideSpendInsert[]): Promise<void>;
-  /** Third-party spend recorded at or after `since`: the total and the remote part. */
-  dailyDecideSpend(since: Date): Promise<{ total: number; remote: number }>;
-  /** Spend totals per slot over the whole ledger, in slot order. */
-  listDecideSpendBySlot(): Promise<DecideStoreSql.DecideSpendSlotTotals[]>;
-  /** Record receipt rows in order; a refused row records none. */
-  insertDecideReceipts(rows: readonly DecideStoreSql.DecideReceiptInsert[]): Promise<void>;
-  /** Delete receipts older than `retentionDays` (and spend older than `max(retentionDays, 31)` days); answers how many receipts went. */
-  pruneDecideReceipts(retentionDays: number): Promise<number>;
-  /** Receipt counts, mean answer value, latency percentiles and tokens per (slot, mode, outcome, error reason) over the window. */
-  listDecideReceiptStats(opts: { slot?: string; sinceHours: number }): Promise<DecideStoreSql.DecideReceiptStat[]>;
-  /** Per-slot decisions, rows, tokens, errors, skips and egress refusals over the window. */
-  decideSlotUsage(sinceHours: number): Promise<DecideStoreSql.DecideSlotUsageRow[]>;
-  /** Conflict receipts in the window and how many were `no_entity` skips. */
-  decideConflictNoEntityCounts(sinceHours: number): Promise<{ receipts: number; skipped: number }>;
-  /** The receipts of `slot` in the window that a replay reads, by decision id, rank, insertion order. */
-  listDecideReplayReceipts(slot: string, sinceHours: number): Promise<DecideStoreSql.DecideReplayReceipt[]>;
-  /** Each (slot, provider, resolved model) in the window with its count and latest time, latest first. */
-  listDecideResolvedModels(sinceHours: number): Promise<DecideStoreSql.DecideResolvedModel[]>;
-  /** Per slot, the receipts in the window marked `mixed_model`. */
-  listDecideMixedModelDecisions(sinceHours: number): Promise<Array<{ slot: string; n: number }>>;
-  /** Record one calibration, stamped now, and answer its id. */
-  insertDecideCalibration(row: DecideStoreSql.DecideCalibrationInsert): Promise<number>;
-  /** Replace the qualification columns of calibration `id` and stamp `qualified_at`; an unknown id changes nothing. */
-  storeDecideQualification(id: number, q: DecideStoreSql.DecideQualification): Promise<void>;
-  /** The calibrations by slot (byte order), newest first; retired ones only with `includeRetired`. */
-  listDecideCalibrations(opts?: { slot?: string; includeRetired?: boolean }): Promise<DecideStoreSql.DecideCalibration[]>;
-  /** Calibration `id`, or null. */
-  getDecideCalibration(id: number): Promise<DecideStoreSql.DecideCalibration | null>;
-  /** Retire calibration `id` or bring it back; answers whether the row exists. */
-  setDecideCalibrationRetired(id: number, retired: boolean): Promise<boolean>;
+
+
+
+
+
+
+
+
 }
+
+export interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string | null }

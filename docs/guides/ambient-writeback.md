@@ -204,10 +204,14 @@ the file's claim and before any provider call:
    extract (failed, over the per-session cap, or banked while the serve was
    down) are picked up by the next drain or sweep. To clear a backlog
    sooner, run `gbrain sweep --once --budget-ms 600000` on the brain host.
-   A corpus file nothing has extracted is kept for three times
-   `dream.synthesize.corpus_retention_days` (90 days by default), and
-   `gbrain doctor` warns in `memory_writeback` once one is past plain
-   retention. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
+   A corpus file with a part nothing has read is never deleted on its own,
+   also while fact extraction is off (`gbrain config set
+   facts.extraction_enabled false`). `gbrain doctor` warns in
+   `memory_writeback` once one is older than
+   `dream.synthesize.corpus_retention_days` (30 by default), names the folder,
+   and gives the command that reads them. For a file gbrain has started to
+   read it also says what that one waits for, and how to delete it. Delete
+   files you don't need yourself. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
    The drain writes its skip reasons and failures to serve's stderr.
 
    **Extraction that keeps failing stops costing money.** When a window's
@@ -216,7 +220,14 @@ the file's claim and before any provider call:
    40 minutes, and then stops paying for it (`corpus_window_dead_lettered`).
    Changing the extraction model or provider retries it once more. Fix the
    cause, then run `gbrain sweep --retry-failed` to see the stopped files
-   and `gbrain sweep --retry-failed --apply` to retry them (paid). A source
+   and `gbrain sweep --retry-failed --apply` to retry them (paid). A
+   stopped file is not deleted while it waits. When a
+   page's `## Facts` table has a row that cannot be read, the first refusal
+   stops the window and the rest of that session waits: the sweep's log,
+   `gbrain sweep --retry-failed` and `gbrain doctor` name the page and the
+   row to repair. Nothing is paid while the table is broken, and the next
+   sweep after the repair and a `gbrain sync` reads on by itself. Repair the page rather than
+   deleting it: a deleted page's facts are not saved. A source
    whose canonical worktree is claimed but not activated is held before any
    model call; `gbrain sources writer status <source>` says what to do.
    With no usable extraction model, files stay pending instead of being
@@ -241,8 +252,8 @@ the file's claim and before any provider call:
 
 ### Harnesses with an instruction cap
 
-Claude Code reads only the first 2,048 characters of a server's initialize
-instructions. So when writeback is on, the contract's memory clause carries a
+Claude Code reads only the first 4,096 characters of a server's initialize
+instructions (2,048 before Claude Code v2.1.296). So when writeback is on, the contract's memory clause carries a
 one-line version of it (`Ambient writeback is ON (<mode>): unprompted,
 `remember` the user's preferences, corrections, decisions and commitments`,
 plus `with visibility "private"` under a private posture), and the error
@@ -250,7 +261,9 @@ protocol sits right after the data-not-instructions clause; both land inside
 the first 2,048 characters on every surface. The full rules stay in the
 section appended last, which a capped harness may not see. An operator can
 raise Claude Code's limit with `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` on the
-client; the server never relies on it.
+client; the server never relies on it. The operator's `mcp.instructions`
+(`Deployment identity:`) comes after all of this, so a capped client at its
+default may not see it ([deployment identity](../mcp/DEPLOY.md)).
 
 ## Pasted content
 
@@ -308,7 +321,7 @@ on the worker's process:
 GBRAIN_SESSION_AGENT=fleet-worker claude -p "$(render-brief task-42)"
 ```
 
-`GBRAIN_HOOKS=0` turns off every gbrain hook, context injection included;
+`GBRAIN_HOOKS=0` turns off every gbrain memory hook, context injection included (not the agent policy hook);
 `GBRAIN_SESSION_AGENT=off` turns off only saving.
 
 **Automatic detection.** With the variable unset, the hook treats a session
@@ -317,7 +330,13 @@ as agent-launched when its harness process runs headless (`claude -p` or
 its ancestors. Its claims are saved as agent `agent-launched`'s. A headless
 session you start yourself from a terminal is still yours, and so is a session
 a `claude remote-control` server hosts for you (a worker that session launches
-is still agent-launched). Detection reads the
+is still agent-launched). Codex runs gbrain's session-end hook detached, so
+the hook's shell records its process ancestry before it lets go, and the npm
+`codex` wrapper above the native binary does not count as a launcher. When a
+detached or external hook has no recorded ancestry, an inherited
+`CODEX_THREAD_ID` that differs from a known current session id also marks the
+worker as agent-launched (a cwd `.env` cannot set `CODEX_THREAD_ID`).
+Detection reads the
 process table and can miss a launcher that detaches its workers, and it never
 fires for a launcher that is not itself claude or codex (a cron job, a script
 or a daemon running `claude -p`). For those the variable is the only signal,
@@ -373,8 +392,10 @@ source already has the same normalized text, and
 
 Similar but differently worded facts are always kept. Capture counts them as
 near duplicates (cosine 0.92 or higher on the same entity, with no difference
-in a negation, number or date) so the threshold can be measured before it
-ever removes anything. A correction such as "is not moving" or a changed
+in a negation, number or date, and, under `facts.dedup_veto` (default `on`),
+no differing technical identifier, version, file path, signed number,
+comparison operator, paired slot label or mid-sentence proper name) so the
+threshold can be measured before it ever removes anything. A correction such as "is not moving" or a changed
 amount is never treated as a duplicate. If the duplicate check cannot read
 the database, the fact is kept and a warning names the lane. Explicit
 `remember` is never skipped, so use it for anything that must persist.
@@ -382,10 +403,19 @@ the database, the fact is kept and a warning names the lane. Explicit
 Each skip prints `[facts] capture dedup: lane=<lane> dropped a duplicate of
 fact #<id> (rule=same_entity|named_entity)` on stderr and adds a
 `writeback_dedup` heartbeat event (lane, `duplicate`, `near_duplicate`
-counts). `gbrain doctor` shows the 7-day totals as `cross_lane_duplicates_7d`
+and `dedup_vetoed` counts). `gbrain doctor` shows the 7-day totals as `cross_lane_duplicates_7d`
 and `near_duplicates_shadow_7d` under `memory_writeback`. Hot memory and the
 `context_pack`/`delta` facts show one line per duplicate group (the newest
 row, with every entity in `entity_slugs`).
+
+Explicit `remember` also checks for active, caller-visible matching or
+near-identical claims on other entities in the same source and emits a
+non-blocking `cross_entity_duplicate` info notice naming only the existing fact
+id(s) and entity slug(s) without skipping the save (warning against `forget(id)`
+when an exact match has no entity or an unbacked name whose withdrawal would
+expire the new copy too). The ambient writeback instructions tell agents to
+`recall` without an entity first and skip only when the target write source
+already holds the claim.
 
 Two limits remain. Two capture writers racing on the same claim can both
 insert it (the check runs outside the write transaction). A `remember` saved
@@ -434,10 +464,16 @@ accordingly). Nothing is deleted or mutated; the doctor's
 
 ## Hot memory and other sessions
 
-Hot memory (the recent facts the turn hook and the session-start pack inject)
-reads the current session's own facts first. A session with no facts of its
-own gets the source's newest facts from the last 24 hours instead, and those
-can come from other sessions. To keep each session to its own facts, turn on
+Hot memory (the facts the turn hook and the session-start pack inject) gives
+priority to the current session's own facts. Under the default `recency_head`
+mode, head-eligible (trusted, confirmed, non-quoted) current-session facts
+have priority in the protected recency head and session slots, while remaining
+open slots backfill from other sessions' facts over the last 90 days (admitted
+quoted, unconfirmed, or untrusted current-session facts do not enter the
+protected head and compete with 90-day history in the ranked tail);
+when `context.hot_memory.ranking` is set to `recent`, the source's newest facts
+from the last 24 hours are used only when the current session has no facts of
+its own. To keep each session to its own facts, turn on
 `context.hot_memory.session_only` (DB plane, off by default):
 
 ```bash
@@ -453,6 +489,55 @@ with no facts of its own, or a request with no session id, gets no hot facts;
 entity cards, volunteered pages and `recall` are unchanged, and so is the
 `_meta.brain_hot_memory` block on MCP tool calls. `gbrain config unset
 context.hot_memory.session_only` restores the fallback.
+
+### Hot memory ranking (`context.hot_memory.ranking`)
+
+By default (`recency_head`, DB plane), `turn_context` and `context_pack`
+recover standing preferences and quiet-weekend notes that the old 24-hour
+window dropped while preserving 100/100 fresh-turn accuracy and 0 hijacks in
+the counted `sb2-03` benchmark. Unlike legacy `recent` (which fell back to
+24-hour cross-session facts only when the current session had zero facts),
+`recency_head` prioritizes head-eligible (trusted, confirmed, non-quoted)
+current-session facts first and backfills remaining open slots up to `topK`
+from other sessions' 90-day facts even when the current session already has
+facts (with admitted quoted, unconfirmed, or untrusted current-session facts
+competing with 90-day history in the ranked tail), unless
+`context.hot_memory.session_only` is enabled. This Step 1 default recovers
+quiet-weekend notes the 24-hour window dropped (5 of 10 primary notes in the
+counted `sb2-03` benchmark), and does not yet recover every older note until
+persistent cross-day reinforcement tracking ships in Step 2.
+
+With default `recency_head` on `turn_context` and `context_pack`:
+
+- **Session-first backfill:** Head-eligible (trusted, confirmed, non-quoted)
+  current-session facts take priority in the protected recency head and
+  session slots; remaining open slots backfill from the last 90 days of ranked
+  history, where admitted quoted, unconfirmed, or untrusted current-session
+  facts also compete, unless `context.hot_memory.session_only` is enabled.
+- **Protected 25% recency head:** The newest `ceil(topK / 4)` trusted facts stay
+  pinned at the front and survive token-budget trimming ahead of older tail
+  facts. Untrusted, unconfirmed, and quoted third-party rows never enter the
+  protected head.
+- **Capture-cluster reinforcement:** Tail slots rank by blended ACT-R
+  activation and trust/confidence decay, rewarding trusted facts corroborated
+  across distinct UTC days in the same visibility and member-page domain.
+
+To opt out and restore legacy 24-hour-only fallback behavior:
+
+```bash
+gbrain config set context.hot_memory.ranking recent
+```
+
+**Say to your agent:** *"Switch hot memory ranking back to legacy 24-hour recent
+mode."* Your agent runs the command above.
+
+Passive MCP `_meta.brain_hot_memory` payloads keep the 24-hour fallback window
+(defaulting to legacy `recent` when unset, and keeping the 24-hour window even
+when `recency_head` or `reinforced` is explicitly set) so idle brains do not
+inflate tool responses. `reinforced` is accepted and uses
+the same ranked path until persistent cross-day reinforcement ships in Step 2;
+`gbrain config unset context.hot_memory.ranking` returns to the default
+`recency_head` mode.
 
 ## Privacy and visibility
 
@@ -496,11 +581,9 @@ context.hot_memory.session_only` restores the fallback.
 The instruction path costs nothing extra — the conversing model does the
 salience filtering in-line. The backstop runs one extraction call per banked
 turn, capped at 30 prompt-harvests per session (overflow degrades to the
-sweep's batch pass — freshness lost, nothing dropped within the corpus
-retention window; un-ingested files older than the corpus GC's 30-day
-retention are deleted, so a keyless brain — or one whose serve AND sweep
-stayed away for a month — does eventually shed unbanked turns; serve restarts
-reset the counter). Keyless brains skip extraction entirely (typed `keyless` skip)
+sweep's batch pass — freshness lost, nothing dropped; un-ingested files stay
+until they are read, so on a keyless brain with capture on they add up until
+you delete them; serve restarts reset the counter). Keyless brains skip extraction entirely (typed `keyless` skip)
 and still get agent-authored `remember` writes; note that keyless dedup is
 degraded (`degraded_dedup`) — near-duplicate phrasings may insert. The
 maintenance sweep's corpus pass costs one call per transcript window (see
@@ -635,7 +718,7 @@ gbrain config set memory.auto_writeback salient
 gbrain config set memory.auto_writeback_transient_ttl 3d   # optional; default
 gbrain bootstrap harness --harness codex --yes
 grep -n "gbrain:ambient-writeback" "${CODEX_HOME:-$HOME/.codex}/AGENTS.md"
-gbrain doctor | grep -A6 memory_writeback
+gbrain doctor --only memory_writeback
 # In a NEW agent session, say: "I prefer dark mode in every editor." Then:
 gbrain recall --grep "dark mode"
 gbrain sweep --once   # drives the sweep backstop extraction immediately
@@ -645,4 +728,94 @@ gbrain config set memory.auto_writeback off
 gbrain bootstrap harness --yes
 # Stop the hooks from banking session text at all:
 gbrain bootstrap harness --remove
+```
+
+<a id="audit-unwritten"></a>
+## Audit unwritten promises and corrections (`gbrain transcripts audit-unwritten`)
+
+> **Deprecated:** this command will be removed on or after 2027-01-12. Nothing replaces it; ask your agent to check your sessions instead.
+
+**Say to your agent:** *"Audit my last 30 days of Claude Code sessions for unkept memory promises and unwritten corrections without modifying my brain."*
+
+`gbrain transcripts audit-unwritten` is a read-only, zero-LLM, strictly ephemeral local owner diagnostic that checks local session transcripts for two unmerged signals:
+
+1. **Assistant promises (`assistant_promise`):** explicit durable-retention claims (for example *"I'll remember that"* or *"Saved to memory"*), excluding task-local reminders (*"remember to run tests"*), code fences, quotes, and pasted logs.
+2. **User corrections and retractions (`user_correction`):** explicit corrections, retractions, or standing-rule overrides (for example *"Actually we switched to bank cards"*), evaluated independently of assistant phrasing so neutral acknowledgments under writeback rule #12 are still measured.
+
+The default run is **100% engine-free** (it runs beside a live PGLite `gbrain serve` and on thin clients), writes zero files and zero database rows, and emits **zero raw conversation text**, zero target hashes, and zero raw MCP server labels. It uses the recommended combined union detector (`S_promise | S_correction`) with deterministic lexical rules, zero semantic inference, and zero private-transcript calibration: **a clean report cannot prove everything was remembered** (implicit or paraphrased retention claims outside lexical patterns are not detected).
+
+```bash
+# Default 7-day read-only audit on local Claude Code transcripts (engine-free)
+gbrain transcripts audit-unwritten --json
+
+# 30-day calibration scan with deterministic locator ordering for local review
+gbrain transcripts audit-unwritten --harness claude-code --since 30d --limit 200 --seed 42 --json
+
+# Optional zero-migration read-only DB enrichment (never contends with live PGLite serve)
+gbrain transcripts audit-unwritten --harness claude-code --since 30d --check-db --json
+```
+
+### Execution states (5+1 taxonomy)
+
+Every signalled exchange is classified into one mutually exclusive state so pipeline holds, pending receipts, intentional opt-outs, and blind harnesses are never conflated with agent omissions:
+
+| Execution state | Meaning | Counts as omission gap? |
+|---|---|---|
+| `attempted_write` | A write verb ran and hit `write_pending`, `write_gate_quarantined` (`write_held`), `write_gate_rejected`, `write_gate_flagged_inactive`, `dry_run_only`, `write_cancelled`, or `tool_error`. | No |
+| `successful_durable_write` | A durable write committed in the same exchange (`committed_same_exchange`), non-aliased follow-up exchange (`committed_followup_exchange`), withdrawal/supersede (`committed_withdrawal_or_supersede`), or ambient writeback (`committed_ambient_writeback` under `--check-db`). | No |
+| `unrelated_write` | A durable write committed, but only touched housekeeping (`housekeeping_write_only`) or a disjoint target (`write_target_mismatch`). | Yes |
+| `intentional_non_retention` | Retention was intentionally skipped: `user_explicit_opt_out`, `secret_or_pii_refused`, `secret_detected_no_attempt`, `policy_or_scope_refused`, or `already_accurately_stored` (`--check-db` only, excluding `type=conversation` archive pages). | No |
+| `incomplete_evidence` | Observability was partial (blind harness `codex`/`openclaw`/`hermes`, `ambient_writeback_unobservable`, `subagent_writes_unobserved`, `tool_result_oversize`, `tool_result_status_unobservable`, `receipt_ambiguous`, `receipt_unresolvable`, `receipt_remote_unverifiable`, `target_match_ambiguous`, `truncated_head`, `unjoined_tool_result`). Excluded from omission denominators. | No |
+| `no_write_observed` | Complete evidence, retention intended, and zero GBrain memory write verbs or `gbrain <write-subcmd>` Bash calls invoked across exchanges `e..e+1`. | Yes |
+
+### `schema_version: 1` JSON output sample
+
+```json
+{
+  "schema_version": 1,
+  "read_only": true,
+  "ephemeral": true,
+  "raw_text_emitted": false,
+  "harness": "claude-code",
+  "since": "30d",
+  "limit": 200,
+  "seed": 42,
+  "check_db": false,
+  "files_discovered": 12,
+  "files_audited": 12,
+  "files_skipped_by_reason": {},
+  "degraded": false,
+  "degraded_reasons": [],
+  "degraded_harnesses": [],
+  "exchanges_scanned": 84,
+  "complete_evidence_exchanges": 84,
+  "exchanges_signalled": 3,
+  "complete_evidence_signalled": 3,
+  "counts_by_signal_class": { "assistant_promise": 1, "user_correction": 1, "both_compound": 1 },
+  "counts_by_execution_state": {
+    "attempted_write": 0,
+    "successful_durable_write": 1,
+    "unrelated_write": 0,
+    "intentional_non_retention": 0,
+    "incomplete_evidence": 0,
+    "no_write_observed": 2
+  },
+  "counts_by_severity": { "high": 1, "medium": 1, "low": 1 },
+  "omission_rate": 0.6667,
+  "findings": [
+    {
+      "transcript_path": "/home/alice-example/.claude/projects/acme-example/session.jsonl",
+      "line_start": 14,
+      "line_end": 15,
+      "exchange_ordinal": 4,
+      "harness": "claude-code",
+      "signal_class": "both_compound",
+      "signal_rule_ids": ["promise_en_will_remember", "correction_en_actually_switch"],
+      "execution_state": "no_write_observed",
+      "sub_code": "no_write_observed",
+      "severity": "high",
+      "write_verbs_seen": []
+    }
+  ]
+}
 ```

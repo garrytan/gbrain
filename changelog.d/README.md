@@ -23,7 +23,7 @@ release right after it lands the PR. Any other class is refused
 the weekly cut. Releases are PATCH only, so
 a `bump:` line other than `patch` is refused (scripts/build-behavior-changes.ts).
 A PR that changes behavior also names its behavior-changes.d row here
-(`<!-- behavior-change: <id> -->`, see behavior-changes.d/README.md).
+(`<!-- behavior-change: <id> -->`, see behavior-changes.d/README.md). A PR that intentionally grows README.md adds `<!-- readme-edit: <reason> -->` here (checked by scripts/check-readme-append.ts).
 
 The release PR (`gstack-release-stamp open`) folds every fragment into one
 `## [<version>]` section, deletes the fragments and writes the version

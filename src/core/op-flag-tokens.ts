@@ -20,6 +20,29 @@ export const isBooleanLiteral = (tok: string | undefined): boolean =>
   tok === 'true' || tok === 'false';
 
 /**
+ * The list in a text value of a param that takes a string array or a comma list (`anyOf` string[] | string): the array
+ * when the text is JSON for one, null when it is a plain comma list (`a,b`, `[Draft] Q1,Acme`), 'malformed' when it is
+ * JSON for something else or starts like a JSON array and doesn't parse. The CLI and MCP share it.
+ */
+export function parseJsonStringArray(text: string): string[] | 'malformed' | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('[')) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(trimmed); } catch { return /^\[\s*(?:["'{]|$)/.test(trimmed) ? 'malformed' : null; }
+  return (parsed as unknown[]).every((v): v is string => typeof v === 'string') ? parsed as string[] : 'malformed';
+}
+
+export function hasDryRunFlag(args: readonly string[]): boolean {
+  return args.some((arg, i) => {
+    const flag = /^--dry[-_]?run(?:=(.*))?$/is.exec(arg);
+    if (flag === null) return false;
+    const explicit = flag[1];
+    if (explicit !== undefined) return explicit.toLowerCase() !== 'false' && explicit !== '0';
+    return args[i + 1]?.toLowerCase() !== 'false';
+  });
+}
+
+/**
  * #5700: the ONE definition of "a flag this command knows" — an op-contract
  * param, one of the CLI-locals parseOpArgs/findUnknownOpFlag handle by name
  * (`json`, `dry-run`, `source`, `explain`, `help`), or the `--no-<boolean>`
@@ -46,6 +69,7 @@ export const isKnownOpFlag = (op: OperationMeta, tok: string | undefined): boole
   if (raw === 'json' || raw === 'dry_run' || raw === 'source' || raw === 'explain' || raw === 'help') {
     return true;
   }
+  if (op.name === 'edit_page' && (raw === 'edits_file' || raw === 'section_file')) return true;
   if (op.params[raw]) return true;
   if (raw.startsWith('no_') && op.params[raw.slice(3)]?.type === 'boolean') return true;
   return false;

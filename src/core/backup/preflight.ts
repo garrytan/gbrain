@@ -7,7 +7,7 @@
  * Both refusals name the same recovery: the quiesced physical-copy runbook.
  * Doctor's `pglite_data_dir` uses the same size estimate to warn early.
  */
-import { lstatSync, readdirSync, type Stats } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, type Stats } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Action } from '../agent-output.ts';
 import { opError, type OperationError } from '../ops/contract.ts';

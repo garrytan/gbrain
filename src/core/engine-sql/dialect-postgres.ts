@@ -25,11 +25,16 @@ import type postgres from '#postgres';
 import type { CheckoutGauge } from '../pool-gauge.ts';
 import { renderFragment, type SqlFragment } from './fragment.ts';
 import { readWriteTransactions } from '../postgres-engine/read-write-transactions.ts';
+import { combineRequestSignal, needsJitOff, runJitOffStatement } from '../postgres-engine/jit-off-statement.ts';
+import { requestSignal, throwIfRequestAborted } from '../request-signal.ts';
+import { holdSearchConnection } from '../search/connection-budget.ts';
 import {
   isJsonbParam,
+  throwIfAborted,
   type DialectCapabilities,
   type ExecResult,
   type QueryOpts,
+  type RawQueryOpts,
   type Row,
   type SqlExecutor,
 } from './executor.ts';
@@ -47,7 +52,9 @@ export type RunUnsafe = <T>(conn: PgConn, sql: string, params?: unknown[], opts?
 
 export interface PostgresExecutorDeps {
   readonly runUnsafe: RunUnsafe;
-  readonly gauge: Pick<CheckoutGauge, 'acquire' | 'release'>;
+  readonly gauge: Pick<CheckoutGauge, 'acquire' | 'release'> & Partial<Pick<CheckoutGauge, 'checkedOut'>>;
+  readonly inTransaction?: boolean;
+  readonly settleMs?: () => number;
 }
 
 export const POSTGRES_CAPABILITIES: DialectCapabilities = {
@@ -76,19 +83,32 @@ export function postgresExecutor(conn: PgConn, deps: PostgresExecutorDeps): SqlE
       const { text, params } = renderFragment(fragment);
       return query<R>(text, params, opts);
     },
-    async executeRaw<R = Row>(sql: string, params?: unknown[], opts?: QueryOpts): Promise<R[]> {
+    async executeRaw<R = Row>(sql: string, params?: unknown[], opts?: RawQueryOpts): Promise<R[]> {
+      throwIfAborted(opts);
+      if (opts?.jitOff) throwIfRequestAborted();
       deps.gauge.acquire('raw');
       try {
+        if (opts?.jitOff) {
+          const nested = Boolean(deps.inTransaction) || typeof (conn as { reserve?: unknown }).reserve !== 'function';
+          const signal = nested ? opts.signal : combineRequestSignal(opts.signal);
+          const callOpts = signal === opts.signal ? opts : { ...opts, signal, pipeline: !opts.signal };
+          return await holdSearchConnection(async () => {
+            if (await needsJitOff(conn, nested, signal)) return await runJitOffStatement<R>(conn, nested, sql, params, callOpts, (c, s, p, o) => deps.runUnsafe(c, s, p, o), () => deps.gauge.checkedOut?.(), deps.settleMs?.());
+            if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+            return await deps.runUnsafe<R>(conn, sql, params, opts);
+          }, signal);
+        }
         return await deps.runUnsafe<R>(conn, sql, params, opts);
       } finally {
         deps.gauge.release('raw');
       }
     },
     async unsafe<R = Row>(sql: string, params: readonly unknown[]) {
-      return envelope<R>(await conn.unsafe(sql, bind(conn, params) as never[]));
+      const bound = bind(conn, params) as never[];
+      return envelope<R>(await (requestSignal() ? conn.unsafe(sql, bound, { cancelFence: true }) : conn.unsafe(sql, bound)));
     },
     transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
-      return readWriteTransactions(conn).begin((tx) => fn(postgresExecutor(tx as unknown as PgConn, deps))) as Promise<T>;
+      return readWriteTransactions(conn).begin((tx) => fn(postgresExecutor(tx as unknown as PgConn, { ...deps, inTransaction: true }))) as Promise<T>;
     },
   };
 }

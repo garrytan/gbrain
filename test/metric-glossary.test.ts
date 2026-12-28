@@ -38,6 +38,12 @@ describe('METRIC_GLOSSARY canonical entries', () => {
     }
   });
 
+  test('every LongMemEval MemScore metric is present', () => {
+    for (const m of ['memscore', 'search_latency_ms', 'retrieved_context_tokens', 'reader_input_tokens']) {
+      expect(METRIC_GLOSSARY[m]).toBeDefined();
+    }
+  });
+
   test('every entry has the three required fields', () => {
     for (const [key, entry] of Object.entries(METRIC_GLOSSARY)) {
       expect(entry.industry_term, `${key}.industry_term`).toBeTruthy();

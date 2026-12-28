@@ -147,10 +147,10 @@ describe('serve --access read-only', () => {
   }, 60_000);
 
   test('--http --access read-only refuses with the per-token fix', () => {
-    const refused = cli(['serve', '--http', '--access', 'read-only', '--port', '0']);
+    const refused = cli(['serve', '--http', '--access', 'read-only', '--bind', '256.256.256.256']);
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toContain('gbrain auth rescope-token <name> --operations');
-    const refusedEq = cli(['serve', '--http', '--access=read-only', '--port', '0']);
+    const refusedEq = cli(['serve', '--http', '--access=read-only', '--bind', '256.256.256.256']);
     expect(refusedEq.status).not.toBe(0);
     expect(refusedEq.stderr).toContain('gbrain auth rescope-token <name> --operations');
   });

@@ -20,6 +20,8 @@ import { LINK_EXTRACTION_GENERATION_KEY } from './line-grammar.ts';
  * Pinned by test/link-extractor-bump-notes.test.ts.
  */
 export const EXTRACTOR_BUMP_NOTES: Readonly<Record<string, string>> = {
+  '2026-12-18T00:00:00Z': 'Transcript-origin pages no longer populate wanted_links, and shell expressions or non-note asset extensions are rejected as wanted targets, so every page re-extracts its links once, brain-wide (zero model calls) to prune stale derived wanted_links rows without modifying or deleting transcript pages. ' +
+    'Plain `gbrain extract --stale` drains it 30 minutes per run and resumes (the cron default); `gbrain extract --stale --catch-up` finishes it in one run on the brain host. `gbrain extract --stale --dry-run --json` reports `actionable: 0` when done.',
   '2026-10-08T00:00:00Z': 'Link typing picks up the held-out-confirmed Q2 units (U1, U3, U4), so every page re-extracts its links once, brain-wide (zero model calls). ' +
     'Plain `gbrain extract --stale` drains it 30 minutes per run and resumes (the cron default); `gbrain extract --stale --catch-up` finishes it in one run on the brain host ' +
     '(about 6 h at 290K pages and 10 ms RTT; each page commits alone, safe to interrupt). `gbrain extract --stale --dry-run --json` reports `actionable: 0` when done.',
@@ -42,10 +44,18 @@ export function linkExtractorWatermarkFor(generation: string | null | undefined)
   return laterInstant(LINK_EXTRACTOR_VERSION_TS, generation);
 }
 
+/** Follow-up command for finishing link extraction with frontmatter edges enabled. */
+export const STALE_EXTRACT_WITH_FRONTMATTER_CMD = 'gbrain extract --stale --include-frontmatter';
+
+/** Format doctor's small-brain link-extraction backlog note from an already-computed actionable count. */
+export function formatSmallBrainBacklogNote(pending: number): string {
+  return pending ? `; ${pending} page(s) pending link extraction (gbrain extract --stale finishes them)` : '';
+}
+
 /** Doctor's note for a brain too small to grade: the exact link-extraction backlog, or '' when there is none. */
 export async function smallBrainBacklogNote(engine: { getConfig(key: string): Promise<string | null>; countStalePagesForExtraction(o: { versionTs: string }): Promise<number> }): Promise<string> {
   const pending = await engine.countStalePagesForExtraction({ versionTs: await effectiveLinkExtractorWatermark(engine) }).catch(() => 0);
-  return pending ? `; ${pending} page(s) pending link extraction (gbrain extract --stale finishes them)` : '';
+  return formatSmallBrainBacklogNote(pending);
 }
 
 export async function effectiveLinkExtractorWatermark(engine: { getConfig(key: string): Promise<string | null> }): Promise<string> {

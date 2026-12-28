@@ -25,9 +25,19 @@ describe.skipIf(!RUN)('keyword-only CJK search under a statement timeout (#9936)
     await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
       SELECT 'kwonly/p-' || i, $1, 'note', 'p' || i, 'x', '00000000-0000-4000-8000-000000000001'::uuid,
         '00000000-0000-4000-8000-000000000001'::uuid, 4 FROM generate_series(1, 20000) i`, [SRC]);
+    // The per-row chunk_fts trigger probes content_chunks by id. Its plan is made from the
+    // table's statistics: on a just-truncated table those say 0 rows and the planner can pick
+    // the non-unique claim-key expression index, which scans the whole index for each inserted
+    // row (minutes instead of ~35 s). Seed a small first tranche and analyze so the bulk insert
+    // plans from real row counts.
+    const chunkText = `${'팀 좌석을 업그레이드하는 방법과 좌석 수 관리, '.repeat(40)}`;
     await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
-      SELECT p.id, c, $1 || ' ' || p.id || '-' || c, 'compiled_truth' FROM pages p CROSS JOIN generate_series(0, 7) c
-      WHERE p.source_id = $2`, [`${'팀 좌석을 업그레이드하는 방법과 좌석 수 관리, '.repeat(40)}`, SRC]);
+      SELECT p.id, c, $1 || ' ' || p.id || '-' || c, 'compiled_truth'
+      FROM (SELECT id FROM pages WHERE source_id = $2 ORDER BY id LIMIT 250) p CROSS JOIN generate_series(0, 7) c`, [chunkText, SRC]);
+    await engine.executeRaw('ANALYZE content_chunks');
+    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
+      SELECT p.id, c, $1 || ' ' || p.id || '-' || c, 'compiled_truth'
+      FROM (SELECT id FROM pages WHERE source_id = $2 ORDER BY id OFFSET 250) p CROSS JOIN generate_series(0, 7) c`, [chunkText, SRC]);
     await engine.executeRaw('ANALYZE content_chunks');
     await engine.setConfig('search.keyword_statement_timeout_ms', '1000');
     await engine.setConfig('search.cjk_keyword_deadline_ms', '500');

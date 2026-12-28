@@ -1,20 +1,18 @@
 # Connect an agent with `gbrain setup`
 
-`gbrain setup claude-code` and `gbrain setup codex` give Claude Code or Codex
-memory in one command: a brain (the existing one, or a new keyless local
-brain), a stdio MCP entry, the read-context hooks and a short
-[brain-first instruction block](#brain-first-instructions), verified with the same
-smoke test `gbrain doctor --only harness_wiring` runs. Setup changes only what
-it records, and `--remove` undoes exactly that.
+`gbrain setup claude-code` and `gbrain setup codex` give Claude Code or Codex memory in one command: a brain (existing or new keyless local), a stdio MCP entry, read-context hooks, and a [brain-first instruction block](#brain-first-instructions), verified with the `harness_wiring` smoke. Setup changes only what it records; `--remove` undoes it.
 
-**Say to your agent:** *"set up gbrain memory for Claude Code"* (or *"for Codex"*) — *"preview what gbrain setup would change"* — *"remove the gbrain setup from Codex"*. The agent runs `gbrain setup claude-code` or `gbrain setup codex` (with `--dry-run` or `--remove`).
+**Say to your agent:** *"set up gbrain memory for Claude Code"* (or *"for Codex"*) — *"preview what gbrain setup would change"* — *"remove the gbrain setup from Codex"*.
 
 ```bash
 bun install -g github:garrytan/gbrain
-gbrain setup codex --dry-run   # the resolved target and every step; writes nothing
+gbrain setup codex --dry-run   # preview target and steps; writes nothing
 gbrain setup codex             # wire and verify (or: gbrain setup claude-code)
+gbrain setup verify            # re-verify brain, round-trip, surface, wiring and hook
 gbrain setup codex --remove    # remove only what setup wrote
 ```
+
+On a thin client (a remote brain), `gbrain setup verify` probes the remote `/health` and skips the local engine, embedding and round-trip checks.
 
 ## Target first
 
@@ -24,16 +22,17 @@ Before it writes anything, setup resolves and prints:
 |---|---|
 | Brain | This install's config (`GBRAIN_HOME`). With none, a new keyless PGLite brain from `gbrain init --pglite --no-embedding`. |
 | Source | `--source`, else `GBRAIN_SOURCE`, else unpinned (the server uses the brain's default source). |
-| Transport | Local stdio: the harness starts `<launcher> serve --surface <surface>`, plus `--advertise verbs` on a new registration that chose no surface. |
+| Transport | Local stdio: the harness starts `<launcher> serve --surface <surface>`, plus `--advertise verbs` on a new Claude Code registration that chose no surface. |
 | Launcher | `--gbrain-bin`, else the absolute `gbrain` on `PATH` (GUI-launched hosts inherit no `PATH`, so a bare name is never written). |
-| Surface | `--surface`, else `GBRAIN_SURFACE`, else the surface already registered, else `starter`, listing only the seven memory verbs and `request_tools` (`--advertise verbs`). A chosen surface is listed in full; `--surface full` is the opt-in for every tool; an existing registration keeps its surface and listing. |
+| Surface | `--surface` (with `--advertise` to narrow its listing), else `GBRAIN_SURFACE`, else the surface already registered, else the harness default: Claude Code `starter` (`--advertise verbs`); Codex `core` (25 pure memory tools, <5K tokens), listed whole because Codex does not reload its tool list. An explicit `--surface` pins `surface_origin: explicit`; a `default`-origin Codex entry moves with the default on re-run and prints a restore line. `gbrain config set mcp.default_surface_<claude_code\|codex\|hermes> core\|starter\|full` overrides a harness default (`config unset` restores the shipped default). |
 | Owner | Who owns the MCP name now: nobody, this setup (its receipt), or the gbrain Claude Code or Codex plugin (setup then adds hooks only). |
 
 It refuses with a coded error, before any write, when the target is not safe:
 a hosted brain is already connected (`setup_hosted_connection`: setup never
 creates a second, local brain), or another owner holds the target
 (`setup_owner_conflict`: a live PGLite server it did not register, an entry it
-did not write, another install's receipt, or the `bootstrap harness` lane;
+did not write (a plain `<gbrain> serve` entry of this install, as
+`claude mcp add gbrain -- <gbrain> serve` writes, is adopted instead and kept on `--remove`; on Codex, valid `[mcp_servers.<name>.env]` user env overrides and `[mcp_servers.<name>.tools.*]` tool-policy subtables are preserved verbatim instead of conflicting), another install's receipt, or the `bootstrap harness` lane;
 for Codex also the bootstrap Codex hook lane on an event setup would wire).
 Each code's fix is in [setup refusals](repair.md#setup-refusals).
 
@@ -76,6 +75,13 @@ one. Automatic saving is separate from the capture decision above; while
 unanswered it comes back in a later session until the user answers or mutes
 it.
 
+A new personal brain that `gbrain setup claude-code` or `gbrain setup codex`
+created also gets the [first-session suggestion](first-session-suggestion.md):
+for the first 3 sessions within 14 days, the session-start context tells the
+agent to offer one thing it found in the brain, then one more import.
+`--no-suggestion` turns it off at install time (`gbrain onboarding off` later),
+and `--json` reports it as the `suggestion` marker next to `history`.
+
 ## States
 
 Setup reports how far the wiring is proven:
@@ -88,9 +94,9 @@ Setup reports how far the wiring is proven:
    fresh session of this harness yet. Open a new session (the harness reads
    its config at session start) and check that `/mcp` lists gbrain.
 
-In a new Claude Code session (SessionStart `startup` or `resume`) the
-SessionStart hook waits up to 4 seconds for the stdio serve Claude Code starts
-alongside it, then prints the context pack (recent world-visible facts; private
+In a new Claude Code or Codex session (SessionStart `startup` or `resume`)
+the SessionStart hook waits up to 4 seconds for the stdio serve the harness
+starts alongside it, then prints the context pack (recent world-visible facts; private
 facts are never pushed). Without the wait a fresh session got nothing, because
 the serve binds its socket about 2 seconds after spawn.
 4. `native-verified`: the capability table records an observed push for the
@@ -116,7 +122,7 @@ table with its `trusted_hash`, otherwise Codex lists it and silently skips it.
 `gbrain setup codex` writes:
 
 - `[mcp_servers.<name>]` with `command` (the hook launcher), `args` (`<launcher> serve …`) and
-  `env` (`GBRAIN_HOME`, `GBRAIN_SOURCE` when set): Codex starts stdio servers in
+  `env` (`GBRAIN_HOME`, `GBRAIN_SOURCE` and `GBRAIN_BRAIN_ID` when set): Codex starts stdio servers in
   the session's directory, so serve starts through the hook launcher too (#8426);
 - one hooks.json group per event, running
   `env GBRAIN_HOOK_LANE=setup … <hook launcher> <launcher> hook session-start|user-prompt --harness codex`
@@ -127,7 +133,11 @@ table with its `trusted_hash`, otherwise Codex lists it and silently skips it.
   SECURITY.md)
   (15 s), plus the detached `hook session-end --harness codex` capture command
   (3 s) only after `--capture`;
-- one trust table per group.
+- one trust table per group;
+- the top-level `mcp_optional_startup_grace_ms = 0`, only when the key is
+  unset, so Codex 0.151 and newer wait for gbrain to start instead of leaving
+  its tools out of the session after one second ([Codex guide](../mcp/CODEX.md)).
+  A value you set is kept, and `--remove` deletes the key only while it is still setup's `0`.
 
 Each of these entries is owned by its sha256 fingerprint (canonical JSON of the
 exact parsed entry), stored per entry in
@@ -161,8 +171,8 @@ One bot reading for all of them with one unbound key pulls one person's notes in
 another person's answers, so setup labels each person instead:
 
 ```bash
-gbrain setup claude-code --serves several --members alice-example,bob-example
-# or --members-file people.txt (one id per line)
+gbrain setup claude-code --members alice-example,bob-example
+# or --members-file people.txt (one id per line); naming people implies --serves several
 ```
 
 For each person this adds a member (existing ones are kept), a folder rule
@@ -199,7 +209,8 @@ the preview shows it first, and an owner that is already set is kept. No key is
 rebound: the receipt lists each live token or OAuth client bound to no member with
 the `gbrain auth rescope --token|--client <name> --member <owner>` command that
 binds it, so you bind your own keys on purpose.
-Each key setup mints writes to the run's source and reads a fixed list: that source,
+Each key setup mints writes to the run's source (the source the harness is pinned to:
+`--source`, `GBRAIN_SOURCE` or a Codex setup receipt; otherwise `sources.default`) and reads a fixed list: that source,
 the `company` source when it exists (`--shape company`), and every source federated
 when the key is minted. The preview names the list and how many pages `company` holds,
 how many of them are imported calls, and that every member reads them all, calls they
@@ -213,6 +224,15 @@ the key's write source, setup blocks the key instead and names the commands that
 or revoke it. Unfederating a source does not take it away from these keys either:
 `gbrain sources unfederate <id>` lists each member key that still reads it, with the
 `gbrain auth rescope --token <name> --sources <ids>` command that drops it.
+A re-run on another source moves a key setup minted with a list to write there and
+keeps its secret; a key setup did not mint that way, or whose list was changed by hand,
+is skipped with the `gbrain auth rescope` command that moves it and keeps what it reads.
+The people are labelled on the brain this run opens (`--brain`, `GBRAIN_BRAIN_ID`, else
+the one setup's directory resolves, a `.gbrain-mount` included), and the Claude Code or
+Codex entry pins that brain with `GBRAIN_BRAIN_ID`, so a session started in any other
+directory opens the same brain through MCP. The hooks still read the install's own config,
+and an entry the gbrain plugin owns is not pinned. A later run and `gbrain post-upgrade` keep the pin; an entry that labels nobody
+and names no brain stays unpinned, and its sessions' directory picks the brain.
 Keys minted before this (the default grant) are never changed. When the same run
 adds the `company` source (`--shape company`), setup labels the people first and then
 gives their new keys `company`; `company` itself stays out of default search.
@@ -258,7 +278,65 @@ a brain setup cannot read refuses (`setup_serves_unreadable`).
 `gbrain doctor` fails `unlabeled_people_folders` when such a brain has a
 `people/<name>/` folder with pages and no rule naming its readers.
 `gbrain access serves several --members ...` does the labelling alone (preview, then
-`--yes`).
+`--yes`); without `--source` it labels `GBRAIN_SOURCE`, then `sources.default`, and the
+directory it runs from never decides where member keys write.
+
+### A brand-new brain for a team
+
+To start a new brain for a team, let setup lay it out in one run:
+
+```bash
+gbrain setup claude-code --template team --members alice-example,bob-example --groups eng:alice-example
+# preview first; add --yes to apply. Works on codex too.
+```
+
+It works the same on a repo-less brain (the default keyless one: rules live in the
+database) and on a repo-backed one (rules are committed to `.gbrain/access.yml`).
+With `--yes` it adds the owner (`--owner`, default your login name) and each
+member, marks each member labelled-only, adds group `team` (everyone) and one
+`team-<name>` group per `--groups` entry, writes these folder rules, wires your own
+Claude Code or Codex as the owner (below), and issues one key per member last:
+
+| Folder | Who reads it |
+|---|---|
+| `people/<id>/` | that person only, the owner included |
+| `team/` | everyone on the team |
+| `groups/<name>/` | the owner and that group |
+| anything else | the owner, plus the members a page names in `readable_by` |
+
+A page a member writes into a folder whose rule lists them (`team/`, their group's
+folder, their own) is read by everyone that rule names, and keeps no label of its own:
+if you later remove or narrow that rule, those pages follow what is left. A labelled-only
+member cannot create a page under a rule that leaves them out. Anywhere else the page
+is labelled for its writer, so it stays theirs until they name more readers. The brain
+host's own CLI still reads every page. The run ends with who reads what and the next
+steps: hand each key over (below), and check a key with
+`gbrain access check --token member-<id>`.
+
+A team brain is one always-on server. On the keyless PGLite brain, only one process
+can hold the brain, so setup also issues the owner a key
+(`member-keys/<owner>.key`) and wires your Claude Code or Codex over HTTP with it
+(`gbrain bootstrap harness --token-file`). Start `gbrain serve --http` (or
+`gbrain mcp expose`) on this computer and keep it running: your agent and every
+member connect to it. When a second computer will run gbrain on this brain, move it
+to Postgres first (`gbrain migrate --to postgres`). On a Postgres brain setup ties
+your harness entry to the owner over stdio instead. Where OpenClaw or Hermes is
+installed, or a Claude Code chat-channel plugin is enabled, setup refuses the HTTP wiring (`setup_team_unbound`), because the sessions
+they start for other people would inherit the owner's key. An earlier `gbrain setup`
+connection of this install under the same name, hooks included, is removed and replaced
+by the HTTP one, and `--no-instructions` carries through to it. A brain chosen with
+`--brain` or `GBRAIN_BRAIN_ID` keeps the stdio wiring.
+
+It only sets up brand-new brains. Before it writes anything it checks that the brain
+holds no pages (soft-deleted ones count), no facts or page history, that no source
+folder holds notes a sync would import, and that no member, group, owner, folder rule
+or credential bound to no member exists beyond its own. Any of these refuses with
+`team_template_not_fresh`, lists every problem and writes nothing, not even the
+harness entry. To share a brain that already holds notes, label it with `--members`
+as above. `--guests`, `--transcripts`, `--shape` and `--history` are refused
+with `--template team`, and so is a `--source` other than `default` on a brand-new
+brain, or a source that is neither `default` nor federated. `gbrain access team` runs the brain part alone (`--owner-key` adds the
+owner's key).
 
 ### A member's key into their harness
 
@@ -314,7 +392,8 @@ Registering MCP makes the tools available; it does not make agents use them.
 Without a line in the harness's own instructions, sessions rarely call the
 brain. So setup also writes one short marked block (`<!-- gbrain:brain-first:begin -->`
 … `<!-- gbrain:brain-first:end -->`) into the file the harness loads every
-session: before answering any turn, search the brain first, read the best hit,
+session: before answering any turn, search the brain first (a message that needs no
+knowledge, like thanks, needs no search), read the best hit,
 fill gaps with other tools, apply your own access rules (`source_ids` narrows a
 search to what the current requester may see), then finish the task. On a brain
 that serves several people, once this harness's stdio server is bound to a member,
@@ -335,13 +414,34 @@ place. `--dry-run` previews it, `--no-instructions` (or
 `GBRAIN_AGENT_INSTRUCTIONS=0`) removes it and remembers the opt-out,
 `--instructions` opts back in, `--instructions-only` manages only the block,
 and `--remove` takes it out with the rest. A hand-edited block with damaged
-markers is left alone and reported. Clients with no instruction file gbrain can
+markers is left alone and reported. A file that is not UTF-8 text (saved as
+Windows-1252 or UTF-16, for example by an older editor or `>` in Windows
+PowerShell 5.1) keeps every byte: setup, `gbrain connect --install` and
+`gbrain bootstrap harness` stop before they change anything and name it. Save it as UTF-8 and run the same command again, or pass
+`--no-instructions` to set up without the block. Clients with no instruction file gbrain can
 write (Claude Desktop, ChatGPT, Perplexity, Grok Build, Grok Bot, Muse) get the
 block printed to paste. `gbrain connect --install` and
 `gbrain bootstrap harness` write the same block beside the connection they
 install, and the thin-client `GBRAIN-INSTRUCTIONS.md` starts with it.
 `gbrain doctor` (`harness_wiring`) warns when a registered harness's block is
 missing, stale or damaged, with a fix that rewrites only the block.
+
+**Owner card.** Beside the block, `gbrain setup` writes a short owner card with
+its own markers: the brain owner's name, aliases, email addresses and owner
+page, as `gbrain identity --card` reads them from the brain, so the agent
+knows whom it works for. It tells the agent that only an exact match on one of
+those email addresses identifies the owner, never a name alone. It never carries phone numbers, never goes into a
+project file (`--scope project`, Cursor), and is removed (or never written) for
+a hosted or remote brain (a Claude Code or Codex entry with a URL counts), for a
+brain that serves several people, and for a file that resolves (through
+symlinks) into a git repository. It is read from the brain setup pinned
+(`--brain` or an earlier setup), through the running serve when a session holds
+the brain open. Setup prints one `owner`
+line naming the file it wrote, so a file you keep in public dotfiles is never a
+surprise. `--no-owner-card` removes the card and remembers the opt-out,
+`--owner-card` opts back in, and `--no-instructions` and `--remove` take it out
+with the block. Edit the owner's page to change what it says; a re-run of setup
+rewrites the card from the page.
 
 A rule in the system prompt is easy for a model to pass over, so the same rule
 also rides each turn where the harness has a per-turn hook: Claude Code and

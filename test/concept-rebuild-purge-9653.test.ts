@@ -70,12 +70,12 @@ for (const backend of testBackends()) {
           'emotional_weight_recomputed_at', 'chunker_version', 'ingested_via', 'ingested_at', 'source_kind', 'embedding_signature',
           'links_attendance_blocked_revision', 'links_attendance_blocked_at', 'revision_write_request_id', 'revision_principal_kind',
           'revision_principal_id', 'trust_tier', 'write_origin', 'body_bytes', 'truth_bytes', 'body_lines', 'body_generation', 'segment_count',
-          'segmenter_version', 'body_flags', 'links_extract_failure', 'version_history_gap_at'].map(c => [c, 'regenerated'] as const),
+          'segmenter_version', 'body_flags', 'links_extract_failure', 'version_history_gap_at', 'content_author', 'content_author_hash'].map(c => [c, 'regenerated'] as const),
       ]);
       const PAGE_TABLES: Record<string, 'held' | 'regenerated'> = Object.fromEntries([
         ...['files', 'link_edge_proposals', 'link_transitions', 'links', 'page_label_guards', 'raw_data', 'tags', 'takes', 'timeline_entries',
           'entity_identities', 'guest_marks', 'guest_promotions'].map(t => [t, 'held'] as const),
-        ...['chronicle_page_state', 'content_chunks', 'extract_atoms_page_state', 'link_relationships', 'page_body_manifest', 'page_body_stagings',
+        ...['chronicle_page_state', 'content_chunks', 'conversation_publication_clock', 'extract_atoms_page_state', 'link_relationships', 'page_body_manifest', 'page_body_stagings',
           'page_derivation_spend', 'page_embedding_budget', 'page_extraction_state', 'page_facts_reconcile', 'page_mention_state',
           'page_segment_derivations', 'page_versions', 'page_view_digests', 'secret_store_occurrence', 'synthesis_evidence', 'wanted_links'].map(t => [t, 'regenerated'] as const),
       ]);

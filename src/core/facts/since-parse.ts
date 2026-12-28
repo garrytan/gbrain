@@ -1,8 +1,8 @@
 /**
  * Recall's `since` grammar (a dependency-free leaf). parseSinceParam is the one
  * parser the recall op and the recall CLI share: it tries ISO 8601, epoch
- * millis and "8 hours ago" / "2d" first and falls back to the relative
- * phrases below, so every input that parsed before keeps its result.
+ * millis, UTC strings and "8 hours ago" / "2d" first and falls back to the
+ * relative phrases below.
  *
  * Accepted (case-insensitive, any spacing):
  *   - "6 weeks ago", "a week ago", "an hour ago", "one month ago"
@@ -11,6 +11,8 @@
  * Months and years step the UTC calendar, clamping the day to the target
  * month's length (March 31 minus one month is February 28 or 29).
  */
+
+import { parseFactInstant } from './ttl-parse.ts';
 
 const UNITS: Array<[RegExp, 'second' | 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year']> = [
   [/^(?:s|secs?|seconds?)$/, 'second'],
@@ -65,9 +67,13 @@ export function parseSinceParam(raw: unknown): Date | null {
   const s = raw.trim();
   if (!s) return null;
 
-  // Try ISO first.
-  const iso = Date.parse(s);
-  if (Number.isFinite(iso)) return new Date(iso);
+  const iso = parseFactInstant(s);
+  if (iso) return iso;
+  if (/ GMT$/i.test(s)) {
+    const date = new Date(s);
+    const year = date.getUTCFullYear();
+    if (year >= 1 && year <= 9999 && date.toUTCString().toLowerCase() === s.toLowerCase()) return date;
+  }
 
   // "N (minutes|hours|days) ago" or compact forms.
   const ago = s.match(/^(\d+)\s*(s|sec|seconds?|m|min|minutes?|h|hr|hours?|d|days?)(?:\s+ago)?$/i);

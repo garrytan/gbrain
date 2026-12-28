@@ -1,16 +1,27 @@
+import { dirname, join } from 'node:path';
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
-import { extractPageLinks, unwrapWikilink, resolvedLinkCandidate,
+import { extractPageLinks, extractMarkdownLinks, stripCodeBlocks, buildBasenameIndex, queryBasenameIndex,
+  unwrapWikilink, resolvedLinkCandidate, WIKILINK_BASENAME_LINK_TYPE,
   isCrossSourceLinksEnabled, type LinkCandidate, type LinkExtractionPack, type PageLinksResult, type SlugResolver } from './link-extraction.ts';
-import { fetchSource, isSourceFederated } from './sources-load.ts';
-import { parseMarkdown } from './markdown.ts';
+import { fetchSource, linksToDefaultSource, parseSourceConfig } from './sources-load.ts';
+import { parseMarkdownHead } from './markdown.ts';
 import { isValidSourceId } from './source-id.ts';
+import { exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES } from './exact-slug-candidates.ts';
+export { exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES };
+import { slugifyPath } from './sync.ts';
 import { buildSourceLocalReferenceIndex } from './source-local-reference-index.ts';
-import { collectWantedLinks, isWantedPagesEnabled, wantedReadAt } from './wanted-links.ts';
+import { collectWantedLinks, isTranscriptOriginForWantedLinks, isWantedPagesEnabled, wantedReadAt } from './wanted-links.ts';
+import { TextScanLimitError } from './text-scan.ts';
 import { readLineGrammarSettings } from './line-grammar.ts';
 import { DerivedLinkSettingsChangedError } from './derived-links.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from './page-body/segment-links.ts';
 import type { TemporalBody } from './link-temporal-apply.ts';
+import { buildPersonAttendanceIndex, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
+import { isRetiredPageFrontmatter } from './entities/resolve.ts';
+import { loadSourceSlugAliasesSql } from './engine-sql/meeting-timeline-eligibility.ts';
+import { loadEffectiveScopedSlugAliases } from './engine-sql/links-fence-targets.ts';
+import { isMissingSchemaObject, normalizeSlug } from './utils.ts';
 
 export interface LinkPageMetadata {
   slug: string;
@@ -18,18 +29,77 @@ export interface LinkPageMetadata {
   type: string;
   title: string;
   aliases?: unknown;
+  page_aliases?: unknown;
+  email?: unknown;
+  emails?: unknown;
+  subtype?: unknown;
+  legacy_type?: unknown;
+  category?: unknown;
+  source_type?: unknown;
+  tags?: unknown;
   knowledge_revision: string;
 }
 
-export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'executeRaw'>, sourceId?: string): Promise<LinkPageMetadata[]> {
-  return engine.executeRaw<LinkPageMetadata>(`SELECT slug, source_id, type, title, frontmatter->'aliases' AS aliases, knowledge_revision FROM pages
-    WHERE deleted_at IS NULL${sourceId ? ' AND source_id=$1' : ''} ORDER BY source_id, slug`, sourceId ? [sourceId] : []);
+export function isLinkPageMetadataAttendanceOrigin(meta: LinkPageMetadata | undefined): boolean {
+  if (!meta) return false;
+  return isAttendanceOriginPage({
+    type: meta.type,
+    slug: meta.slug,
+    frontmatter: { subtype: meta.subtype, legacy_type: meta.legacy_type },
+  });
 }
 
-export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sourceId: string): SlugResolver {
-  const index = buildSourceLocalReferenceIndex(pages.filter(page => page.source_id === sourceId));
-  return {
-    async resolveAttendance(name, dirHint) { return this.resolve(name, dirHint); },
+const LINK_PAGE_METADATA_COLUMNS = `p.slug, p.source_id, p.type, p.title, p.frontmatter->'aliases' AS aliases,
+  pa.page_aliases, p.frontmatter->>'email' AS email, p.frontmatter->'emails' AS emails,
+  p.frontmatter->>'subtype' AS subtype, p.frontmatter->>'legacy_type' AS legacy_type,
+  p.frontmatter->>'category' AS category, p.frontmatter->>'source_type' AS source_type,
+  p.frontmatter->'tags' AS tags, p.knowledge_revision`;
+
+const PAGE_ALIASES_JOIN = `LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm) AS page_aliases FROM page_aliases pa
+  WHERE pa.source_id = p.source_id AND pa.slug = p.slug) pa ON true`;
+
+export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'executeRaw'>, sourceId?: string): Promise<LinkPageMetadata[]> {
+  return engine.executeRaw<LinkPageMetadata>(`SELECT ${LINK_PAGE_METADATA_COLUMNS} FROM pages p ${PAGE_ALIASES_JOIN}
+    WHERE p.deleted_at IS NULL${sourceId ? ' AND p.source_id=$1' : ''} ORDER BY p.source_id, p.slug`, sourceId ? [sourceId] : []);
+}
+
+export function makeIndexedLinkResolver(
+  pages: readonly LinkPageMetadata[],
+  sourceId: string,
+  aliases?: ReadonlyMap<string, string>,
+  scopedAliases?: ReadonlyMap<string, string>,
+): SlugResolver {
+  const inSource = pages.filter(page => page.source_id === sourceId);
+  const index = buildSourceLocalReferenceIndex(inSource);
+  const slugsBySource = new Map<string, Set<string>>();
+  for (const page of pages) {
+    let set = slugsBySource.get(page.source_id);
+    if (!set) { set = new Set(); slugsBySource.set(page.source_id, set); }
+    set.add(page.slug);
+  }
+  const people = inSource.filter(page => page.type === 'person').map(page => ({
+    slug: page.slug,
+    title: page.title,
+    aliases: page.aliases,
+    extraAliases: Array.isArray(page.page_aliases) ? page.page_aliases.filter((v): v is string => typeof v === 'string') : undefined,
+    email: page.email,
+    emails: page.emails,
+  }));
+  const attendanceIndex = buildPersonAttendanceIndex(people);
+  const inSourceSlugs = slugsBySource.get(sourceId) ?? new Set<string>();
+  const resolver: SlugResolver = {
+    async resolveAttendance(name, dirHint) {
+      if (!name) return null;
+      const res = attendanceIndex.resolve(name, dirHint, sourceId);
+      if (res.status === 'matched') return res.slug;
+      if (res.status === 'unmatched') {
+        const parsed = parseAttendanceEntry(name);
+        if (parsed.explicitSlug && (!parsed.sourcePrefix || parsed.sourcePrefix === sourceId)) {
+          return this.resolve(parsed.explicitSlug, dirHint);
+        }
+      }
+      return null;
+    },
     async resolve(name, dirHint) {
       if (!name) return null;
       let value = name.trim();
@@ -41,8 +111,32 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
       const matches = index.resolveMatches(value, dirHint);
       return matches.length === 1 ? matches[0] : null;
     },
+    async resolveQualified(targetSourceId, targetSlug) {
+      const set = slugsBySource.get(targetSourceId);
+      if (!set) return null;
+      const trimmed = targetSlug.trim();
+      if (set.has(trimmed)) return trimmed;
+      const slugified = slugifyPath(trimmed);
+      if (set.has(slugified)) return slugified;
+      const aliased = scopedAliases?.get(`${targetSourceId}\u0000${trimmed}`)
+        ?? scopedAliases?.get(`${targetSourceId}\u0000${slugified}`)
+        ?? (targetSourceId === sourceId ? (aliases?.get(trimmed) ?? aliases?.get(slugified)) : undefined);
+      return aliased && set.has(aliased) ? aliased : null;
+    },
     async resolveBasenameMatches(name) { return index.basenameMatches(name); },
   };
+  Object.defineProperty(resolver, RESOLVER_EXACT_SUPERSEDES, {
+    value: async (name: string): Promise<string | null> => {
+      for (const c of exactSupersedesCandidates(name)) {
+        if (inSourceSlugs.has(c)) return c;
+        const aliased = aliases?.get(c);
+        if (aliased && inSourceSlugs.has(aliased)) return aliased;
+      }
+      return null;
+    },
+    configurable: true,
+  });
+  return resolver;
 }
 
 export interface SourceLinkReconciliationResult {
@@ -82,7 +176,19 @@ export async function reconcileSourceLinks(
     const metadata = new Map(pages.map(page => [`${page.source_id}\0${page.slug}`, page]));
     const endpoints = indexLinkSources(pages);
     const policy = await loadLinkSourcePolicy(engine, sourceId);
-    const resolver = makeIndexedLinkResolver(pages, sourceId);
+    const crossSourceAllowed = policy.allowCrossSource || policy.crossSource;
+    const scopedAliases = await loadEffectiveScopedSlugAliases(engine, sourceId, crossSourceAllowed);
+    const aliases = new Map<string, string>();
+    for (const [key, canonical] of scopedAliases) {
+      if (key.startsWith(`${sourceId}\u0000`)) aliases.set(key.slice(sourceId.length + 1), canonical);
+    }
+    const retarget = <T extends { targetSlug: string; targetSourceId?: string }>(c: T): T => {
+      const targetSrc = c.targetSourceId ?? sourceId;
+      if (targetSrc !== sourceId && !crossSourceAllowed) return c;
+      const canonical = scopedAliases.get(`${targetSrc}\u0000${c.targetSlug}`);
+      return canonical ? { ...c, targetSlug: canonical } : c;
+    };
+    const resolver = makeIndexedLinkResolver(pages, sourceId, aliases, scopedAliases);
     const wantedEnabled = await isWantedPagesEnabled(engine);
     const grammar = await readLineGrammarSettings(engine);
     const lineGrammar = { enabled: grammar.enabled, allowUndeclaredTypes: grammar.allowUndeclaredTypes };
@@ -98,9 +204,11 @@ export async function reconcileSourceLinks(
       const page = snapshot.page;
       const sourcesOf = makeLinkSourceResolver(page.slug, sourceId, endpoints, policy);
       const linkOpts = { pack: opts.pack, globalBasename: opts.globalBasename, lineGrammar,
+        ...(policy.skipBodyLinks ? { skipBodyLinks: true } : {}),
         targetType: (slug: string, source?: string) => {
-          const resolved = sourcesOf.resolve({ targetSlug: slug, targetSourceId: source, linkType: '', context: '' });
-          return resolved.ok ? metadata.get(`${resolved.toSourceId}\0${slug}`)?.type : undefined;
+          const target = retarget({ targetSlug: slug, targetSourceId: source });
+          const resolved = sourcesOf.resolve({ targetSlug: target.targetSlug, targetSourceId: target.targetSourceId, linkType: '', context: '' });
+          return resolved.ok ? metadata.get(`${resolved.toSourceId}\0${target.targetSlug}`)?.type : undefined;
         } };
       // A segmented body is read block by block, and its temporal inputs with it (the publication never reads it).
       const extracted: PageLinksResult & { temporalBody?: TemporalBody } = isSegmentedPage(page)
@@ -118,15 +226,15 @@ export async function reconcileSourceLinks(
         result.failures.push({ originSlug, code: 'attendance_resolution_incomplete' });
         return result;
       }
-      const rows: LinkBatchInput[] = [];
-      for (const candidate of extracted.candidates) {
+      const rows: LinkBatchInput[] = [], candidates = extracted.candidates.map(retarget);
+      for (const candidate of candidates) {
         const admitted = sourcesOf.admit(candidate);
-        if (admitted.ok) { rows.push(admitted.row); continue; }
+        if (admitted.ok) { if (!isSelfSupersedesLinkRow(admitted.row)) rows.push(admitted.row); continue; }
         const crossSource = admitted.reason === 'cross_source';
         result.unresolved.push({ originSlug, reason: crossSource ? 'cross_source' : 'missing_target',
           target: crossSource && candidate.targetSourceId ? `${candidate.targetSourceId}:${candidate.targetSlug}` : candidate.targetSlug });
       }
-      const wanted = wantedEnabled ? collectWantedLinks({ candidates: extracted.candidates, frontmatterUnresolved: extracted.unresolved,
+      const wanted = wantedEnabled && !isTranscriptOriginForWantedLinks(page) ? collectWantedLinks({ candidates, frontmatterUnresolved: extracted.unresolved,
         originSourceId: sourceId, crossSourceAllowed: sourcesOf.crossSourceAllowed, resolve: sourcesOf.resolve }) : [];
       let written: { created: number; removed: number };
       try {
@@ -155,31 +263,177 @@ export async function reconcileSourceLinks(
   }
 }
 
+function resolveFileBodySlug(fileDir: string, relTarget: string, allSlugs: Set<string>): string | null {
+  const targetNoExt = relTarget.endsWith('.md') ? relTarget.slice(0, -3) : relTarget;
+  const hit = (candidate: string): string | null => {
+    if (allSlugs.has(candidate)) return candidate;
+    const slugified = slugifyPath(candidate);
+    if (slugified !== candidate && allSlugs.has(slugified)) return slugified;
+    return null;
+  };
+  if (targetNoExt.startsWith('/')) return hit(targetNoExt.slice(1));
+  const s1 = hit(join(fileDir, targetNoExt));
+  if (s1) return s1;
+  const parts = fileDir.split('/').filter(Boolean);
+  for (let strip = 1; strip <= parts.length; strip++) {
+    const ancestor = parts.slice(0, parts.length - strip).join('/');
+    const candidate = hit(ancestor ? join(ancestor, targetNoExt) : targetNoExt);
+    if (candidate) return candidate;
+  }
+  return null;
+}
+
+function explicitBodyMarkdownTargets(
+  slug: string,
+  bodyContent: string,
+  sourceSlugs: Set<string>,
+  aliases: ReadonlyMap<string, string>,
+  globalBasename: boolean,
+): Set<string> {
+  const targets = new Set<string>();
+  const lookupSlugs = new Set(sourceSlugs);
+  const effectiveAliases = new Map<string, string>();
+  for (const [aliasSlug, canonicalSlug] of aliases) {
+    if (!sourceSlugs.has(aliasSlug) && sourceSlugs.has(canonicalSlug)) {
+      lookupSlugs.add(aliasSlug);
+      effectiveAliases.set(aliasSlug, canonicalSlug);
+    }
+  }
+  const canonical = (target: string) => effectiveAliases.get(target) ?? target;
+  const fileDir = dirname(`${slug}.md`);
+  const scanContent = stripCodeBlocks(bodyContent, { onHtmlComment: () => {} });
+  let basenameIndex: Map<string, string[]> | undefined;
+  for (const { relTarget } of extractMarkdownLinks(scanContent, false)) {
+    const direct = resolveFileBodySlug(fileDir, relTarget, lookupSlugs);
+    if (direct !== null) {
+      const resolved = canonical(direct);
+      if (resolved !== slug) targets.add(resolved);
+      continue;
+    }
+    if (!globalBasename) continue;
+    const targetNoExt = relTarget.endsWith('.md') ? relTarget.slice(0, -3) : relTarget;
+    const basename = targetNoExt.includes('/')
+      ? targetNoExt.slice(targetNoExt.lastIndexOf('/') + 1)
+      : targetNoExt;
+    basenameIndex ??= buildBasenameIndex(lookupSlugs);
+    for (const matched of queryBasenameIndex(basenameIndex, basename)) {
+      const resolved = canonical(matched);
+      if (resolved !== slug) targets.add(resolved);
+    }
+  }
+  return targets;
+}
+
+export async function loadEffectiveSlugAliases(
+  engine: BrainEngine,
+  sourceId: string,
+  provided?: ReadonlyMap<string, string>,
+): Promise<ReadonlyMap<string, string>> {
+  if (provided) return provided;
+  try {
+    const rows = await loadSourceSlugAliasesSql(engine, sourceId);
+    return new Map(rows.map(row => [row.alias_slug, row.canonical_slug]));
+  } catch (error) {
+    if (!isMissingSchemaObject(error, 'table', 'slug_aliases')) throw error;
+    return new Map();
+  }
+}
+
+/**
+ * #12528: a link written with a renamed page's old slug names that page, as in get_page. The old slug counts only while no
+ * live page has it and the page it leads to is live, in the link's own source. Leave `isLive` out when `aliases` holds only such rows.
+ */
+export function followSlugAliases(aliases: ReadonlyMap<string, string>, sourceId: string, isLive: (slug: string) => boolean = slug => !aliases.has(slug)) {
+  return <T extends { targetSlug: string; targetSourceId?: string }>(target: T): T => {
+    const renamed = (target.targetSourceId ?? sourceId) === sourceId && !isLive(target.targetSlug) ? aliases.get(target.targetSlug) : undefined;
+    return renamed !== undefined && isLive(renamed) ? { ...target, targetSlug: renamed } : target;
+  };
+}
+
+/** `followSlugAliases` for a walk over many sources: each source's renames are read once and checked against the walk's census of live pages. */
+export function slugAliasFollower(engine: BrainEngine, census: ReadonlyMap<string, unknown>) {
+  const bySource = new Map<string, ReturnType<typeof followSlugAliases>>();
+  return async (sourceId: string) => {
+    if (!bySource.has(sourceId)) bySource.set(sourceId, followSlugAliases(await loadEffectiveSlugAliases(engine, sourceId), sourceId, slug => census.has(`${sourceId}\0${slug}`)));
+    return bySource.get(sourceId)!;
+  };
+}
+
 export async function replaceFileLinks(engine: BrainEngine, slug: string, sourceId: string,
   links: LinkBatchInput[], includeFrontmatter: boolean,
   snapshot: NonNullable<Awaited<ReturnType<BrainEngine['readPageSnapshot']>>>,
   ownership: Awaited<ReturnType<typeof fileLinkOwnership>>, content: string,
-  opts: { pack: LinkExtractionPack | null; globalBasename: boolean }): Promise<number | null | undefined> {
+  opts: { pack: LinkExtractionPack | null; globalBasename: boolean; aliases?: ReadonlyMap<string, string> }): Promise<number | null | undefined> {
   const { metadata, resolver, resolve } = ownership;
-  const parsed = parseMarkdown(content, `${slug}.md`, { activePack: opts.pack?.page_types ? { page_types: opts.pack.page_types } : undefined });
-  const extracted = await extractPageLinks(slug, content, parsed.frontmatter, snapshot.page.type, resolver,
-    { ...opts, skipFrontmatter: !includeFrontmatter, targetType: (targetSlug, targetSourceId) => {
+  const head = parseMarkdownHead(content, { activePack: opts.pack?.page_types ? { page_types: opts.pack.page_types } : undefined });
+  const bodyContent = head.body;
+  const dbRetired = isRetiredPageFrontmatter(snapshot.page.frontmatter);
+  const effectiveFrontmatter = dbRetired ? snapshot.page.frontmatter : head.frontmatter;
+  const aliasMap = await loadEffectiveSlugAliases(engine, sourceId, opts.aliases);
+  const follow = followSlugAliases(aliasMap, sourceId, target => metadata.has(`${sourceId}\0${target}`));
+  const extracted = await extractPageLinks(slug, content, effectiveFrontmatter, snapshot.page.type, resolver,
+    { ...opts, skipFrontmatter: !includeFrontmatter, targetType: (written, targetSourceId) => {
+      const { targetSlug } = follow({ targetSlug: written, targetSourceId });
       const result = resolve(slug, { targetSlug, targetSourceId, linkType: '', context: '' });
       return result.ok ? metadata.get(`${result.toSourceId}\0${targetSlug}`)?.type : undefined;
-    } });
-  if (!extracted.attendanceComplete) return null;
+    } }).catch((error: unknown) => {
+    if (!(error instanceof TextScanLimitError)) throw error;
+    process.stderr.write(`[extract] ${sourceId}:${slug}: ${error.message}\n`);
+    return null;
+  });
+  if (!extracted?.attendanceComplete) return null;
   const attendance = extracted.candidates.filter(candidate => candidate.canonicalAttendance
-    || (candidate.linkType === 'attended' && candidate.fromSlug && candidate.targetSlug === slug));
-  if (!ownership.origins.has(slug) && !attendance.length
-    && !links.some(link => link.link_type === 'attended' && link.to_slug === slug && link.origin_slug === slug)) return undefined;
+    || (candidate.linkType === 'attended' && candidate.fromSlug && candidate.targetSlug === slug)).map(follow);
+  const retiredMentionRows: LinkBatchInput[] = [];
+  if (dbRetired) {
+    const reversedBodyAttendance = links.filter(link => link.link_type === 'attended'
+      && link.to_slug === slug && link.origin_slug === slug
+      && link.link_source !== 'frontmatter'
+      && link.from_slug !== slug
+      && metadata.has(`${sourceId}\0${link.from_slug}`));
+    if (reversedBodyAttendance.length > 0) {
+      const sourceSlugs = new Set<string>();
+      for (const row of metadata.values()) {
+        if (row.source_id === sourceId) sourceSlugs.add(row.slug);
+      }
+      const explicitTargets = explicitBodyMarkdownTargets(slug, bodyContent, sourceSlugs, aliasMap, opts.globalBasename);
+      for (const link of reversedBodyAttendance) {
+        if (!explicitTargets.has(link.from_slug)) continue;
+        retiredMentionRows.push({
+          from_slug: slug,
+          to_slug: link.from_slug,
+          from_source_id: sourceId,
+          to_source_id: sourceId,
+          origin_source_id: sourceId,
+          link_type: link.link_source === 'wikilink-resolved' ? WIKILINK_BASENAME_LINK_TYPE : 'mentions',
+          link_source: link.link_source ?? 'markdown',
+          context: link.context,
+        });
+      }
+    }
+  }
+  if (!ownership.origins.has(slug) && !attendance.length && !retiredMentionRows.length
+    && !links.some(link => link.link_type === 'attended' && ((link.to_slug === slug && link.origin_slug === slug) || dbRetired))) return undefined;
   const rows: LinkBatchInput[] = links.filter(link => !(link.link_type === 'attended' && link.to_slug === slug && link.origin_slug === slug)
     && metadata.has(`${sourceId}\0${link.from_slug}`)
     && metadata.has(`${sourceId}\0${link.to_slug}`)).map(link => ({ ...link,
-    from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId }));
+    ...(dbRetired && link.link_type === 'attended' ? { link_type: 'mentions' } : {}),
+    from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId })).filter(row => !isSelfSupersedesLinkRow(row));
   for (const candidate of attendance) {
     const resolved = resolve(slug, candidate);
     if (!resolved.ok) return null;
     rows.push(resolvedLinkCandidate(candidate, slug, sourceId, resolved));
+  }
+  if (retiredMentionRows.length) {
+    const rowKey = (row: LinkBatchInput) =>
+      `${row.from_source_id ?? sourceId}\0${row.from_slug}\0${row.to_source_id ?? sourceId}\0${row.to_slug}\0${row.link_type}\0${row.link_source ?? 'markdown'}`;
+    const seen = new Set(rows.map(rowKey));
+    for (const row of retiredMentionRows) {
+      const key = rowKey(row);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push(row);
+    }
   }
   const result = await engine.replaceDerivedLinks({ slug, sourceId, expectedRevision: snapshot.revision,
     sourceIncarnation: snapshot.sourceIncarnation }, rows, { includeFrontmatter, preserveExisting: true,
@@ -200,9 +454,12 @@ export async function replacePageFileLinks(engine: BrainEngine, slug: string, so
   ownership: Awaited<ReturnType<typeof fileLinkOwnership>>): Promise<number | null> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot) return null;
-  const rows = links.filter(link => ownership.metadata.has(`${sourceId}\0${link.from_slug}`)
+  const dbRetired = isRetiredPageFrontmatter(snapshot.page.frontmatter);
+  const rows = links.filter(link => !(dbRetired && link.link_type === 'attended' && link.to_slug === slug && link.origin_slug === slug)
+    && ownership.metadata.has(`${sourceId}\0${link.from_slug}`)
     && ownership.metadata.has(`${sourceId}\0${link.to_slug}`)).map(link => ({ ...link,
-    from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId }));
+    ...(dbRetired && link.link_type === 'attended' ? { link_type: 'mentions' } : {}),
+    from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId })).filter(row => !isSelfSupersedesLinkRow(row));
   const result = await engine.replaceDerivedLinks({ slug, sourceId, expectedRevision: snapshot.revision,
     sourceIncarnation: snapshot.sourceIncarnation }, rows, { includeFrontmatter, preserveExisting: true,
     includeLegacyNullProducer: false });
@@ -218,11 +475,12 @@ export async function replacePageFileLinks(engine: BrainEngine, slug: string, so
  */
 export async function fileLinkOwnership(engine: BrainEngine, sourceId: string, scope?: { slugs: readonly string[] }) {
   const pages = scope
-    ? await engine.executeRaw<LinkPageMetadata>(`SELECT slug, source_id, type, title, frontmatter->'aliases' AS aliases, knowledge_revision
-        FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND slug = ANY($2::text[]) ORDER BY slug`, [sourceId, [...scope.slugs]])
+    ? await engine.executeRaw<LinkPageMetadata>(`SELECT ${LINK_PAGE_METADATA_COLUMNS}
+        FROM pages p ${PAGE_ALIASES_JOIN} WHERE p.deleted_at IS NULL AND p.source_id = $1 AND p.slug = ANY($2::text[]) ORDER BY p.slug`, [sourceId, [...scope.slugs]])
     : await loadLinkPageMetadata(engine);
   const metadata = new Map(pages.map(row => [`${row.source_id}\0${row.slug}`, row]));
-  const resolver = makeIndexedLinkResolver(pages, sourceId);
+  const aliases = await loadEffectiveSlugAliases(engine, sourceId);
+  const resolver = makeIndexedLinkResolver(pages, sourceId, aliases);
   const { allSlugs, slugToSources } = indexLinkSources(pages);
   const policy = await loadLinkSourcePolicy(engine, sourceId);
   const resolve = (slug: string, candidate: LinkCandidate) => resolveCandidateSources(candidate, slug, sourceId,
@@ -246,16 +504,28 @@ export function indexLinkSources(pages: ReadonlyArray<{ slug: string; source_id:
   return { allSlugs, slugToSources };
 }
 
-export interface LinkSourcePolicy { allowCrossSource: boolean; crossSource: boolean; defaultSourceId: string }
+export interface LinkSourcePolicy { allowCrossSource: boolean; crossSource: boolean; defaultSourceId: string; skipBodyLinks?: boolean }
 
 export async function loadLinkSourcePolicy(engine: BrainEngine, sourceId: string): Promise<LinkSourcePolicy> {
   const [source, crossSource, defaultSourceId] = await Promise.all([
     fetchSource(engine, sourceId), isCrossSourceLinksEnabled(engine), resolveLinkFallbackDefault(engine),
   ]);
-  return { allowCrossSource: source !== null && !source.archived && isSourceFederated(source.config), crossSource, defaultSourceId };
+  const kind = source ? parseSourceConfig(source.config).kind : undefined;
+  return {
+    allowCrossSource: source !== null && !source.archived && linksToDefaultSource(source.config),
+    crossSource,
+    defaultSourceId,
+    ...(kind === 'published-works' ? { skipBodyLinks: true } : {}),
+  };
 }
 
 export type LinkCandidateAdmission = { ok: true; row: LinkBatchInput } | Exclude<CandidateSourceResolution, { ok: true }>;
+
+export function isSelfSupersedesLinkRow(row: Pick<LinkBatchInput, 'from_slug' | 'to_slug' | 'from_source_id' | 'to_source_id' | 'link_type'>): boolean {
+  return row.link_type === 'supersedes'
+    && (row.from_source_id ?? 'default') === (row.to_source_id ?? 'default')
+    && normalizeSlug(row.from_slug) === normalizeSlug(row.to_slug);
+}
 
 /**
  * #4680: the one source-policy resolver for one origin page, shared by put_page's link

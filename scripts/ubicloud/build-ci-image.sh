@@ -10,8 +10,9 @@
 # packages and both database images, nothing from the checkout), stops it and
 # captures it as a new version of IMAGE, which becomes IMAGE@latest. The
 # source VM is destroyed after capture. Rerun it when setup-ci-vm.sh's package
-# list or images change; setup still pulls the floating image tags on every
-# VM, so a stale image costs time, not correctness. To delete the image,
+# list or images change; setup still pulls its image references (the pinned
+# Postgres digest and the PgBouncer tag) on every VM, so a stale image costs
+# time, not correctness. To delete the image,
 # destroy each version (`ubi-runner.sh cli mi LOCATION/IMAGE destroy-version
 # -f VERSION`), then the image (`... destroy -f`).
 set -euo pipefail

@@ -206,10 +206,23 @@ export async function runSyncStatus(engine: BrainEngine, args: string[]): Promis
   const ctx = cliRenderContext();
   // #6696 (A4): the capacity picture rides every status read (unthrottled), from the 60 s snapshot.
   // #6803 C4: one bounded wait per status read, shared with its notices; a slow snapshot reads unknown for this call only.
-  const { capacitySnapshotWithin, capacityNotices, CAPACITY_READ_WAIT_MS } = await import('../../core/persistence/capacity-snapshot.ts');
-  const { renderNotice } = await import('../../core/agent-output.ts');
-  const snapshot = await capacitySnapshotWithin(engine, Date.now() + CAPACITY_READ_WAIT_MS);
-  const notices = (await capacityNotices(engine, { throttle: false, snapshot })).map(notice => renderNotice(notice, ctx));
+  const [{ capacitySnapshotWithin, capacityNotices, peekCachedCapacitySnapshot, pausedOnlyCapacitySnapshot, CAPACITY_LOW_NOTICE_CODE, CAPACITY_READ_WAIT_MS }, { mutedNoticeCodes }, { fileSharedCapacityCache }, { renderNotice }] = await Promise.all([
+    import('../../core/persistence/capacity-snapshot.ts'),
+    import('../../core/notice-ledger.ts'),
+    import('../../cli/capacity-shared-cache.ts'),
+    import('../../core/agent-output.ts'),
+  ]);
+  const now = Date.now();
+  const muted = mutedNoticeCodes();
+  const lowMuted = muted.has(CAPACITY_LOW_NOTICE_CODE);
+  const freshCached = lowMuted ? peekCachedCapacitySnapshot(engine, now, { sharedCache: fileSharedCapacityCache }) : null;
+  const noticeSnapshot = lowMuted
+    ? (freshCached ?? await pausedOnlyCapacitySnapshot(engine, now, now + CAPACITY_READ_WAIT_MS))
+    : await capacitySnapshotWithin(engine, now + CAPACITY_READ_WAIT_MS, now, { sharedCache: fileSharedCapacityCache });
+  const snapshot = lowMuted && !freshCached
+    ? { ...noticeSnapshot, status: 'unknown' as const, low: [] }
+    : noticeSnapshot;
+  const notices = (await capacityNotices(engine, { throttle: false, snapshot: noticeSnapshot, muted })).map(notice => renderNotice(notice, ctx));
   // #6858 ask 6: commit→searchable / commit→embedded latency over 24 h (null for a source with no managed binding).
   const { readSyncFreshness, formatSyncFreshness } = await import('../../core/persistence/sync-freshness.ts');
   const [freshness = null] = await readSyncFreshness(engine, { sourceIds: [sourceId] }).catch(() => []);
@@ -311,7 +324,7 @@ export function syncStatusHeadline(status: Pick<SyncStatus, 'source_id' | 'state
     case 'pass_abandoned': return `Source ${status.source_id} is blocked: its sync passes keep stopping before they end (killed, stopped by a signal or by a recurring transient stop); another plain sync will not change that (report what doctor shows).`;
     case 'not_converged': return `Source ${status.source_id} is resumable: the newest sync pass ran out of rounds before every path settled.`;
     case 'settle_mismatch': return `Source ${status.source_id} is resumable: a path keeps settling without reading settled; three passes in a row hold it.`;
-    case 'deletes_withheld': return `Source ${status.source_id} is blocked: sync withheld a mass delete; the rest of the source is synced.`;
+    case 'deletes_withheld': return `Source ${status.source_id} is blocked: sync withheld a mass delete, or kept old pages of files that moved until they are joined; the rest of the source is synced.`;
     case 'selection_scoped': return `Source ${status.source_id} is synced at a narrower selection; the plain sync runs the configured one.`;
     case 'admission_paused': return `Source ${status.source_id} is resumable: sync.admission pauses what sync admits.`;
     case 'commits_waiting': return `Source ${status.source_id} is resumable: its checkout has commits past the last synced commit; the next sync imports them.`;

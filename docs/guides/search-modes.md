@@ -39,6 +39,7 @@ and maintenance commands remain available.
 | `relational_rerank_pin`       | 3              | 3          | 3              |
 | `keyword_arm_confidence_floor` | `null` (off)  | `null` (off) | `null` (off)  |
 | `metadata_boost_gate`         | `lexical`      | `lexical`  | `lexical`      |
+| `supersession_promote`        | false          | false      | false          |
 | `searchLimit` default         | 10             | 25         | 50             |
 | `reranker` (cross-encoder)    | off            | `voyage:rerank-3-lite` | `voyage:rerank-3-lite` |
 | `autocut` (rerank-cliff cut)  | off            | off        | off            |
@@ -68,9 +69,14 @@ so a thin client (`gbrain init --mcp-only`) can't set it; whoever runs the
 brain host sets it, and the host needs gbrain v0.60.188.0 or later, because
 `query` ignored `search.expansion` before that release.
 
+Search waits at most 10 seconds for expansion, then searches the original
+query only and says so on stderr. `GBRAIN_AI_EXPANSION_TIMEOUT_MS` (milliseconds) changes that limit, for
+example for a slow local model. The retry of a weak result (`search.crag_escalation`, off by default) is a second
+search with its own limit.
+
 Keyless retrieval takes the keyword-only path before expansion; configured
 embedding and expansion providers are prerequisites. Image-only retrieval also
-skips expansion. Check response metadata `expansion_applied` for actual
+skips expansion. Check response metadata `expansion_applied` (pass `include_meta: true` over remote MCP) for actual
 variant use, not just the requested setting. A configured cloud expander
 receives the query; its model's input/output charges are separate from
 downstream reading costs.
@@ -164,6 +170,19 @@ Several of the knobs deserve a sentence:
   `gbrain config set search.reranker.gate shadow`, later
   `gbrain search stats`, and `gbrain config set search.reranker.gate off`
   restores the default).
+- **`supersession_promote`** (config key `search.supersession_promote`,
+  default `false` in every bundle; env `GBRAIN_SEARCH_SUPERSESSION_PROMOTE=1|0`
+  overrides config) opts in to bounded multi-hop same-source supersession
+  traversal (up to 8 hops and 64 nodes), veto-guarded cross-page repeated-template
+  echo collapse, a 0.05x weight on relaxed title-arm matches during keyless or
+  vector-fallback search, and conditional `[ACTIVE, supersedes ...]` markers on
+  promoted canonical pages. Caller ACL, privacy, trust, safe-chunk, and temporal
+  `--until` cutoffs are enforced before computing or emitting any edge or
+  annotation, and hitting the hop or node cap fails closed with
+  `supersede_chain_truncated` (`bounds_exceeded`). Leaving it `false` preserves
+  baseline single-hop supersession downranking. It will be removed on or after
+  19 January 2027; if you switched it on, clear it with
+  `gbrain config unset search.supersession_promote`.
 - **`keyword_arm_confidence_floor`** (config key
   `search.keyword_arm_confidence_floor`; off in every bundle) down-weights the
   keyword and title arms in the fusion when the keyword arm's top-vs-second
@@ -173,10 +192,12 @@ Several of the knobs deserve a sentence:
   keyword arm never matched at all. Operators with a noisy keyword arm can set
   a floor in `(0, 1]`; `off` restores the default.
 - **`keywordOrFallback`** (on in every mode; config key
-  `search.keywordOrFallback`) relaxes the keyword and title arms from AND
-  to OR when strict AND matching finds nothing, so a multi-word query still
-  gets keyword recall instead of leaning on vectors alone. Set the config
-  key to `false` to keep strict AND matching.
+  `search.keywordOrFallback`) relaxes the keyword arm from AND to OR when
+  strict AND matching finds nothing, so a multi-word query still gets keyword
+  recall instead of leaning on vectors alone (the title arm's own fallback is
+  unaffected). Set the config key to `false` to suppress the keyword arm's
+  broad OR retry while keeping exact identifier probes and slug-handle lookups
+  active in hybrid search.
 - **`cjk_keyword_deadline_ms`** (config key `search.cjk_keyword_deadline_ms`,
   integer milliseconds, default 3000, range 500 to 30000; for example
   `gbrain config set search.cjk_keyword_deadline_ms 5000`) is the total time
@@ -248,7 +269,7 @@ more provider calls. Downstream prompt caching in the agent loop is independent.
 Mismatched pairings waste capacity in both directions — a tokenmax payload overwhelms a cheap model,
 a conservative payload starves an expensive one. The full methodology and
 realistic-scale walkthrough live in
-[`docs/eval/SEARCH_MODE_METHODOLOGY.md`](../eval/SEARCH_MODE_METHODOLOGY.md).
+[`internal/docs/eval/SEARCH_MODE_METHODOLOGY.md`](../../internal/docs/eval/SEARCH_MODE_METHODOLOGY.md).
 
 ### CLI surfaces
 
@@ -421,7 +442,7 @@ on user_asks_about(topic):
 4. **Token budget awareness.** A full page via `gbrain get` can be large. Read the search chunks first to confirm relevance before pulling the full page. "Did anyone mention the Series A?" -- search results (chunks) are probably enough. "Tell me everything about Alice" -- get the full page.
 5. **Full hybrid needs embeddings to have been run.** If `gbrain query` returns nothing but `gbrain search` finds results, the embeddings haven't been generated yet. Run the embedding pipeline first.
 6. **A populated `gbrain search` result set is not proof you found everything.** Neither verb expands by default, so synonym- and outcome-phrased matches can be missed even when a search returns plenty of hits. For "find every / all / the landscape of" questions, use `gbrain query`, adding `--expand` (one call to the configured expansion model, which needs an expansion provider) when the wording is likely to differ from the notes; expanded results are still a ranked top-K; for literal exhaustive enumeration ("list every page of type X"), use `list_pages` pagination. A nonzero count is not a completeness signal.
-7. **A remote `search` or `query` with no `limit` returns at most a few pages that matched only by meaning.** Over MCP (HTTP or stdio), every page that matched the query's words, a name, an alias or an exact identity comes back, but pages that only the vector arm found fill the result only up to `search.remote_page_cap` distinct pages in total (default 3). Without the cap, an embedding-backed search on a small brain returned most of the brain on every call, pages from other members' sources included. When the cap leaves pages out, a line after the results says how many (`_meta.retrieval.page_cap` counts them); pass `limit` for the full ranked list, which landscape and "find every" questions usually want. Local CLI calls, an explicit `limit`, paged calls, image queries and host-run subagent tool calls are never capped; a thin-client CLI call is remote, so it is capped and prints the line on stderr (pass `--limit`). Set the cap with `gbrain config set search.remote_page_cap <n>`; `0` turns it off.
+7. **A remote `search` or `query` with no `limit` returns as many pages as fit in one answer, best ranked first.** The size is `mcp.answer_bytes` (default 24,000 bytes), chosen so that Claude Code and Codex show the whole answer; a line after the rows names the pages that did not fit and the call that returns them ([how big an answer gets](../mcp/README.md#how-big-an-answer-gets)). An operator can also set a ceiling on pages: `gbrain config set search.remote_page_cap <n>` (off by default). It keeps every page that matched the whole query by its words, a name, an alias or an exact identity, and lets pages found by meaning, or by only some of the words, fill the result up to `n` distinct pages. When it leaves pages out, a line after the results says how many (`_meta.retrieval.page_cap` counts them), and `limit` returns them. Local CLI calls, an explicit `limit`, paged calls, image queries and host-run subagent tool calls are never capped; a thin-client CLI call is remote, so it is capped and prints the line on stderr (pass `--limit`).
 
 ### How to Verify
 

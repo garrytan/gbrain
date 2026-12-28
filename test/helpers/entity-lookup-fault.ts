@@ -33,6 +33,9 @@ const HYDRATE = /AND slug = ANY\(\$2::text\[\]\)/;
 export function entityLookupFault(engine: BrainEngine, fault: EntityLookupFault): BrainEngine {
   return new Proxy(engine, {
     get(target, prop) {
+      if (prop === 'readRetirementHop' && fault.retirement) {
+        return async () => { throw fault.retirement!(); };
+      }
       if (prop === 'executeRaw') {
         return async (sql: string, params?: unknown[]) => {
           if (fault.arm2 && ARM2.test(sql)) throw fault.arm2();

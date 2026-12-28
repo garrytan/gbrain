@@ -23,7 +23,9 @@ const ROOT = process.argv[2] ?? process.env.GBRAIN_GUARD_ROOT ?? fileURLToPath(n
 
 /** Reviewed: preparers that publish without the core guard, and why that is safe. */
 const EXEMPT = {
+  'src/core/persistence/kept-restore.ts': 'puts a kept copy back as a deleted page for the trusted local owner; restore_page then opens it through preparePageMutation',
   'src/core/persistence/sync-prepare.ts': 'owner git edits (managed sync) pass by design; doctor core_memory reports any overage',
+  'src/core/persistence/fast-import-head.ts': 'owner git edits (single-page inline fast-import of committed HEAD, matching sync-prepare.ts); doctor core_memory reports any overage',
   'src/core/persistence/group-publish.ts': 'bulk managed sync of owner git edits; groupable() excludes core-locked members',
   'src/core/persistence/sync-pass-fold.ts': 'adds the pass checkpoint rows to the managed sync import sync-prepare.ts prepared (owner git edits); writes no page text of its own (test/sync-pass-fold-6712.test.ts, core guard)',
   'src/core/persistence/reconcile-prepare.ts': 'reconciles the owner checkout into the database (owner edit)',
@@ -35,6 +37,8 @@ const EXEMPT = {
   'src/core/persistence/sync-image.ts': 'owner git edits (managed sync image branch, prepared through importImageFile as import-prepare.ts is); doctor core_memory reports any overage',
   'src/core/persistence/connector-sync.ts': 'connector-owned pages; core marking is owner-written frontmatter the connector never sets',
   'src/core/persistence/connector-google-receipts.ts': 'connector receipt rows, not page text',
+  'src/core/persistence/page-move.ts': 'gbrain pages move, run by the owner on the command line: the page row changes its source with its text and core marking as they are, and the core budget counts the whole brain, so nothing it guards changes',
+  'src/core/people/moves.ts': 'moves fact rows between entity keys for an owner-approved people promote or undo; no page text (the page itself goes through put_page)',
   'src/core/persistence/projection-reindex.ts': 'rebuilds derived projections; page text is unchanged',
   'src/core/persistence/change-reason.ts': 'wraps the PreparedMutation preparePageMutation returned (service.ts) in place: the core guard, exclusiveSources and every other field are the guarded object\'s own',
   'src/core/persistence/import-deferral.ts': 'withSupersedes wraps the PreparedMutation preparePageMutation returned (service.ts) in place: it only adds the supersedes trailer and the outcome field to a held blind put_page; the core guard, exclusiveSources and every other field are the guarded object\'s own',
@@ -62,6 +66,8 @@ const EXEMPT = {
   'src/core/extract-timeline-from-meetings.ts': 'writes meeting timeline rows on entity pages; page text is unchanged',
   'src/core/facts/conversation-publication.ts': 'writes database-only conversation fact rows; page text is unchanged',
   'src/core/facts/conversation-relink.ts': 'sets entity_slug on database-only conversation fact rows; page text is unchanged',
+  'src/core/facts/owner-relink.ts': 'sets entity_slug and context on database-only conversation fact rows for owner relink or approved owner-entity moves; page text is unchanged',
+  'src/core/identity/speaker-backfill.ts': 'stamps speaker_owner frontmatter on preview-approved connector-owned Google or iMessage pages; skips core pages (fm.core) and connectors never set core marking',
   'src/core/cycle/extract-facts.ts': 'fence reconcile and deleted-page expiry write fact rows only; page text is unchanged',
   'src/core/cycle/extract-takes.ts': 'takes reextract writes take rows only; page text is unchanged',
   'src/core/persistence/upload-streamed.ts': 'an upload over the single-string ceiling refuses when the page is or would become always-loaded core (the guard renders it whole); smaller uploads go through preparePageMutation',

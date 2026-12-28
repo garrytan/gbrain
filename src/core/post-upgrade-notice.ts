@@ -12,6 +12,7 @@ import type { Notice } from './agent-output.ts';
 import { writeCliNotices } from './interop-notices.ts';
 import { gbrainPath } from './config.ts';
 import { VERSION } from '../version.ts';
+import { isOnboardNudgeMuted } from './onboard/mcp-onboarding.ts';
 
 const BEHAVIOR_TABLE = 'CHANGELOG.md#behavior-changes-for-scripts-and-agents';
 
@@ -54,7 +55,7 @@ export function takePostUpgradeMcpNotice(): Notice | null {
   if (checked) return null;
   checked = true;
   try {
-    if (process.env.GBRAIN_NO_ONBOARD_NUDGE === '1') return null;
+    if (isOnboardNudgeMuted()) return null;
     const up = lastUpgrade();
     if (!up?.from || up.to !== VERSION) return null;
     const path = seenPath();
@@ -73,6 +74,6 @@ export function takePostUpgradeMcpNotice(): Notice | null {
 
 /** `gbrain post-upgrade`: write the summary notice once (terminal lines or an [AGENT] block). */
 export function writePostUpgradeCliNotice(): void {
-  if (process.env.GBRAIN_NO_ONBOARD_NUDGE === '1') return;
+  if (isOnboardNudgeMuted()) return;
   writeCliNotices([postUpgradeNotice(lastUpgrade()?.from)]);
 }

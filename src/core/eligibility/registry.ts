@@ -28,10 +28,11 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   recall: 'filtered', context_pack: 'filtered', delta: 'filtered', memory_recall: 'labeled',
   search: 'filtered', search_exact: 'filtered', query: 'filtered', get_page: 'filtered', fetch: 'filtered',
   get_chunks: 'filtered', get_timeline: 'filtered', takes_list: 'filtered', takes_search: 'filtered',
-  assemble_evidence: 'filtered',
+  assemble_evidence: 'filtered', check_claims: 'labeled',
   entity: 'labeled', synthesize: 'labeled', think: 'labeled',
+  household_due: 'labeled', at_risk: 'labeled',
   search_by_image: 'labeled', list_pages: 'labeled', find_pages: 'labeled', volunteer_context: 'filtered',
-  get_versions: 'labeled', get_raw_data: 'labeled', resolve_slugs: 'labeled', whois: 'labeled',
+  get_versions: 'labeled', get_raw_data: 'labeled', resolve_slugs: 'labeled', whois: 'labeled', known_names: 'labeled',
   get_recent_salience: 'labeled', find_anomalies: 'labeled', get_recent_transcripts: 'labeled',
   find_orphans: 'labeled', traverse_graph: 'labeled', get_links: 'labeled', get_backlinks: 'labeled', rank_entities: 'labeled',
   wanted_pages: 'labeled', get_tags: 'labeled', get_ingest_log: 'labeled',
@@ -39,8 +40,8 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   ontology_get: 'labeled', ontology_dimensions: 'labeled', ontology_conflicts: 'labeled', volunteer_chronicle: 'labeled',
   extraction_pending: 'labeled', entity_identity_list: 'labeled', find_contradictions: 'filtered',
   storage_find: 'labeled', storage_get: 'labeled', storage_list: 'labeled', reveal_secret: 'labeled',
-  find_experts: 'labeled', find_trajectory: 'labeled', takes_scorecard: 'labeled', takes_calibration: 'labeled',
-  open_loops: 'labeled', schema_review_orphans: 'labeled',
+  find_experts: 'labeled', find_trajectory: 'labeled', find_conflicts: 'labeled', entity_timeline: 'labeled', takes_scorecard: 'labeled', takes_calibration: 'labeled',
+  open_loops: 'labeled', learned: 'labeled', schema_review_orphans: 'labeled',
   questions_list: 'labeled', questions_status: 'labeled',
   code_callers: 'labeled', code_callees: 'labeled', code_def: 'labeled', code_refs: 'labeled', code_blast: 'labeled', code_flow: 'labeled',
   // no stored memory text
@@ -52,9 +53,28 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   get_active_schema_pack: 'text_free', list_schema_packs: 'text_free', schema_stats: 'text_free', schema_lint: 'text_free',
   schema_graph: 'text_free', schema_explain_type: 'text_free',
   list_write_conflicts: 'text_free', get_brain_health: 'text_free',
+  // L1: the owner-approved agent policy (rules and decisions, no page text) and per-op callable flags.
+  policy_check: 'text_free', agent_policy: 'text_free', policy_snapshot: 'text_free', capabilities: 'text_free',
+  // L2: ledger totals carry counterparty names agents wrote, so a floored connection is refused rather than served them.
+  ledger: 'labeled',
+  episode_query: 'labeled',
+  get_action: 'labeled',
+  ledger_entries: 'labeled',
+  onboarding_status: 'text_free',
+  // The connection's own purchases, from files outside the brain: shop, total, the item in its own words, and the result.
+  purchase_status: 'text_free',
+  // Job proposals cite page slugs (an email slug carries its subject) and count rows the floor would hide: refused under a floor.
+  propose_jobs: 'labeled',
   // Held at the unlisted default (refused under a token floor) pending a trust-posture call: it returns config-derived
   // settings and rule text, no stored memory text, so text_free would describe it but would admit floored connections.
   get_memory_settings: 'labeled',
+  // Local-only diagnostic returning active owner-direct correction claims and shadow telemetry counters.
+  correct_explain: 'labeled',
+  // Continuity Phase A: task_context returns owner task summaries/corrections without trust-tier filtering.
+  task_context: 'labeled',
+  // GBLIB-289767: external reference libraries (library_list is metadata-only; library_cite returns external archive slices).
+  library_list: 'text_free',
+  library_cite: 'labeled',
 };
 
 /** The class an op resolves to; an unlisted read op is held to the strictest (`labeled`) rule. */

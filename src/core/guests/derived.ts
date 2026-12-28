@@ -25,7 +25,7 @@ export const GUEST_DERIVED_PRODUCERS = {
   fence_repair: { guest: 'none', reason: 'Its repairs publish as the local owner, which a guest source refuses (source_writer_restricted), so a guest page is never rewritten.' },
   content_repair: { guest: 'none', reason: 'Its repairs publish as the local owner, which a guest source refuses (source_writer_restricted), so a guest page is never rewritten.' },
   synthesize: { guest: 'none', reason: 'Dream synthesis reads session transcripts, not pages.' },
-  extract: { guest: 'skip', sites: [CYCLE, 'src/core/engine-sql/pages.ts', 'src/commands/extract.ts', 'src/commands/extract-timeline-db.ts'] },
+  extract: { guest: 'skip', sites: [CYCLE, 'src/core/engine-sql/pages.ts', 'src/commands/extract.ts', 'src/commands/extract-timeline-db.ts', 'src/core/repair/backfill-attended.ts'] },
   extract_facts: { guest: 'skip', sites: [CYCLE, 'src/core/cycle/extract-facts.ts'] },
   extract_atoms: { guest: 'skip', sites: [CYCLE, 'src/core/cycle/extract-atoms.ts'] },
   resolve_symbol_edges: { guest: 'none', reason: "Writes code-edge metadata on a page's own chunks; no row outside the page." },
@@ -38,22 +38,23 @@ export const GUEST_DERIVED_PRODUCERS = {
   calibration_profile: { guest: 'none', reason: NO_ROWS },
   edge_contradictions: { guest: 'none', reason: NO_ROWS },
   claim_conflicts: { guest: 'none', reason: NO_ROWS },
+  synthesize_people: { guest: 'none', reason: NO_ROWS },
   drift: { guest: 'none', reason: NO_ROWS },
   standing_questions: { guest: 'none', reason: 'Answers through search like any reader; its evidence pointers name pages and copy no text.' },
   chronicle: { guest: 'skip', sites: ['src/core/cycle/chronicle.ts'] },
   facts_drain: { guest: 'none', reason: 'Runs queued facts-absorb jobs; facts_backstop never queues one for a guest page.' },
   conversation_facts_backfill: { guest: 'skip', sites: [CYCLE, 'src/core/cycle/conversation-facts-backfill.ts'] },
-  enrich_thin: { guest: 'skip', sites: [CYCLE, 'src/core/cycle/enrich-thin.ts'] },
   skillopt: { guest: 'none', reason: 'Writes skill files and proposals outside the brain database.' },
   embed: { guest: 'none', reason: "Embeds a page's own chunks, which search needs to find the note; no text reaches another row." },
   orphans: { guest: 'none', reason: 'A read-only report; it writes no row.' },
   'schema-suggest': { guest: 'none', reason: 'Writes schema suggestions outside the canonical tables; a guest page carries only allowlisted keys.' },
+  learning_derive: { guest: 'none', reason: 'Records pointers (ids, no text) to rows other phases derived; a guest source holds no facts or loops.' },
   purge: { guest: 'none', reason: 'Purges tombstones; the owner may delete guest pages. Its origin carry (repair/origin-carry.ts) labels only pages tied to an origin by derived_from, source_slug, event or a provenance link: a guest page carries none of those keys and a guest source holds no links and no owner page, so it never labels a guest page.' },
   bookkeeping_gc: { guest: 'none', reason: 'Never touches a page.' },
   publication_projections: { guest: 'skip', sites: ['src/core/persistence/page-prepare.ts'] },
   auto_links: { guest: 'skip', sites: ['src/core/persistence/page-prepare.ts'] },
   remote_links_effect: { guest: 'skip', sites: ['src/core/persistence/effect-links.ts'] },
-  facts_backstop: { guest: 'skip', sites: ['src/core/persistence/effect-facts.ts'] },
+  facts_backstop: { guest: 'skip', sites: ['src/core/persistence/effect-facts.ts', 'src/core/facts/durable-coverage.ts'] },
   think_writeback: { guest: 'none', reason: 'A persisted synthesis takes the lowest tier of its inputs (deriveTrust over taint_refs), so one built on a guest note lands at external_untrusted.' },
 } as const satisfies Record<GuestDerivedProducer, GuestDerivedEntry>;
 
@@ -72,12 +73,12 @@ export function guestSkippedPhases(): CyclePhase[] {
 // guest or guest_sources lists it. A lookup that fails counts as guest (the producer skips) or refuses (it throws).
 
 /** True when `producer` skips `sourceId` because it is a guest source, or because the lookup failed. */
-export async function skipsGuestSource(engine: Pick<BrainEngine, 'executeRaw'>, producer: GuestSkipProducer, sourceId: string): Promise<boolean> {
+export async function skipsGuestSource(engine: Pick<BrainEngine, 'listGuestSourceIds'>, producer: GuestSkipProducer, sourceId: string): Promise<boolean> {
   return (await guestSourceSkip(engine, producer, sourceId)) !== null;
 }
 
 /** Why `producer` skips `sourceId` (guestSkipDetails: a guest source, or a lookup that failed), or null when it runs. */
-export async function guestSourceSkip(engine: Pick<BrainEngine, 'executeRaw'>, producer: GuestSkipProducer, sourceId: string): Promise<ReturnType<typeof guestSkipDetails> | null> {
+export async function guestSourceSkip(engine: Pick<BrainEngine, 'listGuestSourceIds'>, producer: GuestSkipProducer, sourceId: string): Promise<ReturnType<typeof guestSkipDetails> | null> {
   if (!skips(producer)) return null;
   const verdict = await guestSourceVerdict(engine, sourceId);
   return verdict.guest ? guestSkipDetails(sourceId, verdict.lookupError) : null;
@@ -87,7 +88,7 @@ export async function guestSourceSkip(engine: Pick<BrainEngine, 'executeRaw'>, p
  * Whether a write is a guest write for the publication-time producers: its stored intent carries a guest note, or it
  * lands in a guest source. Throws when the lookup fails, so the write refuses instead of publishing derived rows.
  */
-export async function isGuestWrite(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, intent: Record<string, unknown> | null | undefined): Promise<boolean> {
+export async function isGuestWrite(engine: Pick<BrainEngine, 'listGuestSourceIds'>, sourceId: string, intent: Record<string, unknown> | null | undefined): Promise<boolean> {
   return storedGuestNote(intent) !== null || (await readGuestSourceIds(engine, [sourceId])).has(sourceId);
 }
 
@@ -97,7 +98,7 @@ export function skipsGuestNote(producer: GuestSkipProducer, guestWrite: boolean)
 }
 
 /** `items` without those in a guest source, for a producer that walks several sources; none when the lookup fails. */
-export async function withoutGuestSources<T>(engine: Pick<BrainEngine, 'executeRaw'>, producer: GuestSkipProducer, items: readonly T[], sourceOf: (item: T) => string): Promise<T[]> {
+export async function withoutGuestSources<T>(engine: Pick<BrainEngine, 'listGuestSourceIds'>, producer: GuestSkipProducer, items: readonly T[], sourceOf: (item: T) => string): Promise<T[]> {
   if (!skips(producer) || items.length === 0) return [...items];
   let guests: Set<string>;
   try { guests = await readGuestSourceIds(engine, items.map(sourceOf)); } catch { return []; }

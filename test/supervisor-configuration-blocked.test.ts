@@ -198,8 +198,10 @@ process.exit(1);`);
     const supervisorModule = pathToFileURL(join(import.meta.dir, '../src/core/minions/child-worker-supervisor.ts')).href;
     const workerPidFile = join(root, 'worker.pid');
     const worker = join(root, 'worker.ts');
-    writeFileSync(worker, `import {writeFileSync} from 'node:fs';
-writeFileSync(${JSON.stringify(workerPidFile)},String(process.pid));
+    // Written aside and renamed into place: the poll below sees no file or the whole pid, never the empty file writeFileSync creates before it writes.
+    writeFileSync(worker, `import {renameSync,writeFileSync} from 'node:fs';
+writeFileSync(${JSON.stringify(`${workerPidFile}.tmp`)},String(process.pid));
+renameSync(${JSON.stringify(`${workerPidFile}.tmp`)},${JSON.stringify(workerPidFile)});
 setInterval(()=>{},1000);`);
     const ownerScript = join(root, 'owner.ts');
     writeFileSync(ownerScript, `import {OwnerProcessingState} from ${JSON.stringify(statusModule)};
@@ -209,13 +211,22 @@ const sup=new ChildWorkerSupervisor({cliPath:process.execPath,args:[${JSON.strin
 if (sup.isTiniDetected) process.exit(3);
 void sup.run();
 setInterval(()=>{},1000);`);
+    const readProcIdentity = (pid: number): { state: string; start: string } | null => {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+        const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+        if (fields.length < 20) return null;
+        return { state: fields[0]!, start: fields[19]! };
+      } catch { return null; }
+    };
+    let workerStart: string | null = null;
     const alive = (pid: number) => {
       try { process.kill(pid, 0); } catch { return false; }
       if (process.platform !== 'linux') return true;
-      try {
-        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-        return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
-      } catch { return false; }
+      const proc = readProcIdentity(pid);
+      if (!proc) return false;
+      if (workerStart !== null && proc.start !== workerStart) return false;
+      return proc.state !== 'Z' && proc.state !== 'X';
     };
     const owner = spawn(process.execPath, [ownerScript], {
       cwd: root, detached: true, stdio: 'ignore', env: { ...process.env, PATH: '', TMPDIR: root },
@@ -227,13 +238,14 @@ setInterval(()=>{},1000);`);
       expect(owner.exitCode).toBeNull();
       workerPid = Number(readFileSync(workerPidFile, 'utf8'));
       expect(workerPid).toBeGreaterThan(0);
+      if (process.platform === 'linux') workerStart = readProcIdentity(workerPid)?.start ?? null;
       expect(killProcessGroup(owner.pid!, 'SIGKILL')).toBe(true);
       const reaped = Date.now() + 5_000;
       while (alive(workerPid) && Date.now() < reaped) await Bun.sleep(20);
       expect(alive(workerPid)).toBe(false);
     } finally {
       killProcessGroup(owner.pid!, 'SIGKILL');
-      if (workerPid) {
+      if (workerPid && alive(workerPid)) {
         killProcessGroup(workerPid, 'SIGKILL');
         try { process.kill(workerPid, 'SIGKILL'); } catch {}
       }
@@ -337,9 +349,13 @@ catch(error){appendFileSync(${JSON.stringify(join(root, 'publication-failures'))
     const state = new OwnerProcessingState('supervisor', 'fixture');
     const reporter = pathToFileURL(join(import.meta.dir, '../src/commands/jobs-readiness.ts')).href;
     const worker = join(root, 'late-ready.ts');
+    // The handler is armed before the reporter module loads, so a timeout signal that lands while a loaded runner is still
+    // loading it is handled once the load finishes. The kill grace is the production one: the worker exits from its handler,
+    // so a passing run never waits on it.
     writeFileSync(worker, `import {writeFileSync} from 'node:fs';
-import {reportWorkerReady} from ${JSON.stringify(reporter)};
-process.on('SIGTERM',()=>{
+const reporter=import(${JSON.stringify(reporter)});
+process.on('SIGTERM',async()=>{
+ const {reportWorkerReady}=await reporter;
  try {reportWorkerReady();writeFileSync(${JSON.stringify(join(root, 'late-admission'))},'unexpected');}
  catch(error){writeFileSync(${JSON.stringify(join(root, 'late-refusal'))},String(error));}
  process.exit(1);
@@ -348,7 +364,7 @@ setInterval(()=>{},1000);`);
     let timeouts = 0;
     const sup = new ChildWorkerSupervisor({
       cliPath: process.execPath, args: [worker], processingState: state,
-      maxCrashes: 1, hardStopMaxCrashes: 1, _startupReadyTimeoutMs: 1000, _startupKillGraceMs: 1000,
+      maxCrashes: 1, hardStopMaxCrashes: 1, _startupReadyTimeoutMs: 1000,
       isStopping: () => false, onMaxCrashesExceeded: () => {},
       onEvent: event => { if (event.kind === 'worker_startup_timeout') timeouts++; },
     });
@@ -436,6 +452,7 @@ ${kind === 'supervisor'
         await stop();
         launch();
         await until(() => readOwnerProcessingStatus(kind, key)?.processing_ready === true);
+        await until(() => existsSync(join(root, 'handlers')) && readFileSync(join(root, 'handlers'), 'utf8').includes('\n'));
         expect(readFileSync(join(root, 'handlers'), 'utf8').trim()).toBe('completed');
         await stop();
         expect(owner!.exitCode).toBe(0);

@@ -73,14 +73,35 @@ async function brain(withFactsAndNames: boolean): Promise<PGLiteEngine> {
   return engine;
 }
 
+/**
+ * Non-deterministic additive telemetry envelopes excluded from the C5 golden
+ * comparison. Every other `_meta.retrieval` key stays fail-closed so an
+ * unexpected structural regression (such as `rerank`, `decide`, `operators`,
+ * or `freshness`) still breaks the golden diff.
+ */
+const NON_DETERMINISTIC_TELEMETRY_KEYS = new Set(['timings', 'outcome', 'cost']);
+
+function stripNonDeterministicTelemetry(raw: Record<string, unknown>): Record<string, unknown> {
+  const retrieval: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (NON_DETERMINISTIC_TELEMETRY_KEYS.has(key)) continue;
+    retrieval[key] = value;
+  }
+  return retrieval;
+}
+
 async function capture(engine: PGLiteEngine): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   for (const [name, args] of CALLS) {
-    const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(engine, name, args, REMOTE));
-    // Per-call stage timings vary run to run (pinned in test/search/stage-timings-ops.test.ts); the rest is compared.
-    const { timings, ...retrieval } = (res._meta?.retrieval ?? {}) as Record<string, unknown>;
-    expect(timings).toBeDefined();
-    out[`${name} ${args.query}`] = { content: res.content.map(c => c.text), retrieval };
+    const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(engine, name, { ...args, include_meta: true }, REMOTE));
+    const rawRetrieval = (res._meta?.retrieval ?? {}) as Record<string, unknown>;
+    // Per-call stage timings and outcome telemetry vary run to run (pinned in
+    // test/search/stage-timings-ops.test.ts and test/search/outcome-telemetry.test.ts);
+    // verify both arrived, then compare every non-telemetry retrieval field fail-closed.
+    expect(rawRetrieval.timings).toBeDefined();
+    expect(rawRetrieval.outcome).toBeDefined();
+    expect(rawRetrieval.cost).toBeUndefined();
+    out[`${name} ${args.query}`] = { content: res.content.map(c => c.text), retrieval: stripNonDeterministicTelemetry(rawRetrieval) };
   }
   return out;
 }

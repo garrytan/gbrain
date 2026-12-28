@@ -28,7 +28,7 @@
  * migrations (files origin/master does not have) consecutively from master's
  * latest + 1, changing only the filename, the export name and the `version:`
  * literal, with a payload identity check; rewrite every required stamp from
- * the CLAUDE.md "Version locations" table; run the generators; stop on any
+ * the docs/RELEASING.md "Version locations" table; run the generators; stop on any
  * branch-added line that still names an old migration number; run the
  * version and plugin/template drift checks; commit once. A second run with
  * nothing to change commits nothing. It never touches a database: generators
@@ -60,7 +60,7 @@ const USAGE = `Usage: bun run release:restamp [--dry-run] [--no-commit] [--conti
 
 Merges origin/master with a merge commit, sets VERSION to master's MAJOR.MINOR.(PATCH+1).0,
 renumbers this branch's own schema migrations after master's latest, rewrites every required
-version stamp (CLAUDE.md "Version locations"), regenerates derived files, runs the drift checks
+version stamp (docs/RELEASING.md "Version locations"), regenerates derived files, runs the drift checks
 and commits once. Run it when your PR is next to merge.
 
 Migration renumbering changes only the filename, the \`export const v<NNN>\` name and the
@@ -72,6 +72,7 @@ Docs: ${RESTAMP_DOCS}`;
 
 export const DEFAULT_STEPS: Step[] = [
   { name: 'schema migration registry', argv: ['bun', 'run', 'scripts/build-schema-migrations.ts'] },
+  { name: 'pglite fresh schema snapshot', argv: ['bun', 'run', 'build:pglite-fresh-schema'], migrationsOnly: true },
   { name: 'migrations golden (records.json)', argv: ['bun', 'test', '--timeout=60000', 'test/migrations-golden.test.ts'], env: { GBRAIN_TEST_UPDATE_GOLDENS: '1' }, migrationsOnly: true },
   { name: 'bun.lock', argv: ['bun', 'install', '--lockfile-only'] },
   { name: 'bootstrap template repo', argv: ['bun', 'run', 'scripts/generate-template-repo.ts', '--out', 'templates/bootstrap/template-repo'] },
@@ -81,8 +82,10 @@ export const DEFAULT_STEPS: Step[] = [
 export const DEFAULT_CHECKS: Step[] = [
   { name: 'bootstrap runbook stamp', argv: ['bash', 'scripts/check-bootstrap-tag.sh'] },
   { name: 'plugin tree drift', argv: ['bash', 'scripts/check-plugin-tree.sh'] },
+  { name: 'slim openclaw plugin drift', argv: ['bun', 'scripts/generate-openclaw-context-engine-plugin.ts', '--check'] },
   { name: 'bootstrap template drift', argv: ['bash', 'scripts/check-bootstrap-templates.sh'] },
   { name: 'schema migration registry fresh', argv: ['bash', 'scripts/check-schema-migrations-fresh.sh'] },
+  { name: 'pglite fresh schema fresh', argv: ['bash', 'scripts/check-pglite-fresh-schema.sh'] },
   { name: 'schema migration order', argv: ['bun', 'scripts/check-schema-migration-order.ts'] },
   { name: "no since: 'TBD' BEHAVIOR_CHANGES row", argv: ['bun', 'scripts/check-behavior-since.ts', '--stamped'] },
   { name: 'CHANGELOG keeps every master release heading', argv: ['bun', 'scripts/check-changelog-headings.ts'] },
@@ -94,6 +97,7 @@ type Mode = 'restamp' | 'unstamp' | 'renumber';
 export const UNSTAMP_CHECKS: Step[] = [
   { name: 'bootstrap runbook stamp', argv: ['bash', 'scripts/check-bootstrap-tag.sh'] },
   { name: 'plugin tree drift', argv: ['bash', 'scripts/check-plugin-tree.sh'] },
+  { name: 'slim openclaw plugin drift', argv: ['bun', 'scripts/generate-openclaw-context-engine-plugin.ts', '--check'] },
   { name: 'bootstrap template drift', argv: ['bash', 'scripts/check-bootstrap-templates.sh'] },
   { name: 'behavior-change fragments', argv: ['bun', 'scripts/build-behavior-changes.ts', '--check'] },
   { name: "no since: 'TBD' BEHAVIOR_CHANGES row", argv: ['bun', 'scripts/check-behavior-since.ts'] },
@@ -102,6 +106,7 @@ export const UNSTAMP_CHECKS: Step[] = [
 
 export const RENUMBER_CHECKS: Step[] = [
   { name: 'schema migration registry fresh', argv: ['bash', 'scripts/check-schema-migrations-fresh.sh'] },
+  { name: 'pglite fresh schema fresh', argv: ['bash', 'scripts/check-pglite-fresh-schema.sh'] },
   { name: 'schema migration order', argv: ['bun', 'scripts/check-schema-migration-order.ts'] },
 ];
 
@@ -492,7 +497,7 @@ function restampTree(ctx: Ctx, state: State, opts: { acceptRefs: boolean; date: 
 
   if (mode === 'unstamp') unstampFiles(ctx, state, masterVersion);
   for (const stamp of mode === 'restamp' ? STAMPS : []) {
-    if (!existsSync(join(ctx.root, stamp.file))) fail(`${stamp.file} is missing`, 'it is a required row of the CLAUDE.md "Version locations" table.', `restore it from ${state.masterRef} (git checkout ${state.masterRef} -- ${stamp.file}), then rerun with --continue`);
+    if (!existsSync(join(ctx.root, stamp.file))) fail(`${stamp.file} is missing`, 'it is a required row of the docs/RELEASING.md "Version locations" table.', `restore it from ${state.masterRef} (git checkout ${state.masterRef} -- ${stamp.file}), then rerun with --continue`);
     const text = ctx.read(stamp.file);
     if (stamp.read(text) !== version) ctx.write(stamp.file, stamp.write(text, version));
   }
@@ -655,7 +660,7 @@ function report(ctx: Ctx, state: State, outcome: Outcome, committed: string | nu
 }
 
 /** Generated trees whose stamp lines name the release; their other bytes do not depend on VERSION. */
-const GENERATED_STAMP_ROOTS = ['plugin', 'plugin-variants', 'templates/bootstrap/template-repo'];
+export const GENERATED_STAMP_ROOTS = ['plugin', 'plugin-variants', 'plugins/gbrain-context-engine', 'templates/bootstrap/template-repo'];
 
 /**
  * The release stamp under merge: direct: every STAMPS row and every stamp line of the generated trees moves from the
@@ -672,7 +677,7 @@ export function stampOnly(root: string, version: string, from: string[] = []): s
     written.push(rel);
   };
   for (const stamp of STAMPS) {
-    if (!existsSync(join(root, stamp.file))) fail(`${stamp.file} is missing`, 'it is a required row of the CLAUDE.md "Version locations" table.', `restore it, then rerun: bun scripts/release-restamp.ts --stamp-only ${version}`);
+    if (!existsSync(join(root, stamp.file))) fail(`${stamp.file} is missing`, 'it is a required row of the docs/RELEASING.md "Version locations" table.', `restore it, then rerun: bun scripts/release-restamp.ts --stamp-only ${version}`);
     const text = readFileSync(join(root, stamp.file), 'utf8');    if (stamp.read(text) !== version) put(stamp.file, stamp.write(text, version));
   }
   const olds = [...new Set([old, ...from])].filter((v) => v && v !== version);

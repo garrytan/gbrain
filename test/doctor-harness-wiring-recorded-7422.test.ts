@@ -114,7 +114,8 @@ describe('#7422 harness_wiring consults the bootstrap registration record', () =
   test('a recorded registration its readable config no longer holds → warn', async () => {
     const b = box();
     receipt(b, [{ host: 'claude-code', scope: 'user', detail: 'mcp' }]);
-    writeFileSync(join(b.home, '.claude.json'), JSON.stringify({ mcpServers: { other: STDIO } }));
+    mkdirSync(b.env.CLAUDE_CONFIG_DIR!, { recursive: true });
+    writeFileSync(join(b.env.CLAUDE_CONFIG_DIR!, '.claude.json'), JSON.stringify({ mcpServers: { other: STDIO } }));
     expect((await check(b)).status).toBe('warn');
     const p = box();
     receipt(p, [{ host: 'claude-code', scope: 'project', detail: 'mcp' }]);

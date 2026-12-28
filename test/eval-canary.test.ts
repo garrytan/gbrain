@@ -155,7 +155,7 @@ describe('run-eval-canary.ts (check mode)', () => {
     // Status scoped to the paths check mode could plausibly touch — a
     // whole-tree porcelain diff flakes when a concurrent shard sibling (or a
     // developer save) creates an unrelated file during the ~30s window.
-    const STATUS_SCOPE = 'git status --porcelain -- .gbrain-evals test/fixtures docs/eval';
+    const STATUS_SCOPE = 'git status --porcelain -- .gbrain-evals test/fixtures internal/docs/eval';
     statusBefore = execSync(STATUS_SCOPE, { cwd: ROOT, encoding: 'utf-8' });
     const child = spawnSync(
       process.execPath,

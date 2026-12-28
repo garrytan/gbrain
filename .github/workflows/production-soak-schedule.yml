@@ -1,0 +1,299 @@
+name: Production soak schedule
+
+# Daily 22:17 UTC scheduler for production-soak.yml (7 hours before the
+# 05:17 UTC stable-daily promotion check). Runs as its own lightweight
+# ubuntu-latest workflow so production-soak.yml only ever holds real soak runs
+# (preventing plan-only runs from polluting stable-daily/promote-stable or
+# colliding with manual soak concurrency on master). Validates production soak
+# shape and gates from uploaded scoreboard artifacts before skipping a release
+# tag, ignores 1-cell diagnostic/smoke runs (both passing and failing), fails
+# closed when run evidence cannot be read, and fails visibly when the newest
+# completed release-tag production soak failed or timed out (even after a newer
+# release tag is cut and dispatched) so nightly-watch.yml opens and maintains
+# the nightly incident.
+
+on:
+  schedule:
+    - cron: '17 22 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  schedule:
+    name: Schedule daily production soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Check out release tags
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: schedule-dispatch
+        name: Dispatch daily soak for the newest unsoaked release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          # Classifies a completed conclusion=success run of production-soak.yml into:
+          #   pass      - full SOAK_SHAPE (65ms + 2ms, >=2h, >=7200s, >=600k pages, clean privacy probes) AND all INTEGRITY_GATES + SEARCH_GATES passed
+          #   gate_fail - full SOAK_SHAPE duration/pages/RTTs ran, but an integrity, search, or privacy gate failed (do not auto-retry; alert nightly-watch)
+          #   non_prod  - confirmed manual smoke/short/partial run (ignore; do not suppress daily soak or mask a real failure)
+          #   unknown   - jobs API or scoreboard download failed (fail closed; do not treat unreadable evidence as non_prod or green)
+          # Constants match SOAK_SHAPE, INTEGRITY_GATES, and SEARCH_GATES in scripts/stable-daily.ts.
+          classify_soak_run() {
+            local rid="$1" jobs_json full_cells tmp_dir verdict
+            jobs_json="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=100" 2>/dev/null)" || { echo "unknown"; return 0; }
+            full_cells="$(printf '%s' "$jobs_json" | jq -s '[.[].jobs[]? | select((.name == "Soak (65 ms RTT)" or .name == "Soak (2 ms RTT)") and .conclusion == "success") | .name] | unique | length' 2>/dev/null)" || { echo "unknown"; return 0; }
+            if [ "$full_cells" != "2" ]; then
+              echo "non_prod"
+              return 0
+            fi
+
+            tmp_dir="$(mktemp -d)"
+            if ! gh run download "$rid" -R "$GITHUB_REPOSITORY" -p 'production-soak-*' -D "$tmp_dir" >/dev/null 2>&1; then
+              rm -rf "$tmp_dir"
+              echo "unknown"
+              return 0
+            fi
+
+            local boards=()
+            while IFS= read -r -d '' f; do
+              boards+=("$f")
+            done < <(find "$tmp_dir" -maxdepth 2 -name 'scoreboard.json' -print0 2>/dev/null)
+            if [ "${#boards[@]}" -lt 2 ]; then
+              rm -rf "$tmp_dir"
+              echo "unknown"
+              return 0
+            fi
+
+            verdict="$(jq -s -r '
+              ["privacy_leaks","read_errors","version_skew","residents_alive","session_refusals"] as $ig |
+              ["search_gate_jit_on","search_gate_jit_off"] as $sg |
+              (any(.[]; .rtt_ms == 65) and
+               any(.[]; .rtt_ms == 2) and
+               all(.[];
+                 ((.hours // 0) >= 2) and
+                 ((.elapsed_s // 0) >= 7200) and
+                 ((.brain.fixture.options.pages // 0) >= 600000)
+               )) as $prod_shape |
+              if ($prod_shape | not) then
+                "non_prod"
+              elif (
+                all(.[];
+                  ((.privacy.probes // 0) > 0) and
+                  (.privacy.probe_errors == 0) and
+                  (. as $b | all($ig[]; . as $id | any($b.gates[]?; .id == $id and .pass == true)))
+                ) and
+                (([.[] | select(.rtt_ms == 2)][0]) as $c2 |
+                  $c2 != null and all($sg[]; . as $id | any($c2.gates[]?; .id == $id and .pass == true)))
+              ) then
+                "pass"
+              else
+                "gate_fail"
+              end
+            ' "${boards[@]}" 2>/dev/null || echo "unknown")"
+            rm -rf "$tmp_dir"
+            echo "$verdict"
+          }
+
+          # Classifies a failed or timed_out run of production-soak.yml into:
+          #   prod_fail - both production RTT cells (65 ms + 2 ms) were scheduled, or plan failed, or run failed before jobs materialized
+          #   non_prod  - confirmed manual diagnostic/smoke dispatch (only a single RTT or custom non-production RTTs)
+          #   unknown   - jobs API could not be read (fail closed)
+          classify_failed_soak() {
+            local rid="$1" jobs_json verdict
+            jobs_json="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=100" 2>/dev/null)" || { echo "unknown"; return 0; }
+            verdict="$(printf '%s' "$jobs_json" | jq -s -r '
+              [.[].jobs[]?] as $jobs |
+              if ($jobs | length) == 0 then
+                "prod_fail"
+              elif any($jobs[]; .name == "plan" and (.conclusion == "failure" or .conclusion == "timed_out")) then
+                "prod_fail"
+              elif ([$jobs[] | select(.name == "Soak (65 ms RTT)" or .name == "Soak (2 ms RTT)") | .name] | unique | length) == 2 then
+                "prod_fail"
+              else
+                "non_prod"
+              end
+            ' 2>/dev/null || echo "unknown")"
+            echo "$verdict"
+          }
+
+          is_release_tag_run() {
+            local sha="$1" branch="$2" tag
+            if [[ "$branch" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+              if [ -n "$sha" ] && [ "$sha" != "-" ] && git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
+                return 0
+              fi
+              if git show-ref --verify --quiet "refs/tags/${branch}"; then
+                local tag_commit
+                tag_commit="$(git rev-parse --verify "refs/tags/${branch}^{commit}" 2>/dev/null || true)"
+                [ -n "$tag_commit" ] && git merge-base --is-ancestor "$tag_commit" HEAD 2>/dev/null && return 0
+              fi
+              return 1
+            fi
+            if [ -n "$sha" ] && [ "$sha" != "-" ] && git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
+              while IFS= read -r tag; do
+                [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] && return 0
+              done < <(git tag --points-at "$sha" 'v*' 2>/dev/null || true)
+            fi
+            return 1
+          }
+
+          stable_commit="$(git rev-parse --verify 'refs/tags/stable^{commit}' 2>/dev/null || true)"
+          candidate_tag=""
+          candidate_tree=""
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || continue
+            ver="${tag#v}"
+            commit="$(git rev-parse --verify "refs/tags/${tag}^{commit}" 2>/dev/null || true)"
+            [ -n "$commit" ] || continue
+            git merge-base --is-ancestor "$commit" HEAD || continue
+            if [ -n "$stable_commit" ] && git merge-base --is-ancestor "$commit" "$stable_commit"; then
+              continue
+            fi
+            if git show-ref --verify --quiet "refs/tags/stable-v${ver}"; then
+              echo "Skipping ${tag}: stable-v${ver} exists (rolled-back release)."
+              continue
+            fi
+            candidate_tag="$tag"
+            candidate_tree="$(git rev-parse "refs/tags/${tag}^{tree}")"
+            break
+          done < <(git tag --list 'v*' | sort -V -r)
+
+          runs_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/production-soak.yml/runs?per_page=50")"
+          skip_reason=""
+          candidate_failed=0
+          dispatched_tag=""
+
+          if [ -z "$candidate_tag" ]; then
+            echo "No release newer than stable; skipping scheduled soak dispatch."
+            echo "Daily soak dispatch skipped: no release newer than stable." >> "$GITHUB_STEP_SUMMARY"
+          else
+            while IFS='|' read -r run_id run_status run_conclusion run_sha run_branch run_url; do
+              [ -n "$run_id" ] && [ "$run_id" != "-" ] || continue
+              [ "$run_id" = "${GITHUB_RUN_ID:-}" ] && continue
+              run_tree=""
+              if [ -n "$run_sha" ] && [ "$run_sha" != "-" ]; then
+                run_tree="$(git rev-parse "${run_sha}^{tree}" 2>/dev/null || true)"
+              fi
+              if [ "$run_tree" != "$candidate_tree" ] && [ "$run_branch" != "$candidate_tag" ]; then
+                continue
+              fi
+              if [ "$run_status" != "completed" ]; then
+                skip_reason="soak run ${run_id} on ${candidate_tag} is already ${run_status}"
+                break
+              fi
+              if [ "$run_conclusion" = "success" ]; then
+                verdict="$(classify_soak_run "$run_id")"
+                if [ "$verdict" = "pass" ]; then
+                  skip_reason="production-shape 2-cell soak run ${run_id} already passed on ${candidate_tag}"
+                  break
+                elif [ "$verdict" = "gate_fail" ]; then
+                  skip_reason="production-shape soak run ${run_id} on ${candidate_tag} failed a promotion gate (${run_url}); not re-dispatching automatically"
+                  candidate_failed=1
+                  break
+                elif [ "$verdict" = "unknown" ]; then
+                  skip_reason="could not read jobs or scoreboards for soak run ${run_id} on ${candidate_tag} (${run_url}); failing closed without dispatching a duplicate soak"
+                  candidate_failed=1
+                  break
+                fi
+                echo "Ignoring non-production-shape soak run ${run_id} on ${candidate_tag}."
+                continue
+              fi
+              if [ "$run_conclusion" = "failure" ] || [ "$run_conclusion" = "timed_out" ]; then
+                fail_kind="$(classify_failed_soak "$run_id")"
+                if [ "$fail_kind" = "non_prod" ]; then
+                  echo "Ignoring failed non-production-shape soak run ${run_id} on ${candidate_tag}."
+                  continue
+                elif [ "$fail_kind" = "unknown" ]; then
+                  skip_reason="could not inspect failed soak run ${run_id} on ${candidate_tag} (${run_url}); failing closed without re-dispatching"
+                  candidate_failed=1
+                  break
+                fi
+                skip_reason="soak run ${run_id} concluded ${run_conclusion} on ${candidate_tag} (${run_url}); not re-dispatching automatically"
+                candidate_failed=1
+                break
+              fi
+            done < <(printf '%s' "$runs_json" | jq -r '[.workflow_runs[]] | sort_by(.id) | reverse | .[] | [(.id | tostring), (.status // "-"), (.conclusion // "-"), (.head_sha // "-"), (.head_branch // "-"), (.html_url // "-")] | map(if . == "" then "-" else . end) | join("|")')
+
+            if [ -n "$skip_reason" ]; then
+              if [ "$candidate_failed" = "1" ]; then
+                echo "::error::Daily production soak blocked for ${candidate_tag}: ${skip_reason}"
+                printf 'Daily soak blocked for %s: %s.\n' "$candidate_tag" "$skip_reason" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "Daily production soak skipped for ${candidate_tag}: ${skip_reason}"
+                printf 'Daily soak skipped for %s: %s.\n' "$candidate_tag" "$skip_reason" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              gh workflow run production-soak.yml -R "$GITHUB_REPOSITORY" --ref "$candidate_tag"
+              dispatched_tag="$candidate_tag"
+              echo "Dispatched production-soak.yml on ${candidate_tag}."
+              printf 'Dispatched production-soak.yml on %s.\n' "$candidate_tag" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
+          # Report the newest completed release-tag production soak verdict to nightly-watch.yml
+          # even when a newer release tag was just dispatched, so repeated real soak failures across
+          # releases never stay silent. Fails closed if evidence cannot be read.
+          latest_red_id=""
+          latest_red_ref=""
+          latest_red_conclusion=""
+          latest_red_url=""
+          while IFS='|' read -r run_id run_status run_conclusion run_sha run_branch run_url; do
+            [ -n "$run_id" ] && [ "$run_id" != "-" ] || continue
+            [ "$run_id" = "${GITHUB_RUN_ID:-}" ] && continue
+            [ "$run_status" = "completed" ] || continue
+            case "$run_conclusion" in
+              cancelled|skipped|neutral) continue ;;
+            esac
+            is_release_tag_run "$run_sha" "$run_branch" || continue
+            if [ "$run_conclusion" = "success" ]; then
+              verdict="$(classify_soak_run "$run_id")"
+              if [ "$verdict" = "pass" ]; then
+                break
+              elif [ "$verdict" = "gate_fail" ] || [ "$verdict" = "unknown" ]; then
+                latest_red_id="$run_id"
+                latest_red_ref="$run_branch"
+                latest_red_conclusion="$verdict"
+                latest_red_url="$run_url"
+                break
+              fi
+              echo "Ignoring non-production-shape completed soak run ${run_id} (${run_branch}) for nightly health."
+              continue
+            fi
+            if [ "$run_conclusion" = "failure" ] || [ "$run_conclusion" = "timed_out" ]; then
+              fail_kind="$(classify_failed_soak "$run_id")"
+              if [ "$fail_kind" = "non_prod" ]; then
+                echo "Ignoring failed non-production-shape soak run ${run_id} (${run_branch}) for nightly health."
+                continue
+              fi
+              latest_red_id="$run_id"
+              latest_red_ref="$run_branch"
+              latest_red_conclusion="${fail_kind}"
+              if [ "$fail_kind" = "prod_fail" ]; then
+                latest_red_conclusion="$run_conclusion"
+              fi
+              latest_red_url="$run_url"
+              break
+            fi
+          done < <(printf '%s' "$runs_json" | jq -r '[.workflow_runs[]] | sort_by(.id) | reverse | .[] | [(.id | tostring), (.status // "-"), (.conclusion // "-"), (.head_sha // "-"), (.head_branch // "-"), (.html_url // "-")] | map(if . == "" then "-" else . end) | join("|")')
+
+          if [ -n "$latest_red_id" ]; then
+            echo "::error::Latest completed release production soak run ${latest_red_id} (${latest_red_ref}) concluded ${latest_red_conclusion}: ${latest_red_url}"
+            printf 'Latest completed release soak FAILED: run %s (%s, %s) %s%s\n' "$latest_red_id" "$latest_red_ref" "$latest_red_conclusion" "$latest_red_url" "${dispatched_tag:+ (dispatched next candidate ${dispatched_tag})}" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [ "$candidate_failed" = "1" ]; then
+            exit 1
+          fi

@@ -31,6 +31,7 @@
  * through this helper.
  */
 import type { BrainEngine } from '../engine.ts';
+import { allowsPreviewApprovalWrite, isReadOnlyEngine, notePreviewApprovalSuppressed, unwrapReadOnlyEngine } from '../read-only-state.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { digest } from './digest.ts';
@@ -40,7 +41,7 @@ export const PREVIEW_APPROVAL_OP = 'repair-approval';
 /** The default `purgeStaleCheckpoints` TTL; an older approved set may already be gone. */
 export const APPROVAL_MAX_AGE_DAYS = 7;
 
-export type PreviewApprovalCommand = 'authorize-legacy' | 'jobs-cancel' | 'stale-atoms' | 'atoms-restore' | 'atom-fence-rows' | 'extractor-facts' | 'unwithdrawn-facts' | 'purged-page-facts' | 'purged-change-reasons' | 'conversation-labels' | 'captured-facts' | 'agent-session-facts' | 'redacted-facts' | 'loop-facts' | 'ontology-facts' | 'facts-rehome' | 'consolidate-ties' | 'duplicate-facts' | 'failed-writes' | 'split-facts' | 'frontmatter' | 'fences' | 'slug-conflicts' | 'managed-sync-orphans' | 'frontmatter-keys' | 'file-drift' | 'stuck-recovery' | 'ghost-pages' | 'origin-twins' | 'moved-pages' | 'receipt-compaction' | 'accepted-takes' | 'rename-identity' | 'overwritten-edits' | 'legacy-twins' | 'missing-tables' | 'segmented-mirror' | 'segmented-tiling' | 'uncommitted-deletions' | 'visibility' | 'generations' | 'fact-claim-dates' | 'timeline-order' | 'contact-rows' | 'provenance' | 'secret-spans' | 'rows-behind' | 'facts-home' | 'private-labels' | 'lost-fence-rows' | 'open-facts' | 'member-handover' | `member-handover:${string}`;
+export type PreviewApprovalCommand = 'authorize-legacy' | 'jobs-cancel' | 'stale-atoms' | 'atoms-restore' | 'hidden-derived-pages' | 'atom-fence-rows' | 'extractor-facts' | 'unwithdrawn-facts' | 'purged-page-facts' | 'purged-change-reasons' | 'conversation-labels' | 'captured-facts' | 'agent-session-facts' | 'redacted-facts' | 'loop-facts' | 'ontology-facts' | 'facts-rehome' | 'consolidate-ties' | 'duplicate-facts' | 'failed-writes' | 'split-facts' | 'frontmatter' | 'fences' | 'slug-conflicts' | 'managed-sync-orphans' | 'frontmatter-keys' | 'file-drift' | 'stuck-recovery' | 'ghost-pages' | 'origin-twins' | 'moved-pages' | 'receipt-compaction' | 'accepted-takes' | 'rename-identity' | 'slug-spelling' | 'overwritten-edits' | 'legacy-twins' | 'missing-tables' | 'segmented-mirror' | 'segmented-tiling' | 'uncommitted-deletions' | 'visibility' | 'generations' | 'generations-release' | 'fact-claim-dates' | 'timeline-order' | 'contact-rows' | 'provenance' | 'secret-spans' | 'rows-behind' | 'facts-home' | 'private-labels' | 'lost-fence-rows' | 'open-facts' | 'identity-backfill' | 'facts-relink-owner-move' | 'member-handover' | `member-handover:${string}`;
 
 export interface ApprovedSetKey {
   command: PreviewApprovalCommand;
@@ -82,7 +83,13 @@ function fingerprint(command: PreviewApprovalCommand, hash: string): string {
 
 /** Saves (or re-confirms, restarting its age) the approved set a preview printed. */
 export async function saveApprovedSet<T>(engine: BrainEngine, key: Omit<ApprovedSetKey, 'previewCommand'>, items: readonly T[]): Promise<void> {
-  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
+  if (isReadOnlyEngine(engine) && !allowsPreviewApprovalWrite(engine)) {
+    notePreviewApprovalSuppressed(engine);
+    process.stderr.write(`[gbrain] read-only/dry-run: approval set for ${key.command} (${key.hash.slice(0, 12)}) was not persisted; re-run the preview writable before running --apply --expect\n`);
+    return;
+  }
+  const target = isReadOnlyEngine(engine) ? unwrapReadOnlyEngine(engine) : engine;
+  await target.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
   [PREVIEW_APPROVAL_OP, fingerprint(key.command, key.hash), JSON.stringify([{ command: key.command, hash: key.hash, items }])]);
 }

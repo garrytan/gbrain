@@ -13,12 +13,13 @@ import { join, posix, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { hardenedGitStream, hardenedGitSync, HISTORY_LOG_OPTIONS, NulRecordSplitter } from '../hardened-git.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { exportBodyLedger, readExportPages, readExportWithdrawals, segmentedExportHead, segmentedExportMarkdown, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { alignWithStored } from './align-stored.ts';
 import { digest } from './digest.ts';
-import { isDeclaredReason, isNeverFiledDerivedPage } from './git-declared.ts';
+import { isDeclaredReason, isNeverFiledDerivedPage, isPrivacyClass } from './git-declared.ts';
 import { classifyDrift } from './reconcile-additive.ts';
 import { contentCanonical } from './reconcile-merge.ts';
 import { reconcileFileReading } from './reconcile-state.ts';
@@ -32,11 +33,12 @@ export type DeclaredClass = typeof DECLARED_CLASSES[number];
 
 /**
  * What decides a declared class beyond the page itself: whether the source is a read-only mirror (sourceMirrorReadOnly),
+ * whether it is someone's private source (access/private-source.ts), where the privacy classes do not apply,
  * whether the whole source is database-only (G7a: no checkout, so every write is unbound and outside strict mode), whether
  * a slug sits under a `storage.db_only` dir (isSourceDbOnlySlug, which refuses an invalid gbrain.yml) and the paths the
  * checkout's Git ignores.
  */
-export interface GitHomePolicy { mirror: boolean; databaseOnlySource?: boolean; dbOnly: (slug: string) => boolean; ignored: ReadonlySet<string> }
+export interface GitHomePolicy { mirror: boolean; databaseOnlySource?: boolean; privateSource?: boolean; dbOnly: (slug: string) => boolean; ignored: ReadonlySet<string> }
 
 /**
  * Why a page may not have a tracked file, or null when it may. gbrain never writes a read-only mirror's checkout (#5409);
@@ -50,13 +52,17 @@ export function declaredDatabaseOnly(page: { slug: string; type?: string | null;
   lineage_private?: boolean; source_path?: string | null; source_uri?: string | null; withheld_source_path?: string | null }, relativePath: string | null, policy: GitHomePolicy): DeclaredClass | null {
   if (policy.mirror) return 'mirror_source';
   if (policy.databaseOnlySource) return 'database_only_source';
-  if (isPrivacyPrivatePage(page)) return 'private';
-  if (isPrivacyDerivationPrivate(page)) return 'alias_private';
-  if (page.lineage_private) return 'lineage_private';
+  if (!policy.privateSource) {
+    if (isPrivacyPrivatePage(page)) return 'private';
+    if (isPrivacyDerivationPrivate(page)) return 'alias_private';
+    if (page.lineage_private) return 'lineage_private';
+  }
+  const withheld = policy.privateSource && isPrivacyClass(page.database_only_reason);
   // G7a (git-declared.ts): a strict publication stamps the class it declared; one whose cause is gone (an origin turned
   // public, `visibility.honor_aliases` off, the ignore rule removed) keeps it until the page is written again.
-  if (isDeclaredReason(page.database_only_reason)) return page.database_only_reason;
-  if (page.database_only_reason) return 'database_only';
+  // In a private source a privacy stamp is stale the same way, and the page may have its file now.
+  if (isDeclaredReason(page.database_only_reason) && !withheld) return page.database_only_reason;
+  if (page.database_only_reason && !withheld) return 'database_only';
   if (policy.dbOnly(page.slug)) return 'db_only_prefix';
   if (isNeverFiledDerivedPage(page.slug, page)) return 'derive_folder';
   if (relativePath !== null && policy.ignored.has(relativePath)) return 'git_ignored';
@@ -313,18 +319,29 @@ export interface EvidenceSubject { id: string; slug: string; revision: string | 
 
 interface HistoryEntry { oid: string; at: number; seq: number }
 
+const PATHSPEC_LIMIT = 32;
+
 /**
- * One filter-free `git log --raw` walk of `tip` under `scope` (Git-root relative; '' is the whole repository): per path of
- * `interest` (Git-root relative), the blobs it held, newest first, a blob it held again after another kept again (a
- * revert), at most `depth` + 1 each (the tip's own blob is usually the first). Null when Git could not answer.
+ * One filter-free `git log --raw` walk of `tip` (newest first in topological order) limited to the paths of `interest`
+ * under `scope` (both Git-root relative; '' is the whole repository): per path, the blobs it held, newest first, a blob it
+ * held again after another kept again (a revert), at most `depth` + 1 each (the tip's own blob is usually the first).
+ * The paths go to Git on stdin after `--`, each as a `:(literal)` pathspec, so Git prunes every commit that touches none
+ * of them (#8687). Git matches every walked entry against every pathspec, so past PATHSPEC_LIMIT paths the whole-scope walk
+ * is the cheaper one; a path with CR or LF cannot be an LF-delimited stdin record. Either walks the whole scope instead.
+ * Null when Git could not answer.
  */
 export async function readPathHistory(root: string, tip: string, scope: string, interest: ReadonlySet<string>, depth = EVIDENCE_DEPTH): Promise<Map<string, HistoryEntry[]> | null> {
   const history = new Map<string, HistoryEntry[]>();
-  if (!interest.size) return history;
+  const under = scope ? `${scope}/` : '';
+  const paths = [...interest].filter(path => path.startsWith(under) && path.length > under.length && !path.includes('\0'));
+  if (!paths.length) return history;
+  const wholeScope = paths.length > PATHSPEC_LIMIT || paths.some(path => /[\r\n]/.test(path));
+  const stdin = wholeScope ? undefined : ['--', ...paths.map(path => `:(literal)${path}`), ''].join('\n');
   const splitter = new NulRecordSplitter();
   let at = 0, seq = 0, raw: string | null = null;
-  const result = await hardenedGitStream(root, ['log', ...HISTORY_LOG_OPTIONS, '--end-of-options', tip, '--', ...(scope ? [`:(literal)${scope}`] : [])], {
-    timeoutMs: 600_000, onChunk: chunk => {
+  const result = await hardenedGitStream(root, ['log', ...HISTORY_LOG_OPTIONS, ...(stdin === undefined ? [] : ['--stdin']), '--end-of-options', tip, '--',
+    ...(wholeScope && scope ? [`:(literal)${scope}`] : [])], {
+    stdin, timeoutMs: 600_000, onChunk: chunk => {
       for (const record of splitter.push(chunk)) {
         if (raw !== null) {
           const path = record.toString('utf8');
@@ -450,9 +467,9 @@ export async function readDirectionEvidence(engine: BrainEngine, input: { source
     const segmentedSizes = new Map<string, Map<string, number> | null>();
     for (const subject of batch) if (subject.segmented) segmentedSizes.set(subject.id, await readBlobSizes(root, older(subject).list.map(entry => entry.oid)));
     const read = await engine.transaction(async tx => {
-      await tx.executeRaw('SET TRANSACTION READ ONLY');
+      await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const rows = await tx.executeRaw<{ id: string; revision: string | null; gap: boolean }>(`SELECT id::text, knowledge_revision::text AS revision, version_history_gap_at IS NOT NULL AS gap
-        FROM pages WHERE id = ANY(string_to_array($1::text, ',')::bigint[]) AND deleted_at IS NULL`, [batch.map(subject => subject.id).join(',')]);
+        FROM pages WHERE id = ANY(string_to_array($1::text, ',')::bigint[]) AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}`, [batch.map(subject => subject.id).join(',')]);
       const live = new Map(rows.map(row => [row.id, row.revision])), gaps = new Set(rows.filter(row => row.gap).map(row => row.id));
       const current = batch.filter(subject => live.has(subject.id) && live.get(subject.id) === subject.revision);
       const snapshots = await readExportPages(tx, current.map(subject => ({ id: subject.id, source_id: sourceId, slug: subject.slug })), withdrawals);

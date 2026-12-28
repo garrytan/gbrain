@@ -14,6 +14,7 @@
  * Everything is database state, so a repo-less brain gets it unchanged.
  */
 import type { BrainEngine } from '../engine.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import type { WriteAuthority } from '../persistence/model.ts';
@@ -61,14 +62,18 @@ const sqlOf = (db: Db): SqlQuery => typeof db === 'function' ? db : sqlQueryForE
  */
 export async function markedScopeSources(db: Db, ids: readonly string[], lock?: 'share' | 'update'): Promise<Set<string>> {
   if (!ids.length) return new Set();
-  const sql = sqlOf(db);
+  const rows = typeof db === 'function' ? await scopeSourceRows(db, ids, lock) : await db.readScopeSourceConfigs(ids, lock);
+  return new Set(rows.filter(r => isScopeSourceConfig(r.config)).map(r => String(r.id)));
+}
+
+/** The same read through a caller's SqlQuery (a transaction handle the grant writes hold). */
+async function scopeSourceRows(sql: SqlQuery, ids: readonly string[], lock?: 'share' | 'update'): Promise<Record<string, unknown>[]> {
   const list = JSON.stringify([...new Set(ids)]);
-  const rows = lock === 'update'
+  return lock === 'update'
     ? await sql`SELECT id, config FROM sources WHERE id IN (SELECT jsonb_array_elements_text(${list}::text::jsonb)) ORDER BY id FOR UPDATE`
     : lock === 'share'
       ? await sql`SELECT id, config FROM sources WHERE id IN (SELECT jsonb_array_elements_text(${list}::text::jsonb)) ORDER BY id FOR SHARE`
       : await sql`SELECT id, config FROM sources WHERE id IN (SELECT jsonb_array_elements_text(${list}::text::jsonb))`;
-  return new Set(rows.filter(r => isScopeSourceConfig(r.config)).map(r => String(r.id)));
 }
 
 export interface CredentialRef { kind: 'token' | 'client'; id: string }
@@ -188,7 +193,7 @@ export async function applyAttestSources(db: Db, self: CredentialRef, next: read
 
 /** A remote memory_recall that names no source reads no scope source: a scope is read only by naming it. */
 export async function withoutScopeSources(ctx: Pick<OperationContext, 'remote' | 'engine'>, sources: string[]): Promise<string[]> {
-  if (ctx.remote === false) return sources;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return sources;
   const marked = await markedScopeSources(ctx.engine, sources);
   return marked.size ? sources.filter(s => !marked.has(s)) : sources;
 }

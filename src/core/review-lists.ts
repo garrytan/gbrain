@@ -12,8 +12,9 @@
 
 import type { BrainEngine } from './engine.ts';
 import type { OperationContext } from './ops/contract.ts';
-import { privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from './search/private-visibility.ts';
-import { deletedPageProjectionHiddenSql } from './eligibility/sql.ts';
+import { appliesRemoteReadPolicy, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from './search/private-visibility.ts';
+import { deletedPageProjectionHiddenSql, quarantinedProjectionHiddenSql, rederiveHiddenSql, withdrawnFactHiddenSql } from './eligibility/sql.ts';
+import { resolveReadEligibility } from './eligibility/policy.ts';
 import { buildNearNameIndex, loadEntityNames, normalizeEntityName, queryNearNames, shardCountFor, type NearNameKind } from './entities/near-name.ts';
 import { quoteFacts } from './search/transcript-quote.ts';
 
@@ -26,27 +27,29 @@ export const REVIEW_LIST_MAX_LIMIT = 500;
 
 export async function listUnattributedFacts(engine: BrainEngine, ctx: OperationContext, sourceIds: string[], opts: { limit: number; offset: number }):
   Promise<{ count: number; rows: UnattributedRow[]; next_offset: number | null; complete: boolean }> {
-  const untrusted = ctx.remote !== false;
+  const untrusted = appliesRemoteReadPolicy(ctx.remote);
   const provenance = await resolveExcludePrivatePages(engine, ctx.remote) ? ` AND ${privateProvenanceFilterUnderPolicy('facts')}` : '';
   const rows = await engine.executeRaw<{ id: number | string; fact: string; kind: string | null; visibility: string; source_id: string; created_at: string; source: string | null }>(
     `SELECT id, fact, kind, visibility, source_id, created_at::text AS created_at, source FROM facts
       WHERE source_id = ANY($1::text[]) AND entity_slug IS NULL AND expired_at IS NULL
         AND (valid_until IS NULL OR valid_until > now())
         AND ($2::boolean = false OR visibility = 'world')${provenance}
-        AND ${deletedPageProjectionHiddenSql('facts', 'facts')}
+        AND ${deletedPageProjectionHiddenSql('facts', 'facts')} AND ${quarantinedProjectionHiddenSql('facts', 'facts')} AND ${rederiveHiddenSql('facts', 'facts')} AND ${withdrawnFactHiddenSql('facts')}
       ORDER BY id DESC LIMIT $3 OFFSET $4`,
     [sourceIds, worldOnlyFacts(ctx.remote), opts.limit + 1, opts.offset],
   );
   // A remote caller reads text below the owner's tier quoted as source material (GST-687), actions included.
-  const read = await quoteFacts(engine, rows.slice(0, opts.limit).map(r => ({ ...r, id: Number(r.id) })), untrusted);
-  const page = read.map((r): UnattributedRow => {
+  const stored = rows.slice(0, opts.limit);
+  const read = await quoteFacts(engine, stored.map(r => ({ ...r, id: Number(r.id) })), untrusted);
+  const page = read.map((r, i): UnattributedRow => {
     const id = String(r.id);
+    const cliFact = untrusted ? r.fact : stored[i]!.fact;
     return {
       fact_id: id, fact: r.fact, kind: r.kind ?? 'fact', visibility: r.visibility, source_id: r.source_id, created_at: r.created_at,
       ...(r.quoted ? { quoted: r.quoted } : {}),
       actions: [{
         kind: 'relink', run_by: 'caller',
-        argv: ['gbrain', 'remember', r.fact, '--entity', '<entity-slug>', '--replaces', id, '--source', r.source_id],
+        argv: ['gbrain', 'remember', cliFact, '--entity', '<entity-slug>', '--replaces', id, '--source', r.source_id, '--visibility', r.visibility],
         mcp: { tool: 'remember', arguments: { fact: r.fact, entity: '<entity-slug>', replaces: id, visibility: r.visibility } },
         inputs: [{ name: 'entity-slug', how: 'The slug of the person, company or project page the claim is about (search or whois finds it).' }],
         why: 'Saves the same claim on the entity it is about and replaces this unattributed copy. Do not forget it first: a forget without an entity blocks the claim for every entity.',
@@ -83,7 +86,9 @@ export async function listPossibleDuplicates(engine: BrainEngine, ctx: Operation
   opts: { limit: number; cursor?: unknown; sinceDays: number; excludePrivate: boolean }):
   Promise<{ count: number; rows: DuplicateRow[]; next_cursor: string | null; complete: boolean; shards: number; reason?: string }> {
   return serialized(async () => {
-    const loaded = await loadEntityNames(engine, sourceId, { excludePrivate: opts.excludePrivate });
+    // extraction_pending takes no min_trust param, so the floor is the connection's plus the trust.read_policy filter floor.
+    const { floor } = await resolveReadEligibility(ctx);
+    const loaded = await loadEntityNames(engine, sourceId, { excludePrivate: opts.excludePrivate, minTrust: floor });
     const shards = shardCountFor(loaded.names);
     const cursor = parseCursor(opts.cursor);
     const shard = Math.min(cursor.shard, shards - 1);
@@ -94,7 +99,7 @@ export async function listPossibleDuplicates(engine: BrainEngine, ctx: Operation
       .sort((a, b) => Date.parse(b[1]) - Date.parse(a[1]) || a[0].localeCompare(b[0]));
     const index = buildNearNameIndex(loaded.names, shard, shards);
     const window = recent.slice(cursor.offset, cursor.offset + opts.limit);
-    const local = ctx.remote === false;
+    const local = !appliesRemoteReadPolicy(ctx.remote);
     const rows: DuplicateRow[] = [];
     for (const [slug, createdAt] of window) {
       const own = loaded.names.filter(n => n.slug === slug);

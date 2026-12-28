@@ -48,8 +48,6 @@ export interface RetrievalPins {
    * receipt's hash is unchanged.
    */
   search_pins?: Record<string, string>;
-  /** `--engine rust`: present only when not the default engine, so a PGLite run never resumes from a Rust run's rows and every PGLite receipt's hash is unchanged. */
-  engine?: 'rust';
   /** `--eval-pool-depth N` (recall experiment): present only when set, so every other receipt's hash is unchanged. */
   eval_pool_depth?: number;
   /** System One arm (`--decide`): slots, provider, calibrations, thresholds, force_on, split. Present only when a slot is on or shadow. */
@@ -193,7 +191,6 @@ export function buildRunConfig(input: RunConfigInput): Record<string, unknown> {
     topK: p.top_k,
     trajectory: p.trajectory,
     ...(p.search_pins && Object.keys(p.search_pins).length > 0 ? { search_pins: p.search_pins } : {}),
-    ...(p.engine ? { engine: p.engine } : {}),
     ...(p.eval_pool_depth ? { eval_pool_depth: p.eval_pool_depth } : {}),
     ...(p.decide ? { decide: p.decide } : {}),
     ...(p.contextual_synopsis ? { contextual_synopsis: p.contextual_synopsis } : {}),
@@ -230,6 +227,28 @@ export function dedupeQuestions<Q extends { question_id: string }>(questions: re
     out.push(q);
   }
   return out;
+}
+
+export interface ReaderPromptOverride {
+  system: string;
+  promptVersion: string;
+}
+
+/** Apply an optional reader prompt override while recomputing its promptSha pin. */
+export function applyReaderPromptOverride<T extends { system: string; promptVersion: string; promptSha: string }>(
+  base: T,
+  override?: ReaderPromptOverride,
+): T {
+  if (!override) return base;
+  if (!override.system.trim() || !override.promptVersion.trim()) {
+    throw new Error('readerPromptOverride requires non-empty system and promptVersion');
+  }
+  return {
+    ...base,
+    system: override.system,
+    promptVersion: override.promptVersion,
+    promptSha: sha256Hex(override.system),
+  };
 }
 
 /** The `question_date` field is optional on disk; the reader emits `Current Date:` only when present. */

@@ -21,6 +21,7 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { readForecastJournal, scorecardGroups } from '../src/core/forecast-journal.ts';
 import { scanStatedHorizons } from '../src/core/takes-horizon.ts';
 import { disableBeliefLedger } from '../src/core/belief/coverage.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { beliefBrain, beliefEngineCase, beliefPage, type BeliefBrain } from './helpers/belief-ledger.ts';
 
@@ -148,6 +149,77 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await expect(op.handler(ctx(b, true), { min_n: 5 })).rejects.toMatchObject({ code: 'scorecard_group_by_local_only' });
       await expect(op.handler(ctx(b, false), { group_by: 'domain' })).rejects.toMatchObject({ code: 'invalid_params' });
       expect(JSON.stringify(await op.handler(ctx(b, true), {}))).not.toContain('groups');
+    }, { databaseUrl: engineCase.databaseUrl, enable: false }), 180_000);
+
+    test('the card and curve score the journal’s live nonfacts, with bets and resolution states counted separately', () => beliefBrain(async b => {
+      const { engine, sourceId } = b;
+      const page = async (slug: string, source = sourceId) =>
+        (await engine.putPage(slug, { title: slug, type: 'note', compiled_truth: 'Fixture.' }, { sourceId: source })).id;
+      const live = await page('notes/live'), deleted = await page('notes/deleted'), archived = await page('notes/live', 'default');
+      const bet = { page_id: live, row_num: 1, claim: 'Ships by the end of 2025', kind: 'bet', holder: 'world', weight: 0.8, since_date: '2024-01' };
+      await engine.addTakesBatch([
+        bet,
+        { ...bet, row_num: 2, kind: 'take', claim: 'Good release', weight: 0.7 },
+        { ...bet, row_num: 3, kind: 'hunch', claim: 'May sell out', weight: 0.4 },
+        { ...bet, row_num: 4, claim: 'Partial' },
+        { ...bet, row_num: 5, claim: 'Cannot verify' },
+        { ...bet, row_num: 6, claim: 'Pending by the end of 2026' },
+        { ...bet, row_num: 7, active: false },
+        { ...bet, row_num: 8, kind: 'fact', claim: 'Recorded observation' },
+        { ...bet, page_id: deleted },
+        { ...bet, page_id: archived },
+      ]);
+      for (const [id, row, quality] of [
+        [live, 1, 'correct'], [live, 2, 'incorrect'], [live, 3, 'correct'], [live, 4, 'partial'], [live, 5, 'unresolvable'],
+        [live, 7, 'incorrect'], [live, 8, 'incorrect'], [deleted, 1, 'incorrect'], [archived, 1, 'incorrect'],
+      ] as const) await engine.resolveTake(id, row, { quality, resolvedBy: 'owner' });
+      await engine.executeRaw(`UPDATE takes SET resolved_at = '2025-01-01T00:00:00Z' WHERE resolved_at IS NOT NULL`);
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE id = $1`, [deleted]);
+      await engine.executeRaw(`UPDATE sources SET archived = true WHERE id = 'default'`);
+      await scanStatedHorizons(engine, { apply: true, sourceId });
+      const journal = await readForecastJournal(engine, { asOf: AS_OF });
+      const groups = await scorecardGroups(engine, { groupBy: 'source', asOf: AS_OF });
+      const card = await engine.getScorecard({}, undefined);
+      const curve = await engine.getCalibrationCurve({}, undefined);
+      expect({ predictions: journal.totals.predictions, groups: groups.length, bets: card.total_bets, resolved: card.resolved,
+        calibrated: curve.reduce((sum, bucket) => sum + bucket.n, 0) }).toEqual({ predictions: 6, groups: 1, bets: 4, resolved: 4, calibrated: 3 });
+      expect(journal.totals).toMatchObject({ resolved: 5, unresolved: 1, open: 1 });
+      expect(groups[0]).toMatchObject({ key: sourceId, n: 3, correct: 2, incorrect: 1, partial: 1, unresolvable: 1, open: 1 });
+      expect(card).toMatchObject({ correct: 2, incorrect: 1, partial: 1, unresolvable_count: 1 });
+      expect(card.brier).toBeCloseTo((0.04 + 0.49 + 0.36) / 3, 6);
+      expect(groups[0]!.brier).toBeCloseTo(card.brier!, 6);
+      const later = new Date('2027-01-01T00:00:00Z');
+      expect((await readForecastJournal(engine, { asOf: later })).totals).toMatchObject({ open: 0, overdue: 1 });
+      expect((await scorecardGroups(engine, { groupBy: 'holder', asOf: later }))[0]).toMatchObject({ open: 0, overdue: 1 });
+      await engine.executeRaw(`UPDATE sources SET archived = false WHERE id = 'default'`);
+      await engine.executeRaw(`UPDATE pages SET deleted_at = NULL WHERE id = $1`, [deleted]);
+      expect((await engine.getScorecard({}, undefined)).total_bets).toBe(6);
+      expect((await readForecastJournal(engine)).totals.predictions).toBe(8);
+    }, { databaseUrl: engineCase.databaseUrl, enable: false }), 180_000);
+
+    test('local groups intersect the requested holder with the same source and holder grants as the header', () => beliefBrain(async b => {
+      const sources = [b.sourceId, 'default'];
+      for (const sourceId of sources) {
+        const page = await b.engine.putPage('notes/shared', { title: 'Example', type: 'note', compiled_truth: 'Fixture.' }, { sourceId });
+        await b.engine.addTakesBatch(['world', 'brain'].map((holder, i) => ({
+          page_id: page.id, row_num: i + 1, claim: 'Ships', holder, kind: 'bet', weight: 0.7,
+        })));
+      }
+      const op = operationsByName.takes_scorecard!;
+      const grouped = (holders: string[], holder?: string) => op.handler({ ...b.ctx, takesHoldersAllowList: holders },
+        { group_by: 'holder', holder });
+      expect(await grouped(['world'])).toMatchObject({ total_bets: 1, journal: { predictions: 1 }, groups: [{ key: 'world' }] });
+      for (const response of [await grouped([]), await grouped(['world'], 'brain')]) {
+        expect(response).toMatchObject({ total_bets: 0, journal: { predictions: 0 }, groups: [] });
+      }
+      const remote = ctx(b, true);
+      expect(await op.handler({ ...remote, auth: { ...remote.auth!, allowedSources: sources }, takesHoldersAllowList: ['world'] }, {}))
+        .toMatchObject({ total_bets: 2 });
+      await expect(op.handler(remote, { group_by: 'source' })).rejects.toMatchObject({ code: 'scorecard_group_by_local_only' });
+      await b.engine.executeRaw(`UPDATE pages SET frontmatter = '{"visibility":"private"}'::jsonb WHERE source_id = $1`, [b.sourceId]);
+      const restricted = await withCallerAccess({ identity: ['member:alice-example'], applyRemoteReadPolicy: true, hidePrivate: true },
+        () => grouped(['world']));
+      expect(restricted).toMatchObject({ total_bets: 0, journal: { predictions: 0 }, groups: [] });
     }, { databaseUrl: engineCase.databaseUrl, enable: false }), 180_000);
   });
 }

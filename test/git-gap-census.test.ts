@@ -47,7 +47,11 @@ for (const backend of testBackends()) describe(`git-gap census (git-canonical G1
     await engine.connect(backend === 'postgres' ? { database_url: requirePostgresTestDatabase() } : {});
     await engine.initSchema();
   }, 60000);
-  afterAll(async () => { await engine.disconnect(); for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
+  afterAll(async () => {
+    await engine.executeRaw("UPDATE sources SET local_path=NULL, config='{}'::jsonb WHERE id='default'");
+    await engine.disconnect();
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
   beforeEach(async () => {
     await engine.executeRaw('DELETE FROM pages');
     await engine.executeRaw("DELETE FROM facts WHERE source_id='default'");

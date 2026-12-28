@@ -13,8 +13,8 @@
 import type { BrainEngine } from '../../core/engine.ts';
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { shellQuote } from '../../core/agent-output.ts';
-import { agentBlock } from '../../core/agent-markers.ts';
-import { isInteractive } from '../../core/interaction.ts';
+import { directiveBlock } from '../../core/agent-markers.ts';
+import { isHumanStdout, isInteractive } from '../../core/interaction.ts';
 import { readStdinPayload } from '../../core/stdin-read.ts';
 import { ConnectorClient, probeFailure } from '../../core/connectors/client.ts';
 import { deleteCredential, saveCredential } from '../../core/connectors/credentials.ts';
@@ -67,19 +67,21 @@ async function readStdin(firstByteMs?: number): Promise<string | null> {
  * that takes the cookie on stdin once the user has it. The cookie is a
  * credential: the user copies it; the agent never guesses or reuses one.
  */
-export function headlessCredentialBlock(provider: string, prov: Pick<ChatHistoryProvider, 'sessionInstructions'>): string {
+export function headlessCredentialBlock(provider: string, prov: Pick<ChatHistoryProvider, 'sessionInstructions'>, opts: { human?: boolean } = {}): string {
   const argv = ['gbrain', 'connectors', 'auth', provider, '--cookie', '-'];
-  return agentBlock({
-    ask: `Ask the user to copy their ${provider} session cookie from a logged-in browser (steps below), then pass it on stdin.`,
+  return directiveBlock({
+    ask: opts.human
+      ? `Copy your ${provider} session cookie from a logged-in browser, then pass it on stdin.`
+      : `Ask the user to copy their ${provider} session cookie from a logged-in browser (steps below), then pass it on stdin.`,
     why: `Syncing ${provider} history needs the user's own browser session; there is no headless sign-in, and only the user can copy it.`,
     risk: `The cookie grants access to the user's ${provider} account; gbrain stores it only on this machine (0600) and sends it only to ${provider}.`,
     consent: 'credentials',
     actor: 'user',
     next: 'tell_user_to_run',
-    if_yes: `printf '%s' "<cookie>" | ${shellQuote(argv)}`,
+    if_yes: opts.human ? shellQuote(argv) : `printf '%s' "<cookie>" | ${shellQuote(argv)}`,
     if_no: 'Nothing was saved. The official export works without a cookie: gbrain transcripts ingest <export-file>.',
     verify: `gbrain connectors status ${provider}`,
-  }, { showUser: prov.sessionInstructions() });
+  }, { showUser: prov.sessionInstructions(), human: opts.human });
 }
 
 function makeProbeClient(provider: ChatHistoryProvider, cred: ConnectorCredential): ConnectorClient {
@@ -184,7 +186,7 @@ export async function runConnectorAuth(_engine: BrainEngine, args: string[]): Pr
     // Headless (an agent or a pipeline): there is no one to paste a cookie.
     // Only the user can copy it from their browser, so relay the checklist
     // and stop; nothing was saved.
-    process.stdout.write(headlessCredentialBlock(provider, prov));
+    process.stdout.write(headlessCredentialBlock(provider, prov, { human: isHumanStdout() }));
     setCliExitVerdict(1);
     return;
   }

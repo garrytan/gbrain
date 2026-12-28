@@ -87,6 +87,7 @@ export async function runBreakLock(
   opts: { force: boolean; json: boolean; maxAgeSeconds?: number },
 ): Promise<number> {
   const { inspectLock, deleteLockRow, deleteLockRowIfStale, classifyHolderLiveness } = await import('./db-lock.ts');
+  const { isAbandonedPgliteLock, consumeAbandonedPgliteLock } = await import('./pglite-lifecycle.ts');
   const { hostname } = await import('os');
   const localHost = hostname();
   let snap;
@@ -195,6 +196,24 @@ export async function runBreakLock(
     return 0;
   }
 
+  // Persistent PGLite holds the exclusive kernel lock; a lock row present before
+  // opening this datastore belongs to an exited prior process (e.g. SIGKILL).
+  if (isAbandonedPgliteLock(engine, lockKey, snap.acquisition_token)) {
+    const { deleted } = await deleteLockRow(engine, lockKey, snap.holder_pid, snap.acquisition_token);
+    if (deleted) consumeAbandonedPgliteLock(engine, lockKey);
+    if (opts.json) {
+      emitJson(JSON.stringify({
+        status: deleted ? 'broken' : 'race_already_cleared',
+        reason: 'pglite_abandoned_pre_open', lock: lockKey, source_id: sourceId, snapshot: snap,
+      }));
+    } else if (deleted) {
+      console.log(`Broke lock ${lockKey} (was held by pid ${snap.holder_pid} on ${snap.holder_host}, age ${formatAgeHuman(snap.age_ms)}; reason: pglite_abandoned_pre_open).`);
+    } else {
+      console.log(`Lock ${lockKey} was already cleared by another process between our check and DELETE (race-safe).`);
+    }
+    return 0;
+  }
+
   // Safe path: must be local host AND (TTL-expired OR (PID-dead AND age >= 60s)).
   if (snap.holder_host !== localHost) {
     if (opts.json) {
@@ -296,8 +315,9 @@ export function buildPartialResult(opts: {
   modified: number;
   deleted: number;
   renamed: number;
-  reason: 'timeout' | 'pull_timeout' | 'pull_failed' | 'stall_timeout' | 'checkpoint_unavailable';
+  reason: 'timeout' | 'pull_timeout' | 'pull_failed' | 'behind_other_host' | 'stall_timeout' | 'checkpoint_unavailable' | 'unreadable_paths' | 'rename_unclear';
   bankedFiles?: number;
+  pullFailed?: boolean;
 }): SyncResult {
   return {
     status: 'partial',
@@ -313,5 +333,6 @@ export function buildPartialResult(opts: {
     filesImported: opts.filesImported,
     reason: opts.reason,
     bankedFiles: opts.bankedFiles,
+    ...(opts.pullFailed ? { pullFailed: true } : {}),
   };
 }

@@ -39,21 +39,57 @@ const V4_SCOPE_READ_OPS: ReadonlySet<string> = new Set(['entity', 'find_experts'
 /** The arguments v1 publishes per tool, frozen: later arguments appear from v2 on. */
 const V1_PARAMS: Record<string, readonly string[]> = { memory_recall: ['query', 'max_chars', 'acting_user'], memory_write: ['facts', 'idempotency_key', 'acting_user'] };
 /** The arguments v2 publishes per tool, frozen: #8694's query_keep appears from v3 on. */
+/** Params an op gained after v5 was published; v1 to v5 render without them (lane 3 P1: context_pack's profile; GST-4959: include_meta). */
+export const PARAMS_AFTER_V5: Record<string, readonly string[]> = {
+  context_pack: ['profile', 'include_rules', 'at_risk', 'project'],
+  entity: ['include_meta'],
+  query: ['include_meta', 'libraries', 'include_libraries', 'library_pins', 'cursor'],
+  recall: ['include_meta', 'libraries', 'include_libraries', 'library_pins', 'cursor'],
+  search: ['include_meta', 'libraries', 'include_libraries', 'library_pins', 'cursor'],
+};
 const V2_PARAMS: Record<string, readonly string[]> = { memory_recall: [...V1_PARAMS.memory_recall!, 'source_id', 'source_ids'], memory_write: [...V1_PARAMS.memory_write!, 'source_id'] };
 /** The deferred operations v1 published, frozen: GST-1158 F9 deferred more from v2 on. */
 const V1_DEFERRED_OPS: readonly string[] = ['capture', 'extract_facts', 'list_write_conflicts', 'takes_add', 'takes_resolve', 'takes_supersede', 'takes_update'];
 /**
- * Operations deferred after v5 was published (GBRA-504 promote_guest_note). A published version never changes, so v1 to
+ * Operations deferred after v5 was published (GBRA-504 promote_guest_note, nightly learning keep and undo, GST-3825 household_add and household_mark, GST-3824 log_action and policy_reserve, GST-3827 correct and save_scoped_correction). A published version never changes, so v1 to
  * v5 leave them out and every later version lists them; an attested call is refused them either way.
  */
-const DEFERRED_AFTER_V5: ReadonlySet<string> = new Set(['promote_guest_note']);
-/** Tool text v3 to v5 published before it changed, frozen: GST-3256 added phone numbers to whois; GST-3338 said query's autocut is off by default. */
+const DEFERRED_AFTER_V5: ReadonlySet<string> = new Set(['promote_guest_note', 'learned_keep', 'learned_undo', 'household_add', 'household_mark', 'log_action', 'policy_reserve', 'correct', 'save_scoped_correction']);
+/** Tool text v3 to v5 published before it changed, frozen: GST-3256 added phone numbers to whois; GST-3338 said query's autocut is off by default; GST-3786 said get_page grep's a|b matches either side; GST-4959 tightened tool/param copy for schema budget; GST-4960 trimmed context_pack text and widened entities to array or CSV. */
+const V5_SOURCE_IDS_DESC = 'Narrow to these sources (omit or [] for all you can read).';
 export const V5_TOOL_TEXT: Record<string, { description?: string; params: Record<string, string> }> = {
   whois: {
     description: 'Exact identity lookup: entity pages whose email, title or declared alias equals an email address or name, ignoring case, accents and quotes. Never fuzzy: empty matches means no exact match; ambiguous means several.',
     params: { query: "Email address or name, e.g. 'alice@acme-example.com'." },
   },
-  query: { params: { autocut: 'Default on (never empty); false: full top-K for breadth.' } },
+  entity: {
+    description: 'Person/company/account card, zero LLM. Previews are not evidence: fetch the page before stating status or dates. Miss: found:false with near matches (create_safety). Facts: recall.',
+    params: { names: 'Or up to 50 names/codes at once: compact rows.' },
+  },
+  find_experts: {
+    description: "Answers 'who in my brain knows about <topic>'. Returns ranked person/company pages by expertise depth (sub-linear match score), relationship recency (exp decay with 6-month half-life), and salience. Use this for questions like 'who should I talk to about X', 'who knows about Y', 'find me someone who's worked on Z', or any expertise-routing intent. Filters at SQL to person + company pages — does NOT return notes or articles. Pair with --explain (CLI) to surface the per-result factor breakdown.",
+    params: { source_ids: V5_SOURCE_IDS_DESC },
+  },
+  get_timeline: { params: { source_ids: V5_SOURCE_IDS_DESC } },
+  query: {
+    params: {
+      autocut: 'Default on (never empty); false: full top-K for breadth.',
+      query: 'Question or topic (required unless image).',
+      types: "Page types, e.g. ['person'].",
+      return_unit: 'Default auto: whole conversations.',
+      source_ids: V5_SOURCE_IDS_DESC,
+    },
+  },
+  volunteer_context: { params: { source_ids: V5_SOURCE_IDS_DESC } },
+  get_page: { params: { grep: 'Only the paragraphs containing this text (case-insensitive substring, not a regex), with line numbers and total_matches.', section: 'Only the section under this heading (case-insensitive, first match), with its heading_path.', context: 'Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5).' } },
+  context_pack: {
+    description: 'Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Call at session start and after compaction.',
+    params: { budget_tokens: 'Token budget; cards pack first.' },
+  },
+};
+/** Param JSON Schemas v3 to v5 published before their type widened (GST-4960: context_pack.entities gained string[]). */
+export const V5_PARAM_SCHEMAS: Record<string, Record<string, Record<string, unknown>>> = {
+  context_pack: { entities: { type: 'string', description: 'Comma-separated names or slugs (max 8).' } },
 };
 /** Catalogue summaries v1 published before they changed, frozen. */
 const V1_SUMMARIES: Record<string, string> = {
@@ -178,11 +214,14 @@ function toolEntry(name: string, version: QmContractVersion) {
   const op = operations.find(o => o.name === name);
   if (!op) throw new Error(name + ' is not in the operation registry');
   const frozen = version === 1 ? V1_PARAMS[name] : version === 2 ? V2_PARAMS[name] : undefined;
-  const params = Object.entries(op.params).filter(([k]) => !frozen || frozen.includes(k));
+  const later = version <= 5 ? PARAMS_AFTER_V5[name] ?? [] : [];
+  const params = Object.entries(op.params).filter(([k]) => (!frozen || frozen.includes(k)) && !later.includes(k));
   const text = version <= 5 ? V5_TOOL_TEXT[name] : undefined;
+  const schemas = version <= 5 ? V5_PARAM_SCHEMAS[name] : undefined;
   return {
     name, description: text?.description ?? op.description, scope: op.scope ?? 'read', mutating: op.mutating === true,
     input_schema: { type: 'object', properties: Object.fromEntries(params.map(([k, v]) => {
+      if (schemas?.[k]) return [k, schemas[k]];
       const schema = paramDefToSchema(v);
       return [k, text?.params[k] ? { ...schema, description: text.params[k] } : schema];
     })),

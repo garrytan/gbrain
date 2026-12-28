@@ -9,10 +9,12 @@
  * its principal. A local stdio server reads its binding from its own
  * `gbrain serve --stdio-member <id>` (the harness's MCP entry, so one
  * registration on one machine), else from config `mcp.stdio_member` set by
- * hand. A remote read or write on a brain with no member-access restriction
- * and no owner never looks a binding up. An empty identity means the
- * credential is unbound or its member is unknown, disabled or removed; it
- * reads no restricted page. A lookup that fails never reads as unbound, which
+ * hand. A stdio server whose named member is unknown, disabled or removed is
+ * refused on every call but whoami (requireStdioMember), as the HTTP verifiers
+ * refuse such a credential. A credential's binding is not looked up on a brain
+ * with no member-access restriction and no owner. An empty identity means the
+ * credential is unbound or its member is not enabled; it reads no restricted
+ * page. A lookup that fails never reads as unbound, which
  * would open every unlabelled page to a labelled-only member. A statement the
  * database rejected (a SQLSTATE) throws access_identity_unavailable, which is
  * retryable, unless the persistence consumer's transientDatabaseFailure or
@@ -42,6 +44,7 @@ import { stdioBindRoute } from './stdio-bind-route.ts';
 import { labelledOnlyFor } from './labelled-only.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { transientDatabaseFailure, transientInterruption } from '../persistence/transient-retry.ts';
+import { readAudiencePrincipals as readAudiencePrincipalsOver, readLiveMember as readLiveMemberOver, readMayActFor as readMayActForOver, type LiveMemberRow, type MemberBindingVia, type MayActForVia } from '../engine-sql/access-control.ts';
 
 /** Config key binding a local stdio MCP server to one member. */
 export const STDIO_MEMBER_KEY = 'mcp.stdio_member';
@@ -88,20 +91,27 @@ export function identityLookupUnavailable(error: unknown): OperationError | null
   return null;
 }
 
-async function liveIdentity(engine: Pick<BrainEngine, 'executeRaw'>, memberSql: string, param: string): Promise<string[]> {
-  let row: { id: string; groups: string[] } | undefined;
+/** An engine that reads a live member: a typed engine, or a narrow executeRaw caller (the same SQL over it). */
+export type LiveMemberEngine = Pick<BrainEngine, 'readLiveMember'> | Pick<BrainEngine, 'executeRaw'>;
+
+/** One read of the member tables: null on a schema older than them; any other failure throws as the header says. */
+async function memberRead<T>(read: () => Promise<T | null>): Promise<T | null> {
   try {
-    [row] = await engine.executeRaw<{ id: string; groups: string[] }>(MEMBER_SQL(memberSql), [param]);
+    return await read();
   } catch (error) {
-    if (isMissingSchemaObject(error, 'table', MEMBER_TABLES) || isMissingSchemaObject(error, 'column', MEMBER_COLUMN)) return [];
+    if (isMissingSchemaObject(error, 'table', MEMBER_TABLES) || isMissingSchemaObject(error, 'column', MEMBER_COLUMN)) return null;
     if (error && typeof error === 'object' && (transientDatabaseFailure(error) || transientInterruption(error))) {
       if (Object.isExtensible(error)) Object.defineProperty(error, TRANSIENT_LOOKUP_FAILURE, { value: true });
       throw error;
     }
     const code = (error as { code?: unknown } | null)?.code;
-    if (typeof code !== 'string' || !SQLSTATE_RE.test(code)) throw error;
+    if (typeof code !== 'string' || !SQLSTATE_RE.test(code) || code === '25P02') throw error; // an earlier statement of the transaction failed; pipelined() reports that one
     throw identityUnavailable();
   }
+}
+
+async function liveIdentity(engine: LiveMemberEngine, via: MemberBindingVia, key: string): Promise<string[]> {
+  const row = await memberRead<LiveMemberRow>(() => 'readLiveMember' in engine ? engine.readLiveMember(via, key) : readLiveMemberOver(engine, via, key));
   if (!row || normalizePrincipal(`member:${row.id}`) !== `member:${row.id}`) return [];
   const groups = (row.groups ?? []).filter(g => normalizePrincipal(`group:${g}`) === `group:${g}`);
   return identityFor(row.id, groups);
@@ -114,37 +124,99 @@ async function liveIdentity(engine: Pick<BrainEngine, 'executeRaw'>, memberSql: 
  * that fails throws (liveIdentity: a transient database failure unchanged, else access_identity_unavailable). A write's publication passes only its stored
  * principal, so a member disabled or a binding removed after submission takes effect.
  */
-export async function memberIdentityFor(engine: Pick<BrainEngine, 'executeRaw'>, auth: Pick<AuthInfo, 'member'> & { principal?: { kind: string; id: string }; stdioMember?: string } | undefined): Promise<string[]> {
+export async function memberIdentityFor(engine: LiveMemberEngine, auth: Pick<AuthInfo, 'member'> & { principal?: { kind: string; id: string }; stdioMember?: string } | undefined): Promise<string[]> {
   if (auth?.member !== undefined) return auth.member ? identityFor(auth.member.id, auth.member.groups) : [];
   const principal = auth?.principal;
-  if (principal?.kind === 'local_stdio') return auth?.stdioMember !== undefined ? liveIdentity(engine, '$1', auth.stdioMember)
-    : liveIdentity(engine, `SELECT ${edgeTrimSql('value')} FROM config WHERE key = $1`, STDIO_MEMBER_KEY);
+  if (principal?.kind === 'local_stdio') return auth?.stdioMember !== undefined ? liveIdentity(engine, 'member', auth.stdioMember)
+    : liveIdentity(engine, 'stdio_config', STDIO_MEMBER_KEY);
   if (!principal || (principal.kind !== 'legacy_token' && principal.kind !== 'oauth_client')) return [];
-  return liveIdentity(engine, principal.kind === 'legacy_token'
-    ? 'SELECT member_id FROM access_tokens WHERE id::text = $1 AND revoked_at IS NULL'
-    : 'SELECT member_id FROM oauth_clients WHERE client_id = $1 AND deleted_at IS NULL', principal.id);
+  return liveIdentity(engine, principal.kind === 'legacy_token' ? 'legacy_token' : 'oauth_client', principal.id);
 }
 
-/** The member a local stdio server is bound to (config mcp.stdio_member), or null when unset or ill-formed. */
-export async function stdioMemberId(engine: BrainEngine): Promise<string | null> {
+/**
+ * The member a local stdio server is bound to (config mcp.stdio_member), or null when unset or ill-formed. A failed
+ * read is null too. With `strict` both a failed read and an ill-formed value throw, for a caller that must not read
+ * either as unbound.
+ */
+export async function stdioMemberId(engine: BrainEngine, opts: { strict?: boolean } = {}): Promise<string | null> {
   try {
     const raw = (await engine.getConfig(STDIO_MEMBER_KEY))?.trim();
+    if (raw && !ACCESS_ID_RE.test(raw) && opts.strict) throw stdioMemberRefused(raw, 'malformed', false);
     return raw && ACCESS_ID_RE.test(raw) ? raw : null;
-  } catch {
+  } catch (e) {
+    if (opts.strict) throw e;
     return null;
   }
 }
 
+/** Marks the error of a failed config mcp.stdio_member read, so the dispatch boundary answers it with the database's own envelope. */
+const STDIO_BINDING_UNREAD = Symbol('gbrain.stdioBindingUnread');
+
+export function stdioBindingUnread(error: unknown): boolean {
+  return !!error && typeof error === 'object' && (error as { [STDIO_BINDING_UNREAD]?: true })[STDIO_BINDING_UNREAD] === true;
+}
+
+type MemberStatusEngine = Pick<BrainEngine, 'readLiveMember' | 'readAccessMembers' | 'getConfig'>;
+type UnusableMember = 'disabled' | 'removed' | 'missing' | 'malformed';
+
+function stdioMemberRefused(member: string, reason: UnusableMember, registered: boolean): OperationError {
+  const named = registered ? `This stdio server was started with --stdio-member ${JSON.stringify(member)}` : `Config ${STDIO_MEMBER_KEY} ties this stdio server to member ${JSON.stringify(member)}`;
+  const problem = {
+    disabled: 'and that member is disabled on this brain',
+    removed: 'and that member was removed from this brain',
+    missing: 'but this brain has no member with that id, so it may be misspelled',
+    malformed: 'which is not a valid member id (lowercase letters, digits, ".", "_" or "-")',
+  }[reason];
+  const rename = registered
+    ? 'start it with the right id (gbrain setup claude-code|codex --stdio-member <id>, or edit --stdio-member in the harness\'s MCP entry) and restart the harness'
+    : `set the right id with gbrain config set ${STDIO_MEMBER_KEY} <id>, or clear it with gbrain config unset ${STDIO_MEMBER_KEY}`;
+  return hostOnlyError({ remote: true, transport: 'stdio' }, 'access_member_disabled', `${named}, ${problem}. Nothing was read or written.`,
+    reason === 'disabled' ? ['gbrain', 'access', 'member', 'enable', member] : ['gbrain', 'access', 'member', 'list', '--all'],
+    reason === 'disabled' ? `Enables member ${member}, so this server reads and writes as that member again.` : 'Read-only: lists every member id on this brain with its status, so the right one can be named.',
+    { reason, suggestion: `The brain owner fixes this on the brain host: ${reason === 'disabled' ? `enable the member with gbrain access member enable ${member}, or, if another member was meant, ` : 'check the ids with gbrain access member list --all, then '}${rename}. whoami still answers and shows this binding.` });
+}
+
+/**
+ * The identity of the member a local stdio server names (--stdio-member, else config mcp.stdio_member), or null when
+ * it names none. A named member that is not enabled is refused (access_member_disabled), and a config value that could not be read throws (stdioBindingUnread). Every remote call
+ * (remoteCallerAccess) and every stored write of a stdio server (persistence/authority.ts, whose locked writer read brings the config value as `configured`) checks it live.
+ */
+export async function requireStdioMember(engine: MemberStatusEngine, registered?: string, configured?: string | null): Promise<string[] | null> {
+  let member = registered;
+  if (member === undefined) {
+    try {
+      member = (configured === undefined ? await engine.getConfig(STDIO_MEMBER_KEY) : configured)?.trim() || undefined;
+    } catch (error) {
+      if (error && typeof error === 'object' && Object.isExtensible(error)) Object.defineProperty(error, STDIO_BINDING_UNREAD, { value: true });
+      throw error;
+    }
+    if (member === undefined) return null;
+  }
+  if (!ACCESS_ID_RE.test(member)) throw stdioMemberRefused(member, 'malformed', registered !== undefined);
+  const id = member;
+  const identity = await liveIdentity(engine, 'member', id);
+  if (identity.length) return identity;
+  const row = (await memberRead(() => engine.readAccessMembers({ id })))?.[0];
+  if (row && !row.tombstoned_at && !row.disabled_at) throw identityUnavailable();
+  throw stdioMemberRefused(id, !row ? 'missing' : row.tombstoned_at ? 'removed' : 'disabled', registered !== undefined);
+}
+
 /**
  * The identity of a local stdio server: the live member its serve was started with (--stdio-member), else the live
- * member config mcp.stdio_member names, else empty. A named member that is disabled or unknown reads as nobody and
- * never falls back to the config key; a lookup that fails throws (liveIdentity). With no member named it runs no
- * query.
+ * member config mcp.stdio_member names, else empty. A named member that is disabled or unknown has no identity and
+ * never falls back to the config key (requireStdioMember refuses its calls); a lookup that fails throws
+ * (liveIdentity). With no member named it runs no query.
  */
 export async function stdioMemberIdentity(engine: BrainEngine, registered?: string): Promise<string[]> {
   const member = registered ?? await stdioMemberId(engine);
-  return member ? liveIdentity(engine, '$1', member) : [];
+  return member ? liveIdentity(engine, 'member', member) : [];
 }
+
+/**
+ * An engine the folder access read goes through: its typed readFolderAccess, which every engine serves and every
+ * persistence SqlEngine view carries.
+ */
+export type FolderAccessEngine = Pick<BrainEngine, 'readFolderAccess'>;
 
 /**
  * GBRA-218 (A2): the folder-rule part of a caller's record, read live from the applied rulebook: the
@@ -152,7 +224,7 @@ export async function stdioMemberIdentity(engine: BrainEngine, registered?: stri
  * stamped, an invalid policy file). An unreadable rulebook satisfies nothing and covers everything (fail closed), and so
  * does one row-level security hides from this database role.
  */
-export async function folderAccessFor(engine: Pick<BrainEngine, 'executeRaw'>, identity: readonly string[]): Promise<{ satisfiedRuleIds: string[]; folderCoverage: FolderCoverage[] }> {
+export async function folderAccessFor(engine: FolderAccessEngine, identity: readonly string[]): Promise<{ satisfiedRuleIds: string[]; folderCoverage: FolderCoverage[] }> {
   return folderAccessForAll(engine, [identity]);
 }
 
@@ -160,20 +232,23 @@ export async function folderAccessFor(engine: Pick<BrainEngine, 'executeRaw'>, i
  * GBRA-231: folderAccessFor for an audience. A rule is satisfied only when every identity meets its readers, so the
  * satisfied set is the intersection of each entry's set (empty when any entry, a guest included, meets none).
  */
-export async function folderAccessForAll(engine: Pick<BrainEngine, 'executeRaw'>, identities: readonly (readonly string[])[]): Promise<{ satisfiedRuleIds: string[]; folderCoverage: FolderCoverage[] }> {
+export async function folderAccessForAll(engine: FolderAccessEngine, identities: readonly (readonly string[])[]): Promise<{ satisfiedRuleIds: string[]; folderCoverage: FolderCoverage[] }> {
   try {
     const union = [...new Set(identities.flat())];
-    const rules = union.length && identities.length && identities.every(id => id.length > 0)
-      ? await engine.executeRaw<{ source_id: string; rule_id: string; readable_by: string[] }>('SELECT source_id, rule_id, readable_by FROM access_rules WHERE readable_by && $1::text[]', [union])
-      : [];
+    const readers = union.length && identities.length && identities.every(id => id.length > 0) ? union : [];
+    const { rules, coverage } = await engine.readFolderAccess(readers);
     const satisfied = rules.filter(r => identities.every(id => (r.readable_by ?? []).some(reader => id.includes(reader))));
-    const coverage = await engine.executeRaw<{ source_id: string; prefix: string }>(`SELECT * FROM (SELECT DISTINCT source_id, prefix FROM access_pending_coverage
-      UNION ALL SELECT '!unreadable', '' WHERE gbrain_access_state_unreadable()) c ORDER BY source_id, prefix`);
     return { satisfiedRuleIds: satisfied.map(r => `${r.source_id}:${r.rule_id}`).sort(), folderCoverage: coverage.map(c => ({ source_id: c.source_id, prefix: c.prefix })) };
   } catch {
     return { satisfiedRuleIds: [], folderCoverage: [{ source_id: '!unreadable', prefix: '' }] };
   }
 }
+
+/**
+ * An engine the audience checks read through: an engine, or an executeRaw-only handle (a persistence SqlEngine, a test
+ * double), which runs the same statements.
+ */
+export type AudienceEngine = Pick<BrainEngine, 'readMayActFor' | 'readAudiencePrincipals'> | Pick<BrainEngine, 'executeRaw'>;
 
 /** Who asserts an audience: a verified credential (live call), a stored principal (a queued write or job), or a stdio server. */
 export interface AudienceCaller {
@@ -187,23 +262,20 @@ export interface AudienceCaller {
  * lookup from the stored principal (a revoked token or deleted client permits nothing), else for a stdio server
  * config mcp.stdio_may_act_for. Unreadable or ill-formed values permit nothing.
  */
-async function mayActForOf(engine: Pick<BrainEngine, 'executeRaw'>, caller: AudienceCaller): Promise<string[] | null> {
+async function mayActForOf(engine: AudienceEngine, caller: AudienceCaller): Promise<string[] | null> {
   const auth = caller.auth;
   if (auth?.member !== undefined) return auth.mayActFor ?? null;
   const principal = auth?.principal ?? caller.principal;
+  const read = (via: MayActForVia, key: string) => 'readMayActFor' in engine ? engine.readMayActFor(via, key) : readMayActForOver(engine, via, key);
   try {
-    if (principal?.kind === 'legacy_token') {
-      const [row] = await engine.executeRaw<{ may_act_for: unknown }>('SELECT may_act_for FROM access_tokens WHERE id::text = $1 AND revoked_at IS NULL', [principal.id]);
-      return Array.isArray(row?.may_act_for) ? row!.may_act_for as string[] : null;
-    }
-    if (principal?.kind === 'oauth_client') {
-      const [row] = await engine.executeRaw<{ may_act_for: unknown }>('SELECT may_act_for FROM oauth_clients WHERE client_id = $1 AND deleted_at IS NULL', [principal.id]);
-      return Array.isArray(row?.may_act_for) ? row!.may_act_for as string[] : null;
+    if (principal?.kind === 'legacy_token' || principal?.kind === 'oauth_client') {
+      const list = await read(principal.kind, principal.id);
+      return Array.isArray(list) ? list : null;
     }
     if (principal?.kind === 'local_stdio' || (!auth && !principal && caller.transport === 'stdio')) {
-      const [row] = await engine.executeRaw<{ value: string | null }>('SELECT value FROM config WHERE key = $1', [STDIO_MAY_ACT_FOR_KEY]);
-      const raw = row?.value?.trim();
-      return raw ? parseMayActFor(raw) : null;
+      const raw = await read('stdio_config', STDIO_MAY_ACT_FOR_KEY);
+      const text = typeof raw === 'string' ? raw.trim() : '';
+      return text ? parseMayActFor(text) : null;
     }
   } catch { /* unreadable: permits nothing */ }
   return null;
@@ -235,7 +307,7 @@ function audienceUnknown(principal: string) {
  * or an existing group (on_behalf_of_unknown_member). Read on every call, so a revoked permission or a disabled
  * member takes effect at once.
  */
-export async function resolveAudienceIdentities(engine: Pick<BrainEngine, 'executeRaw'>, caller: AudienceCaller, audience: readonly AudiencePrincipal[],
+export async function resolveAudienceIdentities(engine: AudienceEngine, caller: AudienceCaller, audience: readonly AudiencePrincipal[],
   opts: { mayActFor?: 'enforce' | 'owner_room_assessment' } = {}): Promise<string[][]> {
   // GBRA-498: only room.ts passes owner_room_assessment, after it checked that the caller reads as the brain owner or is
   // the trusted local CLI; it marks results for a room and never reads as the room, so neither needs may_act_for for it.
@@ -249,12 +321,9 @@ export async function resolveAudienceIdentities(engine: Pick<BrainEngine, 'execu
   const members = new Map<string, string[]>();
   const groups = new Set<string>();
   try {
-    if (memberIds.length) {
-      for (const row of await engine.executeRaw<{ id: string; groups: string[] }>(MEMBERS_WHERE_SQL('m.id = ANY($1::text[])'), [memberIds])) {
-        members.set(row.id, (row.groups ?? []).filter(g => normalizePrincipal(`group:${g}`) === `group:${g}`));
-      }
-    }
-    if (groupIds.length) for (const row of await engine.executeRaw<{ id: string }>('SELECT id FROM access_groups WHERE id = ANY($1::text[])', [groupIds])) groups.add(row.id);
+    const rows = 'readAudiencePrincipals' in engine ? await engine.readAudiencePrincipals(memberIds, groupIds) : await readAudiencePrincipalsOver(engine, memberIds, groupIds);
+    for (const row of rows.members) members.set(row.id, row.groups.filter(g => normalizePrincipal(`group:${g}`) === `group:${g}`));
+    for (const id of rows.groups) groups.add(id);
   } catch { /* unreadable: every entry reads as unknown below */ }
   return audience.map(p => {
     if (p === GUEST) return [];
@@ -283,12 +352,16 @@ export async function resolveAudienceIdentities(engine: Pick<BrainEngine, 'execu
  * (design 2). Never an audience of several, a group or a guest, and never an unbound credential (no member identity).
  * GBRA-108 design 1: a read or write whose bound member, or any member of its audience, is labelled-only reads only
  * pages that name it (labelledOnly); never the owner.
+ * GST-7150: an unauthenticated stdio server that names a member who is not enabled is refused here, before anything
+ * else is resolved (requireStdioMember); `reportBinding` (whoami, which explains the binding) skips that refusal.
  */
-export async function remoteCallerAccess(engine: BrainEngine, auth: AuthInfo | undefined, privateSources: readonly string[] | undefined, transport?: string, audience?: readonly AudiencePrincipal[] | null, stdioMember?: string, readOnly = false): Promise<Partial<CallerAccess>> {
-  const [relaxed, remotePolicy] = await Promise.all([remotePrivacyRelaxed(engine), requestRemotePolicy(engine)]);
+
+export async function remoteCallerAccess(engine: BrainEngine, auth: AuthInfo | undefined, privateSources: readonly string[] | undefined, transport?: string, audience?: readonly AudiencePrincipal[] | null, stdioMember?: string, readOnly = false, reportBinding = false): Promise<Partial<CallerAccess>> {
+  const [stdio, relaxed, remotePolicy] = await Promise.all([!auth && transport === 'stdio' && !reportBinding ? requireStdioMember(engine, stdioMember).then(identity => ({ identity: identity ?? [] })) : null,
+    remotePrivacyRelaxed(engine), requestRemotePolicy(engine)]);
   const restricted = remotePolicy.restricted;
   if (audience?.length) return audienceCallerAccess(engine, auth, privateSources, transport, audience, await resolveAudienceIdentities(engine, { auth, transport }, audience), stdioMember, readOnly, relaxed, remotePolicy);
-  const identity = restricted || remotePolicy.ownerMember ? await boundIdentity(engine, auth, transport, stdioMember) : [];
+  const identity = restricted || remotePolicy.ownerMember ? stdio?.identity ?? await boundIdentity(engine, auth, transport, stdioMember) : [];
   const owner = isOwner(identity, remotePolicy);
   const lineage = readOnly && identity.some(p => p.startsWith('member:')) && (owner || remotePolicy.membersReadLineage === true);
   return {
@@ -342,7 +415,7 @@ export async function audienceCallerAccess(engine: BrainEngine, auth: AuthInfo |
 }
 
 /** The member identity a remote caller's credential (or, unauthenticated over stdio, serve --stdio-member, else config mcp.stdio_member) is bound to. */
-async function boundIdentity(engine: BrainEngine, auth: AuthInfo | undefined, transport?: string, stdioMember?: string): Promise<string[]> {
+export async function boundIdentity(engine: BrainEngine, auth: AuthInfo | undefined, transport?: string, stdioMember?: string): Promise<string[]> {
   return !auth && transport === 'stdio' ? stdioMemberIdentity(engine, stdioMember) : memberIdentityFor(engine, auth);
 }
 
@@ -420,14 +493,14 @@ export async function credentialAccessView(engine: BrainEngine, auth: AuthInfo):
 
 /** The access view of a local stdio server: serve --stdio-member (`registered`) when it was started with one, else config mcp.stdio_member. */
 export async function stdioAccessView(engine: BrainEngine, registered?: string): Promise<CallerAccessView> {
-  const [configured, identity] = await Promise.all([stdioMemberId(engine), stdioMemberIdentity(engine, registered)]);
+  const [configured, identity] = await Promise.all([engine.getConfig(STDIO_MEMBER_KEY).then(value => value?.trim() || null, () => null), stdioMemberIdentity(engine, registered)]);
   if (registered !== undefined) {
     const ignored = configured && configured !== registered ? ` config mcp.stdio_member names "${configured}", which this server ignores: its own --stdio-member wins.` : '';
     if (identity.length) return accessView(identity, 'stdio_registration', null, ignored.trim() || undefined);
-    return accessView([], 'none', null, `This server was started with --stdio-member ${registered}, which is not an enabled member, so it reads no page that names readers.${ignored}`);
+    return accessView([], 'none', null, `This server was started with --stdio-member ${registered}, which is not an enabled member, so every other call it makes is refused (access_member_disabled) until the brain owner enables that member or the server names another one.${ignored}`);
   }
   if (identity.length) return accessView(identity, 'stdio_config');
   return accessView([], 'none', null, configured
-    ? `mcp.stdio_member names "${configured}", which is not an enabled member, so this server reads no page that names readers.`
+    ? `mcp.stdio_member names "${configured}", which is not an enabled member, so every other call this server makes is refused (access_member_disabled) until the brain owner enables that member or changes the key.`
     : `${UNBOUND_NOTE} ${stdioBindRoute().text}`);
 }

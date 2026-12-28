@@ -263,9 +263,35 @@ async function issue(): Promise<void> {
   } else console.log('no issue change (status ' + s.status + (existing ? ', issue #' + existing.number + ' ' + existing.state : '') + ')');
 }
 
+async function flushStream(stream: NodeJS.WriteStream): Promise<void> {
+  if (!stream.writable || stream.writableEnded || stream.writableFinished) return;
+  await new Promise<void>(resolve => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stream.off('error', done);
+      resolve();
+    };
+    const timer = setTimeout(done, 2_000);
+    timer.unref?.();
+    stream.once('error', done);
+    try { stream.end(done); } catch { done(); }
+  });
+}
+
 if (import.meta.main) {
   const cmd = argv[0];
   const run = cmd === 'plan' ? plan : cmd === 'cell' ? cell : cmd === 'summarize' ? async () => summarizeRun() : cmd === 'issue' ? issue : null;
   if (!run) { console.error('usage: bun scripts/upgrade-matrix.ts plan|cell|summarize|issue (see the header)'); process.exit(2); }
-  await run();
+  try {
+    await run();
+  } catch (err) {
+    console.error(err instanceof Error ? err.stack ?? err.message : String(err));
+    process.exitCode = 1;
+  } finally {
+    await Promise.all([flushStream(process.stdout), flushStream(process.stderr)]);
+    process.exit(process.exitCode ?? 0);
+  }
 }

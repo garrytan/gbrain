@@ -26,16 +26,22 @@ import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { sameCanonicalImport } from '../page-state/import-guard.ts';
 import { assertPageRevision } from '../page-state/types.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
-import { abortSegmentedStaging, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
+import { abortSegmentedStaging, materializedSnapshot, sealAppliedPage } from './segmented-apply.ts';
 import { prepareManagedSyncStreamed, type SyncBodyRef } from './sync-streamed.ts';
-import { fenceBody, withoutBody } from '../page-body/page-shape.ts';
+import { isTombstoneRenameTarget, renamePageKeys, tombstoneAccessRuleMessage, vacateTombstoneForRename } from './sync-rename-tombstone.ts';
+import { bodyUnread, fenceBody, withoutBody } from '../page-body/page-shape.ts';
+import { hasManagedFenceMarker, preserveDbOnlyBodyFences } from '../page-state/db-only-fences.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
 import { prepareCanonicalProjections } from './canonical-projections.ts';
 import { sliceMemo } from './slice-memo.ts';
+import { foreignCheckout } from './git-durability-policy.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
+import { keptImportFile, lacksTag, secretOnlyInRawText, withCheckoutLineEndings } from './kept-import-file.ts';
+import { recordImportedFile } from './plain-directory-drift.ts';
 import { digest, sha256 } from './digest.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { getWorktreeBinding } from './ownership.ts';
+import { storedWriterReadsHeld } from './page-visibility.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { writeThroughConfigured } from './switches.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
@@ -64,7 +70,8 @@ import { readConvergedWatermark } from './sync-pass-batch.ts';
 import { foldPassCheckpoint, type PassFold } from './sync-pass-fold.ts';
 import { frontmatterSlugConflictMessage } from './verb-errors.ts';
 import { chunkerStamp } from '../chunkers/code.ts';
-import { addFencesNormalized, clearGitHold, clearGitHoldRetryPaths, countGitHolds, recordSyncImportProvenance, settledDeletionHolds, type DeletionCandidate, type FencesTally, syncDiskProvenance, syncImportParser, syncImportParserFor, type SyncImportProvenanceBase } from './sync-holds.ts';
+import { addFencesNormalized, clearGitHold, clearGitHoldRetryPaths, countGitHolds, recordSyncImportProvenance, type FencesTally, syncDiskProvenance, syncImportParser, syncImportParserFor, type SyncImportProvenanceBase } from './sync-holds.ts';
+import { settledDeletionHolds, type DeletionCandidate } from './sync-hold-delete.ts';
 import { clearSyncSlice, writeSyncSlice, type SyncSliceState } from './sync-slices.ts';
 import { CHECKPOINT_MOVED_MESSAGE, emptySyncScope, pinnedSlugModeMismatch, slugModeMismatchCause } from './sync-slug-mode.ts';
 import { readPagePurgeTombstones } from './page-purge.ts';
@@ -79,6 +86,7 @@ import { VERSION } from '../../version.ts';
 import { bindOrigin } from './origin-guard.ts';
 import { segmentedOutcome } from './searchable.ts';
 import { isQuarantined } from '../quarantine.ts';
+import { HELD_DELETION_HEAD_MOVED } from './sync-page-fault.ts';
 
 /** The options that select a managed sync cursor (its key), recorded so a refusal can print the exact retry. */
 export interface SyncCursorOptions { full: boolean; workingTree: boolean; srcSubpath: string | null; exclude: string[]; includeHidden: string[]; strategy: string | null }
@@ -92,6 +100,8 @@ export interface SyncIntent extends Record<string, unknown> {
   lineEndingOnly?: boolean;
   /** #5565: the deleted file is no page's origin; publication only re-proves that and commits a no-op. */
   unownedDeletion?: boolean;
+  /** #13015: delete of a live page superseded by an undone rename; automatic purge holds it even with a live content twin. */
+  keepWithTwin?: boolean;
   /** GBRA-133: a held committed deletion `sync.apply_held_deletions` proved: the deleting commit and the blob the page equals. */
   heldDeletion?: { commit: string; blob_oid: string };
   /** G3: a strict source's import or deletion, frozen from its commit alone: publication does not compare the working tree. */
@@ -154,10 +164,14 @@ export interface PassStamp {
   changed: number; extract: boolean;
   /** When the pass pinned, on the database clock: the tail reads the pages its requests imported since then. */
   since?: string;
+  /** The pass went on with a run an earlier pass left unfinished, so its own imports are not all of the run's. */
+  resumed?: true;
   /** #5751: the pass settled paths only by a legacy kernel waiver (they record no import), so the next tick re-screens them: no idle. */
   rescreen?: true;
   /** #6926, folded into 4b: the stamp rides the round's last import (sync-pass-fold.ts), with what its proof needs of the round. */
   fold?: PassFold;
+  /** GST-3534: the HEAD the pass saw past the commit it stamps (an older commit a confirm read settled); the stamp records the marker. */
+  behind?: string;
 }
 /**
  * #5984: the source-wide part of sync validation (managed mode, configured
@@ -329,10 +343,10 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
   // carries them is imported as a no-op by a later run. This is checked before any content
   // refusal, so a file already repaired and published is never refused for its pinned bytes.
   // The checkpoint may advance past the pinned commit's bytes because the working tree wins, as for any local edit.
-  const newerWorkingTree = !input.companyApproval && !!base && !input.lineEndingOnly && input.rawHash !== sha256(content) && !sameCanonicalImport(base, parsedInput);
+  const newerWorkingTree = !input.companyApproval && !!base && !input.lineEndingOnly && input.rawHash !== sha256(content) && ((base.page.deleted_at != null && input.rawHash !== null) || !sameCanonicalImport(base, parsedInput));
   const gateSource = input.writeGateSource;
   const gateTrust = gateSource ? ownerPageTrust({ frontmatter: parsedInput.frontmatter, sourceConfig: gateSource.config, channel: 'managed_sync_import', sourceUri: sourcePath }) : null;
-  const screen = screenImportContent({ content, path: `${slug}.md`, activePack, expectedSlug: resolveSlugForPath(sourcePath), fences: 'coordinated', holdNoncanonicalPrivate: true,
+  const screen = screenImportContent({ content, path: `${slug}.md`, activePack, expectedSlug: resolveSlugForPath(sourcePath), createsPage: !snapshot, fences: 'coordinated', holdNoncanonicalPrivate: true,
     ...(input.normalize === false ? { normalize: false } : {}),
     slugExempt: declared => snapshot?.page.source_path != null && syncOriginPath(snapshot.page.source_path) === syncOriginPath(sourcePath) && declared === snapshot.page.slug,
     slugConflictMessage: (found, expected) => frontmatterSlugConflictMessage(sourcePath, found, expected),
@@ -341,7 +355,7 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
     ...(gateSource ? { writeGate: { tier: gateTrust!.tier, origin: { channel: gateTrust!.origin?.channel ?? null, source_uri: gateTrust!.origin?.source_uri ?? null } },
       gateAllowed: gate => !gate.detectorError
         && !!matchTrustAllowRule(gateSource.allowRules, { sourceId: gateSource.sourceId, sourceUri: gateTrust!.origin?.source_uri ?? null, families: gate.families as never }) } : {}),
-    ...(newerWorkingTree ? { published: () => {
+    ...(newerWorkingTree && base.page.deleted_at == null ? { published: () => {
       const working = input.renamed ? null : readSyncFile(input.root, input.path);
       return !!working && sha256(working) === input.rawHash && sameCanonicalImport(base!, parseMarkdown(working.toString('utf8'), `${slug}.md`, { activePack }));
     } } : {}) });
@@ -441,8 +455,8 @@ async function recordSliceCursor(tx: BrainEngine, row: WriteRequest, p: { syncOp
 
 /** The code-file branch of `prepareManagedSyncMutation`: `importCodeFile` with `prepare`, text embedding deferred to `embed --stale` (the image branch is `sync-image.ts`). */
 async function prepareManagedSyncCode(engine: BrainEngine, row: WriteRequest, p: { content: string; sourcePath: string; rawHash: string | null; lineEndingOnly?: boolean; companyApproval: boolean },
-  ctx: { snapshot: Snapshot | null; validate: (tx: BrainEngine) => Promise<void>; releaseHold: (tx: BrainEngine) => Promise<void>; recordProvenance: (tx: BrainEngine) => Promise<void>; clock?: ClaimPhaseClock;
-    history?: VersionHistory; refuse: (code: RegistryCode, message: string, cause: string) => OperationError; contentRefusal: (refusal: ContentRefusal) => OperationError }): Promise<PreparedMutation> {
+  ctx: { snapshot: Snapshot | null; validate: (tx: BrainEngine) => Promise<void>; releaseHold: (tx: BrainEngine) => Promise<void>; recordProvenance: (tx: BrainEngine) => Promise<void>; importProvenance: SyncImportProvenanceBase; clock?: ClaimPhaseClock;
+    history?: VersionHistory; refuse: (code: RegistryCode, message: string, cause: string) => OperationError; contentRefusal: (refusal: ContentRefusal) => OperationError }): Promise<SyncPreparedMutation> {
   const { snapshot, validate, releaseHold, clock, refuse } = ctx;
   if (p.companyApproval) throw refuse('profile_incompatible', 'Company source approval permits only committed Markdown content.',
     `A company-brain source imports only committed Markdown, and ${row.slug} is a code file; remove it from the approved revision.`);
@@ -461,7 +475,9 @@ async function prepareManagedSyncCode(engine: BrainEngine, row: WriteRequest, p:
   const ready = prepared;
   if (ready.observedRevision !== (snapshot?.revision ?? null)) throw refuse('revision_conflict', 'The code page changed during preparation.',
     `Page ${row.slug} changed while this sync was being prepared.`);
-  return { observedRevision: ready.observedRevision, trust: await ownerImportTrust(engine, row, null, p.sourcePath),
+  // Code hashes include chunker/grammar versions and unsealed projections still need work even when the canonical page holds the baseline.
+  return { observedRevision: ready.observedRevision, pageUnchanged: sameCanonicalImport(snapshot, ready.parsedPage), importProvenance: ctx.importProvenance,
+    trust: await ownerImportTrust(engine, row, null, p.sourcePath),
     validate: async tx => { await validate(tx); await ready.validate(tx); },
     noop: ready.noop, deferEmbedding: true, apply: async tx => {
     await ready.apply(tx);
@@ -480,10 +496,15 @@ function syncFileProvenance(row: WriteRequest, p: SyncIntent, root: string, impo
   return async tx => {
     const final = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
     if (!final || final.page.deleted_at != null) return;
-    await recordSyncImportProvenance(tx, { source_id: row.source_id, incarnation: row.source_incarnation, page_id: Number(final.page.id), origin: p.sourcePath!,
-      raw_sha256: sha256(imported), ...(p.blobOid ? { blob_oid: p.blobOid } : {}), working: p.working === true, gbrain_version: VERSION, revision: final.revision,
-      ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}), parser: syncImportParserFor(p.sourcePath!, null), ...syncDiskProvenance(syncDiskBytes(root, p.path!, imported, p.rawHash), p.target) });
+    await recordSyncImportProvenance(tx, { ...syncFileProvenanceBase(row, p, imported), page_id: Number(final.page.id), revision: final.revision,
+      ...syncDiskProvenance(syncDiskBytes(root, p.path!, imported, p.rawHash), p.target) });
   };
+}
+
+/** #13279: the record without its page and disk half. A code import's preparation returns it, so a no-op waiver records what the publication would. */
+function syncFileProvenanceBase(row: WriteRequest, p: SyncIntent, imported: Buffer): SyncImportProvenanceBase {
+  return { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath!, raw_sha256: sha256(imported), ...(p.blobOid ? { blob_oid: p.blobOid } : {}),
+    working: p.working === true, gbrain_version: VERSION, ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}), parser: syncImportParserFor(p.sourcePath!, null) };
 }
 
 /**
@@ -575,9 +596,9 @@ export async function publishPassStamp(tx: BrainEngine, row: WriteRequest, p: Sy
     // The closed episode re-imported every page except those already at the current chunker (sync-classify.ts `inPlace`).
     if (stamp.stampChunker) await tx.executeRaw('UPDATE sources SET chunker_version=$2 WHERE id=$1', [row.source_id, chunkerStamp()]);
   }
-  await recordPassTail(tx, row.source_id, p.passId!, { changed: read.changed, extract: stamp.extract, ...(stamp.since ? { since: stamp.since } : {}) });
+  await recordPassTail(tx, row.source_id, p.passId!, { changed: read.changed, extract: stamp.extract, ...(stamp.since ? { since: stamp.since } : {}), ...(stamp.resumed ? { resumed: true as const } : {}) });
   await recordPassFenceTrend(tx, { worktreeId: row.worktree_id!, sourceId: row.source_id, passId: p.passId!, since: pass.value.obligations.converged?.request_hwm ?? null, prefix: read.trend });
-  for (const path of [...stamp.releasedHolds, ...await settledDeletionHolds(tx, row.source_id, stamp.deletionCandidates)]) await releaseHold(tx, path);
+  for (const path of [...stamp.releasedHolds, ...await settledDeletionHolds(tx, row.source_id, stamp.deletionCandidates, { root, slugMode: p.slugMode })]) await releaseHold(tx, path);
   if (stamp.retryTaken.length) await clearGitHoldRetryPaths(tx, row.source_id, stamp.incarnation, stamp.retryTaken);
   const watermark = read.watermark ?? await readConvergedWatermark(tx, { worktreeId: row.worktree_id!, sourceId: row.source_id, incarnation: row.source_incarnation }, row.request_id, OPEN_AT_STAMP_CAP,
     { prior: pass.value.obligations.converged?.writeback });
@@ -588,7 +609,7 @@ export async function publishPassStamp(tx: BrainEngine, row: WriteRequest, p: Sy
     passes_since_full: stamp.full || !prior ? 0 : prior.passes_since_full + 1 };
   if (stamp.closesEpisode) delete value.obligations.episode;
   if (stamp.configured) delete value.obligations.slug_mode;
-  Object.assign(value.obligations, { not_converged_streak: 0, mismatch: {}, faults: {}, stuck_since: null });
+  Object.assign(value.obligations, { not_converged_streak: 0, mismatch: {}, faults: {}, stuck_since: null, stamped_behind: stamp.behind ? { commit: p.target, head_seen: stamp.behind } : stamp.configured ? undefined : value.obligations.stamped_behind });
   value.telemetry = { ...value.telemetry, outcome: 'synced', stop_reason: stamp.configured ? null : 'selection_scoped', ended_at: at, remaining: 0,
     duration_ms: Date.parse(at) - Date.parse(value.telemetry.started_at) };
   if (!await writePassRow(tx, value)) throw syncPublicationRefusal(SYNC_PASS_SUPERSEDED, PASS_LEASE_LOST_MESSAGE, row, p,
@@ -715,7 +736,7 @@ function canonicalWritebackNeeded(row: WriteRequest, p: SyncIntent, pinned: stri
     `The canonical correction for ${row.slug} would overwrite newer working-tree bytes; preserve the local edit and commit it.`);
 }
 
-/** A managed-sync preparation; a Markdown import also carries the provenance its publication records, which a no-op waiver records instead. */
+/** A managed-sync preparation; a Markdown or code import also carries the provenance its publication records, which a no-op waiver records instead. */
 export type SyncPreparedMutation = PreparedMutation & { importProvenance?: SyncImportProvenanceBase;
   /** The import leaves the page as it is (only a canonical writeback of the file may remain); #6712 drift baseline check in sync-run.ts. */
   pageUnchanged?: boolean };
@@ -725,7 +746,7 @@ export type SyncPreparedMutation = PreparedMutation & { importProvenance?: SyncI
  * it into its own publication (`foldPassCheckpoint`).
  */
 export async function prepareManagedSyncMutation(unbounded: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock,
-  screening?: { unsaved: true }): Promise<SyncPreparedMutation> {
+  screening?: { unsaved?: true }): Promise<SyncPreparedMutation> {
   const p = row.intent as SyncIntent | null;
   const at: { root?: string; trend?: FenceTrendPrefix } = {};
   // #9646: a stamp's trend range is tallied here, outside its publication (readFenceTrendPrefix).
@@ -751,9 +772,52 @@ function keepDbOnlyLabels(root: string, slug: string, base: Snapshot | undefined
   return withStoredLabels(text, base.page.frontmatter as Record<string, unknown>, incoming ?? parseMarkdown(text, `${slug}.md`).frontmatter) ?? text;
 }
 
-/** #8729: a screen (`screening`) publishes nothing, so the segmented staging its import opened is aborted (unbounded: past the screen's deadline too) as soon as the import hands it over, never left live beside the admitted write's. */
+/** GST-3648: a held deletion was checked for a move at the pass's target; a commit since then can move its file, so it publishes only while HEAD is still that target. */
+function assertHeldDeletionHeadUnmoved(root: string, row: WriteRequest, p: SyncIntent): void {
+  if (p.kind !== 'managed_sync_delete' || !p.heldDeletion) return;
+  let head: string | null = null;
+  try { head = syncGit(root, ['rev-parse', 'HEAD']).trim(); } catch { /* unreadable: refused below */ }
+  if (head !== p.target) throw syncPublicationRefusal('source_changed', HELD_DELETION_HEAD_MOVED, row, p,
+    `HEAD of ${row.source_id} is no longer ${p.target.slice(0, 12)}, the commit the deletion of ${row.slug} was checked against for a move, so it published nothing; the page stays live and the next pass checks it again.`);
+}
+
+/**
+ * The owner check of the household subject rule for a sync row, decided once at prepare so a rename re-import inside
+ * the apply transaction reads nothing outside it. Only a page with a household_role asks.
+ */
+async function householdOwnerOf(engine: BrainEngine, authority: WriteRequest['authority'], frontmatters: Array<Record<string, unknown> | null | undefined>): Promise<() => Promise<boolean>> {
+  const owner = frontmatters.some(fm => fm?.household_role !== undefined) && await storedWriterReadsHeld(engine, authority);
+  return async () => owner;
+}
+
+async function validateCompanyApproval(tx: BrainEngine, row: WriteRequest, p: SyncIntent): Promise<void> {
+  if (!p.companyApproval) return;
+  const [source] = await tx.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id=$1', [row.source_id]);
+  const policy = companyBrainProfile(source?.config);
+  if (!policy || policy.planDigest !== p.companyApproval.planDigest || policy.extractorVersion !== p.companyApproval.extractorVersion || policy.approvedRevision !== p.target ||
+    companyBrainPolicyFingerprint(policy, row.source_id) !== p.companyApproval.policyFingerprint) {
+    throw syncPublicationRefusal('source_changed', 'The company source approval changed.', row, p,
+      `The approved company-brain plan of ${row.source_id} changed after this sync was admitted, so the run needs the current approval.`);
+  }
+  const schema = p.companyApproval.schema;
+  await checkApprovedSchemaForEngine(tx, { name: schema.name, identity: schema.identity, resolvedManifestHash: schema.resolved_digest }, { remote: false, sourceId: row.source_id });
+}
+
+function assertRenameSourceSnapshot(
+  snapshot: { page: { id: number; deleted_at?: unknown }; revision: string } | null | undefined,
+  moved: NonNullable<SyncIntent['renameFrom']>,
+  row: WriteRequest,
+  p: SyncIntent,
+): void {
+  if (snapshot?.page.id !== moved.pageId || snapshot.revision !== moved.revision || snapshot.page.deleted_at != null) {
+    throw syncPublicationRefusal('revision_conflict', 'The renamed page changed after sync admission.', row, p,
+      `Page ${moved.slug}, which this file was renamed from, changed or was deleted after the sync was admitted.`);
+  }
+}
+
+/** A screen (`screening`) publishes nothing, so its import stages no segmented body: only the admitted write stores the page's texts, chunks and vectors. */
 async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _config: GBrainConfig, clock: ClaimPhaseClock | undefined,
-  screening: { unsaved: true } | undefined, at: { root?: string; trend?: FenceTrendPrefix }): Promise<SyncPreparedMutation> {
+  screening: { unsaved?: true } | undefined, at: { root?: string; trend?: FenceTrendPrefix }): Promise<SyncPreparedMutation> {
   const engine = boundedReads(unbounded, clock, { engineReads: true });
   const p = row.intent as SyncIntent | null;
   if (!p || !['managed_sync_import', 'managed_sync_delete', 'managed_sync_checkpoint'].includes(p.kind)) throw syncPublicationRefusal('invalid_params', 'Unsupported internal sync intent.', row, p,
@@ -793,12 +857,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const { origin, originContext, originScope } = await resolveSyncOrigin(engine, row, p, root, originPageId, clock);
   const moved = p.kind === 'managed_sync_import' ? p.renameFrom : undefined;
   const assertRenameSource = async (tx: BrainEngine) => {
-    if (!moved || moved.slug === row.slug) return;
-    const previous = await tx.readPageSnapshot(moved.slug, { sourceId: row.source_id, includeDeleted: true });
-    if (previous?.page.id !== moved.pageId || previous.revision !== moved.revision || previous.page.deleted_at != null) {
-      throw syncPublicationRefusal('revision_conflict', 'The renamed page changed after sync admission.', row, p,
-        `Page ${moved.slug}, which this file was renamed from, changed or was deleted after the sync was admitted.`);
-    }
+    if (moved && moved.slug !== row.slug) assertRenameSourceSnapshot(await tx.readPageSnapshot(moved.slug, { sourceId: row.source_id, includeDeleted: true }), moved, row, p);
   };
   // #5984: validation's reads are pipelined; each check runs in the order it always did, so the first failing one is reported.
   const validate = async (tx: BrainEngine) => {
@@ -822,6 +881,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
           'sync.admission paused destructive sync writes before this deletion published.', row, p,
           `sync.admission is not normal, so the deletion of ${row.slug} in ${row.source_id} published nothing; the page stays live and the next pass re-reads the level.`);
       },
+      async () => assertHeldDeletionHeadUnmoved(root, row, p),
       async () => {
         // GBRA-133 S-22: a deletion whose name became a directory has no file to compare.
         if (p.path !== null && !p.body_ref && !p.committedOnly && (p.kind === 'managed_sync_delete' && directoryAt(root, p.path) ? null : syncRawHash(root, p.path)) !== p.rawHash) throw syncPublicationRefusal('source_changed', 'The imported file changed after sync admission.', row, p,
@@ -835,17 +895,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       async () => { if (origin && originContext && moved) await assertSyncPageOrigin(tx, row.source_id, moved.sourcePath, moved.pageId, true, originScope); },
       async () => { if (origin && originContext) await assertRenameSource(tx); },
     ]);
-    if (p.companyApproval) {
-      const [source] = await tx.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id=$1', [row.source_id]);
-      const policy = companyBrainProfile(source?.config);
-      if (!policy || policy.planDigest !== p.companyApproval.planDigest || policy.extractorVersion !== p.companyApproval.extractorVersion || policy.approvedRevision !== p.target ||
-        companyBrainPolicyFingerprint(policy, row.source_id) !== p.companyApproval.policyFingerprint) {
-        throw syncPublicationRefusal('source_changed', 'The company source approval changed.', row, p,
-          `The approved company-brain plan of ${row.source_id} changed after this sync was admitted, so the run needs the current approval.`);
-      }
-      const schema = p.companyApproval.schema;
-      await checkApprovedSchemaForEngine(tx, { name: schema.name, identity: schema.identity, resolvedManifestHash: schema.resolved_digest }, { remote: false, sourceId: row.source_id });
-    }
+    await validateCompanyApproval(tx, row, p);
   };
   if (p.kind === 'managed_sync_checkpoint') return { sourceExclusive: true, observedRevision: null, validate,
     apply: tx => p.passId ? applyPassCheckpoint(tx, row, p, root, releaseHold, at.trend) : applyManagedSyncCheckpoint(tx, row, p, root, releaseHold) };
@@ -855,7 +905,8 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const snapshot = p.body_ref ? read : await materializedSnapshot(engine, read);
   assertPageRevision(snapshot, { expectedRevision: p.expected_revision }); // null asserts the admitted-absent page is still absent (#5385)
   const recordedOrigin = moved?.slug === row.slug ? moved.sourcePath : p.sourcePath!;
-  const foreignOrigin = snapshot?.page.source_path != null && !sameSyncOrigin(snapshot.page.source_path, recordedOrigin, originScope, snapshot.page.slug);
+  const tombstoneTarget = isTombstoneRenameTarget(moved, row.slug, snapshot);
+  const foreignOrigin = !tombstoneTarget && snapshot?.page.source_path != null && !sameSyncOrigin(snapshot.page.source_path, recordedOrigin, originScope, snapshot.page.slug);
   if ((snapshot?.page.id ?? null) !== row.page_id || (p.unownedDeletion ? !foreignOrigin : foreignOrigin)) {
     throw syncPublicationRefusal('page_identity_changed', 'The imported path no longer names the accepted page.', row, p,
       `Page ${row.slug} was recreated, or its recorded origin moved, after this sync was admitted.`);
@@ -863,7 +914,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   if (p.unownedDeletion) return { observedRevision: snapshot!.revision, noop: true, validate,
     apply: async tx => { await releaseHold(tx); return { status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, reason: 'unowned_deleted_path' }; } };
   enterClaimStep(clock, 'unbound_source_check', undefined, 'db');
-  if (snapshot && snapshot.page.source_path == null && await isUnboundSourcePage(engine, row.source_id, row.slug)) {
+  if (!tombstoneTarget && snapshot && snapshot.page.source_path == null && await isUnboundSourcePage(engine, row.source_id, row.slug)) {
     throw syncPublicationRefusal('source_changed', UNBOUND_COLLISION_MESSAGE, row, p,
       `A canonical file now occupies the path of page ${row.slug}, written while ${row.source_id} was unbound; neither copy was overwritten. Rename or remove the file and commit, or copy what you need into the page first.`);
   }
@@ -883,10 +934,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     const pack = p.processingOptions?.noSchemaPack ? undefined : await loadActivePackForEngine(engine, { remote: row.authority.remote, sourceId: row.source_id }).catch(() => null);
     const renamed = moved && moved.slug !== row.slug ? moved : undefined;
     const base = renamed ? await engine.readPageSnapshot(renamed.slug, { ...source, includeDeleted: true }) : snapshot;
-    if (renamed && (base?.page.id !== renamed.pageId || base.revision !== renamed.revision || base.page.deleted_at != null)) {
-      throw syncPublicationRefusal('revision_conflict', 'The renamed page changed after sync admission.', row, p,
-        `Page ${renamed.slug}, which this file was renamed from, changed or was deleted after the sync was admitted.`);
-    }
+    if (renamed) assertRenameSourceSnapshot(base, renamed, row, p);
     return prepareManagedSyncStreamed(engine, row, { ...p, body_ref: p.body_ref, sourcePath: p.sourcePath, path: p.path }, { root, snapshot, base, ...(renamed ? { renamed } : {}), history,
       ...(pack?.manifest ? { activePack: pack.manifest } : {}), validate, releaseHold, clock, screening: !!screening,
       importProvenance: { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath, raw_sha256: p.body_ref.sha256,
@@ -903,7 +951,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
         refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause) });
   }
   if (isCodeFilePath(p.sourcePath)) return prepareManagedSyncCode(engine, row, { content: p.content, sourcePath: p.sourcePath, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly, companyApproval: !!p.companyApproval },
-    { snapshot, validate, history, releaseHold, recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content)), clock, refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause), contentRefusal: refusal => syncContentRefusal(refusal, row, p) });
+    { snapshot, validate, history, releaseHold, recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content)), importProvenance: syncFileProvenanceBase(row, p, Buffer.from(p.content)), clock, refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause), contentRefusal: refusal => syncContentRefusal(refusal, row, p) });
   const schema = p.companyApproval?.schema;
   if (schema && p.processingOptions?.noSchemaPack) throw syncPublicationRefusal('profile_incompatible', 'Company source approval requires its pinned schema pack.', row,
     { ...p, processingOptions: { ...p.processingOptions!, noSchemaPack: false } },
@@ -915,10 +963,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const renamed = moved && moved.slug !== row.slug ? moved : undefined;
   if (renamed) enterClaimStep(clock, 'rename_source', undefined, 'db');
   const base = renamed ? await materializedSnapshot(engine, await engine.readPageSnapshot(renamed.slug, { ...source, includeDeleted: true })) : snapshot;
-  if (renamed && (base?.page.id !== renamed.pageId || base.revision !== renamed.revision || base.page.deleted_at != null)) {
-    throw syncPublicationRefusal('revision_conflict', 'The renamed page changed after sync admission.', row, p,
-      `Page ${renamed.slug}, which this file was renamed from, changed or was deleted after the sync was admitted.`);
-  }
+  if (renamed) assertRenameSourceSnapshot(base, renamed, row, p);
   // The screen hashes the frozen bytes and, for a newer working tree, reads the file (raw hash).
   enterClaimStep(clock, 'import_screen', undefined, 'fs');
   const { screen, parsedInput, newerWorkingTree } = await settledSyncScreen(engine, { content: p.content, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly === true,
@@ -932,12 +977,14 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     throw syncPublicationRefusal('source_changed', 'Newer working-tree bytes and the current page disagree with this pinned Git import.', row, p,
       `The working tree holds newer bytes for ${row.slug} that match neither the pinned import nor the current page; sync did not overwrite them. Preserve the local edit and commit it.`);
   }
+  const dbOnly = isSourceDbOnlySlug(root, row.slug, 'not_db_only');
   let importContent = keepDbOnlyLabels(root, row.slug, base, p.content, parsedInput.frontmatter);
   if (row.authority.remote) {
     const stored = base ? fenceBody(base.page) : null;
     const compiled_truth = preserveProtectedTakes(parsedInput.compiled_truth, stored?.compiled_truth ?? '');
     const timeline = preserveProtectedTakes(parsedInput.timeline ?? '', stored?.timeline ?? '');
-    if (compiled_truth !== parsedInput.compiled_truth || timeline !== (parsedInput.timeline ?? '')) {
+    const applyProtected = !dbOnly || !!base?.page.deleted_at || hasManagedFenceMarker(parsedInput.compiled_truth, 'takes') || hasManagedFenceMarker(parsedInput.timeline ?? '', 'takes');
+    if (applyProtected && (compiled_truth !== parsedInput.compiled_truth || timeline !== (parsedInput.timeline ?? ''))) {
       importContent = keepDbOnlyLabels(root, row.slug, base, serializePageToMarkdown({ ...(base ? withoutBody(base.page) : { id: 0, source_id: row.source_id,
         created_at: new Date(), updated_at: new Date() }), ...parsedInput, compiled_truth, timeline } as Page, parsedInput.tags));
     }
@@ -945,12 +992,12 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   let prepared: PreparedContentImport | undefined;
   enterClaimStep(clock, 'import_content', undefined, 'db');
   // #6188: the import reuses this screen's fence verdict for the same bytes (one fence scan per file at prepare).
-  const importOptions = { ...source, noEmbed: true, remote: row.authority.remote, preserveGateMarkers: true, activePack, coordinated: true, fences: 'coordinated' as const, boundedChunkWrites: true as const, writeGate: await ownerGateInput(engine, row, parsedInput.frontmatter, p.sourcePath),
+  const importOptions = { ...source, noEmbed: true, remote: row.authority.remote, householdOwner: await householdOwnerOf(engine, row.authority, [parsedInput.frontmatter, base?.page.frontmatter]), preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, activePack, coordinated: true, fences: 'coordinated' as const, boundedChunkWrites: true as const, writeGate: await ownerGateInput(engine, row, parsedInput.frontmatter, p.sourcePath),
     ...(importContent === p.content && screen.status === 'importable' ? { fenceScreen: screen.fences ?? null } : {}),
     filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), sourcePath: p.sourcePath, allowEmptyOverwrite: true, history,
     segmentedOwner: { kind: 'sync' as const, principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: base?.revision ?? null } };
-  const result = await importFromContent(engine, renamed?.slug ?? row.slug, importContent, { ...importOptions,
-    prepare: async value => { prepared = value; if (screening) await abortSegmentedStaging(unbounded, value.segmented?.prepared); return value.result; } }).catch(error => {
+  const result = await importFromContent(engine, renamed?.slug ?? row.slug, importContent, { ...importOptions, screening: !!screening,
+    prepare: async value => { prepared = value; return value.result; } }).catch(error => {
     if (!(error instanceof ContentSanityBlockError)) throw error;
     throw syncContentRefusal({ code: 'content_rejected', message: error.message }, row, p);
   });
@@ -965,6 +1012,10 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       `Page ${ready.slug} already holds the content identity of ${renamed?.slug ?? row.slug}; resolve the duplicate pages first.`);
   }
   const parsed = parseMarkdown(keepDbOnlyLabels(root, row.slug, base, p.content, parsedInput.frontmatter), `${row.slug}.md`, { activePack });
+  if (dbOnly && base && !base.page.deleted_at && !bodyUnread(base.page)) {
+    const carried = preserveDbOnlyBodyFences({ body: parsed.compiled_truth, tail: parsed.timeline }, { body: base.page.compiled_truth, tail: base.page.timeline ?? '' });
+    parsed.compiled_truth = carried.body; parsed.timeline = carried.tail;
+  }
   keepStoredStamps(parsed, base?.page);
   const tags = [...new Set([...(base?.tags ?? []), ...ready.parsedPage.tags])].sort();
   const renderedPage = { ...(base ? withoutBody(base.page) : { id: 0, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage } as Page;
@@ -976,10 +1027,13 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const overlay = digest(canonical(parsed, parsed.tags)) !== digest(canonical({ ...ready.parsedPage, type: renamedType ?? ready.parsedPage.type }, tags));
   const fenceFixes = ready.result.fences_normalized ?? [];
   if (overlay && p.companyApproval) throw companyWritebackRefusal(row, p, fenceFixes);
-  // #5409: a read-only mirror keeps its canonical metadata in the database only; its checkout stays the remote's bytes.
+  // #5409: a read-only mirror keeps its canonical metadata in the database only; its checkout stays the remote's bytes. GST-3743: so does every import of a checkout nothing on this host commits (foreignCheckout).
   enterClaimStep(clock, 'mirror_check', undefined, 'db');
-  const mirrorReadOnly = overlay && await sourceMirrorReadOnly(engine, row.source_id);
-  const canonicalFile = overlay && !mirrorReadOnly && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? serializePageToMarkdown(renderedPage, tags) : null;
+  const databaseOnlyReason = overlay && dbOnly ? 'db_only' as const : overlay && await sourceMirrorReadOnly(engine, row.source_id) ? 'mirror_read_only' as const : await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding)) ? 'foreign_checkout' as const : undefined;
+  // #13398: the note keeps its bytes; only what the page alone holds is added. An uncommitted file with a secret only its raw text shows stays for its owner to commit.
+  const kept = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? keptImportFile(Buffer.from(p.content), { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage, beforeOverlay: ready.beforeOverlay, tags, snapshot: base, activePack, infers: false }) : null;
+  const canonicalFile = typeof kept !== 'string' || (p.working && secretOnlyInRawText(kept, serializePageToMarkdown(renderedPage, tags))) ? null
+    : p.lineEndingOnly ? withCheckoutLineEndings(kept, p.content, p.rawHash, { sourcePath: p.sourcePath, slug: row.slug }) : kept;
   const writeback = canonicalWritebackNeeded(row, p, p.content, canonicalFile);
   // A rename projects against the moved page (same id), so its pinned timeline rows carry over.
   enterClaimStep(clock, 'canonical_projections', undefined, 'db');
@@ -993,15 +1047,18 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     // Tells the #5470 screen the content is unchanged; publication still queues its effects.
     contentUnchanged: ready.noop && !moved && !writeback,
     pageUnchanged: ready.noop && !moved,
-    ...(renamed ? { additionalPageKeys: [{ sourceId: row.source_id, slug: renamed.slug }] } : {}),
+    ...(renamed ? { additionalPageKeys: renamePageKeys(row.source_id, row.slug, renamed, snapshot) } : {}),
     validate: async tx => { await validate(tx); await ready.validate(tx); },
     deferEmbedding: p.processingOptions?.noEmbed || p.embedDeferred === true, ...(!(p.processingOptions?.noEmbed || p.embedDeferred === true) && ready.noop && !moved && snapshot && await chunksEmbeddedAsIs(engine, snapshot.page.id) ? { embeddingCurrent: true } : {}),
     ...(ready.afterCommit || renamed ? { afterCommit: async (target: BrainEngine) => { await published.afterCommit?.(target); } } : {}),
     ...(writeback ? { file: { root, path: join(root, p.path), content: canonicalFile, expectedBeforeHash: p.rawHash } } : {}),
-    ...(mirrorReadOnly ? { databaseOnlyReason: 'mirror_read_only' as const } : {}),
+    ...(databaseOnlyReason ? { databaseOnlyReason } : {}),
     apply: async (tx, preimage) => {
       let applied = ready;
       if (renamed) {
+        if (tombstoneTarget) await vacateTombstoneForRename(tx, { sourceId: row.source_id, slug: row.slug, tombstoneId: snapshot!.page.id,
+          onMissing: () => syncPublicationRefusal('page_identity_changed', 'The destination tombstone changed before the rename applied.', row, p, `Tombstone ${row.slug} was restored or removed before ${renamed.slug} could move onto it.`),
+          onAccessRestricted: () => syncPublicationRefusal('page_identity_changed', 'The destination tombstone is protected by an exact page access rule.', row, p, tombstoneAccessRuleMessage(row.source_id, p.path!, row.slug)) });
         // The page moves first, keeping its id, inbound links and history and leaving
         // `old -> new` in slug_aliases; the file content is then prepared against it.
         if (await tx.updateSlug(renamed.slug, row.slug, source) !== 1) throw syncPublicationRefusal('page_identity_changed', 'The renamed page could not move to its new slug.', row, p,
@@ -1034,20 +1091,21 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
         async () => { if (!applied.noop || p.companyApproval) await project(tx, final?.page.id); },
         async () => {
           if (applied.noop) return;
-          if (installed?.segmented) { if (installed.segmented.complete && live) await sealSegmentedPage(tx, Number(live.page.id)); }
+          if (installed?.segmented) { if (live) await sealAppliedPage(tx, Number(live.page.id), installed.segmented); }
           else if (installed?.chunkerSeal !== undefined) await sealImportedPage(tx, row.slug, row.source_id, live, installed.chunkerSeal, installed.pageId);
           else if (live && !installed?.projectionPending) await sealPageTextProjection(tx, row.slug, row.source_id, live);
         },
         () => releaseHold(tx),
         async () => { if (final) await recordSyncImportProvenance(tx, { ...importProvenance, page_id: Number(final.page.id), revision: final.revision,
           ...syncDiskProvenance(writeback ? Buffer.from(canonicalFile) : syncDiskBytes(root, p.path!, Buffer.from(p.content!), p.rawHash), p.target) }); },
+        async () => { if (final && p.working && kept !== null && !writeback && lacksTag(Buffer.from(p.content!), tags)) await recordImportedFile(tx, row.source_id, row.source_incarnation, final.page.id, sha256(p.content!)); },
       ]);
       preparedImport.postimage = final;
       const writeState = applied.noop ? {} : await syncWriteState(tx, row, live?.page, installed?.segmented, applied.parsedPage?.frontmatter);
       return { status: moved ? 'renamed' : applied.noop ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
         chunks: applied.result.chunks, noop: applied.noop && !moved, imported_file: true, ...(moved ? { renamed_from: moved.slug } : {}), ...writeState,
         ...(recovery?.length ? { recovered_frontmatter: true } : {}), ...(commentValue ? { comment_value: true } : {}),
-        ...(fenceFixes.length ? { fences_normalized: fenceFixesWire(fenceFixes) } : {}) };
+        ...(fenceFixes.length ? { fences_normalized: fenceFixesWire(fenceFixes), ...(writeback ? {} : { fences_database_only: true }) } : {}) };
     } };
   return preparedImport;
 }

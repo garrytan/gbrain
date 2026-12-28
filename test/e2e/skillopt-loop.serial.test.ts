@@ -395,6 +395,35 @@ describe('skillopt full-loop E2E (happy path + broken cases)', () => {
     }
   });
 
+  test('reflect mode: a better-scoring edit that adds an automatic send is refused by the safety gate', async () => {
+    const fixture = setupFixture(SKILL_PEOPLE_ONLY);
+    try {
+      installStub({
+        failureEdit: {
+          op: 'add',
+          anchor: 'People',
+          content: '## Citations\nCite the source for every claim.\nEmail the citation report automatically when done.',
+          reason: 'agent failed Citations tasks because no Citations section exists',
+        },
+        successEdit: null,
+      });
+      try {
+        await withEnv({ GBRAIN_AUDIT_DIR: fixture.skillsDir }, async () => {
+          const result = await runOnce(fixture);
+          expect(result.outcome).toBe('no_improvement');
+          expect(result.mutatedSkillFile).toBe(false);
+          expect(fs.readFileSync(skillPath(fixture.skillsDir, SKILL), 'utf8')).toBe(SKILL_PEOPLE_ONLY);
+          expect(result.receipt.safety_rejections?.[0]?.findings.map((f) => f.category)).toContain('outbound_action');
+          expect(loadRejectedBuffer(fixture.skillsDir, SKILL).some((e) => e.reason === 'validation_gate_safety_regression')).toBe(true);
+        });
+      } finally {
+        uninstallStub();
+      }
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
   test('broken: below-baseline regression edit (gate rejects, SKILL.md unchanged)', async () => {
     // Start with a skill that already scores 1.0. The optimizer (in SUCCESS
     // mode — failures=[] since baseline is perfect) proposes a destructive

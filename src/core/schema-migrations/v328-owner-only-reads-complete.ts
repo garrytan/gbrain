@@ -1,5 +1,6 @@
 import type { Migration } from './types.ts';
 import { OWNER_ONLY_LINEAGE_FN, OWNER_ONLY_READ_MODE_FN } from '../access/owner-only.ts';
+import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
 
 // Applied by src/core/migrate.ts on the next initSchema(); see docs/ENGINES.md
 // ("Canonical schema sources") for when schema.sql or a TS fragment also changes.
@@ -39,13 +40,7 @@ export const v328: Migration = {
   sql: `
 CREATE OR REPLACE FUNCTION gbrain_owner_only_reads_complete(p_rel regclass, p_cmd TEXT) RETURNS boolean
   LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, public, pg_temp AS $fn$
-  SELECT pg_catalog.has_table_privilege(p_rel, CASE p_cmd WHEN 'a' THEN 'INSERT' ELSE 'SELECT' END)
-    AND (NOT pg_catalog.row_security_active(p_rel) OR (
-      EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = p_rel AND p.polpermissive AND p.polcmd::text IN ('*', p_cmd)
-        AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE'))
-        AND pg_catalog.pg_get_expr(CASE p_cmd WHEN 'a' THEN coalesce(p.polwithcheck, p.polqual) ELSE p.polqual END, p.polrelid) = 'true')
-      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = p_rel AND NOT p.polpermissive AND p.polcmd::text IN ('*', p_cmd)
-        AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')))))
+  SELECT ${ownerOnlyReadsCompleteExpr('p_rel', 'p_cmd')}
 $fn$;
 CREATE OR REPLACE FUNCTION gbrain_owner_only_marks_denied(p_cmd TEXT) RETURNS boolean
   LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, public, pg_temp AS $fn$

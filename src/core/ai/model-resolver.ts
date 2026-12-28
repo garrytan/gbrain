@@ -2,6 +2,7 @@
  * Parse and validate `provider:model` strings against the recipe registry.
  */
 
+import { splitProviderModelId } from '../model-id.ts';
 import type { ParsedModelId, Recipe, TouchpointKind, ChatTouchpoint, EmbeddingTouchpoint, ExpansionTouchpoint, RerankerTouchpoint } from './types.ts';
 import { getRecipe, RECIPES } from './recipes/index.ts';
 import { AIConfigError } from './errors.ts';
@@ -9,7 +10,7 @@ import { renderCanonicalMigrationCommands } from './defaults.ts';
 
 /**
  * Split "openai:text-embedding-3-large" or "openai/text-embedding-3-large"
- * into { providerId, modelId }. Colon takes precedence so OpenRouter nested
+ * into { providerId, modelId }. The first separator wins so OpenRouter nested
  * ids like "openrouter:anthropic/claude-sonnet-4-6" route as
  * { providerId: 'openrouter', modelId: 'anthropic/claude-sonnet-4-6' }.
  *
@@ -30,23 +31,15 @@ export function parseModelId(id: string): ParsedModelId {
       'Expected format: provider:model (e.g. openai:text-embedding-3-large)',
     );
   }
-  // Colon wins over slash (OpenRouter nested-id semantic).
-  const colon = id.indexOf(':');
-  let sepIdx: number;
-  if (colon !== -1) {
-    sepIdx = colon;
-  } else {
-    const slash = id.indexOf('/');
-    if (slash === -1) {
-      throw new AIConfigError(
-        `Model id "${id}" is missing a provider prefix.`,
-        'Use format provider:model (preferred) or provider/model, e.g. openai:text-embedding-3-large',
-      );
-    }
-    sepIdx = slash;
+  const split = splitProviderModelId(id);
+  if (split.provider === null) {
+    throw new AIConfigError(
+      `Model id "${id}" is missing a provider prefix.`,
+      'Use format provider:model (preferred) or provider/model, e.g. openai:text-embedding-3-large',
+    );
   }
-  const providerId = id.slice(0, sepIdx).trim().toLowerCase();
-  const modelId = id.slice(sepIdx + 1).trim();
+  const providerId = split.provider.trim().toLowerCase();
+  const modelId = split.model.trim();
   if (!providerId || !modelId) {
     throw new AIConfigError(
       `Model id "${id}" has empty provider or model.`,
@@ -143,7 +136,7 @@ export function knownProviderIds(): string[] {
  * Accepts a bare model id (`bge-m3`, or one that itself contains a colon
  * like Ollama's pullable tag `qwen3-embedding:8b`) or a qualified one
  * (`ollama:bge-m3`, `ollama:qwen3-embedding:8b`); the id is tried as-is
- * first, then with a leading `provider:` prefix stripped, so call sites can
+ * first, then with a leading `provider:` or `provider/` stripped, so call sites can
  * pass whichever they hold without a bare model-internal colon being
  * mistaken for the provider separator (#3904).
  *
@@ -166,9 +159,8 @@ export function embeddingDimsForModel(
   if (typeof declared !== 'number') {
     // Strip a leading `provider:` so the qualified form also resolves.
     // Slash-form ids (openrouter nested) are left intact — they're the model id.
-    const colon = modelId.indexOf(':');
-    const bare = colon === -1 ? modelId : modelId.slice(colon + 1);
-    declared = lookupDims(tp.model_dims, bare);
+    const { provider, model } = splitProviderModelId(modelId);
+    if (provider?.toLowerCase() === recipe.id.toLowerCase()) declared = lookupDims(tp.model_dims, model);
   }
   if (typeof declared === 'number' && declared > 0) return declared;
   return tp.default_dims ?? 0;

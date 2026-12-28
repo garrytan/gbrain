@@ -123,7 +123,7 @@ describe('#7619 split rules', () => {
     expect(await refusalFor('serve', ['--', '--source-guard=true'])).toContain('--source-guard is a switch');
     expect(await argvFor('agent', ['run', '--', 'tool', '--access=read-only', '-y=n'])).toEqual(['run', '--', 'tool', '--access=read-only', '-y=n']);
     expect(await argvFor('frontmatter', ['validate', '--', '--path=x.md'])).toEqual(['validate', '--', '--path=x.md']);
-    expect([...END_OF_OPTIONS].sort()).toEqual(['agent run', 'frontmatter validate']);
+    expect([...END_OF_OPTIONS].sort()).toEqual(['agent run', 'frontmatter validate', 'recall']);
     for (const [command, args, flag] of [
       ['frontmatter', ['generate', 'notes/', '--fix', '--', '--dry-run=true'], '--dry-run'],
       ['questions', ['pin', '--', 'what is x', '--source=source-a'], '--source'],
@@ -323,10 +323,10 @@ describe('#7619 split rules', () => {
       'src/commands/pages-unsearchable.ts': ['pages unsearchable'],
       'src/commands/recall.ts': ['recall', 'forget'],
       'src/commands/reindex.ts': ['reindex'],
-      'src/commands/reindex-synopsis.ts': ['reindex'],
       'src/commands/resolvers.ts': ['resolvers list'],
       'src/commands/routing-eval.ts': ['routing-eval'],
       'src/commands/schema.ts': ['schema active', 'schema detect', 'schema suggest', 'schema review-candidates', 'schema review-orphans', 'schema stats', 'schema cardinality-preview', 'schema sync', 'schema lint', 'schema reload', 'schema update-type', 'schema add-alias', 'schema add-prefix', 'schema add-link-type', 'schema set-extractable', 'schema set-expert-routing', 'schema scaffold-extractable'],
+      'src/commands/setup.ts': ['setup'],
       'src/commands/skillify.ts': ['skillify scaffold'],
       'src/commands/skillpack.ts': ['skillpack status', 'skillpack sync', 'skillpack migrate-fence', 'skillpack scrub-legacy-fence-rows', 'skillpack harvest', 'skillpack diff'],
       'src/commands/skillpack/harness.ts': ['skillpack scaffold', 'skillpack reference'], // also the OWN parser of skillpack remove
@@ -347,6 +347,7 @@ describe('#7619 split rules', () => {
       'src/cli/commands/append.ts': 'own parser: append (and the put op, not CLI_ONLY)',
       'src/commands/company-brain-connect.ts': 'own parser: sources connect',
       'src/commands/company-brain-inspect.ts': 'own parser: sources inspect',
+      'src/commands/creds.ts': 'own parser: creds set, creds status',
       'src/commands/eval-longmemeval.ts': 'own parser: eval longmemeval',
       'src/eval/longmemeval/call-plan.ts': 'own parser: eval longmemeval (argv rebuild skips --call-plan=)',
       'src/commands/git.ts': 'own parser: git',
@@ -358,6 +359,7 @@ describe('#7619 split rules', () => {
       'src/commands/sources-reset-upstream.ts': 'own parser: sources reset-upstream (:90,:135 are git args)',
       'src/commands/sources-writer-movement-cli.ts': 'own parser: sources writer',
       'src/commands/takes-mutation.ts': 'own parser: takes add|update|supersede|resolve|remove (:116 filters a fix argv); takes rebuild reads --source-id exact (:172)',
+      'src/commands/usage.ts': 'own parser: usage (per-subcommand fail-closed allowlists)',
       'src/core/embedding-migration-cli.ts': 'own parser: migrate embeddings, retrieval-upgrade',
 
       // reads both forms but not a handler decision, or not CLI_ONLY argv
@@ -380,7 +382,7 @@ describe('#7619 split rules', () => {
       'src/core/minions/spend-authorization.ts': 'resume argv rebuild strips --max-*=', // *
       'src/commands/connect.ts': 'consent argv strips --token= so a token is never echoed; parser reads exact tokens',
       'src/commands/dream.ts': 'message text only; collectFlagValues reads exact tokens',
-      'src/commands/extract-stale-options.ts': 'validation only; the extract --stale run reads --source-id exact (extract.ts:969), so keeping --source-id= would sweep every source',
+      'src/commands/extract-stale-options.ts': ['extract --stale'],
       'src/commands/extract-stale-delegate.ts': 'literal --source=db mode token; refuses other = forms',
       'src/commands/thin-client-routing.ts': 'thin-client beliefs changes refuses --source and --source= alike; flagValue reads exact tokens',
       'src/core/persistence/soak-counters.ts': 'telemetry presence check of sync flags',
@@ -425,6 +427,7 @@ describe('#7619 split rules', () => {
       'src/core/persistence/hosted-repo.ts': 'git child argv',
       'src/core/persistence/sync-freshness.ts': 'git child argv',
       'src/core/persistence/sync-origin-evidence.ts': 'git child argv',
+      'src/core/persistence/sync-undone-rename.ts': 'git child argv',
       'src/core/persistence/topology-filesystem.ts': 'git child argv',
       'src/core/persistence/worktree-refresh.ts': 'git child argv',
       'src/core/reason-trailers.ts': 'git child argv (the reason scan and its notice fix)',
@@ -436,6 +439,7 @@ describe('#7619 split rules', () => {
       'src/core/sync-upstream.ts': 'git child argv',
       'src/core/tailscale.ts': 'tailscale child argv',
       'src/mcp/surface.ts': 'serve --access/--surface parsers read both forms (#7603); the entry splits the = form first',
+      'src/commands/serve-http-listen.ts': 'serve --port parser reads both forms (#10860); the entry splits the = form first',
       'src/mcp/remote-bridge-errors.ts': 'prints the global --timeout=Ns form in a bridge fix; reads no flag',
       'src/core/stdio-member-flag.ts': 'serve --stdio-member parser reads both forms; the entry splits the = form first, and setup and doctor read it back from a harness entry\'s args as written (GST-363)',
       'src/core/direct-pool-profile.ts': 'pool profile reads serve --access in both forms from the raw argv before the gate',
@@ -448,7 +452,10 @@ describe('#7619 split rules', () => {
       'src/commands/access-rules.ts': 'access has no EQUALS_READERS key, so the entry refuses every = form on access rule; flag() also reads it for a direct caller',
       'src/core/context/session-speaker.ts': 'reads another process\'s argv (claude --print=), not a gbrain flag',
       'src/eval/longmemeval/via-operation.ts': 'git child argv',
+      'src/core/backup/repository.ts': 'git child argv',
       'src/core/git/commit-guard.ts': 'git child argv',
+      'src/core/git/fast-forward.ts': 'git child argv',
+      'src/core/git/remote-copies.ts': 'git child argv',
       'src/commands/doctor/checks/foreign-writers.ts': 'git child argv',
       'src/commands/doctor/checks/secret-store.ts': 'git child argv (log --grep= for held-back publish commits)',
       'src/core/persistence/pending-import.ts': 'git child argv',
@@ -457,7 +464,15 @@ describe('#7619 split rules', () => {
       'src/cli/enforced-commit-push.ts': 'git child argv',
       'src/cli/enforced-member.ts': 'the GBRAIN_ENFORCED_MEMBER gate reads both forms of the recall and sync flags it checks, so an = spelling cannot skip a refusal or the source check',
       'src/core/bootstrap/repo.ts': 'git child argv',
+      'src/relay-session/handoff.ts': 'git child argv',
+      'src/relay-session/handoff-git.ts': 'git child argv',
+      'src/relay-session/handoff-stage.ts': 'git child argv',
       'src/commands/upgrade.ts': 'bun child argv (--backend=copyfile)',
+      'src/core/bun-start-flags.ts': 'bun child argv (--config=, --tsconfig-override=)',
+      'src/core/env-trust.ts': 'reads the flags Bun itself was started with (--env-file=), not a gbrain flag',
+      'src/cli/edit-file-args.ts': 'op command preprocessor for edit_page (--edits-file=/--section-file= parsed before parseOpArgs)',
+      'src/core/facts/write-promise-ops.ts': 'parses Bash gbrain write commands from transcript tool_use payloads, not CLI argv',
+      'src/commands/transcripts-audit-unwritten.ts': 'own = parser (OWN_EQUALS_PARSERS: transcripts audit-unwritten)',
     };
     const READER = [/['"`]--[a-z0-9-]+=/, /(?:startsWith|indexOf|===)\(?\s*`\$\{\w+\}=`/, /startsWith\(\w+ \+ '='\)/];
     const found = [...new Glob('src/**/*.ts').scanSync('.')].filter(p => !p.endsWith('.generated.ts') && READER.some(r => r.test(readFileSync(p, 'utf8'))));
@@ -688,6 +703,7 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
     expect(parseAddTypeArgs(['note', '--primitive=entity', '--no-prefix'])).toMatchObject({ noPrefix: true });
     expect(parseMovementArgs(['source-a', '--json=true'])).toMatchObject({ json: true });
     expect(() => parseAddTypeArgs(['note', '--primitive=entity', '--no-prefix', '--json=true'])).not.toThrow();
+    expect(parseAppendArgs(['notes/a', '--json=true'])).toMatchObject({ slug: 'notes/a', json: true });
   });
 
   test('own = parsers behind the gate refuse a value on consent and mutation switches', () => {
@@ -711,24 +727,26 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
 
   test('OWN_EQUALS_PARSERS and the = option parsers match in both directions', () => {
     const OWNERS: Record<string, string | null> = {
-      'src/commands/company-brain-connect.ts': 'sources connect', 'src/commands/company-brain-inspect.ts': 'sources inspect',
+      'src/commands/company-brain-connect.ts': 'sources connect', 'src/commands/company-brain-inspect.ts': 'sources inspect', 'src/commands/creds.ts': 'creds set', 'src/commands/custody.ts': 'custody',
       'src/commands/eval-longmemeval.ts': 'eval longmemeval', 'src/commands/git.ts': 'git', 'src/commands/persistence-admin.ts': 'auth local-writer',
       'src/commands/repair.ts': 'repair', 'src/commands/schema-add-type.ts': 'schema add-type', 'src/commands/skillpack/harness.ts': 'skillpack remove',
       'src/commands/source-reconcile.ts': 'sources reconcile', 'src/commands/sources-reset-upstream.ts': 'sources reset-upstream',
       'src/commands/sources-writer-movement-cli.ts': 'sources writer', 'src/commands/takes-mutation.ts': 'takes add', 'src/commands/google-attachments.ts': 'google attachments',
+      'src/commands/transcripts-audit-unwritten.ts': 'transcripts audit-unwritten', 'src/commands/usage.ts': 'usage',
       // normalizeReindexArgs splits its own value flags; the entry refuses other = forms before it runs.
       'src/commands/reindex.ts': null,
       // Governs managed brains only: an unmanaged brain falls back to runSources, which reads exact tokens, so the entry rule applies.
       'src/commands/sources-lifecycle-args.ts': null,
     };
     const PARSER_OF: Record<string, string> = {
-      append: 'src/cli/commands/append.ts', 'auth local-writer': 'src/commands/persistence-admin.ts', 'eval longmemeval': 'src/commands/eval-longmemeval.ts',
+      append: 'src/cli/commands/append.ts', 'auth local-writer': 'src/commands/persistence-admin.ts', 'creds set': 'src/commands/creds.ts', 'creds status': 'src/commands/creds.ts', custody: 'src/commands/custody.ts', 'eval longmemeval': 'src/commands/eval-longmemeval.ts',
       git: 'src/commands/git.ts', 'google attachments': 'src/commands/google-attachments.ts', 'migrate embeddings': 'src/core/embedding-migration-cli.ts', 'retrieval-upgrade': 'src/core/embedding-migration-cli.ts',
       repair: 'src/commands/repair.ts', 'schema add-type': 'src/commands/schema-add-type.ts', 'skillpack remove': 'src/commands/skillpack/harness.ts',
       'sources connect': 'src/commands/company-brain-connect.ts', 'sources inspect': 'src/commands/company-brain-inspect.ts',
       'sources reconcile': 'src/commands/source-reconcile.ts', 'sources reset-upstream': 'src/commands/sources-reset-upstream.ts',
       'sources writer': 'src/commands/sources-writer-movement-cli.ts', 'takes add': 'src/commands/takes-mutation.ts', 'takes remove': 'src/commands/takes-mutation.ts',
       'takes resolve': 'src/commands/takes-mutation.ts', 'takes supersede': 'src/commands/takes-mutation.ts', 'takes update': 'src/commands/takes-mutation.ts',
+      'transcripts audit-unwritten': 'src/commands/transcripts-audit-unwritten.ts', usage: 'src/commands/usage.ts',
     };
     const found = [...new Glob('src/commands/**/*.ts').scanSync('.')].filter(p => /\b(?:eq|equal|equals) = \w+\.indexOf\('='\)|\.split\(\/=\(\.\*\)\/s\)/.test(readFileSync(p, 'utf8'))).sort();
     expect(found).toEqual(Object.keys(OWNERS).sort());

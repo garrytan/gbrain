@@ -98,11 +98,13 @@ describe('gbrain schema CLI (Phase C)', () => {
     // v0.42.56.0 (#2390): extended to 27 by adding the Life Chronicle
     // `event` + `diary` temporal types (life/events/, life/diary/).
     // GST-2731: extended to 29 by adding the `facts` annotation type.
-    expect(r.stdout).toContain('Page types (30)');
+    // GST-3824 L1 and L2 and agent platform H1: 33 with the agent_policy, household and agent_action types.
+    expect(r.stdout).toContain('Page types (34)');
     expect(r.stdout).toContain('facts :: annotation');
     expect(r.stdout).toContain('event :: temporal');
     expect(r.stdout).toContain('diary :: temporal');
-    expect(r.stdout).toContain('Link verbs (12)');
+    // GST-7051: base link verbs extended from 12 to 13 by declaring `supersedes` in gbrain-base.
+    expect(r.stdout).toContain('Link verbs (13)');
     expect(r.stdout).toContain('Takes kinds: fact, take, bet, hunch');
     expect(r.stdout).toContain('person :: entity');
     expect(r.stdout).toContain('company :: entity');
@@ -135,9 +137,12 @@ describe('gbrain schema CLI (Phase C)', () => {
     // v1.3.0 (entity recall): +account page type (alias crm).
     // v1.4.0 (#6742): +question page type (the pinned-question writer's).
     // v1.7.0 (GST-2731): +facts page type (the facts starter pages').
-    expect(r.stdout).toContain('gbrain-base-v2 v1.7.0');
+    // v1.8.0 (#11128): +household page type (household_add records).
+    // v1.9.0 (#13757): +imessage, image and synthesis page types.
+    // GST-5495 (published-works): +hosted +appeared_in — 17 link verbs became 19.
+    expect(r.stdout).toContain('gbrain-base-v2 v1.9.0');
     expect(r.stdout).toContain('Page types (');
-    expect(r.stdout).toContain('Link verbs (17)');
+    expect(r.stdout).toContain('Link verbs (19)');
   });
 
   test('schema active loads configured gbrain-recommended with real types', async () => {

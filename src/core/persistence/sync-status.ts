@@ -29,6 +29,7 @@ import { isSyncDisabledConfig } from '../sync-policy.ts';
 import { managedSyncResumeArgs } from '../sync-reconcile.ts';
 import { readManagedSyncFailures, type ManagedSyncFailure } from './sync-failures.ts';
 import { carriedHolds, type CarriedHolds, outOfAttemptsHold, fenceAutoRepairFor, fileDriftSide, gitHoldFix, mirrorDatabaseOnlyHold, mirrorKeepDeletedHold, holdEscalation, noteHoldEdit, readGitSourceHolds, recordHoldAttempt, requestGitHoldRetry, type GitHoldRecord } from './sync-holds.ts';
+import { findSettledOrphanHolds } from './sync-hold-delete.ts';
 import type { FenceAutoRepair } from '../fence-repair/hold-fix.ts';
 import { classifySyncFault, HOLD_ATTEMPTS_NEEDS_HUMAN, PAGE_BODY_FAULT_CODES, type SyncFaultVerdict } from './sync-fault-class.ts';
 import { CONTENT_REPAIR_KINDS, contentHoldDisposition, runContentLane, type ContentHoldDisposition } from '../repair/content-lane.ts';
@@ -523,7 +524,7 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
   const [state, stateReason]: [SyncStatusState, SyncStatusReason] = waiting ? ['resumable', 'commits_waiting'] : settled;
   const admission = await syncAdmissionStatus(engine, sourceId, source.incarnation,
     { stored: source.admission_stored, row_value: source.admission_row_value, set_at: source.admission_set_at, pinned: source.admission_pinned, destructive: source.admission_destructive });
-  const passNext = passRow && passState && passState[1] === stateReason ? passStatusNext(sourceId, passState[1], passRow, resume, source.writeback_failed, interrupted, banked) : null;
+  const passNext = passRow && passState && passState[1] === stateReason ? passStatusNext(sourceId, passState[1], passRow, resume, source.writeback_failed, interrupted, banked, withheld) : null;
   // GST-2843: while the pass is what keeps the source from converging, its step leads; a held page's decision stays in holds and human_reason.
   const passLeads = passNext !== null && liveJob === null && !moving && (!!human || (!refreshFix && actionable.length > 0));
   return { source_id: sourceId, last_commit: source.last_commit, last_sync_at: iso(source.last_sync_at), last_committed_at: iso(committed?.last_committed_at),
@@ -643,13 +644,13 @@ export async function readCheckpointBlockers(engine: BrainEngine, sourceId: stri
  * #6643: a cursor at its end whose checkpoint has not committed lists every receipt that would block that checkpoint now
  * (the checkpoint's own refusal names only the first), each marked when it is a knock-on; empty means the next sync commits it.
  */
-async function checkpointBlockers(engine: BrainEngine, header: CursorHeader | null): Promise<{ checkpoint_blockers: Array<Awaited<ReturnType<typeof listIncompleteSyncReceipts>>[number] & { knock_on: boolean }> }> {
+async function checkpointBlockers(engine: BrainEngine, header: CursorHeader | null): Promise<{ checkpoint_blockers: Array<Omit<Awaited<ReturnType<typeof listIncompleteSyncReceipts>>[number], 'internal_id'> & { knock_on: boolean }> }> {
   const intent = header?.pending?.intent;
   if (!header || header.done || intent?.kind !== 'managed_sync_checkpoint' || !header.binding?.worktree_id) return { checkpoint_blockers: [] };
   const rows = await listIncompleteSyncReceipts(engine, header.binding.worktree_id, header.runId, intent.supersededRequests ?? [], intent.settled ?? null);
-  const knockOns = new Set(rows.length ? (await engine.executeRaw<{ request_id: string }>(`SELECT request_id::text AS request_id FROM persistence_requests r
-    WHERE r.request_id::text = ANY($1::text[]) AND ${syncKnockOnSql('r')}`, [rows.map(row => row.request_id)])).map(row => row.request_id) : []);
-  return { checkpoint_blockers: rows.map(row => ({ ...row, recovery: row.recovery === true, knock_on: knockOns.has(row.request_id) })) };
+  const knockOns = new Set(rows.length ? (await engine.executeRaw<{ id: string }>(`SELECT id::text AS id FROM persistence_requests r
+    WHERE r.id::text = ANY($1::text[]) AND ${syncKnockOnSql('r')}`, [rows.map(row => row.internal_id)])).map(row => row.id) : []);
+  return { checkpoint_blockers: rows.map(({ internal_id, ...row }) => ({ ...row, recovery: row.recovery === true, knock_on: knockOns.has(internal_id) })) };
 }
 
 /** #6643: one managed-sync cursor of the source (the cursor key digests the writer principal, authority and options, so a source can have several). */
@@ -780,7 +781,10 @@ export async function unblockSync(engine: BrainEngine, sourceId: string, opts: U
   const header = (await cursorHeader(engine, sourceId, source.incarnation, failed?.cursor_key ?? null))?.header;
   const passRow = header ? null : await readPassRow(engine, sourceId, source.incarnation);
   const resume = passRow ? passResumeArgs(sourceId, passRow) : managedSyncResumeArgs({ sourceId, processingOptions: header?.processingOptions, syncOptions: header?.syncOptions });
-  const context = holds.some(hold => hold.code === 'worktree_dirty') ? await resolveManagedSyncContext(engine, { sourceId, noPull: true }).catch(() => null) : null;
+  const context = holds.length ? await resolveManagedSyncContext(engine, { sourceId, noPull: true }).catch(() => null) : null;
+  const settledOrphans = context
+    ? await findSettledOrphanHolds(engine, sourceId, context, holds).catch(() => new Set<string>()) // silent-read-ok: fail closed — orphan screen error keeps holds intact for unblock
+    : new Set<string>();
   const auto = await fenceAutoRepairFor(engine, holds);
   const applied: UnblockOutcome['applied'] = [], refused: UnblockOutcome['refused'] = [];
   const repairs = new Map<RepairKind, GitHoldRecord[]>();
@@ -788,6 +792,10 @@ export async function unblockSync(engine: BrainEngine, sourceId: string, opts: U
   const unblockApply: Action = { argv: ['gbrain', 'sync', 'unblock', '--source', sourceId, '--apply', '--json'], consent: [], actor: 'agent', requires_exclusive: false, verify,
     why: 'Runs the lane kind on this path as a hash-bound apply under the fences.repair caps and schedules the re-screen.' };
   for (const hold of holds) {
+    if (settledOrphans.has(hold.path)) {
+      applied.push({ path: hold.path, slug: hold.slug, code: hold.code, action: 'retry', detail: 'page is deleted and file is gone from HEAD and working tree; scheduled for a re-screen' });
+      continue;
+    }
     const status = holdStatus(hold, auto);
     const refuse = (reason: string) => refused.push({ path: hold.path, slug: hold.slug, code: hold.code, reason, needs_human: status.needs_human, fix: status.fix });
     if (status.needs_human && hold.code !== 'worktree_dirty') { refuse(status.human_reason ?? 'needs a person'); continue; }

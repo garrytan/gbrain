@@ -22,16 +22,16 @@
 import { loadConfig, toEngineConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { assertAllowedScopes } from '../core/scope.ts';
+import { assertAllowedScopes, hasAnyWorkScope, parseScopeString, storedScopesForCli } from '../core/scope.ts';
 import { isTrustTier, TRUST_TIERS, type TrustTier } from '../core/trust/tier.ts';
 import { setMinTrust } from '../core/trust/min-trust.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
-import { TOKEN_ID_RE } from '../core/token-mint.ts';
+import { describeTokenLimits, readStoredToken, TOKEN_ID_RE } from '../core/token-mint.ts';
 import { normalizeTokenScopes } from '../core/legacy-token-scope.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../core/sql-query.ts';
 import type { OAuthTransaction } from '../core/oauth-grants.ts';
-import { readClientGrant, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../core/grants/service.ts';
-import { parseClientRescopeArgs, parseRescopeGrantArgs, splitRescopeTarget, type RescopeGrantArgs } from '../core/grants/cli.ts';
+import { heldMemoryLimits, readClientGrant, readGrantSourceState, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../core/grants/service.ts';
+import { formatInactiveGrantSources, parseClientRescopeArgs, parseRescopeGrantArgs, splitRescopeTarget, type RescopeGrantArgs } from '../core/grants/cli.ts';
 import { GRANT_PROFILES, GrantError, TOKEN_TTL_MAX_SECONDS, TOKEN_TTL_MIN_SECONDS, grantFromClient, privatePagesFromColumn, readSharedFromColumns, type ClientGrant, type PrincipalGrant, type PrivatePagesGrant } from '../core/grants/model.ts';
 import { PRIVATE_FACTS_HELP, privateFactsRescopeLines, privateFactsWarning, renderPrivateFacts } from './auth-private-facts.ts';
 import { listClientRows } from './auth-client-rows.ts';
@@ -42,6 +42,7 @@ import { assertActiveSourceIds, clientReadsChange, parseCreateSourceFlags, readS
 import { migrateLegacyTokens, parseRescopeTokenArgs, renderLegacyGrantAxis, rescopeLegacyToken, resolveRescopeTarget, type MigrateLegacyResult, type RescopeTokenResult } from '../core/grants/legacy-token.ts';
 import { bindCredential, type BindingPatch, type BindingResult } from '../core/access/members.ts';
 import { bindingLine, checkBindingTarget, takeBindingFlags } from './auth-binding.ts';
+import { paidCallsOffLine } from './config/paid-calls-off-value.ts';
 import { mintToken } from './auth-mint.ts';
 import { assertCredentialScoped, logReadsUnscopedChange } from '../core/access/requester-scope.ts';
 import { exitCliError } from '../cli/cli-error.ts';
@@ -93,6 +94,7 @@ async function create(name: string, opts: { takesHolders?: string[]; scopes?: st
     try {
       if (opts.scopes.length === 0) throw new Error('at least one scope is required');
       assertAllowedScopes(opts.scopes);
+      opts = { ...opts, scopes: storedScopesForCli(opts.scopes), ...(hasAnyWorkScope(opts.scopes) ? { sources: undefined, readShared: undefined } : {}) };
     } catch (e: any) {
       console.error(`Invalid --scopes: ${e.message}`);
       process.exit(1);
@@ -621,7 +623,7 @@ export interface RegisterScopedClientOpts {
   /** Per-client tool-surface tier, written via provider.rescopeClient — the
    * ONLY surface-column writer (sets surface_set_by='operator', the lock
    * request_tools cannot override). Never a raw column UPDATE. */
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   /** INSTALL_SURFACE_SET_BY when `surface` is an install default (the client lists the memory verbs). */
   surfaceSetBy?: 'operator' | typeof INSTALL_SURFACE_SET_BY;
   /** Result of preflightOauthClientColumns — decides which optional-column
@@ -643,7 +645,7 @@ export interface RegisteredClient {
   redirectUris: string[];
   sourceId: string;
   federatedRead: string[];
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   tokenTtl?: number;
   created: { source: boolean };
   /** Previous surface row value when opts.surface was written (for the
@@ -710,7 +712,7 @@ export async function registerScopedClient(
     }
   }
 
-  let surfaceApplied: 'verbs' | 'starter' | 'full' | undefined;
+  let surfaceApplied: 'verbs' | 'core' | 'starter' | 'full' | undefined;
   let surfaceOld: string | null | undefined;
   let surfaceSkipped = false;
   if (opts.surface !== undefined) {
@@ -730,8 +732,7 @@ export async function registerScopedClient(
     scopes,
     authMethod: tokenEndpointAuthMethod || 'client_secret_post',
     redirectUris,
-    sourceId,
-    federatedRead: federatedRead && federatedRead.length > 0 ? federatedRead : [sourceId],
+    ...(hasAnyWorkScope(parseScopeString(scopes)) ? { sourceId: 'none', federatedRead: ['none'] } : { sourceId, federatedRead: federatedRead && federatedRead.length > 0 ? federatedRead : [sourceId] }),
     ...(tokenTtl !== undefined ? { tokenTtl } : {}),
     ...(surfaceApplied !== undefined ? { surface: surfaceApplied } : {}),
     ...(surfaceOld !== undefined ? { surfaceOld } : {}),
@@ -806,6 +807,7 @@ async function registerClient(name: string, args: string[]) {
     await withConfiguredSql(async (sql, engine) => {
       await checkBindingTarget(engine, binding.patch);
       await assertCredentialScoped(engine, binding.patch, 'client', name);
+      parsed.scopes = storedScopesForCli(parseScopeString(parsed.scopes)).join(' ');
       const columns = parsed.tokenTtlSeconds !== undefined
         ? await preflightOauthClientColumns(sql)
         : undefined;
@@ -845,9 +847,9 @@ async function registerClient(name: string, args: string[]) {
  * surface AND surface_set_by); one of the three known surfaces → itself;
  * anything else → undefined (caller errors out). Exported for unit tests.
  */
-export function parseRescopeSurfaceValue(value: string): 'verbs' | 'starter' | 'full' | null | undefined {
+export function parseRescopeSurfaceValue(value: string): 'verbs' | 'core' | 'starter' | 'full' | null | undefined {
   if (value === 'clear') return null;
-  if (value === 'verbs' || value === 'starter' || value === 'full') return value;
+  if (value === 'verbs' || value === 'core' || value === 'starter' || value === 'full') return value;
   return undefined;
 }
 
@@ -883,7 +885,9 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
           return rescopeClientWith(engine, target.clientId, clientParser ? clientParser(command.args) : parseClientRescopeArgs(target.clientId, command.args));
         }
         const parsedToken = parseRescopeTokenArgs(command.kind === 'bare' ? [command.name, ...command.args] : command.args);
-        return printTokenRescope(await rescopeLegacyToken(engine, parsedToken), parsedToken.json);
+        const shown = await rescopeLegacyToken(engine, parsedToken);
+        await printTokenRescope(engine, shown, parsedToken.json);
+        return shown.changed || parsedToken.json ? undefined : console.log(`  All limits: ${describeTokenLimits((await readStoredToken(engine, { id: shown.id }))!)}`);
       }
       // GBRA-218: the binding is validated before any grant changes and applied after them; it is not a grant axis.
       await checkBindingTarget(engine, binding.patch);
@@ -902,17 +906,16 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
       const result = await rescopeLegacyToken(engine, parsed);
       const bound = await bindCredential(engine, { kind: 'token', id: result.id }, binding.patch, { dryRun });
       auditReadsUnscoped(bound, `token ${result.name}`, dryRun);
-      printTokenRescope(result, parsed.json, bound);
+      await printTokenRescope(engine, result, parsed.json, bound);
     });
   } catch (error) {
     if (error instanceof OperationError) exitCliError(error, 'auth');
     const message = error instanceof Error ? error.message : String(error);
     const grantError = error instanceof GrantError ? error : undefined;
     const fix = grantError?.code === 'client_not_found' ? renderAction(CLIENT_NOT_FOUND_FIX, cliRenderContext()) : undefined;
-    if (json) {
-      console.log(JSON.stringify({ error: { code: grantError?.code ?? 'rescope_failed', reasons: grantError?.reasons ?? [], message, ...(fix ? { fix, docs: 'docs/guides/error-codes.md#client_not_found' } : {}) } }, null, 2));
-    }
+    if (json) console.log(JSON.stringify({ error: { code: grantError?.code ?? 'rescope_failed', reasons: grantError?.reasons ?? [], message, inactive_sources: grantError?.inactiveSources, ...(fix ? { fix, docs: 'docs/guides/error-codes.md#client_not_found' } : {}) } }, null, 2));
     console.error('Error:', message);
+    if (grantError?.inactiveSources) console.error(formatInactiveGrantSources(grantError.inactiveSources));
     if (fix) console.error('Fix: Run gbrain auth clients --json on this brain, then retry with an existing client id. No grants or tokens changed.');
     process.exit(1);
   }
@@ -933,19 +936,22 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
   const existing = await readClientGrant(engine, clientId);
   if (parsed.printOnly) {
     const bound = bind ? await bind() : undefined;
+    const inactive = await readGrantSourceState(engine, existing, true).then(s => s.inactiveSources, () => { console.error('Warning: could not check whether the granted sources are active.'); return undefined; });
     if (parsed.json) {
-      console.log(JSON.stringify({ before: existing, after: existing, revision: existing.revision, dryRun: true, changed: false, written: false, principal_grant: grantFromClient(existing), ...(bound ? { binding: bound } : {}) }, null, 2));
+      console.log(JSON.stringify({ before: existing, after: existing, revision: existing.revision, dryRun: true, changed: false, written: false, principal_grant: grantFromClient(existing), inactive_sources: inactive, ...(bound ? { binding: bound } : {}) }, null, 2));
       return;
     }
     console.log(`OAuth client grants: ${existing.clientName} (${clientId})`);
     console.log(`  Revision: ${existing.revision}`);
     printClientGrantAxes(existing);
+    for (const line of await paidCallsOffLine(engine, clientId)) console.log(line);
+    if (inactive) console.log(`  ${formatInactiveGrantSources(inactive)}`);
     if (bound) { console.log(bindingLine(bound, parsed.dryRun)); return; }
     console.log(`No change made. To change a grant, pass a grant flag, for example: gbrain auth rescope --client ${clientId} --sources default --dry-run`);
     return;
   }
   const profile = parsed.profile ? resolveGrantProfile({
-    profile: parsed.profile, existing, sourceId: parsed.patch.sourceId ?? existing.sourceId ?? 'default',
+    profile: parsed.profile, existing, heldLimits: await heldMemoryLimits(engine, existing), sourceId: parsed.patch.sourceId,
     boundTools: parsed.patch.boundTools ?? undefined,
     federatedRead: parsed.patch.federatedRead,
     boundSlugPrefixes: parsed.patch.boundSlugPrefixes,
@@ -954,7 +960,7 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
   }) : {};
   const result = await rescopeClientGrant(engine, clientId, { ...profile, ...parsed.patch }, {
     actor: 'operator:cli', expectedRevision: parsed.expectedRevision ?? existing.revision,
-    repair: parsed.repair, dryRun: parsed.dryRun,
+    repair: parsed.repair, dryRun: parsed.dryRun, includeInactiveSourceDiagnostics: true,
   });
   const bound = bind ? await bind() : undefined;
   const reads = await clientReadsChange(engine, clientId, result.before, result.after);
@@ -977,7 +983,7 @@ function printClientGrantAxes(grant: ClientGrant, before?: ClientGrant) {
   if (before) for (const line of privateFactsWarning(before.privateFacts, grant.privateFacts)) console.log(line);
 }
 
-function printTokenRescope(result: RescopeTokenResult, json: boolean, bound?: BindingResult) {
+async function printTokenRescope(engine: BrainEngine, result: RescopeTokenResult, json: boolean, bound?: BindingResult) {
   if (json) { console.log(JSON.stringify(bound ? { ...result, binding: bound } : result, null, 2)); return; }
   const verb = !result.changed ? 'grants' : result.dryRun ? 'grant preview' : 'rescoped';
   console.log(`Legacy token ${verb}: ${result.name} (${result.id})`);
@@ -992,6 +998,7 @@ function printTokenRescope(result: RescopeTokenResult, json: boolean, bound?: Bi
     console.log(`  Private pages: ${ppBefore === ppAfter ? ppAfter : `${ppBefore} -> ${ppAfter}`}`);
   }
   for (const line of privateFactsRescopeLines(result.before.privateFacts, result.after.privateFacts)) console.log(line);
+  for (const line of await paidCallsOffLine(engine, result.id)) console.log(line);
   console.log(`  Grant revision: ${result.revision.before === result.revision.after ? result.revision.after : `${result.revision.before} -> ${result.revision.after}`}`);
   for (const line of readsChangeLines(result.reads, !!result.before.readShared, !!result.after.readShared, `--token ${result.name}`)) console.log(line);
   if (bound) console.log(bindingLine(bound, result.dryRun));
@@ -1415,7 +1422,7 @@ ${PRIVATE_FACTS_HELP}
      --source <id>                                        New write source
      --federated-read <id1,id2,...>                       New read-scope source list
      --bound-slug-prefixes <p1,p2|none>                   Replace the slug-prefix write fence ('none' clears it)
-     --surface <verbs|starter|full|clear>                 Pin the client's MCP tool surface (operator lock —
+     --surface <verbs|core|starter|full|clear>            Pin the client's MCP tool surface (operator lock —
                                                           request_tools cannot override; 'clear' removes the pin
                                                           so server/config resolution applies again). Always
                                                           bounded by the server's --surface ceiling.

@@ -23,6 +23,7 @@ mock.module('../src/core/ai/gateway.ts', () => ({
     return chatHandler(opts);
   },
   configureGateway: () => undefined,
+  isAvailable: () => true,
 }));
 
 const { runEval } = await import('../src/core/takes-quality-eval/runner.ts');

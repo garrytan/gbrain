@@ -98,7 +98,7 @@ for (const [index, backend] of backends.entries()) {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + bearer[as.token], 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
           ...(as.actor ? { 'x-qm-actor': as.actor } : {}) },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, _meta: { session_id: fixture.sessionId } } }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, _meta: { session_id: fixture.sessionId, include_meta: true } } }),
       });
       const text = (await res.text()).trim();
       let parsed: { result?: Record<string, any>; error?: unknown } = {};

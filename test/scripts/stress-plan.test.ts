@@ -9,9 +9,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { load } from 'js-yaml';
+import { withEnv } from '../helpers/with-env.ts';
 import {
   HELPER_FAN_IN_LIMIT, SPECIAL_FILES, allTestFiles, changedFiles, defaultSeed, directImporters, expandHelper, iterationEstimateMs,
-  mineStressIterations, notStressedReason, parseFileList, planShards, profileFor, redact, reproduceLine, seededSample, validRef,
+  loadWeights, mineStressIterations, notStressedReason, parseFileList, planShards, profileFor, redact, reproduceLine, seededSample, validRef, replacementsFor,
 } from '../../scripts/stress/plan.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
@@ -149,6 +150,36 @@ describe('helper fan-in', () => {
     expect(expandHelper(root, 'test/helpers/wide.ts', tests, 'b'.repeat(40)).stressed).not.toEqual(a.stressed);
     expect(seededSample([1, 2, 3, 4, 5], 3, 'x')).toEqual(seededSample([1, 2, 3, 4, 5], 3, 'x'));
   });
+
+  test('only a file that a sample picked gets replacements, and they are the next importers in the same order', () => {
+    const files = Object.fromEntries([['test/helpers/wide.ts', ''], ['test/wide.test.ts', "import { h } from './helpers/wide.ts';\n"], ...Array.from({ length: 40 }, (_, i) => importer(i))]);
+    const root = repo(files);
+    const helper = expandHelper(root, 'test/helpers/wide.ts', allTestFiles(root), 'a'.repeat(40));
+    expect(helper.sample).toHaveLength(10);
+    expect(helper.spares).toHaveLength(10);
+    expect(helper.stressed).toEqual(expect.arrayContaining(helper.sample));
+    expect(helper.listedOnly).toEqual(expect.arrayContaining(helper.spares));
+
+    const all = replacementsFor(root, [], [helper]);
+    expect([...all.keys()]).toEqual(helper.sample);
+    expect(all.get(helper.sample[0]!)).toEqual(helper.spares);
+    expect(all.get(helper.sample[1]!)![0]).toBe(helper.spares[1]!);
+    expect(all.has('test/wide.test.ts')).toBe(false);
+    expect(replacementsFor(root, [helper.sample[0]!], [helper]).has(helper.sample[0]!)).toBe(false);
+    expect(replacementsFor(root, [], [helper], f => f !== helper.spares[0]).get(helper.sample[0]!)).toEqual(helper.spares.slice(1));
+
+    const narrow = { ...helper, helper: 'test/helpers/narrow.ts', stressed: [helper.sample[2]!], listedOnly: [], sample: [], spares: [], mode: 'all-importers' as const };
+    expect(replacementsFor(root, [], [helper, narrow]).has(helper.sample[2]!)).toBe(false);
+  });
+
+  test('a replacement needs the same setup as the file it stands in for', () => {
+    const names = Array.from({ length: 40 }, (_, i) => i % 2 ? `test/e2e/imp-${i}.test.ts` : `test/imp-${i}.test.ts`);
+    const root = repo({ 'test/helpers/wide.ts': '', ...Object.fromEntries(names.map(n => [n, `import { h } from '${n.includes('e2e') ? '../' : './'}helpers/wide.ts';\n`])) });
+    const helper = expandHelper(root, 'test/helpers/wide.ts', allTestFiles(root), 'a'.repeat(40));
+    for (const [file, spares] of replacementsFor(root, [], [helper])) {
+      expect(spares.every(s => s.includes('e2e') === file.includes('e2e')), `${file}: ${spares.join(' ')}`).toBe(true);
+    }
+  });
 });
 
 describe('shards', () => {
@@ -194,14 +225,124 @@ describe('shards', () => {
     expect(iterationEstimateMs('test/other.test.ts', 'postgres-arm', measured)).toBe(150_000);
   });
 
-  test('scripts/stress/iteration-weights.json keeps the shape mine-iterations writes: sorted test paths, positive whole milliseconds', () => {
-    const weights = JSON.parse(readFileSync(join(REPO, 'scripts/stress/iteration-weights.json'), 'utf8')) as Record<string, unknown>;
-    const files = Object.keys(weights);
-    expect(files.length).toBeGreaterThan(0);
-    expect(files).toEqual([...files].sort((a, b) => (a < b ? -1 : 1)));
-    for (const [file, ms] of Object.entries(weights)) {
-      expect(file).toMatch(/^test\/.+\.test\.ts$/);
-      expect(Number.isInteger(ms) && (ms as number) > 0).toBe(true);
+  test('loadWeights falls back cleanly on a cold or corrupt cache and reads stress iteration weights from .context/shard-weights', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-stress-weights-'));
+    dirs.push(dir);
+    await withEnv({ GBRAIN_SHARD_WEIGHTS_DIR: undefined }, () => {
+      const cold = loadWeights(dir);
+      expect(cold.stress?.size ?? 0).toBe(0);
+      expect(iterationEstimateMs('test/a.serial.test.ts', 'serial', cold)).toBe(30_000);
+      const shards26 = planShards(
+        Array.from({ length: 26 }, (_, i) => ({
+          file: `test/s${i}.serial.test.ts`,
+          perIterationMs: iterationEstimateMs(`test/s${i}.serial.test.ts`, 'serial', cold),
+        })),
+        10,
+        25 * 60_000,
+      );
+      expect(shards26.length).toBeLessThan(25);
+      mkdirSync(join(dir, '.context', 'shard-weights'), { recursive: true });
+      writeFileSync(join(dir, '.context', 'shard-weights', 'stress-iteration-weights.json'), JSON.stringify({ 'test/a.test.ts': 12345 }) + '\n');
+      writeFileSync(join(dir, '.context', 'shard-weights', 'test-weights.json'), '{not-valid-json');
+      const warm = loadWeights(dir);
+      expect(warm.stress?.get('test/a.test.ts')).toBe(12345);
+      expect(warm.unit.size).toBe(0);
+    });
+  });
+
+  test('a single slow file with 9 iterations splits across parallel shards with total iterations strictly equal to 9', () => {
+    const file = 'test/concurrent-facts-consistency.test.ts';
+    const shards = planShards([{ file, perIterationMs: 75_656 }], 9, 12 * 60_000, 1, {
+      maxIterationsPerChunk: 3,
+      minSplitFileMs: 3 * 60_000,
+    });
+    expect(shards).toHaveLength(3);
+    expect(shards.map(s => s.items.map(i => [i.first, i.count]))).toEqual([[[1, 3]], [[4, 3]], [[7, 3]]]);
+    // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
+    expect(shards.every(s => s.estimateMs <= 12 * 60_000)).toBe(true);
+    const its = shards.flatMap(s => s.items).flatMap(i => Array.from({ length: i.count }, (_, k) => i.first + k)).sort((a, b) => a - b);
+    expect(its).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  test('split chunks of one file never repack onto the same shard even when their sum fits under budget', () => {
+    const file = 'test/concurrent-facts-consistency.test.ts';
+    const shards = planShards([{ file, perIterationMs: 50_000, maxIterations: 3 }], 9, 12 * 60_000);
+    expect(shards).toHaveLength(3);
+    expect(shards.every(s => s.items.length === 1 && s.items[0]!.count === 3)).toBe(true);
+    const its = shards.flatMap(s => s.items).flatMap(i => Array.from({ length: i.count }, (_, k) => i.first + k)).sort((a, b) => a - b);
+    expect(its).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  test('minSplitFileMs keeps fast files unsplit while splitting slow files across distinct shards', () => {
+    const shards = planShards(
+      [
+        { file: 'test/slow-db.test.ts', perIterationMs: 75_656 },
+        { file: 'test/fast-unit.test.ts', perIterationMs: 500 },
+      ],
+      10,
+      12 * 60_000,
+      1,
+      { maxIterationsPerChunk: 3, minSplitFileMs: 3 * 60_000 },
+    );
+    expect(shards).toHaveLength(4);
+    for (const shard of shards) {
+      const slowItems = shard.items.filter(i => i.file === 'test/slow-db.test.ts');
+      expect(slowItems.length).toBeLessThanOrEqual(1);
+      expect(slowItems.reduce((n, i) => n + i.count, 0)).toBeLessThanOrEqual(3);
+    }
+    const fastItems = shards.flatMap(s => s.items).filter(i => i.file === 'test/fast-unit.test.ts');
+    expect(fastItems).toHaveLength(1);
+    expect(fastItems[0]!.count).toBe(10);
+    for (const file of ['test/slow-db.test.ts', 'test/fast-unit.test.ts']) {
+      const its = shards.flatMap(s => s.items).filter(i => i.file === file).flatMap(i => Array.from({ length: i.count }, (_, k) => i.first + k)).sort((a, b) => a - b);
+      expect(its).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     }
   });
+
+  test('PlanShardsOptions sanitizes invalid/fractional caps and respects exact minSplitFileMs boundary including setupMs', () => {
+    for (const invalidCap of [0, -2, Number.NaN, Number.POSITIVE_INFINITY, 0.5]) {
+      const shards = planShards([{ file: 'test/slow.test.ts', perIterationMs: 50_000 }], 10, 12 * 60_000, 1, {
+        maxIterationsPerChunk: invalidCap,
+        minSplitFileMs: 3 * 60_000,
+      });
+      expect(shards).toHaveLength(1);
+      expect(shards[0]!.items[0]!.count).toBe(10);
+    }
+
+    const floored = planShards([{ file: 'test/slow.test.ts', perIterationMs: 50_000 }], 10, 12 * 60_000, 1, {
+      maxIterationsPerChunk: 2.9,
+      minSplitFileMs: 3 * 60_000,
+    });
+    expect(floored).toHaveLength(5);
+    expect(floored.every(s => s.items[0]!.count === 2)).toBe(true);
+
+    // fullEstimateMs = setupMs (100_000) + 10 * (5_000 + 3_000) = 180_000; one ms less stays unsplit.
+    const below = planShards([{ file: 'test/border.test.ts', perIterationMs: 4_999, setupMs: 100_000 }], 10, 12 * 60_000, 1, {
+      maxIterationsPerChunk: 3,
+      minSplitFileMs: 180_000,
+    });
+    expect(below).toHaveLength(1);
+    const atBoundary = planShards([{ file: 'test/border.test.ts', perIterationMs: 5_000, setupMs: 100_000 }], 10, 12 * 60_000, 1, {
+      maxIterationsPerChunk: 3,
+      minSplitFileMs: 180_000,
+    });
+    expect(atBoundary).toHaveLength(4);
+    expect(atBoundary.every(s => s.items[0]!.count <= 3)).toBe(true);
+  });
+
+  test('an irreducible single-item over-budget shard does not force other split slow files onto individual shards', () => {
+    const files = [
+      { file: 'test/giant.slow.test.ts', perIterationMs: 13 * 60_000 },
+      ...Array.from({ length: 50 }, (_, i) => ({ file: `test/slow-${i}.test.ts`, perIterationMs: 30_000 })),
+    ];
+    const shards = planShards(files, 10, 12 * 60_000, 1, {
+      maxIterationsPerChunk: 3,
+      minSplitFileMs: 3 * 60_000,
+    });
+    // Without the single-item guard, 10 giant items + 50*4 slow chunks would explode to 210 shards.
+    expect(shards.length).toBeLessThanOrEqual(45);
+    expect(shards.every(s => s.estimateMs <= 12 * 60_000 || s.items.length === 1)).toBe(true);
+    expect(shards.flatMap(s => s.items).reduce((n, i) => n + i.count, 0)).toBe(510);
+  });
 });
+

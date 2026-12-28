@@ -19,8 +19,10 @@ import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'no
 import { join, relative } from 'node:path';
 import { execFileBounded } from '../bounded-child-exec.ts';
 import { classifyGitCheckout } from '../git-checkout.ts';
+import { belongsToGitCheckout } from './root-registry.ts';
 import { durableSsrfFlags, GIT_ENV, GIT_ENV_AUTH, GIT_SSRF_SUBCOMMAND_FLAGS } from '../git-remote.ts';
 import { gitChildEnv } from '../git-env.ts';
+import { backgroundPublish } from '../git/background-publish.ts';
 import { NON_FAST_FORWARD } from './effect-git.ts';
 import { ensureGbrainHome, resolveGbrainHome } from '../gbrain-home.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -28,7 +30,7 @@ import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
 import { existingHostIdFor } from './identity.ts';
-import { getWorktreeBinding, type GitDurabilitySetting, type WorktreeBinding } from './ownership.ts';
+import { getWorktreeBinding, probeWorktreeWriter, type GitDurabilitySetting, type WorktreeBinding } from './ownership.ts';
 import { requireWriterAdminIntent, assertWriterAdminState, writerAdminState } from './admin-intent.ts';
 import { gitDurabilityPolicy, planGitDurabilityCatchUp, requeueGitDurabilityCatchUp } from './git-durability-policy.ts';
 import { refusalEnvelope, retryParkedEffects } from './effect-retry.ts';
@@ -77,12 +79,13 @@ async function git(root: string, args: string[], auth = false): Promise<{ code: 
  * The checkout must be a Git checkout on a born branch before durability can
  * be enabled: a detached HEAD would push the wrong ref, and an unborn branch
  * (a fresh `init --git` root with no commit yet, #6332) has nothing to push
- * and is named as such, not as a detached HEAD.
+ * and is named as such, not as a detached HEAD. GST-4933: `worktreeRoot` (the bound worktree root; `root` itself unless
+ * `root` is a source folder inside it) must hold the `.git`: a folder a checkout only encloses is not that checkout.
  */
-export async function inspectDurabilityCheckout(root: string): Promise<{ branch: string; remote: string | null; merge: string | null }> {
+export async function inspectDurabilityCheckout(root: string, worktreeRoot = root): Promise<{ branch: string; remote: string | null; merge: string | null }> {
   const checkout = classifyGitCheckout(root);
-  if (checkout !== 'git') {
-    throw opError('git_checkout_required', `${root} is not inside a Git checkout, so its Git effects have nothing to commit to.`,
+  if (checkout !== 'git' || !belongsToGitCheckout(worktreeRoot)) {
+    throw opError('git_checkout_required', `${root} is not ${checkout === 'git' ? 'the root of' : 'inside'} a Git checkout, so its Git effects have nothing to commit to.`,
       'Initialize the canonical root as a Git repository (git init, a first commit, and a remote) on the brain host, then rerun; a database-only source needs no Git durability.');
   }
   const symbolic = await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
@@ -111,9 +114,10 @@ export type PushProbe = { ok: true; skipped?: 'no_tracking_remote'; remote_moved
  * the push connection, and the Git effect publishes that case itself (it merges the remote commits in memory and pushes,
  * #7010, `pushGitRoot`), so the probe passes it with `remote_moved`. Auth, protected-branch and unreachable refusals still fail.
  */
-export async function probeDurabilityPush(root: string, checkout: { remote: string | null; merge: string | null }, redact: (s: string) => string): Promise<PushProbe> {
+export async function probeDurabilityPush(root: string, checkout: { remote: string | null; merge: string | null }, redact: (s: string) => string,
+  opts: { noHooks?: boolean } = {}): Promise<PushProbe> {
   if (!checkout.remote || !checkout.merge) return { ok: true, skipped: 'no_tracking_remote' };
-  const push = await git(root, ['push', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--dry-run', '--', checkout.remote, `HEAD:${checkout.merge}`], true);
+  const push = await git(root, [...(opts.noHooks ? ['-c', 'core.hooksPath=/dev/null'] : []), 'push', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--dry-run', '--', checkout.remote, `HEAD:${checkout.merge}`], true);
   if (push.code === 0) return { ok: true };
   const detail = redact(`${push.stderr}\n${push.stdout}`).replace(/\s+/g, ' ').trim().slice(0, 200);
   if (NON_FAST_FORWARD.test(push.stderr)) return { ok: true, remote_moved: true,
@@ -197,7 +201,7 @@ async function formerWorktreeHolds(engine: BrainEngine, sourceId: string, worktr
 
 export type ParkedPushRefusal = { source_id: string; request_id: string; code: string; message: string; suggestion?: string; fix?: Action };
 export type ParkedPushRetry = { status: 'ok' | 'partial'; requests: number; queued: number; unchanged: number; refused: ParkedPushRefusal[] };
-const REQUEST_REFUSALS = new Set(['permission_denied', 'source_changed', 'write_claim_lost', 'page_not_found']);
+const REQUEST_REFUSALS = new Set(['permission_denied', 'access_member_disabled', 'source_changed', 'write_claim_lost', 'page_not_found']);
 
 /**
  * #7110: the stored remote authority can no longer see the request's page (it became private), so the retry's
@@ -287,6 +291,20 @@ async function ownedBinding(engine: BrainEngine, sourceId: string): Promise<Work
   return binding as WorktreeBinding & { local_path: string };
 }
 
+/**
+ * #13794: once a setting that turns a checkout's commits off is recorded, waits for the Git work that began before it: a
+ * push reads the setting under the worktree lock and holds the lock until it ends. False: it was still running after
+ * `waitMs`, or its publish goes on in the background. A binding that cannot be locked cannot be pushed either.
+ */
+export async function gitWorkEnded(engine: BrainEngine, binding: WorktreeBinding, waitMs = 15_000): Promise<boolean> {
+  if (!binding.local_path) return true;
+  try {
+    if (!await probeWorktreeWriter(binding, engine, waitMs)) return false;
+  } catch (error) { if (!(error instanceof OperationError)) throw error; }
+  return backgroundPublish(binding.local_path).state !== 'running';
+}
+export const GIT_WORK_RUNNING = 'gbrain is still working in that checkout, so a push that began before this change can still go out; later ones will not.';
+
 /** The verb. `params` are the raw admin params; the caller has already checked the key set. */
 export async function runGitDurabilityAdministration(engine: BrainEngine, params: Record<string, unknown>): Promise<Record<string, unknown>> {
   const input = parseGitDurabilityParams(params);
@@ -357,9 +375,10 @@ export async function runGitDurabilityAdministration(engine: BrainEngine, params
       `Source ${input.sourceId}'s host binding was removed by another topology change, so nothing was recorded. Inspect writer status before trying again.`, { fix: statusFix(input.sourceId) });
     return target === 'enabled' ? await requeueGitDurabilityCatchUp(tx, binding, plan.map(effect => effect.id)) : [];
   });
+  const running = target === 'disabled' && !await gitWorkEnded(engine, binding);
   return { ...report, applied: true, queued_catch_up: queued.length, fix: statusFix(input.sourceId),
     why: target === 'enabled' ? `Page writes to ${input.sourceId} now commit (and push to ${checkout?.remote ?? 'no tracking remote: commits stay local'}) through the persistence owner's Git effect; ${queued.length} earlier skipped effect(s) were re-queued.`
-      : target === 'disabled' ? `Git effects for ${input.sourceId} now complete as skipped (durability_not_enabled) even where a legacy hook exists; database writes are unaffected. Re-enable with --enable; the skipped effects are caught up then.`
+      : target === 'disabled' ? `Git effects for ${input.sourceId} now complete as skipped (durability_not_enabled) even where a legacy hook exists; database writes are unaffected. Re-enable with --enable; the skipped effects are caught up then.${running ? ` ${GIT_WORK_RUNNING}` : ''}`
         : `The push credential was re-wired; ${report.parked_pushes ? (report.parked_pushes as ParkedPushRetry).queued : 0} parked push(es) got one more attempt${
           report.status === 'partial' ? `; ${(report.parked_pushes as ParkedPushRetry).refused.length} request(s) were refused on their own and are listed in parked_pushes.refused with their fix (exit 1)` : ''}.` };
 }

@@ -61,6 +61,7 @@ export async function exerciseFactCompaction(engine: BrainEngine, scenario: Case
       const snapshot = (await engine.readPageSnapshot('meetings/example', { sourceId }))!;
       let generations = 0;
       let embeddings = 0;
+      const embedded: string[] = [];
       __setChatTransportForTests(async () => {
         generations++;
         await engine.executeRaw("UPDATE persistence_worktrees SET state='draining' WHERE id=$1::uuid", [binding.worktree_id]);
@@ -70,6 +71,7 @@ export async function exerciseFactCompaction(engine: BrainEngine, scenario: Case
       });
       __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
         embeddings++;
+        embedded.push(...values);
         return { embeddings: values.map(() => [1, ...Array(1535).fill(0)]) };
       }) as never);
       const params = { turn_text: snapshot.page.compiled_truth, request_id: randomUUID() };
@@ -79,7 +81,8 @@ export async function exerciseFactCompaction(engine: BrainEngine, scenario: Case
       await expect(run()).rejects.toMatchObject({ code: 'write_pending' });
       await disposePersistenceConsumer(engine);
       expect(generations).toBe(1);
-      expect(embeddings).toBe(2);
+      expect(embeddings).toBe(1);
+      expect(embedded).toEqual(slugs.map((_, i) => `Example ${i + 1} prefers weekly written reports.`));
       await engine.executeRaw("UPDATE persistence_worktrees SET state='active' WHERE id=$1::uuid", [binding.worktree_id]);
       for (let i = 0; i < 3; i++) {
         const row = (await claimNextWrite(engine, localHostId()))!;
@@ -113,13 +116,13 @@ export async function exerciseFactCompaction(engine: BrainEngine, scenario: Case
         let failure: unknown;
         try { await run(); } catch (error) { failure = error; }
         expect(generations).toBe(1);
-        expect(embeddings).toBe(2);
+        expect(embeddings).toBe(1);
         expect(failure).toMatchObject({ code: 'facts_payload_expired',
           writeRequest: { request_id: compacted[2].request_id, state: 'conflict', outcome: compacted[2].outcome } });
         await expect(run()).rejects.toMatchObject({ code: 'facts_payload_expired' });
       }
       expect(generations).toBe(1);
-      expect(embeddings).toBe(2);
+      expect(embeddings).toBe(1);
       expect(await engine.executeRaw('SELECT id,fact,embedding::text FROM facts WHERE source_id=$1 ORDER BY id', [sourceId])).toEqual(factsBefore);
       expect(slugs.map(slug => readFileSync(join(root, `${slug}.md`), 'utf8'))).toEqual(filesBefore);
       expect((await engine.readPageSnapshot(snapshot.page.slug, { sourceId }))?.revision).toBe(snapshot.revision);

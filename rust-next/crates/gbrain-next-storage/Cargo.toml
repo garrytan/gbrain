@@ -1,0 +1,20 @@
+[package]
+name = "gbrain-next-storage"
+description = "Persistent pure-Rust embedded ACID storage on redb 5.0.1 with split metadata/LZ4 bodies, fail-closed ACLs, durability probing, and fsyncgate poisoning"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+gbrain-next-domain.workspace = true
+lz4_flex.workspace = true
+redb.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

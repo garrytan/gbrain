@@ -15,14 +15,15 @@ import {
 } from './embedding-invalidation.ts';
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from './ai/defaults.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from './stored-embedding-identity.ts';
-import { hnswIndexExpected } from './vector-index.ts';
+import { HALFVEC_CHUNK_INDEX_NAME, hnswIndexExpected } from './vector-index.ts';
 import { loadSearchModeConfig, resolveSearchMode } from './search/mode.ts';
 import { AUDIT_ROW_SOURCES } from './facts/audit-sources.ts';
 import { countStaleFactEmbeddings } from './facts/embedding-identity.ts';
 import { prepareEmbeddingProjections } from './embedding-readiness.ts';
 import { assertRetainedEmbeddingRebuildability } from './embedding-migration-retention.ts';
 import { withMigrationLeaseTransaction, type MigrationLeaseAssert } from './embedding-migration-budget.ts';
-import { annIndexValidity, canonicalChunkAnnIndex, mergeDeferredAnnIndexes, parseDeferredAnnIndexes, type DeferredAnnIndex } from './embedding-ann-build.ts';
+import { annIndexValidity, mergeDeferredAnnIndexes, parseDeferredAnnIndexes, partitionDependentChunkAnnIndexes, type DeferredAnnIndex } from './embedding-ann-build.ts';
+import { invalidateHalfvecCatalogCache } from './search/vector-halfvec-index.ts';
 import { SMOKE_QUERY_CHUNK_UNITS, SMOKE_QUERY_TITLE_UNITS } from './embedding-migration-worst-case.ts';
 
 export interface EnvOverrideWarning {
@@ -115,7 +116,7 @@ const ifNotExists = (def: string) => def.replace(/^CREATE (UNIQUE )?INDEX /, 'CR
  * IF NOT EXISTS on CREATE INDEX makes the operation safe to re-run during
  * `--resume`.
  */
-export async function runSchemaTransition(engine: BrainEngine, targetDim: number, assertOwned?: (tx: BrainEngine) => Promise<void>): Promise<DeferredAnnIndex[]> {
+export async function runSchemaTransition(engine: BrainEngine, targetDim: number, assertOwned?: MigrationLeaseAssert): Promise<DeferredAnnIndex[]> {
   // Sink-side guard: targetDim is interpolated into DDL below. Every current
   // caller validates upstream, but a future programmatic caller passing an
   // unvalidated value must fail HERE, not become SQL in an admin DDL path
@@ -124,8 +125,9 @@ export async function runSchemaTransition(engine: BrainEngine, targetDim: number
     throw new Error(`runSchemaTransition: targetDim must be a positive integer, got ${String(targetDim)}`);
   }
   const deferred = await engine.transaction(async (tx) => {
-    await assertOwned?.(tx);
+    await assertOwned?.(tx, { rowLock: false }); // #9864: lock the lease rows after the census, right before the DDL (#6587)
     await assertRetainedEmbeddingRebuildability(tx, targetDim);
+    await assertOwned?.(tx);
     // #4252: capture every index the DROP COLUMN below will cascade-drop.
     // pg_depend holds the exact column→index dependency edges the cascade
     // follows, so this also catches indexes that reference the column only
@@ -133,22 +135,12 @@ export async function runSchemaTransition(engine: BrainEngine, targetDim: number
     // could not do without false-matching embedding_image/_multimodal).
     const dependentIndexes = await embeddingDependentIndexes(tx, 'content_chunks');
 
-    // Text embedding column — transition to target dim.
+    // Text embedding column — transition to target dim (DROP COLUMN cascades dependent expression HNSW indexes).
     await tx.executeRaw(`DROP INDEX IF EXISTS idx_chunks_embedding`);
     await tx.executeRaw(`ALTER TABLE content_chunks DROP COLUMN IF EXISTS embedding`);
     await tx.executeRaw(`ALTER TABLE content_chunks ADD COLUMN embedding vector(${targetDim})`);
-    // #5088: HNSW indexes are built after the re-embed drain (embedding-ann-build.ts),
-    // never here; the cap policy (vector-index.ts) leaves a 2048d target without one.
-    // #4252: btree/partial dependents are dim-agnostic and the stale drain needs them now.
-    const ann: DeferredAnnIndex[] = hnswIndexExpected('vector', targetDim) ? [canonicalChunkAnnIndex()] : [];
-    for (const idx of dependentIndexes) {
-      if (idx.name === 'idx_chunks_embedding') continue;
-      if (/USING hnsw/i.test(idx.def)) {
-        if (hnswIndexExpected('vector', targetDim)) ann.push(...parseDeferredAnnIndexes([idx], DEFERRED_ANN_TABLES));
-        continue;
-      }
-      await tx.executeRaw(ifNotExists(idx.def));
-    }
+    const { deferred: ann, replayNow } = partitionDependentChunkAnnIndexes(engine.kind, targetDim, dependentIndexes, DEFERRED_ANN_TABLES);
+    for (const def of replayNow) await tx.executeRaw(ifNotExists(def));
 
     // Image/multimodal embedding column — rebuild index but preserve
     // existing dimension. Only create it if it doesn't already exist
@@ -191,6 +183,7 @@ export async function runSchemaTransition(engine: BrainEngine, targetDim: number
     }
     return recordDeferredAnnIndexes(tx, ann);
   });
+  invalidateHalfvecCatalogCache(engine);
 
   // Post-tx data hygiene: the column rebuild NULLed every vector but left
   // embedded_at stamped — stale data that used to make coverage surfaces lie.
@@ -1031,6 +1024,7 @@ export interface MigrationVerify {
      *  must never silently hide them. */
     embed_skip_null_chunks: number;
     marker: 'none' | 'same_target' | 'different_target' | 'corrupt';
+    db_plane_ok: boolean;
     file_plane_ok: boolean;
   };
 }
@@ -1144,6 +1138,7 @@ export async function verifyMigrationComplete(
   const annPending = parseDeferredAnnIndexes(marker.state?.deferred_ann_indexes, DEFERRED_ANN_TABLES).map(i => i.name);
   if (annPending.length) blockers.push(`vector index(es) ${annPending.join(', ')} not built yet (built after the re-embed; search runs unindexed until done)`);
   if (await annIndexValidity(engine, 'idx_chunks_embedding') === false) blockers.push('vector index idx_chunks_embedding is INVALID (an interrupted build); a run rebuilds it');
+  if (await annIndexValidity(engine, HALFVEC_CHUNK_INDEX_NAME) === false) blockers.push(`vector index ${HALFVEC_CHUNK_INDEX_NAME} is INVALID (an interrupted build); a run rebuilds it`);
   let markerState: MigrationVerify['details']['marker'] = 'none';
   if (marker.corrupt) {
     markerState = 'corrupt';
@@ -1157,6 +1152,11 @@ export async function verifyMigrationComplete(
     // different_target is the caller's --retarget decision, not a convergence
     // blocker for THIS target; readMigrationStatus surfaces it.
   }
+
+  // #10231: a database label other than the target (an older release stored it without its provider) is not converged; a run rewrites only the label.
+  const dbModel = await engine.getConfig('embedding_model'), dbDims = await engine.getConfig('embedding_dimensions');
+  const dbPlaneOk = dbModel === target.toModel && Number(dbDims) === target.toDims;
+  if (!dbPlaneOk) blockers.push(`database config records ${dbModel ?? '(no model)'} at ${dbDims ?? '(no dimensions)'}d, target is ${target.toModel} at ${target.toDims}d`);
 
   const fp = opts.filePlane;
   const filePlaneOk = fp
@@ -1181,6 +1181,7 @@ export async function verifyMigrationComplete(
       chunkless_pages: chunkless,
       embed_skip_null_chunks: embedSkipNull,
       marker: markerState,
+      db_plane_ok: dbPlaneOk,
       file_plane_ok: filePlaneOk,
     },
   };
@@ -1334,8 +1335,9 @@ export async function applyEmbeddingMigration(
 
     // 5. File plane + gateway (the embed pipeline reads file/env, not DB).
     if (opts.persistConfig) await engine.transaction(async tx => {
-      await opts.assertOwned?.(tx);
+      await opts.assertOwned?.(tx, { rowLock: false }); // #9864: lock the lease rows after the census, right before the write
       await assertRetainedEmbeddingRebuildability(tx, plan.to_dims, plan.to_model, plan);
+      await opts.assertOwned?.(tx);
       await opts.persistConfig!(plan.to_model, plan.to_dims, tx);
     });
 

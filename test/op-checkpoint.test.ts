@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeAll, beforeEach, afterAll } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { TRUST_SCAN_CHECKPOINT } from '../src/core/engine-sql/trust-scan.ts';
 import {
   loadOpCheckpoint,
   recordCompleted,
@@ -335,5 +336,19 @@ describe('purgeStaleCheckpoints', () => {
     const purged = await purgeStaleCheckpoints(engine, 7);
     expect(purged).toBe(1);
     expect(await loadOpCheckpoint(engine, { op: 'embed', fingerprint: 'old' })).toEqual([]);
+  });
+
+  test('keeps a completed trust scan cursor past the TTL (#10650)', async () => {
+    await engine.executeRaw(
+      `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+       VALUES ($1, $2, '[{"detector_version":2,"ids":{}}]'::jsonb, now() - interval '30 days')`,
+      [TRUST_SCAN_CHECKPOINT.op, TRUST_SCAN_CHECKPOINT.fingerprint],
+    );
+    expect(await purgeStaleCheckpoints(engine, 7)).toBe(0);
+    const rows = await engine.executeRaw<{ n: number }>(
+      'SELECT count(*)::int AS n FROM op_checkpoints WHERE op = $1 AND fingerprint = $2',
+      [TRUST_SCAN_CHECKPOINT.op, TRUST_SCAN_CHECKPOINT.fingerprint],
+    );
+    expect(rows[0]!.n).toBe(1);
   });
 });

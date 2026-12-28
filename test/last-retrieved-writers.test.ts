@@ -2,8 +2,9 @@
  * #7200: which read verbs write the stale-page signal (page_retrievals).
  *
  * 1. Protects: the documented writer set in src/core/last-retrieved.ts:
- *    search, query, get_page, fetch and recall with `query` record a page
- *    retrieval; recall without `query` (a read of facts) does not.
+ *    search, query, get_page, fetch and recall's page-search arm (`query` or
+ *    unqualified `question`) record a page retrieval; recall's facts-only reads
+ *    (`entity`, or `question` with a fact-only selector) do not.
  * 2. Fails when: a verb drops its bump, recall's facts-only path starts
  *    bumping, or a new call site appears without a decision recorded here and
  *    in the last-retrieved.ts header.
@@ -62,6 +63,7 @@ describe('page retrieval writers', () => {
     ['get_page', { slug: SLUG }],
     ['fetch', { id: SLUG }],
     ['recall', { query: 'quillmarsh ledger' }],
+    ['recall', { question: 'who keeps the quillmarsh ledger' }],
   ];
   for (const [op, params] of WRITERS) {
     test(`${op} ${JSON.stringify(params)} records the page it surfaced`, async () => {
@@ -71,7 +73,7 @@ describe('page retrieval writers', () => {
 
   const NON_WRITERS: Array<[string, Record<string, unknown>]> = [
     ['recall', { entity: SLUG }],
-    ['recall', { question: 'who keeps the quillmarsh ledger' }],
+    ['recall', { entity: SLUG, question: 'who keeps the quillmarsh ledger' }],
   ];
   for (const [op, params] of NON_WRITERS) {
     test(`${op} ${JSON.stringify(params)} reads facts and records no page retrieval`, async () => {

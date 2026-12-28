@@ -21,8 +21,9 @@ import type { BrainEngine } from '../../engine.ts';
 import { loadConfigSnapshot } from '../../config-snapshot.ts';
 import { readDecideConfig, type DecideConfig } from './config.ts';
 import {
-  CONFLICT_INSTRUCTIONS, CONFLICT_OPTIONS, DEFAULT_PROPOSAL_FLOOR, conflictQuestion, conflictState, datedConflictQuestion,
-  datedConflictState, eligibleCandidate, isOlderFact, pairKey, proposalDirection, reduceConflict, supersedeProbability, sweepWindow, type ConflictOutcome,
+  CONFLICT_INSTRUCTIONS, CONFLICT_OPTIONS, DEFAULT_PROPOSAL_FLOOR, S9_CONFLICT_BANDS_KEY, conflictQuestion, conflictState, datedConflictQuestion,
+  datedConflictState, eligibleCandidate, isOlderFact, pairKey, parseS9ConflictBandOverrides, proposalDirection, reduceConflict, resolveS9ConflictBand,
+  supersedeProbability, sweepWindow, type ConflictOutcome, type S9ConflictBand,
 } from './conflict.ts';
 import { hasTypesafeKey, runDecide } from './index.ts';
 import { packShape } from './pack.ts';
@@ -105,6 +106,8 @@ interface SweepContext {
   signal?: AbortSignal;
   /** Withdrawal review is on: a swept fact re-queues withdrawn claims it may restate. */
   reviewWithdraw: boolean;
+  /** S9-only per-embedding-model cosine band overrides from `decide.slots.conflict.cosine_bands`. */
+  cosineBands: Readonly<Record<string, S9ConflictBand>>;
 }
 
 const factQuestion: DecideQuestion = { id: 'conflict:fact', kind: 'choice', instructions: CONFLICT_INSTRUCTIONS, options: { ...CONFLICT_OPTIONS } };
@@ -124,7 +127,8 @@ function factReceipt(ctx: SweepContext, fact: SweepFact, outcome: 'skipped' | 'e
 
 async function candidatesFor(ctx: SweepContext, fact: SweepFact) {
   const now = ctx.now();
-  const eligible = (await conflictNeighbours(ctx.engine, fact.id, fact.source_id)).filter((c) => eligibleCandidate(fact, c, now));
+  const band = resolveS9ConflictBand(fact.embedding_model, fact.embedding_dims, ctx.cosineBands);
+  const eligible = (await conflictNeighbours(ctx.engine, fact.id, fact.source_id, band)).filter((c) => eligibleCandidate(fact, c, now, band));
   const proposed = await proposedPairs(ctx.engine, fact.source_id, fact.id);
   const refs = eligible.map((c) => hmacRef(ctx.salt, pairKey(fact.source_id, fact.id, c.id)));
   const answered = await answeredPairRefs(ctx.engine, refs);
@@ -284,6 +288,7 @@ export async function runConflictSweep(engine: BrainEngine, opts: ConflictSweepO
     engine, cfg, policy, floor: proposalFloor(snapshot, policy.thresholdSource === 'override' ? undefined : policy.calibration?.proposal_floor), sweepId: result.sweep_id, sourceId, salt: await receiptSalt(engine),
     judged: new Set(), pairIndex: 0, deadlineMs: opts.deadlineMs ?? SWEEP_REQUEST_DEADLINE_MS, now, result, receipts: [], signal: opts.signal,
     reviewWithdraw: reviewKindEnabled(snapshot, 'withdraw'),
+    cosineBands: parseS9ConflictBandOverrides(snapshot?.[S9_CONFLICT_BANDS_KEY]),
   };
   const max = opts.maxFacts ?? SWEEP_MAX_FACTS;
   let going = true;

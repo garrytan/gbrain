@@ -64,6 +64,8 @@ describe('recipe: minimax', () => {
   test('chat touchpoint declared (#1977) so assertTouchpoint permits gbrain think', () => {
     const r = getRecipe('minimax')!;
     expect(r.touchpoints.chat).toBeDefined();
+    expect(r.unpriced_models).toContain('MiniMax-M4');
+    expect(r.touchpoints.chat!.models).toContain('MiniMax-M4');
     expect(r.touchpoints.chat!.models).toContain('MiniMax-M3');
     // #4782: M2+/M3 chat returns OpenAI-compatible tool_calls (live two-turn
     // tools -> role:tool continuation verified), so tools are declared. The

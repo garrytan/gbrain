@@ -441,6 +441,16 @@ test('derived page telemetry does not stale canonical preimages and CRLF-only di
   });
 }), 120_000);
 
+test('GST-3450: line_endings describes the canonical file, so an LF file against a CRLF database copy reports lf', async () => isolated(async engine => {
+  const f = await fixture(engine);
+  expect(readFileSync(f.file).includes(13)).toBe(false);
+  await engine.executeRaw("UPDATE pages SET compiled_truth=replace(compiled_truth, E'\\n', E'\\r\\n')||E'\\r\\nA second database line.' WHERE id=$1", [f.snapshot.page.id]);
+  await local(engine, f.registration, async () => {
+    const result = await runReconcilePreview(engine, { source_id: f.id, slug: f.slug });
+    expect(result).toMatchObject({ status: 'needs_resolution', line_endings: 'lf', conflict_paths: ['/compiled_truth'] });
+  });
+}), 120_000);
+
 test('unadmitted private backups cannot be removed through receipt administration', async () => isolated(async engine => {
   const f = await fixture(engine);
   await local(engine, f.registration, async () => {
@@ -797,6 +807,35 @@ test("a subject-'*' purge recorded after the preview makes it stale; an artifact
       if (target === claim) { expect(fresh.status).toBe('needs_resolution'); return; }
       expect(fresh.status).toBe('ready');
       const { globalPurges: _marker, ...legacyDatabase } = fresh.preimages.database;
+      const legacy = { ...fresh, preimages: { ...fresh.preimages, database: legacyDatabase } };
+      await expect(runReconcileApply(engine, { source_id: f.id, slug: f.slug, preview: legacy as typeof fresh, request_id: randomUUID() }))
+        .rejects.toMatchObject({ code: 'source_changed' });
+      expect(readFileSync(f.file)).toEqual(originalBytes);
+    });
+  }
+}), 120_000);
+
+// #12833: subject-'*' fact_withdrawals ride the preview as a compact count/latest marker (GlobalPurgeMarker):
+// a '*' withdrawal added after preview makes it stale, and a legacy artifact without globalWithdrawals reads stale too.
+test("a subject-'*' withdrawal recorded after the preview makes it stale; an artifact without globalWithdrawals is stale", async () => isolated(async engine => {
+  const claim = 'withdrawn after the reconciliation preview';
+  const fence = renderFactsTable([{ rowNum: 1, claim, kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', active: true, context: 'test evidence' }]);
+  const withdrawAll = (sourceId: string, text: string) => engine.executeRaw(
+    "INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash) VALUES($1,'world','*',gbrain_fact_fingerprint($2))", [sourceId, text]);
+  for (const target of [claim, 'an unrelated claim withdrawn everywhere']) {
+    const f = await fixture(engine, false, `Facts: ${fence}`), originalBytes = readFileSync(f.file);
+    await local(engine, f.registration, async () => {
+      const { preview } = await runReconcilePreview(engine, { source_id: f.id, slug: f.slug });
+      expect(preview.preimages.database).not.toHaveProperty('globalWithdrawals');
+      await withdrawAll(f.id, target);
+      await expect(runReconcileApply(engine, { source_id: f.id, slug: f.slug, preview, request_id: randomUUID() })).rejects.toMatchObject({ code: 'source_changed' });
+      expect(readFileSync(f.file)).toEqual(originalBytes);
+      expect((await engine.readPageSnapshot(f.slug, { sourceId: f.id }))?.revision).toBe(f.snapshot.revision);
+      const fresh = (await runReconcilePreview(engine, { source_id: f.id, slug: f.slug })).preview;
+      expect(fresh.preimages.database.globalWithdrawals).toMatchObject({ count: 1 });
+      if (target === claim) { expect(fresh.status).toBe('needs_resolution'); return; }
+      expect(fresh.status).toBe('ready');
+      const { globalWithdrawals: _marker, ...legacyDatabase } = fresh.preimages.database;
       const legacy = { ...fresh, preimages: { ...fresh.preimages, database: legacyDatabase } };
       await expect(runReconcileApply(engine, { source_id: f.id, slug: f.slug, preview: legacy as typeof fresh, request_id: randomUUID() }))
         .rejects.toMatchObject({ code: 'source_changed' });

@@ -15,20 +15,25 @@
  *
  * Plain helper: no env mutation, no engine, no network.
  */
-import { routeCommand } from '../../src/cli/command-route.ts';
+import { ROUTE_COMMAND_ALIASES, routeCommand } from '../../src/cli/command-route.ts';
 import { CLI_ONLY, cliAliases, validateCommandFlags } from '../../src/cli/main.ts';
 import { parseGlobalFlags } from '../../src/core/cli-options.ts';
 import { migrationCliArgumentError } from '../../src/core/embedding-migration-cli.ts';
 import { operations } from '../../src/core/operations.ts';
 
-/** Every verb the dispatcher accepts: CLI_ONLY, non-hidden op names, aliases. */
+/** Every verb the dispatcher accepts: CLI_ONLY, non-hidden op names, op aliases, route aliases. */
 export function liveCliVerbs(): Set<string> {
   const valid = new Set<string>(CLI_ONLY);
   for (const op of operations) {
     const name = op.cliHints?.name;
     if (name && !op.cliHints?.hidden) valid.add(name);
   }
+  valid.add('version'); // fast path in src/cli.ts and src/cli/main.ts
+  if (valid.has('query')) valid.add('ask'); // inline DX alias in src/cli/main.ts
   for (const alias of cliAliases.keys()) valid.add(alias);
+  for (const [alias, target] of Object.entries(ROUTE_COMMAND_ALIASES)) {
+    if (valid.has(target)) valid.add(alias);
+  }
   return valid;
 }
 
@@ -89,7 +94,8 @@ export function gbrainInvocations(code: string): Invocation[] {
   const out: Invocation[] = [];
   for (const m of code.matchAll(/\bgbrain\s+([A-Za-z][\w-]*)/g)) {
     const verb = m[1]!;
-    if (!/^[a-z][a-z0-9_-]{2,}$/.test(verb)) continue;
+    if (!/^[a-z][a-z0-9_-]*$/.test(verb)) continue;
+    if (/^v\d+$/.test(verb) && /^\.\d/.test(code.slice(m.index! + m[0].length))) continue; // version banner (`gbrain v0.60.806.0`), not a command
     if (!commandPosition(code.slice(0, m.index))) continue;
     if (verb === 'notice' && code[m.index! - 1] === '[') continue; // `[gbrain notice <code> …]` block prefix, not a command
     out.push({ verb, argv: shellWords(code.slice(m.index! + m[0].length - verb.length)) });

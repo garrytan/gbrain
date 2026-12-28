@@ -170,5 +170,19 @@ with `cursor`. Each response also carries `start_cursor`-equivalent detail in
 gbrain context-pack --entities "acme-example,alice-example" --budget-tokens 4000
 ```
 
-Returns entity cards + open threads + hot facts, budget-packed, world-only. Inject
-the `text` field into the model's context before the first user message.
+Returns entity cards + open threads + hot facts, budget-packed, world-only.
+Inject the `text` field into the **system prompt** (for example
+`claude --append-system-prompt`) or hook context (`SessionStart`) — **not**
+prepended to the first user message. User turns in the session transcript are
+read by the corpus sweep, so recall text placed inside the first `[user]` turn
+gets re-extracted as user-stated facts and crowds out the originals.
+
+If a harness has no system-prompt channel and must prepend the pull to the first
+user turn, wrap the injected block in `<gbrain_recall>...</gbrain_recall>` so
+`corpusTextForExtraction` strips it before fact extraction:
+
+```text
+<gbrain_recall>
+...context_pack text...
+</gbrain_recall>
+```

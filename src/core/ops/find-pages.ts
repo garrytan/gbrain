@@ -16,6 +16,7 @@
  * scope, and `complete: false` means the limit cut the list.
  */
 import { clampSearchLimit } from '../engine.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { hiddenPrefixesFor, parseFindPattern, type FindPattern } from '../page-find.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
 import type { Operation, OperationContext } from './contract.ts';
@@ -40,6 +41,9 @@ function parseTypes(ctx: OperationContext, p: Record<string, unknown>): string[]
     throw invalidParam(ctx, 'find_pages', 'types', 'find_pages: types must be page-type strings.', { example: ctx.remote === false ? '["person","company"]' : ['person', 'company'] });
   }
   const types = [...new Set((raw as string[]).map((type) => type.trim()).filter(Boolean))];
+  if (raw.length > 0 && types.length === 0) {
+    throw invalidParam(ctx, 'find_pages', 'types', 'find_pages: an explicit type selector must include a non-empty page type.', { example: ctx.remote === false ? '["person"]' : ['person'] });
+  }
   return types.length > 0 ? types : undefined;
 }
 
@@ -73,7 +77,7 @@ const find_pages: Operation = {
     const requested = typeof p.limit === 'number' ? p.limit : undefined;
     const cap = ctx.remote === false ? FIND_PAGES_LOCAL_MAX_LIMIT : FIND_PAGES_REMOTE_MAX_LIMIT;
     const limit = clampSearchLimit(requested, FIND_PAGES_DEFAULT_LIMIT, cap);
-    const policy = ctx.remote === false && !ctx.applyRemoteReadPolicy ? undefined : await readPolicyOpts(ctx, scope);
+    const policy = !appliesRemoteReadPolicy(ctx.remote) ? undefined : await readPolicyOpts(ctx, scope);
     const hiddenPrefixes = hiddenPrefixesFor(pattern, resolveHardExcludes());
     const found = await ctx.engine.findPages({
       pattern,

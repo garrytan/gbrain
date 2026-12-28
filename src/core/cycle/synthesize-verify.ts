@@ -61,7 +61,7 @@
 
 import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { importFromContent } from '../import-file.ts';
+import { rewriteStoredPage } from '../page-rewrite.ts';
 import { transcriptsDerivation } from './dream-taint.ts';
 import { derivedMaintenanceTransaction } from '../trust/taint.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -73,6 +73,7 @@ import { isAutoLinkEnabled } from '../link-extraction.ts';
 import { resolveCycleDate, utcDate } from './cycle-date.ts';
 import { attributionChecksEnabled } from './attribution-checks.ts';
 import { resolveVerifyPrior } from './synthesize-verify-epochs.ts';
+import { anchorDateMs, withRelativeDateKeys } from './synthesize-verify-relative-dates.ts';
 export { readVerifyEpoch, loadChildWriteEpochs, loadPreRunRevision, isDreamOwnedPage, resolveVerifyPrior } from './synthesize-verify-epochs.ts';
 
 /** Minimum quoted-span inner length considered a "quote" (shorter spans are
@@ -428,6 +429,7 @@ export interface GroundedSource extends GroundedTranscript {
   numbersBySpeaker: Map<string, Set<string>>;
   nameNorm: string;
   speakers: Array<{ key: string; label: string; re: RegExp }>;
+  anchorDate?: number | null;
 }
 
 export interface TranscriptForVerify {
@@ -616,25 +618,21 @@ export function statedBySpeaker(content: string, turns: SpeakerTurn[], extract: 
   return out;
 }
 
-function numbersBySpeaker(content: string, turns: SpeakerTurn[]): Map<string, Set<string>> {
-  return statedBySpeaker(content, turns, numericFacts);
-}
-
 /** Prepare one transcript for verification. */
 export function groundSource(path: string, content: string, opts: { tolerant?: boolean } = {}): GroundedSource {
   const { norm, map } = normalizeForGrounding(content, { tolerant: opts.tolerant });
   const turns = parseSpeakerTurns(content);
   const name = basename(path);
+  const anchor = anchorDateMs(name, content);
   return {
     path,
     content,
     norm,
     map,
     turns,
-    numbers: numericFacts(`${content}\n${name}`),
-    numbersBySpeaker: numbersBySpeaker(content, turns),
-    nameNorm: normForGrounding(name),
-    speakers: speakerMentionPatterns(turns),
+    numbers: withRelativeDateKeys(numericFacts(`${content}\n${name}`), content, anchor),
+    numbersBySpeaker: statedBySpeaker(content, turns, t => withRelativeDateKeys(numericFacts(t), t, anchor)),
+    nameNorm: normForGrounding(name), speakers: speakerMentionPatterns(turns), anchorDate: anchor,
     ...(opts.tolerant ? { tolerant: true } : {}),
   };
 }
@@ -968,7 +966,7 @@ function supersededClaims(text: string, grounded: Array<{ source: GroundedSource
       const turnText = source.content.slice(turn.labelEnd, source.turns[i + 1]?.labelStart ?? source.content.length);
       for (const sentence of turnText.split(SENTENCE_SPLIT_RE)) {
         if (!NEGATION_RE.test(sentence)) continue;
-        const stated = numericFacts(sentence);
+        const stated = withRelativeDateKeys(numericFacts(sentence), sentence, source.anchorDate ?? null);
         for (const { raw, keys } of claims) {
           if (keys.some(k => stated.has(k)) && !out.some(o => o.startsWith(`${raw} `))) out.push(`${raw} was later taken back by the user: ${clip(sentence.trim(), 120)}`);
         }
@@ -1477,8 +1475,8 @@ export async function verifyAndRepairDreamPages(
         // #5575 I2: the repaired page and its re-projected rows are written at
         // the tier of the transcripts it was synthesized from, with its edges.
         const derivation = await transcriptsDerivation(engine, ref.paths.map(path => ({ filePath: path, content: transcriptsByPath.get(path)!.content })), opts.meetingTranscriptsDir);
-        await derivedMaintenanceTransaction(engine, derivation, async tx => ({ result: await importFromContent(tx, ref.slug, md, {
-          noEmbed: true, remote: false, preserveGateMarkers: true, sourceId: ref.source_id,
+        await derivedMaintenanceTransaction(engine, derivation, async tx => ({ result: await rewriteStoredPage(tx, page, md, {
+          noEmbed: true, remote: false,
           beforeCommit: async inner => { await project(inner); await links?.apply(inner); },
         }), rows: [{ table: 'pages' as const, id: page.id, sourceId: ref.source_id }] }));
         stats.pages_repaired++;

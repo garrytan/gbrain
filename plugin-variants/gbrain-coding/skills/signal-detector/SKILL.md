@@ -24,6 +24,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"every substantive inbound message after automatic-capture opt-in\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Signal Detector — Ambient Brain Capture
 
 After the user enables automatic capture, apply this lightweight pass to
@@ -105,6 +107,10 @@ When the user expresses a novel thought, observation, thesis, or framework:
 - If it's the user's **original thinking** (they generated it) → create/update `originals/{slug}`
 - If it's a **world concept** they're referencing → create/update `concepts/{slug}`
 - If it's a **product or business idea** → create/update `ideas/{slug}`
+
+On `gbrain-base-v2`, write `type: concept` with `subtype: original` for
+`originals/` or `subtype: idea` for `ideas/`. Don't rely on the folder to set
+the subtype. On other packs, use the active source's declared type.
 
 **Capture exact phrasing.** The user's language IS the insight. Don't paraphrase.
 

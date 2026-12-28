@@ -10,6 +10,7 @@
 
 import type { PGlite, Transaction } from '@electric-sql/pglite';
 import { renderFragment, type SqlFragment } from './fragment.ts';
+import { withStatementSignal } from '../page-state/transactions.ts';
 import {
   isJsonbParam,
   throwIfAborted,
@@ -46,7 +47,8 @@ export async function pgliteQuery<R = Row>(
   opts?: QueryOpts,
 ): Promise<ExecResult<R>> {
   throwIfAborted(opts);
-  const pending = db.query<R>(sql, bind(params)).then((r) => ({ rows: r.rows, affectedRows: r.affectedRows ?? 0 }));
+  // A statement held for a nested transaction is not sent once its signal aborts (page-state/transactions.ts).
+  const pending = withStatementSignal(opts?.signal, () => db.query<R>(sql, bind(params))).then((r) => ({ rows: r.rows, affectedRows: r.affectedRows ?? 0 }));
   if (!opts?.signal) return pending;
   const signal = opts.signal;
   const aborted = new Promise<never>((_resolve, reject) => {

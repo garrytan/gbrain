@@ -48,6 +48,8 @@ beforeAll(async () => {
   await importFromContent(engine, 'companies/initech-example', '---\ntype: company\ntitle: Initech Example\nreadable_by: [bob-example]\n---\n# Initech Example\n\nKept to bob-example.', { sourceId: 'default', noEmbed: true });
   await importFromContent(engine, 'notes/alice-pricing-idea', '---\ntitle: Pricing idea\nreadable_by: [alice-example]\n---\n# Pricing idea\n\nalice-example walrusword.', { sourceId: 'default', noEmbed: true });
   await importFromContent(engine, 'notes/team-roadmap', '# Team roadmap\n\nThe team otterword roadmap.', { sourceId: 'company', noEmbed: true });
+  await importFromContent(engine, 'companies/initrode-example', '---\ntype: company\ntitle: Initrode Example\n---\n# Initrode Example\n\nArchived company.', { sourceId: 'default', noEmbed: true });
+  await engine.softDeletePage('companies/initrode-example', { sourceId: 'default' });
   for (const m of ['alice', 'bob']) {
     const minted = await mintLegacyToken(engine, { name: `member-${m}-example`, scopes: ['read', 'write'], takesHolders: ['world'] });
     await bindCredential(engine, { kind: 'token', id: minted.id }, { member: `${m}-example` });
@@ -60,18 +62,23 @@ describe('member-facing refusals (GBRA-585 item 13)', () => {
   test('(a) a member reads the same not-found for a missing page and a page kept to another member, with no deletion chase or host command', async () => {
     expect((await call('bob', 'get_page', { slug: 'companies/initech-example' })).isError).toBe(false);
     const restricted = await call('alice', 'get_page', { slug: 'companies/initech-example' });
-    const missing = await call('alice', 'get_page', { slug: 'companies/initrode-example' });
-    for (const r of [restricted, missing]) {
+    const missing = await call('alice', 'get_page', { slug: 'companies/absent-example' });
+    const deleted = await call('alice', 'get_page', { slug: 'companies/initrode-example' });
+    const mixedDeleted = await call('alice', 'get_page', { slug: 'Companies/Initrode-Example' });
+    for (const r of [restricted, missing, deleted, mixedDeleted]) {
       expect(r.isError).toBe(true);
       expect(r.json.code).toBe('page_not_found');
       expect(r.text).not.toContain('soft-deleted');
       expect(r.text).not.toContain('include_deleted');
       expect(r.json.fix?.argv).toBeUndefined();
+      expect(r.json.fix).toBeUndefined();
       expect(r.json.suggestion).toContain('may not exist');
       expect(r.json.suggestion).toContain('not be readable by this connection');
     }
-    const strip = (r: typeof restricted) => JSON.stringify({ ...r.json, message: undefined }).replaceAll('initech', 'X').replaceAll('initrode', 'X');
+    const strip = (r: typeof restricted) => JSON.stringify({ ...r.json, message: undefined });
     expect(strip(restricted)).toBe(strip(missing));
+    expect(strip(deleted)).toBe(strip(missing));
+    expect(strip(mixedDeleted)).toBe(strip(missing));
     const stdio = await dispatchToolCall(engine, 'get_page', { slug: 'companies/initrode-example' }, { remote: true, transport: 'stdio', sourceId: 'default', takesHoldersAllowList: ['world'] });
     expect(JSON.parse(stdio.content[0]!.text).suggestion).toContain('include_deleted');
   });

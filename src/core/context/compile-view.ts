@@ -53,7 +53,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { overlaidBoundedPrefix, pageLeadSource } from '../page-window/bounded-lead.ts';
 import { safeSynopsis } from './retrieval-reflex.ts';
 import type { SensitivityScanConfig } from './sensitivity-scan.ts';
-import { scanSensitive } from './sensitivity-scan.ts';
+import { scanLogins, scanSensitive } from './sensitivity-scan.ts';
 
 // ── Constants (all deterministic knobs) ─────────────────────────────────────
 
@@ -128,12 +128,20 @@ export interface CompileViewInput {
   excludeSlugs?: ReadonlySet<string>;
   /** Render the core block alone (no arms), e.g. the user-global codex file. */
   coreOnly?: boolean;
+  /** C2: the standing-rules section (rules/section.ts), rendered right after core. */
+  rules?: string;
 }
 
 export interface CompileViewScanDrop {
   slug: string;
   family: string;
   fingerprint: string;
+}
+
+export interface CompiledRenderedRef {
+  source_id: string;
+  slug: string;
+  revision: string | null;
 }
 
 export interface CompileViewMeta {
@@ -148,6 +156,8 @@ export interface CompileViewMeta {
   kept: number;
   /** Entries dropped by the sensitivity scan — always reported. */
   scan_drops: CompileViewScanDrop[];
+  /** Exact (source_id, slug, knowledge_revision) manifest of kept rendered entries. */
+  rendered_refs: CompiledRenderedRef[];
 }
 
 export interface CompileViewResult {
@@ -264,6 +274,7 @@ async function fetchCandidates(
 
 interface RenderedEntry {
   slug: string;
+  revision: string | null;
   date: string;
   /** The entry block WITHOUT its separator. */
   block: string;
@@ -271,9 +282,8 @@ interface RenderedEntry {
   rendered: string;
 }
 
-function renderEntry(page: Page, lead: string | null, relationshipNote?: string): RenderedEntry {
-  const date = updatedDate(page);
-  const excerpt = safeSynopsis(
+function visibleExcerpt(page: Page, lead: string | null): string {
+  return safeSynopsis(
     {
       slug: page.slug,
       source_id: page.source_id,
@@ -284,6 +294,10 @@ function renderEntry(page: Page, lead: string | null, relationshipNote?: string)
     },
     { keepVisibility: ['world'], maxLen: EXCERPT_MAX_LEN },
   );
+}
+
+function renderEntry(page: Page, excerpt: string, relationshipNote?: string): RenderedEntry {
+  const date = updatedDate(page);
   // Title whitespace is COLLAPSED (pre-landing review, security): a multiline
   // title from untrusted ingested content could otherwise emit a line equal to
   // the managed-block end marker — closing the AGENTS.md region early and
@@ -293,7 +307,13 @@ function renderEntry(page: Page, lead: string | null, relationshipNote?: string)
   if (excerpt) lines.push('', excerpt);
   if (relationshipNote) lines.push('', `relationships: ${relationshipNote}`);
   const block = lines.join('\n');
-  return { slug: page.slug, date, block, rendered: `\n\n${block}` };
+  return {
+    slug: page.slug,
+    revision: page.knowledge_revision ?? null,
+    date,
+    block,
+    rendered: `\n\n${block}`,
+  };
 }
 
 /**
@@ -348,25 +368,57 @@ export async function compileView(input: CompileViewInput): Promise<CompileViewR
     }))
     .sort((a, b) => (b.score - a.score) || (a.c.page.slug < b.c.page.slug ? -1 : a.c.page.slug > b.c.page.slug ? 1 : 0));
 
-  // Bodies + render + scan, in final order. A scan hit drops the entry and
-  // records the finding; a missing page (raced deletion) is a read error.
-  const entries: RenderedEntry[] = [];
-  const scanDrops: CompileViewScanDrop[] = [];
-  const raw = input.engine.executeRaw?.bind(input.engine);
-  const notes = !raw ? new Map<string, string>() : await loadRelationshipNotes(
-    { executeRaw: raw },
-    await Promise.all(scored.map(async ({ c }) => ({ slug: c.page.slug, source_id: input.sourceId, summary: await pageLeadSource({ executeRaw: raw }, c.page) ?? '' }))),
-    { excludePrivate: true },
-  ).catch(() => new Map<string, string>());
+  // Bodies + sanitized visible excerpts first. A missing page (raced deletion or flip-to-private)
+  // is a read error; a scan hit drops the entry and records the finding.
+  const prepared: Array<{ page: Page; excerpt: string }> = [];
   for (const { c } of scored) {
-    const page = await input.engine.getPage(c.page.slug, { sourceId: input.sourceId });
+    const page = await input.engine.getPage(c.page.slug, { sourceId: input.sourceId, excludePrivate: true });
     if (!page) {
       throw new Error(
         `compile-context: page ${c.page.slug} vanished mid-run (source ${input.sourceId}) — aborting, no partial output`,
       );
     }
-    const entry = renderEntry(page, await entryLead(input.engine, page), notes.get(relationshipNoteKey(input.sourceId, page.slug)));
-    const findings = scanSensitive(entry.rendered, input.scanConfig);
+    const excerpt = visibleExcerpt(page, await entryLead(input.engine, page));
+    prepared.push({ page, excerpt });
+  }
+  const raw = input.engine.executeRaw?.bind(input.engine);
+  const notes = !raw || prepared.length === 0
+    ? new Map<string, string>()
+    : await (async () => {
+      // Savepoint-guarded so a failed relationship-notes query never aborts an
+      // enclosing repeatable-read snapshot transaction (25P02) on Postgres/PGLite.
+      const sp = 'gbrain_compile_relnotes';
+      let savepointOpen = false;
+      try {
+        await raw(`SAVEPOINT ${sp}`);
+        savepointOpen = true;
+      } catch {
+        // silent-read-ok: autocommit callers cannot create a SAVEPOINT outside a transaction block
+      }
+      try {
+        const res = await loadRelationshipNotes(
+          { executeRaw: raw },
+          prepared.map(({ page, excerpt }) => ({ slug: page.slug, source_id: input.sourceId, summary: excerpt })),
+          { excludePrivate: true },
+        );
+        if (savepointOpen) {
+          await raw(`RELEASE SAVEPOINT ${sp}`).catch(() => undefined);
+        }
+        return res;
+      } catch {
+        // silent-read-ok: relationship notes are best-effort enrichment on compiled views
+        if (savepointOpen) {
+          await raw(`ROLLBACK TO SAVEPOINT ${sp}`).catch(() => undefined);
+          await raw(`RELEASE SAVEPOINT ${sp}`).catch(() => undefined);
+        }
+        return new Map<string, string>();
+      }
+    })();
+  const entries: RenderedEntry[] = [];
+  const scanDrops: CompileViewScanDrop[] = [];
+  for (const { page, excerpt } of prepared) {
+    const entry = renderEntry(page, excerpt, notes.get(relationshipNoteKey(input.sourceId, page.slug)));
+    const findings = [...scanSensitive(entry.rendered, input.scanConfig), ...scanLogins(entry.rendered, input.scanConfig)];
     if (findings.length > 0) {
       scanDrops.push({
         slug: page.slug,
@@ -382,7 +434,7 @@ export async function compileView(input: CompileViewInput): Promise<CompileViewR
   // of the same length prices the header before the kept set is known.
   const budget = input.budget;
   const headerWithPlaceholder = headerLine('0'.repeat(16), input.target, budget, input.core);
-  const coreText = input.core?.text ? `\n\n${input.core.text}` : '';
+  const coreText = (input.core?.text ? `\n\n${input.core.text}` : '') + (input.rules ? `\n\n${input.rules}` : '');
   const headerText = `${headerWithPlaceholder}\n${COMPILED_CONTEXT_ENVELOPE}${coreText}`;
   const noFitComment = `\n\n<!-- no entries fit budget ${budget} -->`;
   // Count every non-entry byte (header, envelope, trailing newline).
@@ -418,6 +470,7 @@ export async function compileView(input: CompileViewInput): Promise<CompileViewR
       dropped: budgetDropped,
       kept: kept.length,
       scan_drops: scanDrops,
+      rendered_refs: kept.map((e) => ({ source_id: input.sourceId, slug: e.slug, revision: e.revision })),
     },
   };
 }

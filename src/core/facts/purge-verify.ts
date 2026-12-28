@@ -15,16 +15,28 @@
  * stored receipt, the effects and a fingerprint probe.
  */
 
+import { keptClaimsSql } from '../persistence/kept-claims.ts';
+import { KEPT_FROM_PAGES_SQL, keptFromPagesParams } from '../persistence/kept-pages.ts';
 import { spawn } from '../spawn.ts';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { opError } from '../ops/contract.ts';
 import { getCode } from '../retry-matcher.ts';
 import { CLAIM_FORMS_BATCH, claimTextForms, escapeFenceCell } from '../fence-shared.ts';
 import { gbrainPath } from '../config.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { DELETION_INVENTORY, DELETION_INVENTORY_BY_TABLE, OUT_OF_REACH_RESIDUALS, type InventoryEntry } from '../deletion-inventory.ts';
 import type { PurgePlan, PurgeTarget } from './purge.ts';
+import { hasAmbiguousWithdrawalFence, withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
+import { parseRowCells, stripStrikethrough } from '../fence-shared.ts';
+import { getWorktreeBinding } from '../persistence/ownership.ts';
+import { hostIdFor } from '../persistence/identity.ts';
+import { slugPathFile } from '../persistence/unbound-pages.ts';
+import { scannerSlugRootMode } from '../write-through.ts';
+import { resolveSourceLocalFilePath } from '../markdown.ts';
+import { SKIPPED_TARGET_LIMIT } from '../persistence/effect-model.ts';
+import { parseTakesFence } from '../takes-fence.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { segmentedBodyContains } from '../page-body/segment-rewrite.ts';
 import { derivationAfterSql, derivationBatchRows, derivationNeedles, derivationPurgeState, recordDerivationStatement,
@@ -36,11 +48,48 @@ import { CARRYING_FIELDS } from '../belief/keys.ts';
 import { relationExists } from '../persistence/rebuildable-cache.ts';
 import { canonicalChangeReason } from '../persistence/change-reason.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
+import { carriesClaimSql } from './claim-match-sql.ts';
+import { NAMED_ROW_PROBES, purgeProbeSelect, type PurgeProbe } from './purge-plan-statements.ts';
+import { holdResidueOfDeletedPageSql } from '../write-gate-binding.ts';
+import { checkChunkFtsReadability } from '../postgres-engine/chunk-fts-readiness.ts';
+import type { HeldDerivedPage, HeldDerivedPagesNotice } from '../engine-sql/derived-purge-filter.ts';
+import { readClaimFingerprint, type SeparateFact } from '../engine-sql/purge-places.ts';
+import { anyClaimHasFingerprint, hasQueuedPurgeWork, listFilesInUse, listPurgedFactHashes, listPurgeFilePages, readQueuedPurgeWork } from '../engine-sql/facts-purge.ts';
+import { readFolderCopies, type FolderCopies, type PageFile } from './folder-copies.ts';
+import { sourcePageFolder } from '../page-folder.ts';
+import { claimOwnerKind } from '../persistence/claim-phase.ts';
+import { persistenceConsumerConfig } from '../persistence/service.ts';
+import { CONSUMER_LIVE_MS, RESIDENT_CONSUMER_KINDS } from '../persistence/consumer-heartbeat.ts';
+import { PENDING_WRITE_EXIT_CODE, PURGE_UNPROVEN_EXIT_CODE } from '../exit-codes.ts';
+import { describePlaces, readPurgeCheck, savePurgeCheck, SEARCH_DID_NOT_FINISH, searchPurgePlaces, shownName, unchecked, withKept, type PlaceSearch, type PurgePlace } from './purge-places.ts';
+import { keptAnywhereSql } from '../persistence/moved-on.ts';
+
+function isPostgresEngine(engine: BrainEngine): boolean {
+  const kind = engine.kind;
+  switch (kind) {
+    case 'postgres':
+      return true;
+    case 'pglite':
+      return false;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
 
 export type StoreCount = Record<string, number>;
 export type StoreStatus = 'deleted' | 'would_remove' | 'retained_inactive' | 'unverified' | 'out_of_reach' | 'out_of_scope' | 'not_present' | 'incomplete';
 export interface StoreReport { store: string; status: StoreStatus; removed?: number; remaining?: number; reason?: string; detail?: string; items?: unknown[]; probe?: string }
 export type PurgeCompletion = 'committed' | 'complete' | 'incomplete';
+/**
+ * `temporary`: something was interrupted or is still running, so the same command can finish it. The others are not helped by a retry.
+ * `search_cut_short`: the search for other copies stopped early, and only a search with the purged text, which GBrain does not keep, can finish it.
+ * `text_removal_not_supported`: this version cannot remove or rule out every copy of the text.
+ * `page_file_present`: a page purge's file is still there, or there again; for a fact, a page file GBrain left alone still has the text (`held_files`).
+ * A page purge also has `attached_file_present` (a file attached to it could not be deleted from the file storage) and `last_commit_not_updated` (the last commit has its text until the user commits).
+ */
+export type PurgeIncompleteReason = 'temporary' | 'search_cut_short' | 'text_removal_not_supported' | 'page_file_present' | 'attached_file_present' | 'last_commit_not_updated' | 'page_folder_not_checked';
 export interface PurgeReceipt {
   summary: string;
   fact_id: number;
@@ -50,20 +99,21 @@ export interface PurgeReceipt {
   source_id: string;
   subject: string;
   visibility: string;
+  /** Set when the claim was purged under both labels. */
+  labels?: string[];
   residuals: StoreReport[];
   stores: StoreReport[];
   vector_probe: Record<string, unknown>;
+  /** What a search found of the purged wording, or could not read (purge-places.ts): help, not proof. */
+  places: PurgePlace[];
+  /** The same statement saved about someone else, which stays: its fact id, and whom it is about when it is world-visible. */
+  separate_facts: SeparateFact[];
+  message?: string;
   next: string[];
   tell_user_to_run?: { argv: string[]; why: string };
 }
 
-/**
- * A page or page-version row (alias `a`) still states the claim: in its body,
- * timeline, title or frontmatter. `$n` is the lowercased claim, `$n+1` its
- * JSON-escaped form (frontmatter is matched as JSON text).
- */
-export const carriesClaimSql = (a: string, n: number) => `(strpos(lower(${a}.compiled_truth),$${n})>0 OR strpos(lower(COALESCE(${a}.timeline,'')),$${n})>0
-  OR strpos(lower(COALESCE(${a}.title,'')),$${n})>0 OR strpos(lower(COALESCE(${a}.frontmatter::text,'')),$${n + 1})>0)`;
+export { carriesClaimSql };
 export const claimNeedles = (claim: string): [string, string] => [claim.toLowerCase(), JSON.stringify(claim.toLowerCase()).slice(1, -1)];
 /** GBRA-217: the claim folded as a stored change reason is (canonicalChangeReason), lowercased: how a reason quoting it reads. */
 export const reasonNeedle = (claim: string): string => (canonicalChangeReason(claim) ?? claim).toLowerCase();
@@ -83,10 +133,8 @@ export function __setPurgeProbeLimitsForTests(limits: Partial<typeof probeLimits
 async function segmentedProse(engine: BrainEngine, sourceId: string, needles: readonly string[], deadline: number, store: 'pages' | 'page_versions'):
   Promise<{ hits: Array<{ slug: string; version_id?: number }> } | { unverified: string }> {
   const bodies = store === 'pages'
-    ? await engine.executeRaw<{ page_id: number; slug: string; generation: null; version_id: null }>(`SELECT id AS page_id,slug,NULL AS generation,NULL AS version_id FROM pages
-      WHERE source_id=$1 AND deleted_at IS NULL AND body_storage='segmented' ORDER BY id LIMIT $2`, [sourceId, probeLimits.rows + 1])
-    : await engine.executeRaw<{ page_id: number; slug: string; generation: number; version_id: number }>(`SELECT v.page_id,p.slug,v.body_generation AS generation,v.id AS version_id
-      FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.source_id=$1 AND v.body_storage='segmented' ORDER BY v.id LIMIT $2`, [sourceId, probeLimits.rows + 1]);
+    ? await engine.listSegmentedPageBodies(sourceId, probeLimits.rows + 1)
+    : await engine.listSegmentedVersionBodies(sourceId, probeLimits.rows + 1);
   if (bodies.length > probeLimits.rows) return { unverified: 'row_bound' };
   const hits: Array<{ slug: string; version_id?: number }> = [];
   for (const body of bodies) {
@@ -162,23 +210,10 @@ async function derivationTextReport(engine: BrainEngine, sourceId: string, pageI
     let row: { scanned: number; normalized: number; swept: number; kept: number; last_page: number | null; last_pipeline: string | null; last_occurrence: string | null };
     try {
       row = await engine.transaction(async tx => {
-        await tx.executeRaw("SELECT set_config('statement_timeout',$1,true)", [`${probeLimits.statementMs}ms`]);
+        await tx.setPurgeProbeTimeout(probeLimits.statementMs);
         await faultPoint('purge:derivation_probe', { sourceId, round: rows });
-        const [counted] = await tx.executeRaw<typeof row>(`WITH batch AS MATERIALIZED (
-            SELECT d.page_id, d.pipeline, d.occurrence_id, ${derivationSweepScopeSql('d', 'p', '$3')} AS swept FROM page_segment_derivations d
-            JOIN pages p ON p.id=d.page_id WHERE p.source_id=$1 AND ${derivationAfterSql('d', ['$5', '$6', '$7'])}
-            ORDER BY d.page_id, d.pipeline, d.occurrence_id LIMIT $8
-          ), checked AS MATERIALIZED (
-            SELECT b.swept, c.candidate, CASE WHEN c.candidate THEN ${derivationHoldsClaimSql('d', '$2', '$4')} ELSE false END AS hit
-            FROM batch b JOIN page_segment_derivations d ON d.page_id=b.page_id AND d.pipeline=b.pipeline AND d.occurrence_id=b.occurrence_id
-            CROSS JOIN LATERAL (SELECT ${derivationClaimCandidateSql('d', '$4')} AS candidate) c
-          ), last AS (
-            SELECT b.page_id, b.pipeline, b.occurrence_id::text AS occurrence_id FROM batch b ORDER BY b.page_id DESC, b.pipeline DESC, b.occurrence_id DESC LIMIT 1
-          ) SELECT (SELECT count(*)::int FROM batch) AS scanned, count(*) FILTER (WHERE candidate)::int AS normalized,
-            count(*) FILTER (WHERE hit AND swept)::int AS swept, count(*) FILTER (WHERE hit AND NOT swept)::int AS kept,
-            (SELECT page_id FROM last) AS last_page, (SELECT pipeline FROM last) AS last_pipeline, (SELECT occurrence_id FROM last) AS last_occurrence
-          FROM checked`, [sourceId, needles, [...pageIds], patterns, cursor?.[0] ?? null, cursor?.[1] ?? null, cursor?.[2] ?? null, rows]);
-        return counted!;
+        const counted = await tx.probePurgeDerivations(sourceId, needles, [...pageIds], patterns, cursor, rows);
+        return counted;
       });
     } catch (error) {
       if (getCode(error) !== '57014') throw error;
@@ -206,12 +241,31 @@ type ProbeResult = { count: number } | { unverified: string };
 const missingCache = (store: string): StoreReport => ({ store, status: 'not_present', removed: 0, reason: 'table_missing',
   detail: `The ${store} table does not exist on this brain; it is a rebuildable cache, so there was nothing to clear. gbrain doctor reports it under schema_missing_tables.` });
 
+/**
+ * One bounded inventory probe through the engine's typed probe (`countPurgeProbe`), under the same deadline, row bound
+ * and statement time as boundedCount. A probe with nothing to search counts 0 without a statement.
+ */
+async function boundedProbe(engine: BrainEngine, probe: PurgeProbe, deadline: number): Promise<ProbeResult> {
+  if (!purgeProbeSelect(probe)) return { count: 0 };
+  if (performance.now() > deadline) return { unverified: 'verification_deadline' };
+  try {
+    return await engine.transaction(async tx => {
+      await tx.setPurgeProbeTimeout(probeLimits.statementMs);
+      const count = await tx.countPurgeProbe(probe, probeLimits.rows);
+      return count > probeLimits.rows ? { unverified: 'row_bound' } : { count };
+    });
+  } catch (error) {
+    if (getCode(error) === '57014') return { unverified: 'statement_deadline' };
+    throw error;
+  }
+}
+
 /** One bounded probe: `sql` selects matching rows (no LIMIT); the adapter caps rows and the statement time. */
 async function boundedCount(engine: BrainEngine, sql: string, params: unknown[], deadline: number): Promise<ProbeResult> {
   if (performance.now() > deadline) return { unverified: 'verification_deadline' };
   try {
     return await engine.transaction(async tx => {
-      await tx.executeRaw("SELECT set_config('statement_timeout',$1,true)", [`${probeLimits.statementMs}ms`]);
+      await tx.setPurgeProbeTimeout(probeLimits.statementMs);
       const [row] = await tx.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM (${sql} LIMIT ${probeLimits.rows + 1}) bounded`, params);
       const count = Number(row?.n ?? 0);
       return count > probeLimits.rows ? { unverified: 'row_bound' } : { count };
@@ -223,60 +277,32 @@ async function boundedCount(engine: BrainEngine, sql: string, params: unknown[],
 }
 
 const textMatch = (column: string, at: number) => `(strpos(lower(${column}::text),$${at})>0 OR strpos(lower(${column}::text),$${at + 1})>0)`;
-/** Vector and lexeme columns carry no probe-able text. */
-const PROBE_SKIP = /embedding|search_vector/;
-/** Stores whose probe columns are bytea; their bytes are matched exactly (case-sensitive) against the UTF-8 needle. */
-const BINARY_PROBE_TABLES: ReadonlySet<string> = new Set(['minion_attachments', 'page_segment_texts', 'page_body_staging_parts']);
-
-/** Probe one inventory table for any of `needles` (exact, case-insensitive; JSON also in its escaped form). Scoped to the source when the table has one. */
-async function probeTable(engine: BrainEngine, entry: InventoryEntry, sourceId: string, needles: readonly string[], deadline: number): Promise<ProbeResult> {
-  const columns = (entry.probe ?? entry.columns).filter(col => !PROBE_SKIP.test(col));
-  const list = needles.filter(Boolean).slice(0, 32);
-  if (!columns.length || !list.length) return { count: 0 };
-  const scoped = entry.columns.includes('source_id');
-  const binary = BINARY_PROBE_TABLES.has(entry.table);
-  const params: unknown[] = [sourceId];
-  const ors: string[] = [];
-  for (const needle of list) {
-    if (binary) { params.push(needle); ors.push(...columns.map(col => `position(convert_to($${params.length}::text,'UTF8') in ${col})>0`)); continue; }
-    params.push(needle.toLowerCase(), JSON.stringify(needle).slice(1, -1).toLowerCase());
-    ors.push(...columns.map(col => textMatch(col, params.length - 1)));
-  }
-  return boundedCount(engine, `SELECT 1 FROM ${entry.table} WHERE ${scoped ? 'source_id=$1 AND' : '$1::text IS NOT NULL AND'} (${ors.join(' OR ')})`, params, deadline);
-}
 
 /**
- * W1 prerequisite (BELIEF_LEDGER.md 6.5): link context, timeline detail and raw data are reported, not swept, so their
- * receipt names the rows that still carry the claim (scoped to the source through their page), not only a count.
+ * Probe one inventory table for any of `needles` (exact, case-insensitive; JSON also in its escaped form; bytea stores
+ * byte-exact), scoped to the source when the table has one (purge-plan-statements.ts purgeProbeSelect).
  */
-const NAMED_ROW_PROBES: Readonly<Record<string, { select: string; columns: readonly string[] }>> = {
-  links: { columns: ['l.context'], select: `SELECT 'link:' || l.id || ' ' || f.slug || ' -> ' || t.slug AS item FROM links l JOIN pages f ON f.id = l.from_page_id
-    JOIN pages t ON t.id = l.to_page_id WHERE (f.source_id = $1 OR t.source_id = $1)` },
-  timeline_entries: { columns: ['x.summary', 'x.detail'], select: `SELECT 'timeline:' || x.id || ' ' || p.slug || ' ' || x.date::text AS item FROM timeline_entries x
-    JOIN pages p ON p.id = x.page_id WHERE p.source_id = $1` },
-  raw_data: { columns: ['r.data'], select: `SELECT 'raw_data:' || r.id || ' ' || p.slug || ' ' || r.source AS item FROM raw_data r JOIN pages p ON p.id = r.page_id WHERE p.source_id = $1` },
-};
+async function probeTable(engine: BrainEngine, entry: InventoryEntry, sourceId: string, needles: readonly string[], deadline: number): Promise<ProbeResult> {
+  return boundedProbe(engine, { kind: 'table', table: entry.table, sourceId, needles, ...(entry.probe ? { probe: entry.probe } : {}) }, deadline);
+}
 
 let namedRowProbes = true;
 /** Forced-probe seam: false restores the count-only generic adapter for these stores. */
 export function __setNamedRowProbesForTests(enabled: boolean): void { namedRowProbes = enabled; }
 
 async function probeNamedRows(engine: BrainEngine, entry: InventoryEntry, sourceId: string, needles: readonly string[], deadline: number): Promise<StoreReport> {
-  const named = NAMED_ROW_PROBES[entry.table]!;
-  const params: unknown[] = [sourceId];
-  const ors: string[] = [];
-  for (const needle of needles.filter(Boolean).slice(0, 32)) {
-    params.push(needle.toLowerCase(), JSON.stringify(needle).slice(1, -1).toLowerCase());
-    ors.push(...named.columns.map(col => textMatch(col, params.length - 1)));
-  }
-  if (!ors.length) return { store: entry.table, status: 'not_present' };
-  const sql = `${named.select} AND (${ors.join(' OR ')})`;
-  const counted = await boundedCount(engine, sql, params, deadline);
+  const probe = { kind: 'named', table: entry.table as keyof typeof NAMED_ROW_PROBES, sourceId, needles } as const;
+  if (!purgeProbeSelect(probe)) return { store: entry.table, status: 'not_present' };
+  const counted = await boundedProbe(engine, probe, deadline);
   if ('unverified' in counted) return { store: entry.table, status: 'unverified', reason: counted.unverified };
   if (!counted.count) return { store: entry.table, status: 'not_present' };
-  const items = (await engine.executeRaw<{ item: string }>(`${sql} ORDER BY 1 LIMIT 20`, params)).map(r => r.item);
+  const items = await engine.listPurgeProbeItems(probe);
   return { store: entry.table, status: 'out_of_scope', reason: 'probed_reported', remaining: counted.count, items,
     detail: `${counted.count} row(s) still carry the purged text (listed in items, up to 20); purge does not rewrite this store, so edit or remove them.` };
+}
+
+async function boundedItems(engine: BrainEngine, sql: string, params: unknown[]): Promise<string[]> {
+  return (await engine.executeRaw<{ item: string }>(`SELECT * FROM (${sql}) q ORDER BY item COLLATE "C" LIMIT 20`, params)).map(r => r.item);
 }
 
 /** W1 (BELIEF_LEDGER.md 6.5): a queued effect whose payload still carries the purged text would write it back after the purge. */
@@ -298,7 +324,7 @@ async function effectPayloadReport(engine: BrainEngine, sourceId: string, needle
   const counted = await boundedCount(engine, sql, params, deadline);
   if ('unverified' in counted) return { store: 'persistence_effects', status: 'unverified', reason: counted.unverified, removed };
   if (!counted.count) return { store: 'persistence_effects', status: removed ? 'deleted' : 'not_present', removed };
-  const items = (await engine.executeRaw<{ item: string }>(`${sql} ORDER BY 1 LIMIT 20`, params)).map(r => r.item);
+  const items = await boundedItems(engine, sql, params);
   return { store: 'persistence_effects', status: 'incomplete', remaining: counted.count, items, removed,
     detail: 'Queued or recorded effects still carry the purged text in their payload, so running them could write it back.' };
 }
@@ -331,8 +357,7 @@ async function ledgerReports(engine: BrainEngine, sourceId: string, claims: read
   let unverified: string | null = null;
   for (let after = 0; ;) {
     if (performance.now() > deadline) { unverified = 'verification_deadline'; break; }
-    const rows = await engine.executeRaw<{ id: number; subject_kind: string; subject_key: string; value: unknown }>(`SELECT id, subject_kind, subject_key, value
-      FROM belief_events WHERE source_id = $1 AND id > $2 AND value IS NOT NULL ORDER BY id LIMIT 1000`, [sourceId, after]);
+    const rows = await engine.listBeliefEventsForPurgeProbe(sourceId, after);
     if (!rows.length) break;
     after = Number(rows[rows.length - 1]!.id);
     for (const row of rows) {
@@ -353,8 +378,7 @@ async function ledgerReports(engine: BrainEngine, sourceId: string, claims: read
           detail: 'Recorded history keeps each event\'s skeleton; the purged values and every carrying field that quoted them now read as the redaction marker.' } : {}) }];
   const live: number[] = [];
   for (let after = 0; live.length < 20 && performance.now() <= deadline; ) {
-    const rows = await engine.executeRaw<{ id: number; context: string }>(`SELECT id, context FROM facts WHERE source_id = $1 AND id > $2 AND expired_at IS NULL
-      AND COALESCE(context, '') <> '' ORDER BY id LIMIT 1000`, [sourceId, after]);
+    const rows = await engine.listFactContextsForPurgeProbe(sourceId, after);
     if (!rows.length) break;
     after = Number(rows[rows.length - 1]!.id);
     for (const r of rows) if (live.length < 20 && quotes(r.context, forms)) live.push(Number(r.id));
@@ -370,7 +394,7 @@ async function ledgerReports(engine: BrainEngine, sourceId: string, claims: read
 
 /** The generic adapter for a `probed_reported` inventory entry. */
 async function probeInventoryStore(engine: BrainEngine, entry: InventoryEntry, sourceId: string, needles: readonly string[], deadline: number): Promise<StoreReport> {
-  if (namedRowProbes && NAMED_ROW_PROBES[entry.table]) return probeNamedRows(engine, entry, sourceId, needles, deadline);
+  if (namedRowProbes && Object.hasOwn(NAMED_ROW_PROBES, entry.table)) return probeNamedRows(engine, entry, sourceId, needles, deadline);
   const result = await probeTable(engine, entry, sourceId, needles, deadline);
   if ('unverified' in result) return { store: entry.table, status: 'unverified', reason: result.unverified };
   return result.count
@@ -390,6 +414,7 @@ async function sweptInventoryReports(engine: BrainEngine, reported: ReadonlySet<
   const reports: StoreReport[] = [];
   for (const entry of DELETION_INVENTORY) {
     if (entry.class !== 'swept' || reported.has(entry.table)) continue;
+    if (entry.postgresOnly && !isPostgresEngine(engine)) continue;
     const planned = removed[entry.table] ?? 0;
     if (dryRun) { reports.push({ store: entry.table, status: planned ? 'would_remove' : 'not_present', removed: planned }); continue; }
     const result = await probeTable(engine, entry, sourceId, needles, deadline);
@@ -400,11 +425,14 @@ async function sweptInventoryReports(engine: BrainEngine, reported: ReadonlySet<
   return reports;
 }
 
+/** Lowercased, with every spelling of a table cell's line break (`<br/>`, `<br />`) the way escapeFenceCell writes it. */
+const oneBreak = (text: string) => text.toLowerCase().replace(/<br\s*\/?>/g, '<br>');
+
 /** Commits in the page files' history that add or remove the claim's fence cell. The pattern never enters argv. */
 export async function gitResidualCommits(root: string, paths: readonly string[], claim: string, limits = { bytes: PURGE_PROBE_LIMITS.gitBytes, ms: PURGE_PROBE_LIMITS.gitMs }):
   Promise<StoreReport> {
   if (!paths.length || !existsSync(join(root, '.git'))) return { store: 'git_history', status: 'out_of_reach', reason: 'no_repository', detail: 'No brain repository is recorded for these pages.' };
-  const needles = [escapeFenceCell(claim).toLowerCase(), claim.toLowerCase()];
+  const needles = [oneBreak(escapeFenceCell(claim)), oneBreak(claim)];
   return new Promise(resolve => {
     const child = spawn('git', ['-C', root, 'log', '--all', '--format=commit %H %cI', '-p', '--no-color', '--no-ext-diff', '--', ...literalPathspecs(paths)],
       { stdio: ['ignore', 'pipe', 'ignore'], env: gitChildEnv({ GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' }) });
@@ -415,7 +443,7 @@ export async function gitResidualCommits(root: string, paths: readonly string[],
       if (line.startsWith('commit ')) { const [, commit, at] = line.split(' '); current = { commit, committed_at: at }; return; }
       if (!current || commits.at(-1)?.commit === current.commit) return;
       if ((line.startsWith('+') || line.startsWith('-')) && !line.startsWith('+++') && !line.startsWith('---')) {
-        const lower = line.toLowerCase();
+        const lower = oneBreak(line);
         if (needles.some(n => lower.includes(n))) commits.push(current);
       }
     };
@@ -438,31 +466,42 @@ export async function gitResidualCommits(root: string, paths: readonly string[],
   });
 }
 
-async function pageFilePaths(engine: BrainEngine, sourceId: string, pageIds: number[]): Promise<{ root: string | null; paths: string[]; files: string[] }> {
-  const [source] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]);
-  if (!source?.local_path || !pageIds.length) return { root: source?.local_path ?? null, paths: [], files: [] };
-  const rows = await engine.executeRaw<{ source_path: string }>(`SELECT DISTINCT source_path FROM (
-      SELECT source_path FROM pages WHERE id=ANY($1::int[]) UNION ALL SELECT source_path FROM page_versions WHERE page_id=ANY($1::int[])) s
-    WHERE source_path IS NOT NULL AND source_path<>'' AND source_path NOT LIKE '/%' AND source_path NOT LIKE '%..%' LIMIT 64`, [pageIds]);
+/** The files of the pages a fact purge rewrote, where Git still has a row of the fact. GBrain commits page files only where Git durability is on; elsewhere the user does. */
+async function rewrittenFileCopies(engine: BrainEngine, request: string, sourceId: string, purged: { hashes: string[]; visibility?: string }): Promise<FolderCopies> {
+  const files = purged.hashes.length ? await engine.listPageSourcePathsForPurge(await listPurgeFilePages(engine.executeRaw.bind(engine), request)) : [];
+  return readFolderCopies(engine, sourceId, files.map(f => ({ slug: f.slug, path: f.source_path })), async text => {
+    const claims = [...withdrawalFenceBlocks(text).flatMap(block => block.parsed.facts.filter(f => !purged.visibility || f.visibility === purged.visibility)), ...parseTakesFence(text).takes].map(row => row.claim);
+    return claims.length > 0 && await anyClaimHasFingerprint(engine.executeRaw.bind(engine), claims, purged.hashes);
+  });
+}
+
+async function pageFilePaths(engine: BrainEngine, sourceId: string, pageIds: number[]): Promise<{ root: string | null; paths: string[]; files: string[]; slugs: Map<string, string> }> {
+  const root = (await sourcePageFolder(engine, sourceId))?.path ?? null;
+  if (!root || !pageIds.length) return { root, paths: [], files: [], slugs: new Map() };
+  const rows = await engine.listPageSourcePathsForPurge(pageIds);
   const paths = rows.map(r => r.source_path);
-  return { root: source.local_path, paths, files: paths.map(p => join(source.local_path!, p)) };
+  return { root, paths, files: paths.map(p => join(root, p)), slugs: new Map(rows.map(r => [r.source_path, r.slug])) };
 }
 
 /** The canonical files, their .tmp evidence and the failure log; the .tmp copy carrying the claim is deleted. */
-function onDiskReports(files: string[], claim: string, dryRun: boolean): StoreReport[] {
-  const needle = claim.toLowerCase();
-  const carrying = (path: string) => { try { return existsSync(path) && readFileSync(path, 'utf8').toLowerCase().includes(needle); } catch { return false; } };
-  const stale = files.filter(carrying);
-  const tmp = files.map(f => `${f}.tmp`).filter(carrying);
+function onDiskReports({ files, paths }: { files: string[]; paths: string[] }, claim: string, dryRun: boolean): StoreReport[] {
+  const carrying = (path: string, holds: (text: string) => boolean) => { try { return existsSync(path) && holds(readFileSync(path, 'utf8')); } catch { return false; } };
+  const plain = (text: string) => text.toLowerCase().includes(claim.toLowerCase());
+  const plainOrCell = (text: string) => plain(text) || oneBreak(text).includes(oneBreak(escapeFenceCell(claim)));
+  const stale = files.filter(path => carrying(path, plainOrCell));
+  const tmp = files.map(f => `${f}.tmp`).filter(path => carrying(path, plain));
+  const tmpKept = files.filter(f => !tmp.includes(`${f}.tmp`) && carrying(`${f}.tmp`, plainOrCell));
   if (!dryRun) for (const path of tmp) { try { unlinkSync(path); } catch { /* reported below */ } }
   const tmpLeft = dryRun ? tmp : tmp.filter(existsSync);
-  const log = carrying(gbrainPath('facts.write_failures.jsonl'));
+  const log = carrying(gbrainPath('facts.write_failures.jsonl'), plain);
   return [
     { store: 'canonical_markdown', status: !files.length ? 'not_present' : stale.length ? (dryRun ? 'would_remove' : 'out_of_scope') : (dryRun ? 'not_present' : 'deleted'),
       ...(!files.length ? { detail: 'No page file is recorded for the affected pages (database-only source).' } : {}),
       ...(stale.length ? { remaining: stale.length, reason: dryRun ? undefined : 'pending_mirror_or_prose',
-        detail: dryRun ? 'The mirror effect rewrites these files after commit.' : 'A page file still carries the claim: the mirror effect has not run yet, the source has no managed checkout, or the text is prose outside the fence.' } : {}) },
-    { store: 'fence_tmp_evidence', status: tmpLeft.length ? (dryRun ? 'would_remove' : 'incomplete') : tmp.length ? 'deleted' : 'not_present', ...(tmp.length ? { removed: dryRun ? 0 : tmp.length - tmpLeft.length } : {}) },
+        items: stale.map(path => paths[files.indexOf(path)]!).slice(0, 20),
+        detail: dryRun ? 'The mirror effect rewrites these files after commit.' : `These page files still carry the claim: ${stale.map(path => paths[files.indexOf(path)]!).slice(0, 20).join(', ')}. The mirror effect has not run yet, the file has an edit the page lacks, the source has no managed checkout, or the text is prose outside the fence.` } : {}) },
+    { store: 'fence_tmp_evidence', status: tmpLeft.length ? (dryRun ? 'would_remove' : 'incomplete') : tmpKept.length ? 'out_of_scope' : tmp.length ? 'deleted' : 'not_present', ...(tmp.length ? { removed: dryRun ? 0 : tmp.length - tmpLeft.length } : {}),
+      ...(tmpKept.length ? { remaining: tmpKept.length, detail: `These files carry the claim and stay, because they can hold other text too: ${tmpKept.map(path => `${paths[files.indexOf(path)]!}.tmp`).slice(0, 20).join(', ')}. Delete them by hand if you don't need them.` } : {}) },
     { store: 'facts_write_failures_log', status: log ? 'out_of_reach' : 'not_present', ...(log ? { detail: '~/.gbrain/facts.write_failures.jsonl mentions the claim; edit it by hand if needed.' } : {}) },
   ];
 }
@@ -471,10 +510,7 @@ function onDiskReports(files: string[], claim: string, dryRun: boolean): StoreRe
 async function vectorProbe(engine: BrainEngine, target: PurgeTarget): Promise<Record<string, unknown>> {
   if (!target.embedding || !target.embedding_model) return { status: 'skipped', reason: 'no_embedding', gate: false };
   try {
-    const rows = await engine.executeRaw<{ id: number; similarity: number; contains_claim: boolean }>(`SELECT id,(1-(embedding <=> $1::halfvec))::float8 AS similarity,
-        strpos(gbrain_fact_normalize(fact),gbrain_fact_normalize($4))>0 AS contains_claim
-      FROM facts WHERE source_id=$2 AND embedding_model=$3 AND embedding IS NOT NULL
-      ORDER BY embedding <=> $1::halfvec LIMIT 5`, [target.embedding, target.source_id, target.embedding_model, target.fact]);
+    const rows = await engine.listNearestFactsForPurge(target.embedding, target.source_id, target.embedding_model, target.fact);
     return { status: 'checked', gate: false, model: target.embedding_model,
       candidates: rows.map(r => ({ fact_id: Number(r.id), similarity: Math.round(Number(r.similarity) * 1000) / 1000, contains_claim: r.contains_claim === true })),
       note: 'Nearest same-model facts are possible rewordings for the user to review; a neighbour always exists, so this is not a residual count.' };
@@ -483,12 +519,32 @@ async function vectorProbe(engine: BrainEngine, target: PurgeTarget): Promise<Re
   }
 }
 
+/** The claim as the stores write it: plain, as a fence cell, and folded as a stored change reason is. */
+export const claimTexts = (claim: string): string[] => [...new Set([claim, escapeFenceCell(claim), canonicalChangeReason(claim) ?? claim])];
+
+function mirroredTimelineReport(search: PlaceSearch, count: { planned: readonly { slug: string }[]; records?: PurgePlan['mirroredRecords'] } | { removed: number }): StoreReport {
+  const store = 'mirrored_timeline_entries';
+  const records = 'planned' in count && count.records ? Object.entries(count.records).filter(([, ids]) => ids.length).map(([kind, ids]) => `${ids.length} ${kind === 'trust_proposals' ? 'trust proposal(s)' : 'write-gate receipt(s)'}`) : [];
+  if ('planned' in count) return { store, ...(records.length ? { detail: `with ${records.join(' and ')} about them` } : {}), status: count.planned.length ? 'would_remove' : 'not_present', removed: count.planned.length, ...(count.planned.length ? { items: count.planned.map(t => ({ slug: shownName(t.slug, search.withheld) })) } : {}) };
+  const left = search.places.find(p => p.place === 'timeline_entries' && p.status === 'found' && p.holds !== 'quoted');
+  if (left) return { store, status: 'incomplete', removed: count.removed, remaining: left.count, items: left.where.map(slug => ({ slug })) };
+  const open = search.places.find(p => p.status === 'unchecked' && ['timeline_entries', 'every_place'].includes(p.place));
+  if (open) return { store, status: 'unverified', reason: open.reason, removed: count.removed };
+  return { store, status: count.removed ? 'deleted' : 'not_present', removed: count.removed };
+}
+
 /** Build the receipt: swept-store verification (or would-remove counts on a dry run), probes, residuals first. */
 export async function verifyFactPurge(engine: BrainEngine, input: { target: PurgeTarget; plan: PurgePlan; dryRun: boolean; removed?: StoreCount;
   prose?: Array<{ slug: string; version_id: number }>; vacuum?: boolean; ledger?: LedgerPurgeReport | null; sweepVerified?: boolean;
   /** GBRA-217 (A7): the source's commits whose change reason quoted the claim, tombstoned; absent without a Git checkout. */
-  reasonCommits?: { tombstoned: number; commits: number; limited: boolean } }): Promise<PurgeReceipt> {
+  reasonCommits?: { tombstoned: number; commits: number; limited: boolean };
+  /** The purge request, whose check record (readPurgeCheck) keeps what this search leaves open. */
+  request?: string }): Promise<PurgeReceipt> {
   const { target, plan, dryRun } = input;
+  const files = await pageFilePaths(engine, target.source_id, plan.pages.map(page => page.page_id));
+  // A page file whose rewrite is still queued is named by `purgeCompletion`; once nothing is queued, a file that holds the fact is a leftover like any other.
+  const rewriting = dryRun || input.request && await hasQueuedPurgeWork(engine.executeRaw.bind(engine), target.source_id, input.request) ? files.slugs : undefined;
+  const search = await searchPurgePlaces(engine, { sourceId: target.source_id, factIds: plan.factIds, ...(dryRun ? { names: claimTexts(target.fact), planned: (plan.mirroredTimeline ?? []).map(t => t.slug) } : { claims: claimTexts(target.fact) }), rewriting, request: input.request, sweeps: input.request ? [input.request] : [] });
   const deadline = performance.now() + probeLimits.totalMs;
   const claim = target.fact, needle = claim.toLowerCase(), src = target.source_id;
   const removed = input.removed ?? {};
@@ -500,10 +556,11 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     else if (result.count) stores.push({ store, removed: removedCount ?? 0, remaining: result.count, ...onRemaining });
     else stores.push({ store, status: removedCount ? 'deleted' : 'not_present', removed: removedCount ?? 0 });
   };
-  await swept('facts', `SELECT 1 FROM facts WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4) AND NOT ${outcomeMarkerSql('facts')}`,
-    [src, target.visibility, target.fact_hash, plan.subject], plan.factIds.length, removed.facts);
+  await swept('facts', `SELECT 1 FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[]) AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4) AND NOT ${outcomeMarkerSql('facts')}`,
+    [src, plan.labels, target.fact_hash, plan.subject], plan.factIds.length, removed.facts);
   await swept('takes', `SELECT 1 FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND gbrain_fact_fingerprint(k.claim)=$2 AND ($3='*' OR p.slug=$3)`,
     [src, target.fact_hash, plan.subject], plan.takes.length, removed.takes);
+  stores.push(mirroredTimelineReport(search, dryRun ? { planned: plan.mirroredTimeline ?? [], records: plan.mirroredRecords } : { removed: removed.mirrored_timeline_entries ?? 0 }));
   const prose = { status: 'out_of_scope' as const, reason: 'source_prose', detail: 'The claim text survives outside a facts fence (page prose, title or frontmatter); purge the page or edit it to remove it.' };
   await swept('pages', `SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND ${carriesClaimSql('p', 2)}`,
     [src, ...claimNeedles(claim)], plan.pages.length, removed.pages, prose);
@@ -519,6 +576,31 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     [src, needle, JSON.stringify(claim).slice(1, -1).toLowerCase(), JSON.stringify(reasonNeedle(claim)).slice(1, -1)], plan.requests.length, removed.persistence_requests);
   if (!dryRun && !await relationExists(engine, 'query_cache')) stores.push(missingCache('query_cache'));
   else await swept('query_cache', 'SELECT 1 FROM query_cache WHERE $1::text IS NOT NULL', [src], 0, removed.query_cache);
+  if (isPostgresEngine(engine)) {
+    const pageIds = plan.pages.map(p => p.page_id);
+    if (dryRun) {
+      stores.push({ store: 'chunk_fts', status: pageIds.length ? 'would_remove' : 'not_present', removed: pageIds.length });
+    } else if (!await relationExists(engine, 'chunk_fts')) {
+      stores.push(missingCache('chunk_fts'));
+    } else if (!pageIds.length) {
+      stores.push({ store: 'chunk_fts', status: 'not_present', removed: 0 });
+    } else {
+      const access = await checkChunkFtsReadability(engine);
+      if (access !== 'ok') {
+        stores.push({ store: 'chunk_fts', status: 'unverified', reason: access, removed: 0 });
+      } else {
+        try {
+          await swept('chunk_fts',
+            // chunk-visibility-ok: purge receipt checks all chunk_fts/content_chunks rows regardless of body_generation so no staged or retired residue survives
+            'SELECT 1 FROM content_chunks cc JOIN chunk_fts cf ON cf.chunk_id = cc.id WHERE cc.page_id = ANY($1::int[]) AND (cc.search_vector IS NULL OR cf.search_vector IS DISTINCT FROM cc.search_vector)',
+            [pageIds], pageIds.length, removed.chunks);
+        } catch (error) {
+          if (getCode(error) === '42501') stores.push({ store: 'chunk_fts', status: 'unverified', reason: 'permission_denied', removed: 0 });
+          else throw error;
+        }
+      }
+    }
+  }
   const refs = plan.factIds.map(String);
   for (const table of ['decide_review_queue', 'decide_review_proposals'] as const) {
     await swept(table, `SELECT 1 FROM ${table} WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[]))`, [src, refs], plan.review[table], plan.review[table]);
@@ -527,14 +609,15 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     [src, plan.factIds], plan.review.decide_proposals, plan.review.decide_proposals);
   await swept('take_proposals', 'SELECT 1 FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2', [src, target.fact_hash], 0, removed.take_proposals);
   await swept('core_edit_notices', 'SELECT 1 FROM core_edit_notices WHERE source_id=$1 AND strpos(lower(base_text),$2)>0', [src, needle], 0, removed.core_edit_notices);
+  const kept = keptClaimsSql([claim]);
+  const copies = dryRun ? await boundedCount(engine, kept.sql, kept.params(src), deadline) : null;
+  await swept('kept_page_rows', kept.sql, kept.params(src), copies && 'count' in copies ? copies.count : 0, removed.kept_page_rows);
   stores.push({ store: 'derived_artifacts', status: plan.derived.truncated ? 'unverified' : plan.derived.rows.length ? (dryRun ? 'would_remove' : 'retained_inactive') : 'not_present',
     removed: plan.derived.rows.length, ...(plan.derived.truncated ? { reason: 'derivation_walk_bound' } : {}),
     ...(plan.derived.rows.length ? { detail: 'Model-derived rows built from this fact are hidden and marked needs_rederive; they are not counted as removed text.' } : {}) });
-  const [legacy] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL
-    AND (p.type='atom' OR p.frontmatter->>'dream_generated'='true')
-    AND NOT EXISTS (SELECT 1 FROM derivation_inputs d WHERE d.derived_table='pages' AND d.derived_id=p.id::text)`, [src]);
-  if (Number(legacy?.n ?? 0)) stores.push({ store: 'derived_legacy', status: 'unverified', reason: 'legacy_no_derivation_edges', remaining: Number(legacy.n),
-    detail: `${legacy.n} model-derived page(s) in this source predate derivation edges, so purge cannot tell whether they restate the claim in other words.` });
+  const legacy = await engine.countLegacyDerivedPages(src);
+  if (legacy) stores.push({ store: 'derived_legacy', status: 'unverified', reason: 'legacy_no_derivation_edges', remaining: legacy,
+    detail: `${legacy} model-derived page(s) in this source predate derivation edges, so purge cannot tell whether they restate the claim in other words.` });
   if (!dryRun) {
     stores.push(await segmentTextReport(engine, src, [...new Set([claim, escapeFenceCell(claim)])], removed.page_segment_texts ?? 0, deadline));
     stores.push(await derivationTextReport(engine, src, plan.pages.map(page => page.page_id), [claim, escapeFenceCell(claim)], removed.page_segment_derivations ?? 0, deadline,
@@ -549,16 +632,46 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
   stores.push(...await sweptInventoryReports(engine, new Set(stores.map(s => s.store)), src, [claim], removed, deadline, dryRun));
   for (const entry of DELETION_INVENTORY) {
     if (entry.class !== 'out_of_scope' || entry.reason !== 'probed_reported') continue;
-    stores.push(await probeInventoryStore(engine, entry, src, [claim], deadline));
+    if (entry.postgresOnly && !isPostgresEngine(engine)) continue;
+    if (entry.table === 'timeline_entries' && dryRun && (plan.mirroredTimeline?.length ?? 0) > 0) {
+      const mirroredIds = plan.mirroredTimeline!.map(t => t.id);
+      const nonMirrored = await boundedCount(
+        engine,
+        `SELECT 1 FROM timeline_entries t JOIN pages p ON p.id=t.page_id
+         WHERE p.source_id=$1 AND NOT (t.id = ANY($2::bigint[]))
+           AND (strpos(lower(t.summary),$3)>0 OR strpos(lower(COALESCE(t.detail,'')),$3)>0)`,
+        [src, mirroredIds, needle],
+        deadline,
+      );
+      if ('unverified' in nonMirrored) stores.push({ store: 'timeline_entries', status: 'unverified', reason: nonMirrored.unverified });
+      else if (nonMirrored.count) {
+        const items = await boundedItems(
+          engine,
+          `SELECT 'timeline:' || t.id || ' ' || p.slug || ' ' || t.date::text AS item
+           FROM timeline_entries t JOIN pages p ON p.id=t.page_id
+           WHERE p.source_id=$1 AND NOT (t.id = ANY($2::bigint[]))
+             AND (strpos(lower(t.summary),$3)>0 OR strpos(lower(COALESCE(t.detail,'')),$3)>0)`,
+          [src, mirroredIds, needle],
+        );
+        stores.push({ store: 'timeline_entries', status: 'out_of_scope', reason: 'probed_reported', remaining: nonMirrored.count, items,
+          detail: `${nonMirrored.count} non-mirrored row(s) still mention the purged text; purge does not rewrite manual timeline entries.` });
+      } else {
+        stores.push({ store: 'timeline_entries', status: 'would_remove', removed: mirroredIds.length });
+      }
+      continue;
+    }
+    const report = await probeInventoryStore(engine, entry, src, [claim], deadline);
+    if (entry.table === 'timeline_entries' && !dryRun && report.status === 'not_present' && (removed.mirrored_timeline_entries ?? 0) > 0) {
+      stores.push({ store: 'timeline_entries', status: 'deleted', removed: removed.mirrored_timeline_entries });
+    } else {
+      stores.push(report);
+    }
   }
-  const [other] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM facts WHERE source_id=$1 AND gbrain_fact_fingerprint(fact)=$2
-    AND NOT (visibility=$3 AND ($4='*' OR entity_slug=$4)) AND NOT ${outcomeMarkerSql('facts')}`, [src, target.fact_hash, target.visibility, plan.subject]);
-  const files = await pageFilePaths(engine, src, plan.pages.map(page => page.page_id));
-  stores.push(...onDiskReports(files.files, claim, dryRun));
+  const otherScope = await engine.countFactFingerprintLeftovers(src, target.fact_hash, plan.labels.length > 1 ? undefined : target.visibility, plan.subject);
+  stores.push(...onDiskReports(files, claim, dryRun));
   let vacuumed: string | null = null;
   if (input.vacuum && !dryRun && engine.kind === 'pglite') {
-    const tables = ['facts', 'takes', 'pages', 'content_chunks', 'page_versions', 'persistence_requests', ...(await relationExists(engine, 'query_cache') ? ['query_cache'] : [])];
-    vacuumed = await engine.executeRaw(`VACUUM ${tables.join(', ')}`).then(() => 'ran', (error: unknown) => `failed (${(error as Error).message})`);
+    vacuumed = await engine.vacuumPurgedTables(await relationExists(engine, 'query_cache')).then(() => 'ran', (error: unknown) => `failed (${(error as Error).message})`);
   }
   const residuals: StoreReport[] = [];
   if (files.root && files.paths.length) residuals.push(await gitResidualCommits(files.root, files.paths, claim));
@@ -572,25 +685,31 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     detail: `${input.reasonCommits.tombstoned} commit message reason(s) in this repository quote the claim. Commits already pushed keep their message text, as they keep file history; purge never rewrites them. `
       + 'Each (commit, path) is tombstoned, so no later sync or re-import stores that reason again.'
       + (input.reasonCommits.limited ? ` Only the newest ${input.reasonCommits.commits} commits were checked (--reason-scan-limit); a reason in an older commit could be mirrored again by a re-import.` : '') });
-  if (Number(other?.n ?? 0)) residuals.push({ store: 'facts_other_scope', status: 'out_of_scope', reason: plan.subject === '*' ? 'other_visibility' : 'other_subject', remaining: Number(other.n),
-    detail: `${other.n} fact row(s) state the same claim about another entity or at another visibility; rerun with --all-subjects to purge every entity's copy.` });
-  residuals.push(...stores.filter(s => s.reason === 'source_prose' || s.reason === 'probed_reported' || s.store === 'canonical_markdown' && s.status === 'out_of_scope'));
+  if (otherScope) residuals.push({ store: 'facts_other_scope', status: 'out_of_scope', reason: plan.subject === '*' ? 'other_visibility' : 'other_subject', remaining: otherScope,
+    detail: `${otherScope} fact row(s) state the same claim about another entity or at another visibility; rerun with --all-subjects to purge every entity's copy.` });
+  residuals.push(...stores.filter(s => s.reason === 'source_prose' || s.reason === 'probed_reported' || (s.store === 'canonical_markdown' || s.store === 'fence_tmp_evidence') && s.status === 'out_of_scope'));
+  // The preview's search has no claim text to look for (the fact is still there), and the purge deletes the timeline rows it found.
+  const places = dryRun ? search.places.filter(p => p.place !== 'timeline_entries' && p.place !== 'content_chunks') : search.places;
+  if (input.request) await savePurgeCheck(engine, input.request, search);
+  const preview = dryRun ? describePlaces(places) : null;
   const next = dryRun
     ? ['Review the residuals with the user, then confirm with the token printed above (gbrain forget <id> --purge asks for it on a terminal).']
-    : ['Poll completion with gbrain forget --purge --status --request-id <request_id> until it reports complete.'];
+    : []; // `purgeCompletion` says what is left to do.
   return {
     summary: dryRun ? 'Dry run: nothing was removed. Counts are what the purge would remove from live stores.'
       : 'Removed from live stores. Residuals below are copies purge cannot reach; this is not physical erasure.',
-    fact_id: target.id, fact_hash: target.fact_hash, hash8: target.fact_hash.slice(0, 8), source_id: src, subject: plan.subject, visibility: target.visibility,
-    residuals, stores, vector_probe: await vectorProbe(engine, target), next,
-    ...(engine.kind === 'postgres' && !dryRun ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) facts, takes, pages, content_chunks, page_versions, persistence_requests'],
+    fact_id: target.id, fact_hash: target.fact_hash, hash8: target.fact_hash.slice(0, 8), source_id: src, subject: plan.subject, visibility: target.visibility, ...(plan.labels.length > 1 ? { labels: plan.labels } : {}),
+    residuals, stores, vector_probe: await vectorProbe(engine, target), places, separate_facts: search.separate, ...(preview?.message ? { message: preview.message } : {}), next,
+    ...(engine.kind === 'postgres' && !dryRun ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) facts, takes, timeline_entries, pages, content_chunks, chunk_fts, page_versions, persistence_requests'],
       why: 'Deleted rows stay in Postgres table pages and WAL until VACUUM and WAL recycling; the operator runs it (gbrain does not on Postgres).' } } : {}),
   };
 }
 
 /** In-process context a page purge keeps for its receipt (never journaled): the page's claims as probe needles, and row ids. */
-export interface PagePurgeContext { needles: string[]; reasons?: string[]; factIds: number[]; pageId: number; paths: string[]; segmentShas: string[]; segmentClaims?: string[]; ledgerClaims?: string[]; ledger?: LedgerPurgeReport | null }
+export interface PagePurgeContext { needles: string[]; reasons?: string[]; factIds: number[]; pageId: number; paths: string[]; segmentShas: string[]; segmentClaims?: string[]; ledgerClaims?: string[]; ledger?: LedgerPurgeReport | null; heldDerivedPages?: readonly HeldDerivedPage[] }
 
+/** What the page receipt says about its own lists; not a step that finishes the purge. */
+export const PAGE_PURGE_RECEIPT_NOTE = 'Other pages listed under source_prose still state the purged claims; edit or purge them. gbrain pages purges list shows the tombstones.';
 const outOfReach = (engine: BrainEngine): StoreReport[] => OUT_OF_REACH_RESIDUALS.map(r => ({ store: r.store, status: 'out_of_reach' as const,
   detail: r.store === 'database_physical' ? `${r.detail}${engine.kind === 'pglite' ? ' PGLite has no autovacuum.' : ' On Postgres the operator runs VACUUM; WAL archives, replicas and PITR windows are outside gbrain.'}` : r.detail }));
 
@@ -600,7 +719,7 @@ const outOfReach = (engine: BrainEngine): StoreReport[] => OUT_OF_REACH_RESIDUAL
  * other pages whose prose still carries one are listed as `source_prose`; residuals come first.
  */
 export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: string; slug: string; requestId: string; removed: StoreCount;
-  blobsRemaining: string[]; context: PagePurgeContext | null }): Promise<Record<string, unknown>> {
+  blobsRemaining: string[]; context: PagePurgeContext | null; hiddenDerivedPages?: HeldDerivedPagesNotice | null }): Promise<Record<string, unknown>> {
   const { sourceId: src, slug, removed, context } = input;
   const deadline = performance.now() + probeLimits.totalMs;
   const needles = context?.needles ?? [];
@@ -615,6 +734,8 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
   await keyed('pages', 'SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [src, slug]);
   if (context) for (const table of ['content_chunks', 'page_versions', 'takes', 'timeline_entries']) await keyed(table, `SELECT 1 FROM ${table} WHERE page_id=$1`, [context.pageId]);
   await keyed('facts', 'SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [src, slug]);
+  await keyed('kept_pages', `SELECT 1 FROM kept_pages k WHERE ${keptAnywhereSql('k', '$1', '$2::text[]', '$3::bigint[]')}`, [src, [slug], context ? [context.pageId] : []]);
+  await keyed('kept_page_rows', `SELECT 1 ${KEPT_FROM_PAGES_SQL}`, keptFromPagesParams(src, [slug], context ? [context.pageId] : []));
   for (const table of ['take_proposals', 'open_loops']) await keyed(table, `SELECT 1 FROM ${table} WHERE source_id=$1 AND page_slug=$2`, [src, slug]);
   await keyed('core_edit_notices', 'SELECT 1 FROM core_edit_notices WHERE source_id=$1 AND slug=$2', [src, slug]);
   await keyed('page_aliases', 'SELECT 1 FROM page_aliases WHERE source_id=$1 AND slug=$2', [src, slug]);
@@ -629,9 +750,34 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
   await keyed('context_volunteer_events', 'SELECT 1 FROM context_volunteer_events WHERE source_id=$1 AND slug=$2', [src, slug]);
   await keyed('mention_gazetteer_entries', 'SELECT 1 FROM mention_gazetteer_entries WHERE source_id=$1 AND target_slug=$2', [src, slug]);
   await keyed('files', 'SELECT 1 FROM files WHERE page_id IS NULL AND page_slug=$2 AND (source_id=$1 OR source_id IS NULL)', [src, slug]);
-  await keyed('write_gate_holds', 'SELECT 1 FROM write_gate_holds WHERE source_id=$1 AND slug=$2', [src, slug]);
+  // The purged page's holds: those bound to its id (whatever it was called), the unbound ones at its slug and any candidate-marked hold still naming it; a hold bound to another page that reused the name is not a residue.
+  await keyed('write_gate_holds', `SELECT 1 FROM write_gate_holds h WHERE h.source_id=$1 AND ${holdResidueOfDeletedPageSql('h', '$3', '$2')}`, [src, slug, context?.pageId ?? null]);
   if (!await relationExists(engine, 'query_cache')) stores.push(missingCache('query_cache'));
   else await keyed('query_cache', 'SELECT 1 FROM query_cache WHERE $1::text IS NOT NULL', [src]);
+  if (isPostgresEngine(engine)) {
+    if (!await relationExists(engine, 'chunk_fts')) {
+      stores.push(missingCache('chunk_fts'));
+    } else {
+      const access = await checkChunkFtsReadability(engine);
+      if (access !== 'ok') {
+        stores.push({ store: 'chunk_fts', status: 'unverified', reason: access, removed: 0 });
+      } else {
+        try {
+          const result = await boundedCount(engine,
+            // chunk-visibility-ok: purge receipt checks all chunk_fts rows regardless of body_generation so no staged or retired residue survives
+            'SELECT 1 FROM chunk_fts WHERE ($3::int IS NOT NULL AND page_id = $3) OR (source_id = $1 AND slug = $2)',
+            [src, slug, context?.pageId ?? null], deadline);
+          const n = removed.content_chunks ?? 0;
+          if ('unverified' in result) stores.push({ store: 'chunk_fts', status: 'unverified', reason: result.unverified, removed: n });
+          else if (result.count) stores.push({ store: 'chunk_fts', status: 'incomplete', remaining: result.count, removed: n });
+          else stores.push({ store: 'chunk_fts', status: n ? 'deleted' : 'not_present', removed: n });
+        } catch (error) {
+          if (getCode(error) === '42501') stores.push({ store: 'chunk_fts', status: 'unverified', reason: 'permission_denied', removed: 0 });
+          else throw error;
+        }
+      }
+    }
+  }
   // The page's own segment texts, and unreferenced texts holding one of its claims (plain or as a fence cell stores it),
   // only: a text of another page holding the same words is that page's body, never a residue of this purge (an inline
   // page with no claims referenced none, so the inventory sweep below must not probe the table).
@@ -671,6 +817,7 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
   }
   stores.push(...await sweptInventoryReports(engine, new Set(stores.map(s => s.store)), src, needles, removed, deadline, false));
   for (const entry of DELETION_INVENTORY) {
+    if (entry.postgresOnly && !isPostgresEngine(engine)) continue;
     if (entry.class === 'out_of_scope' && entry.reason === 'probed_reported') stores.push(await probeInventoryStore(engine, entry, src, needles, deadline));
   }
   if (!context) stores.push({ store: 'source_prose', status: 'unverified', reason: 'prose_probe_unavailable',
@@ -679,20 +826,10 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
     // Page-text stores are judged source-wide as in the fact receipt: the purged page's rows are gone, so any claim
     // text left there is another page's prose (`out_of_scope: source_prose`, naming those pages).
     const lowered = needles.map(n => n.toLowerCase());
-    const proseIn: Record<string, string> = {
-      pages: `SELECT DISTINCT p.slug FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL
-        AND EXISTS (SELECT 1 FROM unnest($2::text[]) n WHERE strpos(lower(p.compiled_truth),n)>0 OR strpos(lower(COALESCE(p.timeline,'')),n)>0)`,
-      content_chunks: `SELECT DISTINCT p.slug FROM content_chunks c JOIN pages p ON p.id=c.page_id WHERE p.source_id=$1
-        AND EXISTS (SELECT 1 FROM unnest($2::text[]) n WHERE strpos(lower(c.chunk_text),n)>0)`,
-      page_versions: `SELECT DISTINCT p.slug FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.source_id=$1
-        AND EXISTS (SELECT 1 FROM unnest($2::text[]) n WHERE strpos(lower(v.compiled_truth),n)>0 OR strpos(lower(COALESCE(v.timeline,'')),n)>0)`,
-      timeline_entries: `SELECT DISTINCT p.slug FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1
-        AND EXISTS (SELECT 1 FROM unnest($2::text[]) n WHERE strpos(lower(t.summary),n)>0 OR strpos(lower(COALESCE(t.detail,'')),n)>0)`,
-    };
     const all = new Set<string>();
     let unverified: string | null = null;
-    for (const [store, sql] of Object.entries(proseIn)) {
-      const slugs = (await engine.executeRaw<{ slug: string }>(`${sql} ORDER BY 1 LIMIT 20`, [src, lowered])).map(r => r.slug);
+    for (const store of ['pages', 'content_chunks', 'page_versions', 'timeline_entries'] as const) {
+      const slugs = (await engine.listPageProseHits(store, src, lowered)).map(r => r.slug);
       if (store === 'pages' || store === 'page_versions') {
         const scan = await segmentedProse(engine, src, needles, deadline, store);
         if ('unverified' in scan) unverified = scan.unverified;
@@ -709,26 +846,127 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
       detail: 'Other pages still state a claim from the purged page in their prose; edit or purge them.' }
       : unverified ? { store: 'source_prose', status: 'unverified', reason: unverified } : { store: 'source_prose', status: 'not_present' });
   }
-  const [source] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [src]);
-  const files = source?.local_path ? (context?.paths ?? []).filter(p => !p.startsWith('/') && !p.includes('..')).map(p => join(source.local_path!, p)) : [];
+  const localPath = await engine.readPurgeReceiptSourcePath(src);
+  const files = localPath ? (context?.paths ?? []).filter(p => !p.startsWith('/') && !p.includes('..')).map(p => join(localPath, p)) : [];
   const present = files.filter(f => existsSync(f)), tmp = files.map(f => `${f}.tmp`).filter(f => existsSync(f));
   for (const path of tmp) { try { unlinkSync(path); } catch { /* reported below */ } }
   stores.push({ store: 'canonical_markdown', status: !files.length ? 'not_present' : present.length ? 'incomplete' : 'deleted', ...(present.length ? { remaining: present.length } : {}) },
     { store: 'fence_tmp_evidence', status: tmp.some(existsSync) ? 'incomplete' : tmp.length ? 'deleted' : 'not_present' },
     { store: 'file_blobs', status: input.blobsRemaining.length ? 'incomplete' : (removed.files ? 'deleted' : 'not_present'), ...(input.blobsRemaining.length ? { items: input.blobsRemaining } : {}) });
-  const [tombstones] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM page_purges WHERE source_id=$1 AND slug=$2', [src, slug]);
+  const tombstones = await engine.countPagePurgeTombstones(src, slug);
+  const hiddenDerived = input.hiddenDerivedPages ?? null;
+  if (hiddenDerived) {
+    stores.push({
+      store: 'hidden_derived_pages',
+      status: 'retained_inactive',
+      remaining: hiddenDerived.count,
+      items: hiddenDerived.pages,
+      detail: hiddenDerived.summary,
+    });
+  }
   const residuals: StoreReport[] = [];
-  if (source?.local_path && context?.paths.length && needles.length) residuals.push(await gitResidualCommits(source.local_path, context.paths, needles[0]!));
+  if (hiddenDerived) {
+    residuals.push({
+      store: 'hidden_derived_pages',
+      status: 'retained_inactive',
+      remaining: hiddenDerived.count,
+      items: hiddenDerived.pages,
+      detail: hiddenDerived.summary,
+    });
+  }
+  if (localPath && context?.paths.length && needles.length) residuals.push(await gitResidualCommits(localPath, context.paths, needles[0]!));
   residuals.push(...outOfReach(engine).filter(r => !(r.store === 'git_history' && residuals.length)));
   residuals.push(...stores.filter(s => s.reason === 'source_prose' || s.reason === 'probed_reported'));
-  const [row] = await engine.executeRaw<Pick<WriteRequest, 'id' | 'request_id' | 'state' | 'source_id' | 'outcome'>>(`SELECT id,request_id,state,source_id,outcome FROM persistence_requests
-    WHERE source_id=$1 AND request_id=$2::uuid AND operation='delete_page' ORDER BY created_at DESC LIMIT 1`, [src, input.requestId]);
+  const row = await engine.readDeletePageRequest(src, input.requestId), done = row && await purgeCompletion(engine, row, { stores });
+  const next: string[] = [];
+  if (hiddenDerived) {
+    next.push(hiddenDerived.summary);
+    for (const hp of hiddenDerived.pages.slice(0, 20)) {
+      const label = hp.source_id === 'default' ? hp.slug : `${hp.source_id}:${hp.slug}`;
+      next.push(`Hidden derived page ${label}: preview permanent delete with "${hp.delete_preview_command}" (then "${hp.delete_command}"), or preview restore with "${hp.restore_preview_command}" (then "${hp.restore_apply_command}").`);
+    }
+  }
   return { summary: 'Removed from live stores. Residuals below are copies purge cannot reach; this is not physical erasure.',
-    residuals, stores, page_tombstones: Number(tombstones?.n ?? 0),
-    ...(row ? await purgeCompletion(engine, row, { stores }) : {}),
-    next: ['Other pages listed under source_prose still state the purged claims; edit or purge them. gbrain pages purges list shows the tombstones.'],
-    ...(engine.kind === 'postgres' ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) pages, content_chunks, page_versions, facts, takes, persistence_requests'],
+    ...(hiddenDerived ? { hidden_derived_pages: hiddenDerived } : {}),
+    residuals, stores, page_tombstones: tombstones, ...done,
+    next: [...next, ...done?.next ?? [], PAGE_PURGE_RECEIPT_NOTE],
+    ...(engine.kind === 'postgres' ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) pages, content_chunks, chunk_fts, page_versions, facts, takes, persistence_requests'],
       why: 'Deleted rows stay in Postgres table pages and WAL until VACUUM and WAL recycling; the operator runs it (gbrain does not on Postgres).' } } : {}) };
+}
+
+/** The purged text, supplied again; `keep` stores what its search found. */
+interface GivenText { text: string; keep: boolean }
+
+/**
+ * Where a purged fact may still be read, searched now: what names its ids, and what the last search with the claim found
+ * (`readPurgeCheck`). `given`, when the owner supplies the claim again, repeats that whole search and replaces its answer;
+ * it must be the purged text (same fingerprint).
+ */
+async function openPlaces(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, purge: { fact_id: number; fact_ids?: number[]; fact_hash?: string; removed?: { facts?: number } }, given?: GivenText):
+  Promise<Pick<PlaceSearch, 'places' | 'separate'>> {
+  const kept = await readPurgeCheck(engine, row.id);
+  const base = { sourceId: row.source_id, factIds: purge.fact_ids ?? [purge.fact_id], request: row.id, sweeps: [row.id], withheld: kept.withheld };
+  if (!given) {
+    const now = await searchPurgePlaces(engine, base);
+    return { places: withKept(kept.quoted, now.places), separate: now.separate };
+  }
+  if (await readClaimFingerprint(engine.executeRaw.bind(engine), given.text) !== purge.fact_hash) {
+    throw opError('invalid_params', 'The text given with --match is not the text this purge removed, so nothing was checked.', 'Pass the purged fact\'s whole text, word for word.');
+  }
+  const search = await searchPurgePlaces(engine, { ...base, claims: claimTexts(given.text) });
+  // An older version recorded one id for a purge that removed several rows; what names the others cannot be looked for.
+  if (!purge.fact_ids && Number(purge.removed?.facts ?? 0) !== 1) search.places.push(unchecked('every_place', 'other_fact_ids_not_recorded'));
+  if (given.keep) await savePurgeCheck(engine, row.id, search);
+  return search;
+}
+
+/** The attached files of a purged page that were still in the file storage when it was purged; all of them until their deletion was tried and recorded. One another page has attached since is that page's. */
+const FILES_LEFT_KEY = 'purge_page.files_left.';
+export const saveAttachedFilesLeft = (engine: BrainEngine, request: string, paths: string[]) => engine.setConfig(`${FILES_LEFT_KEY}${request}`, JSON.stringify(paths));
+export async function attachedFilesLeft(engine: BrainEngine, request: string, paths: string[]): Promise<string[]> {
+  const raw = paths.length ? await engine.readStoredConfigValue(`${FILES_LEFT_KEY}${request}`) : null;
+  const left = raw ? JSON.parse(raw) as string[] : paths, used = left.length ? await listFilesInUse(engine.executeRaw.bind(engine), left) : [];
+  return left.filter(path => !used.includes(path));
+}
+/** Whether the deletion of the page's attached files was tried: it is tried once, by the purge itself. */
+export const attachedFilesTried = async (engine: BrainEngine, request: string): Promise<boolean> => await engine.readStoredConfigValue(`${FILES_LEFT_KEY}${request}`) !== null;
+
+/**
+ * The page files a purge's mirror left alone, because each differs from its page, that still hold the claim: in a table
+ * cell or a line of its own anywhere in the file, or in a facts or takes table that can't be read. So does each file this
+ * machine can't read, because another machine owns the checkout or the file isn't where its page says.
+ */
+async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, factHashes: string[]): Promise<PageFile[]> {
+  if (!factHashes.length) return [];
+  // An effect records at most SKIPPED_TARGET_LIMIT pages it left alone; at that limit every target is checked.
+  const left = await engine.executeRaw<{ slug: string; source_path: string | null; deleted: boolean }>(`SELECT DISTINCT p.slug, NULLIF(p.source_path,'') AS source_path, p.deleted_at IS NOT NULL AS deleted FROM persistence_effects e
+      CROSS JOIN LATERAL (SELECT COALESCE(e.data->'skipped','[]'::jsonb)||COALESCE(e.data->'parked','[]'::jsonb) AS alone, jsonb_array_length(COALESCE(e.data->'skipped','[]'::jsonb))>=$2 AS cut) l
+      CROSS JOIN LATERAL jsonb_array_elements(e.data->'targets') t JOIN pages p ON p.id=(t.value->>'page_id')::int
+    WHERE e.request_id=$1::uuid AND e.kind='withdrawal-mirror'
+      AND (l.cut OR l.alone @> jsonb_build_array(jsonb_build_object('slug',t.value->>'slug'))) ORDER BY 1`, [row.id, SKIPPED_TARGET_LIMIT]);
+  if (!left.length) return [];
+  const hostId = hostIdFor(engine), binding = await getWorktreeBinding(engine, row.source_id, hostId);
+  const root = !binding ? await engine.readSourceLocalPath(row.source_id)
+    : binding.owner_host_id === hostId && binding.local_path ? join(binding.local_path, binding.relative_path) : null;
+  const name = (page: { slug: string; source_path: string | null }): PageFile => ({ slug: page.slug, path: page.source_path ?? `${page.slug}.md` });
+  if (!root || !existsSync(root)) return left.map(name);
+  const mode = await scannerSlugRootMode(engine, row.source_id, root);
+  const holding: PageFile[] = [];
+  for (const page of left) {
+    const file = resolveSourceLocalFilePath(root, page.source_path, page.slug, mode) ?? slugPathFile(root, page.slug, mode);
+    if (!existsSync(file)) { if (!page.deleted) holding.push(name(page)); continue; }
+    const text = readFileSync(file, 'utf8'), takes = parseTakesFence(text);
+    if (hasAmbiguousWithdrawalFence(text) || takes.warnings.length) { holding.push(name(page)); continue; }
+    const cells = text.split('\n').flatMap(line => [line, line.replace(/^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?/, ''), ...(line.includes('|') ? parseRowCells(`|${line.trim().replace(/^\|/, '')}|`) ?? [] : [])])
+      .map(cell => stripStrikethrough(cell.trim()).text);
+    const claims = [...withdrawalFenceBlocks(text).flatMap(block => block.parsed.facts), ...takes.takes].map(entry => entry.claim);
+    for (const batch of withdrawalMatchBatches([...new Set([...cells, ...claims])].filter(Boolean))) {
+      if (!(await engine.executeRaw('SELECT 1 FROM unnest($1::text[]) AS claim WHERE gbrain_fact_fingerprint(claim)=ANY($2::text[]) LIMIT 1', [batch, factHashes])).length) continue;
+      holding.push(name(page));
+      break;
+    }
+  }
+  return holding;
 }
 
 /**
@@ -736,34 +974,88 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
  * `complete` once every effect committed and no swept store reported a
  * residual, `incomplete` when an effect failed or parked or a swept store
  * still holds the claim. Out-of-reach residuals never make it incomplete.
+ * A page file the mirror left alone (`held_files`) that still holds the claim makes it incomplete too.
+ * No purge of a fact or a page is `complete`: `fact_deleted` and `page_deleted` answer for the row, and `text_elsewhere` stays
+ * `incomplete` because GBrain cannot prove that no copy of the text is left. What is left in the page folder is named, and so
+ * is what could not be read there.
+ * `incomplete_reason` tells what can help.
  */
-export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'request_id' | 'state' | 'source_id' | 'outcome'>, receipt?: Pick<PurgeReceipt, 'stores'>):
+export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'request_id' | 'state' | 'source_id' | 'outcome'>,
+  receipt?: Pick<PurgeReceipt, 'stores'> & Partial<Pick<PurgeReceipt, 'places' | 'separate_facts'>>, given?: GivenText):
   Promise<{ completion: PurgeCompletion; effects: Array<{ kind: string; state: string; error_code: string | null }>; exit_code: number; fingerprint_probe?: Record<string, number>;
-    derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; next?: string[] }> {
+    fact_deleted?: boolean; page_deleted?: true; text_elsewhere?: 'incomplete'; incomplete_reason?: PurgeIncompleteReason;
+    derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; waiting?: { pages: string[]; git: boolean; worker: boolean }; last_commit?: string[]; staged?: string[]; not_checked?: string[]; held_files?: string[]; places?: PurgePlace[]; separate_facts?: SeparateFact[]; message?: string; next?: string[] }> {
   if (row.state !== 'committed') return { completion: 'incomplete', effects: [], exit_code: 75 };
-  const effects = await engine.executeRaw<{ kind: string; state: string; error_code: string | null; parked: boolean }>(`SELECT kind,state,error_code,
-    jsonb_array_length(COALESCE(data->'parked','[]'::jsonb))>0 AS parked FROM persistence_effects WHERE request_id=$1::uuid ORDER BY kind`, [row.id]);
-  const purge = (row.outcome as { purge?: { fact_hash?: string; subject?: string } } | null)?.purge;
+  const purge = (row.outcome as { status?: string; slug?: string; purge?: { files?: string[]; blobs?: string[]; fact_id?: number; fact_ids?: number[]; fact_hash?: string; subject?: string; visibility?: string; labels?: string[]; removed?: { facts?: number } } } | null)?.purge;
+  const factPurge = purge?.fact_id !== undefined ? { ...purge, fact_id: purge.fact_id } : null;
+  const { places, separate } = !factPurge ? { places: [], separate: [] } : receipt ? { places: receipt.places ?? [], separate: receipt.separate_facts ?? [] } : await openPlaces(engine, row, factPurge, given);
+  const pagePurge = !factPurge && row.outcome?.status === 'purged';
+  const effects = await engine.listPurgeEffects(row.id);
+  const work = pagePurge || effects.some(e => e.state !== 'committed') ? await readQueuedPurgeWork(engine.executeRaw.bind(engine), row.id, RESIDENT_CONSUMER_KINDS, CONSUMER_LIVE_MS) : null;
+  const pending = effects.some(e => e.state !== 'committed') || pagePurge && work?.git === true;
   let fingerprint: Record<string, number> | undefined;
   if (purge?.fact_hash) {
-    const [probe] = await engine.executeRaw<{ facts: number; takes: number }>(`SELECT
-      (SELECT count(*)::int FROM facts WHERE source_id=$1 AND gbrain_fact_fingerprint(fact)=$2 AND ($3='*' OR entity_slug=$3) AND NOT ${outcomeMarkerSql('facts')}) AS facts,
-      (SELECT count(*)::int FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND gbrain_fact_fingerprint(k.claim)=$2 AND ($3='*' OR p.slug=$3)) AS takes`,
-    [row.source_id, purge.fact_hash, purge.subject ?? '*']);
-    fingerprint = { facts: Number(probe?.facts ?? 0), takes: Number(probe?.takes ?? 0) };
+    fingerprint = await engine.countPurgeFingerprintResidue(row.source_id, purge.fact_hash, purge.subject ?? '*', purge.labels ? undefined : purge.visibility);
   }
   const failed = effects.some(e => e.state === 'failed' || e.parked);
   const sweep = await derivationPurgeState(engine, row.id);
-  const sweptResidual = sweep || receipt?.stores.some(s => s.status === 'incomplete') || (fingerprint && (fingerprint.facts || fingerprint.takes));
-  const pending = effects.some(e => e.state !== 'committed');
-  const completion: PurgeCompletion = failed || sweptResidual ? 'incomplete' : pending ? 'committed' : 'complete';
+  const residue = fingerprint && (fingerprint.facts || fingerprint.takes);
+  const sweptResidual = sweep || receipt?.stores.some(s => s.status === 'incomplete' && !(pagePurge && ['canonical_markdown', 'file_blobs'].includes(s.store))) || residue;
+  const cutShort = places.some(p => p.status === 'unchecked' && ['time_limit', 'search_failed', SEARCH_DID_NOT_FINISH].includes(p.reason!));
+  const finish = `gbrain forget --purge --status --request-id ${row.request_id} --continue`, again = finish.slice(0, -' --continue'.length);
+  const withheld = factPurge ? (await readPurgeCheck(engine, row.id)).withheld ?? [] : [];
+  const queued = pending && !failed ? work : null;
+  // A PGLite brain records no processes: the resident one has it open, and gives this answer.
+  if (queued && RESIDENT_CONSUMER_KINDS.includes(claimOwnerKind()) && persistenceConsumerConfig(engine)) queued.worker = true;
+  // The page's own files, and those of the pages this purge rewrote.
+  const own = pagePurge ? await readFolderCopies(engine, row.source_id, (purge?.files?.length ? purge.files : [`${row.outcome?.slug}.md`]).map(path => ({ slug: String(row.outcome?.slug), path }))) : null;
+  const hashes = pagePurge ? await listPurgedFactHashes(engine.executeRaw.bind(engine), row.id) : factPurge?.fact_hash ? [factPurge.fact_hash] : [];
+  const rewritten = factPurge || pagePurge ? await rewrittenFileCopies(engine, row.id, row.source_id, { hashes, visibility: factPurge?.labels ? undefined : factPurge?.visibility }) : null;
+  const both = [own, rewritten].filter(c => c !== null), attached = pagePurge ? await attachedFilesLeft(engine, row.id, purge?.blobs ?? []) : [];
+  const present = own?.present ?? [], staged = both.flatMap(c => c.staged), committed = both.flatMap(c => c.committed), unread = [...new Set(both.flatMap(c => c.unread).map(u => `${shownName(u.path, withheld)} (${u.said})`))];
+  const names = (list: string[]) => `${list.slice(0, 20).map(name => shownName(name, withheld)).join(', ')}${list.length > 20 ? ` and ${list.length - 20} more` : ''}`, paths = (list: PageFile[]) => names(list.map(f => f.path));
+  const held = await filesLeftHolding(engine, row, hashes), differs = new Set(held.map(f => f.slug));
+  const failures = effects.filter(e => e.state === 'failed' || e.parked), gitBlocked = both.some(c => !c.gitReadable) && failures.every(e => e.error_code === 'git_unavailable');
+  // The purge command and --status do not have the text, so repeating them cannot finish its search; --match can.
+  const temporary = failed && !gitBlocked || sweptResidual || cutShort && given !== undefined || pending && !failed && held.length > 0;
+  const reason: PurgeIncompleteReason = temporary ? 'temporary' : present.length || held.length ? 'page_file_present' : attached.length ? 'attached_file_present' : staged.length || committed.length ? 'last_commit_not_updated' : unread.length ? 'page_folder_not_checked'
+    : cutShort ? 'search_cut_short' : 'text_removal_not_supported';
+  const completion: PurgeCompletion = !factPurge && !pagePurge && !failed && !sweptResidual && !pending ? 'complete' : pending && !failed && !sweptResidual && !held.length ? 'committed' : 'incomplete';
+  const open = factPurge ? describePlaces(places, { again, source: row.source_id, separate }) : null;
+  const waiting = queued && (factPurge || pagePurge) ? { ...queued, pages: queued.pages.map(slug => shownName(slug, withheld)) } : null;
+  const it = factPurge ? 'it' : 'what the page stated', hidden = (list: string[]) => list.some(name => shownName(name, withheld) !== name);
+  const left = [...(present.length ? [`Its file is still at ${paths(present)} in the page folder, and gbrain has no page for it.`] : []),
+    ...(attached.length ? [`When the page was purged, GBrain could not confirm that its attached files are deleted from the file storage: ${names(attached)}. It has not looked again.`] : []),
+    ...(waiting?.pages.length ? [`Until queued work has run, ${factPurge ? 'it' : 'what it stated'} can still be read in the file of ${names(queued!.pages)}.`] : []),
+    ...(held.length ? [`${factPurge ? 'It' : 'What the page stated'} is still in ${paths(held)}, or this machine can't check: the file differs from its page, so GBrain left it alone.`] : []),
+    ...(staged.length ? [`Git still has ${it} staged in ${paths(staged)}, so your next commit would hold it.`] : []),
+    ...(committed.length ? [`The last commit of the page folder still has ${it} in ${paths(committed)}, until the change is committed.`] : []),
+    ...(unread.length ? [`GBrain could not check ${unread.join('; ')}.`] : [])].join(' ');
+  // A name that states the fact is not printed, so its command is not either.
+  // Committing a file that still has the text would keep it.
+  const toCommit = [...staged, ...committed].filter(f => !differs.has(f.slug));
+  const commands = held.length || [...staged, ...committed].length > 20 || hidden([...both.flatMap(c => c.folder ?? []), ...[...staged, ...committed].flatMap(f => [f.path, f.slug])]) ? [] : both.flatMap(c => c.commands);
+  const next = [...(attached.length ? ['Check the file storage of this brain yourself and delete those files there, unless another page uses them. GBrain does not delete them later; they stay listed here.'] : []), ...(present.length ? [`Delete ${paths(present)} in the page folder if it is the purged page's file.`] : []),
+    ...(queued ? [queued.worker ? `A running gbrain process does the queued work, usually within a minute. To check, run ${again}. To finish it now, run ${finish}.` : `No running gbrain process does the queued work. To finish it, run ${finish}.`] : []),
+    ...(failed ? [`A step of this purge failed (${failures.map(e => `${e.kind}: ${e.error_code ?? 'no code'}`).join(', ')}). ${gitBlocked ? `Trying again helps only once Git can read the page folder; then run ${finish}.` : `To try it again, run ${finish}.`}`] : []),
+    ...(held.length ? [`Take the text out of ${paths(held)} by hand, or preview the repair with gbrain repair file-drift --source ${row.source_id}. Then run ${again} on the machine that holds the files.`] : []),
+    ...(toCommit.length && !queued && !(failed && !gitBlocked) ? [`Commit the changed file of ${names(toCommit.map(f => f.slug))} in the page folder. GBrain commits page files itself only where Git durability is on. Older commits keep the text.${commands.length ? ` To do it, run: ${commands.join(' && ')}` : ''}`] : []),
+    ...(unread.length && !queued ? [`Once GBrain can read what it could not check, run ${again} to check it.`] : []), ...open?.next ?? [], ...(sweep ? [sweepNext(sweep, row.request_id)] : [])];
+  const certain = temporary || completion === 'committed' ? '' : ', and trying again does not change it';
   return { completion, effects: effects.map(({ kind, state, error_code }) => ({ kind, state, error_code })),
-    exit_code: completion === 'complete' ? 0 : completion === 'committed' ? 10 : 75, ...(fingerprint ? { fingerprint_probe: fingerprint } : {}),
-    ...(sweep ? { derivation_sweep: sweep.state, ...(sweep.reason ? { derivation_sweep_reason: sweep.reason } : {}), next: [sweep.reason === 'scope_lock_busy'
-      ? `The sweep of stored derivation results has walked to its end, but a write in the source that brings stored results into its scope (an import, sync or page edit) is still open and held the source's scope lock past the sweep's wait (derivation_sweep: pending, scope_lock_busy). Let that write finish, then continue the sweep with gbrain forget --purge --status --request-id ${row.request_id} --continue.`
-      : sweep.state === 'pending'
-      ? `Stored derivation results are still being swept for the claim (derivation_sweep: pending). Continue the sweep with gbrain forget --purge --status --request-id ${row.request_id} --continue until completion is complete.`
-      : sweep.reason === 'paid_row_unreadable'
-        ? `The sweep of stored derivation results stopped on a paid result (synopsis or conversation facts) it could not read within its statement budget (derivation_sweep: stalled, paid_row_unreadable); paid results are never deleted unread, and other sweeps go on. Retry it with gbrain forget --purge --status --request-id ${row.request_id} --continue; if it stalls again, report it with the output of gbrain doctor --json.`
-        : `The sweep of stored derivation results stopped on a result it could not read or delete within its statement budget (derivation_sweep: stalled); other sweeps go on. Retry it with gbrain forget --purge --status --request-id ${row.request_id} --continue; if it stalls again, report it with the output of gbrain doctor --json.`] } : {}) };
+    exit_code: completion === 'complete' ? 0 : completion === 'committed' ? PENDING_WRITE_EXIT_CODE : temporary ? 75 : PURGE_UNPROVEN_EXIT_CODE, ...(fingerprint ? { fingerprint_probe: fingerprint } : {}),
+    ...(factPurge || pagePurge ? { ...(factPurge ? { fact_deleted: !residue } : { page_deleted: true }), text_elsewhere: 'incomplete' as const, ...(completion === 'incomplete' ? { incomplete_reason: reason } : {}), ...(waiting ? { waiting } : {}),
+      ...(committed.length ? { last_commit: committed.map(f => shownName(f.slug, withheld)) } : {}), ...(staged.length ? { staged: staged.map(f => shownName(f.slug, withheld)) } : {}), ...(unread.length ? { not_checked: unread } : {}), ...(held.length ? { held_files: held.map(f => shownName(f.path, withheld)) } : {}) } : {}),
+    ...(open ? { places, separate_facts: separate,
+      message: `${residue ? 'A copy of the fact is still stored.' : left ? `The fact is deleted from the database. ${left}` : 'The fact is deleted.'} This is a targeted deletion, not a full erasure: GBrain cannot yet prove that its text is gone everywhere else, so that part stays incomplete${certain && cutShort ? '. The search for other copies stopped before its end, and only a search with the purged text can finish it' : certain}. ${open.message}` } : {}),
+    ...(pagePurge ? { message: `The page is deleted from the database. ${left || !own?.folder ? left && `${left} ` : 'Nothing of it is left in its file, in what is staged in Git or in the last commit. '}This is a targeted deletion, not a full erasure: GBrain cannot prove that its text is gone from other pages, older commits, backups and other copies, so that part stays incomplete${certain}.` } : {}),
+    ...(sweep ? { derivation_sweep: sweep.state, ...(sweep.reason ? { derivation_sweep_reason: sweep.reason } : {}) } : {}), ...(next.length ? { next } : {}) };
+}
+
+function sweepNext(sweep: NonNullable<Awaited<ReturnType<typeof derivationPurgeState>>>, requestId: string): string {
+  const again = `gbrain forget --purge --status --request-id ${requestId} --continue`;
+  if (sweep.reason === 'scope_lock_busy') return `The sweep of stored derivation results has walked to its end, but a write in the source that brings stored results into its scope (an import, sync or page edit) is still open and held the source's scope lock past the sweep's wait (derivation_sweep: pending, scope_lock_busy). Let that write finish, then continue the sweep with ${again}.`;
+  if (sweep.state === 'pending') return `Stored derivation results are still being swept for the claim (derivation_sweep: pending). Continue the sweep with ${again} until the answer has no derivation_sweep.`;
+  if (sweep.reason === 'paid_row_unreadable') return `The sweep of stored derivation results stopped on a paid result (synopsis or conversation facts) it could not read within its statement budget (derivation_sweep: stalled, paid_row_unreadable); paid results are never deleted unread, and other sweeps go on. Retry it with ${again}; if it stalls again, report it with the output of gbrain doctor --json.`;
+  return `The sweep of stored derivation results stopped on a result it could not read or delete within its statement budget (derivation_sweep: stalled); other sweeps go on. Retry it with ${again}; if it stalls again, report it with the output of gbrain doctor --json.`;
 }

@@ -93,7 +93,8 @@ export async function runAdvisorCli(engine: BrainEngine, args: string[]): Promis
   if (json) {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } else {
-    process.stdout.write(renderAdvisorReport(report));
+    const { isHumanStdout } = await import('../core/interaction.ts');
+    process.stdout.write(renderAdvisorReport(report, { human: isHumanStdout() }));
     if (deltaNote) process.stdout.write(deltaNote + '\n');
   }
   return { exitCode: exitFor(report) };

@@ -17,16 +17,16 @@ import { SLOT_TAG_SYSTEM } from '../../src/core/facts/slot-tagging.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
-/** buildExtractorSystem before GBRA-574 B2, by (admitsLow, variant). */
+/** buildExtractorSystem slot-free hashes (updated GST-5166 for named-entity update priority; stays slot-free), by (admitsLow, variant). */
 const HISTORICAL: Array<[boolean, { dateGrounding?: boolean; attribution?: boolean }, string]> = [
-  [true, {}, 'a4b468b86e867f3703a4c834583f5ac9a99f47ff4f0c50484fdd6b22706465c7'],
-  [true, { dateGrounding: true }, 'd49e4a26fe594b8a4445172c736b1c7407af9fb55c20c7f7f9dce05e068bcd64'],
-  [true, { attribution: true }, '525370d677f35fa2bd331c6ceff0be0fcd28b02e6478c9e869380699e139d8d2'],
-  [true, { dateGrounding: true, attribution: true }, 'd500e15bf4e0b089cceb014018bbb157e281de76eb1e4c769024c4e9e4630edd'],
-  [false, {}, '5df290c0002bfc73371897c339e1a34e33caf844e3fb6d24b35c05d47e862ddf'],
-  [false, { dateGrounding: true }, '77d490254802af74d683c3876cc087534c6a578f4f5275db3bd6698909929fb3'],
-  [false, { attribution: true }, '364637bf592f858bad211525a4dcb9c2fd15e3ea8cba2af90acb109e1cd7875a'],
-  [false, { dateGrounding: true, attribution: true }, '3b15e8a337a2557ed4b81255cf27a386069490d6209567c753942d310064eb25'],
+  [true, {}, '4a990f2ae171bc58d5aaaf25f9d5a364bbee0e6dd0e9d3613c2462e288b59161'],
+  [true, { dateGrounding: true }, '442d694310dfef4e365125fe6247e4b89db65ba9f9abcbfbccdabf30d0a1c0e8'],
+  [true, { attribution: true }, '9ac52ba3629a750772b1c3022ff5044975e571bee3803dc8428a621e1ad0195b'],
+  [true, { dateGrounding: true, attribution: true }, '76756f2ba9f8db6f4333645338f913273bed9b8f99618abb1cbc2e336ef73434'],
+  [false, {}, 'fe742dc092e782aa942f8d6bf33b95d814ca27ef94ab2734eb6dc1655f5da9d3'],
+  [false, { dateGrounding: true }, '721c7fa69ca4063e65db5d847a65f0ddf053fc3387101464f44f2df1c46da49e'],
+  [false, { attribution: true }, '1ba1e4034c9733649ee28dc35f13c2865fd10cda084887471017d695d10bdbb7'],
+  [false, { dateGrounding: true, attribution: true }, 'e84d7c8a684b7fc00c282b8a109a39ed6ceb0162606985fd06910acac047ac13'],
 ];
 const HISTORICAL_HASHES = new Set(HISTORICAL.map(([, , hash]) => hash));
 

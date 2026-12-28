@@ -7,7 +7,7 @@
  *    readEntityOpenLoops' card read (open loops whose counterparty page is the card's source and slug, newest first,
  *    at most the limit; an email that equals the slug does not count); and closeOpenLoop's open-only, source-scoped
  *    close return the same observable result on every engine arm (PGLite
- *    always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1).
+ *    always; Postgres with DATABASE_URL).
  *  - Regression: an engine that reopens a loop the owner closed on a re-render with no newer activity, reopens a
  *    muted loop for the same counterparty, overwrites the thread or detector, drops the counterparty source when a
  *    later write names no slug, reuses ids, or orders ties differently: `gbrain loops done` would silently revert, or
@@ -97,6 +97,25 @@ describe('engine parity: open loops', () => {
       results.push(await engine.upsertOpenLoop(loop({ dedupKey: 'thread:b', counterpartyEmail: null, threadId: null, lastActivityAt: T1, openedAt: null })));
       const afterReopen = await listAll(engine, ids);
       return { results: results.map(r => result(ids, r)), afterOpenUpdate, closed, afterGuard, afterReopen: afterReopen.map(r => r && { ...r, opened_at: r.dedup_key === 'thread:b' ? 'now' : r.opened_at }) };
+    },
+  );
+
+  parityTest(
+    'upsertOpenLoop keeps the owner_only element of a hidden loop, once, and adds none to another loop',
+    { methods: ['upsertOpenLoop', 'closeOpenLoop', 'listOpenLoops'] },
+    async (engine) => {
+      const ids = loopIds(await engine.upsertOpenLoop(loop({ evidence: [{ quote: 'one' }, { owner_only: true }] })));
+      await engine.upsertOpenLoop(loop({ summary: 'second', evidence: [{ quote: 'two', page_slug: 'p' }], lastActivityAt: T2 }));
+      await engine.upsertOpenLoop(loop({ summary: 'third', evidence: [{ quote: 'three' }], lastActivityAt: T2 }));
+      const open = await listAll(engine, ids);
+      await engine.closeOpenLoop('default', ids.at(1), 'done', 'manual');
+      await engine.upsertOpenLoop(loop({ summary: 'fourth', evidence: [], lastActivityAt: T3 }));
+      await engine.upsertOpenLoop(loop({ dedupKey: 'thread:b', evidence: [{ quote: 'one' }] }));
+      await engine.upsertOpenLoop(loop({ dedupKey: 'thread:b', evidence: [{ quote: 'two' }], lastActivityAt: T2 }));
+      const all = await listAll(engine, ids);
+      expect(open.map(row => row!.evidence)).toEqual([[{ quote: 'three' }, { owner_only: true }]]);
+      expect(all.map(row => row!.evidence)).toEqual([[{ owner_only: true }], [{ quote: 'two' }]]);
+      return { open, all };
     },
   );
 
@@ -259,6 +278,27 @@ describe('engine parity: open loops', () => {
         badDetector: await refused(() => engine.upsertOpenLoop(loop({ dedupKey: 'z', detector: 'nope' as 'manual' }))),
         unknownSource: await refused(() => engine.upsertOpenLoop(loop({ dedupKey: 'z', sourceId: 'missing' }))),
       };
+    },
+  );
+  parityTest(
+    'countOpenLoopsByCounterpartyEmail counts every open loop of the type per sender email in the source, with no limit',
+    { methods: ['upsertOpenLoop', 'closeOpenLoop', 'countOpenLoopsByCounterpartyEmail'] },
+    async (engine: BrainEngine, backend) => {
+      await createSource(engine, backend, 'g1');
+      await createSource(engine, backend, 'g2');
+      const at = '2026-03-01T10:00:00.000Z';
+      const add = (sourceId: string, key: string, email: string, loopType: OpenLoopUpsert['loopType'] = 'unanswered_inbound') => engine.upsertOpenLoop({
+        sourceId, dedupKey: key, loopType, counterpartyEmail: email, summary: key, evidence: [], detector: 'manual', lastActivityAt: at, openedAt: at });
+      const first = await add('g1', 'a1', 'a@example.com');
+      await add('g1', 'a2', 'a@example.com');
+      await add('g1', 'a3', 'a@example.com');
+      await add('g1', 'b1', 'b@example.com');
+      await add('g1', 'a-owed', 'a@example.com', 'commitment_owed_by_me');
+      await add('g2', 'a-other', 'a@example.com');
+      await engine.closeOpenLoop('g1', first.id, 'done', 'parity');
+      const count = async (emails: string[]) => (await engine.countOpenLoopsByCounterpartyEmail('g1', emails, 'unanswered_inbound'))
+        .map(r => `${r.email}=${r.n}`).sort();
+      return { both: await count(['a@example.com', 'b@example.com', 'c@example.com']), one: await count(['b@example.com']), none: await count([]) };
     },
   );
 });

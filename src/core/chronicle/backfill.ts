@@ -20,7 +20,10 @@
  */
 import { randomUUID } from 'crypto';
 import type { BrainEngine } from '../engine.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
+import { forgetUnansweredCalls } from '../ai/paid-call.ts';
 import { usageCostUsd } from '../budget/reservation-cost.ts';
 import { noPricingFix, noPricingGuidance, noPricingMessage, noPricingSteps, pricingSetCommand } from '../budget/no-pricing.ts';
 import { opError } from '../ops/contract.ts';
@@ -89,7 +92,6 @@ export interface ChronicleBackfillResult {
 }
 
 const DEFAULT_LIMIT = 1000;
-const PAGE_BATCH = 500;
 const JUDGE_OVERHEAD_CHARS = 900;
 const EST_OUTPUT_TOKENS = 800;
 
@@ -115,11 +117,10 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   const stamp: ChronicleCampaignStamp | null = maxUsd !== null && !dryRun && opts.yes
     ? { campaignId: randomUUID(), attemptCapUsd: settings.jobBudgetUsd, maxAttempts, maxUsd } : null;
   const datedSince = opts.datedSince ? new Date(opts.datedSince) : null;
-  const params: unknown[] = [[...CHRONICLE_TYPES], RESCUE_SLUG_PREFIXES.map((p) => `${p}%`), CHRONICLE_EXTRACTOR_VERSION];
-  let scope = '';
-  if (opts.sourceIds?.length) { params.push(opts.sourceIds); scope += ` AND p.source_id = ANY($${params.length}::text[])`; }
-  else if (opts.sourceId) { params.push(opts.sourceId); scope += ` AND p.source_id = $${params.length}`; }
-  if (opts.since) { params.push(opts.since); scope += ` AND p.updated_at >= $${params.length}::date`; }
+  const batch = {
+    types: [...CHRONICLE_TYPES], slugPatterns: RESCUE_SLUG_PREFIXES.map((p) => `${p}%`), extractorVersion: CHRONICLE_EXTRACTOR_VERSION,
+    sourceIds: opts.sourceIds, sourceId: opts.sourceId, since: opts.since,
+  };
 
   const result: ChronicleBackfillResult = {
     dry_run: dryRun, scanned: 0, eligible: 0, queued: 0, already_done: 0, skipped: {}, limit, limit_reached: false,
@@ -134,19 +135,7 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   let unpriced = false;
   let lastId = 0;
   for (;;) {
-    params.push(lastId);
-    const cursor = params.length;
-    const pages = await engine.executeRaw<{
-      id: number; source_id: string; slug: string; type: string; compiled_truth: string | null; frontmatter: Record<string, unknown> | null;
-      effective_date: Date | string | null; effective_date_source: string | null; content_hash: string | null; done: boolean;
-    }>(
-      `SELECT p.id, p.source_id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash,
-              EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.page_id=p.id AND c.content_hash=p.content_hash
-                AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < ${CHRONICLE_DEFAULTS.maxAttempts}))) AS done
-         FROM pages p
-        WHERE p.deleted_at IS NULL AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[]))${scope} AND p.id > $${cursor}
-        ORDER BY p.id LIMIT ${PAGE_BATCH}`, params);
-    params.pop();
+    const pages = await engine.readChronicleBackfillBatch({ ...batch, afterId: lastId });
     if (pages.length === 0) break;
     lastId = Number(pages[pages.length - 1].id);
     for (const page of pages) {
@@ -171,6 +160,8 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
       if (!stamp && !dryRun && opts.yes) {
         await upsertChronicleRow(engine, { ...row, state: 'pending', reason: null, trigger: 'backfill', nextAttemptAt: null });
       }
+      // The user agreed to pay for this page, also when an earlier call about it has no known outcome.
+      if (!dryRun && opts.yes) await forgetUnansweredCalls(engine, 'chronicle', row.sourceId, row.pageId);
       result.queued++;
       worst += perPage ?? 0;
       const chars = Math.min((page.compiled_truth ?? '').length, 12_000) + JUDGE_OVERHEAD_CHARS;
@@ -183,26 +174,52 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   result.worst_case_usd = perPage === null ? 'unpriced' : round(worst);
   if (maxUsd !== null) result.fits_under_cap = result.queued;
   if (stamp) result.spent_usd = await campaignSpentUsd(engine, stamp.campaignId);
-  const flags = [opts.since ? `--since ${quote(opts.since)}` : '', opts.datedSince ? `--dated-since ${quote(opts.datedSince)}` : '',
-    opts.recent ? '--recent' : '', `--limit ${limit}`, maxUsd !== null ? `--max-usd ${maxUsd}` : ''].filter(Boolean).join(' ');
+  const singleSource = opts.sourceId ?? (opts.sourceIds?.length === 1 ? opts.sourceIds[0] : undefined);
+  const explicitMultiSource = !opts.sourceId && (opts.sourceIds?.length ?? 0) > 1;
+  const hasNamedSources = (!singleSource || singleSource === 'default')
+    && (await engine.listActiveSourceConfigs()).some((s) => s.id !== 'default');
+  const multiSource = explicitMultiSource || (!singleSource && hasNamedSources);
+  const emitSourceFlag = Boolean(singleSource) && (singleSource !== 'default' || hasNamedSources);
+  const selectionFlags = [
+    opts.since ? `--since ${quote(opts.since)}` : '',
+    opts.datedSince ? `--dated-since ${quote(opts.datedSince)}` : '',
+    opts.recent ? '--recent' : '',
+    `--limit ${limit}`,
+  ].filter(Boolean).join(' ');
+  const flags = [
+    emitSourceFlag && singleSource ? `--source ${quote(singleSource)}` : '',
+    selectionFlags,
+    maxUsd !== null ? `--max-usd ${maxUsd}` : '',
+  ].filter(Boolean).join(' ');
   const cost = result.estimated_usd === 'unpriced'
     ? `The chat model has no registered price, so the cost is unknown and no per-page cap applies; to bound spend, register its price (${pricingSetCommand(opts.model ?? '<model>', 'chat')}) and pass --max-usd`
     : `Estimated cost ~$${result.estimated_usd.toFixed(2)} (each page capped at $${settings.jobBudgetUsd.toFixed(2)})` +
       (maxUsd === null ? '' : `; worst case $${(result.worst_case_usd as number).toFixed(2)} of the $${maxUsd.toFixed(2)} --max-usd bound ` +
         `($${result.per_page_worst_case_usd!.toFixed(2)} per page: ${maxAttempts} attempts at the per-page cap plus one call's overshoot)`);
+  const perSourcePreview = `gbrain chronicle-backfill --source <id> ${selectionFlags} --dry-run`;
+  const capSplitHint = maxUsd !== null ? ` (allocating your $${maxUsd.toFixed(2)} --max-usd budget per source)` : '';
+  const previewSuffix = multiSource
+    ? `preview each source separately: ${perSourcePreview}${capSplitHint}`
+    : `preview: gbrain chronicle-backfill ${flags} --dry-run`;
+  const multiScopeLabel = explicitMultiSource
+    ? `multiple sources (${opts.sourceIds!.join(', ')})`
+    : 'all sources';
   const capNote = result.cap_reached
-    ? ` More eligible pages did not fit under --max-usd $${maxUsd!.toFixed(2)}; a larger bound is a new paid run, so ask the user first (preview: gbrain chronicle-backfill ${flags} --dry-run).`
+    ? ` More eligible pages did not fit under --max-usd $${maxUsd!.toFixed(2)}; a larger bound is a new paid run, so ask the user first (${previewSuffix}).`
     : '';
   if (dryRun || !opts.yes) {
-    result.next_command = result.queued > 0 ? `gbrain chronicle-backfill ${flags} --yes` : '';
+    result.next_command = result.queued > 0 && !multiSource ? `gbrain chronicle-backfill ${flags} --yes` : '';
     result.ask_user = result.queued > 0;
     result.message = result.queued === 0
       ? `Nothing to backfill: ${result.eligible} eligible page(s), ${result.already_done} already extracted or queued.`
-      : `${result.queued} page(s) would be extracted (one paid chat call each). ${cost}. Ask the user before running: ${result.next_command}` +
+      : `${result.queued} page(s) would be extracted (one paid chat call each). ${cost}. ` +
+        (multiSource
+          ? `Ask the user before running: this preview spans ${multiScopeLabel}; preview each source separately with ${perSourcePreview}${capSplitHint} and approve each source's cost before passing --yes`
+          : `Ask the user before running: ${result.next_command}`) +
         (dryRun ? '' : ' (backfill spends money, so it needs --yes; nothing was queued).');
     if (result.queued === 0 && result.cap_reached) {
       result.ask_user = true;
-      result.next_command = `gbrain chronicle-backfill ${flags} --dry-run`;
+      result.next_command = multiSource ? '' : `gbrain chronicle-backfill ${flags} --dry-run`;
       result.message = `No page fits under --max-usd $${maxUsd!.toFixed(2)}: each page can spend up to $${result.per_page_worst_case_usd!.toFixed(2)} ` +
         `(${maxAttempts} attempts at the $${settings.jobBudgetUsd.toFixed(2)} per-page cap plus one call's overshoot). Ask the user for a larger --max-usd.`;
     } else result.message += capNote;
@@ -213,14 +230,14 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   result.ask_user = false;
   if (result.queued === 0 && result.cap_reached) {
     result.ask_user = true;
-    result.next_command = `gbrain chronicle-backfill ${flags} --dry-run`;
+    result.next_command = multiSource ? '' : `gbrain chronicle-backfill ${flags} --dry-run`;
     result.message = `Nothing queued: no page fits under --max-usd $${maxUsd!.toFixed(2)} (each page can spend up to $${result.per_page_worst_case_usd!.toFixed(2)}). Ask the user for a larger --max-usd.`;
     return result;
   }
   result.message = result.queued === 0
     ? `Nothing queued: ${result.eligible} eligible page(s), ${result.already_done} already extracted or queued.`
     : `Queued ${result.queued} page(s). ${cost}. They run in the next cycle (at most 50 per run); to run now: ${RUN_NOW_COMMAND}` +
-      (result.limit_reached ? `. More pages remain; each batch is paid, so ask the user before the next one (preview: gbrain chronicle-backfill ${flags} --dry-run).` : '.') +
+      (result.limit_reached ? `. More pages remain; each batch is paid, so ask the user before the next one (${previewSuffix}).` : '.') +
       capNote;
   return result;
 }

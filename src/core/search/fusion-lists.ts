@@ -55,11 +55,56 @@
 import type { SearchResult } from '../types.ts';
 import { decideKeywordArmWeight, type KeywordArmConfidenceDecision } from './arm-confidence.ts';
 
+/** B2: relaxed title-arm RRF weight on keyless / empty-vector paths (GST-6937). */
+export const RELAXED_TITLE_RRF_WEIGHT = 0.05;
+
+/**
+ * B2: Split `titleResults` into strict (1.0x) and `keyword_relaxed` (0.05x)
+ * RRF lists on keyless and vector-fallback paths whenever body `keywordResults`
+ * is non-empty and `enabled` is true. Preserves full 1.0x weight when rolled
+ * back, when `keywordResults` is empty, or when no title row is relaxed.
+ */
+export function splitTitleFusionEntries(
+  titleResults: SearchResult[],
+  keywordResults: readonly SearchResult[],
+  k: number,
+  enabled: boolean,
+  baseWeight?: number,
+): FusionListEntry[] {
+  if (titleResults.length === 0) return [];
+  const weightSpread = baseWeight === undefined ? {} : { weight: baseWeight };
+  if (!enabled || keywordResults.length === 0) {
+    return [{ list: titleResults, k, ...weightSpread, arm: 'title' }];
+  }
+  const strictTitles: SearchResult[] = [];
+  const relaxedTitles: SearchResult[] = [];
+  for (const r of titleResults) {
+    if (r.keyword_relaxed === true) relaxedTitles.push(r);
+    else strictTitles.push(r);
+  }
+  if (relaxedTitles.length === 0) {
+    return [{ list: titleResults, k, ...weightSpread, arm: 'title' }];
+  }
+  const entries: FusionListEntry[] = [];
+  if (strictTitles.length > 0) {
+    entries.push({ list: strictTitles, k, ...weightSpread, arm: 'title' });
+  }
+  entries.push({
+    list: relaxedTitles,
+    k,
+    weight: (baseWeight ?? 1) * RELAXED_TITLE_RRF_WEIGHT,
+    arm: 'title_relaxed',
+  });
+  return entries;
+}
+
 export type VectorArmRole = 'original' | 'variant' | 'clause' | 'image';
 
 export interface VectorArm {
   list: SearchResult[];
   role: VectorArmRole;
+  /** Stable sub-query identifier ('q0' original, 'q1'.. variants) carried across salvage for MAX-RRF. */
+  subqueryId?: string;
 }
 
 /** One RRF input: `weight / (k + rank)` per row (weight defaults to 1). */
@@ -76,8 +121,8 @@ export interface FusionListEntry {
 }
 
 /** Tag-and-append helper: the single way hybrid.ts adds a vector arm. */
-export function pushVectorList(arms: VectorArm[], list: SearchResult[], role: VectorArmRole): void {
-  arms.push({ list, role });
+export function pushVectorList(arms: VectorArm[], list: SearchResult[], role: VectorArmRole, subqueryId?: string): void {
+  arms.push(subqueryId !== undefined ? { list, role, subqueryId } : { list, role });
 }
 
 /**
@@ -111,6 +156,8 @@ export interface FusionKnobs {
    * title entries carry no `weight` key). See arm-confidence.ts.
    */
   keywordArmConfidenceFloor?: number | null;
+  /** GST-6937 rollback switch: splits relaxed title rows to 0.05x on keyless/empty-vector paths when true. */
+  supersessionPromote?: boolean;
 }
 
 /** Inclusive upper bound of the `expansion_variant_budget` range `(0, 4]`. */
@@ -150,6 +197,8 @@ export interface ComposeFusionListsInput {
   keywordFusionList: SearchResult[];
   titleFusionList: SearchResult[];
   relationalList: SearchResult[];
+  /** Optional deterministic calendar-date rescue list (GST-6064). */
+  temporalList?: SearchResult[];
   /** False on image-modality queries (the relational arm is text-only). */
   includeRelational: boolean;
   /**
@@ -172,7 +221,7 @@ const isExpansionRole = (role: VectorArmRole): boolean => role === 'variant' || 
  * keyword, title, relational — the same order the pre-role mapping used.
  */
 export function composeFusionLists(input: ComposeFusionListsInput): FusionListEntry[] {
-  const { arms, keywordFusionList, titleFusionList, relationalList, includeRelational, ks, knobs } = input;
+  const { arms, keywordFusionList, titleFusionList, relationalList, temporalList, includeRelational, ks, knobs } = input;
 
   const hasImageArm = arms.some((a) => a.role === 'image');
   const hasTextArm = arms.some((a) => a.role !== 'image');
@@ -216,10 +265,19 @@ export function composeFusionLists(input: ComposeFusionListsInput): FusionListEn
   const lexicalWeight = lexical.weight === undefined ? {} : { weight: lexical.weight };
   out.push({ list: keywordFusionList, k: ks.keywordK, ...lexicalWeight, arm: 'keyword' });
   if (titleFusionList.length > 0) {
-    out.push({ list: titleFusionList, k: ks.keywordK, ...lexicalWeight, arm: 'title' });
+    out.push(...splitTitleFusionEntries(
+      titleFusionList,
+      keywordFusionList,
+      ks.keywordK,
+      !textArmsNonEmpty(arms) && knobs.supersessionPromote === true,
+      lexical.weight,
+    ));
   }
   if (includeRelational && relationalList.length > 0) {
     out.push({ list: relationalList, k: ks.baseRrfK, arm: 'relational' });
+  }
+  if (temporalList && temporalList.length > 0) {
+    out.push({ list: temporalList, k: ks.baseRrfK, arm: 'temporal_date' });
   }
   return out;
 }

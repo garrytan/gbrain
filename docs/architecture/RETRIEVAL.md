@@ -21,7 +21,7 @@ Vector search alone underdelivers on real personal-knowledge queries. This doc e
 
 ## The benchmark
 
-BrainBench (corpus + harness in the sibling [gbrain-evals](https://github.com/garrytan/gbrain-evals) repo) measures retrieval P@5, R@5, MRR, nDCG@5 on a 240-page Opus-generated rich-prose corpus. (This is the retrieval-ranking benchmark; the in-repo `gbrain eval brainbench` suite — [`docs/eval/BRAINBENCH.md`](../eval/BRAINBENCH.md) — gates the memory behaviors *above* retrieval: unprompted context push, write-back fidelity, cross-session continuity.)
+BrainBench (corpus + harness in the sibling [gbrain-evals](https://github.com/garrytan/gbrain-evals) repo) measures retrieval P@5, R@5, MRR, nDCG@5 on a 240-page Opus-generated rich-prose corpus. (This is the retrieval-ranking benchmark; the in-repo `gbrain eval brainbench` suite — [`internal/docs/eval/BRAINBENCH.md`](../../internal/docs/eval/BRAINBENCH.md) — gates the memory behaviors *above* retrieval: unprompted context push, write-back fidelity, cross-session continuity.)
 
 The [September 9, 2026 refresh](https://github.com/garrytan/gbrain-evals/blob/main/docs/benchmarks/2026-09-09-retrieval-refresh.md) (gbrain v0.48.4.0, three ingestion
 orders, fixed-denominator P@5) measured the 145 relationship questions two ways.
@@ -82,18 +82,18 @@ The cost: +150ms p50 latency, ~$0.025–0.05/M tokens depending on the reranker.
 
 ## Source-aware ranking
 
-Hybrid search applies a source-factor CASE expression at the SQL layer (lives in `src/core/search/sql-ranking.ts`). Curated content like `originals/`, `concepts/`, `writing/` outranks bulk content like `your-openclaw/chat/`, `daily/`, `media/x/`. Hard-exclude prefixes (`test/`, `attachments/`, `.raw/`) filter at retrieval, not post-rank.
+Hybrid search applies a source-factor CASE expression at the SQL layer (lives in `src/core/search/sql-ranking.ts`). Curated content like `originals/`, `concepts/`, `writing/` outranks bulk content like `your-openclaw/chat/`, `daily/`, `media/x/`. Hard-exclude prefixes (`test/`, `attachments/`, `.raw/`, `atoms/_` — including nested `atoms/**/_*`) filter at retrieval, not post-rank.
 
-`archive/` is deliberately NOT hard-excluded: it holds high-signal historical content users expect to find, so it is demoted (`0.5x` in `DEFAULT_SOURCE_BOOSTS`), not hidden. The demote is a prior applied in the outer SQL re-rank; the cross-encoder reranker (balanced/tokenmax modes) can still PROMOTE an archive page that survives the demote into the rerank candidate window — it is not an unconditional suppression. `gbrain doctor`'s `hidden_by_search_policy` check reports how many chunked pages remain hidden by the surviving exclude prefixes.
+`archive/` is deliberately NOT hard-excluded: it holds high-signal historical content users expect to find, so it is demoted (`0.5x` in `DEFAULT_SOURCE_BOOSTS`), not hidden. The `<1.0` demote applies in SQL pre-ranking and is re-applied post-rerank inside `applyRankPriors` whenever a less-demoted reranked competitor exists (mirroring `supersede_penalty`), so a slightly higher reranker score cannot erase a configured prefix demotion while strong archive matches with no close canonical competitor still surface; `>1.0` boosts remain SQL-only and `detail: 'high'` bypasses both. `gbrain doctor`'s `hidden_by_search_policy` check reports how many chunked pages remain hidden by the surviving exclude prefixes.
 
-The defaults fit one vault layout, so each brain can carry its own map: `gbrain config set search.source_boosts "wiki/:1.3,daily/:1.0"` overrides or extends the defaults per prefix, and a `none` entry (`"none,wiki/:1.3"`) drops them entirely. The `GBRAIN_SOURCE_BOOST` env var (same format) wins over the brain config for one process. Hard exclusions are separate: the exclusion set is defaults ∪ `GBRAIN_SEARCH_EXCLUDE` (env, comma-separated prefixes) ∪ per-call `SearchOpts.exclude_slug_prefixes`. Temporal queries (`detail: 'high'`) bypass the boost so chat pages re-surface for time-sensitive lookups.
+The defaults fit one vault layout, so each brain can carry its own map: `gbrain config set search.source_boosts "wiki/:1.3,daily/:1.0"` overrides or extends the defaults per prefix, and a `none` entry (`"none,wiki/:1.3"`) drops them entirely. The `GBRAIN_SOURCE_BOOST` env var (same format) wins over the brain config per prefix for one process; a `none` entry there drops the defaults too and keeps the brain config's entries. Hard exclusions are separate: the exclusion set is defaults ∪ `GBRAIN_SEARCH_EXCLUDE` (env, comma-separated prefixes) ∪ per-call `SearchOpts.exclude_slug_prefixes`. Temporal queries (`detail: 'high'`) bypass the boost so chat pages re-surface for time-sensitive lookups.
 
 ## Named-thing retrieval (per-page pool + title + alias + evidence)
 
 A brain organized around *chosen names* (project codenames, place nicknames —
 say a project named "Helios" whose page is also known as "the Sun Room") needs
 more than embedding proximity. Four layers (the failure mode they close is
-written up in [`RETRIEVAL_MAXPOOL_INCIDENT.md`](../incidents/RETRIEVAL_MAXPOOL_INCIDENT.md)):
+written up in [`RETRIEVAL_MAXPOOL_INCIDENT.md`](../../internal/docs/incidents/RETRIEVAL_MAXPOOL_INCIDENT.md)):
 
 - **Per-page max-pool** — `searchVector` (both engines) collapses chunk-grain
   candidates to the best chunk per page (`DISTINCT ON (slug)`) over the full
@@ -143,20 +143,21 @@ written up in [`RETRIEVAL_MAXPOOL_INCIDENT.md`](../incidents/RETRIEVAL_MAXPOOL_I
   exactly one page the caller can read claims it, that page leads, stamped
   `qualified_alias_hit`; two claimants suppress the hop. The stamp keeps the
   row past autocut and the remote page cap but never sets evidence
-  `alias_hit`, and the rerank gate does not grade it. A common three-word
-  alias can lead a query about something else, so confirm on your own eval
-  before turning it on: `gbrain config set search.qualified_aliases true`
-  (`false` turns it back off).
+  `alias_hit`, and the rerank gate does not grade it. It will be removed on or
+  after 19 January 2027.
 - **Evidence contract** — every result carries `evidence`
   (`alias_hit | exact_title_match | high_vector_match | keyword_exact |
-  weak_semantic`) and `create_safety` (`exists | probable | unknown`). An agent
+  weak_keyword | weak_semantic`) and `create_safety` (`exists | probable | unknown`). An agent
   deciding "is this page already here, safe to NOT write a duplicate?" keys off
   `create_safety`, not a raw blended score. `high_vector_match` is grounded in
   the result's real query↔chunk cosine (`SearchResult.cosine` at/above
   `search.evidence_cosine_floor`, default 0.80) — never the blended score, so a
-  keyword+boost pile-up can't read as semantic support; keyless runs have no
-  cosine and degrade to honest keyword-based labels. `gbrain search --explain`
-  prints each result's raw cosine next to its blended score.
+  keyword+boost pile-up can't read as semantic support; runs where vector
+  search did not execute emit `weak_keyword` instead of `weak_semantic` for
+  low-confidence fallback rows (and on page 1 cap low-score OR-relaxed
+  `weak_keyword` tail rows at 5 with 300-character snippets unless
+  `match: "keyword"`, `snippet_chars`, or `return_unit` is specified).
+  `gbrain search --explain` prints each result's raw cosine next to its blended score.
 
 **Extraction quarantine lane:** pages carrying the unverified
 auto-extracted markers (frontmatter `provenance: auto-extracted` +
@@ -341,7 +342,7 @@ Two cross-cutting seams sit around the pipeline rather than inside it:
   `crag.ts`), so default-shape callers never pay a second expansion call for
   a near-identical candidate set. `search.crag_think=true` (local callers)
   escalates a still-weak result to `think`.
-- **Entity-anchored retrieval (default off).** With `search.entity_anchoring=true`,
+- **Entity-anchored retrieval (default off, removed on or after 19 January 2027).** With `search.entity_anchoring=true`,
   a `query` or `search` that asks for a current state ("now", "currently",
   "latest" and similar) and names exactly one readable entity page by title
   gets that page first, then the pages that link to it or name it, newest
@@ -654,7 +655,7 @@ gbrain eval --qrels qrels.json --config-a baseline.json --config-b balanced.json
 
 The current measured LongMemEval result (95.53% session-level `recall_all@5` on the release default path, 449/470, and 93.40% with the reranker off, 439/470; cleaned S split, 470 scored questions, k=5, measured 2026-09-06 by the in-repo harness), its per-type table, every measured ranker arm and the judged answer-accuracy row live in [`docs/eval-bench.md`](../eval-bench.md#public-benchmarks-longmemeval).
 
-Methodology + metric glossary in [`docs/eval/SEARCH_MODE_METHODOLOGY.md`](../eval/SEARCH_MODE_METHODOLOGY.md).
+Methodology + metric glossary in [`internal/docs/eval/SEARCH_MODE_METHODOLOGY.md`](../../internal/docs/eval/SEARCH_MODE_METHODOLOGY.md).
 
 ## Restricted salience
 

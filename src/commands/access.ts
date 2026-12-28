@@ -17,9 +17,11 @@
  * operator contract (code, message, why, fix) through exitCliError.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import type { TerminalProbe } from '../core/policy/authority.ts';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { runAccessRules } from './access-rules.ts';
 import { runAccessServes } from './access-serves.ts';
+import { runTeamTemplate } from './access-team.ts';
 import { readAccessLog, readLogLines, whoRead, whoReadLines } from './access-read-log.ts';
 import { disableReadByNobodyLines, readByNobodyNote } from './access-read-by-nobody.ts';
 import { rescopeArchiveAfter, rescopeArchiveBefore } from './archive-rescope.ts';
@@ -113,6 +115,14 @@ Serves several people (GST-363):
                                              pages labelled for it (never the owner); --owner names the brain owner
                                              when none is set (an existing owner is kept) and lists the keys bound to
                                              no member with the command that binds each; it rebinds none
+  gbrain access team --members a,b [--groups name:a+b,...] [--owner <id>] [--source <id>] [--owner-key] [--yes]
+                                             A brand-new brain for a team (gbrain setup <harness> --template team).
+                                             Refuses a brain with pages, history or access state of its own
+                                             (team_template_not_fresh). --yes adds the owner and members (members
+                                             labelled-only), groups team and team-<name>, rules people/<id>/ read
+                                             only by that person, team/ read by everyone and groups/<name>/ read
+                                             by the owner and that group, then one 0600 key file per member
+                                             (--owner-key: the owner too, for an agent that connects over HTTP)
 
 Folder rules (one rulebook per source; the database store on a repo-less source, .gbrain/access.yml on a git one):
   gbrain access rule add --prefix <folder/> | --slug <page> --readers a,group:b [--raw-only] [--allow-without-owner] [--id <rule>] [--source <id>] [--yes]
@@ -180,6 +190,14 @@ export interface WhoCanReadEntry {
   private: boolean;
   members: string[] | 'every_source_reader';
   note: string;
+}
+
+/** `access member rm --yes`: permanent, so the owner confirms it at their terminal while enforcement is on. */
+export async function removeMemberForGood(engine: BrainEngine, id: unknown, opts: { probe?: TerminalProbe } = {}) {
+  const { member } = await previewRemoveMember(engine, id);
+  await (await import('../core/policy/saved-rules.ts')).confirmWhileEnforced(engine, { argv: ['gbrain', 'access', 'member', 'rm', member.id, '--yes'],
+    subject: 'removal of a member', summary: `Remove member ${member.id} for good`, probe: opts.probe });
+  return removeMember(engine, member.id);
 }
 
 /** Who may read `slug` remotely: its normalized readers, privacy and the enabled members those readers admit. */
@@ -279,7 +297,7 @@ export interface AccessCheckResult {
   audience?: Array<{ principal: string; covered_by_may_act_for: boolean }>;
   /** GST-2898: the read-shared switch is on (also read every shared source, now and later). */
   read_shared: boolean;
-  /** GST-2898: the sources it reads unqualified now, resolved through credentialReadSources (the switch included). */
+  /** GST-2898: the sources it reads unqualified now, for the --as audience when one is named, resolved through credentialReadSources (the switch included). */
   reads_now: string[];
 }
 
@@ -339,6 +357,7 @@ export async function accessCheck(engine: BrainEngine, target: { token?: string;
     for (const entry of target.as.split(',').map(s => s.trim()).filter(Boolean)) {
       const principal = entry === 'guest' ? 'guest' : normalizePrincipal(entry);
       if (!principal) throw opError('access_member_invalid', `"${entry}" is not a valid --as entry.`, 'Use comma-separated member ids, group:ID entries or guest, for example --as alice-example,group:team-a,guest.', { reason: 'ill_formed', why: 'Each audience entry must parse as a principal.' });
+      if (audience.some(a => a.principal === principal)) continue;
       if (principal.startsWith('member:')) {
         const m = await getMember(engine, assertAccessId(principal.slice(7)));
         if (m?.status !== 'enabled') throw opError('access_member_invalid', `--as names "${principal.slice(7)}", which is ${m ? m.status : 'not a member'}.`, 'Check the id with gbrain access member list --all.', { reason: m ? m.status : 'unknown', why: 'An audience names enabled members only; an unknown one is refused rather than ignored.' });
@@ -348,6 +367,7 @@ export async function accessCheck(engine: BrainEngine, target: { token?: string;
       audience.push({ principal, covered_by_may_act_for: mayActForCovers(mayActFor, principal as AudiencePrincipal) });
     }
     result.audience = audience;
+    result.reads_now = await credentialReadSources(engine, grant, boundId, audience.map(a => a.principal));
     const missing = audience.filter(a => !a.covered_by_may_act_for).map(a => a.principal);
     result.explanation += missing.length
       ? ` A request naming this audience is refused (on_behalf_of_not_permitted): may_act_for does not list ${missing.join(', ')}.`
@@ -406,7 +426,7 @@ async function memberCmd(engine: BrainEngine, sub: string | undefined, args: str
     }
     case 'rm': {
       const yes = args.includes('--yes');
-      const r = yes ? await removeMember(engine, id) : await previewRemoveMember(engine, id);
+      const r = yes ? await removeMemberForGood(engine, id) : await previewRemoveMember(engine, id);
       return print(json, { ...r, applied: yes }, () => [
         `${yes ? 'Removed' : 'Would remove'} member ${r.member.id}`,
         `  Bound credentials (${r.bound_credentials.length}): ${r.bound_credentials.map(c => `${c.kind} ${c.name}`).join(', ') || 'none'}`,
@@ -462,8 +482,8 @@ async function memberSourceCmd(engine: BrainEngine, args: string[], json: boolea
       return print(json, r, () => [
         `${r.applied ? 'Bound' : r.changed ? 'Would bind' : 'Already bound:'} ${r.binding.source_id} to ${r.binding.member_id}`,
         `  Owners of ${r.binding.source_id}: ${r.owners.join(', ')}`,
-        `  Attested calls for anyone else, and every scope read, stop reading ${r.binding.source_id}; it is read only where a credential already grants it.`,
-        ...(r.changed && !r.applied ? ['Apply without --dry-run.'] : r.applied ? ['Takes effect on the next attested call.'] : [])]);
+        `  Attested calls for anyone else, every scope read, and keys bound to other members (not the owner) with no source list stop reading ${r.binding.source_id}; a key whose source list names it keeps reading it.`,
+        ...(r.changed && !r.applied ? ['Apply without --dry-run.'] : r.applied ? ['Takes effect on the next call.'] : [])]);
     }
     case 'remove': {
       if (!member || !source) throw usageError('access member source remove needs a member and a source.', 'gbrain access member source remove <id> <source> [--yes]');
@@ -575,6 +595,7 @@ export async function runAccess(engine: BrainEngine, args: string[]): Promise<vo
           : 'Members read lineage: off. Derived pages and facts of a page that names readers or sits under a rule are hidden from every member but the owner. Turn on: gbrain access members-read-lineage on']);
       }
       case 'serves': return await runAccessServes(engine, positionals(rest)[0], rest, json, flagValue);
+      case 'team': return await runTeamTemplate(engine, rest, json, flagValue);
       case 'group': return await groupCmd(engine, rest[0], rest.slice(1), json);
       case 'who-can-read': {
         const slug = positionals(rest)[0];
@@ -611,7 +632,7 @@ export async function runAccess(engine: BrainEngine, args: string[]): Promise<vo
         return print(json, r, () => whoReadLines(r));
       }
       default:
-        throw usageError(`Unknown access subcommand: ${cmd}.`, 'Use member, owner, members-read-lineage, serves, group, rule, apply, resume, who-can-read, who-read, log or check (gbrain access --help).', { code: 'unknown_command' });
+        throw usageError(`Unknown access subcommand: ${cmd}.`, 'Use member, owner, members-read-lineage, serves, team, group, rule, apply, resume, who-can-read, who-read, log or check (gbrain access --help).', { code: 'unknown_command' });
     }
   } catch (e) {
     exitCliError(e, 'access');

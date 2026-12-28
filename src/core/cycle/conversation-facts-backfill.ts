@@ -50,6 +50,7 @@ import {
   loadPricingOverrides,
 } from '../budget/budget-tracker.ts';
 import { withBudgetTracker } from '../ai/gateway.ts';
+import { withAIAttribution } from '../ai/invocation-guard.ts';
 import { listSources } from '../sources-ops.ts';
 import {
   runExtractConversationFactsCore,
@@ -58,9 +59,11 @@ import {
   type ExtractConversationFactsResult,
 } from '../../commands/extract-conversation-facts.ts';
 // The type allowlist comes straight from the canonical leaf module (same
-// binding extract-conversation-facts.ts re-exports) so this phase is part of
-// the drift-guarded set in test/conversation-facts-type-allowlist-drift.test.ts.
+// binding extract-conversation-facts.ts re-exports) so this phase
+// extracts every allowed type.
 import { ALLOWED_TYPES, type AllowedType } from '../facts/conversation-types.ts';
+import type { RetryCounts } from '../facts/conversation-retry.ts';
+import { mergeBudgetCutResultCounts, type BudgetCutPage } from '../facts/conversation-page-progress.ts';
 import { conversationFactsCostCap } from '../facts/conversation-budget.ts';
 import { noPricingMessage } from '../budget/no-pricing.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -293,7 +296,7 @@ export async function runPhaseConversationFactsBackfill(
       let interrupted: ExtractConversationFactsResult | null = null;
       const committed = () => interrupted ?? zeroResult();
       try {
-        const result = await withBudgetTracker(tracker, () =>
+        const result = await withAIAttribution({ source_id: src.id }, () => withBudgetTracker(tracker, () =>
           runExtractConversationFactsCore(engine, {
             sourceId: src.id,
             types: cfg.types,
@@ -306,7 +309,7 @@ export async function runPhaseConversationFactsBackfill(
             workers: cfg.workers,
             onInterrupted: partial => { interrupted = partial; },
           }, controller.signal),
-        );
+        ));
         perSourceResults[src.id] = result;
         // #3627: per-source exhaustion (cost or the tracker's runtime cap)
         // is recorded and the loop CONTINUES — the next source gets its own
@@ -390,10 +393,12 @@ export async function runPhaseConversationFactsBackfill(
     windows_declined: 0,
     facts_inserted: 0,
     pages_pending: 0,
+    pages_partial: 0,
     fallback_slugify_count: 0,
     resolution_errors: 0,
     sources_processed: 0,
   };
+  const budgetCut: { pages_partial?: number; budget_cut_pages?: BudgetCutPage[] } = {};
   for (const [id, r] of Object.entries(perSourceResults)) {
     if (!r.error && !sourcesNotOwned.includes(id)) totals.sources_processed++;
     totals.pages_processed += r.pages_processed;
@@ -410,18 +415,23 @@ export async function runPhaseConversationFactsBackfill(
     totals.windows_declined += r.windows_declined ?? 0;
     totals.facts_inserted += r.facts_inserted;
     totals.pages_pending += r.pages_pending ?? 0;
+    totals.pages_partial += r.pages_partial ?? 0;
+    mergeBudgetCutResultCounts(budgetCut, r, id);
     totals.fallback_slugify_count += r.fallback_slugify_count;
     totals.resolution_errors += r.resolution_errors;
   }
 
+  const pauses = sumRetryPauses(Object.values(perSourceResults));
   const anyError = Object.values(perSourceResults).some(
     (r) => r.error || r.pages_failed > 0 || r.budget_reason === 'no_pricing',
   );
-  const status = anyError ? 'warn' : 'ok';
+  const status = anyError || pauses.pages_retry_paused ? 'warn' : 'ok';
   const noPricing = [...new Map(Object.values(perSourceResults)
     .flatMap((r) => r.budget_pricing ? [[r.budget_pricing.model, r.budget_pricing] as const] : [])).values()];
   const summary = `${totals.facts_inserted} facts inserted across ${totals.sources_processed}/${sources.length} sources, ~$${totalSpent.toFixed(4)} spent` +
+    (pauses.retry_paused_pages.length ? `. ${pauses.pages_retry_paused} newly paused, ${pauses.pages_skipped_retry_paused} paused and skipped` : '') +
     (totals.pages_pending ? `. ${totals.pages_pending} page(s) accepted and still publishing; their facts commit after this run and are not counted here` : '') +
+    (totals.pages_partial ? `. ${totals.pages_partial} page(s) saved partial segment progress and will resume on the next run` : '') +
     noPricing.map((g) => `. ${noPricingMessage(g)}`).join('') + notOwnedNote(sourcesNotOwned)
     + (excluded.length ? `. Skipped ${excluded.length} source(s) listed in ${CFG_PREFIX}.exclude_sources (${excluded.join(', ')})` : '');
 
@@ -447,6 +457,9 @@ export async function runPhaseConversationFactsBackfill(
       windows_declined: totals.windows_declined,
       facts_inserted: totals.facts_inserted,
       pages_pending: totals.pages_pending,
+      ...pauses,
+      pages_partial: totals.pages_partial,
+      ...(budgetCut.budget_cut_pages?.length ? { budget_cut_pages: budgetCut.budget_cut_pages } : {}),
       fallback_slugify_count: totals.fallback_slugify_count,
       resolution_errors: totals.resolution_errors,
       spent_usd: totalSpent,
@@ -466,6 +479,14 @@ export async function runPhaseConversationFactsBackfill(
       max_total_walltime_min: cfg.maxTotalWalltimeMin,
       per_source: perSourceResults,
     },
+  };
+}
+
+function sumRetryPauses(results: RetryCounts[]) {
+  return {
+    pages_retry_paused: results.reduce((n, r) => n + (r.pages_retry_paused ?? 0), 0),
+    pages_skipped_retry_paused: results.reduce((n, r) => n + (r.pages_skipped_retry_paused ?? 0), 0),
+    retry_paused_pages: results.flatMap(r => r.retry_paused_pages ?? []).slice(0, 50),
   };
 }
 

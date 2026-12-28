@@ -20,12 +20,15 @@ import { loadActivePackBestEffort } from './best-effort.ts';
 import type { OperationContext } from '../operations.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { storedTypeMissesPack, type TypeUsagePack } from './type-usage.ts';
+import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
 export interface StatsOpts {
   /** Single source scope. Omit + omit sourceIds for whole-brain aggregate. */
   sourceId?: string;
   /** Federated read scope (overrides sourceId when set). */
   sourceIds?: string[];
+  /** Hide private, member-restricted, and owner-only pages for remote/restricted callers. */
+  excludePrivate?: boolean;
 }
 
 export interface TypeStats {
@@ -152,6 +155,7 @@ function mergeAggregate(per: PerSourceStats[]): PerSourceStats {
  * + aggregate in one read.
  */
 async function fetchCountRows(engine: BrainEngine, opts: StatsOpts): Promise<RawCountRow[]> {
+  if (opts.sourceIds?.length === 0) return [];
   let where = 'WHERE deleted_at IS NULL';
   const params: unknown[] = [];
   if (opts.sourceIds && opts.sourceIds.length > 0) {
@@ -160,6 +164,9 @@ async function fetchCountRows(engine: BrainEngine, opts: StatsOpts): Promise<Raw
   } else if (opts.sourceId) {
     where += ` AND source_id = $1`;
     params.push(opts.sourceId);
+  }
+  if (opts.excludePrivate) {
+    where += ` AND ${privatePagesFilterForCaller('pages')}`;
   }
   // pages.type is NOT NULL in the schema — empty string represents
   // "untyped" (legacy + put_page fallback per D12). Normalize both
@@ -202,6 +209,12 @@ async function detectDeadPrefixes(
   opts: StatsOpts,
 ): Promise<DeadPrefixHint[]> {
   const hints: DeadPrefixHint[] = [];
+  if (opts.sourceIds?.length === 0) {
+    for (const t of pack.manifest.page_types) {
+      for (const prefix of t.path_prefixes) hints.push({ type: t.name, prefix });
+    }
+    return hints;
+  }
   let sourceWhere = '';
   const sourceParam: unknown[] = [];
   if (opts.sourceIds && opts.sourceIds.length > 0) {
@@ -211,13 +224,14 @@ async function detectDeadPrefixes(
     sourceWhere = ` AND source_id = $2`;
     sourceParam.push(opts.sourceId);
   }
+  const privacyWhere = opts.excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '';
   for (const t of pack.manifest.page_types) {
     for (const prefix of t.path_prefixes) {
       try {
         const rows = await engine.executeRaw<{ cnt: string }>(
           `SELECT COUNT(*)::text AS cnt FROM pages
            WHERE deleted_at IS NULL
-             AND slug LIKE $1${sourceWhere}`,
+             AND slug LIKE $1${sourceWhere}${privacyWhere}`,
           [`${prefix}%`, ...sourceParam],
         );
         const cnt = parseInt(rows[0]?.cnt ?? '0', 10) || 0;

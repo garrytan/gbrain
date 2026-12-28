@@ -33,11 +33,11 @@ import { join, relative, sep } from 'node:path';
 import type { BrainEngine, TakeBatchInput } from '../engine.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN, type ParsedTake } from '../takes-fence.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { bodyBlocks } from '../page-body/segment-blocks.ts';
 import { parseTakesFenceBlocks, type StreamedTakes } from '../page-body/segment-takes.ts';
 import type { BodyStorage } from '../page-body/types.ts';
-import { walkMarkdownFiles } from '../../commands/extract.ts';
-import { readMetafilePagesMode } from '../sync.ts';
+import { walkEngineMarkdownFiles } from '../../commands/extract-tree.ts';
 import { takesPreparation } from '../takes-write.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { derivedWriteTrust, recordTaintEdges } from '../trust/taint.ts';
@@ -196,7 +196,7 @@ async function upsertProjectedTakes(engine: BrainEngine, rows: TakeBatchInput[],
     const trust = derivedWriteTrust({ channel: 'derive:takes_fence', inputs, projection: true });
     const write = async (tx: BrainEngine) => {
       const decisions = group.map(r => decideTakeWrite({ claim: r.claim, source: r.source }, { sourceId: pages.get(r.page_id)?.source_id ?? 'default',
-        slug: pages.get(r.page_id)?.slug ?? null, payload: { ...r }, input: derivedGateInput(trust), cfg }));
+        slug: pages.get(r.page_id)?.slug ?? null, pageId: r.page_id, payload: { ...r }, input: derivedGateInput(trust), cfg }));
       for (const [i, d] of decisions.entries()) if (d.action !== 'insert') await applyGateDecision(tx, d, { table: 'takes', sourceId: pages.get(group[i].page_id)?.source_id ?? 'default' }, async () => null, tally);
       // W1 #6783 §12 (a): a row that would replace or deactivate a more trusted (or contested) take is not written.
       const held = await guardTakeRows(tx, group.filter((_, i) => decisions[i].action === 'insert').map(r => ({ page_id: r.page_id, row_num: r.row_num, claim: r.claim,
@@ -255,7 +255,7 @@ export async function extractTakesFromFs(
   const dryRun = opts.dryRun ?? false;
   const slugFilter = opts.slugs && opts.slugs.length > 0 ? new Set(opts.slugs) : null;
 
-  const files = walkMarkdownFiles(opts.repoPath, await readMetafilePagesMode(engine));
+  const files = await walkEngineMarkdownFiles(engine, opts.repoPath);
   const buffer: TakeBatchInput[] = [];
 
   for (const { path, relPath } of files) {
@@ -448,7 +448,7 @@ async function reextractCoordinated(
 ): Promise<void> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   const [page] = await engine.executeRaw<TakesPage>(
-    `SELECT ${TAKES_PAGE_COLUMNS} FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [sourceId, slug]);
+    `SELECT ${TAKES_PAGE_COLUMNS} FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}`, [sourceId, slug]);
   if (!snapshot || !page || Number(page.id) !== snapshot.page.id) return;
   const read = await readPageTakes(engine, page);
   const plan = await plannedTakes(engine, page, read, rebuild);
@@ -504,7 +504,7 @@ export async function prepareTakesReextract(engine: BrainEngine, row: WriteReque
     validate: async tx => { await authorizeWrite(tx, row.authority, 'submit_job', row.slug); },
     apply: async tx => {
       const [page] = await tx.executeRaw<TakesPage>(
-        `SELECT ${TAKES_PAGE_COLUMNS} FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [row.source_id, row.slug]);
+        `SELECT ${TAKES_PAGE_COLUMNS} FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}`, [row.source_id, row.slug]);
       const local: ExtractTakesResult = { pagesScanned: 0, pagesWithTakes: 0, takesUpserted: 0, warnings: [], failedFiles: [] };
       const read = page && (isSegmentedPage(page) ? segmented : await readPageTakes(tx, page));
       const takes = page && read ? await reconcilePageTakes(tx, true, page, read, row.slug, rebuild, false, local) : [];

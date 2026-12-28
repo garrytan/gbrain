@@ -27,6 +27,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"enrich\", \"create person page\", \"update company page\", \"who is this person\", \"look up this company\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Enrich Skill
 
 Enrich person and company pages from external sources. Scale effort to importance.
@@ -97,6 +99,7 @@ For each entity:
 - `gbrain search "name"` -- does a page already exist?
 - **If yes:** UPDATE path (add new signal, update compiled truth if material)
 - **If no:** CREATE path (check notability gate first, then create)
+- **A person known only from chat facts:** don't create the page; the owner lists them with `gbrain people candidates` and approves each page with `gbrain people promote` on the host
 
 ### Step 3: Extract signal from source
 

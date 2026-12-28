@@ -48,8 +48,10 @@ import {
   parsePlainNumberCell,
   escapeFenceCell,
   assertFenceRewritable,
+  fenceRewriteWarnings,
+  FenceRewriteRefusal,
 } from './fence-shared.ts';
-import { findLineOutsideFencedCode, locateOutsideCode, protectedRegions, unclosedCodeFenceStart } from './fence-scan.ts';
+import { findLineOutsideFencedCode, indexOfOutsideCode, locateOutsideCode, protectedRegions, repeatsOutsideCode, scanMarkdownCode, unclosedCodeFenceStart } from './fence-scan.ts';
 import { isOpPageSlug } from './page-slug-grammar.ts';
 
 /**
@@ -86,6 +88,24 @@ const readsEntity = (opts?: FactsFenceParseOpts): boolean => opts?.reader === tr
 // fence markers so anyone who's seen one immediately recognizes the other.
 export const FACTS_FENCE_BEGIN = '<!--- gbrain:facts:begin -->';
 export const FACTS_FENCE_END   = '<!--- gbrain:facts:end -->';
+
+export function hasRepeatedFactsFenceMarker(body: string): boolean {
+  if (!body.includes(FACTS_FENCE_BEGIN) && !body.includes(FACTS_FENCE_END)) return false;
+  const code = scanMarkdownCode(body);
+  return repeatsOutsideCode(body, FACTS_FENCE_BEGIN, code) || repeatsOutsideCode(body, FACTS_FENCE_END, code);
+}
+
+export function hasRepeatedSectionFactsFence(body: string): boolean {
+  if (!hasRepeatedFactsFenceMarker(body)) return false;
+  const split = timelineSentinelOffset(body);
+  if (split === -1) return true;
+  return hasRepeatedFactsFenceMarker(body.slice(0, split)) || hasRepeatedFactsFenceMarker(body.slice(split));
+}
+
+function assertSingleFactsFence(body: string, wholePage = false): void {
+  if (wholePage ? !hasRepeatedSectionFactsFence(body) : !hasRepeatedFactsFenceMarker(body)) return;
+  throw new FenceRewriteRefusal('facts', ['FACTS_FENCE_REPEATED_MARKER: multiple facts fence markers in one section']);
+}
 
 // Mirror src/core/engine.ts FactKind. Re-declared (not imported) because
 // the fence parser has zero engine dependencies — it must run in pure-
@@ -169,6 +189,12 @@ export interface ParsedFact {
 export interface FactsFenceParseResult {
   facts: ParsedFact[];
   warnings: string[];
+  /**
+   * Location-only warnings for content the parser tolerated on read/import but
+   * `renderFactsTable` cannot round-trip without loss (such as non-table lines
+   * inside the fence). Omitted when empty; whole-fence rewriters refuse when non-empty.
+   */
+  rewriteWarnings?: string[];
 }
 
 
@@ -237,12 +263,26 @@ export function factsRowProblem(layout: readonly FactsFenceColumn[], named: numb
   return layout.slice(cells.length, named).some(column => !FACTS_OPTIONAL_COLUMNS.has(column)) ? 'short' : null;
 }
 
+const SUPERSEDED_BY_CONTEXT_RE = /(superseded by #)(\d+)/i;
+
 function parseSupersededByFromContext(context: string | undefined): number | undefined {
   if (!context) return undefined;
-  const m = context.match(/superseded by #(\d+)/i);
+  const m = SUPERSEDED_BY_CONTEXT_RE.exec(context);
   if (!m) return undefined;
-  const n = parseInt(m[1], 10);
+  const n = parseInt(m[2], 10);
   return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function effectiveSupersededBy(fact: ParsedFact): number | undefined {
+  if (fact.active) return undefined;
+  return parseSupersededByFromContext(fact.context) ?? fact.supersededBy;
+}
+
+function rewriteSupersededByContext(context: string | undefined, from: number, to: number): string | undefined {
+  if (!context) return context;
+  return context.replace(SUPERSEDED_BY_CONTEXT_RE, (match, prefix: string, digits: string) =>
+    parseInt(digits, 10) === from ? `${prefix}${to}` : match,
+  );
 }
 
 function parseForgottenFromContext(context: string | undefined): boolean {
@@ -304,12 +344,47 @@ export function parseFactsFenceFor(body: string, opts?: FactsFenceParseOpts): Fa
     parseCache.delete(old);
     cachedChars -= old.length;
   }
-  return { facts: parsed.facts.map(fact => ({ ...fact })), warnings: [...parsed.warnings] };
+  return {
+    facts: parsed.facts.map(fact => ({ ...fact })),
+    warnings: [...parsed.warnings],
+    ...(parsed.rewriteWarnings?.length ? { rewriteWarnings: [...parsed.rewriteWarnings] } : {}),
+  };
+}
+
+/** All stored blocks, for restoring hidden rows only. A repeated section is never a canonical projection. */
+export function parseAllFactsFencesFor(body: string, opts?: FactsFenceParseOpts): FactsFenceParseResult {
+  if (!hasRepeatedFactsFenceMarker(body)) return parseFactsFenceFor(body, opts);
+  const code = scanMarkdownCode(body);
+  const result: FactsFenceParseResult = { facts: [], warnings: [] };
+  const rewriteWarnings: string[] = [];
+  let begin = indexOfOutsideCode(body, FACTS_FENCE_BEGIN, 0, code);
+  let end = indexOfOutsideCode(body, FACTS_FENCE_END, 0, code);
+  while (begin !== -1 || end !== -1) {
+    if (end !== -1 && (begin === -1 || end < begin)) {
+      result.warnings.push('FACTS_FENCE_UNBALANCED: missing begin or end marker');
+      end = indexOfOutsideCode(body, FACTS_FENCE_END, end + FACTS_FENCE_END.length, code);
+      continue;
+    }
+    const start = begin + FACTS_FENCE_BEGIN.length;
+    const next = indexOfOutsideCode(body, FACTS_FENCE_BEGIN, start, code);
+    if (end === -1 || (next !== -1 && next < end)) {
+      result.warnings.push('FACTS_FENCE_UNBALANCED: missing begin or end marker');
+    } else {
+      const parsed = parseFactsTable(body.slice(start, end), opts);
+      for (const fact of parsed.facts) result.facts.push(fact);
+      for (const warning of parsed.warnings) result.warnings.push(warning);
+      if (parsed.rewriteWarnings) for (const rw of parsed.rewriteWarnings) rewriteWarnings.push(rw);
+      end = indexOfOutsideCode(body, FACTS_FENCE_END, end + FACTS_FENCE_END.length, code);
+    }
+    begin = next;
+  }
+  return rewriteWarnings.length ? { ...result, rewriteWarnings } : result;
 }
 
 function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceParseResult {
   tableParses++;
   const warnings: string[] = [];
+  const rewriteWarnings: string[] = [];
   const lines = inner.split('\n');
   const facts: ParsedFact[] = [];
   let sawHeader = false;
@@ -321,7 +396,10 @@ function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceP
     const line = lines[i];
     if (!line.trim()) continue;
     const cells = parseRowCells(line);
-    if (!cells) continue;
+    if (!cells) {
+      rewriteWarnings.push(`FACTS_FENCE_NON_TABLE_LINE: non-table line inside facts fence (line ${i + 1})`);
+      continue;
+    }
 
     // Header row: cells include 'claim' and 'kind' (case-insensitive). #6385:
     // cells are then read by the column the header names, so a header this
@@ -334,7 +412,7 @@ function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceP
         const header = factsHeaderLayout(cells, readsEntity(opts) ? HOLDING_FACTS_COLUMNS : FACTS_FENCE_COLUMNS);
         if ('problem' in header) {
           warnings.push(`FACTS_TABLE_MALFORMED: ${header.problem}`);
-          return { facts: [], warnings };
+          return { facts: [], warnings, ...(rewriteWarnings.length ? { rewriteWarnings } : {}) };
         }
         ({ layout, named } = header);
         continue;
@@ -459,7 +537,7 @@ function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceP
     warnings.push('FACTS_TABLE_MALFORMED: pipe-rows present but no recognizable header');
   }
 
-  return { facts, warnings };
+  return { facts, warnings, ...(rewriteWarnings.length ? { rewriteWarnings } : {}) };
 }
 
 /**
@@ -585,7 +663,10 @@ export function renderFactsTable(facts: ParsedFact[]): string {
  *     landed on a hidden number. The hidden row keeps its stable number;
  *     the caller's row is renumbered onto fresh appended numbers
  *     (max rowNum across both sets + 1), matching upsertFactRow's
- *     append-only contract.
+ *     append-only contract. Incoming `superseded by #N` links targeting a
+ *     renumbered row are rewritten to the new number (matching
+ *     `parseSupersededByFromContext`) unless the same `(rowNum, claim)`
+ *     identity already carried that `supersededBy` link in `existing`.
  *   - Same rowNum + same claim: the caller already carries the row (e.g.
  *     a full-content write-through) — the incoming version wins, nothing
  *     restored, so the merge is idempotent.
@@ -596,19 +677,21 @@ export function renderFactsTable(facts: ParsedFact[]): string {
  *     cells win and only the writer's visibility is kept (a held row is a
  *     world cell, so that can only narrow it: the GST-2511 withdrawal).
  *   - Either side parsing with warnings returns null: re-rendering a
- *     fence we could not fully parse would drop the caller's unparsed
- *     rows. The residual data loss is surfaced by factsGapWarning below.
+ *     fence we could not fully parse would drop its unparsed rows. The
+ *     remote write-back (import-hidden-rows.ts) then refuses the write
+ *     unless it keeps the rows anyway.
  *
  * Returns null when there is nothing to restore (pure-world fence, no
  * hidden rows missing, or a non-authoritative parse) — the caller writes
  * the incoming fence as-is. Pure and side-effect-free.
  */
 export function restoreHiddenFactRows(
-  incoming: { facts: ParsedFact[]; warnings: string[] },
-  existing: { facts: ParsedFact[]; warnings: string[] },
+  incoming: { facts: ParsedFact[]; warnings: string[]; rewriteWarnings?: string[] },
+  existing: { facts: ParsedFact[]; warnings: string[]; rewriteWarnings?: string[] },
   held: ReadonlySet<number> = new Set(),
+  minNextRowNum = 0,
 ): { merged: ParsedFact[]; restored: ParsedFact[]; renumbered: Array<{ from: number; to: number }> } | null {
-  if (incoming.warnings.length > 0 || existing.warnings.length > 0) return null;
+  if (fenceRewriteWarnings(incoming).length > 0 || fenceRewriteWarnings(existing).length > 0) return null;
   const hidden = existing.facts.filter((f) => f.visibility !== 'world' || held.has(f.rowNum));
   if (hidden.length === 0) return null;
 
@@ -632,56 +715,141 @@ export function restoreHiddenFactRows(
 
   let next = Math.max(
     0,
+    minNextRowNum,
     ...incoming.facts.map((f) => f.rowNum),
     ...existing.facts.map((f) => f.rowNum),
   ) + 1;
   const renumbered: Array<{ from: number; to: number }> = [];
+  const renumberedByFrom = new Map<number, number>();
+  for (const f of incoming.facts) {
+    if (heldAsStored.has(f.rowNum) || !collidingRowNums.has(f.rowNum)) continue;
+    const to = next++;
+    renumbered.push({ from: f.rowNum, to });
+    renumberedByFrom.set(f.rowNum, to);
+  }
+  const storedSupersededBy = new Set<string>();
+  if (renumberedByFrom.size > 0) {
+    for (const f of existing.facts) {
+      const target = effectiveSupersededBy(f);
+      if (target !== undefined && renumberedByFrom.has(target)) {
+        storedSupersededBy.add(`${f.rowNum}\u0000${target}\u0000${f.claim}`);
+      }
+    }
+  }
   const kept = incoming.facts.map((f) => {
     const asStored = heldAsStored.get(f.rowNum);
     if (asStored) return asStored;
-    if (!collidingRowNums.has(f.rowNum)) return f;
-    const to = next++;
-    renumbered.push({ from: f.rowNum, to });
-    return { ...f, rowNum: to };
+    const toRowNum = renumberedByFrom.get(f.rowNum);
+    let updated = toRowNum !== undefined ? { ...f, rowNum: toRowNum } : f;
+    if (renumberedByFrom.size > 0) {
+      const target = effectiveSupersededBy(f);
+      const rewrittenTarget = target !== undefined ? renumberedByFrom.get(target) : undefined;
+      if (
+        rewrittenTarget !== undefined
+        && (toRowNum !== undefined || !storedSupersededBy.has(`${f.rowNum}\u0000${target}\u0000${f.claim}`))
+      ) {
+        const nextContext = rewriteSupersededByContext(f.context, target!, rewrittenTarget);
+        updated = {
+          ...updated,
+          supersededBy: rewrittenTarget,
+          ...(nextContext !== f.context ? { context: nextContext } : {}),
+        };
+      }
+    }
+    return updated;
   });
   const merged = [...kept, ...restored].sort((a, b) => a.rowNum - b.rowNum);
   return { merged, restored, renumbered };
 }
 
 /**
- * Surfacing-only diagnostic for the residual data-loss case the #4548
- * row-level merge (restoreHiddenFactRows above) deliberately does not
- * cover: when either fence parses with warnings, the merge refuses to
- * re-render it (that would drop the caller's unparsed rows), so non-'world'
- * rows present before the remote write and missing from the incoming write
- * are still dropped. This warning surfaces exactly that.
- *
- * With clean parses the merge always restores hidden rows, so `restored`
- * is true and this returns null — the pre-#4548 gap (a mixed fence's
- * hidden row silently dropped) no longer occurs.
- *
- * Returns a warning string, or null if nothing to flag. Pure and
- * side-effect-free — the caller decides how to surface it (console.warn
- * today).
+ * #11003: the stored rows of a section that repeats its facts fence (a legacy page), settled so restoreHiddenFactRows
+ * can merge them like one fence. Blocks of such a section can hold different rows under one row number, so each
+ * distinct stored hidden row (non-world, or a world row in `held`) gets one fate:
+ *   - kept at its number when the incoming fence carries it there (same number and cells; with `edits`, the remote
+ *     write-back, also same number and claim, which restoreHiddenFactRows resolves to the incoming version, so an edit
+ *     or strike of the row never leaves the old copy beside it) or when no other stored row shares its number;
+ *   - dropped when its number is shared and the incoming fence carries its exact cells under another number (the
+ *     writer already consolidated the blocks);
+ *   - otherwise moved to a fresh number above every row of both fences and `minNextRowNum`.
+ * Incoming rows are matched one to one: two stored rows with the same cells need two incoming rows to both count as
+ * carried. Refused instead: an incoming world row at the number and claim of a stored non-world row (`downgrade`: a
+ * second private copy would not unpublish it); a row to move whose number a stored `superseded by #N` cell points at
+ * (`referenced`: the cell would name another claim) or is in `held` (`held`: a held row is known by its number).
+ * `moved` counts the rows given a fresh number, the highest being `max`.
  */
-export function factsGapWarning(
-  slug: string,
-  incoming: { facts: ParsedFact[]; warnings: string[] },
-  existing: { facts: ParsedFact[]; warnings: string[] },
-  restored: boolean,
-): string | null {
-  if (restored) return null;
-  if (existing.facts.length === 0) return null;
-
-  const incomingRowNums = new Set(incoming.facts.map((f) => f.rowNum));
-  const dropped = existing.facts.filter(
-    (f) => f.visibility !== 'world' && !incomingRowNums.has(f.rowNum),
-  ).length;
-  if (dropped === 0) return null;
-  return `[gbrain] #2044 gap on ${slug}: ${dropped} non-'world' fact row(s) present before this ` +
-    `remote write are missing from the incoming write and were NOT restored (the fence parsed ` +
-    `with warnings, so the row-level merge could not rewrite it safely). If these rows were ` +
-    `dropped by a caller who never saw them, they are now lost.`;
+export function settleRepeatedHiddenRows(
+  incoming: readonly ParsedFact[],
+  stored: readonly ParsedFact[],
+  opts: { held?: ReadonlySet<number>; minNextRowNum?: number; edits?: boolean; extraReferenced?: ReadonlySet<number> } = {},
+): { facts: ParsedFact[]; max: number; moved: number } | { refused: 'downgrade' | 'referenced' | 'held'; rowNum: number } {
+  const cells = ({ rowNum: _rowNum, ...rest }: ParsedFact) => JSON.stringify(rest);
+  const distinct = [...new Map(stored.map(f => [JSON.stringify(f), f])).values()];
+  const sharing = new Map<number, number>();
+  for (const f of distinct) sharing.set(f.rowNum, (sharing.get(f.rowNum) ?? 0) + 1);
+  const referenced = new Set<number>([
+    ...stored.flatMap(f => (f.supersededBy != null ? [f.supersededBy] : [])),
+    ...incoming.flatMap(f => (f.supersededBy != null ? [f.supersededBy] : [])),
+    ...(opts.extraReferenced ?? []),
+  ]);
+  const pool = new Map<number, ParsedFact[]>();
+  for (const f of incoming) pool.set(f.rowNum, [...(pool.get(f.rowNum) ?? []), f]);
+  const takeAt = (rowNum: number, match: (f: ParsedFact) => boolean): boolean => {
+    const at = pool.get(rowNum) ?? [];
+    const i = at.findIndex(match);
+    if (i !== -1) at.splice(i, 1);
+    return i !== -1;
+  };
+  const takeElsewhere = (skipRowNum: number, match: (f: ParsedFact) => boolean): boolean => {
+    for (const [rowNum, at] of pool) {
+      if (rowNum === skipRowNum) continue;
+      const i = at.findIndex(match);
+      if (i !== -1) { at.splice(i, 1); return true; }
+    }
+    return false;
+  };
+  const hidden = distinct.filter(f => f.visibility !== 'world' || opts.held?.has(f.rowNum) === true);
+  for (const f of hidden) {
+    if (f.visibility !== 'world' && pool.get(f.rowNum)?.some(c => c.claim === f.claim && c.visibility === 'world')) return { refused: 'downgrade', rowNum: f.rowNum };
+  }
+  const inPlace = new Set<ParsedFact>();
+  for (const f of hidden) if (takeAt(f.rowNum, c => cells(c) === cells(f))) inPlace.add(f);
+  const carried = new Set<ParsedFact>();
+  for (const f of hidden) {
+    if (inPlace.has(f) || f.visibility === 'world' || (sharing.get(f.rowNum) ?? 0) < 2) continue;
+    if (takeElsewhere(f.rowNum, c => c.visibility !== 'world' && cells(c) === cells(f))) carried.add(f);
+  }
+  if (opts.edits) for (const f of hidden) if (!inPlace.has(f) && !carried.has(f) && takeAt(f.rowNum, c => c.claim === f.claim)) inPlace.add(f);
+  let max = opts.minNextRowNum ?? 0;
+  for (const f of incoming) max = Math.max(max, f.rowNum);
+  for (const f of stored) max = Math.max(max, f.rowNum);
+  let moved = 0;
+  const hiddenRows = new Set(hidden);
+  const facts = distinct.filter(f => !hiddenRows.has(f));
+  for (const f of hidden) {
+    if (carried.has(f)) continue;
+    if (inPlace.has(f) || (sharing.get(f.rowNum) ?? 0) < 2) { facts.push(f); continue; }
+    if (referenced.has(f.rowNum)) return { refused: 'referenced', rowNum: f.rowNum };
+    if (opts.held?.has(f.rowNum)) return { refused: 'held', rowNum: f.rowNum };
+    facts.push({ ...f, rowNum: ++max });
+    moved++;
+  }
+  if (carried.size > 0) {
+    const origClaims = new Map<number, Set<string>>();
+    for (const s of distinct) {
+      let set = origClaims.get(s.rowNum);
+      if (!set) { set = new Set(); origClaims.set(s.rowNum, set); }
+      set.add(s.claim);
+    }
+    const survivedAt = new Set<number>();
+    for (const row of [...incoming, ...facts.filter(r => r.visibility !== 'world' || opts.held?.has(r.rowNum) === true)]) {
+      if (origClaims.get(row.rowNum)?.has(row.claim)) survivedAt.add(row.rowNum);
+    }
+    for (const f of carried) {
+      if (referenced.has(f.rowNum) && !survivedAt.has(f.rowNum)) return { refused: 'referenced', rowNum: f.rowNum };
+    }
+  }
+  return { facts, max, moved };
 }
 
 export type NewFactRow = Omit<ParsedFact, 'rowNum' | 'active' | 'supersededBy' | 'forgotten'> & {
@@ -700,6 +868,7 @@ export type NewFactRow = Omit<ParsedFact, 'rowNum' | 'active' | 'supersededBy' |
  * not parse cleanly: re-rendering it would drop the rows the parser skipped.
  */
 export function upsertFactRow(body: string, newRow: NewFactRow, opts?: FactsFenceParseOpts): { body: string; rowNum: number } {
+  assertSingleFactsFence(body, true);
   const parsed = parseFactsFenceFor(body, opts);
   assertFenceRewritable('facts', parsed);
   const { facts } = parsed;
@@ -746,26 +915,33 @@ export function factsFenceEditor<T extends { compiled_truth: string; timeline: s
   const opts = { slug: page.slug };
   let current = page;
   let rows: ParsedFact[] | null = null;
+  const readSection = (key: 'compiled_truth' | 'timeline') => {
+    assertSingleFactsFence(current[key]);
+    return parseFactsFenceFor(current[key], opts);
+  };
   return {
     append(newRow: NewFactRow & { rowNum: number }): void {
       if (!rows) {
-        const parsed = parseFactsFenceFor(current[section], opts);
+        const parsed = readSection(section);
         assertFenceRewritable('facts', parsed);
         rows = parsed.facts;
       }
       rows.push(factRow(newRow, newRow.rowNum));
     },
-    strike(rowNum: number, by: number, validUntil?: string): void {
+    /** `by` null: the replacing fact has no row on this page. */
+    strike(rowNum: number, by: number | null, validUntil?: string): void {
       const struck = (f: ParsedFact): ParsedFact => f.rowNum === rowNum
-        ? { ...f, active: false, supersededBy: by, context: `superseded by #${by}`, ...(validUntil ? { validUntil } : {}) } : f;
+        ? { ...f, active: false, ...(by === null ? { context: 'superseded' } : { supersededBy: by, context: `superseded by #${by}` }), ...(validUntil ? { validUntil } : {}) } : f;
       for (const key of ['compiled_truth', 'timeline'] as const) {
         if (key === section && rows) {
           if (!rows.some(f => f.rowNum === rowNum)) continue;
           rows = rows.map(struck);
           return;
         }
-        const found = parseFactsFenceFor(current[key], opts).facts;
+        const parsed = readSection(key);
+        const found = parsed.facts;
         if (!found.some(f => f.rowNum === rowNum)) continue;
+        assertFenceRewritable('facts', parsed);
         current = { ...current, [key]: replaceOrInsertFactsFence(current[key], renderFactsTable(found.map(struck))) };
         return;
       }
@@ -840,6 +1016,28 @@ export function timelineHasGenuineFactsFenceMarker(timeline: string): boolean {
       }
     }
     if (line.trim() === FACTS_FENCE_BEGIN) return true;
+    const inlineIdx = !/^\s*>/.test(line) && line.includes(FACTS_FENCE_BEGIN) ? indexOfOutsideCode(line, FACTS_FENCE_BEGIN) : -1;
+    if (inlineIdx !== -1) {
+      const isFactsHeader = (candidate: string) => {
+        if (!candidate.startsWith('|')) return false;
+        const cells = candidate.split('|').map(c => c.trim().toLowerCase());
+        return cells.includes('claim') && cells.includes('kind');
+      };
+      const after = line.slice(inlineIdx + FACTS_FENCE_BEGIN.length).trim();
+      if (isFactsHeader(after)) return true;
+      let checked = 0;
+      for (let next = i + 1; next < lines.length && checked < 16; next++) {
+        const candidate = lines[next]!.trim();
+        if (!candidate) continue;
+        if (candidate === FACTS_FENCE_END) break;
+        checked++;
+        if (candidate.startsWith('|')) {
+          if (isFactsHeader(candidate)) return true;
+          break;
+        }
+        if (!candidate.startsWith('<!--') && !candidate.startsWith('#')) break;
+      }
+    }
     i++;
   }
   return false;
@@ -855,12 +1053,18 @@ export interface FactsFenceView {
   body: FactsFenceParseResult;
   timeline: FactsFenceParseResult;
   sections: { body: boolean; timeline: boolean };
+  repeated: { body: boolean; timeline: boolean };
+  unreadable?: { body: boolean; timeline: boolean };
   timelineMarker: boolean;
 }
 
 export function factsFenceView(page: { compiled_truth: string | null; timeline?: string | null; slug?: string }): FactsFenceView {
   const opts = { slug: page.slug };
-  return { body: parseFactsFenceFor(page.compiled_truth ?? '', opts), timeline: parseFactsFenceFor(page.timeline ?? '', opts), sections: factsFenceSections(page),
+  const body = parseFactsFenceFor(page.compiled_truth ?? '', opts);
+  const timeline = parseFactsFenceFor(page.timeline ?? '', opts);
+  return { body, timeline, sections: factsFenceSections(page),
+    repeated: { body: hasRepeatedFactsFenceMarker(page.compiled_truth ?? ''), timeline: hasRepeatedFactsFenceMarker(page.timeline ?? '') },
+    unreadable: { body: fenceRewriteWarnings(body).length > 0, timeline: fenceRewriteWarnings(timeline).length > 0 },
     timelineMarker: timelineHasGenuineFactsFenceMarker(page.timeline ?? '') };
 }
 
@@ -902,8 +1106,11 @@ export function factsFenceSection(page: { compiled_truth: string | null; timelin
  */
 export function strikeFactRowInPage<T extends { compiled_truth: string; timeline: string; slug?: string }>(page: T, rowNum: number, by: number, validUntil?: string): T {
   for (const key of ['compiled_truth', 'timeline'] as const) {
-    const rows = parseFactsFenceFor(page[key], { slug: page.slug }).facts;
+    assertSingleFactsFence(page[key]);
+    const parsed = parseFactsFenceFor(page[key], { slug: page.slug });
+    const rows = parsed.facts;
     if (!rows.some(f => f.rowNum === rowNum)) continue;
+    assertFenceRewritable('facts', parsed);
     return { ...page, [key]: replaceOrInsertFactsFence(page[key], renderFactsTable(rows.map(f => f.rowNum === rowNum
       ? { ...f, active: false, supersededBy: by, context: `superseded by #${by}`, ...(validUntil ? { validUntil } : {}) } : f))) };
   }

@@ -19,6 +19,7 @@
  */
 
 import type { BrainEngine } from './../engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import { registerBackgroundWorkDrainer } from '../background-work.ts';
 import { reflexPointerRationale } from './reflex-rationale.ts';
 
@@ -179,7 +180,7 @@ export async function insertVolunteerEvents(
   engine: BrainEngine,
   rows: VolunteerEventRow[],
 ): Promise<void> {
-  if (!rows.length) return;
+  if (!rows.length || isReadOnlyEngine(engine)) return;
   const params: unknown[] = [];
   const tuples = rows.map((r) => {
     const base = params.length;

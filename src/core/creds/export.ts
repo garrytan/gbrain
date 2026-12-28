@@ -18,9 +18,11 @@
 
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 
-import type { CredentialEntry, ProviderClientRecord } from './vault.ts';
+import { hasMultipleWideClients, type CredentialEntry, type ProviderClientRecord } from './vault.ts';
 
 export const BUNDLE_VERSION = 1;
+export const MULTI_ISSUER_BUNDLE_VERSION = 2;
+export type BundleVersion = typeof BUNDLE_VERSION | typeof MULTI_ISSUER_BUNDLE_VERSION;
 export const BUNDLE_KIND = 'gbrain-credential-bundle';
 
 const SCRYPT_N = 2 ** 15;
@@ -29,7 +31,7 @@ const SCRYPT_P = 1;
 const KEY_LEN = 32;
 
 export interface BundlePayload {
-  version: typeof BUNDLE_VERSION;
+  version: BundleVersion;
   exported_at: string;
   credentials: CredentialEntry[];
   clients: ProviderClientRecord[];
@@ -37,7 +39,7 @@ export interface BundlePayload {
 
 export interface EncryptedBundle {
   kind: typeof BUNDLE_KIND;
-  version: typeof BUNDLE_VERSION;
+  version: BundleVersion;
   kdf: 'scrypt';
   kdf_params: { N: number; r: number; p: number };
   salt: string; // base64
@@ -53,8 +55,11 @@ export function exportBundle(
   if (passphrase.length < 8) {
     throw new Error('Bundle passphrase must be at least 8 characters.');
   }
+  const version: BundleVersion = hasMultipleWideClients(payload.clients)
+    ? MULTI_ISSUER_BUNDLE_VERSION
+    : BUNDLE_VERSION;
   const full: BundlePayload = {
-    version: BUNDLE_VERSION,
+    version,
     exported_at: payload.exported_at ?? new Date().toISOString(),
     credentials: payload.credentials,
     clients: payload.clients,
@@ -73,7 +78,7 @@ export function exportBundle(
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   return {
     kind: BUNDLE_KIND,
-    version: BUNDLE_VERSION,
+    version,
     kdf: 'scrypt',
     kdf_params: { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P },
     salt: salt.toString('base64'),
@@ -84,7 +89,8 @@ export function exportBundle(
 }
 
 export function importBundle(bundle: EncryptedBundle, passphrase: string): BundlePayload {
-  if (bundle.kind !== BUNDLE_KIND || bundle.version !== BUNDLE_VERSION || bundle.kdf !== 'scrypt') {
+  const supportedVersion = bundle.version === BUNDLE_VERSION || bundle.version === MULTI_ISSUER_BUNDLE_VERSION;
+  if (bundle.kind !== BUNDLE_KIND || !supportedVersion || bundle.kdf !== 'scrypt') {
     throw new Error('Not a gbrain credential bundle (or an unsupported version).');
   }
   const salt = Buffer.from(bundle.salt, 'base64');
@@ -117,7 +123,7 @@ export function importBundle(bundle: EncryptedBundle, passphrase: string): Bundl
     throw new Error('Wrong passphrase (or corrupted bundle).');
   }
   const parsed = JSON.parse(plaintext.toString('utf-8')) as BundlePayload;
-  if (parsed.version !== BUNDLE_VERSION || !Array.isArray(parsed.credentials)) {
+  if (parsed.version !== bundle.version || !Array.isArray(parsed.credentials)) {
     throw new Error('Bundle decrypted but its payload is malformed.');
   }
   return parsed;

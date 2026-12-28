@@ -70,9 +70,15 @@ Interactive startup prints it; captured/non-TTY startup hides it. Starting
 `gbrain serve --http --print-admin-token` separately does **not** reveal the
 credential of the already running process. If that process's generated value is
 unavailable, use the host's normal maintenance procedure to restart the existing
-service with a protected configured credential. Existing login sessions, links,
-and pending OAuth approvals do not survive a restart; restart the connection
-from the native client afterward.
+service with a protected configured credential. Login links and pending OAuth
+approvals do not survive a restart; restart the connection from the native
+client afterward.
+
+Signing in to the dashboard lasts 24 hours and survives a restart. **Log out**
+ends it in this browser, and **Sign out everywhere** ends it in all of them. A
+new `GBRAIN_ADMIN_BOOTSTRAP_TOKEN` also ends every sign-in made with the old
+one. The server keeps only a hash of each sign-in, in
+`~/.gbrain/serve/admin-sessions-<port>.json`.
 
 ## Open the owner dashboard
 
@@ -104,6 +110,31 @@ the administering harness should not construct a replacement authorization URL.
 If the request expired, was completed, or the server restarted, restart the
 connection from the native client to obtain a new request. Reissuing a login
 link cannot recreate a lost OAuth request or verifier.
+
+### Approve a connector from your own browser
+
+A connector that registers itself (dynamic client registration, as grok.com's
+custom connector does) opens the brain's owner login page in a popup. The
+brain's owner approves it privately, without an agent in the middle:
+
+1. Keep that popup or tab: its address is the brain's `/admin/` page with an
+   `oauth_request` that identifies the waiting connector.
+2. Sign in as the owner in that same browser. A browser that already has an
+   owner session goes straight to the approval page. Otherwise, run the command
+   the page shows in your own terminal on the computer that runs the brain
+   (`gbrain mcp admin login-link --url https://brain.example.com/mcp
+   --oauth-request REQUEST_ID --admin-token-file ~/.gbrain/serve/admin-token`)
+   and open the link it prints in that browser, or use the owner bootstrap
+   credential under the page's fold.
+3. Review the client, redirect URI, permissions and source, then approve. The
+   connector finishes its own token exchange.
+4. If the request expired, was completed, or the server restarted, start again
+   from the connector's Add step.
+
+Whoever opens the login link is signed in as the owner, so it never goes
+through an assistant's chat: run the command yourself rather than asking an
+agent to. When someone else runs the brain host, the page's folded prompt asks
+them for the link, and they deliver it to you privately as described above.
 
 ## Register and connect a client
 
@@ -287,7 +318,9 @@ audience, never as the person; `--attest-read person` makes such reads run as th
 also refuses every call that names no person (`actor_required`) ([QM guide](../guides/qm.md#reads-that-name-sources)).
 A source bound to a member (`gbrain access member source add <member> <source>`, trusted local CLI only) is personal:
 an attested call reads its grant minus personal sources bound to anyone else, a read that names sources as their
-audience reads none, and a hidden source is refused like one outside the grant. Binding never widens a grant
+audience reads none, and a hidden source is refused like one outside the grant. A key bound to a member other than
+the owner that has no source list, and a stdio server bound to such a member, read their floor minus personal sources
+bound to anyone else too; `gbrain <read> --as <member>` previews that view. Binding never widens a grant
 ([QM guide](../guides/qm.md#each-persons-own-sources)).
 `gbrain access check --token <name>` shows the
 result ([Model C](../tutorials/company-brain.md#two-scoping-models-pick-the-one-that-matches-your-shape)).
@@ -326,7 +359,8 @@ the request log. Removing a member stays a brain-host command
 (`gbrain access member rm`).
 
 New `memory-reader`, `memory-writer` and `coding-agent` grants are callable on
-the full surface and list the seven memory verbs plus `request_tools`, which
+the full surface and list the seven memory verbs, `get_page`, `correct` (when the grant
+can write) and `request_tools`, which
 returns any other tool's schema (`gbrain auth clients` shows the surface as
 `full (set by install)`); `gbrain agent register` daily-driver and coding-agent
 clients without `--surface` do the same. Their operation snapshot is still the
@@ -348,7 +382,10 @@ the grant's scopes are never counted. On the host, `gbrain doctor` reports
 A grant missing only the membership operations the owner approves by name
 (`join_brain`, `sync_brain_skills`, `leave_brain`) leaves the check `ok`: it
 lists them with the command that adds them, because adding them is the owner's
-choice, not a repair.
+choice, not a repair. Likewise, an OAuth client with a deliberately narrowed
+operation snapshot (catalog provenance recorded, zero excluded operations
+postdating the snapshot, and no client surface pin blocking) leaves the check
+`ok` with no widening fix, listed in the message and `details.grants`.
 
 The connection is also told in band, without asking: the
 `grant_blocked_operations` notice arrives once per session (once per
@@ -504,8 +541,12 @@ Fix it by binding first:
   `gbrain auth rescope --token <name> --may-act-for <members>`, and have its
   harness name each request's audience. For a local stdio agent, label each
   person and bind its server with
-  `gbrain setup <harness> --serves several --members <id,...>`
-  (`--stdio-member <member>` when one person alone uses it).
+  `gbrain setup claude-code --members <id,...>` or `gbrain setup codex --members <id,...>`
+  (`--stdio-member <member>` when one person alone uses it); for another harness, preview
+  `gbrain access serves several --members <id,...>`, then apply it with `--yes`. For a
+  bot harness (OpenClaw, Hermes, Grok Bot, Muse), which setup cannot bind, set
+  `gbrain config set mcp.stdio_may_act_for <members>`; once it holds a valid list (not
+  `none`), doctor stops flagging those harnesses. A Claude Code channel plugin keeps its finding.
 - Narrowing only, which leaves the credential unbound: when the channels sit
   in different sources, grant one audience's source with
   `gbrain auth rescope --token <name> --sources <source>` (or for a new harness
@@ -529,6 +570,46 @@ Fix it by binding first:
   [above](#inspect-clients-and-edit-access)); a call that names none reads the
   credential's full grant. Never bind a shared agent's credential to one
   person: it then reads as that person for everyone who talks to it.
+
+## Credentials on the dashboard
+
+**Say to your agent:** *"I want to give you my Exa key without pasting it here."* The agent sends you a link such as
+`https://brain.example.com/admin/#credentials?add=exa`. You sign in as the owner, type the key into the form and save it. A sign-in link from `gbrain mcp admin login-link` opens the dashboard, so open the key link again after it.
+
+The **Credentials** page lists the API keys and website logins in the [credential vault](../guides/credential-vault.md). There the signed-in owner can:
+
+- **Add** a key or a website login under any name, with a website or host, a username and a note. A second one with the same name is saved beside the first, so nothing is replaced by accident.
+- **Edit** the name, website, username or note without typing the key or password again.
+- **Replace** or **remove** one. The old value is gone for good.
+- **Switch** a key GBrain uses itself on or off. Those are the ones named OpenAI, Anthropic, Gemini and Voyage; adding one asks whether GBrain may use it.
+- **Show** one. It hides again after 30 seconds. Google and chat sign-ins are never shown.
+
+Below them, the page lists the logins your agents use to reach this GBrain: name, created, last used, sign-in type and scope. A login's own key can't be shown, because GBrain keeps only a fingerprint of it. Add, change or revoke logins on the **Agents** page.
+
+<a id="set-up-encryption-on-the-dashboard"></a>
+### Set up encryption
+
+Until you set up [encryption](../guides/credential-vault.md#encryption), what you save is kept as plain text on the computer that runs GBrain, and the page says so.
+
+1. Choose **Set up encryption**, then **Show my recovery key**.
+2. Save that line in two places away from the computer that runs GBrain, such as a password manager and a printed page.
+3. Paste it back from one of them and choose **Turn on encryption**.
+
+Nothing is set up before step 3, so you can stop and start again with a new key. GBrain keeps the recovery key nowhere: not in a file, a log, the page's address or the browser's storage. **In a container, open "Where this computer keeps its own key" in step 3** and name a file on a volume, outside `.gbrain`. If that key is lost, only the recovery key opens your credentials, with `gbrain custody machine-key new`.
+
+If the set-up was started with `gbrain custody init`, the page asks only for that recovery key, and names the copy that is still on the computer. The key is shown only on a private address. On a public one you can paste a recovery key you already have.
+
+### Private key files
+
+Once encryption is on, **Private key files** keeps SSH keys and other files of up to 1 MB in the same encrypted store as [`gbrain custody`](../guides/credential-custody.md). Look at one for 30 seconds, copy it, save it to your device, replace it or remove it. Replacing keeps the version before (`gbrain custody get <name> --previous --out <file>`) and deletes any older one for good. The page doesn't ask for a backup first, and says which files have none.
+
+### Who can see them
+
+Only the dashboard's sign-in opens this page. An MCP login can't use it, not even one with the `admin` scope.
+
+**Keys and files are shown only on a private address:** this computer, the local network, or a tailnet. On a public address, and through Tailscale Funnel, the page still saves keys and refuses to show them. To allow it anyway, start the server with `GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY=1`; whoever gets hold of an owner session can then read every saved key from the internet. The server's own address, the address in the browser, the computer the request comes from and everything a proxy reports about them all have to be private. A proxy that hides all of that makes the internet look like this computer, so give the server its real address with `--public-url`. A proxy that sends the `Forwarded` header always counts as public.
+
+**Every look is in the request log** as `saved_key`, with the name of the key or file, the action, the web sign-in and the time, never the key. If GBrain can't write that row, it doesn't show the key. Saving, editing, replacing, switching and removing are logged too; if that row can't be written, the change stays and the server's own log says so. These rows are never pruned. Changes made with `gbrain creds` on the computer itself aren't in this log.
 
 ## Dashboard API keys
 
@@ -797,8 +878,10 @@ drives `tools/list`, the `gbrain://capabilities` resource (`access:
 "read-only"`), skill resources and dispatch, so a guessed `put_page`,
 `delete_page`, `remember`, `capture` or `request_tools` call answers
 `unknown_tool` before any handler runs. It denies agent-requested
-mutations; owner maintenance on the same process (startup migrations, hook
-IPC banking) is a separate control. The default is `--access full`.
+mutations and wraps MCP dispatch in a read-only engine guard. On Postgres and
+Rust it also connects probe-only (skipping startup migrations), while on PGLite
+the single-process resident owner still runs startup migrations and hook IPC
+banking separately. The default is `--access full`.
 `--access=read-only` is the same flag; a repeated `--access` never widens a
 read-only value. `--surface=verbs` is likewise the same as `--surface verbs`, and a
 repeated `--surface` takes the narrowest value. An invalid value of either flag,
@@ -862,15 +945,14 @@ spending reservations, and settlement.
 ## Request log retention
 
 `gbrain serve --http` writes one `mcp_request_log` row per call, `tools/list`
-included, so the log grows without limit. Retention is off by default. Turn it
-on with a window of 30 to 3650 days:
+included. Retention defaults to 90 days (configurable from 30 to 3650 days):
 
 ```bash
 gbrain config set cycle.purge.mcp_request_log_retention_days 90
 ```
 
-Values from 1 to 29 are refused, because the built-in usage readers look back
-30 days. `0`, `off` or `gbrain config unset` turns it off again.
+Values from 1 to 29 are refused because built-in usage readers look back 30 days.
+Set `0` or `off` to disable retention; `gbrain config unset` restores 90 days.
 
 With retention on, the cycle `purge` phase (autopilot or `gbrain dream`)
 deletes rows older than the window. On a PGLite brain held by a live
@@ -880,7 +962,7 @@ next run continues.
 
 The prune keeps these:
 
-- `surface_change`, `memory_setting_change` and `access_admin` audit rows,
+- `surface_change`, `memory_setting_change`, `access_admin` and `saved_key` audit rows,
   which are never pruned.
 - Per-client lifetime totals. Pruned rows are counted per token in
   `mcp_request_log_rollup`, so the dashboard's total requests and last-used
@@ -896,8 +978,8 @@ it does not shrink a PGLite file that already grew.
 
 `gbrain doctor --only mcp_request_log_retention` reports the log's size and,
 with retention on, when the last prune ran and what it removed. It warns when
-the log passes about 1M rows or 1 GiB with retention off, and when no prune
-has run for 48 hours. Its fix that turns retention on asks the user first and
+the log passes about 1M rows or 1 GiB with retention off, and when overdue rows
+wait without a prune for 48 hours. Its fix that turns retention on asks the user first and
 is never part of `gbrain doctor --remediate`.
 
 ## Recover a failed step

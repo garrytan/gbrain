@@ -13,6 +13,7 @@
  * reduced to a safe character set; attacker-controllable origin fields
  * (source_uri) are never rendered as text (ENG-9).
  */
+import type { Precedence } from './precedence.ts';
 import { compareTrust, storedTrustTier, trustLabel, USER_SAID_ORIGIN_MARKER, USER_SAID_TRUST_LABEL, type TrustTier } from '../trust/tier.ts';
 import { guestWarningLine, type GuestStamp } from '../guests/marker.ts';
 
@@ -35,6 +36,10 @@ export interface TrustFields {
   contested?: Contested;
   /** GBRA-504: the row is an outside guest's note (origin `guest`); its mark, from guest_marks (guests/marker.ts). */
   guest?: GuestStamp;
+  /** C3: the class of source the row came from (eligibility/precedence.ts); a label, never a trust raise. */
+  precedence?: Precedence;
+  /** On a page read of outside text: that it isn't the user's own notes, and what to do where it disagrees (saved-claims.ts). */
+  from_outside?: string;
 }
 
 /** fact_id: the other fact of a decide proposal (dp<id>, facts/contested-claims.ts). */
@@ -74,9 +79,13 @@ export function trustFields(tier: unknown, writeOrigin: unknown): TrustFields {
   return { trust_tier, origin: userSaid ? `${origin}:${USER_SAID_ORIGIN_MARKER}` : origin };
 }
 
+function safeOrigin(origin: unknown): string {
+  return typeof origin === 'string' && origin ? origin : 'legacy';
+}
+
 /** The row is the user's own words relayed by their agent (agent_written, origin marked user_said). */
 export function isUserSaid(fields: Pick<TrustFields, 'trust_tier' | 'origin'>): boolean {
-  return fields.trust_tier === 'agent_written' && fields.origin.endsWith(`:${USER_SAID_ORIGIN_MARKER}`);
+  return fields.trust_tier === 'agent_written' && typeof fields.origin === 'string' && fields.origin.endsWith(`:${USER_SAID_ORIGIN_MARKER}`);
 }
 
 /**
@@ -95,14 +104,14 @@ export interface LabelOpts {
 
 /**
  * The compact per-item text label, e.g. `[written by an agent · mcp:remember]`, or for the user's own
- * words relayed by their agent `[you told your agent this (not yet confirmed) · mcp:remember:user_said]`.
+ * words relayed by their agent `[you told your agent this · mcp:remember:user_said]`.
  * An unconfirmed flagged row says so (`[unconfirmed, agent-written · …]`, or
  * `[unconfirmed, external, untrusted · …]` below agent_written); a contested
  * row names its pending proposal (`· contested tp7`).
  */
 export function compactTrustLabel(fields: TrustFields, opts: LabelOpts = {}): string {
   const words = trustLabelWords(fields, opts);
-  return `[${words} · ${fields.origin}${fields.contested ? ` · contested ${fields.contested.proposal_ref}` : ''}]`;
+  return `[${words} · ${safeOrigin(fields.origin)}${fields.contested ? ` · contested ${fields.contested.proposal_ref}` : ''}]`;
 }
 
 /** Tiers below this are wrapped as data instead of labeled (CEO-28: `unknown` keeps the short label). */
@@ -120,15 +129,16 @@ const ENVELOPE_TAG_RE = /<(\/?external-data)/gi;
  * the guest warning line and then the envelope with origin="guest", whatever tier it carries.
  */
 export function renderTrustedText(text: string, fields: TrustFields, opts: LabelOpts = {}): string {
-  if (!fields.guest && !needsDataEnvelope(fields.trust_tier)) return `${compactTrustLabel(fields, opts)} ${text}`;
-  const body = text.replace(ENVELOPE_TAG_RE, '&lt;$1');
-  const envelope = fields.guest ? `<${ENVELOPE_TAG} trust="external_untrusted" origin="guest">` : `<${ENVELOPE_TAG} trust="${fields.trust_tier}" origin="${fields.origin}">`;
+  const safeText = typeof text === 'string' ? text : '';
+  if (!fields.guest && !needsDataEnvelope(fields.trust_tier)) return `${compactTrustLabel(fields, opts)} ${safeText}`;
+  const body = safeText.replace(ENVELOPE_TAG_RE, '&lt;$1');
+  const envelope = fields.guest ? `<${ENVELOPE_TAG} trust="external_untrusted" origin="guest">` : `<${ENVELOPE_TAG} trust="${fields.trust_tier}" origin="${safeOrigin(fields.origin)}">`;
   return `${fields.guest ? `${guestWarningLine(fields.guest)}\n` : ''}${envelope}\n${body}\n</${ENVELOPE_TAG}>`;
 }
 
 /** The attribute string for XML-ish prompt blocks (think `<take>`/`<page>`): `trust="…" origin="…"`. */
 export function trustAttributes(fields: TrustFields, opts: LabelOpts = {}): string {
-  return `trust="${opts.unconfirmed || fields.unconfirmed ? 'unconfirmed_agent_written' : fields.trust_tier}" origin="${fields.origin}"`;
+  return `trust="${opts.unconfirmed || fields.unconfirmed ? 'unconfirmed_agent_written' : fields.trust_tier}" origin="${safeOrigin(fields.origin)}"`;
 }
 
 /** The one line a prompt carries for external-tier blocks so the model reads them as data. */
@@ -142,8 +152,9 @@ export function withTrustLabel<T extends object>(row: T): T & TrustFields {
 
 /** One-line variant for list items (pointers, volunteered pages, fact lines): label, or an inline data envelope below `unknown`. */
 export function renderTrustedInline(text: string, fields: TrustFields, opts: LabelOpts = {}): string {
-  if (!fields.guest && !needsDataEnvelope(fields.trust_tier)) return text ? `${compactTrustLabel(fields, opts)} ${text}` : compactTrustLabel(fields, opts);
-  const body = text.replace(ENVELOPE_TAG_RE, '&lt;$1');
+  const safeText = typeof text === 'string' ? text : '';
+  if (!fields.guest && !needsDataEnvelope(fields.trust_tier)) return safeText ? `${compactTrustLabel(fields, opts)} ${safeText}` : compactTrustLabel(fields, opts);
+  const body = safeText.replace(ENVELOPE_TAG_RE, '&lt;$1');
   if (fields.guest) return `${guestWarningLine(fields.guest)} <${ENVELOPE_TAG} trust="external_untrusted" origin="guest">${body}</${ENVELOPE_TAG}>`;
-  return `<${ENVELOPE_TAG} trust="${fields.trust_tier}" origin="${fields.origin}">${body}</${ENVELOPE_TAG}>`;
+  return `<${ENVELOPE_TAG} trust="${fields.trust_tier}" origin="${safeOrigin(fields.origin)}">${body}</${ENVELOPE_TAG}>`;
 }

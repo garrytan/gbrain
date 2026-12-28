@@ -225,11 +225,21 @@ describe('mcpOperations filter — localOnly ops are excluded from the HTTP-expo
     // literal in the same commit.
     const LOCAL_ONLY_SNAPSHOT = [
       'chronicle_backfill',
+      // Suspended remote code reads (#5052): hidden from remote MCP catalogs
+      // while remaining available to trusted local CLI callers.
+      'code_blast',
+      'code_callees',
+      'code_callers',
+      'code_def',
+      'code_flow',
+      'code_refs',
       'code_traversal_cache_clear',
       // v0.46.31.0 chat-connectors wave: both drive local connector CLIs +
       // filesystem state; remote callers get them via the CLI only.
       'connector_sync',
       'connectors_status',
+      // Local-only scoped-correction shadow & active-rule diagnostics (reads local heartbeat.jsonl).
+      'correct_explain',
       // v0.46.x identity wave: link/unlink rewrite identity rows brain-wide.
       'entity_identity_link',
       'entity_identity_unlink',
@@ -241,6 +251,8 @@ describe('mcpOperations filter — localOnly ops are excluded from the HTTP-expo
       'file_verify',
       'get_recent_transcripts',
       'get_skill_retention',
+      // GST-3825 H1: recomputes household readers on the brain host only (gbrain household replace).
+      'household_replace',
       'import_skill_proposal',
       'migrate_embeddings',
       'prune_skill_revisions',

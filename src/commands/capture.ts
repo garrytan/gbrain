@@ -31,10 +31,14 @@
  */
 
 import { readFileSync, statSync } from 'node:fs';
+import { prepareLocalCaptureFile } from './capture-convert.ts';
+import { isDocumentConversionError, parseZipMaxRatioConfig, readOptionalEngineConfig } from '../core/converters/types.ts';
 import { readStdinPayload } from '../core/stdin-read.ts';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
-import { loadConfig, isThinClient } from '../core/config.ts';
+import { isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
+import { resolveCallerPath } from '../core/caller-path.ts';
 import { callRemoteTool, unpackToolResult, RemoteMcpError } from '../core/mcp-client.ts';
 import { computeContentHash } from '../core/ingestion/types.ts';
 import { operations, opError } from '../core/operations.ts';
@@ -57,6 +61,7 @@ import { parseMutationPrecondition } from '../core/persistence/preconditions.ts'
 import { isWriteReceipt, type WriteReceipt } from '../core/persistence/types.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
+import { captureOpNotice, withCommandNotices } from '../cli/op-notices.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { PAGE_MAX_BYTES } from '../core/page-size-policy.ts';
@@ -293,13 +298,14 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     console.log(HELP);
     return;
   }
+  if (parsed.filePath) parsed.filePath = resolveCallerPath(parsed.filePath, process.env, process.cwd());
 
   // v0.39.3.0 CV7: thin-client installs cannot scope --source via put_page
   // params. The server's auth/transport layer (OAuth client registration's
   // source_id / federated_read) determines source scope. Reject early with
   // a clear error pointing at the right fix; matches CV6 trust posture
   // (server owns the source scope, client cannot override per-call).
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   if (parsed.source && isThinClient(cfg)) {
     console.error(`gbrain capture: --source is not supported on thin-client installs.`);
     console.error(`Server-side OAuth client registration determines source scope.`);
@@ -325,29 +331,76 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     inputLabel = 'stdin';
   } else if (parsed.filePath) {
     inputLabel = parsed.filePath;
-    // Wave B: a trusted local file over the page ceiling streams (src/cli/commands/append.ts streamLocalCapture).
-    if (!isThinClient(cfg) && (statSync(parsed.filePath, { throwIfNoEntry: false })?.size ?? 0) > PAGE_MAX_BYTES) {
-      try {
-        const streamed = await (await import('../cli/commands/append.ts')).streamLocalCapture(parsed.filePath, parsed, async () => engine ??= await options.getEngine!());
-        if (streamed) {
-          const { captured_at, ...receipt } = streamed;
-          return printReceipt({ ...receipt, written: false, source_kind: 'capture-cli', captured_at }, parsed.quiet ?? false, parsed.json ?? false);
+    // GST-5463 (sb2-06): sniff magic bytes + extension from a single open handle
+    // BEFORE the >24 MiB streaming branch so convertible documents up to 32 MiB
+    // convert cleanly to bounded Markdown across PGLite, Postgres, managed git,
+    // and thin-client installs.
+    let convertedMarkdown: string | null = null;
+    try {
+      const prepared = await prepareLocalCaptureFile(parsed.filePath, async () => {
+        if (isThinClient(cfg)) return undefined;
+        let localEngine = engine;
+        if (!localEngine && options.getEngine) {
+          try {
+            localEngine = await options.getEngine();
+            engine = localEngine;
+          // silent-read-ok: if local engine is unavailable, fall back to default zip ratio and let capture report connection state
+          } catch {
+            return undefined;
+          }
         }
-      } catch (error) {
+        const ratio = localEngine
+          ? parseZipMaxRatioConfig(await readOptionalEngineConfig(localEngine, 'ingestion.zip_max_ratio'))
+          : undefined;
+        return ratio !== undefined ? { maxCompressionRatio: ratio } : undefined;
+      });
+      if (prepared.converted) {
+        convertedMarkdown = prepared.markdown;
+        if (prepared.truncated) {
+          console.error(
+            `gbrain capture: WARNING converted document "${parsed.filePath}" was truncated (${prepared.truncatedReason ?? 'budget cap reached'}); inspect frontmatter truncated_reason.`,
+          );
+        }
+      }
+    } catch (error) {
+      if (isDocumentConversionError(error)) {
         if (await reportPersistenceCliError(error, parsed.json ?? false)) return;
-        console.error(`gbrain capture: ${error instanceof Error ? error.message : String(error)}`);
+        console.error(`gbrain capture: ${error.message}`);
         const { setCliExitVerdict } = await import('../core/cli-force-exit.ts');
         return setCliExitVerdict(1);
       }
-    }
-    try {
-      // No encoding => returns Buffer; binary guard sees raw bytes.
-      rawBuffer = readFileSync(parsed.filePath);
-    } catch (e) {
       console.error(
-        `gbrain capture: failed to read ${parsed.filePath}: ${e instanceof Error ? e.message : String(e)}`,
+        `gbrain capture: failed to read ${parsed.filePath}: ${error instanceof Error ? error.message : String(error)}`,
       );
       process.exit(1);
+    }
+    if (convertedMarkdown !== null) {
+      rawBuffer = Buffer.from(convertedMarkdown, 'utf8');
+    } else {
+      // Wave B: a trusted local file over the page ceiling streams (src/cli/commands/append.ts streamLocalCapture).
+      if (!isThinClient(cfg) && (statSync(parsed.filePath, { throwIfNoEntry: false })?.size ?? 0) > PAGE_MAX_BYTES) {
+        try {
+          const streamed = await (await import('../cli/commands/append.ts')).streamLocalCapture(parsed.filePath, parsed, async () => engine ??= await options.getEngine!());
+          if (streamed) {
+            const { captured_at, ...receipt } = streamed;
+            return printReceipt({ ...receipt, written: false, source_kind: 'capture-cli', captured_at }, parsed.quiet ?? false, parsed.json ?? false);
+          }
+        } catch (error) {
+          if (await reportPersistenceCliError(error, parsed.json ?? false)) return;
+          console.error(`gbrain capture: ${error instanceof Error ? error.message : String(error)}`);
+          const { setCliExitVerdict } = await import('../core/cli-force-exit.ts');
+          return setCliExitVerdict(1);
+        }
+      }
+      try {
+        // No encoding => returns Buffer; binary guard sees raw bytes.
+        rawBuffer = readFileSync(parsed.filePath);
+      } catch (e) {
+        console.error(
+          `gbrain capture: failed to read ${parsed.filePath}: ${e instanceof Error ? e.message : String(e)}`,
+        );
+        process.exit(1);
+      }
     }
   } else if (parsed.content) {
     // Positional content: already a JS string, but route through a Buffer
@@ -417,6 +470,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     requestId = precondition.request_id ?? randomUUID();
     const params = captureParams(parsed, rawBody, { ...precondition, request_id: requestId }, isThinClient(cfg));
     let result: Record<string, unknown>;
+    let meta: Record<string, unknown> | undefined;
     // Wave B: a file larger than one request goes through an upload session (src/cli/commands/append.ts).
     const upload = parsed.filePath ? await import('../cli/commands/append.ts') : null;
     if (upload?.captureNeedsUpload(params, isThinClient(cfg))) {
@@ -427,9 +481,9 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     } else {
       const cli = getCliOptions();
       const delegated = await maybeDelegateLocalOperation('capture', params, cfg, {
-        brain: cli.brain, source: parsed.source ?? null, timeoutMs: cli.timeoutMs ?? undefined,
+        brain: cli.brain, source: parsed.source ?? null, timeoutMs: cli.timeoutMs ?? undefined, newRequestId: precondition.request_id === undefined,
       });
-      if (delegated.handled) result = delegated.result as Record<string, unknown>;
+      if (delegated.handled) { result = delegated.result as Record<string, unknown>; meta = delegated.meta; }
       else {
         if (!engine && options.getEngine) engine = await options.getEngine();
         if (!engine) throw opError('owner_unavailable', 'Capture requires a connected engine or a local persistence owner.',
@@ -441,9 +495,14 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
         if (!captureOp) throw opError('unavailable', 'The capture operation is missing; upgrade this installation.',
           'This gbrain build has no capture operation. Check for an update and, with the user\'s go-ahead, run gbrain upgrade, then capture again.',
           { fix: { argv: ['gbrain', 'check-update', '--json'], consent: [], actor: 'agent', why: 'Reports whether a newer gbrain is available, read-only.', requires_exclusive: false } });
+        const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
+        const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
+        const localSourceFromCheckout = resolved.tier === 'local_path';
         const ctx: OperationContext = {
           engine, config: cfg ?? { engine: 'pglite' }, sourceId: resolvedSourceId,
-          remote: false, dryRun: false, writeWaitMs: currentCliWriteWait().waitMs,
+          remote: false, dryRun: false, writeWaitMs: currentCliWriteWait().waitMs, emitNotice: captureOpNotice,
+          ...(!enforced && localSourceImplicit ? { localSourceImplicit: true } : {}),
+          ...(!enforced && localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
           logger: {
             info: (message: string) => process.stderr.write(`[capture] ${message}\n`),
             warn: (message: string) => process.stderr.write(`[capture] WARN: ${message}\n`),
@@ -463,7 +522,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     }
     const persistence = result.persistence as { file_written?: boolean } | undefined;
     const writeThrough = result.write_through as { written?: boolean; path?: string } | undefined;
-    printReceipt({
+    const { result: printed, stderr } = withCommandNotices('capture', {
       slug: result.slug as string,
       status: result.status as string | undefined,
       chunks: result.chunks as number | undefined,
@@ -474,7 +533,9 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
       captured_at: receipt?.created_at ?? capturedAt,
       ...(receipt ? { write_request: receipt } : {}),
       ...(typeof result.revision === 'string' ? { revision: result.revision } : {}),
-    }, parsed.quiet ?? false, parsed.json ?? false);
+    } satisfies CaptureResult, parsed.json ?? false, meta);
+    printReceipt(printed as CaptureResult, parsed.quiet ?? false, parsed.json ?? false);
+    if (stderr) process.stderr.write(stderr);
   } catch (error) {
     if (await reportPersistenceCliError(error, parsed.json ?? false)) return;
     const hint = maybeRewriteSourceFkError(error, parsed.source ?? resolvedSourceId);

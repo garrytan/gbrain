@@ -1,11 +1,12 @@
-import { assertAllowedScopes, hasScope, parseScopeString } from '../scope.ts';
+import { assertAllowedScopes, hasAnyWorkScope, hasScope, parseScopeString, workIsolatedScopes } from '../scope.ts';
 import { coerceLegacyPermissions, normalizeTokenScopes, parseLegacyOperationGrant, parseLegacyTokenScope, parseTakesHoldersAllowList } from '../legacy-token-scope.ts';
 import { NO_SOURCES, isValidSourceId } from '../source-id.ts';
+import { isMcpSurface } from '../mcp-surface-names.ts';
 import { pgArray } from './encoding.ts';
 
 export const GRANT_PROFILES = ['memory-reader', 'memory-writer', 'coding-agent', 'operator', 'delegating-agent', 'full'] as const;
 export type GrantProfileId = typeof GRANT_PROFILES[number];
-export type GrantSurface = 'verbs' | 'starter' | 'full';
+export type GrantSurface = 'verbs' | 'core' | 'starter' | 'full';
 /**
  * GBRA-156: whether a remote caller reads `visibility: private` pages in the
  * sources its grant names explicitly (`granted_sources`) or in none (`none`,
@@ -66,9 +67,18 @@ export interface GrantValidationContext {
   operationNames: ReadonlySet<string>;
   delegateToolNames: ReadonlySet<string>;
   servingBrainId?: string;
+  /** Historical operation names already stored on an existing grant snapshot (e.g. retired to localOnly). */
+  retainedOperationNames?: ReadonlySet<string>;
+}
+
+type InactiveGrantSource = { id: string; status: 'missing' | 'archived' };
+export interface InactiveGrantSources {
+  write: InactiveGrantSource[];
+  read: InactiveGrantSource[];
 }
 
 export class GrantError extends Error {
+  inactiveSources?: InactiveGrantSources;
   constructor(public readonly code: 'invalid_grant' | 'grant_conflict' | 'client_not_found' | 'grant_schema_required', message: string, public readonly reasons: string[] = []) {
     super(message);
     this.name = 'GrantError';
@@ -77,11 +87,42 @@ export class GrantError extends Error {
 
 export function intersectGrantedScopes(issued: readonly string[], current: readonly string[]): string[] {
   // Intersect capabilities, not spelling: issued admin ∩ current write = write/read.
+  // Either side holding a work scope carries only its work scopes, so a stored mixed set never regains the rest.
+  issued = workIsolatedScopes(issued);
   const effective = issued.filter(scope => hasScope(current, scope));
-  for (const scope of current) {
+  for (const scope of workIsolatedScopes(current)) {
     if (hasScope(issued, scope) && !hasScope(effective, scope)) effective.push(scope);
   }
   return effective;
+}
+
+/**
+ * The grant as stored. A work_* scope drops every other scope and everything that only a memory grant uses: sources,
+ * private reads, path limits and delegation. An older server then finds nothing to grant, or to describe.
+ * The path and delegation limits come back when the client moves to memory (MemoryLimits).
+ */
+export function storedClientGrant(grant: ClientGrant): ClientGrant {
+  if (!hasAnyWorkScope(grant.scopes)) return grant;
+  return { ...grant, scopes: workIsolatedScopes(grant.scopes), sourceId: null, federatedRead: [], sourcesNone: true, readShared: false,
+    privatePages: 'none', privateFacts: 'none', boundSlugPrefixes: null, boundTools: null, boundSourceId: null, boundBrainId: null,
+    delegatedSlugPrefixes: null, delegatedNamespace: 'job' };
+}
+
+export const MEMORY_LIMITS = ['boundSlugPrefixes', 'boundTools', 'boundSourceId', 'boundBrainId', 'delegatedSlugPrefixes', 'delegatedNamespace'] as const;
+/** The limits a work grant is stored without. The audit record keeps them for the client's way back to memory. */
+export type MemoryLimits = Pick<ClientGrant, typeof MEMORY_LIMITS[number]>;
+
+export function memoryLimitsOf(grant: MemoryLimits): MemoryLimits {
+  return Object.fromEntries(MEMORY_LIMITS.map(key => [key, grant[key] ?? null])) as unknown as MemoryLimits;
+}
+
+/** A recorded set of limits, or null unless every one of them is there and readable. */
+export function parseMemoryLimits(value: unknown): MemoryLimits | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const limits = value as Record<string, unknown>;
+  const lists = [limits.boundSlugPrefixes, limits.boundTools, limits.delegatedSlugPrefixes].every(v => v === null || stringArray(v) !== null);
+  const names = [limits.boundSourceId, limits.boundBrainId].every(v => v === null || typeof v === 'string');
+  return lists && names && (limits.delegatedNamespace === 'job' || limits.delegatedNamespace === 'prefixes') ? memoryLimitsOf(limits as unknown as MemoryLimits) : null;
 }
 
 export function stringArray(value: unknown): string[] | null {
@@ -162,6 +203,8 @@ export function validateClientGrant(grant: ClientGrant, ctx: GrantValidationCont
   assertAllowedScopes(grant.scopes);
   const reasons: string[] = [];
   if (grant.revoked) reasons.push('client_revoked');
+  if (grant.sourcesNone !== undefined && typeof grant.sourcesNone !== 'boolean') reasons.push('sources_none_invalid');
+  if (grant.readShared !== undefined && typeof grant.readShared !== 'boolean') reasons.push('read_shared_invalid');
   if (grant.sourcesNone === true) {
     if (grant.sourceId !== null || grant.federatedRead.length > 0) reasons.push('sources_none_inconsistent');
     if (grant.readShared === true) reasons.push('read_shared_needs_source');
@@ -171,11 +214,11 @@ export function validateClientGrant(grant: ClientGrant, ctx: GrantValidationCont
   }
   if (grant.takesHolders != null && grant.takesHolders.some(h => typeof h !== 'string' || !h || /[\s,{}"]/.test(h))) reasons.push('takes_holders_invalid');
   if (grant.boundSlugPrefixes !== null && !validGrantPrefixes(grant.boundSlugPrefixes)) reasons.push('direct_prefixes_invalid');
-  if (grant.allowedOperations?.some(name => !ctx.operationNames.has(name))) reasons.push('operations_unavailable');
+  if (grant.allowedOperations?.some(name => !ctx.operationNames.has(name) && !ctx.retainedOperationNames?.has(name))) reasons.push('operations_unavailable');
   if (grant.profile !== null && grant.allowedOperations === null) reasons.push('operations_snapshot_missing');
   if (grant.budgetUsdPerDay !== null && (!/^\d+(?:\.\d{1,2})?$/.test(grant.budgetUsdPerDay) || Number(grant.budgetUsdPerDay) > 99999999.99)) reasons.push('budget_invalid');
   if (grant.tokenTtlSeconds !== null && (!Number.isSafeInteger(grant.tokenTtlSeconds) || grant.tokenTtlSeconds < TOKEN_TTL_MIN_SECONDS || grant.tokenTtlSeconds > TOKEN_TTL_MAX_SECONDS)) reasons.push('token_ttl_invalid');
-  if (grant.surface !== null && !['verbs', 'starter', 'full'].includes(grant.surface)) reasons.push('surface_invalid');
+  if (grant.surface !== null && !isMcpSurface(grant.surface)) reasons.push('surface_invalid');
   if (grant.profile !== null && !(GRANT_PROFILES as readonly string[]).includes(grant.profile)) reasons.push('profile_invalid');
   if (grant.privatePages !== undefined && !PRIVATE_PAGES_GRANTS.includes(grant.privatePages)) reasons.push('private_pages_invalid');
   if (grant.privateFacts !== undefined && !PRIVATE_PAGES_GRANTS.includes(grant.privateFacts)) reasons.push('private_facts_invalid');
@@ -388,7 +431,7 @@ export function privatePagesAuth(g: Pick<PrincipalGrant, 'sources' | 'privatePag
  * active is the caller's database check. Tokens and OAuth clients may both
  * hold the explicit deny-all `none`.
  */
-export function validatePrincipalGrant(g: PrincipalGrant, ctx: { operationNames: ReadonlySet<string> }): void {
+export function validatePrincipalGrant(g: PrincipalGrant, ctx: { operationNames: ReadonlySet<string>; retainedOperationNames?: ReadonlySet<string> }): void {
   const reasons: string[] = [];
   const client = g.principal.kind === 'oauth_client';
   if (g.sources.kind === 'scalar' || g.sources.kind === 'federated') {
@@ -396,7 +439,7 @@ export function validatePrincipalGrant(g: PrincipalGrant, ctx: { operationNames:
     if (ids.some(id => !isValidSourceId(id))) reasons.push('source_invalid');
     if (g.sources.kind === 'federated' && (g.sources.readSources.length === 0 || (!client && g.sources.readSources[0] !== g.sources.writeSource))) reasons.push('read_sources_invalid');
   }
-  if (g.allowedOperations?.some(name => !ctx.operationNames.has(name))) reasons.push('operations_unavailable');
+  if (g.allowedOperations?.some(name => !ctx.operationNames.has(name) && !ctx.retainedOperationNames?.has(name))) reasons.push('operations_unavailable');
   if (!reasons.length) return;
   throw new GrantError('invalid_grant', `Invalid ${client ? 'client' : 'token'} grant: ${reasons.join(', ')}.`, reasons);
 }

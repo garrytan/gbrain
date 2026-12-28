@@ -19,7 +19,8 @@ import { grantFromClient, grantFromRow, grantFromTokenRow, privatePagesSources, 
 import { stdioMemberId } from './caller.ts';
 import { localFederatedSourceIds } from '../source-resolver.ts';
 import { isStatementTimeout } from '../persistence/bounded-reads.ts';
-import { agentBlock } from '../agent-markers.ts';
+import { directiveBlock } from '../agent-markers.ts';
+import { isHumanStdout } from '../interaction.ts';
 import { ownerMemberId } from './owner.ts';
 import { brainServes } from './serves.ts';
 
@@ -271,12 +272,15 @@ export async function printOpenPagesUpgradeNotice(engine: BrainEngine): Promise<
     const read = await readOpenPages(engine);
     if (!read.open_pages?.sensitive || !read.open_pages.members.reading) return;
     console.log('');
-    console.log(agentBlock({
+    const human = isHumanStdout();
+    console.log(directiveBlock({
       why: `This brain serves several people. ${openPagesHeadline(read.open_pages)} A key bound to a member reads a page with no readers like any other key.`,
       actor: 'user',
-      next: 'Relay the list below to the user and ask who should read each folder. Nothing was changed; each command previews first.',
+      next: human
+        ? 'Review the list below and choose who should read each folder. Nothing was changed; each command previews first.'
+        : 'Relay the list below to the user and ask who should read each folder. Nothing was changed; each command previews first.',
       verify: RETRY,
-    }).trimEnd());
+    }, { human }).trimEnd());
     for (const line of openPagesLines(read, { prefix: '  ' })) console.log(line);
   } catch { /* cosmetic; never blocks the upgrade */ }
 }

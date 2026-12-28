@@ -177,7 +177,8 @@ for (const kind of backends) {
     });
 
     test('recent salience: score, scope precedence, prefix escaping, briefings, holder allow-list, clamps, ties by source and slug', async () => {
-      await raw(`UPDATE pages SET updated_at = '2000-01-01T00:00:00Z', salience_touched_at = NULL`);
+      // Fixed 10,000-day relative age in SI seconds avoids DST shifts and wall-clock drift across dates.
+      await raw(`UPDATE pages SET updated_at = NOW() - INTERVAL '864000000 seconds', salience_touched_at = NULL`);
       const all = { days: 100000 };
       const reads = {
         all: rank(await engine.getRecentSalience(all)),
@@ -190,22 +191,22 @@ for (const kind of backends) {
         recencyOn: (await engine.getRecentSalience({ ...all, recency_bias: 'on' })).map((r) => `${r.source_id}:${r.slug}`),
       };
       expect(reads.all).toEqual([
-        'default:people/d w=0.9 takes=0 avg=0 score=4.500102',
-        'default:people/b w=0.5 takes=0 avg=0 score=2.500102',
-        'default:people/a w=0.12345679 takes=2 avg=0.3999999947845936 score=1.715998',
-        'src-b:people/a w=0.25 takes=0 avg=0 score=1.250102',
-        'default:people/c w=0 takes=0 avg=0 score=0.000102',
+        'default:people/d w=0.9 takes=0 avg=0 score=4.500100',
+        'default:people/b w=0.5 takes=0 avg=0 score=2.500100',
+        'default:people/a w=0.12345679 takes=2 avg=0.3999999947845936 score=1.715996',
+        'src-b:people/a w=0.25 takes=0 avg=0 score=1.250100',
+        'default:people/c w=0 takes=0 avg=0 score=0.000100',
       ]);
       expect(reads.prefix).toEqual(reads.all);
       expect(reads.likeMetaIsLiteral).toEqual([]);
-      expect(reads.briefingsOptIn).toEqual(['default:briefings/x w=0 takes=0 avg=0 score=0.000102']);
+      expect(reads.briefingsOptIn).toEqual(['default:briefings/x w=0 takes=0 avg=0 score=0.000100']);
       // The allow-list zeroes the weight term and counts only allowed holders; ties sort by source, then slug.
       expect(reads.holders).toEqual([
-        'default:people/a w=0 takes=1 avg=0.699999988079071 score=0.693249',
-        'default:people/b w=0 takes=0 avg=0 score=0.000102', 'default:people/c w=0 takes=0 avg=0 score=0.000102',
-        'default:people/d w=0 takes=0 avg=0 score=0.000102', 'src-b:people/a w=0 takes=0 avg=0 score=0.000102',
+        'default:people/a w=0 takes=1 avg=0.699999988079071 score=0.693247',
+        'default:people/b w=0 takes=0 avg=0 score=0.000100', 'default:people/c w=0 takes=0 avg=0 score=0.000100',
+        'default:people/d w=0 takes=0 avg=0 score=0.000100', 'src-b:people/a w=0 takes=0 avg=0 score=0.000100',
       ]);
-      expect(reads.scalarScope).toEqual(['src-b:people/a w=0.25 takes=0 avg=0 score=1.250102']);
+      expect(reads.scalarScope).toEqual(['src-b:people/a w=0.25 takes=0 avg=0 score=1.250100']);
       expect(reads.arrayWins).toEqual(reads.scalarScope);
       const clamps = {
         limitZeroIsDefault: (await engine.getRecentSalience({ ...all, limit: 0 })).length,

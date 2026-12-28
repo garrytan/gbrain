@@ -7,7 +7,9 @@
  */
 import type { GBrainConfig } from '../config.ts';
 import type { ConfigReader } from '../config-snapshot.ts';
-import { providerKeyReady, resolveModelDetailed, type EffectiveModelSource } from '../model-config.ts';
+import { pinHolds, resolveModelDetailed, type EffectiveModelSource } from '../model-config.ts';
+import { splitProviderModelId } from '../model-id.ts';
+import { getRecipe } from './recipes/index.ts';
 import { mergedProviderEnv } from './provider-env.ts';
 
 const unservableWarned = new Set<string>();
@@ -23,7 +25,8 @@ export async function readLegacyModelPin(
   const raw = await reader.getConfig(key);
   if (!raw?.trim()) return null;
   const resolved = await resolveModelDetailed(reader, { configKey: key, fallback: raw });
-  if (providerKeyReady(resolved.model, mergedProviderEnv(fileCfg, env))) return resolved.model;
+  if (resolved.model.match(/[:/]/)?.[0] === '/' && !getRecipe(splitProviderModelId(resolved.model).provider ?? '')) return resolved.model;
+  if (pinHolds(resolved.model, mergedProviderEnv(fileCfg, env))) return resolved.model;
   if (!unservableWarned.has(`${key}=${resolved.model}`)) {
     unservableWarned.add(`${key}=${resolved.model}`);
     process.stderr.write(`[models] DB-plane ${key} has no usable provider key or provider prefix; falling back to the key-aware default. Set the provider's key, or gbrain config unset ${key}.\n`);

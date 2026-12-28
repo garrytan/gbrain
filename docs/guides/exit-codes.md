@@ -23,6 +23,8 @@ the exit code first, then reads the JSON document (`--json`) for the details:
 | 16 | `host_upgrade_required`: the host is too old to read by date; nothing printed | error envelope | relay `gbrain upgrade` on the brain host ([details](page-history.md#host_upgrade_required)) |
 | 17 | `doctor_alert_act`: `gbrain doctor --alert` found a page-class check that needs someone now (database, writes, migrations, builds, sync or maintenance stalls, corrupt rows, schema exposure, paid-loop breaker) | the doctor report; `alert.level: "act"`, `alert.items` with each check's `fix` | follow each item's `fix.next` ([doctor alert](troubleshooting.md#doctor-alert-act)) |
 | 18 | `doctor_alert_unknown`: `gbrain doctor --alert` found nothing to act on, but at least one page-class check did not run fresh (budget, error, last known result, tier) | the doctor report; `alert.level: "unknown"`, `alert.unknown` naming each check, its budget and a `fix`, and `alert.consecutive_unknown` | run each `fix`; an agent cron pages only from the second unknown run in a row ([doctor alert](troubleshooting.md#doctor-alert-unknown)) |
+| 19 | the command worked, and something about a purge stays unproven that running it again does not change. `gbrain forget <id> --purge` or its `--status`: the fact is deleted, its text elsewhere is not proven gone. `gbrain delete <slug> --purge`: the page is deleted; its text elsewhere is not proven gone, or its file, the last commit, staged changes or an attached file still have it, or Git could not be read, or the page was kept (`purge_held`). `gbrain backup restore` or `gbrain beliefs replay-purges --apply`: the restore worked, but a purge made after the backup could not be confirmed in it, or the record of purges is incomplete | the result; `incomplete_reason: "text_removal_not_supported"`, `"search_cut_short"`, `"last_commit_not_updated"`, `"page_file_present"`, `"page_folder_not_checked"` or `"attached_file_present"`, or `purge_replay.state` `partial`, `unverified` or `incomplete` | do not retry; relay the message and what it says a person can do ([two answers](memory-boundaries.md#purge-text-elsewhere)) |
+| 27 | `gbrain git commit-push` or its `--pull`: a pushed commit is on the remote, but the checkout did not move, because the incoming commits hold a file where this machine has its own that Git does not track (usually one `.gitignore` covers); that file is kept | the result with `outcome: "pushed_checkout_lagging"` (or `status: "lagging"`) and `blocked_files.local_only` | show the user the named files; once they agree, move or rename them and run `gbrain git commit-push --pull` ([details](shared-checkout-git.md#checkout_blocked)) |
 | 69 | `gbrain serve` exited on its own after its persistence consumer reported `restart_required` for `GBRAIN_SERVE_RESTART_REQUIRED_EXIT_SECONDS` (`serve_unhealthy_exit`; opt-in) | `[gbrain serve] error code=serve_unhealthy_exit` line on stderr | nothing: the supervisor (the installed service restarts on failure) starts a fresh serve; if it repeats, follow [the unhealthy exit](../ENGINES.md#serve-unhealthy-exit) |
 | 75 | another runner holds the migration lock, or an engine graduation owns the brain (`graduation_in_progress`) | error envelope | wait for the other runner, then retry |
 | 124 | the command's own deadline elapsed | error envelope | inspect what is still running (the message names the status command) |
@@ -33,6 +35,22 @@ coarse so shell scripts can branch on it.
 
 Under contract v1, `gbrain mcp expose` and `gbrain google` exit 2 when they
 need the user's confirmation (documented legacy; changing it is a v2 item).
+
+## The one-line installer
+
+`scripts/install.sh` is a shell script, not a gbrain command, so its own failures use codes outside the table above. With `--json` each prints one document with `code`, `message`, `fix`, `child_exit` (the gbrain child's exit, or null) and `child` (for 25 and 26, the init or setup child's own JSON, which names its specific fix; else null).
+
+| Exit | `code` | What the agent does |
+|---|---|---|
+| 20 | `unsupported_platform` | install with Bun instead (`bun install -g github:garrytan/gbrain#stable`) |
+| 21 | `download_failed` | check the network, run it again |
+| 22 | `provenance_unavailable`: the attestation API could not be read (rate limit, network) | set `GH_TOKEN` or wait an hour, run it again |
+| 23 | `provenance_failed` or `version_mismatch`: the download is not the attested release | do not retry; tell the user and report it |
+| 24 | `prefix_not_writable` | pass `--prefix` with a directory the user owns |
+| 25 | `init_failed` | relay the message; `fix` is the init command to run |
+| 26 | `setup_failed` | relay the message; `fix` is the setup command that failed, for the same harness |
+
+A gbrain child's code from the table above (2, 3, 10, 13, 14, 75) passes through unchanged, with the child's JSON as `child`: act on it as that row says.
 
 The per-command exit changes that came with contract v1 (v0.60.46.0) are in
 the [CHANGELOG](../../CHANGELOG.md#exit-code-changes-by-command).

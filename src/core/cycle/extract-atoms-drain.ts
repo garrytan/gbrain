@@ -123,6 +123,8 @@ export interface ExtractAtomsDrainDeps {
     inputTruncated?: number;
     /** #6817: with `providerFailure`, what the outage was; unset reads as `transient`. */
     providerFailureClass?: DrainProviderFailureClass;
+    /** #9820: items queued for (or still in) an Anthropic batch; their answers arrive on a later run, so this is not a stall. */
+    batchPending?: number;
   }>;
   /**
    * Count remaining eligible-but-unextracted pages, or null on query error.
@@ -160,7 +162,7 @@ export interface ExtractAtomsDrainOpts {
  */
 export type DrainStop =
   | 'drained' | 'window' | 'deadline' | 'lock_lost' | 'aborted'
-  | 'no_progress' | 'max_batches' | 'provider_failure' | 'budget';
+  | 'no_progress' | 'max_batches' | 'provider_failure' | 'budget' | 'batch_pending';
 
 /**
  * #6817: why every item of a provider_failure batch failed. `auth`, `billing`,
@@ -240,14 +242,15 @@ export interface ExtractAtomsDrainResult {
  * #3813: the Minion handler's provider_failure throw IS the job's error_text
  * once it dead-letters, so it carries the representative `last_error` (already
  * secret-redacted + bounded above) — a missing provider key is a one-line
- * diagnosis instead of an opaque batches/remaining.
+ * diagnosis instead of an opaque batches/remaining. #10474: an item can fail before or after its provider call (a
+ * page-state write, an input that changed), so the text names item failures and leaves where to last_error.
  */
 export function formatDrainProviderFailure(
   result: Pick<ExtractAtomsDrainResult, 'batches' | 'remaining' | 'last_error'>,
   opts: { final?: boolean } = {},
 ): string {
   return (
-    `extract-atoms-drain: all provider calls failed this batch ` +
+    `extract-atoms-drain: every item attempted this batch failed ` +
     `(batches=${result.batches}, remaining=${result.remaining ?? '?'})` +
     `${result.last_error ? `; last error: ${result.last_error}` : ''}${opts.final ? '' : ' — retrying'}`
   );
@@ -427,6 +430,8 @@ export async function runExtractAtomsDrain(
           if (r.extracted === 0) {
             // #7826: the window closed before this batch started its first item; that is a window stop, not a stall.
             if (soft.signal.aborted) { stopped = 'window'; break; }
+            // #9820: what is left waits on a batch; the next run applies its answers.
+            if ((r.batchPending ?? 0) > 0) { stopped = 'batch_pending'; break; }
             const after = await count();
             if (hard.signal.aborted) break;
             if (after !== null) lastCount = after;
@@ -589,6 +594,7 @@ export async function runExtractAtomsDrainForSource(
           budgetSkipped: Number(d.pages_skipped_budget ?? 0) + Number(d.transcripts_skipped_budget ?? 0),
           budget: { spentUsd: Number(d.estimated_spend_usd ?? 0), capUsd: Number(d.budget_usd ?? 0) },
           inputTruncated: Number(d.input_truncated ?? 0),
+          batchPending: Number(d.model_batch_pending ?? 0),
         };
       },
       countRemaining: (signal) => countExtractAtomsBacklog(engine, extractionSourceId, { signal }),

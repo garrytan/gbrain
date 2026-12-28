@@ -20,18 +20,21 @@
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope, SearchResult } from '../types.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
-import { admitted, collectFactCandidates, FACTS_ARM_COSINE_MIN, laterRetractions, queryTerms, scoreFactCandidates, type FactCandidate as PoolCandidate, type FactPoolScope } from './fact-relevance.ts';
+import { admitted, collectFactCandidates, FACTS_ARM_COSINE_MIN, factRecency, laterRetractions, queryTerms, scoreFactCandidates, type FactCandidate as PoolCandidate, type FactPoolScope } from './fact-relevance.ts';
 import { readSlotHistory, slotWindows } from './slot-history.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
+import { truncateUtf8 } from '../text-safe.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { enforceTokenBudget, resultTokens } from './token-budget.ts';
 import { configFlagOn, factDateHeader, factObservationDates } from './evidence-date.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { conversationSignal } from './evidence-delivery.ts';
 import { factsFromQuotedPages } from './transcript-quote.ts';
-import { findTimeMentions } from '../temporal-grammar.ts';
+import { addDays, findTimeMentions, type DayRange } from '../temporal-grammar.ts';
 import { withDecideContested, type ContestedLookup } from '../facts/contested-claims.ts';
 import type { Contested } from '../eligibility/labels.ts';
+import { filterExcludedRows, matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
 
 export { queryTerms } from './fact-relevance.ts';
 
@@ -72,15 +75,134 @@ export function hasTemporalCue(query: string): boolean {
   return TEMPORAL_CUE.test(query);
 }
 
-const HISTORY_CUE = /\b(before|earlier|earliest|previous(ly)?|prior|former(ly)?|used to|originally|first|history|historically|ever|over time|in order|chronolog\w*|sequence|ago|back then|at the time|no longer|any ?more|in the past)\b/i;
+const HISTORY_CUE = /\b(before|earlier|earliest|previous(ly)?|prior|former(ly)?|used to|originally|first|history|historically|timeline|ever|over time|over the years|chronolog\w*|sequence|ago|back then|at the time|no longer|any ?more|in the past|stints?|changed|changes|changing|evolv\w*|progression|trajectory)\b/i;
+const CHRONO_START_NONVERB = String.raw`(?:oldest|earliest|first|initial|beginning)`;
+const CHRONO_START_ANCHOR = String.raw`(?:oldest|earliest|first|initial|start|beginning)`;
+const CHRONO_END_ANCHOR = String.raw`(?:newest|latest|most\s+recent(?:ly)?|current(?:\s+one)?|(?:the\s+)?present|today|now)`;
+const CHRONO_RANGE_CONNECTOR = String.raw`(?:to|through|until|till|up\s+to|and\s+ending\s+(?:with|at))`;
+const CHRONO_FIRST_START_VETO = String.raw`(?!(?:-|–|—|\s+(?:quarter|half|name|time|place|step|class|day|week|month|year|round|draft|version|edition|floor|line|page|item|part|row|column|entry|option|choice|hire|responder)\b))`;
+const CHRONO_ORDER_FIRST_BOUNDARY = String.raw`(?!(?:-|–|—))(?=\s*(?:[,.;:?!\)\]]|$|\b(?:to|through|until|till|and|or|then|for|in|of|at|from|with|by|please|list|show|give|name|tell|where|who|what|which)\b))`;
+const CHRONO_POSSESSIVE = String.raw`(?:(?:the|her|his|their|its|our|my)\s+)?`;
+const CHRONO_RANGE_ENDPOINT_SRC = String.raw`\b(?:(?:from|starting\s+(?:with|from|at))\s+${CHRONO_POSSESSIVE}${CHRONO_START_ANCHOR}(?:\s+[\p{L}\p{N}'’-]+){0,2}\s+${CHRONO_RANGE_CONNECTOR}\s+${CHRONO_POSSESSIVE}${CHRONO_END_ANCHOR}|${CHRONO_START_ANCHOR}(?:\s+${CHRONO_RANGE_CONNECTOR}\s+|-to-)(?:the\s+)?${CHRONO_END_ANCHOR}|(?:from\s+)?(?:the\s+)?(?:most\s+recent|latest|newest)\s+first${CHRONO_ORDER_FIRST_BOUNDARY}|from\s+(?:the\s+)?(?:most\s+recent|latest|newest|current(?:\s+one)?)\s+(?:back\s+)?to\s+(?:the\s+)?${CHRONO_START_ANCHOR}|(?:the\s+)?(?:most\s+recent|latest|newest|current(?:\s+one)?)\s+(?:back\s+to\s+(?:the\s+)?${CHRONO_START_ANCHOR}|to\s+(?:the\s+${CHRONO_START_ANCHOR}|${CHRONO_START_NONVERB})))\b`;
+const CHRONO_RANGE_ENDPOINT_RE = new RegExp(CHRONO_RANGE_ENDPOINT_SRC, 'iu');
+const CHRONO_RANGE_ENDPOINT_GLOBAL = new RegExp(CHRONO_RANGE_ENDPOINT_SRC, 'giu');
+const WALK_WH_PAST = String.raw`(?:where|who|which|what)(?!\s+to\b)[^?!.;]{0,80}\b(?:(?:has|have)\s+(?:[\p{L}\p{N}'’.-]+\s+){0,5}(?:ever\s+)?(?:had|been|used|worked|lived|held|led|run|ran|headed|managed|directed|overseen|oversaw|supplied|contracted|hired|resided|relocated|moved|served|joined|partnered|purchased|bought|sourced|changed|switched)|had|was|were|did|lived|worked|held|served|led|ran|headed|managed|directed|oversaw|supplied|contracted|hired|resided|relocated|moved|joined|used|owned|changed|switched|replaced|ever|over\s+time|histor\w*|timeline|past|former\w*|previous\w*|prior|earlier|originally|used\s+to)\b`;
+const CHRONO_ORDER_CUE = new RegExp(
+  String.raw`\b(?:(?:from|since)\s+the\s+(?:start|beginning|outset)|start\s+to\s+finish|beginning\s+to\s+end|over\s+the\s+course\s+of|succession|successive|track\s+record|in\s+(?:chronological|time|date|reverse(?:\s+chronological)?)\s+order|(?:starting\s+(?:with|from|at)|from)\s+(?:the\s+)?(?:oldest|earliest|first${CHRONO_FIRST_START_VETO})|(?:oldest|earliest|newest|latest|most\s+recent)\s+first${CHRONO_ORDER_FIRST_BOUNDARY}|(?:trace|walk(?:\s+me)?\s+through)\s+(?:the\s+)?(?:history|timeline|changes?|progression|succession|career|tenure|record|evolution|every|all|${WALK_WH_PAST}|(?:[\p{L}\p{N}'’.-]+\s+){0,3}[\p{L}\p{N}'’.-]+['’]s\s+(?:history|timeline|changes?|progression|succession|career|tenure|record|roles?|titles?|jobs?|positions?|employers?|companies|cities|locations?|headquarters|hq|vendors?|suppliers?|leads?|leaders?|managers?|salaries|compensation)))\b`,
+  'iu',
+);
+const PROCEDURAL_ORDER_CUE = /\b(?:step[\s-]+by[\s-]+step|one\s+by\s+one|in\s+order(?!\s+to\b))\b/i;
+const PROCEDURAL_HOWTO_VETO = /\bhow\s+to\b/i;
+const PROCEDURAL_HISTORY_ANCHOR = /\b(?:roles?|titles?|jobs?|positions?|employers?|companies|firms|organizations?|cities|towns|places|locations?|offices?|headquarters|hq|addresses?|vendors?|suppliers?|providers?|contractors?|leads?|leaders?|managers?|heads?|directors?|ceos?|ctos?|cfos?|coos?|vps?|owners?|teams?|stints?|tenures?|careers?|moves|changes|transitions|shifts|updates|events?|milestones?|versions?|history|timeline|progression|evolution|succession|lived|worked|held|served|led|managed|directed|used|hired|moved|relocated|switched|changed|replaced|owned|ran|joined|studied|has\s+had|have\s+had|had\s+been|used\s+to|over\s+time)\b|\bdid\b[^?!.;]{0,60}\b(?:live|work|hire|move|relocate|hold|serve|lead|manage|direct|run|join|study|use|own|switch|change|replace|employ|supply|contract|reside|head|oversee)\b/i;
+const hasChronoOrderCue = (query: string): boolean =>
+  CHRONO_ORDER_CUE.test(query)
+  || (PROCEDURAL_ORDER_CUE.test(query) && !PROCEDURAL_HOWTO_VETO.test(query) && PROCEDURAL_HISTORY_ANCHOR.test(query));
+const CURRENT_VALUE_CUE = /\b(now|nowadays|currently|current|latest|most recent(?:ly)?|newest|today|these days|at the moment|at present|presently|as of (?:today|now))\b/i;
+const PRESENT_ENDPOINT_CUE = /\b(?:(?:up\s+to|until|till|through|vs\.?|versus|compared\s+(?:to|with))\s+(?:today|now|the\s+present)|(?:(?:from|since)\s+[^?,.;]{1,40}?\s+(?:to|until|till|through)|between\s+[^?,.;]{1,40}?\s+and)\s+(?:today|now|the\s+present))\b/gi;
+const PAST_REFERENCE_CUE = /\b(?:(?:before|prior\s+to|earlier\s+than|until|till)\s+(?:[^?,.;]{0,32}?\b)?(?:current|currently|latest|most\s+recent(?:ly)?|today|now|present)\b|(?:latest|most\s+recent(?:ly)?|newest)\s+[^?,.;]{1,32}?\b(?:before|prior\s+to|until|till|in|as\s+of)\s+(?:(?:19|20)\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+(?:19|20)\d{2}|q[1-4]\s+(?:19|20)\d{2})\b)/gi;
+const MIN_WINDOW_DAY = '1900-01-01';
+const BEFORE_QUALIFIER_RE = /\b(?:before|prior\s+to|earlier\s+than|up\s+until|until|till|pre-)(?:\s+the)?\s*$/i;
+const AFTER_QUALIFIER_RE = /\b(?:after|following|post-)(?:\s+the)?\s*$/i;
+const SINCE_QUALIFIER_RE = /\bsince(?:\s+the)?\s*$/i;
+const PRESENT_TAIL_RE = /^\s+(?:to|until|till|through)\s+(?:today|now|the\s+present)\b/i;
+const NON_YEAR_PREFIX_RE = /(?:\b(?:port|rfc|iso|error|code|issue|pr|bug|id|no\.?)|[#\$€£¥])\s*$/i;
+const BARE_YEAR_PREFIX_RE = /\b(?:as\s+of|since|before|prior\s+to|earlier\s+than|after|following|until|till|up\s+(?:to|until)|from|between|through|throughout|in|during|by|around|circa|for|of|pre-|post-)(?:\s+the)?\s*$/i;
+const BARE_YEAR_PAIR_PREFIX_RE = /\b(?:19|20)\d{2}\s*(?:,|and|&|or|to|through|-|–|vs\.?|versus)\s*$/i;
+const BARE_YEAR_PAIR_SUFFIX_RE = /^\s*(?:to|through|-|–|and|vs\.?|versus)\s+(?:(?:19|20)\d{2}|today|now|the\s+present)\b/i;
+const NON_YEAR_SUFFIX_RE = /^\s*(?:%|kg|km|mi|\$|k\b|m\b|b\b|or\s+(?:more|less|fewer)\b|(?:customers|users|employees|people|dollars|euros|pounds|units|items|seats|orders|points)\b)/i;
 const today = () => new Date().toISOString().slice(0, 10);
 
+interface ParsedTemporalWindow extends DayRange {
+  /** True when the window strictly refers to the past (ended before asOf, or a past-starting since/after/from-to-today span). */
+  historical: boolean;
+}
+
+function applyWindowDirection(query: string, matchStart: number, matchEnd: number, raw: DayRange, asOf: string): ParsedTemporalWindow | null {
+  const prefix = query.slice(Math.max(0, matchStart - 28), matchStart);
+  const suffix = query.slice(matchEnd, Math.min(query.length, matchEnd + 28));
+  if (BEFORE_QUALIFIER_RE.test(prefix)) {
+    const end = addDays(raw.start, -1);
+    return end >= MIN_WINDOW_DAY ? { start: MIN_WINDOW_DAY, end, historical: true } : null;
+  }
+  if (AFTER_QUALIFIER_RE.test(prefix)) {
+    const start = addDays(raw.end, 1);
+    return start <= asOf ? { start, end: asOf, historical: raw.end < asOf } : null;
+  }
+  if (SINCE_QUALIFIER_RE.test(prefix) || (/\bfrom\s*$/i.test(prefix) && PRESENT_TAIL_RE.test(suffix))) {
+    return raw.start <= asOf ? { start: raw.start, end: asOf, historical: raw.start < asOf } : null;
+  }
+  return raw.start <= asOf ? { start: raw.start, end: raw.end, historical: raw.end < asOf } : null;
+}
+
+function parseTemporalWindows(query: string, asOf = today()): ParsedTemporalWindow[] {
+  const mentions = findTimeMentions(query, asOf, 'past');
+  const covered: Array<[number, number]> = [];
+  const rawEntries: Array<{ pos: number; range: ParsedTemporalWindow }> = [];
+  for (const m of mentions) {
+    const endIdx = m.index + m.cue.length;
+    covered.push([m.index, endIdx]);
+    if (m.kind === 'relative' && m.start === asOf && m.end === asOf) continue;
+    const adjusted = applyWindowDirection(query, m.index, endIdx, { start: m.start, end: m.end }, asOf);
+    if (adjusted) rawEntries.push({ pos: m.index, range: adjusted });
+  }
+  const hasOtherHistoryCue = HISTORY_CUE.test(query) || hasChronoOrderCue(query) || CHRONO_RANGE_ENDPOINT_RE.test(query);
+  for (const m of query.matchAll(/\b((?:19|20)\d{2})\b/gi)) {
+    const pos = m.index ?? 0;
+    const endIdx = pos + m[0].length;
+    if (covered.some(([a, b]) => pos >= a && endIdx <= b)) continue;
+    const prefix = query.slice(Math.max(0, pos - 28), pos);
+    const suffix = query.slice(endIdx, Math.min(query.length, endIdx + 28));
+    if (NON_YEAR_PREFIX_RE.test(prefix) || NON_YEAR_SUFFIX_RE.test(suffix)) continue;
+    if (!hasOtherHistoryCue && !BARE_YEAR_PREFIX_RE.test(prefix) && !BARE_YEAR_PAIR_PREFIX_RE.test(prefix) && !BARE_YEAR_PAIR_SUFFIX_RE.test(suffix)) continue;
+    const y = m[1]!;
+    const adjusted = applyWindowDirection(query, pos, endIdx, { start: `${y}-01-01`, end: `${y}-12-31` }, asOf);
+    if (adjusted) rawEntries.push({ pos, range: adjusted });
+  }
+  rawEntries.sort((a, b) => a.pos - b.pos);
+  const seen = new Set<string>();
+  const out: ParsedTemporalWindow[] = [];
+  for (const { range } of rawEntries) {
+    const k = `${range.start}..${range.end}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(range);
+  }
+  return out;
+}
+
 /**
- * GBRA-574 B1: whether `query` asks about the past, by a plain-English history word or a time it names (the shared
- * temporal grammar, temporal-grammar.ts) that ended before `asOf` (today by default).
+ * Past date windows explicitly named in `query` (YYYY-MM-DD inclusive), preserving directional qualifiers
+ * ("before March 2020", "after 2021", "since 2020", "as of 2020", "from 2020 to today") and disjoint multi-year
+ * comparisons ("2019 and 2023"). Empty for unbounded timeline questions.
+ */
+export function extractTemporalWindows(query: string, asOf = today()): DayRange[] {
+  return parseTemporalWindows(query, asOf).map(({ start, end }) => ({ start, end }));
+}
+
+/**
+ * Whether `query` asks for a current/present value rather than historical stints or ended facts.
+ * Present-day endpoints of a timeline/comparison ("from 2020 to today", "2020 vs now", "up to today") and present-day
+ * reference points inside past clauses ("before her current job", "latest valuation before 2020") are not vetoes.
+ */
+export function isCurrentValueQuery(query: string): boolean {
+  const stripped = query
+    .replace(PRESENT_ENDPOINT_CUE, ' ')
+    .replace(PAST_REFERENCE_CUE, ' ')
+    .replace(CHRONO_RANGE_ENDPOINT_GLOBAL, ' ');
+  return CURRENT_VALUE_CUE.test(stripped);
+}
+
+/**
+ * GBRA-574 B1 + GST-4534 + GST-5852: whether `query` asks about the past, by a plain-English history/ordering cue or a
+ * parsed historical window (sharing the same temporal-grammar + bare-year/directional parser used by readSlotHistory).
+ * Current-value questions (e.g. "current refund policy after the changes") are vetoed so ended facts never leak into present reads.
  */
 export function hasHistoryCue(query: string, asOf = today()): boolean {
-  return HISTORY_CUE.test(query) || findTimeMentions(query, asOf, 'past').some(m => m.end < asOf);
+  if (isCurrentValueQuery(query)) return false;
+  return HISTORY_CUE.test(query)
+    || hasChronoOrderCue(query)
+    || CHRONO_RANGE_ENDPOINT_RE.test(query)
+    || parseTemporalWindows(query, asOf).some(w => w.historical);
 }
 
 /** GBRA-574 B3: the one date `query` names (the last day of it, YYYY-MM-DD, by the shared temporal grammar), or null for none or several. */
@@ -93,6 +215,8 @@ export interface FactsArmScope {
   sourceId?: string; sourceIds?: string[]; remote: boolean;
   /** #5575 read floor and activation control, applied in the candidate SQL like every retrieval arm. */
   minTrust?: TrustTier; suppressFlagged?: boolean;
+  /** sb2-09 PR 2: single-AST exclusions checked on raw authored c.fact before wrapping. */
+  operators?: ParsedQueryOperators;
 }
 
 type FactCandidate = PoolCandidate;
@@ -106,11 +230,13 @@ const day = (v: Date | string | null) => (v ? new Date(v).toISOString().slice(0,
 /** The active facts that match `query`, newest valid_from first (at most MAX_FACT_ROWS). */
 export async function matchQueryFacts(engine: BrainEngine, query: string, scope: FactsArmScope, queryEmbedding?: Float32Array | null): Promise<FactCandidate[]> {
   const { candidates } = await collectFactCandidates(engine, query, await poolScope(engine, scope), queryEmbedding, { depth: { keyword: 50, cosine: 10, entity: MAX_FACT_ROWS } });
+  const ops = scope.operators;
   const terms = queryTerms(query);
   const matched = (c: FactCandidate) => { const haystack = `${c.fact} ${c.entity_slug ?? ''}`.toLowerCase(); return terms.filter(t => haystack.includes(t)).length; };
   return candidates
+    .filter(c => !(ops?.hasExclusions && matchesNegativeFilter(c.fact, ops)))
     .filter(c => c.entity || (c.similarity ?? -1) >= FACT_COSINE_MIN || (terms.length > 0 && matched(c) >= Math.max(Math.min(2, terms.length), Math.ceil(terms.length * TERM_SHARE_MIN))))
-    .sort((a, b) => new Date(b.valid_from).getTime() - new Date(a.valid_from).getTime() || Number(b.id) - Number(a.id))
+    .sort((a, b) => factRecency(b) - factRecency(a) || Number(b.id) - Number(a.id))
     .slice(0, MAX_FACT_ROWS);
 }
 
@@ -130,14 +256,14 @@ async function observedDates(engine: BrainEngine, facts: FactCandidate[], readSc
 function factRow(f: FactCandidate, score: number, pageSlug: string | undefined, fromQuotedPage: boolean, observed: Map<number, string> | null): SearchResult {
   const from = day(f.valid_from);
   const until = day(f.valid_until);
-  const args: Record<string, string> = f.entity_slug ? { entity: f.entity_slug } : { grep: f.fact.slice(0, 60) };
+  const args: Record<string, string> = f.entity_slug ? { entity: f.entity_slug } : { grep: truncateUtf8(f.fact, 60) };
   if (f.source_id !== 'default') args.source_id = f.source_id;
   return {
     result_type: 'fact', fact_id: String(f.id), ...(pageSlug ? { page_slug: pageSlug } : {}), follow_up: { op: 'recall', args },
     slug: `facts/${f.id}`, page_id: 0, title: f.entity_slug ? `Saved fact about ${f.entity_slug}` : 'Saved fact', type: 'note',
     chunk_text: `Saved fact (${f.kind}; valid from ${from ?? 'unknown'}${until ? ` to ${until}` : ''}; provenance: ${f.source}): ${f.fact}`,
     chunk_source: 'compiled_truth', chunk_id: -Number(f.id), chunk_index: 0, score, stale: false, source_id: f.source_id,
-    fact_row: { id: Number(f.id), valid_from: new Date(f.valid_from).toISOString(), valid_until: f.valid_until ? new Date(f.valid_until).toISOString() : null, source: f.source,
+    fact_row: { id: Number(f.id), valid_from: f.valid_from == null ? null : new Date(f.valid_from).toISOString(), valid_until: f.valid_until ? new Date(f.valid_until).toISOString() : null, source: f.source,
       ...(fromQuotedPage ? { from_quoted_page: true as const } : {}),
       ...(observed === null ? { observed_unavailable: true as const } : observed.has(Number(f.id)) ? { observed: observed.get(Number(f.id))! } : {}) },
   } as SearchResult;
@@ -152,7 +278,7 @@ async function stampSupersededClaims(engine: BrainEngine, results: SearchResult[
   const typed = facts.filter(f => f.entity_slug && f.claim_metric);
   const pages = results.filter(r => !r.fact_row && r.slug);
   if (!typed.length || !pages.length) return;
-  const rows = await engine.executeRaw<{ id: number; source_markdown_slug: string; source_id: string; entity_slug: string; claim_metric: string; claim_period: string | null; valid_from: Date | string }>(
+  const rows = await engine.executeRaw<{ id: number; source_markdown_slug: string; source_id: string; entity_slug: string; claim_metric: string; claim_period: string | null; valid_from: Date | string | null }>(
     `SELECT f.id, f.source_markdown_slug, f.source_id, f.entity_slug, f.claim_metric, f.claim_period, f.valid_from FROM facts f
      WHERE f.source_markdown_slug = ANY($1::text[]) AND f.entity_slug = ANY($2::text[]) AND f.claim_metric IS NOT NULL`,
     [[...new Set(pages.map(r => r.slug))], [...new Set(typed.map(f => f.entity_slug!))]]);
@@ -160,8 +286,8 @@ async function stampSupersededClaims(engine: BrainEngine, results: SearchResult[
     for (const old of rows.filter(o => o.source_markdown_slug === r.slug && o.source_id === (r.source_id ?? o.source_id))) {
       const newer = typed.find(f => f.entity_slug === old.entity_slug && f.claim_metric === old.claim_metric
         && (!f.claim_period || !old.claim_period || f.claim_period === old.claim_period)
-        && Number(f.id) !== Number(old.id) && new Date(f.valid_from).getTime() > new Date(old.valid_from).getTime());
-      if (newer) { r.superseded_claim = { fact_id: Number(newer.id), valid_from: new Date(newer.valid_from).toISOString() }; break; }
+        && Number(f.id) !== Number(old.id) && f.valid_from != null && old.valid_from != null && new Date(f.valid_from).getTime() > new Date(old.valid_from).getTime());
+      if (newer?.valid_from != null) { r.superseded_claim = { fact_id: Number(newer.id), valid_from: new Date(newer.valid_from).toISOString() }; break; }
     }
   }
 }
@@ -194,6 +320,8 @@ export interface FactsArmOpts extends FactsArmScope {
   queryEmbedding?: Float32Array | null;
   /** The caller's row count (explicit limit or the mode's default), read only when a fact matches. */
   rowCap?: () => Promise<number>;
+  /** #12456: one request's matched facts, for a caller that applies the arm to two row sets of the same question. */
+  matched?: { facts?: Promise<FactCandidate[]> };
 }
 
 /**
@@ -204,7 +332,8 @@ export interface FactsArmOpts extends FactsArmScope {
  */
 export async function applyFactsArm(engine: BrainEngine, query: string, results: SearchResult[], opts: FactsArmOpts): Promise<SearchResult[]> {
   try {
-    const facts = await matchQueryFacts(engine, query, opts, opts.queryEmbedding);
+    const memo = opts.matched ?? {};
+    const facts = (await (memo.facts ??= matchQueryFacts(engine, query, opts, opts.queryEmbedding))).map(f => ({ ...f }));
     if (!facts.length) return results;
     const free = ((await opts.rowCap?.().catch(() => 0)) ?? 0) - results.length;
     if (free <= 0) return results;
@@ -289,19 +418,27 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     const history = policy.dated ? await readSlotHistory(engine, query, scope, readScope).catch(() => { historyUnavailable = true; return null; }) : null;
     const pinned = new Set((history?.rows ?? []).map(c => Number(c.id)));
     const { candidates, stems } = await collectFactCandidates(engine, query, scope, opts.queryEmbedding,
-      { depth: { keyword: 50, cosine: 50, entity: policy.maxRows }, cosineForAll: true, history: policy.dated && hasHistoryCue(query) });
-    const scored = [...(history?.rows ?? []), ...scoreFactCandidates(query, candidates, queryTerms(query), stems)
-      .filter(s => admitted(s, 'reserve') && !pinned.has(Number(s.candidate.id))).map(s => s.candidate)];
+      { depth: { keyword: 50, cosine: 50, entity: policy.maxRows }, cosineForAll: true, history: policy.dated && hasHistoryCue(query), resolvedEntity: history?.entity });
+    const ranked = scoreFactCandidates(query, candidates, queryTerms(query), stems)
+      .filter(s => admitted(s, 'reserve') && !pinned.has(Number(s.candidate.id))).map(s => s.candidate);
+    const seen = new Set([...pinned, ...ranked.map(c => Number(c.id))]);
+    const fallback = (history?.fallbackRows ?? []).filter(c => !seen.has(Number(c.id)));
+    const ops = opts.operators;
+    const rawScored = [...(history?.rows ?? []), ...ranked, ...fallback];
+    const scored = ops?.hasExclusions ? rawScored.filter(c => !matchesNegativeFilter(c.fact, ops)) : rawScored;
     if (!scored.length) return results;
     const callerRows = (await opts.rowCap?.().catch(() => 0)) ?? 0;
     const rowCap = Math.max(results.length, callerRows);
     const maxRows = policy.rowShare === null ? Math.min(policy.maxRows, callerRows || policy.maxRows) : Math.min(policy.maxRows, Math.max(1, Math.floor(rowCap * policy.rowShare)));
     // GBRA-574 A2: copies of one claim (exact fingerprint, capture-dedup.ts) take one row, shown as first stated; a differing value never merges.
     const byId = new Map(scored.map(c => [Number(c.id), c]));
-    const collapsed = await collapseFactReads(engine, scored.map(c => ({ ...c, id: Number(c.id), created_at: c.created_at ?? c.valid_from, visibility: c.visibility ?? '', attributed_to: c.attributed_to ?? null })));
+    const collapsed = await collapseFactReads(engine, scored.map(c => ({ ...c, id: Number(c.id), created_at: c.created_at ?? c.valid_from ?? new Date(0), visibility: c.visibility ?? '', attributed_to: c.attributed_to ?? null })));
     const members = collapsed.map(r => (r.collapsed_ids ?? [r.id]).map(id => byId.get(id)!));
     // GBRA-574 B5: later facts that retract or call off a pooled fact, read under the same policy.
-    const answers = policy.dated ? await laterRetractions(engine, scope, members.flat()).catch(() => new Map<number, FactCandidate[]>()) : new Map<number, FactCandidate[]>();
+    const rawAnswers = policy.dated ? await laterRetractions(engine, scope, members.flat()).catch(() => new Map<number, FactCandidate[]>()) : new Map<number, FactCandidate[]>();
+    const answers = ops?.hasExclusions
+      ? new Map([...rawAnswers.entries()].map(([k, v]) => [k, v.filter(r => !matchesNegativeFilter(r.fact, ops))]))
+      : rawAnswers;
     const retracting = [...new Map([...answers.values()].flat().filter(r => !byId.has(r.id)).map(r => [r.id, r])).values()];
     const { dates } = await observedDates(engine, [...members.flat(), ...retracting], opts.readScope);
     const said = (c: FactCandidate) => dates?.get(Number(c.id)) ?? day(c.created_at ?? c.valid_from) ?? '';
@@ -370,7 +507,7 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
       }
     }
     if (!chosen.length) return results;
-    chosen.sort((a, b) => new Date(a.c.valid_from).getTime() - new Date(b.c.valid_from).getTime() || Number(a.c.id) - Number(b.c.id));
+    chosen.sort((a, b) => factRecency(a.c) - factRecency(b.c) || Number(a.c.id) - Number(b.c.id));
     const pagesFloor = results.reduce((m, r) => (Number.isFinite(r.score) && r.score < m ? r.score : m), results[0]?.score ?? 1);
     const pagesTop = results.reduce((m, r) => (Number.isFinite(r.score) && r.score > m ? r.score : m), results[0]?.score ?? 1);
     const placed = chosen.flatMap(({ c, row, after }) => [{ c, row }, ...after]);
@@ -401,11 +538,13 @@ export async function applyFactSourcePages(engine: BrainEngine, query: string, r
   try {
     const { candidates, stems } = await collectFactCandidates(engine, query, await poolScope(engine, opts), opts.queryEmbedding,
       { depth: { keyword: 50, cosine: 50, entity: MAX_RESERVE_ROWS }, cosineForAll: true });
-    const ranked = scoreFactCandidates(query, candidates, queryTerms(query), stems).filter(s => admitted(s, 'reserve')).map(s => Number(s.candidate.id));
+    const ops = opts.operators;
+    const keptCands = ops?.hasExclusions ? candidates.filter(c => !matchesNegativeFilter(c.fact, ops)) : candidates;
+    const ranked = scoreFactCandidates(query, keptCands, queryTerms(query), stems).filter(s => admitted(s, 'reserve')).map(s => Number(s.candidate.id));
     if (!ranked.length) return results;
     const sources = await engine.executeRaw<{ id: number; page_id: number; slug: string; title: string | null; type: string | null }>(
       `SELECT f.id, p.id AS page_id, p.slug, p.title, p.type FROM facts f
-       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
+       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
        WHERE f.id = ANY($1::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug`, [ranked]);
     const rank = new Map(ranked.map((id, i) => [id, i]));
     const present = new Set(results.map(r => r.page_id));
@@ -434,9 +573,10 @@ export async function applyFactSourcePages(engine: BrainEngine, query: string, r
         score: above - (added.length + 1) * 1e-9, stale: false,
       } as SearchResult);
     }
-    if (!added.length) return results;
+    const filteredAdded = ops?.hasExclusions ? filterExcludedRows(added, ops) : added;
+    if (!filteredAdded.length) return results;
     const rowCap = Math.max(results.length, (await opts.rowCap?.().catch(() => 0)) ?? 0);
-    return [...results.slice(0, at), ...added, ...results.slice(at)].slice(0, rowCap);
+    return [...results.slice(0, at), ...filteredAdded, ...results.slice(at)].slice(0, rowCap);
   } catch {
     return results;
   }

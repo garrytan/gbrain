@@ -90,6 +90,8 @@ async function sweepChunk(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: str
 export interface JournalSweep {
   /** Terminal-at-scan requests carrying a needle (the publication redacts them under `FOR UPDATE`). */
   targets: IntentRedactionTarget[];
+  /** Pending or recovering requests carrying a needle of this group at scan time (used by offline fact-purge replay). */
+  pendingTargets?: IntentRedactionTarget[];
   /** Requests that were queued, running or recovering when the scan passed them; the publication tests them again. */
   pendingAtScan: string[];
   /** The highest sequence the scan covered (text: bigint); null when the source had no requests. */
@@ -137,7 +139,7 @@ export async function sweepRequestsForGroups(engine: Pick<BrainEngine, 'executeR
   const [top] = await engine.executeRaw<{ ceiling: string | null }>('SELECT max(sequence)::text AS ceiling FROM persistence_requests WHERE source_id=$1', [sourceId]);
   const ceiling = top?.ceiling ?? null;
   let scanned = 0;
-  const sweeps = new Map(groups.map(group => [group.key, { targets: [] as IntentRedactionTarget[], pendingAtScan: [] as string[], ceiling, scanned: 0, complete: true,
+  const sweeps = new Map(groups.map(group => [group.key, { targets: [] as IntentRedactionTarget[], pendingTargets: [] as IntentRedactionTarget[], pendingAtScan: [] as string[], ceiling, scanned: 0, complete: true,
     ...(opts.after !== undefined ? { watermark: opts.after } : {}) }]));
   const collecting = new Set(groups.filter(group => carryingNeedles(group.claims).length).map(group => group.key));
   const stopped = new Set<string>();
@@ -153,8 +155,10 @@ export async function sweepRequestsForGroups(engine: Pick<BrainEngine, 'executeR
       const target = { id: row.id, principal_kind: row.principal_kind, principal_id: row.principal_id };
       const hit = new Set(row.hits.flatMap(i => [...owners[i] ?? []]));
       for (const key of collecting) {
-        if (row.pending) sweeps.get(key)!.pendingAtScan.push(row.id);
-        else if (hit.has(key)) sweeps.get(key)!.targets.push(target);
+        if (row.pending) {
+          sweeps.get(key)!.pendingAtScan.push(row.id);
+          if (hit.has(key)) sweeps.get(key)!.pendingTargets.push(target);
+        } else if (hit.has(key)) sweeps.get(key)!.targets.push(target);
       }
     }
     for (const key of [...collecting]) {
@@ -224,7 +228,7 @@ export function redactJson<T>(value: T, needles: readonly string[], exact?: Read
 /** Requests in `sourceId` that target one of `slugs` and still hold an intent (page purge), in sequence order after `after`. */
 export async function findRequestsForSlugs(engine: BrainEngine, sourceId: string, slugs: readonly string[], limit = 10_000, after = '0'): Promise<Array<IntentRedactionTarget & { sequence: string }>> {
   return engine.executeRaw<IntentRedactionTarget & { sequence: string }>(`SELECT id::text AS id,principal_kind,principal_id,sequence::text AS sequence FROM persistence_requests
-    WHERE source_id=$1 AND slug=ANY($2::text[]) AND NOT compacted AND intent IS NOT NULL AND sequence > $4::bigint ORDER BY sequence LIMIT $3`, [sourceId, [...slugs], limit, after]);
+    WHERE source_id=$1 AND slug=ANY($2::text[]) AND NOT compacted AND intent IS NOT NULL AND sequence > $4::bigint ORDER BY persistence_requests.sequence LIMIT $3`, [sourceId, [...slugs], limit, after]);
 }
 
 /**

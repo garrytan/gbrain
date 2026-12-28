@@ -12,7 +12,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { describe, expect, test } from 'bun:test';
-import { loadConfig, saveConfig } from '../src/core/config.ts';
+import { configDir, loadConfig, saveConfig } from '../src/core/config.ts';
+import { readGbrainEnvFileValues } from '../src/core/gbrain-env-file.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 /**
@@ -131,5 +132,30 @@ describe('loadConfig — ~/.gbrain/.env secrets file (#3893)', () => {
       const cfg = loadConfig();
       expect(cfg?.engine).toBe('pglite');
     });
+  });
+
+  test('readGbrainEnvFileValues parses ~/.gbrain/.env read-only, preserves first-assignment-wins, and never mutates process.env', async () => {
+    await withEnvFile(
+      [
+        'DATABASE_URL="postgres://first.acme-example.internal:5432/brain"',
+        'DATABASE_URL="postgres://second.acme-example.internal:5432/brain"',
+        'GBRAIN_TEST_RO_ONLY=',
+        'GBRAIN_TEST_RO_ONLY=first-non-empty',
+        'GBRAIN_TEST_RO_ONLY=second-non-empty',
+        '',
+      ].join('\n'),
+      { DATABASE_URL: undefined, GBRAIN_TEST_RO_ONLY: undefined },
+      () => {
+        const values = readGbrainEnvFileValues(configDir);
+        expect(values.DATABASE_URL).toBe('postgres://first.acme-example.internal:5432/brain');
+        expect(values.GBRAIN_TEST_RO_ONLY).toBe('first-non-empty');
+        expect(process.env.DATABASE_URL).toBeUndefined();
+        expect(process.env.GBRAIN_TEST_RO_ONLY).toBeUndefined();
+        loadConfig();
+        expect(process.env.DATABASE_URL).toBe('postgres://first.acme-example.internal:5432/brain');
+        expect(process.env.GBRAIN_TEST_RO_ONLY).toBe('first-non-empty');
+      },
+    );
+    expect(readGbrainEnvFileValues(() => { throw new Error('bad dir'); })).toEqual({});
   });
 });

@@ -62,7 +62,7 @@ export interface RowReferences {
 export interface ReferencesRequest {
   remote: boolean;
   excludePrivate: boolean;
-  surfaceCeiling?: 'verbs' | 'starter' | 'full';
+  surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full';
   eligibility?: ReadEligibility;
   /**
    * `names`: count and card `next` under `entity.names_references`, records when enrolled.
@@ -121,7 +121,7 @@ export async function readRowReferences(engine: BrainEngine, sourceId: string, t
     const slug = targets[i]!.slug;
     const out: RowReferences = {};
     if (req.surface === 'names' ? config.namesRow : req.surface === 'pack' && config.recordTypes.length > 0) out.referenced_by_count = r.referenced_by_count;
-    if (req.surface === 'names' && config.namesRow) out.next = { tool: 'entity', arguments: { name: slug } };
+    if (req.surface === 'names' && config.namesRow) out.next = { tool: 'entity', arguments: { name: slug, ...(req.remote ? { include_meta: true } : {}) } };
     if (r.records) out.records = r.records.map(g => recordGroupView(g, slug, sourceId, req.surfaceCeiling));
     return out;
   });

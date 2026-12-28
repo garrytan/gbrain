@@ -30,7 +30,8 @@ function reference(s: SyncPathState): SyncClass {
   if (!s.hold) return rest;
   if (s.level !== null && (rest === 'matched' || rest === 'import')) return 'held';
   const dirtySettled = (s.tree !== null && !!s.record?.blobOids.includes(s.tree)) || (s.diskOid !== null && !!s.record?.blobOids.includes(s.diskOid)) || s.published;
-  return SETTLED.has(rest) || (rest === 'dirty' && dirtySettled) ? 'held' : rest;
+  const spellingSettled = s.spelling === 'legacy' && !(s.retried && !s.hold);
+  return SETTLED.has(rest) || (rest === 'dirty' && dirtySettled) || (rest === 'spelling' && spellingSettled) ? 'held' : rest;
 }
 
 function referenceAfterHold(s: SyncPathState): SyncClass {
@@ -65,7 +66,11 @@ function referenceAfterHold(s: SyncPathState): SyncClass {
   const region = `${fileSame ? 'F' : 'f'}${dbSame ? 'D' : 'd'}${proof ? 'P' : 'p'}`;
   switch (region) {
     case 'FDP': return obligation ? 'reparse' : 'matched';
-    case 'FdP': case 'Fdp': return adoptable ? 'adopt' : 'db_ahead';
+    case 'FdP': case 'Fdp': {
+      if (adoptable) return 'adopt';
+      const keepDbWrite = !s.attested && s.record?.revision != null && s.keepDb && s.mode === 'committed' && s.dirty === 'clean';
+      return s.hold?.retried && !keepDbWrite && !s.attested && !s.dbOnly ? 'drift' : 'db_ahead';
+    }
     case 'fDP': case 'fdP': return adoptable ? 'adopt' : 'import';
     case 'fdp':
       if (s.record?.revision == null && s.level === s.baseline && !s.hold?.unscreened && !s.hold?.retried) return 'legacy_unverified';
@@ -88,6 +93,10 @@ describe('rows (v3.2 §2.3)', () => {
     ['1 a re-screen-due hold does not settle: the pass re-runs it', { hold: { atLevel: true, rescreenDue: true, retried: false } }, 'held', false],
     ['1 a re-screen-due hold on a page-less file is held, not imported or legacy (b2)', { hold: { atLevel: true, rescreenDue: true, retried: false }, page: null, record: null }, 'held', false],
     ['1 a hold over a database-ahead level stands (never imported over)', { hold: { atLevel: false, rescreenDue: false, retried: false }, page: { live: true, revision: 'R2', originMatches: true } }, 'held', true],
+    ['1 a database-ahead hold someone asked to re-screen re-runs as database-side drift (its guarded import)', { hold: { atLevel: true, rescreenDue: false, retried: true }, page: { live: true, revision: 'R2', originMatches: true } }, 'drift', false],
+    ['1 a retried database-ahead hold over a pending door write stands (the database copy waits for its Git publish)', { hold: { atLevel: true, rescreenDue: false, retried: true }, page: { live: true, revision: 'R2', originMatches: true }, attested: { hash: null, arm1: false } }, 'held', true],
+    ['1 a retried database-ahead hold on a storage.db_only page stands (the database is canonical)', { hold: { atLevel: true, rescreenDue: false, retried: true }, page: { live: true, revision: 'R2', originMatches: true }, dbOnly: true }, 'held', true],
+    ['1 a re-screen-due database-ahead hold nobody asked to re-screen stands', { hold: { atLevel: true, rescreenDue: true, retried: false }, page: { live: true, revision: 'R2', originMatches: true } }, 'held', true],
     ['2 spelling', { spelling: true }, 'spelling', false],
     ['3 untracked: committed, not in T, no live page', { tree: null, level: null, page: null, record: null }, 'untracked', true],
     ['4 kept: live, committed, absent from T, file present', { tree: null, level: null, present: true, dirty: null }, 'kept', true],
@@ -111,6 +120,11 @@ describe('rows (v3.2 §2.3)', () => {
     ['10 a baseline-equal legacy marker without a deletion settles nothing (b1)', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'] } }, 'import', false],
     ['10 a legacy-marked path under a full obligation imports (b5)', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }, fullObligation: true }, 'import', false],
     ['10 a legacy-marked file that changed imports', { tree: 'B', level: 'B', page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'] } }, 'import', false],
+    ['10 an unheld retried proven legacy deletion stays legacy_same (never silently resurrects deleted page)', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }, retried: true }, 'legacy_same', true],
+    ['10 an unheld retried unproven legacy marker imports', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'] }, retried: true }, 'import', false],
+    ['10 a held retried legacy-marked path still stands as held', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }, hold: { atLevel: true, rescreenDue: false, retried: true }, retried: true }, 'held', true],
+    ['8 an unheld retried deleted-marked path stays deleted_same (never resurrects purged page)', { page: null, record: null, marker: { kind: 'deleted', blobOids: ['A'] }, retried: true }, 'deleted_same', true],
+    ['2 an unheld retried legacy spelling twin refuses so sync holds it (#12197)', { page: null, record: null, spelling: 'legacy', retried: true }, 'spelling', false],
     ['11 dirty, absorbed', { dirty: 'modified', diskOid: 'C' }, 'dirty', true],
     ['11 dirty, not absorbed', { tree: 'B', level: 'B', dirty: 'modified', diskOid: 'C' }, 'dirty', false],
     ['11 dirty unknown is never clean', { tree: 'B', level: 'B', dirty: 'unknown', diskOid: null }, 'dirty', false],
@@ -135,6 +149,11 @@ describe('rows (v3.2 §2.3)', () => {
     expect(got.cls).toBe(cls);
     expect(got.settled).toBe(settled);
     expect(reference(at(patch))).toBe(cls);
+  });
+
+  test('a retried hold on a strict source keeps a pending door write and a db_only page', () => {
+    for (const v of [{ dbOnly: true as const }, { attested: { hash: null, arm1: false } }])
+      expect(classifySyncPath(at({ ...v, page: { live: true, revision: 'R2', originMatches: true }, hold: { atLevel: true, rescreenDue: false, retried: true } }), { strict: true })).toMatchObject({ cls: 'held', settled: true, action: 'none' });
   });
 
   test('drift side: unknown without a record revision; db_ahead sub-labels', () => {
@@ -185,7 +204,7 @@ const stateArb: fc.Arbitrary<SyncPathState> = fc.record({
     { atLevel: true, rescreenDue: true, retried: false }, { atLevel: true, rescreenDue: false, retried: true }, { atLevel: true, rescreenDue: false, retried: false, deletionSide: true }),
   marker: fc.constantFrom<SyncPathState['marker']>(null, { kind: 'deleted', blobOids: ['A'] }, { kind: 'deleted', blobOids: [] }, { kind: 'legacy', blobOids: ['A'] }, { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }),
   baseline: fc.constantFrom<string | null>(null, 'A', 'B'),
-  spelling: fc.boolean(), episodeUnsatisfied: fc.boolean(), fullObligation: fc.boolean(), keepDb: fc.boolean(), openWork: fc.boolean(),
+  spelling: fc.constantFrom<SyncPathState['spelling']>(false, true, 'legacy'), retried: fc.boolean(), episodeUnsatisfied: fc.boolean(), fullObligation: fc.boolean(), keepDb: fc.boolean(), openWork: fc.boolean(),
   removedFile: fc.constantFrom<true | undefined>(undefined, true),
 }).map(({ working, removedFile, ...raw }) => {
   // Consistency the pass guarantees: committed L = T[p] and Dp only for T paths; working L = the bytes, present ⇔ L.

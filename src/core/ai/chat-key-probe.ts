@@ -12,6 +12,7 @@
 import { loadConfig } from '../config.ts';
 import { probeChatModel, requireConfig, validateModelId, type ChatModelProbe } from './gateway.ts';
 import { CONFIG_API_KEY_ENV, mergedProviderEnv } from './provider-env.ts';
+import { savedKeyNote, savedProviderKeys } from './saved-provider-keys.ts';
 
 function gatewayEnv(): Record<string, string | undefined> {
   try {
@@ -44,7 +45,8 @@ export function probeChatModelWithKey(modelStr: string): ChatModelProbe {
   } catch {
     merged = mergedProviderEnv(null, env);
   }
-  const missing = required.filter(name => !merged[name]);
+  const saved = savedProviderKeys();
+  const missing = required.filter(name => !merged[name] && !saved[name]);
   if (missing.length === 0) return base;
 
   const configKeys = missing.flatMap(name => CONFIG_API_KEY_ENV.filter(([, envName]) => envName === name).map(([key]) => key));
@@ -52,6 +54,6 @@ export function probeChatModelWithKey(modelStr: string): ChatModelProbe {
   return {
     ok: false,
     reason: 'unavailable',
-    detail: `no ${v.recipe?.name ?? v.parsed.providerId} API key configured (set ${missing.join(' / ')}${configHint})`,
+    detail: `no ${v.recipe?.name ?? v.parsed.providerId} API key configured (set ${missing.join(' / ')}${configHint})${savedKeyNote(missing[0])}`,
   };
 }

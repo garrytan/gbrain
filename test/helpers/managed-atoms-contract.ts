@@ -459,10 +459,11 @@ export async function exerciseManagedAtomRetirement(engine: BrainEngine, scenari
         const removed = (await atom('patience-compounds'))!;
         await unmanaged(() => engine.softDeletePage(removed.slug, { sourceId }));
         await edit(bodies[1], ['Patience compounds', 'Hire slowly']);
-        expect((await extract()).status).not.toBe('ok');
+        expect((await extract()).status).toBe('ok');
         const after = (await atom('patience-compounds'))!;
         expect(after.deleted).toBe(true);
         expect(after.frontmatter).not.toHaveProperty('retired_by');
+        expect((await atom('hire-slowly'))?.deleted).toBe(false);
       }
 
       if (scenario === 'prefix_pin') {

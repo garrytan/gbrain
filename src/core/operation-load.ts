@@ -11,11 +11,42 @@
  */
 import type { Operation } from './ops/contract.ts';
 import { withOutputRedaction } from './search/output-redaction.ts';
+import { appliesRemoteReadPolicy } from './search/private-visibility.ts';
 import { withEngineScope } from './engine-scope.ts';
 import { isRemoteCaller, withRemoteCaller } from './remote-caller.ts';
 import { withGuestMarks } from './guests/marker.ts';
 import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
 import { withNormalizedSlugParams } from './ops/slug-params.ts';
+import { POLICY_EFFECTS } from './policy/effects.ts';
+import { OP_DESTRUCTIVE } from './ops/destructive.ts';
+import { withDryRunGuard } from './ops/dry-run.ts';
+import { withLibraryTextGuard, withOwnQuotesUnmarked } from './libraries/write-guard.ts';
+import { ownerWriteAgentMarker } from './interaction.ts';
+
+/** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
+function withPolicyGuard(op: Operation, handler: Operation['handler']): Operation['handler'] {
+  if (!op.policyVerb || POLICY_EFFECTS[op.name]?.guardedByHandler) return handler;
+  return async (ctx, params) => {
+    if (ctx.dryRun) return handler(ctx, params);
+    const remote = isRemoteCaller() || ctx.remote !== false;
+    if (remote || ownerWriteAgentMarker()) await (await import('./policy/dispatch-guard.ts')).guardPolicyEffect(ctx, op.name, params, remote);
+    return handler(ctx, params);
+  };
+}
+
+/** Every mutating op copies the owner's send rules in force before and after it runs, and asks the owner before it removes one (policy/saved-rules.ts). */
+function withSavedRulesGuard(op: Operation, handler: Operation['handler']): Operation['handler'] {
+  if (op.mutating !== true) return handler;
+  return async (ctx, params) => {
+    if (ctx.dryRun || params.dry_run === true) return handler(ctx, params);
+    op.refuse?.(ctx, params);
+    const saved = await import('./policy/saved-rules.ts');
+    const enforced = await saved.guardSavedRules(ctx.engine, op.name, params, isRemoteCaller() || ctx.remote !== false);
+    const result = await handler(ctx, params);
+    if (enforced) await saved.holdSavedRules(ctx.engine).catch(() => { /* the write is done; the next process or operation copies it */ });
+    return result;
+  };
+}
 
 // ---------------------------------------------------------------------------
 // WP4 (amendment 22) — area taxonomy.
@@ -33,16 +64,16 @@ const OP_AREAS: Record<string, string> = {
   // memory verbs (the frozen protocol facade)
   recall: 'memory-verbs', remember: 'memory-verbs', entity: 'memory-verbs',
   synthesize: 'memory-verbs', forget: 'memory-verbs',
-  context_pack: 'memory-verbs', delta: 'memory-verbs',
+  context_pack: 'memory-verbs', delta: 'memory-verbs', save_scoped_correction: 'memory-verbs',
   // pages (CRUD, versions, raw payloads, resolution)
   get_page: 'pages', put_page: 'pages', delete_page: 'pages', list_pages: 'pages', find_pages: 'pages',
   restore_page: 'pages', purge_deleted_pages: 'pages', promote_guest_note: 'pages',
   get_versions: 'pages', revert_version: 'pages',
-  resolve_slugs: 'pages', whois: 'pages', get_chunks: 'pages',
+  resolve_slugs: 'pages', whois: 'pages', known_names: 'pages', get_chunks: 'pages',
   put_raw_data: 'pages', get_raw_data: 'pages',
   fetch: 'pages', // #4039 deep-research read adapter (search/fetch pair)
   // search
-  search: 'search', search_exact: 'search', query: 'search', search_by_image: 'search', assemble_evidence: 'search',
+  search: 'search', search_exact: 'search', query: 'search', search_by_image: 'search', assemble_evidence: 'search', check_claims: 'search',
   // tags
   add_tag: 'tags', remove_tag: 'tags', get_tags: 'tags',
   // links + graph
@@ -51,7 +82,7 @@ const OP_AREAS: Record<string, string> = {
   find_orphans: 'links', rank_entities: 'links',
   wanted_pages: 'links',
   // timeline
-  add_timeline_entry: 'timeline', get_timeline: 'timeline',
+  add_timeline_entry: 'timeline', get_timeline: 'timeline', entity_timeline: 'timeline', find_conflicts: 'timeline',
   // life chronicle
   chronicle_day: 'chronicle', chronicle_on_this_day: 'chronicle',
   chronicle_since: 'chronicle', chronicle_last_seen: 'chronicle',
@@ -59,6 +90,8 @@ const OP_AREAS: Record<string, string> = {
   // ontology
   ontology_get: 'ontology', ontology_propose: 'ontology',
   ontology_dimensions: 'ontology', ontology_conflicts: 'ontology',
+  // continuity (proposal-only worker MCP)
+  task_context: 'continuity', action_propose: 'continuity',
   // admin + operations
   get_stats: 'admin', get_health: 'admin', run_doctor: 'admin', get_brain_health: 'admin', mute_notice: 'admin',
   get_status_snapshot: 'admin', run_onboard: 'admin', run_skillopt: 'admin',
@@ -83,6 +116,7 @@ const OP_AREAS: Record<string, string> = {
   get_usage: 'admin',
   // files (localOnly)
   storage_find: 'storage', storage_get: 'storage', storage_list: 'storage',
+  library_list: 'libraries', library_cite: 'libraries',
   file_list: 'files', file_upload: 'files', file_url: 'files', file_register: 'files', file_verify: 'files',
   // jobs (Minions + agent lane)
   submit_job: 'jobs', get_job: 'jobs', wait_job: 'jobs', list_jobs: 'jobs', cancel_job: 'jobs',
@@ -104,6 +138,9 @@ const OP_AREAS: Record<string, string> = {
   entity_identity_list: 'entities',
   // v0.47 open-loop engine (google source kind)
   open_loops: 'loops', loops_close: 'loops', loops_mute: 'loops', loops_unmute: 'loops',
+  household_due: 'household', at_risk: 'household', household_add: 'household', household_mark: 'household', household_replace: 'household',
+  correct: 'correct', // C2 standing rules (ops/correct.ts)
+  learned: 'insights', learned_keep: 'insights', learned_undo: 'insights', // nightly learning ledger (ops/learned.ts)
   questions_pin: 'questions', questions_list: 'questions', questions_status: 'questions', questions_refresh: 'questions', questions_unpin: 'questions', // C4
   // insight / signal reads
   get_recent_salience: 'insights', find_anomalies: 'insights',
@@ -119,7 +156,13 @@ const OP_AREAS: Record<string, string> = {
   schema_explain_type: 'schema', schema_review_orphans: 'schema',
   schema_apply_mutations: 'schema', reload_schema_pack: 'schema',
   // discovery
-  request_tools: 'discovery',
+  request_tools: 'discovery', capabilities: 'discovery',
+  // agent policy (advisory rules for outside actions)
+  policy_check: 'agent-policy', agent_policy: 'agent-policy', policy_snapshot: 'agent-policy', policy_reserve: 'agent-policy',
+  // action ledger (what agents did outside the brain, with evidence)
+  log_action: 'action-ledger', ledger: 'action-ledger', get_action: 'action-ledger', ledger_entries: 'action-ledger',
+  // first-session suggestion (onboarding PR 2)
+  onboarding_status: 'onboarding', onboarding_off: 'onboarding', propose_jobs: 'onboarding', propose_decide: 'onboarding',
 };
 
 const finalized = new WeakSet<Operation>();
@@ -132,7 +175,7 @@ function withPrivacyHoldReplies(op: Operation, handler: Operation['handler']): O
   if (op.mutating !== true && !RECEIPT_READS.has(op.name)) return handler;
   return async (ctx, params) => {
     const result = await handler(ctx, params);
-    if (ctx.remote === false || typeof ctx.engine?.executeRaw !== 'function') return result;
+    if (!appliesRemoteReadPolicy(ctx.remote) || typeof ctx.engine?.executeRaw !== 'function') return result;
     const grant = op.mutating === true ? ctx.auth?.privateFacts?.sources : undefined;
     return (await import('./trust/privacy-hold-reply.ts')).hidePrivacyHoldRefs(ctx.engine, ctx.remote, result, grant);
   };
@@ -144,14 +187,24 @@ export function finalizeOperation(op: Operation): void {
   if (op.area === undefined && OP_AREAS[op.name] !== undefined) {
     op.area = OP_AREAS[op.name];
   }
+  op.effect ??= op.mutating === true ? 'brain' : 'read';
+  if (op.destructive === undefined) {
+    if (op.mutating === false) op.destructive = false;
+    else if (op.mutating === true && Object.prototype.hasOwnProperty.call(OP_DESTRUCTIVE, op.name)) op.destructive = OP_DESTRUCTIVE[op.name];
+  }
+  const policy = POLICY_EFFECTS[op.name];
+  if (policy) {
+    op.policyVerb = policy.verb;
+    op.params.approval_id ??= { type: 'string', description: 'After policy_approval_required and the owner\'s approval: the approval id, on the same call.' };
+  }
   // The handler runs in its engine's scope, so an embedded engine's AI calls use that engine's gateway (engine-scope.ts).
   // Redaction runs after the guest stamp, so a key-like sender label in a guest mark is redacted like stored text.
   // It also runs under the remote-caller mark its context names (remote-caller.ts), so a handler a model's tool call
   // reaches outside MCP dispatch (a subagent brain tool, a SkillOpt tool) is a remote caller too. The mark is sticky:
   // a nested call with `remote: false` under a remote caller stays remote.
   // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
-  const handler = withNormalizedSlugParams(op,
-    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }));
+  const handler = withNormalizedSlugParams(op, withLibraryTextGuard(op, withDryRunGuard(op, withPolicyGuard(op, withSavedRulesGuard(op,
+    withOwnQuotesUnmarked(op, withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction })))))));
   op.handler = (ctx, params) => withEngineScope(ctx.engine,
     () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
 }

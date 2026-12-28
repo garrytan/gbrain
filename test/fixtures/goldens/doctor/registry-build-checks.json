@@ -43,6 +43,14 @@
       },
       {
         "category": "skill",
+        "name": "skill_save_hooks"
+      },
+      {
+        "category": "skill",
+        "name": "skill_follow_health"
+      },
+      {
+        "category": "skill",
         "name": "skillpack_update_incomplete"
       },
       {
@@ -207,7 +215,27 @@
       },
       {
         "category": "ops",
+        "name": "folder_env_names"
+      },
+      {
+        "category": "ops",
         "name": "graduation_interrupted"
+      },
+      {
+        "category": "ops",
+        "name": "custody"
+      },
+      {
+        "category": "ops",
+        "name": "mount_path_boundary"
+      },
+      {
+        "category": "ops",
+        "name": "spend_hook"
+      },
+      {
+        "category": "ops",
+        "name": "relay_parent_cards"
       },
       {
         "category": "meta",
@@ -252,10 +280,6 @@
       {
         "category": "brain",
         "name": "pglite_scratch_probe"
-      },
-      {
-        "category": "ops",
-        "name": "rust_engine_addon"
       },
       {
         "category": "ops",
@@ -507,6 +531,10 @@
       },
       {
         "category": "ops",
+        "name": "shadow_leftovers"
+      },
+      {
+        "category": "ops",
         "name": "database_encoding"
       },
       {
@@ -524,6 +552,10 @@
       {
         "category": "meta",
         "name": "schema_function_bodies"
+      },
+      {
+        "category": "meta",
+        "name": "schema_pack_active"
       },
       {
         "category": "ops",
@@ -783,6 +815,10 @@
       },
       {
         "category": "brain",
+        "name": "people_promotions_pending"
+      },
+      {
+        "category": "brain",
         "name": "ontology_facts_fenced"
       },
       {
@@ -912,6 +948,10 @@
       {
         "category": "ops",
         "name": "unattended_maintenance"
+      },
+      {
+        "category": "ops",
+        "name": "brain_audience"
       },
       {
         "category": "brain",
@@ -1051,7 +1091,31 @@
       },
       {
         "category": "brain",
+        "name": "learning_note"
+      },
+      {
+        "category": "brain",
+        "name": "first_session_suggestion"
+      },
+      {
+        "category": "brain",
         "name": "memory_proposals_pending"
+      },
+      {
+        "category": "brain",
+        "name": "policy_valid"
+      },
+      {
+        "category": "brain",
+        "name": "policy_served_mismatch"
+      },
+      {
+        "category": "brain",
+        "name": "policy_hook_missing"
+      },
+      {
+        "category": "brain",
+        "name": "rules_regression"
       },
       {
         "category": "brain",
@@ -1135,7 +1199,27 @@
       },
       {
         "category": "brain",
+        "name": "write_gate_hold_ambiguous"
+      },
+      {
+        "category": "brain",
+        "name": "write_gate_holds_stranded"
+      },
+      {
+        "category": "brain",
         "name": "core_memory"
+      },
+      {
+        "category": "brain",
+        "name": "compiled_context_withdrawal_stale"
+      },
+      {
+        "category": "brain",
+        "name": "compiled_context_withdrawal_hygiene"
+      },
+      {
+        "category": "brain",
+        "name": "legacy_facts_read_guard"
       },
       {
         "category": "ops",
@@ -1167,6 +1251,10 @@
       },
       {
         "category": "brain",
+        "name": "model_batches_stuck"
+      },
+      {
+        "category": "brain",
         "name": "conversation_detection_ambiguous"
       },
       {
@@ -1195,11 +1283,19 @@
       },
       {
         "category": "brain",
+        "name": "legacy_slug_spellings"
+      },
+      {
+        "category": "brain",
         "name": "purge_parked_pages"
       },
       {
         "category": "brain",
         "name": "derived_origin_parked"
+      },
+      {
+        "category": "brain",
+        "name": "claimed_folder_sync"
       },
       {
         "category": "brain",
@@ -1243,6 +1339,10 @@
       },
       {
         "category": "brain",
+        "name": "dedupe_auto_links"
+      },
+      {
+        "category": "brain",
         "name": "local_edit_adoptions"
       },
       {
@@ -1260,6 +1360,10 @@
       {
         "category": "brain",
         "name": "storage_manifest"
+      },
+      {
+        "category": "brain",
+        "name": "libraries"
       },
       {
         "category": "brain",

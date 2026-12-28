@@ -20,6 +20,7 @@ import { listCorePages, loadCoreBlock } from '../src/core/core-memory.ts';
 import { runCore } from '../src/commands/core.ts';
 import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { coreMemoryCheck } from '../src/commands/doctor/checks/core-memory.ts';
+import { writeHeartbeat } from '../src/core/context/hook-heartbeat.ts';
 
 let engine: PGLiteEngine;
 let fixture: string;
@@ -128,12 +129,12 @@ describe('gbrain core CLI', () => {
 });
 
 describe('delivery sensitivity policy', () => {
-  test('contact details are redacted in place; a credential withholds the page with a visible line', async () => {
-    await put('notes/contact', page('Contact', 'Reach the user at alice@example.com.', { always_load: true }), false);
+  test('an address stays and a phone number is redacted in place; a credential withholds the page with a visible line', async () => {
+    await put('notes/contact', page('Contact', 'Reach the user at alice@example.com or 555-123-4567.', { always_load: true }), false);
     await put('notes/key', page('Key', `Deploy key ghp_${'a1B2c3D4e5F6g7H8i9J0'.repeat(2)}`, { always_load: true }), false);
     const block = await loadCoreBlock(engine, { sessionSourceId: 'default' });
-    expect(block.text).toContain('[redacted email]');
-    expect(block.text).not.toContain('alice@example.com');
+    expect(block.text).toContain('Reach the user at alice@example.com or [redacted phone].');
+    expect(block.text).not.toContain('555-123-4567');
     expect(block.text).toContain('[core page default:notes/key withheld: secret:');
     expect(block.text).not.toContain('ghp_');
   });
@@ -149,6 +150,81 @@ describe('core_memory doctor check', () => {
     expect(check.status).toBe('warn');
     expect(check.message).toContain('over the 500-char budget');
     expect(check.message).toContain('memory.pressure.warn_ratio=2 is ignored');
+  });
+
+  test('window with only core_omitted reports over-cap warning (never delivered=true or restart MCP server); later delivered core reports ok', async () => {
+    await engine.setConfig('memory.core.enabled', 'true');
+    await put('notes/core-a', page('Core A', 'Short core preference for alice-example.', { always_load: true }), false);
+    const hbHome = mkdtempSync(join(tmpdir(), 'gb-core-hb-'));
+    try {
+      await withEnv({ GBRAIN_HOME: hbHome }, async () => {
+        await writeHeartbeat({
+          ts: new Date().toISOString(),
+          event: 'session-start',
+          outcome: 'ok',
+          duration_ms: 12,
+          trimmed: true,
+          shed_blocks: 1,
+          shed_items: 0,
+          core_omitted: true,
+        } as Parameters<typeof writeHeartbeat>[0]);
+        const omittedCheck = await coreMemoryCheck(engine);
+        expect(omittedCheck.status).toBe('warn');
+        expect((omittedCheck.details as { delivered_last_7d?: boolean | null }).delivered_last_7d).toBe(false);
+        expect(omittedCheck.message).toMatch(/hook cap|omitted core/i);
+        expect(omittedCheck.message).not.toContain('restart the gbrain MCP server');
+
+        await writeHeartbeat({
+          ts: new Date().toISOString(),
+          event: 'session-start',
+          outcome: 'ok',
+          duration_ms: 10,
+          core_chars: 120,
+          core_revision: 'rev-1',
+        });
+        const okCheck = await coreMemoryCheck(engine);
+        expect(okCheck.status).toBe('ok');
+        expect((okCheck.details as { delivered_last_7d?: boolean | null }).delivered_last_7d).toBe(true);
+      });
+    } finally {
+      rmSync(hbHome, { recursive: true, force: true });
+    }
+
+    // Other-source session with core_chars: 0 and !core_omitted counts as core-aware (no stale-server warning)
+    const zeroHome = mkdtempSync(join(tmpdir(), 'gb-core-hb-zero-'));
+    try {
+      await withEnv({ GBRAIN_HOME: zeroHome }, async () => {
+        await writeHeartbeat({
+          ts: new Date().toISOString(),
+          event: 'session-start',
+          outcome: 'ok',
+          duration_ms: 8,
+          core_chars: 0,
+          core_revision: 'rev-empty-source',
+        });
+        const zeroCheck = await coreMemoryCheck(engine);
+        expect(zeroCheck.status).toBe('ok');
+        expect((zeroCheck.details as { delivered_last_7d?: boolean | null }).delivered_last_7d).toBe(true);
+
+        // A newer Codex omission after an earlier delivery must still warn and surface core_omitted_last_7d
+        await writeHeartbeat({
+          ts: new Date(Date.now() + 5_000).toISOString(),
+          event: 'session-start',
+          outcome: 'ok',
+          duration_ms: 9,
+          trimmed: true,
+          shed_blocks: 1,
+          shed_items: 0,
+          core_omitted: true,
+        } as Parameters<typeof writeHeartbeat>[0]);
+        const newerOmitCheck = await coreMemoryCheck(engine);
+        expect(newerOmitCheck.status).toBe('warn');
+        expect(newerOmitCheck.message).toMatch(/hook cap|omitted core/i);
+        expect((newerOmitCheck.details as { core_omitted_last_7d?: boolean }).core_omitted_last_7d).toBe(true);
+      });
+    } finally {
+      rmSync(zeroHome, { recursive: true, force: true });
+    }
   });
 });
 

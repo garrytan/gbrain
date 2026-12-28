@@ -121,6 +121,9 @@ export const CHRONICLE_REASONS = {
     meaning: () => 'The chat provider returned an error; the page retries with backoff.',
     fix: () => ({ consent: [], actor: 'provider', requires_exclusive: false,
       why: 'Wait for the retry; if it keeps failing, check the provider status and key.' }) },
+  judge_outcome_unknown: { stage: 'execution',
+    meaning: () => 'The chat model was asked about the page, but the connection or the process was lost before the answer was stored, or something was purged from the source while the model answered, so no usable answer is left and the call may have been paid for. It is not asked again automatically, because that could pay twice.',
+    fix: backfill('agent', 'Preview and backfill the page if the user agrees to one more paid chat call.') },
   judge_truncated: { stage: 'execution',
     meaning: () => 'The extraction output hit chronicle.judge_max_tokens and was cut off, so nothing was written.',
     fix: () => ({ argv: ['gbrain', 'config', 'set', 'chronicle.judge_max_tokens', '8000'], consent: ['paid'], actor: 'agent',
@@ -150,7 +153,7 @@ export const CHRONICLE_REASONS = {
 export type ChronicleReasonCode = keyof typeof CHRONICLE_REASONS;
 
 /** Eligibility reasons for pages that are not chronicle-shaped: the receipt omits the field for them. */
-const NOT_CHRONICLE_SHAPED = /^(kind:|diary_excluded$|event_self$|subagent_scratch$)/;
+const NOT_CHRONICLE_SHAPED = /^(kind:|diary_excluded$|event_self$|subagent_scratch$|retired_page$)/;
 
 /**
  * The write-time decision (ledger.ts `decideChronicle`): `pending` with no reason is

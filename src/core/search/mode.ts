@@ -37,6 +37,7 @@ import { engineRerankerModel } from '../ai/engine-gateway.ts';
 // resolve through DEFAULT_RERANKER_MODEL (voyage:rerank-3-lite, gbrain-evals #148).
 import { DEFAULT_RERANKER_MODEL } from '../ai/defaults.ts';
 import { normalizeExpansionVariantBudget } from './fusion-lists.ts';
+import { DEFAULT_SUBQUERY_FUSION, normalizeSubqueryFusion, type SubqueryFusionMode } from './subquery-rrf.ts';
 import { DEFAULT_RELATIONAL_RERANK_PIN, normalizeRelationalRerankPin } from './relational-rerank-pin.ts';
 import { normalizeKeywordArmConfidenceFloor } from './arm-confidence.ts';
 import { normalizeDiversePoolDepth } from './diverse-pool.ts';
@@ -143,6 +144,8 @@ export interface ModeBundle {
    * Override: per-call → `search.expansion_variant_budget` config → bundle.
    */
   expansion_variant_budget: number | null;
+  /** Sub-query fusion strategy ('legacy_sum' default | 'max_rrf' opt-in). Override: per-call → search.subquery_fusion → bundle. */
+  subquery_fusion: SubqueryFusionMode;
   /**
    * Default `limit` for the operation layer (`src/core/operations.ts:1087`).
    * Mode bundle becomes the default ONLY when the caller omits the field —
@@ -476,6 +479,8 @@ export interface ModeBundle {
    * HybridSearchOpts.metadataBoostGate → `search.metadata_boost_gate` config → bundle. knobsHash part `mbg=`.
    */
   metadata_boost_gate: MetadataBoostGate;
+  /** GST-6937/XMEMORY-283180: opt-in Arm 3 supersession promotion, veto-guarded echo collapse & keyless relaxed-title split (default false). Override: `search.supersession_promote` or `GBRAIN_SEARCH_SUPERSESSION_PROMOTE`. */
+  supersession_promote: boolean;
 }
 
 /**
@@ -495,6 +500,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     tokenBudget: 4000,
     expansion: false,
     expansion_variant_budget: null,
+    subquery_fusion: DEFAULT_SUBQUERY_FUSION,
     searchLimit: 10,
     // v0.35.0.0+: reranker off — conservative is cost-sensitive; reranker
     // spend doesn't fit the tier's value prop.
@@ -552,6 +558,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     keyword_arm_confidence_floor: null,
     // Phase E3 — metadata boost gate `lexical` (flipped on the Cat 13 held-out receipt); `always` restores the pre-wave pipeline.
     metadata_boost_gate: 'lexical',
+    supersession_promote: false,
   }),
   balanced: Object.freeze({
     cache_enabled: true,
@@ -562,6 +569,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     tokenBudget: 12000,
     expansion: false,
     expansion_variant_budget: null,
+    subquery_fusion: DEFAULT_SUBQUERY_FUSION,
     searchLimit: 25,
     reranker_enabled: true,
     reranker_model: DEFAULT_RERANKER_MODEL,
@@ -626,6 +634,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     keyword_arm_confidence_floor: null,
     // Phase E3 — metadata boost gate `lexical` (flipped on the Cat 13 held-out receipt); `always` restores the pre-wave pipeline.
     metadata_boost_gate: 'lexical',
+    supersession_promote: false,
   }),
   tokenmax: Object.freeze({
     cache_enabled: true,
@@ -636,6 +645,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     tokenBudget: undefined,
     expansion: false, // GBRA-94 (2026-10-14): strict recall@10 298 vs 299 with the reranker, `query` p50 2,022 -> 227 ms
     expansion_variant_budget: null,
+    subquery_fusion: DEFAULT_SUBQUERY_FUSION,
     searchLimit: 50,
     // tokenmax is the high-cost-tolerant tier that already pays for
     // 50-result payloads. Reranker is the natural capstone:
@@ -700,6 +710,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     keyword_arm_confidence_floor: null,
     // Phase E3 — metadata boost gate `lexical` (flipped on the Cat 13 held-out receipt); `always` restores the pre-wave pipeline.
     metadata_boost_gate: 'lexical',
+    supersession_promote: false,
   }),
 });
 
@@ -723,6 +734,7 @@ export interface SearchKeyOverrides {
   tokenBudget?: number;
   expansion?: boolean;
   expansion_variant_budget?: number | null;
+  subquery_fusion?: SubqueryFusionMode;
   searchLimit?: number;
   // v0.35.0.0+ reranker overrides
   reranker_enabled?: boolean;
@@ -777,6 +789,7 @@ export interface SearchKeyOverrides {
   autocut_jump?: number;
   autocut_min_top?: number;
   autocut_min_keep?: number;
+  supersession_promote?: boolean;
 }
 
 /**
@@ -795,6 +808,7 @@ export interface SearchPerCallOpts {
   tokenBudget?: number;
   expansion?: boolean;
   expansion_variant_budget?: number | null;
+  subquery_fusion?: SubqueryFusionMode;
   searchLimit?: number;
   // v0.35.0.0+ reranker per-call overrides (same shape as SearchKeyOverrides).
   reranker_enabled?: boolean;
@@ -850,6 +864,8 @@ export interface SearchPerCallOpts {
   keyword_arm_confidence_floor?: number | null;
   // Ranker wave (Phase E3) — metadata boost gate per-call override (`always` | `lexical`).
   metadata_boost_gate?: MetadataBoostGate;
+  /** GST-6937 rollback kill switch per-call override. */
+  supersession_promote?: boolean;
 }
 
 /**
@@ -919,6 +935,7 @@ export function resolveSearchMode(input: ResolveSearchModeInput): ResolvedSearch
     tokenBudget: pick('tokenBudget'),
     expansion: pick('expansion'),
     expansion_variant_budget: pick('expansion_variant_budget'),
+    subquery_fusion: pick('subquery_fusion'),
     searchLimit: pick('searchLimit'),
     reranker_enabled: pick('reranker_enabled'),
     reranker_model: resolvedRerankerModel,
@@ -964,6 +981,7 @@ export function resolveSearchMode(input: ResolveSearchModeInput): ResolvedSearch
     title_qualified: pick('title_qualified'),
     keyword_arm_confidence_floor: pick('keyword_arm_confidence_floor'),
     metadata_boost_gate: pick('metadata_boost_gate'),
+    supersession_promote: pc.supersession_promote ?? readSupersessionPromoteEnv() ?? ov.supersession_promote ?? bundle.supersession_promote,
     resolved_mode,
     mode_valid: valid,
   };
@@ -994,6 +1012,7 @@ export function attributeKnob<K extends keyof ModeBundle>(
   if (pc[knob] !== undefined) {
     return { knob, value: resolved[knob], source: 'per-call', source_detail: 'SearchOpts' };
   }
+  if (knob === 'supersession_promote' && readSupersessionPromoteEnv() !== undefined) return { knob, value: resolved[knob], source: 'override', source_detail: 'env: GBRAIN_SEARCH_SUPERSESSION_PROMOTE' };
   if (ov[knob] !== undefined) {
     return { knob, value: resolved[knob], source: 'override', source_detail: `config: ${KNOB_CONFIG_KEY[knob]}` };
   }
@@ -1012,7 +1031,7 @@ export function attributeKnob<K extends keyof ModeBundle>(
  * reorder or add a knob without bumping a constant — a hash collision would
  * mean stale cache rows silently reading the wrong shape.
  */
-export const KNOBS_HASH_VERSION = 31;
+export const KNOBS_HASH_VERSION = 35;
 
 /**
  * v0.36 (D8 / CDX-2) — second-arg context for the cache key. The
@@ -1325,6 +1344,8 @@ export function knobsHash(
     ...(knobs.keyword_phrase === true ? ['kph=1'] : []),
     ...(knobs.qualified_aliases === true ? ['qa=1'] : []),
     ...(knobs.title_qualified === true ? ['tq=1'] : []),
+    ...(knobs.subquery_fusion === 'max_rrf' ? ['sqf=max_rrf', `sqvw=${knobs.expansion_variant_budget == null ? '1.000' : knobs.expansion_variant_budget.toFixed(3)}`] : []),
+    `sp=${knobs.supersession_promote === true ? 1 : 0}`,
   ];
   // #5691 (append-only, no version bump): only a non-empty query prefix adds
   // a part, so every row written without one keeps its key.
@@ -1404,6 +1425,8 @@ export function loadOverridesFromConfig(
     const n = normalizeExpansionVariantBudget(evb);
     if (n !== undefined) out.expansion_variant_budget = n;
   }
+  const sqf = normalizeSubqueryFusion(get('search.subquery_fusion'));
+  if (sqf !== undefined) out.subquery_fusion = sqf;
   const sl = get('search.searchLimit');
   if (sl !== undefined) {
     const n = parseInt(sl, 10);
@@ -1611,6 +1634,8 @@ export function loadOverridesFromConfig(
     const g = normalizeMetadataBoostGate(mbg);
     if (g !== undefined) out.metadata_boost_gate = g;
   }
+  const sp = parseBoolKnob(get('search.supersession_promote'));
+  if (sp !== undefined) out.supersession_promote = sp;
 
   return out;
 }
@@ -1632,6 +1657,7 @@ export const KNOB_CONFIG_KEY: Readonly<Record<keyof ModeBundle, string>> = Objec
   tokenBudget: 'search.tokenBudget',
   expansion: 'search.expansion',
   expansion_variant_budget: 'search.expansion_variant_budget',
+  subquery_fusion: 'search.subquery_fusion',
   searchLimit: 'search.searchLimit',
   reranker_enabled: 'search.reranker.enabled',
   reranker_model: 'search.reranker.model',
@@ -1673,6 +1699,7 @@ export const KNOB_CONFIG_KEY: Readonly<Record<keyof ModeBundle, string>> = Objec
   title_qualified: 'search.title_qualified',
   keyword_arm_confidence_floor: 'search.keyword_arm_confidence_floor',
   metadata_boost_gate: 'search.metadata_boost_gate',
+  supersession_promote: 'search.supersession_promote',
 });
 
 /** The full list of config keys this module reads. Used by `gbrain search modes --reset`. */
@@ -1747,7 +1774,7 @@ export async function loadSearchModeConfig(
   };
 }
 
-/** `true`/`1`/`on` → true, `false`/`0`/`off` → false, anything else (or unset) → undefined. */
+const readSupersessionPromoteEnv = (): boolean | undefined => parseBoolKnob(process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE);
 export function parseBoolKnob(v: string | undefined): boolean | undefined {
   if (v === undefined) return undefined;
   const l = v.trim().toLowerCase();

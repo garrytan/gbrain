@@ -13,16 +13,13 @@ import type { BrainEngine } from '../engine.ts';
 // Type-only (erased at compile time — mode.ts stays a runtime dynamic import
 // at each call site below): the loaded snapshot shape for _searchModeInput.
 import type { ResolveSearchModeInput } from './mode.ts';
-import type {
-  SearchResult,
-  PageReadPolicy,
-  SearchOpts,
-  HybridSearchMeta,
-  DegradedStageEntry,
-} from '../types.ts';
+import type { SearchResult, PageReadPolicy, SearchOpts, HybridSearchMeta, DegradedStageEntry, RrfAttribution } from '../types.ts';
 import { affectsRecall } from '../types.ts';
+import { cutoffTimestampMs, filterRowsByDateBounds, withVectorCutoffGuard } from './date-bounds.ts';
 export { resolveDateBoundary, resolveSearchDateBounds } from './date-bounds.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
+import { applyPreparedSupersession, fetchSupersedingEdgesFromEngine, readSupersessionForPostFusion, resolveSupersessionGraph, usesLegacySupersedingSlugs } from './supersession-chain.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isTimeoutError, pushDegraded } from './hybrid/degraded.ts';
 import { isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
@@ -33,26 +30,19 @@ import { applyAliasHop, isExcludedIdentity, type IdentityTierOpts } from './alia
 export { applyAliasHop, isExcludedIdentity, type IdentityTierOpts };
 import { dedupResults, segmentRegions } from './dedup.ts';
 import { accumulateRrf, type RrfEntry } from './rrf-page-fusion.ts';
-import type { RrfAttribution } from '../types.ts';
-import {
-  isAmbiguousModalityQuery,
-} from './query-intent.ts';
+import { isAmbiguousModalityQuery } from './query-intent.ts';
+import { isLiteralQueryOperators, literalQueryOperators, parseQueryOperatorsSafe, type ParsedQueryOperators } from './query-operators.ts';
 import { isTitlePhraseMatch, titleNameVariants } from './title-match.ts';
+import { applyTemporalDateBoostInPlace } from './temporal-date-boost.ts';
 import { applyGraphSignals, graphSignalPageIds } from './graph-signals.ts';
 import { applyAliasResolvedBoost, readAliasCanonicals } from './hybrid/alias-resolved.ts';
-import {
-  textArmsNonEmpty,
-  type VectorArm,
-  type FusionListEntry,
-} from './fusion-lists.ts';
+import { textArmsNonEmpty, type VectorArm, type FusionListEntry } from './fusion-lists.ts';
 import { type MetadataBoostGate } from './metadata-boost-gate.ts';
 import { enforceTokenBudget } from './token-budget.ts';
-import {
-  semanticResultCacheAvailable,
-} from './query-cache.ts';
+import { semanticResultCacheAvailable } from './query-cache.ts';
 import { normalizePaging, resolveHybridRequest } from './hybrid/request.ts';
 import { prepareSemanticCache, resolveCacheSearchMode, semanticCacheSkipped, serveSemanticCacheHit } from './hybrid/cache-stages.ts';
-import { buildPostFusionOpts, joinVectorSide, resolveEarlyModality, runLexicalAndRelational, startVectorSide } from './hybrid/arms.ts';
+import { buildPostFusionOpts, joinVectorSide, resolveEarlyModality, resolveModalityAndQueries, runLexicalAndRelational, startVectorSide } from './hybrid/arms.ts';
 import { searchVectorFallback, searchWithoutEmbeddings } from './hybrid/keyword-only.ts';
 import { factEmbeddingDisabled } from '../embedding-disabled.ts';
 import { capSessionPool, collapsePool, expandStructuralNeighbors, finalizeHybridResults, fuseArms, rerankAndPin, sizeReturnPool } from './hybrid/rank.ts';
@@ -158,8 +148,8 @@ export async function stampContentFlags(engine: BrainEngine, results: SearchResu
       const f = flags.get(r.page_id);
       if (f) r.content_flag = f;
     }
-  } catch {
-    // best-effort: a flag-fetch failure must not break retrieval.
+  } catch (err) {
+    if (policy?.beforeDate) rethrowCapabilityRefusal(err); // best-effort: a flag-fetch failure must not break retrieval.
   }
 }
 
@@ -198,8 +188,8 @@ export async function stampUnverifiedExtractions(
       r.status = m.status;
       if (m.unverified) r.unverified = true;
     }
-  } catch {
-    // best-effort: never break retrieval.
+  } catch (err) {
+    if (policy?.beforeDate) rethrowCapabilityRefusal(err); // best-effort: never break retrieval.
   }
 }
 
@@ -542,6 +532,13 @@ export interface PostFusionOpts extends PageReadPolicy {
    * downrank (correctness) still run. Undefined / false → every stage as before.
    */
   skipMetadataBoosts?: boolean;
+  /** GST-6937: rollback switch & context for bounded multi-hop supersession promotion. */
+  supersessionPromote?: boolean;
+  supersessionOffset?: number;
+  supersessionHeldCount?: number;
+  supersessionSearchOpts?: SearchOpts;
+  supersessionOperators?: import('./query-operators.ts').ParsedQueryOperators;
+  supersessionTrace?: import('./explain-target.ts').TargetTrace;
 }
 
 export async function runPostFusionStages(
@@ -593,14 +590,24 @@ export async function runPostFusionStages(
     ? startRead(() => engine.getAdjacencyBoosts(graphSignalPageIds(results), policy))
     : undefined;
   const aliasCanonicals = metadata ? startRead(() => readAliasCanonicals(engine, refs, policy)) : undefined;
-  const supersededBy = startRead(() => readSupersededBy(results, engine, policy));
+  const supersessionRead = startRead(() =>
+    readSupersessionForPostFusion(engine, results, {
+      policy,
+      promoteEnabled: opts.supersessionPromote,
+      offset: opts.supersessionOffset,
+      heldCount: opts.supersessionHeldCount,
+      query: opts.query,
+      searchOpts: opts.supersessionSearchOpts,
+      hasAnyEdges: hasAnySupersedeEdges,
+    }),
+  );
 
   // Backlink stage (existing behavior, preserved).
   if (backlinkCounts) {
     try {
       applyBacklinkBoost(results, await backlinkCounts, floorThreshold);
-    } catch {
-      // Non-fatal; preserves the existing pre-v0.29.1 contract.
+    } catch (err) {
+      if (opts.beforeDate) rethrowCapabilityRefusal(err); // Non-fatal; preserves the existing pre-v0.29.1 contract.
     }
   }
 
@@ -608,8 +615,8 @@ export async function runPostFusionStages(
   if (salienceScores && opts.salience !== 'off') {
     try {
       applySalienceBoost(results, await salienceScores, opts.salience, floorThreshold);
-    } catch {
-      // Non-fatal.
+    } catch (err) {
+      if (opts.beforeDate) rethrowCapabilityRefusal(err); // Non-fatal.
     }
   }
 
@@ -624,17 +631,19 @@ export async function runPostFusionStages(
       // hot hybridSearch path silently ignored operator overrides, leaving
       // non-default vault layouts on DEFAULT_FALLBACK regardless of tuning.
       const { resolveRecencyDecayMap, DEFAULT_FALLBACK } = await import('./recency-decay.ts');
+      const cutoffMs = cutoffTimestampMs(opts);
+      const referenceNowMs = cutoffMs !== undefined ? Math.min(Date.now(), cutoffMs) : Date.now();
       applyRecencyBoost(
         results,
         dates,
         opts.recency,
         opts.decayMap ?? resolveRecencyDecayMap(),
         opts.fallback ?? DEFAULT_FALLBACK,
-        Date.now(),
+        referenceNowMs,
         floorThreshold,
       );
-    } catch {
-      // Non-fatal.
+    } catch (err) {
+      if (opts.beforeDate) rethrowCapabilityRefusal(err); // Non-fatal.
     }
 
     // v0.42.x — Life Chronicle (#2390) E1: chronicle event/diary type boost.
@@ -656,6 +665,8 @@ export async function runPostFusionStages(
     }
   }
 
+  if (opts.query) applyTemporalDateBoostInPlace(results, opts.query, undefined, floorThreshold);
+
   // v0.40.4 — graph-signals stage (4th post-fusion stage). Runs AFTER
   // backlink/salience/recency so it stacks on top of metadata boosts;
   // shares the same floor-threshold so a weak hub gets the same
@@ -671,8 +682,8 @@ export async function runPostFusionStages(
         onMeta: opts.onGraphMeta,
         onScoreDistribution: opts.onScoreDistribution,
       });
-    } catch {
-      // Non-fatal; preserves the per-stage contract.
+    } catch (err) {
+      if (opts.beforeDate) rethrowCapabilityRefusal(err); // Non-fatal; preserves the per-stage contract.
     }
   }
 
@@ -687,8 +698,7 @@ export async function runPostFusionStages(
     try {
       applyAliasResolvedBoost(results, await aliasCanonicals);
     } catch (err) {
-      rethrowCapabilityRefusal(err);
-      // Non-fatal; preserves the per-stage contract.
+      rethrowCapabilityRefusal(err); // Non-fatal; preserves the per-stage contract.
     }
   }
 
@@ -702,7 +712,10 @@ export async function runPostFusionStages(
   // connection) is not an empty answer: the outdated page would rank first with
   // no flag, so the response says currency was not verified.
   try {
-    stampSuperseded(results, await supersededBy);
+    await applyPreparedSupersession(engine, results, await supersessionRead, {
+      query: opts.query, searchOpts: opts.supersessionSearchOpts, operators: opts.supersessionOperators,
+      trace: opts.supersessionTrace, degraded, stampUnverified: stampUnverifiedExtractions, penalty: SUPERSEDE_PENALTY,
+    });
   } catch (err) {
     rethrowCapabilityRefusal(err);
     const reason = isTimeoutError(err) ? 'timeout' : 'provider_error';
@@ -750,7 +763,7 @@ export function _resetSupersedeProbeForTests(): void {
 /** The supersede-edge probe statement (engine-sql/search-reads.ts); exported for the Postgres index test. */
 export { SUPERSEDE_EDGE_PROBE_SQL } from '../engine-sql/search-reads.ts';
 
-async function hasAnySupersedeEdges(
+export async function hasAnySupersedeEdges(
   engine: import('../engine.ts').BrainEngine,
 ): Promise<boolean> {
   const cached = supersedeEdgeProbe.get(engine);
@@ -778,7 +791,10 @@ async function hasAnySupersedeEdges(
  * superseding page's slug), and multiplies score by SUPERSEDE_PENALTY so
  * current canon out-scores stale material without hiding it — the flag lets
  * callers still surface it, and it is authoritative even in reranked modes
- * where the cross-encoder owns the final head order.
+ * where the cross-encoder owns the final head order. Because the reranker
+ * orders its head by `rerank_score` (not the penalized fused `score`),
+ * `applyRankPriors` in `rank-priors.ts` applies the stamped `supersede_penalty`
+ * to rerank-scored superseded rows when a current scored row is present.
  *
  * Single index-hit query bounded by top-K (links.to_page_id is indexed;
  * `supersedes` edges are sparse). Lookup is by page_id array, but supersession
@@ -799,25 +815,25 @@ export async function applySupersedeDownrank(
   stampSuperseded(results, await readSupersededBy(results, engine, policy));
 }
 
-/** Superseded page id → the superseding page's slug, for the results' pages; empty when the stage no-ops. Throws when the read fails. */
+/** Superseded page id → the terminal superseding page's slug, for the results' pages; empty when the stage no-ops. Throws when the read fails. */
 async function readSupersededBy(
   results: SearchResult[],
   engine: import('../engine.ts').BrainEngine,
   policy?: PageReadPolicy,
 ): Promise<Map<number, string>> {
   const supersededBy = new Map<number, string>();
-  const pageIds = Array.from(
-    new Set(results.map(r => r.page_id).filter((id): id is number => typeof id === 'number')),
-  );
-  if (pageIds.length === 0) return supersededBy;
+  if (results.length === 0) return supersededBy;
   if (!(await hasAnySupersedeEdges(engine))) return supersededBy;
   try {
-    return await engine.supersedingPageSlugs(pageIds, policy);
+    const resolved = await resolveSupersessionGraph({
+      results,
+      promoteEnabled: false,
+      multiHop: false,
+      fetchEdges: async (ids) => (await fetchSupersedingEdgesFromEngine(engine, ids, policy)).edges,
+    });
+    return resolved.supersededBy;
   } catch (err) {
     rethrowCapabilityRefusal(err);
-    // A brain not migrated to the links table has no edges, so an empty map is the
-    // true answer. Every other failure is NOT an answer: it propagates to the stage,
-    // which records supersede_check_failed.
     if (isMissingSchemaObject(err, 'table', 'links')) return supersededBy;
     throw err;
   }
@@ -1084,9 +1100,12 @@ export async function hybridSearch(
   query: string,
   opts?: HybridSearchOpts,
 ): Promise<SearchResult[]> {
+  return runHybridSearch(engine, query, opts, isLiteralQueryOperators(opts) ? literalQueryOperators(query) : parseQueryOperatorsSafe(query));
+}
+async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridSearchOpts | undefined, parsedOps: ParsedQueryOperators): Promise<SearchResult[]> {
   opts = normalizePaging(opts);
   if (opts?.types?.length === 0) return [];
-  if (needsEngineScope(engine)) return withEngineScope(engine, () => hybridSearch(engine, query, opts));
+  if (needsEngineScope(engine)) return withEngineScope(engine, () => runHybridSearch(engine, query, opts, parsedOps));
   const timer = opts?._timings ?? UNTIMED;
   if (opts?.type || opts?.types?.length) {
     const { expandEngineTypeFilters } = await import('../schema-pack/query-types.ts');
@@ -1102,7 +1121,8 @@ export async function hybridSearch(
   // -> fusion + post-fusion boosts -> structural expansion -> dedup -> rerank
   // + pin -> identity tiers + return sizing -> main return. The vector side
   // runs alongside the lexical arms; joinVectorSide merges it in sequential order.
-  const req = await timer.stage('setup', () => resolveHybridRequest(engine, query, opts));
+  const req = await timer.stage('setup', () => resolveHybridRequest(engine, query, opts, parsedOps));
+  if ((req.searchOpts.beforeDate || req.searchOpts.afterDate) && (!req.resolvedMode.supersession_promote || lacksRawSql(engine))) req.resolvedMode = { ...req.resolvedMode, relationalRetrieval: false };
   const { resolvedMode, resolvedCol, cfgForColumn } = req;
   const earlyModality = await timer.stage('setup', () => resolveEarlyModality(req));
 
@@ -1122,7 +1142,7 @@ export async function hybridSearch(
   const mayEscalateToMultimodal =
     earlyModality === 'text' &&
     resolvedMode.cross_modal_llm_intent &&
-    isAmbiguousModalityQuery(query);
+    isAmbiguousModalityQuery(req.query);
   const willTryMultimodal =
     (resolvedMode.unified_multimodal === true ||
       earlyModality === 'image' ||
@@ -1135,21 +1155,28 @@ export async function hybridSearch(
   // vector-arm query embedding without the gateway, so provider
   // availability is irrelevant — skip the keyword-only short-circuit.
   const keywordOnly = opts?.decide?.keywordOnly || (!opts?.queryEmbedFn && (opts?._embeddingOptedOut || !isAvailable('embedding', providerProbe)) && !willTryMultimodal);
-  const vectorSide = keywordOnly ? null : startVectorSide(req, multimodalProviderProbe ?? cfgForColumn?.embedding_multimodal_model ?? 'voyage:voyage-multimodal-3');
-  const { lexical, relationalList } = await runLexicalAndRelational(req, earlyModality, vectorSide);
-  const postFusionOpts = buildPostFusionOpts(req);
+  const mmProbe = multimodalProviderProbe ?? cfgForColumn?.embedding_multimodal_model ?? 'voyage:voyage-multimodal-3';
+  const preModality = !keywordOnly && resolvedMode.subquery_fusion === 'max_rrf' && resolvedMode.expansion && Boolean(opts?.expandFn) && earlyModality !== 'image'
+    ? await resolveModalityAndQueries(req) : undefined;
+  const vecGuard = withVectorCutoffGuard(engine, Boolean(req.searchOpts.beforeDate || req.searchOpts.afterDate));
+  const vectorSide = keywordOnly ? null : startVectorSide(req, mmProbe, preModality, vecGuard.engine === engine ? undefined : vecGuard.engine);
+  const { lexical, relationalList: rawRelationalList, temporalBase } = await runLexicalAndRelational(req, earlyModality, vectorSide, preModality?.queries);
+  const relationalList = await filterRowsByDateBounds(engine, rawRelationalList, req.searchOpts);
+  const postFusionOpts = { ...buildPostFusionOpts(req), ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}) };
   if (!vectorSide) {
-    return timer.stage('post_fusion', () => searchWithoutEmbeddings(req, lexical, relationalList, postFusionOpts, providerProbe));
+    return timer.stage('post_fusion', () => searchWithoutEmbeddings(req, lexical, relationalList, postFusionOpts, providerProbe, temporalBase));
   }
 
   const { effectiveModality, vectorArms, queryEmbedding, imageQueryEmbedding, unifiedDone } = await joinVectorSide(req, vectorSide);
+  vecGuard.rethrowFatal();
   if (queryEmbedding) opts?.onQueryEmbedding?.(queryEmbedding);
   if (vectorArms.length === 0) {
-    return timer.stage('post_fusion', () => searchVectorFallback(req, lexical, relationalList, postFusionOpts));
+    return timer.stage('post_fusion', () => searchVectorFallback(req, lexical, relationalList, postFusionOpts, temporalBase));
   }
 
-  const { fused, relaxedDropped, keywordArmConfidence, metadataBoostGate } = await timer.stage('fuse', () => fuseArms(req, {
-    vectorArms, keywordResults: lexical.keywordResults, titleResults: lexical.titleResults, relationalList,
+  const { fused, relaxedDropped, strictKeywordCount, strictKeywordPageKeys, relaxedKeywordCandidates, keywordArmConfidence, metadataBoostGate, subqueryCandidates } = await timer.stage('fuse', () => fuseArms(req, {
+    vectorArms, keywordResults: lexical.keywordResults, titleResults: lexical.titleResults,
+    subqueryKeywordArms: lexical.subqueryKeywordArms, relationalList, temporalBase,
     effectiveModality, queryEmbedding, imageQueryEmbedding, unifiedDone, postFusionOpts,
   }));
   const dedupOpts = await timer.stage('post_fusion', () => expandStructuralNeighbors(req, fused));
@@ -1160,22 +1187,23 @@ export async function hybridSearch(
   // aliasing in the postFusionOpts resolver near line ~256.
 
   // Dedup
-  const deduped = await timer.stage('post_fusion', async () => collapsePool(req, capSessionPool(req, dedupResults(fused, { ...dedupOpts, regions: await segmentRegions(req.engine, fused) }))));
+  const deduped = await timer.stage('post_fusion', async () => collapsePool(req, capSessionPool(req, dedupResults(fused, { ...dedupOpts, regions: await segmentRegions(req.engine, fused), collapseTemplateEchoes: resolvedMode.supersession_promote }))));
   opts?.explainTarget?.observe('deduped', deduped);
 
   // Auto-escalate: if detail=low returned 0, retry with high. The inner
   // call's onMeta fires with the escalated detail_resolved; do NOT also
   // fire here (would double-emit and capture stale meta).
   if (deduped.length === 0 && opts?.detail === 'low') {
-    return hybridSearch(engine, query, { ...opts, detail: 'high' });
+    return runHybridSearch(engine, query, { ...opts, detail: 'high' }, parsedOps);
   }
 
   const { rerankPinned, relationalRerankPin, rerankGate, identityLookups } = await timer.stage('rerank', () => rerankAndPin(req, deduped, relationalList, effectiveModality, {
-    exactLookupOpts: lexical.exactLookupOpts, multimodal: effectiveModality !== 'text' || unifiedDone,
+    exactLookupOpts: lexical.exactLookupOpts, multimodal: effectiveModality !== 'text' || unifiedDone, subqueryCandidates,
+    strictKeywordCount, strictKeywordPageKeys, relaxedKeywordCandidates, queryEmbedding, embeddingColumn: unifiedDone ? 'embedding_multimodal' : resolvedCol.name,
   }));
   opts?.explainTarget?.observe('reranked', rerankPinned);
   const { returnPool, adaptiveDecision, autocutDecision, relationalSlotDecision } = await timer.stage('post_fusion', () => sizeReturnPool(req, {
-    rerankPinned, deduped, relationalList, effectiveModality, identityLookups,
+    rerankPinned, deduped, relationalList, effectiveModality, imageArm: vectorArms.find(arm => arm.role === 'image')?.list, identityLookups,
   }));
   opts?.explainTarget?.observe('return_pool', returnPool);
   return timer.stage('post_fusion', () => finalizeHybridResults(req, returnPool, {
@@ -1211,19 +1239,20 @@ export async function hybridSearchCached(
   query: string,
   opts?: HybridSearchOpts,
 ): Promise<SearchResult[]> {
+  if (needsEngineScope(engine)) return withEngineScope(engine, () => hybridSearchCached(engine, query, opts));
+  const parsedOps = isLiteralQueryOperators(opts) ? literalQueryOperators(query) : parseQueryOperatorsSafe(query);
   opts = normalizePaging(opts);
   if (opts?.types?.length === 0) return [];
-  if (needsEngineScope(engine)) return withEngineScope(engine, () => hybridSearchCached(engine, query, opts));
   const timer = opts?._timings ?? UNTIMED;
   const { modeInputForCache, resolvedForCache, knobsHash } = await timer.stage('setup', () => resolveCacheSearchMode(engine, opts));
   const queryPrefix = opts?._queryPrefix ?? await timer.stage('setup', () => loadEmbeddingQueryPrefix(engine));
   const embeddingOptedOut = opts?._embeddingOptedOut ?? await timer.stage('setup', () => factEmbeddingDisabled(engine));
   // Result caching is off (semanticResultCacheAvailable() === false): skip the
   // key/config setup entirely so the wrapper costs no round-trips of its own.
-  const semanticCache = semanticResultCacheAvailable()
-    ? await prepareSemanticCache(engine, query, opts, resolvedForCache, knobsHash, queryPrefix)
+  const semanticCache = semanticResultCacheAvailable() && !parsedOps.hasOperators
+    ? await prepareSemanticCache(engine, parsedOps.cleanQuery, opts, resolvedForCache, knobsHash, queryPrefix)
     : null;
-  const skipCache = semanticCacheSkipped(opts, semanticCache);
+  const skipCache = semanticCacheSkipped(opts, semanticCache, parsedOps);
 
   let cacheStatus: 'hit' | 'miss' | 'disabled' = skipCache ? 'disabled' : 'miss';
 
@@ -1255,7 +1284,7 @@ export async function hybridSearchCached(
         // v0.42.20.0 (Fix 3) — bounded by the shared deadline; on timeout this
         // throws → caught below → cacheStatus 'disabled' → falls through to the
         // inner hybridSearch (which reuses the same elapsed deadline).
-        queryEmbedding = await timer.stage('embed', () => embedQueryBounded(query, queryPrefix ? { queryPrefix } : undefined, queryEmbedDl()));
+        queryEmbedding = await timer.stage('embed', () => embedQueryBounded(parsedOps.cleanQuery, queryPrefix ? { queryPrefix } : undefined, queryEmbedDl()));
       } else {
         cacheStatus = 'disabled';
       }
@@ -1276,7 +1305,7 @@ export async function hybridSearchCached(
   // we use a single-element box to keep the type stable.
   const innerMetaBox: { current: HybridSearchMeta | null } = { current: null };
   const userOnMeta = opts?.onMeta;
-  const results = await hybridSearch(engine, query, {
+  const results = await runHybridSearch(engine, query, {
     ...opts,
     // v0.42.20.0 (Fix 3) — share the query-embed deadline so the inner embed
     // doesn't start a fresh 6s budget after the cache-lookup already spent it.
@@ -1294,7 +1323,7 @@ export async function hybridSearchCached(
       // Do NOT call userOnMeta here — we'll emit a merged meta below
       // that also carries cache + budget info.
     },
-  });
+  }, parsedOps);
   const innerMeta = innerMetaBox.current;
 
   // Token budget pass (no-op when not set).

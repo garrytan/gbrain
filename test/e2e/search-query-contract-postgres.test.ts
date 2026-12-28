@@ -43,11 +43,11 @@ import { withEnv } from '../helpers/with-env.ts';
 
   test('restricted runtime roles retain RLS and local settings through relaxed retries', async () => {
     await engine.executeRaw('CREATE ROLE query_contract_reader NOLOGIN');
-    const tables = ['pages', 'content_chunks', 'sources'];
+    const tables = ['pages', 'content_chunks', 'sources', 'needs_rederive'];
     const original = await engine.executeRaw<{ relname: string; relrowsecurity: boolean }>(`SELECT relname, relrowsecurity FROM pg_class WHERE relname = ANY($1::text[])`, [tables]);
     try {
       await engine.executeRaw('GRANT USAGE ON SCHEMA public TO query_contract_reader');
-      await engine.executeRaw('GRANT SELECT ON pages, content_chunks, sources TO query_contract_reader');
+      await engine.executeRaw('GRANT SELECT ON pages, content_chunks, sources, needs_rederive TO query_contract_reader');
       for (const table of tables) {
         await engine.executeRaw(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`);
         await engine.executeRaw(`CREATE POLICY query_contract_allow ON ${table} FOR SELECT TO query_contract_reader USING (true)`);
@@ -80,7 +80,7 @@ import { withEnv } from '../helpers/with-env.ts';
   /** Runs `check` as a reader that sees pages only from a statement where `predicate` holds. */
   async function asSettingProbeReader(predicate: string, check: (reader: PostgresEngine) => Promise<void>) {
     await engine.executeRaw('CREATE ROLE query_contract_probe NOLOGIN');
-    const tables = ['pages', 'content_chunks', 'page_body_manifest', 'sources', 'timeline_entries', 'config'];
+    const tables = ['pages', 'content_chunks', 'page_body_manifest', 'sources', 'timeline_entries', 'config', 'needs_rederive'];
     const original = await engine.executeRaw<{ relname: string; relrowsecurity: boolean }>(`SELECT relname, relrowsecurity FROM pg_class WHERE relname = ANY($1::text[])`, [tables]);
     const reader = new PostgresEngine();
     try {

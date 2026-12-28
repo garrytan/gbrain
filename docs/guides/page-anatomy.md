@@ -61,9 +61,9 @@ doesn't know. These are the ones it reads:
 | `type` | The page type, one of the types the active schema pack declares (`person`, `company`, `concept`, `deal`, ...). When it is missing, the pack infers it from the path prefix (`people/` → `person`). Search and query filter on it (`--types`). |
 | `title` | The display title. Without one, gbrain uses the first `# ` heading, then the file name. |
 | `tags` | A list of tags. |
-| `aliases` | Other names for the page. Entity lookup (`entity`, `recall <name>`, `remember --entity <name>`) and `gbrain whois` match them. A wikilink resolves by slug or file name, so write `[[people/alice-example]]` for a dependable link. |
+| `aliases` | Other names for the page. Entity lookup (`entity`, `recall <name>`, `remember --entity <name>`) and `gbrain whois` match them. They do not resolve wikilinks: a wikilink resolves by slug, and by bare file name (`[[alice-example]]`) only with `link_resolution.global_basename` on, which is off by default ([capabilities](capabilities.md)). Write `[[people/alice-example]]` for a dependable link. |
 | `email`, `emails` | Exact identity for `gbrain whois`. |
-| `visibility` | `private` hides the page from remote (MCP) callers by default and keeps facts derived from it private; on a [git-canonical](../designs/GIT_CANONICAL_MEMORY.md) source a private page is never committed. A page without `visibility` is normally world, but some are private anyway: privacy aliases such as `access: private`, derived pages whose origin is private, and pinned-question pages. The brain owner's credentials read them all. Write it only when the content needs it: [access designations](access-designations.md). |
+| `visibility` | `private` hides the page from remote (MCP) callers by default and keeps facts derived from it private; on a [git-canonical](../designs/GIT_CANONICAL_MEMORY.md) source a private page is never committed, unless it is a [private source](multi-source-brains.md#private-sources). A page without `visibility` is normally world, but some are private anyway: privacy aliases such as `access: private`, derived pages whose origin is private, and pinned-question pages. The brain owner's credentials read them all. Write it only when the content needs it: [access designations](access-designations.md). |
 | `status` | A free-form state such as `draft` or `archived`, returned on every search row. |
 | `event_date`, `date`, `published`, `created` | The page's content date (`effective_date`), used by `--since`/`--until` and recency. Precedence: `event_date`, `date`, `published`, a leading `YYYY-MM-DD` in the file name, then `created` (or `created_at`, `date_created`). Under `daily/` and `meetings/` the file name comes first. |
 | `slug` | Optional. When present it must name the same page as the path, or the write is refused and sync holds the file ([`frontmatter_slug_conflict`](write-refusals.md#frontmatter_slug_conflict)). |
@@ -89,7 +89,26 @@ Below `<!-- timeline -->` each event is one bullet:
 The date is bold, a `|` separates it from the source, and an em dash
 separates the source from the summary. `gbrain timeline-add <slug> <date>
 <summary> --source <source>` (MCP `add_timeline_entry`) writes this form, and
-sync turns each bullet into a timeline row. Older files that split at
+sync turns each bullet into a timeline row.
+
+Sync and `gbrain extract timeline` make a row from these forms, and only these:
+
+```markdown
+- **2026-10-20** | Meeting notes — Pricing call; quoted the annual plan
+- **2026-10-21** | Sent the revised order form to acme-example
+- The renewal moved to Q1. [Source: Email from alice-example, 2026-10-23]
+### 2026-10-22 — Contract signed
+Signed by alice-example for acme-example.
+```
+
+In a bullet, the date is `YYYY-MM-DD` in bold, then `|`; the source and em
+dash are optional. A `###` heading takes the date, a dash and a title, and the
+lines under it become the entry's detail. An inline `[Source: …, YYYY-MM-DD]`
+citation dates the line it sits on. A plain list such as `- 2026-10-20 Pricing call` or `- Oct 20: Pricing call`
+makes no timeline row: bold the date and add `|`, or write the entry with
+`gbrain timeline-add`.
+
+Older files that split at
 `--- timeline ---`, or at a `---` line directly above `## Timeline`, still
 parse; gbrain writes `<!-- timeline -->`. The
 [compiled truth and timeline pattern](compiled-truth.md) explains how agents

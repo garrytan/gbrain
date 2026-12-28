@@ -1,4 +1,4 @@
-# Engine-kind branch ratchet baseline (D6, docs/designs/RUST_ENGINE.md "Engine selection"). Enforced by
+# Engine-kind branch ratchet baseline (D6). Enforced by
 # scripts/check-engine-kind-branches.ts via `bun run check:engine-kind-branches` (in verify).
 # Rows: path<TAB>metric<TAB>count[<TAB>note]. Two-way pglite/postgres comparisons per file under src/, outside the engines.
 # Generated from the tree at its own commit (`bun scripts/check-engine-kind-branches.ts --print`).
@@ -6,7 +6,7 @@
 src/cli/cli-socket-client.ts	kind_compare	1
 src/cli/commands/append.ts	kind_compare	1
 src/cli/commands/projections.ts	kind_compare	1
-src/cli/main.ts	kind_compare	3
+src/cli/main.ts	kind_compare	1
 src/commands/apply-migrations-schema.ts	kind_compare	2
 src/commands/apply-migrations.ts	kind_compare	3
 src/commands/autopilot-dispatch.ts	kind_compare	1
@@ -44,6 +44,7 @@ src/commands/doctor/checks/schema-function-bodies.ts	kind_compare	1
 src/commands/doctor/checks/schema-health.ts	kind_compare	2
 src/commands/doctor/checks/segmented-storage.ts	kind_compare	1
 src/commands/doctor/checks/session-lane.ts	kind_compare	1
+src/commands/doctor/checks/shadow-leftovers.ts	kind_compare	1	the retired engine's shadow mode installed triggers only in Postgres brains, so only those are read
 src/commands/doctor/checks/vector-plan.ts	kind_compare	1
 src/commands/doctor/checks/verbs-reflex.ts	kind_compare	3
 src/commands/doctor/last-known.ts	kind_compare	1
@@ -51,14 +52,11 @@ src/commands/doctor/missing-brain.ts	kind_compare	1	the doctor missing-brain pre
 src/commands/doctor/registry.ts	kind_compare	2
 src/commands/doctor/remediate.ts	kind_compare	1
 src/commands/doctor/report-remote.ts	kind_compare	2
-src/commands/embed-facts-delegate.ts	kind_compare	1
 src/commands/embeddings.ts	kind_compare	2
 src/commands/engine-status.ts	kind_compare	6
-src/commands/enrich.ts	kind_compare	1
 src/commands/extract-attendance-repair.ts	kind_compare	3
-src/commands/extract-stale-delegate.ts	kind_compare	1
 src/commands/git.ts	kind_compare	1	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
-src/commands/import.ts	kind_compare	2
+src/commands/import.ts	kind_compare	1
 src/commands/init.ts	kind_compare	1
 src/commands/integrity.ts	kind_compare	1
 src/commands/jobs/run-child.ts	kind_compare	1
@@ -73,9 +71,7 @@ src/commands/migrations/run-engine.ts	kind_compare	1
 src/commands/migrations/v0_11_0-install.ts	kind_compare	2
 src/commands/migrations/v0_11_0.ts	kind_compare	1
 src/commands/migrations/v0_18_0.ts	kind_compare	1
-src/commands/mounts.ts	kind_compare	2
 src/commands/pglite-repair.ts	kind_compare	1
-src/commands/reindex-code-delegate.ts	kind_compare	1
 src/commands/reindex-vectors.ts	kind_compare	1
 src/commands/reinit-pglite.ts	kind_compare	1
 src/commands/repair-jsonb.ts	kind_compare	2
@@ -84,13 +80,11 @@ src/commands/serve.ts	kind_compare	5
 src/commands/setup.ts	kind_compare	3
 src/commands/skillopt.ts	kind_compare	1
 src/commands/sources-lifecycle.ts	kind_compare	1
-src/commands/sources-refresh-delegate.ts	kind_compare	1
 src/commands/storage.ts	kind_compare	1
-src/commands/sync-delegate.ts	kind_compare	2
-src/commands/sync-persistence-delegate.ts	kind_compare	1
+src/commands/sync-delegate.ts	kind_compare	1
 src/commands/sync.ts	kind_compare	1
 src/commands/sync/gitignore.ts	kind_compare	1
-src/commands/sync/imports.ts	kind_compare	2
+src/commands/sync/imports.ts	kind_compare	1
 src/commands/trust.ts	kind_compare	1
 src/commands/upgrade-restart.ts	kind_compare	1
 src/commands/wakeshift.ts	kind_compare	2
@@ -123,7 +117,7 @@ src/core/embedding-ann-build.ts	kind_compare	1
 src/core/embedding-dim-check.ts	kind_compare	2
 src/core/engine-connect.ts	kind_compare	1
 src/core/engine-open.ts	kind_compare	4
-src/core/facts/drain-scheduler.ts	kind_compare	2
+src/core/facts/drain-scheduler.ts	kind_compare	1
 src/core/facts/drain.ts	kind_compare	2
 src/core/facts/fts-index.ts	kind_compare	1
 src/core/facts/held-fact-move.ts	kind_compare	1
@@ -154,6 +148,7 @@ src/core/page-state/rebuild-estimate.ts	kind_compare	1
 src/core/page-state/transactions.ts	kind_compare	1
 src/core/persistence/bounded-reads.ts	kind_compare	2
 src/core/persistence/checkpoint-validation.ts	kind_compare	1
+src/core/persistence/claim-origins.ts	kind_compare	1	#13375: moved from unbound-source.ts (savesClaimFolders)
 src/core/persistence/consumer-diagnostics.ts	kind_compare	4
 src/core/persistence/consumer-election.ts	kind_compare	2
 src/core/persistence/consumer-heartbeat.ts	kind_compare	3
@@ -167,19 +162,19 @@ src/core/persistence/group-publish.ts	kind_compare	1
 src/core/persistence/journal.ts	kind_compare	2
 src/core/persistence/limits.ts	kind_compare	1
 src/core/persistence/links-maintenance.ts	kind_compare	1
-src/core/persistence/local-client.ts	kind_compare	2
+src/core/persistence/local-client.ts	kind_compare	1
 src/core/persistence/origin-index.ts	kind_compare	2
 src/core/persistence/owner-activity.ts	kind_compare	2
 src/core/persistence/page-advisories.ts	kind_compare	1
 src/core/persistence/pool-capacity.ts	kind_compare	2
 src/core/persistence/preadmit-cache.ts	kind_compare	1
 src/core/persistence/publication-deadline.ts	kind_compare	2
+src/core/persistence/resident-owner.ts	kind_compare	1	only a PGLite brain has one resident owner process per data directory; it takes a config, not an engine, so there is no capability set to ask
 src/core/persistence/service.ts	kind_compare	3
 src/core/persistence/sync-group.ts	kind_compare	1
 src/core/persistence/sync-pass-fold.ts	kind_compare	1
 src/core/persistence/sync-pass.ts	kind_compare	8
 src/core/persistence/sync-run.ts	kind_compare	1
-src/core/persistence/unbound-source.ts	kind_compare	1
 src/core/persistence/worktree-refresh.ts	kind_compare	1
 src/core/pglite-leftovers-check.ts	kind_compare	1
 src/core/pglite-repair-consent.ts	kind_compare	1
@@ -221,11 +216,13 @@ src/core/search/safe-chunks.ts	kind_compare	1
 src/core/search/vector-pool.ts	kind_compare	2
 src/core/shared-skills/restore.ts	kind_compare	1
 src/core/skillpack/shared-brain-bridge.ts	kind_compare	1
+src/core/spend-hook/move-caps.ts	kind_compare	1	the two facts.drain_* limits exist only for the queue of a PGLite brain (facts/drain.ts); goes with them
 src/core/sql-engine-kind.ts	kind_compare	2	came from #9631 (the Rust engine shell): the one helper that narrows an engine kind to pglite or postgres and refuses rust; joined at the #9641 merge with 56a9547a
 src/core/statement-deadline.ts	kind_compare	1
 src/core/sync-concurrency.ts	kind_compare	2
 src/core/sync-identity-downgrades.ts	kind_compare	1
-src/core/vector-index.ts	kind_compare	5
+src/core/telemetry/client.ts	kind_compare	2	opt-in telemetry's deployment label (deploymentOf): it names the engine for the report and sends 'unknown' for any other kind, so a third engine never falls into a pglite or postgres branch
+src/core/vector-index.ts	kind_compare	4
 src/core/vector-prewarm.ts	kind_compare	2
 src/mcp/resolve-ipc-binding.ts	kind_compare	1
 src/mcp/status-mode.ts	kind_compare	1

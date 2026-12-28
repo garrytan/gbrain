@@ -27,7 +27,9 @@
 
 import type { BrainEngine } from '../engine.ts';
 import type { SearchResult } from '../types.ts';
-import { chunkManifestJoin, chunkManifestReads, chunkVisibleFilter } from './safe-chunks.ts';
+import type { CollapsedRef } from './collapse.ts';
+import { claimsDivergeWithVeto } from '../facts/capture-dedup.ts';
+import { IDF_STOPWORDS } from '../facts/idf-veto.ts';
 
 const COSINE_DEDUP_THRESHOLD = 0.85;
 const MAX_TYPE_RATIO = 0.6;
@@ -52,25 +54,18 @@ function pageKey(r: SearchResult): string {
  * Occurrence positions of the chunks of segmented pages among `results`, for
  * dedupResults' `regions`: chunk id -> stored byte where the chunk's live
  * occurrence starts. One query, run only when some page has more results
- * than MAX_PER_PAGE (otherwise the region rule changes nothing), with its
- * chunk-manifest probe in one read under the keyword statement bound
- * (engine.keywordBoundedRead); a failed read, a cancelled one included,
- * leaves every page under the inline rule.
+ * than MAX_PER_PAGE (otherwise the region rule changes nothing). A failed
+ * read, a cancelled one included, leaves every page under the inline rule.
  */
-export async function segmentRegions(engine: Pick<BrainEngine, 'kind' | 'executeRaw' | 'keywordBoundedRead'>, results: readonly SearchResult[]): Promise<Map<number, number>> {
+export async function segmentRegions(engine: Pick<BrainEngine, 'readSegmentRegions'>, results: readonly SearchResult[]): Promise<Map<number, number>> {
   const counts = new Map<string, number>();
   for (const r of results) counts.set(pageKey(r), (counts.get(pageKey(r)) ?? 0) + 1);
-  const ids = results.filter(r => counts.get(pageKey(r))! > MAX_PER_PAGE && r.chunk_id > 0).map(r => r.chunk_id);
-  if (ids.length === 0) return new Map();
+  const hits = results.filter(r => counts.get(pageKey(r))! > MAX_PER_PAGE && r.chunk_id > 0)
+    .map(r => ({ page_id: r.page_id, chunk_id: r.chunk_id }));
+  if (hits.length === 0) return new Map();
   try {
-    return await engine.keywordBoundedRead(async db => {
-      if (!await chunkManifestReads(engine, db)) return new Map<number, number>();
-      const rows = await db.executeRaw<{ id: number; byte_start: number | string }>(`SELECT cc.id, m.byte_start FROM content_chunks cc
-        JOIN pages p ON p.id = cc.page_id AND p.body_storage = 'segmented'
-        ${chunkManifestJoin('p', 'cc', 'm')}
-        WHERE cc.id = ANY($1::int[]) AND m.byte_start IS NOT NULL AND ${chunkVisibleFilter('p', 'cc')}`, [ids]);
-      return new Map(rows.map(r => [Number(r.id), Number(r.byte_start)]));
-    });
+    const rows = await engine.readSegmentRegions(hits);
+    return new Map(rows.map(row => [Number(row.chunk_id), Number(row.byte_start)]));
   } catch {
     return new Map();
   }
@@ -112,6 +107,8 @@ export function dedupResults(
     maxPerPage?: number;
     /** Segmented pages: chunk id -> stored byte of its occurrence (segmentRegions). */
     regions?: ReadonlyMap<number, number>;
+    /** XMEMORY-283180 opt-in: collapse cross-page repeated-template echoes guarded by claimsDivergeWithVeto. */
+    collapseTemplateEchoes?: boolean;
   },
 ): SearchResult[] {
   const threshold = opts?.cosineThreshold ?? COSINE_DEDUP_THRESHOLD;
@@ -130,6 +127,11 @@ export function dedupResults(
 
   // Layer 2: Text similarity dedup (Jaccard on word sets)
   deduped = dedupByTextSimilarity(deduped, threshold);
+
+  // Layer 2.5 (opt-in): Veto-guarded cross-page repeated-template echo collapse
+  if (opts?.collapseTemplateEchoes) {
+    deduped = collapseRepeatedTemplateEchoes(deduped);
+  }
 
   // Layer 3: Type diversity (no page type exceeds 60%)
   deduped = enforceTypeDiversity(deduped, maxRatio);
@@ -304,4 +306,212 @@ function guaranteeCompiledTruth(results: SearchResult[], preDedup: SearchResult[
     if (candidate) output.push(candidate);
   }
   return output;
+}
+
+/**
+ * Post-rerank 1-chunk-per-conversation dedup (GST-6233): keeps the first
+ * (highest-reranked) chunk for each `type === 'conversation'` composite page
+ * key `(source_id, slug)`, leaving non-conversation pages untouched.
+ */
+const MIN_ECHO_CONTENT_TOKENS = 4;
+const MAX_ECHO_BUCKET_SCAN = 8;
+const ECHO_ARTICLE_SKIP = new Set(['a', 'an', 'the']);
+const ECHO_TOKEN_RE = /[\p{L}\p{N}%$€£¥+._/-]+/gu;
+const EDGE_PUNCT_CHARS = '._/-';
+
+function trimEdgePunct(s: string): string {
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi && EDGE_PUNCT_CHARS.includes(s[lo]!)) lo++;
+  while (hi > lo && EDGE_PUNCT_CHARS.includes(s[hi - 1]!)) hi--;
+  return lo === 0 && hi === s.length ? s : s.slice(lo, hi);
+}
+
+const LOG_ENVELOPE_ISO_CORE =
+  '\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?: {0,4}(?:Z|[+-]\\d{2}:?\\d{2}|UTC))?)?';
+const LOG_ENVELOPE_WORD =
+  '(?:seq|sequence|run|entry|log|sample|heartbeat|tick|check|digest|sync|snapshot|poll|probe|cycle|iter|iteration|event|msg|message|echo|note|report|record|day|week|session|turn)';
+const ENVELOPE_TRAIL = '(?:[ \\t]{0,4}[-–—:|•,][ \\t]{0,4}|[ \\t]{0,4}\\r?\\n[ \\t]{0,4}|[ \\t]{1,4})';
+const LEADING_ENVELOPE_PATTERNS: readonly RegExp[] = [
+  // Labeled metadata timestamp line/prefix: "Date: 2026-01-02...", "Timestamp: ..."
+  new RegExp(`^(?:date|timestamp|time|logged|recorded|at)[ \\t]{0,4}:[ \\t]{0,4}${LOG_ENVELOPE_ISO_CORE}${ENVELOPE_TRAIL}`, 'i'),
+  // Bracketed or parenthesized ISO date/timestamp: "[2026-01-02T09:00:00Z]", "(2026-01-02)"
+  new RegExp(`^[\\[\\(][ \\t]{0,4}${LOG_ENVELOPE_ISO_CORE}[ \\t]{0,4}[\\]\\)]${ENVELOPE_TRAIL}`, 'i'),
+  // Bare full ISO datetime with time component: "2026-01-02T09:00:00Z ..."
+  new RegExp(`^\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?: {0,4}(?:Z|[+-]\\d{2}:?\\d{2}|UTC))?${ENVELOPE_TRAIL}`, 'i'),
+  // Bare ISO date ONLY when followed by an explicit log-envelope delimiter (never plain prose like "2026-01-14 is ...")
+  new RegExp(`^\\d{4}-\\d{2}-\\d{2}(?:[ \\t]{0,4}[-–—:|•][ \\t]{0,4}|[ \\t]{0,4}\\r?\\n[ \\t]{0,4})`),
+  // Bracketed/parenthesized or bare leading sequence counter: "[#12]", "Log #12:", "Run #3 —", "Entry 14 |"
+  new RegExp(`^(?:[\\[\\(][ \\t]{0,4})?(?:#[ \\t]{0,4}\\d+|${LOG_ENVELOPE_WORD}(?:[ \\t]{0,4}[#:=_-][ \\t]{0,4}|[ \\t]{1,4}#?)\\d+)(?:[ \\t]{0,4}[\\]\\)])?${ENVELOPE_TRAIL}`, 'i'),
+];
+const HEADING_FIRST_LINE_RE = /^(#{1,3}[ \t]+)([^\s].*)$/;
+const HEADING_ENVELOPE_WORD_RE = new RegExp(`\\b${LOG_ENVELOPE_WORD}\\b`, 'i');
+const HEADING_DATE_RE = new RegExp(`(?:[ \\t]{0,4}[-–—:|•][ \\t]{0,4})?[\\[\\(]?[ \\t]{0,4}${LOG_ENVELOPE_ISO_CORE}[ \\t]{0,4}[\\]\\)]?`, 'gi');
+const HEADING_DELIM_SEQ_RE = new RegExp(`(?:[ \\t]{0,4}[-–—:|•][ \\t]{0,4}|[\\[\\(][ \\t]{0,4})${LOG_ENVELOPE_WORD}(?:[ \\t]{0,4}[#:=_-][ \\t]{0,4}|[ \\t]{1,4}#?)\\d+[ \\t]{0,4}[\\]\\)]?`, 'gi');
+const HEADING_SEQ_RE = new RegExp(`(?:[ \\t]{0,4}[-–—:|•][ \\t]{0,4})?[\\[\\(]?[ \\t]{0,4}(?:#[ \\t]{0,4}\\d+|(${LOG_ENVELOPE_WORD})(?:[ \\t]{0,4}[#:=_-][ \\t]{0,4}|[ \\t]{1,4}#?)\\d+)[ \\t]{0,4}[\\]\\)]?`, 'gi');
+
+/**
+ * Strip ONLY generic leading log-envelope timestamp/sequence metadata before
+ * echo comparison, leaving all substantive body claims, dates, numbers,
+ * entities, and domain headings intact for strict `claimsDivergeWithVeto`.
+ */
+export function stripLeadingLogEnvelope(text: string): string {
+  if (!text) return '';
+  let cur = text.normalize('NFKC').trimStart();
+  const nlIdx = cur.indexOf('\n');
+  if (nlIdx > 0 && nlIdx <= 264) {
+    const firstLine = cur.slice(0, nlIdx).replace(/\r$/, '');
+    const hMatch = HEADING_FIRST_LINE_RE.exec(firstLine);
+    if (hMatch && HEADING_ENVELOPE_WORD_RE.test(hMatch[2]!)) {
+      const cleanedTitle = hMatch[2]!
+        .replace(HEADING_DATE_RE, ' ')
+        .replace(HEADING_DELIM_SEQ_RE, ' ')
+        .replace(HEADING_SEQ_RE, (_m, word?: string) => (word ? ` ${word} ` : ' '))
+        .replace(/[-–—:|•]+$/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      if (cleanedTitle) {
+        cur = `${hMatch[1]}${cleanedTitle}${cur.slice(nlIdx)}`;
+      }
+    }
+  }
+  for (let i = 0; i < 6; i++) {
+    let matched = false;
+    for (const re of LEADING_ENVELOPE_PATTERNS) {
+      const next = cur.replace(re, '');
+      if (next !== cur) {
+        cur = next.trimStart();
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) break;
+  }
+  const trimmed = cur.trim();
+  const remaining = trimmed.toLowerCase().match(ECHO_TOKEN_RE);
+  if (!remaining || remaining.length < MIN_ECHO_CONTENT_TOKENS) return text;
+  return trimmed;
+}
+
+/**
+ * Ordered full lowercased token sequence (preserving token order, multiplicity,
+ * and polarity/relation stopwords such as with/without, before/after, under/over)
+ * guarded by a minimum count of distinct substantive non-stopword tokens so tiny
+ * fragments and contradictory/role-reversed claims never collapse.
+ */
+function substantiveEchoFingerprint(text: string): string | null {
+  const raw = text.normalize('NFKC').toLowerCase().match(ECHO_TOKEN_RE);
+  if (!raw || raw.length < MIN_ECHO_CONTENT_TOKENS) return null;
+  const ordered: string[] = [];
+  const substantive = new Set<string>();
+  for (const part of raw) {
+    const cleaned = trimEdgePunct(part);
+    if (!cleaned) continue;
+    if (!ECHO_ARTICLE_SKIP.has(cleaned)) ordered.push(cleaned);
+    if (!IDF_STOPWORDS.has(cleaned)) substantive.add(cleaned);
+  }
+  if (substantive.size < MIN_ECHO_CONTENT_TOKENS) return null;
+  return ordered.join('\0');
+}
+
+function echoStatesCompatible(a: SearchResult, b: SearchResult): boolean {
+  return (
+    (a.source_id ?? 'default') === (b.source_id ?? 'default') &&
+    a.type === b.type &&
+    Boolean(a.quoted) === Boolean(b.quoted) &&
+    Boolean(a.unverified) === Boolean(b.unverified) &&
+    (a.provenance ?? null) === (b.provenance ?? null) &&
+    Boolean(a.superseded) === Boolean(b.superseded) &&
+    (a.superseded_by ?? null) === (b.superseded_by ?? null) &&
+    (a.supersession_promoted_from ?? null) === (b.supersession_promoted_from ?? null) &&
+    Boolean(a.fact_row) === Boolean(b.fact_row)
+  );
+}
+
+function appendEchoRefs(rep: SearchResult, folded: SearchResult): void {
+  const repKey = pageKey(rep);
+  const existing = rep.collapsed ? [...rep.collapsed] : [];
+  const seen = new Set<string>([repKey, ...existing.map((c) => `${c.source_id ?? 'default'}:${c.slug}`)]);
+  const incoming: CollapsedRef[] = [
+    { slug: folded.slug, ...(folded.source_id ? { source_id: folded.source_id } : {}), reason: 'echo' },
+    ...(folded.collapsed ?? []),
+  ];
+  for (const ref of incoming) {
+    const k = `${ref.source_id ?? 'default'}:${ref.slug}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    existing.push(ref);
+  }
+  rep.collapsed = existing;
+}
+
+/**
+ * Safe cross-page repeated-template echo collapse (XMEMORY-283180 Arm 3):
+ * strips only generic leading log-envelope timestamp/sequence metadata before
+ * matching substantive content tokens and running strict
+ * `claimsDivergeWithVeto(..., { mode: 'on' })` so zero distinct body claims
+ * are lost (negation, number, date, symbol/operator, structural, proper noun).
+ * Preserves every collapsed page citation on the representative's `collapsed`
+ * array with `reason: 'echo'`.
+ */
+export function collapseRepeatedTemplateEchoes(results: readonly SearchResult[]): SearchResult[] {
+  if (results.length <= 1) return [...results];
+  const kept: SearchResult[] = [];
+  const keptNormalized: string[] = [];
+  const cloned = new Set<number>();
+  const buckets = new Map<string, number[]>();
+
+  for (const r of results) {
+    const normalized = stripLeadingLogEnvelope(r.chunk_text || '');
+    const fp = substantiveEchoFingerprint(normalized);
+    if (!fp) {
+      kept.push(r);
+      keptNormalized.push(normalized);
+      continue;
+    }
+    const rKey = pageKey(r);
+    const bucket = buckets.get(fp);
+    let matchedIdx = -1;
+    if (bucket) {
+      const scanLimit = Math.min(bucket.length, MAX_ECHO_BUCKET_SCAN);
+      for (let b = 0; b < scanLimit; b++) {
+        const idx = bucket[b]!;
+        const rep = kept[idx]!;
+        if (pageKey(rep) === rKey) continue;
+        if (!echoStatesCompatible(rep, r)) continue;
+        const repNorm = keptNormalized[idx]!;
+        if (repNorm !== normalized && claimsDivergeWithVeto(repNorm, normalized, { mode: 'on' })) continue;
+        matchedIdx = idx;
+        break;
+      }
+    }
+    if (matchedIdx >= 0) {
+      if (!cloned.has(matchedIdx)) {
+        kept[matchedIdx] = { ...kept[matchedIdx]! };
+        cloned.add(matchedIdx);
+      }
+      appendEchoRefs(kept[matchedIdx]!, r);
+      continue;
+    }
+    const idx = kept.length;
+    kept.push(r);
+    keptNormalized.push(normalized);
+    if (bucket) bucket.push(idx);
+    else buckets.set(fp, [idx]);
+  }
+  return kept;
+}
+
+export function dedupConversationChunks(results: readonly SearchResult[]): SearchResult[] {
+  const seenConversations = new Set<string>();
+  const kept: SearchResult[] = [];
+  for (const r of results) {
+    if (r.type === 'conversation') {
+      const key = pageKey(r);
+      if (seenConversations.has(key)) continue;
+      seenConversations.add(key);
+    }
+    kept.push(r);
+  }
+  return kept;
 }

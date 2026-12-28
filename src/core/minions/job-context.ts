@@ -16,6 +16,17 @@ import type { BrainEngine } from '../engine.ts';
 import type { MinionQueue } from './queue.ts';
 import type { MinionJob, MinionJobContext, TokenUpdate } from './types.ts';
 
+const LOCK_TOKEN_SYMBOL = Symbol.for('gbrain.minionJob.lockToken');
+const ATTEMPTS_STARTED_SYMBOL = Symbol.for('gbrain.minionJob.attemptsStarted');
+export function lockTokenForJob(job: MinionJobContext): string | undefined {
+  const token = (job as unknown as Record<symbol, unknown>)[LOCK_TOKEN_SYMBOL];
+  return typeof token === 'string' ? token : undefined;
+}
+export function attemptsStartedForJob(job: MinionJobContext): number | undefined {
+  const started = (job as unknown as Record<symbol, unknown>)[ATTEMPTS_STARTED_SYMBOL];
+  return typeof started === 'number' && Number.isFinite(started) ? started : undefined;
+}
+
 export function buildJobContext(
   engine: BrainEngine,
   queue: MinionQueue,
@@ -24,7 +35,7 @@ export function buildJobContext(
   signal: AbortSignal,
   shutdownSignal: AbortSignal,
 ): MinionJobContext {
-  return {
+  const ctx: MinionJobContext = {
     id: job.id,
     name: job.name,
     data: job.data,
@@ -60,4 +71,7 @@ export function buildJobContext(
       return queue.readInbox(job.id, lockToken);
     },
   };
+  Object.defineProperty(ctx, LOCK_TOKEN_SYMBOL, { value: lockToken, enumerable: true });
+  Object.defineProperty(ctx, ATTEMPTS_STARTED_SYMBOL, { value: job.attempts_started, enumerable: false });
+  return ctx;
 }

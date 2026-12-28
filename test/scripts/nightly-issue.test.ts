@@ -18,7 +18,7 @@ import { GET_RETRY_DELAYS_MS, inert, jsonBlock, labelNames, readJsonBlock, readZ
 import { pagedJobs } from '../../scripts/lib/ci-run.ts';
 import { FLAKE_MARKER, MR_MARKER, PUSH_ALLOWLIST, type FlakeRecord, type MasterRedState } from '../../scripts/lib/master-red.ts';
 import {
-  JSON_MARKER, parseKnownRed, resolveTarget, routeRun, validateKnownRed, watch, watchRun, type IncidentRecord, type JobInfo, type KnownRow, type RunInfo,
+  dispatchArgv, JSON_MARKER, parseKnownRed, resolveTarget, routeRun, validateKnownRed, watch, watchRun, type IncidentRecord, type JobInfo, type KnownRow, type RunInfo,
 } from '../../scripts/nightly-issue.ts';
 
 const ROOT = join(import.meta.dir, '../..');
@@ -66,6 +66,16 @@ const issueWith = (state: 'open' | 'closed', record: Partial<IncidentRecord>, la
 });
 
 describe('nightly-watch incidents', () => {
+  test('the re-check of a failed macOS cell asks for the macOS cells, which a dispatch leaves out by default', () => {
+    const argv = (file: string, ...jobs: string[]) => dispatchArgv({ ...heavy().run, path: `.github/workflows/${file}` }, jobs.map(job => ({ job, job_id: 1, step: 's', conclusion: 'failure', errors: [], files: [] }))).slice(3);
+    expect(argv('test.yml', 'full-suite', 'native-locks / darwin-x64 / Bun 1.4.4')).toEqual(['test.yml', '--ref', 'master', '-f', 'macos=true']);
+    expect(argv('test.yml', 'security-regressions (macos-26, 1.4.4)')).toEqual(['test.yml', '--ref', 'master', '-f', 'macos=true']);
+    expect(argv('rust-engine.yml', 'Addon and Bun smoke / darwin-arm64')).toEqual(['rust-engine.yml', '--ref', 'master', '-f', 'macos=true']);
+    expect(argv('test.yml', 'native-locks / win32-x64 / Bun 1.4.4')).toEqual(['test.yml', '--ref', 'master']);
+    // macos-validation.yml has no such input: a dispatch always runs both jobs.
+    expect(argv('macos-validation.yml', 'macOS 26 typecheck')).toEqual(['macos-validation.yml', '--ref', 'master']);
+  });
+
   test('a red scheduled run with no issue opens one with job/step pairs, the next step and a JSON block', async () => {
     const { client, calls } = fakeClient(heavy());
     const { plan, assessment } = await watchRun({ client, repo: REPO, runId: 37195155240, rows: realRows, today: TODAY, dryRun: false });
@@ -101,6 +111,33 @@ describe('nightly-watch incidents', () => {
     const changed = fakeClient({ ...heavy(), issues: [issueWith('open', { ...created.plan.record!, failing: [] })] });
     await watchRun({ client: changed.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
     expect(String(changed.calls.find(c => c.path.endsWith('/comments'))!.body!.body)).toContain('Failing set changed');
+  });
+
+  test('a partially cancelled run retains an earlier failure until that job passes', async () => {
+    const first = fakeClient(heavy());
+    const initial = await watchRun({ client: first.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: true });
+    const previous = initial.plan.record!.failing[0]!;
+    const cancelled = fakeClient({
+      run: { ...heavy().run, conclusion: 'cancelled' },
+      jobs: { total_count: 2, jobs: [
+        { id: 9001, name: previous.job, conclusion: 'cancelled', steps: [] },
+        { id: 9002, name: 'new failure', conclusion: 'failure', steps: [{ number: 1, name: 'test', conclusion: 'failure' }] },
+      ] },
+      issues: [issueWith('open', { ...initial.plan.record!, failing: [previous] })],
+    });
+    const updated = await watchRun({ client: cancelled.client, repo: REPO, runId: 2, rows: [], today: TODAY, dryRun: true });
+    expect(updated.plan.record!.failing.map(f => f.job).sort()).toEqual([previous.job, 'new failure'].sort());
+    const green = fakeClient({
+      run: { ...heavy().run, conclusion: 'success' },
+      jobs: { total_count: 2, jobs: [
+        { id: 9003, name: previous.job, conclusion: 'skipped', steps: [] },
+        { id: 9004, name: 'new failure', conclusion: 'success', steps: [] },
+      ] },
+      issues: [issueWith('open', updated.plan.record!)],
+    });
+    const kept = await watchRun({ client: green.client, repo: REPO, runId: 3, rows: [], today: TODAY, dryRun: true });
+    expect(kept.plan.action).toBe('none');
+    expect(kept.plan.reason).toBe('green but previously failing jobs did not run');
   });
 
   test('a closed incident that goes red again reopens with the run attempt (flap)', async () => {
@@ -231,15 +268,30 @@ describe('.github/nightly-known-red.tsv', () => {
   });
 });
 
+/**
+ * Scheduled workflows that are not test scopes and so are not watched. Each
+ * entry names why a red run needs no nightly-red issue; watching it would start
+ * a nightly-watch runner after every run.
+ */
+const UNWATCHED_SCHEDULED: Record<string, string> = {
+  'Vorflux notify': 'a notifier, not a test scope: its 30-minute digest run shows red on its own, and the next run re-reads the window it missed',
+};
+
 describe('nightly-watch coverage ratchet', () => {
+  const dir = join(ROOT, '.github/workflows');
+  const scheduled = readdirSync(dir).filter(f => f.endsWith('.yml')).map(f => loadYaml(readFileSync(join(dir, f), 'utf8')) as { name: string; on?: { schedule?: unknown } })
+    .filter(w => w.on && typeof w.on === 'object' && 'schedule' in w.on).map(w => w.name);
+
   test('every workflow with a schedule trigger is watched', () => {
-    const dir = join(ROOT, '.github/workflows');
     const watch = loadYaml(readFileSync(join(dir, 'nightly-watch.yml'), 'utf8')) as { on: { workflow_run: { workflows: string[] } } };
-    const scheduled = readdirSync(dir).filter(f => f.endsWith('.yml')).map(f => loadYaml(readFileSync(join(dir, f), 'utf8')) as { name: string; on?: { schedule?: unknown } })
-      .filter(w => w.on && typeof w.on === 'object' && 'schedule' in w.on).map(w => w.name);
     expect(scheduled.length).toBeGreaterThan(5);
-    const missing = scheduled.filter(name => !watch.on.workflow_run.workflows.includes(name));
+    const missing = scheduled.filter(name => !watch.on.workflow_run.workflows.includes(name) && !(name in UNWATCHED_SCHEDULED));
     expect(missing, `Add ${missing.join(', ')} to .github/workflows/nightly-watch.yml on.workflow_run.workflows`).toEqual([]);
+  });
+
+  test('every unwatched exemption names a workflow that still exists and still has a schedule', () => {
+    const stale = Object.keys(UNWATCHED_SCHEDULED).filter(name => !scheduled.includes(name));
+    expect(stale, `Remove ${stale.join(', ')} from UNWATCHED_SCHEDULED: no scheduled workflow has that name`).toEqual([]);
   });
 });
 
@@ -724,6 +776,30 @@ describe('master-red: push-to-master runs', () => {
     const kept = await watchRun({ client: open.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
     expect(kept.plan.action).toBe('none');
     expect(open.calls.some(c => c.method === 'PATCH')).toBe(false);
+  });
+
+  test('nightly-red: a cancelled scheduled run whose jobs failed or timed out opens the incident; one with only cancelled jobs changes nothing', async () => {
+    const h = heavy();
+    const cancelledRun = { ...h.run, conclusion: 'cancelled' };
+    const failedJobs = fakeClient({ ...h, run: cancelledRun });
+    const r1 = await watchRun({ client: failedJobs.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(r1.assessment.state).toBe('red');
+    expect(r1.plan.action).toBe('create');
+    expect(failedJobs.calls.some(c => c.method === 'POST' && c.path === 'repos/{repo}/issues')).toBe(true);
+
+    const shard = { id: 7201, name: 'race-hunt (3)', conclusion: 'cancelled', steps: [] } as unknown as JobInfo;
+    const others = h.jobs.jobs.map(j => (j.conclusion === 'failure' ? { ...j, conclusion: 'cancelled' } : j));
+    const notes: Record<number, unknown[]> = Object.fromEntries(others.filter(j => j.conclusion === 'cancelled').map(j => [j.id, [{ annotation_level: 'failure', message: 'The run was canceled by @someone.' }]]));
+    notes[shard.id] = [{ annotation_level: 'failure', message: 'The job running on runner GitHub Actions 12 has exceeded the maximum execution time of 65 minutes.' }];
+    const timedOut = fakeClient({ run: cancelledRun, jobs: { total_count: others.length + 1, jobs: [...others, shard] }, annotations: notes });
+    const r2 = await watchRun({ client: timedOut.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(r2.assessment.failures.map(f => `${f.job}:${f.conclusion}`)).toEqual(['race-hunt (3):timed_out']);
+    expect(r2.plan.action).toBe('create');
+
+    const quiet = fakeClient({ run: cancelledRun, jobs: { total_count: others.length, jobs: others }, annotations: notes });
+    const r3 = await watchRun({ client: quiet.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(r3.plan.action).toBe('none');
+    expect(quiet.calls.some(c => c.method !== 'GET')).toBe(false);
   });
 
   test('incomplete evidence (unreadable manifest or annotations) never closes and is reported, never read as zero failures', async () => {

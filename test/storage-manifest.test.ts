@@ -18,8 +18,7 @@
  *     carries the current one) and records a restore newest first;
  *   - register and update refuse remote callers; the shelf is not federated, so a remote connection reads cards only
  *     when its grant names the storage source (an ungranted bound client and an unbound stdio connection are refused);
- *   - derived writers skip the shelf: a dream cycle scoped to the storage source runs no phase, and enrichment
- *     considers no card there (no model call, no page write);
+ *   - derived writers skip the shelf: a dream cycle scoped to the storage source runs no phase and writes no page;
  *   - a hosted shelf never becomes the sole non-default source that bare writes route to, and stays out of the
  *     local-path source list autopilot fans out over and cycle_freshness reads (its cycle is always skipped);
  *   - two concurrent registers of one id land once; the other is refused storage_card_exists;
@@ -38,7 +37,6 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { runCycle } from '../src/core/cycle.ts';
-import { runEnrichCore } from '../src/commands/enrich.ts';
 import { resolveSourceWithTier } from '../src/core/source-resolver.ts';
 
 let engine: PGLiteEngine;
@@ -298,16 +296,11 @@ describe('storage shelf on a repo-less brain', () => {
     expect((await call('storage_get', { id: 'remote-item' }, granted)).card.id).toBe('remote-item');
   }, 30_000);
 
-  test('derived writers skip the shelf: dream scoped to it runs no phase, enrichment considers no card', async () => {
+  test('derived writers skip the shelf: dream scoped to it runs no phase', async () => {
     await call('storage_register', { card: card('thin-card') });
     const before = await engine.executeRaw<{ revision: string }>("SELECT updated_at::text AS revision FROM pages WHERE source_id='storage'");
     const report = await runCycle(engine, { brainDir: null, sourceId: 'storage', phases: ['extract', 'extract_facts', 'backlinks', 'lint'] });
     expect(report).toMatchObject({ status: 'skipped', reason: 'storage_manifest_source', phases: [] });
-    let modelCalls = 0;
-    const enriched = await runEnrichCore(engine, { sourceId: 'storage', types: ['stored-object'], thinThreshold: 1_000_000, minContextChars: 0, dryRun: false,
-      synthesizeFn: (async () => { modelCalls++; return 'enriched'; }) as never });
-    expect(enriched).toMatchObject({ candidates_considered: 0, pages_enriched: 0, pages_failed: 0 });
-    expect(modelCalls).toBe(0);
     expect(await engine.executeRaw("SELECT updated_at::text AS revision FROM pages WHERE source_id='storage'")).toEqual(before);
   }, 30_000);
 

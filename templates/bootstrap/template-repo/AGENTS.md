@@ -59,9 +59,13 @@ A success message from a tool is not proof.
 
 ⛔ **PRIVATE REPO PERSISTENCE.** This workspace is the durable self: identity,
 memory, brain, skills, schedules. After meaningful changes, ensure it reaches the
-private remote (`gbrain sources push` does this with a secret scan; it refuses
-public remotes). Never let valuable work exist only on one machine. If something
-seems broken, the one command to run is `gbrain doctor`.
+private remote (`gbrain sources push` does this with a secret scan; it warns
+once if the remote is public). On a managed canonical worktree, `gbrain sources push` refuses
+with `writer_coordinator_required` — do not retry it: write pages through
+`put_page` / capture, inspect writer sync with `gbrain sources writer status --probe --json`,
+and commit non-page repo files with `gbrain git commit-push`. Never let valuable
+work exist only on one machine. If something seems broken, the one command to run
+is `gbrain doctor`.
 
 ## Per-message gates
 
@@ -103,13 +107,16 @@ instead of the CLI (one connection, no per-call startup).
 | Answer a question, search a topic | `gbrain query "<question>" [--types '["meeting"]'] [--since 30d]` | `query` |
 | Pages with these words | `gbrain search "<words>" [--match keyword] [--source S]` | `search` |
 | Read a known page | `gbrain get <slug>` | `get_page` |
-| Read only the part a search hit points at | `gbrain get <slug> --around-chunk-id <chunk_id>` or `--lines '{"from":1,"count":200}'` | `get_page` |
+| Read only the part a search hit points at | `gbrain get '<slug>#line=42'` (or `#line=42-80`), `--around-chunk-id <chunk_id>` or `--lines '{"from":1,"count":200}'` | `get_page` |
 | What the brain knows about a person or company | `gbrain entity <slug>`, then `gbrain recall "<topic>" --json` | `entity`, `recall` |
+| Where notes disagree about an entity, or its dated history | `gbrain conflicts <slug>`, `gbrain entity-timeline <slug>` | `find_conflicts`, `entity_timeline` |
 | Links, dated events, every page of a type | `gbrain backlinks <slug>`, `gbrain timeline <slug>`, `gbrain list --type T` | `get_backlinks`, `get_timeline`, `list_pages` |
 | Save a fact the user stated | `gbrain remember "<fact>" --entity <slug> --content-origin user_said --provenance "<where>"` | `remember` |
 | Why a page didn't rank | `gbrain query "<q>" --explain-target <slug>` | `query` |
 | Which installed skill fits a request | `gbrain skills resolve --text "<request>" --json` (after `gbrain skills index build`) | none (CLI only) |
 | Find something archived to B2, Supabase or S3 | `gbrain storage-find "<phrase>"` | `storage_find` |
+| List or cite an attached external reference library | `gbrain library list`, `gbrain library cite <cit:v1>` | `library_list`, `library_cite` |
+| Every name the brain knows a person by (local privacy check) | `gbrain known-names --json [--source S]` | `known_names` |
 
 Parse `--json` output instead of matching the text; notices go to stderr. Never
 send stderr to `/dev/null`: a refusal there (`no_brain`, `GBRAIN_DB_ACCESS`)

@@ -12,6 +12,9 @@ import {
 import { describeChronicleActivity, readChronicleLedgerStats } from '../chronicle/ledger-stats.ts';
 import { CHRONICLE_REASONS, chronicleBackfillArgv } from '../chronicle/reasons.ts';
 import { chroniclePageDate } from '../chronicle/eligibility.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
+import { callerAccessAllowedSql, privatePagesFilterForCaller, readHonorAliases, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import type { Action } from '../agent-output.ts';
 
 const daysAgo = (now: Date, days: number) => new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
@@ -105,58 +108,103 @@ export const collectChronicle: AdvisorCollector = {
   id: 'chronicle',
   collect: async (ctx: AdvisorContext): Promise<AdvisorFinding[]> => {
     const findings: AdvisorFinding[] = [];
+    const isRemote = ctx.remote !== false;
+    const scopedSources = ctx.allowedSources;
+    const remoteAuthorized = !isRemote || Boolean(scopedSources && scopedSources.length > 0);
+    const excludePrivate = isRemote && remoteAuthorized ? await resolveExcludePrivatePages(ctx.engine, true) : false;
+    if (excludePrivate) await readHonorAliases(ctx.engine);
 
     // 1. Unresolved ontology conflicts.
-    try {
-      const conflicts = await ctx.engine.findOntologyConflicts({ minConfidence: 0.5 });
-      if (conflicts.length > 0) {
-        findings.push({
-          id: 'ontology_conflicts',
-          severity: 'warn',
-          title: `${conflicts.length} entity dimension(s) have conflicting current values`,
-          detail: conflicts.slice(0, 5).map((c) => `${c.entity_slug}.${c.dimension}`).join(', '),
-          fix: { command_argv: ['gbrain', 'ontology-contradictions'] },
-          collector: 'chronicle',
-          ask_user: false,
+    // Fail-closed for remote callers without a resolved source grant and apply the
+    // same source, visibility, diary, and privacy policy as the ontology_conflicts op.
+    if (remoteAuthorized) {
+      try {
+        const rawConflicts = await ctx.engine.findOntologyConflicts({
+          minConfidence: 0.5,
+          ...(scopedSources ? { sourceIds: [...scopedSources] } : {}),
+          ...(isRemote ? { visibility: worldOnlyFacts(true) ? ['world'] : undefined, excludeDiary: true, excludePrivate } : {}),
         });
+        const conflicts = isRemote
+          ? rawConflicts
+              .filter((c) => !c.entity_slug.startsWith('life/diary/'))
+              .map((c) => ({ ...c, values: c.values.filter((v) => !(v.source ?? '').startsWith('life/diary/')) }))
+              .filter((c) => new Set(c.values.map((v) => v.value)).size >= 2)
+          : rawConflicts;
+        if (conflicts.length > 0) {
+          findings.push({
+            id: 'ontology_conflicts',
+            severity: 'warn',
+            title: `${conflicts.length} entity dimension(s) have conflicting current values`,
+            detail: conflicts.slice(0, 5).map((c) => `${c.entity_slug}.${c.dimension}`).join(', '),
+            fix: { command_argv: ['gbrain', 'ontology-contradictions'] },
+            collector: 'chronicle',
+            ask_user: false,
+          });
+        }
+      } catch {
+        // Ontology columns may be absent on a brain that hasn't migrated; ignore.
       }
-    } catch {
-      // Ontology columns may be absent on a brain that hasn't migrated; ignore.
     }
 
     // 2. Recent meetings, conversations and calendar events not yet in the timeline (coverage gap).
     // #7282: "recent" is the page's own date within chronicle.auto_recent_days, the cutoff automatic
     // extraction applies (older pages skip as `history`); only an undated page falls back to updated_at.
     try {
-      const { recentDays } = await chronicleSettings(ctx.engine);
-      const now = ctx.now ?? new Date();
-      const rows = await ctx.engine.executeRaw<{ type: string; effective_date: Date | string | null; effective_date_source: string | null; fm_date: string | null; fm_start: string | null }>(
-        `SELECT p.type, p.effective_date, p.effective_date_source, p.frontmatter->>'date' AS fm_date, p.frontmatter->>'start' AS fm_start
-           FROM pages p
-          WHERE p.type IN ('meeting','conversation','calendar-event') AND p.deleted_at IS NULL
-            AND p.updated_at > now() - interval '30 days'
-            AND NOT EXISTS (
-              SELECT 1 FROM timeline_entries te
-              WHERE te.page_id = p.id AND te.event_page_id IS NOT NULL
-            )`,
-      );
-      const byType = new Map<string, number>();
-      for (const r of rows) {
-        const dated = chroniclePageDate({ effectiveDate: r.effective_date, effectiveDateSource: r.effective_date_source, frontmatter: { date: r.fm_date, start: r.fm_start } });
-        if (dated && dated.getTime() < now.getTime() - recentDays * 86_400_000) continue;
-        byType.set(r.type, (byType.get(r.type) ?? 0) + 1);
-      }
-      const gap = [...byType.values()].reduce((a, b) => a + b, 0);
-      if (gap > 0) {
-        findings.push({
-          id: 'chronicle_coverage_gap',
-          severity: 'info',
-          title: `${gap} recent meeting, conversation or calendar page(s) aren't in the timeline yet (${[...byType].map(([t, n]) => `${n} ${t}`).join(', ')})`,
-          detail: 'Preview them, then sweep them into events if the user agrees to one paid chat call per page.',
-          fix: { command_argv: chronicleBackfillArgv({ since: daysAgo(ctx.now ?? new Date(), 30), dryRun: true }) },
-          collector: 'chronicle',
-          ask_user: true,
-        });
+      // Fail-closed for remote callers without a resolved source grant so per-source counts and IDs never leak.
+      if (remoteAuthorized) {
+        const { recentDays } = await chronicleSettings(ctx.engine);
+        const now = ctx.now ?? new Date();
+        const params: unknown[] = [];
+        const sourceFilter = scopedSources ? (params.push([...scopedSources]), ` AND p.source_id = ANY($${params.length}::text[])`) : '';
+        const privacyFilter = isRemote ? ` AND ${excludePrivate ? privatePagesFilterForCaller('p') : callerAccessAllowedSql('p')}` : '';
+        const rows = await ctx.engine.executeRaw<{ source_id: string; type: string; effective_date: Date | string | null; effective_date_source: string | null; fm_date: string | null; fm_start: string | null }>(
+          `SELECT p.source_id, p.type, p.effective_date, p.effective_date_source, p.frontmatter->>'date' AS fm_date, p.frontmatter->>'start' AS fm_start
+             FROM pages p
+            WHERE p.type IN ('meeting','conversation','calendar-event') AND p.deleted_at IS NULL
+              AND ${rederiveHiddenSql('pages', 'p')} AND ${quarantineFilterFragment('p')}
+              AND p.updated_at > now() - interval '30 days'
+              AND NOT EXISTS (
+                SELECT 1 FROM timeline_entries te
+                WHERE te.page_id = p.id AND te.event_page_id IS NOT NULL
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM sources s
+                WHERE s.id = p.source_id AND s.archived = true
+              )${sourceFilter}${privacyFilter}
+            ORDER BY p.source_id, p.type`,
+          params,
+        );
+        const bySource = new Map<string, Map<string, number>>();
+        for (const r of rows) {
+          const dated = chroniclePageDate({ effectiveDate: r.effective_date, effectiveDateSource: r.effective_date_source, frontmatter: { date: r.fm_date, start: r.fm_start } });
+          if (dated && dated.getTime() < now.getTime() - recentDays * 86_400_000) continue;
+          let byType = bySource.get(r.source_id);
+          if (!byType) { byType = new Map<string, number>(); bySource.set(r.source_id, byType); }
+          byType.set(r.type, (byType.get(r.type) ?? 0) + 1);
+        }
+        if (bySource.size > 0) {
+          // Remote callers always emit explicit --source <id> (including default) so ambient host CLI scope cannot
+          // redirect the fix without enumerating ungranted sources; local multi-source brains do the same.
+          const hasNamedSources = !isRemote
+            && (await ctx.engine.listActiveSourceConfigs()).some((s) => s.id !== 'default');
+          const sourceIds = [...bySource.keys()].sort((a, b) => (a === 'default' ? -1 : b === 'default' ? 1 : a.localeCompare(b)));
+          const since = daysAgo(now, 30);
+          for (const sourceId of sourceIds) {
+            const byType = bySource.get(sourceId)!;
+            const gap = [...byType.values()].reduce((a, b) => a + b, 0);
+            const isDefault = sourceId === 'default';
+            const explicitSource = isRemote || !isDefault || hasNamedSources;
+            findings.push({
+              id: isDefault ? 'chronicle_coverage_gap' : `chronicle_coverage_gap:${sourceId}`,
+              severity: 'info',
+              title: `${gap} recent meeting, conversation or calendar page(s) aren't in the timeline yet (${[...byType].map(([t, n]) => `${n} ${t}`).join(', ')})${explicitSource ? ` in source ${sourceId}` : ''}`,
+              detail: 'Preview them, then sweep them into events if the user agrees to one paid chat call per page.',
+              fix: { command_argv: chronicleBackfillArgv({ sourceId: explicitSource ? sourceId : undefined, since, dryRun: true }) },
+              collector: 'chronicle',
+              ask_user: true,
+            });
+          }
+        }
       }
     } catch {
       // timeline_entries.event_page_id may be absent pre-migration; ignore.

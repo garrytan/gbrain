@@ -144,6 +144,57 @@ describe('guarded supersession', () => {
     }
   }), 90_000);
 
+  test('the owner accept forgets every copy of the claim', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const engine of engines) {
+      const b = await brain(engine);
+      await ownerPage(b, 'people/carol-example', 'Carol.');
+      for (const entity of ['people/carol-example', null]) {
+        const claim = `Carol prefers mornings (${entity ?? 'no entity'})`;
+        const insert = async () => Number((await engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], () => tx.executeRaw<{ id: number }>(`INSERT INTO facts (source_id, fact, kind, visibility, source, entity_slug)
+          VALUES ($1, $2, 'fact', 'world', 'test', $3) RETURNING id`, [b.sourceId, claim, entity]), TEST_WRITE_ATTRIBUTION)))[0]!.id);
+        const owned = await insert();
+        const copy = await insert();
+        await confirmFact(b, owned);
+        const error = await operationsByName.forget.handler(b.remote, { id: String(copy) }).then(() => null, (e: unknown) => e) as { canonicalCode?: string; detail?: string } | null;
+        expect(error?.canonicalCode).toBe('forget_requires_owner');
+        expect((await factRow(b, owned)).expired_at).toBeNull();
+        expect((await factRow(b, copy)).expired_at).toBeNull();
+        const id = parseTrustProposalRef(JSON.parse(error!.detail!).proposal_ref)!;
+        expect((await decideTrustProposal(engine, id, 'accept', owner)).status).toBe('accepted');
+        expect((await factRow(b, owned)).expired_at).not.toBeNull();
+        expect((await factRow(b, copy)).expired_at).not.toBeNull();
+      }
+    }
+  }), 90_000);
+
+  test('a remote forget gives one fixed answer for a claim saved elsewhere', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const engine of engines) {
+      const b = await brain(engine);
+      await ownerPage(b, 'people/dana-example', 'Dana.');
+      await engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], () => tx.executeRaw(`INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter)
+        VALUES ($1, 'notes/board-example', 'Board', 'note', 'Board.', '{"visibility":"private"}'::jsonb)`, [b.sourceId]), TEST_WRITE_ATTRIBUTION));
+      for (const [entity, until] of [['Dana Tag', null], ['people/dana-example', '2020-01-01T00:00:00Z']] as const) {
+        const answers: unknown[] = [];
+        for (const confirmed of [true, false]) {
+          const claim = `Dana chairs the board (${entity}, ${confirmed})`;
+          const insert = async (slug: string, page: string, validUntil: string | null) => Number((await engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], () => tx.executeRaw<{ id: number }>(
+            `INSERT INTO facts (source_id, fact, kind, visibility, source, entity_slug, source_markdown_slug, valid_until) VALUES ($1, $2, 'fact', 'world', 'test', $3, $4, $5) RETURNING id`,
+            [b.sourceId, claim, slug, page, validUntil]), TEST_WRITE_ATTRIBUTION)))[0]!.id);
+          const hidden = await insert(entity, 'notes/board-example', until);
+          const copy = await insert('people/dana-example', 'people/dana-example', null);
+          if (confirmed) await confirmFact(b, hidden);
+          const error = await operationsByName.forget.handler(b.remote, { id: String(copy) }).then(() => null, (e: unknown) => e) as { code?: string; canonicalCode?: string; message?: string; detail?: string } | null;
+          expect(error?.message).toContain('claim_linked');
+          expect(error?.message).not.toMatch(/user_confirmed|Proposal/);
+          answers.push([error?.code, error?.canonicalCode, error?.detail, error?.message?.replaceAll(String(copy), 'ID')]);
+          expect((await factRow(b, hidden)).expired_at).toBeNull();
+          expect((await factRow(b, copy)).expired_at).toBeNull();
+        }
+        expect(answers[0]).toEqual(answers[1]);
+      }
+    }
+  }), 90_000);
+
   test('a remote forget of a higher-tier fact is forget_requires_owner with one proposal; the owner accept forgets it', async () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const engine of engines) {
       const b = await brain(engine);

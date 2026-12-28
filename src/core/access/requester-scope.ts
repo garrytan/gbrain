@@ -20,7 +20,9 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError, type AuthInfo, type Operation, type OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
-import { agentBlock } from '../agent-markers.ts';
+import { directiveBlock } from '../agent-markers.ts';
+import { isHumanStdout } from '../interaction.ts';
+import { REQUESTER_SCOPE_GRACE_DAYS } from './unbound-read-rule.ts';
 import { readServesPolicy, type CallerAccess, type ServesPolicy } from '../search/private-visibility.ts';
 import type { BindingPatch } from './members.ts';
 import { hostFix, hostOnlyError } from '../ops/op-fix.ts';
@@ -38,7 +40,6 @@ export const REQUESTER_SCOPE_EXEMPT: ReadonlySet<string> = new Set(['whoami', 'g
   'join_brain', 'leave_brain', 'sync_brain_skills', 'request_tools']);
 /** Exempt only for a credential without admin scope, which sees only the jobs it owns (ops/jobs.ts agentOwnerFence). */
 export const OWN_JOB_OPS: ReadonlySet<string> = new Set(['get_job', 'wait_job']);
-export const REQUESTER_SCOPE_GRACE_DAYS = 14;
 const GRACE_SECONDS = REQUESTER_SCOPE_GRACE_DAYS * 24 * 3600;
 /** Whether `op` needs a scoped requester on a brain that serves several people. */
 export function requiresRequesterScope(op: Pick<Operation, 'name' | 'mutating' | 'scope'> | undefined, auth?: Pick<AuthInfo, 'scopes'>): boolean {
@@ -197,12 +198,12 @@ function requesterScopeRequired(op: string, c: Connection, serves: ServesPolicy,
  * readsUnscoped and createdAt for `auth`: the verifier's values when it set them (no query), else a live lookup from
  * the stored principal (an agent job's delegated credential). Unreadable or unknown: not opted out, creation unknown.
  */
-export async function credentialScopeFor<T extends ScopeAuth>(engine: Pick<BrainEngine, 'executeRaw'>, auth: T): Promise<T> {
+export async function credentialScopeFor<T extends ScopeAuth>(engine: Pick<BrainEngine, 'executeRaw' | 'readLiveAccessTokenScope'>, auth: T): Promise<T & Pick<ScopeAuth, 'readsUnscoped' | 'createdAt'>> {
   if (auth.readsUnscoped !== undefined) return auth;
   const principal = auth.principal;
   try {
     if (principal?.kind === 'legacy_token') {
-      const [row] = await engine.executeRaw<{ reads_unscoped: unknown; created_at: unknown }>('SELECT reads_unscoped, created_at FROM access_tokens WHERE id::text = $1 AND revoked_at IS NULL', [principal.id]);
+      const row = await engine.readLiveAccessTokenScope(principal.id);
       return { ...auth, ...credentialScopeFields(row?.reads_unscoped, row?.created_at) };
     }
     if (principal?.kind === 'oauth_client') {
@@ -237,7 +238,7 @@ export async function assertCredentialScoped(engine: Pick<BrainEngine, 'executeR
  * when whom the brain serves could not be read (even after one re-read), or the
  * state a read would get, with the command that binds the connection.
  */
-export async function requesterScopeView(engine: Pick<BrainEngine, 'executeRaw'>, access: Partial<CallerAccess>, auth: ScopeAuth | undefined, transport: string | undefined): Promise<{ state: string; refuses_at?: string | null; reason?: string; argv?: string[] }> {
+export async function requesterScopeView(engine: Pick<BrainEngine, 'executeRaw' | 'readLiveAccessTokenScope'>, access: Partial<CallerAccess>, auth: ScopeAuth | undefined, transport: string | undefined): Promise<{ state: string; refuses_at?: string | null; reason?: string; argv?: string[] }> {
   const policy = access.remotePolicy;
   if (!policy?.serves?.several && !policy?.servesUnknown) return { state: 'not_required' };
   if (boundToSomeone(access)) return { state: 'scoped' };
@@ -298,12 +299,15 @@ export async function printUnscopedReadsUpgradeNotice(engine: Pick<BrainEngine, 
     const pending = found?.connections.filter(c => c.state !== 'reads_unscoped') ?? [];
     if (!found || !pending.length) return;
     console.log('');
-    console.log(agentBlock({
+    const human = isHumanStdout();
+    console.log(directiveBlock({
       why: `This brain serves several people (${why(found.serves)}), and ${pending.length} connection(s) are bound to nobody. Their reads are refused (requester_scope_required) ${found.serves.enforce ? 'after the grace shown' : 'once access.requester_scope_enforce is on'}.`,
       actor: 'user',
-      next: 'Relay the list below to the user. Each command runs on the brain host; MEMBER is the person the connection serves (gbrain access member list names them). A team that shares everything may mark one connection with --reads-unscoped --yes on gbrain auth rescope instead.',
+      next: human
+        ? 'Run each command below on the brain host; MEMBER is the person the connection serves (gbrain access member list names them). A team that shares everything may mark one connection with --reads-unscoped --yes on gbrain auth rescope instead.'
+        : 'Relay the list below to the user. Each command runs on the brain host; MEMBER is the person the connection serves (gbrain access member list names them). A team that shares everything may mark one connection with --reads-unscoped --yes on gbrain auth rescope instead.',
       verify: 'gbrain doctor --only unscoped_shared_reads --json',
-    }).trimEnd());
+    }, { human }).trimEnd());
     for (const c of pending) console.log(`  ${c.connection}: ${c.state}${c.refuses_at ? ` until ${c.refuses_at}` : ''}. Fix: ${c.argv.join(' ')}`);
   } catch { /* cosmetic; never blocks the upgrade */ }
 }

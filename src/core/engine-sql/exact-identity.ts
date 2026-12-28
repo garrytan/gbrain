@@ -27,6 +27,7 @@ import { joinFragments, renderFragment, sqlFragment, trustedSql, type SqlFragmen
 import { entityTypePredicateSql, type EntityTypeFilter } from '../schema-pack/entity-types.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 
 export interface ExactIdentityProbes {
   /** Keys for lower(title), already lowercased. */
@@ -53,6 +54,10 @@ export interface ExactIdentityStatementOpts {
   remote?: { excludePrivate: boolean };
   /** Probe only the email arms (the owner identity proves a page by its email alone, so title matches never take the limit). */
   emailsOnly?: boolean;
+  /** Internal write-path callers (contact identity linking) include needs_rederive pages so links are not dropped. */
+  includeMarked?: boolean;
+  /** Owner identity resolution (#10936): also project copy-stub pointers and entity_identities links. */
+  includeCopyMeta?: boolean;
   limit: number;
 }
 
@@ -66,6 +71,9 @@ export interface ExactIdentityRow {
   phone: unknown;
   phones: unknown;
   aliases: unknown;
+  canonical_page?: unknown;
+  redirect_to?: unknown;
+  identity_links?: unknown;
 }
 
 /**
@@ -115,9 +123,12 @@ export function exactIdentityStatement(opts: ExactIdentityStatementOpts): { text
     )
     SELECT p.slug, p.source_id, p.title, p.type,
            p.frontmatter->'email' AS email, p.frontmatter->'emails' AS emails,
-           p.frontmatter->'phone' AS phone, p.frontmatter->'phones' AS phones, p.frontmatter->'aliases' AS aliases
+           p.frontmatter->'phone' AS phone, p.frontmatter->'phones' AS phones, p.frontmatter->'aliases' AS aliases${opts.includeCopyMeta ? sqlFragment`,
+           p.frontmatter->'canonical_page' AS canonical_page, p.frontmatter->'redirect_to' AS redirect_to,
+           (SELECT jsonb_agg(jsonb_build_object('entity_id', ei.entity_id, 'canonical', ei.canonical)) FROM entity_identities ei WHERE ei.source_id = p.source_id AND ei.page_id = p.id) AS identity_links` : sqlFragment``}
       FROM cand JOIN pages p ON p.id = cand.id
-     WHERE p.deleted_at IS NULL
+     WHERE p.deleted_at IS NULL${opts.includeMarked ? sqlFragment`` : sqlFragment`
+       AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}`}
        AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived IS NOT TRUE)
        AND ${entityTypePredicateSql('p', opts.types)}${remote}
      ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C"

@@ -795,7 +795,8 @@ export async function checkDanglingAliases(
   return {
     check: {
       name: 'dangling_aliases',
-      status: 'warn',
+      status: orphaned.length ? 'warn' : 'ok',
+      ...(orphaned.length ? {} : { severity: 'info' as const }),
       message:
         `${n} alias rows point at missing/deleted pages ` +
         `(${slugAliases} slug redirects; ${pageAliases} free-text page aliases). ${orphanedText}${softText}`.trimEnd(),

@@ -23,7 +23,7 @@ import {
 } from '../src/core/entity-references-config.ts';
 
 const SURFACES = ['verbs', 'starter', 'full'] as const;
-const CARD = "walk the `entity` card's `referenced_by`";
+const CARD = "walk `entity` (include_meta) `referenced_by`";
 const NEXT = "`next` opens the card";
 const RECORDS = 'lists `records` by type';
 const briefLine = (text: string) => text.split('\n').find(l => l.includes('For a brief on an account')) ?? '';
@@ -57,7 +57,7 @@ describe('brief clause follows the names-row reference fields', () => {
     const only = new Set(['entity', 'recall', 'remember']);
     const text = buildMcpInstructions({ tools: { callable: n => only.has(n) }, references: { namesRow: true, records: true } });
     expect(text).not.toContain('Answering from the brain');
-    expect(text).toContain("5. For a brief on an account, person or company, walk the `entity` card's `referenced_by` by type; a `names` row lists `records` by type, and its `next` opens the card.");
+    expect(text).toContain("5. For a brief on an account/person/company, walk `entity` (include_meta) `referenced_by` by type; a `names` row lists `records` by type, and its `next` opens the card.");
   });
 
   test('the static contract is the defaults rendering (names-row on, no records)', () => {

@@ -21,7 +21,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 function parseDispatcherLists(variantContent) {
   const out = new Map();
-  const re = /→\s*`([a-z][a-z0-9-]*)`\s*\(dispatcher for:\s*([^)]+)\)/g;
+  const re = /(?:→|->)\s*`([a-z][a-z0-9-]*)`\s*\(dispatcher for:\s*([^)]+)\)/g;
   let m;
   while ((m = re.exec(variantContent)) !== null) {
     const dispatcher = m[1];
@@ -78,7 +78,7 @@ console.error(`Receipt: model=${receipt?.model ?? '?'} fixtures_hash=${receipt?.
 
 // Identify variants and load them
 const variantsUsed = [...new Set(runRows.map(r => r.variant))];
-const variantsDir = join(__dirname, 'variants');
+const variantsDir = process.argv[3] ? resolve(process.cwd(), process.argv[3]) : join(__dirname, 'variants');
 const dispatcherLists = {};
 for (const v of variantsUsed) {
   const path = join(variantsDir, `${v}.md`);

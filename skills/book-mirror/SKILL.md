@@ -413,8 +413,7 @@ gbrain book-mirror \
   --context-file "$CONTEXT" \
   --slug "$SLUG" \
   --title "Book Title Goes Here" \
-  --author "Author Name" \
-  --model claude-opus-4-7
+  --author "Author Name"
 ```
 
 The CLI:
@@ -444,8 +443,8 @@ command retries those other failures.
 
 ### Model: Opus by default
 
-The default model is `claude-opus-4-7`. Sonnet works (use `--model
-claude-sonnet-4-6`) but the mirror quality drops noticeably — the
+The default model is `claude-opus-5-5`. Sonnet works (`--model claude-sonnet-5-5`)
+but mirror quality drops noticeably — the
 texture that makes the analysis feel like it was written by someone who
 knows the reader needs Opus-grade reasoning.
 

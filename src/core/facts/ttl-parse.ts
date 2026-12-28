@@ -19,6 +19,22 @@ export type TtlParseResult =
   | { ok: true; validUntil: Date | null }
   | { ok: false; code: 'not_string' | 'iso_duration' | 'unparseable'; input: string };
 
+export function assertTtlAfterValidFrom(
+  validUntil: Date | null,
+  validFrom: unknown,
+  makeError: (code: 'invalid_params', message: string, suggestion: string) => Error,
+): Date | null {
+  const fromMs = typeof validFrom === 'string' ? new Date(validFrom).getTime() : NaN;
+  if (validUntil && Number.isFinite(fromMs) && validUntil.getTime() <= fromMs) {
+    throw makeError(
+      'invalid_params',
+      `remember: ttl ends ${validUntil.toISOString()}, on or before valid_from ${validFrom}, so the fact would never be true; nothing was saved.`,
+      'ttl counts from now ("30d" ends 30 days from today), not from valid_from. Pass the end of the fact as an absolute date after valid_from (ttl: "YYYY-MM-DD"), or omit ttl.',
+    );
+  }
+  return validUntil;
+}
+
 const DURATION_RE = /^(\d+)\s*(s|sec|seconds?|m|min|minutes?|h|hr|hours?|d|days?)$/i;
 
 /** Duration shorthand → milliseconds; null when the string is not shorthand. */
@@ -31,6 +47,14 @@ export function parseDurationShorthandMs(raw: string): number | null {
     unit.startsWith('m') ? n * 60 * 1000 :
     unit.startsWith('h') ? n * 60 * 60 * 1000 :
     n * 24 * 60 * 60 * 1000;
+}
+
+export function parseFactInstant(text: string): Date | null {
+  const day = /^(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i.exec(text)?.[1];
+  if (!day || new Date(day).toJSON()?.slice(0, 10) !== day) return null;
+  const date = new Date(text.replace(' ', 'T'));
+  const year = date.getUTCFullYear();
+  return year >= 1 && year <= 9999 ? date : null;
 }
 
 /**
@@ -58,15 +82,8 @@ export function parseTtlShorthand(raw: unknown): TtlParseResult {
     return Number.isFinite(validUntil.getTime()) ? { ok: true, validUntil } : { ok: false, code: 'unparseable', input: s };
   }
 
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s) &&
-      (!Number.isFinite(Date.parse(s)) || new Date(s).toISOString().slice(0, 10) !== s)) {
-    return { ok: false, code: 'unparseable', input: s };
-  }
-
-  const iso = Date.parse(s);
-  if (Number.isFinite(iso)) return { ok: true, validUntil: new Date(iso) };
-
-  return { ok: false, code: 'unparseable', input: s };
+  const validUntil = parseFactInstant(s);
+  return validUntil ? { ok: true, validUntil } : { ok: false, code: 'unparseable', input: s };
 }
 
 /** Bounds for the TRANSIENT-ttl config value (OV2-16): a standing config must

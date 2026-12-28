@@ -15,7 +15,28 @@ export function markEntityMiss(opName: string, r: any, retrieval?: { degraded?: 
   if (opName === 'entity' && r && r.found === false && !r.text_mentions?.total) markNoResults('entity');
 }
 
+function formatEntityBatch(r: any): string {
+  const hitSources = new Set(r.results.filter((x: any) => x?.found && x.source_id).map((x: any) => String(x.source_id)));
+  const showSource = hitSources.size > 1 || [...hitSources].some(s => s !== 'default');
+  const lines = r.results.map((x: any) => {
+    if (x.found) {
+      const slug = showSource && x.source_id ? `${x.source_id}:${x.slug}` : x.slug;
+      const type = x.type ? ` [${x.type}]` : '';
+      const variant = x.match
+        ? ` (matched "${x.match.via}" as a name variant (${x.match.kind}); check the page before relying on it)`
+        : '';
+      return `${x.name} → ${slug}${type}${variant}`;
+    }
+    const ambig = x.ambiguous ? ' (ambiguous)' : '';
+    const sug = x.suggestions?.length ? `; did you mean: ${x.suggestions.map((s: any) => s.slug).join(', ')}` : '';
+    return `${x.name} → not found${ambig}${sug}`;
+  });
+  lines.push(`found: ${r.found} | missing: ${r.missing}`);
+  return lines.join('\n') + '\n';
+}
+
 export function formatEntityResult(r: any): string {
+  if (Array.isArray(r.results)) return formatEntityBatch(r);
   if (!r.found) {
     const tm = r.text_mentions;
     const lines = tm?.total
@@ -48,7 +69,7 @@ export function formatEntityResult(r: any): string {
     for (const e of c.edges) lines.push(`    ${e.direction === 'out' ? '→' : '←'} ${e.type} ${e.slug}`);
   }
   lines.push(`  backlinks: ${c.backlink_count} | active facts: ${c.active_fact_count}`);
-  if (c.referenced_by_count) lines.push(`  referenced by ${c.referenced_by_count} page(s):`, ...c.referenced_by.map((g: any) => `    ${g.canonical_type} (${g.total}): ${g.rows.map((x: any) => x.slug).join(', ')}${g.next ? ', ...' : ''}`));
+  if (c.referenced_by_count) lines.push(`  referenced by ${c.referenced_by_count} page(s)${Array.isArray(c.referenced_by) ? ':' : ''}`, ...(Array.isArray(c.referenced_by) ? c.referenced_by.map((g: any) => `    ${g.canonical_type} (${g.total}): ${g.rows.map((x: any) => x.slug).join(', ')}${g.next ? ', ...' : ''}`) : []));
   if (c.coverage && c.coverage.state !== 'complete') lines.push(`  mention coverage: ${c.coverage.state}${c.coverage.pending_pages === undefined ? '' : `, ${c.coverage.pending_pages} page(s) pending`}`);
   if (c.text_mentions?.total) {
     lines.push(`  the name appears in the text of ${c.text_mentions.total}${c.text_mentions.capped ? '+' : ''} other page(s) (unlinked text matches, newest first):`);

@@ -20,9 +20,9 @@ import type { Action, McpCall } from '../core/agent-output.ts';
 import type { Operation, OperationMeta } from '../core/ops/contract.ts';
 import { cliEquivalent } from '../core/ops/cli-equivalent.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
-import { clampSurface, filterOpsForSurface, isReadOnlyOperation, itemParamKeys, paramCallable, paramCeiling, surfaceWiderThan, type McpSurface } from './surface.ts';
+import { clampSurface, filterOpsForSurface, grantedCompatOpsForAuth, isReadOnlyOperation, itemParamKeys, nestedHiddenParamKeys, nestedParamCallable, packForOp, paramCallable, paramCeiling, surfaceWiderThan, type McpSurface } from './surface.ts';
 
-export { itemParamKeys, paramCallable };
+export { grantedCompatOpsForAuth, itemParamKeys, nestedHiddenParamKeys, nestedParamCallable, paramCallable };
 
 const PERSISTENT_ROUTE = 'To keep the full surface for new sessions, set GBRAIN_SURFACE=full in the env of this harness\'s MCP server entry for gbrain '
   + '(`claude mcp add gbrain -e GBRAIN_SURFACE=full -- …`, the env table of the Codex server entry, or the plugin\'s GBRAIN_SURFACE setting on launcher installs), '
@@ -69,7 +69,7 @@ export function hiddenToolHint(
   opts: { transport?: string; remote?: boolean; surface?: McpSurface; allowedOps?: ReadonlySet<string>; readOnly?: boolean },
   canWiden = false,
 ): { suggestion: string; fix: Action } | null {
-  if (!op || opts.transport !== 'stdio' || opts.remote === false || !opts.allowedOps || opts.allowedOps.has(op.name)) return null;
+  if (!op || opts.transport !== 'stdio' || opts.remote === false || !opts.allowedOps || opts.allowedOps.has(op.name) || op.scope === 'agent') return null;
   const surface = opts.surface ?? 'full';
   const route = hiddenToolRoute(op, {
     transport: 'stdio', surface, canWiden, ceiling: 'full',
@@ -86,6 +86,15 @@ export function hiddenToolHint(
     return { suggestion: `${why} CLI equivalent: \`${argv.join(' ')}\`.`, fix: { argv, consent: [], actor: 'agent', requires_exclusive: false, why, ...inputs } };
   }
   if (route.kind === 'widen') {
+    const pack = packForOp(name);
+    if (pack) {
+      const why = `${name} is in the opt-in '${pack}' pack, which is not loaded on this session's ${surface} tool surface. `
+        + `Call request_tools {"pack":"${pack}"} to load the ${pack} pack into this session (no restart; nothing is written), then call ${name} by name. ${PERSISTENT_ROUTE}`;
+      return {
+        suggestion: `${why} CLI equivalent: \`${argv.join(' ')}\`.`,
+        fix: { mcp: { tool: 'request_tools', arguments: { pack } }, argv, consent: [], actor: 'agent', requires_exclusive: false, why, ...inputs },
+      };
+    }
     const why = `${name} exists, but this session serves the ${surface} tool surface, which does not include it. `
       + `Call request_tools {"surface":"${route.surface}"} to add it to this session (no restart; nothing is written), then call ${name} by name. ${PERSISTENT_ROUTE}`;
     return {
@@ -127,7 +136,7 @@ export function hiddenToolNext(op: Operation, call: McpCall, route: HiddenToolRo
   if (conn.transport === 'stdio') {
     const base = cliEquivalent(op);
     const argv = base.includes('<params_json>') ? base.map(a => a === '<params_json>' ? JSON.stringify(call.arguments) : a)
-      : op.cliHints?.name && base[1] === op.cliHints.name ? [...base, ...Object.entries(call.arguments).flatMap(([k, v]) => [`--${k.replace(/_/g, '-')}`, String(v)])] : base;
+      : op.cliHints?.name && base.slice(1).join(' ') === op.cliHints.name ? [...base, ...Object.entries(call.arguments).flatMap(([k, v]) => [`--${k.replace(/_/g, '-')}`, String(v)])] : base;
     const why = route.blocker === 'read_only'
       ? `${name} lists ${what}, but this connection is read-only and cannot call it; its CLI equivalent does the same on the brain host.`
       : `${name} lists ${what}, but this session cannot add it to its tool surface; its CLI equivalent does the same on the brain host. ${PERSISTENT_ROUTE}`;
@@ -153,14 +162,18 @@ export function paramNotOnSurface(op: Operation, params: Record<string, unknown>
     const cap = paramCeiling(op, key, on);
     return cap !== undefined && typeof params[key] === 'number' && params[key] > cap ? cap : undefined;
   };
-  const inItem = (key: string) => !Object.keys(params).includes(key);
-  const param = Object.keys(params).find(key => !paramCallable(op, key, surface) || above(key, surface) !== undefined)
+  const nestedHidden = nestedHiddenParamKeys(op, params, surface).find(path => !nestedParamCallable(op, path, surface));
+  const topOrItemHidden = Object.keys(params).find(key => !paramCallable(op, key, surface) || above(key, surface) !== undefined)
     ?? itemParamKeys(op, params).find(key => !paramCallable(op, key, surface));
+  const isNested = topOrItemHidden === undefined && nestedHidden !== undefined;
+  const param = topOrItemHidden ?? nestedHidden;
+  const inItem = (key: string) => !isNested && !Object.keys(params).includes(key);
   if (param === undefined) return null;
-  const cap = above(param, surface);
+  const cap = isNested ? undefined : above(param, surface);
   const target = clampSurface(conn.ceiling ?? 'full', () => {});
+  const allowedOnTarget = isNested ? nestedParamCallable(op, param, target) : paramCallable(op, param, target);
   const widen = conn.canWiden && !(conn.readOnly && !isReadOnlyOperation(op)) && surfaceWiderThan(target, surface)
-    && paramCallable(op, param, target) && above(param, target) === undefined;
+    && allowedOnTarget && (isNested || above(param, target) === undefined);
   const what = cap === undefined ? `parameter ${param}${inItem(param) ? ' (in an item)' : ''} is not on` : `${param} above ${cap} is not on`;
   const message = `${op.name}: ${what} this connection's ${surface} tool surface; nothing was ${op.mutating ? 'written' : 'read'}.`;
   const why = 'The tool surface the brain operator set for this connection limits the parameters it may pass, as well as the tools it may call.';

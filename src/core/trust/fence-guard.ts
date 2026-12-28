@@ -17,7 +17,8 @@
  *   trusted non-world fact of the page at any row number, is inserted at that
  *   row's visibility and its proposal carries the widening, which only the
  *   owner's accept applies (GST-2511); until then later writes of the same
- *   fence keep that contested row narrower.
+ *   fence keep that contested row narrower. A private row that came from a
+ *   page no longer there to be checked is kept private the same way.
  * - Operator open (#8194): only inside `gbrain repair open-facts`
  *   (persistence/context.ts withOpenFacts), a named private row whose cell is
  *   now world at the same row number and claim is guarded at any tier and
@@ -33,16 +34,32 @@
  *   (trust/held-removals.ts).
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
+import { factInputGoneSql } from '../facts/private-fact-pages.ts';
 import { currentWriteTrust, openedFactRowSql } from '../persistence/context.ts';
 import type { WriteGateConfig } from '../write-gate.ts';
 import { decideFactWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../write-gate-store.ts';
 import { gateInput } from './gate-outcomes.ts';
 import { insertTrustProposal } from './proposals.ts';
 import { recordContestedFact } from './supersede-handlers.ts';
-import { compareTrust, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from './tier.ts';
+import { compareTrust, guessKeepsFactSql, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from './tier.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { OWNER_ONLY_READ_MODE_FN, ownerOnlyForm, ownerOnlySourceSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+
 
 type FenceFact = NewFact & { row_num: number };
 const WRITER_RANK = trustRankSql(`COALESCE(NULLIF(current_setting('gbrain.write_trust_tier', true), ''), 'unknown')`);
+
+/** Fact `f` keeps its narrower visibility though its fence row says `world`: an unanswered widening proposal holds it, or a page it came from is no longer there to be checked. */
+const heldWideningSql = (f: string) => `${f}.visibility <> 'world' AND (EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.action IN ('supersede_fact', 'confirm') AND tp.related_table = 'facts'
+      AND tp.related_id = ${f}.id AND tp.status IN ('pending', 'rejected', 'undone') AND tp.before_state->'visibility' IS NOT NULL) OR ${factInputGoneSql(f)})`;
+
+/** The facts among `ids` that `heldWideningSql` holds. */
+export async function heldWidenings(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: readonly number[]): Promise<Set<number>> {
+  if (!ids.length) return new Set();
+  return new Set((await db.executeRaw<{ id: number }>(`SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.id = ANY($2::bigint[]) AND ${heldWideningSql('f')}`, [sourceId, [...ids]])).map(r => Number(r.id)));
+}
 
 export interface FenceGuard<T extends FenceFact> {
   /** The fence rows to insert (held and rejected rows removed, moved rows removed). */
@@ -56,28 +73,30 @@ export interface FenceGuard<T extends FenceFact> {
  * not supersede. `expired()` runs the caller's expiry; then guarded renumbers
  * move and new rows are gated.
  */
-export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input: { sourceId: string; slug: string; incoming: string; rows: T[]; cfg: (db: BrainEngine) => Promise<WriteGateConfig>;
+export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input: { sourceId: string; slug: string; /** The page's permanent id, when the caller read it (a held row is bound to it). */ pageId?: number; incoming: string; rows: T[]; cfg: (db: BrainEngine) => Promise<WriteGateConfig>;
   /** #8819: rows the fence never held, which this write keeps as they are. */ kept?: readonly number[] },
   expire: () => Promise<unknown>): Promise<FenceGuard<T>> {
   const { sourceId, slug, incoming } = input;
   // GST-2511: a contested row a widening proposal stored narrower (pending, rejected or undone) is held at its visibility
   // while the fence still asks for world at its position. GST-2891: whatever the writer's tier: re-deriving the unchanged
   // row (a sync after an unrelated edit, a re-put) is not the owner's accept, which alone applies the widening.
-  const held = `f.visibility <> 'world' AND EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.action IN ('supersede_fact', 'confirm') AND tp.related_table = 'facts'
-      AND tp.related_id = f.id AND tp.status IN ('pending', 'rejected', 'undone') AND tp.before_state->'visibility' IS NOT NULL)
+  // So is a private row that came from a page no longer there to be checked (factInputGoneSql).
+  const held = `${heldWideningSql('f')}
     AND EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS w(row_num integer, fact text, visibility text)
       WHERE w.row_num = f.row_num AND w.fact = f.fact AND w.visibility = 'world')`;
   // #8194: a row `gbrain repair open-facts` opens (withOpenFacts: only private to world, same row number and claim) is guarded at
   // any tier, so it is detached before the expiry and moves back in place as world, keeping its id and tier.
   const opened = openedFactRowSql('f', '$3');
+  // A more trusted row, or one a guess may not end (guessKeepsFact).
+  const above = `(${trustRankSql('f.trust_tier')} > ${WRITER_RANK} OR ${guessKeepsFactSql('f')})`;
   const guarded = (await tx.executeRaw<{ id: number; row_num: number; fact: string; visibility: string; trust_tier: string; above: boolean; opened: boolean }>(
-    `SELECT f.id, f.row_num, f.fact, f.visibility, f.trust_tier, ${trustRankSql('f.trust_tier')} > ${WRITER_RANK} AS above, ${opened} AS opened FROM facts f
+    `SELECT f.id, f.row_num, f.fact, f.visibility, f.trust_tier, ${above} AS above, ${opened} AS opened FROM facts f
       WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
         AND (COALESCE(f.source, '') NOT LIKE 'cli:extract-conversation-facts%'
           OR EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS c(row_num integer) WHERE c.row_num = f.row_num))
         AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS n(row_num integer, fact text, visibility text)
           WHERE n.row_num = f.row_num AND n.fact = f.fact AND n.visibility = f.visibility)
-        AND (${trustRankSql('f.trust_tier')} > ${WRITER_RANK} OR (${held}) OR ${opened})
+        AND (${above} OR (${held}) OR ${opened})
       ORDER BY f.row_num FOR UPDATE`, [sourceId, slug, incoming])).filter(row => !input.kept?.includes(Number(row.id)));
   if (guarded.length) await tx.executeRaw('UPDATE facts SET row_num = NULL WHERE id = ANY($1::bigint[])', [guarded.map(g => Number(g.id))]);
   await expire();
@@ -133,18 +152,10 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
     if (at && g.visibility !== 'world' && at.visibility === 'world') widened.set(at.row_num, { from: g.visibility });
   }
   const restated = rows.filter(r => fresh.has(r.row_num) && r.visibility === 'world' && !widened.has(r.row_num));
-  const trustedPrivate = restated.length ? await tx.executeRaw<{ row_num: number; id: number; visibility: string; trust_tier: string }>(
-    `SELECT DISTINCT ON (r.row_num) r.row_num, f.id, f.visibility, f.trust_tier
-      FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, fact text, entity text)
-      JOIN facts f ON f.source_id = $1 AND f.expired_at IS NULL AND (f.source_markdown_slug = $2 OR f.entity_slug = r.entity)
-        AND f.fact = r.fact AND f.visibility <> 'world' AND ${trustRankSql('f.trust_tier')} > ${WRITER_RANK}
-      WHERE (f.source_markdown_slug = $2
-          AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.source_markdown_slug = $2 AND w.expired_at IS NULL AND w.visibility = 'world' AND w.fact = f.fact))
-        OR (f.entity_slug = r.entity AND f.source_markdown_slug IS DISTINCT FROM $2 AND (f.valid_until IS NULL OR f.valid_until > now())
-          AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.entity_slug = r.entity AND w.expired_at IS NULL AND w.visibility = 'world'
-            AND w.fact = f.fact AND (w.valid_until IS NULL OR w.valid_until > now())))
-      ORDER BY r.row_num, COALESCE(f.source_markdown_slug = $2, false) DESC, f.id`,
-    [sourceId, slug, JSON.stringify(restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity_slug ?? null })))]) : [];
+  if (restated.length && schemaVersionSeen(tx) === undefined) await recordSchemaVersionIfKnown(tx);
+  const trustedPrivate = restated.length
+    ? await withEngineScope(tx, () => tx.listTrustedPrivateCopies(sourceId, slug, restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity_slug ?? null }))))
+    : [];
   for (const r of restated) {
     const copy = trustedPrivate.find(t => Number(t.row_num) === r.row_num);
     if (copy) widened.set(r.row_num, { from: copy.visibility, copy: { id: Number(copy.id), trust_tier: copy.trust_tier } });
@@ -152,7 +163,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   if (widened.size) rows = rows.map(r => fresh.has(r.row_num) && widened.has(r.row_num) ? { ...r, visibility: widened.get(r.row_num)!.from } : r);
   for (const row of rows) {
     if (!cfg || occupied.has(row.row_num)) { inserted.push(row); continue; }
-    const decision = decideFactWrite({ fact: row.fact, context: row.context ?? null, source: row.source ?? null }, { sourceId, slug,
+    const decision = decideFactWrite({ fact: row.fact, context: row.context ?? null, source: row.source ?? null }, { sourceId, slug, pageId: input.pageId,
       payload: { fact: row.fact, kind: row.kind, visibility: row.visibility, entity_slug: row.entity_slug, source: row.source, context: row.context ?? null, row_num: row.row_num },
       input: gateInput(await writerTrust(tx), null), cfg });
     if (decision.action === 'hold') { await recordWriteGateHold(tx, decision.hold!); continue; }
@@ -220,6 +231,27 @@ export async function heldRows(tx: BrainEngine, table: HeldTable, ids: readonly 
       AND (${trustRankSql('x.trust_tier')} > ${writer}${opts.pending ? ` OR ${OPEN_CONTEST(table)}` : ''}) ORDER BY x.id FOR UPDATE`,
   opts.writer ? [[...ids], opts.writer] : [[...ids]]);
   return new Map(rows.map(r => [Number(r.id), storedTrustTier(r.trust_tier)]));
+}
+
+/**
+ * Of a page's timeline rows `ids`, those a write leaves out of the page's text: rows `get_timeline` filters for a reader who
+ * reads the page: by their inputs (access/owner-only.ts), a diary page or source label, or a `needs_rederive` mark. A page in
+ * an owner-only source is filtered with its text, so its rows aren't withheld by their inputs. Every row is withheld on a
+ * schema without the read mode (v328) and for a login that can't read every mark. `own`: filtered by more than a diary page or
+ * label, which a person can also write in the page. `lock` holds the rows, so a mark that lands meanwhile is read or waits.
+ */
+export async function withheldTimelineRows(engine: BrainEngine, ids: readonly number[], lock = false): Promise<Array<{ id: number; own: boolean }>> {
+  if (!ids.length) return [];
+  if (lock) await engine.executeRaw('SELECT id FROM timeline_entries WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE', [[...ids]]);
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const form = ownerOnlyForm(schemaVersionSeen(engine));
+  if (form !== 'mode') return ids.map(id => ({ id, own: true }));
+  return engine.executeRaw<{ id: number; own: boolean }>(`SELECT w.id, w.own FROM (SELECT x.id,
+      (${ownerOnlyTimelineSql('x', form)} AND NOT ${ownerOnlySourceSql('p.source_id')}
+        OR NOT ${rederiveHiddenSql('timeline_entries', 'x')}
+        OR NOT (SELECT gbrain_owner_only_reads_complete('public.needs_rederive', 'r')) OR (SELECT ${OWNER_ONLY_READ_MODE_FN}()) = 'source') AS own,
+      (COALESCE(x.source, '') ILIKE '%life/diary/%' OR p.slug ILIKE 'life/diary/%') AS diary
+      FROM timeline_entries x JOIN pages p ON p.id = x.page_id WHERE x.id = ANY($1::bigint[])) w WHERE w.own OR w.diary`, [[...ids]]);
 }
 
 /**

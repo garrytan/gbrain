@@ -459,7 +459,7 @@ export function isMissingSchemaObject(error: unknown, kind: 'table' | 'column', 
  */
 export function isDatetimeInputError(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
-  return code === '22007' || code === '22008';
+  return code === '22007' || code === '22008' || code === '22009';
 }
 
 const _warnedKeys = new Set<string>();
@@ -490,9 +490,25 @@ export function warnOncePerProcess(key: string, message: string): void {
   console.warn(message);
 }
 
+const WARN_AGAIN_AFTER_MS = 60_000;
+const _warnedLast = new Map<string, { at: number; held: number }>();
+
+/**
+ * A failure line for a log that has to show failures over time: `key` prints at most once a minute, and the next line
+ * says how many it held back. A warm CLI socket request keeps its own once-set (setWarnOnceScope).
+ */
+export function warnOncePerMinute(key: string, message: string, now: number = Date.now()): void {
+  if (warnOnceScope?.()) return warnOncePerProcess(key, message);
+  const last = _warnedLast.get(key);
+  if (last && now - last.at < WARN_AGAIN_AFTER_MS) { last.held += 1; return; }
+  _warnedLast.set(key, { at: now, held: 0 });
+  console.warn(last?.held ? `${message} (and ${last.held} more since the last line)` : message);
+}
+
 /** @internal test seam */
 export function _resetWarnOnceForTests(): void {
   _warnedKeys.clear();
+  _warnedLast.clear();
 }
 
 let _tryParseEmbeddingWarned = false;
@@ -585,13 +601,13 @@ export function applyEffectiveDate(result: SearchResult, row: Record<string, unk
 export function rowToSearchResult(row: Record<string, unknown>): SearchResult {
   const result: SearchResult = {
     slug: row.slug as string,
-    page_id: row.page_id as number,
+    page_id: typeof row.page_id === 'bigint' ? Number(row.page_id) : (row.page_id as number),
     title: row.title as string,
     type: row.type as string,
     chunk_text: row.chunk_text as string,
     chunk_source: row.chunk_source as 'compiled_truth' | 'timeline',
-    chunk_id: row.chunk_id as number,
-    chunk_index: row.chunk_index as number,
+    chunk_id: typeof row.chunk_id === 'bigint' ? Number(row.chunk_id) : (row.chunk_id as number),
+    chunk_index: typeof row.chunk_index === 'bigint' ? Number(row.chunk_index) : (row.chunk_index as number),
     score: Number(row.score),
     stale: Boolean(row.stale),
   };

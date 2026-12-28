@@ -1,6 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { analyzeDeferred, lockTableForAnalyze } from '../analyze-lock.ts';
 import { beginFullAnalyze, maybeRefreshPlannerStats, plannerAutoAnalyzeEnabled } from '../planner-stats.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 
 export const PROJECTION_STATISTICS_NAME = 'pages_text_projection_current_stats';
 
@@ -218,6 +219,7 @@ export async function missingSearchStatistics(engine: Pick<BrainEngine, 'execute
 
 /** Whether this role may ANALYZE pages (owner or superuser), as the refresh requires. */
 export async function canAnalyzePages(engine: Pick<BrainEngine, 'executeRaw'>): Promise<boolean> {
+  if (lacksRawSql(engine)) return false;
   const [role] = await engine.executeRaw<{ can_analyze: boolean }>(
     `SELECT pg_has_role(current_user, p.relowner, 'USAGE') OR r.rolsuper AS can_analyze
      FROM pg_class p CROSS JOIN pg_roles r
@@ -285,11 +287,20 @@ export function guardSearchStatistics(engine: BrainEngine & { registerBeforeDisc
 }
 
 /**
+ * #7338: a GIN index keeps new entries in a pending list that every lookup reads whole until a vacuum merges it.
+ * PGLite has no autovacuum: after a 10,000-page import one title lookup read 456 pending pages.
+ */
+const FLUSH_GIN_PENDING_SQL = `SELECT gin_clean_pending_list(c.oid) FROM pg_class c JOIN pg_am a ON a.oid = c.relam
+  WHERE a.amname = 'gin' AND c.relkind = 'i' AND c.relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = 'pages'::regclass)`;
+
+/**
  * Refreshes the planner statistics after a write pass that changed `changedPages` pages (omitted: always). A pass
  * `statisticsStillCurrent` vouches for skips the ANALYZE; PGLite then analyzes only the hot tables its row deltas
  * mark stale.
  */
 export async function refreshProjectionStatistics(engine: BrainEngine, changedPages = Infinity): Promise<boolean> {
+  // An engine without raw SQL has no query planner, so there is nothing to analyze.
+  if (lacksRawSql(engine)) return true;
   try {
     if (await statisticsStillCurrent(engine, changedPages)) {
       await maybeRefreshPlannerStats(engine, 'import', { throttle: false });
@@ -314,6 +325,7 @@ export async function refreshProjectionStatistics(engine: BrainEngine, changedPa
       // F4b: the full ANALYZE covers every hot table, so it publishes their planner-stats watermarks too.
       const publishWatermarks = full ? await beginFullAnalyze(tx) : async () => {};
       await tx.executeRaw(full ? 'ANALYZE' : engine.kind === 'postgres' ? SEARCH_PAGE_STATISTICS_SQL : 'ANALYZE pages(text_projection_revision, knowledge_revision)');
+      if (full) await tx.executeRaw(FLUSH_GIN_PENDING_SQL);
       if (!full && engine.kind === 'postgres') await analyzeChunkColumns(tx);
       await publishWatermarks();
       await verifyProjectionStatistics(tx);

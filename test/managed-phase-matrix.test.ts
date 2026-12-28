@@ -27,6 +27,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { ALL_PHASES, runCycle, type CycleOpts, type CyclePhase, type PhaseResult } from '../src/core/cycle.ts';
 import { MANAGED_PHASE_TABLE } from '../src/core/cycle/phase-table.ts';
+import { performSync } from '../src/commands/sync.ts';
 import { runPhaseGradeTakes } from '../src/core/cycle/grade-takes.ts';
 import { runChronicleBackfill } from '../src/core/chronicle/backfill.ts';
 import { LINK_EXTRACTOR_VERSION_TS } from '../src/core/link-extraction.ts';
@@ -34,6 +35,7 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { claimPersistenceEffect } from '../src/core/persistence/effect-journal.ts';
 import { dispatchFactsBackstopEffect } from '../src/core/persistence/effect-facts.ts';
+import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import type { ChatOpts, ChatResult } from '../src/core/ai/gateway.ts';
@@ -42,6 +44,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { getPin, insertPin } from '../src/core/questions/store.ts';
 import { questionSlug } from '../src/core/questions/identity.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { recordPeopleLabelConsent } from '../src/core/people/synthesize.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const backends = testBackends();
@@ -68,7 +71,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => {
   for (const engine of engines) { await disposePersistenceConsumer(engine); await engine.disconnect(); }
-  await closePostgres?.(); __setEmbedTransportForTests(null); __setChatTransportForTests(null); resetGateway();
+  await closePostgres?.(); __setEmbedTransportForTests(null); __setChatTransportForTests(null); __resetFactsDrainNoticesForTests(); resetGateway();
   rmSync(dataDir, { recursive: true, force: true });
   console.log(`[phase-matrix] ${backends.join('+')} timings (ms):\n${timings.join('\n')}\n[phase-matrix] total ${Date.now() - matrixStart} ms`);
   expect(Date.now() - matrixStart).toBeLessThan(300_000);
@@ -115,8 +118,16 @@ async function seedFacts(engine: BrainEngine, sourceId: string, slug: string) {
 
 const MATRIX: Record<CyclePhase, Entry> = {
   lint: {
-    seed: async ({ engine, sourceId }) => put(engine, sourceId, 'notes/lint-example', page('note', 'Lint example', 'Of course. Here is a detailed brain page.\n\n# Lint example\n\nBody.')),
-    // #5180: the seeded page has a fixable issue (an LLM preamble; #5433 took the capture-timestamp promotion out);
+    seed: async ({ engine, sourceId, root }) => {
+      git(root, 'init', '-q');
+      mkdirSync(join(root, 'notes'));
+      writeFileSync(join(root, 'notes/lint-example.md'), `\`\`\`markdown\n${page('note', 'Lint example', '# Lint example\n\nBody.\n')}\`\`\`\n`);
+      git(root, 'add', '.');
+      git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'notes');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      await performSync(engine, { repoPath: root, sourceId, noPull: true, noEmbed: true });
+    },
+    // #5180: the seeded page has the one issue an unattended run repairs (#13987), a wrapper fence around the whole page;
     // the repair is admitted and committed by the coordinator, never written to the worktree by lint itself.
     assert: async ({ engine, sourceId, result }) => {
       expect(await committed(engine, sourceId, 'notes/lint-example')).not.toHaveLength(0);
@@ -382,6 +393,22 @@ const MATRIX: Record<CyclePhase, Entry> = {
       expect(await engine.executeRaw("SELECT status FROM decide_proposals WHERE source_id=$1 AND sweep_id LIKE 'claim_conflicts:%'", [sourceId])).toEqual([{ status: 'pending' }]);
     },
   },
+  synthesize_people: {
+    config: { 'cycle.synthesize_people.enabled': 'true' },
+    seed: async ({ engine, sourceId }) => {
+      for (const [i, at] of [daysAgo(12), daysAgo(12), daysAgo(8), daysAgo(8), daysAgo(2)].entries()) {
+        await engine.executeRaw(`INSERT INTO facts(source_id,entity_slug,fact,kind,source,visibility,confidence,source_markdown_slug,created_at)
+          VALUES($1,'alice-example',$2,'fact','cli:extract-conversation-facts','private',0.9,$3,$4::timestamptz)`,
+          [sourceId, `Alice Example note ${i}`, `conversations/${at}/chat-example`, at]);
+      }
+      await recordPeopleLabelConsent(engine);
+    },
+    reply: () => JSON.stringify({ label: 'person', aliases: ['Alice'] }),
+    assert: async ({ engine, sourceId, result }) => {
+      expect(result.details).toMatchObject({ labelled: 1 });
+      expect(await engine.executeRaw("SELECT label FROM people_candidate_labels WHERE source_id=$1", [sourceId])).toEqual([{ label: 'person' }]);
+    },
+  },
   facts_drain: {
     config: { embedding_disabled: 'true' },
     seed: async ({ engine, sourceId }) => {
@@ -414,23 +441,6 @@ const MATRIX: Record<CyclePhase, Entry> = {
       expect(await engine.executeRaw("SELECT fact FROM facts WHERE source_id=$1 AND fact LIKE '%Lisbon%'", [sourceId])).not.toHaveLength(0);
     },
   },
-  enrich_thin: {
-    config: { 'cycle.enrich_thin.enabled': 'true', 'cycle.enrich_thin.types': '["person"]' },
-    seed: async ({ engine, sourceId }) => {
-      await put(engine, sourceId, 'people/alice-example', page('person', 'Alice Example', 'Stub page.'));
-      await put(engine, sourceId, 'meetings/m1', page('note', 'M1', 'Notes about [[people/alice-example]].'));
-      for (const fact of ['Alice founded WidgetCo and leads its design system.', 'Alice previously ran platform engineering at Acme Example for six years.',
-        'Alice mentors early-stage founders on hiring their first designers.', 'Alice is based in Lisbon and speaks at design conferences.']) {
-        await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, source, valid_from, visibility)
-          VALUES ($1, 'people/alice-example', $2, 'test', now(), 'world')`, [sourceId, fact]);
-      }
-    },
-    reply: () => '## Overview\nAlice founded WidgetCo. [Source: meetings/m1]',
-    assert: async ({ engine, sourceId }) => {
-      expect((await committed(engine, sourceId, 'people/alice-example')).at(-1)?.intent?.kind).toBe('managed_maintenance_page');
-      expect((await engine.getPage('people/alice-example', { sourceId }))?.compiled_truth).toContain('Alice founded WidgetCo.');
-    },
-  },
   skillopt: {
     config: { 'cycle.skillopt.enabled': 'true', 'cycle.skillopt.per_skill_cap_usd': '10', 'cycle.skillopt.brain_wide_cap_usd': '10' },
     env: { GBRAIN_SKILLS_DIR: '{root}/../skills' },
@@ -452,6 +462,15 @@ const MATRIX: Record<CyclePhase, Entry> = {
   },
   'schema-suggest': {
     seed: async ({ engine, sourceId }) => put(engine, sourceId, 'notes/schema-example', page('note', 'Schema', 'A plain note.')),
+  },
+  learning_derive: {
+    seed: async ({ engine, sourceId }) => {
+      await engine.executeRaw("INSERT INTO facts (source_id, fact, kind, visibility, source) VALUES ($1, 'Alice moved to Lisbon', 'fact', 'private', 'mcp:extract_facts')", [sourceId]);
+    },
+    assert: async ({ engine, sourceId, result }) => {
+      expect((result.details.recorded as Record<string, number>).fact_added).toBe(1);
+      expect(await engine.executeRaw("SELECT kind FROM learning_items WHERE source_id=$1", [sourceId])).toEqual([{ kind: 'fact_added' }]);
+    },
   },
   purge: {
     seed: async ({ engine, sourceId }) => {
@@ -536,6 +555,7 @@ async function runPhase(engine: BrainEngine, phase: CyclePhase, entry: Entry, ch
     });
   } finally {
     __setChatTransportForTests(null);
+    __resetFactsDrainNoticesForTests();
     await disposePersistenceConsumer(engine);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
     for (const key of Object.keys(entry.config ?? {})) await engine.executeRaw('DELETE FROM config WHERE key=$1', [key]);

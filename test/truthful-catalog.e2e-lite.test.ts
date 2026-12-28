@@ -174,6 +174,7 @@ async function setGates(on: boolean): Promise<void> {
   await engine.setConfig('mcp.publish_advisor', on ? 'true' : 'false');
   await engine.setConfig('mcp.publish_memory_settings', on ? 'true' : 'false');
   await engine.setConfig('mcp.publish_wakeshift', on ? 'true' : 'false');
+  await engine.setConfig('mcp.publish_episodes', on ? 'true' : 'false');
 }
 
 interface Cell {
@@ -218,6 +219,7 @@ function expectedVisibleSet(cell: Cell): Set<string> {
     if (cell.bound && !opAllowedForBoundClient({ boundSlugPrefixes: [BOUND_PREFIX] }, op)) continue;
     if (op.publishGateKey && !cell.gatesOn) continue;            // WP1 honest catalog
     if (op.publishGateKey === 'mcp.publish_wakeshift') continue; // host file plane plus key only; a DB row never lists it
+    if (op.name === 'episode_query') continue;
     out.add(op.name);
   }
   return out;
@@ -232,8 +234,8 @@ function expectedVisibleSet(cell: Cell): Set<string> {
  */
 async function oauthToolsList(cell: Cell): Promise<Set<string>> {
   const mcpOperations = filterOpsForSurface(operations.filter(op => !op.localOnly), cell.surface);
-  const gateDisabled = await disabledOpsForPublishGates(engine, null);
   const auth = cellAuth(cell);
+  const gateDisabled = await disabledOpsForPublishGates(engine, null, { auth, transport: 'http' });
   const visible = mcpOperations.filter(op =>
     !op.cliOnly
     && operationScopesAllowed(auth.scopes, op)
@@ -347,10 +349,10 @@ function sortedArray(s: ReadonlySet<string>): string[] {
 
 // --- legacy bearer transport (real HTTP) helpers ---------------------------
 
-async function legacyRpc(method: string, params?: unknown): Promise<Record<string, unknown>> {
+async function legacyRpc(method: string, params?: unknown, extraHeaders?: Record<string, string>): Promise<Record<string, unknown>> {
   const res = await fetch(`${legacyUrl}/mcp`, {
     method: 'POST',
-    headers: { 'Authorization': `Bearer ${LEGACY_TOKEN}`, 'Content-Type': 'application/json' },
+    headers: { 'Authorization': `Bearer ${LEGACY_TOKEN}`, 'Content-Type': 'application/json', ...extraHeaders },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params !== undefined ? { params } : {}) }),
   });
   expect(res.status).toBe(200);
@@ -373,6 +375,34 @@ async function legacyToolCall(name: string, args: Record<string, unknown>): Prom
 // ---------------------------------------------------------------------------
 
 describe('E5 truthful catalog — legacy bearer transport (real HTTP, PGLite)', () => {
+  e5test('suspended code reads are absent from HTTP tools/list and request_tools and denied as unknown_tool', async () => {
+    const names = ['code_callers', 'code_callees', 'code_def', 'code_refs', 'code_blast', 'code_flow'];
+    const listed = await legacyToolsList();
+    const catalogResult = await legacyRpc('tools/call', { name: 'request_tools', arguments: {} });
+    const catalog = JSON.parse((catalogResult.result as ToolResult).content[0]!.text) as {
+      catalog: Array<{ area: string; tools: Array<string | { name: string }> }>;
+    };
+    const catalogAreas = catalog.catalog.map(group => group.area);
+    const catalogNames = catalog.catalog.flatMap(group => group.tools.map(t => (typeof t === 'string' ? t : t.name)));
+    expect(catalogAreas).not.toContain('code');
+    const areaResult = await legacyRpc('tools/call', { name: 'request_tools', arguments: { area: 'code' } });
+    const areaDoc = JSON.parse((areaResult.result as ToolResult).content[0]!.text) as {
+      catalog: Array<{ area: string; tools: unknown[] }>;
+      did_you_mean?: string[];
+    };
+    expect(areaDoc.catalog.map(group => group.area)).not.toContain('code');
+    expect(areaDoc.did_you_mean ?? []).not.toContain('code');
+    const detailsResult = await legacyRpc('tools/call', { name: 'request_tools', arguments: { tools: [...names, 'get_health'] } });
+    const details = JSON.parse((detailsResult.result as ToolResult).content[0]!.text) as { tools: Array<{ name: string }> };
+    expect(details.tools.map(tool => tool.name)).toEqual(['get_health']);
+    for (const name of names) {
+      expect(listed.has(name)).toBe(false);
+      expect(catalogNames).not.toContain(name);
+      const denied = await legacyToolCall(name, name === 'code_flow' ? { entry_point: 'exampleFn' } : { symbol: 'exampleFn' });
+      expect(denied.kind).toBe('unknown');
+    }
+  });
+
   e5test('gates off: tools/list is exactly the expected honest set (no gated, no localOnly)', async () => {
     await setGates(false);
     const listed = await legacyToolsList();
@@ -453,6 +483,26 @@ describe('E5 truthful catalog — legacy bearer transport (real HTTP, PGLite)', 
     }
   });
 
+  e5test('GST-4958: HTTP X-Gbrain-Client serves legacy {name, one_line}[] to pre-PR bridges and compact string[] to upgraded bridges and direct MCP', async () => {
+    const callWith = async (clientHeader?: string) => {
+      const rpc = await legacyRpc(
+        'tools/call',
+        { name: 'request_tools', arguments: {} },
+        clientHeader ? { 'X-Gbrain-Client': clientHeader } : undefined,
+      );
+      const result = rpc.result as ToolResult;
+      expect(result.isError ?? false).toBe(false);
+      return JSON.parse(result.content[0].text) as { catalog: Array<{ area: string; tools: unknown[] }> };
+    };
+    const legacy = await callWith('gbrain-stdio-bridge/0.60.700.0');
+    const upgraded = await callWith('gbrain-stdio-bridge/0.60.700.0+compact-catalog');
+    const direct = await callWith(undefined);
+    expect(typeof legacy.catalog[0]?.tools[0]).toBe('object');
+    expect(typeof (legacy.catalog[0]?.tools[0] as { name?: unknown })?.name).toBe('string');
+    expect(typeof upgraded.catalog[0]?.tools[0]).toBe('string');
+    expect(typeof direct.catalog[0]?.tools[0]).toBe('string');
+  });
+
   e5test('FOV-6c: the ONE warn-mode case — a READ op accepts the garbage key with a warning, never a denial', async () => {
     try {
       await engine.setConfig('mcp.strict_params', 'warn');
@@ -505,6 +555,13 @@ describe('E5 truthful catalog — OAuth-path cells (serve-http seams over dispat
     }
     // …and agent-lane ops are NOT (admin does not imply agent, v0.38 D13).
     expect(listed.has('submit_agent')).toBe(false);
+    expect(listed.has('episode_query')).toBe(false);
+    // Suspended code reads are localOnly and never advertised or callable on OAuth HTTP.
+    for (const codeOp of ['code_callers', 'code_callees', 'code_def', 'code_refs', 'code_blast', 'code_flow']) {
+      expect(listed.has(codeOp)).toBe(false);
+      const denied = await oauthToolCall(cell, codeOp, codeOp === 'code_flow' ? { entry_point: 'exampleFn' } : { symbol: 'exampleFn' });
+      expect(denied.kind).toBe('unknown');
+    }
 
     expect(await sweepCell(cell, listed)).toEqual([]);
 
@@ -684,8 +741,9 @@ describe('E5 truthful catalog — OAuth-path cells (serve-http seams over dispat
     // #4098: the generic queue ops (get/list/progress/cancel) are
     // agentCallable with an owner-client fence, so the honest agent-lane
     // row includes them alongside the submit_agent/get_agent_job pair.
+    // GST-3824 L1: capabilities is agentCallable so any token can ask what it can call.
     expect(sortedArray(listed)).toEqual([
-      'cancel_job', 'get_agent_job', 'get_job', 'get_job_progress',
+      'cancel_job', 'capabilities', 'get_agent_job', 'get_job', 'get_job_progress',
       'list_jobs', 'request_tools', 'submit_agent', 'wait_job',
     ]);
 

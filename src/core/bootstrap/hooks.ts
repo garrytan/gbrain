@@ -30,7 +30,7 @@ import { isAbsolute, join } from 'node:path';
 import { atomicWriteTextFile } from './atomic-write.ts';
 import { normalizeSeatLabel } from '../context/seat.ts';
 import { detectExecutionEnvironment } from '../execution-env.ts';
-import { stdioServeArgv } from '../mcp-registration.ts';
+import { registrationProfile, stdioServeArgv } from '../mcp-registration.ts';
 import { isHookLauncherPath } from '../setup/hook-launcher.ts';
 import { SKILL_RESOLVER_MARKER } from '../setup/skill-resolver-lane.ts';
 import type { McpSurface } from '../../mcp/surface.ts';
@@ -65,6 +65,8 @@ export interface ClaudeHookEnv {
    * the same event never fires twice (Claude Code merges settings scopes).
    */
   GBRAIN_HOOK_LANE?: string;
+  /** Set to '1' on skill-resolver hooks backed by @gskills/core so standalone gskills treats them as non-legacy peers. */
+  GSKILLS_CORE_ROUTER?: string;
   /**
    * #4618 seat label credited on captured sessions (`--seat`). Undefined
    * keeps the seat a prior install of the same marker rendered; '' clears it
@@ -237,12 +239,13 @@ export function buildClaudeHookCommand(
   if (env.GBRAIN_SOURCE !== undefined) assignments.push(`GBRAIN_SOURCE=${env.GBRAIN_SOURCE}`);
   if (env.GBRAIN_HOME) assignments.push(`GBRAIN_HOME=${env.GBRAIN_HOME}`);
   if (env.GBRAIN_HOOK_LANE) assignments.push(`GBRAIN_HOOK_LANE=${env.GBRAIN_HOOK_LANE}`);
+  if (env.GSKILLS_CORE_ROUTER) assignments.push(`GSKILLS_CORE_ROUTER=${env.GSKILLS_CORE_ROUTER}`);
   if (env.GBRAIN_SEAT) assignments.push(`GBRAIN_SEAT=${env.GBRAIN_SEAT}`);
   const parts = ['env', ...assignments, ...(launcher ? [launcher] : []), gbrainBin, 'hook', CLAUDE_HOOK_SUBCOMMAND[event]];
   return parts.map(shellQuote).join(' ');
 }
 
-const HOOK_ENV_KEYS: ReadonlySet<string> = new Set(['GBRAIN_SOURCE', 'GBRAIN_HOME', 'GBRAIN_HOOK_LANE', 'GBRAIN_SEAT']);
+const HOOK_ENV_KEYS: ReadonlySet<string> = new Set(['GBRAIN_SOURCE', 'GBRAIN_HOME', 'GBRAIN_HOOK_LANE', 'GSKILLS_CORE_ROUTER', 'GBRAIN_SEAT']);
 
 /**
  * The inverse of buildClaudeHookCommand: `env K=V… [<abs launcher>] <abs bin> hook <sub>` with
@@ -1127,7 +1130,7 @@ export interface ClaudeMcpRegistration {
   sourceId: string;
   /** PARENT dir for --isolated installs (config appends `.gbrain`) [CX2-8]. */
   gbrainHome?: string;
-  /** The serve surface; default REGISTRATION_SURFACE, `null` = bare `serve` (never-narrow carry-over). */
+  /** The serve surface; default the harness's registrationProfile surface, `null` = bare `serve` (never-narrow carry-over). */
   surface?: McpSurface | null;
   /** `serve --advertise`; null lists the whole surface (registrationAdvertise decides). */
   advertise?: McpSurface | null;
@@ -1143,7 +1146,7 @@ export type CodexMcpRegistration = Omit<ClaudeMcpRegistration, 'scope'>;
  * filesystem or the network. Shape per TARGETS['claude-code-2026-08'].
  *
  * The serve argv comes from `stdioServeArgv`: `--surface starter` by default
- * (REGISTRATION_SURFACE; bootstrap's contract — put_page, get_page,
+ * (registrationProfile('claude-code'); bootstrap's contract — put_page, get_page,
  * add_timeline_entry, search, query — stays callable, and a pre-existing `mcp_surface: verbs` config row cannot
  * narrow a pinned registration), listing the memory verbs and request_tools
  * when `advertise` is 'verbs'; `surface`/`advertise` carry an existing
@@ -1160,7 +1163,7 @@ export function registerClaudeMcp(p: ClaudeMcpRegistration): string[][] {
     '-e', `GBRAIN_SOURCE=${p.sourceId}`,
   ];
   if (p.gbrainHome) argv.push('-e', `GBRAIN_HOME=${p.gbrainHome}`);
-  argv.push('--', ...(p.hookLauncher ? [p.hookLauncher] : []), ...stdioServeArgv(p.gbrainBin, p.surface, p.advertise ?? null));
+  argv.push('--', ...(p.hookLauncher ? [p.hookLauncher] : []), ...stdioServeArgv(p.gbrainBin, p.surface === undefined ? registrationProfile('claude-code').surface : p.surface, p.advertise ?? null));
   return [argv];
 }
 
@@ -1168,7 +1171,8 @@ export function registerClaudeMcp(p: ClaudeMcpRegistration): string[][] {
  * `codex mcp add` argv for a LOCAL stdio serve (writes ~/.codex/config.toml
  * itself — no TOML writer needed in v1, see TARGETS['codex-2026-08']).
  * Codex registrations are user-global; there is no scope flag. The serve
- * argv comes from `stdioServeArgv` (see registerClaudeMcp).
+ * argv comes from `stdioServeArgv` (see registerClaudeMcp); the default
+ * surface is registrationProfile('codex'): full.
  */
 export function registerCodexMcp(p: CodexMcpRegistration): string[][] {
   if (!isAbsolute(p.gbrainBin)) {
@@ -1177,6 +1181,6 @@ export function registerCodexMcp(p: CodexMcpRegistration): string[][] {
   const name = p.name ?? 'gbrain';
   const argv = ['codex', 'mcp', 'add', name, '--env', `GBRAIN_SOURCE=${p.sourceId}`];
   if (p.gbrainHome) argv.push('--env', `GBRAIN_HOME=${p.gbrainHome}`);
-  argv.push('--', ...(p.hookLauncher ? [p.hookLauncher] : []), ...stdioServeArgv(p.gbrainBin, p.surface, p.advertise ?? null));
+  argv.push('--', ...(p.hookLauncher ? [p.hookLauncher] : []), ...stdioServeArgv(p.gbrainBin, p.surface === undefined ? registrationProfile('codex').surface : p.surface, p.advertise ?? null));
   return [argv];
 }

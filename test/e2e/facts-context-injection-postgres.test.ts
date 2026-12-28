@@ -43,9 +43,14 @@ d('_meta injection on Postgres', () => {
     expect(r._meta?.brain_hot_memory).toBeDefined();
   });
 
-  test('remote=true filters to world facts only', async () => {
-    const r = await dispatchToolCall(getEngine(), 'get_stats', {}, {
+  test('remote=true omits hot memory by default and filters to world facts only when includeMeta is true', async () => {
+    const lean = await dispatchToolCall(getEngine(), 'get_stats', {}, {
       remote: true, sourceId: 'default', metaHook: getBrainHotMemoryMeta,
+    });
+    expect(lean.isError).toBeFalsy();
+    expect(lean._meta?.brain_hot_memory).toBeUndefined();
+    const r = await dispatchToolCall(getEngine(), 'get_stats', {}, {
+      remote: true, sourceId: 'default', metaHook: getBrainHotMemoryMeta, includeMeta: true,
     });
     expect(r.isError).toBeFalsy();
     const bhm = r._meta?.brain_hot_memory as { facts: { fact: string }[] } | undefined;
@@ -58,7 +63,7 @@ d('_meta injection on Postgres', () => {
       throw new Error('boom');
     };
     const r = await dispatchToolCall(getEngine(), 'get_stats', {}, {
-      remote: true, sourceId: 'default', metaHook: failHook,
+      remote: true, sourceId: 'default', metaHook: failHook, includeMeta: true,
     });
     expect(r.isError).toBeFalsy();
     expect(Object.keys(r._meta ?? {})).toEqual(['access']);

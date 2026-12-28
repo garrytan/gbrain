@@ -45,6 +45,7 @@ import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { parseFactsFence } from '../facts-fence.ts';
 import { strikeFenceRow } from '../facts/forget.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { takesPreparation } from '../takes-write.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -471,19 +472,12 @@ export interface AgentSessionWrite { facts?: Array<{ id: number; note: string }>
  * contributing fact is non-user. The checks run in the UPDATEs, under the row locks. Returns the changed ids.
  */
 export async function applyAgentSessionWrite(tx: BrainEngine, sourceId: string, write: AgentSessionWrite): Promise<{ reattributed: number[]; retired: number[] }> {
-  const reattributed = write.facts?.length ? (await tx.executeRaw<{ id: number | string }>(`UPDATE facts f
-      SET attributed_to='other',
-          context=CASE WHEN position(r.note in COALESCE(f.context,''))>0 THEN f.context ELSE concat_ws($3::text, NULLIF(f.context,''), r.note) END
-     FROM jsonb_to_recordset($2::text::jsonb) AS r(id bigint, note text)
-    WHERE f.source_id=$1 AND f.id=r.id AND (f.attributed_to IS NULL OR f.attributed_to='user') AND f.expired_at IS NULL AND f.superseded_by IS NULL
-      AND f.row_num IS NULL
-    RETURNING f.id`, [sourceId, JSON.stringify(write.facts), NOTE_SEPARATOR])).map(row => Number(row.id)) : [];
-  const retired = write.take_ids?.length ? (await tx.executeRaw<{ id: number | string }>(`UPDATE takes t SET active=false, updated_at=now()
-     FROM pages p
-    WHERE p.id=t.page_id AND p.source_id=$1 AND t.id=ANY($2::bigint[]) AND t.active AND t.resolved_at IS NULL AND t.kind='fact' AND t.holder='self'
-      AND t.created_at >= (SELECT min(f.consolidated_at) FROM facts f WHERE f.consolidated_into=t.id) - interval '1 second'
-      AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.consolidated_into=t.id AND (f.attributed_to IS NULL OR f.attributed_to='user'))
-    RETURNING t.id`, [sourceId, write.take_ids])).map(row => Number(row.id)) : [];
+  const reattributed = write.facts?.length
+    ? (await tx.reattributeSessionFacts({ sourceId, facts: write.facts, separator: NOTE_SEPARATOR })).map(row => row.id)
+    : [];
+  const retired = write.take_ids?.length
+    ? (await tx.retireSessionTakes({ sourceId, take_ids: write.take_ids })).map(row => row.id)
+    : [];
   return { reattributed, retired };
 }
 
@@ -566,7 +560,7 @@ async function retireTakes(ctx: Parameters<RepairHandler['apply']>[0], item: Rep
   const retired: number[] = [];
   const databaseOnly = fence.takes.length ? [] : takes.filter(t => !fenced.includes(t)); // a fenced page's unmatched take stays: the file is the parent
   if (databaseOnly.length) retired.push(...await databaseWrite(engine, page, hash, { take_ids: databaseOnly.map(t => t.id) }));
-  if (fenced.length && snapshot) {
+  if (fenced.length && snapshot && fenceRewriteWarnings(fence).length === 0) {
     const rows = new Set(fenced.map(t => t.row_num));
     const content = takesPreparation.replaceFence(body, fence.takes.map(row => rows.has(row.rowNum) ? { ...row, active: false } : row));
     await submitPageMutation(ctx, { operation: 'put_page', params: { slug: page.slug, source_id: page.source_id, content,

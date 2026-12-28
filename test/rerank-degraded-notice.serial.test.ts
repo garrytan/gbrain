@@ -45,6 +45,13 @@ const { dispatchToolCall } = await import('../src/mcp/dispatch.ts');
 const engineStub = {
   getConfig: async () => null,
   resolveCaseSensitiveAliases: async () => [],
+  findPagesByTitles: async () => [],
+  readProjectionReadinessGeneration: async () => 'fixture',
+  readProjectionReadiness: async () => ({ pending: false, by_design: false }),
+  bumpPageRetrievals: async () => {},
+  // The freshness notice reads coverage through a typed member (it was a raw read these stubs answered with no rows): none recorded.
+  hasNotifierCoverage: async () => false,
+  readPageTrustRows: async () => [], // the result labels' trust read is a typed member too (no rows: unrecorded)
   executeRaw: async (sql: string) => sql.includes('AS pending') ? [{ pending: false }] : [],
   countKeywordPages: async () => 0,
 } as unknown as BrainEngine;
@@ -146,7 +153,7 @@ describe('dispatch: per-call meta and session count', () => {
     expect(noticeBlock(first)).toContain('reranker-degraded calls this session: 1');
     expect(noticeBlock(first)).toContain('next: wait');
     expect(noticeBlock(healthy)).toBeUndefined();
-    expect((healthy._meta as Record<string, any>).retrieval.rerank_degraded).toBeUndefined();
+    expect((healthy._meta as Record<string, any> | undefined)?.retrieval?.rerank_degraded).toBeUndefined();
     expect(noticeBlock(second)).toContain('reranker-degraded calls this session: 2');
     expect((second._meta as Record<string, any>).retrieval.rerank_degraded).toEqual({ reason: 'timeout', fallback: 'fused_order', calls_this_session: 2 });
     const other = await dispatchToolCall(engineStub, 'search', { query: 'which account' }, { ...opts, sessionId: 's2' } as any);

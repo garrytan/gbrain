@@ -27,6 +27,10 @@ import { configReadiness, embeddingEnablement, harnessWiringEntry } from '../cor
 import type { SearchMode } from '../core/search/mode.ts';
 import { costMatrixSentence, OPENAI_COST_MATRIX_MODELS } from '../core/search/mode-advice.ts';
 import type { McpSurface } from '../mcp/surface.ts';
+import { awaitingAnswer } from '../core/telemetry/client.ts';
+import { telemetryEndpoint } from '../core/telemetry/endpoint.ts';
+import { usageCountsState } from './usage-counts.ts';
+import { missingHarnessFirstRunLead } from './setup-harness-binary.ts';
 
 export interface InitFirstRunInputs {
   /** The search mode the install-time picker applied and why; absent when `--search-mode` recorded the operator's choice. */
@@ -37,12 +41,14 @@ export interface InitFirstRunInputs {
   writeback?: boolean;
   /** Recommended skills missing from the agent workspace (`initSkillsScaffold`). */
   skillsScaffold?: { missing: string[]; argv: string[] } | null;
-  /** `gbrain init --surface`: the surface the harness registration pins (default REGISTRATION_SURFACE). */
+  /** `gbrain init --surface`: the surface the harness registration pins (default the harness's registrationProfile). */
   surface?: McpSurface;
   /** GBRA-438: the upkeep line, relayed with the block as a setting in effect; `embedding` says the capped embedding step applies. */
   upkeep?: { embedding: boolean };
   /** GST-2768: the conversation archive line, a setting in effect: on (a personal brain) or offered (a shared one). */
   archive?: { state: 'on' | 'offered'; embedding: boolean };
+  /** Opt-in usage telemetry has no answer yet (docs/guides/telemetry.md); only a person answers it. */
+  telemetry?: boolean;
 }
 
 /** GBRA-438: what runs on its own, stated as a setting in effect (the plan's wording; the keyed form names the one capped paid step). */
@@ -80,6 +86,38 @@ function archiveDecision(state: 'on' | 'offered', embedding: boolean): Decision 
     default_reason: state === 'on'
       ? 'In effect now: on by default on a personal brain; nothing needs an answer.'
       : 'A shared brain is only offered the archive; it stays off until the owner turns it on.',
+  };
+}
+
+/** Step 1 of the opt-in usage telemetry question; the agent asks the person once and never answers for them. */
+export const TELEMETRY_LINE = 'Help gbrain get better? Usage telemetry is off until you opt in. '
+  + 'Yes sends setup, upgrade, and doctor results; daily command, operation, and error-code counts; gbrain version, OS, and a random install ID. '
+  + 'Never pages, queries, file paths, source names, or error messages. '
+  + '`gbrain telemetry show` prints the exact JSON that would be sent; off sends nothing and deletes the local queue (docs/guides/telemetry.md). '
+  + 'Options: A) Help gbrain get better! (recommended)  B) No thanks';
+
+/** Step 2 follow-up when the person picks B ("No thanks") on Step 1. */
+export const TELEMETRY_FOLLOWUP_LINE = 'Anonymous mode sends the same usage with no install ID. '
+  + 'Options: A) Sure, anonymous is fine  B) No thanks, fully off';
+
+function telemetryDecision(): Decision {
+  const set = (tier: string) => ['gbrain', 'telemetry', tier];
+  return {
+    id: 'telemetry',
+    question: `${TELEMETRY_LINE} `
+      + 'Ask the user once in the install reply without blocking memory: '
+      + 'if A -> `gbrain telemetry community`; '
+      + `if B -> ask "${TELEMETRY_FOLLOWUP_LINE}" (A -> \`gbrain telemetry anonymous\`, B -> \`gbrain telemetry off\`). `
+      + 'Only the person answers: never pick one yourself; --yes, --json, and unattended runs leave it unanswered (off).',
+    options: [
+      { id: 'community', label: 'Step 1 A) Help gbrain get better! (recommended) — usage counts + random install ID', argv: set('community') },
+      { id: 'anonymous', label: 'Step 2 A) Sure, anonymous is fine — same usage with no install ID', argv: set('anonymous') },
+      { id: 'off', label: 'Step 2 B) No thanks, fully off — send nothing and delete the local queue', argv: set('off') },
+      { id: 'unanswered', label: 'Leave it unanswered (in effect now: off, nothing is sent)' },
+    ],
+    recommended: 'community',
+    default: 'unanswered',
+    default_reason: 'In effect now: off (nothing is sent). community is recommended; usage telemetry is opt-in, so only the person can enable it.',
   };
 }
 
@@ -169,6 +207,7 @@ export function buildInitFirstRunNotices(inputs: InitFirstRunInputs): Notice[] {
   if (inputs.searchMode) decisions.push(searchModeDecision(inputs.searchMode));
   if (inputs.writeback) decisions.push(writebackDecision());
   if (inputs.skillsScaffold?.missing.length) decisions.push(skillsScaffoldDecision(inputs.skillsScaffold));
+  if (inputs.telemetry) decisions.push(telemetryDecision());
   const wiring = inputs.config ? harnessWiringNotice(inputs.config, inputs.surface) : null;
   if (decisions.length === 0 && !(wiring && inputs.upkeep)) return wiring ? [wiring] : [];
   if (inputs.upkeep) decisions.push(upkeepDecision(inputs.upkeep.embedding));
@@ -176,17 +215,26 @@ export function buildInitFirstRunNotices(inputs: InitFirstRunInputs): Notice[] {
   const searchMode = decisions.find(d => d.id === 'search_mode');
   const upkeep = decisions.find(d => d.id === 'upkeep');
   const archive = decisions.find(d => d.id === 'conversation_archive');
+  const telemetry = decisions.some(d => d.id === 'telemetry');
   const inEffect = [
     ...(searchMode ? [`search mode ${searchMode.default}`] : []),
     ...(decisions.some(d => d.id === 'writeback') ? [WRITEBACK_IN_EFFECT] : []),
   ];
+  const hasSettingsSummary = inEffect.length > 0 || !!upkeep || !!archive || !!searchMode;
+  const settingsTail = telemetry
+    ? `${hasSettingsSummary ? " Tell me any time if you want to change any of these, and I'll apply it." : ''} ${TELEMETRY_LINE}`
+    : " Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.";
   return [...(wiring ? [wiring] : []), {
     code: 'first_run_decisions',
     kind: 'ask',
-    why: 'The brain is ready and these first-run settings are in effect as listed; none blocks memory. '
-      + 'Relay them once, in the reply that reports the install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. '
-      + 'When the user picks an option, run its command. Nothing paid turns on from these settings without a key the user supplied.',
-    user_message: `gbrain is installed.${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${costMatrixSentence()}` : ''} Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.`,
+    why: telemetry
+      ? 'The brain is ready and these first-run settings are in effect as listed; none blocks memory. '
+        + 'Relay the settings in effect once in the reply that reports the install, and ask the 2-step telemetry question once (Step 1 recommends `community`; if B, ask Step 2 for `anonymous` vs `off`) without blocking memory or answering on the user\'s behalf. '
+        + 'When the user picks an option, run its command. Nothing paid turns on from these settings without a key the user supplied.'
+      : 'The brain is ready and these first-run settings are in effect as listed; none blocks memory. '
+        + 'Relay them once, in the reply that reports the install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. '
+        + 'When the user picks an option, run its command. Nothing paid turns on from these settings without a key the user supplied.',
+    user_message: `gbrain is installed.${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${costMatrixSentence()}` : ''}${settingsTail}`,
     decisions,
   }];
 }
@@ -204,7 +252,11 @@ const WRITEBACK_IN_EFFECT = 'agents save only what you ask them to remember, unt
  * conversation when a job finishes (`opts.reportBack`: published) and the
  * one command that flips it.
  */
-export function setupFirstRunNotices(initNotices: readonly unknown[], harness: string, opts: { reportBack?: boolean } = {}): Notice[] {
+export function setupFirstRunNotices(
+  initNotices: readonly unknown[],
+  harness: string,
+  opts: { reportBack?: boolean; harnessInstalled?: boolean; harnessBinary?: string } = {},
+): Notice[] {
   const bundle = initNotices.find((n): n is Notice => (n as Notice | null)?.code === 'first_run_decisions');
   const matrix = costMatrixSentence(harness === 'Codex' ? OPENAI_COST_MATRIX_MODELS : undefined);
   const decisions = (bundle?.decisions ?? []).filter(d => d.id !== 'harness_wiring')
@@ -217,17 +269,32 @@ export function setupFirstRunNotices(initNotices: readonly unknown[], harness: s
     ...(searchMode ? [`search mode ${searchMode.default}`] : []),
     ...(decisions.some(d => d.id === 'writeback') ? [WRITEBACK_IN_EFFECT] : []),
   ];
-  if (inEffect.length === 0 && !upkeep && !archive) return [];
+  const telemetry = decisions.some(d => d.id === 'telemetry');
+  if (inEffect.length === 0 && !upkeep && !archive && !telemetry) return [];
   const reportBack = opts.reportBack
     ? 'Report back (Wakeshift): on. gbrain wakeshift disable turns it off.'
     : 'Report back (Wakeshift): off. gbrain wakeshift enable turns it on.';
+  const missingLead = opts.harnessInstalled === false
+    ? missingHarnessFirstRunLead(harness, opts.harnessBinary ?? (harness === 'Codex' ? 'codex' : 'claude'))
+    : null;
+  const setupTail = telemetry
+    ? ` Tell me any time if you want to change any of these, and I'll apply it. ${TELEMETRY_LINE}`
+    : " Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.";
   return [{
     code: 'first_run_decisions',
     kind: 'ask',
-    why: `Setup is complete: the brain is ready and ${harness} is wired, so memory works now. These first-run settings are in effect as listed; none blocks memory or needs a new session to answer. `
-      + 'Relay them once, in the reply that reports this install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. '
-      + 'When the user picks an option, run its command. Automatic saving (`writeback`) is separate from setup\'s capture decision (Stop/SessionEnd hooks); while unanswered it comes back in a later session until the user answers or mutes it.',
-    user_message: `gbrain is set up and ${harness} is wired, so memory works now.${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''} ${reportBack}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${matrix}` : ''} Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.`,
+    why: telemetry
+      ? (missingLead
+        ? `${missingLead.why} These first-run settings are in effect; none blocks setup. `
+        : `Setup is complete: the brain is ready and ${harness} is wired, so memory works now. These first-run settings are in effect; none blocks memory. `)
+        + 'Relay them once in the reply that reports this install, and ask the 2-step telemetry question once (Step 1 recommends `community`; if B, ask Step 2 for `anonymous` vs `off`) without blocking memory or answering on the user\'s behalf. '
+        + 'Run the command for any option the user picks. Automatic saving (`writeback`) is separate from setup\'s capture hooks; while unanswered it returns later until answered or muted.'
+      : (missingLead
+        ? `${missingLead.why} These first-run settings are in effect as listed; none blocks setup or needs a new session to answer. `
+        : `Setup is complete: the brain is ready and ${harness} is wired, so memory works now. These first-run settings are in effect as listed; none blocks memory or needs a new session to answer. `)
+        + 'Relay them once, in the reply that reports this install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. '
+        + 'When the user picks an option, run its command. Automatic saving (`writeback`) is separate from setup\'s capture decision (Stop/SessionEnd hooks); while unanswered it comes back in a later session until the user answers or mutes it.',
+    user_message: `${missingLead ? missingLead.userLead : `gbrain is set up and ${harness} is wired, so memory works now.`}${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''} ${reportBack}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${matrix}` : ''}${setupTail}`,
     decisions,
   }];
 }
@@ -256,6 +323,7 @@ export async function firstRunBundle(engine: BrainEngine, searchMode: { mode: Se
   return buildInitFirstRunNotices({
     searchMode, config: loadConfig(), writeback: await writebackAskApplies(engine), skillsScaffold: initSkillsScaffold(), surface, upkeep: { embedding },
     ...(archiveState ? { archive: { state: archiveState, embedding } } : {}),
+    telemetry: awaitingAnswer() && telemetryEndpoint() !== null && !usageCountsState(),
   });
 }
 
@@ -267,8 +335,8 @@ export function firstRunJson(bundle: Notice[]): { notices?: unknown[]; contract_
 
 /**
  * The harness registration line for init's quickstart: the readiness
- * `harness_wiring` fix (absolute binary, `--surface starter --advertise verbs`
- * unless `gbrain init --surface` names another) for the detected harness, else the
+ * `harness_wiring` fix (absolute binary, the harness's registrationProfile, e.g.
+ * Codex `--surface full`, unless `gbrain init --surface` names another) for the detected harness, else the
  * Claude Code registration built the same way. Null when the gbrain binary
  * has no absolute path (never registered bare).
  */

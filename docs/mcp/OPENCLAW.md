@@ -8,26 +8,99 @@
 Connect with [Option 2](#option-2-openclaw-mcp-add) (stdio) when the brain runs on
 the gateway's machine, or with
 [OpenClaw's own MCP client](#remote-brain-openclaws-mcp-client-over-https) when it
-runs elsewhere. Option 1's ClawHub bundle is not available yet.
+runs elsewhere. A plugin that does this with one click in OpenClaw's **Plugins**
+page is built but not published yet: see [Option 1](#option-1-the-gbrain-plugin-not-on-clawhub-yet).
 A bot that several people DM connects over HTTP as well: see
 [One bot for several people, in DMs](#one-bot-for-several-people-in-dms).
 
-## Option 1: ClawHub bundle plugin (not available yet)
+## Option 1: the GBrain plugin (not on ClawHub yet)
 
-This project publishes no ClawHub package yet. The package named `gbrain` on
-ClawHub is an unofficial upload of an old 0.10.1 build whose manifest has no
-`id`, so `openclaw plugins install clawhub:gbrain` stops with
-`plugin manifest requires id`. Don't install it; use Option 2.
+[`packages/openclaw-plugin`](../../packages/openclaw-plugin/README.md) gives an
+OpenClaw agent GBrain without Bun, an API key, a server or a login. It uses the
+GBrain on the machine or installs the stable release, creates a local brain when
+there is none, and registers the core tools as `gbrain_query`, `gbrain_search`
+and so on. It needs OpenClaw 2026.12.18 or newer, and a Mac with Apple silicon or
+x86-64 Linux with glibc unless GBrain is already installed.
 
-GBrain ships [`openclaw.plugin.json`](../../openclaw.plugin.json) at the repo
-root. Installing the bundle plugin registers the MCP server for you — the
-manifest carries an `mcpServers.gbrain` entry that runs the bundled
-`.agents/gbrain-launcher serve` (the same launcher the Codex and Claude Code
-plugins use; it resolves your installed `gbrain` via `GBRAIN_BIN`, then
-`~/.bun/bin/gbrain`, then `PATH`, so it works under launchd's bare PATH and
-never needs a build step) plus the bundled skills — and declares the
-`gbrain-context-engine` context engine. To route OpenClaw's context-engine slot
-through gbrain, two steps, in this order:
+GBrain has not released it on ClawHub yet, so OpenClaw's Plugins page does not
+offer it. Until then, build it from a checkout:
+
+```bash
+bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin     # prints the .tgz path
+openclaw plugins install npm-pack:<that path> --accept-capabilities   # asks first; a script adds --force
+```
+
+Don't install what ClawHub has today: `gbrain` there is an unofficial upload of
+an old 0.10.1 build that stops with `plugin manifest requires id`, and
+`@gbrain/gbrain` has only a test version of an older design.
+
+Beside an existing setup:
+
+| Already there | What the plugin does |
+|---|---|
+| An `mcp.servers.gbrain` entry ([Option 2](#option-2-openclaw-mcp-add)) | Leaves GBrain to that entry and registers no tools. `openclaw mcp unset gbrain` and a restart switch to the plugin. |
+| `gbrain setup openclaw` | Works with it. |
+| Claude Code, Codex or `gbrain serve --http` has the PGLite brain open | Asks that program, only in a chat between the owner and the agent. Elsewhere the agent says the brain is in use. Eight of the tools can't run that way and say so. |
+| Private pages are open to local programs (`search.remote_private_pages`, `mcp.stdio_member`) | Answers only in the owner's own chat. |
+
+In a group chat, or when someone else is talking, it never returns a page marked
+`visibility: private`. In the owner's own chat such a page is hidden too, unless
+the owner sets `search.remote_private_pages` or another program has the brain
+open.
+
+## The context-engine plugin
+
+GBrain ships a slim standalone context-engine plugin at
+[`plugins/gbrain-context-engine/`](../../plugins/gbrain-context-engine/openclaw.plugin.json)
+(3 files, under 2 MB, zero `node_modules` or parent-directory imports) alongside
+the repo-root bundle manifest [`openclaw.plugin.json`](../../openclaw.plugin.json).
+
+**Recommended path for OpenClaw `>= 2026.12.4` (`plugins.load.paths`):** point
+OpenClaw at `<gbrain-checkout>/plugins/gbrain-context-engine` instead of the
+monorepo root. OpenClaw `2026.12.4+` snapshots every directory listed in
+`plugins.load.paths` into `plugin-captures/` during Gateway startup — pointing at
+the slim directory captures 3 files in tens of milliseconds instead of copying
+the full repository checkout, while keeping full runtime parity across PGLite
+IPC, Direct Postgres reads (including segmented core pages and configured
+schema-pack entity types), hooks, context folding, fail-closed session privacy,
+and durable compaction spooling.
+
+Before switching an existing installation from the repo root to
+`plugins/gbrain-context-engine`, note two differences from the root bundle:
+
+- **Context-engine only (no `mcpServers` or `skills`):** both manifests share
+  the plugin id `gbrain-context-engine`, so OpenClaw loads one or the other. If
+  your gateway relied on root `openclaw.plugin.json` for MCP registration or
+  bundled skills, register MCP separately via [Option 2](#option-2-openclaw-mcp-add)
+  (`openclaw mcp add`) and scaffold skills before replacing the root load path.
+- **Direct Postgres compaction extraction defers to sweep:** on Direct Postgres
+  the slim plugin spools each compaction window durably to the gateway's local
+  corpus (`status: "banked"`, `reason: "sweep_deferred"`) and defers LLM fact
+  extraction to `gbrain sweep --once` or `gbrain serve`'s background sweep so
+  the standalone bundle carries no AI provider SDKs. Run `gbrain serve` or a
+  scheduled `gbrain sweep --once` on the gateway host (or keep the repo-root load path
+  if you require inline compact-time extraction without a local sweeper). Root
+  `openclaw.plugin.json` stays backward compatible for legacy checkouts and
+  skillpack installs (carrying `mcpServers.gbrain` via `.agents/gbrain-launcher
+  serve` and bundled skills).
+
+```json
+{
+  "plugins": {
+    "load": {
+      "paths": ["/path/to/gbrain/plugins/gbrain-context-engine"]
+    },
+    "allow": ["gbrain-context-engine"],
+    "slots": {
+      "contextEngine": "gbrain-context-engine"
+    }
+  }
+}
+```
+
+**Say to your agent:** *"Verify my gbrain MCP server is registered via Option 2, then switch my OpenClaw `plugins.load.paths` entry for `gbrain-context-engine` to `plugins/gbrain-context-engine` and restart the gateway."*
+
+To route OpenClaw's context-engine slot through gbrain, two steps, in this order:
 
 1. Install and enable the plugin by its own id, `gbrain-context-engine`
    (the `id` in `openclaw.plugin.json`).
@@ -48,6 +121,204 @@ workspace path; on multi-agent hosts prefer the host-supplied workspace. An
 unbound or ambiguous workspace warns and reads no source rather than selecting
 an arbitrary agent's memory.
 
+### Context folding and `unfold(id)`
+
+When `plugins.slots.contextEngine` is set to `gbrain-context-engine`, the
+plugin owns compaction by default using deterministic context folding. When
+OpenClaw triggers compaction, older finished tool outputs outside the last two
+tool-calling steps are replaced in a single batch with compact labelled notes
+carrying the fold id, tool name,
+byte/line size, and first and last lines. Full payloads are kept in a bounded,
+owner-only per-session store under `~/.gbrain/context-folds/` (works on both
+Postgres and repo-less PGLite brains, survives gateway restarts, and isolates
+sessions strictly). The plugin registers the `unfold` tool so the agent can
+reopen any retained output on demand (`unfold({ id: "f1" })`, capped at
+12,000 characters by default). If folding cannot fit the available token room,
+or when manual `/compact` includes custom instructions, compaction falls back
+automatically to OpenClaw's built-in summary compactor. It also does when the
+stored chat passed `agents.defaults.compaction.maxActiveTranscriptBytes`
+(OpenClaw 2026.6.1 to 2026.12.8): folding shortens the prompt, not the stored
+chat, so only a summary gets it back under that limit.
+
+**Say to your agent:** *"Reopen folded tool output f1 with unfold and inspect the exact stack trace."*
+
+To disable context folding and delegate every compaction straight to OpenClaw's
+runtime compactor, set any of:
+
+- `plugins.entries.gbrain-context-engine.config.contextFolding: false` in `openclaw.json` (optional tuning knobs: `contextFoldingTargetRatio`, `contextFoldingKeepSteps`, `contextFoldingMinChars`, `contextFoldingUnfoldCap`, `contextFoldingDir`)
+- `"context_folding": false` in `~/.gbrain/config.json`
+- `GBRAIN_CONTEXT_FOLDING=0` in the OpenClaw gateway environment
+
+### Claude keeps its earlier thinking (default)
+
+Claude's thinking is tied to everything that came before it in the request. If
+the system prompt or an earlier message changes, Anthropic drops the thinking
+after it. So for Claude on OpenClaw's own runner (`openclaw-embedded`), GBrain
+adds text to a chat and doesn't move or change what it already added:
+
+- What GBrain has for a question (Live Context, page pointers, checkpoint and
+  notices) goes in once, as its own `<gbrain_turn_context>` message in front of
+  that question. Every later request carries it again, unchanged and in the same
+  place. Live Context and the checkpoint are sent again only when they changed,
+  and a page is pointed to again only when its pointer is no longer in the chat.
+- The system prompt holds only Core Memory and the memory SDK's text. A later
+  addition to Core Memory goes into the chat as an update. The fourth addition,
+  and any change that removes something (an edit, a page made private), puts the
+  new Core Memory in the system prompt instead, and the earlier thinking is lost
+  once.
+- These messages live in the gateway's memory and are never written to
+  OpenClaw's transcript.
+- At each new question, GBrain asks the brain whether every page it pointed to
+  may still be shown. A page that is gone, was made private or has another trust
+  tier is taken out of the chat with the thinking that followed it. The gateway
+  log then says `[gbrain] took N earlier context block(s) out of a running chat`.
+  When the brain can't be asked within 2.5 seconds, that text is left out for
+  that question only.
+
+This needs no setting and no hook permission. It covers Claude in the default
+mode and with `promptCacheMode: "tail_ephemeral"`. `promptCacheMode: "legacy"`
+keeps the old layout, where every changed context costs the earlier thinking.
+
+Claude also loses earlier thinking once when Core Memory couldn't be read in
+time, when a page is taken out, when a chat is folded or compacted, and when a
+chat continues after a gateway restart. After
+those, new thinking stays valid. To see how many blocks were lost, look for
+`replayed thinking dropped:` in the gateway log.
+
+### Prompt-cache frozen prefix and ephemeral dynamic tail (default for other models)
+
+For models other than Claude, and for Claude outside OpenClaw's own runner, the
+default (`tail_ephemeral` mode) works like this: `gbrain-context-engine` keeps
+`systemPromptAddition` byte-frozen across turns to maximize provider
+prompt-cache hits whenever `before_model_request` is granted, and falls back
+directly to `legacy` when `allowModelRequest` is unavailable or if
+`before_model_request` degrades at runtime so private context is never written
+into stored user transcripts without explicit opt-in (setting
+`promptCacheMode: "tail_ephemeral"` explicitly keeps `before_prompt_build`
+Layout B fallback). To
+opt back into `legacy` mode (placing all context together in
+`systemPromptAddition`), set any of:
+
+- `plugins.entries.gbrain-context-engine.config.promptCacheMode: "legacy"` in `openclaw.json`
+- `gbrain config set context.prompt_cache_mode legacy` (file plane, `~/.gbrain/config.json`)
+- `GBRAIN_PROMPT_CACHE_MODE=legacy` in the gateway environment (highest precedence)
+
+In `tail_ephemeral` mode, settled Core Memory and settled compaction
+checkpoints stay byte-frozen in `systemPromptAddition`, while per-turn Live
+Context, Retrieval Reflex pointers, dynamic notices, and unsettled checkpoints
+ride ephemerally in a `<gbrain_turn_context>` tail:
+
+- **Layout A (`before_model_request`, primary, OpenClaw `>= 2026.12.4`):**
+  OpenClaw `>= 2026.12.4` marks `before_model_request` with
+  `conversationAccess: true`, so `openclaw.plugin.json` declares
+  `contracts.conversationAccess: ["read"]` and existing configs must enable
+  **both** `hooks.allowModelRequest: true` and
+  `hooks.allowConversationAccess: true` (setting only `allowModelRequest: true`
+  without an accepted conversation-access grant causes OpenClaw `2026.12.4+` to
+  silently drop `before_model_request` with `hookCount: 0`). Omit
+  `allowModelRequest` on older OpenClaw versions (`< 2026.12.4`) whose strict
+  `hooks` schema rejects that key.
+
+  ```json
+  {
+    "plugins": {
+      "entries": {
+        "gbrain-context-engine": {
+          "enabled": true,
+          "hooks": {
+            "allowModelRequest": true,
+            "allowConversationAccess": true
+          },
+          "config": {
+            "promptCacheMode": "tail_ephemeral"
+          }
+        }
+      }
+    }
+  }
+  ```
+
+  The plugin appends the dynamic tail to the outbound provider wire payload on
+  every turn and tool-loop step without mutating stored history or tool
+  definitions, supporting Google Gemini (`generateContent` and Interactions
+  API), Anthropic Messages (strictly after `cache_control`, `tool_result`, and
+  media blocks), and OpenAI (Responses API and Chat Completions).
+- **Layout B (`before_prompt_build`, explicit-mode fallback):** when
+  `tail_ephemeral` is explicitly configured and `allowModelRequest` is not
+  granted (or an unrecognized wire shape appears) with
+  `allowConversationAccess` enabled, the plugin falls back automatically to
+  `before_prompt_build` `{ appendContext }` while gating
+  `before_model_request` off so the two hooks never double-inject on the same
+  turn. Under the implicit default, `before_prompt_build` is not registered and
+  fallback goes directly to `legacy`.
+- **Legacy fallback:** on older hosts without either hook, or if neither hook
+  fires for a turn, the session degrades automatically to Layout B or `legacy`
+  starting from the next turn.
+
+Stateful server-side thread requests (OpenAI Responses without `store: false`
+or with `previous_response_id` / `conversation`, or Google Interactions without
+`store: false` or with `previous_interaction_id`) skip `before_model_request`
+and fall back directly to `legacy` (`systemPromptAddition`, never Layout B
+`before_prompt_build`) from the next turn onward so the dynamic tail is never
+persisted into a remote provider thread.
+
+Within a single turn, `gbrain-context-engine` memoizes its brain reads on
+explicit host turn identifiers (partitioned by brain, source incarnation,
+reader scope, surface, session, and same-process withdrawal version;
+cross-process withdrawals invalidate across turns via the `v2` core-lane
+identity) and reserves the ephemeral tail's estimated token budget before
+Context Folding runs.
+
+### Session and room privacy scope (fail-closed)
+
+`gbrain-context-engine` enforces a fail-closed session/room privacy gate on
+`assemble()`, `compact()`, and both plugin hooks. Shared groups, channels,
+supergroups, threads, relays, webhooks, non-owner senders, non-owner agents,
+subagents spawned from non-owner sessions, unverified non-owner DMs, and
+unrecognized non-empty session keys never receive owner-brain injection (Live
+Context, Core Memory, Retrieval Reflex, notices, or checkpoint manifests) and
+never spool transcripts into the owner's corpus. Per-session Context Folding
+and `unfold(id)` remain active and isolated on every session.
+
+By default, `ownerAgentIds` is `["main"]`, and non-owner agents, shared
+groups/channels/relays/webhooks, unverified DMs, bare custom session keys, and
+unverified multi-segment channel keys all fail closed. Owner-brain memory is
+enabled for `main`, `agent:<ownerAgentId>:main`, owner-agent `subagent`
+(without non-owner spawn lineage) and `cron` sessions, 3-segment local named
+owner-agent sessions (`agent:<ownerAgentId>:<slug>` with no channel/shared
+keyword), or explicit `ownerSessionPatterns`. Configure under
+`plugins.entries.gbrain-context-engine.config`:
+
+- `excludedAgentIds`: array of OpenClaw agent ids completely opted out of
+  `gbrain-context-engine` (and `gbrain-skill-resolver` hooks). Placing a
+  `.gbrain-context-disabled` sentinel file directly in an agent's
+  `workspaceDir` triggers the same gateway-wide opt-out, returning a zero-IPC,
+  zero-disk-write pass-through `ContextEngine` (`ownsCompaction: false`) and
+  skipping `unfold` tool registration so excluded agents never load
+  `openclaw-core.ts` or touch the shared fold store. Its `compact()` calls
+  OpenClaw's own compactor, so excluded agents still get summaries
+- `ownerAgentIds`: array of agent ids permitted to access the owner brain
+  (default `["main"]`)
+- `ownerSessionPatterns`: explicit allowlist of glob patterns for owner
+  sessions; when non-empty, only matching session keys are eligible (include
+  `agent:main:main` if you want main sessions enabled alongside owner DMs; hard
+  denies on groups, channels, relays, webhooks, non-owner senders, and
+  non-owner spawn lineage always override patterns)
+- `strictOwnerScope`: defaults to `false` so legacy pre-key callers omitting
+  `sessionKey`, owner crons (`agent:<ownerAgentId>:cron:*`), and 3-segment
+  local owner-agent sessions continue working; set `true` to restrict
+  owner-brain access strictly to `main`, `agent:<ownerAgentId>:main`,
+  host-attested or exact non-wildcard `ownerSessionPatterns` sessions (including
+  direct, conversation, local named, and unrecognized session keys), and
+  subagents with verified owner parent lineage (wildcard globs like
+  `agent:main:subagent:*` or `agent:main:*` never satisfy per-session
+  attestation or bypass `strict_subagent_missing_lineage`). Under
+  `strictOwnerScope: true`, owner crons require host attestation or an explicit
+  cron-scoped entry in `ownerSessionPatterns` (such as `agent:main:cron:*`
+  for all owner crons or `agent:main:cron:owner-*` to allow trusted crons
+  while excluding untrusted ones; catch-all globs like `agent:main:*` do not
+  admit crons, direct/conversation/unrecognized keys, or local named sessions)
+
 The factory also accepts zero arguments from current hosts. Its `assemble`
 keeps the current prompt separate from fenced stored transcript history; an
 identical trailing legacy user message is already the current turn. The
@@ -63,10 +334,12 @@ so it does not certify paid-model recall or provenance.
 
 OpenClaw keeps MCP servers under `mcp.servers` in `~/.openclaw/openclaw.json`
 (`openclaw config schema` shows the key path). Register gbrain with the CLI,
-then run `gbrain setup openclaw` so a new session knows to use it:
+then run `gbrain setup openclaw` so a new session knows to use it. While the
+gateway is running, add `--no-probe` to the first line; without it OpenClaw
+refuses to save the server:
 
 ```bash
-openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg starter --arg --advertise --arg verbs --env GBRAIN_HOME=$HOME
+openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full --env GBRAIN_HOME=$HOME
 gbrain setup openclaw
 ```
 
@@ -80,11 +353,18 @@ Use an absolute `--command` path: the launchd-started gateway's `PATH` does
 not include `~/.bun/bin`, so a bare `gbrain` fails to spawn. `--env` is
 optional: a PGLite brain needs no `DATABASE_URL`
 (`--env DATABASE_URL=postgresql://...` for Postgres), and `GBRAIN_HOME` only
-matters when the brain home isn't `~/.gbrain`. `--surface starter --advertise verbs`
-lists the seven-verb memory protocol ([MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md))
-plus `request_tools`, which reaches every other tool; drop the
-`--advertise verbs` values to list the starter set (`full` for the whole catalog) (check
-`openclaw mcp add --help` for your version's `--arg` spelling).
+matters when the brain home isn't `~/.gbrain`. `--surface full` lists every tool:
+OpenClaw, like Codex, calls `request_tools` and then never calls the tool it
+unlocks, so a narrower listing leaves those tools out of reach
+([harness-evals#609](https://github.com/garrytan/harness-evals/pull/609)). To keep
+the smaller list anyway, use `--arg --surface --arg starter --arg --advertise --arg verbs`
+(check `openclaw mcp add --help` for your version's `--arg` spelling). When the
+entry already exists on starter, `gbrain setup openclaw` reads `openclaw.json`
+(it never runs OpenClaw's CLI) and prints the exact `openclaw mcp set gbrain '<entry>'`
+line that replaces it with `--surface full`, keeping its command and env.
+When the entry holds anything else (env besides `GBRAIN_HOME` and `GBRAIN_SOURCE`,
+or extra arguments), it prints only the flags to change in the file instead, so no
+other value is printed or overwritten.
 
 Leave `GBRAIN_SOURCE` unset in the MCP env unless you deliberately want
 single-source retrieval: a pin scopes every tool (search, `get_brain_identity`
@@ -120,14 +400,27 @@ When OpenClaw should keep a stdio entry, install gbrain on the OpenClaw
 machine as a thin client of the brain host and register its `gbrain serve`,
 which relays every call to the host with that client's grant (it opens no
 local database). On the brain host, `gbrain agent register` with
-`--harness openclaw` prints these lines with your client filled in; run them
-on the OpenClaw machine:
+`--harness openclaw` prints the `init` and `openclaw mcp add` lines with your
+client filled in. To keep the secret out of command-line arguments and shell
+history on a shared host, store `GBRAIN_REMOTE_CLIENT_SECRET=<client_secret>`
+(plain `KEY=VALUE`, no `export` prefix) in `chmod 600 ~/.gbrain/.env` (or
+`$GBRAIN_HOME/.gbrain/.env`) and omit `--oauth-client-secret` when running
+them on the OpenClaw machine:
 
 ```bash
 gbrain init --mcp-only --issuer-url https://<brain-host> --mcp-url https://<brain-host>/mcp \
-  --oauth-client-id <client_id> --oauth-client-secret <client_secret>
-openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg starter --arg --advertise --arg verbs
+  --oauth-client-id <client_id>
+openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full
 ```
+
+`gbrain agent register --harness openclaw` prints the `--oauth-client-secret`
+flag form (which writes `oauth_client_secret` to `0600` `config.json`). When
+you supply `GBRAIN_REMOTE_CLIENT_SECRET` instead, `init --mcp-only` does not
+save it to `config.json` or write `.env`, so keep it in `chmod 600`
+`~/.gbrain/.env` (`$GBRAIN_HOME/.gbrain/.env`) or in the persistent MCP server
+environment passed to `gbrain serve` (for example via `--env` on
+`openclaw mcp add`), not just the one-time registration shell (see
+[Storing the OAuth secret](../architecture/topologies.md#storing-the-oauth-secret)).
 
 If gbrain's bundle plugin is installed there, it already registers gbrain:
 run only the `init` line. To keep this client apart from another gbrain on
@@ -367,13 +660,23 @@ OpenClaw requires `allowConversationAccess` before a non-bundled plugin's
 and prints those commands to run on the OpenClaw host; restart a running gateway
 afterwards. `--no-instructions` and `--remove` uninstall the plugin and delete
 its directory. A re-run after an upgrade rewrites the plugin with the new text.
+When the state directory or the plugin folder is reached through a symlink,
+setup gives OpenClaw the resolved real path and folds duplicate
+`plugins.load.paths` entries for gbrain's own plugins into one instead of
+adding another alias on each run; an uninstall then removes only the symlink,
+never the folder it points to.
 Every agent on the gateway gets the plugin's rule, so a `--workspace` run leaves
 it when it would name another server and `--no-instructions` there keeps it.
 
-OpenClaw lists no gbrain tool after `openclaw mcp set`: the model reaches them
-only through `tool_search`, whose results it frames as external data. With an
-MCP connection the rule therefore names the tools (`recall`, `entity`, `search`,
-`query`) and says to find them with `tool_search` and run them with `tool_call`.
+OpenClaw lists no gbrain tool after `openclaw mcp set`: on the Tool Search
+surface the model reaches them only through `tool_search`, whose results it
+frames as external data, loads the schema with `tool_describe`, and calls one
+with `dispatch_action` (OpenClaw has no `tool_call` tool). On a Code Mode run
+(`tools.codeMode`), `tool_search`, `tool_describe`, and `dispatch_action` are
+not model-visible and MCP tools are reached inside `exec` through
+`catalog.search` and `MCP.<server>`. Because setup cannot know which surface a
+run gets, the rule names the tools (`recall`, `entity`, `search`, `query`) and
+both routes.
 With `openclaw` on PATH, setup runs
 `openclaw plugins inspect gbrain-turn-rule --runtime --json` and exits non-zero
 with `turn_hook_not_loaded` unless the plugin shows as loaded with
@@ -392,6 +695,40 @@ Every SKILL.md gbrain installs for OpenClaw is at most 32,000 bytes
 (`test/openclaw-route.test.ts`), so it loads on any model with 100k+ context
 and when the window is unknown; on smaller models the 16,000-character cap
 applies and the larger skills do not load.
+
+### Install Retrieval Reflex when the workspace is inside a Git repo
+
+`gbrain integrations install` expects `--target` to be the host checkout root
+that contains `.git`. If your OpenClaw workspace and its `AGENTS.md` live in a
+subdirectory (for example, a checkout at `~/.openclaw` with the workspace at
+`~/.openclaw/workspace`), passing the workspace directory fails with `target has no .git`.
+
+Find the checkout root and preview the install first:
+
+```bash
+workspace="$HOME/.openclaw/workspace"  # Adjust to your OpenClaw workspace.
+host_repo="$(git -C "$workspace" rev-parse --show-toplevel)"
+gbrain integrations install retrieval-reflex --target "$host_repo" --dry-run
+```
+
+Confirm the displayed target is the intended checkout, then re-run without
+`--dry-run`. The installer copies `skills/retrieval-reflex/SKILL.md` under
+`$host_repo`. OpenClaw loads `$host_repo/skills` automatically when
+`$host_repo` is `~/.openclaw` (its managed skills directory); if your checkout
+root is elsewhere, add `$host_repo/skills` to `skills.load.extraDirs` in
+`openclaw.json` so OpenClaw can load the skill.
+
+The installer only looks for resolver files at the checkout root and under its
+`skills/` directory, not inside a nested workspace. If the workspace
+`AGENTS.md` still has no Retrieval Reflex row afterwards, copy the marked block
+from the file the installer updated, or paste the row printed after
+`add these rows manually` into the workspace `AGENTS.md` between these markers:
+
+```markdown
+<!-- gbrain:retrieval-reflex:resolver-rows -->
+- <paste the printed retrieval-reflex row here>
+<!-- /gbrain:retrieval-reflex:resolver-rows -->
+```
 
 ## Scheduled jobs and workspace scripts
 

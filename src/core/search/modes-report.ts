@@ -18,6 +18,7 @@ import {
 } from './mode.ts';
 import { describeRerankerFix } from '../ai/reranker-readiness.ts';
 import { rerankerReadinessForEngine } from '../ai/reranker-readiness-engine.ts';
+import { rethrowCapabilityMissing } from '../engine-capability-errors.ts';
 
 export const KNOB_DESCRIPTIONS: Record<keyof ModeBundle, string> = {
   cache_enabled: 'Semantic query cache on/off',
@@ -28,6 +29,7 @@ export const KNOB_DESCRIPTIONS: Record<keyof ModeBundle, string> = {
   tokenBudget: 'Per-call token-budget cap (undefined = no cap)',
   expansion: 'LLM multi-query expansion: the `query` default when `expand` is unset (`search` never expands)',
   expansion_variant_budget: 'Total RRF weight shared by expansion variant lists (null = legacy weight 1 each; (0, 4])',
+  subquery_fusion: 'Sub-query fusion strategy for expanded queries (legacy_sum default | max_rrf opt-in)',
   searchLimit: 'Default `limit` for the operation layer',
   reranker_enabled: 'Cross-encoder reranker on/off',
   reranker_model: 'Provider:model for the reranker',
@@ -76,6 +78,8 @@ export const KNOB_DESCRIPTIONS: Record<keyof ModeBundle, string> = {
   keyword_arm_confidence_floor: 'Keyword-arm confidence floor: below this margin ratio the keyword + title lists fuse at half weight (null = off; (0, 1])',
   // Ranker wave (Phase E3) metadata boost gate
   metadata_boost_gate: 'Post-fusion metadata boosts (backlink/salience/recency/graph/alias): always, or lexical = only when a keyword/title/relational row fused',
+  // GST-6937: bounded multi-hop supersession traversal + keyless relaxed-title split
+  supersession_promote: 'Opt-in Arm 3: veto-guarded template echo collapse, pre-ranking supersession promotion, conditional active tags, and keyless relaxed-title split (default: false; env: GBRAIN_SEARCH_SUPERSESSION_PROMOTE)',
 };
 
 /**
@@ -257,7 +261,7 @@ export async function buildModesReport(engine: BrainEngine): Promise<SearchModes
         synopsis_chunks: c.synopsis_chunks, coverage_pct: c.coverage_pct, large_title_pages: c.large_title_pages,
         line: sweep.formatSynopsisCoverageLine(c), fix: sweep.SYNOPSIS_SWEEP_ARGV.join(' ') };
     }
-  } catch { /* coverage is advisory; the doctor check synopsis_tier_coverage reports read failures */ }
+  } catch (error) { rethrowCapabilityMissing(error); /* coverage is advisory; the doctor check synopsis_tier_coverage reports read failures */ }
 
   return {
     schema_version: 2,

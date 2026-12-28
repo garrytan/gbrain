@@ -22,6 +22,9 @@ import {
 } from '../src/core/cycle/synthesize.ts';
 import { triageBackoffMs } from '../src/core/cycle/triage-backoff.ts';
 import type { DiscoveredTranscript } from '../src/core/cycle/transcript-discovery.ts';
+import { AIConfigError, normalizeAIError } from '../src/core/ai/errors.ts';
+import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
+import { withAIInvocationGuard, type AIInvocationGuard } from '../src/core/ai/invocation-guard.ts';
 
 const MODEL = 'anthropic:claude-haiku-4-5-20251001';
 const SECRET = 'sk-live-transcript-secret-4242';
@@ -198,5 +201,140 @@ describe('triage unreliable-verdict backoff (#6069)', () => {
     const second = await withStderr(() => runTriagePass(engine, [u], cfg(countingJudge(parsedTruncated, 'max_tokens'))));
     expect(second.stderr).toContain('was truncated');
     expect(second.stderr).not.toContain(SECRET);
+  });
+
+  for (const wrapped of [false, true]) {
+    test(`thrown claude-cli usage-policy refusal (${wrapped ? 'wrapped' : 'raw'}) backs off one transcript and keeps triaging (#10819)`, async () => {
+      const blocked = transcript('blocked');
+      const accepted = transcript('accepted');
+      const refusal = Object.assign(
+        new Error(`claude-cli reported error: API Error: Claude can't help with this (${SECRET}). See https://www.anthropic.com/legal/aup`),
+        { name: 'ClaudeCliProcessError' },
+      );
+      const judgeError = wrapped ? normalizeAIError(refusal, 'chat(claude-cli:claude-haiku-5-5)') : refusal;
+      const judge: JudgeClient = {
+        create: async ({ messages }) => {
+          if (String(messages[0].content).startsWith('Transcript blocked:')) throw judgeError;
+          return {
+            content: [{ type: 'text', text: '{"score": 0.8}' }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 100, output_tokens: 10 },
+          } as never;
+        },
+      };
+      let ticks = 0;
+      const { result, stderr } = await withStderr(() =>
+        runTriagePass(engine, [blocked, accepted], cfg(judge, { shouldStop: () => { ticks++; return false; } })),
+      );
+      expect(ticks).toBe(2);
+      expect(result.judged).toBe(2);
+      expect(result.tokens).toEqual({ in: 100, out: 10 });
+      expect(result.unreliable).toBe(1);
+      expect(result.reports[0]).toMatchObject({
+        filePath: blocked.filePath,
+        worth: false,
+        score: null,
+        cached: false,
+        unreliable: 'refusal',
+        reasons: ['judge request refused or content-filtered (claude_cli_usage_policy)'],
+      });
+      expect(stderr).toContain('stop_reason=refusal, response_chars=0');
+      expect(stderr).not.toContain(SECRET);
+      expect(stderr).not.toContain(refusal.message);
+      const marker = await engine.getDreamVerdict(blocked.filePath, blocked.contentHash);
+      expect(marker).toMatchObject({
+        score: null,
+        content_type: 'triage_unreliable',
+        reasons: ['unreliable:refusal', 'attempt:1'],
+      });
+      expect(isTriageCacheValid(marker!, MODEL)).toBe(false);
+      expect(result.byPath.has(blocked.filePath)).toBe(false);
+      expect(result.reports[1]).toMatchObject({ filePath: accepted.filePath, worth: true, score: 0.8 });
+      expect((await engine.getDreamVerdict(accepted.filePath, accepted.contentHash))?.score).toBe(0.8);
+
+      const next = countingJudge('{"score": 0.9}');
+      const retry = await runTriagePass(engine, [blocked, accepted], cfg(next));
+      expect(next.calls).toBe(0);
+      expect(retry.backoff).toBe(1);
+      expect(retry.reports[0].code).toBe('triage_unreliable_backoff');
+      expect(retry.reports[1].cached).toBe(true);
+    });
+  }
+
+  test('thrown Gemini promptFeedback.blockReason reports known code and sanitizes arbitrary text (#10819)', async () => {
+    const known = transcript('gemini-known');
+    const custom = transcript('gemini-custom');
+    const judge: JudgeClient = {
+      create: async ({ messages }) => {
+        const isKnown = String(messages[0].content).startsWith('Transcript gemini-known:');
+        const err = Object.assign(new Error('blocked'), {
+          statusCode: 200,
+          responseBody: JSON.stringify({
+            promptFeedback: { blockReason: isKnown ? 'SAFETY' : `freeform echo ${SECRET}` },
+          }),
+        });
+        throw err;
+      },
+    };
+    const { result, stderr } = await withStderr(() => runTriagePass(engine, [known, custom], cfg(judge)));
+    expect(result.unreliable).toBe(2);
+    expect(result.reports[0].reasons).toEqual(['judge request refused or content-filtered (SAFETY)']);
+    expect(result.reports[1].reasons).toEqual(['judge request refused or content-filtered (provider_content_block)']);
+    expect(stderr).not.toContain(SECRET);
+  });
+
+  test('thrown OpenAI 400 content_policy_violation takes the refusal backoff path (#10819)', async () => {
+    const t = transcript('openai-block');
+    const judge: JudgeClient = {
+      create: async () => {
+        throw Object.assign(new Error('policy'), {
+          statusCode: 400,
+          responseBody: JSON.stringify({ error: { code: 'content_policy_violation', message: 'blocked' } }),
+        });
+      },
+    };
+    const r = await runTriagePass(engine, [t], cfg(judge));
+    expect(r.unreliable).toBe(1);
+    expect(r.reports[0].reasons).toEqual(['judge request refused or content-filtered (content_policy_violation)']);
+  });
+
+  test('non-refusal judge errors still rethrow and abort the pass (#10819)', async () => {
+    const t = transcript('rethrow');
+    const refusalCause = Object.assign(new Error('blocked'), {
+      statusCode: 400,
+      responseBody: JSON.stringify({ error: { code: 'content_policy_violation' } }),
+    });
+    // AIConfigError reaches runTriagePass's gateway-error handler instead of becoming a refusal backoff.
+    const configErr = new AIConfigError('bad key', undefined, refusalCause);
+    const configRes = await runTriagePass(engine, [t], cfg({ create: async () => { throw configErr; } }));
+    expect(configRes.unreliable).toBe(0);
+    expect(configRes.reports[0].reasons).toEqual(['gateway error: bad key']);
+    expect(await engine.getDreamVerdict(t.filePath, t.contentHash)).toBeNull();
+
+    const budgetErr = new BudgetExhausted('cap reached', { reason: 'cost', spent: 5, cap: 5 });
+    await expect(runTriagePass(engine, [t], cfg({ create: async () => { throw budgetErr; } }))).rejects.toThrow('cap reached');
+
+    const abortErr = Object.assign(new Error('aborted'), { name: 'AbortError', cause: refusalCause });
+    await expect(runTriagePass(engine, [t], cfg({ create: async () => { throw abortErr; } }))).rejects.toThrow('aborted');
+
+    const ac = new AbortController();
+    const signalJudge: JudgeClient = { create: async () => { ac.abort(); throw refusalCause; } };
+    await expect(runTriagePass(engine, [t], cfg(signalJudge, { signal: ac.signal }))).rejects.toThrow();
+
+    const transient = Object.assign(new Error('503 service unavailable'), { statusCode: 503 });
+    await expect(runTriagePass(engine, [t], cfg({ create: async () => { throw transient; } }))).rejects.toThrow('503');
+
+    // Invocation policy refusal (even wrapping a refusal-shaped cause) must still rethrow.
+    const guard: AIInvocationGuard = async () => { throw Object.assign(new Error('policy denied'), { cause: refusalCause }); };
+    await expect(withAIInvocationGuard(guard, async () => {
+      const { invokeAI } = await import('../src/core/ai/invocation-guard.ts');
+      return runTriagePass(engine, [t], cfg({
+        create: async () => invokeAI(
+          { operation: 'triage', model: MODEL, kind: 'chat' },
+          async () => ({ content: [{ type: 'text', text: '{"score": 0.5}' }] } as never),
+          () => null,
+        ),
+      }));
+    })).rejects.toThrow('policy denied');
   });
 });

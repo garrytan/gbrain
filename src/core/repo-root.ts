@@ -101,7 +101,7 @@ export interface SkillsDirDetection {
  * `sourceSubdir` / `sourceRoot` let callers distinguish "skills-dir
  * variant" from "workspace-root variant" for --verbose logging.
  */
-function resolveWorkspaceSkillsDir(
+export function resolveWorkspaceSkillsDir(
   workspace: string,
   sourceSubdir: SkillsDirSource,
   sourceRoot: SkillsDirSource,
@@ -247,7 +247,7 @@ export function autoDetectSkillsDir(
   return { dir: null, source: null };
 }
 
-function isGbrainRepoRoot(dir: string): boolean {
+export function isGbrainRepoRoot(dir: string): boolean {
   return (
     existsSync(join(dir, 'src', 'cli.ts')) &&
     hasResolverFile(join(dir, 'skills'))

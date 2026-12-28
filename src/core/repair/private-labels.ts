@@ -66,6 +66,7 @@ import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, sa
 import { PRIVACY_ALIASES, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
 import { asciiLower } from '../edge-whitespace.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope, type RepairSettlement } from './core.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export type ClearClass = 'alias' | 'alias-and-visibility' | 'git-publish';
 export type KeepClass = 'pinned_question' | 'derived' | 'strong_alias' | 'explicit_visibility';
@@ -114,7 +115,8 @@ export function classifyPrivateLabel(row: Pick<LabelRow, 'type' | 'frontmatter' 
 }
 
 /** Live pages of the sources that a label makes private, in page id order (`ids` narrows to those pages). */
-async function scanLabelled(engine: BrainEngine, sourceIds: string[], visit: (row: LabelRow) => void, ids?: number[]): Promise<void> {
+export async function scanLabelled(engine: BrainEngine, sourceIds: string[], visit: (row: LabelRow) => void, ids?: number[]): Promise<void> {
+  requireLegacyPart5Sql(engine, 'listLabelledPages');
   for (let after = 0; ;) {
     const rows = await engine.executeRaw<LabelRow>(`SELECT p.id, p.source_id, p.slug, p.type, p.frontmatter, p.knowledge_revision::text AS revision,
         COALESCE(p.body_bytes, 0) AS chars, COALESCE(s.config->>'canonical' = 'git', false) AS git
@@ -194,7 +196,8 @@ async function planClear(engine: BrainEngine, scope: RepairScope, selection: Sel
  * page stays restorable. A line restore cannot trust (not an object, a page id that is not a positive integer, a key
  * other than access or visibility: private, a value that is not a string) is counted unreadable and never planned.
  */
-async function planRestore(engine: BrainEngine, scope: RepairScope, selection: Selection, ledger: PrivateLabelsLedger) {
+export async function planRestore(engine: BrainEngine, scope: RepairScope, selection: Selection, ledger: PrivateLabelsLedger) {
+  requireLegacyPart5Sql(engine, 'listLiveLabelRows');
   let unreadable = ledger.unreadable;
   const pages = new Set<string>();
   const latest = new Map<string, { removal: LedgerLine; landed?: LedgerLine }>();
@@ -274,11 +277,19 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
       UNION SELECT a.source_id, a.alias_slug FROM cleared c JOIN slug_aliases a ON a.source_id = c.source_id AND a.canonical_slug = c.slug AND a.notes = 'rename'
       UNION SELECT m.source_id, m.old_slug FROM cleared c JOIN slug_rename_history m ON m.source_id = c.source_id AND m.new_slug = c.slug),
     naming AS MATERIALIZED (${namingSql('named')}),
-    depth_naming AS MATERIALIZED (${namingSql('(SELECT DISTINCT source_id, slug FROM naming WHERE declares)', true)}),` : ''}
+    depth_targets AS MATERIALIZED (SELECT DISTINCT source_id, slug FROM naming WHERE declares),
+    depth_named AS MATERIALIZED (SELECT t.source_id, t.slug FROM depth_targets t
+      UNION SELECT a.source_id, a.alias_slug FROM depth_targets t JOIN slug_aliases a ON a.source_id = t.source_id AND a.canonical_slug = t.slug AND a.notes = 'rename'
+      UNION SELECT m.source_id, m.old_slug FROM depth_targets t JOIN slug_rename_history m ON m.source_id = t.source_id AND m.new_slug = t.slug),
+    depth_naming AS MATERIALIZED (${namingSql('depth_named', true)}),` : ''}
     refs AS MATERIALIZED (SELECT p.id, p.source_id, p.slug, p.deleted_at, r.kind, r.ref FROM ${remove ? `(SELECT id FROM naming UNION SELECT id FROM depth_naming) k
       JOIN LATERAL (SELECT pages.id, pages.source_id, pages.slug, pages.deleted_at, pages.frontmatter FROM pages WHERE pages.id = k.id OFFSET 0) p ON true` : 'pages p'}
       CROSS JOIN LATERAL (SELECT 'source_slug' AS kind, p.frontmatter->>'source_slug' AS ref
         UNION ALL SELECT 'depth', p.frontmatter->'event'->>'depth'
+        UNION ALL SELECT 'depth', renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
+          AND renamed.alias_slug = p.frontmatter->'event'->>'depth' AND renamed.notes = 'rename'
+        UNION ALL SELECT 'depth', moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
+          AND moved.old_slug = p.frontmatter->'event'->>'depth'
         UNION ALL SELECT 'declared', regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
           CASE jsonb_typeof(p.frontmatter->'derived_from') WHEN 'array' THEN p.frontmatter->'derived_from'
             WHEN 'string' THEN jsonb_build_array(p.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS declared(slug)${remove ? `
@@ -322,7 +333,8 @@ type Dependents = { derived_from: number; atom: number; concept: number; life_ch
  * The postimage is the pages table shadowed with the window's keys removed. Also returned, per cleared page id, the
  * exposed page ids tied to it: the preview hash binds them, and apply refuses a window that would expose a page outside them.
  */
-async function windowDependents(engine: BrainEngine, window: Approved[]): Promise<{ counts: Dependents; exposes: Map<number, number[]> }> {
+export async function windowDependents(engine: BrainEngine, window: Approved[]): Promise<{ counts: Dependents; exposes: Map<number, number[]> }> {
+  requireLegacyPart5Sql(engine, 'listClearDependents');
   const counts: Dependents = { derived_from: 0, atom: 0, concept: 0, life_chronicle: 0 };
   const exposes = new Map<number, number[]>();
   const clears = window.filter(entry => entry.mode === 'clear');
@@ -362,16 +374,23 @@ function triedBefore(ledger: PrivateLabelsLedger | undefined, brainId: string): 
 }
 
 /** GBRA-443: the listed items whose write embeds: a label-only edit keeps every stored vector except on a page stored under per-chunk synopsis; a page with a chunk that has no vector yet is counted too. */
-async function reembedding(engine: BrainEngine, items: LabelsItem[]): Promise<LabelsItem[]> {
+export async function reembedding(engine: BrainEngine, items: LabelsItem[]): Promise<LabelsItem[]> {
   if (!items.length) return [];
+  requireLegacyPart5Sql(engine, 'listContextualRetrievalModes');
   const ids = items.map(item => item.entry.page_id);
   const rows = await engine.executeRaw<{ id: number; mode: string }>(`SELECT id, contextual_retrieval_mode AS mode FROM pages
     WHERE id = ANY($1::integer[]) AND contextual_retrieval_mode IS NOT NULL`, [ids], bounded);
-  const unembedded = await engine.executeRaw<{ id: number }>(`SELECT DISTINCT cc.page_id AS id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-    WHERE cc.page_id = ANY($1::integer[]) AND cc.embedding IS NULL AND ${chunkGenerationFilter('p', 'cc')}`, [ids], bounded);
+  const unembedded = await listUnembeddedChunkPages(engine, ids);
   const embeds = new Set([...rows.filter(row => modeRequiresSynopsis(row.mode as Parameters<typeof modeRequiresSynopsis>[0])).map(row => Number(row.id)),
     ...unembedded.map(row => Number(row.id))]);
   return items.filter(item => embeds.has(item.entry.page_id));
+}
+
+/** Pages in the pending label window with an eligible chunk that still lacks an embedding. */
+export async function listUnembeddedChunkPages(engine: BrainEngine, ids: number[]): Promise<Array<{ id: number }>> {
+  requireLegacyPart5Sql(engine, 'listUnembeddedChunkPages');
+  return engine.executeRaw<{ id: number }>(`SELECT DISTINCT cc.page_id AS id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+    WHERE cc.page_id = ANY($1::integer[]) AND cc.embedding IS NULL AND ${chunkGenerationFilter('p', 'cc')}`, [ids], bounded);
 }
 
 const CHANGED: RepairItemOutcome = { applied: false, outcome: 'changed_since_preview' };

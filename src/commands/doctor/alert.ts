@@ -23,15 +23,18 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { atomicWriteFileSync } from '../../core/atomic-write.ts';
 import { cliRenderContext, redactForTransport, renderAction, type RenderContext, type RenderedAction } from '../../core/agent-output.ts';
-import { gbrainPath, loadConfig } from '../../core/config.ts';
+import { gbrainPath } from '../../core/config.ts';
+import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { PAGE_CHECK_LEVELS, PAGE_CHECK_NAMES } from '../../core/doctor-categories.ts';
 import { DOCTOR_ALERT_ACT_EXIT_CODE, DOCTOR_ALERT_UNKNOWN_EXIT_CODE } from '../../core/exit-codes.ts';
 import type { Check, DoctorReport } from '../doctor.ts';
-import { fixLine } from './check-fix.ts';
+import { fixLine, reachedDatabase } from './check-fix.ts';
 import { writeJsonDocument } from '../../core/cli-force-exit.ts';
 import { entryRunsAt } from './budget.ts';
 import { agentFix, type FixUnavailableReason } from './check-fix.ts';
 import type { DoctorTier } from './context.ts';
+import { checkPriority } from './priority.ts';
+import type { DoctorPriority } from '../../core/doctor-priority.ts';
 import { DOCTOR_CHECK_REGISTRY } from './registry.ts';
 
 export type AlertLevel = 'none' | 'act' | 'unknown';
@@ -87,13 +90,14 @@ export function alertRunArgs(args: readonly string[]): string[] {
 }
 
 /**
- * The page-class checks this run executed: none when the database checks did not run (no connection check that is
- * ok), else every page-class check whose entry runs at tier and that `only` (--only) names, when given. A page-class
- * check missing from such a run did not apply.
+ * The page-class checks this run executed: none when the database checks did not run (no connection check that
+ * reached the database), else every page-class check whose entry runs at tier and that `only` (--only) names, when given. A page-class
+ * check missing from such a run did not apply. Under `--priority`, a page-class check of the other priority did not run.
  */
-export function alertRanChecks(checks: readonly Pick<Check, 'name' | 'status'>[], tier: DoctorTier, only?: ReadonlySet<string> | null): Set<string> {
-  if (!checks.some((c) => c.name === 'connection' && c.status === 'ok')) return new Set();
-  return new Set([...PAGE_CHECK_NAMES].filter((name) => (!only || only.has(name)) && DOCTOR_CHECK_REGISTRY.some((e) => e.emits.includes(name) && entryRunsAt(e.tier, tier))));
+export function alertRanChecks(checks: readonly Pick<Check, 'name' | 'status' | 'details'>[], tier: DoctorTier, only?: ReadonlySet<string> | null, priority: DoctorPriority = 'all'): Set<string> {
+  if (!checks.some((c) => c.name === 'connection' && reachedDatabase(c))) return new Set();
+  return new Set([...PAGE_CHECK_NAMES].filter((name) => (!only || only.has(name)) && (priority === 'all' || checkPriority(name) === priority)
+    && DOCTOR_CHECK_REGISTRY.some((e) => e.emits.includes(name) && entryRunsAt(e.tier, tier))));
 }
 
 function unknownReason(c: Check): AlertUnknownReason | null {
@@ -181,8 +185,9 @@ function unknownItem(name: string, reason: AlertUnknownReason, c: Check | null, 
 function brainKey(): string {
   let id = 'default';
   try {
-    const cfg = loadConfig();
-    id = cfg?.database_url ?? cfg?.database_path ?? 'default';
+    const cfg = tryLoadConfig();
+    const raw = cfg?.database_url ?? cfg?.database_path;
+    id = typeof raw === 'string' && raw.length > 0 ? raw : 'default';
   } catch { /* unreadable config: one shared key */ }
   return createHash('sha256').update(id).digest('hex').slice(0, 16);
 }

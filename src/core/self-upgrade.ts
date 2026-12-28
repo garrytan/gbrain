@@ -30,6 +30,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gbrainPath, isConfigTruthy, loadConfigFileOnly } from './config.ts';
+import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 import { isValidTimeZone } from './cycle/cycle-date.ts';
 import { isValidConfig as isValidQuietHoursWindow } from './minions/quiet-hours.ts';
 import { evaluateBunFloor, type HostBun, type TargetFloor } from './bun-floor.ts';
@@ -426,6 +427,7 @@ const CACHE_FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 let _tmpCounter = 0;
 function atomicWrite(path: string, content: string): void {
+  if (diagnoseInvalidGbrainHome()) return;
   const dir = dirname(path);
   mkdirSync(dir, { recursive: true });
   const tmp = `${path}.tmp.${process.pid}.${_tmpCounter++}`;
@@ -451,7 +453,7 @@ function unlinkQuiet(path: string): void {
  * entry (a legacy unpartitioned file is never read).
  */
 export function readUpdateCache(channel: ReleaseChannel | null = currentReleaseChannel()): CacheEntry | null {
-  if (!channel) return null;
+  if (!channel || diagnoseInvalidGbrainHome()) return null;
   const path = updateCachePath(channel);
   let raw: Record<string, unknown>;
   let mtimeMs: number;
@@ -482,6 +484,7 @@ export function readUpdateCache(channel: ReleaseChannel | null = currentReleaseC
  * Best-effort: throws only on truly unexpected fs errors.
  */
 export function writeUpdateCache(marker: UpdateMarker | null, opts: CacheWriteOptions = {}): void {
+  if (diagnoseInvalidGbrainHome()) return;
   const channel = opts.channel ?? currentReleaseChannel() ?? DEFAULT_RELEASE_CHANNEL;
   const now = Date.now();
   const checkedAt = opts.checkedAt ?? now;
@@ -502,6 +505,7 @@ export function writeUpdateCache(marker: UpdateMarker | null, opts: CacheWriteOp
 
 /** Clear every channel's cache (e.g. after a successful upgrade) so the next run re-checks. */
 export function clearUpdateCache(): void {
+  if (diagnoseInvalidGbrainHome()) return;
   for (const channel of RELEASE_CHANNELS) unlinkQuiet(updateCachePath(channel));
   unlinkQuiet(gbrainPath(LEGACY_CACHE_FILE));
 }
@@ -550,6 +554,7 @@ export function pendingUpgradeVersion(runningVersion: string, now: number = Date
  * meanwhile; `version` is what was offered when it was written (a rollback below it ends the snooze).
  */
 export function readSnooze(channel: ReleaseChannel = currentReleaseChannel() ?? DEFAULT_RELEASE_CHANNEL): SnoozeRecord | null {
+  if (diagnoseInvalidGbrainHome()) return null;
   let raw: Record<string, unknown>;
   try {
     raw = JSON.parse(readFileSync(snoozePath(channel), 'utf8'));
@@ -598,12 +603,14 @@ export function writeSnooze(offered: string, now: number, channel: ReleaseChanne
   const existing = readSnooze(channel);
   const level = existing ? Math.min(existing.level + 1, SNOOZE_DURATIONS_MS.length) : 1;
   const record = { version: offered, level, ts: now, until: now + snoozeDurationMs(level) };
+  if (diagnoseInvalidGbrainHome()) return record;
   atomicWrite(snoozePath(channel), JSON.stringify(record) + '\n');
   return record;
 }
 
 /** Clear one channel's snooze, or every channel's (after an upgrade). */
 export function clearSnooze(channel?: ReleaseChannel): void {
+  if (diagnoseInvalidGbrainHome()) return;
   for (const c of channel ? [channel] : RELEASE_CHANNELS) unlinkQuiet(snoozePath(c));
   if (!channel) unlinkQuiet(gbrainPath(LEGACY_SNOOZE_FILE));
 }
@@ -617,6 +624,7 @@ export function clearSnooze(channel?: ReleaseChannel): void {
  * Separate from the upgrade mutex.
  */
 export function tryAcquireRefreshLock(opts?: Pick<PackLockOpts, 'now' | 'isPidAlive'>, channel: ReleaseChannel = currentReleaseChannel() ?? DEFAULT_RELEASE_CHANNEL): string | null {
+  if (diagnoseInvalidGbrainHome()) return null;
   try {
     const { lockPath } = acquirePackLock(`update-refresh-${channel}`, {
       lockDir: locksDir(),
@@ -701,6 +709,7 @@ export interface SelfUpgradeState {
   autopilot_launcher?: 'external';
   /** #9483: `external` declares that a launcher outside gbrain's serve service starts serve again when it exits, so upgrades restart serve through it instead of refusing. */
   serve_launcher?: 'external';
+  worker_launcher?: 'external';
 }
 
 export type BreadcrumbTransition = 'applied' | 'failed' | null;
@@ -823,6 +832,7 @@ export const SELF_UPGRADE_CONFIG_LEAVES = [
   'last_applied_version',
   'autopilot_launcher',
   'serve_launcher',
+  'worker_launcher',
 ] as const satisfies readonly (keyof SelfUpgradeState)[];
 
 export type SelfUpgradeConfigLeaf = (typeof SELF_UPGRADE_CONFIG_LEAVES)[number];
@@ -931,6 +941,8 @@ export function parseSelfUpgradeConfigValue(leaf: SelfUpgradeConfigLeaf, raw: st
       return raw.trim() === 'external' ? { ok: true, value: 'external' } : { ok: false, error: `must be external (got '${raw}'); unset it to refuse upgrades while autopilot runs outside gbrain's service` };
     case 'serve_launcher':
       return raw.trim() === 'external' ? { ok: true, value: 'external' } : { ok: false, error: `must be external (got '${raw}'); unset it to refuse upgrades while serve runs outside gbrain's serve service` };
+    case 'worker_launcher':
+      return raw.trim() === 'external' ? { ok: true, value: 'external' } : { ok: false, error: `must be external (got '${raw}'); unset it to refuse upgrades while the worker runs outside gbrain's jobs supervisor or autopilot` };
     case 'quiet_hours':
       return parseQuietHours(raw);
     case 'failed_versions':

@@ -14,10 +14,10 @@ export type BridgeServeArgs =
   | { bridge: true; surface: McpSurface | null; advertise: McpSurface | null; sourceGuard: boolean }
   | { bridge: false; refused: string[] };
 
-const SURFACE_ORDER: readonly McpSurface[] = ['verbs', 'starter', 'full'];
+const SURFACE_ORDER: readonly McpSurface[] = ['verbs', 'core', 'starter', 'full'];
 /** Serve flags that take a value, with the shape a value must have to be kept in a fix (null: never kept). */
 const VALUE_FLAGS: Record<string, RegExp | null> = {
-  '--surface': /^(verbs|starter|full)$/, '--advertise': /^(verbs|starter|full)$/, '--access': /^(full|read-only)$/,
+  '--surface': /^(verbs|core|starter|full)$/, '--advertise': /^(verbs|core|starter|full)$/, '--access': /^(full|read-only)$/,
   '--port': /^\d{1,5}$/, '--bind': /^[A-Za-z0-9.:[\]-]{1,64}$/, '--token-ttl': /^\d{1,9}$/, '--stdio-idle-timeout': /^\d{1,9}$/,
   '--stdio-member': /^[a-z0-9][a-z0-9-]{0,63}$/, '--public-url': /^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?\/?$/, '--takes-holders': null, '--scopes': null,
 };
@@ -29,10 +29,10 @@ const flagName = (a: string): string => (a.startsWith('--') && a.includes('=') ?
 
 function badValue(flag: string, raw: string | undefined): OperationError {
   const got = raw === undefined || raw.startsWith('--') ? 'no value' : `"${raw}"`;
-  return opError('invalid_params', `gbrain serve ${flag} takes verbs, starter or full (got ${got}).`,
-    `Edit the ${flag} value in this harness entry's args to verbs, starter or full, then start a new session.`, {
+  return opError('invalid_params', `gbrain serve ${flag} takes verbs, core, starter or full (got ${got}).`,
+    `Edit the ${flag} value in this harness entry's args to verbs, core, starter or full, then start a new session.`, {
       fix: { argv: ['gbrain', 'serve', flag, 'starter'], consent: [], actor: 'user', requires_exclusive: false,
-        why: `On a thin client ${flag} narrows the stdio bridge's tool list; its value is one of verbs, starter or full.` },
+        why: `On a thin client ${flag} narrows the stdio bridge's tool list; its value is one of verbs, core, starter or full.` },
     });
 }
 

@@ -17,6 +17,11 @@ export async function constructEngine(config: EngineConfig): Promise<BrainEngine
       const { PostgresEngine } = await import('./postgres-engine.ts');
       return new PostgresEngine();
     }
+    case 'rust': {
+      // Retired. Refused here, before any path is read or any other engine is opened in its place.
+      const { rustEngineRetired } = await import('./retired-rust-engine.ts');
+      throw rustEngineRetired();
+    }
     default:
       throw new Error(
         `Unknown engine type: "${engineType}". Supported engines: postgres, pglite.` +

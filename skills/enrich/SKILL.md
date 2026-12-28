@@ -96,6 +96,7 @@ For each entity:
 - `gbrain search "name"` -- does a page already exist?
 - **If yes:** UPDATE path (add new signal, update compiled truth if material)
 - **If no:** CREATE path (check notability gate first, then create)
+- **A person known only from chat facts:** don't create the page; the owner lists them with `gbrain people candidates` and approves each page with `gbrain people promote` on the host
 
 ### Step 3: Extract signal from source
 

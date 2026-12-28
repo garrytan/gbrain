@@ -21,8 +21,8 @@ function fixLine(f: AdvisorFinding): string | null {
   return f.fix.command_argv.join(' ');
 }
 
-/** Render a full advisor report as the agent-readable `=`-bar block. */
-export function renderAdvisorReport(report: AdvisorReport): string {
+/** Render a full advisor report (human-addressed when `opts.human` is true; agent-readable `=`-bar block otherwise). */
+export function renderAdvisorReport(report: AdvisorReport, opts: { human?: boolean } = {}): string {
   const lines: string[] = [];
   lines.push('');
   lines.push(BAR);
@@ -45,16 +45,27 @@ export function renderAdvisorReport(report: AdvisorReport): string {
     lines.push('');
   }
 
-  lines.push('ACTION FOR THE AGENT:');
-  lines.push('  1. Show this list to the user, highest-severity first.');
-  lines.push('  2. Ask before running any fix. The user owns these decisions.');
-  lines.push('  3. To run a single fix locally after they agree:');
-  lines.push('');
   const appliable = report.findings.filter((f) => f.fix.dispatch_id);
-  if (appliable.length > 0) {
-    lines.push(`         gbrain advisor --apply <id>     # e.g. ${appliable[0]!.fix.dispatch_id}`);
+  if (opts.human) {
+    lines.push('NEXT STEPS:');
+    lines.push('  Review the list above, highest-severity first, and run any fix you want:');
+    lines.push('');
+    if (appliable.length > 0) {
+      lines.push(`         gbrain advisor --apply <id>     # e.g. ${appliable[0]!.fix.dispatch_id}`);
+    } else {
+      lines.push('         (run the per-finding `fix:` command above)');
+    }
   } else {
-    lines.push('         (run the per-finding `fix:` command above)');
+    lines.push('ACTION FOR THE AGENT:');
+    lines.push('  1. Show this list to the user, highest-severity first.');
+    lines.push('  2. Ask before running any fix. The user owns these decisions.');
+    lines.push('  3. To run a single fix locally after they agree:');
+    lines.push('');
+    if (appliable.length > 0) {
+      lines.push(`         gbrain advisor --apply <id>     # e.g. ${appliable[0]!.fix.dispatch_id}`);
+    } else {
+      lines.push('         (run the per-finding `fix:` command above)');
+    }
   }
   lines.push('');
   lines.push(BAR);
@@ -73,16 +84,19 @@ export function renderRecommendedSkills(opts: {
   skills: Array<{ slug: string; description: string }>;
   scaffoldAllCommand: string;
   workspaceNotDetected?: boolean;
+  human?: boolean;
 }): string {
   const lines: string[] = [];
   const verb = opts.context === 'init' ? 'installed' : 'upgraded to';
   lines.push('');
   lines.push(BAR);
-  lines.push(`gbrain ${opts.version} — RECOMMENDED SKILLS FOR THE AGENT TO INSTALL`);
+  lines.push(opts.human
+    ? `gbrain ${opts.version} — RECOMMENDED SKILLS`
+    : `gbrain ${opts.version} — RECOMMENDED SKILLS FOR THE AGENT TO INSTALL`);
   lines.push(BAR);
   lines.push('');
   lines.push(
-    `The user just ${verb} gbrain ${opts.version}. ${opts.skills.length} ` +
+    `${opts.human ? 'You' : 'The user'} just ${verb} gbrain ${opts.version}. ${opts.skills.length} ` +
       `${opts.skills.length === 1 ? 'skill is' : 'skills are'} recommended but not yet installed.`,
   );
   lines.push('');
@@ -97,14 +111,21 @@ export function renderRecommendedSkills(opts: {
     for (const wl of wrap(s.description, 68, '      ')) lines.push(wl);
     lines.push('');
   }
-  lines.push('ACTION FOR THE AGENT:');
-  lines.push('  1. Show this list to the user. Briefly explain each skill.');
-  lines.push('  2. Ask the user explicitly: "Want me to install these now?"');
-  lines.push('  3. If YES:');
-  lines.push('');
-  lines.push(`         ${opts.scaffoldAllCommand}`);
-  lines.push('');
-  lines.push('  Do NOT scaffold without asking. The user owns this decision.');
+  if (opts.human) {
+    lines.push('TO INSTALL:');
+    lines.push('');
+    lines.push(`         ${opts.scaffoldAllCommand}`);
+    lines.push('');
+  } else {
+    lines.push('ACTION FOR THE AGENT:');
+    lines.push('  1. Show this list to the user. Briefly explain each skill.');
+    lines.push('  2. Ask the user explicitly: "Want me to install these now?"');
+    lines.push('  3. If YES:');
+    lines.push('');
+    lines.push(`         ${opts.scaffoldAllCommand}`);
+    lines.push('');
+    lines.push('  Do NOT scaffold without asking. The user owns this decision.');
+  }
   lines.push(BAR);
   lines.push('');
   return lines.join('\n');

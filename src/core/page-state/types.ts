@@ -25,6 +25,8 @@ export interface PageWriteOptions extends PageMutationPrecondition {
    * `none` tier, whose stamp also clears tier vectors.
    */
   contextualRetrieval?: { mode: string; corpusGeneration: string | null };
+  /** GST-4056: store the page's `content_author` exactly, none when it is null (an engine migration copy; EXACT_AUTHOR_MARK). */
+  exactContentAuthor?: boolean;
 }
 
 export interface PageKey {
@@ -74,6 +76,8 @@ export interface PageSnapshot {
   withdrawals: PageWithdrawal[];
   /** Subject-'*' purges, listed in `withdrawals` only when the stored text names them. Absent when the source has none under the read's filter. */
   globalPurges?: GlobalPurgeMarker;
+  /** Subject-'*' withdrawals, listed in `withdrawals` only when the stored text names them. Absent when the source has none under the read's filter. */
+  globalWithdrawals?: GlobalPurgeMarker;
   /** A segmented page's body generation at `revision` (readPageSnapshot): what a read that follows this snapshot pins. */
   bodyGeneration?: number;
 }
@@ -104,7 +108,7 @@ export class PageRevisionConflictError extends Error {
   }
 }
 
-export type ProjectionConflictField = 'text_projection_revision' | 'chunk_digest' | 'indexing_context';
+export type ProjectionConflictField = 'text_projection_revision' | 'chunk_digest' | 'indexing_context' | 'fence_overlay';
 
 /** Canonical state can stay unchanged while another worker replaces its projection. */
 export class PageProjectionConflictError extends PageRevisionConflictError {

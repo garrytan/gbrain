@@ -1,0 +1,430 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gbrain.io/schemas/agent-relay-v2.schema.json",
+  "title": "GBrain Agent Relay v2 Session Control Wire Contract",
+  "description": "Frozen JSON Schema for the 10 Agent Relay v2 MCP session control tools, lossless compact message.in_progress upsert events, SSE envelopes, and RFC 8785 JCS canonical approval actions.",
+  "type": "object",
+  "$defs": {
+    "protocolVersions": {
+      "type": "string",
+      "enum": [
+        "2026-07-28",
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26"
+      ]
+    },
+    "sessionStatus": {
+      "type": "string",
+      "enum": [
+        "starting",
+        "running",
+        "idle",
+        "handing_off",
+        "reconciling",
+        "stopping",
+        "completed",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "effectiveStatus": {
+      "type": "string",
+      "enum": [
+        "starting",
+        "running",
+        "awaiting_approval",
+        "idle",
+        "handing_off",
+        "reconciling",
+        "stopping",
+        "completed",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "eventKind": {
+      "type": "string",
+      "enum": [
+        "session.state",
+        "message.delta",
+        "message.complete",
+        "message.in_progress",
+        "tool.start",
+        "tool.update",
+        "tool.result",
+        "plan.update",
+        "approval.requested",
+        "approval.resolved",
+        "checkpoint.created",
+        "handoff.started",
+        "handoff.completed",
+        "handoff.failed",
+        "notice",
+        "error"
+      ]
+    },
+    "wireEvent": {
+      "type": "object",
+      "required": [
+        "seq",
+        "event_id",
+        "lease_epoch",
+        "ts",
+        "kind",
+        "redacted",
+        "payload"
+      ],
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "event_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lease_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "kind": {
+          "$ref": "#/$defs/eventKind"
+        },
+        "turn_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "item_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "redacted": {
+          "type": "boolean"
+        },
+        "payload": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "synthetic": {
+          "type": "boolean",
+          "description": "True for reconstructed compact-view message.in_progress frames."
+        },
+        "upsert": {
+          "type": "boolean",
+          "description": "True when clients should replace prior content for the same item_id rather than appending."
+        }
+      },
+      "additionalProperties": false
+    },
+    "messageInProgressEvent": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/wireEvent"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "message.in_progress"
+            },
+            "item_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "synthetic": {
+              "const": true
+            },
+            "upsert": {
+              "const": true
+            },
+            "payload": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "item_id": {
+                  "type": "string"
+                },
+                "turn_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text",
+                "item_id"
+              ]
+            }
+          },
+          "required": [
+            "item_id",
+            "synthetic",
+            "upsert"
+          ]
+        }
+      ]
+    },
+    "canonicalApprovalActionV1": {
+      "type": "object",
+      "required": [
+        "domain",
+        "v",
+        "session_id",
+        "target_id",
+        "workspace_handle",
+        "lease_epoch",
+        "worker_incarnation_id",
+        "native_request_id",
+        "action_kind",
+        "action"
+      ],
+      "properties": {
+        "domain": {
+          "const": "gbrain-relay-v2-approval"
+        },
+        "v": {
+          "const": 1
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace_handle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lease_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "worker_incarnation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "native_request_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action_kind": {
+          "type": "string",
+          "enum": [
+            "command",
+            "file_change",
+            "mcp_tool",
+            "permission",
+            "elicitation_form",
+            "elicitation_url"
+          ]
+        },
+        "action": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "tools": {
+      "type": "object",
+      "description": "The 10 Session Control MCP tools (3 sessionless, 7 session-scoped with Era 2 x-mcp-header: Session-Id).",
+      "properties": {
+        "session_capabilities": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "const": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false,
+                "openWorldHint": false
+              }
+            },
+            "sessionScoped": {
+              "const": false
+            }
+          }
+        },
+        "session_start": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "const": {
+                "readOnlyHint": false,
+                "idempotentHint": true,
+                "destructiveHint": false,
+                "openWorldHint": true
+              }
+            },
+            "sessionScoped": {
+              "const": false
+            }
+          }
+        },
+        "session_list": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "const": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false,
+                "openWorldHint": false
+              }
+            },
+            "sessionScoped": {
+              "const": false
+            }
+          }
+        },
+        "session_status": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "const": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false,
+                "openWorldHint": false
+              }
+            },
+            "sessionScoped": {
+              "const": true
+            },
+            "headerMirror": {
+              "const": "Mcp-Param-Session-Id"
+            }
+          }
+        },
+        "session_tail": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "const": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false,
+                "openWorldHint": false
+              }
+            },
+            "sessionScoped": {
+              "const": true
+            },
+            "headerMirror": {
+              "const": "Mcp-Param-Session-Id"
+            }
+          }
+        },
+        "session_steer": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "const": {
+                "readOnlyHint": false,
+                "idempotentHint": true,
+                "destructiveHint": false,
+                "openWorldHint": true
+              }
+            },
+            "sessionScoped": {
+              "const": true
+            },
+            "headerMirror": {
+              "const": "Mcp-Param-Session-Id"
+            }
+          }
+        },
+        "session_approve": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "const": {
+                "readOnlyHint": false,
+                "idempotentHint": true,
+                "destructiveHint": true,
+                "openWorldHint": false
+              }
+            },
+            "sessionScoped": {
+              "const": true
+            },
+            "headerMirror": {
+              "const": "Mcp-Param-Session-Id"
+            }
+          }
+        },
+        "session_stop": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "const": {
+                "readOnlyHint": false,
+                "idempotentHint": true,
+                "destructiveHint": true,
+                "openWorldHint": false
+              }
+            },
+            "sessionScoped": {
+              "const": true
+            },
+            "headerMirror": {
+              "const": "Mcp-Param-Session-Id"
+            }
+          }
+        },
+        "session_handoff": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "const": {
+                "readOnlyHint": false,
+                "idempotentHint": true,
+                "destructiveHint": true,
+                "openWorldHint": true
+              }
+            },
+            "sessionScoped": {
+              "const": true
+            },
+            "headerMirror": {
+              "const": "Mcp-Param-Session-Id"
+            }
+          }
+        },
+        "session_artifact": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "const": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false,
+                "openWorldHint": false
+              }
+            },
+            "sessionScoped": {
+              "const": true
+            },
+            "headerMirror": {
+              "const": "Mcp-Param-Session-Id"
+            }
+          }
+        }
+      }
+    }
+  }
+}

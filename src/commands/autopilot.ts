@@ -22,13 +22,15 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { exitCliError } from '../cli/cli-error.ts';
 import { autopilotNoRepoRefusal, autopilotPgliteRefusal } from './autopilot-refusals.ts';
 import { readGlobalMaintenanceVerdict } from '../core/minions/global-maintenance-stall.ts';
-import { readDaemonStaleAfter } from '../core/autopilot-heartbeat.ts';
+import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
+import { crontabLines, readUserCrontab } from '../core/user-crontab.ts';
+import { openUserFile } from '../core/user-file.ts';
 import { defaultRelaunchDeps, relaunchAfterSwap, type RelaunchDeps } from './autopilot/relaunch.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { loadConfig, saveConfig, gbrainPath as gbrainHomePath } from '../core/config.ts';
+import { loadConfigFileOnly, saveConfig, gbrainPath as gbrainHomePath } from '../core/config.ts';
 import {
   classifyAutopilotLockHolder,
   type AutopilotLockProbeDeps,
@@ -78,6 +80,7 @@ import {
   BOOTSTRAP_MARKER,
   brainCommand,
   cronLineBelongsToBrain,
+  cronLineStartsBrain,
   crontabIndicatesAutopilotInstall,
   autopilotJobStatus,
   detectOpenClaw,
@@ -86,6 +89,7 @@ import {
   plistWrapperPath,
   readIfExists,
   refuseForeignJob,
+  replaceCrontab,
   replaceLegacySharedJob,
   scriptWrapperPath,
   shellQuote,
@@ -350,7 +354,7 @@ export function decideLockAcquisition(
  */
 export function reconcileSelfUpgradeAtBoot(): void {
   try {
-    const cfg = loadConfig();
+    const cfg = loadConfigFileOnly();
     if (!cfg) return;
     const attempted = cfg.self_upgrade?.attempting_version;
     const { state, transition } = reconcileBreadcrumb(cfg.self_upgrade, VERSION);
@@ -398,19 +402,18 @@ export async function computeAutopilotIdle(engine: BrainEngine, engineType: stri
 }
 
 export function guardAutopilotEngine(engine: BrainEngine, state: OwnerProcessingState): BrainEngine {
-  const refuse = (): never => {
-    throw new Error('Autopilot processing is configuration-blocked; repair and restart the owner.');
-  };
+  const refuse = (): never => { throw new Error('Autopilot processing is configuration-blocked; repair and restart the owner.'); };
   return new Proxy(engine, {
     get(target, property) {
       const value = Reflect.get(target, property);
       if (typeof value !== 'function') return value;
       return (...args: unknown[]) => {
         if (property !== 'disconnect' && state.blocked) refuse();
-        if (property === 'transaction' || property === 'transactionDirect') {
+        if (property === 'transaction' || property === 'transactionDirect' || property === 'admitJob') {
           const fn = args[0] as (tx: BrainEngine) => Promise<unknown>;
-          return Reflect.apply(value, target, [async (tx: BrainEngine) => {
-            const result = await fn(guardAutopilotEngine(tx, state));
+          const transaction = property === 'admitJob' ? target.transaction : value;
+          return Reflect.apply(transaction, target, [async (tx: BrainEngine) => {
+            const result = property === 'admitJob' ? await tx.admitJob(...args as Parameters<BrainEngine['admitJob']>) : await fn(guardAutopilotEngine(tx, state));
             if (state.blocked) refuse();
             return result;
           }]);
@@ -437,7 +440,7 @@ export async function attemptAutopilotSelfUpgrade(
   relaunchDeps: RelaunchDeps = defaultRelaunchDeps(resolveGbrainCliPath),
 ): Promise<void> {
   try {
-    const cfg = loadConfig();
+    const cfg = loadConfigFileOnly();
     if (!cfg) return;
     if (resolveSelfUpgradeMode(cfg) !== 'auto') return;
 
@@ -519,7 +522,7 @@ export async function attemptAutopilotSelfUpgrade(
     // supervisor (or the relauncher, #8840) starts the NEW binary, which reconciles the breadcrumb.
     const relaunch = await relaunchAfterSwap(relaunchDeps);
     if (relaunch.by === 'stay') {
-      const held = loadConfig();
+      const held = loadConfigFileOnly();
       if (held) { held.self_upgrade = { ...(held.self_upgrade ?? {}), last_check_ts: Date.now() }; saveConfig(held); }
       console.error(`[autopilot] self-upgrade swapped to ${swap.installed}, but nothing would start this daemon again (${relaunch.reason}), so it keeps running v${VERSION}; restart it to load the new build.`);
       return;
@@ -1265,7 +1268,8 @@ echo \$! > ${shellQuote(pidPath)}
   if (shouldInject({ detected, injectBootstrap: opts.injectBootstrap, noInject: opts.noInject })) {
     for (const candidate of bootstrapCandidates) {
       try {
-        const existing = readFileSync(candidate, 'utf-8');
+        const file = openUserFile(candidate);
+        const existing = file.text;
         const marker = BOOTSTRAP_MARKER;
         if (existing.includes(`${marker}\nbash ${scriptPath}`)) {
           console.log(`  [skip] ${candidate} already has the gbrain marker`);
@@ -1274,9 +1278,8 @@ echo \$! > ${shellQuote(pidPath)}
         // Backup before edit
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         const bakPath = `${candidate}.bak.${stamp}`;
-        writeFileSync(bakPath, existing);
         const snippet = `\n${marker}\nbash ${scriptPath}\n`;
-        writeFileSync(candidate, existing.trimEnd() + snippet);
+        file.write(existing.trimEnd() + snippet, bakPath);
         console.log(`  [injected] ${candidate} (.bak at ${bakPath})`);
       } catch (e) {
         console.error(`  [warn] failed to inject ${candidate}: ${e instanceof Error ? e.message : e}`);
@@ -1292,7 +1295,8 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
   // line is unchanged.
   const cronLine = `*/5 * * * * ${shellQuote(wrapperPath)} >> ${shellQuote(job.logPath)} 2>&1${job.cronMarker ? ` ${job.cronMarker}` : ''}`;
   try {
-    let existing = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
+    const table = readUserCrontab();
+    let existing = table;
     // A line of this brain is stale when it predates the brain's marker (a
     // pre-#5195 shared line) or runs a wrapper that is not this brain's
     // current one (the brain moved): either is replaced, never duplicated.
@@ -1302,7 +1306,7 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
     if (staleLines.length > 0) {
       existing = existing.split('\n').filter(l => !staleLines.includes(l)).join('\n');
       console.log(`Replacing ${staleLines.length} crontab line(s) that ran this brain from an older install with its current line.`);
-    } else if (ownLines.length > 0) {
+    } else if (existing.split('\n').some(l => cronLineStartsBrain(l, job) && [null, wrapperPath].includes(scriptWrapperPath(l)))) {
       console.log('Crontab entry already exists. Remove with: gbrain autopilot --uninstall');
       // The wrapper (and env template) were regenerated above, but cron
       // cannot reload a loop that is already running — it keeps its old
@@ -1313,13 +1317,7 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
       console.log('  The next cron tick relaunches it with the refreshed wrapper and env file.');
       return;
     }
-    // Use a temp file instead of echo pipe to avoid shell escaping issues (#1)
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- homeDir is configDir() of the local operator's own brain
-    const tmpFile = join(job.homeDir, 'crontab.tmp');
-    mkdirSync(job.homeDir, { recursive: true });
-    writeFileSync(tmpFile, existing.trimEnd() + '\n' + cronLine + '\n');
-    execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}'`, { stdio: 'pipe' });
-    try { unlinkSync(tmpFile); } catch { /* best-effort */ }
+    replaceCrontab(job.homeDir, table, [...crontabLines(existing), cronLine, ''].join('\n'));
     console.log('Installed crontab entry for gbrain autopilot (every 5 minutes)');
     console.log('  Uninstall: gbrain autopilot --uninstall');
   } catch (e: unknown) {
@@ -1367,6 +1365,7 @@ export function uninstallDaemon() {
   // Each path is idempotent (missing files = skip silently).
 
   let removed = 0;
+  let incomplete = false, wrapperInUse = false;
 
   // macOS launchd
   const labels: Array<{ label: string; legacy: boolean }> = [];
@@ -1415,6 +1414,15 @@ export function uninstallDaemon() {
     if (!existsSync(path)) continue;
     const wrapper = scriptWrapperPath(readIfExists(path) ?? '');
     if (legacy ? !legacyOnly(wrapper) : !ownsDefinition(path, wrapper)) continue;
+    // Remove marker-lines from any OpenClaw bootstrap we previously injected. The script stays while one still runs it,
+    // so that bootstrap keeps working and the next uninstall finds it again.
+    const bootstrap = stripBootstrapLines(path);
+    removed += bootstrap.removed;
+    if (bootstrap.failed) {
+      incomplete = wrapperInUse = true;
+      console.error(`  Kept ${path}: a bootstrap script still runs it. Fix that script, then run this again.`);
+      continue;
+    }
     try {
       unlinkSync(path);
       console.log(`Removed ephemeral start script: ${path}`);
@@ -1422,37 +1430,38 @@ export function uninstallDaemon() {
     } catch (e) {
       console.error(`  [warn] start script: ${e instanceof Error ? e.message : e}`);
     }
-    // Remove marker-lines from any OpenClaw bootstrap we previously injected.
-    removed += stripBootstrapLines(path);
   }
 
   // Linux crontab (don't gate on platform — the user may have run `--install
   // --target linux-cron` on a different machine that now has the crontab).
   try {
-    const existing = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
+    const existing = readUserCrontab();
     const lines = existing.split('\n');
     const filtered = lines.filter(l => !cronLineBelongsToBrain(l, job));
+    const left = filtered.flatMap((l, i) => cronLineStartsBrain(l, job) || (!scriptWrapperPath(l) && crontabIndicatesAutopilotInstall(l)) ? [i + 1] : []);
+    if (left.length) {
+      console.log(`Left line ${left.join(', ')} of your crontab: it names gbrain autopilot beside other text. If it starts autopilot, remove it with crontab -e.`);
+    }
     if (filtered.length !== lines.length) {
-      const tmpFile = join(job.homeDir, 'crontab.tmp');
-      mkdirSync(job.homeDir, { recursive: true });
-      writeFileSync(tmpFile, filtered.join('\n'));
-      execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}' 2>/dev/null || true`, { stdio: 'pipe' });
-      try { unlinkSync(tmpFile); } catch { /* best-effort */ }
+      replaceCrontab(job.homeDir, existing, filtered.join('\n'));
       console.log('Removed crontab entry for gbrain autopilot');
       removed++;
     }
   } catch (e) {
+    incomplete = true;
     console.error(`  [warn] crontab: ${e instanceof Error ? e.message : e}`);
+    console.error('  If crontab -l shows a gbrain autopilot line, remove it with crontab -e.');
   }
 
-  // Wrapper script — shared by all targets
-  if (existsSync(wrapperPath)) {
+  // Wrapper script — shared by all targets; a kept start script still runs it
+  if (!wrapperInUse && existsSync(wrapperPath)) {
     try {
       unlinkSync(wrapperPath);
     } catch { /* best-effort */ }
   }
 
-  if (removed === 0) {
+  if (incomplete) setCliExitVerdict(1);
+  else if (removed === 0) {
     console.log('No autopilot install found for this brain. Nothing to uninstall.');
   }
 
@@ -1485,6 +1494,7 @@ export type AutopilotState = 'not_installed' | 'disabled' | 'paused' | 'never_ru
 export interface AutopilotStatusReport {
   installed: boolean;
   install_target: InstallTarget | null;
+  externally_managed?: true;
   state: AutopilotState;
   disabled_reason: string | null;
   paused_reason: string | null;
@@ -1525,9 +1535,11 @@ export function autopilotStatusExitCode(state: AutopilotState, globalMaintenance
 export function classifyAutopilotStatus(input: {
   installed: boolean;
   installTarget: InstallTarget | null;
+  runtimeObserved?: boolean;
   disabledReason: string | null;
   pausedReason?: string | null;
   heartbeatAgeSeconds: number | null;
+  heartbeatOwnerExited?: boolean;
   intervalSeconds: number;
   /** #7003: the running daemon's own threshold (autopilot-heartbeat.ts daemonStaleAfterSeconds); wins over intervalSeconds. */
   daemon?: { staleAfter: number; nextTickAt: string | null } | null;
@@ -1548,9 +1560,10 @@ export function classifyAutopilotStatus(input: {
     ? input.intervalSeconds * 6
     : 1800;
   const pausedReason = input.pausedReason ?? null;
+  const externallyManaged = !input.installed && input.runtimeObserved === true;
   let state: AutopilotState;
   if (input.disabledReason !== null) state = 'disabled';
-  else if (!input.installed) state = 'not_installed';
+  else if (!input.installed && !externallyManaged) state = 'not_installed';
   // Paused outranks the heartbeat states: the tick loop refreshes its
   // heartbeat BEFORE honoring the pause marker, so a parked daemon looks
   // 'fresh' by mtime while doing no work. Without this state a pause marker
@@ -1558,11 +1571,12 @@ export function classifyAutopilotStatus(input: {
   // status swears everything is fine (the 71-day incident's shape again).
   else if (pausedReason !== null) state = 'paused';
   else if (input.heartbeatAgeSeconds === null) state = 'never_run';
-  else state = input.heartbeatAgeSeconds > staleAfter ? 'stale' : 'fresh';
+  else state = input.heartbeatOwnerExited || input.heartbeatAgeSeconds > staleAfter ? 'stale' : 'fresh';
 
   return {
     installed: input.installed,
     install_target: input.installTarget,
+    ...(externallyManaged ? { externally_managed: true as const } : {}),
     state,
     disabled_reason: input.disabledReason,
     paused_reason: pausedReason,
@@ -1595,31 +1609,21 @@ function showStatus(json: boolean, intervalSeconds: number) {
 
   const pausedReason = autopilotPauseReason();
 
-  let heartbeatAgeSeconds: number | null = null;
-  try {
-    const { mtimeMs } = statSync(autopilotLockPath());
-    heartbeatAgeSeconds = Math.max(0, Math.floor((Date.now() - mtimeMs) / 1000));
-  } catch { /* never ran, or already cleaned up */ }
-
+  const heartbeat = readAutopilotStatusHeartbeat();
   const jobStatus = autopilotJobStatus(job);
   const installTarget = jobStatus.installTarget;
-  const report = classifyAutopilotStatus({
-    installed: installTarget !== null,
-    installTarget,
-    disabledReason,
-    pausedReason,
-    heartbeatAgeSeconds,
-    intervalSeconds,
-    daemon: readDaemonStaleAfter(),
-    lastLog: lastLine,
-  });
   const processing = readAutopilotProcessingStatus();
+  const report = classifyAutopilotStatus({
+    installed: installTarget !== null, installTarget, runtimeObserved: processing !== null || heartbeat.daemonObserved,
+    disabledReason, pausedReason, ...heartbeat, intervalSeconds, lastLog: lastLine,
+  });
   const globalMaintenance = readGlobalMaintenanceVerdict();
   const stalled = globalMaintenance !== null && globalMaintenance.status !== 'ok';
 
   if (json) {
     console.log(JSON.stringify({ ...report, ...processing, job: jobStatus.report, global_maintenance: globalMaintenance }));
   } else {
+    const manager = report.externally_managed ? 'externally managed' : report.install_target;
     switch (report.state) {
       case 'not_installed':
         console.log('Autopilot: not installed. Install with `gbrain autopilot --install`.');
@@ -1636,19 +1640,13 @@ function showStatus(json: boolean, intervalSeconds: number) {
         console.log('  pid it names is dead and no daemon is running to clean it up.');
         break;
       case 'never_run':
-        console.log(`Autopilot: installed (${report.install_target}) but has NEVER run.`);
+        console.log(`Autopilot: ${report.externally_managed ? 'no heartbeat recorded (externally managed)' : `installed (${manager}) but has NEVER run`}.`);
         break;
       case 'stale':
-        console.log(
-          `Autopilot: installed (${report.install_target}) but NOT ticking — last heartbeat ` +
-          `${report.heartbeat_age_seconds}s ago (stale after ${report.stale_after_seconds}s).`,
-        );
+        console.log(`Autopilot: ${report.externally_managed ? 'not ticking (externally managed)' : `installed (${manager}) but NOT ticking`} — last heartbeat ${report.heartbeat_age_seconds}s ago ${heartbeat.heartbeatOwnerExited ? '(the last daemon exited).' : `(stale after ${report.stale_after_seconds}s).`}`);
         break;
       case 'fresh':
-        console.log(
-          `Autopilot: running (${report.install_target}) — last heartbeat ` +
-          `${report.heartbeat_age_seconds}s ago.`,
-        );
+        console.log(`Autopilot: running (${manager}) — last heartbeat ${report.heartbeat_age_seconds}s ago.`);
         break;
     }
     if (processing) {

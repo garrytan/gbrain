@@ -43,7 +43,11 @@ An existing registered source root wins. Isolated in-agent setup keeps its
 recorded `<installation-root>/memory` root. Thin clients do not create a second
 host repository. New local setup accepts `--content-root /absolute/new-root`,
 `--db-only`, or `--git` for explicit Git initialization in a newly owned empty
-directory. DB-only mode cannot detach an existing canonical root. No GitHub
+directory. A `--content-root` that already holds files is refused before init
+creates anything: run `gbrain init` without it, then
+`gbrain sources add <id> --path <folder>`. When a first `gbrain init` was
+stopped or refused and nothing was saved since, the next one finishes the setup.
+DB-only mode cannot detach an existing canonical root. No GitHub
 repository, commit, push, or off-host backup is implicit. Check the setup
 receipt's `root`, `repository_kind`, `stage`, and `pending_actions`; a
 `content_directory` is not a Git repository, and `backup: not_verified` is not
@@ -104,10 +108,33 @@ body/manifest/asset links. Resources use the same operation, source, surface,
 publication, and grant checks as tools. This is GBrain's resource binding, not
 a claim of conformance to a draft Skills-over-MCP extension.
 
-The **starter** surface includes shared-skill discovery and membership tools,
-subject to authorization. The **verbs** surface remains exactly the seven
-memory verbs and does not provide shared skills. Choosing full surface does
-not add authority. A client can read an authorized catalog without joining.
+Shared skills are an [opt-in pack](../mcp/TOOL_REFERENCE.md#opt-in-packs),
+not part of the default **starter** list. A stdio session can load the
+`skills` pack when session widening is enabled. For a read-only HTTP client,
+use an effective **full** surface with `read` and a `list_skills,get_skill` grant
+restricted to the intended source. Check `tools/list` on that connection.
+Full does not grant authority, and a `source_id` filter does not restrict a
+broader grant. Neither **core** nor **verbs** includes shared skills.
+Reading a published, self-contained skill requires no membership or sync.
+
+On a managed brain, a source added after shared-skill activation can have
+an active writer but still lack its skill publication protocol. Before the
+first publication, the owner must stop writers, review the roots and
+[activate shared skills again](../../skills/migrations/v0.53.0.0.md#2-stop-old-writers-and-activate-the-host-protocol).
+This is not a reader setup step. To inspect the policy of a non-default source
+from the host, select the same source for the CLI and the operation:
+`gbrain call --source project-a get_skill_policy '{"source_id":"project-a"}'`.
+
+The [isolated package check](../../scripts/shared-skills-package/proof.mjs)
+uses two synthetic sources, not your brain. Run it from the repository root on
+Linux with user, PID and network namespaces, `ip`, Node 24.22.3 and Bun 1.4.4.
+It installs the GitHub package at `dc6d6dab2a7c` (0.60.843.0), not the current
+checkout. Only installation needs network access. The fixture runs on loopback
+and removes both the temporary installation and its data.
+
+```bash
+node scripts/shared-skills-package/proof.mjs --install
+```
 
 ## Approve publication, following, and editing separately
 
@@ -127,6 +154,40 @@ an explicit false disabled, maps true to previously approved SKILL.md prose
 only, and leaves unknown consent pending. References, assets, and scripts need
 separate owner approval; even their metadata is not an implicit disclosure.
 Private skills stay excluded from remote publication.
+
+A shared file under `skills/conventions/` has one copy for every skill that
+holds it, so changing it in one skill republishes it in the others. A
+publication that would give that file a wider audience, or another file class,
+in a skill that already holds it refuses `local_conflict` and writes nothing.
+This includes `import_skill_proposal` on the brain host. Keep the file's current
+audience and class, or fork it under the publishing skill's own directory.
+A remote editor's refusal names only the shared file, never the other skills
+that hold it.
+
+The same refusal applies when a skill that readers cannot see is the only one
+holding the file. A readers file in a skill with a narrower SKILL.md audience,
+or in a private skill, is not public, so publishing it through a public skill
+refuses. This includes a rewrite of a shared file that gives the hidden file to
+another, public skill, and an adoption batch that lists the hidden skill
+unchanged. Narrow the file's audience to match, or fork it. A new file that no
+skill held before publishes.
+
+That refusal's reason is `shared_file_hidden_holder`. A publication also
+refuses when a skill that holds the file narrows its own SKILL.md audience in
+it, and another skill in the same publication would show the file to the
+callers the holder stops showing it to. That refusal's reason is
+`shared_file_holder_narrowed`. Keep the holder's audience, or fork the file.
+Both reasons stay under the code `local_conflict`. A queued publication that is
+refused keeps its reason in the waiter's answer and in a replay.
+
+Paths are compared the way a case-insensitive checkout (macOS, Windows) stores
+them. A publication that adds a path differing only by letter case from a path
+another skill publishes, such as `skills/conventions/guide.md` next to
+`skills/conventions/Guide.md`, or a file inside a directory whose name folds to
+another skill's file, refuses `local_conflict` and writes nothing. Use the
+exact spelling the other skill publishes to share the file, or pick another
+name. A remote editor's refusal names only the path it proposed. A pack that
+already holds such a pair keeps publishing its other changes.
 
 Beyond the fresh-setup default, the owner approves a versioned policy through
 `set_skill_policy`, not through an editor's content update. For example, the
@@ -275,6 +336,14 @@ running harness unloaded or used those instructions.
 
 ## Update a shared skill
 
+`put_skill`, `delete_skill` and `import_skill_proposal` submit real writes.
+They refuse `dry_run: true` and the CLI `--dry-run` flag. Older releases can
+publish or delete despite those options. Inspect the current revision with
+`get_skill` before deciding to delete. To check a staged folder without publishing,
+use `gbrain skills check <folder> --target local --json`. For a team proposal,
+use [the share preview](skill-development.md#team-skill-sharing). Neither
+check verifies that the canonical publisher will accept the write.
+
 An authorized editor calls `put_skill` with a unique `request_id`, the current
 `expected_revision` (JSON null for creation), source/incarnation, pack/name,
 and the **complete** declared file set. `delete_skill` uses the same identity,
@@ -400,7 +469,14 @@ gbrain apply-migrations --yes                                  # after the work:
 The `members` stage alone (no installation enrolled yet, as on every new
 brain) is not host work, and neither is a source that opted out with
 `gbrain sources shared-skills <id> off`; a brain that declines the migration
-(below) never reports it.
+(below) never reports it. A source with no content root that holds no page,
+such as the conversation archive's source before its first archived day, has
+nothing to export either: the migration records its inventory stage as
+`no_pages`. Once that source holds a page or gains a root, doctor warns again
+until that work is done: the database-only export for a source with no root,
+or a `gbrain apply-migrations --yes` run for one that gained a root.
+`gbrain doctor --only minions_migration` reads the brain like the full run, so
+the two agree.
 
 The host report's `member_installations` inventories known members per source,
 with `joined`, `refresh_pending`, `delivery_reported`, `source_changed`, or
@@ -575,7 +651,7 @@ rather than assuming it shares a `connect` installation's receipt path.
 | `writer_not_quiesced` | Stop and exclude old filesystem writers and direct-file skill servers; claim exact roots and activate the shared writer protocol on the host. A confirmation flag cannot stop those processes for you. |
 | `catalog_unavailable` / `stale_unavailable` | Keep installed files and cursor state; retry the current authorized view. Do not treat failure as an empty catalog or activate a stale cached skill. |
 | `full_resync_required` | Discard the pagination cursor and enumerate again under current authority. |
-| `requirements_changed` / `approval_required` | Have the owner review the changed disclosure, tools, source, or follow policy. Do not self-grant permissions. |
+| `requirements_changed` / `approval_required` | When the source's policy only moved its epoch and asks for no new tool, file class or audience, run `gbrain bootstrap harness --refresh-skills` (an approved `join_brain` on an active enrollment renews it). For a new tool, a new source or a recreated source, have the owner review the changed disclosure, tools, source, or follow policy. Do not self-grant permissions. |
 | `revision_conflict` / `local_conflict` | Preserve both edits and inspect current revisions/ownership receipts before retrying. |
 | `restart_required` | Restart the harness and record actual new-conversation evidence. Files alone do not clear this check. |
 | `left_with_retained_files` | Preserve the reported edits, disable native cached instructions through the harness controls, and restart. |
@@ -604,7 +680,12 @@ token is minted or revoked. `--status` prints each entry's receipt epoch, and
 `shared_skills_epoch_superseded`) when the receipt epoch differs from the
 brain's membership row. A refresh whose recorded policy is wider than the
 active membership answers `follow_approval_required`: leave and re-run
-`gbrain bootstrap harness` after owner approval. A rotation leave whose own
+`gbrain bootstrap harness` after owner approval. A refresh after a source's
+skill policy moved its epoch renews the enrollment's pin and moves the
+enrollment epoch on, so its skills deliver again; a policy that now asks for
+a tool, file class or audience the enrollment never approved, a recreated
+source, or an enrollment made before this release (its pin records no classes
+or audiences) stays `requirements_changed` until the owner approves a new enrollment. A rotation leave whose own
 epoch was superseded completes locally (`remote_membership_reason:
 superseded`) so the previous token can be revoked.
 

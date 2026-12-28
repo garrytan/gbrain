@@ -20,7 +20,7 @@
  * `preview_changed`. Every write locks the holding, provenance and entity pages FOR SHARE and rechecks each fact under
  * its row lock, so a page flipped private meanwhile keeps its fact private. Database-only rows change in place (a managed
  * brain: the OPEN_FACTS_INTENT maintenance request; otherwise a maintenance transaction). A fenced row is opened by the
- * label-only door with its cell set to world (strikeFenceRow): on a managed brain the publication names the rows
+ * label-only door with its cell set to world (setFactRowVisibility): on a managed brain the publication names the rows
  * (`open_facts`) and its projection runs under withOpenFacts, so fence-guard moves each row to world in place with its id
  * and tier; elsewhere the page import does not re-project the fence, so the row is opened in place in the same
  * transaction, before a file in the source's checkout is written, and a row the locked recheck keeps private rolls the
@@ -34,10 +34,11 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { strikeFenceRow } from '../facts/forget.ts';
+import { setFactRowVisibility } from '../facts/fence-in-place.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { factOnMemberPageSql, factPageReasons, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
+import { isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -51,6 +52,8 @@ import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, sa
 import { filesInCheckout, importAtRevision, labelFileRefusal, writeLabelFile } from './label-write.ts';
 import { PLAN_STATEMENT_MS } from './visibility.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope } from './core.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { rethrowCapabilityMissing } from '../engine-capability-errors.ts';
 
 export const OPEN_FACTS_INTENT = 'managed_maintenance_open_fact_visibility';
 /** Facts one preview lists and one `--apply --expect` opens (`--limit` sets it, up to OPEN_FACTS_WINDOW_MAX). */
@@ -72,7 +75,7 @@ export interface OpenFactsLedger { path: string; lines: unknown[]; unreadable: n
 export interface OpenFactsRequest { createdBefore?: string; ids?: number[]; idsFile?: string; classes: string[]; undo?: string; ledger: OpenFactsLedger }
 
 interface Selection { source_id: string; created_before: string | null; classes: string[]; ids: number[] | null; ids_file: string | null; after: number; undo: string | null }
-interface FactRef { id: number; row_num: number | null; fact: string; holder: string | null }
+interface FactRef { id: number; row_num: number | null; fact: string; source: string | null; entity_slug: string | null; holder: string | null }
 /** One write: the facts of one page's fence (`fence`), or database-only facts held on one slug. */
 interface Group { mode: 'open' | 'close'; source_id: string; slug: string; fence: boolean; cls: string; facts: FactRef[]; selection: Selection; upper: number | null }
 interface OpenItem extends RepairItem { group: Group; hash: string; ledger: OpenFactsLedger; brain_id: string }
@@ -93,10 +96,10 @@ export function openFactsReasonSql(f: string): string {
     WHEN ${f}.superseded_by IS NOT NULL THEN 'superseded'
     WHEN ${f}.valid_until IS NOT NULL AND ${f}.valid_until <= now() THEN 'lapsed'
     WHEN ${factOnMemberPageSql(f)} THEN 'member_page'
-    WHEN EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = ${f}.source_id
-        AND w.fact_hash IN (gbrain_fact_fingerprint(${f}.fact), gbrain_fact_fingerprint_v1(${f}.fact)) AND (w.subject = '*' OR w.subject = ${f}.entity_slug))
-      OR EXISTS (SELECT 1 FROM fact_purges x WHERE x.source_id = ${f}.source_id AND x.fact_hash = gbrain_fact_fingerprint(${f}.fact)
-        AND (x.subject = '*' OR x.subject = ${f}.entity_slug)) THEN 'withdrawn'
+    WHEN EXISTS (SELECT 1 FROM (SELECT gbrain_fact_fingerprint(${f}.fact) AS fp, gbrain_fact_fingerprint_v1(${f}.fact) AS fp_v1 OFFSET 0) fp
+      WHERE ${isWithdrawnFactSql({ factAlias: f, subjectSql: `(w.subject = '*' OR w.subject = ${f}.entity_slug)`, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', matchVisibility: false })}
+        OR EXISTS (SELECT 1 FROM fact_purges x WHERE x.source_id = ${f}.source_id AND x.fact_hash = fp.fp
+          AND (x.subject = '*' OR x.subject = ${f}.entity_slug))) THEN 'withdrawn'
     WHEN EXISTS (SELECT 1 FROM trust_proposals tp WHERE ((tp.target_table = 'facts' AND tp.target_id = ${f}.id) OR (tp.related_table = 'facts' AND tp.related_id = ${f}.id))
         AND (tp.status = 'pending' OR (tp.action IN ('supersede_fact', 'confirm') AND tp.status IN ('rejected', 'undone') AND tp.before_state->'visibility' IS NOT NULL))) THEN 'contested'
     ${factPageReasons(f).map(([reason, condition]) => `WHEN ${condition} THEN '${reason}'`).join('\n    ')}
@@ -107,25 +110,28 @@ export function openFactsReasonSql(f: string): string {
 const BASE = (f: string) => `${f}.source_id = $1 AND ${f}.visibility = 'private' AND ${f}.created_at < $2::timestamptz AND ($3::bigint[] IS NULL OR ${f}.id = ANY($3::bigint[]))`;
 
 /** One keyset window of eligible facts: ids in (after, upper], the selected classes, every exclusion in the statement. */
-async function planWindow(engine: BrainEngine, sel: Selection, limit: number, upper: number | null): Promise<PlannedRow[]> {
-  const rows = await engine.executeRaw<{ id: number; row_num: number | null; fact: string; source_markdown_slug: string | null; cls: string }>(
-    `SELECT f.id, f.row_num, f.fact, f.source_markdown_slug, ${openFactClassSql('f')} AS cls
+export async function planWindow(engine: BrainEngine, sel: Selection, limit: number, upper: number | null): Promise<PlannedRow[]> {
+  requireLegacyPart5Sql(engine, 'listOpenFactsWindow');
+  const rows = await engine.executeRaw<{ id: number; row_num: number | null; fact: string; source: string | null; entity_slug: string | null; source_markdown_slug: string | null; cls: string }>(
+    `SELECT f.id, f.row_num, f.fact, f.source, f.entity_slug, f.source_markdown_slug, ${openFactClassSql('f')} AS cls
     FROM facts f WHERE ${BASE('f')} AND f.id > $4 AND ($5::bigint IS NULL OR f.id <= $5::bigint)
       AND ${openFactClassSql('f')} = ANY($6::text[]) AND ${openFactsReasonSql('f')} IS NULL
     ORDER BY f.id LIMIT $7`, [sel.source_id, sel.created_before, sel.ids, sel.after, upper, sel.classes, limit], bounded);
   return rows.map(row => {
     const rowNum = row.row_num === null ? null : Number(row.row_num);
-    return { id: Number(row.id), row_num: rowNum, fact: row.fact, holder: row.source_markdown_slug, cls: row.cls, fence: row.cls === 'fenced' };
+    return { id: Number(row.id), row_num: rowNum, fact: row.fact, source: row.source, entity_slug: row.entity_slug, holder: row.source_markdown_slug, cls: row.cls, fence: row.cls === 'fenced' };
   });
 }
 
 /** Every private fact of the selection (any class, any id) counted by class and by the reason it stays private; null when it overran its bound. */
-async function countReasons(engine: BrainEngine, sel: Selection): Promise<{ eligible: Record<string, number>; excluded: Record<string, number> } | null> {
+export async function countReasons(engine: BrainEngine, sel: Selection): Promise<{ eligible: Record<string, number>; excluded: Record<string, number> } | null> {
   let rows: Array<{ cls: string; reason: string; n: number }>;
   try {
+    requireLegacyPart5Sql(engine, 'countOpenFactReasons');
     rows = await engine.executeRaw(`SELECT cls, reason, count(*)::int AS n FROM (SELECT ${openFactClassSql('f')} AS cls, COALESCE(${openFactsReasonSql('f')}, 'eligible') AS reason
       FROM facts f WHERE ${BASE('f')}) x GROUP BY cls, reason ORDER BY cls, reason`, [sel.source_id, sel.created_before, sel.ids], bounded);
   } catch (error) {
+    rethrowCapabilityMissing(error);
     if ((error as { code?: string } | null)?.code === '57014') return null;
     throw error;
   }
@@ -151,7 +157,7 @@ function groupRows(mode: Group['mode'], sel: Selection, rows: PlannedRow[], uppe
       open.set(key, group);
       groups.push(group);
     }
-    group.facts.push({ id: row.id, row_num: row.row_num, fact: row.fact, holder: row.holder });
+    group.facts.push({ id: row.id, row_num: row.row_num, fact: row.fact, source: row.source, entity_slug: row.entity_slug, holder: row.holder });
   }
   return groups;
 }
@@ -235,8 +241,8 @@ function ledgerOpened(ledger: OpenFactsLedger, brainId: string, sourceId: string
 /** --undo: the opened facts still world and unchanged, grouped as writes, and the count of each one skipped by reason. */
 async function planUndo(engine: BrainEngine, scope: RepairScope, sel: Selection, ledger: OpenFactsLedger) {
   const opened = ledgerOpened(ledger, scope.brain_id, sel.source_id);
-  const rows = opened.size ? await engine.executeRaw<{ id: number; row_num: number | null; fact: string; visibility: string; source_markdown_slug: string | null;
-    expired: boolean; superseded: boolean; fact_md5: string; cls: string; accepted_at: string | null }>(`SELECT f.id, f.row_num, f.fact, f.visibility, f.source_markdown_slug, f.expired_at IS NOT NULL AS expired,
+  const rows = opened.size ? await engine.executeRaw<{ id: number; row_num: number | null; fact: string; source: string | null; entity_slug: string | null; visibility: string; source_markdown_slug: string | null;
+    expired: boolean; superseded: boolean; fact_md5: string; cls: string; accepted_at: string | null }>(`SELECT f.id, f.row_num, f.fact, f.source, f.entity_slug, f.visibility, f.source_markdown_slug, f.expired_at IS NOT NULL AS expired,
       f.superseded_by IS NOT NULL AS superseded, md5(f.fact) AS fact_md5, ${openFactClassSql('f')} AS cls,
       (SELECT max(tp.decided_at) FROM trust_proposals tp WHERE tp.status = 'accepted'
         AND ((tp.target_table = 'facts' AND tp.target_id = f.id) OR (tp.related_table = 'facts' AND tp.related_id = f.id)))::text AS accepted_at
@@ -252,7 +258,7 @@ async function planUndo(engine: BrainEngine, scope: RepairScope, sel: Selection,
       : intent && intent.visibility_before !== 'private' ? 'world_before_run'
       : intent && row.accepted_at !== null && Date.parse(row.accepted_at) >= Date.parse(intent.at) ? 'widened_by_proposal' : null;
     if (reason) { skipped[reason] = (skipped[reason] ?? 0) + 1; continue; }
-    keep.push({ id: Number(row.id), row_num: rowNum, fact: row.fact, holder: row.source_markdown_slug, cls: row.cls, fence: row.cls === 'fenced' });
+    keep.push({ id: Number(row.id), row_num: rowNum, fact: row.fact, source: row.source, entity_slug: row.entity_slug, holder: row.source_markdown_slug, cls: row.cls, fence: row.cls === 'fenced' });
   }
   return { groups: groupRows('close', sel, keep, null), skipped: Object.fromEntries(Object.entries(skipped).filter(([, n]) => n > 0)) };
 }
@@ -462,9 +468,8 @@ async function applyFence(ctx: OperationContext, item: OpenItem): Promise<Repair
   const struck: FactRef[] = [];
   for (const fact of group.facts) {
     for (const key of ['compiled_truth', 'timeline'] as const) {
-      let hit = false;
-      const next = strikeFenceRow(sections[key] ?? snapshot.page[key] ?? '', fact.row_num!, row => row.claim === fact.fact && row.visibility === from ? (hit = true, { ...row, visibility: to }) : row);
-      if (next === null || !hit) continue;
+      const next = setFactRowVisibility(sections[key] ?? snapshot.page[key] ?? '', fact.row_num!, row => row.visibility === from ? to : null, { slug: group.slug, fact });
+      if (next === null) continue;
       sections[key] = next;
       struck.push(fact);
       break;

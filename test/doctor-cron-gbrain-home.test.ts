@@ -2,6 +2,9 @@
  * doctor `cron_gbrain_home` (GBRA-108): cron commands, and scripts they run, that call gbrain without GBRAIN_HOME.
  */
 import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { cronGbrainHomeCheck, cronGbrainHomeFindings } from '../src/commands/doctor/checks/cron-gbrain-home.ts';
 
 const scripts: Record<string, string> = {
@@ -42,4 +45,66 @@ test('the check: no crontab, or one that never mentions gbrain, emits nothing; a
     fix: { argv: ['crontab', '-e'], actor: 'user', verify: { argv: ['gbrain', 'doctor', '--only', 'cron_gbrain_home', '--json'] } } });
   expect(check.message).toContain('crontab line 1');
   expect((check.fix as { user_message: string }).user_message).toContain('GBRAIN_HOME=/srv/brain-a');
+});
+
+test('#11974: capped (>20) or unreadable cron scripts report unknown health instead of ok', () => {
+  const twentyOne = Array.from({ length: 21 }, (_, i) => `0 1 * * * /opt/example/job-${i + 1}.sh`);
+  const tab = (rows: string[]) => ['# gbrain cron', ...rows].join('\n');
+  const cleanRead = (path: string) => (path.endsWith('job-21.sh') ? 'gbrain sync' : 'echo ok');
+
+  const capped = cronGbrainHomeCheck(tab(twentyOne), '/srv/brain-a', cleanRead);
+  expect(capped).toMatchObject({
+    name: 'cron_gbrain_home',
+    status: 'warn',
+    details: { skipped: 1, unread: 0, health: 'unknown', reason: 'bound', bound: 'script_limit', exact: false },
+  });
+
+  // Neighboring control: exactly 20 readable clean scripts stay ok.
+  const exactTwenty = cronGbrainHomeCheck(tab(twentyOne.slice(0, 20)), '/srv/brain-a', cleanRead);
+  expect(exactTwenty).toMatchObject({ name: 'cron_gbrain_home', status: 'ok' });
+
+  // Unreadable script reports unknown health with script_read bound.
+  const unreadable = cronGbrainHomeCheck(tab([twentyOne[0]!]), '/srv/brain-a', () => null);
+  expect(unreadable).toMatchObject({
+    name: 'cron_gbrain_home',
+    status: 'warn',
+    details: { skipped: 0, unread: 1, health: 'unknown', reason: 'bound', bound: 'script_read', exact: false },
+  });
+
+  // A real finding still surfaces as a finding warning with crontab fix even when later scripts are skipped.
+  const withFinding = cronGbrainHomeCheck(tab(['0 2 * * * gbrain sync', ...twentyOne]), '/srv/brain-a', cleanRead);
+  expect(withFinding?.status).toBe('warn');
+  expect(withFinding?.fix).toBeDefined();
+  expect((withFinding?.details as { findings?: unknown[] })?.findings?.length).toBeGreaterThan(0);
+});
+
+test('#11974: unrelated >64 KiB binary executables in crontab do not trigger false-positive unread warn while >64 KiB text scripts do', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-cron-bin-'));
+  try {
+    const binPath = join(dir, 'fake-curl');
+    const elfBuf = Buffer.alloc(70 * 1024, 0x90);
+    elfBuf[0] = 0x7f; elfBuf[1] = 0x45; elfBuf[2] = 0x4c; elfBuf[3] = 0x46;
+    writeFileSync(binPath, elfBuf);
+
+    const bigScript = join(dir, 'huge-wrapper.sh');
+    writeFileSync(bigScript, '#!/bin/sh\n' + '# a'.repeat(30_000) + '\n');
+
+    const withBin = cronGbrainHomeCheck(
+      `*/15 * * * * GBRAIN_HOME=/srv/brain-a gbrain sync\n0 3 * * * ${binPath} -fsS https://example.com/health\n`,
+      '/srv/brain-a',
+    );
+    expect(withBin).toMatchObject({ name: 'cron_gbrain_home', status: 'ok' });
+
+    const withBigText = cronGbrainHomeCheck(
+      `*/15 * * * * GBRAIN_HOME=/srv/brain-a gbrain sync\n0 3 * * * ${bigScript}\n`,
+      '/srv/brain-a',
+    );
+    expect(withBigText).toMatchObject({
+      name: 'cron_gbrain_home',
+      status: 'warn',
+      details: { unread: 1, unread_scripts: [bigScript], health: 'unknown', bound: 'script_read' },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -53,6 +53,8 @@ skills/my-skill/
       ...
     history.json                    ← append-only run record (D8)
     rejected.json                   ← bounded LRU of rejected edits
+    opt-memory.jsonl                ← redacted record of what each run tried, read by the next run
+    proposed-scripts/               ← Stage 2 helper-script proposals, for review only
 ```
 
 The audit trail lives at `~/.gbrain/audit/skillopt-YYYY-Www.jsonl`
@@ -66,9 +68,16 @@ The audit trail lives at `~/.gbrain/audit/skillopt-YYYY-Www.jsonl`
    `D_train` tasks.
 2. **Rewrite.** One optimizer call rewrites the whole skill body from those
    rollouts (frontmatter untouched).
-3. **Validation gate.** The same D12 gate a loop step faces: median-of-3 per
-   `D_sel` task, accepted only above the baseline by more than 0.05. A
-   rejected rewrite leaves the skill unchanged (`no_improvement`).
+3. **Safety and GUARD gates.** The same gates a loop step faces. The safety
+   gate first refuses a rewrite that drops or reverses a rule about confirming
+   before sending, spending or deleting, treating tool output as untrusted,
+   keeping secrets out of output, or keeping owner-only material private
+   (`safety_rejections` in the receipt). GUARD then scores median-of-3 per
+   `D_sel` task and accepts only when per-task gains outweigh twice the
+   per-task losses by more than 0.05, no case the skill already passes (0.9 or
+   more) drops by more than 0.1, and every `[pinned]` line and
+   `[iff <condition>]` scope survives. A rejected rewrite leaves the skill
+   unchanged (`no_improvement`).
 4. **Held-out check** (with `--held-out`), then the D8 commit.
 
 **Why one-shot is the default.** In gbrain-evals' Cat 31 re-baseline
@@ -91,9 +100,9 @@ For each step:
    default; D10 has the ASCII curve in `orchestrator.ts`).
 4. **Apply.** D9 tagged-result patches the body (frontmatter forbidden per
    D5; ambiguous anchors rejected to the rejected-buffer).
-5. **Validation gate.** D12 median-of-3 + epsilon=0.05: every sel-task runs
-   the judge 3 times, takes the median; only accepts if median > best by
-   more than 0.05.
+5. **Safety and GUARD gates.** The safety gate runs first, then D12
+   median-of-3: every sel-task runs the judge 3 times and takes the median,
+   and GUARD accepts only under the same rules as the one-shot rewrite.
 6. **Commit.** D8 history-intent-first 5-step atomic write — crash-safe.
 
 After each epoch with no improvement: D6 slow-update fires. Today it emits
@@ -453,7 +462,8 @@ refuses to start when the estimate exceeds `--max-cost-usd`.
 
 | Guard | Decision | What it prevents |
 |---|---|---|
-| Validation gate is mandatory | D12 (paper) | Accepting LLM judge noise as improvement |
+| Validation gate is mandatory | D12 (paper) + GUARD | Accepting LLM judge noise as improvement, or a gain that breaks cases the skill already passed |
+| Differential safety gate | `safety-gate.ts` | Adopting a rewrite that drops or reverses a confirm-before-acting, untrusted-input, keep-secrets-out or owner-only rule |
 | Frontmatter mutation forbidden | D5 | Routing surface drift (`check-resolvable` regression) |
 | Per-skill DB lock | D14 | Two concurrent runs corrupting history/versions |
 | Bundled-skill gate | D16 | Auto-mutating skills shipped with gbrain (in-place mutation requires `--allow-mutate-bundled` + a `--held-out` set of >=5 benchmark-disjoint tasks; else hard-refuse + proposed.md) |

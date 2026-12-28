@@ -7,7 +7,7 @@
  */
 
 import { describe, test, expect, spyOn } from 'bun:test';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { KNOWN_CONFIG_KEYS, KNOWN_CONFIG_KEY_PREFIXES, isConfigTruthy } from '../src/core/config.ts';
@@ -527,5 +527,100 @@ describe('#6231 facts.page_write_notability_filter', () => {
     expect(exit).not.toBe(0);
     expect(errs).toContain('facts.page_write_notability_filter must be one of all, high-only, medium-and-up');
     expect(setCalls).toEqual([]);
+  });
+});
+
+describe('GST-4915 default-on config validation, unset warnings, and legacy brain_first.policy_line unset', () => {
+  async function runCapture(args: string[], opts: { unsetCount?: number } = {}) {
+    const setCalls: Array<[string, string]> = [];
+    const unsetCalls: string[] = [];
+    const engine = {
+      getConfig: async () => null,
+      setConfig: async (key: string, v: string) => { setCalls.push([key, v]); },
+      unsetConfig: async (key: string) => { unsetCalls.push(key); return opts.unsetCount ?? 1; },
+      executeRaw: async () => [],
+    } as unknown as BrainEngine;
+    const logs: string[] = [];
+    const errs: string[] = [];
+    let exit: number | null = null;
+    const logSpy = spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
+    const errSpy = spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
+    const outSpy = spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderrSpy = spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => { errs.push(String(chunk)); return true; }) as never);
+    const exitSpy = spyOn(process, 'exit').mockImplementation(((code?: number) => { exit = code ?? 0; throw new Error(`EXIT:${code}`); }) as never);
+    try { await runConfig(engine, args); }
+    catch (e) { if (!(e as Error).message.startsWith('EXIT:')) throw e; }
+    finally { logSpy.mockRestore(); errSpy.mockRestore(); outSpy.mockRestore(); stderrSpy.mockRestore(); exitSpy.mockRestore(); }
+    return { setCalls, unsetCalls, logs: logs.join('\n'), errs: errs.join('\n'), exit: exit as number | null };
+  }
+
+  test('google_contacts.identity_links refuses typos and accepts on/off/true/false/1/0', async () => {
+    for (const bad of ['disabled', 'no', 'none', 'of']) {
+      const r = await runCapture(['set', 'google_contacts.identity_links', bad]);
+      expect(r.exit).toBe(1);
+      expect(r.errs).toContain('google_contacts.identity_links must be on or off');
+      expect(r.setCalls).toEqual([]);
+    }
+    const ok = await runCapture(['set', 'google_contacts.identity_links', 'off']);
+    expect(ok.exit).toBeNull();
+    expect(ok.setCalls).toEqual([['google_contacts.identity_links', 'off']]);
+  });
+
+  test('config unset warns that cycle.purge.mcp_request_log_retention_days and google_contacts.identity_links default to on', async () => {
+    const ret = await runCapture(['unset', 'cycle.purge.mcp_request_log_retention_days']);
+    expect(ret.exit).toBeNull();
+    expect(ret.logs).toContain('default, which is 90 days');
+    expect(ret.logs).toContain('gbrain config set cycle.purge.mcp_request_log_retention_days off');
+
+    const links = await runCapture(['unset', 'google_contacts.identity_links']);
+    expect(links.exit).toBeNull();
+    expect(links.logs).toContain('default, which is ON');
+    expect(links.logs).toContain('gbrain config set google_contacts.identity_links off');
+  });
+
+  test('config unset --pattern warns when unsetting default-on retention or contacts keys', async () => {
+    const engine = {
+      getConfig: async () => null,
+      listConfigKeys: async (prefix: string) => prefix === 'cycle.purge.'
+        ? ['cycle.purge.mcp_request_log_retention_days']
+        : ['google_contacts.identity_links'],
+      unsetConfig: async () => 1,
+      executeRaw: async () => [],
+    } as unknown as BrainEngine;
+    const capturePattern = async (prefix: string) => {
+      const logs: string[] = [];
+      const logSpy = spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
+      try { await runConfig(engine, ['unset', '--pattern', prefix]); } finally { logSpy.mockRestore(); }
+      return logs.join('\n');
+    };
+    const retOut = await capturePattern('cycle.purge.');
+    expect(retOut).toContain('default, which is 90 days');
+    const linksOut = await capturePattern('google_contacts.');
+    expect(linksOut).toContain('default, which is ON');
+  });
+
+  test('config unset brain_first.policy_line removes a legacy file-plane entry and tolerates primitive brain_first values', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-legacy-policy-line-'));
+    try {
+      mkdirSync(join(dir, '.gbrain'), { recursive: true });
+      const cfgPath = join(dir, '.gbrain', 'config.json');
+      writeFileSync(cfgPath, JSON.stringify({ engine: 'pglite', brain_first: { policy_line: 'on' } }));
+      await withEnv({ HOME: dir, GBRAIN_HOME: dir }, async () => {
+        const res = await runCapture(['unset', 'brain_first.policy_line'], { unsetCount: 0 });
+        expect(res.exit).toBeNull();
+        expect(res.logs).toContain('Unset brain_first.policy_line (file plane)');
+      });
+      const after = JSON.parse(readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
+      expect(after.brain_first).toBeUndefined();
+
+      writeFileSync(cfgPath, JSON.stringify({ engine: 'pglite', brain_first: 'legacy-primitive' }));
+      await withEnv({ HOME: dir, GBRAIN_HOME: dir }, async () => {
+        const res = await runCapture(['unset', 'brain_first.policy_line'], { unsetCount: 0 });
+        expect(res.exit).toBe(1);
+        expect(res.errs).toContain('Config key not found: brain_first.policy_line');
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

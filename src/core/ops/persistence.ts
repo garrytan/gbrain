@@ -2,10 +2,11 @@
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
 import { isValidSourceId } from '../source-id.ts';
-import { enforceBoundClientOpAllowList, enforceClientSlugFence, enforceSubagentSlugFence, normalizeSlugPrefix, parseSourceIdParam, readPolicyOpts, resolveRequestedScope } from './context.ts';
+import { enforceBoundClientOpAllowList, enforceClientSlugFence, enforceSubagentSlugFence, localFederatedScope, normalizeSlugPrefix, parseSourceIdParam, readPolicyOpts, resolveRequestedScope } from './context.ts';
 import { hasScope } from '../scope.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
+import { appliesRemoteReadPolicy, callerIsOwner } from '../search/private-visibility.ts';
 import { publicWriteReceipt, isWriteErrorCode } from '../persistence/types.ts';
 import type { Principal, WriteRequest } from '../persistence/model.ts';
 import type { LocalGrant } from '../persistence/identity.ts';
@@ -50,14 +51,17 @@ function intersectPrefixes(a: string[] | undefined, b: string[] | null | undefin
 
 /** Receipt permissions are current capabilities, independent of the original write snapshot. */
 async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation, lock = false): Promise<ReceiptAccess> {
+  if (ctx.remote === false && appliesRemoteReadPolicy(ctx.remote) && !callerIsOwner()) throw denied();
   enforceBoundClientOpAllowList(ctx.auth, { name: operation, scope: 'write', mutating: operation === 'cancel_write_request' });
   if (ctx.auth?.scopes && !hasScope(ctx.auth.scopes, 'write')) throw denied();
   const { requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
   const principal = await requestPrincipalForContext(ctx);
+  const localScope = ctx.remote === false && appliesRemoteReadPolicy(ctx.remote) ? localFederatedScope(ctx) : undefined;
   const access: ReceiptAccess = { principal,
     operations: ctx.auth?.allowedOperations ?? undefined,
     slugPrefixes: ctx.auth?.boundSlugPrefixes?.map(normalizeSlugPrefix),
     sourceIds: ctx.auth?.sourceId ? [ctx.auth.sourceId]
+      : localScope ? (localScope.sourceIds ?? (localScope.sourceId ? [localScope.sourceId] : undefined))
       : ctx.remote !== false && ctx.sourceId ? [ctx.sourceId] : undefined,
   };
   const suffix = lock ? ' FOR SHARE' : '';
@@ -99,7 +103,7 @@ async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation,
  * writer registration owns (local writers stay isolated from each other). Every other caller is unchanged.
  */
 async function hostOperatorReceipt(ctx: OperationContext, access: ReceiptAccess, requestId: string): Promise<WriteRequest | null> {
-  if (ctx.remote !== false || ctx.auth || ctx.viaSubagent === true || access.principal.kind !== 'local_cli') return null;
+  if (appliesRemoteReadPolicy(ctx.remote) || ctx.auth || ctx.viaSubagent === true || access.principal.kind !== 'local_cli') return null;
   const { currentVerifiedLocalWriter } = await import('../persistence/identity.ts');
   if (currentVerifiedLocalWriter()?.remote) return null;
   const rows = await ctx.engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id=$1::uuid LIMIT 2', [requestId]);
@@ -138,7 +142,7 @@ async function quotedOutcome(outcome: Record<string, unknown>, slug: string): Pr
   return { ...outcome, ...fenced(outcome, ['bullet']), ...(entry ? { entry: { ...entry, ...fenced(entry, ['summary', 'detail']) } } : {}), quoted: 'transcript' };
 }
 
-async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: WriteHealthFacts): Promise<Record<string, unknown>> {
+async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: WriteHealthFacts, opts?: { includeDanglingLinks?: boolean }): Promise<Record<string, unknown>> {
   const { receiptFor } = await import('../persistence/journal.ts');
   const { gitReceiptState, publicEffectsForRequest } = await import('../persistence/effect-journal.ts');
   const { receiptDeliveredHint } = await import('../persistence/connector-errors.ts');
@@ -147,9 +151,11 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
   const intent = row.intent as Pick<import('../persistence/sync-prepare.ts').SyncIntent, 'processingOptions' | 'syncOptions' | 'repoPath'> | null;
   const checkpoint = row.error_code === CHECKPOINT_VALIDATION_TIMEOUT ? await checkpointTimeoutHint(ctx.engine, { requestId: row.request_id, sourceId: row.source_id,
     processingOptions: intent?.processingOptions, syncOptions: intent?.syncOptions, repoPath: intent?.repoPath }) : null;
+  const remoteRead = appliesRemoteReadPolicy(ctx.remote);
   // #5929: a trusted local reader learns when the owner that ran the attempt is on another build.
-  const mismatch = ctx.remote === false ? (await import('../persistence/publication-failure.ts')).ownerBuildMismatch(row.error_detail, (await import('../../version.ts')).VERSION) : null;
-  const withdrawn = (await import('../facts/withdrawal.ts')).withdrawnFromDetail(row.error_detail);
+  const mismatch = !remoteRead ? (await import('../persistence/publication-failure.ts')).ownerBuildMismatch(row.error_detail, (await import('../../version.ts')).VERSION) : null;
+  // Only a trusted local reader sees a stored withdrawal's detail; a remote reader gets the receipt without it.
+  const withdrawn = !remoteRead ? (await import('../facts/withdrawal.ts')).withdrawnFromDetail(row.error_detail) : undefined;
   const diagnostic = isWriteErrorCode(row.error_code) ? writeFailureDiagnostic(row.error_code, row.error_message) : null;
   // #6650: the classification the receipt's own columns support, with the structured next step (verify is read-only).
   const terminal = isTerminalOrRecovering(row) ? (await import('../persistence/terminal-classify.ts')).classifyTerminal({ request_id: row.request_id, source_id: row.source_id,
@@ -158,7 +164,7 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
     intent_kind: typeof row.intent?.kind === 'string' ? row.intent.kind : null, build: (row as { admitter_version?: string | null }).admitter_version ?? null,
     schema_behind: await (await import('../persistence/schema-admission.ts')).readSchemaBehind(ctx.engine) }) : null;
   const { cliRenderContext, renderAction } = await import('../agent-output.ts');
-  const render = ctx.remote === false ? cliRenderContext() : { transport: 'stdio' as const, isCallable: () => false, preapproved: () => false };
+  const render = !remoteRead ? cliRenderContext() : { transport: 'stdio' as const, isCallable: () => false, preapproved: () => false };
   const { liveSearchable } = await import('../persistence/searchable.ts');
   const stored = publicWriteReceipt(receiptFor(row, facts));
   // #9227: a classic write's `git_state: queued` is what its publication stored; the Git effect row says where Git is now.
@@ -167,19 +173,31 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
   // GBRA-217: a reason whose Git effect was superseded is reported as not committed.
   const settled = await (await import('../persistence/change-reason.ts')).settledReasonRecorded(ctx.engine, row);
   if (settled) ctx.emitNotice?.(settled.notice);
+  const danglingLinks = opts?.includeDanglingLinks === true && row.state === 'committed'
+    ? await (await import('../persistence/page-advisories.ts')).danglingLinksForCommittedWrite(ctx, row)
+    : undefined;
   const outcome = settled ? { ...receipt.outcome, reason_recorded: settled.recorded } : receipt.outcome;
+  const rawIntent = row.intent as { preconditions?: { expected_revision?: unknown }; expected_revision?: unknown } | null;
+  const expectedRev = typeof rawIntent?.preconditions?.expected_revision === 'string' ? rawIntent.preconditions.expected_revision
+    : typeof rawIntent?.expected_revision === 'string' ? rawIntent.expected_revision : null;
+  const revisionHint = (row.state === 'failed' || row.state === 'conflict') && (row.error_code === 'revision_conflict' || row.error_code === 'revision_changed') && row.slug && expectedRev
+    ? await (await import('./put-page-revision-source.ts')).findMatchingRevisionSource(ctx, row.source_id, row.slug, expectedRev)
+    : null;
+  const revisionFix = revisionHint ? { ...renderAction(revisionHint.fix, render), ...(revisionHint.fix.mcp ? { mcp: revisionHint.fix.mcp } : {}) } : null;
   return {
     ...receipt,
-    ...(ctx.remote !== false && outcome ? { outcome: await quotedOutcome(outcome, String(row.slug ?? '')) } : settled ? { outcome } : {}),
+    ...(remoteRead && outcome ? { outcome: await quotedOutcome(outcome, String(row.slug ?? '')) } : settled ? { outcome } : {}),
+    ...(danglingLinks ? { dangling_links: danglingLinks } : {}),
     operation: row.operation, source_id: row.source_id, slug: row.slug,
     ...await liveSearchable(ctx, { request_id: row.request_id, state: row.state, source_id: row.source_id, slug: row.slug, searchable: row.outcome?.searchable }),
     ...(mismatch ? { owner_build: mismatch } : {}),
     // #7112: the owner-side detail (an owner exception's class, errno, frame, redacted database error text and statement) for a trusted local reader only.
-    ...(ctx.remote === false && row.error_detail ? { error_detail: row.error_detail } : {}),
+    ...(!remoteRead && row.error_detail ? { error_detail: row.error_detail } : {}),
     ...(diagnostic ? { write_error: row.error_code, write_error_message: diagnostic.message, write_error_reason: diagnostic.reason, suggestion: diagnostic.suggestion } : {}),
     ...(terminal ? { diagnosis: { category: terminal.category, public_category: terminal.public_category, code: terminal.code, class: terminal.class, safe_actions: terminal.safe_actions, needs_human: terminal.needs_human,
       ...(terminal.human_reason ? { human_reason: terminal.human_reason } : {}), escalate: terminal.escalate, historical: terminal.historical,
-      fix: renderAction(terminal.action, render) } } : {}),
+      fix: revisionFix ?? renderAction(terminal.action, render) } } : {}),
+    ...(revisionHint ? { suggestion: revisionHint.suggestion, fix: revisionHint.fix } : {}),
     ...(withdrawn ? { withdrawn } : {}),
     ...(checkpoint ? { detail: checkpoint.detail, suggestion: checkpoint.suggestion, docs: checkpoint.docs } : {}),
     effects: (await publicEffectsForRequest(ctx.engine, row.id)).map(effect => {
@@ -248,7 +266,25 @@ export const persistenceOperations: Operation[] = [
         row = await hostOperatorReceipt(ctx, access, id);
         if (!row) throw missing(callerSource(ctx));
       }
-      const receipt = { ...await publicReceipt(ctx, row, (await writeHealthFacts(ctx.engine, [row])).get(row.id)), ...await approvedProposal(ctx, principal, row) };
+      let receipt: Record<string, unknown> = { ...await publicReceipt(ctx, row, (await writeHealthFacts(ctx.engine, [row])).get(row.id), { includeDanglingLinks: true }), ...await approvedProposal(ctx, principal, row) };
+      if (!appliesRemoteReadPolicy(ctx.remote) && row.state === 'committed' && (row.operation === 'forget' || row.operation === 'forget_fact')) {
+        const affected = (row.outcome as { _affected_withdrawal?: { subject?: string; visibility?: string; pages?: string[]; pages_truncated?: boolean } } | null)?._affected_withdrawal;
+        if (affected?.visibility === 'world') {
+          try {
+            const { findStaleCompiledViewsForWithdrawal } = await import('../context/compiled-core.ts');
+            const storedPages = Array.isArray(affected.pages) ? affected.pages : [];
+            const mergedPages = [...new Set([...storedPages, ...(row.slug ? [row.slug] : [])])];
+            const stale = await findStaleCompiledViewsForWithdrawal(ctx.engine, {
+              sourceId: row.source_id,
+              subject: affected.pages_truncated ? '*' : (affected.subject ?? '*'),
+              visibility: 'world',
+              pages: mergedPages,
+            });
+            if (stale.length > 0) receipt = { ...receipt, stale_compiled_views: stale };
+          } catch { // silent-read-ok: best-effort local compiled-view warning on receipt read must never fail get_write_request
+          }
+        }
+      }
       if (params.applied !== true) return receipt;
       const applied = await (await import('../persistence/write-applied.ts')).readWriteApplied(ctx.engine, row).catch(() => null);
       return applied ? { ...receipt, applied } : receipt;
@@ -309,7 +345,7 @@ export const persistenceOperations: Operation[] = [
       if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) throw invalidParam(ctx, 'list_write_conflicts', 'limit', 'limit must be an integer from 1 to 100.', { example: 25 });
       if (params.cursor !== undefined && typeof params.cursor !== 'string') throw opError('invalid_params', 'Invalid conflict cursor.', "Pass `cursor` exactly as the previous response's `next` value.");
       const policy = await readPolicyOpts(ctx);
-      const trusted = ctx.remote === false;
+      const trusted = !appliesRemoteReadPolicy(ctx.remote);
       const sourceIds = policy.sourceIds ?? (!trusted && policy.sourceId ? [policy.sourceId] : undefined);
       const subagent = ctx.viaSubagent !== true ? undefined : ctx.allowedSlugPrefixes?.length ? ctx.allowedSlugPrefixes
         : typeof ctx.subagentId === 'number' ? [`wiki/agents/${ctx.subagentId}/`] : [];
@@ -326,7 +362,7 @@ export const persistenceOperations: Operation[] = [
     idempotent: true,
     outputRedaction: 'no_stored_text',
     description: 'Cancel your accepted write before it publishes; returns the receipt.',
-    params: { request_id: requestParam },
+    params: { request_id: { ...requestParam, description: 'Sent or receipt id.' } },
     scope: 'write', mutating: true, area: 'pages',
     cliHints: { name: 'cancel-write-request', positional: ['request_id'] },
     handler: async (ctx, params) => {

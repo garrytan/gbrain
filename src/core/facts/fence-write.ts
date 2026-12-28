@@ -48,13 +48,17 @@ import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesy
 import { gbrainPath } from '../config.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { isDurabilityHardened, commitWriteThroughFile } from '../brain-repo-durability.ts';
-import { upsertFactRow, parseFactsFence, formatFenceDate } from '../facts-fence.ts';
+import { upsertFactRow, parseAllFactsFencesFor, formatFenceDate, hasRepeatedSectionFactsFence } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
+import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
+import { addFactRow, factsTableHoldsText } from './fence-in-place.ts';
 import { withHeldFactsFence } from './unfenced-facts.ts';
 import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
-import { extractFactsFromFenceText } from './extract-from-fence.ts';
+import { extractFactsFromFenceText, pageFactDate } from './extract-from-fence.ts';
 import { logStubGuardEvent } from './stub-guard-audit.ts';
-import { isFactWithdrawn } from './withdrawal.ts';
+import { assertFactNotPurged, isBoundFactWithdrawn } from './withdrawal.ts';
+import { findUnrestrictedOriginalDuplicate } from './visibility.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { withPageTierKept } from '../trust/fence-append.ts';
@@ -63,8 +67,10 @@ import { recordFlaggedRow, type GatedRowDecision } from '../write-gate-store.ts'
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
+import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
+import { isConnectorPage } from './connector-pages.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 
 /** Resolved source binding for the entity page. */
@@ -86,11 +92,17 @@ export interface FenceTarget {
   resolutionSource: ResolutionSource | null;
   /** Automatic extraction (the facts backstop): a claim withdrawn at any visibility is skipped, not only at the fact's own. */
   automatic?: boolean;
+  /** Another automatic writer: like `automatic`, it adds its row beside a person's own text in the table; an explicit write refuses there. */
+  besideText?: boolean;
+  /** Caller trust posture for original-subject read-only dedup inside the locked fence transaction. */
+  remote?: boolean;
+  excludePrivate?: boolean;
 }
 
 /** Input fact prepared by runPipelineWithBody (post-dedup). */
 export interface FenceInputFact {
   embedding_model?: string | null;
+  originalSubject?: string | null;
   fact: string;
   kind: NewFact['kind'];
   notability: NewFact['notability'];
@@ -99,7 +111,8 @@ export interface FenceInputFact {
   visibility: FactVisibility;
   /** Defaults to 1.0 when undefined (matches engine.insertFact behavior). */
   confidence?: number;
-  validFrom?: Date;
+  /** The event date; null or omitted: unknown, an empty fence cell (#10288). */
+  validFrom?: Date | null;
   /**
    * MEMORY_VERBS v1 (c5): remember's ttl → valid_until. Written to the
    * fence cell losslessly (formatFenceDate); the DB column derives from it on
@@ -122,8 +135,8 @@ export interface FenceWriteResult {
   ids: number[];
   /** True when the path fell through to DB-only: local_path unset, `sync.write_through` off, or a read-only checkout (`databaseOnlyReason`). */
   legacyFallback?: true;
-  /** Why a `legacyFallback` is expected: `mirror_read_only` (#7098) or `url_clone` (#6946, a clone gbrain owns and pulls), so the checkout is never written. */
-  databaseOnlyReason?: 'mirror_read_only' | 'url_clone' | 'file_database_drift';
+  /** Why a `legacyFallback` is expected: `mirror_read_only` (#7098) or `url_clone` (#6946, a clone gbrain owns and pulls), so the checkout is never written; `connector_page` for a page a connector writes. */
+  databaseOnlyReason?: 'mirror_read_only' | 'url_clone' | 'file_database_drift' | 'connector_page';
   /** A held file mirror's typed diagnostic and repair instructions; facts take the DB-only fallback. */
   warning?: string;
   /** True when fence parse-validate failed; rows were NOT inserted, .tmp quarantined. */
@@ -154,6 +167,8 @@ export interface FenceWriteResult {
    * the Markdown fence as an active row.
    */
   withdrawnSkipped?: number;
+  /** Existing live fact IDs matched by read-only drop-only dedup on an unrestricted original subject. */
+  duplicateIds?: number[];
   /**
    * True when the shared page-target resolver could not produce a usable
    * fence file path (source tree missing / not a directory, or a hostile
@@ -189,6 +204,19 @@ function recordWriteFailure(slug: string, sourceId: string, warnings: string[], 
   }
 }
 
+const addsBesideText = (target: Pick<FenceTarget, 'automatic' | 'besideText'>): boolean => target.automatic === true || target.besideText === true;
+
+function fenceUnparsed(body: string, target: Pick<FenceTarget, 'slug' | 'automatic' | 'besideText'>): boolean {
+  if (addsBesideText(target) && factsTableHoldsText(body, { slug: target.slug })) return false;
+  return hasRepeatedSectionFactsFence(body) || fenceRewriteWarnings(parseAllFactsFencesFor(body, { slug: target.slug })).length > 0;
+}
+
+/** Whether the page's file, on an unmanaged brain, holds a facts table an automatic write refuses. */
+export async function factsFileUnparsed(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  const resolved = await resolvePageWriteTarget(engine, slug, sourceId);
+  return resolved.ok && existsSync(resolved.filePath) && fenceUnparsed(readFileSync(resolved.filePath, 'utf-8'), { slug, automatic: true });
+}
+
 /**
  * #6385 R12: rows are appended by re-rendering the fence, which would drop
  * every row the parser skipped, so a fence that parses with warnings is
@@ -196,8 +224,8 @@ function recordWriteFailure(slug: string, sourceId: string, warnings: string[], 
  * Returns the typed refusal (recorded to the failure log), or null.
  */
 function refuseUnparsedFence(body: string, target: FenceTarget, filePath: string): OperationError | null {
-  if (parseFactsFence(body).warnings.length === 0) return null;
-  const refusal = unparsedFenceRefusal(parseMarkdown(body, `${target.slug}.md`), 'facts', target.slug, target.sourceId);
+  if (!fenceUnparsed(body, target)) return null;
+  const refusal = unparsedFenceRefusal({ ...parseMarkdown(body, `${target.slug}.md`), slug: target.slug }, 'facts', target.slug, target.sourceId);
   recordWriteFailure(target.slug, target.sourceId, [`fence_input_unparsed: ${refusal.message}`], filePath);
   return refusal;
 }
@@ -270,6 +298,11 @@ export async function commitFactFenceFile(
   recordWriteFailure(slug, sourceId, ['git_durability_commit_failed'], filePath);
 }
 
+/** #10288: the date an empty fence cell on this page projects to (the page's fact date), as sync reads it. */
+async function bodyFactDate(engine: BrainEngine, slug: string, body: string): Promise<Date | undefined> {
+  return pageFactDate({ slug, frontmatter: parseMarkdown(body, `${slug}.md`).frontmatter, timeZone: await engine.getConfig('brain.timezone') }) ?? undefined;
+}
+
 /**
  * Stub-create body for a new entity page. Minimum frontmatter so the
  * page validates as gbrain-canonical markdown and survives an
@@ -302,6 +335,48 @@ export function stubEntityPage(
   return `---\ntype: ${yamlScalar(type)}\ntitle: ${yamlScalar(title)}\nslug: ${yamlScalar(slug)}\n---\n\n# ${title}\n`;
 }
 
+async function partitionFenceFacts(
+  engine: BrainEngine,
+  target: FenceTarget,
+  facts: FenceInputFact[],
+  managed = false,
+): Promise<{ kept: FenceInputFact[]; withdrawnSkipped: number; duplicateIds: number[] }> {
+  const kept: FenceInputFact[] = [];
+  let withdrawnSkipped = 0;
+  const duplicateIds: number[] = [];
+  for (const f of facts) {
+    if (managed) {
+      await assertFactNotPurged(engine, target.sourceId, { ...f, entity_slug: target.slug });
+      if (f.originalSubject && f.originalSubject !== target.slug) await assertFactNotPurged(engine, target.sourceId, { ...f, entity_slug: f.originalSubject });
+    }
+    if (await isBoundFactWithdrawn(engine, target.sourceId, target.automatic ? null : f.visibility, f.fact, target.slug, f.originalSubject)) {
+      withdrawnSkipped++;
+      continue;
+    }
+    if (!managed && f.originalSubject && f.originalSubject !== target.slug) {
+      const dupId = await findUnrestrictedOriginalDuplicate(
+        engine,
+        target.sourceId,
+        { entity_slug: target.slug, fact: f.fact, kind: (f.kind ?? 'fact') as FactKind, visibility: f.visibility, attributed_to: f.attributedTo ?? null },
+        f.originalSubject,
+        {
+          embedding: f.embedding,
+          embeddingModel: f.embedding_model ?? null,
+          lane: f.source,
+          remote: target.remote === true,
+          excludePrivate: target.excludePrivate,
+        },
+      );
+      if (dupId !== null) {
+        duplicateIds.push(dupId);
+        continue;
+      }
+    }
+    kept.push(f);
+  }
+  return { kept, withdrawnSkipped, duplicateIds };
+}
+
 /**
  * Run a markdown-first fence write for one entity. Acquires the page
  * lock, reads or stub-creates the file, appends each input fact to
@@ -332,22 +407,18 @@ export async function writeFactsToFence(
   /** #5575 I2: a deriver's taint; the new rows get its tier and input edges. Unmanaged path only. */
   derivation?: { trust: WriteTrust; inputs: readonly TaintInput[] },
 ): Promise<FenceWriteResult> {
+  refuseRuleFactTarget(target.slug);
   if (await managedPersistenceEnabled(engine)) {
     // The coordinator owns the canonical file on a managed brain: publish the
     // fence rows through its fact intent instead of editing the file here.
-    const kept: FenceInputFact[] = [];
-    for (const f of facts) {
-      if (!await isFactWithdrawn(engine, target.sourceId, target.automatic ? null : f.visibility, f.fact, target.slug)) kept.push(f);
-    }
-    const withdrawnSkipped = facts.length - kept.length ? { withdrawnSkipped: facts.length - kept.length } : {};
+    const { kept, withdrawnSkipped: withdrawnCount } = await partitionFenceFacts(engine, target, facts, true);
+    const withdrawnSkipped = withdrawnCount ? { withdrawnSkipped: withdrawnCount } : {};
     if (!kept.length) return { inserted: 0, ids: [], ...withdrawnSkipped };
     const { publishManagedEntityFacts } = await import('./managed-fact-write.ts');
     const { inserted, ids } = await publishManagedEntityFacts(engine, target.sourceId, target.slug, kept);
     return { inserted, ids, ...withdrawnSkipped };
   }
-  if (target.localPath === null) {
-    return { inserted: 0, ids: [], legacyFallback: true };
-  }
+  if (target.localPath === null) return { inserted: 0, ids: [], legacyFallback: true };
   if (facts.length === 0) {
     return { inserted: 0, ids: [] };
   }
@@ -357,6 +428,7 @@ export async function writeFactsToFence(
   // path still records the facts.
   if (await isWriteThroughDisabled(engine)) return { inserted: 0, ids: [], legacyFallback: true };
   const readOnly = await readOnlyCheckout(engine, target.sourceId); if (readOnly) return { inserted: 0, ids: [], legacyFallback: true, databaseOnlyReason: readOnly };
+  if (await isConnectorPage(engine, target.sourceId, target.slug)) return { inserted: 0, ids: [], legacyFallback: true, databaseOnlyReason: 'connector_page' };
 
   // #4204: compute the SAME path writePageThrough computes for this
   // (source, slug) — the fence appends to the page's file, so the two writers
@@ -383,16 +455,21 @@ export async function writeFactsToFence(
   }
   const tmpPath = `${filePath}.tmp`;
   const durabilityEnabled = isDurabilityHardened(writeRoot);
+  let totalWithdrawn = 0;
+  const totalDuplicateIds: number[] = [];
 
   return withPageLock(
     target.slug,
-    async () => {
-      const kept: FenceInputFact[] = [];
-      for (const f of facts) {
-        if (!await isFactWithdrawn(engine, target.sourceId, target.automatic ? null : f.visibility, f.fact, target.slug)) kept.push(f);
-      }
-      const withdrawnSkipped = facts.length - kept.length ? { withdrawnSkipped: facts.length - kept.length } : {};
-      facts = kept;
+    async (): Promise<FenceWriteResult> => {
+      for (;;) {
+      const pre = await partitionFenceFacts(engine, target, facts);
+      facts = pre.kept;
+      totalWithdrawn += pre.withdrawnSkipped;
+      totalDuplicateIds.push(...pre.duplicateIds);
+      const withdrawnSkipped = {
+        ...(totalWithdrawn > 0 ? { withdrawnSkipped: totalWithdrawn } : {}),
+        ...(totalDuplicateIds.length > 0 ? { duplicateIds: [...totalDuplicateIds] } : {}),
+      };
       if (!facts.length) return { inserted: 0, ids: [], ...withdrawnSkipped };
 
       // 1. Read existing body or stub-create.
@@ -517,7 +594,7 @@ export async function writeFactsToFence(
       body = (await withHeldFactsFence(engine, target.sourceId, target.slug, { compiled_truth: body })).compiled_truth;
       const fenceRefusal = refuseUnparsedFence(body, target, filePath);
       if (fenceRefusal) return { inserted: 0, ids: [], fenceWriteFailed: true, fenceRefusal, ...withdrawnSkipped };
-      const { facts: existingFenceFacts } = parseFactsFence(body);
+      const { facts: existingFenceFacts } = parseAllFactsFencesFor(body, { slug: target.slug });
       const fileMaxRowNum = existingFenceFacts.length > 0
         ? Math.max(...existingFenceFacts.map(f => f.rowNum))
         : 0;
@@ -525,14 +602,14 @@ export async function writeFactsToFence(
 
       const assignedRowNums: number[] = [];
       for (const f of facts) {
-        const { body: updated, rowNum } = upsertFactRow(body, {
+        const row = {
           rowNum:      nextRowNum++,
           claim:       f.fact,
           kind:        (f.kind ?? 'fact') as FactKind,
           confidence:  f.confidence ?? 1.0,
           visibility:  f.visibility,
           notability:  f.notability ?? 'medium',
-          validFrom:   formatFenceDate(f.validFrom ?? new Date()),
+          validFrom:   f.validFrom ? formatFenceDate(f.validFrom) : undefined,
           // MEMORY_VERBS v1 (c5): remember's ttl threads through to the fence
           // cell — was hard-coded undefined, which silently dropped expiry on
           // this path. extractFactsFromFenceText derives the DB column from it.
@@ -540,9 +617,9 @@ export async function writeFactsToFence(
           source:      f.source,
           context:     f.context ?? undefined,
           ...(f.attributedTo ? { attributedTo: f.attributedTo } : {}),
-        });
-        body = updated;
-        assignedRowNums.push(rowNum);
+        };
+        body = addsBesideText(target) ? addFactRow(body, row, { slug: target.slug }) : upsertFactRow(body, row, { slug: target.slug }).body;
+        assignedRowNums.push(row.rowNum);
       }
 
       // Snapshot the prewrite git state INSIDE the lock, immediately before
@@ -561,13 +638,13 @@ export async function writeFactsToFence(
       //    fence is well-formed. Anything malformed → leave .tmp in
       //    place as quarantine, write JSONL, do NOT insert to DB.
       const tmpBody = readFileSync(tmpPath, 'utf-8');
-      const parsed = parseFactsFence(tmpBody);
+      const parsed = parseAllFactsFencesFor(tmpBody, { slug: target.slug });
       if (parsed.warnings.length > 0) {
         recordWriteFailure(target.slug, target.sourceId, parsed.warnings, filePath);
         return { inserted: 0, ids: [], fenceWriteFailed: true };
       }
 
-      const allExtracted = extractFactsFromFenceText(parsed.facts, target.slug, target.sourceId);
+      const allExtracted = extractFactsFromFenceText(parsed.facts, target.slug, target.sourceId, { pageEffectiveDate: await bodyFactDate(engine, target.slug, tmpBody) });
       const newRowSet = new Set(assignedRowNums);
       const toInsert = allExtracted.filter(r => newRowSet.has(r.row_num));
 
@@ -583,26 +660,18 @@ export async function writeFactsToFence(
         source_session: facts[i].sessionId,
       }));
 
-      const result = await maintenanceTransaction(engine, async tx => {
-        if (fileBefore === null ? existsSync(filePath) : !existsSync(filePath) || readFileSync(filePath, 'utf-8') !== fileBefore) return null;
-        if (stored && !await bestEffortStoredBodyMirror(tx, target.sourceId, target.slug, stored,
-          savepoint => withPageTierKept(savepoint, target, () => mirrorFileBody(savepoint, target.sourceId, target.slug, tmpBody, stored)),
-          err => console.warn(`[facts.fence] FACTS_PAGE_MIRROR_FAILED: ${target.slug} (source ${target.sourceId}): ${err instanceof Error ? err.message : String(err)}; page cache stale until gbrain sync --source ${target.sourceId}`))) return null;
-        if (!stored && await readStoredBody(tx, target.sourceId, target.slug, true)) return null;
-        const inserted = await insertFenceRows(tx, target.sourceId, enriched, facts, derivation);
-        if (fileBefore === null ? existsSync(filePath) : !existsSync(filePath) || readFileSync(filePath, 'utf-8') !== fileBefore) {
-          throw new FenceFileChanged();
-        }
-        assertSourceFilesystemActive();
-        renameSync(tmpPath, filePath);
-        return inserted;
-      }).catch(err => {
-        if (err instanceof FenceFileChanged) return null;
-        throw err;
-      });
+      const clearHold = readFenceBlocks({ compiled_truth: tmpBody }, 'facts').state === 'parsed';
+      const result = await commitFenceWriteTransaction(engine, { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold });
       if (!result) {
         rmSync(tmpPath, { force: true });
         return drift('during');
+      }
+      if ('retry' in result) {
+        rmSync(tmpPath, { force: true });
+        facts = result.retry;
+        totalWithdrawn += result.withdrawnSkipped;
+        totalDuplicateIds.push(...result.duplicateIds);
+        continue;
       }
       // v0.46 (#3014) — an unresolvable `superseded by #N` reference (self
       // / dangling / struck target) leaves superseded_by NULL; log it rather
@@ -622,12 +691,59 @@ export async function writeFactsToFence(
         );
       }
       return { inserted: result.inserted, ids: result.ids, ...withdrawnSkipped };
+      }
     },
     { timeoutMs: 5_000 },
   );
 }
 
 class FenceFileChanged extends Error {}
+
+async function commitFenceWriteTransaction(
+  engine: BrainEngine,
+  ctx: {
+    target: FenceTarget;
+    filePath: string;
+    tmpPath: string;
+    tmpBody: string;
+    fileBefore: string | null;
+    stored: Awaited<ReturnType<typeof readStoredBody>>;
+    enriched: Parameters<BrainEngine['insertFacts']>[0];
+    facts: FenceInputFact[];
+    derivation?: { trust: WriteTrust; inputs: readonly TaintInput[] };
+    clearHold: boolean;
+  },
+) {
+  const { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold } = ctx;
+  const unchanged = () => (fileBefore === null ? !existsSync(filePath) : existsSync(filePath) && readFileSync(filePath, 'utf-8') === fileBefore);
+  return maintenanceTransaction(engine, async tx => {
+    await tx.lockSourceShared(target.sourceId);
+    const part = await partitionFenceFacts(tx, target, facts);
+    if (part.kept.length < facts.length) return { retry: part.kept, withdrawnSkipped: part.withdrawnSkipped, duplicateIds: part.duplicateIds };
+    if (!unchanged()) return null;
+    let mirrored = false;
+    if (stored && !await bestEffortStoredBodyMirror(tx, target.sourceId, target.slug, stored,
+      async savepoint => {
+        const ok = await withPageTierKept(savepoint, target, () => mirrorFileBody(savepoint, target.sourceId, target.slug, tmpBody, stored));
+        if (ok) mirrored = true;
+        return ok;
+      },
+      err => {
+        mirrored = false;
+        console.warn(`[facts.fence] FACTS_PAGE_MIRROR_FAILED: ${target.slug} (source ${target.sourceId}): ${err instanceof Error ? err.message : String(err)}; page cache stale until gbrain sync --source ${target.sourceId}`);
+      })) return null;
+    if (!stored && await readStoredBody(tx, target.sourceId, target.slug, true)) return null;
+    const inserted = await insertFenceRows(tx, target.sourceId, enriched, facts, derivation);
+    if (clearHold && mirrored) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: target.sourceId, ownerKey: fenceOwnerKey(target.slug) });
+    if (!unchanged()) throw new FenceFileChanged();
+    assertSourceFilesystemActive();
+    renameSync(tmpPath, filePath);
+    return inserted;
+  }).catch(err => {
+    if (err instanceof FenceFileChanged) return null;
+    throw err;
+  });
+}
 
 /**
  * The DB stamp of new fence rows in one attributed transaction: at the
@@ -681,10 +797,5 @@ export async function lookupSourceLocalPath(
   engine: BrainEngine,
   sourceId: string,
 ): Promise<string | null> {
-  const rows = await engine.executeRaw<{ local_path: string | null }>(
-    `SELECT local_path FROM sources WHERE id = $1 LIMIT 1`,
-    [sourceId],
-  );
-  if (rows.length === 0) return null;
-  return rows[0].local_path;
+  return engine.readSourceLocalPath(sourceId);
 }

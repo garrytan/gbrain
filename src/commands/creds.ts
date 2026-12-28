@@ -1,12 +1,16 @@
 /**
  * gbrain creds — the generic credential-vault surface.
  *
- * Provider-agnostic: lists/inspects/removes vault entries and produces the
- * encrypted transfer bundle for hosted-upgrade moves. Provider-SPECIFIC
+ * Provider-agnostic: stores/inspects/lists/removes vault entries and produces
+ * encrypted transfer bundles for hosted-upgrade moves. Provider-SPECIFIC
  * connect flows live in their own commands (gbrain google connect); this
  * command never prints a secret.
  *
  *   gbrain creds list [--provider p] [--json]
+ *   gbrain creds set <provider> [--account <acct>] [--kind api_key|bearer]
+ *     [--scopes <csv>] [--label <text>] [--offline-capable] [--mutating]
+ *     [--replace] (--from-env <VAR> | --stdin) [--json]
+ *   gbrain creds status [--provider <p> | --ids <csv>] [--json]
  *   gbrain creds remove <id> [--json]
  *   gbrain creds export --out <file> [--ids a,b] [--passphrase-env VAR]
  *   gbrain creds import <file> [--passphrase-env VAR] [--json]
@@ -17,16 +21,630 @@
  * travels with the tokens).
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { consentGate } from '../core/consent-cli.ts';
+import { otherKeyInUseNotice, savedKeySavedNotice } from '../core/ai/saved-key-report.ts';
+import { isProviderKeyId, savedKeyId, SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { join } from 'node:path';
 
+import { gbrainPath } from '../core/config.ts';
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { CredentialError, isCredentialError } from '../core/creds/errors.ts';
 import { exportBundle, importBundle, type EncryptedBundle } from '../core/creds/export.ts';
 import {
+  ENV_VAR_NAME_RE,
+  OAUTH_MANAGED_PROVIDERS,
+  PROVIDER_SLUG_RE,
+  buildCredentialStatusRecord,
+  formatRedactedErrorTrace,
+  redactCredentialText,
+  splitCredentialId,
+  validateSecretValue,
+} from '../core/creds/redact.ts';
+import { backUpStoredKey } from '../core/creds/vault-custody.ts';
+import {
+  FileVaultBackend,
+  credentialId,
+  grantGeneration,
+  isGrantVault,
   openVault,
+  redactEntry,
   type CredentialEntry,
+  type CredentialKind,
+  type CredentialVault,
   type ProviderClientRecord,
 } from '../core/creds/vault.ts';
+import { exitCodeForCode } from '../core/error-catalogue.ts';
+import { readStdinPayload, type StdinPayload } from '../core/stdin-read.ts';
 import { readLineSafe } from './init.ts';
-import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+
+export interface CredsRuntimeDeps {
+  vault?: CredentialVault;
+  env?: Record<string, string | undefined>;
+  stdinIsTTY?: boolean;
+  readStdin?: (example: string) => Promise<StdinPayload>;
+  now?: () => Date;
+  logDir?: string;
+  stdout?: (chunk: string) => void;
+  stderr?: (chunk: string) => void;
+}
+
+interface ResolvedCredsRuntime {
+  vault: CredentialVault;
+  env: Record<string, string | undefined>;
+  stdinIsTTY: boolean;
+  readStdin: (example: string) => Promise<StdinPayload>;
+  now: () => Date;
+  logDir: string;
+  stdout: (chunk: string) => void;
+  stderr: (chunk: string) => void;
+}
+
+function resolveRuntime(deps?: CredsRuntimeDeps): ResolvedCredsRuntime {
+  return {
+    vault: deps?.vault ?? openVault(),
+    env: deps?.env ?? process.env,
+    stdinIsTTY: deps?.stdinIsTTY ?? process.stdin.isTTY === true,
+    readStdin:
+      deps?.readStdin ??
+      ((example) => readStdinPayload(example, { credential: true, maxBytes: 64 * 1024 })),
+    now: deps?.now ?? (() => new Date()),
+    logDir: deps?.logDir ?? gbrainPath('creds', 'logs'),
+    stdout: deps?.stdout ?? ((chunk) => { process.stdout.write(chunk); }),
+    stderr: deps?.stderr ?? ((chunk) => { process.stderr.write(chunk); }),
+  };
+}
+
+function writeRedactedTraceFile(
+  logDir: string,
+  err: unknown,
+  command: string,
+  now: Date,
+  secrets: readonly string[],
+): string | undefined {
+  try {
+    mkdirSync(logDir, { recursive: true, mode: 0o700 });
+    try { chmodSync(logDir, 0o700); } catch { /* best-effort mode tightening */ }
+    const stamp = now.toISOString().replace(/[:.]/g, '-');
+    const file = join(logDir, `creds-internal-${stamp}-${randomBytes(4).toString('hex')}.log`);
+    const body = formatRedactedErrorTrace(err, { command, at: now.toISOString() }, secrets);
+    const fd = openSync(file, 'wx', 0o600);
+    try {
+      writeSync(fd, body, undefined, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+    return file;
+  } catch {
+    return undefined;
+  }
+}
+
+function emitCredsError(
+  err: CredentialError,
+  opts: { json: boolean; tracePath?: string; secrets: readonly string[]; rt: ResolvedCredsRuntime },
+): number {
+  const code = exitCodeForCode(err.code);
+  const rawJson = err.toJSON();
+  const safeErr = {
+    code: rawJson.code,
+    problem: redactCredentialText(rawJson.problem, opts.secrets),
+    cause: redactCredentialText(rawJson.cause, opts.secrets),
+    fix: redactCredentialText(rawJson.fix, opts.secrets),
+    doc_url: rawJson.doc_url,
+  };
+  if (opts.json) {
+    const payload = {
+      ok: false,
+      status: 'error',
+      code: safeErr.code,
+      error: safeErr,
+      ...(opts.tracePath ? { trace_path: opts.tracePath } : {}),
+    };
+    opts.rt.stdout(JSON.stringify(payload, null, 2) + '\n');
+  } else {
+    const human =
+      `${safeErr.problem}\n  fix: ${safeErr.fix}\n  why: ${safeErr.cause}\n  docs: ${safeErr.doc_url}` +
+      (opts.tracePath ? `\n  trace: ${opts.tracePath}` : '') +
+      '\n';
+    opts.rt.stderr(human);
+  }
+  return code;
+}
+
+function handleUnexpectedCredsError(
+  err: unknown,
+  opts: { command: string; json: boolean; secrets: readonly string[]; rt: ResolvedCredsRuntime },
+): number {
+  if (isCredentialError(err)) {
+    return emitCredsError(err, { json: opts.json, secrets: opts.secrets, rt: opts.rt });
+  }
+  const tracePath = writeRedactedTraceFile(opts.rt.logDir, err, opts.command, opts.rt.now(), opts.secrets);
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const safeMsg = redactCredentialText(rawMsg, opts.secrets).split('\n')[0]?.slice(0, 160) ?? '';
+  const detail = safeMsg ? ` (${safeMsg})` : '';
+  const wrapped = new CredentialError('creds_internal', detail);
+  return emitCredsError(wrapped, {
+    json: opts.json,
+    tracePath,
+    secrets: opts.secrets,
+    rt: opts.rt,
+  });
+}
+
+// ── set ──────────────────────────────────────────────────────────────────────
+
+interface ParsedSetArgs {
+  help: boolean;
+  json: boolean;
+  provider: string;
+  account: string;
+  kind: Extract<CredentialKind, 'api_key' | 'bearer'>;
+  scopes?: string[];
+  label?: string;
+  offlineCapable: boolean;
+  mutating: boolean;
+  replace: boolean;
+  fromEnv?: string;
+  stdin: boolean;
+}
+
+function readFlagValue(args: string[], i: number, inline: string | undefined, flagName: string): { value: string; nextIdx: number } {
+  if (inline !== undefined) return { value: inline, nextIdx: i };
+  const next = args[i + 1];
+  if (next === undefined || next.startsWith('--')) {
+    throw new CredentialError('creds_input_invalid', ` (missing value for ${flagName})`);
+  }
+  return { value: next, nextIdx: i + 1 };
+}
+
+function parseSetArgs(args: string[]): ParsedSetArgs {
+  let help = false;
+  let json = false;
+  let provider: string | undefined;
+  let accountRaw: string | undefined;
+  let kindRaw: string | undefined;
+  let scopesRaw: string | undefined;
+  let labelRaw: string | undefined;
+  let offlineCapable = false;
+  let mutating = false;
+  let replace = false;
+  let fromEnv: string | undefined;
+  let stdin = false;
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (!afterDoubleDash && token === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && (token === '--help' || token === '-h')) {
+      help = true;
+      continue;
+    }
+    if (!afterDoubleDash && token.startsWith('--')) {
+      const eq = token.indexOf('=');
+      const name = eq === -1 ? token : token.slice(0, eq);
+      const inline = eq === -1 ? undefined : token.slice(eq + 1);
+      if (name === '--json') {
+        if (inline !== undefined) throw new CredentialError('creds_input_invalid', ' (--json takes no value)');
+        json = true;
+      } else if (name === '--offline-capable') {
+        if (inline !== undefined) throw new CredentialError('creds_input_invalid', ' (--offline-capable takes no value)');
+        offlineCapable = true;
+      } else if (name === '--mutating') {
+        if (inline !== undefined) throw new CredentialError('creds_input_invalid', ' (--mutating takes no value)');
+        mutating = true;
+      } else if (name === '--replace') {
+        if (inline !== undefined) throw new CredentialError('creds_input_invalid', ' (--replace takes no value)');
+        replace = true;
+      } else if (name === '--stdin') {
+        if (inline !== undefined) throw new CredentialError('creds_input_invalid', ' (--stdin takes no value)');
+        stdin = true;
+      } else if (name === '--from-env') {
+        if (fromEnv !== undefined) throw new CredentialError('creds_input_invalid', ' (--from-env passed more than once)');
+        const r = readFlagValue(args, i, inline, '--from-env');
+        fromEnv = r.value;
+        i = r.nextIdx;
+      } else if (name === '--account') {
+        const r = readFlagValue(args, i, inline, '--account');
+        accountRaw = r.value;
+        i = r.nextIdx;
+      } else if (name === '--kind') {
+        const r = readFlagValue(args, i, inline, '--kind');
+        kindRaw = r.value;
+        i = r.nextIdx;
+      } else if (name === '--scopes') {
+        const r = readFlagValue(args, i, inline, '--scopes');
+        scopesRaw = r.value;
+        i = r.nextIdx;
+      } else if (name === '--label') {
+        const r = readFlagValue(args, i, inline, '--label');
+        labelRaw = r.value;
+        i = r.nextIdx;
+      } else {
+        // Never echo unknown flag values: a caller might have passed --token <secret>.
+        throw new CredentialError('creds_input_invalid', ` (unknown flag ${name})`);
+      }
+      continue;
+    }
+    if (provider === undefined) {
+      provider = token;
+    } else {
+      // Immediately reject positional secret arguments without echoing them.
+      throw new CredentialError(
+        'creds_input_invalid',
+        ' (unexpected positional argument — secrets are never accepted on the command line)',
+      );
+    }
+  }
+
+  if (help) {
+    return {
+      help: true,
+      json,
+      provider: '',
+      account: 'default',
+      kind: 'api_key',
+      offlineCapable,
+      mutating,
+      replace,
+      stdin,
+    };
+  }
+
+  if (!provider || !PROVIDER_SLUG_RE.test(provider)) {
+    throw new CredentialError(
+      'creds_input_invalid',
+      ' (provider must match /^[a-z][a-z0-9_-]{0,47}$/)',
+    );
+  }
+
+  const managedConnect = Object.hasOwn(OAUTH_MANAGED_PROVIDERS, provider)
+    ? OAUTH_MANAGED_PROVIDERS[provider]
+    : undefined;
+  if (managedConnect) {
+    throw new CredentialError(
+      'creds_input_invalid',
+      ` (provider "${provider}" is managed by ${managedConnect}; creds set stores api_key/bearer credentials only)`,
+    );
+  }
+
+  if ((fromEnv !== undefined) === stdin) {
+    throw new CredentialError(
+      'creds_input_invalid',
+      fromEnv !== undefined
+        ? ' (--from-env and --stdin are mutually exclusive; pass exactly one)'
+        : ' (missing secret source: pass exactly one of --from-env <VAR> or --stdin)',
+    );
+  }
+
+  if (fromEnv !== undefined && !ENV_VAR_NAME_RE.test(fromEnv)) {
+    throw new CredentialError(
+      'creds_input_invalid',
+      ' (--from-env requires a valid environment variable name, never a literal secret)',
+    );
+  }
+
+  const account = (accountRaw ?? 'default').trim().toLowerCase();
+  if (!account || account.length > 128 || /[\s,:\x00-\x1f\x7f]/.test(account)) {
+    throw new CredentialError(
+      'creds_input_invalid',
+      ' (invalid --account value: must be 1..128 chars with no whitespace, commas, colons, or control characters)',
+    );
+  }
+
+  const kind = (kindRaw ?? 'api_key') as string;
+  if (kind !== 'api_key' && kind !== 'bearer') {
+    throw new CredentialError(
+      'creds_input_invalid',
+      ' (--kind must be api_key or bearer; OAuth providers use their own connect command)',
+    );
+  }
+
+  let scopes: string[] | undefined;
+  if (scopesRaw !== undefined) {
+    const parsed = [...new Set(scopesRaw.split(',').map((s) => s.trim()).filter(Boolean))];
+    if (parsed.length === 0) {
+      throw new CredentialError('creds_input_invalid', ' (--scopes must list at least one scope)');
+    }
+    scopes = parsed;
+  }
+
+  let label: string | undefined;
+  if (labelRaw !== undefined) {
+    const trimmed = labelRaw.trim();
+    if (!trimmed || /[\r\n\x00-\x1f\x7f]/.test(trimmed)) {
+      throw new CredentialError('creds_input_invalid', ' (--label must be a single-line non-empty string)');
+    }
+    label = trimmed;
+  }
+
+  return {
+    help: false,
+    json,
+    provider,
+    account,
+    kind,
+    ...(scopes ? { scopes } : {}),
+    ...(label ? { label } : {}),
+    offlineCapable,
+    mutating,
+    replace,
+    ...(fromEnv !== undefined ? { fromEnv } : {}),
+    stdin,
+  };
+}
+
+const SET_HELP = `gbrain creds set — store an API key or bearer token in the credential vault
+
+Usage:
+  gbrain creds set <provider> [--account <acct>] [--kind api_key|bearer]
+    [--scopes <csv>] [--label <text>] [--offline-capable] [--mutating]
+    [--replace] (--from-env <VAR> | --stdin) [--json]
+
+Input rules (fail-closed):
+  - Exactly one of --from-env <VAR> or piped --stdin is required.
+  - Positional secret arguments and interactive TTY --stdin are rejected.
+  - Unset, empty, whitespace-only, or multi-line values exit 2 with nothing stored.
+  - Overwriting an existing <provider>:<account> requires --replace.`;
+
+async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number> {
+  const json = args.includes('--json');
+  const sensitiveValues: string[] = [];
+  try {
+    const parsed = parseSetArgs(args);
+    if (parsed.help) {
+      rt.stdout(SET_HELP + '\n');
+      return 0;
+    }
+
+    let secretValue: string;
+    if (parsed.fromEnv !== undefined) {
+      const raw = rt.env[parsed.fromEnv];
+      if (raw === undefined) {
+        // Never echo parsed.fromEnv: an accidentally expanded alphanumeric secret passes ENV_VAR_NAME_RE.
+        throw new CredentialError('creds_env_missing', '');
+      }
+      sensitiveValues.push(raw);
+      secretValue = validateSecretValue(raw, 'env', 'env var');
+      sensitiveValues.push(secretValue);
+    } else {
+      if (rt.stdinIsTTY) {
+        throw new CredentialError('creds_stdin_tty', '');
+      }
+      const payload = await rt.readStdin(`printf '%s' "$VAR" | gbrain creds set ${parsed.provider} --stdin`);
+      if (!payload.ok) {
+        throw new CredentialError('creds_input_invalid', ` (${payload.message})`);
+      }
+      let decodedStdin: string;
+      try {
+        decodedStdin = new TextDecoder('utf-8', { fatal: true }).decode(payload.raw);
+      } catch {
+        throw new CredentialError('creds_input_invalid', ' (stdin contains invalid UTF-8 bytes)');
+      }
+      sensitiveValues.push(decodedStdin);
+      secretValue = validateSecretValue(decodedStdin, 'stdin', 'stdin');
+      sensitiveValues.push(secretValue);
+    }
+
+    if (!isGrantVault(rt.vault)) {
+      throw new CredentialError(
+        'creds_internal',
+        ' (vault backend does not support atomic compare-and-swap commitGrant writes)',
+      );
+    }
+
+    const id = credentialId(parsed.provider, parsed.account);
+    const existing = await rt.vault.get(id);
+    if (existing !== null && existing.kind !== 'api_key' && existing.kind !== 'bearer') {
+      throw new CredentialError(
+        'creds_input_invalid',
+        ` (${id} is an ${existing.kind} grant; creds set cannot overwrite OAuth grants — use its provider connect or creds remove flow)`,
+      );
+    }
+    if (existing !== null && !parsed.replace) {
+      throw new CredentialError('creds_already_exists', ` (${id})`);
+    }
+
+    const replaced = existing !== null;
+    const expectedGeneration = grantGeneration(existing);
+    const nowIso = rt.now().toISOString();
+    const draft: CredentialEntry = {
+      id,
+      provider: parsed.provider,
+      kind: parsed.kind,
+      client_ref: 'byo',
+      secret: { token: secretValue },
+      meta: {
+        account: parsed.account,
+        ...(parsed.scopes ? { scopes: parsed.scopes } : {}),
+        ...(parsed.label ? { label: parsed.label } : {}),
+        connected_at: nowIso,
+        ...(isProviderKeyId(id) ? { use_allowed_at: nowIso } : {}),
+        mutating: parsed.mutating,
+        offline_capable: parsed.offlineCapable,
+      },
+    };
+
+    const saved = rt.vault instanceof FileVaultBackend
+      ? await rt.vault.upsertGrant({ entry: draft, expectedGeneration, keepSwitchedOff: true })
+      : await rt.vault.commitGrant({ entry: draft, expectedGeneration });
+
+    const meta = redactEntry(saved);
+    const use = isProviderKeyId(id) ? savedKeySavedNotice(parsed.provider, rt.env) : null;
+    if (parsed.json) {
+      const out = {
+        ok: true,
+        status: replaced ? 'replaced' : 'stored',
+        replaced,
+        revokes_device_copies: replaced,
+        credential: meta,
+        ...(use ? { notice: use } : {}),
+      };
+      rt.stdout(JSON.stringify(out, null, 2) + '\n');
+    } else {
+      const verb = replaced ? 'Replaced' : 'Stored';
+      const consequence = replaced
+        ? ' Bumped grant_generation so synced device copies are revoked on next sync.'
+        : '';
+      const line =
+        `${verb} ${meta.id} (kind=${meta.kind}, generation=${meta.grant_generation ?? 0}, ` +
+        `mutating=${meta.mutating === true}, offline_capable=${meta.offline_capable === true}).${consequence}${use ? ` ${use}` : ''}\n`;
+      rt.stdout(line);
+    }
+    return 0;
+  } catch (err) {
+    return handleUnexpectedCredsError(err, {
+      command: 'creds set',
+      json,
+      secrets: sensitiveValues,
+      rt,
+    });
+  }
+}
+
+// ── status ───────────────────────────────────────────────────────────────────
+
+const STATUS_HELP = `gbrain creds status — secret-free authoritative readiness snapshot
+
+Usage:
+  gbrain creds status [--provider <p> | --ids <csv>] [--json]`;
+
+interface ParsedStatusArgs {
+  help: boolean;
+  json: boolean;
+  provider?: string;
+  ids?: string[];
+}
+
+function parseStatusArgs(args: string[]): ParsedStatusArgs {
+  let help = false;
+  let json = false;
+  let provider: string | undefined;
+  let idsRaw: string | undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token === '--help' || token === '-h') {
+      help = true;
+      continue;
+    }
+    if (token.startsWith('--')) {
+      const eq = token.indexOf('=');
+      const name = eq === -1 ? token : token.slice(0, eq);
+      const inline = eq === -1 ? undefined : token.slice(eq + 1);
+      if (name === '--json') {
+        if (inline !== undefined) throw new CredentialError('creds_input_invalid', ' (--json takes no value)');
+        json = true;
+      } else if (name === '--provider') {
+        const r = readFlagValue(args, i, inline, '--provider');
+        provider = r.value.trim();
+        i = r.nextIdx;
+      } else if (name === '--ids') {
+        const r = readFlagValue(args, i, inline, '--ids');
+        idsRaw = r.value;
+        i = r.nextIdx;
+      } else {
+        throw new CredentialError('creds_input_invalid', ` (unknown flag ${name})`);
+      }
+      continue;
+    }
+    throw new CredentialError('creds_input_invalid', ' (unexpected positional argument for creds status)');
+  }
+
+  if (help) return { help: true, json };
+
+  if (provider !== undefined && idsRaw !== undefined) {
+    throw new CredentialError('creds_input_invalid', ' (--provider and --ids are mutually exclusive)');
+  }
+  if (provider !== undefined && !PROVIDER_SLUG_RE.test(provider)) {
+    throw new CredentialError('creds_input_invalid', ' (invalid --provider slug)');
+  }
+  let ids: string[] | undefined;
+  if (idsRaw !== undefined) {
+    const parsed = [
+      ...new Set(
+        idsRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((rawId) => {
+            const { provider: p, account: a } = splitCredentialId(rawId);
+            return a ? credentialId(p, a) : rawId;
+          }),
+      ),
+    ];
+    if (parsed.length === 0) {
+      throw new CredentialError('creds_input_invalid', ' (--ids must name at least one credential id)');
+    }
+    ids = parsed;
+  }
+
+  return {
+    help: false,
+    json,
+    ...(provider !== undefined ? { provider } : {}),
+    ...(ids !== undefined ? { ids } : {}),
+  };
+}
+
+async function runStatus(args: string[], rt: ResolvedCredsRuntime): Promise<number> {
+  const json = args.includes('--json');
+  try {
+    const parsed = parseStatusArgs(args);
+    if (parsed.help) {
+      rt.stdout(STATUS_HELP + '\n');
+      return 0;
+    }
+    const now = rt.now();
+    // Strictly read-only redacted metadata: never calls vault.get().
+    const metas = await rt.vault.list(parsed.provider ? { provider: parsed.provider } : undefined);
+    const credentials = buildCredentialStatusRecord(metas, {
+      ...(parsed.ids ? { ids: parsed.ids } : {}),
+      nowMs: now.getTime(),
+    });
+    if (parsed.json) {
+      rt.stdout(
+        JSON.stringify(
+          {
+            ok: true,
+            authoritative: true,
+            checked_at: now.toISOString(),
+            credentials,
+          },
+          null,
+          2,
+        ) + '\n',
+      );
+      return 0;
+    }
+    const items = Object.values(credentials);
+    if (items.length === 0) {
+      rt.stdout('Credential vault has no matching entries.\n');
+      return 0;
+    }
+    for (const c of items) {
+      rt.stdout(
+        `${c.id}  readiness=${c.readiness}  kind=${c.kind ?? 'none'}  gen=${c.grant_generation}  mutating=${c.mutating}  offline_capable=${c.offline_capable}${
+          c.expiry ? `  expiry=${c.expiry}` : ''
+        }\n`,
+      );
+    }
+    return 0;
+  } catch (err) {
+    return handleUnexpectedCredsError(err, {
+      command: 'creds status',
+      json,
+      secrets: [],
+      rt,
+    });
+  }
+}
+
+// ── list / remove / export / import ──────────────────────────────────────────
 
 async function passphraseFrom(args: string[]): Promise<string> {
   const envIdx = args.indexOf('--passphrase-env');
@@ -47,26 +665,87 @@ async function passphraseFrom(args: string[]): Promise<string> {
   return typed;
 }
 
-async function runList(args: string[]): Promise<void> {
+async function runList(args: string[], rt: ResolvedCredsRuntime): Promise<number> {
   const json = args.includes('--json');
   const pIdx = args.indexOf('--provider');
   const provider = pIdx !== -1 ? args[pIdx + 1] : undefined;
-  const vault = openVault();
-  const metas = await vault.list(provider ? { provider } : undefined);
+  const metas = await rt.vault.list(provider ? { provider } : undefined);
   if (json) {
-    process.stdout.write(JSON.stringify({ ok: true, status: 'ok', credentials: metas }, null, 2) + '\n');
-    return;
+    rt.stdout(JSON.stringify({ ok: true, status: 'ok', credentials: metas }, null, 2) + '\n');
+    return 0;
   }
   if (metas.length === 0) {
-    process.stdout.write('Credential vault is empty. Connect a provider first (e.g. `gbrain google connect`).\n');
-    return;
+    rt.stdout('Credential vault is empty. Connect a provider first (e.g. `gbrain google connect` or `gbrain creds set`).\n');
+    return 0;
   }
   for (const m of metas) {
-    process.stdout.write(
+    rt.stdout(
       `${m.id}  kind=${m.kind}  client_ref=${m.client_ref}  connected=${m.connected_at.slice(0, 10)}${
         m.last_refresh_ok_at ? `  last_refresh=${m.last_refresh_ok_at.slice(0, 10)}` : ''
       }\n`,
     );
+  }
+  return 0;
+}
+
+async function runUse(args: string[], rt: ResolvedCredsRuntime): Promise<number> {
+  const json = args.includes('--json');
+  const [name, mode, extra] = args.filter(a => !a.startsWith('--'));
+  const provider = SAVED_KEY_PROVIDERS.find(p => p.provider === name);
+  try {
+    if (!provider || (mode !== 'on' && mode !== 'off') || extra !== undefined) {
+      throw new CredentialError('creds_input_invalid', ` (usage: gbrain creds use <${SAVED_KEY_PROVIDERS.map(p => p.provider).join('|')}> on|off)`);
+    }
+    const id = savedKeyId(provider.provider);
+    if (!(rt.vault instanceof FileVaultBackend)) throw new CredentialError('creds_internal', ' (this vault has no switch)');
+    const entry = await rt.vault.get(id);
+    if (!entry) throw new CredentialError('not_connected', ` for ${id}`);
+    if (mode === 'on' && !entry.meta.use_allowed_at) {
+      const consent = await consentGate({
+        command: 'creds use', effects: ['credentials'], actor: 'user',
+        what: `Let GBrain call ${provider.name} with the saved key ${id}`,
+        why: `${provider.name} calls that need a key fail until one is available.`,
+        risk: `Searches, imports and background jobs may then spend money on this ${provider.name} account, within the spending limits set in GBrain. Money already spent can't be taken back.`,
+        user_message: `May GBrain use your saved ${provider.name} key? Background jobs may spend money with it. You can stop it later with: gbrain creds use ${provider.provider} off`,
+        argv: ['gbrain', 'creds', 'use', provider.provider, 'on'], args,
+      }, { json, env: { preapprovals: {} } });
+      if (!consent) return 3;
+    }
+    if (mode === 'off' || !entry.meta.use_allowed_at) await rt.vault.setProviderKeyUse(id, mode === 'on', mode === 'on' ? grantGeneration(entry) : undefined);
+    const notice = otherKeyInUseNotice(provider.provider, rt.env);
+    if (json) rt.stdout(JSON.stringify({ ok: true, credential_id: id, use: mode, notice }, null, 2) + '\n');
+    else rt.stdout(mode === 'on'
+      ? `GBrain now uses the saved ${provider.name} key (${id}), background jobs included.${notice ? ` ${notice}` : ''}\n`
+      : `GBrain no longer uses the saved ${provider.name} key (${id}). The key is still saved.${notice ? ` ${notice}` : ''}\n`);
+    return 0;
+  } catch (err) {
+    return handleUnexpectedCredsError(err, { command: 'creds use', json, secrets: [], rt });
+  }
+}
+
+async function runEncryption(sub: 'encrypt' | 'decrypt', args: string[], rt: ResolvedCredsRuntime): Promise<number> {
+  const json = args.includes('--json');
+  try {
+    if (args.some(a => !a.startsWith('--'))) throw new CredentialError('creds_input_invalid', ` (usage: gbrain creds ${sub} [--json])`);
+    if (!(rt.vault instanceof FileVaultBackend)) throw new CredentialError('creds_internal', ' (this vault has its own encryption)');
+    const { path } = rt.vault;
+    const status = sub === 'encrypt' ? await rt.vault.encrypt('asked') : await rt.vault.decrypt();
+    const key_backup = await backUpStoredKey(path);
+    const text = {
+      encrypted: `The saved keys in ${path} are encrypted. GBrain opens them by itself on this computer. An older GBrain refuses the file; run \`gbrain creds decrypt\` before you go back to one. Copies made before now can still be read.`,
+      already_encrypted: `The saved keys in ${path} are encrypted, and this computer can open them.`,
+      left_unencrypted: `The saved keys in ${path} were left as they are.`,
+      nothing_saved: 'No keys are saved yet. The first one you save will be encrypted.',
+      decrypted: `The saved keys in ${path} are no longer encrypted. They stay that way until you run \`gbrain creds encrypt\`.`,
+      not_encrypted: `The saved keys in ${path} aren't encrypted, so nothing changed.`,
+    }[status];
+    const advice = key_backup === 'exported' ? ' The only backup of the key that opens them is on this computer. Make one with `gbrain custody backup --out <file>`, and keep it away from this computer.'
+      : key_backup === 'failed' ? ' The backup of the key that opens them failed. Run `gbrain custody backup --to-storage` to see why.'
+      : key_backup === 'no_storage' ? ' No backup holds the key that opens them yet. Make one with `gbrain custody backup --out <file>`, and keep it away from this computer.' : '';
+    rt.stdout(json ? JSON.stringify({ ok: true, status, key_backup }, null, 2) + '\n' : `${text}${advice}\n`);
+    return 0;
+  } catch (err) {
+    return handleUnexpectedCredsError(err, { command: `creds ${sub}`, json, secrets: [], rt });
   }
 }
 
@@ -107,7 +786,6 @@ async function runExport(args: string[]): Promise<void> {
   }
 
   const entries: CredentialEntry[] = [];
-  const providers = new Set<string>();
   for (const m of chosen) {
     // Testing-mode custody warning (D3-A): the 7-day expiry travels with the tokens.
     if (m.provider === 'google' && m.client_ref === 'byo' && m.consent_publish_state !== 'production') {
@@ -118,17 +796,44 @@ async function runExport(args: string[]): Promise<void> {
       );
     }
     const full = await vault.get(m.id);
-    if (full) {
-      entries.push(full);
-      providers.add(full.provider);
-    }
+    if (full) entries.push(full);
   }
-  // Refresh tokens are bound to the client that minted them: byo clients
-  // MUST travel with their tokens or the bundle imports dead credentials.
+  // Refresh tokens are bound to the client that minted them: every selected byo
+  // account's issuing client (provider-wide or personal) travels with the bundle.
   const clients: ProviderClientRecord[] = [];
-  for (const p of providers) {
-    const c = await vault.getClient(p);
-    if (c) clients.push(c);
+  const pushClient = (c: ProviderClientRecord) => {
+    if (!clients.some((p) => p.provider === c.provider && p.client_id === c.client_id && (p.account ?? '') === (c.account ?? ''))) {
+      clients.push(c);
+    }
+  };
+  for (const e of entries) {
+    if (e.kind !== 'oauth2' || e.client_ref !== 'byo') continue;
+    let client: ProviderClientRecord | null = null;
+    if (e.meta.client_id) {
+      client = isGrantVault(vault)
+        ? await vault.getClientById(e.provider, e.meta.client_id, e.meta.account)
+        : await vault.getClient(e.provider);
+      if (client && (client.client_id !== e.meta.client_id || (client.account && client.account !== (e.meta.account ?? '').toLowerCase()))) {
+        client = null;
+      }
+    } else if (isGrantVault(vault)) {
+      const wide = (await vault.listClients(e.provider)).filter((c) => !c.account);
+      client = wide.length === 1 ? wide[0]! : null;
+    } else {
+      client = await vault.getClient(e.provider);
+    }
+    if (!client) {
+      const msg = `Cannot export ${e.id}: its issuing OAuth client${e.meta.client_id ? ` (${e.meta.client_id})` : ''} is missing from the vault.`;
+      if (json) {
+        process.stdout.write(JSON.stringify({ ok: false, status: 'error', error: { message: msg } }, null, 2) + '\n');
+      } else {
+        console.error(msg);
+      }
+      process.exit(1);
+    }
+    // Pin legacy single-client exports so import order on a multi-client vault stays exact.
+    e.meta = { ...e.meta, client_id: client.client_id };
+    pushClient(client);
   }
 
   const passphrase = await passphraseFrom(args);
@@ -195,8 +900,77 @@ async function runImport(args: string[]): Promise<void> {
     return fail(e instanceof Error ? e.message : String(e));
   }
   const vault = openVault();
-  for (const c of payload.clients) await vault.putClient(c);
-  for (const e of payload.credentials) await vault.put(e);
+  const destClientsByProvider = new Map<string, ProviderClientRecord[]>();
+  const getDestClients = async (provider: string): Promise<ProviderClientRecord[]> => {
+    const cached = destClientsByProvider.get(provider);
+    if (cached) return cached;
+    const list = isGrantVault(vault)
+      ? await vault.listClients(provider)
+      : ((await vault.getClient(provider)) ? [await vault.getClient(provider) as ProviderClientRecord] : []);
+    destClientsByProvider.set(provider, list);
+    return list;
+  };
+  // Validate every BYO OAuth2 entry (binding legacy unbound entries and resolving an exact account-compatible issuer) before mutating the vault.
+  const resolvedClients = new Map<string, ProviderClientRecord>();
+  for (const e of payload.credentials) {
+    if (e.kind !== 'oauth2' || e.client_ref !== 'byo') continue;
+    if (!e.meta.client_id) {
+      const providerWide = payload.clients.filter((c) => c.provider === e.provider && !c.account);
+      if (providerWide.length !== 1) {
+        return fail(`Cannot determine the issuing OAuth client for ${e.id}; export it again from the original vault.`);
+      }
+      e.meta = { ...e.meta, client_id: providerWide[0]!.client_id };
+    }
+    const acct = (e.meta.account ?? '').toLowerCase();
+    const findMatch = (list: readonly ProviderClientRecord[]) =>
+      list.find((c) => c.provider === e.provider && c.client_id === e.meta.client_id && c.account === acct)
+      ?? list.find((c) => c.provider === e.provider && c.client_id === e.meta.client_id && !c.account);
+    const destClients = await getDestClients(e.provider);
+    const bundleMatch = findMatch(payload.clients);
+    if (bundleMatch && !bundleMatch.account && acct) {
+      const shadowingDest = destClients.find(
+        (c) => c.provider === e.provider && c.client_id === e.meta.client_id && c.account === acct,
+      );
+      if (shadowingDest && shadowingDest.client_secret !== bundleMatch.client_secret) {
+        return fail(
+          `Cannot import ${e.id}: destination vault has an account-scoped OAuth client for ${acct} (${e.meta.client_id}) ` +
+            'with a different secret that would shadow the bundle provider-wide client; purge the account client first.',
+        );
+      }
+    }
+    const resolved = bundleMatch ?? findMatch(destClients);
+    if (!resolved) {
+      return fail(`Cannot import ${e.id}: issuing OAuth client ${e.meta.client_id} is missing from both the bundle and destination vault.`);
+    }
+    resolvedClients.set(e.id, resolved);
+  }
+  const committedClients = new Set<ProviderClientRecord>();
+  // Each grant gets a fresh generation on this vault, committed together with
+  // its resolved issuing client (bundle or destination) so multi-client imports
+  // never prune a destination issuer validated during preflight.
+  for (const e of payload.credentials) {
+    delete e.meta.use_allowed_at;
+    const matchingClient = resolvedClients.get(e.id);
+    if (isGrantVault(vault)) {
+      await vault.commitGrant({
+        entry: e,
+        ...(matchingClient ? { client: matchingClient } : {}),
+        expectedGeneration: grantGeneration(await vault.get(e.id)),
+      });
+      if (matchingClient) committedClients.add(matchingClient);
+    } else {
+      if (matchingClient) {
+        await vault.putClient(matchingClient);
+        committedClients.add(matchingClient);
+      }
+      await vault.put(e);
+    }
+  }
+  for (const c of payload.clients) {
+    if (!committedClients.has(c)) await vault.putClient(c);
+  }
+  const off = payload.credentials.map(c => c.id).filter(isProviderKeyId);
+  if (off.length > 0) process.stderr.write(`GBrain doesn't use imported provider keys until you allow it: ${off.map(id => `gbrain creds use ${id.split(':')[0]} on`).join(', ')}\n`);
   if (json) {
     process.stdout.write(
       JSON.stringify({
@@ -216,25 +990,113 @@ async function runImport(args: string[]): Promise<void> {
 const HELP = `gbrain creds — the credential vault (provider-agnostic)
 
   list     [--provider p] [--json]        redacted inventory
+  set      <provider> [--account <acct>] [--kind api_key|bearer] [--scopes <csv>]
+           [--label <text>] [--offline-capable] [--mutating] [--replace]
+           (--from-env <VAR> | --stdin) [--json]
+                                          store an API key or bearer token (fail-closed)
+  status   [--provider <p> | --ids <csv>] [--json]
+                                          secret-free authoritative readiness snapshot
+  use      <openai|anthropic|gemini|voyage> on|off [--yes] [--json]
+                                          let GBrain call that provider with the saved key
+                                          (background jobs included), or stop it and keep the key
   remove   <id> [--json]                  delete one credential
   export   --out <file> [--ids a,b] [--passphrase-env VAR] [--json]
                                           encrypted transfer bundle (hosted upgrade)
   import   <file> [--passphrase-env VAR]  inverse of export
+  encrypt  [--json]                       encrypt the saved keys (needs a confirmed recovery key:
+                                          gbrain custody), or repair the keys that open them
+  decrypt  [--json]                       write them back unencrypted, for an older gbrain
 
-Secrets live in ~/.gbrain/credentials.json (0600). Provider connect flows:
+Secrets live in ~/.gbrain/credentials.json (0600), encrypted once \`gbrain custody\` is set up. Provider connect flows:
   gbrain google connect`;
 
-export async function runCreds(args: string[]): Promise<void> {
-  const [sub, ...rest] = args;
-  if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
-    process.stdout.write(HELP + '\n');
-    return;
+const SUBCOMMAND_FLAGS: Record<string, { booleans: readonly string[]; valued: readonly string[] }> = {
+  list: { booleans: ['--json', '--help', '-h'], valued: ['--provider'] },
+  use: { booleans: ['--json', '--yes', '--help', '-h'], valued: [] },
+  remove: { booleans: ['--json', '--help', '-h'], valued: [] },
+  encrypt: { booleans: ['--json', '--help', '-h'], valued: [] },
+  decrypt: { booleans: ['--json', '--help', '-h'], valued: [] },
+  export: { booleans: ['--json', '--help', '-h'], valued: ['--out', '--ids', '--passphrase-env'] },
+  import: { booleans: ['--json', '--help', '-h'], valued: ['--passphrase-env'] },
+};
+
+function checkSubcommandFlags(
+  args: string[],
+  spec: { booleans: readonly string[]; valued: readonly string[] },
+): { error: string | null; help: boolean; json: boolean } {
+  const end = args.indexOf('--');
+  const flagSlice = end === -1 ? args : args.slice(0, end);
+  const json = flagSlice.includes('--json');
+  let help = false;
+  for (let i = 0; i < flagSlice.length; i++) {
+    const token = flagSlice[i]!;
+    if (!token.startsWith('-') || token === '-') continue;
+    const eq = token.indexOf('=');
+    const name = eq === -1 ? token : token.slice(0, eq);
+    const inline = eq === -1 ? undefined : token.slice(eq + 1);
+    if (spec.booleans.includes(name)) {
+      if (inline !== undefined) return { error: `flag ${name} takes no value`, help, json };
+      if (name === '--help' || name === '-h') help = true;
+      continue;
+    }
+    if (spec.valued.includes(name)) {
+      if (inline === undefined) {
+        if (i + 1 >= flagSlice.length || flagSlice[i + 1]!.startsWith('--')) {
+          return { error: `missing value for ${name}`, help, json };
+        }
+        i++;
+      }
+      continue;
+    }
+    return { error: `unknown flag ${name}`, help, json };
   }
-  if (sub === 'list') return runList(rest);
-  if (sub === 'remove') return runRemove(rest);
-  if (sub === 'export') return runExport(rest);
-  if (sub === 'import') return runImport(rest);
-  console.error(`Unknown subcommand: ${sub}\n`);
-  process.stdout.write(HELP + '\n');
-  process.exit(2);
+  return { error: null, help, json };
+}
+
+export async function executeCreds(args: string[], deps?: CredsRuntimeDeps): Promise<number> {
+  const [sub, ...rest] = args;
+  const rt = resolveRuntime(deps);
+  if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
+    rt.stdout(HELP + '\n');
+    return 0;
+  }
+  if (sub === 'set') return runSet(rest, rt);
+  if (sub === 'status') return runStatus(rest, rt);
+  if (Object.hasOwn(SUBCOMMAND_FLAGS, sub)) {
+    const checked = checkSubcommandFlags(rest, SUBCOMMAND_FLAGS[sub]!);
+    if (checked.error !== null) {
+      return emitCredsError(
+        new CredentialError('creds_input_invalid', ` (${checked.error} for creds ${sub})`),
+        { json: checked.json, secrets: [], rt },
+      );
+    }
+    if (checked.help) {
+      rt.stdout(HELP + '\n');
+      return 0;
+    }
+    if (sub === 'list') return runList(rest, rt);
+    if (sub === 'use') return runUse(rest, rt);
+    if (sub === 'encrypt' || sub === 'decrypt') return runEncryption(sub, rest, rt);
+    if (sub === 'remove') {
+      await runRemove(rest);
+      return 0;
+    }
+    if (sub === 'export') {
+      await runExport(rest);
+      return 0;
+    }
+    if (sub === 'import') {
+      await runImport(rest);
+      return 0;
+    }
+  }
+  rt.stderr(`Unknown subcommand: ${sub}\n`);
+  rt.stdout(HELP + '\n');
+  if (!deps) process.exit(2);
+  return 2;
+}
+
+export async function runCreds(args: string[]): Promise<void> {
+  const code = await executeCreds(args);
+  if (code !== 0) setCliExitVerdict(code);
 }

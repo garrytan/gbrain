@@ -11,6 +11,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { classifyNearName, nameKeys, buildNearNameIndex, queryNearNames, normalizeEntityName, type EntityName } from '../src/core/entities/near-name.ts';
 import { operationsByName, OperationError, type OperationContext } from '../src/core/operations.ts';
 import { unquoteFactText } from '../src/core/search/transcript-quote.ts';
+import { ACTIVATION_SERVED_REVISION } from '../src/core/search/safe-chunks.ts';
 
 let engine: PGLiteEngine;
 const pending = operationsByName['extraction_pending']!;
@@ -27,7 +28,9 @@ beforeEach(async () => {
   await engine.executeRaw('DELETE FROM facts');
   await engine.executeRaw('DELETE FROM content_chunks');
   await engine.executeRaw('DELETE FROM links');
+  await engine.executeRaw('DELETE FROM needs_rederive');
   await engine.executeRaw('DELETE FROM pages');
+  await engine.executeRaw(`DELETE FROM sources WHERE id <> 'default'`);
   await engine.executeRaw('DELETE FROM entity_identities').catch(() => undefined);
 });
 
@@ -39,8 +42,10 @@ function ctx(over: Partial<OperationContext> = {}): OperationContext {
   } as OperationContext;
 }
 
-async function page(slug: string, title: string, frontmatter: Record<string, unknown> = {}, type = slug.startsWith('people/') ? 'person' : 'company') {
-  await engine.putPage(slug, { title, type, compiled_truth: `# ${title}`, timeline: '', frontmatter });
+async function page(slug: string, title: string, frontmatter: Record<string, unknown> = {}, type = slug.startsWith('people/') ? 'person' : 'company', sourceId = 'default') {
+  await engine.putPage(slug, { title, type, compiled_truth: `# ${title}`, timeline: '', frontmatter }, { sourceId });
+  // A real write (import) seals the page's text projection; seal the fixture the same way so it reads as a live page.
+  await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE source_id = $1 AND slug = $2`, [sourceId, slug]);
 }
 
 async function fact(text: string, visibility: 'world' | 'private' = 'world', entity: string | null = null) {
@@ -214,6 +219,115 @@ describe('extraction_pending review lists', () => {
     const local = await pending.handler(ctx({ remote: false }), { include: ['possible_duplicates'] }) as Record<string, any>;
     expect(local.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
   });
+
+  // Each way a read surface hides a page (buildVisibilityClause): the hidden ACMQ must never be flagged or named.
+  // A write to the page clears its text projection, so each hider reseals it: only the gate under test may hide the page.
+  const reseal = async (id: number) => {
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [id]);
+    const [row] = await engine.executeRaw<{ current: boolean }>(`SELECT text_projection_revision = knowledge_revision AS current FROM pages WHERE id = $1`, [id]);
+    expect(row!.current).toBe(true);
+  };
+  const hiders: Array<[string, (id: number) => Promise<unknown>]> = [
+    ['marked needs_rederive', id => engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'test')`, [String(id)])],
+    ['soft-deleted', async id => {
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE id = $1`, [id]);
+      await reseal(id);
+    }],
+    ['quarantined', async id => {
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"quarantine":{"reason":"junk_pattern","detail":"test"}}'::jsonb WHERE id = $1`, [id]);
+      await reseal(id);
+    }],
+    ['holding a pinned question', async id => {
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"pinned_question":{"text":"test"}}'::jsonb WHERE id = $1`, [id]);
+      await reseal(id);
+    }],
+    ['whose served text is hidden (projection not current)', id => engine.executeRaw(`UPDATE pages SET text_projection_revision = NULL WHERE id = $1`, [id])],
+  ];
+  for (const remote of [true, false]) {
+    const who = remote ? 'a remote caller' : 'the local owner';
+    for (const [kind, hide] of hiders) {
+      test(`a page ${kind} never shapes possible_duplicates for ${who}`, async () => {
+        await page('companies/acme', 'ACME');
+        await page('companies/acmx', 'ACMX');
+        await page('companies/acmq', 'ACMQ');
+        // Only its alias ACMY is near another name, so this page proves hidden aliases are dropped too.
+        await page('companies/widget-co', 'Widget Co', { aliases: ['ACMY'] });
+        const shown = JSON.stringify((await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>).possible_duplicates);
+        expect(shown).toContain('"slug":"companies/acmq"');
+        expect(shown).toContain('"name":"ACMY"');
+        for (const { id } of await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug IN ('companies/acmq', 'companies/widget-co')`)) await hide(id);
+        const out = await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>;
+        expect(out.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
+        for (const hiddenText of ['companies/acmq', 'ACMQ', 'companies/widget-co', 'Widget Co', 'ACMY']) {
+          expect(JSON.stringify(out.possible_duplicates)).not.toContain(hiddenText);
+        }
+      });
+    }
+
+    // The activation-served revision counts as served text (servedTextProjectionFilter, not currentTextProjectionFilter).
+    test(`a page on the activation-served text revision still shapes possible_duplicates for ${who}`, async () => {
+      await page('companies/acme', 'ACME');
+      await page('companies/acmx', 'ACMX');
+      await engine.executeRaw(`UPDATE pages SET text_projection_revision = $1::uuid WHERE slug = 'companies/acme'`, [ACTIVATION_SERVED_REVISION]);
+      const out = await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>;
+      expect(out.possible_duplicates.rows.find((r: any) => r.slug === 'companies/acmx')?.near.map((n: any) => n.slug)).toContain('companies/acme');
+    });
+
+    test(`pages in an archived source never shape possible_duplicates for ${who}`, async () => {
+      await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('arch-src', 'arch-src')`);
+      await page('companies/acme', 'ACME', {}, 'company', 'arch-src');
+      await page('companies/acmx', 'ACMX', {}, 'company', 'arch-src');
+      const live = await pending.handler(ctx({ remote, sourceId: 'arch-src' }), { include: ['possible_duplicates'] }) as Record<string, any>;
+      expect(live.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
+      await engine.executeRaw(`UPDATE sources SET archived = true, archived_at = now() WHERE id = 'arch-src'`);
+      const out = await pending.handler(ctx({ remote, sourceId: 'arch-src' }), { include: ['possible_duplicates'] }) as Record<string, any>;
+      expect(JSON.stringify(out.possible_duplicates)).not.toContain('companies/acm');
+    });
+  }
+
+  // The read floor (eligibility/policy.ts resolveReadEligibility): a page below it never shapes the list.
+  const tier = async (slugs: string[], t: string) => {
+    for (const slug of slugs) {
+      await engine.executeRaw(`UPDATE pages SET trust_tier = $1 WHERE slug = $2`, [t, slug]);
+      const [{ id }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1`, [slug]);
+      await reseal(id);
+    }
+  };
+  const belowFloor = async () => {
+    await page('companies/acme', 'ACME');
+    await page('companies/acmx', 'ACMX');
+    await page('companies/acmq', 'ACMQ');
+    await page('companies/widget-co', 'Widget Co', { aliases: ['ACMY'] });
+    const hiddenTexts = ['companies/acmq', 'ACMQ', 'companies/widget-co', 'Widget Co', 'ACMY'];
+    return hiddenTexts;
+  };
+
+  test('a page below the connection read floor never shapes possible_duplicates for a remote caller', async () => {
+    const hiddenTexts = await belowFloor();
+    await tier(['companies/acmq', 'companies/widget-co'], 'external_untrusted');
+    const open = JSON.stringify((await pending.handler(ctx(), { include: ['possible_duplicates'] }) as Record<string, any>).possible_duplicates);
+    expect(open).toContain('"slug":"companies/acmq"');
+    expect(open).toContain('"name":"ACMY"');
+    const floored = ctx({ auth: { minTrust: 'unknown' } as OperationContext['auth'] });
+    const out = await pending.handler(floored, { include: ['possible_duplicates'] }) as Record<string, any>;
+    expect(out.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
+    for (const hiddenText of hiddenTexts) expect(JSON.stringify(out.possible_duplicates)).not.toContain(hiddenText);
+  });
+
+  for (const remote of [true, false]) {
+    test(`a page below the brain-wide filter floor never shapes possible_duplicates for ${remote ? 'a remote caller' : 'the local owner'}`, async () => {
+      const hiddenTexts = await belowFloor();
+      await tier(['companies/acmq', 'companies/widget-co'], 'external_untrusted');
+      await engine.setConfig('trust.read_policy', 'filter');
+      try {
+        const out = await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>;
+        expect(out.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
+        for (const hiddenText of hiddenTexts) expect(JSON.stringify(out.possible_duplicates)).not.toContain(hiddenText);
+      } finally {
+        await engine.setConfig('trust.read_policy', 'label');
+      }
+    });
+  }
 
   test('possible_duplicates only looks at recently created pages', async () => {
     await page('companies/acme', 'ACME');

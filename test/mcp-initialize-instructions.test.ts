@@ -55,7 +55,17 @@ const NAMES_ROW_REFERENCES_BYTES = 70;
  * governing rule so that rule's offsets do not move (test/mcp-instructions-governing-rule.test.ts).
  */
 const CONVERSATION_SWITCH_CLAUSE_BYTES = 150;
-const LANE_I_CEILING = Math.floor(PRE_F1_BYTES * 1.15) + WRITING_CLAUSE_BYTES + BATCHING_CLAUSE_BYTES + NAMES_ROW_REFERENCES_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES;
+/**
+ * GST-4628: one-line entity views clause (`find_conflicts` / `entity_timeline`), 108 bytes on starter and full,
+ * 0 on verbs, placed after the governing rule so its recorded offsets stay inside the 2,048-char read limit.
+ */
+const ENTITY_VIEWS_CLAUSE_BYTES = 120;
+/**
+ * GST-6435 (GBEV-267 P0): Clause 5 simple-lookup stop rule (+142 bytes on starter and full, 0 on verbs),
+ * keeping the governing rule inside the 2,048-char capped-harness read limit.
+ */
+const SIMPLE_LOOKUP_STOP_CLAUSE_BYTES = 150;
+const LANE_I_CEILING = Math.floor(PRE_F1_BYTES * 1.15) + WRITING_CLAUSE_BYTES + BATCHING_CLAUSE_BYTES + NAMES_ROW_REFERENCES_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES;
 /** Claude Code reads only the first 2,048 characters of a server's initialize instructions. */
 const HARNESS_READ_LIMIT = 2_048;
 
@@ -87,7 +97,7 @@ describe('F1 generated instructions', () => {
 
   test('entity recall brief: on every surface serving entity; get_backlinks named only where callable', () => {
     // d5b: the walk is on the single-name card; a `names` row carries no `referenced_by`.
-    const brief = "For a brief on an account, person or company, walk the `entity` card's `referenced_by`";
+    const brief = "For a brief on an account/person/company, walk `entity` (include_meta) `referenced_by`";
     for (const surface of SURFACES) {
       const listed = new Set(filterOpsForSurface(operations, surface).map(o => o.name));
       const text = buildMcpInstructions({ tools: { callable: n => listed.has(n) } });
@@ -109,8 +119,10 @@ describe('F1 generated instructions', () => {
     // (names-row references on, no records) on every surface serving entity; +70 with records enrolled (maximal).
     // F4: instruction 7's governing rule (in effect on the date asked about), +63 on starter and full; verbs serves no clause 7.
     // GBRA-219: the conversation-switch clause (CONVERSATION_SWITCH_CLAUSE_BYTES), +145 on starter and full; verbs does not serve the tool.
-    const recorded = { verbs: 2_225, starter: 5_071, full: 5_223 };
-    const maximal = { verbs: 2_256, starter: 5_102, full: 5_254 };
+    // GST-4628: +108 on starter and full for the entity views clause; verbs does not serve either tool.
+    // GST-6435 (GBEV-267): +142 on starter and full for the Clause 5 simple-lookup stop rule; verbs serves no clause 5.
+    const recorded = { verbs: 2_225, starter: 5_144, full: 5_438 };
+    const maximal = { verbs: 2_256, starter: 5_175, full: 5_469 };
     for (const surface of SURFACES) {
       const listed = new Set(filterOpsForSurface(operations, surface).map(o => o.name));
       const size = buildMcpInstructions({ tools: { callable: n => listed.has(n) } }).length;
@@ -134,7 +146,7 @@ describe('F1 generated instructions', () => {
     expect(text).toContain('worker missing: 3 jobs');
     expect(text).not.toContain('keyless by choice');
     expect(text).not.toContain('Schema is behind');
-    expect(Buffer.byteLength(text) - PRE_F1_BYTES).toBeLessThanOrEqual(1200 + WRITING_CLAUSE_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES);
+    expect(Buffer.byteLength(text) - PRE_F1_BYTES).toBeLessThanOrEqual(1200 + WRITING_CLAUSE_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES);
   });
 
   for (const surface of SURFACES) {
@@ -162,6 +174,27 @@ describe('F1 generated instructions', () => {
       }
     });
   }
+
+  test('GST-4628: find_conflicts and entity_timeline are named on starter and full, omitted on verbs, and gated per tool', () => {
+    const render = (surface: typeof SURFACES[number]) => {
+      const listed = new Set(filterOpsForSurface(operations, surface).map(o => o.name));
+      return buildMcpInstructions({ tools: { callable: n => listed.has(n) } });
+    };
+    for (const surface of ['starter', 'full'] as const) {
+      const text = render(surface);
+      expect(text).toContain('`find_conflicts`');
+      expect(text).toContain('`entity_timeline`');
+    }
+    const verbs = render('verbs');
+    expect(verbs).not.toContain('find_conflicts');
+    expect(verbs).not.toContain('entity_timeline');
+    const onlyConflicts = buildMcpInstructions({ tools: { callable: n => n === 'find_conflicts' } });
+    expect(onlyConflicts).toContain('`find_conflicts`');
+    expect(onlyConflicts).not.toContain('entity_timeline');
+    const onlyTimeline = buildMcpInstructions({ tools: { callable: n => n === 'entity_timeline' } });
+    expect(onlyTimeline).toContain('`entity_timeline`');
+    expect(onlyTimeline).not.toContain('find_conflicts');
+  });
 
   test('no tools and no writeback → the static contract', () => {
     expect(buildMcpInstructions()).toBe(GBRAIN_MCP_INSTRUCTIONS);

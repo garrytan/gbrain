@@ -16,7 +16,7 @@ export type DecideSlot = typeof DECIDE_SLOTS[number];
 export type DecideMode = 'off' | 'on' | 'shadow';
 export type DecideLane = 'hot' | 'background';
 
-/** Data classes a provider needs consent for (decide.egress.typesafe.<class>). */
+/** Data classes an owner can turn off for a provider (decide.egress.typesafe.<class>=deny). */
 export const EVIDENCE_CLASSES = ['query', 'candidates', 'facts', 'conversation'] as const;
 export type EvidenceClass = typeof EVIDENCE_CLASSES[number];
 
@@ -27,8 +27,14 @@ export interface EvidenceItem {
   source_id?: string;
   /** Page provenance (class `candidates`). */
   slug?: string;
+  /** Additional page slugs whose text is embedded in `text` (e.g. superseded ancestor header); all must pass private egress checks. */
+  extra_slugs?: string[];
   /** Fact provenance (class `facts`). */
   fact_id?: number;
+  /** Permits a known withdrawn fact anchor (review-lane `withdraw` kind) through egress verification while still enforcing origin/privacy/suppression checks. */
+  allowWithdrawn?: boolean;
+  /** Marks synthetic benchmark/calibration dataset items (`source_id: 'dataset'`) that have no backing `facts` table row. */
+  synthetic?: boolean;
   /** Transcript provenance (class `conversation`). */
   transcript_ref?: string;
   /** Caller-known visibility (facts carry their own; pages are resolved by the gate). */
@@ -114,7 +120,7 @@ export interface DecideResult {
 export type DecideFailureReason =
   | 'timeout' | 'rate_limited' | 'provider_error' | 'malformed_response' | 'mixed_model'
   | 'budget_exhausted' | 'no_key' | 'no_provider' | 'pinned_model_unavailable' | 'payload_too_large'
-  | 'egress' | 'late' | 'llm_capability' | 'unpriced_model';
+  | 'egress' | 'late' | 'llm_capability' | 'unpriced_model' | 'remote_off';
 
 /**
  * Answers a failed decision's settled batches returned before it failed (#6519).

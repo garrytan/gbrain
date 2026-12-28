@@ -6,6 +6,7 @@
  * `getTags` was unscoped on master (EO4 inventory): `LegacyUnscopedRead`.
  */
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
@@ -25,7 +26,7 @@ export async function getTags(
         ? sqlFragment`source_id = ANY(${opts.sourceIds}::text[])`
         : sqlFragment`source_id = ${opts?.sourceId ?? 'default'}`;
     const privacy = opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('pages')}`) : sqlFragment``;
-    const live = opts?.liveOnly ? sqlFragment`AND deleted_at IS NULL` : sqlFragment``;
+    const live = opts?.liveOnly ? sqlFragment`AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))}` : sqlFragment``;
     const { rows } = await exec.run<{ tag: string }>(sqlFragment`
       SELECT DISTINCT tag FROM tags
       WHERE page_id IN (SELECT id FROM pages WHERE slug = ${slug} AND ${scope} ${privacy} ${live})

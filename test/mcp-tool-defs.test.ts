@@ -10,6 +10,8 @@
 
 import { describe, test, expect } from 'bun:test';
 import { operations } from '../src/core/operations.ts';
+import { OPERATION_MANIFEST } from '../src/core/operation-manifest.generated.ts';
+import { STARTER_OPS } from '../src/mcp/surface.ts';
 import { buildToolDefs, paramDefToSchema, toolAnnotations } from '../src/mcp/tool-defs.ts';
 import type { Operation, ParamDef } from '../src/core/operations.ts';
 
@@ -35,9 +37,17 @@ type ParamDefLike = {
   items?: ParamDefLike;
   required?: boolean;
   properties?: Record<string, ParamDefLike>;
+  anyOf?: ParamDefLike[];
 };
 // #5616 (O-DX-3): object members map to closed `properties` + `required`.
 function referenceParamDefToSchema(p: ParamDefLike): Record<string, unknown> {
+  if (p.anyOf?.length) {
+    return {
+      anyOf: p.anyOf.map(branch => referenceParamDefToSchema(branch)),
+      ...(p.description ? { description: p.description } : {}),
+      ...(p.default !== undefined ? { default: p.default } : {}),
+    };
+  }
   return {
     type: p.type === 'array' ? 'array' : p.type,
     ...(p.description ? { description: p.description } : {}),
@@ -72,7 +82,13 @@ function legacyInlineMap(ops: typeof operations) {
 }
 function referenceAnnotations(op: (typeof operations)[number]) {
   if (op.annotations) return op.annotations;
-  if (op.mutating === true) return op.idempotent === true ? { readOnlyHint: false, idempotentHint: true } : { readOnlyHint: false };
+  if (op.mutating === true) {
+    return {
+      readOnlyHint: false,
+      ...(typeof op.destructive === 'boolean' ? { destructiveHint: op.destructive } : {}),
+      ...(op.idempotent === true ? { idempotentHint: true } : {}),
+    };
+  }
   if (op.mutating === false) return { readOnlyHint: true };
   return undefined;
 }
@@ -107,11 +123,15 @@ describe('buildToolDefs', () => {
     expect(toolAnnotations({ ...base, scope: 'admin', mutating: false, idempotent: true })).toEqual({ readOnlyHint: true });
     expect(toolAnnotations({ ...base, scope: 'read' })).toBeUndefined();
     expect(toolAnnotations({ ...base, scope: 'write', mutating: true })).toEqual({ readOnlyHint: false });
+    expect(toolAnnotations({ ...base, scope: 'write', mutating: true, destructive: false })).toEqual({ readOnlyHint: false, destructiveHint: false });
+    expect(toolAnnotations({ ...base, scope: 'write', mutating: true, destructive: true })).toEqual({ readOnlyHint: false, destructiveHint: true });
+    expect(toolAnnotations({ ...base, scope: 'write', mutating: true, destructive: false, idempotent: true })).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
     expect(toolAnnotations({ ...base, scope: 'write', mutating: true, idempotent: true })).toEqual({ readOnlyHint: false, idempotentHint: true });
     expect(toolAnnotations({ ...base, mutating: true, annotations: { title: 'curated', idempotentHint: true } })).toEqual({ title: 'curated', idempotentHint: true });
     const defs = new Map(buildToolDefs(operations).map(def => [def.name, def]));
-    expect(defs.get('put_page')?.annotations).toEqual({ readOnlyHint: false, idempotentHint: true });
-    expect(defs.get('submit_job')?.annotations).toEqual({ readOnlyHint: false });
+    expect(defs.get('put_page')?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
+    expect(defs.get('submit_job')?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    expect(defs.get('delete_page')?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true, idempotentHint: true });
     expect(defs.get('recall')?.annotations?.readOnlyHint).toBe(true);
     for (const name of ['get_page', 'fetch', 'list_pages', 'search', 'query', 'assemble_evidence', 'search_modes', 'get_links', 'traverse_graph']) {
       expect({ name, readOnlyHint: defs.get(name)?.annotations?.readOnlyHint }).toEqual({ name, readOnlyHint: true });
@@ -257,6 +277,73 @@ describe('default ToolAnnotations (#5952, ported)', () => {
       expect(op.mutating, def.name).toBe(false);
     }
   });
+
+  test('GST-4935: every mutating op emits an explicit boolean destructiveHint matching op.destructive; read-only ops omit it', () => {
+    const missingMutating: string[] = [];
+    const mismatchedMutating: string[] = [];
+    const badReadOnly: string[] = [];
+    for (const op of operations) {
+      const ann = defs.get(op.name)?.annotations;
+      if (op.mutating === true) {
+        if (typeof ann?.destructiveHint !== 'boolean') missingMutating.push(op.name);
+        else if (ann.destructiveHint !== op.destructive) mismatchedMutating.push(op.name + ': ann=' + String(ann.destructiveHint) + ' op=' + String(op.destructive));
+      } else {
+        if (ann?.readOnlyHint !== true || ann?.destructiveHint !== undefined) {
+          badReadOnly.push(op.name + ': ' + JSON.stringify(ann));
+        }
+      }
+    }
+    expect(missingMutating).toEqual([]);
+    expect(mismatchedMutating).toEqual([]);
+    expect(badReadOnly).toEqual([]);
+  });
+
+  test('GST-5199: routine versioned/additive memory writes emit destructiveHint: false; genuinely destructive ops emit true (live + manifest)', () => {
+    const manifestDefs = new Map(buildToolDefs(OPERATION_MANIFEST).map(d => [d.name, d]));
+    const expectedTrue = [
+      'delete_page', 'purge_deleted_pages', 'forget', 'forget_fact', 'purge_fact',
+      'unpurge_page', 'delete_skill', 'prune_skill_revisions', 'sources_remove',
+      'remove_tag', 'remove_link', 'takes_remove', 'takes_rebuild',
+      'entity_identity_unlink', 'extraction_review', 'cancel_write_request',
+      'abort_page_upload', 'cancel_job', 'pause_job', 'unwatch', 'leave_brain',
+      'join_brain', 'questions_unpin', 'loops_close', 'loops_mute', 'onboarding_off',
+      'revert_version', 'learned_undo', 'log_action', 'put_raw_data', 'file_upload',
+      'file_register', 'set_skill_policy', 'set_memory_writeback', 'storage_update',
+      'household_add', 'household_mark', 'household_replace', 'sync_brain',
+      'submit_job', 'retry_job', 'resume_job', 'replay_job',
+      'code_traversal_cache_clear', 'migrate_embeddings', 'schema_apply_mutations',
+    ];
+    for (const name of expectedTrue) {
+      expect(defs.get(name)?.annotations?.destructiveHint, name + ' live destructiveHint').toBe(true);
+      expect(manifestDefs.get(name)?.annotations?.destructiveHint, name + ' manifest destructiveHint').toBe(true);
+    }
+    const expectedFalse = [
+      'remember', 'put_page', 'put_pages', 'capture', 'edit_page', 'append_page',
+      'request_tools', 'add_link', 'confirm_memory', 'extract_facts', 'extract_entities',
+      'commit_page_upload', 'correct', 'think', 'restore_page', 'ontology_propose',
+      'questions_pin', 'questions_refresh', 'sources_add', 'put_skill',
+      'import_skill_proposal', 'propose_decide', 'connector_sync', 'chronicle_backfill',
+      'submit_agent', 'run_onboard', 'takes_update', 'takes_supersede', 'run_skillopt',
+      'entity_identity_link', 'sync_brain_skills',
+      'add_tag', 'add_timeline_entry', 'promote_guest_note', 'memory_write',
+      'memory_propose', 'policy_reserve', 'memory_conversation_mode', 'mute_notice',
+      'takes_add', 'takes_resolve', 'storage_register', 'learned_keep', 'loops_unmute',
+      'watch_job', 'begin_page_upload', 'upload_page_part', 'rate_answer', 'log_ingest',
+    ];
+    for (const name of expectedFalse) {
+      expect(defs.get(name)?.annotations?.destructiveHint, name + ' live destructiveHint').toBe(false);
+      expect(manifestDefs.get(name)?.annotations?.destructiveHint, name + ' manifest destructiveHint').toBe(false);
+    }
+    for (const name of ['get_page', 'search', 'query', 'recall', 'entity', 'synthesize', 'list_pages', 'whoami', 'context_pack', 'delta']) {
+      expect(defs.get(name)?.annotations?.readOnlyHint, name + ' readOnlyHint').toBe(true);
+      expect(defs.get(name)?.annotations?.destructiveHint, name + ' destructiveHint').toBeUndefined();
+    }
+    // Starter surface regression guard: routine memory writes never deadlock behind destructiveHint: true.
+    const destructiveStarters = [...STARTER_OPS]
+      .filter(name => defs.get(name)?.annotations?.destructiveHint === true)
+      .sort();
+    expect(destructiveStarters).toEqual(['cancel_job', 'cancel_write_request', 'forget']);
+  });
 });
 
 describe('buildToolDefs strictParams emission (WP3/D14.1)', () => {
@@ -363,6 +450,7 @@ interface SchemaNode {
   type?: unknown;
   properties?: Record<string, SchemaNode>;
   items?: SchemaNode;
+  anyOf?: SchemaNode[];
   [k: string]: unknown;
 }
 
@@ -385,6 +473,11 @@ function findArrayWithoutItems(node: SchemaNode, path: string[]): string[] {
     }
     if (node.items && typeof node.items === 'object' && node.type !== 'array') {
       violations.push(...findArrayWithoutItems(node.items, [...path, 'items']));
+    }
+    if (Array.isArray(node.anyOf)) {
+      node.anyOf.forEach((branch, i) => {
+        violations.push(...findArrayWithoutItems(branch, [...path, `anyOf[${i}]`]));
+      });
     }
   }
   return violations;

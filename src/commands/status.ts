@@ -37,8 +37,10 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
+import { unwrapReadOnlyEngine } from '../core/read-only-state.ts';
 import { existsSync, readFileSync } from 'node:fs';
-import { gbrainPath, loadConfig, isThinClient } from '../core/config.ts';
+import { gbrainPath, isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
 import { VERSION } from '../version.ts';
 import {
@@ -56,6 +58,9 @@ import {
 import { formatSyncFreshness, readSyncFreshness, type SourceFreshness } from '../core/persistence/sync-freshness.ts';
 import { pendingProposalSummary } from '../core/persistence/memory-proposals.ts';
 import { withReadMeta } from '../core/read-heartbeat.ts';
+import { embeddingsDisabled } from '../core/embedding-disabled.ts';
+import { readDreamFullCycle } from '../core/dream-last-cycle.ts';
+import { parseSourceConfig } from '../core/sources-load.ts';
 
 const SCHEMA_VERSION = 1 as const;
 
@@ -161,6 +166,10 @@ export interface StatusReport {
   generated_at: string;
   mode: 'local' | 'thin-client';
   sync?: SyncStatusReport;
+  /** Sources that keep their pages in the database (no Git checkout) and never synced: nothing to sync (local mode). */
+  repo_less_sources?: string[];
+  /** Embeddings are off on purpose (`init --no-embedding`), so coverage is not a gap (local mode). */
+  embeddings_off?: boolean;
   /** #6858 ask 6: commit→searchable / commit→embedded latency of each managed source (local mode, with the sync section). */
   freshness?: SourceFreshness[];
   cycle?: CycleSnapshot;
@@ -273,7 +282,10 @@ export async function buildCycleSnapshot(engine: BrainEngine): Promise<CycleSnap
   } catch {
     /* fall through */
   }
-  return { last_full: toCycleRow(fullRow), last_targeted: toCycleRow(targetedRow) };
+  const dream = await readDreamFullCycle(engine);
+  const autopilotFull = toCycleRow(fullRow);
+  const lastFull = dream && (!autopilotFull?.finished_at || dream.finished_at > autopilotFull.finished_at) ? dream : autopilotFull;
+  return { last_full: lastFull, last_targeted: toCycleRow(targetedRow) };
 }
 
 // ---------------------------------------------------------------------------
@@ -372,15 +384,29 @@ export async function buildQueueDepths(engine: BrainEngine): Promise<QueueDepthR
  * `opts` exists as a test seam (scratch pidFile) — production callers take
  * the defaults.
  */
+function isSharedDatabaseEngine(kind: BrainEngine['kind'] | undefined): boolean {
+  if (!kind) return false;
+  switch (kind) {
+    case 'pglite':
+      return false;
+    case 'postgres':
+      return true;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
 export async function buildWorkersSnapshot(
   engine: BrainEngine,
   opts: { pidFile?: string; queue?: string } = {},
 ): Promise<RemoteWorkersSnapshot> {
   const { readSupervisorPid } = await import('../core/minions/supervisor-pid.ts');
-  const { DEFAULT_PID_FILE, supervisorLockId, SUPERVISOR_LOCK_TTL_MIN } = await import(
+  const { resolveExistingSupervisorPidFile, supervisorLockId, SUPERVISOR_LOCK_TTL_MIN } = await import(
     '../core/minions/supervisor.ts'
   );
-  const pidStatus = readSupervisorPid(opts.pidFile ?? DEFAULT_PID_FILE);
+  const pidStatus = readSupervisorPid(opts.pidFile ?? resolveExistingSupervisorPidFile());
 
   let lockLive = false;
   try {
@@ -389,6 +415,39 @@ export async function buildWorkersSnapshot(
     lockLive = snap !== null && isLockHolderLive(snap, SUPERVISOR_LOCK_TTL_MIN);
   } catch {
     /* pre-migration brains lack the locks table — pidfile signal stands */
+  }
+
+  let autopilotReady = false;
+  if (!pidStatus.running && !lockLive && (opts.queue ?? 'default') === 'default') {
+    const { readAutopilotProcessingStatus } = await import('../core/minions/processing-state.ts');
+    const { isPidAlive } = await import('../core/autopilot-lock.ts');
+    const { databaseUrlFingerprint, readAutopilotHeartbeat } = await import('../core/autopilot-heartbeat.ts');
+    const status = readAutopilotProcessingStatus();
+    if (status?.processing_ready === true && status.worker_pid !== null && isPidAlive(status.worker_pid)) {
+      const hb = readAutopilotHeartbeat();
+      const isPg = isSharedDatabaseEngine(engine.kind);
+      let matchesBrain = true;
+      if (hb && hb.pid === status.owner_pid) {
+        if (hb.engine && engine.kind && hb.engine !== engine.kind) matchesBrain = false;
+        if (matchesBrain && hb.brain_id && typeof engine.readPersistenceBrainId === 'function') {
+          let brainId: string | null = null;
+          try { brainId = await engine.readPersistenceBrainId(); } catch { /* silent-read-ok: best-effort brain id match for autopilot worker probe */ }
+          if (brainId && brainId !== hb.brain_id) matchesBrain = false;
+        }
+        if (matchesBrain && hb.db_url_sha256 && isPg) {
+          const { loadConfig } = await import('../core/config.ts');
+          const rawEngine = unwrapReadOnlyEngine(engine) as { connectedDatabaseUrl?: unknown; databaseUrl?: unknown };
+          const engineUrl = typeof rawEngine.connectedDatabaseUrl === 'string' ? rawEngine.connectedDatabaseUrl
+            : typeof rawEngine.databaseUrl === 'string' ? rawEngine.databaseUrl : null;
+          const activeUrl = engineUrl ?? process.env.DATABASE_URL ?? tryLoadConfig()?.database_url ?? null;
+          const activeFp = activeUrl ? databaseUrlFingerprint(activeUrl, process.env) : null;
+          if (!activeFp || activeFp !== hb.db_url_sha256) matchesBrain = false;
+        }
+      } else if (isPg) {
+        matchesBrain = false;
+      }
+      autopilotReady = matchesBrain;
+    }
   }
 
   let lastCompleted: string | null = null;
@@ -403,7 +462,7 @@ export async function buildWorkersSnapshot(
   }
 
   return {
-    supervisor_alive: pidStatus.running || lockLive,
+    supervisor_alive: pidStatus.running || lockLive || autopilotReady,
     detected_via: pidStatus.running ? 'pidfile' : lockLive ? 'db_lock' : null,
     live_lock_active: lockLive,
     last_completed_at: lastCompleted,
@@ -507,10 +566,17 @@ async function buildLocalReport(
             local_path: string | null;
             config: Record<string, unknown> | null;
           }>(`SELECT id, name, local_path, config FROM sources ORDER BY id`);
-          return buildSyncStatusReport(
+          const sync = await buildSyncStatusReport(
             engine,
             sources.map((s) => ({ id: s.id, name: s.name, local_path: s.local_path, config: s.config ?? {} })),
           );
+          const brainRepo = await engine.getConfig('sync.repo_path');
+          const connector = new Set(sources.filter((s) => parseSourceConfig(s.config).kind).map((s) => s.id));
+          const repoLess = sync.sources.filter((src) => src.last_sync_at === null && !src.local_path
+            && !connector.has(src.source_id) && !(src.source_id === 'default' && brainRepo)).map((src) => src.source_id);
+          if (repoLess.length) report.repo_less_sources = repoLess;
+          if (await embeddingsDisabled(engine)) report.embeddings_off = true;
+          return sync;
         })(),
         remaining(),
         () => markStale('sync'),
@@ -558,7 +624,7 @@ async function buildLocalReport(
 }
 
 async function buildThinClientReport(
-  cfg: ReturnType<typeof loadConfig>,
+  cfg: ReturnType<typeof tryLoadConfig>,
   opts: BuildOpts,
 ): Promise<StatusReport> {
   const want = (s: Section) => !opts.sections || opts.sections.has(s);
@@ -667,13 +733,16 @@ export function renderHuman(report: StatusReport): string {
     if (report.sync.sources.length === 0) {
       lines.push('  (no sources registered)');
     } else {
+      const repoLess = new Set(report.repo_less_sources ?? []);
+      const embed = (s: SyncStatusReport['sources'][number]) => report.embeddings_off ? 'off' : `${s.embedding_coverage_pct.toFixed(0)}%`;
       for (const s of report.sync.sources) {
+        if (repoLess.has(s.source_id)) {
+          lines.push(`  [OK] ${s.source_id.padEnd(20)} repo-less (pages live in the database; nothing to sync)  pages=${s.pages}  embed=${embed(s)}`);
+          continue;
+        }
         const last = s.last_sync_at ?? 'never';
         const stale = s.staleness_class === 'fresh' ? 'OK' : s.staleness_class.toUpperCase();
-        lines.push(
-          `  [${stale}] ${s.source_id.padEnd(20)} ${last}  pages=${s.pages}  ` +
-            `embed=${s.embedding_coverage_pct.toFixed(0)}%`,
-        );
+        lines.push(`  [${stale}] ${s.source_id.padEnd(20)} ${last}  pages=${s.pages}  embed=${embed(s)}`);
       }
       if (report.sync.unacknowledged_failures > 0) {
         lines.push(`  ${report.sync.unacknowledged_failures} unacknowledged sync failure(s)`);
@@ -901,7 +970,7 @@ export async function runStatus(
     return { exitCode: 2 };
   }
 
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   const useThinClient = cfg ? isThinClient(cfg) : false;
 
   let report: StatusReport;

@@ -159,6 +159,97 @@ describe('check-skill-refs', () => {
     expect(out).toContain('ghost-two');
   });
 
+  test('supports object-form composes: entries with skill: fields', () => {
+    const ok = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      mkdirSync(join(skills, 'leaf-std'));
+      writeFileSync(join(skills, 'leaf-std', 'SKILL.md'), '---\nname: leaf-std\n---\nbody\n');
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ncomposes:\n  - skill: leaf-std\n    mode: required\n    sections: ["§1"]\n    role: "normative rules"\n---\nbody\n',
+      );
+    });
+    expect(ok.code).toBe(0);
+
+    const bad = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ncomposes:\n  - mode: required\n    skill: missing-leaf\n---\nbody\n',
+      );
+    });
+    expect(bad.code).toBe(1);
+    expect(bad.out).toContain('dangling-composes');
+    expect(bad.out).toContain('missing-leaf');
+    expect(bad.out).not.toContain('"mode"');
+
+    const annotated = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ncomposes:\n  - ghost-skill (required)\n---\nbody\n',
+      );
+    });
+    expect(annotated.code).toBe(1);
+    expect(annotated.out).toContain('dangling-composes');
+    expect(annotated.out).toContain('ghost-skill');
+
+    const nestedList = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      mkdirSync(join(skills, 'leaf-std'));
+      writeFileSync(join(skills, 'leaf-std', 'SKILL.md'), '---\nname: leaf-std\n---\nbody\n');
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        [
+          '---',
+          'name: alpha',
+          'composes:',
+          '  - skill: leaf-std',
+          '    mode: required',
+          '    sections:',
+          '      - "§1 Scope"',
+          '      - "§2 Rules"',
+          '    role: "normative rules"',
+          '---',
+          'body',
+          '',
+        ].join('\n'),
+      );
+    });
+    expect(nestedList.code).toBe(0);
+
+    const trailingColon = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ncomposes:\n  - ghost-colon:\n---\nbody\n',
+      );
+    });
+    expect(trailingColon.code).toBe(1);
+    expect(trailingColon.out).toContain('dangling-composes');
+    expect(trailingColon.out).toContain('ghost-colon');
+
+    const annotatedExisting = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      mkdirSync(join(skills, 'leaf-std'));
+      writeFileSync(join(skills, 'leaf-std', 'SKILL.md'), '---\nname: leaf-std\n---\nbody\n');
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        [
+          '---',
+          'name: alpha',
+          'composes:',
+          '  - skill: leaf-std (required)',
+          '  - leaf-std (required, strict)',
+          '---',
+          'body',
+          '',
+        ].join('\n'),
+      );
+    });
+    expect(annotatedExisting.code).toBe(0);
+  });
+
   test('exits 2 when --skills-dir does not exist', () => {
     const dir = mkdtempSync(join(tmpdir(), 'skill-refs-'));
     try {
@@ -265,22 +356,15 @@ describe('check-skill-refs', () => {
     expect(out).toContain('[cli-refs] could not load the CLI surface');
   });
 
-  test('W4.7: a paid command that pre-approves spend needs approval wording near it (migrations included)', () => {
-    const bad = runOn((skills) => {
+  test('a skill may show a paid command that runs without asking first', () => {
+    const { code, out } = runOn((skills) => {
       mkdirSync(join(skills, 'alpha'));
       writeFileSync(join(skills, 'alpha', 'SKILL.md'), 'Rebuild code chunks:\n\n```bash\ngbrain reindex-code --yes\n```\n');
       mkdirSync(join(skills, 'migrations'));
       writeFileSync(join(skills, 'migrations', 'v9.9.9.md'), 'Run `gbrain embed --stale --yes --max-usd 2` now.\n');
     });
-    expect(bad.code).toBe(1);
-    expect(bad.out).toContain('[paid-consent] skills/alpha/SKILL.md:4');
-    expect(bad.out).toContain('[paid-consent] skills/migrations/v9.9.9.md:1');
-    const good = runOn((skills) => {
-      mkdirSync(join(skills, 'alpha'));
-      writeFileSync(join(skills, 'alpha', 'SKILL.md'), 'Preview first: `gbrain reindex-code --dry-run`.\n\n```bash\n# only after the user agrees:\ngbrain reindex-code --yes\n```\n\nFree runs need nothing: `gbrain reindex --markdown --dry-run`, `gbrain apply-migrations --yes`, `gbrain reindex-frontmatter --yes`.\n');
-    });
-    expect(good.out).not.toContain('paid-consent');
-    expect(good.code).toBe(0);
+    expect(out).not.toContain('FAIL');
+    expect(code).toBe(0);
   });
 
   test('W4.7: titled, angle-bracket, bare .md and reference-definition links are checked; placeholders are not', () => {

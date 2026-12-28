@@ -12,6 +12,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { compactReceipt, compactWriteReceiptsDetailed, NEWEST_SYNC_RECEIPT_EXCLUSION, OPEN_SYNC_CURSOR_EXCLUSION, yieldToEventLoop, type ReceiptCompactionResult } from './journal.ts';
+import { UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL } from '../engine-sql/derived-authority-guard.ts';
 import { getCode } from '../retry-matcher.ts';
 import type { WriteRequest } from './model.ts';
 import { HOUSEKEEPING_FLOOR_DAYS, readCompactableReceiptBytes, readReceiptTargetBytes, RECEIPT_RETENTION_KEY } from './limits.ts';
@@ -63,7 +64,7 @@ export async function runCompactionPass(engine: BrainEngine, opts: { hostId: str
  */
 const EARLY_SQL = (r: string) => `((${r}.state IN ('committed','cancelled') AND ${r}.operation<>'submit_job' AND COALESCE(${r}.intent->>'kind','') NOT LIKE 'connector_%'
         AND COALESCE(${r}.authority->>'restrictedNamespace','')<>'true')
-      OR (${r}.state IN ('failed','conflict') AND ((${r}.operation='put_page' AND (${r}.intent->>'kind' LIKE 'managed_sync_%'
+      OR (${r}.state IN ('failed','conflict') AND (${r}.operation='fast_import_head' OR (${r}.operation='put_page' AND (${r}.intent->>'kind' LIKE 'managed_sync_%'
         OR ${r}.intent->>'kind' IN ('managed_file_import','canonical_reconcile','managed_file_repair')))
         OR (${r}.operation='submit_job' AND ${r}.intent->>'kind'='managed_maintenance_page'))))`;
 /**
@@ -81,12 +82,13 @@ export async function housekeepReceipts(engine: BrainEngine): Promise<ReceiptCom
   if (await readCompactableReceiptBytes(engine) <= target) return result;
   const states = ['committed', 'cancelled', 'failed', 'conflict'];
   const rows = await engine.executeRaw<Pick<WriteRequest, 'id' | 'principal_kind' | 'principal_id'>>(`SELECT id,principal_kind,principal_id FROM persistence_requests r
-    WHERE state=ANY($1::text[]) AND recovery IS NULL AND NOT compacted AND completed_at < $2::timestamptz
+    WHERE state IN ('committed','conflict','failed','cancelled') AND recovery IS NULL AND NOT compacted AND completed_at < $1::timestamptz
     AND ${EARLY_SQL('r')}
     AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state<>'committed')
+    ${UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL('r')}
     ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
     ${NEWEST_SYNC_RECEIPT_EXCLUSION('r')}
-    ORDER BY sequence LIMIT 100`, [states, state.cutoff]);
+    ORDER BY completed_at, sequence LIMIT 100`, [state.cutoff]);
   for (const row of rows) {
     const done = await compactReceipt(engine, row, { states, completedBefore: state.cutoff }).catch(error => {
       if (['55P03', '57014'].includes(getCode(error) ?? '')) return { skipped: 'lock_timeout' };

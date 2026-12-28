@@ -29,6 +29,8 @@ brain_first: true
 when_to_use: "Use when the user asks: \"bulk delete\", \"wipe the\", \"rm -rf\", \"purge the\", \"truncate\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Data Loss Gate — Confirmation Before Destructive Operations
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md) —
@@ -81,16 +83,19 @@ Brain / database level (gbrain-specific):
   the facts filed on it. `gbrain restore` cannot undo it. Every purge needs the
   user's explicit go for that purge: a request to "scrub the repo", "clean up
   the files" or "remove it from Git" is not a go to purge database pages. After
-  the go, purge one page at a time (never a parallel `xargs` or a background
+  the go, run `gbrain delete <slug> --purge --dry-run`, then the command it prints (it names the revision
+  that was shown; a purge without it is refused); purge one page at a time (never a parallel `xargs` or a background
   loop), confirm each one is gone (`gbrain get <slug> --include-deleted` reports
-  `page_not_found`; a receipt with `purge_held` was kept soft-deleted to keep its derived pages private) before the next, and stop the batch at the first refusal. A purge batch that was
+  `page_not_found`; exit 19 is the normal end of a purge: tell the user what its message says is left, and follow its `next`; a receipt with `purge_held` was kept soft-deleted to keep its derived pages private) before the next, and stop the batch at the first refusal. A purge batch that was
   stopped (SIGTERM, a write freeze, a timeout) stays stopped: report what
   finished and ask again before relaunching it.
 - **`gbrain pages purge-deleted`** — permanently removes soft-deleted pages
   from every source of the brain. This is the point of no return for the
   soft-delete safety net. Show the user `gbrain pages purge-deleted --dry-run --json`
   first; the command itself asks (exit 3 without a terminal) and runs with
-  `--yes` only after the user agrees. It keeps a file committed at the source's
+  `--yes` only after the user agrees. Deleting over 50% of a non-trivial store
+  aborts with `bulk_purge_aborted` (exit 3) unless `--allow-bulk-purge` is
+  explicitly passed after reviewing the preview. It keeps a file committed at the source's
   last synced commit or at HEAD (the page waits or goes database-only), unless a
   person's delete of the page never removed the file (e.g. another page shared it).
 - **Source removal** — `gbrain sources remove <id>` deletes the source AND

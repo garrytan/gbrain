@@ -6,8 +6,9 @@
  * Proposals are never pruned by receipt retention.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { AUDIT_ROW_SOURCES } from '../../facts/audit-sources.ts';
-import { CONFLICT_NEIGHBOURS } from './conflict.ts';
+import { AUDIT_ROW_SOURCES, CONVERSATION_FACTS_SOURCE_PREFIX } from '../../facts/audit-sources.ts';
+import { projectionEligibleSql } from '../../eligibility/sql.ts';
+import { CONFLICT_NEIGHBOURS, DEFAULT_S9_CONFLICT_BAND, type S9ConflictBand } from './conflict.ts';
 import { PROPOSAL_STATUSES } from '../../engine-sql/decide-proposals.ts';
 import type { NewProposal, ProposalListing, ProposalRow, ProposalStatus } from '../../engine-sql/decide-proposals.ts';
 import { getDecideState, setDecideState } from './store.ts';
@@ -37,17 +38,27 @@ export interface SweepFact {
   entity_slug: string | null;
   fact: string;
   visibility: 'private' | 'world';
-  valid_from: Date | string;
+  valid_from: Date | string | null;
   created_at: Date | string;
+  embedding_model: string | null;
+  embedding_dims: number | null;
   has_embedding: boolean;
 }
 
 const SWEEP_FACT_COLUMNS = `id, source_id, entity_slug, fact, visibility, valid_from, created_at,
+  embedding_model,
+  CASE WHEN embedding IS NOT NULL THEN vector_dims(embedding)::int ELSE NULL END AS embedding_dims,
   (embedding IS NOT NULL AND embedding_model IS NOT NULL AND embedded_text_hash = md5(fact)) AS has_embedding`;
-const ACTIVE = `expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND source <> ALL($2::text[])`;
+const ACTIVE = `expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND source <> ALL($2::text[]) AND ${projectionEligibleSql('facts', 'facts', undefined)}`;
 
 function normalizeFact(r: SweepFact): SweepFact {
-  return { ...r, id: Number(r.id), has_embedding: r.has_embedding === true || (r.has_embedding as unknown) === 't' };
+  return {
+    ...r,
+    id: Number(r.id),
+    embedding_model: r.embedding_model ?? null,
+    embedding_dims: r.embedding_dims == null ? null : Number(r.embedding_dims),
+    has_embedding: r.has_embedding === true || (r.has_embedding as unknown) === 't',
+  };
 }
 
 /** Active, non-audit facts above the watermark, ascending id. */
@@ -77,7 +88,8 @@ export interface ConflictCandidateRow {
   expired_at: Date | string | null;
   valid_until: Date | string | null;
   source_markdown_slug: string | null;
-  valid_from: Date | string;
+  source: string | null;
+  valid_from: Date | string | null;
   created_at: Date | string;
   similarity: number;
 }
@@ -86,23 +98,32 @@ export interface ConflictCandidateRow {
  * The swept fact's nearest neighbours with every eligibility filter applied
  * BEFORE the limit (so the fact itself and ineligible rows never take a slot):
  * the decideSingleFact guards (same source, entity and visibility, active and
- * not expired, candidate source_markdown_slug unset or equal to the fact's
- * entity), a matching embedding, and no audit rows.
+ * not expired, candidate source_markdown_slug unset, equal to the fact's
+ * entity, or a conversation-derived row (#10895)), a matching embedding, and
+ * no audit rows.
  */
-export async function conflictNeighbours(engine: BrainEngine, factId: number, sourceId: string): Promise<ConflictCandidateRow[]> {
+export async function conflictNeighbours(
+  engine: BrainEngine,
+  factId: number,
+  sourceId: string,
+  band: S9ConflictBand = DEFAULT_S9_CONFLICT_BAND,
+): Promise<ConflictCandidateRow[]> {
   const rows = await engine.executeRaw<ConflictCandidateRow>(
     `SELECT c.id, c.source_id, c.entity_slug, c.fact, c.visibility, c.expired_at, c.valid_until, c.source_markdown_slug,
-            c.valid_from, c.created_at, (1 - (c.embedding <=> n.embedding))::float8 AS similarity
+            c.source, c.valid_from, c.created_at, (1 - (c.embedding <=> n.embedding))::float8 AS similarity
        FROM facts n JOIN facts c
          ON c.source_id = n.source_id AND c.entity_slug = n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
       WHERE n.id = $1 AND n.source_id = $3
         AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
+        AND ${projectionEligibleSql('facts', 'c', undefined)}
         AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model AND c.embedded_text_hash = md5(c.fact)
-        AND (c.source_markdown_slug IS NULL OR c.source_markdown_slug = n.entity_slug)
+        AND (c.source_markdown_slug IS NULL OR c.source_markdown_slug = n.entity_slug OR c.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%')
         AND c.source <> ALL($2::text[])
+        AND (1 - (c.embedding <=> n.embedding))::float8 >= $5::float8
+        AND ($6::float8 IS NULL OR (1 - (c.embedding <=> n.embedding))::float8 < $6::float8)
       ORDER BY c.embedding <=> n.embedding, c.id
       LIMIT $4`,
-    [factId, [...AUDIT_ROW_SOURCES], sourceId, CONFLICT_NEIGHBOURS],
+    [factId, [...AUDIT_ROW_SOURCES], sourceId, CONFLICT_NEIGHBOURS, band.min, band.max],
   );
   return rows.map((r) => ({ ...r, id: Number(r.id), similarity: Number(r.similarity) }));
 }

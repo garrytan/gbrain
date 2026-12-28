@@ -86,3 +86,56 @@ ef56be48bd4bca977ed5eee7012070573039b142:.gitleaksignore:generic-api-key:77
 44e49da06d44da87504ebf908fdcfd49ed67b46c:test/apple-contacts-write.test.ts:generic-api-key:123
 44e49da06d44da87504ebf908fdcfd49ed67b46c:test/apple-contacts-write.test.ts:generic-api-key:156
 44e49da06d44da87504ebf908fdcfd49ed67b46c:test/apple-contacts-write.test.ts:generic-api-key:157
+# #10191 Rust store snapshot: header-only private-key test strings (no key body) in the doctor secret-marker tests, in two commits of the PR branch (0ed8030e79, 37831faacb). The final tree builds these strings at runtime. History-only fingerprints, not credentials.
+37831faacb855a33fbedc5c9e9b9f2e76cd84798:rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:private-key:473
+37831faacb855a33fbedc5c9e9b9f2e76cd84798:rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:private-key:477
+37831faacb855a33fbedc5c9e9b9f2e76cd84798:rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:private-key:480
+37831faacb855a33fbedc5c9e9b9f2e76cd84798:rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:private-key:484
+37831faacb855a33fbedc5c9e9b9f2e76cd84798:rust/crates/gbrain-store/tests/cli_reads_doctor_derived_health.rs:private-key:221
+0ed8030e796de5f4099838e78ea53c9822ff5bf3:rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:private-key:473
+0ed8030e796de5f4099838e78ea53c9822ff5bf3:rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:private-key:477
+0ed8030e796de5f4099838e78ea53c9822ff5bf3:rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:private-key:480
+0ed8030e796de5f4099838e78ea53c9822ff5bf3:rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:private-key:484
+0ed8030e796de5f4099838e78ea53c9822ff5bf3:rust/crates/gbrain-store/tests/cli_reads_doctor_derived_health.rs:private-key:221
+# Rust store policy PR: an illustrative base64-looking probe body in test/pregate-allowlist-cache-keys.test.ts (commit 4db2d5b384) read as generic-api-key;
+# the next commit replaced it with plain filler text. This history-only fingerprint is not a secret.
+4db2d5b384e0c3c5e3f32bb246fe7a55ab425a70:test/pregate-allowlist-cache-keys.test.ts:generic-api-key:279
+# GST-3849 PR 2: a synthetic minted Google access token literal in test/google-socket.test.ts (commit d9c7d3d) read as
+# generic-api-key; the tree now builds it with a join. This history-only fingerprint is not a secret.
+d9c7d3d9371298b996d7de93f28ce9ab0875d827:test/google-socket.test.ts:generic-api-key:251
+# GST-4011 (#9389): a synthetic sign-in link token in the Gmail redaction tests (commit 28a48ea) read as generic-api-key;
+# the tree now builds it with a join. These history-only fingerprints are not secrets.
+28a48ea5ee365b662e5c17f719e0a4116b6434af:test/google-gmail-redact-ingest-9389.test.ts:generic-api-key:30
+28a48ea5ee365b662e5c17f719e0a4116b6434af:test/google-gmail-redact-9389.test.ts:generic-api-key:73
+# #9906: the relationship candidate key literal in src/core/people/names.ts (commits 7b761897, 2150054a) read as generic-api-key;
+# the tree now builds it through relationshipMention. These history-only fingerprints are not secrets.
+7b761897c3374a3f59c8aba4f897c71a6041b594:src/core/people/names.ts:generic-api-key:78
+2150054a8d364696affa2c72971b8cd1e67b407e:src/core/people/names.ts:generic-api-key:87
+# GST-5393 (#11150): synthetic test fixture literals in test/search/term-evidence.test.ts (commits cfc4f7ed, 896b1efe)
+# read as generic-api-key; the tree now builds them with a join. These history-only fingerprints are not secrets.
+cfc4f7ed90206bf42de5596afcf1574624c874ba:test/search/term-evidence.test.ts:generic-api-key:458
+896b1efe65bc1286fff390ad61c7f5be921bf1ec:test/search/term-evidence.test.ts:generic-api-key:662
+# GST-5463 (#11186): synthetic 24-hex pending-drop id literals in test/converters/document-converter-hardening.test.ts (commit 1e750373)
+# read as generic-api-key; the tree now builds them via repeat(). These history-only fingerprints are not secrets.
+1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:983
+1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:1129
+# #13414: synthetic secrets in test/transcripts-saved-turns-13414.test.ts (commits c3fb08fd to 57172ca5) read as
+# generic-api-key; the tree now builds them with a join. These history-only fingerprints are not secrets.
+c3fb08fd57f787cb7cc1a8a5438ecd056888ebe3:test/transcripts-saved-turns-13414.test.ts:generic-api-key:132
+c3fb08fd57f787cb7cc1a8a5438ecd056888ebe3:test/transcripts-saved-turns-13414.test.ts:generic-api-key:478
+903bc97a4d83f88d7e4d7a9a40291c28dccc1c07:test/transcripts-saved-turns-13414.test.ts:generic-api-key:554
+726015b69846ae61e8088fcf29308143113e5b31:test/transcripts-saved-turns-13414.test.ts:generic-api-key:573
+726015b69846ae61e8088fcf29308143113e5b31:test/transcripts-saved-turns-13414.test.ts:generic-api-key:574
+07983151f62373fcc29b87041f99ff8d2fabdb40:test/transcripts-saved-turns-13414.test.ts:generic-api-key:646
+57172ca51c9a144ac3a2b29e6d67b6e2d157f19e:test/transcripts-saved-turns-13414.test.ts:generic-api-key:663
+1a037cffad290bbc870af55f4e658e6bd4002b7b:test/transcripts-saved-turns-13414.test.ts:generic-api-key:166
+# #13500: a synthetic job key literal in test/ingest-refused-note-not-completed-13500.test.ts (commit 84a69791) read as
+# generic-api-key; the tree now uses a plain word. This history-only fingerprint is not a secret.
+84a697910f1e4e2d8dc3cd02939f912d4cb8ff9a:test/ingest-refused-note-not-completed-13500.test.ts:generic-api-key:135
+# #14705: synthetic curl examples in test/address-logins.test.ts (commits 2ef6b3c4 and ee110a7b, and the squashed df473ecc) read as curl-auth-user;
+# the tree now writes them without the plain command word. These history-only fingerprints are not secrets.
+2ef6b3c415375fd61155db3a7f2c7ed70dd3b3e6:test/address-logins.test.ts:curl-auth-user:79
+ee110a7b3876f995d9777e57ff5d79920d4bd66d:test/address-logins.test.ts:curl-auth-user:32
+df473ecc3cffad1a4f4bb48f5eb876b76f6cc615:test/address-logins.test.ts:curl-auth-user:36
+# A made-up password in a chat test. The tree now has a plainer one. This history-only fingerprint is not a secret.
+ddeb5ec91da7fc70982185e9fd442e4939b1a130:test/transcripts-keep-emails-and-names.test.ts:generic-api-key:811

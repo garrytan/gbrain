@@ -23,6 +23,7 @@
 
 import { execSync } from '../../core/spawn.ts';
 import { resolveChildCliInvocation } from '../../core/minions/job-isolation.ts';
+import { BUN_START_FLAGS } from '../../core/bun-start-flags.ts';
 
 import { loadConfig } from '../../core/config.ts';
 import { buildGatewayConfig } from '../../core/ai/build-gateway-config.ts';
@@ -58,7 +59,7 @@ export class MigrateOnlyError extends Error {
  * a no-op when already at head). Throws `MigrateOnlyError` on no-config or
  * timeout so callers report a failed phase rather than hanging.
  */
-export async function runMigrateOnlyCore(opts?: { timeoutMs?: number }): Promise<MigrateOnlyResult> {
+export async function runMigrateOnlyCore(opts?: { timeoutMs?: number; ifNeeded?: boolean; forceReplay?: boolean }): Promise<MigrateOnlyResult> {
   const config = loadConfig();
   if (!config) {
     throw new MigrateOnlyError(
@@ -75,9 +76,12 @@ export async function runMigrateOnlyCore(opts?: { timeoutMs?: number }): Promise
   const timeoutMs = opts?.timeoutMs ?? MIGRATE_ONLY_TIMEOUT_MS;
   const { engine, close } = await connectMigrationEngine(config);
   try {
+    const { getDbUrlSource } = await import('../../core/config.ts');
+    const { assertNotForeignDatabase } = await import('../../core/foreign-database-guard.ts');
+    await assertNotForeignDatabase(engine, { source: getDbUrlSource() });
     const { runInitSchemaWithRetry } = await import('../../core/init-schema-retry.ts');
     await withTimeout(
-      runInitSchemaWithRetry(engine).then(() => undefined),
+      runInitSchemaWithRetry(engine, { ifNeeded: opts?.ifNeeded, forceReplay: opts?.forceReplay }).then(() => undefined),
       timeoutMs,
       `schema init timed out after ${Math.round(timeoutMs / 1000)}s`,
     );
@@ -110,7 +114,9 @@ export function gbrainChildCommand(
   const quote = platform === 'win32'
     ? (s: string) => `"${s}"`
     : (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-  const prefix = [inv.cmd, ...inv.argsPrefix].map(quote).join(' ');
+  // A shell line never passes through spawn.ts's argv, so Bun's start flags go in here.
+  const flags = inv.argsPrefix.length > 0 && /bun(\.exe)?$/.test(inv.cmd) ? BUN_START_FLAGS : [];
+  const prefix = [quote(inv.cmd), ...flags, ...inv.argsPrefix.map(quote)].join(' ');
   return cmd.replace(/(^|\|\||&&|;)(\s*)gbrain(?=\s|$)/g, (_m, sep: string, space: string) => `${sep}${space}${prefix}`);
 }
 

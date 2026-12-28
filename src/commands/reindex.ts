@@ -21,10 +21,15 @@
  * actually reaches existing markdown pages.
  */
 
+import { previewCap } from '../core/embed-consent.ts';
+import { SPEND_HOOK_ENDED } from '../core/spend-hook/setting.ts';
+import { estimateReindexSpend, requireReindexConsent } from '../core/reindex-consent.ts';
+import { formatUsdAmount } from '../core/budget/format-usd.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../core/chunkers/recursive.ts';
-import { importFromContent, importFromFile } from '../core/import-file.ts';
+import { importFromFile } from '../core/import-file.ts';
+import { pageMovedOn, rewriteStoredPage } from '../core/page-rewrite.ts';
 import { serializeMarkdown } from '../core/markdown.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
@@ -36,7 +41,7 @@ import { resolveWorkersWithClamp } from '../core/sync-concurrency.ts';
 import { refreshProjectionStatistics } from '../core/search/projection-statistics.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { loadConfig } from '../core/config.ts';
-import { BudgetExhausted, BudgetTracker } from '../core/budget/budget-tracker.ts';
+import { BudgetExhausted, type BudgetTracker, createBudgetTracker } from '../core/budget/budget-tracker.ts';
 import { withBudgetTracker } from '../core/ai/gateway.ts';
 import type { SegmentedRechunkReceipt } from '../core/page-body/rechunk.ts';
 
@@ -411,11 +416,13 @@ export async function runReindex(engine: BrainEngine, args: string[], runOpts: R
   const target = typeof opts.limit === 'number' ? Math.min(opts.limit, pending) : pending;
 
   if (opts.dryRun) {
+    const plan = opts.noEmbed ? null : await estimateReindexSpend(engine, { type, target });
+    const quote = plan ? `${plan.model ?? 'embedding provider'}: ${plan.est_usd === null ? 'cost unknown' : formatUsdAmount(plan.est_usd)}, ${previewCap(args)}` : 'no embeddings';
     if (opts.json) {
-      process.stdout.write(JSON.stringify({ pending, pending_after: pending, would_reindex: target, dry_run: true, chunker_version: MARKDOWN_CHUNKER_VERSION, type }) + '\n');
+      process.stdout.write(JSON.stringify({ pending, pending_after: pending, would_reindex: target, quote, est_usd: plan ? plan.est_usd : 0, dry_run: true, chunker_version: MARKDOWN_CHUNKER_VERSION, type }) + '\n');
     } else {
       const scope = type ? ` (type=${type})` : '';
-      process.stderr.write(`[reindex] DRY-RUN: would re-chunk ${target} of ${pending} pending markdown pages${scope}.\n`);
+      process.stderr.write(`[reindex] DRY-RUN: would re-chunk ${target} of ${pending} pending markdown pages${scope}. ${quote}.\n`);
     }
     return { pending, pendingAfter: pending, reindexed: 0, skipped: 0, failed: 0, dryRun: true, chunkerVersion: MARKDOWN_CHUNKER_VERSION, type };
   }
@@ -425,14 +432,13 @@ export async function runReindex(engine: BrainEngine, args: string[], runOpts: R
   let cap: BudgetTracker | null = null;
   let capHit: BudgetExhausted | null = null;
   if (!opts.noEmbed && !runOpts.authorized) {
-    const { requireReindexConsent } = await import('../core/reindex-consent.ts');
     const gate = await requireReindexConsent(engine, { args, type, target, ...(runOpts.interactive === false ? { interactive: false } : {}) });
-    const capUsd = gate?.auth.cap_usd;
-    if (typeof capUsd === 'number' && Number.isFinite(capUsd) && capUsd > 0) {
-      cap = new BudgetTracker({ maxCostUsd: capUsd, label: 'reindex', capSource: gate!.auth.cap_source ?? undefined });
+    if (gate) {
+      const capUsd = gate.auth.cap_usd ?? undefined;
+      cap = await createBudgetTracker(engine, { pricingOverrides: gate.pricingOverrides, maxCostUsd: capUsd, label: 'reindex', capSource: gate.auth.cap_source ?? undefined, showSpend: true });
       // An import swallows a refused embedding (its chunks wait for `embed --stale`), so the run stops at the next page.
       const tracker = cap;
-      tracker.onExhausted(() => { capHit = new BudgetExhausted(`reindex reached its $${capUsd.toFixed(2)} cost cap`, { reason: 'cost', spent: tracker.totalSpent, cap: capUsd }); });
+      if (capUsd !== undefined) tracker.onExhausted(() => { capHit = new BudgetExhausted(`reindex reached its ${formatUsdAmount(capUsd)} cost cap`, { reason: 'cost', spent: tracker.totalSpent, cap: capUsd }); });
     }
   }
   const metered = <T>(fn: () => Promise<T>): Promise<T> => (cap ? withBudgetTracker(cap, fn) : fn());
@@ -505,7 +511,7 @@ export async function runReindex(engine: BrainEngine, args: string[], runOpts: R
           // re-chunk from the stored page. v0.41.37.0 #1621: reconstruct the
           // FULL markdown (frontmatter + body + timeline) via serializeMarkdown
           // and re-import THAT, instead of passing body-only `compiled_truth`
-          // to importFromContent. The body-only path re-parsed with empty
+          // to the import. The body-only path re-parsed with empty
           // frontmatter and OVERWROTE the page's real frontmatter / title /
           // timeline (codex catch). The round-trip preserves everything while
           // still re-chunking + bumping chunker_version.
@@ -518,8 +524,7 @@ export async function runReindex(engine: BrainEngine, args: string[], runOpts: R
             page.timeline ?? '',
             { type: page.type, title: page.title, tags },
           );
-          const imported = await importFromContent(engine, row.slug, fullMarkdown, {
-            sourceId: row.source_id, preserveGateMarkers: true,
+          const imported = await rewriteStoredPage(engine, page, fullMarkdown, {
             noEmbed: !!opts.noEmbed,
             forceRechunk: true,
           });
@@ -536,6 +541,11 @@ export async function runReindex(engine: BrainEngine, args: string[], runOpts: R
           }
         } catch (err) {
           if (err instanceof BudgetExhausted) throw err;
+          if (pageMovedOn(err)) {
+            process.stderr.write(`[reindex] ${row.slug}: changed while it was being re-indexed; the newer version stays\n`);
+            skipped++;
+            return;
+          }
           const msg = err instanceof Error ? err.message : String(err);
           process.stderr.write(`[reindex] ${row.slug}: ${msg}\n`);
           failed++;
@@ -589,7 +599,8 @@ async function reportBudgetStop(engine: BrainEngine, e: BudgetExhausted, r: { pe
   if (r.reindexed > 0) await refreshProjectionStatistics(engine, r.reindexed);
   const pendingAfter = await countPending(engine, r.type, false);
   setCliExitVerdict(1);
-  const message = `stopped at the $${e.cap.toFixed(2)} cost cap after spending $${e.spent.toFixed(4)} (${e.message}). ${pendingAfter} page(s) still pending, and pages re-chunked after the cap wait for gbrain embed --stale; ask the user before running again with a higher --max-usd.`;
+  const message = e.reason === 'hook' ? `${SPEND_HOOK_ENDED} ${pendingAfter} page(s) still pending.`
+    : `stopped at the ${formatUsdAmount(e.cap)} cost cap after spending ${formatUsdAmount(e.spent)} (${e.message}). ${pendingAfter} page(s) still pending, and pages re-chunked after the cap wait for gbrain embed --stale; ask the user before running again with a higher --max-usd.`;
   if (r.json) {
     process.stdout.write(JSON.stringify({ pending: r.pending, pending_after: pendingAfter, reindexed: r.reindexed, skipped: r.skipped, failed: r.failed,
       chunker_version: MARKDOWN_CHUNKER_VERSION, type: r.type, budget_exhausted: { cap_usd: e.cap, spent_usd: e.spent, reason: e.reason } }) + '\n');

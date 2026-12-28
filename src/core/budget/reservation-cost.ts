@@ -6,12 +6,19 @@
  * local-inference providers; `null` means unpriced (TX2 applies under a cap).
  */
 
+import { priceChatUsage, type CacheWriteTtl } from './chat-pricing.ts';
 import { ANTHROPIC_PRICING, type ModelPricing } from '../anthropic-pricing.ts';
 import { canonicalLookup, priceAtPromptSize } from '../model-pricing.ts';
 import { lookupEmbeddingPrice } from '../embedding-pricing.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { resolveRecipe } from '../ai/model-resolver.ts';
 import { getRecipe } from '../ai/recipes/index.ts';
+
+export { priceChatUsage, normalizeChatSdkUsage } from './chat-pricing.ts';
+
+export function effectiveEmbeddingRatePerMTok(_engine: unknown, model: string, overrides?: PricingOverrides): number | null {
+  return priceFor(model, 'embed', overrides)?.pricing.input ?? null;
+}
 
 export type BudgetKind = 'chat' | 'embed' | 'rerank' | 'decide';
 
@@ -131,6 +138,8 @@ const FREE_LOCAL_CHAT_PROVIDERS: ReadonlySet<string> = new Set([
 
 function lookupPricing(modelId: string, kind: BudgetKind): ModelPricing | null {
   if (kind === 'embed') {
+    const provider = splitProviderModelId(modelId).provider?.toLowerCase();
+    if (provider && getRecipe(provider)?.touchpoints.embedding?.cost_per_1m_tokens_usd === 0) return { input: 0, output: 0 };
     const hit = lookupEmbeddingPrice(modelId);
     if (hit.kind === 'known') {
       return { input: hit.pricePerMTok, output: 0 };
@@ -248,8 +257,13 @@ export function reservationCostUsd(
   inputTokens: number,
   maxOutputTokens: number,
   overrides?: PricingOverrides,
+  opts?: { cacheWriteTtl?: CacheWriteTtl },
 ): number | null {
-  return usageCostUsd(modelId, inputTokens, maxOutputTokens, kind, overrides);
+  const base = usageCostUsd(modelId, inputTokens, maxOutputTokens, kind, overrides);
+  if (base === null || kind !== 'chat' || !opts?.cacheWriteTtl) return base;
+  const cached = priceChatUsage({ modelId, uncachedInputTokens: 0, outputTokens: maxOutputTokens,
+    cacheWriteTokens: inputTokens, cacheWriteTtl: opts.cacheWriteTtl, overrides });
+  return Math.max(base, cached ?? 0);
 }
 
 /**

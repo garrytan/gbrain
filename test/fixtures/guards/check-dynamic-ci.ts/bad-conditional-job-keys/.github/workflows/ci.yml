@@ -1,0 +1,39 @@
+name: CI
+on:
+  pull_request: {}
+  push:
+    branches: [master]
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      scope: ${{ steps.plan.outputs.scope }}
+    steps:
+      - id: plan
+        run: echo "scope=smoke" >> "$GITHUB_OUTPUT"
+  dynamic-ci:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      unit: ${{ steps.dynamic-ci.outputs.unit }}
+      native: ${{ steps.dynamic-ci.outputs.native }}
+    steps:
+      - id: dynamic-ci
+        uses: trunk-io/dynamic-ci@5bcddbf3615c2b032c21eed1b514c91164bda4a8
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          token: ${{ secrets.TRUNK_API_TOKEN }}
+          job-keys: ${{ needs.plan.outputs.scope == 'smoke' && 'unit' || 'unit,native' }}
+  unit:
+    needs: [plan, dynamic-ci]
+    if: ${{ !cancelled() && needs.dynamic-ci.outputs.unit != 'false' && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo unit
+  native:
+    needs: [plan, dynamic-ci]
+    if: ${{ !cancelled() && needs.dynamic-ci.outputs.native != 'false' && needs.plan.result == 'success' && (github.event_name != 'pull_request' || needs.plan.outputs.scope != 'smoke') }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo native

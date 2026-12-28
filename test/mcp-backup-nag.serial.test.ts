@@ -28,6 +28,8 @@ import * as realHybrid from '../src/core/search/hybrid.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { encodeDeepResearchId } from '../src/core/deep-research-id.ts';
 import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
+import { hasNotifierCoverage } from '../src/core/engine-sql/notifier.ts';
+import { countBrainLivePages } from '../src/core/engine-sql/c1-count.ts';
 
 let nextResults: unknown[] = [{ id: encodeDeepResearchId('default', 'a'), page_id: 1, source_id: 'default', slug: 'a', chunk_text: 'x' }];
 
@@ -64,7 +66,14 @@ const BACKUP_SOURCES_QUERY = /\bfrom\s+sources\b(?!\s+read_source)/i;
 const engineStub = {
   kind: 'pglite',
   getConfig: async () => null,
+  hasNotifierCoverage: () => hasNotifierCoverage(engineStub),
+  countBrainLivePages: () => countBrainLivePages(engineStub),
+  // Search reads result trust through this typed member; the stub has no pages.
+  readPageTrustRows: async () => [],
+  readRowTrustRows: async () => [],
   resolveCaseSensitiveAliases: async () => [],
+  findPagesByTitles: async () => [],
+  bumpPageRetrievals: async () => {},
   executeRaw: async (sql: string) => {
     rawCalls.push(String(sql));
     // countLivePages treats an EMPTY rowset as UNESTABLISHED (null → degraded
@@ -119,10 +128,10 @@ type CallOpts = { remote?: boolean; transport?: 'stdio' | 'http' };
  */
 function leanResults({ fetchCallable = true } = {}): unknown[] {
   // The search op labels every hit with its trust tier and origin (#5575 A6); the stub rows carry neither, so unknown/unrecorded.
-  // An unknown-tier row reaches a remote reader quoted (GST-687).
+  // An unknown-tier row reaches a remote reader quoted (GST-687), preceded by its default-on date header (#12897).
   return nextResults.map(r => {
     const { page_id: _p, id, ...lean } = r as Record<string, unknown>;
-    return { ...lean, chunk_text: fenceTranscriptText(lean.chunk_text as string, lean.slug as string), quoted: 'transcript',
+    return { ...lean, chunk_text: `[observed unknown]\n${fenceTranscriptText(lean.chunk_text as string, lean.slug as string)}`, quoted: 'transcript',
       ...(fetchCallable && id !== undefined ? { id } : {}), trust_tier: 'unknown', origin: 'unrecorded' };
   });
 }
@@ -263,7 +272,7 @@ describe('maybeAttachBackupNotice (stdio aggregate block)', () => {
     saveBackupStatus(warnStatus());
     const out = await callSearch({ remote: false, transport: 'stdio' });
     expect(out.content.length).toBe(1);
-    expect(JSON.parse(out.content[0].text)).toEqual(nextResults.map(r => ({ ...(r as Record<string, unknown>), trust_tier: 'unknown', origin: 'unrecorded' })));
+    expect(JSON.parse(out.content[0].text)).toEqual(nextResults.map(r => ({ ...(r as Record<string, unknown>), chunk_text: `[observed unknown]\n${(r as { chunk_text: string }).chunk_text}`, trust_tier: 'unknown', origin: 'unrecorded' })));
   });
 
   test('hourly latch: an ok-cache consult blinds a warn cache written moments later, until reset', async () => {

@@ -19,10 +19,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { BUN_START_FLAGS } from '../bun-start-flags.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { EngineConfig } from '../types.ts';
 import { configDir, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts';
+import { noBrainError } from '../engine-connect.ts';
 import { liveServeOwner } from '../exclusive-fix.ts';
+import { getFtsLanguage } from '../fts-language.ts';
+import { pinBrainFtsLanguage } from '../fts-language-stamp.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { acquireKernelLockOnly, inspectLockHolder, PgliteBusyError, peekLock, releaseLock, type LockHandle } from '../pglite-lock.ts';
 import { localHostId } from './identity.ts';
@@ -52,6 +56,9 @@ import {
   withGraduationRun,
 } from './graduation-schema.ts';
 import { assertRelationSet, copyOrder, fkClosure, GRADUATION_INVENTORY } from './graduation-inventory.ts';
+import { CHUNK_FTS_SEED_CONFIG_KEYS } from '../search/chunk-fts-config.ts';
+import { VECTOR_HALFVEC_SEED_CONFIG_KEYS } from '../search/vector-halfvec-index.ts';
+import { kickoffPostGraduationChunkFtsBuild, resetChunkFtsStateForGraduation } from '../postgres-engine/chunk-fts-builder.ts';
 import { digestTable } from './graduation-digest.ts';
 import { verifyGraduation } from './graduation-verify.ts';
 import {
@@ -129,12 +136,10 @@ export function defaultGraduationDeps(): GraduationDeps {
     async openSource(dataDir, opts) {
       const engine = await this.newSourceEngine();
       await engine.connect({ engine: 'pglite', database_path: dataDir });
-      if (opts.migrate) {
-        try {
-          const { hasPendingMigrations } = await import('../migrate.ts');
-          if (await hasPendingMigrations(engine)) await engine.initSchema();
-        } catch (error) { await engine.disconnect(); throw error; }
-      }
+      try {
+        await pinBrainFtsLanguage(engine); // the copy carries the source's keyword vectors, so the target's triggers and indexes use their language
+        if (opts.migrate && await (await import('../migrate.ts')).hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
+      } catch (error) { await engine.disconnect(); throw error; }
       return engine;
     },
     async newSourceEngine() {
@@ -152,6 +157,7 @@ export function defaultGraduationDeps(): GraduationDeps {
       const model = layout.config.embedding_model;
       const sized = target as BrainEngine & { initSchema(opts?: { embedding?: { dimensions: number; model: string } }): Promise<void> };
       await sized.initSchema(dimensions && model ? { embedding: { dimensions, model } } : {});
+      await target.ensureFactsKeywordIndex(getFtsLanguage()); // an initialized target keeps the facts index of its own language
     },
     claimAutopilotPause: () => withStdoutOnStderr(() => quiesceAutopilot()),
     async runTargetDoctor(runId, mainUrl, sourcePersistenceEnabled) { return spawnTargetDoctor(runId, mainUrl, sourcePersistenceEnabled); },
@@ -185,7 +191,7 @@ async function withStdoutOnStderr<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 function spawnTargetDoctor(runId: string, mainUrl: string, sourcePersistenceEnabled: boolean): { failing: readonly string[]; exempted: readonly string[] } {
-  const script = process.argv[1] && /\.(ts|js|mjs)$/.test(process.argv[1]) ? [process.argv[1]] : [];
+  const script = process.argv[1] && /\.(ts|js|mjs)$/.test(process.argv[1]) ? [...BUN_START_FLAGS, process.argv[1]] : [];
   const child = spawnSync(process.execPath, [...script, 'doctor', '--no-migrate', '--json', '--scope=brain'], {
     env: { ...process.env, GBRAIN_DATABASE_URL: mainUrl, GBRAIN_GRADUATION_RUN: runId,
       GBRAIN_GRADUATION_SOURCE_PERSISTENCE: sourcePersistenceEnabled ? 'enabled' : 'disabled' },
@@ -397,10 +403,7 @@ interface PlanInputs {
 
 function sourceConfig(opts: RunOptions): GBrainConfig {
   const config = opts.config ?? loadConfigFileOnly();
-  if (!config) {
-    throw opError('no_brain', 'No brain is configured on this machine.', 'Run `gbrain init --pglite --no-embedding` first.',
-      { fix: { argv: ['gbrain', 'init', '--pglite', '--no-embedding'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Creates a local PGLite brain.' } });
-  }
+  if (!config) throw noBrainError();
   return config;
 }
 
@@ -426,7 +429,7 @@ function probeTargetEmpty(probe: TargetProbe): boolean { return probe.empty; }
 /** initSchema writes these config keys (plus the copier's deferred-index marker); any other key is user data. */
 // The trust migrations seed two bookkeeping keys on an empty brain (v226 backfill completion, v227 scan baseline).
 const SEED_CONFIG_KEYS = new Set(['chunk_strategy', 'embedding_dimensions', 'embedding_model', 'engine', 'version', 'graduation.deferred_indexes',
-  TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY]);
+  'schema.replay_fingerprint', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY, ...CHUNK_FTS_SEED_CONFIG_KEYS, ...VECTOR_HALFVEC_SEED_CONFIG_KEYS]);
 async function userConfigKeys(main: BrainEngine): Promise<string[]> {
   const rows = await main.executeRaw<{ key: string }>('SELECT key FROM config ORDER BY key COLLATE "C"');
   return rows.map(r => r.key).filter(key => !SEED_CONFIG_KEYS.has(key));
@@ -797,6 +800,7 @@ async function wipeUncopiedTables(run: Run): Promise<void> {
     const present = await tx.executeRaw<{ q: string }>(`SELECT quote_ident(c.relname) AS q FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = current_schema() AND c.relkind = 'r' AND c.relname = ANY($1::text[])`, [relations]);
     if (present.length) await tx.executeRaw(`TRUNCATE ${present.map(r => r.q).join(', ')}`);
+    await resetChunkFtsStateForGraduation(tx);
   });
 }
 
@@ -860,6 +864,10 @@ async function stepCopy(run: Run): Promise<void> {
   }
   // GST-3032: copied owner_only_marks rows carry no held flag (a catalog comment); set it before verify reads the target.
   await run.main!.ownerOnlyMarkTriggers({ ensure: true });
+  // OREGON-281393 PR D1: content_chunks copied with triggers disabled; reset chunk_fts state to pending until post-cutover rebuild completes.
+  await withGraduationRun(run.main!, run.m.runId, async tx => {
+    await resetChunkFtsStateForGraduation(tx);
+  });
   run.m.timings = { ...run.m.timings, copy_ms: (run.m.timings.copy_ms ?? 0) + Date.now() - started };
   save(run);
   await boundary(run, 'copied');
@@ -922,23 +930,43 @@ async function stepCutover(run: Run): Promise<void> {
   await tombstoneUnderLock(run);
 }
 
-async function tombstoneUnderLock(run: Run): Promise<void> {
+function writeRunTombstone(run: Run): void {
   const movedTo = graduatedPath(run.dataDir, run.m.runId);
   const existing = readTombstone(run.dataDir);
-  if (!(existing && existing.runId === run.m.runId)) {
-    try {
-      writeTombstone(run.dataDir, {
-        kind: 'gbrain-engine-graduated', runId: run.m.runId, brainId: run.m.source.brainId, movedTo, target: run.m.target,
-        targetDisplayUrl: run.m.routes.main, graduatedAt: new Date().toISOString(),
-        fixArgv: ['gbrain', 'config', 'set', 'database_url', '<GBRAIN_TARGET_URL>'],
-      });
-    } catch (error) {
-      if (error instanceof TombstonePathOccupiedError) throw splitBrainFor(inspectGraduationPath(run.dataDir));
-      throw error;
-    }
+  if (existing && existing.runId === run.m.runId) return;
+  try {
+    writeTombstone(run.dataDir, {
+      kind: 'gbrain-engine-graduated', runId: run.m.runId, brainId: run.m.source.brainId, movedTo, target: run.m.target,
+      targetDisplayUrl: run.m.routes.main, graduatedAt: run.m.graduatedAt ?? new Date().toISOString(),
+      fixArgv: ['gbrain', 'config', 'set', 'database_url', '<GBRAIN_TARGET_URL>'],
+    });
+  } catch (error) {
+    if (error instanceof TombstonePathOccupiedError) throw splitBrainFor(inspectGraduationPath(run.dataDir));
+    throw error;
   }
+}
+
+async function tombstoneUnderLock(run: Run): Promise<void> {
+  writeRunTombstone(run);
   advance(run, 'tombstoned', { graduatedAt: run.m.graduatedAt ?? new Date().toISOString() });
   await boundary(run, 'tombstoned');
+}
+
+async function ensureGraduatedTombstone(run: Run): Promise<void> {
+  const movedTo = graduatedPath(run.dataDir, run.m.runId);
+  if (!existsSync(movedTo)) return;
+  if (readTombstone(run.dataDir)?.runId === run.m.runId) return;
+  await openTargets(run);
+  const row = await readGraduationRow(run.main!);
+  if (row?.role !== 'target' || row.run_id !== run.m.runId || row.state !== 'authoritative') {
+    throw opError('graduation_interrupted',
+      `Graduation run ${run.m.runId} is missing its tombstone at ${run.dataDir}, and the target database is not authoritative for this run (${row?.state ?? 'missing'}).`,
+      'Run `gbrain migrate --status --json` to inspect both sides before deciding whether to roll back or re-run.',
+      { why: 'A tombstone is written only once the target database confirms authoritative ownership of this graduation run.',
+        fix: { argv: STATUS_ARGV, consent: [], actor: 'agent', requires_exclusive: false, why: 'Inspects the manifest, source path, and target state.' } });
+  }
+  await takeKernelLock(run);
+  writeRunTombstone(run);
 }
 
 /** Step 7b: one target transaction grants authority (persistence enabled as on the source) and drops the fence. */
@@ -953,6 +981,8 @@ async function stepAuthority(run: Run): Promise<void> {
   });
   advance(run, 'authoritative');
   await boundary(run, 'authoritative');
+  // OREGON-281393 PR D1: kick off chunk_fts rebuild after local manifest matches authoritative DB state (bounded; large brains continue via maintain/repair).
+  if (run.ddl) await kickoffPostGraduationChunkFtsBuild(run.ddl, 30_000);
 }
 
 /** Step 8: routing flip, registry/mount rewrite, manifest `graduated`, then the caller releases lock and pause marker. */
@@ -1138,7 +1168,11 @@ export async function resumeGraduation(opts: RunOptions = {}): Promise<Graduatio
   try {
     await reconcileRun(run);
     // Reconciliation finishes an interrupted rollback (rolled_back) or returns the target to authority (graduated).
-    if (run.m.state === 'graduated' || run.m.state === 'rolled_back') return await receiptOf(run);
+    if (run.m.state === 'graduated') {
+      await ensureGraduatedTombstone(run);
+      return { ...(await receiptOf(run)), alreadyGraduated: true };
+    }
+    if (run.m.state === 'rolled_back') return { ...(await receiptOf(run)), state: 'rolled_back' };
     if (run.m.state === 'abandoned') {
       throw opError('not_found', `Graduation run ${run.m.runId} was abandoned; there is nothing to resume.`,
         'Start a new move from the plan (fix); the PGLite brain is authoritative.',
@@ -1427,7 +1461,8 @@ export async function graduationStatus(opts: Pick<GraduationInternals, 'manifest
     targetDisplayUrl: m.routes.main, retainedPath: graduatedPath(m.source.dataDir, m.runId),
   } : null;
   const to = m.invokedAs ?? 'postgres';
-  const nextArgv = TERMINAL_STATES.has(m.state) ? null
+  const missingTombstone = m.state === 'graduated' && path?.state === 'interrupted' && !path.tombstone && Boolean(path.movedTo) && ours?.state === 'authoritative';
+  const nextArgv = (TERMINAL_STATES.has(m.state) && !missingTombstone) ? null
     : path?.state === 'split_brain' ? resumeArgv(['--yes'])
       : liveRun ? STATUS_ARGV
         : STATE_RANK[m.state] >= STATE_RANK.rollback_fenced ? ['gbrain', 'migrate', '--rollback-to-source'] : resumeArgv();

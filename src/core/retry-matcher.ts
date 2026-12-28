@@ -57,6 +57,9 @@ const CONN_PATTERNS = [
   /too many clients already/i,
   /max.*clients?.*in session mode/i,
   /remaining connection slots are reserved/i,
+  // Supavisor transaction-mode client cap: "(EMAXCONN) max client connections reached, limit: 200".
+  /(?:\(EMAXCONN\)|\bEMAXCONN\s*:)/i,
+  /max client connections reached/i,
 ];
 
 interface PgError {
@@ -82,6 +85,29 @@ const CONNECTION_CODES: ReadonlySet<string> = new Set(['ECONNRESET', 'ECONNABORT
 /** True for a socket errno or a postgres.js connection code. */
 export function isConnectionCode(code: string | undefined): boolean {
   return code !== undefined && CONNECTION_CODES.has(code);
+}
+
+const FS_ERROR_CODES: ReadonlySet<string> = new Set([
+  'ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR', 'EEXIST',
+  'EMFILE', 'ENFILE', 'EROFS', 'ENOSPC', 'ENAMETOOLONG', 'ELOOP',
+]);
+
+/** True for a Node/OS filesystem error (even on a bare filename like EMAXCONN.md with no slash). */
+export function isFilesystemError(err: unknown): boolean {
+  const code = getCode(err);
+  if (code !== undefined && FS_ERROR_CODES.has(code)) return true;
+  return Boolean(
+    err && typeof err === 'object' &&
+    typeof (err as { path?: unknown }).path === 'string' &&
+    typeof (err as { syscall?: unknown }).syscall === 'string',
+  );
+}
+
+/** True for a 5-char Postgres SQLSTATE that cannot be a connection or pooler error (e.g. 22P02, 23505, 42601). */
+export function isNonConnectionSqlstate(code: string | undefined): boolean {
+  if (!code || !/^[0-9A-Z]{5}$/.test(code)) return false;
+  return !code.startsWith('08') && code !== '53300' && code !== 'XX000' && code !== '28P01'
+    && code !== '57P01' && code !== '57P02' && code !== '57P03';
 }
 
 /**
@@ -186,10 +212,12 @@ export function isRetryableConnError(err: unknown): boolean {
   // when the error wrapper is gbrain-internal.
   if (
     err && typeof err === 'object' &&
-    (err as PgError).problem === 'No database connection'
+    ((err as PgError).problem === 'No database connection' ||
+      (err as PgError).problem === 'Cannot connect to database (pool exhausted)')
   ) {
     return true;
   }
+  if (isFilesystemError(err) || isNonConnectionSqlstate(code)) return false;
   const msg = getMessage(err);
   return !quotesPath(msg) && CONN_PATTERNS.some(p => p.test(msg));
 }

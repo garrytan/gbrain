@@ -38,11 +38,13 @@
  * rates cross-process.
  */
 
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { SearchResult, PageReadPolicy } from '../types.ts';
 import type { AdjacencyRow } from '../types.ts';
 import type { BrainEngine } from '../engine.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
+import { truncateUtf8 } from '../text-safe.ts';
 
 // ===========================================================================
 // Constants (D14=B halved magnitudes; the score-distribution probe feeds the
@@ -142,7 +144,7 @@ const failureWriter = createAuditWriter<GraphSignalsFailureEvent>({
 
 function truncateErrorSummary(msg: string, max = 200): string {
   if (msg.length <= max) return msg;
-  return msg.slice(0, max - 1) + '…';
+  return truncateUtf8(msg, max - 1) + '…';
 }
 
 /**
@@ -346,6 +348,7 @@ export async function applyGraphSignals(
       ? await opts.adjacencyFn(uniquePageIds)
       : await engine.getAdjacencyBoosts(uniquePageIds, hasReadPolicy(opts) ? opts : undefined);
   } catch (err) {
+    if (opts.beforeDate) rethrowCapabilityRefusal(err);
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({
       error_summary: truncateErrorSummary(msg),

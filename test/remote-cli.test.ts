@@ -194,7 +194,7 @@ async function stubDateNow<T>(fn: () => Promise<T>): Promise<T> {
  */
 async function pingParsedTimeoutSeconds(timeoutArg: string): Promise<{ seconds: number; result: RunResult; json: Record<string, unknown> }> {
   toolHandler = (name) => {
-    if (name === 'submit_job') return textResult({ id: 7, name: 'autopilot-cycle', status: 'queued' });
+    if (name === 'submit_job') return textResult({ id: 7, name: 'sync', status: 'waiting' });
     if (name === 'get_job') {
       dateOffsetMs = 4 * 3_600_000; // 4h — past every budget under test
       return textResult({ id: 7, status: 'running' });
@@ -202,7 +202,7 @@ async function pingParsedTimeoutSeconds(timeoutArg: string): Promise<{ seconds: 
     throw new Error(`unexpected tool ${name}`);
   };
   const result = await stubDateNow(() =>
-    runRemoteCli(['ping', '--json', '--timeout', timeoutArg]),
+    runRemoteCli(['ping', '--sync', '--json', '--timeout', timeoutArg]),
   );
   const json = JSON.parse(result.stdout.trim()) as Record<string, unknown>;
   const m = String(json.message ?? '').match(/timed out after (\d+)s/);
@@ -244,7 +244,7 @@ describe('remote ping --timeout parsing (behavioral, via the timeout banner)', (
 describe('remote ping poll loop', () => {
   test('a poll that throws once then returns completed survives the blip → exit 0', async () => {
     toolHandler = (name) => {
-      if (name === 'submit_job') return textResult({ id: 9, name: 'autopilot-cycle', status: 'queued' });
+      if (name === 'submit_job') return textResult({ id: 9, name: 'sync', status: 'waiting' });
       if (name === 'get_job') {
         if (toolCalls.get_job === 1) {
           // isError tool result → callRemoteTool throws RemoteMcpError; the
@@ -255,21 +255,21 @@ describe('remote ping poll loop', () => {
       }
       throw new Error(`unexpected tool ${name}`);
     };
-    const r = await runRemoteCli(['ping']);
+    const r = await runRemoteCli(['ping', '--sync']);
     expect(r.exitCode).toBe(0);
     expect(r.stderr).toContain('poll #1 failed');
     expect(r.stderr).toContain('continuing');
-    expect(r.stdout).toContain('autopilot-cycle complete');
+    expect(r.stdout).toContain('sync complete');
     expect(toolCalls.get_job).toBe(2);
   }, 30_000);
 
   test('job failed → exit 1 with failed_reason surfaced in --json', async () => {
     toolHandler = (name) => {
-      if (name === 'submit_job') return textResult({ id: 11, name: 'autopilot-cycle', status: 'queued' });
+      if (name === 'submit_job') return textResult({ id: 11, name: 'sync', status: 'waiting' });
       if (name === 'get_job') return textResult({ id: 11, status: 'failed', failed_reason: 'sync exploded' });
       throw new Error(`unexpected tool ${name}`);
     };
-    const r = await runRemoteCli(['ping', '--json']);
+    const r = await runRemoteCli(['ping', '--sync', '--json']);
     expect(r.exitCode).toBe(1);
     const json = JSON.parse(r.stdout.trim());
     expect(json.status).toBe('error');

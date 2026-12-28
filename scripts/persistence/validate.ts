@@ -18,6 +18,8 @@ export interface ValidationOptions {
   robotSeconds?: number;
   /** `pr` skips the Postgres lease-bound seams; `full` (default) crashes every seam. */
   robotScope?: RobotScope;
+  /** Crash-robot runs in flight at once (default ROBOT_CONCURRENCY): the plan is fixed first, so only the wall clock changes. */
+  robotConcurrency?: number;
   /** A UTC day number: the robot also runs that day's explorationSeeds (the nightly). */
   exploreDay?: number;
   /** Re-run a recorded manifest's failing crash-robot runs (and nothing else). */
@@ -149,7 +151,7 @@ export async function runValidation(options: ValidationOptions) {
     }
     function start(path: string, role: string, ...args: string[]) { const child = spawnWorker(path, home, role, args); children.push(child); return child; }
     const robotOptions = (extra: Partial<Parameters<typeof runRobotPhase>[0]> = {}) => ({ engine: options.engine, seed: options.seed ?? 5105,
-      seconds: options.robotSeconds ?? 0, scope: options.robotScope ?? 'full',
+      seconds: options.robotSeconds ?? 0, scope: options.robotScope ?? 'full', ...(options.robotConcurrency ? { concurrency: options.robotConcurrency } : {}),
       extraSeeds: options.exploreDay === undefined ? [] : explorationSeeds(options.exploreDay), scratch, home, admin, databaseUrl: options.databaseUrl, databases,
       pooledUrl: options.engine === 'postgres' ? process.env.GBRAIN_PGBOUNCER_URL || undefined : undefined,
       spawn: spawnWorker, track: (child: ReturnType<typeof spawnWorker>) => { children.push(child); }, ...extra });
@@ -286,13 +288,14 @@ export async function runValidation(options: ValidationOptions) {
 }
 if (import.meta.main) {
   const args = new Map(process.argv.slice(2).map(arg => { const [key, ...value] = arg.replace(/^--/, '').split('='); return [key, value.join('=')]; }));
-  for (const key of args.keys()) assert(['engine', 'schedules', 'operations', 'seed', 'no-crashes', 'manifest', 'robot-seconds', 'robot-scope', 'explore-day', 'replay', 'shrink'].includes(key), `Unknown option: ${key}`);
+  for (const key of args.keys()) assert(['engine', 'schedules', 'operations', 'seed', 'no-crashes', 'manifest', 'robot-seconds', 'robot-scope', 'robot-concurrency', 'explore-day', 'replay', 'shrink'].includes(key), `Unknown option: ${key}`);
+  assert(!args.has('robot-concurrency') || /^[1-9]\d*$/.test(args.get('robot-concurrency')!), '--robot-concurrency is a positive integer');
   const engine = args.get('engine') ?? 'pglite'; assert(engine === 'pglite' || engine === 'postgres');
   assert(['pr', 'full'].includes(args.get('robot-scope') ?? 'full'), '--robot-scope is pr or full');
   const result = await runValidation({ engine, schedules: Number(args.get('schedules') ?? 1000), operations: Number(args.get('operations') ?? 10_000),
     seed: Number(args.get('seed') ?? 5105), crashes: !args.has('no-crashes'), databaseUrl: process.env.DATABASE_URL,
     robotSeconds: Number(args.get('robot-seconds') ?? (engine === 'postgres' ? 880 : 1200)),
-    robotScope: (args.get('robot-scope') ?? 'full') as RobotScope, exploreDay: args.has('explore-day') ? Number(args.get('explore-day')) : undefined, replay: args.get('replay') || undefined, shrink: args.get('shrink') || undefined,
+    robotScope: (args.get('robot-scope') ?? 'full') as RobotScope, robotConcurrency: args.has('robot-concurrency') ? Number(args.get('robot-concurrency')) : undefined, exploreDay: args.has('explore-day') ? Number(args.get('explore-day')) : undefined, replay: args.get('replay') || undefined, shrink: args.get('shrink') || undefined,
     manifest: args.get('manifest') ?? `.context/persistence-${engine}-manifest.json` });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }

@@ -5,8 +5,9 @@
  * doctor.ts) and buildChecks consumes them.
  */
 import { isManagedFilesystemPath } from '../../core/persistence/filesystem-guard.ts';
-import { join, resolve as resolvePath } from 'path';
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { join, normalize, resolve as resolvePath, sep } from 'path';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'fs';
+import type { SkillsDirSource } from '../../core/repo-root.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import {
   SKILLS_MANIFEST_FILENAME,
@@ -145,15 +146,48 @@ export function skillsManifestIntegrityCheck(skillsDir: string): Check {
  * gbrain repo itself (bundle == install, always current) or when the bundle
  * can't be located.
  */
-export function skillCurrencyCheck(skillsDir: string): Check {
+function canonicalPath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return normalize(p);
+  }
+}
+
+function isInsideGbrainRepoCheckout(
+  gbrainRoot: string,
+  opts?: { source?: SkillsDirSource | 'explicit' | 'none' | null; cwd?: string },
+): boolean {
+  if (opts?.source === 'install_path') return false;
+  if (normalize(gbrainRoot).split(sep).includes('node_modules')) return false;
+  const cwd = canonicalPath(opts?.cwd ?? process.cwd());
+  const root = canonicalPath(gbrainRoot);
+  if (root.split(sep).includes('node_modules')) return false;
+  return cwd === root || cwd.startsWith(root + sep);
+}
+
+export function skillCurrencyCheck(
+  skillsDir: string,
+  opts?: { source?: SkillsDirSource | 'explicit' | 'none' | null; cwd?: string },
+): Check {
   const name = 'skill_currency';
   const targetWorkspace = resolvePath(skillsDir, '..');
   const gbrainRoot = findGbrainRoot();
   if (!gbrainRoot) {
     return { name, status: 'ok', message: 'skill currency not applicable (no bundled skills pack found)' };
   }
-  if (resolvePath(targetWorkspace) === resolvePath(gbrainRoot)) {
-    return { name, status: 'ok', message: 'skill currency not applicable (running inside the gbrain repo)' };
+  if (
+    opts?.source === 'install_path' ||
+    canonicalPath(targetWorkspace) === canonicalPath(gbrainRoot)
+  ) {
+    if (isInsideGbrainRepoCheckout(gbrainRoot, opts)) {
+      return { name, status: 'ok', message: 'skill currency not applicable (running inside the gbrain repo)' };
+    }
+    return infoCheck(
+      name,
+      'skill currency not applicable (using bundled skills from the gbrain install; no local workspace skills/ folder)',
+      'not_applicable',
+    );
   }
   let report: ReturnType<typeof computeSkillCurrency>;
   try {

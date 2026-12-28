@@ -146,12 +146,12 @@ describe("parsers read old and new names", () => {
     expect(usage).toMatch(/^\(other\)\s+1\s+2$/m);
   });
 
-  it("gc ages by creation epoch: it sweeps the caller's old VMs of every format, not a young VM whose expiry passed", async () => {
+  it("gc ages by creation epoch and spares unexpired TTL VMs: it sweeps old TTL-less and expired VMs, never unexpired or young ones", async () => {
     const api = serve({ seed });
     const gc = await run(["gc", "1"], { UBI_OWNER: "t1" });
     expect(gc.code).toBe(0);
-    expect(api.events.filter((e) => e.startsWith("destroy ")).sort()).toEqual([0, 2, 6].map((i) => `destroy ${seed[i]!.name}`).sort());
-    expect([...api.vms.keys()].sort()).toEqual([1, 3, 4, 5, 7].map((i) => seed[i]!.name).sort());
+    expect(api.events.filter((e) => e.startsWith("destroy ")).sort()).toEqual([2, 6].map((i) => `destroy ${seed[i]!.name}`).sort());
+    expect([...api.vms.keys()].sort()).toEqual([0, 1, 3, 4, 5, 7].map((i) => seed[i]!.name).sort());
   });
 
   it("down destroys a new-format name", async () => {

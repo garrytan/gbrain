@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { __setPinnedWindowForTests, readPinnedBlob, readPinnedContent } from '../src/core/persistence/sync-blobs.ts';
+import { __setPinnedWindowForTests, readPinnedBlob, readPinnedContent, seedPinnedWindow } from '../src/core/persistence/sync-blobs.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'gbrain-pinned-order-'));
@@ -77,6 +77,25 @@ async function readsInOrder(dir: string): Promise<void> {
 }
 
 describe.skipIf(process.platform === 'win32')('pinned content reads in a window', () => {
+  test('a missing first blob does not remove the pinned byte slice limit', async () => {
+    const dir = join(home, 'missing-size');
+    const body = 'x'.repeat(5 * 1024 ** 2);
+    const paths = ['notes/missing.md', 'notes/a.md', 'notes/b.md', 'notes/c.md'];
+    const source = repo(join(dir, 'repo'), Object.fromEntries(paths.map(path => [path, body + path])));
+    const found = new Map(paths.map((path, i) => [path, {
+      oid: git(source.root, 'rev-parse', `${source.head}:${path}`),
+      size: i === 0 ? Number.NaN : Buffer.byteLength(body + path),
+    }]));
+    const shim = counter(dir), restore = __setPinnedWindowForTests(null);
+    try {
+      seedPinnedWindow(source.root, source.head, paths, found);
+      await withEnv({ PATH: shim.path }, async () => {
+        for (const path of paths.slice(1)) expect(readPinnedContent(source.root, source.head, path, () => paths)?.length).toBe(body.length + path.length);
+      });
+      expect(shim.catFiles()).toBe(3);
+    } finally { restore(); }
+  });
+
   test('a follower batch that finishes last-first costs the same cat-file processes as one read in order', async () => {
     await readsInOrder(join(home, 'ambient'));
   });

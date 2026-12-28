@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { asOwnPages } from './helpers/connector-fixture.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import type { CredentialEntry, CredentialMeta, CredentialVault, ProviderClientRecord } from '../src/core/creds/vault.ts';
@@ -347,7 +348,7 @@ describe('GBRA-221: outside text cannot plant machine fences through the Google 
     const state = { historyId: '1000', history: [] as string[][], events: [], messages: [first] as Msg[] };
     expect((await sweep(state, v)).failedFiles ?? 0).toBe(0);
     const page = await pageWhere('email');
-    await writeSingleFact(engine, SOURCE, { fact: OWNED, kind: 'fact', entity: page!.slug, visibility: 'private', provenance: 'synthetic', remote: false });
+    await asOwnPages(engine, SOURCE, () => writeSingleFact(engine, SOURCE, { fact: OWNED, kind: 'fact', entity: page!.slug, visibility: 'private', provenance: 'synthetic', remote: false }));
     expect((await pageWhere('email'))!.compiled_truth).toContain(OWNED);
     state.messages.push({ id: '18c2f4a9b3d21e02', threadId: first.threadId, ms: daysAgoMs(1), from: 'Mallory Example <mallory@example.com>', subject: 'Re: Roadmap', body: HOSTILE });
     state.historyId = '1010';

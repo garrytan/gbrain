@@ -3,13 +3,13 @@
  * prunes `mcp_request_log` rows past the window into the per-token tally
  * `mcp_request_log_rollup`, in the same statement that deletes them.
  *
- * Authoring gate: (1) protects the opt-in deletion contract (off by default,
- * 30-day minimum, audit rows never pruned, lifetime totals exact, a failed
- * tally deletes nothing, a capped run resumes and never overstates how far it
- * pruned) and the two places it runs (the cycle purge phase, and the PGLite
- * lock owner's resident ticker under a live `serve --http`); (2) fails when a
- * prune drops rows without counting them, touches an audit row or a row inside
- * the window, or runs with retention unset; (3) nothing pruned this table
+ * Authoring gate: (1) protects the deletion contract (90-day default, explicit
+ * off/0 opt-out, 30-day minimum, audit rows never pruned, lifetime totals exact,
+ * a failed tally deletes nothing, a capped run resumes and never overstates how
+ * far it pruned) and the two places it runs (the cycle purge phase, and the
+ * PGLite lock owner's resident ticker under a live `serve --http`); (2) fails
+ * when a prune drops rows without counting them, touches an audit row or a row
+ * inside the window, or runs when explicitly set to off/0; (3) nothing pruned this table
  * before; (4) the prune takes batch-size and cap options that production
  * leaves at their defaults.
  *
@@ -28,6 +28,7 @@ import { runCycle } from '../src/core/cycle.ts';
 import { runConfig } from '../src/commands/config.ts';
 import { runServe } from '../src/commands/serve.ts';
 import {
+  DEFAULT_MCP_LOG_RETENTION_DAYS,
   MCP_LOG_RETENTION_KEY,
   lifetimeUsage,
   mcpLogRetentionRefusal,
@@ -91,14 +92,30 @@ for (const kind of testBackends()) {
       await engine.unsetConfig(MCP_LOG_RETENTION_KEY);
     });
 
-    test('retention is off by default: the cycle purge deletes nothing and reports nothing', async () => {
-      await seed(engine, 'alice-client', 'query', 5, 400);
-      expect(await readMcpLogRetentionDays(engine)).toBeNull();
+    test('retention defaults to 90 days: the cycle purge prunes older rows into the tally while keeping recent and audit rows', async () => {
+      await seed(engine, 'alice-client', 'query', 3, 120);
+      await seed(engine, 'alice-client', 'query', 2, 45);
+      await seed(engine, 'alice-client', 'surface_change', 1, 120);
+      expect(await readMcpLogRetentionDays(engine)).toBe(DEFAULT_MCP_LOG_RETENTION_DAYS);
       const details = await purgeDetails(engine);
-      expect(details.purged_mcp_request_log_count).toBeUndefined();
-      expect(await logCount(engine)).toBe(5);
-      expect((await rollup(engine)).size).toBe(0);
-      expect(await runMcpLogRetention(engine)).toBeNull();
+      expect(details.purged_mcp_request_log_count).toBe(3);
+      expect(await logCount(engine)).toBe(3);
+      expect(await logCount(engine, "operation = 'surface_change'")).toBe(1);
+      expect((await rollup(engine)).get('alice-client')?.requests).toBe(3);
+      expect((await lifetimeUsage(engine, ['alice-client'])).get('alice-client')?.requests).toBe(6);
+    }, 60_000);
+
+    test('explicit off, 0, and legacy blank DB rows disable retention: the cycle purge deletes nothing and reports nothing', async () => {
+      await seed(engine, 'alice-client', 'query', 5, 400);
+      for (const offValue of ['off', '0', '', '   ']) {
+        await engine.setConfig(MCP_LOG_RETENTION_KEY, offValue);
+        expect(await readMcpLogRetentionDays(engine)).toBeNull();
+        const details = await purgeDetails(engine);
+        expect(details.purged_mcp_request_log_count).toBeUndefined();
+        expect(await logCount(engine)).toBe(5);
+        expect((await rollup(engine)).size).toBe(0);
+        expect(await runMcpLogRetention(engine)).toBeNull();
+      }
     }, 60_000);
 
     test('retention 30: the cycle purge moves every row class past the window into the tally and lifetime totals stay exact', async () => {
@@ -192,7 +209,7 @@ for (const kind of testBackends()) {
     }, 60_000);
 
     test('config set refuses 1-29, fractions and values above 3650; nothing is written', async () => {
-      for (const bad of ['1', '7', '29', '45.5', '3651', 'thirty']) {
+      for (const bad of ['', '   ', '1', '7', '29', '45.5', '3651', 'thirty']) {
         const refusal = mcpLogRetentionRefusal(bad);
         expect(refusal).toContain('nothing was written');
         expect(refusal).toContain('30');

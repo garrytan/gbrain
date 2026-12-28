@@ -26,24 +26,27 @@ import type { PageReadScope, SearchResult } from '../types.ts';
 import type { ChunkWindowPage, ChunkWindowRequest } from './chunk-windows.ts';
 import { estimateTokens as cl100kTokens, cl100kAvailable } from '../chunkers/token-estimate.ts';
 import { estimateTokens as heuristicTokens } from './token-budget.ts';
-import { redactRetrievalOutput } from './output-redaction.ts';
-import { buildSnippetMarker } from './snippet-cap.ts';
-import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, neutralizeTranscriptRows } from './transcript-quote.ts';
+import { atomicRedactionSplit, redactRetrievalOutput } from './output-redaction.ts';
+import { buildSnippetMarker, capDeliveredRowText } from './snippet-cap.ts';
+import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, type OperatorMeetingSet } from './transcript-quote.ts';
 import { stampPageTrust } from '../eligibility/stamp.ts';
+import { requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from './safe-chunks.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
-import { chunkGenerationFilter, chunkManifestReads, safeChunksFilter, requiresSafeChunks, servedTextProjectionFilter } from './safe-chunks.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { safeSplitIndex } from '../text-safe.ts';
 import { loadFenceChunkOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { DEFAULT_INLINE_BODY_BYTES, locateChunksByStoredSpans, projectPageText, TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { readSegmentedWindows } from './segmented-evidence.ts';
+import { longPageSizeStatement } from './long-page-sizes.ts';
+import { adjustClippedLineRange, attachDeliveredLineMeta, copyDeliveredLineMeta, deliveredBlockLineRange, type DeliveredLineRangeResult } from '../line-anchors.ts';
 import { stripChunkHeader } from '../chunkers/code.ts';
 import { OperationError } from '../ops/contract.ts';
-import { blockDateHeaders, evidenceDateHeaderEnabled, evidenceTitlesEnabled } from './evidence-date.ts';
+import { attachChunkDateHeaders, blockDateHeaders, evidenceDateHeaderEnabled, evidenceTitlesEnabled, readPrefetchedPageDateRows, recordAssembleDateMeta, recordPrefetchedPageDateRows, type PageDateRow } from './evidence-date.ts';
 import { cutWholePages, resolvePageRankCut, type PageRankCut, type PageRankCutMeta } from './page-rank-cut.ts';
 import { evidenceTailTrimEnabled, trimEvidenceTail, type TailTrimMeta } from './evidence-tail-trim.ts';
 export { pagePlanHits } from './page-plan-hits.ts';
 import { applyEffectiveDate } from '../utils.ts';
+import { choosePassages, passageRoom, type PassageSizes } from './question-passages.ts';
 import { configPacking, MIN_EXPLICIT_AUTO_BUDGET, parseAutoPacking, type AutoPacking } from './evidence-packing.ts';
 
 export { AUTO_PACKINGS, AUTO_PACKING_CONFIG_KEY, DEFAULT_AUTO_PACKING, MIN_EXPLICIT_AUTO_BUDGET, QUERY_BUDGET_UNIT_CONFIG_KEY, autoPackingValueProblem, parseAutoPacking, queryBudgetUsesAuto, type AutoPacking } from './evidence-packing.ts';
@@ -63,6 +66,8 @@ export const DEFAULT_RETURN_BUDGET = 6000;
 export const DEFAULT_CONVERSATION_BUDGET = 24000;
 export const DEFAULT_REMOTE_BUDGET_MAX = 32000;
 export const EVIDENCE_BLOCK_CHAR_CAP = 60_000;
+/** About what a row's other fields (slug, title, ids, dates) take in a fitted answer. */
+const ROW_FIELDS_TOKENS = 80;
 export const EVIDENCE_OMISSION = '\n\n[…]\n\n';
 export const EVIDENCE_FETCH_TIMEOUT_MS = 5000;
 /** First server release that understands `return_unit` (thin-client skew warning). */
@@ -85,7 +90,7 @@ export interface MatchSpan { chunk_id: number; start: number; end: number }
  * a conversation whose matching span no longer fits the budget keeps its
  * ranked chunks too.
  */
-export type AutoReason = 'conversation_type' | 'conversation_slug' | 'not_conversation' | 'conversation_over_budget' | 'saved_fact'
+export type AutoReason = 'conversation_type' | 'conversation_slug' | 'not_conversation' | 'conversation_over_budget' | 'matching_passages' | 'saved_fact'
   /** `search.long_page_unit` delivered this long page in its unit; `long_page_chunk`: it kept its ranked chunk (`delivery.fallbacks` says why). */
   | 'long_page' | 'long_page_chunk';
 
@@ -141,6 +146,10 @@ export interface EvidencePlan {
   budgetExplicit: boolean;
   /** search.auto_packing (or the library override), resolved once; allocation never rereads config. */
   packing: AutoPacking;
+  /** The most UTF-8 bytes one block grows to, when the caller's client shows less than EVIDENCE_BLOCK_CHAR_CAP. */
+  blockBytes?: number;
+  /** The tokens the whole answer holds, when it is fitted to the caller's client. */
+  answerTokens?: number;
   budgetClamped?: { requested: number; max: number };
   /** `search.evidence_date_header` is on: each block starts with its date header line. */
   dateHeader?: true;
@@ -148,6 +157,8 @@ export interface EvidencePlan {
   titleHeader?: true;
   /** F2: set only by the search/query caller (withLongPagePolicy); recall, think and assemble_evidence never carry it. */
   longPage?: LongPagePolicy;
+  /** The caller and the brain named no unit: a page's row shows the passages that match the question (`showMatchingPassages`). */
+  passages?: true;
   /** W5: page unit + caller budget + `search.page_rank_cut: whole_pages` (page-rank-cut.ts). */
   rankCut?: PageRankCut;
   /** `auto` with `search.evidence_tail_trim` on: low-scoring conversation blocks past the top 3 are dropped (evidence-tail-trim.ts). */
@@ -224,6 +235,8 @@ export interface ResolvePlanInput {
    * keeps its meaning.
    */
   legacyBudget?: boolean;
+  /** What the caller's client shows of one answer (`fittedBudget`, answer-size.ts): the `auto` defaults when neither the call nor the brain names a budget, and the most one block may take. */
+  fitted?: { conversation: number; asked: number; answer: number; blockBytes: number };
   /** Library-only per-call packing (gbrain-evals); wins over search.auto_packing. Never an MCP param. */
   autoPacking?: unknown;
 }
@@ -271,7 +284,8 @@ export async function resolveEvidencePlan(engine: BrainEngine, input: ResolvePla
     const w = await configNumber(engine, RETURN_WINDOW_CONFIG_KEY);
     if (w !== null) window = Math.min(MAX_WINDOW, Math.max(1, Math.floor(w)));
   }
-  const fallbackBudget = unit === 'auto' ? DEFAULT_CONVERSATION_BUDGET : DEFAULT_RETURN_BUDGET;
+  const fallbackBudget = unit !== 'auto' ? DEFAULT_RETURN_BUDGET
+    : input.fitted ? (explicit === 'auto' ? input.fitted.asked : input.fitted.conversation) : DEFAULT_CONVERSATION_BUDGET;
   let budget = typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
     ? Math.floor(input.budget)
     : Math.floor((await configNumber(engine, unit === 'auto' ? RETURN_BUDGET_CONVERSATION_KEY : RETURN_BUDGET_DEFAULT_KEY)) ?? fallbackBudget);
@@ -295,6 +309,7 @@ export async function resolveEvidencePlan(engine: BrainEngine, input: ResolvePla
     explicitUnit: explicit !== undefined,
     budgetExplicit,
     packing,
+    ...(input.fitted ? { blockBytes: input.fitted.blockBytes, answerTokens: input.fitted.answer } : {}),
     ...(budgetClamped ? { budgetClamped } : {}),
     ...(dateHeader ? { dateHeader: true as const } : {}),
     ...(dateHeader && await evidenceTitlesEnabled(engine) ? { titleHeader: true as const } : {}),
@@ -353,9 +368,9 @@ export const LONG_PAGE_MIN_CHARS_CONFIG_KEY = 'search.long_page_min_chars';
 export const DEFAULT_LONG_PAGE_MIN_CHARS = 20_000;
 /** Long pages per call that get the unit, in rank order; later ones keep their chunk (`long_page_pages`). */
 export const LONG_PAGE_MAX_PAGES = 5;
-/** Stored-body bytes those pages may bring in; a page that would cross it keeps its chunk (`long_page_bytes`), since bodies are read whole and never sliced. */
+/** Stored-body bytes those pages may bring in, timeline included even at `detail: "low"` (the read returns it); a page that would cross it keeps its chunk (`long_page_bytes`), since bodies are read whole and never sliced. */
 export const LONG_PAGE_MAX_INPUT_BYTES = 1_000_000;
-/** Cooperative deadline for the size preflight plus the long-page fetch (`long_page_deadline`). */
+/** Cooperative deadline for the size preflight plus the long-page fetch and its fence-overlay reads (`long_page_deadline`). */
 export const LONG_PAGE_DEADLINE_MS = 2_000;
 
 export interface LongPagePolicy { unit: LongPageUnit; minChars: number }
@@ -382,11 +397,13 @@ export function longPageMinCharsValueProblem(value: string): string | null {
  * The F2 policy for a search/query call: only under an implied `auto` (no
  * `return_unit`, `search.return_unit` unset or `auto`, no explicit budget).
  * `snippet_chars` leaves it on; capDeliveredSnippets exempts widened rows.
- * Read errors and unknown values are `off`; an unusable threshold is the default.
+ * Unset shows each page's matching passages instead; a set value keeps the ranked chunks around it. Read errors and
+ * unknown values are `off`; an unusable threshold is the default.
  */
 export async function withLongPagePolicy(engine: BrainEngine, plan: EvidencePlan | null): Promise<EvidencePlan | null> {
   if (!plan || plan.unit !== 'auto' || plan.explicitUnit || plan.budgetExplicit) return plan;
-  const raw = (await engine.getConfig(LONG_PAGE_UNIT_CONFIG_KEY).catch(() => null))?.trim();
+  const raw = (await engine.getConfig(LONG_PAGE_UNIT_CONFIG_KEY).catch(() => 'off'))?.trim();
+  if (raw === undefined) return { ...plan, passages: true };
   if (raw !== 'window' && raw !== 'section' && raw !== 'page') return plan;
   const min = (await engine.getConfig(LONG_PAGE_MIN_CHARS_CONFIG_KEY).catch(() => null)) ?? '';
   return { ...plan, longPage: { unit: raw, minChars: longPageMinCharsValueProblem(min) ? DEFAULT_LONG_PAGE_MIN_CHARS : Number(min.trim()) } };
@@ -410,16 +427,21 @@ export async function selectLongPages(engine: BrainEngine, plan: EvidencePlan | 
   const { unit, minChars } = plan.longPage;
   let sizes: Map<number, { chars: number; bytes: number }>;
   try {
-    const params: unknown[] = [ids];
-    const filter = pageReadFilter('p', scope, params, true);
-    const tl = scope.detail === 'low' ? null : `CASE WHEN COALESCE(p.timeline, '') !~ '\\S' THEN 0 ELSE ${TIMELINE_SEPARATOR.length} + `;
-    const rows = await withTimeout(engine.executeRaw<{ id: number; chars: number; bytes: number }>(
-      `SELECT p.id, char_length(COALESCE(p.compiled_truth, ''))${tl ? ` + ${tl}char_length(p.timeline) END` : ''} AS chars,
-              octet_length(COALESCE(p.compiled_truth, ''))${tl ? ` + ${tl}octet_length(p.timeline) END` : ''} AS bytes FROM pages p
-        WHERE p.id = ANY($1::int[]) AND ${filter} AND ${servedTextProjectionFilter('p')}${requiresSafeChunks(scope) ? ` AND ${safeChunksFilter('p')}` : ''}`,
-      params), LONG_PAGE_DEADLINE_MS);
+    const includeDateMeta = plan.dateHeader === true;
+    const { text, params } = longPageSizeStatement(ids, scope, scope.detail !== 'low', includeDateMeta);
+    const rows = await withTimeout(engine.executeRaw<{ id: number; chars: number; bytes: number; slug?: string; frontmatter?: unknown; import_filename?: string | null }>(text, params), LONG_PAGE_DEADLINE_MS);
     sizes = new Map(rows.map(r => [Number(r.id), { chars: Number(r.chars), bytes: Number(r.bytes) }]));
+    if (includeDateMeta) {
+      const dateRows = new Map<number, PageDateRow>();
+      for (const r of rows) {
+        if (typeof r.slug === 'string') {
+          dateRows.set(Number(r.id), { id: Number(r.id), slug: r.slug, frontmatter: r.frontmatter ?? null, import_filename: r.import_filename ?? null });
+        }
+      }
+      recordPrefetchedPageDateRows(plan, dateRows);
+    }
   } catch (e) {
+    recordPrefetchedPageDateRows(plan, new Map());
     return { plan: base, ...(base ? { longPages: { unit, minChars, pages: new Set(), kept: new Map(), deadlineAt, fallbacks: [e instanceof EvidenceTimeout ? 'long_page_deadline' : 'long_page_preflight_failed'] } } : {}) };
   }
   const pages = new Set<number>();
@@ -463,7 +485,7 @@ export function splitPieces(text: string): Array<{ start: number; end: number; l
       if (e - s > PIECE_MAX_CHARS) {
         e = s + PIECE_MAX_CHARS;
         const ws = text.slice(s + PIECE_MAX_CHARS - 80, e).search(/\s\S*$/);
-        e = ws >= 0 ? s + PIECE_MAX_CHARS - 80 + ws + 1 : safeSplitIndex(text, e);
+        e = ws >= 0 ? s + PIECE_MAX_CHARS - 80 + ws + 1 : atomicRedactionSplit(text, safeSplitIndex(text, e));
         if (e <= s) e = Math.min(lineEnd, s + PIECE_MAX_CHARS);
       }
       out.push({ start: s, end: e, lineStart: first });
@@ -492,7 +514,7 @@ function sliceToTokenCount(text: string, max: number, tokenizer: 'cl100k' | 'heu
     if (countEvidenceTokens(text.slice(0, safeSplitIndex(text, mid)), tokenizer) <= max) lo = mid;
     else hi = mid - 1;
   }
-  return text.slice(0, safeSplitIndex(text, lo));
+  return text.slice(0, atomicRedactionSplit(text, safeSplitIndex(text, lo)));
 }
 
 // ---------------------------------------------------------------------------
@@ -578,6 +600,7 @@ interface Doc {
   text: string;
   pieces: Piece[];
   spans: Array<{ id: number; chunk_index: number; start: number; end: number }>;
+  runs?: Array<{ baseOffset: number; lineStart?: number }>;
 }
 
 const HEADING = /^ {0,3}(#{1,6})[ \t]+\S/;
@@ -660,9 +683,11 @@ interface Block {
   reason?: AutoReason;
   /** The cap cut this block: its text ends with EVIDENCE_CUT_MARKER. */
   capMarker?: boolean;
+  /** Set from the plan's `blockBytes`. */
+  byteCap?: number;
 }
 
-type PlannedBlock = Omit<Block, 'titleTok' | 'title' | 'rank' | 'reason' | 'capMarker' | 'header' | 'headerTok'>;
+type PlannedBlock = Omit<Block, 'titleTok' | 'title' | 'rank' | 'reason' | 'capMarker' | 'byteCap' | 'header' | 'headerTok'>;
 
 /**
  * The hit's text as it appears in the page: a fenced_code chunk carries the
@@ -781,14 +806,19 @@ function planBlock(page: ChunkWindowPage, hits: SearchResult[], requested: Exclu
   if (page.chunks.length === 0 && page.row_limited) return fallbackBlock(best, hits, 'row_limit');
   const { text, timelineAt } = pageEvidenceText(page, includeTimeline);
   const textBytes = Buffer.byteLength(text, 'utf8');
-  const truthChunks = page.chunks.filter(c => c.chunk_source === 'compiled_truth');
-  const timelineChunks = page.chunks.filter(c => c.chunk_source === 'timeline');
-  // Large pages: above 1 MiB the text is never whitespace-folded whole; hits are anchored by their stored spans only.
-  const spans = textBytes > SPAN_ONLY_LOCATE_BYTES ? locateChunksByStoredSpans(text, timelineAt, page.chunks) : [
-    ...locateChunks(timelineAt < 0 ? text : text.slice(0, timelineAt - TIMELINE_SEPARATOR.length), truthChunks),
-    ...(timelineAt < 0 ? [] : locateChunks(text.slice(timelineAt), timelineChunks).map(sp => ({ ...sp, start: sp.start + timelineAt, end: sp.end + timelineAt }))),
-  ];
+  // Stored spans place a chunk where it was cut, so identical text under two headings anchors on the ranked one; a chunk with a
+  // missing or stale span takes its place from the in-order text search over every chunk. Above 1 MiB nothing is folded whole.
+  const stored = locateChunksByStoredSpans(text, timelineAt, page.chunks);
+  const placed = new Set(stored.map(sp => sp.id));
+  const spans = textBytes > SPAN_ONLY_LOCATE_BYTES || placed.size === page.chunks.length ? stored : [
+    ...stored,
+    ...[
+      ...locateChunks(timelineAt < 0 ? text : text.slice(0, timelineAt - TIMELINE_SEPARATOR.length), page.chunks.filter(c => c.chunk_source === 'compiled_truth')),
+      ...(timelineAt < 0 ? [] : locateChunks(text.slice(timelineAt), page.chunks.filter(c => c.chunk_source === 'timeline')).map(sp => ({ ...sp, start: sp.start + timelineAt, end: sp.end + timelineAt }))),
+    ].filter(sp => !placed.has(sp.id)),
+  ].sort((a, b) => a.chunk_index - b.chunk_index);
   const doc = buildDoc(text, spans);
+  doc.runs = [{ baseOffset: 0, lineStart: 1 }];
   return blockFromDoc(page, hits, doc, hits.map(h => locateAnchor(doc, h, textBytes <= SPAN_ONLY_LOCATE_BYTES)), requested, radius, textBytes > DEFAULT_INLINE_BODY_BYTES);
 }
 
@@ -797,16 +827,17 @@ function planBlock(page: ChunkWindowPage, hits: SearchResult[], requested: Exclu
  * hits, never a page text, a whole-page projection or a text search. Each window is a run of the document: emission
  * marks the gap between two runs and a section never crosses one.
  */
-async function planSegmentedBlock(engine: BrainEngine, page: ChunkWindowPage, hits: SearchResult[], requested: Exclude<ReturnUnit, 'chunk' | 'auto'>, radius: number, includeTimeline: boolean): Promise<PlannedBlock> {
+async function planSegmentedBlock(engine: BrainEngine, page: ChunkWindowPage, hits: SearchResult[], requested: Exclude<ReturnUnit, 'chunk' | 'auto'>, radius: number, includeTimeline: boolean, hideHeld: boolean): Promise<PlannedBlock> {
   const best = hits[0];
   if (!page.sealed) return fallbackBlock(best, hits, 'unsealed_page');
   if (page.chunks.length === 0 && page.row_limited) return fallbackBlock(best, hits, 'row_limit');
   const read = await readSegmentedWindows(engine, page, hits.map(h => ({ chunk_id: h.chunk_id, chunk_index: h.chunk_index, text: hitPageText(h) })),
-    { unit: requested, radius, includeTimeline });
-  const doc: Doc = { text: '', pieces: [], spans: [] };
+    { unit: requested, radius, includeTimeline, hideHeld });
+  const doc: Doc = { text: '', pieces: [], spans: [], runs: [] };
   const placed = new Map<number, { start: number; end: number }>();
   read.runs.forEach((run, k) => {
     const base = doc.text.length;
+    doc.runs!.push({ baseOffset: base, lineStart: run.lineStart });
     for (const p of buildDoc(run.text, []).pieces) doc.pieces.push({ ...p, run: k, start: p.start + base, end: p.end + base });
     for (const sp of run.spans) doc.spans.push({ ...sp, start: sp.start + base, end: sp.end + base });
     for (const [id, at] of read.placed) if (at.run === k) placed.set(id, { start: at.start + base, end: at.end + base });
@@ -910,7 +941,7 @@ function cutToFit(b: Block, remaining: number, titleMax: number, tokenizer: 'cl1
     }
     if (b.selected.size === 0) {
       const p = b.doc.pieces[i];
-      p.text = sliceToTokenCount(p.text.slice(0, EVIDENCE_BLOCK_CHAR_CAP), remaining, tokenizer);
+      p.text = sliceToTokenCount(p.text.slice(0, safeSplitIndex(p.text, atomicRedactionSplit(p.text, EVIDENCE_BLOCK_CHAR_CAP))), remaining, tokenizer);
       p.end = p.start + p.text.length;
       p.tok = pieceTokens(p.text, tokenizer);
       b.selected.add(i);
@@ -924,16 +955,17 @@ function cutToFit(b: Block, remaining: number, titleMax: number, tokenizer: 'cl1
 
 /** Grow a kept block in enrichment order until the next piece does not fit; returns what is left. */
 function enrichBlock(b: Block, remaining: number, tokenizer: 'cl100k' | 'heuristic', omitTok: number): number {
-  let chars = [...b.selected].reduce((n, i) => n + b.doc.pieces[i].text.length, 0);
+  const size = (text: string) => (b.byteCap ? Buffer.byteLength(text, 'utf8') : text.length);
+  let used = [...b.selected].reduce((n, i) => n + size(b.doc.pieces[i].text), 0);
   for (const i of enrichmentOrder(b)) {
     if (b.selected.has(i)) continue;
     const adj = adjacent(b, i);
     const cost = tok(b, i, tokenizer) + (adj ? 0 : omitTok);
-    const len = b.doc.pieces[i].text.length + (adj ? 0 : EVIDENCE_OMISSION.length);
-    if (cost > remaining || chars + len > EVIDENCE_BLOCK_CHAR_CAP) break;
+    const len = size(b.doc.pieces[i].text) + (adj ? 0 : EVIDENCE_OMISSION.length);
+    if (cost > remaining || used + len > (b.byteCap ?? EVIDENCE_BLOCK_CHAR_CAP)) break;
     b.selected.add(i);
     remaining -= cost;
-    chars += len;
+    used += len;
   }
   return remaining;
 }
@@ -954,7 +986,8 @@ function floorOf(b: Block, tokenizer: 'cl100k' | 'heuristic'): { tokens: number;
 function wholeCost(b: Block, tokenizer: 'cl100k' | 'heuristic', omitTok: number): number {
   const selected = b.selected;
   b.selected = new Set(b.anchors[0]?.pieces ?? []);
-  const cost = floorOf(b, tokenizer).tokens + Number.MAX_SAFE_INTEGER - enrichBlock(b, Number.MAX_SAFE_INTEGER, tokenizer, omitTok);
+  const spent = Number.MAX_SAFE_INTEGER - enrichBlock(b, Number.MAX_SAFE_INTEGER, tokenizer, omitTok);
+  const cost = floorOf(b, tokenizer).tokens + spent;
   b.selected = selected;
   return cost;
 }
@@ -995,16 +1028,19 @@ function allocate(blocks: Block[], budget: number, tokenizer: 'cl100k' | 'heuris
 interface ChunkItem { rank: number; hit: SearchResult; reason: AutoReason; title: string; text: string; cut: boolean; header: string }
 
 /** A selection as emit writes it: the pieces plus one omission line per gap. */
-function selectionCost(b: Block, sel: Set<number>, tokenizer: 'cl100k' | 'heuristic', omitTok: number): { tokens: number; chars: number } {
+function selectionCost(b: Block, sel: Set<number>, tokenizer: 'cl100k' | 'heuristic', omitTok: number): { tokens: number; chars: number; size: number } {
   const order = [...sel].sort((x, y) => x - y);
   let tokens = 0;
   let chars = 0;
+  let bytes = 0;
   order.forEach((i, k) => {
     const gap = k > 0 && !(order[k - 1] === i - 1 && b.doc.pieces[i - 1].run === b.doc.pieces[i].run);
     tokens += tok(b, i, tokenizer) + (gap ? omitTok : 0);
-    chars += b.doc.pieces[i].text.length + (gap ? EVIDENCE_OMISSION.length : 0);
+    const omission = gap ? EVIDENCE_OMISSION.length : 0;
+    chars += b.doc.pieces[i].text.length + omission;
+    bytes += Buffer.byteLength(b.doc.pieces[i].text, 'utf8') + omission;
   });
-  return { tokens, chars };
+  return { tokens, chars, size: b.byteCap ? bytes : chars };
 }
 
 /**
@@ -1037,7 +1073,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
       let title = firstChunk.title;
       if (countEvidenceTokens(title, tokenizer) > room - CUT_BODY_MIN) title = sliceToTokenCount(title, Math.max(0, room - CUT_BODY_MIN), tokenizer);
       const bodyRoom = room - countEvidenceTokens(title, tokenizer);
-      const source = firstChunk.text.slice(0, EVIDENCE_BLOCK_CHAR_CAP);
+      const source = firstChunk.text.slice(0, safeSplitIndex(firstChunk.text, atomicRedactionSplit(firstChunk.text, EVIDENCE_BLOCK_CHAR_CAP)));
       let end = 0;
       let used = 0;
       for (const piece of splitPieces(source)) {
@@ -1046,7 +1082,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
         used += t;
         end = piece.end;
       }
-      const body = end > 0 ? source.slice(0, end).replace(/\s+$/, '') : sliceToTokenCount(source, Math.max(0, bodyRoom), tokenizer);
+      const body = end > 0 ? source.slice(0, safeSplitIndex(source, atomicRedactionSplit(source, end))).replace(/\s+$/, '') : sliceToTokenCount(source, Math.max(0, bodyRoom), tokenizer);
       Object.assign(firstChunk, { title, text: body + EVIDENCE_CUT_MARKER, cut: true });
       remaining -= chunkCost(firstChunk);
     }
@@ -1099,7 +1135,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
       for (const i of enrichmentOrder(b)) {
         if (!window.has(i)) continue;
         target.add(i);
-        if (selectionCost(b, target, tokenizer, omitTok).chars > EVIDENCE_BLOCK_CHAR_CAP) { target.delete(i); break; }
+        if (selectionCost(b, target, tokenizer, omitTok).size > (b.byteCap ?? EVIDENCE_BLOCK_CHAR_CAP)) { target.delete(i); break; }
       }
       const sel = selectionCost(b, target, tokenizer, omitTok);
       const cost = b.titleTok + b.headerTok + sel.tokens - (b === lead ? floorOf(b, tokenizer).tokens : 0);
@@ -1123,7 +1159,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
   return { kept, chunks: keptChunks };
 }
 
-function emit(b: Block, tokenizer: 'cl100k' | 'heuristic'): { text: string; spans: MatchSpan[]; unmapped: number[]; tokens: number } {
+function emit(b: Block, tokenizer: 'cl100k' | 'heuristic'): { text: string; spans: MatchSpan[]; unmapped: number[]; tokens: number; lines?: DeliveredLineRangeResult } {
   const order = [...b.selected].sort((x, y) => x - y);
   const emitStart = new Map<number, number>();
   let text = '';
@@ -1160,7 +1196,8 @@ function emit(b: Block, tokenizer: 'cl100k' | 'heuristic'): { text: string; span
       segStart = next;
     }
   }
-  return { text: trimmed, spans, unmapped, tokens };
+  const lines = deliveredBlockLineRange(b, order, text.length - trimmed.length);
+  return { text: trimmed, spans, unmapped, tokens, ...(lines ? { lines } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1178,6 +1215,8 @@ export interface DeliverOptions {
   timeoutMs?: number;
   /** F2: the long pages selectLongPages chose for these hits (search/query only). */
   longPages?: LongPageSelection;
+  /** Pages whose row already shows its matching passages (`showMatchingPassages`): a conversation among them is not expanded. */
+  passages?: ReadonlySet<number>;
   /** The request's query: the tail trim's query-term guard reads it, and the trim never runs without it. */
   query?: string;
 }
@@ -1189,6 +1228,19 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 class EvidenceTimeout extends Error {}
+
+/** The pages evidence is cut from, each re-authorized under the caller's current read scope; a page he can't read is absent. */
+async function readEvidencePages(engine: BrainEngine, requests: ChunkWindowRequest[], scope: DeliveryScope): Promise<ChunkWindowPage[]> {
+  const rows = await engine.getChunkWindows(requests, {
+    ...(scope.sourceIds && scope.sourceIds.length > 0 ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceId: scope.sourceId } : {}),
+    excludePrivate: scope.excludePrivate,
+    requireSafeChunks: requiresSafeChunks(scope),
+    chunkSources: scope.detail === 'low' ? ['compiled_truth'] : ['compiled_truth', 'timeline'],
+    maxRows: Math.min(MAX_ROWS, requests.reduce((n, r) => n + (r.to_index - r.from_index + 1), 0)),
+  });
+  for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline }, { hideHeld: worldOnlyFacts(scope.requireSafeChunks) });
+  return rows;
+}
 
 /**
  * Assemble delivered evidence for ranked hits. Returns NEW result objects
@@ -1220,12 +1272,13 @@ export async function deliverEvidence(
   hits.forEach((h, rank) => {
     // A saved-fact row (facts arm) has no page to expand: it is delivered as written, paid for first.
     if (h.fact_row) { passthrough.push({ rank, hit: h, reason: 'saved_fact' }); return; }
-    const signal = auto ? conversationSignal(h) : null;
+    const chosen = auto && opts.passages?.has(h.page_id) === true;
+    const signal = auto && !chosen ? conversationSignal(h) : null;
     const longPage = !signal && long?.pages.has(h.page_id) === true;
     if (auto && !signal && !longPage) {
       const code = long?.kept.get(h.page_id);
       if (code) fallbacks.add(code);
-      passthrough.push({ rank, hit: h, reason: code ? 'long_page_chunk' : 'not_conversation' });
+      passthrough.push({ rank, hit: h, reason: code ? 'long_page_chunk' : chosen ? 'matching_passages' : 'not_conversation' });
       return;
     }
     const id = Number.isFinite(h.page_id) ? h.page_id : null;
@@ -1252,14 +1305,7 @@ export async function deliverEvidence(
     if (requests.length === 0) return new Map();
     if (timeoutMs <= 0) return 'fetch_timeout';
     try {
-      const rows = await withTimeout(engine.getChunkWindows(requests, {
-        ...(scope.sourceIds && scope.sourceIds.length > 0 ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceId: scope.sourceId } : {}),
-        excludePrivate: scope.excludePrivate,
-        requireSafeChunks: requiresSafeChunks(scope),
-        chunkSources: scope.detail === 'low' ? ['compiled_truth'] : ['compiled_truth', 'timeline'],
-        maxRows: Math.min(MAX_ROWS, requests.reduce((n, r) => n + (r.to_index - r.from_index + 1), 0)),
-      }), timeoutMs);
-      for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline });
+      const rows = await withTimeout(readEvidencePages(engine, requests, scope), timeoutMs);
       return new Map(rows.map(p => [p.page_id, p]));
     } catch (e) {
       return e instanceof EvidenceTimeout ? 'fetch_timeout' : 'fetch_failed';
@@ -1282,10 +1328,10 @@ export async function deliverEvidence(
   const unit = plan.unit === 'auto' ? 'page' : plan.unit;
   const segmentedReads = new Map(groups.flatMap(g => {
     const page = !fetchFailure && g.reason !== 'long_page' && g.pageId !== null ? pages?.get(g.pageId) : undefined;
-    return page?.segmented ? [[g, planSegmentedBlock(engine, page, g.hits, unit, plan.window, scope.detail !== 'low').catch(() => null)] as const] : [];
+    return page?.segmented ? [[g, planSegmentedBlock(engine, page, g.hits, unit, plan.window, scope.detail !== 'low', worldOnlyFacts(scope.requireSafeChunks)).catch(() => null)] as const] : [];
   }));
   // C1 date headers: one line per block (passthrough rows included), paid for inside the budget like the title.
-  const headerFor = plan.dateHeader ? await blockDateHeaders(engine, hits, () => fallbacks.add('date_header_unavailable'), { titles: plan.titleHeader === true }) : () => '';
+  const headerFor = plan.dateHeader ? await blockDateHeaders(engine, hits, () => fallbacks.add('date_header_unavailable'), { titles: plan.titleHeader === true, prefetched: readPrefetchedPageDateRows(plan) }) : () => '';
 
   const planned: Block[] = [];
   for (const g of groups) {
@@ -1315,7 +1361,7 @@ export async function deliverEvidence(
     if (b.fallbackReason) fallbacks.add(b.fallbackReason);
     const title = b.hit.title ?? '';
     const header = headerFor(b.hit);
-    planned.push({ ...b, title, titleTok: countEvidenceTokens(title, tokenizer), header, headerTok: countEvidenceTokens(header, tokenizer), rank: g.rank, ...(g.reason ? { reason: g.reason } : {}) });
+    planned.push({ ...b, title, titleTok: countEvidenceTokens(title, tokenizer), header, headerTok: countEvidenceTokens(header, tokenizer), rank: g.rank, ...(g.reason ? { reason: g.reason } : {}), ...(plan.blockBytes ? { byteCap: plan.blockBytes } : {}) });
   }
 
   const capped = capEngaged(plan);
@@ -1327,21 +1373,37 @@ export async function deliverEvidence(
       passthrough.map(p => chunkItem(p, headerFor(p.hit))), plan, tokenizer, dropped));
   } else {
     // Unchanged chunks are paid for first; conversations share the rest, and one
-    // whose matching span no longer fits keeps its ranked chunks instead.
-    const reserved = passthrough.reduce((n, p) => n + countEvidenceTokens(headerFor(p.hit) + (p.hit.chunk_text ?? ''), tokenizer) + countEvidenceTokens(p.hit.title ?? '', tokenizer), 0);
-    const shared = Math.max(0, plan.budgetTokens - reserved);
+    // whose matching span no longer fits keeps its ranked chunks instead. A fitted
+    // default answer is cut by rank afterwards (src/mcp/answer-fit.ts), so there only
+    // the passages ranked above the first whole chat or long page count: it gets the
+    // room the answer has left at its rank, and what ranks lower takes none of it.
+    const costOf = (p: { hit: SearchResult }) => countEvidenceTokens(headerFor(p.hit) + (p.hit.chunk_text ?? ''), tokenizer) + countEvidenceTokens(p.hit.title ?? '', tokenizer);
+    const answerRoom = plan.budgetExplicit ? undefined : plan.answerTokens;
+    const first = Math.min(...planned.map(b => b.rank));
+    const shared = Math.max(0, answerRoom === undefined
+      ? plan.budgetTokens - passthrough.reduce((n, p) => n + costOf(p), 0)
+      : Math.min(plan.budgetTokens, answerRoom - passthrough.reduce((n, p) => n + (p.rank < first ? costOf(p) + ROW_FIELDS_TOKENS : 0), 0)));
     let candidates = planned;
     if (plan.rankCut) {
       const omitTok = pieceTokens(EVIDENCE_OMISSION, tokenizer);
       ({ kept: candidates, meta: rankCutMeta } = cutWholePages(planned, shared, plan.rankCut, b => wholeCost(b, tokenizer, omitTok), b => floorOf(b, tokenizer).tokens));
       if (planned.length > candidates.length) dropped.rank_cut = planned.length - candidates.length;
     }
-    kept = allocate(candidates, shared, tokenizer, dropped, auto
-      ? b => {
-        if (b.reason === 'long_page') fallbacks.add('long_page_over_budget');
-        for (const h of b.hits) passthrough.push({ rank: hits.indexOf(h), hit: h, reason: b.reason === 'long_page' ? 'long_page_chunk' : 'conversation_over_budget' });
-      }
-      : undefined);
+    const spill = (b: Block) => {
+      if (b.reason === 'long_page') fallbacks.add('long_page_over_budget');
+      for (const h of b.hits) passthrough.push({ rank: hits.indexOf(h), hit: h, reason: b.reason === 'long_page' ? 'long_page_chunk' : 'conversation_over_budget' });
+    };
+    kept = allocate(candidates, shared, tokenizer, dropped, auto ? spill : undefined);
+    // Only a block's first passage is reserved: a later ranked passage the budget left out is spilled as its own chunk.
+    if (auto) for (const b of kept) {
+      const lost = new Set(b.anchors.flatMap((a, k) => (k > 0 && !a.pieces.every(i => b.selected.has(i)) ? [k] : [])));
+      if (lost.size === 0) continue;
+      const keep = new Set(b.anchors.flatMap((a, k) => (lost.has(k) ? [] : a.pieces)));
+      for (const k of lost) for (const i of b.anchors[k].pieces) if (!keep.has(i)) b.selected.delete(i);
+      spill({ ...b, hits: b.hits.filter((_, k) => lost.has(k)) });
+      b.hits = b.hits.filter((_, k) => !lost.has(k));
+      b.anchors = b.anchors.filter((_, k) => !lost.has(k));
+    }
   }
   let results: DeliveredSearchResult[] = kept.map(b => {
     const out = emit(b, tokenizer);
@@ -1358,7 +1420,7 @@ export async function deliverEvidence(
       ...(b.fallbackReason && (b.unit === 'chunk' || b.fallbackReason === PAGE_OVER_INLINE_BYTES) ? { fallback_reason: b.fallbackReason } : {}),
       ...(b.reason ? { reason: b.reason } : {}),
     };
-    return { ...b.hit, title: b.title, chunk_text: text, delivered };
+    return { ...b.hit, title: b.title, chunk_text: text, ...(out.lines ? attachDeliveredLineMeta(delivered, out.lines) : {}), delivered };
   });
 
   // Under the cap the kept chunks join before redaction, so every evidence
@@ -1407,6 +1469,55 @@ export async function deliverEvidence(
   return { results: capped ? capEvidenceToBudget(results, delivery) : results, delivery };
 }
 
+/**
+ * Each page's row shows the passages that match the question best (question-passages.ts) in place of the one chunk it
+ * was ranked by. Runs before delivery; `passages` names those pages, which delivery then leaves as they are. It leaves
+ * to delivery the first conversation when it is short enough to come whole (`sizes.chat`), and every conversation when
+ * the answer is not fitted to a client (`fitted`), which has room for them; saved facts stay as written. The page text
+ * comes from the read delivery uses, under the caller's scope; a page that read does not return, a failed or a late
+ * read keeps its chunk.
+ */
+export async function showMatchingPassages(engine: BrainEngine, hits: SearchResult[], query: string | undefined, scope: DeliveryScope, sizes: PassageSizes, opts: { maxChars?: number; fitted?: boolean } = {}): Promise<{ results: SearchResult[]; passages: Set<number> }> {
+  const passages = new Set<number>();
+  if (!query?.trim()) return { results: hits, passages };
+  const rows = new Map<number, SearchResult[]>();
+  for (const h of hits) {
+    if (h.fact_row || !Number.isFinite(h.page_id) || (!opts.fitted && conversationSignal(h) !== null)) continue;
+    const own = rows.get(h.page_id);
+    if (own) own.push(h); else rows.set(h.page_id, [h]);
+  }
+  if (rows.size === 0) return { results: hits, passages };
+  const ranks = [...rows.keys()];
+  const firstChat = ranks.find(id => conversationSignal(rows.get(id)![0]!) !== null);
+  const includeTimeline = scope.detail !== 'low';
+  const shown = new Map<SearchResult, SearchResult | null>();
+  const read = async () => {
+    const pages = await readEvidencePages(engine, [...rows].flatMap(([page_id, own], priority) => own.map(h => {
+      const at = Number.isFinite(h.chunk_index) ? h.chunk_index : 0;
+      return { page_id, from_index: at, to_index: at, priority };
+    })), scope);
+    for (const page of pages) {
+      const own = rows.get(page.page_id);
+      if (!own) continue;
+      const block = page.segmented
+        ? await planSegmentedBlock(engine, page, own, 'window', MAX_WINDOW, includeTimeline, worldOnlyFacts(scope.requireSafeChunks))
+        : planBlock(page, own, 'page', 0, includeTimeline);
+      if (block.unit === 'chunk') continue;
+      const rank = ranks.indexOf(page.page_id);
+      if (page.page_id === firstChat && !page.segmented && block.doc.text.length <= sizes.chat) continue;
+      const room = passageRoom(sizes, rank, opts.maxChars);
+      const { shown: selected, more } = choosePassages(block.doc.pieces, query, new Set(block.anchors.flatMap(a => a.pieces)), room);
+      if (selected.size === 0) continue;
+      const { text } = emit({ ...block, selected, title: '', titleTok: 0, header: '', headerTok: 0, rank: 0 }, 'heuristic');
+      passages.add(page.page_id);
+      own.forEach((h, i) => shown.set(h, i > 0 ? null : { ...h, chunk_text: text, ...(more > 0 ? { more_matches: more } : {}) }));
+    }
+  };
+  // silent-read-ok: without the page text every row keeps the chunk it was ranked by.
+  await withTimeout(read(), EVIDENCE_FETCH_TIMEOUT_MS).catch(() => { shown.clear(); passages.clear(); });
+  return { results: hits.flatMap(h => { const row = shown.get(h); return row === undefined ? [h] : row === null ? [] : [row]; }), passages };
+}
+
 function chunkItem(p: { rank: number; hit: SearchResult; reason: AutoReason }, header: string): ChunkItem {
   return { ...p, title: p.hit.title ?? '', text: header + (p.hit.chunk_text ?? ''), cut: false, header };
 }
@@ -1418,7 +1529,7 @@ function chunkResult(c: ChunkItem, tokenizer: 'cl100k' | 'heuristic'): Delivered
   return { ...c.hit, ...(c.cut ? { title: c.title } : {}), ...(c.cut || c.header ? { chunk_text: text } : {}), delivered: {
     unit: 'chunk',
     chunk_ids: [c.hit.chunk_id],
-    match_spans: matched > c.header.length ? [{ chunk_id: c.hit.chunk_id, start: c.header.length, end: matched }] : [],
+    match_spans: matched > c.header.length && c.reason !== 'matching_passages' ? [{ chunk_id: c.hit.chunk_id, start: c.header.length, end: matched }] : [],
     tokens: countEvidenceTokens(text, tokenizer),
     truncated: c.cut,
     reason: c.reason,
@@ -1442,8 +1553,9 @@ function redactDelivered(results: DeliveredSearchResult[], tokenizer: 'cl100k' |
     const allowed = r.delivered.tokens + countEvidenceTokens(r.title ?? '', tokenizer) - titleTok;
     if (countEvidenceTokens(text, tokenizer) > allowed) text = sliceToTokenCount(text, allowed, tokenizer);
     const unmapped = [...new Set([...(r.delivered.unmapped_chunk_ids ?? []), ...r.delivered.match_spans.map(s => s.chunk_id)])];
+    const { line_start: _ls, line_end: _le, ...rest } = r;
     return {
-      ...r,
+      ...rest,
       title: rr.title,
       chunk_text: text,
       delivered: {
@@ -1466,9 +1578,9 @@ function redactDelivered(results: DeliveredSearchResult[], tokenizer: 'cl100k' |
  * carries `auto_packing`; everything else is returned as is. With `quote`
  * (search/query and assemble_evidence) a conversation row counts inside its
  * quote fence (#7600), and with `untrusted` (a remote reader) so does a row below the owner's tier (GST-687), its title included (#8384);
- * deliverEvidence's own cap (recall) counts the text as returned.
+ * deliverEvidence's own cap (recall) counts the text as returned. `operatorMeetings` (GST-4961): the meeting rows the fence leaves unquoted.
  */
-export function capEvidenceToBudget<T extends SearchResult & { delivered?: DeliveredEvidence }>(results: T[], delivery: DeliveryMeta, quote = false, untrusted = false): T[] {
+export function capEvidenceToBudget<T extends SearchResult & { delivered?: DeliveredEvidence }>(results: T[], delivery: DeliveryMeta, quote = false, untrusted = false, operatorMeetings?: OperatorMeetingSet): T[] {
   if (!delivery.auto_packing) return results;
   const tokenizer = delivery.tokenizer;
   const count = (text: string | undefined) => countEvidenceTokens(text ?? '', tokenizer);
@@ -1477,12 +1589,12 @@ export function capEvidenceToBudget<T extends SearchResult & { delivered?: Deliv
   let lost = 0;
   const out: T[] = [];
   for (const r of results) {
-    const asDelivered = (text: string) => (quote ? deliveredQuoteText(r, text, delivery.date_header === true, untrusted) : text), asTitle = (title: string) => (quote ? deliveredQuoteTitle(r, title, untrusted) : title);
+    const asDelivered = (text: string) => (quote ? deliveredQuoteText(r, text, delivery.date_header === true, untrusted, operatorMeetings) : text), asTitle = (title: string) => (quote ? deliveredQuoteTitle(r, title, untrusted, operatorMeetings) : title);
     const titleTok = count(asTitle(r.title ?? ''));
     const textTok = count(asDelivered(r.chunk_text));
     if (titleTok + textTok <= remaining) {
       remaining -= titleTok + textTok;
-      out.push(!r.delivered || r.delivered.tokens === textTok ? r : { ...r, delivered: { ...r.delivered, tokens: textTok } });
+      out.push(!r.delivered || r.delivered.tokens === textTok ? r : { ...r, delivered: copyDeliveredLineMeta(r.delivered, { ...r.delivered, tokens: textTok }) });
       continue;
     }
     const source = (r.chunk_text ?? '').endsWith(EVIDENCE_CUT_MARKER) ? (r.chunk_text ?? '').slice(0, -EVIDENCE_CUT_MARKER.length) : r.chunk_text ?? '';
@@ -1507,6 +1619,8 @@ export function capEvidenceToBudget<T extends SearchResult & { delivered?: Deliv
       const spans = r.delivered.match_spans.filter(s => s.start < body.length).map(s => ({ ...s, end: Math.min(s.end, body.length) }));
       const unmapped = [...new Set([...(r.delivered.unmapped_chunk_ids ?? []), ...r.delivered.match_spans.map(s => s.chunk_id).filter(id => !spans.some(s => s.chunk_id === id))])];
       row.delivered = { ...r.delivered, match_spans: spans, tokens: count(asDelivered(text)), truncated: true, ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}) };
+      const adj = adjustClippedLineRange(r, body, spans, delivery.date_header === true, EVIDENCE_OMISSION, row.delivered);
+      if (adj.line_start !== undefined && adj.line_end !== undefined) { row.line_start = adj.line_start; row.line_end = adj.line_end; } else { delete row.line_start; delete row.line_end; }
     }
     out.push(row);
   }
@@ -1537,39 +1651,29 @@ export function capDeliveredSnippets<T extends SearchResult & { delivered?: Deli
   let any = false;
   const tokenizer = delivery.tokenizer;
   let markerOmitted = false;
+  const autoPack = delivery.auto_packing ? { countTokens: (s: string) => countEvidenceTokens(s, tokenizer), sliceToTokens: (s: string, m: number) => sliceToTokenCount(s, m, tokenizer) } : undefined;
   const out = results.map(r => {
-    if (typeof r.chunk_text !== 'string' || r.chunk_text.length <= cap || r.delivered?.reason === 'long_page') return r;
+    if (typeof r.chunk_text !== 'string' || r.delivered?.reason === 'long_page') return r;
+    const c = capDeliveredRowText(r.chunk_text, cap, delivery.date_header === true, r.slug, r.follow_up, autoPack);
+    if (!c) return r;
     any = true;
-    let keep = cap;
-    let text = r.chunk_text.slice(0, cap) + buildSnippetMarker(r.slug, r.chunk_text.length - cap, r.follow_up);
-    if (delivery.auto_packing) {
-      // Under the cap the marker is paid from the row's own allocation: a
-      // capped row never grows past what it held before the snippet cap.
-      const allowed = countEvidenceTokens(r.chunk_text, tokenizer);
-      if (countEvidenceTokens(text, tokenizer) > allowed) {
-        const markerTok = countEvidenceTokens(buildSnippetMarker(r.slug, r.chunk_text.length, r.follow_up), tokenizer);
-        const withMarker = allowed - markerTok >= 1;
-        const body = sliceToTokenCount(r.chunk_text.slice(0, cap), withMarker ? allowed - markerTok : allowed, tokenizer);
-        keep = body.length;
-        text = withMarker ? body + buildSnippetMarker(r.slug, r.chunk_text.length - keep, r.follow_up) : body;
-        if (!withMarker) markerOmitted = true;
-      }
-    }
+    if (c.markerOmitted) markerOmitted = true;
+    const { text, keep, keptPrefix, fullHeadLen, keptHeadLen } = c;
     if (!r.delivered) return { ...r, chunk_text: text };
-    const spans = r.delivered.match_spans.filter(s => s.start < keep).map(s => ({ ...s, end: Math.min(s.end, keep) }));
+    const headShift = keptHeadLen - fullHeadLen;
+    const spans = r.delivered.match_spans.filter(s => s.start < keep && s.end > fullHeadLen)
+      .map(s => ({ ...s, start: Math.max(keptHeadLen, s.start + headShift), end: Math.min(keptPrefix.length, Math.min(s.end, keep) + headShift) })).filter(s => s.end > s.start);
     const lost = r.delivered.match_spans.filter(s => s.start >= keep).map(s => s.chunk_id);
     const unmapped = [...new Set([...(r.delivered.unmapped_chunk_ids ?? []), ...lost.filter(id => !spans.some(s => s.chunk_id === id))])];
+    const nextDelivered = { ...r.delivered, match_spans: spans, tokens: countEvidenceTokens(text, tokenizer), truncated: true, ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}) };
+    const adj = adjustClippedLineRange(r, keptPrefix, spans, delivery.date_header === true, EVIDENCE_OMISSION, nextDelivered);
+    const { line_start: _ls, line_end: _le, ...baseRow } = r;
     return {
-      ...r,
+      ...baseRow,
+      ...(adj.line_start !== undefined && adj.line_end !== undefined ? { line_start: adj.line_start, line_end: adj.line_end } : {}),
       chunk_text: text,
-      delivered: {
-        ...r.delivered,
-        match_spans: spans,
-        tokens: countEvidenceTokens(text, tokenizer),
-        truncated: true,
-        ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}),
-      },
-    };
+      delivered: nextDelivered,
+    } as T;
   });
   if (!any) return results;
   if (!delivery.fallbacks.includes('snippet_cap')) delivery.fallbacks = [...delivery.fallbacks, 'snippet_cap'].sort();
@@ -1641,26 +1745,9 @@ export async function resolveFrozenHits(
   scope: PageReadScope,
 ): Promise<{ rows: SearchResult[]; unresolved: number[] }> {
   if (hits.length === 0) return { rows: [], unresolved: [] };
-  const params: unknown[] = [
-    hits.map(h => String(h.source_id)),
-    hits.map(h => String(h.slug)),
-    hits.map(h => (Number.isInteger(h.chunk_id) ? h.chunk_id : -1)),
-    hits.map((_, i) => i),
-  ];
-  const filter = pageReadFilter('p', scope, params, true);
-  const safe = requiresSafeChunks(scope) ? `AND ${safeChunksFilter('p')}` : '';
-  const rows = await engine.executeRaw<Record<string, unknown>>(
-    `SELECT h.ord, p.id AS page_id, p.slug, p.source_id, p.title, p.type,
-            p.effective_date, p.effective_date_source,
-            cc.id AS chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source
-       FROM unnest($1::text[], $2::text[], $3::int[], $4::int[]) AS h(source_id, slug, chunk_id, ord)
-       JOIN pages p ON p.source_id = h.source_id AND p.slug = h.slug
-       LEFT JOIN content_chunks cc ON cc.page_id = p.id AND ${chunkGenerationFilter('p', 'cc', await chunkManifestReads(engine))}
-            AND CASE WHEN h.chunk_id > 0 THEN cc.id = h.chunk_id ELSE cc.chunk_index = 0 END
-      WHERE ${filter} AND ${servedTextProjectionFilter('p')} ${safe}`,
-    params,
-  );
-  const byOrd = new Map<number, Record<string, unknown>>();
+  const rows = await engine.resolveFrozenHits(hits.map((h, ord) => ({ source_id: String(h.source_id), slug: String(h.slug),
+    chunk_id: Number.isInteger(h.chunk_id) ? h.chunk_id : -1, ord })), scope);
+  const byOrd = new Map<number, (typeof rows)[number]>();
   for (const r of rows) byOrd.set(Number(r.ord), r);
   const out: SearchResult[] = [];
   const unresolved: number[] = [];
@@ -1682,7 +1769,7 @@ export async function resolveFrozenHits(
     };
     // The page date, normalized exactly as live search rows are, so frozen
     // and live delivery hand a reader the same date fields.
-    applyEffectiveDate(row, r);
+    applyEffectiveDate(row, { ...r });
     out.push(row);
   });
   return { rows: out, unresolved };
@@ -1719,16 +1806,19 @@ export async function assembleEvidenceForHits(engine: BrainEngine, input: Assemb
     op: 'assemble_evidence',
     autoPacking: input.auto_packing,
   });
-  const { rows, unresolved } = await resolveFrozenHits(engine, input.hits, scope);
+  const { rows, unresolved } = await resolveFrozenHits(engine, input.hits, scope), own = await loadOperatorMeetings(engine, rows); // GST-4961
   // GST-687: a remote reader's rows carry their page trust before the fence and the budget read it (quoteLabel's tier arm).
-  const trusted = <R extends SearchResult>(results: R[]) => (remote ? stampPageTrust(engine, results, input.caller?.minTrust, undefined, worldOnlyFacts(remote)) : Promise.resolve(results));
+  const trusted = <R extends SearchResult>(results: R[], hasDateHeader = false) => (remote ? stampPageTrust(engine, results, input.caller?.minTrust, undefined, worldOnlyFacts(remote), hasDateHeader) : Promise.resolve(results));
   if (!plan) {
-    const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(rows)), {});
-    return { results: fenceTranscriptRows(out.results, undefined, remote), delivery: null, unresolved };
+    const d = await attachChunkDateHeaders(engine, await trusted(rows, false));
+    const out = redactRetrievalOutput(neutralizeTranscriptRows(d.rows, d.dateHeader, own, remote), {});
+    const res: AssembleEvidenceOutput = { results: fenceTranscriptRows(out.results, undefined, remote, own, d.dateHeader), delivery: null, unresolved };
+    recordAssembleDateMeta(res, { dateHeader: d.dateHeader, unavailable: d.unavailable });
+    return res;
   }
   const d = await deliverEvidence(engine, rows, plan, scope, { liveHits: true, ...(input.query ? { query: input.query } : {}) });
-  const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(d.results), d.delivery.date_header === true), d.delivery);
-  return { results: fenceTranscriptRows(capEvidenceToBudget(out.results, out.meta, true, remote), { count: text => countEvidenceTokens(text, out.meta.tokenizer), delivery: out.meta }, remote), delivery: out.meta, unresolved };
+  const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(d.results, d.delivery.date_header === true), d.delivery.date_header === true, own, remote), d.delivery);
+  return { results: fenceTranscriptRows(capEvidenceToBudget(out.results, out.meta, true, remote, own), { count: text => countEvidenceTokens(text, out.meta.tokenizer), delivery: out.meta }, remote, own), delivery: out.meta, unresolved };
 }
 
 /** SHA-256 over the delivered evidence (see docs/evidence-delivery.md). */

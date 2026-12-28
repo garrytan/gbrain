@@ -20,6 +20,7 @@ import {
   ONBOARD_CALL_AFFINITY, collectOnboardOpportunities, mcpOnboardingNotices, startOnboardingRefresher,
   __awaitOnboardingRefreshForTests, __resetMcpOnboardingForTests, __warmOnboardingCacheForTests,
 } from '../src/core/onboard/mcp-onboarding.ts';
+import { __resetFirstSessionQuietForTests, markFirstSessionDelivered } from '../src/core/onboard/first-session.ts';
 import { processNoticeLedger, setNoticeMuted } from '../src/core/notice-ledger.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 
@@ -256,6 +257,36 @@ describe('opportunity notices on stdio', () => {
     });
   });
 
+  test('a brain too large for the counts is not read again: no features scan, and no new count for the next session', async () => {
+    await inHome(async () => {
+      await seedGaps();
+      const reads: string[] = [];
+      const large = new Proxy(engine, {
+        get(target, prop) {
+          if (prop === 'countOnboardSignal') {
+            return (kind: string, _types: unknown, opts: { signal: AbortSignal }) => new Promise<number>((_, reject) => {
+              reads.push(kind);
+              opts.signal.addEventListener('abort', () => reject(new Error('canceling statement')), { once: true });
+            });
+          }
+          const value = Reflect.get(target, prop, target);
+          if (typeof value !== 'function') return value;
+          return (...args: unknown[]) => {
+            if (prop === 'getStats' || prop === 'getHealth') reads.push(prop);
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      });
+      await __warmOnboardingCacheForTests(large as never);
+      expect(reads).toEqual(['stale_chunks']);
+      newProcess();
+      await startOnboardingRefresher(large as never, { idle: () => true });
+      await __awaitOnboardingRefreshForTests();
+      expect(reads).toEqual(['stale_chunks']);
+      expect(onboard(await call('get_backlinks', { slug: 'people/alice-example' }))).toEqual([]);
+    });
+  }, 15_000);
+
   test('HTTP dispatch emits no onboarding notices', async () => {
     await inHome(async () => {
       await seedGaps();
@@ -361,5 +392,24 @@ describe('stale-chunk count (#5256)', () => {
     const counts = await collectOnboardOpportunities(engine, new AbortController().signal);
     expect(counts.staleChunks).toBe(await engine.countStaleChunks());
     expect(counts.staleChunks).toBe(1);
+  });
+});
+
+describe('first-session quiet window (roadmap PR 2)', () => {
+  test('after a confirmed first-session delivery coaching goes quiet in this serve, and the first-run ask still arrives', async () => {
+    await inHome(async () => {
+      await seedGaps();
+      await __warmOnboardingCacheForTests(engine as never);
+      markFirstSessionDelivered();
+      try {
+        await call('list_pages', {});
+        expect(notices(await call('list_pages', {})).find(n => n.code === 'first_run_decisions')?.kind).toBe('ask');
+        expect(onboard(await call('get_backlinks', { slug: 'people/alice-example' }))).toEqual([]);
+        __resetFirstSessionQuietForTests();
+        expect(onboard(await call('get_backlinks', { slug: 'people/bob-example' }))).toEqual(['onboard_link_coverage']);
+      } finally {
+        __resetFirstSessionQuietForTests();
+      }
+    });
   });
 });

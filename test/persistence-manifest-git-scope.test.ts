@@ -80,12 +80,28 @@ test('W4.4: a checkout Git cannot read refuses instead of hashing every file (ig
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('a tracked submodule or symlink refuses writer_manifest_unsafe', () => {
+test('a tracked submodule refuses writer_manifest_unsafe; a tracked symlink hashes its target string and never reads the target', () => {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-manifest-unsafe-'));
   try {
     const root = join(home, 'brain'); gitCheckout(root);
-    execFileSync('ln', ['-s', 'alice-example.md', join(root, 'notes', 'link.md')]);
+    const plain = worktreeManifest(root, { withFiles: true });
+    // The link points at an ignored, unreadable file: opening the target would throw.
+    chmodSync(join(root, '.env.local'), 0o000);
+    execFileSync('ln', ['-s', '../.env.local', join(root, 'notes', 'link.md')]);
     git(root, 'add', 'notes/link.md');
+    const linked = worktreeManifest(root, { withFiles: true });
+    expect(linked.file_count).toBe(plain.file_count + 1);
+    expect(linked.files!['notes/link.md']).toBe(`symlink:${createHash('sha256').update('../.env.local').digest('hex')}`);
+    expect(linked.files).toMatchObject(plain.files!);
+    // Retargeting the link changes the manifest; a regular file in its place never equals the link entry.
+    rmSync(join(root, 'notes', 'link.md'));
+    execFileSync('ln', ['-s', 'alice-example.md', join(root, 'notes', 'link.md')]);
+    expect(worktreeManifest(root).digest).not.toBe(linked.digest);
+    rmSync(join(root, 'notes', 'link.md'));
+    writeFileSync(join(root, 'notes', 'link.md'), '../.env.local');
+    expect(worktreeManifest(root, { withFiles: true }).files!['notes/link.md']).toBe(createHash('sha256').update('../.env.local').digest('hex'));
+
+    git(root, 'update-index', '--add', '--cacheinfo', '160000', git(root, 'rev-parse', 'HEAD'), 'vendor-example');
     expect(() => worktreeManifest(root)).toThrow(expect.objectContaining({ code: 'writer_manifest_unsafe' }));
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

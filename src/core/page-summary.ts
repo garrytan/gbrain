@@ -31,10 +31,13 @@
  */
 
 import { readProviderFailureSignals } from './ai/errors.ts';
-import { chat, type ChatOpts, type ChatResult } from './ai/gateway.ts';
+import { isSpendHookStop } from './spend-hook/setting.ts';
+import { chat, thinkingOffOutputCap, type ChatOpts, type ChatResult } from './ai/gateway.ts';
+import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { logSynopsisFailure, type SynopsisFailureKind } from './audit-synopsis.ts';
 import { sanitizeSynopsis } from './embedding-context.ts';
 import { resolveTierDefault } from './model-config.ts';
+import { resolveRecipe } from './ai/model-resolver.ts';
 import { reservationCostUsd } from './budget/reservation-cost.ts';
 import { safeSplitIndex } from './text-safe.ts';
 
@@ -193,6 +196,8 @@ export async function generatePerChunkSynopsis(
   try {
     result = await chat(chatOpts);
   } catch (err) {
+    // A policy refusal, the spending hook's stop included, is no verdict on the page: it keeps its tier and is done later.
+    if (isSpendHookStop(err) || isAIInvocationPolicyError(err)) throw err;
     const classified = classifyChatError(err);
     logSynopsisFailure({
       pageSlug: args.pageSlug,
@@ -263,6 +268,13 @@ export async function generatePerChunkSynopsis(
   return { kind: 'success', synopsis, usage: result.usage };
 }
 
+/** What tells one synopsis request from another as the provider gets it: two spellings of a model or a limit are the same request. */
+export function synopsisRequest(model: string, maxTokens: number | undefined, pageTitle: string, documentText: string, chunkText: string): unknown[] {
+  let id: string;
+  try { const { parsed } = resolveRecipe(model); id = `${parsed.providerId}:${parsed.modelId}`; } catch { id = model; }
+  return [id, thinkingOffOutputCap(model, maxTokens ?? SYNOPSIS_MAX_TOKENS), SYNOPSIS_SYSTEM_PROMPT, buildPagePrompt(pageTitle, documentText), buildChunkPrompt(chunkText)];
+}
+
 export function buildPagePrompt(pageTitle: string, documentText: string): string {
   // Tail-truncate `documentText` to `SYNOPSIS_DOC_MAX_CHARS` so small local
   // chat models don't stall on >100KB pages. Head preserved (title block,
@@ -327,8 +339,9 @@ const UNPRICED_SYNOPSIS_RATE = { input: 15, output: 75 };
 /** What one synopsis call over `documentText` and `chunkText` may cost at most: the uncached prompt plus the full output ceiling. */
 export function estimateSynopsisCallUsd(model: string, documentText: string, chunkText: string, maxTokens: number = SYNOPSIS_MAX_TOKENS): number {
   const input = Math.ceil((Math.min(documentText.length, SYNOPSIS_DOC_MAX_CHARS) + chunkText.length + SYNOPSIS_PROMPT_OVERHEAD_CHARS) / 4);
-  return reservationCostUsd(model, 'chat', input, maxTokens)
-    ?? (input * UNPRICED_SYNOPSIS_RATE.input + maxTokens * UNPRICED_SYNOPSIS_RATE.output) / 1_000_000;
+  const effectiveMaxTokens = thinkingOffOutputCap(model, maxTokens);
+  return reservationCostUsd(model, 'chat', input, effectiveMaxTokens)
+    ?? (input * UNPRICED_SYNOPSIS_RATE.input + effectiveMaxTokens * UNPRICED_SYNOPSIS_RATE.output) / 1_000_000;
 }
 
 export function buildChunkPrompt(chunkText: string): string {

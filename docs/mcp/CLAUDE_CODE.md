@@ -34,9 +34,19 @@ gbrain ships as a native Claude Code plugin — MCP server + the curated
 brain-first skill set:
 
 ```
-/plugin marketplace add garrytan/gbrain
+/plugin marketplace add garrytan/gbrain@codex-plugin   # slim dist branch
 /plugin install gbrain@gbrain
 ```
+
+The `@codex-plugin` ref is the plugin tree each release publishes (the same
+branch the [Codex plugin](CODEX.md#install-as-a-codex-plugin-recommended)
+uses, force-advanced each release): the plugin manifests, launcher, skills and
+persona variants, without the development repo. It needs Claude Code 2.1.71 or
+newer, the first release that reads `owner/repo@ref`. The bare
+`garrytan/gbrain` form downloads the whole development repo and tracks master;
+use it only for from-source installs. Update with `claude plugin marketplace
+update gbrain`, then `claude plugin update gbrain@gbrain` (the marketplace
+refresh alone leaves the installed version in place), and start a new session.
 
 Two **persona variants** ship from the same marketplace — curated subsets
 for sessions that don't want all 67 skills in the native manifest:
@@ -54,17 +64,26 @@ per skill). Alternative without a marketplace round-trip:
 into your user-scope skills dir with a local-edit-respecting update lens
 (see docs/guides/skillpacks-as-scaffolding.md).
 
-(CLI form: `claude plugin marketplace add garrytan/gbrain` +
+(CLI form: `claude plugin marketplace add garrytan/gbrain@codex-plugin` +
 `claude plugin install gbrain@gbrain`.) Prerequisites and behavior match the
 [Codex plugin](CODEX.md#install-as-a-codex-plugin-recommended): the gbrain CLI
 installed (`bun install -g github:garrytan/gbrain#stable`), a brain
-(`gbrain init`), `full` MCP surface with `--source-guard`, and the same
+(`gbrain init`), the `full` MCP surface with `--source-guard`, and the same
 routing rules (`GBRAIN_SOURCE`/`GBRAIN_BRAIN_ID` env — dotfiles don't apply
 to a plugin-launched serve). Positioning: the plugin is the lightweight
 brain+skills path; `gbrain bootstrap` remains the deep lane (identity, hooks,
 push protocol). One approval-UX difference: the bootstrap lane pre-approves
 `mcp__gbrain` via `permissions.allow` for headless runs; plugin-provided MCP
 tools use the plugin lane's own approval flow.
+
+**Tool list.** The plugin serves every tool, but Claude Code starts with
+the same short list `gbrain setup claude-code` gives (`--advertise verbs`), and
+every other tool loads with `request_tools {"tools":["<name>"]}`. A result whose own next step names a tool
+that is not on the list says so once per tool (notice
+[`tool_not_listed`](../reference/repair-runbook.md#tool-not-listed)). Set
+`GBRAIN_SURFACE=full` in the environment Claude Code starts from to list every
+tool, or `starter`, `core` or `verbs` for that surface; the launcher then drops
+`--advertise`.
 
 **Per-turn hook.** Every gbrain plugin declares the `UserPromptSubmit` hook
 `gbrain setup claude-code` writes (`gbrain hook user-prompt`, 3 s), run through
@@ -179,7 +198,13 @@ Replace the host with your MagicDNS name (or your ngrok domain) and
 > A `gbrain auth create` token is a long-lived secret that carries its grant's
 > scopes (full-access when minted without `--scopes`). Keep it
 > private (it lands in `~/.claude.json`), and prefer a scoped/short-lived token
-> where your host supports one.
+> where your host supports one. To keep live bearer tokens out of `~/.claude.json`
+> on a hosted machine handoff, pass `--headers-helper` to
+> `gbrain connect <url> --harness claude-code --credentials-file <handoff> --install --headers-helper`,
+> which writes Claude Code's `headersHelper` backed by GBrain's mode-0600 store and
+> automatic OAuth token refresh. Renew cached tokens without printing a bearer token by
+> re-running with `--fresh-token`; if the stored `credentials.json` (`client_secret`)
+> leaks, revoke the client with `gbrain mcp admin revoke`.
 
 ## Brain-first instructions
 

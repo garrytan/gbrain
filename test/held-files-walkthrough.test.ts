@@ -90,7 +90,7 @@ function tokens(command: string): string[] {
 interface Step { command: string; expected: string[] }
 
 function walkthrough(): Step[] {
-  const guide = readFileSync(join(REPO, 'docs', 'guides', 'repair.md'), 'utf8');
+  const guide = readFileSync(join(REPO, 'docs', 'reference', 'repair-runbook.md'), 'utf8');
   const section = guide.slice(guide.indexOf('<a id="held-files"></a>'), guide.indexOf('<a id="frontmatter"></a>'));
   const steps: Step[] = [];
   for (const block of section.matchAll(/```console\n([\s\S]*?)```/g)) {

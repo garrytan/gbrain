@@ -15,7 +15,7 @@ import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
 
 export interface RawPage {
   id: number; slug: string; deleted: boolean; revision: string; content_hash: string | null; tier: string;
-  visible: boolean; large: boolean; incarnation: string;
+  visible: boolean; large: boolean; incarnation: string; needs_rederive?: boolean;
 }
 export interface RawFact {
   id: number; entity_slug: string | null; sms: string | null; entity_page_id: number | null; fact: string; fp: string;
@@ -24,13 +24,13 @@ export interface RawFact {
   kind: string; visibility: string; notability: string; context: string | null; confidence: number;
   valid_from: string | null; valid_until: string | null; claim_metric: string | null; claim_value: number | null;
   claim_unit: string | null; claim_period: string | null; event_type: string | null; dimension: string | null;
-  value: string | null; value_hash: string | null; row_num: number | null; tier: string;
+  value: string | null; value_hash: string | null; row_num: number | null; tier: string; needs_rederive?: boolean;
 }
 export interface RawTake {
   id: number; page_id: number; row_num: number; claim: string; claim_fp: string; th?: string; kind: string; holder: string; weight: number;
   since_date: string | null; until_date: string | null; source: string | null; active: boolean;
   resolved_at: string | null; resolved_outcome: boolean | null; resolved_value: number | null; resolved_unit: string | null;
-  resolved_source: string | null; resolved_by: string | null; resolved_quality: string | null; tier: string;
+  resolved_source: string | null; resolved_by: string | null; resolved_quality: string | null; tier: string; needs_rederive?: boolean;
 }
 export interface RawEndpoint { id: number; slug: string; source_id: string; incarnation: string }
 export interface RawLink {
@@ -125,6 +125,7 @@ ${sql}) q) END`;
 SELECT p.id, p.slug, p.deleted_at IS NOT NULL AS deleted, p.knowledge_revision::text AS revision,
       p.content_hash, p.trust_tier, (${privatePagesFilterFragment('p')}) AS visible, s.incarnation::text AS incarnation,
       (p.body_storage = 'segmented' OR octet_length(COALESCE(p.compiled_truth,'')) + octet_length(COALESCE(p.timeline,'')) > ${PAGE_INLINE_MAX_BYTES}) AS large,
+      EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = p.id::text) AS needs_rederive,
       current_setting('gbrain.write_trust_tier', true) AS writer_tier
     FROM pages p JOIN sources s ON s.id = p.source_id
     WHERE p.source_id = $1 AND (p.slug = ANY($2::text[]) OR p.id = ANY($3::int[]))) q) AS pages,
@@ -132,7 +133,8 @@ SELECT p.id, p.slug, p.deleted_at IS NOT NULL AS deleted, p.knowledge_revision::
     ${part(0, `SELECT f.id, f.entity_slug, f.source_markdown_slug AS sms, pe.id AS entity_page_id, f.fact, h.th,
         COALESCE((SELECT m FROM known_fp) ->> h.th, gbrain_fact_fingerprint(f.fact)) AS fp, f.kind, f.visibility, f.notability, f.context, f.confidence::text AS confidence,
         f.valid_from, f.valid_until, f.claim_metric, f.claim_value::text AS claim_value, f.claim_unit, f.claim_period, f.event_type,
-        f.dimension, f.value, f.value_hash, f.row_num, f.trust_tier
+        f.dimension, f.value, f.value_hash, f.row_num, f.trust_tier,
+        EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = f.id::text) AS needs_rederive
       FROM (SELECT * FROM facts WHERE source_id = $1 AND expired_at IS NULL AND source_markdown_slug = ANY(${STREAM_SLUGS})
         UNION ALL SELECT * FROM facts WHERE source_id = $1 AND expired_at IS NULL AND source_markdown_slug IS NULL AND entity_slug = ANY(${STREAM_SLUGS})) f
         CROSS JOIN LATERAL (SELECT ${TEXT_HASH('f.fact')} AS th) h
@@ -141,7 +143,8 @@ SELECT p.id, p.slug, p.deleted_at IS NOT NULL AS deleted, p.knowledge_revision::
       WHERE p.source_id = $1 AND p.slug = ANY($7::text[])) END AS entity_pages,
     ${part(1, `SELECT k.id, k.page_id, k.row_num, k.claim, h.th, COALESCE((SELECT m FROM known_fp) ->> h.th, gbrain_fact_fingerprint(k.claim)) AS claim_fp,
         k.kind, k.holder, k.weight::text AS weight, k.since_date, k.until_date, k.source, k.active, k.resolved_at, k.resolved_outcome,
-        k.resolved_value::text AS resolved_value, k.resolved_unit, k.resolved_source, k.resolved_by, k.resolved_quality, k.trust_tier
+        k.resolved_value::text AS resolved_value, k.resolved_unit, k.resolved_source, k.resolved_by, k.resolved_quality, k.trust_tier,
+        EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'takes' AND nr.derived_id = k.id::text) AS needs_rederive
       FROM takes k CROSS JOIN LATERAL (SELECT ${TEXT_HASH('k.claim')} AS th) h WHERE k.page_id = ANY(${PAGE_IDS})`)} AS takes,
     ${part(2, `SELECT l.id, l.from_page_id AS f, l.to_page_id AS t, l.origin_page_id AS o,
         l.link_type, l.link_source, l.context, l.origin_field, l.link_kind, l.resolution_type, l.assertion_tense
@@ -158,7 +161,7 @@ SELECT p.id, p.slug, p.source_id, s.incarnation::text AS incarnation FROM pages 
   const endpoint = (id: unknown): RawEndpoint | null => id == null ? null : byId.get(Number(id)) ?? null;
   const pages: RawPage[] = pageRows!.map(r => ({ id: Number(r.id), slug: String(r.slug), deleted: r.deleted === true, revision: String(r.revision),
     content_hash: (r.content_hash as string | null) ?? null, tier: String(r.trust_tier), visible: r.visible === true, large: r.large === true,
-    incarnation: String(r.incarnation) }));
+    incarnation: String(r.incarnation), needs_rederive: r.needs_rederive === true }));
   const entityPageOf = new Map(((entityPages ?? []) as unknown as Array<[string, number]>).map(([slug, id]) => [slug, Number(id)]));
   const factRows = facts ? facts.map(toFact) : null;
   const takeRows = takes ? takes.map(toTake) : null;
@@ -198,7 +201,8 @@ export async function readFactsById(tx: BrainEngine, ids: readonly number[]): Pr
   const rows = await tx.executeRaw<Record<string, unknown>>(`SELECT f.id, f.entity_slug, f.source_markdown_slug AS sms, pe.id AS entity_page_id, f.fact,
       gbrain_fact_fingerprint(f.fact) AS fp, ${TEXT_HASH('f.fact')} AS th, f.kind, f.visibility, f.notability, f.context, f.confidence::text AS confidence,
       f.valid_from, f.valid_until, f.claim_metric, f.claim_value::text AS claim_value, f.claim_unit, f.claim_period, f.event_type,
-      f.dimension, f.value, f.value_hash, f.row_num, f.trust_tier
+      f.dimension, f.value, f.value_hash, f.row_num, f.trust_tier,
+      EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = f.id::text) AS needs_rederive
     FROM facts f LEFT JOIN pages pe ON pe.source_id = f.source_id AND pe.slug = f.entity_slug WHERE f.id = ANY($1::bigint[])`, [[...ids]]);
   return rows.map(toFact);
 }
@@ -210,7 +214,7 @@ function toFact(r: Record<string, unknown>): RawFact {
     valid_from: iso(r.valid_from), valid_until: iso(r.valid_until), claim_metric: (r.claim_metric as string | null) ?? null,
     claim_value: num(r.claim_value), claim_unit: (r.claim_unit as string | null) ?? null, claim_period: (r.claim_period as string | null) ?? null,
     event_type: (r.event_type as string | null) ?? null, dimension: (r.dimension as string | null) ?? null, value: (r.value as string | null) ?? null,
-    value_hash: (r.value_hash as string | null) ?? null, row_num: num(r.row_num), tier: String(r.trust_tier) };
+    value_hash: (r.value_hash as string | null) ?? null, row_num: num(r.row_num), tier: String(r.trust_tier), needs_rederive: r.needs_rederive === true };
 }
 
 function toTake(r: Record<string, unknown>): RawTake {
@@ -219,5 +223,6 @@ function toTake(r: Record<string, unknown>): RawTake {
     until_date: (r.until_date as string | null) ?? null, source: (r.source as string | null) ?? null, active: r.active === true,
     resolved_at: iso(r.resolved_at), resolved_outcome: (r.resolved_outcome as boolean | null) ?? null, resolved_value: num(r.resolved_value),
     resolved_unit: (r.resolved_unit as string | null) ?? null, resolved_source: (r.resolved_source as string | null) ?? null,
-    resolved_by: (r.resolved_by as string | null) ?? null, resolved_quality: (r.resolved_quality as string | null) ?? null, tier: String(r.trust_tier) };
+    resolved_by: (r.resolved_by as string | null) ?? null, resolved_quality: (r.resolved_quality as string | null) ?? null, tier: String(r.trust_tier),
+    needs_rederive: r.needs_rederive === true };
 }

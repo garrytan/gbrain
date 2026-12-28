@@ -1,5 +1,7 @@
 /** `gbrain jobs list` (dispatched by runJobs in src/commands/jobs.ts). */
-import { formatJob, hasFlag, parseFlag, rehydrateJobDates, type JobsCommandContext } from './shared.ts';
+import { formatJob, hasFlag, MAX_TIMER_MS, parseFlag, parseStrictPositiveInt, rehydrateJobDates, type JobsCommandContext } from './shared.ts';
+import { exitCliError } from '../../cli/cli-error.ts';
+import { flagValueError } from '../../cli/flag-values.ts';
 import type { MinionJob, MinionJobStatus } from '../../core/minions/types.ts';
 import { isThinClient, loadConfig } from '../../core/config.ts';
 import { callRemoteTool, unpackToolResult } from '../../core/mcp-client.ts';
@@ -10,9 +12,19 @@ export async function runJobsList({ args, queue, engine }: JobsCommandContext): 
   if (groupId !== undefined) return listSpendGroup(engine, groupId, hasFlag(args, '--json'));
   const status = parseFlag(args, '--status') as MinionJobStatus | undefined;
   const queueName = parseFlag(args, '--queue');
-  const limit = parseInt(parseFlag(args, '--limit') ?? '20', 10);
+  const name = parseFlag(args, '--name');
+  const json = hasFlag(args, '--json');
+  let limit = 20;
+  if (args.includes('--limit')) {
+    const rawLimit = parseFlag(args, '--limit');
+    const parsedLimit = parseStrictPositiveInt(rawLimit);
+    if (parsedLimit === null || parsedLimit > MAX_TIMER_MS) {
+      exitCliError(flagValueError('--limit', rawLimit, 'a positive integer', 20), 'jobs', { json });
+    }
+    limit = parsedLimit;
+  }
   const finishedSince = parseFlag(args, '--finished-since');
-  if (finishedSince !== undefined) return listFinishedSince(engine, finishedSince, { queue: queueName, name: parseFlag(args, '--name'), limit }, hasFlag(args, '--json'));
+  if (finishedSince !== undefined) return listFinishedSince(engine, finishedSince, { queue: queueName, name, limit }, hasFlag(args, '--json'));
 
   // v0.32: thin-client routing. The `list_jobs` MCP op is admin-scoped
   // but not localOnly, so a thin-client install with admin access can
@@ -22,11 +34,11 @@ export async function runJobsList({ args, queue, engine }: JobsCommandContext): 
   const cfg = loadConfig();
   let jobs: MinionJob[];
   if (isThinClient(cfg)) {
-    jobs = await listRemoteJobs(cfg!, { status, queue: queueName, limit });
+    jobs = await listRemoteJobs(cfg!, { status, queue: queueName, name, limit });
   } else {
     try { await queue.ensureSchema(); }
     catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1); }
-    jobs = await queue.getJobs({ status, queue: queueName, limit });
+    jobs = await queue.getJobs({ status, queue: queueName, name, limit });
     const insight = await describeJobs(engine, jobs);
     jobs = jobs.map(j => withInsight(j, insight.get(j.id)));
   }
@@ -55,7 +67,7 @@ export async function runJobsList({ args, queue, engine }: JobsCommandContext): 
  * The host returns at most one page per call (500 jobs over MCP); follow next_cursor, carried on the last job of a
  * cut page, until the requested limit is met. A host without paging returns one page and no cursor.
  */
-async function listRemoteJobs(cfg: NonNullable<ReturnType<typeof loadConfig>>, opts: { status?: string; queue?: string; limit: number }): Promise<MinionJob[]> {
+async function listRemoteJobs(cfg: NonNullable<ReturnType<typeof loadConfig>>, opts: { status?: string; queue?: string; name?: string; limit: number }): Promise<MinionJob[]> {
   const jobs: MinionJob[] = [];
   let cursor: string | undefined;
   do {

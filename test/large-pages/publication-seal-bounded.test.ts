@@ -104,6 +104,9 @@ function isMethod(target: object, prop: PropertyKey): boolean {
 function measuredTx(tx: BrainEngine, log: Statement[]): BrainEngine {
   const proxy: BrainEngine = new Proxy(tx, { get(target, prop) {
     if (prop === 'engineSql') return recordingExecutor(Reflect.get(target, prop, target) as SqlExecutor, log);
+    // A nested transaction is measured on its own engine: its methods bound to this proxy would run through the enclosing
+    // transaction's handle, which a nested callback may not use.
+    if (prop === 'transaction') return <T>(fn: (n: BrainEngine) => Promise<T>, opts?: unknown) => target.transaction(n => fn(measuredTx(n, log)), opts as never);
     if (prop === 'executeRaw') return async (sql: string, params?: unknown[], opts?: unknown) => {
       if (TABLES.test(sql)) {
         await target.executeRaw('SAVEPOINT plan_probe');

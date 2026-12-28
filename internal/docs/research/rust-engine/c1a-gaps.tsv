@@ -1,0 +1,9 @@
+# Named C1a gaps. Columns: member, owner, reason.
+probeLiveConsumerRows	consumer registry: later 5b slice, not C1a	Rust has no consumer registry; refuse rather than report an invented empty registry.
+renewConsumerRow	consumer registry: later 5b slice, not C1a	Rust has no consumer registry; refuse rather than report an unrecorded renewal.
+deleteConsumerRow	consumer registry: later 5b slice, not C1a	Rust has no consumer registry; refuse rather than report an unrecorded deletion.
+countEmbeddingHeldPages	embedding-held pages: later 5b slice, not C1a	Rust has no page_embedding_budget storage; refuse rather than report an invented empty held-page count.
+listEffectRecoveries	effect recovery worktree: later 5b slice, not C1a	Rust has no recovery-worktree records; refuse rather than report an invented empty recovery scan.
+people-promotion receipts	part 7 purge cut or parts 8/9 purge-path members	deletePages and purgeDeletedPages receipt cleanup not wired; lands with the part that owns the purge lifecycle.
+readSyncDispatchRow.company_receipt, hasCompanyBrainReceipt	source-ingestion receipt owner	source_ingestion_receipts is not stored; false is retained for served sync/company-profile callers.
+hasStoredVectors(query_cache)	query-cache storage owner	query_cache is not stored; false is retained for served embedding init and doctor callers.

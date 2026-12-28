@@ -21,23 +21,45 @@
  *    the cycle phase does not retry that pin until the cap is raised.
  */
 import { randomUUID } from 'node:crypto';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { BudgetMeter } from '../cycle/budget-meter.ts';
-import { resolveModel } from '../model-config.ts';
 import { normalizeModelId } from '../model-id.ts';
+import {
+  STANDING_QUESTIONS_FULL_MEASURED_DEFAULT,
+  isFullRefresh,
+  resolveQuestionModel,
+  resolveQuestionModelWithSource,
+  type QuestionModelSource,
+  type RefreshMode,
+  type ResolveQuestionModelOpts,
+} from './model.ts';
+export {
+  STANDING_QUESTIONS_FULL_MEASURED_DEFAULT,
+  isFullRefresh,
+  resolveQuestionModel,
+  resolveQuestionModelWithSource,
+  type QuestionModelSource,
+  type RefreshMode,
+  type ResolveQuestionModelOpts,
+};
 import { canonicalLookup } from '../model-pricing.ts';
+import { STANDING_QUESTIONS_REFRESH_SWITCH, paidStepOff } from '../paid-step-switch.ts';
 import { chat as gatewayChat, probeChatModel } from '../ai/gateway.ts';
 import { classifyLlmCallFailure } from '../think/index.ts';
 import { PINNED_QUESTION_MARKER, normalizeQuestion, sentenceId } from './identity.ts';
 import { entityAnchoredPages, prefixAnchoredPages } from '../search/entity-anchor.ts';
-import { quarantinedProvenanceFilterFragment, quarantineFilterFragment } from '../quarantine.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { FACT_HASH_SQL, OWNER_BODY_HASH_SQL, TAKE_HASH_SQL, TIMELINE_HASH_SQL, evaluateAnswer, type EvidenceKind } from './freshness.ts';
+import { FACT_HASH_SQL, OWNER_BODY_HASH_SQL, PAGE_SHELL_HASH_SQL, TAKE_HASH_SQL, TIMELINE_HASH_SQL, evaluateAnswer, paragraphCitation, type EvidenceKind } from './freshness.ts';
 import { ownerClaims, readQuestionPage } from './pages.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
+import { mentionsValue, pageParagraphs } from '../paragraphs.ts';
+import type { ConflictCitation } from './contradictions.ts';
+import { excerptPage } from './excerpt.ts';
 import { acquireLease, getPin, pinId, releaseLease, type AnswerSentence, type PinRow } from './store.ts';
 
-export type BlockedReason = 'no_model_key' | 'budget_exhausted' | 'no_worker' | 'refresh_failed' | 'answer_too_long' | 'awaiting_consent';
+export type BlockedReason = 'refresh_off' | 'no_model_key' | 'budget_exhausted' | 'no_worker' | 'refresh_failed' | 'answer_too_long' | 'awaiting_consent';
 
 export interface QuestionChatRequest { model: string; system: string; user: string; maxTokens: number; signal?: AbortSignal }
 /** `truncated`: the reply stopped at the output cap (`maxTokens`), so its text is cut off. */
@@ -63,7 +85,7 @@ export interface RefreshOpts {
 }
 
 export type RefreshOutcome =
-  | { status: 'published'; mode: 'full' | 'incremental'; cost_usd: number; sentences: number; dropped_uncited: number; gaps: string[] }
+  | { status: 'published'; mode: RefreshMode; cost_usd: number; sentences: number; dropped_uncited: number; gaps: string[] }
   | { status: 'blocked'; blocked_reason: BlockedReason; detail: string }
   | { status: 'in_progress' }
   | { status: 'conflict'; detail: string; cost_usd: number }
@@ -73,7 +95,7 @@ export type RefreshOutcome =
 
 export const EST_INPUT_TOKENS = 8_000;
 /** The output cap of one refresh call; `cycle.standing_questions.max_output_tokens` overrides it. */
-export const DEFAULT_MAX_OUTPUT_TOKENS = 2_000;
+export const DEFAULT_MAX_OUTPUT_TOKENS = 8_192;
 export const MAX_OUTPUT_TOKENS_KEY = 'cycle.standing_questions.max_output_tokens';
 /** #7306: `refresh_failed:answer_too_long:<cap>` records an answer that did not fit the cap; the same cap fails the same way. */
 export const ANSWER_TOO_LONG_ERROR = 'refresh_failed:answer_too_long';
@@ -84,7 +106,8 @@ const MAX_TIMELINE = 20;
 const MAX_TAKES = 20;
 const PAGE_EXCERPT_CHARS = 1_500;
 const MAX_SENTENCES = 12;
-const NON_MONOTONIC = /\b(latest|current(ly)?|now|today|most recent|newest|recent(ly)?|cheapest|best|worst|top|highest|lowest|largest|smallest|only|still|last)\b/i;
+/** Marks an item the read-time check found to disagree with the current answer; buildPrompt explains it. */
+const NEWER = ', newer than the last answer and disagrees with it';
 
 export interface EvidenceItem {
   ref: string;
@@ -97,13 +120,6 @@ export interface EvidenceItem {
   item_id: number | null;
   content_hash: string | null;
   text: string;
-}
-
-export async function resolveQuestionModel(engine: BrainEngine, pin: Pick<PinRow, 'model'>): Promise<string> {
-  return resolveModel(engine, {
-    cliFlag: pin.model ?? undefined, configKey: 'models.standing_questions', deprecatedConfigKey: 'models.auto_think',
-    tier: 'deep', fallback: 'opus',
-  });
 }
 
 /** True when a chat call for this pin's model can run (a key is configured). */
@@ -143,7 +159,7 @@ async function recordBlocked(engine: BrainEngine, id: number, code: string): Pro
      WHERE id = $1 AND (lease_token IS NULL OR lease_expires_at < now())`, [id, code]);
 }
 
-interface PublishedAnswer { answer: string | null; published_at: Date | string | null; cited: number[] | string | null }
+interface PublishedAnswer { id: string | number; answer: string | null; published_at: Date | string | null; cited: number[] | string | null }
 
 /**
  * Answer sentences already published in this source, with when they were
@@ -167,7 +183,7 @@ function launderingIndex(rows: PublishedAnswer[]): Array<{ text: string; at: num
   return out;
 }
 
-interface CandidatePage { id: number; slug: string; source_id: string; generation: string | number; revision: string | null; type: string; compiled_truth: string; marker: boolean; updated_at: Date | string }
+interface CandidatePage { id: number; slug: string; source_id: string; generation: string | number; revision: string | null; type: string; compiled_truth: string; marker: boolean; updated_at: Date | string; shell: string }
 
 /**
  * Pages anchored to the pin's scope, newest first (search/entity-anchor.ts):
@@ -183,56 +199,83 @@ async function anchoredSlugs(engine: BrainEngine, pin: PinRow): Promise<string[]
   return [];
 }
 
-/** Pages first (scope-anchored newest, then hybrid retrieval with keyword fallback), then facts, timeline and takes anchored to them. */
-export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promise<EvidenceItem[]> {
+/**
+ * Pages first (scope-anchored newest, then hybrid retrieval with keyword fallback), then facts, timeline and takes
+ * anchored to them. `conflicts` is the newer evidence that disagrees with the current answer: its page, passage or fact
+ * is always among the items, marked as newer. What that answer rests on in a page it cites is read again.
+ */
+export async function retrieveEvidence(engine: BrainEngine, pin: PinRow, conflicts: readonly ConflictCitation[] = []): Promise<EvidenceItem[]> {
   const slugs = new Set<string>(await anchoredSlugs(engine, pin));
+  const hits = new Map<string, string[]>();
   try {
     const { hybridSearch } = await import('../search/hybrid.ts');
-    for (const r of await hybridSearch(engine, pin.question, { sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'] })) slugs.add(r.slug);
+    const { withLiteralQueryOperators } = await import('../search/query-operators.ts');
+    for (const r of await hybridSearch(engine, pin.question, withLiteralQueryOperators({ sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'] }))) {
+      slugs.add(r.slug);
+      if (r.chunk_text) hits.set(r.slug, [...(hits.get(r.slug) ?? []), r.chunk_text]);
+    }
   } catch {
     for (const r of await engine.searchKeyword(pin.question, { sourceId: pin.source_id, limit: MAX_PAGES * 2 }).catch(() => [])) slugs.add(r.slug);
   }
+  const conflictSlugs = new Set(conflicts.flatMap(c => (c.kind === 'paragraph' && c.page_slug ? [c.page_slug] : [])));
+  for (const slug of conflictSlugs) slugs.add(slug);
   const candidates = slugs.size === 0 ? [] : await engine.executeRaw<CandidatePage>(
     `SELECT id, slug, source_id, generation, knowledge_revision::text AS revision, type, compiled_truth, updated_at,
-       (frontmatter ? '${PINNED_QUESTION_MARKER}') AS marker
+       (frontmatter ? '${PINNED_QUESTION_MARKER}') AS marker, ${PAGE_SHELL_HASH_SQL('pages')} AS shell
      FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND body_storage = 'inline'
        AND ${quarantineFilterFragment('pages')}`, [pin.source_id, [...slugs]]);
-  const laundered = launderingIndex(await engine.executeRaw<PublishedAnswer>(
-    `SELECT q.answer, q.last_refresh_at AS published_at,
+  const published = await engine.executeRaw<PublishedAnswer>(
+    `SELECT q.id, q.answer, q.last_refresh_at AS published_at,
        COALESCE(array_agg(e.page_id) FILTER (WHERE e.page_id IS NOT NULL), ARRAY[]::integer[]) AS cited
      FROM pinned_questions q LEFT JOIN question_evidence e ON e.question_id = q.id AND e.answer_revision = q.answer_revision
-     WHERE q.source_id = $1 AND q.answer IS NOT NULL GROUP BY q.id, q.answer, q.last_refresh_at`, [pin.source_id]));
+     WHERE q.source_id = $1 AND q.answer IS NOT NULL GROUP BY q.id, q.answer, q.last_refresh_at`, [pin.source_id]);
+  const laundered = launderingIndex(published);
+  const cited = new Set(published.filter(r => Number(r.id) === Number(pin.id)).flatMap(r => (Array.isArray(r.cited) ? r.cited : [])).map(Number));
   const order = [...slugs];
   const pages = candidates
     .filter(p => p.type !== 'question' && p.type !== 'synthesis' && !p.marker)
     .filter(p => !pin.scope_slug_prefix || p.slug.startsWith(pin.scope_slug_prefix) || p.slug === pin.scope_entity)
-    .filter(p => {
+    .flatMap(p => {
       const body = normalizeQuestion(p.compiled_truth ?? '').toLowerCase();
       const changed = new Date(p.updated_at).getTime();
-      return !laundered.some(s => !s.cited.has(p.id) && changed >= s.at && body.includes(s.text));
+      const copied = laundered.filter(s => !s.cited.has(p.id) && changed >= s.at && body.includes(s.text));
+      // A page that repeats a published answer is no evidence, except for what it says against the current one itself.
+      const must = conflicts.flatMap(c => (c.kind === 'paragraph' && c.page_slug === p.slug && c.paragraph_id && !copied.some(s => mentionsValue(s.text, c.value))
+        ? [{ paragraph_id: c.paragraph_id, value: c.value, quote: c.quote }] : []));
+      return copied.length && !must.length ? [] : [{ ...p, must, copied, conflictOnly: copied.length > 0 }];
     })
-    .sort((a, b) => order.indexOf(a.slug) - order.indexOf(b.slug))
-    .slice(0, MAX_PAGES);
+    .sort((a, b) => Number(b.must.length > 0) - Number(a.must.length > 0) || order.indexOf(a.slug) - order.indexOf(b.slug))
+    .map((p, i) => (i < MAX_PAGES ? p : { ...p, conflictOnly: true }))
+    .filter(p => !p.conflictOnly || p.must.length > 0)
+    .sort((a, b) => order.indexOf(a.slug) - order.indexOf(b.slug));
   const items: EvidenceItem[] = [];
   const push = (item: Omit<EvidenceItem, 'ref'>) => items.push({ ...item, ref: `E${items.length + 1}` });
   for (const p of pages) {
-    push({ kind: 'page', source_id: p.source_id, page_id: p.id, page_slug: p.slug, page_generation: Number(p.generation),
-      page_revision: p.revision, item_id: null, content_hash: null, text: `[page ${p.slug}] ${(p.compiled_truth ?? '').slice(0, PAGE_EXCERPT_CHARS)}` });
+    const excerpts = excerptPage(pageParagraphs(p.compiled_truth ?? ''), { question: pin.question, limit: PAGE_EXCERPT_CHARS, must: p.must, hits: hits.get(p.slug) ?? [],
+      answer: cited.has(p.id) ? pin.answer.map(s => s.text) : [],
+      ...(p.copied.length ? { repeats: (text: string) => p.copied.some(s => normalizeQuestion(text).toLowerCase().includes(s.text)) } : {}) });
+    for (const { paragraph: para, text, disagrees } of excerpts) {
+      if (p.conflictOnly && !disagrees) continue;
+      push({ kind: 'page', source_id: p.source_id, page_id: p.id, page_slug: p.slug, page_generation: Number(p.generation),
+        page_revision: p.revision, item_id: null, content_hash: paragraphCitation(para.id, p.shell), text: `[page ${p.slug} ${para.id}${disagrees ? NEWER : ''}] ${text}` });
+    }
   }
-  const pageIds = pages.map(p => p.id);
-  const entitySlugs = [...new Set([...pages.map(p => p.slug), ...(pin.scope_entity ? [pin.scope_entity] : [])])];
-  if (entitySlugs.length > 0) {
+  const whole = pages.filter(p => !p.conflictOnly);
+  const pageIds = whole.map(p => p.id);
+  const conflictFacts = conflicts.flatMap(c => (c.kind === 'fact' && c.fact_id !== null ? [c.fact_id] : []));
+  const entitySlugs = [...new Set([...whole.map(p => p.slug), ...(pin.scope_entity ? [pin.scope_entity] : [])])];
+  if (entitySlugs.length > 0 || conflictFacts.length > 0) {
     const facts = await engine.executeRaw<{ id: string | number; fact: string; entity_slug: string | null; valid_from: unknown; hash: string }>(
       `SELECT f.id, f.fact, f.entity_slug, f.valid_from, ${FACT_HASH_SQL('f')} AS hash FROM facts f
-       WHERE f.source_id = $1 AND f.entity_slug = ANY($2::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL
-         AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${quarantinedProvenanceFilterFragment('f')}
+       WHERE f.source_id = $1 AND (f.entity_slug = ANY($2::text[]) OR f.id = ANY($3::bigint[])) AND f.expired_at IS NULL AND f.superseded_by IS NULL
+         AND (f.valid_until IS NULL OR f.valid_until > now())
          AND ${projectionEligibleSql('facts', 'f', undefined)}
          AND NOT EXISTS (SELECT 1 FROM pages fp WHERE fp.source_id = f.source_id AND fp.slug = f.source_markdown_slug
            AND (fp.type IN ('question', 'synthesis') OR fp.frontmatter ? '${PINNED_QUESTION_MARKER}'))
-       ORDER BY (CASE WHEN f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT ${MAX_FACTS}`, [pin.source_id, entitySlugs]);
+       ORDER BY (f.id = ANY($3::bigint[])) DESC, (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT ${MAX_FACTS}`, [pin.source_id, entitySlugs, conflictFacts]);
     for (const f of facts) {
       push({ kind: 'fact', source_id: pin.source_id, page_id: null, page_slug: f.entity_slug, page_generation: null, page_revision: null,
-        item_id: Number(f.id), content_hash: f.hash, text: `[fact about ${f.entity_slug ?? 'unknown'}, from ${String(f.valid_from).slice(0, 10)}] ${neutralizeForPrompt(f.fact).text}` });
+        item_id: Number(f.id), content_hash: f.hash, text: `[fact about ${f.entity_slug ?? 'unknown'}, from ${f.valid_from == null ? 'an unknown date' : String(f.valid_from).slice(0, 10)}${conflictFacts.includes(Number(f.id)) ? NEWER : ''}] ${neutralizeForPrompt(f.fact).text}` });
     }
   }
   if (pageIds.length > 0) {
@@ -275,6 +318,9 @@ export function buildPrompt(pin: PinRow, items: EvidenceItem[], owner: string[],
   if (previous && previous.length) {
     lines.push('', 'Previous answer (edit it: keep sentences the evidence still supports, revise or drop the rest, add sentences for new evidence):',
       ...previous.map(s => `- ${s.text}`));
+  }
+  if (items.some(i => i.text.slice(0, i.text.indexOf(']')).endsWith(NEWER))) {
+    lines.push('', 'An evidence item marked "newer than the last answer" was written or changed after that answer. Where it corrects an older item, answer from the newer one.');
   }
   lines.push('', 'Evidence:', ...(items.length ? items.map(i => `${i.ref}: ${i.text.replace(/\s+/g, ' ')}`) : ['(none)']));
   return lines.join('\n');
@@ -379,17 +425,26 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
   if (!pin) throw new Error(`pinned question ${sourceId}:${slug} not found`);
   if (pin.state === 'archived') return { status: 'skipped', reason: 'archived' };
   if (pin.state === 'inactive') return { status: 'blocked', blocked_reason: 'awaiting_consent', detail: `pin is inactive (${pin.inactive_reason ?? 'awaiting_consent'})` };
-  const model = await resolveQuestionModel(engine, pin);
+  if (await paidStepOff(engine, STANDING_QUESTIONS_REFRESH_SWITCH)) {
+    return { status: 'blocked', blocked_reason: 'refresh_off', detail: `${STANDING_QUESTIONS_REFRESH_SWITCH} is off, so no model was called` };
+  }
+  const preFull = isFullRefresh(pin, false, opts.full === true)
+    || (await evaluateAnswer(engine, pin, { readableSources: null, worldFactsOnly: false })).needsFull;
+  const preMode: RefreshMode = preFull ? 'full' : 'incremental';
+  let model = await resolveQuestionModel(engine, pin, { mode: preMode });
   if (!opts.chat && !chatKeyAvailable(model)) {
     await recordBlocked(engine, pin.id, 'no_model_key');
     return { status: 'blocked', blocked_reason: 'no_model_key', detail: `no usable chat key for ${model}` };
   }
   const maxTokens = await resolveMaxOutputTokens(engine);
   if (opts.meter) {
-    const check = opts.meter.check({ modelId: model, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}` });
-    if (!check.allowed) {
-      await recordBlocked(engine, pin.id, 'budget_exhausted');
-      return { status: 'blocked', blocked_reason: 'budget_exhausted', detail: check.reason ?? 'budget exhausted' };
+    const preEst = { modelId: model, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}` };
+    if (!opts.meter.canAfford(preEst)) {
+      const denied = opts.meter.check(preEst);
+      if (!denied.allowed) {
+        await recordBlocked(engine, pin.id, 'budget_exhausted');
+        return { status: 'blocked', blocked_reason: 'budget_exhausted', detail: denied.reason ?? 'budget exhausted' };
+      }
     }
   }
   const token = randomUUID();
@@ -398,16 +453,35 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
   let spend = 0;
   let stage: 'retrieve' | 'model' | 'parse' | 'publish' = 'retrieve';
   try {
-    const [clock] = await engine.executeRaw<{ generation: string | number; fact_id: string | number }>(
-      `SELECT (SELECT COALESCE(MAX(generation), 0) FROM pages) AS generation,
+    const [clock] = await engine.executeRaw<{ generation: string | number; fact_id: string | number; at: Date | string }>(
+      `SELECT now() AS at, (SELECT COALESCE(MAX(generation), 0) FROM pages) AS generation,
               (SELECT COALESCE(MAX(id), 0) FROM facts WHERE source_id = $1) AS fact_id`, [pin.source_id]);
     const page = await readQuestionPage(engine, pin);
     const owner = page ? ownerClaims(page.compiled_truth) : [];
-    const items = await retrieveEvidence(engine, leased);
+    const before = await evaluateAnswer(engine, leased, { readableSources: null, worldFactsOnly: false, conflictsForStale: true });
+    const items = await retrieveEvidence(engine, leased, before.sentences.flatMap(s => s.conflicts ?? []));
     await opts.hooks?.afterRetrieve?.();
-    const evaluation = await evaluateAnswer(engine, leased, { readableSources: null });
+    const evaluation = await evaluateAnswer(engine, leased, { readableSources: null, worldFactsOnly: false });
     const previous = leased.answer.filter(s => s.origin === 'model');
-    const full = opts.full === true || previous.length === 0 || evaluation.needsFull || NON_MONOTONIC.test(leased.question);
+    const full = isFullRefresh(leased, evaluation.needsFull, opts.full === true);
+    const mode: RefreshMode = full ? 'full' : 'incremental';
+    if (mode !== preMode) {
+      const nextModel = await resolveQuestionModel(engine, leased, { mode });
+      if (nextModel !== model) {
+        if (!opts.chat && !chatKeyAvailable(nextModel)) {
+          await releaseLease(engine, pin.id, token, { error: 'no_model_key', spendUsd: 0 });
+          return { status: 'blocked', blocked_reason: 'no_model_key', detail: `no usable chat key for ${nextModel}` };
+        }
+        model = nextModel;
+      }
+    }
+    if (opts.meter) {
+      const check = opts.meter.check({ modelId: model, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}` });
+      if (!check.allowed) {
+        await releaseLease(engine, pin.id, token, { error: 'budget_exhausted', spendUsd: 0 });
+        return { status: 'blocked', blocked_reason: 'budget_exhausted', detail: check.reason ?? 'budget exhausted' };
+      }
+    }
     opts.signal?.throwIfAborted();
     stage = 'model';
     const chat = opts.chat ?? gatewayQuestionChat;
@@ -455,10 +529,10 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
       if (mismatch) return mismatch;
       await tx.executeRaw(
         `UPDATE pinned_questions SET answer = $2, answer_revision = answer_revision + 1, revision = revision + 1, answer_model = $3,
-           last_refresh_at = now(), last_error = NULL, watermark_generation = $4, watermark_fact_id = $5, watermark_at = now(),
+           last_refresh_at = now(), last_error = NULL, watermark_generation = $4, watermark_fact_id = $5, watermark_at = $7::timestamptz,
            lease_token = NULL, lease_owner = NULL, lease_expires_at = NULL, spend_usd = spend_usd + $6, updated_at = now()
          WHERE id = $1`,
-        [pin.id, JSON.stringify([...ownerSentences, ...modelSentences]), response.model || model, Number(clock!.generation), Number(clock!.fact_id), spend]);
+        [pin.id, JSON.stringify([...ownerSentences, ...modelSentences]), response.model || model, Number(clock!.generation), Number(clock!.fact_id), spend, new Date(clock!.at).toISOString()]);
       await opts.hooks?.betweenPublicationStages?.();
       await tx.executeRaw('DELETE FROM question_evidence WHERE question_id = $1', [pin.id]);
       const revision = leased.answer_revision + 1;
@@ -480,6 +554,10 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
     if (opts.signal?.aborted) {
       await releaseLease(engine, pin.id, token, { error: leased.last_error, spendUsd: spend });
       return { status: 'timeout', cost_usd: spend };
+    }
+    if (isSpendHookStop(e)) {
+      await releaseLease(engine, pin.id, token, { error: leased.last_error, spendUsd: spend });
+      return { status: 'failed', error: 'spend_hook_stop', cost_usd: spend };
     }
     const message = e instanceof Error ? e.message : String(e);
     const code = e instanceof AnswerTooLong || (stage === 'model' && OUTPUT_CAP_ERROR.test(message)) ? `${ANSWER_TOO_LONG_ERROR}:${maxTokens}`

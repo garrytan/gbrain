@@ -40,9 +40,13 @@ import { asOwner } from './helpers/owner-tier.ts';
  * measured); search unchanged (3245). GBRA-81 item 2 (lean-row score at 4
  * significant digits; the fixture is now a full-surface HTTP client with a
  * read grant, so `id` stays): search 3408 -> 3356 (3196 measured), query
- * 3669 -> 3593 (3421).
+ * 3669 -> 3593 (3421). #9412 (the keyword count line now rides on every
+ * query call, as it already did on search): query 3593 -> 3870 (3685
+ * measured); search unchanged. #12897 (search.evidence_date_header now
+ * defaults on, adding one [observed ...] header line per delivered row):
+ * search 3356 -> 3609 (3437 measured), query 3870 -> 4073 (3879 measured).
  */
-const CEILINGS = { search: 3356, query: 3593 };
+const CEILINGS = { search: 3609, query: 4073 };
 /**
  * The keyless fixture also gets the operator contract's degraded_recall
  * notice (F3) on every HTTP call. It is bounded on its own so the ceilings
@@ -104,8 +108,12 @@ describe('canonical remote result size', () => {
   for (const name of ['search', 'query'] as const) {
     test(`${name}: keyword fallback (deterministic), notices present`, async () => {
       const { res } = await visible(name);
-      expect((res._meta?.retrieval as { vector_enabled?: boolean }).vector_enabled).toBe(false);
+      expect(((res._meta?.retrieval as { degraded?: Array<{ stage: string }> })?.degraded ?? []).map(d => d.stage)).toContain('embed_unavailable');
+      expect((res._meta?.retrieval as { vector_enabled?: boolean })?.vector_enabled).toBeUndefined();
       expect(res.content.length).toBeGreaterThan(1);
+      const full = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(engine, name,
+        { query: 'Numbat Labs billing contact renewal', ...(name === 'query' ? { expand: false } : {}), include_meta: true }, HTTP_CLIENT));
+      expect((full._meta?.retrieval as { vector_enabled?: boolean }).vector_enabled).toBe(false);
     });
 
     test(`${name}: content[0] is compact JSON (C2)`, async () => {

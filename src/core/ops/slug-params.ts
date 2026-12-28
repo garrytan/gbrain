@@ -24,11 +24,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { normalizeSlug, withStoredSlug } from '../utils.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { storedWriteSlug } from '../persistence/legacy-slug-put.ts';
+import { spellingKeys } from '../slug-spelling-key.ts';
+import { STORED_SPELLINGS_PAGE } from '../engine-sql/slug-spellings.ts';
 import type { Page } from '../types.ts';
-import { opError, type Operation } from './contract.ts';
-import { federatedSearchScope, parseSourceIdParam, sourceScopeOpts } from './context.ts';
+import { opError, type Operation, type OperationError } from './contract.ts';
+import { federatedSearchScope, localFederatedScope, pageNotFoundError, parseSourceIdParam, sourceScopeOpts } from './context.ts';
 import { readFix } from './op-fix.ts';
 import { isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { inspectSlugLineAnchor } from '../line-anchors.ts';
 
 export const SLUG_PARAMS: Readonly<Record<string, readonly string[]>> = {
   // page reads
@@ -40,7 +43,8 @@ export const SLUG_PARAMS: Readonly<Record<string, readonly string[]>> = {
   find_trajectory: ['entity_slug'], find_contradictions: ['slug'], takes_list: ['page_slug'],
   takes_scorecard: ['domain_prefix'], get_recent_salience: ['slugPrefix'],
   chronicle_last_seen: ['entity'], ontology_get: ['entity'],
-  context_pack: ['entity_refs[].slug'],
+  context_pack: ['entity_refs[].slug'], find_conflicts: ['slug'], entity_timeline: ['slug'],
+  correct_explain: ['entity_slug'],
   // page writes (listed for the registry check; the write path normalizes through validateSlug, see withNormalizedSlugParams)
   put_page: ['slug'], put_pages: ['pages[].slug'], append_page: ['slug'], edit_page: ['slug'],
   delete_page: ['slug'], restore_page: ['slug'], unpurge_page: ['slug'], revert_version: ['slug'],
@@ -55,6 +59,8 @@ export const SLUG_PARAMS: Readonly<Record<string, readonly string[]>> = {
   extract_entities: ['source_slug'], extract_facts: ['source_slug', 'entity_hints[]'],
   log_ingest: ['pages_updated[]'], memory_propose: ['target'],
   questions_pin: ['scope.entity', 'scope.slug_prefix'],
+  // household records (GST-3825 H1)
+  household_mark: ['slug'],
 };
 
 /** Params whose name or description says "slug" but whose value is not a page slug, so they are left as sent. */
@@ -67,6 +73,7 @@ export const SLUG_PARAM_EXEMPT: Readonly<Record<string, Readonly<Record<string, 
   list_pages: { updated_after_slug: 'continuation cursor: the last row\'s stored slug, compared byte for byte in the keyset order' },
   delta: { since_slug: 'continuation cursor: a stored slug, compared byte for byte in the keyset order' },
   open_loops: { counterparty: 'slug or email address' },
+  household_add: { slug: 'a name for the new record, slugified under its placement folder; not a page slug' },
   submit_agent: { allowed_slug_prefixes: 'write prefixes, compared with normalizeSlugPrefix' },
   capture: { who: 'names or slugs (entity resolution)' },
   think: { anchor: 'name or slug (entity resolution)' },
@@ -159,6 +166,20 @@ export function legacySpellings(slug: string): string[] {
 const distinct = (values: readonly string[]): string[] => [...new Set(values)];
 const spellingKind = (s: string): string => `${s === s.normalize('NFC') ? 'composed' : 'decomposed'}${s === s.toLowerCase() ? '' : ', with capitals'}`;
 
+function asSentMiss(ctx: Ctx, op: string, params: Params, chosen: Params, verified: unknown, asSent: unknown): unknown {
+  if (op !== 'get_page' || typeof params.slug !== 'string' || (asSent as OperationError)?.fix) return asSent;
+  const retry = (verified as OperationError)?.fix?.mcp;
+  if (retry?.tool !== 'get_page' || retry.arguments.include_deleted !== true || retry.arguments.slug !== chosen.slug) return asSent;
+  const { source_id, known_as_of, min_trust, body } = retry.arguments;
+  return pageNotFoundError(ctx, params.slug, {
+    includeDeleted: false, softDeletedExists: true,
+    sourceIdParam: typeof source_id === 'string' ? source_id : undefined,
+    knownAsOf: typeof known_as_of === 'string' ? known_as_of : undefined,
+    minTrust: typeof min_trust === 'string' ? min_trust : undefined,
+    body: typeof body === 'string' ? body : undefined,
+  });
+}
+
 /** The other spellings of a prefix param that hold pages, as the engine option `key` (nothing when only one does). */
 export function alsoPrefixes<K extends string>(key: K, prefix: string): { [P in K]?: string[] } {
   const [, ...also] = legacySpellings(prefix);
@@ -177,33 +198,35 @@ function ambiguousSpelling(op: string, raw: string, a: string, b: string) {
     });
 }
 
+const LOCAL_FEDERATED_SLUG_OPS: ReadonlySet<string> = new Set([
+  'get_timeline', 'takes_list', 'get_recent_salience', 'chronicle_last_seen',
+]);
+
 /** The source scope the op's own handler reads in: a per-call `source_id` and the caller's grant narrow it, as `get_page` resolves it. */
 function readScope(ctx: Ctx, op: string, params: Params): { sourceId?: string; sourceIds?: string[] } {
   const sourceIdParam = parseSourceIdParam(params.source_id, op, { allowAll: true });
-  return op === 'get_page' || sourceIdParam !== undefined ? federatedSearchScope(ctx, sourceIdParam) : sourceScopeOpts(ctx);
+  if (op === 'get_page' || sourceIdParam !== undefined) return federatedSearchScope(ctx, sourceIdParam);
+  if (ctx.remote === false && params.source_ids === undefined && LOCAL_FEDERATED_SLUG_OPS.has(op)) {
+    return localFederatedScope(ctx);
+  }
+  return sourceScopeOpts(ctx);
 }
 
 /**
- * The SQL side of `normalizeSlug`, cut down to ASCII letters and digits, so every row that normalizes to a slug shares its key with
- * it (`storedSpellings` then compares with `normalizeSlug` itself). The capitals are lowered by hand, never by the engine's locale:
- * ASCII, and the two whose lowercase holds ASCII (U+0130 lowers to `i` and a combining dot, U+212A to `k`); then the text is composed.
+ * Every stored spelling in `scope` that normalizes to `normalized` and is not in `skip`, in code-unit order (the scope applies
+ * before any row is kept). The rows come from the spelling index, probed by the slug's own key and the keys of its capital
+ * forms; a slug with more capital forms than `MAX_SPELLING_VARIANTS` is read by scanning the ASCII key instead. Either way
+ * `normalizeSlug` has the last word on each row.
  */
-const SPELLING_KEY_SQL = `regexp_replace(normalize(translate(replace(replace(slug, chr(304), 'i' || chr(775)), chr(8490), 'k'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), NFC), '[^a-z0-9]', '', 'g')`;
-
-/** Every stored spelling in `scope` that normalizes to `normalized` and is not in `skip`, in code-unit order (the scope applies before any row is kept). */
 async function storedSpellings(ctx: Ctx, normalized: string, scope: { sourceId?: string; sourceIds?: string[] }, skip: readonly string[]): Promise<string[]> {
-  const args: unknown[] = [normalized.replace(/[^a-z0-9]/g, '')];
-  let scoped = '';
-  if (scope.sourceIds) { args.push(scope.sourceIds); scoped = `AND source_id = ANY($${args.length}::text[])`; }
-  else if (scope.sourceId !== undefined) { args.push(scope.sourceId); scoped = `AND source_id = $${args.length}`; }
-  args.push('');
+  const keys = spellingKeys(normalized);
+  const key = normalized.replace(/[^a-z0-9]/g, '');
   const found = new Set<string>();
-  for (;;) {
-    const rows = await ctx.engine.executeRaw<{ s: string }>(
-      `SELECT DISTINCT slug COLLATE "C" AS s FROM pages WHERE ${SPELLING_KEY_SQL} = $1 ${scoped} AND slug COLLATE "C" > $${args.length} ORDER BY s LIMIT 200`, args);
-    for (const { s } of rows) if (!skip.includes(s) && normalizeSlug(s) === normalized) found.add(s);
-    if (rows.length < 200) return [...found].sort();
-    args[args.length - 1] = rows[rows.length - 1]!.s;
+  for (let after = '';;) {
+    const rows = await ctx.engine.readStoredSlugSpellings(key, scope, after, keys);
+    for (const s of rows) if (!skip.includes(s) && normalizeSlug(s) === normalized) found.add(s);
+    if (rows.length < STORED_SPELLINGS_PAGE) return [...found].sort();
+    after = rows[rows.length - 1]!;
   }
 }
 
@@ -216,7 +239,7 @@ async function storedSpellings(ctx: Ctx, normalized: string, scope: { sourceId?:
  * offered along with the chosen one; a spelling that is another page's never is. Only the op's own source scope and privacy
  * gate are probed, so a page the caller cannot read never decides a spelling or shows up in an ambiguity message.
  */
-async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string, normalized: string): Promise<{ slug: string; slugs: string[] }> {
+async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string, normalized: string, allowLineAnchor = true): Promise<{ slug: string; slugs: string[] }> {
   const lowered = raw.toLowerCase();
   const order = distinct([raw, lowered, normalized]);
   try {
@@ -233,8 +256,8 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
     const pages = new Map(await Promise.all(order.map(async slug => [slug, await ctx.engine.getPage(slug, { ...scope, excludePrivate, includeDeleted: true })] as const)));
     const readable = (page: Page | null | undefined) => page !== null && page !== undefined && !(excludePrivate && isPrivatePageForCaller(page));
     const visible = (slug: string) => readable(pages.get(slug));
-    // get_page also answers a former slug of a page (an alias), which no row of this name holds.
-    const reached = op === 'get_page'
+    // get_page (and local get_timeline) also answers a former slug of a page (an alias), which no row of this name holds.
+    const reached = op === 'get_page' || (op === 'get_timeline' && ctx.remote === false)
       ? new Map(await Promise.all(order.map(async slug => [slug, (await ctx.engine.readPageSnapshot(slug, { ...scope, excludePrivate, includeDeleted, resolveAlias: true }))?.page ?? null] as const)))
       : null;
     const eligible = (slug: string) => reached ? readable(reached.get(slug)) : visible(slug) && (includeDeleted || !pages.get(slug)!.deleted_at);
@@ -258,6 +281,14 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
     }
     if (liveOthers.length > 1) throw ambiguousSpelling(op, raw, liveOthers[0]!, liveOthers[1]!);
     if (liveOthers.length === 1) return { slug: liveOthers[0]!, slugs: [liveOthers[0]!] };
+    if (allowLineAnchor && op === 'get_page' && params.as_of === undefined && params.known_as_of === undefined) {
+      const parsed = inspectSlugLineAnchor(raw);
+      if (parsed.kind === 'anchor') {
+        const suffix = raw.slice(parsed.anchor.baseSlug.length);
+        const basePick = await chooseSpelling(ctx, op, params, parsed.anchor.baseSlug, normalizeSlug(parsed.anchor.baseSlug), false);
+        return { slug: basePick.slug + suffix, slugs: basePick.slugs.map(s => s + suffix) };
+      }
+    }
     const deleted = order.find(visible);
     if (deleted !== undefined) return { slug: deleted, slugs: offered(deleted) };
   } catch (err) {
@@ -317,7 +348,14 @@ export function withNormalizedSlugParams(op: Operation, handler: Operation['hand
     };
     if (normalized === params) {
       // Already in normal form: master read it as sent. Only where that finds no page, a page stored under another spelling of the name answers.
-      try { return await handler(ctx, params); } catch (err) {
+      try {
+        const result = await handler(ctx, params);
+        if (op.name === 'get_timeline' && ctx.remote === false && params.source_ids === undefined && Array.isArray(result) && result.length === 0 && scalars.length > 0) {
+          const { chosen, run } = await choose(false);
+          if (JSON.stringify(chosen) !== JSON.stringify(params)) return await run(chosen);
+        }
+        return result;
+      } catch (err) {
         if ((err as { code?: unknown } | null)?.code !== 'page_not_found' || scalars.length === 0) throw err;
         const { chosen, run } = await choose(false);
         if (JSON.stringify(chosen) === JSON.stringify(params)) throw err;
@@ -339,7 +377,7 @@ export function withNormalizedSlugParams(op: Operation, handler: Operation['hand
           if (retry === params && (again as { code?: unknown } | null)?.code === 'page_not_found') asSent = again;
         }
       }
-      throw asSent;
+      throw asSentMiss(ctx, op.name, params, chosen, err, asSent);
     }
   };
 }

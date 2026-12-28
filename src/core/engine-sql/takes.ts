@@ -24,10 +24,11 @@ import { normalizeWeightForStorage } from '../takes-fence.ts';
 import { buildTakeRows } from '../batch-rows.ts';
 import { staleTakeRowToRow, takeRowToTake, takeHitRowToHit, tryParseEmbedding } from '../utils.ts';
 import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { takeEffectiveTimestampSql } from '../search/read-policy-sql.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 
 /** The engine's batch retry wrapper (audit JSONL + backoff + reconnect live on the engine). */
@@ -119,7 +120,7 @@ export async function listActiveTakesForPages(
       FROM takes t
       JOIN pages p ON p.id = t.page_id
       WHERE t.page_id = ANY(${pageIds}::int[])
-        AND t.active = true
+        AND t.active = true${takeEligibility(undefined)}
         AND (
           ${opts.takesHoldersAllowList ?? null}::text[] IS NULL
           OR t.holder = ANY(${opts.takesHoldersAllowList ?? null}::text[])
@@ -286,9 +287,8 @@ export async function sweepContradictionCache(exec: SqlExecutor): Promise<number
     return result.affectedRows;
   }
 
-/** #5575: the read-eligibility predicate over the takes alias `t` when a read op passes a policy. */
 function takeEligibility(policy: ReadEligibility | undefined) {
-  return policy ? sqlFragment` AND ${trustedSql(projectionEligibleSql('takes', 't', policy))}` : sqlFragment``;
+  return sqlFragment` AND ${trustedSql(policy ? projectionEligibleSql('takes', 't', policy) : rederiveHiddenSql('takes', 't'))}`;
 }
 
 export async function listTakes(exec: LegacyUnscopedRead, opts: TakesListOpts = {}): Promise<Take[]> {
@@ -340,6 +340,22 @@ export async function listTakes(exec: LegacyUnscopedRead, opts: TakesListOpts = 
     return rows.map((r) => takeRowToTake(r as Record<string, unknown>));
   }
 
+function takeActiveFilter(opts: Pick<SearchOpts, 'beforeDate' | 'beforeDateInclusive'>) {
+  if (!opts.beforeDate) return sqlFragment`t.active`;
+  const afterOp = opts.beforeDateInclusive ? '>' : '>=';
+  return sqlFragment`(t.active = TRUE OR (t.superseded_by IS NOT NULL AND EXISTS (SELECT 1 FROM takes sup WHERE sup.page_id = t.page_id AND sup.row_num = t.superseded_by AND ${trustedSql(takeEffectiveTimestampSql('sup'))} ${trustedSql(afterOp)} ${opts.beforeDate}::text::timestamptz)))`;
+}
+
+function takeDateBoundsFilter(opts: Pick<SearchOpts, 'afterDate' | 'afterDateInclusive' | 'beforeDate' | 'beforeDateInclusive'>) {
+  const afterFrag = opts.afterDate
+    ? sqlFragment` AND ${trustedSql(takeEffectiveTimestampSql('t'))} ${trustedSql(opts.afterDateInclusive ? '>=' : '>')} ${opts.afterDate}::text::timestamptz`
+    : sqlFragment``;
+  const beforeFrag = opts.beforeDate
+    ? sqlFragment` AND ${trustedSql(takeEffectiveTimestampSql('t'))} ${trustedSql(opts.beforeDateInclusive ? '<=' : '<')} ${opts.beforeDate}::text::timestamptz AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${trustedSql(opts.beforeDateInclusive ? '<=' : '<')} ${opts.beforeDate}::text::timestamptz`
+    : sqlFragment``;
+  return sqlFragment`${afterFrag}${beforeFrag}`;
+}
+
 export async function searchTakes(exec: LegacyUnscopedRead, query: string, opts: SearchOpts & { takesHoldersAllowList?: string[]; sourceId?: string; sourceIds?: string[]; eligibility?: ReadEligibility } = {}): Promise<TakeHit[]> {
     const limit = clampSearchLimit(opts.limit, 30, 100);
     const sourceFilter = opts.sourceIds && opts.sourceIds.length > 0
@@ -347,21 +363,22 @@ export async function searchTakes(exec: LegacyUnscopedRead, query: string, opts:
       : opts.sourceId
         ? sqlFragment`AND p.source_id = ${opts.sourceId}`
         : sqlFragment``;
+    const dateFilter = takeDateBoundsFilter(opts);
     const rows = (await exec.run(sqlFragment`
       SELECT t.id AS take_id, t.page_id, p.slug AS page_slug, t.row_num,
              t.claim, t.kind, t.holder, t.weight, t.since_date, t.until_date, t.source,
              word_similarity(${query}, t.claim)::real AS score
       FROM takes t
       JOIN pages p ON p.id = t.page_id
-      WHERE t.active
+      WHERE ${takeActiveFilter(opts)}
         AND ${query} <% t.claim
         ${opts.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}${ownerOnlyTakeAllowedSql('t')}`) : sqlFragment``}
         AND (
           ${opts.takesHoldersAllowList ?? null}::text[] IS NULL
           OR t.holder = ANY(${opts.takesHoldersAllowList ?? null}::text[])
         )
-        ${sourceFilter}${takeEligibility(opts.eligibility)}
-      ORDER BY score DESC, t.weight DESC
+        ${sourceFilter}${takeEligibility(opts.eligibility)}${dateFilter}
+      ORDER BY score DESC, t.weight DESC, t.id
       LIMIT ${limit}
     `)).rows;
     // #2450-class: int8 columns arrive as native BigInt from the pg driver;
@@ -388,14 +405,14 @@ export async function searchTakesVector(
              (1 - (t.embedding <=> ${vec}::vector))::real AS score
       FROM takes t
       JOIN pages p ON p.id = t.page_id
-      WHERE t.active
+      WHERE ${takeActiveFilter(opts)}
         AND t.embedding IS NOT NULL
         ${opts.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}${ownerOnlyTakeAllowedSql('t')}`) : sqlFragment``}
         AND (
           ${opts.takesHoldersAllowList ?? null}::text[] IS NULL
           OR t.holder = ANY(${opts.takesHoldersAllowList ?? null}::text[])
         )
-        ${sourceFilter}${takeEligibility(opts.eligibility)}
+        ${sourceFilter}${takeEligibility(opts.eligibility)}${takeDateBoundsFilter(opts)}
       ORDER BY t.embedding <=> ${vec}::vector
       LIMIT ${limit}
     `)).rows;
@@ -568,16 +585,20 @@ export async function supersedeTake(
     }) as { oldRow: number; newRow: number };
   }
 
+const alreadyResolved = (pageId: number, rowNum: number) =>
+  new GBrainError('TAKE_ALREADY_RESOLVED', `take ${pageId}#${rowNum} already resolved`, 'resolution is immutable; add a new take to record a new outcome');
+
 export async function resolveTake(exec: SqlExecutor, pageId: number, rowNum: number, resolution: TakeResolution): Promise<void> {
     const [existing] = (await exec.run(sqlFragment`SELECT resolved_at FROM takes WHERE page_id = ${pageId} AND row_num = ${rowNum}`)).rows;
     if (!existing) throw new GBrainError('TAKE_ROW_NOT_FOUND', `take not found at page_id=${pageId} row=${rowNum}`, 'list takes for this page with `gbrain takes <slug>` to see valid row numbers');
     if ((existing as { resolved_at?: unknown }).resolved_at) {
-      throw new GBrainError('TAKE_ALREADY_RESOLVED', `take ${pageId}#${rowNum} already resolved`, 'resolution is immutable; add a new take to record a new outcome');
+      throw alreadyResolved(pageId, rowNum);
     }
     // v0.30.0: derive (quality, outcome) tuple. quality wins when both set.
     // Schema CHECK enforces consistency as a defense-in-depth backstop.
     const { quality, outcome } = deriveResolutionTuple(resolution);
-    (await exec.run(sqlFragment`
+    // A grade another connection saved since the read above is kept: the UPDATE waits for it and then matches no row.
+    const saved = (await exec.run(sqlFragment`
       UPDATE takes SET
         resolved_at      = now(),
         resolved_quality = ${quality}::text,
@@ -587,9 +608,24 @@ export async function resolveTake(exec: SqlExecutor, pageId: number, rowNum: num
         resolved_source  = ${resolution.source ?? null}::text,
         resolved_by      = ${resolution.resolvedBy},
         updated_at       = now()
-      WHERE page_id = ${pageId} AND row_num = ${rowNum}
+      WHERE page_id = ${pageId} AND row_num = ${rowNum} AND resolved_at IS NULL AND resolved_quality IS NULL
+      RETURNING id
     `)).rows;
+    if (!saved.length) throw alreadyResolved(pageId, rowNum);
   }
+
+function scoringCohort(opts: TakesScorecardOpts | CalibrationCurveOpts, allowList: string[] | undefined) {
+  const sources = opts.sourceIds?.length
+    ? sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[])`
+    : opts.sourceId ? sqlFragment`AND p.source_id = ${opts.sourceId}` : sqlFragment``;
+  return sqlFragment`active AND kind <> 'fact'
+    ${opts.holder ? sqlFragment`AND holder = ${opts.holder}` : sqlFragment``}
+    ${allowList ? sqlFragment`AND holder = ANY(${allowList}::text[])` : sqlFragment``}
+    AND EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id
+      WHERE p.id = takes.page_id AND p.deleted_at IS NULL AND NOT s.archived ${sources}
+      ${opts.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}`) : sqlFragment``})
+    ${opts.excludePrivate ? trustedSql(ownerOnlyTakeAllowedSql('takes')) : sqlFragment``}`;
+}
 
   /**
    * v0.30.0: aggregate scorecard. SQL-level allow-list filter (D4 fail-closed).
@@ -597,8 +633,6 @@ export async function resolveTake(exec: SqlExecutor, pageId: number, rowNum: num
    * trusted caller (no filtering). Empty array → zero results.
    */
 export async function getScorecard(exec: LegacyUnscopedRead, opts: TakesScorecardOpts, allowList: string[] | undefined): Promise<TakesScorecard> {
-    const allowed = allowList ? sqlFragment`AND holder = ANY(${allowList}::text[])` : sqlFragment``;
-    const holderClause = opts.holder ? sqlFragment`AND holder = ${opts.holder}` : sqlFragment``;
     const domainClause = opts.domainPrefix && opts.domainPrefixAlso?.length
       ? sqlFragment`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND p.slug LIKE ANY(${[opts.domainPrefix, ...opts.domainPrefixAlso].map(prefix => prefix + '%')}::text[]))`
       : opts.domainPrefix
@@ -606,14 +640,6 @@ export async function getScorecard(exec: LegacyUnscopedRead, opts: TakesScorecar
       : sqlFragment``;
     const sinceClause = opts.since ? sqlFragment`AND since_date >= ${opts.since}` : sqlFragment``;
     const untilClause = opts.until ? sqlFragment`AND since_date <= ${opts.until}` : sqlFragment``;
-    // #2200-class: takes carry no source_id; scope via the take's page via EXISTS
-    // (this query has no pages JOIN). Array wins over scalar (sourceScopeOpts shape).
-    const sourceFilter =
-      opts.sourceIds && opts.sourceIds.length > 0
-        ? sqlFragment`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND p.source_id = ANY(${opts.sourceIds}::text[]))`
-        : opts.sourceId
-          ? sqlFragment`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND p.source_id = ${opts.sourceId})`
-          : sqlFragment``;
     // v0.36.1.1 T1c: `resolved` deliberately filters to the 3-state subset
     // (correct|incorrect|partial) — NOT `resolved_quality IS NOT NULL` — so
     // historical comparisons against pre-v74 scorecards stay valid.
@@ -632,8 +658,7 @@ export async function getScorecard(exec: LegacyUnscopedRead, opts: TakesScorecar
           END
         )::float                                                                               AS brier
       FROM takes
-      WHERE 1=1 ${holderClause} ${domainClause} ${sinceClause} ${untilClause} ${allowed} ${sourceFilter}
-        ${opts.excludePrivate ? trustedSql(`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND ${privatePagesFilterForCaller('p')})${ownerOnlyTakeAllowedSql('takes')}`) : sqlFragment``}
+      WHERE ${scoringCohort(opts, allowList)} ${domainClause} ${sinceClause} ${untilClause}
     `)).rows;
     const r = rows[0] as { total_bets: number; resolved: number; correct: number; incorrect: number; partial: number; unresolvable_count: number; brier: number | null };
     return finalizeScorecard(r);
@@ -647,19 +672,11 @@ export async function getScorecard(exec: LegacyUnscopedRead, opts: TakesScorecar
    * `${bucketSize}` arrives as the string `'0.1'`. Without explicit `::float`
    * casts the FLOOR/LEAST/multiplication contexts try to coerce text to int
    * and bomb with `invalid input syntax for type integer: "0.1"`. PGLite is
-   * more permissive — caught at e2e parity by takes-scorecard-parity.test.ts.
+   * more permissive — caught by test/engine-parity/takes.test.ts.
    */
 export async function getCalibrationCurve(exec: LegacyUnscopedRead, opts: CalibrationCurveOpts, allowList: string[] | undefined): Promise<CalibrationBucket[]> {
     const bucketSize = opts.bucketSize && opts.bucketSize > 0 && opts.bucketSize <= 1 ? opts.bucketSize : 0.1;
     const maxIdx = Math.floor(1 / bucketSize) - 1;
-    const allowed = allowList ? sqlFragment`AND holder = ANY(${allowList}::text[])` : sqlFragment``;
-    const holderClause = opts.holder ? sqlFragment`AND holder = ${opts.holder}` : sqlFragment``;
-    const sourceFilter =
-      opts.sourceIds && opts.sourceIds.length > 0
-        ? sqlFragment`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND p.source_id = ANY(${opts.sourceIds}::text[]))`
-        : opts.sourceId
-          ? sqlFragment`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND p.source_id = ${opts.sourceId})`
-          : sqlFragment``;
     // Bucketing uses NUMERIC for exact decimal arithmetic. Going through
     // FLOAT introduces IEEE 754 rounding (e.g. 0.7/0.1 = 6.9999..., FLOOR=6
     // instead of the expected 7), which makes Postgres and PGLite diverge
@@ -673,8 +690,7 @@ export async function getCalibrationCurve(exec: LegacyUnscopedRead, opts: Calibr
           (resolved_quality = 'correct')::int AS hit
         FROM takes
         WHERE resolved_quality IN ('correct','incorrect')
-          ${holderClause} ${allowed} ${sourceFilter}
-          ${opts.excludePrivate ? trustedSql(`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND ${privatePagesFilterForCaller('p')})${ownerOnlyTakeAllowedSql('takes')}`) : sqlFragment``}
+          AND ${scoringCohort(opts, allowList)}
       )
       SELECT
         (bucket_idx::numeric * ${bucketSize}::numeric)::float       AS bucket_lo,

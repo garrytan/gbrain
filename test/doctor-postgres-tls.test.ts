@@ -102,8 +102,49 @@ describe('postgres_tls doctor check', () => {
     expect(c.status).toBe('ok');
   });
 
+  test('PGSSLMODE=disable warns as plaintext and names PGSSLMODE in remediation', () => {
+    const c = postgresTlsCheck(REMOTE, { ssl: false, version: null }, { PGSSLMODE: 'disable' })!;
+    expect(c.status).toBe('warn');
+    expect(c.details?.client_tls).toBe(false);
+    expect(c.details?.sslmode).toBe('disable');
+    expect(c.message).toContain('PGSSLMODE');
+    expect(c.fix?.user_message).toContain('PGSSLMODE');
+  });
+
   test('sslmode=prefer with no answer from the server emits nothing', () => {
     expect(postgresTlsCheck(REMOTE + '?sslmode=prefer', null, {}, null)).toBeNull();
+  });
+
+  test('Supabase and Neon cloud URLs report ok with verified verify-full defaults and CA source details', () => {
+    const supa = postgresTlsCheck('postgresql://postgres.ref@aws-0-us-west-2.pooler.supabase.com:6543/postgres', { ssl: false, version: null }, {})!;
+    expect(supa.status).toBe('ok');
+    expect(supa.details?.sslmode).toBe('verify-full');
+    expect(supa.details?.ca_source).toBe('supabase-bundled+system');
+    expect(supa.details?.min_tls_version).toBe('TLSv1.3');
+    expect(supa.message).not.toContain('does not verify');
+
+    const neon = postgresTlsCheck('postgresql://u@ep-cool-rain.us-east-2.aws.neon.tech/neondb', { ssl: true, version: 'TLSv1.3' }, {})!;
+    expect(neon.status).toBe('ok');
+    expect(neon.details?.sslmode).toBe('verify-full');
+    expect(neon.details?.ca_source).toBe('system');
+  });
+
+  test('explicit sslmode=require, TLSv1.2 downgrade, and MD5 opt-in warn with actionable guidance', () => {
+    const req = postgresTlsCheck(REMOTE + '?sslmode=require', { ssl: true, version: 'TLSv1.3' }, {})!;
+    expect(req.status).toBe('warn');
+    expect(req.message).toContain('sslmode=require');
+    expect(req.message).toContain('verify-full');
+    expect(req.fix).toBeDefined();
+
+    const tls12 = postgresTlsCheck(REMOTE + '?sslmode=verify-full&ssl_min_protocol_version=TLSv1.2', { ssl: true, version: 'TLSv1.2' }, {})!;
+    expect(tls12.status).toBe('warn');
+    expect(tls12.message).toContain('TLSv1.2');
+    expect(tls12.details?.min_tls_version).toBe('TLSv1.2');
+
+    const md5 = postgresTlsCheck(REMOTE + '?sslmode=verify-full&allow_md5_auth=true', { ssl: true, version: 'TLSv1.3' }, {})!;
+    expect(md5.status).toBe('warn');
+    expect(md5.message).toContain('MD5');
+    expect(md5.details?.allow_md5_auth).toBe(true);
   });
 
   test('the entry is registered and emits nothing on PGLite', async () => {

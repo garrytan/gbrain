@@ -12,6 +12,7 @@
  * repo-less brain gets it unchanged.
  */
 import { randomUUID } from 'node:crypto';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import type { BrainEngine, PageSnapshot } from '../engine.ts';
 import type { MaintenanceAuthority } from './prepared-maintenance.ts';
 import type { ClaimPhaseClock } from './claim-phase.ts';
@@ -19,16 +20,19 @@ import type { GBrainConfig } from '../config.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import { linkStreamSlugs, redactExpiredPageJournal } from './page-purge.ts';
+import { keepPages } from './kept-pages.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { pendingRequestId } from '../cycle/dream-write-deferral.ts';
 import { OWED_PURGE_OP } from './derived-origin-hold.ts';
+import { claimContextFacts, closeFactsOfClosedPages } from './context-facts.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { PRIVACY_ALIASES, privacyPartSql, privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { preservedConceptSections } from '../cycle/concept-sections.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import { BOUNDED_PREFIX_BYTES } from '../page-window/document.ts';
+import { holdAppliesToPageSql } from '../write-gate-binding.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
 
@@ -54,13 +58,14 @@ const DERIVED_LINK_SOURCES = ['markdown', 'frontmatter', 'mentions', 'wikilink-r
 export const REBUILD_STORES: Readonly<Record<string, 'stated' | 'derived'>> = {
   facts: 'stated', takes: 'stated', timeline_entries: 'stated', page_aliases: 'stated', slug_aliases: 'stated', tags: 'stated',
   files: 'stated', raw_data: 'stated', secret_store: 'stated', secret_store_occurrence: 'stated', core_edit_notices: 'stated', write_gate_holds: 'stated', write_gate_receipts: 'stated', links: 'stated', labels: 'stated',
-  pages: 'derived', page_versions: 'derived', content_chunks: 'derived', query_cache: 'derived', take_proposals: 'derived', open_loops: 'derived',
+  pages: 'derived', page_versions: 'derived', content_chunks: 'derived', chunk_fts: 'derived', query_cache: 'derived', take_proposals: 'derived', open_loops: 'derived',
   slug_rename_history: 'derived', trust_proposals: 'derived', decide_proposals: 'derived', decide_review_queue: 'derived',
   decide_review_proposals: 'derived', persistence_requests: 'derived', persistence_effects: 'derived', derived_generations: 'derived',
   derived_generation_items: 'derived', retrieval_event_pages: 'derived', retrieval_event_links: 'derived', retrieval_feedback: 'derived',
   retrieval_weights: 'derived', 'eval_candidates.retrieved_slugs': 'derived', mention_gazetteer_entries: 'derived',
   context_volunteer_events: 'derived', op_checkpoints: 'derived', belief_events: 'derived',
-  page_body_manifest: 'derived', page_body_stagings: 'derived', page_segment_texts: 'derived',
+  page_body_manifest: 'derived', page_body_stagings: 'derived', page_segment_texts: 'derived', model_batch_items: 'derived',
+  kept_pages: 'derived', kept_page_rows: 'derived',
 };
 
 /**
@@ -80,7 +85,7 @@ const CARRY_LINKS_SQL = `WITH fresh AS (SELECT id FROM pages WHERE source_id = $
   SELECT id, (SELECT count(*)::int FROM carried) AS carried FROM fresh`;
 
 /** Frontmatter keys synthesis and its write path set on a concept (synthesize-concepts.ts, serializeMarkdown, the trust stamp); any other key keeps it hidden. */
-const SYNTHESIS_KEYS: readonly string[] = ['type', 'title', 'trust_tier', 'tier', 'mention_count', 'composite_score', 'synthesis_mode', 'member_hash',
+const SYNTHESIS_KEYS: readonly string[] = ['type', 'title', 'created', 'trust_tier', 'tier', 'mention_count', 'composite_score', 'synthesis_mode', 'member_hash',
   'synthesized_at', 'synthesized_by', 'visibility', 'unverified_claims'];
 
 const WIDER = 'its current members are all world-readable and the hidden concept was not';
@@ -108,7 +113,7 @@ const STATED_SQL = `SELECT array_remove(ARRAY[
   CASE WHEN EXISTS (SELECT 1 FROM page_aliases a WHERE a.source_id = $2 AND a.slug = $3) THEN 'page_aliases' END,
   CASE WHEN EXISTS (SELECT 1 FROM slug_aliases a WHERE a.source_id = $2 AND a.canonical_slug = $3) THEN 'slug_aliases' END,
   CASE WHEN EXISTS (SELECT 1 FROM core_edit_notices c WHERE c.source_id = $2 AND c.slug = $3) THEN 'core_edit_notices' END,
-  CASE WHEN EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.source_id = $2 AND h.slug = $3) THEN 'write_gate_holds' END,
+  CASE WHEN EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.source_id = $2 AND ${holdAppliesToPageSql('h', '$1', '$3')}) THEN 'write_gate_holds' END,
   CASE WHEN EXISTS (SELECT 1 FROM pages p WHERE p.id = $1 AND p.title <> replace(regexp_replace(p.slug, '^.*/', ''), '-', ' ')) THEN 'title' END,
   CASE WHEN EXISTS (SELECT 1 FROM pages p, jsonb_each(p.frontmatter) e WHERE p.id = $1 AND e.key <> ALL($6::text[]) AND e.key <> ALL($5::text[])
     AND NOT (e.key = 'tags' AND e.value = '[]'::jsonb)) THEN 'frontmatter' END,
@@ -228,6 +233,9 @@ async function purgeHeldConcept(tx: BrainEngine, sourceId: string, slug: string,
   if ((await parkUncarriedInPurge(tx, [rebuild.page_id])).length) {
     return { parked: 'A page written since depends on the concept for its privacy, so the concept is parked until the next purge labels it and the rebuild wrote nothing.' };
   }
+  await claimContextFacts(tx, sourceId, [slug]);
+  await keepPages(tx, [rebuild.page_id]);
+  await closeFactsOfClosedPages(tx, [rebuild.page_id]);
   const purged = await tx.purgeDeletedPages(0, { onlyIds: [rebuild.page_id] });
   if (purged.count !== 1 || !access) return 'The tombstone is held by another purge rule, so the rebuild wrote nothing and it stays held.';
   await redactExpiredPageJournal(tx, sourceId, [slug]);
@@ -303,6 +311,7 @@ export async function submitHeldConceptPurge(engine: BrainEngine, authority: Mai
  * whether a synthesis model is configured; without one a concept built from many atoms is not rebuilt.
  */
 export async function readHeldConcepts(engine: Sql, model: boolean): Promise<{ held: Array<{ source_id: string; slug: string }>; kept: RebuildKept[] }> {
+  requireLegacyPart5Sql(engine, 'readHeldConceptRows');
   // Report-only: a failed read leaves the previews without it, never the purge or the status that asked for it.
   return readHeldConceptRows(engine, model).catch((e: unknown) => {
     console.warn(`[purge] held-concept report skipped: ${e instanceof Error ? e.message : String(e)}`);
@@ -313,7 +322,7 @@ export async function readHeldConcepts(engine: Sql, model: boolean): Promise<{ h
 async function readHeldConceptRows(engine: Sql, model: boolean): Promise<{ held: Array<{ source_id: string; slug: string }>; kept: RebuildKept[] }> {
   const rows = await engine.executeRaw<{ id: number; source_id: string; slug: string; private: boolean; members_private: boolean }>(`SELECT p.id, p.source_id, p.slug,
     NOT ${privacyPartSql('p')} AS private,
-    EXISTS (SELECT 1 FROM derivation_inputs d JOIN pages m ON m.id::text = d.input_id AND d.input_table = 'pages'
+    EXISTS (SELECT 1 FROM derivation_inputs d JOIN pages m ON m.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END) AND d.input_table = 'pages'
       WHERE d.derived_table = 'pages' AND d.derived_id = p.id::text AND m.deleted_at IS NULL AND NOT (${privatePagesFilterFragment('m')})) AS members_private
     FROM pages p WHERE ${HELD_SQL} ORDER BY p.source_id, p.slug`);
   const kept: RebuildKept[] = [];

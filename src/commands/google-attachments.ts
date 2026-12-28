@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../core/engine.ts';
+import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
@@ -16,6 +17,7 @@ import { readManagedMode } from '../core/persistence/ownership.ts';
 import { connectorCheckpointKey, connectorIdentity } from '../core/persistence/connector-identity.ts';
 import type { GoogleSourceState } from '../core/google/types.ts';
 import { isCredentialError } from '../core/creds/errors.ts';
+import { isHumanStdout } from '../core/interaction.ts';
 
 export const GOOGLE_ATTACHMENTS_HELP = `Usage: gbrain google attachments backfill --source <id> [--brain <id>] [--yes] [--limit 1-25] [--retry-failed] [--json]
 
@@ -87,7 +89,7 @@ export async function runGoogleAttachments(args: string[], connected?: BrainEngi
   try {
     const parsed = parseGoogleAttachmentsArgs(args);
     const brain = resolveBrainId(parsed.brain ?? getCliOptions().brain);
-    const config = persistenceConfigForBrain(loadConfig(), brain, brain === 'host' ? [] : loadMounts());
+    const config = persistenceConfigForBrain(brain === 'host' ? loadConfig() : null, brain, brain === 'host' ? [] : loadMounts());
     if (!connected && (!config || isThinClient(config))) {
       throw opError('permission_denied', 'Attachment repair requires the configured canonical host, not a remote token.',
         `Brain ${brain} is not a local brain on this machine. Ask the user to run the repair on the machine that hosts it; a remote token cannot repair attachments.`,
@@ -99,6 +101,7 @@ export async function runGoogleAttachments(args: string[], connected?: BrainEngi
       const { createEngine } = await import('../core/engine-factory.ts');
       owned = await createEngine(toEngineConfig(config!));
       await owned.connect(toEngineConfig(config!));
+      await adoptBrainFtsLanguage(owned);
     }
     const engine = connected ?? owned!;
     const registration = await readLocalWriter(engine, 'cli');
@@ -132,7 +135,10 @@ export async function runGoogleAttachments(args: string[], connected?: BrainEngi
       scope: 'already-imported Gmail thread pages; not mailbox-wide', doc_url: 'docs/guides/google-connect.md#attachment-receipts-and-historical-repair',
       next_action: { user_message: result.status === 'paused' ? 'Repeat the same authorized command to resume the saved cursor.' : result.status === 'incomplete' ? 'Receipt inspection is incomplete. The cursor did not pass the incomplete page; inspect it before retrying.' : result.status === 'complete' && result.unavailable ? `Traversal is complete, but ${result.unavailable} pages contain ${result.unavailableMessages} unavailable historical messages. Prior receipts remain; those identities were not inspected this run.` : parsed.yes ? 'Inspect gmail_attachment_receipts on the authorized message pages.' : 'Review this source/account scope, then pass --yes to apply one bounded batch.' } };
     if (parsed.json) await writeStdoutFinal(JSON.stringify(summary, null, 2) + '\n');
-    else process.stdout.write(`[SHOW USER]\nAttachment repair: ${result.status}; brain=${brain}; source=${parsed.sourceId}; account=${result.account}.\n${summary.scope}.\n${summary.next_action.user_message}\n${summary.doc_url}\n[/SHOW USER]\n`);
+    else {
+      const body = `Attachment repair: ${result.status}; brain=${brain}; source=${parsed.sourceId}; account=${result.account}.\n${summary.scope}.\n${summary.next_action.user_message}\n${summary.doc_url}\n`;
+      process.stdout.write(isHumanStdout() ? body : `[SHOW USER]\n${body}[/SHOW USER]\n`);
+    }
     if (parsed.yes && !complete) setCliExitVerdict(1);
   } catch (error) {
     const code = error instanceof OperationError || isCredentialError(error) ? error.code : 'repair_failed';

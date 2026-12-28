@@ -375,8 +375,13 @@ export class ChildWorkerSupervisor {
       ? setInterval(() => { void this.configurationBlocked; }, 100)
       : null;
     try {
-      const hardStop = this.opts.hardStopMaxCrashes ??
-        this.opts.maxCrashes * HARD_STOP_CRASH_MULTIPLIER;
+      const effectiveMaxCrashes = Number.isSafeInteger(this.opts.maxCrashes) && this.opts.maxCrashes >= 1
+        ? this.opts.maxCrashes
+        : 10;
+      const rawHardStop = this.opts.hardStopMaxCrashes;
+      const hardStop = rawHardStop !== undefined && Number.isSafeInteger(rawHardStop) && rawHardStop >= 0
+        ? rawHardStop
+        : effectiveMaxCrashes * HARD_STOP_CRASH_MULTIPLIER;
       let degradedAnnounced = false;
       while (!this.opts.isStopping() && !this.configurationBlocked) {
         try {
@@ -390,9 +395,8 @@ export class ChildWorkerSupervisor {
 
         if (this.configurationBlocked || this.opts.isStopping()) return;
 
-        // Hard ceiling: permanent give-up (the runaway backstop). hardStop <= 0
-        // disables it entirely (retry-forever-with-backoff for deployments that
-        // would rather never auto-stop a recoverable supervisor).
+        // Hard ceiling: permanent give-up (the runaway backstop). Only an
+        // explicit hardStop === 0 disables it; invalid/negative inputs fail safe.
         if (hardStop > 0 && this._crashCount >= hardStop) {
           this.opts.processingState?.waiting('stopped');
           this.opts.onMaxCrashesExceeded(this._crashCount, hardStop);
@@ -401,14 +405,14 @@ export class ChildWorkerSupervisor {
 
         // Soft budget crossed → degraded mode. Announce once per degradation
         // episode; re-arm after a stable-run reset drops us back under budget.
-        if (this._crashCount >= this.opts.maxCrashes) {
+        if (this._crashCount >= effectiveMaxCrashes) {
           if (!degradedAnnounced) {
             degradedAnnounced = true;
             this.opts.onEvent({
               kind: 'health_warn',
               reason: 'crash_budget_degraded',
               count: this._crashCount,
-              max: this.opts.maxCrashes,
+              max: effectiveMaxCrashes,
             });
           }
         } else {

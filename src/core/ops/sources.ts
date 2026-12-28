@@ -8,10 +8,11 @@
 
 import type { Operation, OperationContext } from './contract.ts';
 import { authTransport, opError } from './contract.ts';
-import { hostFix, hostOnlyError, paramUse } from './op-fix.ts';
+import { hostFix, hostOnlyError, paramUse, rejectDryRun } from './op-fix.ts';
 import { isValidSourceId } from '../source-id.ts';
-import { assertSourceInCallerScope, assertSourceInCallerWriteScope, readPolicyOpts, sourceScopeOpts } from './context.ts';
-import { resolveAuthCapabilities, resolveGrantDiagnosis } from '../harness/capabilities.ts';
+import { assertSourceInCallerScope, assertSourceInCallerWriteScope, localFederatedScope, readPolicyOpts, sourceScopeOpts } from './context.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
+import { resolveAuthCapabilities } from '../harness/capabilities.ts';
 
 // --- v0.28: whoami + sources management ---
 
@@ -29,7 +30,8 @@ function managedLifecycleRefusal(ctx: OperationContext, args: string[]) {
 }
 
 /** GBRA-498: what this server supports, so a harness checks once per connection (room: room-aware results, access/room.ts). */
-const WHOAMI_FEATURES = { room: true } as const;
+/** known_names_v1: the brain has known_names, so an unknown_tool for it means this connection's surface leaves it out (whoami is always on the surface). */
+const WHOAMI_FEATURES = { room: true, known_names_v1: true } as const;
 
 const whoami: Operation = {
   name: 'whoami',
@@ -52,6 +54,8 @@ const whoami: Operation = {
       return transport === 'http' ? readinessHttpView(entries) : entries;
     };
     const { accessView, appliedAccessSummary, credentialAccessView, stdioAccessView } = await import('../access/caller.ts');
+    // GBRA-108 ruling d: whether anyone besides the owner holds a member or a member-bound credential here (null when this engine cannot read it).
+    const shared = await (await import('../access/serves.ts')).brainShared(ctx.engine).catch(() => null); // silent-read-ok: null says the engine could not answer, never "not shared"
     // GBRA-231: the view this call is answered under (the shared-agent audience when the harness asserted one), so a
     // model can check it when its harness does not forward _meta.access.
     // GST-2490: and, while the owner opt-in is on, that the owner reads the pages kept to this caller; GBRA-108: and,
@@ -65,7 +69,7 @@ const whoami: Operation = {
       // GBRA-218: a local --as <member> preview reports the member it reads as; the plain local CLI reads every page.
       const access = ctx.applyRemoteReadPolicy && ctx.accessIdentity?.length ? accessView(ctx.accessIdentity, 'as')
         : accessView([], 'none', null, 'The local CLI reads every page; pass --as <member> to preview what a member can read.');
-      return { transport: 'local', scopes: [], features: WHOAMI_FEATURES, access, readiness: readiness('cli') };
+      return { transport: 'local', scopes: [], features: WHOAMI_FEATURES, shared, access, readiness: readiness('cli') };
     }
     // #1061: stdio MCP is remote/untrusted by design but has no per-token
     // auth (local pipe) — a known transport, not a bug. Report it instead of
@@ -79,7 +83,7 @@ const whoami: Operation = {
         if (verified.remote) scopes = verified.grant.scopes;
       } catch { /* no registration: no scopes */ }
       const session = ctx.stdioSurface;
-      return { transport: 'stdio', scopes, features: WHOAMI_FEATURES, ...(session ? { surface: session.surface, surface_source: session.source } : {}), access: await withApplied(await stdioAccessView(ctx.engine, ctx.stdioMember)), readiness: readiness('stdio') };
+      return { transport: 'stdio', scopes, features: WHOAMI_FEATURES, shared, ...(session ? { surface: session.surface, surface_source: session.source } : {}), access: await withApplied(await stdioAccessView(ctx.engine, ctx.stdioMember)), readiness: readiness('stdio') };
     }
     if (!ctx.auth) {
       throw opError(
@@ -105,6 +109,7 @@ const whoami: Operation = {
       return {
         transport: 'oauth',
         features: WHOAMI_FEATURES,
+        shared,
         client_id: ctx.auth.clientId,
         client_name: ctx.auth.clientName ?? ctx.auth.clientId,
         ...sourcesView,
@@ -112,16 +117,22 @@ const whoami: Operation = {
         access: await withApplied(await credentialAccessView(ctx.engine, ctx.auth)),
       };
     }
+    const legacyCaps = await resolveAuthCapabilities(ctx.auth, ctx.engine, ctx.config, { surfaceCeiling: ctx.surfaceCeiling });
     return {
       transport: 'legacy',
       features: WHOAMI_FEATURES,
+      shared,
       token_name: ctx.auth.clientName ?? ctx.auth.clientId,
       scopes: ctx.auth.scopes,
+      surface: legacyCaps.surface,
       expires_at: null,
       ...sourcesView,
+      direct_write: legacyCaps.direct_write,
+      ...(legacyCaps.available_operations ? { available_operations: legacyCaps.available_operations } : {}),
+      shared_skills: legacyCaps.shared_skills,
       access: await withApplied(await credentialAccessView(ctx.engine, ctx.auth)),
-      grant_diagnosis: await resolveGrantDiagnosis(ctx.auth, ctx.engine, ctx.config, { surfaceCeiling: ctx.surfaceCeiling }),
-      readiness: readiness('http'),
+      grant_diagnosis: legacyCaps.grant_diagnosis,
+      readiness: legacyCaps.readiness,
     };
   },
   cliHints: { name: 'whoami' },
@@ -197,6 +208,7 @@ const sources_add: Operation = {
       );
     }
 
+    rejectDryRun(ctx, p, 'sources_add', 'Use sources_list to check existing sources before registering one.');
     const row = await addSource(ctx.engine, {
       id: p.id as string,
       name: p.name as string | undefined,
@@ -248,7 +260,7 @@ const sources_list: Operation = {
     // fail-closed '__all__' (the sentinel passes through as a literal that
     // matches no real source id, so it yields an empty listing rather than
     // the whole registry). Trusted local CLI keeps the full operator view.
-    const scope = ctx.remote === false ? {} : sourceScopeOpts(ctx);
+    const scope = !appliesRemoteReadPolicy(ctx.remote) ? {} : ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
     const allowedSourceIds =
       scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : undefined);
     return {
@@ -306,6 +318,7 @@ const sources_remove: Operation = {
       confirmDestructive: (p.confirm_destructive as boolean) === true,
       dryRun: (p.dry_run as boolean) === true || ctx.dryRun,
       keepStorage: (p.keep_storage as boolean) === true,
+      remote: ctx.remote !== false,
     });
   },
   cliHints: { name: 'sources_remove', hidden: true },
@@ -338,7 +351,7 @@ const sources_status: Operation = {
     const { readCompanyBrainSourceStatus } = await import('../company-brain/status.ts');
     const ingestion = await readCompanyBrainSourceStatus(ctx.engine, p.id as string);
     const { readAppliedWatermark } = await import('../persistence/applied-watermark.ts');
-    const watermark = await readAppliedWatermark(ctx.engine, p.id as string, { remote: ctx.remote !== false }).catch(() => null);
+    const watermark = await readAppliedWatermark(ctx.engine, p.id as string, { remote: appliesRemoteReadPolicy(ctx.remote) }).catch(() => null);
     return { ...status, ...(ingestion ? { ingestion } : {}), ...(watermark ? { watermark } : {}) };
   },
   cliHints: { name: 'sources_status', hidden: true },
@@ -359,7 +372,7 @@ const sources_inspect: Operation = {
   localOnly: true, cliOnly: { argv: ['gbrain', 'sources', 'inspect', '<path>'] },
   mutating: false,
   handler: async (ctx, params) => {
-    if (ctx.remote !== false) {
+    if (appliesRemoteReadPolicy(ctx.remote)) {
       throw hostOnlyError(ctx, 'permission_denied', 'Repository inspection requires the trusted local CLI.',
         ['gbrain', 'sources', 'inspect', String(params.path), '--json'],
         'Inspection reads a local Git checkout, which only the trusted CLI on that machine may do.');

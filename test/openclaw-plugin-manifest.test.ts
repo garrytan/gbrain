@@ -143,6 +143,9 @@ describe('root OpenClaw plugin manifest', () => {
     expect(manifest.uiHints.openai_api_key.sensitive).toBe(true);
     expect(manifest.contracts?.contextEngines).toContain('gbrain-context');
     expect(manifest.contracts?.contextEngines).toContain(manifest.id);
+    expect(manifest.contracts?.tools).toContain('unfold');
+    expect(manifest.contracts?.conversationAccess).toContain('read');
+    expect(manifest.configSchema.properties.contextFolding.type).toBe('boolean');
     expect(manifest.kind).toBe('context-engine');
     expect(entrySource).toContain('export function register');
   });

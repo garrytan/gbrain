@@ -11,8 +11,8 @@
 
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { shellQuote } from '../../core/agent-output.ts';
-import { agentBlock } from '../../core/agent-markers.ts';
-import { isInteractive } from '../../core/interaction.ts';
+import { directiveBlock } from '../../core/agent-markers.ts';
+import { isHumanStdout, isInteractive } from '../../core/interaction.ts';
 import { readStdinPayload } from '../../core/stdin-read.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, type ConnectorFetch } from '../../core/connectors/client.ts';
 import { credentialPath, saveCredential } from '../../core/connectors/credentials.ts';
@@ -81,8 +81,11 @@ export async function runApiTokenAuth(provider: TokenProviderName, flags: ApiTok
   }
   const interactive = deps.interactive ?? isInteractive();
   if (flags.token !== '-' && !interactive) {
-    process.stdout.write(agentBlock({
-      ask: `Ask the user for their ${PROVIDER_TEXT[provider].what} (${PROVIDER_TEXT[provider].where}), then pass it on stdin.`,
+    const human = deps.interactive === undefined && isHumanStdout();
+    process.stdout.write(directiveBlock({
+      ask: human
+        ? `Copy your ${PROVIDER_TEXT[provider].what} (${PROVIDER_TEXT[provider].where}), then pass it on stdin.`
+        : `Ask the user for their ${PROVIDER_TEXT[provider].what} (${PROVIDER_TEXT[provider].where}), then pass it on stdin.`,
       why: `Syncing ${provider} needs the user's own ${PROVIDER_TEXT[provider].what}, and only the user can copy it.`,
       risk: `The token reads what the user's ${provider} account can read; gbrain stores it only on this machine (0600) and sends it only to ${provider}.`,
       consent: 'credentials',
@@ -91,7 +94,7 @@ export async function runApiTokenAuth(provider: TokenProviderName, flags: ApiTok
       if_yes: example,
       if_no: 'Nothing was saved.',
       verify: `gbrain connectors status ${provider}`,
-    }));
+    }, { human }));
     setCliExitVerdict(1);
     return;
   }

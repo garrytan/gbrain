@@ -166,6 +166,8 @@ export class OperationError extends Error {
       ...(this.fenceIssues?.length ? { fence_issues: this.fenceIssues } : {}),
       ...(this.withdrawn ? { withdrawn: this.withdrawn } : {}),
       ...(this.writableSourceIds ? { writable_source_ids: this.writableSourceIds } : {}),
+      ...(this.retryable !== undefined ? { retryable: this.retryable } : {}),
+      ...(provesNotAdmitted(this) ? { not_admitted: true } : {}),
       ...(this.contractVersion !== undefined ? { contract_version: this.contractVersion } : {}),
     };
   }
@@ -275,9 +277,18 @@ export interface ParamDef {
   actsWhenTrue?: boolean;
   /** GST-927: the param has no effect without this one, so any value of it reads as omitted when that param is absent. Not in tools/list. */
   appliesWith?: string;
+  /**
+   * #13044: opt this optional param out of absent-idiom coercion (`''`, `null`, etc.) in `normalizeOptionalParams`
+   * and reject `null` in `findInvalidParam` instead of skipping it. Only true omission (`undefined`) counts as
+   * omitted; used on destructive/mutating selectors whose omission widens a delete or redirects to an ambient source.
+   * Not in tools/list.
+   */
+  strictOptional?: boolean;
   items?: ParamDef;
   /** Object members (O-DX-3); a member with `required: true` lands in the schema's `required`. */
   properties?: Record<string, ParamDef>;
+  /** Alternative JSON Schema shapes accepted beside `type` (emitted as `anyOf` on the wire). */
+  anyOf?: ParamDef[];
   /** Advertised on the full MCP surface only (keeps the starter tool list inside its size budget). */
   fullSurfaceOnly?: boolean;
   /** An object param the CLI takes as repeated `--flag key=value` (`key=a,b` is a list); MCP passes the object. */
@@ -331,6 +342,8 @@ export interface AuthInfo {
   /** Operator-approved operation snapshot; NULL/undefined keeps legacy grants. */
   allowedOperations?: string[] | null;
   issuedScopes?: string[];
+  /** The client or the stored token holds a work_* scope, so this credential reaches no memory even when `scopes` is empty. */
+  workOnly?: boolean;
   sourceActive?: boolean;
   boundTools?: string[] | null;
   boundSourceId?: string | null;
@@ -474,7 +487,7 @@ export interface AuthInfo {
    */
   privateFacts?: { mode: 'granted_sources'; sources: string[] };
   /** Current transport ceiling applied to this authenticated request. */
-  effectiveSurface?: 'verbs' | 'starter' | 'full';
+  effectiveSurface?: 'verbs' | 'core' | 'starter' | 'full';
   /**
    * WP4 (amendment 19) — who set `surface`: 'operator' (rescope CLI/admin
    * endpoint; request_tools persist may NOT override it), 'self'
@@ -577,9 +590,9 @@ export interface OperationContext {
    * (`detail: "ceiling=<surface>"`). Unset (local CLI / direct dispatch) is
    * treated as 'full'.
    */
-  surfaceCeiling?: 'verbs' | 'starter' | 'full';
+  surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full';
   /** #9669: the tool surface MCP dispatch served this call on; a remote agent job records it. Unset for the local CLI. */
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   /**
    * GBRA-218 local `--as <member>`: the member identity a trusted local read previews. Set only by the
    * CLI with `applyRemoteReadPolicy`; `remote` stays false, so upload confinement and write trust are unchanged.
@@ -592,9 +605,14 @@ export interface OperationContext {
   /**
    * GST-363: the member this stdio server was started with (`gbrain serve --stdio-member <id>`, written into one
    * harness's own MCP entry). Set only by the stdio server from its process argv, never from a request; it wins over
-   * config mcp.stdio_member, and a named member that is not enabled reads as nobody.
+   * config mcp.stdio_member, and a named member that is not enabled is refused on every call but whoami (requireStdioMember).
    */
   stdioMember?: string;
+  /**
+   * The member a local CLI write was checked for (GBRAIN_ENFORCED_MEMBER). Set only by src/cli/main.ts after
+   * checkEnforcedWrite; trust stays local. add_link and remove_link store it (WriteAuthority.enforcedMember).
+   */
+  enforcedWriteMember?: string;
   /**
    * GBRA-504: the guest attribution channels a remote call carried (the X-Gbrain-Guest header, request-level
    * _meta.guest), set by dispatch from the transport; never from tool arguments. Read only for a write to a guest
@@ -608,6 +626,12 @@ export interface OperationContext {
    */
   revealTools?: (names: string[]) => void;
   /**
+   * Set by the stateless HTTP transport: sends tools/list_changed on this
+   * request's own response stream (the server has no standalone stream to
+   * push on). `request_tools` calls it after it persists a surface change.
+   */
+  notifyToolListChanged?: () => Promise<void>;
+  /**
    * Subagent runtime context (v0.16+). Set by the subagent tool dispatcher when
    * dispatching an op as a tool call from an LLM loop. Used to enforce per-op
    * agent policy (e.g. put_page namespace rule).
@@ -620,6 +644,7 @@ export interface OperationContext {
   jobId?: number;
   subagentId?: number;
   viaSubagent?: boolean;
+  roomDeclared?: boolean;
   /**
    * Trusted-workspace allow-list (v0.23 dream cycle). When the cycle's
    * synthesize/patterns phases dispatch a subagent, they thread an
@@ -669,6 +694,12 @@ export interface OperationContext {
    */
   deferEmbeds?: boolean;
   /**
+   * #13989: refuse a write while a refresh holds the checkout, also with `persistence.refresh_barrier` on, which would accept
+   * it and refuse it for good after its wait limit. Set for a dream synthesis child only, which keeps its paid answer and
+   * sends the write again after the refresh.
+   */
+  refuseDuringRefresh?: boolean;
+  /**
    * #5232: how long a coordinated write waits for its commit before returning
    * `write_pending` with its receipt. Unset keeps the agent default (5 s);
    * CLI entry points and the resident owner's CLI lane set it
@@ -691,6 +722,16 @@ export interface OperationContext {
    * or refused, never a window. Shape only, never authority.
    */
   thinClient?: boolean;
+  /** GST-4958: pre-PR gbrain-stdio-bridge without +compact-catalog (X-Gbrain-Client). Shape only, never authority. */
+  legacyBridgeCatalog?: boolean;
+  /**
+   * Opt-in full metadata and verbose card/delivery fields (`include_meta: true`
+   * or request `_meta.include_meta: true`). Remote MCP callers default to lean
+   * (false); trusted local CLI callers and thin clients default to full (true).
+   * Shape only, never authority: safety, trust, and active degraded signals
+   * always remain intact.
+   */
+  includeMeta?: boolean;
   /**
    * Whether this caller can call `opName` on its surface right now: the MCP
    * dispatch predicate (the stdio session's surface after any `request_tools`
@@ -700,6 +741,8 @@ export interface OperationContext {
    * authority: dispatch enforces callability itself.
    */
   isCallable?: (opName: string, args?: Record<string, unknown>) => boolean;
+  /** MCP dispatch only: this connection's hidden-tool route inputs and its tool-list test, so `capabilities` reports callable and listed separately. */
+  toolAccess?: { connection: () => import('../../mcp/hidden-tool-hint.ts').ToolConnection; isListed?: (op: OperationMeta) => Promise<boolean>; servedToClient?: (name: string) => boolean };
   /**
    * Resolved global CLI options (--quiet / --progress-json / --progress-interval).
    * CLI callers populate this from `getCliOptions()`. MCP / library callers
@@ -855,10 +898,20 @@ export interface Operation {
   description: string;
   params: Record<string, ParamDef>;
   /**
+   * Three-features PR 3: what a call changes. read (nothing), brain (this brain's own data) or outside (the world
+   * beyond it). Stamped centrally by finalizeOperation (operation-load.ts) from `mutating` and the policy effect map
+   * (policy/effects.ts), so every op in the generated manifest carries one.
+   */
+  effect?: 'read' | 'brain' | 'outside';
+  /** The agent policy verb a call can derive (policy/effects.ts); enforcement checks it at dispatch (policy/dispatch-guard.ts). */
+  policyVerb?: import('../agent-verbs.ts').AgentVerb;
+  /**
    * GST-1493: one sentence with a valid call as JSON, appended to the suggestion when dispatch refuses an unknown
    * parameter, so a client that never read the schema gets the whole required shape, not only the nearest name.
    */
   callShape?: string;
+  /** Throws when the call is refused whatever the brain holds. A write runs it before the saved-rule check reads the brain (operation-load.ts). */
+  refuse?: (ctx: OperationContext, params: Record<string, unknown>) => void;
   handler: (ctx: OperationContext, params: Record<string, unknown>) => Promise<unknown>;
   outputRedaction: OutputRedactionPolicy;
   mutating?: boolean;
@@ -874,6 +927,19 @@ export interface Operation {
    * failure may say `retryable: true`.
    */
   idempotent?: boolean;
+  /**
+   * Whether this mutating op performs a genuinely destructive, irreversible,
+   * unversioned-overwrite, removal, cancellation, revocation, spend-reversal,
+   * undo/revert, page-deleting sync/job, cache-wipe, migration, or
+   * policy-override action (GST-4935, refined in GST-5199). Routine versioned,
+   * git-backed, or additive memory writes are `false`. Drives MCP
+   * `annotations.destructiveHint` on mutating tools (`readOnlyHint: false`).
+   * Non-mutating ops are always `false` (and omit `destructiveHint` on the
+   * wire per MCP ToolAnnotations, matching `idempotentHint`). Stamped
+   * centrally by finalizeOperation from OP_DESTRUCTIVE (ops/destructive.ts)
+   * unless declared inline.
+   */
+  destructive?: boolean;
   /**
    * Capability scope required to invoke this op over an authenticated
    * transport. v0.28 added `sources_admin` (manage federated sources) and
@@ -905,7 +971,7 @@ export interface Operation {
    * fail-closed call-time backstop; stdio (local pipe) bypasses publish
    * gates entirely. Resolution lives in src/mcp/publish-gates.ts.
    */
-  publishGateKey?: 'mcp.publish_skills' | 'mcp.publish_advisor' | 'mcp.publish_memory_settings' | 'mcp.publish_wakeshift';
+  publishGateKey?: 'mcp.publish_skills' | 'mcp.publish_advisor' | 'mcp.publish_memory_settings' | 'mcp.publish_wakeshift' | 'mcp.publish_episodes';
   /**
    * MEMORY_VERBS v1: marks the seven frozen protocol verbs (recall, remember,
    * entity, synthesize, forget, context_pack, delta). `gbrain serve --surface

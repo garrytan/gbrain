@@ -81,6 +81,9 @@ export async function readInstructionContent(engine: { getConfig(key: string): P
   };
 }
 
+/** The whole handshake text of a work-only connection: no deployment identity, readiness or memory guidance. */
+export const WORK_ONLY_INSTRUCTIONS = 'This connection is limited to work_* tools. It has no access to memory, pages, sources or settings.';
+
 const ALL: CallablePredicate = () => true;
 const DEFAULT_REFERENCES: InstructionReferences = { namesRow: true, records: false };
 
@@ -113,13 +116,13 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
   }
   if (c('put_page')) {
     const batch = c('put_pages');
-    out.push(`Writing:${batch ? ' for more than 3 pages use put_pages (one request_id per batch, about 5-8 large pages per call).' : ''} Pass wait_ms (e.g. 25000) instead of polling; if still pending, ${batch ? 'follow the reply\'s `next`' : 'replay with the same request_id'} no sooner than retry_after_ms.`);
+    out.push(`Writing:${batch ? ' for more than 3 pages use put_pages (one request_id per batch, 5-8 large pages per call).' : ''} Pass request_id and wait_ms (e.g. 25000); ${batch ? 'if no reply comes, repeat with that id; if pending, use `next`' : 'if a reply is lost or pending, repeat with the same request_id'} after retry_after_ms.`);
   }
   // Entity recall: a brief starts from the single-name card's referrers, wherever `entity` is served; a `names` row
   // carries no `referenced_by`, so the clause names only the fields those rows carry on this brain.
   const refs = content?.references ?? DEFAULT_REFERENCES;
   const namesRow = refs.records ? `; a \`names\` row lists \`records\` by type${refs.namesRow ? ', and its `next` opens the card' : ''}` : refs.namesRow ? '; a `names` row\'s `next` opens the card' : '';
-  const brief = c('entity') ? `For a brief on an account, person or company, walk the \`entity\` card's \`referenced_by\`${c('get_backlinks') ? ' or `get_backlinks`' : ''} by type${namesRow}.` : null;
+  const brief = c('entity') ? `For a brief on an account/person/company, walk \`entity\` (include_meta) \`referenced_by\`${c('get_backlinks') ? ' or `get_backlinks`' : ''} by type${namesRow}.` : null;
   if (brief && !any('search', 'query')) out.push(brief);
   if (any('search', 'query')) {
     // Cat 40 (#5932): measured answer-completeness guidance. Cat 40 Hard round 4: separate parts stay separate,
@@ -127,14 +130,23 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
     const batchVia = [c('entity') ? '`entity` with `names`' : null, c('search') ? 'one keyword `search` for "A" OR "B" OR …' : null].filter(Boolean);
     const batch = `Keep separate parts of a question in separate searches, but batch lists: resolve many names or codes in one call${batchVia.length ? ` (${batchVia.join(' or ')})` : ''}, and issue independent calls together in one turn, not one per turn.`;
     const names = brief ?? 'People and companies appear under several names (abbreviations, codes, nicknames); when a page lists another name, search for that too.';
+    const stopRule = 'When a canonical page answers a simple lookup, answer and stop. Keep expanding only for multi-hop, conflicting, or partial evidence.';
     if (content?.governingRule === 'newest') {
-      out.push(`Answering from the brain: a search returns the best-ranked excerpts, not every relevant page, so keep going until the evidence is complete. ${batch} ${names} For what is true now, prefer the newest governing source: a later correction, handoff or executed change outranks an older record, and drafts, proposals and agent-written notes do not override records.`);
+      out.push(`Answering from the brain: a search returns the best-ranked excerpts, not every relevant page, so keep going until the evidence is complete. ${stopRule} ${batch} ${names} For what is true now, prefer the newest governing source: a later correction, handoff or executed change outranks an older record, and drafts, proposals and agent-written notes do not override records.`);
     } else {
       // F4: validity, not recency, decides; page dates are named as page dates. The rule leads the clause so it ends
       // inside the 2,048 characters capped harnesses read on every surface's default rendering.
       const dates = c('entity') ? '`date`/`effective_date`' : '`effective_date`';
-      out.push(`Answering from the brain: a search returns top excerpts, not every relevant page, so keep going until the evidence is complete. The record whose terms are in effect on the date asked about governs: a page's ${dates} is when it was written, not when its terms take effect, and a change not yet effective does not apply yet; drafts, proposals and agent-written notes do not override records. ${batch} ${names}`);
+      out.push(`Answering from the brain: a search returns top excerpts, not every relevant page, so keep going until the evidence is complete. The record whose terms are in effect on the date asked about governs: a page's ${dates} is when it was written, not when its terms take effect, and a change not yet effective does not apply yet; drafts, proposals and agent-written notes do not override records. ${stopRule} ${batch} ${names}`);
     }
+  }
+  // GST-4628: after the governing rule so its recorded offsets stay inside the 2,048-char harness read limit.
+  if (c('find_conflicts') && c('entity_timeline')) {
+    out.push('Use `find_conflicts` where notes disagree about an entity, and `entity_timeline` for its dated history.');
+  } else if (c('find_conflicts')) {
+    out.push('Use `find_conflicts` where notes disagree about an entity.');
+  } else if (c('entity_timeline')) {
+    out.push('Use `entity_timeline` for an entity\'s dated history.');
   }
   if (c('list_skills') && c('get_skill')) {
     out.push(`When the task calls for a procedure or workflow, discover available skills with list_skills using schema_version:2 when supported. Match descriptions and frontmatter triggers to the task, then read the matching skill in full with get_skill using its qualified_id, revision and schema_version:2.${c('get_skill_asset') ? ' Load approved dependencies from that exact revision with get_skill_asset.' : ''} If an older server explicitly rejects version 2, use its documented legacy discovery; an unavailable catalog is not empty.`);
@@ -183,7 +195,7 @@ export function buildMcpInstructions(opts?: { writeback?: AmbientWritebackOpts |
     : '';
   let text = `GBrain agent operating contract (apply on every cold start):\n${hidden}${clauses.map((c, i) => `${i + 1}. ${c}`).join('\n')}`;
   if (tools?.statusLine) text += `\n${tools.statusLine}`;
-  if (opts?.writeback) text += `\n\n${buildAmbientWritebackSection(opts.writeback)}`;
+  if (opts?.writeback) text += `\n\n${buildAmbientWritebackSection({ ...opts.writeback, recallAvailable: opts.writeback.recallAvailable ?? (tools ? tools.callable('recall') : true) })}`;
   const tail = tools?.readiness ? readinessTail(tools.readiness, tools.callable) : null;
   if (tail) text += `\n\n${tail}`;
   return text;

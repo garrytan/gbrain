@@ -199,7 +199,8 @@ it('passes after one external SIGTERM', () => {
     writeFileSync(join(ROOT, 'test', 'a-light.serial.test.ts'), PASSING);
     writeFileSync(join(ROOT, 'test', 'm-mid.serial.test.ts'), PASSING);
     writeFileSync(join(ROOT, 'test', 'z-heavy.serial.test.ts'), PASSING);
-    writeFileSync(join(ROOT, 'scripts', 'serial-weights.json'), JSON.stringify({
+    mkdirSync(join(ROOT, '.context', 'shard-weights'), { recursive: true });
+    writeFileSync(join(ROOT, '.context', 'shard-weights', 'serial-weights.json'), JSON.stringify({
       'test/a-light.serial.test.ts': 1,
       'test/m-mid.serial.test.ts': 10,
       'test/z-heavy.serial.test.ts': 30,
@@ -227,7 +228,7 @@ it('passes after one external SIGTERM', () => {
       rmSync(join(ROOT, 'test', 'a-light.serial.test.ts'), { force: true });
       rmSync(join(ROOT, 'test', 'm-mid.serial.test.ts'), { force: true });
       rmSync(join(ROOT, 'test', 'z-heavy.serial.test.ts'), { force: true });
-      rmSync(join(ROOT, 'scripts', 'serial-weights.json'), { force: true });
+      rmSync(join(ROOT, '.context', 'shard-weights', 'serial-weights.json'), { force: true });
     }
   }, 60000);
 
@@ -237,8 +238,9 @@ it('passes after one external SIGTERM', () => {
     // Truncated JSON that, if a lenient parser ever "recovered" it, would put
     // b-second FIRST (weight 99) — so this test distinguishes the fail-soft
     // branch from an accidentally-parsed sort, not just from a crash.
+    mkdirSync(join(ROOT, '.context', 'shard-weights'), { recursive: true });
     writeFileSync(
-      join(ROOT, 'scripts', 'serial-weights.json'),
+      join(ROOT, '.context', 'shard-weights', 'serial-weights.json'),
       '{"test/b-second.serial.test.ts": 99, "test/a-first.serial.test.ts": 1',
     );
     try {
@@ -252,7 +254,7 @@ it('passes after one external SIGTERM', () => {
     } finally {
       rmSync(join(ROOT, 'test', 'a-first.serial.test.ts'), { force: true });
       rmSync(join(ROOT, 'test', 'b-second.serial.test.ts'), { force: true });
-      rmSync(join(ROOT, 'scripts', 'serial-weights.json'), { force: true });
+      rmSync(join(ROOT, '.context', 'shard-weights', 'serial-weights.json'), { force: true });
     }
   }, 60000);
 
@@ -260,9 +262,10 @@ it('passes after one external SIGTERM', () => {
     const names = ['a-heavy', 'b-mid', 'c-small', 'd-light', 'brain-repo-durability'];
     const files = names.map(name => `test/${name}.serial.test.ts`);
     writeFileSync(join(ROOT, 'fixture-module.ts'), 'export const answer = () => 42;\n');
-    const child = `import { it, expect } from 'bun:test'; import { answer } from '../fixture-module.ts'; it('routing is consumed', () => { expect(process.env.SHARD).toBeUndefined(); expect(answer()).toBe(42); });`;
+    const child = `import { it, expect } from 'bun:test'; import { answer } from '../fixture-module.ts'; it('routing is consumed', () => { expect(process.env.SHARD).toBeUndefined(); expect(process.env.GBRAIN_SHARD_WEIGHTS_DIR).toBeUndefined(); expect(answer()).toBe(42); });`;
     for (const file of files) writeFileSync(join(ROOT, file), child);
-    writeFileSync(join(ROOT, 'scripts/serial-weights.json'), JSON.stringify(Object.fromEntries(files.map((file, i) => [file, 100 - i * 20]))));
+    mkdirSync(join(ROOT, '.context', 'shard-weights'), { recursive: true });
+    writeFileSync(join(ROOT, '.context', 'shard-weights', 'serial-weights.json'), JSON.stringify(Object.fromEntries(files.map((file, i) => [file, 100 - i * 20]))));
     try {
       const collected: string[] = [];
       for (let shard = 1; shard <= 4; shard++) {
@@ -286,7 +289,7 @@ it('passes after one external SIGTERM', () => {
     } finally {
       for (const file of files) rmSync(join(ROOT, file), { force: true });
       rmSync(join(ROOT, 'fixture-module.ts'), { force: true });
-      rmSync(join(ROOT, 'scripts/serial-weights.json'), { force: true });
+      rmSync(join(ROOT, '.context', 'shard-weights', 'serial-weights.json'), { force: true });
     }
   }, 60000);
 

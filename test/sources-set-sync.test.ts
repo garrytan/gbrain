@@ -55,3 +55,19 @@ test('an apply whose --expect no longer holds refuses preview_changed and change
   expect(missing.verdict).toBe(2);
   expect(JSON.parse(missing.out)).toMatchObject({ error: 'invalid_params' });
 });
+
+// Value: protects=an archived source is marked archived in `sources list` (table and --json) and a live one is not (#7701);
+// fails_when=runList builds SourceListEntry without the row's archived flag; why_new=no test listed an archived source;
+// seam=runSources(['list']) on PGLite; no_claim=the MCP sources_list op.
+test('sources list marks an archived source in the table and in --json (#7701)', async () => {
+  await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES('source-a','source-a',NULL,'{}'), ('source-b','source-b',NULL,'{}')");
+  await engine.executeRaw("UPDATE sources SET archived=true WHERE id='source-a'");
+
+  const table = (await cli(['list'])).out.split('\n');
+  expect(table.find(line => line.includes('source-a'))).toContain('⚠ archived');
+  expect(table.find(line => line.includes('source-b'))).not.toContain('archived');
+
+  const { sources } = JSON.parse((await cli(['list', '--json'])).out) as { sources: Array<{ id: string; archived: boolean }> };
+  expect(sources.find(s => s.id === 'source-a')?.archived).toBe(true);
+  expect(sources.find(s => s.id === 'source-b')?.archived).toBe(false);
+});

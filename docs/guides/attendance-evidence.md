@@ -12,12 +12,13 @@ count people who were only invited or mentioned."*
 
 ## Supported evidence
 
-On a `meeting` page, use canonical structured `attendees` frontmatter, a bare
-`Attendees:` link list (the bold `**Attendees:**` label works the same way), or
-a dedicated `## Attendees` section containing only bare link-list entries.
-`Participants` works everywhere `Attendees` does (`Participants:`,
-`**Participants:**`, `## Participants`). Each reference must resolve unambiguously to a live
-`person` page in the allowed source scope. For example:
+On a `meeting` page — as well as `transcript`, `conversation`, `call`, `source` pages with `subtype: transcript`/`meeting`/`call` (or under `meetings/`, `transcripts/`, `calls/`), and `note` pages with `legacy_type: meeting`/`transcript`/`call` — GBrain deterministically extracts canonical `person --attended--> origin` links with zero LLM calls from:
+
+- Structured YAML frontmatter fields `attendees`, `participants`, `people`, and `speakers` (strings, objects with `name`/`slug`/`email`, wikilinks, `Name <email>`, and bare emails).
+- Inline attendee headers (`Attendees:`, `Participants:`, `Present:`, `Speakers:`, plain or bold `**Attendees:**`) and dedicated sections (`## Attendees`, `## Participants`, `## Present`, `## Speakers`), accepting explicit links, neutral org/role qualifiers such as `(Acme)`, and unambiguous plain-text full names or emails.
+- Transcript speaker turns (such as `**Alice Example** (00:00:05): ...`, `[00:01] Alice Example: ...`, or `### Alice Example` inside a transcript section).
+
+Each reference must resolve strictly and unambiguously to a live `person` page in the origin's source by explicit slug, declared `email`/`emails`, exact `title`, `frontmatter.aliases`, or `page_aliases`. Ambiguous single first names (when another person shares that first name), duplicate names or emails, generic labels (`Speaker 1`, `Unknown speaker`), and negative qualifiers (`(absent)`, `(invited)`, `(declined)`) are never guessed. For example:
 
 ```markdown
 ---
@@ -35,11 +36,21 @@ An alternative body is:
 - [Alice Example](../people/alice-example.md)
 ```
 
-Free prose, qualified lists, code examples, and ordinary mentions are not
-canonical attendance evidence. Keep absent or invited-only people outside the
-attendee list: a bare list asserts that each linked person attended, and link
-labels are not a natural-language qualification parser. Unsupported or
-ambiguous references remain mentions or unresolved references.
+Free prose, negatively qualified entries (`(absent)`, `(invited)`, `(declined)`),
+code examples, and ordinary mentions are not canonical attendance evidence. Keep
+absent or invited-only people outside the attendee list. Unresolved explicit
+slug or wikilink references keep the origin attendance-incomplete for retry;
+unresolved free-text external guests or ambiguous names are logged without
+blocking resolved attendees on the same page.
+
+To backfill missing `attended` edges on historical meeting and transcript pages
+without mutating page rows or files on disk, run the dry-run-first chunked
+backfill:
+
+```bash
+gbrain repair backfill-attended [--source <id>] [--batch-size 100] [--limit <n>] [--after <page-id>]
+gbrain repair backfill-attended [--source <id>] [--batch-size 100] --apply
+```
 
 HTML comments and backtick and tilde code fences are excluded even when they contain headings
 inside an attendee section. A closing fence must use the opening character,

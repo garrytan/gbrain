@@ -249,7 +249,7 @@ for (const kind of ['stdio', 'http'] as const) {
 
     test('fresh query metadata and stored-report containment survive the transport', async () => {
       for (let i = 0; i < 2; i++) {
-        const { result, body } = await call('query', { query: PUBLIC, expand: false, use_cache: true, limit: 5 });
+        const { result, body } = await call('query', { query: PUBLIC, expand: false, use_cache: true, limit: 5, include_meta: true });
         expect(JSON.stringify(body)).toContain(PUBLIC);
         expect(JSON.stringify(result)).not.toContain(PRIVATE);
         expect((result._meta?.retrieval as { cache?: string })?.cache).toBe('disabled');

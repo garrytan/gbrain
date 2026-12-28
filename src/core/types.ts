@@ -315,6 +315,8 @@ export interface PageInput {
    * NULL on historical rows that pre-date v0.38.
    */
   ingested_at?: Date | null;
+  /** GST-4056: this write's own channel (never the first-ingest record), stored as pages.content_author (persistence/content-author-schema.ts). */
+  content_author?: string | null;
 }
 
 export interface PageFilters {
@@ -331,11 +333,11 @@ export interface PageFilters {
    * `sort: 'updated_asc'` (a total order: updated_at, slug, source_id, id —
    * slug alone is unique only per source). Used by the `delta` verb's session
    * cursor so a >limit same-timestamp cluster pages cleanly instead of
-   * livelocking. `slug` empty ⇒ start of the `ts` bucket. `updatedAt` should
-   * be the row's `updated_at_iso` (column precision); a millisecond-rounded
-   * value re-selects same-millisecond rows.
+   * livelocking. `slug` empty ⇒ start of the `ts` bucket. Without `sourceId` (the last row's), another
+   * source's page with the same slug is skipped. `updatedAt` should be the row's `updated_at_iso`
+   * (column precision); a millisecond-rounded value re-selects same-millisecond rows.
    */
-  updatedAfterKeyset?: { updatedAt: string; slug: string };
+  updatedAfterKeyset?: { updatedAt: string; slug: string; sourceId?: string };
   /**
    * Slug keyset cursor: `WHERE p.slug > slugAfter`, paired with `sort: 'slug'`.
    * Single-source contract (#6500): slug is a total order only inside one
@@ -403,6 +405,8 @@ export interface PageFilters {
    * read none of those fields (list_pages).
    */
   listColumnsOnly?: boolean;
+  /** The listing columns plus frontmatter: `compiled_truth` and `timeline` come back as '', so a frontmatter scan never ships page bodies. */
+  omitBodies?: boolean;
   /** #7159: frontmatter equality (search/frontmatter-where.ts). */
   where?: import('./search/frontmatter-where.ts').FrontmatterWhere;
 }
@@ -413,12 +417,32 @@ export interface PageReadScope {
   sourceIds?: string[];
   /** Resolved by the trusted operation layer, never from MCP parameters. */
   excludePrivate?: boolean;
+  /** Resolved by the trusted operation layer: exclude life/diary/ rows before resolution or LIMIT. */
+  excludeDiary?: boolean;
   /** Untrusted chunk reads require a verified protected-body index, even with visibility opt-outs. */
   requireSafeChunks?: boolean;
   /** #5575 read floor (eligibility/policy.ts): only pages at or above this tier; a chunk's tier is its page's. */
   minTrust?: import('./trust/tier.ts').TrustTier;
   /** #5575 CEO-20, proactive reads only: hide unconfirmed agent-written pages with an instruction-family gate flag. */
   suppressFlagged?: boolean;
+  /** Temporal upper bound (from `until` / `beforeDate`): hides pages dated after the cutoff. */
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
+}
+
+/** One visible same-source `supersedes` edge returned by `supersedingPageEdges`. */
+export interface SupersedingEdgeRow {
+  to_page_id: number;
+  from_page_id: number;
+  by_slug: string;
+  source_id: string;
+  link_source: string | null;
+  origin_page_id: number | null;
+  effective_date: string | null;
+  updated_at: string | null;
+  created_at: string | null;
+  from_trust_tier: string | null;
+  to_trust_tier: string | null;
 }
 
 export interface PageReadPolicy extends PageReadScope {
@@ -456,7 +480,7 @@ export const PAGE_SORT_SQL: Record<NonNullable<PageFilters['sort']>, string> = {
   // only per source, so a federated listing needs source_id + id behind it to
   // stay a total order (same tiebreakers as `slug` below).
   updated_asc:  'p.updated_at ASC, p.slug ASC, p.source_id ASC, p.id ASC',
-  created_desc: 'p.created_at DESC',
+  created_desc: 'p.created_at DESC, p.id DESC',
   // Slug uniqueness is per (source_id, slug), so a federated listing can hold
   // the same slug from several sources; source_id + id make slug+offset paging
   // a TOTAL order (same class as the updated_asc tiebreaker above).
@@ -559,7 +583,7 @@ export interface SalienceResult {
 }
 
 /**
- * v0.41.39 (issue #1700) — `gbrain enrich --thin` candidate selection.
+ * v0.41.39 (issue #1700) — thin person and company pages, ranked (the nightly learning note's thin contacts and duplicate questions).
  *
  * One source-aware SQL query enumerates thin (stub) pages of the given
  * types, computes a source-correct inbound-link count per page, applies an
@@ -583,7 +607,14 @@ export interface EnrichCandidatesOpts {
   /** Body-length (chars) below which a page is "thin". */
   thinThreshold: number;
   /** Ordering signal. Whitelisted via ENRICH_ORDER_SQL. */
-  order: 'inbound-links' | 'updated' | 'salience';
+  order: 'inbound-links' | 'updated' | 'salience' | 'owner-contact';
+  /**
+   * `owner-contact` only: the owner's own page. A candidate linked to or from
+   * it scores one more point. The caller resolves it (trusted local only, see
+   * `src/core/identity/owner.ts`); omitted, no candidate gets the point.
+   */
+  ownerSlug?: string;
+  ownerSourceId?: string;
   /** Max rows to return. */
   limit: number;
   /**
@@ -608,6 +639,8 @@ export interface EnrichCandidate {
   body_len: number;
   /** Source-correct inbound-link count (excludes `link_source='mentions'`). */
   inbound_count: number;
+  /** `owner-contact` order only: the score it ranked by (see engine-sql/salience.ts). */
+  contact_score?: number;
 }
 
 /**
@@ -619,7 +652,8 @@ export interface EnrichCandidate {
 export const ENRICH_ORDER_SQL: Record<EnrichCandidatesOpts['order'], string> = {
   'inbound-links': 'inbound_count DESC, p.source_id ASC, p.slug ASC',
   'updated':       'p.updated_at DESC, p.source_id ASC, p.slug ASC',
-  'salience':      'p.emotional_weight DESC, inbound_count DESC, p.source_id ASC, p.slug ASC',
+  'salience':      "CASE WHEN EXISTS (SELECT 1 FROM takes elig_mt JOIN needs_rederive elig_mtnr ON elig_mtnr.derived_table = 'takes' AND elig_mtnr.derived_id = elig_mt.id::text WHERE elig_mt.page_id = p.id) THEN 0 ELSE p.emotional_weight END DESC, inbound_count DESC, p.source_id ASC, p.slug ASC",
+  'owner-contact': 'contact_score DESC, inbound_count DESC, p.source_id ASC, p.slug ASC',
 };
 
 /**
@@ -959,6 +993,9 @@ export interface SearchResult {
    */
   effective_date?: string | null;
   effective_date_source?: string | null;
+  /** 1-based read-projection line range of verified delivered evidence (omitted on unexpanded/fallback/unverified/redacted rows). */
+  line_start?: number;
+  line_end?: number;
   /** RFC 5322 Message-ID projected from allowlisted email frontmatter. */
   message_id?: string;
   /** Gmail thread id projected from allowlisted email frontmatter. */
@@ -1033,6 +1070,8 @@ export interface SearchResult {
   blend_norm_rrf?: number;
   /** Per-row ranking breakdown, set by the `search`/`query` ops only when the caller passes `explain: true`. */
   score_details?: import('./search/explain-formatter.ts').ScoreDetails;
+  /** Query content terms absent from this returned row, set only when the caller passes `explain: true`. */
+  missing_terms?: string[];
   /**
    * v0.46.15 — RAW query↔chunk cosine similarity from cosineReScore's
    * hydration (the active embedding column's space). Absent on keyword-only
@@ -1056,6 +1095,7 @@ export interface SearchResult {
   recency_boost?: number;
   /** v0.42.x (#2390) — multiplier applied by applyChronicleTypeBoost (event/diary on temporal queries). */
   chronicle_boost?: number;
+  /** GST-6064 — bounded multiplier for effective_date/title calendar-date matches. */ temporal_date_boost?: number;
   /** Multiplier applied by applyExactMatchBoost. */
   exact_match_boost?: number;
   /** Multiplier applied by applyGraphSignals (adjacency hit). */
@@ -1102,6 +1142,11 @@ export interface SearchResult {
   superseded_by?: string;
   /** Multiplier applied by the supersession stage (<1.0; absent = unchanged). */
   supersede_penalty?: number;
+  supersession_fork?: true; // multi-hop supersession fork (>=2 active terminal leaves)
+  supersession_promoted_from?: string; // superseded ancestor slug from which this canonical page was promoted (GST-6937)
+  supersession_tag?: string; // conditional [ACTIVE, supersedes ...] marker stamped ONLY on true resolved supersedes edges (XMEMORY-283180)
+  supersession_ancestor_title?: string; // transient ancestor title for A2 reranker/S3 header (stripped from lean wire rows)
+  supersession_ancestor_lead?: string; // transient ancestor lead snippet for A2 reranker/S3 header (stripped from lean wire rows)
   /**
    * T2 (retrieval-maxpool incident) — multiplier applied by applyTitleBoost
    * (1.0 = unchanged; default ~1.25x). Fires when the normalized query is a
@@ -1149,8 +1194,10 @@ export interface SearchResult {
    */
   entity_anchored?: 'entity' | 'linked';
   /** Set on a saved-fact row the `search.query_facts_arm` arm added (search/facts-arm.ts); page_id is 0. `observed`: when it was said; `observed_unavailable`: that read failed; `contested_unavailable`: the facts block's contested lookup failed; `history_unavailable`: its slot-history read failed. */
-  fact_row?: { id: number; valid_from: string; valid_until: string | null; source?: string; from_quoted_page?: true; observed?: string; observed_unavailable?: true; contested_unavailable?: true; history_unavailable?: true };
+  fact_row?: { id: number; valid_from: string | null; valid_until: string | null; source?: string; from_quoted_page?: true; observed?: string; observed_unavailable?: true; contested_unavailable?: true; history_unavailable?: true };
   /** Fact rows only, and what callers see of them: never a page (no slug or id); follow with `follow_up`, read `page_slug` when the entity page exists. */
+  /** Passages of the page that match the question too and are not in `chunk_text`. */
+  more_matches?: number;
   result_type?: 'fact'; fact_id?: string; page_slug?: string; follow_up?: { op: 'recall'; args: Record<string, string> };
   /** #7600, #8042: a row of third-party text (a chat page or a fact saved from one), returned fenced as quoted source material with its tool-call blocks summarized (search/transcript-quote.ts). */
   quoted?: 'transcript';
@@ -1158,7 +1205,7 @@ export interface SearchResult {
   superseded_claim?: { fact_id: number; valid_from: string };
   /**
    * T4 — the strongest signal that surfaced this page (alias_hit >
-   * exact_title_match > high_vector_match > keyword_exact > weak_semantic).
+   * exact_title_match > high_vector_match > keyword_exact > weak_keyword / weak_semantic).
    * Computed by classifyEvidence at the end of the hybrid pipeline.
    */
   evidence?: import('./search/evidence.ts').Evidence;
@@ -1277,6 +1324,8 @@ export interface SearchOpts extends PageReadPolicy {
   vectorLegacyGuard?: boolean;
   /** #6132: pgvector `hnsw.iterative_scan` mode (default relaxed_order), latched by the caller (search/hnsw-iterative-scan.ts). */
   hnswIterativeScan?: import('./search/hnsw-iterative-scan.ts').HnswIterativeScanMode;
+  /** HALFVEC-289839 / AUTOPLAN-290144: resource-gated default-on Postgres halfvec expression HNSW search (false opts out to canonical fp32; search/vector-halfvec-index.ts). */
+  vectorHalfvecIndex?: boolean;
   /** #5989: bounded CJK keyword arm (deadline + meta sink); set by hybrid only (engine-sql/cjk-search.ts). */
   cjkKeyword?: import('./engine-sql/cjk-search.ts').CjkKeywordRun;
   /** GBRA-156: the Postgres keyword arm ranked a bounded sample of its matches, or its OR retry dropped common terms (search/keyword-chunk-match.ts, search/keyword-or-narrow.ts). */
@@ -1307,6 +1356,8 @@ export interface SearchOpts extends PageReadPolicy {
    * entity-only search reuses the parameter.
    */
   types?: PageType[];
+  /** Rollback kill switch propagated from `search.supersession_promote` (GST-6937). */
+  supersessionPromote?: boolean;
   /** #7159: frontmatter equality, pushed into every SQL leg (search/frontmatter-where.ts). */
   where?: import('./search/frontmatter-where.ts').FrontmatterWhere;
   exclude_slugs?: string[];
@@ -1373,13 +1424,12 @@ export interface SearchOpts extends PageReadPolicy {
    */
   sourceIds?: string[];
   /**
-   * fix/title-retrieval-arm (D2, Reviewer F1): opt-in AND→OR keyword-recall fallback. When true, `searchKeyword`
-   * retries ONCE with OR-of-terms after the strict websearch AND query returns zero rows (strict rows win when
-   * non-empty); unset = strict-AND only. hybridSearch opts in for its keyword arm; precision consumers
-   * (countMentions, link-extraction resolution, eval paths) MUST NOT: OR-matches inflate mention counts and relax
-   * link resolution ("John Smith" matching every John and every Smith). `searchTitles` ignores this flag.
+   * fix/title-retrieval-arm (D2): opt-in AND→OR keyword-recall fallback after strict-AND returns zero rows.
+   * hybridSearch opts in via search.keywordOrFallback; precision consumers MUST NOT. `searchTitles` ignores this flag.
    */
   orFallback?: boolean;
+  /** #11266: opt-in identifier probe and slug-handle lookup in searchKeyword; defaults to `orFallback` when unset. */
+  recallProbes?: boolean;
   /** GST-2762: with orFallback, run only the OR retry, on the first page, and tag its rows `keyword_relaxed` and `keyword_fill`; the keyless any-word fill's own call, which already holds the strict rows. */
   orFill?: boolean;
   /** #6495: hybrid's keyword arm opts in to the Postgres keyword timeout negative cache (postgres-engine/keyword-timeout-cache.ts); PGLite ignores it. */
@@ -1388,6 +1438,8 @@ export interface SearchOpts extends PageReadPolicy {
   rankQuery?: string;
   /** #7175: true applies the opt-in keyword phrase factor (`search.keyword_phrase true`); unset or false leaves it off. */
   keywordPhrase?: boolean;
+  /** Opt into the bounded page title-prefix metadata candidate arm on page-grain keyword reads (`match: "keyword"`). */
+  titlePrefix?: boolean;
   /**
    * v0.27.1 / v0.36 (D11): target column for vector search. Two shapes:
    *
@@ -1883,8 +1935,6 @@ export interface OntologyReadOpts extends PageReadScope {
   sourceIds?: string[];
   /** Fact visibility tiers the caller may read; undefined reads every tier. */
   visibility?: Array<'private' | 'world'>;
-  /** Leave out observations whose provenance is a life/diary/ page, before each dimension resolves (remote callers). */
-  excludeDiary?: boolean;
 }
 
 // Raw data
@@ -1912,6 +1962,8 @@ export type AttributedPageVersion = import('./page-state/version-types.ts').Page
 // Stats + Health
 export interface BrainStats {
   page_count: number;
+  /** Live pages in archived sources — outside the readable page_count and every other counter. */
+  archived_page_count: number;
   chunk_count: number;
   embedded_count: number;
   link_count: number;
@@ -2002,6 +2054,8 @@ export interface BrainHealth {
   embed_coverage_score: number;     // 0-35
   link_density_score: number;        // 0-25
   timeline_coverage_score: number;   // 0-15
+  /** Which linkable pages timeline_coverage_score graded; absent on older servers. */
+  timeline_graded_scope?: 'entity_and_event' | 'all_pages';
   no_orphans_score: number;          // 0-15
   no_dead_links_score: number;       // 0-10
   /**
@@ -2111,6 +2165,7 @@ export const DEGRADED_STAGES = [
   'vector_arm_failed',
   'keyword_arm_failed',
   'supersede_check_failed',
+  'supersede_chain_truncated',
   'title_arm_failed',
   'entity_lookup_failed',
   'budget_dropped_all',
@@ -2126,7 +2181,7 @@ export const DEGRADED_STAGES = [
   'keyword_candidates_incomplete',
   'projection_pending', 'projection_by_design',
   'projection_status_unknown',
-  'keyword_count_unavailable', 'saved_facts_withheld', 'fact_observed_date_unavailable', 'contested_unavailable', 'facts_history_unavailable',
+  'keyword_count_unavailable', 'saved_facts_withheld', 'fact_observed_date_unavailable', 'contested_unavailable', 'facts_history_unavailable', 'steps_failed', 'steps_incomplete',
 ] as const;
 export type DegradedStage = (typeof DEGRADED_STAGES)[number];
 
@@ -2138,6 +2193,7 @@ export type DegradedStage = (typeof DEGRADED_STAGES)[number];
  */
 export const DEGRADED_REASONS = [
   'no_provider',
+  'paid_calls_off', 'spend_hook',
   'provider_error',
   'timeout',
   'variant_embed_failed',
@@ -2149,6 +2205,7 @@ export const DEGRADED_REASONS = [
   'malformed_shape',
   'budget', 'rate_limited', 'unreachable', 'auth', // rerank_failed reasons (mirror RerankFailedReason)
   'candidate_budget',
+  'bounds_exceeded',
   'iterative_scan_unavailable',
   'egress_denied', // System One: the Jev reranker skipped a query with a candidate from decide.egress.deny_sources
   'embedding_disabled', // the brain opted out of embedding: the query text was never sent to the provider
@@ -2247,8 +2304,8 @@ export interface HybridSearchMeta {
    * and every reranker fail-open path. Surfaced for `gbrain search --explain`.
    */
   relational_rerank_pin?: import('./search/relational-rerank-pin.ts').RelationalRerankPinDecision;
-  /** Multi-hop planner outcome for a 2-3 relation question (status, anchor, per-hop counts, cap). */
-  relational_plan?: import('./search/relational-recall.ts').RelationalPlanMeta;
+  /** Multi-hop planner outcome for a 2-3 relation question (status, anchor, per-hop counts, cap) and caller-parsed inline query operators (sb2-09 PR 2). */
+  relational_plan?: import('./search/relational-recall.ts').RelationalPlanMeta; operators?: import('./search/query-operators.ts').QueryOperatorsMeta;
   /**
    * Ranker wave (Phase E2, Cat 13) — keyword-arm confidence decision:
    * `margin_ratio` (scale-free `top / (top + second)` over the keyword arm's
@@ -2361,13 +2418,16 @@ export interface HybridSearchMeta {
 export interface EngineConfig {
   database_url?: string;
   database_path?: string;
-  engine?: 'postgres' | 'pglite';
+  engine?: 'postgres' | 'pglite' | 'rust';
   /** #6495 file-plane `search.keyword_statement_timeout_ms`, read by the Postgres engine at connect (postgres-engine/keyword-statement-timeout.ts). */
   keyword_statement_timeout_ms?: number;
   /** PGLite `shared_buffers` for this open (e.g. '32MB'); unset keeps the data directory's setting. */
   pglite_shared_buffers?: string;
+  /** `false`: this PGLite open never resets a damaged write-ahead log or deletes a repair backup (nobody asked for the open); normal replay runs. */
+  pglite_wal_repair?: boolean;
   /** Postgres: connections the module pool may open (a one-shot read: 2); unset keeps GBRAIN_POOL_SIZE or the default. */
   pool_max?: number;
+  /** Set by the mount registry: a mounted brain, so GBRAIN_DIRECT_DATABASE_URL (the host brain's direct route) is never read (#13330). */ mounted?: boolean;
 }
 
 // Errors
@@ -2376,7 +2436,7 @@ export class GBrainError extends Error {
     public problem: string,
     public cause_description: string,
     public fix: string,
-    public docs_url?: string,
+    public docs_url?: string, public reason?: string,
   ) {
     super(`${problem}: ${cause_description}. Fix: ${fix}`);
     this.name = 'GBrainError';

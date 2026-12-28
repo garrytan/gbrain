@@ -311,8 +311,7 @@ For each entity mentioned:
 - If not: create with enrichment.
 
 ### 4c. Commit and verify
-After ALL pages are written, run `gbrain sync` (or commit + push in the
-brain repo). Verify every link resolves.
+After ALL pages are written, commit and push in the brain repo; when autopilot is live, verify via `gbrain get <slug>` or `gbrain sync trigger --source <id>`, otherwise run `gbrain sync --source <id> --no-pull`. Verify every link resolves.
 
 ## Phase 5: SKILL GRAPH AUDIT — DRY + MECE on capabilities
 

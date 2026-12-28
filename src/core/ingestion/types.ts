@@ -58,6 +58,12 @@ export const INGESTION_CONTENT_TYPES = [
   'text/html',
   'application/pdf',
   'application/json',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'text/csv',
+  'text/tab-separated-values',
+  'image/svg+xml',
   'image/*',
   'audio/*',
   'video/*',
@@ -226,6 +232,13 @@ export interface IngestionSourceContext {
    * accepted, dropped (dedup hit), or rate-limited the event.
    */
   emit(event: IngestionEvent): void;
+  /**
+   * Optional ack-aware emit implemented by IngestionDaemon. Resolves once the
+   * event has passed validation/dedup/rate-limit and the durable dispatcher
+   * acknowledged it (accepted: true), or failed (accepted: false). Sources that
+   * archive files after dispatch use this so unacknowledged drops stay in place.
+   */
+  emitWithAck?(event: IngestionEvent): Promise<{ accepted: boolean; reason?: string }>;
   /**
    * Read-only engine handle for sources that need to consult the existing
    * brain (e.g. a future dedup-aware source that checks for an existing

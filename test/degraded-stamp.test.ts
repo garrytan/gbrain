@@ -79,6 +79,9 @@ describe('every degradation class stamps with a stable code', () => {
     expect(reasons('search', [], retrieval([{ stage: 'projection_pending' }], { coverage: { pending_projection: 4, could_affect: { pending_projection: 0 } } }))).toBeNull();
     expect(reasons('search', [], retrieval([{ stage: 'projection_pending' }], { coverage: { pending_projection: 4, could_affect: { pending_projection: 2 } } }))).toEqual(['projection_pending']);
     expect(reasons('search', [], retrieval([{ stage: 'projection_pending' }]))).toEqual(['projection_pending']);
+    expect(reasons('search', [], retrieval([{ stage: 'projection_pending' }], { coverage: { pending_projection: 1000, capped: true, could_affect: { pending_projection: 0 } } }))).toEqual(['projection_pending']);
+    expect(reasons('search', [], retrieval([{ stage: 'projection_pending' }], { coverage: { pending_projection: 1000, capped: true, top_hit_exact: true, could_affect: { pending_projection: 0 } } }))).toBeNull();
+    expect(reasons('search', [], retrieval([{ stage: 'projection_pending' }], { coverage: { pending_projection: 2, embedding_held: 1000, capped: true, could_affect: { pending_projection: 0, embedding_held: 10 } } }))).toBeNull();
   });
 
   test('recall keyword-only markers and question ranking name the same condition as search', () => {

@@ -15,7 +15,9 @@ import type { CompanyBrainPlan, InspectionEntry } from './types.ts';
 import type { SourceIngestionCheckpoint } from './receipts.ts';
 import { companyBrainProfile, companyBrainPolicyFingerprint, type CompanyBrainProfile } from './policy.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { recordKeptDeletions } from '../persistence/sync-delete-tombstones.ts';
 import { syncDispatchRow } from '../sync-dispatch-read.ts';
+import { markMovedOn } from '../persistence/moved-on.ts';
 export { companyBrainProfile, type CompanyBrainProfile } from './policy.ts';
 
 function statusFix(sourceId: string): Action {
@@ -30,9 +32,8 @@ export async function getCompanyBrainProfile(engine: BrainEngine, sourceId: stri
   // The receipt a source without a policy is checked for (of the source's current incarnation) is read beside it.
   // GBRA-133: inside a CLI sync's routing scope the source's routing row answers both (sync-dispatch-read.ts).
   const routing = await syncDispatchRow(engine, sourceId);
-  const [[source], [receipt]] = routing ? [routing.id === null ? [] : [routing], routing.company_receipt ? [true] : []] : await Promise.all([engine.executeRaw<{ config: unknown; incarnation: string }>('SELECT config,incarnation FROM sources WHERE id=$1', [sourceId]),
-    engine.executeRaw(`SELECT r.id FROM source_ingestion_receipts r JOIN sources s ON s.id=r.source_id AND s.incarnation=r.source_incarnation
-      WHERE r.source_id=$1 AND r.profile='company-brain' LIMIT 1`, [sourceId])]);
+  const [[source], [receipt]] = routing ? [routing.id === null ? [] : [routing], routing.company_receipt ? [true] : []] : await Promise.all([engine.readSourceIncarnation(sourceId).then(row => row ? [row] : []),
+    engine.hasCompanyBrainReceipt(sourceId).then(found => found ? [true] : [])]);
   if (!source) return null;
   const profile = companyBrainProfile(source.config);
   if (!profile) {
@@ -79,8 +80,14 @@ export async function withCompanyBrainSource<T>(engine: BrainEngine, sourceId: s
   });
 }
 
-export function softDeleteSyncPages(engine: BrainEngine, slugs: string[], opts: { sourceId: string }): Promise<string[]> {
-  return withCompanyBrainSource(engine, opts.sourceId, tx => maintenanceTransaction(tx, inner => inner.softDeletePages(slugs, opts)));
+/** `movedOn`: one of these pages, whose records a rename has just moved to the page at the new name. */
+export function softDeleteSyncPages(engine: BrainEngine, slugs: string[], opts: { sourceId: string; movedOn?: { from: number; to: number } }): Promise<string[]> {
+  return withCompanyBrainSource(engine, opts.sourceId, tx => maintenanceTransaction(tx, async inner => {
+    const deleted = await inner.softDeletePages(slugs, { sourceId: opts.sourceId });
+    if (opts.movedOn) await markMovedOn(inner, opts.movedOn.from, opts.movedOn.to);
+    await recordKeptDeletions(inner, opts.sourceId, deleted);
+    return deleted;
+  }));
 }
 
 export async function readCompanyBrainPlan(engine: BrainEngine, receiptId: string): Promise<CompanyBrainPlan> {

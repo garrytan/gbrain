@@ -175,8 +175,10 @@ export async function settleEffects(engine: BrainEngine, input: SettleEffectsInp
   const mode = unsettle ? 'unsettle' : retire ? 'retire' : 'settle';
   const modeFlags = unsettle ? ['--unsettle'] : retire ? ['--retire'] : [];
   return engine.transaction(async tx => {
-    await declarePersistenceProtocol(tx);
-    await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','2s',true),set_config('statement_timeout','10s',true)");
+    if (apply) await declarePersistenceProtocol(tx);
+    await tx.executeRaw(apply
+      ? "SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','2s',true),set_config('statement_timeout','10s',true)"
+      : "SELECT set_config('statement_timeout','10s',true)");
     const binding = await getWorktreeBinding(tx, sourceId, hostId);
     const rows = await tx.executeRaw<Row>(`SELECT e.*,r.request_id::text AS public_request_id,to_jsonb(r) AS request FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id
       WHERE e.source_id=$1 AND ($2::uuid IS NULL OR r.request_id=$2::uuid)

@@ -9,6 +9,8 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { SqlEngine } from './model.ts';
 import { MANAGED_MODE_SQL, MANAGED_MODE_ROWS_JSON_SQL } from '../engine-sql/persistence-state.ts';
+import type { RawSqlEngine } from './model.ts';
+import type { BrainEngine } from '../engine.ts';
 
 // The statements live with the engine's typed persistence-state reads (`engine-sql/persistence-state.ts`); every plain reader sends them unchanged.
 export { MANAGED_MODE_SQL, MANAGED_MODE_ROWS_JSON_SQL };
@@ -48,10 +50,14 @@ export function managedModeFromRows<T extends { enabled: unknown }>(rows: Readon
   return row as T & { enabled: boolean };
 }
 /** Whether the brain is managed: `true` or `false` from a well-formed singleton, `storage_error` otherwise; a query error propagates. */
-export async function readManagedMode(engine: SqlEngine, opts: ManagedModeReadOptions = {}): Promise<boolean> {
+export async function readManagedMode(engine: RawSqlEngine, opts: ManagedModeReadOptions = {}): Promise<boolean> {
   const sql = opts.lock ? `${MANAGED_MODE_SQL} FOR ${opts.lock.toUpperCase()}` : MANAGED_MODE_SQL;
   const rows = await engine.executeRaw<{ enabled: unknown }>(sql, undefined, opts.signal ? { signal: opts.signal } : undefined);
   return managedModeFromRows(rows, opts.refusal).enabled;
+}
+/** `readManagedMode` with no lock and no signal, through the typed `readManagedModeRows` member (every engine serves it). */
+export async function readManagedModeTyped(engine: Pick<BrainEngine, 'readManagedModeRows'>, refusal?: ManagedModeRefusalContext): Promise<boolean> {
+  return managedModeFromRows(await engine.readManagedModeRows(), refusal).enabled;
 }
 /**
  * Read-only inspection for the diagnostics that *report* the persistence state (`writer status`, the fix the refusal
@@ -63,7 +69,7 @@ export async function inspectPersistenceBrain(engine: SqlEngine): Promise<{ row:
   catch (error) { return { row: null, problem: (error as { why?: string }).why ?? String(error) }; }
 }
 /** The singleton with its identity and epoch, under the same contract as `readManagedMode`. */
-export async function readPersistenceBrain(engine: SqlEngine, opts: ManagedModeReadOptions = {}): Promise<PersistenceBrainRow> {
+export async function readPersistenceBrain(engine: RawSqlEngine, opts: ManagedModeReadOptions = {}): Promise<PersistenceBrainRow> {
   const sql = opts.lock ? `${PERSISTENCE_BRAIN_SQL} FOR ${opts.lock.toUpperCase()}` : PERSISTENCE_BRAIN_SQL;
   const rows = await engine.executeRaw<Omit<PersistenceBrainRow, 'enabled'> & { enabled: unknown }>(sql, undefined, opts.signal ? { signal: opts.signal } : undefined);
   return managedModeFromRows(rows, opts.refusal);

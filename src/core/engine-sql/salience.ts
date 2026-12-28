@@ -5,6 +5,7 @@
  * PGLite runs the same statements. Every read was unscoped on master
  * (EO4 inventory), so reads take `LegacyUnscopedRead`.
  */
+import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { clampSearchLimit } from '../engine.ts';
 import type {
@@ -21,7 +22,7 @@ import { buildRecencyComponentSql } from '../search/sql-ranking.ts';
 import { computeAnomaliesFromBuckets } from '../cycle/anomaly.ts';
 import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
-import { sqlFragment, trustedSql } from './fragment.ts';
+import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 
 export async function batchLoadEmotionalInputs(exec: LegacyUnscopedRead, slugs?: string[]): Promise<EmotionalWeightInputRow[]> {
@@ -35,10 +36,10 @@ export async function batchLoadEmotionalInputs(exec: LegacyUnscopedRead, slugs?:
               FROM tags GROUP BY page_id
           ),
           page_takes AS (
-            SELECT page_id, json_agg(json_build_object(
-                     'holder', holder, 'weight', weight, 'kind', kind, 'active', active
+            SELECT t.page_id, json_agg(json_build_object(
+                     'holder', t.holder, 'weight', t.weight, 'kind', t.kind, 'active', t.active
                    )) AS takes
-              FROM takes WHERE active = TRUE GROUP BY page_id
+              FROM takes t WHERE t.active = TRUE AND ${trustedSql(rederiveHiddenSql('takes', 't'))} GROUP BY t.page_id
           )
           SELECT p.slug, p.source_id,
                  COALESCE(pt.tags, ARRAY[]::text[]) AS tags,
@@ -54,10 +55,10 @@ export async function batchLoadEmotionalInputs(exec: LegacyUnscopedRead, slugs?:
               FROM tags GROUP BY page_id
           ),
           page_takes AS (
-            SELECT page_id, json_agg(json_build_object(
-                     'holder', holder, 'weight', weight, 'kind', kind, 'active', active
+            SELECT t.page_id, json_agg(json_build_object(
+                     'holder', t.holder, 'weight', t.weight, 'kind', t.kind, 'active', t.active
                    )) AS takes
-              FROM takes WHERE active = TRUE GROUP BY page_id
+              FROM takes t WHERE t.active = TRUE AND ${trustedSql(rederiveHiddenSql('takes', 't'))} GROUP BY t.page_id
           )
           SELECT p.slug, p.source_id,
                  COALESCE(pt.tags, ARRAY[]::text[]) AS tags,
@@ -146,8 +147,11 @@ export async function getRecentSalience(exec: LegacyUnscopedRead, opts: Salience
         fallback: { halflifeDays: 1, coefficient: 1.0 },
       });
     const restricted = opts.takesHoldersAllowList !== undefined;
-    const emotionalSql = restricted ? '0' : 'p.emotional_weight';
-    const touchedSql = restricted ? 'p.updated_at' : 'GREATEST(p.updated_at, COALESCE(p.salience_touched_at, p.updated_at))';
+    const hasMarkedTake = pageHasMarkedTakeSql('p');
+    const emotionalSql = restricted ? '0' : `CASE WHEN ${hasMarkedTake} THEN 0 ELSE p.emotional_weight END`;
+    const touchedSql = restricted
+      ? 'p.updated_at'
+      : `CASE WHEN ${hasMarkedTake} THEN p.updated_at ELSE GREATEST(p.updated_at, COALESCE(p.salience_touched_at, p.updated_at)) END`;
     const holderCondition = restricted ? sqlFragment`AND t.holder = ANY(${opts.takesHoldersAllowList!}::text[])` : sqlFragment``;
     // Scope is already bound above; use the shared live/privacy predicate
     // before ranking and LIMIT, including for holder-unrestricted callers.
@@ -162,7 +166,7 @@ export async function getRecentSalience(exec: LegacyUnscopedRead, opts: Salience
                + ${trustedSql(recencySql)}
                AS score
         FROM pages p
-        LEFT JOIN takes t ON t.page_id = p.id AND t.active = TRUE ${holderCondition}
+        LEFT JOIN takes t ON t.page_id = p.id AND t.active = TRUE AND ${trustedSql(rederiveHiddenSql('takes', 't'))} ${holderCondition}
        WHERE ${trustedSql(touchedSql)} >= ${boundaryIso}::timestamptz
          ${prefixCondition}
          ${excludeBriefings}
@@ -217,6 +221,11 @@ export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: Enric
     // Whitelisted ORDER BY (no injection — enum maps to a literal fragment).
     const orderKey = ENRICH_ORDER_SQL[opts.order] ? opts.order : 'inbound-links';
     const orderBy = trustedSql(ENRICH_ORDER_SQL[orderKey]);
+    // #9895: a stub is thin by its developed body; a growing attribution timeline must not make it ineligible.
+    const bodyLen = trustedSql('char_length(p.compiled_truth)');
+    if (orderKey === 'owner-contact') {
+      return listOwnerContactCandidates(exec, { limit, threshold, bodyLen, sourceCondition, recencyCondition, dreamCondition, orderBy, types: opts.types, ownerSlug: opts.ownerSlug, ownerSourceId: opts.ownerSourceId });
+    }
 
     const rows = (await exec.run(sqlFragment`
       SELECT
@@ -224,7 +233,7 @@ export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: Enric
         p.source_id,
         p.title,
         p.type,
-        (char_length(p.compiled_truth) + char_length(COALESCE(p.timeline, ''))) AS body_len,
+        ${bodyLen} AS body_len,
         COALESCE((
           SELECT COUNT(*)
             FROM links l
@@ -233,9 +242,9 @@ export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: Enric
              AND ${trustedSql(rankingLinkSql('l'))}
         ), 0)::int AS inbound_count
       FROM pages p
-      WHERE p.deleted_at IS NULL
+      WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
         AND p.type = ANY(${opts.types}::text[])
-        AND (char_length(p.compiled_truth) + char_length(COALESCE(p.timeline, ''))) < ${threshold}
+        AND ${bodyLen} < ${threshold}
         ${sourceCondition}
         ${recencyCondition}
         ${dreamCondition}
@@ -252,14 +261,118 @@ export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: Enric
     }));
   }
 
+/** Page types that record the owner talking to someone: meetings, chats, email threads and chronicle events. */
+export const OWNER_CONTACT_EVIDENCE_TYPES = ['meeting', 'conversation', 'email', 'event'] as const;
+/** Evidence older than this many days counts for nothing; newer evidence counts linearly more, up to 1 for today. */
+export const OWNER_CONTACT_WINDOW_DAYS = 90;
+
+/**
+ * The `owner-contact` order, in one statement of aggregated CTEs (no subquery
+ * per candidate). contact_score = sum of recency weights of evidence pages
+ * (OWNER_CONTACT_EVIDENCE_TYPES dated in the window, by
+ * COALESCE(effective_date, updated_at) so pages_coalesce_date_idx serves the
+ * filter) that link to or mention the candidate, plus its open loops, plus 1
+ * when it is linked to or from the owner's page, divided by
+ * 1 + body_len / thin threshold, so a fuller page ranks lower. Ties fall back
+ * to the inbound-link count.
+ */
+async function listOwnerContactCandidates(exec: LegacyUnscopedRead, o: {
+  limit: number; threshold: number; bodyLen: ReturnType<typeof trustedSql>; types: string[]; ownerSlug?: string; ownerSourceId?: string;
+  sourceCondition: SqlFragment; recencyCondition: SqlFragment; dreamCondition: SqlFragment; orderBy: ReturnType<typeof trustedSql>;
+}): Promise<EnrichCandidate[]> {
+    const now = Date.now();
+    const windowSeconds = OWNER_CONTACT_WINDOW_DAYS * 86_400;
+    const nowIso = new Date(now).toISOString();
+    const cutoffIso = new Date(now - windowSeconds * 1000).toISOString();
+    const ownerPage = o.ownerSlug && o.ownerSourceId
+      ? sqlFragment`SELECT op.id FROM pages op WHERE op.slug = ${o.ownerSlug} AND op.source_id = ${o.ownerSourceId} AND op.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'op'))}`
+      : sqlFragment`SELECT NULL::int AS id WHERE FALSE`;
+    const ranking = trustedSql(rankingLinkSql('l'));
+    const rows = (await exec.run(sqlFragment`
+      WITH cand AS (
+        SELECT p.id, p.slug, p.source_id, p.title, p.type,
+               ${o.bodyLen} AS body_len
+          FROM pages p
+         WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
+           AND p.type = ANY(${o.types}::text[])
+           AND ${o.bodyLen} < ${o.threshold}
+           ${o.sourceCondition}
+           ${o.recencyCondition}
+           ${o.dreamCondition}
+      ),
+      inbound AS (
+        SELECT l.to_page_id AS page_id, COUNT(*) AS n
+          FROM links l JOIN cand c ON c.id = l.to_page_id
+         WHERE l.link_source IS DISTINCT FROM 'mentions' AND ${ranking}
+         GROUP BY l.to_page_id
+      ),
+      recent AS (
+        SELECT r.id,
+               LEAST(1, GREATEST(0, 1 - EXTRACT(EPOCH FROM (${nowIso}::timestamptz - COALESCE(r.effective_date, r.updated_at)))::float8 / ${windowSeconds}::float8)) AS w
+          FROM pages r
+         WHERE r.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'r'))}
+           AND r.type = ANY(${[...OWNER_CONTACT_EVIDENCE_TYPES]}::text[])
+           AND COALESCE(r.effective_date, r.updated_at) >= ${cutoffIso}::timestamptz
+      ),
+      touches AS (
+        SELECT DISTINCT l.from_page_id, l.to_page_id
+          FROM links l JOIN recent r ON r.id = l.from_page_id JOIN cand c ON c.id = l.to_page_id
+         WHERE ${ranking}
+      ),
+      evidence AS (
+        SELECT t.to_page_id AS page_id, SUM(r.w) AS w
+          FROM touches t JOIN recent r ON r.id = t.from_page_id
+         GROUP BY t.to_page_id
+      ),
+      loops AS (
+        SELECT c.id AS page_id, COUNT(*) AS n
+          FROM open_loops ol JOIN cand c ON c.source_id = ol.source_id AND c.slug = ol.counterparty_slug
+         WHERE ol.status = 'open'
+         GROUP BY c.id
+      ),
+      owner_page AS (${ownerPage}),
+      hop AS (
+        SELECT l.to_page_id AS page_id FROM links l JOIN owner_page op ON op.id = l.from_page_id
+        UNION
+        SELECT l.from_page_id AS page_id FROM links l JOIN owner_page op ON op.id = l.to_page_id
+      )
+      SELECT p.slug, p.source_id, p.title, p.type, p.body_len,
+             COALESCE(i.n, 0)::int AS inbound_count,
+             ((COALESCE(e.w, 0) + COALESCE(lp.n, 0) + CASE WHEN h.page_id IS NULL THEN 0 ELSE 1 END)
+               / (1 + p.body_len::float8 / ${Math.max(1, o.threshold)}::float8))::float8 AS contact_score
+        FROM cand p
+        LEFT JOIN inbound i ON i.page_id = p.id
+        LEFT JOIN evidence e ON e.page_id = p.id
+        LEFT JOIN loops lp ON lp.page_id = p.id
+        LEFT JOIN hop h ON h.page_id = p.id
+       ORDER BY ${o.orderBy}
+       LIMIT ${o.limit}
+    `)).rows;
+    return rows.map((r: Record<string, unknown>) => ({
+      slug: String(r.slug),
+      source_id: String(r.source_id),
+      title: String(r.title ?? ''),
+      type: r.type as EnrichCandidate['type'],
+      body_len: Number(r.body_len ?? 0),
+      inbound_count: Number(r.inbound_count ?? 0),
+      contact_score: Number(r.contact_score ?? 0),
+    }));
+  }
+
 export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpts): Promise<AnomalyResult[]> {
     const sigma = opts.sigma ?? 3.0;
     const lookbackDays = Math.max(1, opts.lookback_days ?? 30);
     // Boundaries: today's window is [since, since+1day); baseline is [since-lookback, since).
     const sinceIso = (opts.since ?? new Date().toISOString().slice(0, 10)); // YYYY-MM-DD
     const sinceDate = new Date(sinceIso + 'T00:00:00Z');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(sinceIso) || Number.isNaN(sinceDate.getTime()) || sinceDate.toISOString().slice(0, 10) !== sinceIso) {
+      throw new RangeError('Invalid Date');
+    }
     const sinceEnd = new Date(sinceDate.getTime() + 86400000);
     const baselineStart = new Date(sinceDate.getTime() - lookbackDays * 86400000);
+    const sinceStartIso = sinceDate.toISOString();
+    const sinceEndIso = sinceEnd.toISOString();
+    const baselineStartIso = baselineStart.toISOString();
 
     // Source scope (array wins over scalar). Applied to the baseline AND today
     // windows so the anomaly math stays self-consistent. Parity with
@@ -277,24 +390,24 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
     const tagBaseline = (await exec.run(sqlFragment`
       WITH days AS (
         SELECT day::date FROM generate_series(
-          ${baselineStart.toISOString()}::date,
-          ${sinceDate.toISOString()}::date - 1,
+          ${baselineStartIso}::date::timestamp,
+          (${sinceStartIso}::date - 1)::timestamp,
           '1 day'::interval
         ) AS day
       ),
       cohort_keys AS (
         SELECT DISTINCT t.tag FROM tags t JOIN pages p ON p.id = t.page_id
-         WHERE p.updated_at >= ${baselineStart.toISOString()}::timestamptz
-           AND p.updated_at <  ${sinceDate.toISOString()}::timestamptz
+         WHERE p.updated_at >= ${baselineStartIso}::timestamptz
+           AND p.updated_at <  ${sinceStartIso}::timestamptz
            ${sourceCondition} ${readCondition}
       ),
       touched AS (
         SELECT t.tag,
-               date_trunc('day', p.updated_at)::date AS day,
+               (p.updated_at AT TIME ZONE 'UTC')::date AS day,
                COUNT(DISTINCT p.id) AS cnt
           FROM tags t JOIN pages p ON p.id = t.page_id
-         WHERE p.updated_at >= ${baselineStart.toISOString()}::timestamptz
-           AND p.updated_at <  ${sinceDate.toISOString()}::timestamptz
+         WHERE p.updated_at >= ${baselineStartIso}::timestamptz
+           AND p.updated_at <  ${sinceStartIso}::timestamptz
            ${sourceCondition} ${readCondition}
          GROUP BY 1, 2
       )
@@ -306,24 +419,24 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
     const typeBaseline = (await exec.run(sqlFragment`
       WITH days AS (
         SELECT day::date FROM generate_series(
-          ${baselineStart.toISOString()}::date,
-          ${sinceDate.toISOString()}::date - 1,
+          ${baselineStartIso}::date::timestamp,
+          (${sinceStartIso}::date - 1)::timestamp,
           '1 day'::interval
         ) AS day
       ),
       cohort_keys AS (
         SELECT DISTINCT p.type FROM pages p
-         WHERE p.updated_at >= ${baselineStart.toISOString()}::timestamptz
-           AND p.updated_at <  ${sinceDate.toISOString()}::timestamptz
+         WHERE p.updated_at >= ${baselineStartIso}::timestamptz
+           AND p.updated_at <  ${sinceStartIso}::timestamptz
            ${sourceCondition} ${readCondition}
       ),
       touched AS (
         SELECT p.type,
-               date_trunc('day', p.updated_at)::date AS day,
+               (p.updated_at AT TIME ZONE 'UTC')::date AS day,
                COUNT(DISTINCT p.id) AS cnt
           FROM pages p
-         WHERE p.updated_at >= ${baselineStart.toISOString()}::timestamptz
-           AND p.updated_at <  ${sinceDate.toISOString()}::timestamptz
+         WHERE p.updated_at >= ${baselineStartIso}::timestamptz
+           AND p.updated_at <  ${sinceStartIso}::timestamptz
            ${sourceCondition} ${readCondition}
          GROUP BY 1, 2
       )
@@ -338,8 +451,8 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
              COUNT(DISTINCT p.id)::int AS count,
              array_agg(DISTINCT p.slug) AS slugs
         FROM tags t JOIN pages p ON p.id = t.page_id
-       WHERE p.updated_at >= ${sinceIso}::timestamptz
-         AND p.updated_at <  ${sinceEnd.toISOString()}::timestamptz
+       WHERE p.updated_at >= ${sinceStartIso}::timestamptz
+         AND p.updated_at <  ${sinceEndIso}::timestamptz
          ${sourceCondition} ${readCondition}
        GROUP BY 1
     `)).rows;
@@ -348,8 +461,8 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
              COUNT(DISTINCT p.id)::int AS count,
              array_agg(DISTINCT p.slug) AS slugs
         FROM pages p
-       WHERE p.updated_at >= ${sinceIso}::timestamptz
-         AND p.updated_at <  ${sinceEnd.toISOString()}::timestamptz
+       WHERE p.updated_at >= ${sinceStartIso}::timestamptz
+         AND p.updated_at <  ${sinceEndIso}::timestamptz
          ${sourceCondition} ${readCondition}
        GROUP BY 1
     `)).rows;

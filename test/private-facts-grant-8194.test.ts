@@ -48,6 +48,7 @@ import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
+import { readingEveryName, untimed } from './helpers/card-every-name.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
@@ -83,10 +84,10 @@ const WARNING = 'This key will read every private fact in the sources its grant 
 
 const worldPage = (title: string) => '---\ntype: company\ntitle: ' + title + '\n---\n\n# ' + title + '\n\nOrchardline company page.\n';
 
-async function dbFact(engine: BrainEngine, sourceId: string, fact: string, visibility: 'private' | 'world', holder: string | null, opts: { source?: string; session?: string } = {}): Promise<void> {
+async function dbFact(engine: BrainEngine, sourceId: string, fact: string, visibility: 'private' | 'world', holder: string | null, opts: { source?: string; session?: string; entity?: string } = {}): Promise<void> {
   await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.executeRaw(
     'INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_session, source_markdown_slug) VALUES ($1, $2, $3, \'fact\', $4, $5, $6, $7)', // gbrain-allow-direct-insert: legacy database-only fact fixture
-    [sourceId, ENTITY, fact, visibility, opts.source ?? 'mcp:extract_facts', opts.session ?? null, holder]), TEST_WRITE_ATTRIBUTION));
+    [sourceId, opts.entity ?? ENTITY, fact, visibility, opts.source ?? 'mcp:extract_facts', opts.session ?? null, holder]), TEST_WRITE_ATTRIBUTION));
 }
 
 for (const kind of testBackends()) {
@@ -104,7 +105,7 @@ for (const kind of testBackends()) {
       rescopeClientGrant(engine, clientId, parseClientRescopeArgs(clientId, args).patch, { actor: 'test', expectedRevision: (await readClientGrant(engine, clientId)).revision });
 
     /** One MCP call as serve --http makes it: the verifier's AuthInfo, read live, and the transport's dispatch options. */
-    async function call(token: string, op: string, params: Record<string, unknown>, extra: { metaHook?: typeof getBrainHotMemoryMeta; sessionId?: string } = {}): Promise<{ isError: boolean; text: string; meta?: Record<string, unknown> }> {
+    async function call(token: string, op: string, params: Record<string, unknown>, extra: { metaHook?: typeof getBrainHotMemoryMeta; sessionId?: string; includeMeta?: boolean } = {}): Promise<{ isError: boolean; text: string; meta?: Record<string, unknown> }> {
       __resetPrivateVisibilityCacheForTests();
       const auth = await verify(token);
       const sourceId = auth.sourceId ?? 'default';
@@ -220,6 +221,32 @@ for (const kind of testBackends()) {
       }
     }, 120_000);
 
+    test('an entity with no world fact: its card lists the private fact the switch opens, and no other, as reading every name does', async () => {
+      const cases: Array<[name: string, holder: string | null, opts: { source?: string; session?: string }, opens: boolean]> = [
+        ['open', 'companies/lone-open', {}, true],
+        ['private-page', 'notes/private-src', {}, false],
+        ['readers-page', 'notes/readers-only', {}, false],
+        ['member-page', 'memory/members/alice-example', {}, false],
+        ['quarantined-page', 'notes/held-back', {}, false],
+        ['derived', 'companies/lone-derived', { source: 'mcp:put_page', session: 'put_page:notes/private-src' }, false],
+        ['unpaged', null, {}, false],
+        ['transcript', 'companies/lone-transcript', { source: 'cli:extract-conversation-facts' }, false],
+      ];
+      for (const [name, holder, opts, opens] of cases) {
+        const entity = `companies/lone-${name}`, fact = `lone canary ${name}`;
+        await importFromContent(engine, entity, worldPage(`Lone ${name}`), { sourceId: GRANTED });
+        await dbFact(engine, GRANTED, fact, 'private', holder, { ...opts, entity });
+        for (const who of ['facts-bot', 'client-facts', 'facts-plain', 'client-plain']) {
+          for (const [op, params] of [['entity', { name: entity }], ['context_pack', { entities: [entity] }]] as const) {
+            const read = () => call(tokens[who], op, params);
+            const out = await read();
+            if (op === 'entity' || !opens) expect({ who, op, name, isError: out.isError, shown: out.text.includes(fact) }).toEqual({ who, op, name, isError: false, shown: opens && !who.endsWith('plain') });
+            expect(untimed(out.text)).toBe(untimed((await readingEveryName(engine, read)).text));
+          }
+        }
+      }
+    }, 240_000);
+
     test('facts with no page to check stay hidden with the switch on: an unpaged fact and a transcript-lane fact with a holding page', async () => {
       for (const who of ['facts-bot', 'client-facts']) {
         for (const [label, op, params] of reads()) {
@@ -240,7 +267,7 @@ for (const kind of testBackends()) {
     }, 120_000);
 
     test('the hot-memory cache never serves a payload read under the grant to a credential without it', async () => {
-      const hot = async (who: string) => JSON.stringify((await call(tokens[who], 'search', { query: 'orchardline canary', fields: 'full' }, { metaHook: getBrainHotMemoryMeta, sessionId: 'pf-hot-session' })).meta?.brain_hot_memory ?? null);
+      const hot = async (who: string) => JSON.stringify((await call(tokens[who], 'search', { query: 'orchardline canary', fields: 'full' }, { metaHook: getBrainHotMemoryMeta, sessionId: 'pf-hot-session', includeMeta: true })).meta?.brain_hot_memory ?? null);
       __resetHotMemoryCacheForTests();
       const cold = await hot('facts-plain');
       __resetHotMemoryCacheForTests();

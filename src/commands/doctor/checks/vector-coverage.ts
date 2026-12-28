@@ -8,9 +8,10 @@
  * Keyless brains (embedding_disabled) report "not applicable": nothing can
  * embed there, and keyword search keeps working.
  */
-import { loadConfig } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { AUDIT_ROW_SOURCES } from '../../../core/facts/audit-sources.ts';
-import { eligibleFactEmbedding, partiallyEmbeddedFact, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX } from '../../../core/facts/embedding-identity.ts';
+import { eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, partiallyEmbeddedFact, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX } from '../../../core/facts/embedding-identity.ts';
+import { factFingerprintsLateralSql } from '../../../core/facts/withdrawal-join-sql.ts';
 import { resolveMaxChunkTokens } from '../../../core/embedding-input-limit.ts';
 import { EMBED_MAX_CHARS } from '../../../core/ai/embed-batch-plan.ts';
 import { takesAutoEmbedEnabled } from '../../../core/embed-takes.ts';
@@ -26,7 +27,7 @@ async function runFactTakeVectors(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
   const checks: Check[] = [];
   ctx.progress.heartbeat('fact_take_vectors');
-  if (loadConfig()?.embedding_disabled === true || await engine.getConfig('embedding_disabled') === 'true') {
+  if (tryLoadConfig()?.embedding_disabled === true || await engine.getConfig('embedding_disabled') === 'true') {
     checks.push({ name: 'fact_take_vectors', status: 'ok', message: 'Not applicable: embeddings are disabled on this brain (keyword search keeps working).',
       details: { applicable: false }, severity: 'info', readiness_state: 'disabled_by_choice' });
     return checks;
@@ -46,7 +47,8 @@ async function runFactTakeVectors(ctx: DoctorContext): Promise<Check[]> {
       `SELECT f.source_id, count(*) FILTER (WHERE f.embedding IS NULL)::int AS missing,
               count(*) FILTER (WHERE ${staleFactEmbedding})::int AS stale,
               count(*) FILTER (WHERE NOT ${staleFactEmbedding} AND ${partiallyEmbeddedFact})::int AS partial
-         FROM facts f WHERE ($1::text IS NULL OR f.source_id = $1) AND ${eligibleFactEmbedding}
+         FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
+        WHERE ($1::text IS NULL OR f.source_id = $1) AND ${eligibleFactEmbeddingBase} AND ${notWithdrawnEmbeddingFactSql('fp', { sourceParam: '$1' })}
         GROUP BY f.source_id`,
       [ctx.orphanRatioSourceId ?? null, [...AUDIT_ROW_SOURCES], model, dims]);
     const bySource: SourceVectors[] = [];

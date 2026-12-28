@@ -9,7 +9,7 @@ import { ignoredPrivacyLabels, ignoredPrivacyLabelSql, privacyLabelKeySql } from
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
-const MATRIX: Array<{ type: string; frontmatter: Record<string, unknown> }> = [
+const MATRIX: Array<{ type: string; frontmatter: Record<string, unknown>; folder_restricted?: boolean }> = [
   { type: 'note', frontmatter: { access: 'personal' } },
   { type: 'note', frontmatter: { access: '  PERSONAL  ' } },
   { type: 'note', frontmatter: { access: 'Private' } },
@@ -27,6 +27,8 @@ const MATRIX: Array<{ type: string; frontmatter: Record<string, unknown> }> = [
   { type: 'note', frontmatter: { access: 'personal', visibility: 'world' } },
   { type: 'note', frontmatter: { access: 'personal', visibility: 'private' } },
   { type: 'note', frontmatter: { access: 'personal', visibility: null } },
+  { type: 'note', frontmatter: { access: 'personal', readable_by: ['member:alice-example'] } },
+  { type: 'note', frontmatter: { access: 'personal' }, folder_restricted: true },
   { type: 'note', frontmatter: { access: 'personal', pinned_question: true } },
   { type: 'note', frontmatter: { access: 'personal', derived_from: 'notes/origin-example' } },
   { type: 'note', frontmatter: { access: 'personal', source_slug: 'notes/origin-example' } },
@@ -49,14 +51,22 @@ for (const kind of testBackends()) {
     }, 180_000);
     afterAll(async () => { await close?.(); });
 
-    test('every page of the matrix', async () => {
-      const rows = await engine.executeRaw<{ i: number; hit: boolean }>(
-        `SELECT (m.ordinality - 1)::int AS i, (${privacyLabelKeySql('p')} AND ${ignoredPrivacyLabelSql('p')}) AS hit
-          FROM jsonb_array_elements($1::text::jsonb) WITH ORDINALITY AS m(v, ordinality)
-          CROSS JOIN LATERAL (SELECT m.v->>'type' AS type, m.v->'frontmatter' AS frontmatter) p ORDER BY 1`, [JSON.stringify(MATRIX)]);
-      const ts = MATRIX.map(page => ignoredPrivacyLabels(page).length > 0);
-      expect(rows.map(r => r.hit === true)).toEqual(ts);
-      expect(ts.filter(Boolean).length).toBe(10);
+    test('every page of the matrix (honorAliases on and off)', async () => {
+      for (const [honorAliases, expectedHits] of [[true, 10], [false, 14]] as const) {
+        const rows = await engine.executeRaw<{ i: number; hit: boolean }>(
+          `SELECT (m.ordinality - 1)::int AS i, (${privacyLabelKeySql('p')} AND ${ignoredPrivacyLabelSql('p', { honorAliases })}) AS hit
+            FROM jsonb_array_elements($1::text::jsonb) WITH ORDINALITY AS m(v, ordinality)
+            CROSS JOIN LATERAL (
+              SELECT 'default'::text AS source_id,
+                     ('notes/m-' || m.ordinality)::text AS slug,
+                     m.v->>'type' AS type,
+                     m.v->'frontmatter' AS frontmatter,
+                     CASE WHEN (m.v->>'folder_restricted')::boolean IS TRUE THEN ARRAY['default:rule-a']::text[] ELSE NULL::text[] END AS folder_rule_ids
+            ) p ORDER BY 1`, [JSON.stringify(MATRIX)]);
+        const ts = MATRIX.map(page => ignoredPrivacyLabels(page, { honorAliases }).length > 0);
+        expect(rows.map(r => r.hit === true)).toEqual(ts);
+        expect(ts.filter(Boolean).length).toBe(expectedHits);
+      }
     });
 
     test('values are named as written, trimmed; non-string values by their JSON text', () => {

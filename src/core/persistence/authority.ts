@@ -9,12 +9,16 @@ import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow, tokenGrantRowSelect, type TokenGrantRow } from '../grants/model.ts';
 import { readLocalWriter, currentVerifiedLocalWriter, takeRegisteredWriterRow, verifyLocalWriter, type LocalGrant } from './identity.ts';
 import { authorizedSlug, type Principal, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
+import { canonicalSkillOperation } from './protocol.ts';
 import { authorizePageVisibility, excludesPrivateWritesAtAdmission } from './page-visibility.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { currentCallerAccess, ownerWidened } from '../search/private-visibility.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
+import { requireStdioMember, STDIO_MEMBER_KEY } from '../access/caller.ts';
 import { ownerSpeaksForItself, sameAttestedActor } from '../access/member-facts.ts';
 import { perCallWriteSource, storedPerCallWriteSource } from '../access/attest-sources.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
+import { requireOauthClientColumns } from '../engine-sql/oauth-clients.ts';
+import { paidCallsAreOff, paidCallsOffHere } from '../paid-calls-off.ts';
 
 function deny(message: string): never { throw new OperationError('permission_denied', message, 'Inspect the current writer registration and source/operation grants.'); }
 function strings(value: unknown): value is string[] { return Array.isArray(value) && value.every(v => typeof v === 'string'); }
@@ -38,16 +42,18 @@ function liveDelegation(row: Record<string, unknown>, jobId: unknown): readonly 
   return mode === 'job' && listed === null && key !== undefined ? [`wiki/agents/${key}/*`] : [];
 }
 /** GST-2091: the page writes the brain owner's own credential may make to a private page it reads. */
-const OWNER_PRIVATE_WRITES = new Set(['put_page', 'edit_page', 'append_page']);
+const OWNER_PRIVATE_WRITES = new Set(['put_page', 'capture', 'edit_page', 'append_page']);
+/** The writes whose page would be embedded and read for facts right after they are saved. */
+const SAVES_PAGE_TEXT = new Set([...OWNER_PRIVATE_WRITES, 'put_pages']);
 function skillWrite(operation: string): boolean {
-  return ['put_skill', 'delete_skill', 'adopt_skillpack'].includes(operation);
+  return ['put_skill', 'delete_skill', 'adopt_skillpack'].includes(canonicalSkillOperation(operation));
 }
 function assertSkillWriteScopes(scopes: readonly string[], operation: string, remote: boolean): void {
   if (remote && skillWrite(operation) && (!hasScope(scopes, 'write') || !hasScope(scopes, 'skill_editor'))) {
     deny('Shared skill publication requires an explicit skill_editor grant and write scope.');
   }
 }
-export async function submissionAuthority(ctx: OperationContext, operation: string, sourceId: string, sourceIncarnation: string, slug: string): Promise<WriteAuthority> {
+export async function submissionAuthority(ctx: OperationContext, operation: string, sourceId: string, sourceIncarnation: string, slug: string, opts: { pageVisibility?: boolean } = {}): Promise<WriteAuthority> {
   if (ctx.replayAuthority) return replayedAuthority(ctx.engine, ctx.replayAuthority, operation, sourceId, sourceIncarnation, slug);
   if (ctx.auth?.sourceId === NO_SOURCES || sourceId === NO_SOURCES) throw noSourceGrantError(operation, ctx.auth);
   if (ctx.auth?.fenceProjectionDegraded || ctx.auth?.grantProjectionDegraded) deny('The grant projection is incomplete.');
@@ -67,7 +73,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   // GST-359 C1: an attested call stores its actor (never the bare one-member audience), so publication re-resolves the link.
   const actingFor: WriteAuthority['actingFor'] = access?.actor ? { ...access.actor } : access?.audience?.length ? [...access.audience] : undefined;
   const a: WriteAuthority = {
-    ...(ctx.agentLabel ? { agentLabel: ctx.agentLabel } : {}),
+    ...(ctx.agentLabel ? { agentLabel: ctx.agentLabel } : {}), ...(paidCallsAreOff() && (!SAVES_PAGE_TEXT.has(operation) || paidCallsOffHere()) ? { paidCallsOff: true } : {}),
     version: 1, principal, remote: ctx.remote !== false, sourceId, sourceIncarnation,
     // GBRA-231: a channel audience (anything but one member) never relaxes privacy, so its ceiling hides private pages.
     excludePrivate: (actingFor !== undefined && currentCallerAccess().hidePrivate) || await excludesPrivateWritesAtAdmission(ctx.engine, ctx.remote !== false),
@@ -75,6 +81,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
     // GST-363: a stdio server started with --stdio-member stamps that member, so preparation and publication re-resolve
     // the same member (live) instead of whatever config mcp.stdio_member names then.
     ...(principal.kind === 'local_stdio' && ctx.stdioMember !== undefined ? { stdioMember: ctx.stdioMember } : {}),
+    ...(ctx.remote === false && (operation === 'add_link' || operation === 'remove_link') ? { enforcedMember: ctx.enforcedWriteMember ?? null } : {}),
     ...(access?.actor && ctx.attestedOp ? { attestedOp: ctx.attestedOp } : {}),
     ...(perCallWriteSource(ctx, sourceId, slug) ? { attestedSource: sourceId } : {}),
     autoLinkTrusted: ctx.remote === false || ctx.viaSubagent === true && !ctx.auth && !!ctx.allowedSlugPrefixes?.length,
@@ -89,10 +96,15 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   };
   const owner = access?.remotePolicy?.ownerMember;
   if (owner && OWNER_PRIVATE_WRITES.has(operation) && hasScope(a.scopes, 'write') && ownerSpeaksForItself(ctx)) a.ownerWrite = `member:${owner}`;
+  if (access?.owner && access.ownerReads === true) a.ownerRawFenceReads = ctx.takesHoldersAllowList === undefined ? 'all' : 'inline_only';
+  if (ctx.remote !== false && ownerWidened()) {
+    a.ownerWidened = true;
+    if (ctx.takesHoldersAllowList === undefined) a.ownerTakesKept = true;
+  }
   if (ctx.auth?.sourceId != null && ctx.auth.sourceId !== sourceId && !a.attestedSource) deny('The source is outside this writer grant.');
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
   await authorizeWrite(ctx.engine, a, operation, slug);
-  if (!skillWrite(operation)) await authorizePageVisibility(ctx.engine, a, slug);
+  if (!skillWrite(operation) && opts.pageVisibility !== false) await authorizePageVisibility(ctx.engine, a, slug);
   return a;
 }
 
@@ -100,28 +112,49 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
  * #5984: one local-writer read per transaction; a FOR SHARE read also answers a plain one. #6712 PR 4b: the read the
  * registration check just made answers the authorization that follows it (`withRegisteredLocalWriter`, once).
  */
-function localWriterRow(engine: SqlEngine, id: string, lock: boolean): Promise<Array<{ lane: string; revoked_at: unknown; grant_ceiling: LocalGrant }>> {
+/** The engine authorization reads through: its raw statements plus the typed local writer and source membership reads. */
+export type AuthorityEngine = SqlEngine & Pick<BrainEngine, 'readLiveMember' | 'hasLabelledOnlyMember' | 'getConfig' | 'readAccessMembers' | 'readLinkedMember' | 'readLocalWriterRow' | 'readSourceMembership' | 'readWriterSlugFence' | 'readWriteVisibilityProbe' | 'readOauthClient' | 'readOAuthClientWriteGrant' | 'readAccessTokenWriteGrant' | 'shareLockWriteCredential'>;
+function localWriterRow(engine: AuthorityEngine, id: string, lane: 'cli' | 'stdio', lock: boolean): Promise<Array<{ lane: string; revoked_at: unknown; grant_ceiling: LocalGrant; config_value?: string | null }>> {
   const registered = lock ? undefined : takeRegisteredWriterRow(id);
   if (registered) return Promise.resolve([registered]);
   const key = `local-writer:${id}`;
   return transactionMemo(engine, lock ? [`${key}:share`] : [key, `${key}:share`],
-    () => engine.executeRaw<{ lane: string; revoked_at: unknown; grant_ceiling: LocalGrant }>(
-      `SELECT lane,revoked_at,grant_ceiling FROM persistence_local_writers WHERE id=$1::uuid${lock ? ' FOR SHARE' : ''}`, [id]));
+    // GST-7150: a stdio writer's locked read also brings config mcp.stdio_member, which authorizeStdioMember judges.
+    () => engine.readLocalWriterRow(id, { lock, ...(lock && lane === 'stdio' ? { configKey: STDIO_MEMBER_KEY } : {}) }).then(row => row ? [row] : []));
+}
+/**
+ * The authorization's plain local writer read (`readLocalWriterRow` without a lock), answered once per shared view like
+ * the statement text it replaced. Only a row is kept: a missing writer is read again, so a registration that inserts the
+ * row and reads it back sees it. A locking read is never answered here.
+ */
+export function sharedWriterRow(target: BrainEngine, reads: Map<string, Promise<unknown>>, once: <T>(id: string, read: () => Promise<T>) => Promise<T>): BrainEngine['readLocalWriterRow'] {
+  return (id, opts) => {
+    if (opts?.lock) return target.readLocalWriterRow(id, opts);
+    const memo = JSON.stringify(['readLocalWriterRow', id]);
+    return once(memo, () => target.readLocalWriterRow(id)).then(row => {
+      if (!row) reads.delete(memo);
+      return row;
+    });
+  };
 }
 /** #5984: one membership read per source per transaction; a FOR SHARE read also answers a plain one. */
-function sourceMembership(engine: SqlEngine, sourceId: string, lock: boolean) {
+function sourceMembership(engine: AuthorityEngine, sourceId: string, lock: boolean) {
   return transactionMemo(engine, lock ? [`source-membership:${sourceId}:share`] : [`source-membership:${sourceId}`, `source-membership:${sourceId}:share`],
-    () => engine.executeRaw<{ incarnation: string; archived: boolean }>(`SELECT incarnation,archived FROM sources WHERE id=$1${lock ? ' FOR SHARE' : ''}`, [sourceId]));
+    () => engine.readSourceMembership(sourceId, { lock }).then(row => row ? [row] : []));
 }
 /**
  * #5984: the reads `authorizeStoredRequest` shares across the rows of one
  * transaction (each source's membership, each local writer), as calls a
  * caller pipelines; the rows' own checks then answer them from the memo.
  */
-export function storedAuthorizationReads(engine: SqlEngine, rows: readonly WriteRequest[], lock = false): Array<() => Promise<unknown>> {
+export function storedAuthorizationReads(engine: AuthorityEngine, rows: readonly WriteRequest[], lock = false): Array<() => Promise<unknown>> {
   const sources = [...new Set(rows.map(row => row.source_id))];
-  const writers = [...new Set(rows.flatMap(row => ['local_cli', 'local_stdio'].includes(row.authority?.principal?.kind) ? [row.authority.principal.id] : []))];
-  return [...sources.map(id => () => sourceMembership(engine, id, lock)), ...writers.map(id => () => localWriterRow(engine, id, lock))];
+  const writers = new Map<string, 'cli' | 'stdio'>();
+  for (const { authority } of rows) {
+    if (authority?.principal?.kind === 'local_cli') writers.set(authority.principal.id, 'cli');
+    else if (authority?.principal?.kind === 'local_stdio') writers.set(authority.principal.id, 'stdio');
+  }
+  return [...sources.map(id => () => sourceMembership(engine, id, lock)), ...[...writers].map(([id, lane]) => () => localWriterRow(engine, id, lane, lock))];
 }
 /**
  * #5994: a failed write replayed by `gbrain repair failed-writes` keeps its
@@ -131,7 +164,7 @@ export function storedAuthorizationReads(engine: SqlEngine, rows: readonly Write
  * narrowed grant refuses here and again at publication). Admission recomputes
  * the database-only reason; published-take bookkeeping is not carried.
  */
-async function replayedAuthority(engine: SqlEngine, stored: WriteAuthority, operation: string, sourceId: string, sourceIncarnation: string, slug: string): Promise<WriteAuthority> {
+async function replayedAuthority(engine: AuthorityEngine, stored: WriteAuthority, operation: string, sourceId: string, sourceIncarnation: string, slug: string): Promise<WriteAuthority> {
   if (stored.sourceId !== sourceId || stored.sourceIncarnation !== sourceIncarnation) deny('The source was removed and re-added since the original write.');
   const { databaseOnlyReason: _reason, takeHoldersUsed: _used, ...kept } = stored;
   const a: WriteAuthority = structuredClone(kept);
@@ -145,75 +178,83 @@ async function replayedAuthority(engine: SqlEngine, stored: WriteAuthority, oper
  * #6517: whether a receipt may name another page's slug to this writer: the trusted local owner always; a remote
  * writer only when the slug is inside its prefix grant (and delegated namespace) and visible to it.
  */
-export async function slugDisclosable(engine: SqlEngine, a: WriteAuthority, slug: string): Promise<boolean> {
+export async function slugDisclosable(engine: AuthorityEngine, a: WriteAuthority, slug: string): Promise<boolean> {
   if (!a.remote) return true;
   if (!prefixAllowed(a.slugPrefixes, slug)) return false;
   if ((a.delegated || a.restrictedNamespace) && !matchesSlugAllowList(slug, a.delegatedPrefixes ?? [])) return false;
   return authorizePageVisibility(engine, a, slug).then(() => true, () => false);
 }
 /** Caller holds source guards first. FOR SHARE serializes publication against revocation. */
-export async function authorizeWrite(engine: SqlEngine, a: WriteAuthority, operation: string, page: string, lock = false): Promise<void> {
+export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority, operation: string, page: string, lock = false): Promise<void> {
+  const op = canonicalSkillOperation(operation);
   const slug = authorizedSlug(a, page);
   if (a.version !== 1 || !a.principal || !a.sourceId || !a.sourceIncarnation) deny('Missing durable write authority.');
-  assertSkillWriteScopes(a.scopes, operation, a.remote);
+  assertSkillWriteScopes(a.scopes, op, a.remote);
   // GST-359: an attested write is granted by the public operation the person's system called (memory_write runs remember).
-  const granted = a.actingFor && !Array.isArray(a.actingFor) && a.attestedOp ? a.attestedOp : operation;
+  const granted = a.actingFor && !Array.isArray(a.actingFor) && a.attestedOp ? a.attestedOp : op;
   if (!hasScope(a.scopes, a.delegated ? 'agent' : 'write') || !operationAllowed(a.operations, granted) || !prefixAllowed(a.slugPrefixes, slug)) deny('The operation exceeds its original accepted grant.');
   if ((a.delegated || a.restrictedNamespace) && (!a.delegatedPrefixes?.length || !matchesSlugAllowList(slug, a.delegatedPrefixes))) deny('The target exceeds the accepted delegated namespace.');
   if (a.actingFor && !Array.isArray(a.actingFor)) {
     const actor = parseStoredActor(a.actingFor);
     if (!actor) deny('The accepted attested actor is malformed.');
     // GST-1113: lock the credential row before reading its attest right, so a concurrent removal commits before or after this publication.
-    if (lock && a.principal.kind === 'oauth_client') await engine.executeRaw('SELECT 1 FROM oauth_clients WHERE client_id=$1 FOR SHARE', [a.principal.id]);
-    if (lock && a.principal.kind === 'legacy_token') await engine.executeRaw('SELECT 1 FROM access_tokens WHERE id=$1 FOR SHARE', [a.principal.id]);
-    await storedActorIdentity(engine, a.principal, actor, a.attestedOp ?? operation, storedPerCallWriteSource(a, slug) ?? undefined);
+    if (lock && (a.principal.kind === 'oauth_client' || a.principal.kind === 'legacy_token')) await engine.shareLockWriteCredential(a.principal.kind, a.principal.id);
+    await storedActorIdentity(engine, a.principal, actor, a.attestedOp ?? op, storedPerCallWriteSource(a, slug) ?? undefined);
   }
   // GST-1113: the one exception to the owner's single write source (the scope page), re-checked against the live attest_sources above.
   // A live grant of no sources writes nothing, so it refuses before that exception.
   const ownSource = (source: unknown, sourcesNone: boolean) => !sourcesNone && (source === a.sourceId || storedPerCallWriteSource(a, slug) !== null);
-  const suffix = lock ? ' FOR SHARE' : '';
   if (a.principal.kind === 'oauth_client') {
-    const [row] = await engine.executeRaw<Record<string, unknown>>(`SELECT deleted_at,scope,source_id,source_grant,allowed_operations,
-      bound_slug_prefixes,bound_tools,delegated_namespace,delegated_slug_prefixes FROM oauth_clients WHERE client_id=$1${suffix}`, [a.principal.id]);
+    const row = await engine.readOAuthClientWriteGrant(a.principal.id, { lock });
     if (!row || row.deleted_at != null || !ownSource(row.source_id, row.source_grant === 'none')) deny('The owning OAuth client is revoked or its source changed.');
     const scopes = typeof row.scope === 'string' ? row.scope.split(/\s+/) : [];
-    assertSkillWriteScopes(scopes, operation, a.remote);
-    if (skillWrite(operation) && (!strings(row.allowed_operations) || !row.allowed_operations.includes(operation))) deny('The current skill operation grant was removed.');
+    assertSkillWriteScopes(scopes, op, a.remote);
+    if (skillWrite(op) && (!strings(row.allowed_operations) || !row.allowed_operations.includes(op))) deny('The current skill operation grant was removed.');
     if (!hasScope(scopes, a.delegated ? 'agent' : 'write')) deny('The current OAuth grant no longer permits this write.');
     if (a.delegated) {
-      if (!strings(row.bound_tools) || !row.bound_tools.some(t => t.replace(/^(?:brain_|mcp__gbrain__)/, '') === operation)) deny('The delegated tool was removed from the current grant.');
+      if (!strings(row.bound_tools) || !row.bound_tools.some(t => t.replace(/^(?:brain_|mcp__gbrain__)/, '') === op)) deny('The delegated tool was removed from the current grant.');
       if (!matchesSlugAllowList(slug, liveDelegation(row, a.delegatedJobId))) deny('The delegated namespace was narrowed.');
     } else if (!operationAllowed(row.allowed_operations, granted) ||
       (row.bound_slug_prefixes != null && (!strings(row.bound_slug_prefixes) || !prefixAllowed(row.bound_slug_prefixes, slug)))) deny('The current operation or slug grant excludes this write.');
     return;
   }
   if (a.principal.kind === 'legacy_token') {
-    // GST-2314: named columns, not SELECT *: inside this transaction a plan cached before a migration added a column fails 0A000.
-    const [row] = await engine.executeRaw<TokenGrantRow & { revoked_at: unknown }>(`SELECT ${await tokenGrantRowSelect(engine)},revoked_at FROM access_tokens WHERE id=$1${suffix}`, [a.principal.id]);
+    // GST-2314: the member reads named columns, not SELECT *: inside this transaction a plan cached before a migration added a column fails 0A000.
+    const row = await engine.readAccessTokenWriteGrant(a.principal.id, { lock });
     if (!row || row.revoked_at != null) deny('The owning token is revoked.');
     const grant = grantFromTokenRow(row);
     if (grant.permissionsMalformed) deny('The current legacy grant is malformed.');
-    assertSkillWriteScopes(normalizeTokenScopes(row.scopes) ?? [], operation, a.remote);
+    assertSkillWriteScopes(normalizeTokenScopes(row.scopes) ?? [], op, a.remote);
     const liveOperations = grant.allowedOperations;
-    if (!operationAllowed(liveOperations, granted) || skillWrite(operation) && !liveOperations?.includes(operation)) deny('The current legacy operation grant excludes this write.');
+    if (!operationAllowed(liveOperations, granted) || skillWrite(op) && !liveOperations?.includes(op)) deny('The current legacy operation grant excludes this write.');
     if (!hasScope(grant.scopes, 'write') || !ownSource(authSourcesFromGrant(grant).sourceId, grant.sources.kind === 'none')) deny('The current token no longer permits this source write.');
     return;
   }
   if (a.principal.kind === 'local_cli' || a.principal.kind === 'local_stdio') {
     // #5984: one local-writer read per transaction; a FOR SHARE read also answers a plain one.
-    const [row] = await localWriterRow(engine, a.principal.id, lock);
     const lane = a.principal.kind === 'local_cli' ? 'cli' : 'stdio';
+    const [row] = await localWriterRow(engine, a.principal.id, lane, lock);
     if (!row || row.revoked_at != null || row.lane !== lane || a.remote !== (lane === 'stdio')) deny('The local writer is revoked or its trust lane changed.');
     const g = row.grant_ceiling;
-    assertSkillWriteScopes(g?.scopes ?? [], operation, a.remote);
+    assertSkillWriteScopes(g?.scopes ?? [], op, a.remote);
     if (!g || !strings(g.sourceIds) || !(g.sourceIds.includes('*') || g.sourceIds.includes(a.sourceId)) ||
-      !hasScope(g.scopes, 'write') || !operationAllowed(g.operations, operation) || !prefixAllowed(g.slugPrefixes, slug)) deny('The current local writer grant excludes this request.');
+      !hasScope(g.scopes, 'write') || !operationAllowed(g.operations, op) || !prefixAllowed(g.slugPrefixes, slug)) deny('The current local writer grant excludes this request.');
+    // GST-7150: a stdio server's write needs the member it names to be enabled when it is admitted and again when it is published (the locking checks).
+    if (lock) await authorizeStdioMember(engine, a, row.config_value);
     return;
   }
   deny('Application authority is unavailable through submitted write requests.');
 }
+/**
+ * GST-7150: refuses (access_member_disabled) a stored stdio write whose server names a member that is not enabled. A local
+ * agent job (restrictedNamespace, not delegated) is the owner's own run, never a stdio connection.
+ */
+export async function authorizeStdioMember(engine: AuthorityEngine, a: WriteAuthority, configured?: string | null): Promise<void> {
+  if (a.principal.kind !== 'local_stdio' || (a.restrictedNamespace && !a.delegated)) return;
+  await transactionMemo(engine, `stdio-member:${a.stdioMember ?? ''}`, () => requireStdioMember(engine, a.stdioMember, configured));
+}
 /** `pageVisibility: false` is for a caller that checks the target's visibility itself after locking the page. */
-export async function authorizeStoredRequest(engine: SqlEngine, row: WriteRequest, lock = false, opts: { pageVisibility?: boolean } = {}): Promise<void> {
+export async function authorizeStoredRequest(engine: AuthorityEngine, row: WriteRequest, lock = false, opts: { pageVisibility?: boolean } = {}): Promise<void> {
   // #5984: one membership read per source per transaction; a FOR SHARE read also answers a plain one.
   // The source lock and the writer check are sent together in lock order; a source refusal is reported first.
   await pipelined(engine, [
@@ -245,7 +286,7 @@ export async function authorizeStoredRequest(engine: SqlEngine, row: WriteReques
 }
 
 /** Receipt/replay access uses the same holder intersection as publication. */
-async function authorizeStoredTakeHolders(engine: SqlEngine, row: WriteRequest): Promise<void> {
+async function authorizeStoredTakeHolders(engine: AuthorityEngine, row: WriteRequest): Promise<void> {
   const retained = row.authority.takeHoldersUsed;
   if (retained !== undefined) {
     if (!strings(retained) || retained.length === 0) deny('The take receipt has invalid retained holder authority.');
@@ -273,7 +314,7 @@ async function authorizeStoredTakeHolders(engine: SqlEngine, row: WriteRequest):
  * #6007: one access check answers identical read-only statements once (the
  * current and the stored authority read the same writer row and visibility).
  * The memo lives for that single check and holds no locking reads. The typed
- * brain-identity and unlocked writer-row reads are memoized the same way.
+ * brain-identity, unlocked writer-row and write-visibility probe reads are memoized the same way.
  */
 function onceReads(engine: BrainEngine): BrainEngine {
   const reads = new Map<string, Promise<unknown>>();
@@ -290,6 +331,10 @@ function onceReads(engine: BrainEngine): BrainEngine {
     if (key === 'readPersistenceBrainId') return () => memo('typed:brain', () => target.readPersistenceBrainId());
     if (key === 'readLocalWriterRow') return (id: string, opts?: { lock?: boolean }) => opts?.lock ? target.readLocalWriterRow(id, opts)
       : memo(JSON.stringify(['typed:writer', id]), () => target.readLocalWriterRow(id));
+    // The visibility probe the current and the stored authority both open with (authorizePageVisibility) was one of the
+    // identical executeRaw statements answered here before it became a typed member; it still is, so a receipt read pays it once.
+    if (key === 'readWriteVisibilityProbe') return (sourceId: string, slug: string) =>
+      memo(JSON.stringify(['typed:visibility-probe', sourceId, slug]), () => target.readWriteVisibilityProbe(sourceId, slug));
     const value = Reflect.get(target, key, target);
     return typeof value === 'function' ? value.bind(target) : value;
   } });
@@ -311,7 +356,7 @@ export async function ownRequestAccessible(ctx: OperationContext, row: WriteRequ
 
 
 /** Caller holds the same principal guard as revocation/rescoping. */
-export async function authorizeTakeHolder(engine: SqlEngine, authority: WriteAuthority, holder: string): Promise<void> {
+export async function authorizeTakeHolder(engine: AuthorityEngine, authority: WriteAuthority, holder: string): Promise<void> {
   if (!authority.remote) return;
   if (!(authority.takesHolders ?? ['world']).includes(holder)) deny('The take holder exceeds the original grant.');
   let current = ['world'];
@@ -320,7 +365,8 @@ export async function authorizeTakeHolder(engine: SqlEngine, authority: WriteAut
     if (!row) deny('The owning token is revoked.');
     current = grantFromTokenRow(row).takesHolders ?? ['world'];
   } else if (authority.principal.kind === 'oauth_client') {
-    const [row] = await engine.executeRaw<{ takes_holders: unknown }>('SELECT takes_holders FROM oauth_clients WHERE client_id=$1 AND deleted_at IS NULL', [authority.principal.id]);
+    const found = await engine.readOauthClient(authority.principal.id);
+    const row = found && found.deleted_at == null ? requireOauthClientColumns(found, ['takes_holders']) : undefined;
     if (!row) deny('The owning OAuth client is revoked.');
     current = row.takes_holders == null ? ['world'] : strings(row.takes_holders) ? row.takes_holders : [];
   }

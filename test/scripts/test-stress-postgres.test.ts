@@ -52,9 +52,64 @@ describe.skipIf(!DB)('test:stress with a database', () => {
     expect(readdirSync(join(root, '.context', 'test-stress', 'owned'))).toEqual([]);
   }, 200_000);
 
+  test('a sampled arm that is switched off never connects: the next importer is stressed on the database in its place', () => {
+    const arm = (condition: string) => `${connect}import { test } from 'bun:test';\ntest.skipIf(${condition})('postgres arm', async () => {\n  const sql = postgres(process.env.DATABASE_URL!, { max: 1 });\n  await sql\`SELECT 1\`;\n  await sql.end();\n});\n`;
+    const root = tree({ 'test/off.test.ts': arm("process.env.GBRAIN_TEST_FIXTURE_SWITCH !== '1' || !process.env.DATABASE_URL"), 'test/on.test.ts': arm('!process.env.DATABASE_URL') });
+    const work = JSON.stringify([{ file: 'test/off.test.ts', first: 1, count: 2, spares: ['test/on.test.ts'] }]);
+    const r = spawnSync(process.execPath, [RUNNER, '--work', work, '--postgres', '--out', join(root, 'out')], { encoding: 'utf8', env: runnerEnv(root), timeout: 120_000 });
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+    const { files } = JSON.parse(readFileSync(join(root, 'out', 'stress-manifest.json'), 'utf8'));
+    expect(files[0]).toMatchObject({ file: 'test/off.test.ts', profile: 'postgres-arm', status: 'not-stressed', reason: expect.stringContaining('nothing ran') });
+    expect(files[1]).toMatchObject({ file: 'test/on.test.ts', profile: 'postgres-arm', status: 'pass' });
+    expect(files[1].iterations).toHaveLength(2);
+    for (const it of files[1].iterations) expect(it.databaseActivity).toBeGreaterThan(0);
+  }, 150_000);
+
   test('a gated arm that never reaches its database fails the iteration', () => {
     const root = tree({ 'test/silent.test.ts': "import { test } from 'bun:test';\ntest.skipIf(!process.env.DATABASE_URL)('claims a postgres arm', () => {});\n" });
     const r = spawnSync(process.execPath, [RUNNER, 'test/silent.test.ts', '--postgres', '--iterations', '1', '--out', join(root, 'out')], { encoding: 'utf8', env: runnerEnv(root), timeout: 120_000 });
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(1);
+    expect(r.stdout).toContain('the PostgreSQL arm never connected');
+  }, 150_000);
+
+  test('a database file that skips every test for a prerequisite its owning lane supplies is not stressed, not a never-connected failure', () => {
+    const root = tree({
+      'test/needs-addon.test.ts': "import { test } from 'bun:test';\nconst HAVE_ADDON = false;\nif (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_FIXTURE_ADDON === '1') throw new Error('missing addon');\ntest.skipIf(!HAVE_ADDON || !process.env.DATABASE_URL)('needs the addon and a database', () => {});\n",
+      '.github/workflows/claims.yml': "jobs:\n  claims:\n    steps:\n      - name: run\n        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-addon.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_ADDON: '1'\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n",
+    });
+    const r = spawnSync(process.execPath, [RUNNER, 'test/needs-addon.test.ts', '--postgres', '--iterations', '2', '--out', join(root, 'out')], { encoding: 'utf8', env: runnerEnv(root), timeout: 120_000 });
+    expect(r.stdout).not.toContain('the PostgreSQL arm never connected');
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+    const manifest = JSON.parse(readFileSync(join(root, 'out', 'stress-manifest.json'), 'utf8'));
+    const arm = manifest.files.find((f: { profile: string }) => f.profile === 'postgres-arm');
+    expect(arm).toMatchObject({ env: 'database', status: 'not-stressed', reason: expect.stringContaining('.github/workflows/claims.yml supplies the prerequisite') });
+    expect(arm.iterations).toHaveLength(1);
+  }, 150_000);
+
+  test('a platform skip rule does not excuse a database arm that never connected', () => {
+    const root = tree({ 'test/gated.test.ts': "import { test } from 'bun:test';\nconst unix = process.platform !== 'win32';\ntest.skipIf(!unix || !!process.env.DATABASE_URL)('runs only without a database', () => {});\n" });
+    const r = spawnSync(process.execPath, [RUNNER, 'test/gated.test.ts', '--postgres', '--iterations', '1', '--out', join(root, 'out')], { encoding: 'utf8', env: runnerEnv(root), timeout: 120_000 });
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(1);
+    expect(r.stdout).toContain('the PostgreSQL arm never connected');
+    expect(r.stdout).not.toContain('platform-only tests');
+  }, 150_000);
+
+  test('a workflow that only mentions a database file does not excuse an arm that never connected', () => {
+    const root = tree({
+      'test/gated.test.ts': "import { test } from 'bun:test';\ntest.skipIf(!!process.env.DATABASE_URL)('runs only without a database', () => {});\n",
+      '.github/workflows/heavy-tests.yml': "# test/gated.test.ts is mentioned here, but no step runs it\njobs: {}\n",
+    });
+    const r = spawnSync(process.execPath, [RUNNER, 'test/gated.test.ts', '--postgres', '--iterations', '1', '--out', join(root, 'out')], { encoding: 'utf8', env: runnerEnv(root), timeout: 120_000 });
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(1);
+    expect(r.stdout).toContain('the PostgreSQL arm never connected');
+  }, 150_000);
+
+  test('a database run that leaves no test report is not read as an owned all-skipped file', () => {
+    const root = tree({
+      'test/needs-addon.test.ts': "import { test } from 'bun:test';\nconst HAVE_ADDON = false;\nif (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_FIXTURE_ADDON === '1') throw new Error('missing addon');\nif (process.env.DATABASE_URL) process.exit(0);\ntest.skipIf(!HAVE_ADDON || !process.env.DATABASE_URL)('needs the addon and a database', () => {});\n",
+      '.github/workflows/claims.yml': "jobs:\n  claims:\n    steps:\n      - name: run\n        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-addon.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_ADDON: '1'\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n",
+    });
+    const r = spawnSync(process.execPath, [RUNNER, 'test/needs-addon.test.ts', '--postgres', '--iterations', '1', '--out', join(root, 'out')], { encoding: 'utf8', env: runnerEnv(root), timeout: 120_000 });
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(1);
     expect(r.stdout).toContain('the PostgreSQL arm never connected');
   }, 150_000);

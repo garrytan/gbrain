@@ -286,6 +286,37 @@ test('gbrain.io source: a tag listing that fails keeps the window open and the s
   }
 }), 120_000);
 
+test('gbrain.io source: a re-tier stopped only by a usage limit is a usage-limit stop', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const file = privateList(['nobody@elsewhere.example.invalid']);
+    const config = gbrainioConfig({ g_private_senders_file: file });
+    const f = await source(engine, config);
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    fakeGbrainio(MAIL.map((m) => ({ ...m })));
+    await runGoogleSync(engine, f.id, cfg, options);
+    writeFileSync(file, 'nobody@elsewhere.example.invalid\nstranger@example.invalid\n');
+    fakeGbrainio(MAIL, { override: (args) => args[2] === 'thread' ? { exitCode: 1, stdout: '', stderr: 'daily limit reached for this terminal' } : null });
+    const limited = await runGoogleSync(engine, f.id, cfg, options);
+    expect(limited.status).toBe('partial');
+    expect(limited.stopped_on).toBe('usage_limit');
+    expect(limited.partial_causes).toEqual(['usage limit reached']);
+  }
+}), 180_000);
+
+test('gbrain.io source: a partial run records why it ended partial', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = gbrainioConfig();
+    const f = await source(engine, config);
+    fakeGbrainio(MAIL, { override: (args) => args[3] === 'search' && /is:important/.test(args[4] ?? '')
+      ? { exitCode: 1, stdout: '', stderr: 'upstream error' } : null });
+    const result = await runGoogleSync(engine, f.id, parseGoogleSourceConfig(config, f.dir), options);
+    expect(result.status).toBe('partial');
+    expect(result.partial_causes).toHaveLength(1);
+    expect(result.partial_causes![0]).toStartWith('gmail sweep failed: ');
+    expect(result.partial_causes![0]).toContain('upstream error');
+  }
+}), 120_000);
+
 test('gbrain.io limits are rate limits; record pages opt out of atoms; existing sources keep their identity', async () => {
   expect(classifyConnectorError(new CredentialError('gbrainio_limit_reached')).scope).toBe('rate_limit');
   for (const engine of engines) expect(await connectorAtomExclusionSql(engine)).toContain("frontmatter->>'extract_atoms'");
@@ -325,3 +356,121 @@ test('gbrain.io source on an unmanaged brain: the same window walk, tiers and sk
     }
   }
 }), 120_000);
+
+test('gbrain.io source: a run stopped only by a usage limit says so, even when it landed nothing; a real failure or a bare 403 does not', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = gbrainioConfig();
+    const f = await source(engine, config);
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    const limit = { exitCode: 1, stdout: '', stderr: 'daily usage limit reached' };
+    fakeGbrainio(MAIL, { override: (args) => args[2] === 'thread' && args[4] === 'b2b2b2b2b2b2b200' ? limit : null });
+    const limited = await runGoogleSync(engine, f.id, cfg, options);
+    expect(limited.status).toBe('partial');
+    expect((limited as { stopped_on?: string }).stopped_on).toBe('usage_limit');
+    const fresh = await engine.executeRaw<{ last_sync_at: string | null }>('SELECT last_sync_at FROM sources WHERE id=$1', [f.id]);
+    expect(fresh[0]!.last_sync_at).toBeNull();
+
+    fakeGbrainio(MAIL, { override: (args) => args[3] === 'search' ? limit : null });
+    const listing = await runGoogleSync(engine, f.id, cfg, options);
+    expect(listing.status).toBe('partial');
+    expect((listing as { stopped_on?: string }).stopped_on).toBe('usage_limit');
+    expect(listing.added + listing.modified + listing.deleted).toBe(0);
+
+    // The thread gets a new message: from here on it lists at its new date.
+    const answered = MAIL.map((m) => m.tid === 'b2b2b2b2b2b2b200' ? { ...m, id: m.id.slice(0, -1) + 'f', ms: NOW_MS - 60_000 } : m);
+    fakeGbrainio(answered,
+      { override: (args) => { if (args[2] === 'thread' && args[4] === 'b2b2b2b2b2b2b200') throw new Error('Gmail API HTTP 403: forbidden'); return null; } });
+    const denied = await runGoogleSync(engine, f.id, cfg, options);
+    expect(denied.status).toBe('partial');
+    expect((denied as { stopped_on?: string }).stopped_on).toBeUndefined();
+
+    fakeGbrainio(answered, { override: (args) => args[2] === 'thread' && args[4] === 'b2b2b2b2b2b2b200' ? { exitCode: 1, stdout: '', stderr: 'upstream error' } : null });
+    const failed = await runGoogleSync(engine, f.id, cfg, options);
+    expect(failed.status).toBe('partial');
+    expect((failed as { stopped_on?: string }).stopped_on).toBeUndefined();
+  }
+}), 180_000);
+
+
+test('gbrain.io source: a usage limit hit while reading the send-as identity stops the run as a usage limit, not a failure', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = gbrainioConfig();
+    const f = await source(engine, config);
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    const limit = { exitCode: 1, stdout: '', stderr: 'daily usage limit reached' };
+    const io = fakeGbrainio(MAIL, { override: (args) => args[2] === 'send-as' ? limit : null });
+    const limited = await runGoogleSync(engine, f.id, cfg, options);
+    expect(limited.status).toBe('partial');
+    expect((limited as { stopped_on?: string }).stopped_on).toBe('usage_limit');
+    expect(io.shows()).toEqual([]);
+    const fresh = await engine.executeRaw<{ last_sync_at: string | null }>('SELECT last_sync_at FROM sources WHERE id=$1', [f.id]);
+    expect(fresh[0]!.last_sync_at).toBeNull();
+  }
+}), 180_000);
+
+test('gbrain.io source: a bare 403 on one thread does not stop the rest of the batch as if a limit were spent', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = gbrainioConfig();
+    const f = await source(engine, config);
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    const io = fakeGbrainio(MAIL, { override: (args) => { if (args[2] === 'thread' && args[4] === 'a1a1a1a1a1a1a100') throw new Error('Gmail API HTTP 403: forbidden'); return null; } });
+    const denied = await runGoogleSync(engine, f.id, cfg, options);
+    expect(denied.status).toBe('partial');
+    expect(io.shows()).toContain('b2b2b2b2b2b2b200');
+  }
+}), 180_000);
+
+test('gbrain.io source: a usage limit on the profile read stops the run as a usage limit, not a failure', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = gbrainioConfig();
+    const f = await source(engine, config);
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    const io = fakeGbrainio(MAIL, { override: (args) => args[2] === 'label' ? { exitCode: 1, stdout: '', stderr: 'daily usage limit reached' } : null });
+    const limited = await runGoogleSync(engine, f.id, cfg, options);
+    expect(limited.status).toBe('partial');
+    expect((limited as { stopped_on?: string }).stopped_on).toBe('usage_limit');
+    expect(io.shows()).toEqual([]);
+  }
+}), 180_000);
+
+test('gbrain.io source: after a usage limit the sweep sends no more searches, not even a checkpoint proof', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = gbrainioConfig();
+    const f = await source(engine, config);
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    const limit = { exitCode: 1, stdout: '', stderr: 'daily usage limit reached' };
+    const io = fakeGbrainio(MAIL, { override: (args) => args[2] === 'thread' && args[4] === 'c3c3c3c3c3c3c300' ? limit : null });
+    const limited = await runGoogleSync(engine, f.id, cfg, options);
+    expect((limited as { stopped_on?: string }).stopped_on).toBe('usage_limit');
+    const stop = io.calls.findIndex((a) => a[2] === 'thread' && a[4] === 'c3c3c3c3c3c3c300');
+    expect(stop).toBeGreaterThan(0);
+    expect(io.calls.slice(stop + 1).filter((a) => a[3] === 'search')).toEqual([]);
+  }
+}), 120_000);
+
+test('GST-4026: a usage limit raised by the checkpoint proof search stops the sweep at once, with no more thread reads or searches', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = gbrainioConfig();
+    const f = await source(engine, config);
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    const mail: Msg[] = Array.from({ length: 30 }, (_, i) => ({ id: `9a9a9a9a9a9a9${String(i).padStart(3, '0')}`, tid: `9b9b9b9b9b9b9${String(i).padStart(3, '0')}`,
+      ms: NOW_MS - (i + 1) * 12 * HOUR, from: 'Peer Example <peer@example.invalid>', to: OWNER, subject: `Topic ${i}` }));
+    // The proof after the first 25-thread batch lists from the 25th thread's second down to the floor.
+    const proofSec = Math.floor(mail[24]!.ms / 1000);
+    const limit = { exitCode: 1, stdout: '', stderr: 'daily usage limit reached' };
+    let proofAt = -1;
+    const io = fakeGbrainio(mail, { override: (args) => {
+      if (args[3] !== 'search' || proofAt >= 0) return null;
+      const q = args[4]!;
+      const after = Number(/after:(\d+)/.exec(q)?.[1] ?? -1);
+      if (q.replace(/after:\d+|before:\d+/g, '').trim() || after < proofSec - 1 || after > proofSec) return null;
+      proofAt = io.calls.length - 1;
+      return limit;
+    } });
+    const limited = await runGoogleSync(engine, f.id, cfg, options);
+    expect(proofAt).toBeGreaterThan(0);
+    expect((limited as { stopped_on?: string }).stopped_on).toBe('usage_limit');
+    expect(io.calls.slice(proofAt + 1).filter((a) => a[2] === 'thread' || a[3] === 'search')).toEqual([]);
+  }
+}), 120_000);
+

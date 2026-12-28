@@ -15,16 +15,22 @@
  * managed sources on their owner host).
  */
 import { execFileSync } from '../spawn.ts';
-import { gitChildEnv } from '../git-env.ts';
+import { GIT_READ_ENV, gitChildEnv } from '../git-env.ts';
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { classifyPreservedSourcePath } from '../classic-file-holds.ts';
+import { relativeEscapesRoot } from '../path-confine.ts';
+import { listSkipWorktreePaths } from '../sync-reconcile.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { isNestedSkipMetafile, isSyncable, readMetafilePagesMode, type MetafilePagesMode, type SyncStrategy } from '../sync.ts';
 import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, metafilePagePredicate } from '../sync-metafile-pages.ts';
-import { resolveSourceLocalFilePath } from '../markdown.ts';
+import { resolveSourceLocalFilePath, sourceGitScope } from '../markdown.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import { resolvePageWriteTarget, scannerSlugRootMode } from '../write-through.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
+import { readGitSourceHolds, SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
 
@@ -57,12 +63,26 @@ export async function absentRecordedFile(engine: BrainEngine, sourceId: string, 
   if (!sourcePath || !isSyncable(sourcePath, { metafilePage: isNestedSkipMetafile })) return null;
   const target = await resolvePageWriteTarget(engine, page.slug, sourceId, { includeDeleted: true });
   if (!target.ok || inSyncableTree(target.filePath)) return null;
+  const heldOrigins = await heldRenameOriginPaths(engine, sourceId);
+  if (heldOrigins.has(sourcePath)) return null;
+  const rel = relative(target.writeRoot, target.filePath);
+  if (rel !== '' && !relativeEscapesRoot(rel) && !isAbsolute(rel)) {
+    if (heldOrigins.has(rel)) return null;
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- target.writeRoot is the resolved source root directory
+    const inGit = sourceGitScope(resolve(target.writeRoot)) !== null;
+    const gitRoot = gitTopLevel(target.writeRoot);
+    const skipWorktree = gitRoot ? listSkipWorktreePaths(target.writeRoot) : null;
+    if ((inGit || gitRoot) && (!gitRoot || skipWorktree === null)) return null;
+    if (classifyPreservedSourcePath(target.writeRoot, rel, { gitRoot: gitRoot ?? target.writeRoot, skipWorktree })) return null;
+  }
+  const scopeRel = () => relative(target.writeRoot, target.filePath).split('\\').join('/');
+  if (!isSyncable(sourcePath, { metafilePage: isNestedSkipMetafile, scopeRel })) return null;
   if (!isNestedSkipMetafile(sourcePath)) return sourcePath;
   // GBRA-150: a nested metafile's page is reconciled only when it is typed (as last committed, since its file is gone).
   const [source] = await engine.executeRaw<{ local_path: string | null; last_commit: string | null }>('SELECT local_path, last_commit FROM sources WHERE id=$1', [sourceId]);
   const root = source?.local_path;
   if (!root || !existsSync(root)) return null;
-  const metafilePage = recordedMetafilePage(await readMetafilePagesMode(engine), root, source.last_commit, () => relative(root, target.filePath).split('\\').join('/'));
+  const metafilePage = recordedMetafilePage(await readMetafilePagesMode(engine), root, gitTopLevel(root), source.last_commit, () => relative(root, target.filePath).split('\\').join('/'));
   return metafilePage(sourcePath) ? sourcePath : null;
 }
 
@@ -103,6 +123,32 @@ export async function detachRestoredPage(tx: SqlEngine, row: Pick<WriteRequest, 
     [row.source_id, row.slug, DETACHED_REASON]);
 }
 
+/**
+ * #13816: a publication that writes the file of a soft-deleted page again (`restore_page`, or a put over its slug). The page's
+ * import record names the Git blob of the file that was deleted, so until this file is committed a sync would take it for a
+ * lingering copy (#5459) and delete the page again. The record says `working` instead, as for any file Git does not hold yet;
+ * an import that publishes here writes its own record after this.
+ */
+export async function keepRepublishedFile(tx: SqlEngine, row: Pick<WriteRequest, 'source_id' | 'source_incarnation'>, before: PageSnapshot | null, writesFile: boolean): Promise<void> {
+  if (!before?.page.deleted_at || !writesFile) return;
+  await tx.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,working}','true'::jsonb) WHERE op=$1 AND fingerprint=$2",
+    [SYNC_IMPORT_PROVENANCE_OP, `${row.source_id}:${row.source_incarnation}:${before.page.id}`]);
+}
+
+/**
+ * The same case on a brain without managed persistence, where the delete is only read from the commit: of `slugs`, those a
+ * committed `restore_page` or `put_page` brought back after the newest `delete_page` that removed their file.
+ */
+export async function broughtBackAfterDelete(engine: SqlEngine, sourceId: string, slugs: readonly string[]): Promise<Set<string>> {
+  if (!slugs.length) return new Set();
+  const rows = await engine.executeRaw<{ slug: string }>(`SELECT x.slug FROM unnest($2::text[]) AS x(slug)
+    CROSS JOIN LATERAL (SELECT r.sequence FROM persistence_requests r WHERE r.source_id=$1 AND r.slug=x.slug AND r.state='committed' AND r.operation='delete_page'
+      AND r.outcome->>'noop' IS DISTINCT FROM 'true' ORDER BY r.sequence DESC LIMIT 1) d
+    WHERE EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=$1 AND l.slug=x.slug AND l.sequence>d.sequence AND l.state='committed'
+      AND l.operation IN ('restore_page','put_page') AND l.outcome->>'noop' IS DISTINCT FROM 'true' AND l.outcome->>'status' IS DISTINCT FROM 'duplicate')`, [sourceId, [...slugs]]);
+  return new Set(rows.map(row => row.slug));
+}
+
 /** Live pages of a source read per scan; past it the result says `truncated`. */
 export const MISSING_FILES_SCAN_LIMIT = 50_000;
 let scanLimit = MISSING_FILES_SCAN_LIMIT;
@@ -111,13 +157,34 @@ export function __setMissingFilesScanLimitForTests(limit: number | null): void {
 
 export interface MissingRecordedFiles { source_id: string; pages: Array<{ slug: string; source_path: string }>; inspected: number; truncated: boolean; limit: number }
 
+/** Active held-rename origin paths for `sourceId`; pages at these paths stay live until their held rename settles. */
+async function heldRenameOriginPaths(engine: BrainEngine, sourceId: string): Promise<Set<string>> {
+  try {
+    const listed = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
+    return new Set((listed[0]?.holds ?? []).flatMap(record => [record.meta.rename_from, record.meta.undone_from].flatMap(r => r ? [r.sourcePath] : [])));
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isMissingSchemaObject(err, 'table', ['op_checkpoints', 'sources'])) return new Set();
+    throw err;
+  }
+}
+
+/** Enclosing Git worktree root for `root`, or null outside a Git checkout. */
+function gitTopLevel(root: string): string | null {
+  try {
+    return execFileSync('git', ['-C', root, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: gitChildEnv(GIT_READ_ENV),
+    }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * GBRA-150: whether a recorded nested metafile is a page the way `sync --full` judges it: its file under `root`, else its
  * blob at the source's last synced commit. `toFile` maps a recorded `source_path` to its root-relative file.
  */
-function recordedMetafilePage(metafilePages: MetafilePagesMode, root: string, lastCommit: string | null, toFile: (path: string) => string): (path: string) => boolean {
-  let gitRoot: string | null = null;
-  try { gitRoot = execFileSync('git', ['-C', root, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: gitChildEnv() }).trim(); } catch { /* not a checkout */ }
+function recordedMetafilePage(metafilePages: MetafilePagesMode, root: string, gitRoot: string | null, lastCommit: string | null, toFile: (path: string) => string): (path: string) => boolean {
   const lastSynced = gitRoot ? gitMetafileHeads(gitRoot, [lastCommit]) : null;
   const rootInGit = gitRoot ? relative(gitRoot, realpathSync(root)).split('\\').join('/') : '';
   const disk = diskMetafileHeads(root);
@@ -146,14 +213,29 @@ export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: st
   const fileOf = (row: { slug: string; source_path: string }) => resolveSourceLocalFilePath(root, row.source_path, row.slug, mode) ?? join(root, row.source_path);
   const files = new Map(rows.map(row => [row.source_path, relative(root, fileOf(row)).split('\\').join('/')]));
   const metafilePages = await readMetafilePagesMode(engine);
-  const metafilePage = recordedMetafilePage(metafilePages, root, source.last_commit, path => files.get(path) ?? path);
-  const inspected = rows.slice(0, scanLimit).filter(row => isSyncable(row.source_path, { strategy, metafilePage }));
+  const scopeRel = (path: string) => files.get(path) ?? path;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- root is the source local_path directory
+  const inGit = sourceGitScope(resolve(root)) !== null;
+  const gitRoot = gitTopLevel(root);
+  const metafilePage = recordedMetafilePage(metafilePages, root, gitRoot, source.last_commit, scopeRel);
+  const inspected = rows.slice(0, scanLimit).filter(row => isSyncable(row.source_path, { strategy, metafilePage, scopeRel }));
   const result: MissingRecordedFiles = { source_id: sourceId, pages: [], inspected: inspected.length, truncated, limit: scanLimit };
   if (!inspected.length) return result;
   const { collectSyncableFiles } = await import('../../commands/import.ts');
   const present = new Set(collectSyncableFiles(root, { strategy, metafilePages }).map(file => resolve(file)));
-  for (const row of inspected) {
-    if (!present.has(resolve(fileOf(row)))) result.pages.push({ slug: row.slug, source_path: row.source_path });
+  const candidates = inspected.filter(row => !present.has(resolve(fileOf(row))));
+  if (!candidates.length) return result;
+  const skipWorktree = gitRoot ? listSkipWorktreePaths(root) : null;
+  if ((inGit || gitRoot) && (!gitRoot || skipWorktree === null)) return result;
+  const heldOrigins = await heldRenameOriginPaths(engine, sourceId);
+  for (const row of candidates) {
+    if (heldOrigins.has(row.source_path)) continue;
+    const absFile = fileOf(row);
+    const rel = relative(root, absFile);
+    if (rel !== '' && !relativeEscapesRoot(rel) && !isAbsolute(rel)) {
+      if (heldOrigins.has(rel) || classifyPreservedSourcePath(root, rel, { gitRoot: gitRoot ?? root, skipWorktree })) continue;
+    }
+    result.pages.push({ slug: row.slug, source_path: row.source_path });
   }
   return result;
 }

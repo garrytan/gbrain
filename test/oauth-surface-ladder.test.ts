@@ -77,7 +77,7 @@ describe('verifyAccessToken surface threading (WP4)', () => {
     const { clientId } = await mintVerifiedClient('surface-badvalue-client');
     await expect(
       provider.rescopeClient(clientId, { surface: 'everything' as never }),
-    ).rejects.toThrow(/--surface must be verbs \| starter \| full \| clear/);
+    ).rejects.toThrow(/--surface must be verbs \| core \| starter \| full \| clear/);
   });
 
   test('rescope with surface leaves the other axes untouched', async () => {

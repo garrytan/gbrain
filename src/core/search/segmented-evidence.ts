@@ -30,7 +30,8 @@
 import type { BrainEngine } from '../engine.ts';
 import type { ChunkWindowPage } from './chunk-windows.ts';
 import { DEFAULT_INLINE_BODY_BYTES, TIMELINE_SEPARATOR } from '../page-window/document.ts';
-import { confirmBodyPin, openSegmentedBody, projectedLayout, readBodyRange, type SegmentedBody } from '../page-body/read-range.ts';
+import { confirmBodyPin, openSegmentedBody, projectedLayout, projectedUnits, readBodyRange, type SegmentedBody } from '../page-body/read-range.ts';
+import { countLfInString } from '../line-anchors.ts';
 
 /** Bytes read past a window's ends so it can start and end on whole lines. */
 const LINE_PAD_BYTES = 4096;
@@ -42,18 +43,26 @@ export interface SegmentedWindows {
   bytes: number;
   /** A `page` unit was asked for over the inline read size: the runs are the windows around the hits. */
   overInline: boolean;
-  /** The windows read, in document order; spans are UTF-16 offsets into their run's text. */
-  runs: Array<{ text: string; spans: EvidenceSpan[] }>;
+  /** The windows read, in document order; spans are UTF-16 offsets into their run's text; lineStart is the 1-based projected line of run[0]. */
+  runs: Array<{ text: string; spans: EvidenceSpan[]; lineStart?: number }>;
   /** Hits whose chunk has no stored span, placed by an exact match in their segment: chunk id -> run and span. */
   placed: Map<number, { run: number; start: number; end: number }>;
+}
+
+interface LayoutUnitSpan { start: number; end: number; linesBefore: number }
+
+function countLfBuf(buf: Buffer, start: number, end: number): number {
+  let n = 0;
+  for (let i = buf.indexOf(0x0a, start); i !== -1 && i < end; i = buf.indexOf(0x0a, i + 1)) n++;
+  return n;
 }
 
 interface Located extends EvidenceSpan { row: number; text: string }
 
 export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindowPage,
   hits: ReadonlyArray<{ chunk_id: number; chunk_index: number; text: string }>,
-  opts: { unit: 'window' | 'section' | 'page'; radius: number; includeTimeline: boolean }): Promise<SegmentedWindows> {
-  const body = await openSegmentedBody(engine, { pageId: page.page_id, pin: { revision: page.revision }, expect: { slug: page.slug, sourceId: page.source_id } });
+  opts: { unit: 'window' | 'section' | 'page'; radius: number; includeTimeline: boolean; hideHeld?: boolean }): Promise<SegmentedWindows> {
+  const body = await openSegmentedBody(engine, { pageId: page.page_id, pin: { revision: page.revision }, expect: { slug: page.slug, sourceId: page.source_id }, ...(opts.hideHeld ? { hideHeld: true } : {}) });
   const layout = await projectedLayout(engine, body);
   const region = opts.includeTimeline ? undefined : 'truth' as const;
   const bytes = region && layout.timelineByte >= 0 ? layout.timelineByte - Buffer.byteLength(TIMELINE_SEPARATOR, 'utf8') : layout.totalBytes;
@@ -117,9 +126,18 @@ export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindo
     else merged.push({ ...w });
   }
 
+  const layoutUnits: LayoutUnitSpan[] = [];
+  let linesBefore = 0;
+  for (const u of projectedUnits(body, layout)) {
+    const uBytes = u.kind === 'row' ? layout.rowBytes[u.index]! : Buffer.byteLength(u.text, 'utf8');
+    const uNewlines = u.kind === 'row' ? layout.rowNewlines[u.index]! : countLfInString(u.text, 0, u.text.length);
+    if (uBytes > 0) layoutUnits.push({ start: u.start, end: u.start + uBytes, linesBefore });
+    linesBefore += uNewlines;
+  }
+
   const runs: SegmentedWindows['runs'] = [];
   const placed: SegmentedWindows['placed'] = new Map();
-  const reads = await Promise.all(merged.map(w => readLines(engine, body, region, w.start, w.end, bytes)));
+  const reads = await Promise.all(merged.map(w => readLines(engine, body, region, w.start, w.end, bytes, layoutUnits)));
   for (const read of reads) {
     const runEnd = read.start + read.bytes.length;
     if (read.bytes.length === 0) continue;
@@ -129,7 +147,7 @@ export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindo
     const spans = located.filter(l => inside(l) && read.bytes.subarray(l.start - read.start, l.end - read.start).toString('utf8').replace(/\s+/g, '') === l.text.replace(/\s+/g, ''))
       .map(l => ({ id: l.id, chunk_index: l.chunk_index, start: charAt(l.start), end: charAt(l.end) }));
     for (const [id, span] of placedBytes) if (inside(span)) placed.set(id, { run: runs.length, start: charAt(span.start), end: charAt(span.end) });
-    runs.push({ text, spans });
+    runs.push({ text, spans, lineStart: read.lineStart });
   }
   await confirmBodyPin(engine, body);
   return { bytes, overInline, runs, placed };
@@ -138,25 +156,35 @@ export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindo
 /**
  * Projected bytes [start, end) widened to whole lines: up to LINE_PAD_BYTES are read on each side, the window starts
  * after the last newline before `start` and ends after the first newline at or after `end`; with no newline in reach
- * it is cut on a code point. `limit` is where the text ends.
+ * it is cut on a code point. `limit` is where the text ends. When `layoutUnits` is provided, the read starts at the
+ * first overlapping unit's start (loading the exact same segments) so `lineStart` is computed accurately with 0 extra reads.
  */
-async function readLines(engine: BrainEngine, body: SegmentedBody, region: 'truth' | undefined, start: number, end: number, limit: number): Promise<{ bytes: Buffer; start: number }> {
+async function readLines(engine: BrainEngine, body: SegmentedBody, region: 'truth' | undefined, start: number, end: number, limit: number, layoutUnits?: readonly LayoutUnitSpan[]): Promise<{ bytes: Buffer; start: number; lineStart?: number }> {
   const from = Math.max(0, start - LINE_PAD_BYTES);
   const to = Math.min(limit, end + LINE_PAD_BYTES);
+  const u0 = layoutUnits?.find(u => u.end > from && u.start < to);
+  const readStart = u0 ? Math.min(from, u0.start) : from;
   const pieces: Buffer[] = [];
-  let at = from;
-  for await (const piece of readBodyRange(engine, { pageId: body.pageId, space: 'projected', start: from, end: to, audience: 'remote', body, region })) {
-    if (pieces.length === 0) at = piece.projectedStart;
+  let at = readStart;
+  let expectedNext = readStart;
+  let contiguous = true;
+  for await (const piece of readBodyRange(engine, { pageId: body.pageId, space: 'projected', start: readStart, end: to, audience: 'remote', body, region })) {
+    if (pieces.length === 0) { at = piece.projectedStart; expectedNext = at; }
+    else if (piece.projectedStart !== expectedNext) contiguous = false;
     pieces.push(piece.bytes);
+    expectedNext = piece.projectedStart + piece.bytes.length;
   }
   const buf = Buffer.concat(pieces);
-  const s = Math.max(0, start - at);
+  const padFloor = Math.max(0, from - at);
+  const s = Math.max(padFloor, start - at);
   const e = Math.min(buf.length, end - at);
-  const before = s > 0 ? buf.lastIndexOf(0x0a, s - 1) : -1;
-  let a = before >= 0 ? before + 1 : at === 0 ? 0 : s;
+  const rawBefore = s > padFloor ? buf.lastIndexOf(0x0a, s - 1) : -1;
+  const before = rawBefore >= padFloor ? rawBefore : -1;
+  let a = before >= 0 ? before + 1 : from === 0 ? 0 : s;
   while (a < buf.length && (buf[a]! & 0xc0) === 0x80) a++;
   const after = buf.indexOf(0x0a, Math.max(a, e - 1));
   let b = after >= 0 ? after + 1 : at + buf.length >= to && to === limit ? buf.length : e;
   while (b > a && b < buf.length && (buf[b]! & 0xc0) === 0x80) b--;
-  return { bytes: buf.subarray(a, Math.max(a, b)), start: at + a };
+  const lineStart = u0 && pieces.length > 0 && contiguous && at === u0.start ? 1 + u0.linesBefore + countLfBuf(buf, 0, a) : undefined;
+  return { bytes: buf.subarray(a, Math.max(a, b)), start: at + a, lineStart };
 }

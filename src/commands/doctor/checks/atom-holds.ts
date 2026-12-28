@@ -18,21 +18,33 @@ async function runAtomHeldFailedCheck(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   try {
     const held = await listHeldManagedAtoms(connectedEngine(ctx));
-    const items = held.map(item => ({ ...item, receipt_command: `gbrain write-request -- ${item.request_id}`,
-      retry_command: shellQuote(retryArgv(item.source_id, item.request_id)) }));
+    const items = held.map(item => ({
+      ...item,
+      receipt_command: `gbrain write-request -- ${item.request_id}`,
+      ...(item.receipt_expired ? {} : { retry_command: shellQuote(retryArgv(item.source_id, item.request_id)) }),
+    }));
     const details = { held: items.length, items, code: 'held_failed' };
     if (!items.length) {
       checks.push({ name: 'extract_atoms_held_failed', status: 'ok', message: 'No managed atom page or transcript is held after repeated extraction failures.', details });
       return checks;
     }
     const first = items[0]!;
+    const retryable = items.find(item => !item.receipt_expired);
+    const expiredCount = items.filter(item => item.receipt_expired).length;
+    const expiryNote = expiredCount === items.length
+      ? ' Their retained receipt payloads have expired, so batch retry cannot recover them; inspect each receipt with gbrain write-request or update the origin content to re-enter the backlog.'
+      : expiredCount > 0
+        ? ` ${expiredCount} held item(s) have expired receipt payloads and cannot be recovered by batch retry; inspect their receipts or update their content.`
+        : '';
     checks.push({ name: 'extract_atoms_held_failed', status: 'warn', details,
       message: `${items.length} managed atom origin(s) held after ${first.attempts} failed extraction attempts on the same content (held_failed): `
         + `${items.slice(0, 5).map(item => `${item.source_id}:${item.locator} (request ${item.request_id}: ${item.failure})`).join('; ')}${items.length > 5 ? `; and ${items.length - 5} more` : ''}. `
-        + 'They are out of the atom backlog until their content changes or an explicit retry runs.',
-      fix: { argv: retryArgv(first.source_id, first.request_id), consent: ['paid'], actor: 'agent', requires_exclusive: false,
-        why: `Queues one reviewed paid retry of the held atom batch ${first.request_id} (${first.source_id}:${first.locator}); read its receipt first with gbrain write-request -- ${first.request_id}. Repeat per held item in details.items.`,
-        verify: doctorVerify('extract_atoms_held_failed') } });
+        + `They are out of the atom backlog until their content changes or an explicit retry runs.${expiryNote}`,
+      ...(retryable ? {
+        fix: { argv: retryArgv(retryable.source_id, retryable.request_id), consent: ['paid'], actor: 'agent', requires_exclusive: false,
+          why: `Queues one reviewed paid retry of the held atom batch ${retryable.request_id} (${retryable.source_id}:${retryable.locator}); read its receipt first with gbrain write-request -- ${retryable.request_id}. Repeat per retryable held item in details.items.`,
+          verify: doctorVerify('extract_atoms_held_failed') },
+      } : {}) });
   } catch (error) {
     checks.push(checkError('extract_atoms_held_failed', 'list held managed atom origins', error, { details: { health: 'unknown' } }));
   }

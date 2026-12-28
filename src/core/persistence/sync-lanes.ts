@@ -16,6 +16,7 @@
  * under the ordinary per-worktree FIFO.
  */
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { WriteRequest } from './model.ts';
 import { leaseDraining, leaseWounded } from './worktree-lease.ts';
 
@@ -26,7 +27,7 @@ export interface LanePolicy { run: string; asked: number; effective: number; ste
   fallbacks: number }
 export interface LaneState extends LanePolicy { coordinationPath: string | null; claimed: Set<string>; begun: Set<string>;
   /** Lane tasks this process runs for the run, from the head's claim until the task settles; `closing` stops new claims. */
-  tasks: number; closing: boolean; timing: LaneTiming }
+  tasks: number; closing: boolean; abort?: AbortController; timing: LaneTiming }
 /** Lane group transactions of a run in this process: how many are open, and where their time went. */
 interface LaneTiming { open: number; since: number; openArea: number; activeMs: number;
   applyMs: number; appliedMembers: number; turnWaitMs: number; transactionMs: number;
@@ -43,20 +44,34 @@ let claiming = 0;
 
 /** The drain's lane policy for a worktree; replaces any earlier one. */
 export function openLanes(worktreeId: string, run: string, lanes: number, coordinationPath: string | null): void {
-  policies.set(worktreeId, { run, asked: lanes, effective: lanes, stepDown: null, overlapped: 0, fallbacks: 0, coordinationPath, claimed: new Set(), begun: new Set(), tasks: 0, closing: false,
+  policies.set(worktreeId, { run, asked: lanes, effective: lanes, stepDown: null, overlapped: 0, fallbacks: 0, coordinationPath, claimed: new Set(), begun: new Set(), tasks: 0, closing: false, abort: new AbortController(),
     timing: { open: 0, since: Date.now(), openArea: 0, activeMs: 0, applyMs: 0, appliedMembers: 0, turnWaitMs: 0, transactionMs: 0, recentPerMember: null } });
 }
 /**
  * Ends a drain's lane run on every worktree it opened: no new lane claims, then waits (up to `maxMs`) for the
  * consumer claims in flight and the lane tasks already running to settle, so a drain never reports while one of
- * its groups is still publishing or aborting. Its unclaimed groups go back to the FIFO claim.
+ * its groups is still publishing or aborting. Its unclaimed groups go back to the FIFO claim. When `opts.abort`
+ * is true (deadline abort or shutdown), in-flight lane order waits (`awaitLaneBegin`, `awaitLaneTurn`) abort
+ * immediately so open lane transactions roll back and release their Postgres pool slots instead of stalling.
  */
-export async function closeLaneRun(run: string, maxMs = 90_000): Promise<LaneStats | null> {
+export async function closeLaneRun(run: string, maxMs = 90_000, opts?: { abort?: boolean; signal?: AbortSignal; abortMaxMs?: number }): Promise<LaneStats | null> {
   const open = [...policies].filter(([, state]) => state.run === run);
+  let deadlineAt = Date.now() + maxMs;
+  const abortOpen = () => {
+    for (const [, state] of open) {
+      if (state.abort && !state.abort.signal.aborted) state.abort.abort(new LaneAbort('aborted'));
+    }
+    if (opts?.abortMaxMs !== undefined) deadlineAt = Math.min(deadlineAt, Date.now() + opts.abortMaxMs);
+  };
   for (const [, state] of open) state.closing = true;
-  const started = Date.now();
-  while ((claiming > 0 || open.some(([, state]) => state.tasks > 0)) && Date.now() - started < maxMs) await sleep(20);
-  for (const [worktreeId, state] of open) if (policies.get(worktreeId) === state) policies.delete(worktreeId);
+  if (opts?.abort || opts?.signal?.aborted) abortOpen();
+  else opts?.signal?.addEventListener('abort', abortOpen, { once: true });
+  try {
+    while ((claiming > 0 || open.some(([, state]) => state.tasks > 0)) && Date.now() < deadlineAt) await sleep(20);
+  } finally {
+    opts?.signal?.removeEventListener('abort', abortOpen);
+    for (const [worktreeId, state] of open) if (policies.get(worktreeId) === state) policies.delete(worktreeId);
+  }
   return open.length ? laneStats(open.map(([, state]) => state.timing)) : null;
 }
 function laneStats(timings: LaneTiming[]): LaneStats {
@@ -149,9 +164,19 @@ export function laneClaimed(state: LaneState, rows: WriteRequest[]): void { stat
 export function laneFinished(state: LaneState, rows: WriteRequest[]): void { state.claimed.delete(groupKey(rows)); state.begun.delete(groupKey(rows)); }
 
 export class LaneAbort extends Error {
-  constructor(readonly reason: 'predecessor_requeued' | 'wounded' | 'order_timeout') { super(`lane ${reason}`); }
+  constructor(readonly reason: 'predecessor_requeued' | 'wounded' | 'aborted' | 'order_timeout') { super(`lane ${reason}`); }
 }
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+  if (signal?.aborted) { resolve(); return; }
+  const timer = setTimeout(done, Math.max(0, ms));
+  function done() { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); }
+  signal?.addEventListener('abort', done, { once: true });
+});
+
+function laneWaitSignal(state: LaneState, signal?: AbortSignal): AbortSignal | undefined {
+  const laneSignal = state.abort?.signal;
+  return signal && laneSignal ? AbortSignal.any([laneSignal, signal]) : signal ?? laneSignal;
+}
 
 /**
  * Lane transactions begin in manifest order: a group whose predecessor this
@@ -161,10 +186,15 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
  * once BEGIN has run, so the next group's BEGIN always comes after this one's
  * (marking before BEGIN let two lanes race it, #6574 CI).
  */
-export async function awaitLaneBegin(state: LaneState, rows: WriteRequest[], maxMs = 10_000): Promise<() => void> {
+export async function awaitLaneBegin(state: LaneState, rows: WriteRequest[], maxMs = 10_000, signal?: AbortSignal): Promise<() => void> {
+  const waitSignal = laneWaitSignal(state, signal);
+  if (waitSignal?.aborted) throw new LaneAbort('aborted');
   const after = predecessorOf(rows);
   const started = Date.now();
-  while (after && state.claimed.has(after) && !state.begun.has(after) && Date.now() - started < maxMs) await sleep(20);
+  while (after && state.claimed.has(after) && !state.begun.has(after) && Date.now() - started < maxMs) {
+    await sleep(20, waitSignal);
+    if (waitSignal?.aborted) throw new LaneAbort('aborted');
+  }
   if (after && state.claimed.has(after)) state.overlapped++;
   const key = groupKey(rows);
   return () => { state.begun.add(key); };
@@ -176,26 +206,54 @@ export async function awaitLaneBegin(state: LaneState, rows: WriteRequest[], max
  * fresh read of the predecessor's receipt. #6712: a predecessor that ended
  * without committing passes the turn like a committed one (its page's fate is
  * its own). Throws LaneAbort when the predecessor went back to the queue, when
- * an exclusive writer waits for the worktree's lease, or after `maxMs`.
+ * an exclusive writer waits for the worktree's lease, when the lane run or
+ * consumer aborts, or after `maxMs`.
  */
-export async function awaitLaneTurn(tx: BrainEngine, state: LaneState, rows: WriteRequest[], maxMs = 60_000): Promise<void> {
+export async function awaitLaneTurn(tx: BrainEngine, state: LaneState, rows: WriteRequest[], maxMs = 60_000, signal?: AbortSignal): Promise<void> {
+  const waitSignal = laneWaitSignal(state, signal);
+  if (waitSignal?.aborted) throw new LaneAbort('aborted');
   const after = predecessorOf(rows);
   if (!after) return;
   const head = rows[0]!;
   const started = Date.now();
   for (let poll = 0; ; poll++) {
-    const [prior] = await tx.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=$3::uuid',
-      [head.principal_kind, head.principal_id, after]);
+    if (waitSignal?.aborted) throw new LaneAbort('aborted');
+    let prior: { state: string } | undefined;
+    try {
+      [prior] = await tx.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=$3::uuid',
+        [head.principal_kind, head.principal_id, after], waitSignal ? { signal: waitSignal } : undefined);
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      if (waitSignal?.aborted) throw new LaneAbort('aborted');
+      throw err;
+    }
     if (prior && ['committed', 'failed', 'conflict', 'cancelled'].includes(prior.state)) return;
     // A released (or not yet admitted) predecessor goes first: this lane gives its slot and claims back, rather than wait on it.
     if (!prior || prior.state === 'queued') throw new LaneAbort('predecessor_requeued');
+    if (waitSignal?.aborted) throw new LaneAbort('aborted');
     if (state.coordinationPath && leaseWounded(state.coordinationPath)) throw new LaneAbort('wounded');
     if (Date.now() - started >= maxMs) throw new LaneAbort('order_timeout');
-    await sleep(Math.min(200, 25 * (poll + 1)));
+    await sleep(Math.min(200, 25 * (poll + 1)), waitSignal);
   }
 }
 
 function predecessorOf(rows: WriteRequest[]): string | null {
   const after = (rows[0]?.intent as Record<string, unknown> | null | undefined)?.after;
   return typeof after === 'string' ? after : null;
+}
+
+const CALLER_CANCELLED = Symbol.for('gbrain.callerCancelled');
+
+/** True when a signalled query failed due to confirmed caller abort rather than an independent DB or timeout error. */
+export function isConfirmedCallerAbort(error: unknown, signal: AbortSignal | undefined): boolean {
+  if (!signal?.aborted) return false;
+  if (error instanceof Error && error.name === 'AbortError') return true;
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === '57014') {
+    if ((error as Record<symbol, unknown>)[CALLER_CANCELLED] === true) return true;
+    const msg = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? '');
+    return /canceling statement due to user request/i.test(msg);
+  }
+  return code === 'CONNECTION_DESTROYED' || code === 'CONNECTION_CLOSED';
 }

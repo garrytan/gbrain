@@ -26,7 +26,8 @@ import { isSearchMode } from '../search/mode.ts';
 import { stampEvidence, type EvidenceOpts } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { SearchResult, HybridSearchMeta, PageReadScope, PageReadPolicy } from '../types.ts';
-import { ownerWidened, resolveExcludePrivatePages, isPrivatePage } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, ownerWidened, resolveExcludePrivatePages, isPrivatePage } from '../search/private-visibility.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { assertMemberPageWriter, assertScopePageWriter } from '../access/member-facts.ts';
 import { pageNotVisibleError, remoteTargetHidden } from '../persistence/page-visibility.ts';
 
@@ -47,14 +48,32 @@ export function sourcesListFix(why: string): Action {
 }
 
 /** Read-only: one page by slug, scoped to a source when known. */
-export function getPageFix(slug: string, why: string, opts: { sourceId?: string; includeDeleted?: boolean; fuzzy?: boolean } = {}): Action | undefined {
+export function getPageFix(slug: string, why: string, opts: { sourceId?: string; includeDeleted?: boolean; fuzzy?: boolean; knownAsOf?: string; minTrust?: string; body?: string } = {}): Action | undefined {
   if (typeof slug !== 'string' || !slug || slug.length > 512 || /[\u0000-\u001f\u007f\u2028\u2029]/.test(slug)) return undefined;
   const source = opts.sourceId !== undefined && isValidSourceId(opts.sourceId) ? opts.sourceId : undefined;
-  const flags = [...(opts.includeDeleted ? ['--include-deleted'] : []), ...(opts.fuzzy ? ['--fuzzy'] : []), ...(source ? ['--source', source] : [])];
+  const extraFlags = ([['known_as_of', opts.knownAsOf], ['min_trust', opts.minTrust], ['body', opts.body]] as const)
+    .flatMap(([k, v]) => v ? [`--${k.replace(/_/g, '-')}`, v] : []);
+  const flags = [
+    ...(opts.includeDeleted ? ['--include-deleted'] : []),
+    ...(opts.fuzzy ? ['--fuzzy'] : []),
+    ...(source ? ['--source', source] : []),
+    ...extraFlags,
+  ];
   return readFix(why, {
     // A slug like `--yes` or one with shell metacharacters lands after `--`; shellQuote quotes it in `command`.
     argv: cliSafeSlug(slug) ? ['gbrain', 'get', slug, ...flags] : ['gbrain', 'get', ...flags, '--', slug],
-    mcp: { tool: 'get_page', arguments: { slug, ...(opts.includeDeleted ? { include_deleted: true } : {}), ...(opts.fuzzy ? { fuzzy: true } : {}), ...(source ? { source_id: source } : {}) } },
+    mcp: {
+      tool: 'get_page',
+      arguments: {
+        slug,
+        ...(opts.includeDeleted ? { include_deleted: true } : {}),
+        ...(opts.fuzzy ? { fuzzy: true } : {}),
+        ...(source ? { source_id: source } : {}),
+        ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+        ...(opts.minTrust ? { min_trust: opts.minTrust } : {}),
+        ...(opts.body ? { body: opts.body } : {}),
+      },
+    },
   });
 }
 
@@ -71,30 +90,37 @@ export function withFix(fix: Action | undefined): { fix?: Action } {
 export function pageNotFoundError(
   ctx: Pick<OperationContext, 'remote' | 'transport' | 'auth' | 'isCallable'>,
   slug: string,
-  opts: { includeDeleted: boolean; sourceIdParam?: string; elsewhereSource?: string },
+  opts: { includeDeleted: boolean; sourceIdParam?: string; elsewhereSource?: string; softDeletedExists?: boolean; softDeletedSource?: string; knownAsOf?: string; minTrust?: string; body?: string },
 ): OperationError {
   // GBRA-585: a member's credential misses pages kept to other members too, and it reads the same for both, so it is
   // sent neither after a deletion nor to the host CLI.
-  if (ctx.remote !== false && ctx.auth?.member) {
+  if (appliesRemoteReadPolicy(ctx.remote) && (Boolean(ctx.auth?.member) || (!callerIsOwner() && currentCallerAccess().identity.length > 0))) {
     return opError('page_not_found', `Page not found: ${slug}`,
       'This connection reads no page with this slug: it may not exist, or it may not be readable by this connection, since a page can be kept to other members. Do not create it to find out; ask the user whether the page exists and who can read it.');
   }
-  // #9669: a caller whose surface refuses include_deleted or fuzzy is never pointed at them; it gets a search instead.
-  const can = (param: string) => ctx.remote === false || !ctx.isCallable || ctx.isCallable('get_page', { slug, [param]: true });
-  const fuzzy = can('fuzzy');
-  const deleted = !opts.includeDeleted && can('include_deleted');
-  const check = fuzzy ? `Check the slug or use ${paramUse(ctx, 'fuzzy')}` : 'Check the slug, or search for the page';
-  const retry = deleted ? `Page may be soft-deleted; pass ${paramUse(ctx, 'include_deleted')} to verify` : check;
-  const where = opts.elsewhereSource;
+  // #9669 / GST-6435: only suggest include_deleted when a caller-visible soft-deleted row
+  // actually exists AND the caller's surface admits include_deleted (plus any preserved read params).
   const explicit = opts.sourceIdParam !== ALL_SOURCES ? opts.sourceIdParam : undefined;
+  const retrySource = opts.sourceIdParam === ALL_SOURCES ? opts.softDeletedSource : explicit;
+  const preserved = {
+    ...(retrySource ? { source_id: retrySource } : {}),
+    ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+    ...(opts.minTrust ? { min_trust: opts.minTrust } : {}),
+    ...(opts.body ? { body: opts.body } : {}),
+  };
+  const can = (param: string, extra: Record<string, unknown> = {}) =>
+    ctx.remote === false || !ctx.isCallable || ctx.isCallable('get_page', { slug, [param]: true, ...extra });
+  const fuzzy = can('fuzzy');
+  const deleted = !opts.includeDeleted && (opts.softDeletedExists === true || opts.softDeletedSource !== undefined) && can('include_deleted', preserved);
+  const check = fuzzy ? `Check the slug or use ${paramUse(ctx, 'fuzzy')}` : 'Check the slug, or search for the page';
+  const retry = deleted ? `Page is soft-deleted; pass ${paramUse(ctx, 'include_deleted')} to read it` : check;
+  const where = opts.elsewhereSource;
   return opError('page_not_found', `Page not found: ${slug}`,
     where !== undefined ? `Page exists in source '${where}' — pass ${paramUse(ctx, 'source', where)}. ${retry}` : retry,
     withFix(where !== undefined
       ? getPageFix(slug, `Reads the page from source ${where}, where it exists.`, { sourceId: where })
-      : deleted || fuzzy ? getPageFix(slug, deleted ? 'Shows the page if it is soft-deleted (deleted_at set).' : 'Fuzzy-matches the slug.',
-        { sourceId: explicit, ...(deleted ? { includeDeleted: true } : { fuzzy: true }) })
-      : readFix('Searches for pages matching the slug, to find the one you meant.', {
-        argv: cliSafeSlug(slug) ? ['gbrain', 'search', slug] : ['gbrain', 'search', '--', slug], mcp: { tool: 'search', arguments: { query: slug } } })));
+      : deleted ? getPageFix(slug, 'Shows the soft-deleted page (deleted_at set).', { sourceId: retrySource, includeDeleted: true, knownAsOf: opts.knownAsOf, minTrust: opts.minTrust, body: opts.body })
+      : undefined));
 }
 
 const HTTP_HOST = { remote: true, transport: 'http' } as const;
@@ -242,10 +268,11 @@ export { isOpPageSlug };
  * existing row, and only if it still passes the storage guard (validateSlug:
  * no traversal, leading `/`, backslash, control or bidi characters, or encoded
  * separators). Such a row is published database-only (page-prepare.ts): its
- * recorded file path may belong to another page.
+ * recorded file path may belong to another page. #10080: a slug over 255
+ * characters an older sync stored is one too; sync no longer stores new ones.
  */
 export function isLegacyStoredPageSlug(slug: string): boolean {
-  if (isOpPageSlug(slug) || typeof slug !== 'string' || slug.length > 255) return false;
+  if (isOpPageSlug(slug) || typeof slug !== 'string') return false;
   try { validateSlug(slug); return true; } catch { return false; } // refused by the storage guard too: not a legacy slug
 }
 
@@ -686,7 +713,7 @@ export function sourceScopeOpts(ctx: OperationContext): { sourceId?: string; sou
   // rejected at creation), so the read fail-closes to empty rather than
   // widening past the caller's grant. Do NOT "simplify" this to `{}`.
   if (ctx.sourceId === ALL_SOURCES) {
-    return ctx.remote === false ? {} : { sourceId: ctx.sourceId };
+    return !appliesRemoteReadPolicy(ctx.remote) ? {} : { sourceId: ctx.sourceId };
   }
   if (ctx.sourceId) return { sourceId: ctx.sourceId };
   if (ctx.remote !== false && allowed !== undefined) {
@@ -708,7 +735,14 @@ export function sourceScopeOpts(ctx: OperationContext): { sourceId?: string; sou
  * unconditionally (full operator view). Returns void; throws otherwise.
  */
 export function assertSourceInCallerScope(ctx: OperationContext, id: string): void {
-  if (ctx.remote === false) return;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return;
+  if (ctx.remote === false) {
+    if (currentCallerAccess().hiddenSources?.includes(id)) {
+      throw opError('not_found', `Unknown source: ${id}`, 'Pass a source id from sources_list, which lists the sources this connection can read.',
+        { fix: sourcesListFix('Lists the sources this connection can read.') });
+    }
+    return;
+  }
   const scope = sourceScopeOpts(ctx);
   const allowed = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
   if (allowed && !allowed.includes(id)) {
@@ -755,7 +789,7 @@ export function assertSourceInCallerWriteScope(ctx: OperationContext, id: string
  * direct remote call (ownerWidened, GST-3058, R94), which reads every holder; a stored list is always honoured.
  */
 export function readHolders(ctx: OperationContext): string[] | undefined {
-  if (ctx.remote === false) return ctx.takesHoldersAllowList;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return ctx.takesHoldersAllowList;
   return ctx.takesHoldersAllowList ?? (ownerWidened() ? undefined : ['world']);
 }
 
@@ -767,7 +801,7 @@ export async function readPolicyOpts(
   return {
     ...scope,
     excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
-    requireSafeChunks: ctx.remote !== false,
+    requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
     takesHoldersAllowList: readHolders(ctx),
   };
 }
@@ -777,7 +811,7 @@ export function thinkSourceScopeOpts(ctx: OperationContext): {
   sourceId?: string;
   allowedSources?: string[];
 } {
-  const scope = sourceScopeOpts(ctx);
+  const scope = ctx.remote === false && appliesRemoteReadPolicy(ctx.remote) ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
   return scope.sourceIds !== undefined
     ? { allowedSources: scope.sourceIds }
     : scope.sourceId !== undefined
@@ -806,7 +840,7 @@ export function linkReadScopeOpts(
   ctx: OperationContext,
   scope: { sourceId?: string; sourceIds?: string[] } = sourceScopeOpts(ctx),
 ): { sourceId?: string; sourceIds?: string[] } {
-  if (ctx.remote !== false && scope.sourceId && !scope.sourceIds) {
+  if (appliesRemoteReadPolicy(ctx.remote) && scope.sourceId && !scope.sourceIds) {
     return { sourceIds: [scope.sourceId] };
   }
   return scope;
@@ -848,15 +882,23 @@ export function resolveRequestedScope(
 ): { sourceId?: string; sourceIds?: string[] } {
   const wantsAll = allSourcesParam || sourceIdParam === ALL_SOURCES;
   if (wantsAll) {
-    return ctx.remote === false ? {} : sourceScopeOpts(ctx);
+    return !appliesRemoteReadPolicy(ctx.remote) ? {} : ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
   }
   if (sourceIdParam !== undefined) {
     if (ctx.auth?.archivedSources?.includes(sourceIdParam)) throw archivedSourceError(ctx, sourceIdParam);
+    if (ctx.remote === false) {
+      if (appliesRemoteReadPolicy(ctx.remote) && currentCallerAccess().hiddenSources?.includes(sourceIdParam)) {
+        throw opError('permission_denied', 'Requested source is outside your granted sources',
+          'Request access to this source, or omit source_id to search within your grant.',
+          { fix: sourcesListFix('Lists the sources this connection can read; pass one of them as source_id, or omit it.') });
+      }
+      return { sourceId: sourceIdParam };
+    }
     const scope = sourceScopeOpts(ctx);
     const granted = scope.sourceIds !== undefined
       ? scope.sourceIds.includes(sourceIdParam)
       : scope.sourceId === sourceIdParam;
-    if (ctx.remote !== false && !granted && !explicitReads?.includes(sourceIdParam)) {
+    if (!granted && !explicitReads?.includes(sourceIdParam)) {
       throw opError(
         'permission_denied',
         'Requested source is outside your granted sources',
@@ -939,6 +981,14 @@ function explicitReadAdmission(ctx: OperationContext): readonly string[] {
   return ctx.explicitReadBinding?.sourceIds ?? ctx.localFederatedSourceIds ?? [];
 }
 
+/** The sources a remote caller may name in a read (`federatedSearchScope`), known without a database read. None when its grant names none. */
+export function remoteReadableSourceIds(ctx: OperationContext): string[] {
+  let scope: { sourceId?: string; sourceIds?: string[] };
+  try { scope = sourceScopeOpts(ctx); } catch { return []; }
+  const { sourceIds, sourceId } = scope;
+  return [...new Set([...(sourceIds ?? (sourceId === undefined ? [] : [sourceId])), ...explicitReadAdmission(ctx)])];
+}
+
 /**
  * #4329: parse a per-call `source_id` param. Pre-fix, get_page / delete_page /
  * restore_page had NO source_id in their contracts, so an agent-passed
@@ -952,9 +1002,9 @@ function explicitReadAdmission(ctx: OperationContext): readonly string[] {
 export function parseSourceIdParam(
   raw: unknown,
   opName: string,
-  opts?: { allowAll?: boolean },
+  opts?: { allowAll?: boolean; rejectNull?: boolean },
 ): string | undefined {
-  if (raw === undefined || raw === null) return undefined;
+  if (raw === undefined || (raw === null && opts?.rejectNull !== true)) return undefined;
   if (typeof raw === 'string') {
     if (raw === ALL_SOURCES) {
       if (opts?.allowAll === true) return raw;
@@ -1021,6 +1071,17 @@ export function federatedSearchScope(
     return { sourceIds: ctx.localFederatedSourceIds };
   }
   return scope;
+}
+
+/**
+ * #12126: widen an unqualified trusted-local read (`ctx.remote === false`) to
+ * the transport-computed federated set (`ctx.localFederatedSourceIds`), keeping
+ * remote callers on their existing `sourceScopeOpts(ctx)` posture.
+ */
+export function localFederatedScope(
+  ctx: OperationContext,
+): { sourceId?: string; sourceIds?: string[] } {
+  return ctx.remote === false ? federatedSearchScope(ctx) : sourceScopeOpts(ctx);
 }
 
 /**
@@ -1100,7 +1161,7 @@ export async function requireWritablePage(
   });
   // GBRA-218 / GBRA-431: a page the remote caller cannot read answers exactly as a missing slug. A delegated subagent
   // write keeps its own privacy refusal below.
-  const hidden = !!writable && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug, ctx.viaSubagent === true);
+  const hidden = !!writable && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, writable.slug, ctx.viaSubagent === true);
   if (writable && !hidden) {
     if (ctx.viaSubagent === true && ctx.auth && isPrivatePage(writable)
       && await resolveExcludePrivatePages(ctx.engine, ctx.remote)) {
@@ -1120,7 +1181,7 @@ export async function requireWritablePage(
   const otherSources = (visibleScope.sourceIds ?? (visibleScope.sourceId !== undefined ? [visibleScope.sourceId] : [])).filter(id => id !== writeSource);
   if (otherSources.length) {
     const visible = await ctx.engine.getPage(slug, await readPolicyOpts(ctx, { sourceIds: otherSources }));
-    if (visible && !await remoteTargetHidden(ctx.engine, ctx.remote, visible.source_id, slug)) {
+    if (visible && !await remoteTargetHidden(ctx.engine, ctx.remote, visible.source_id, visible.slug) && !await isPageHiddenByRederive(ctx.engine, visible)) {
       throw opError(
         'permission_denied',
         `${operation}${endpoint === 'page' ? '' : ` ${endpoint}`} page "${slug}" is readable from source "${visible.source_id}" but this client writes to source "${writeSource}".`,
@@ -1182,6 +1243,9 @@ export function resolveCodeIntelScope(
   allSourcesParam = false,
   opName = 'code_callers',
 ): { allSources: boolean; sourceId?: string } {
+  if (typeof sourceIdParam === 'string' && sourceIdParam.trim() === '') {
+    throw invalidParam(ctx, opName, 'source_id', `${opName}: pass a non-blank source_id or omit it.`, { example: 'default' });
+  }
   const scope = resolveRequestedScope(ctx, sourceIdParam, allSourcesParam);
   if (scope.sourceId) return { allSources: false, sourceId: scope.sourceId };
   if (scope.sourceIds && scope.sourceIds.length === 1) {
@@ -1194,7 +1258,7 @@ export function resolveCodeIntelScope(
   }
   // Empty scope: span everything only for trusted local callers; a remote caller
   // that reached here has no source in scope and must NOT get cross-source results.
-  if (ctx.remote === false) return { allSources: true, sourceId: undefined };
+  if (!appliesRemoteReadPolicy(ctx.remote)) return { allSources: true, sourceId: undefined };
   throw opError(
     'permission_denied',
     'No source in scope for this request.',
@@ -1288,6 +1352,7 @@ export function maybeCaptureSearch(
   latency_ms: number,
   vectorEnabled: boolean,
   meta?: HybridSearchMeta | null,
+  libraryEvidencePresent?: boolean,
 ): void {
   if (!isEvalCaptureEnabled(ctx.config)) return;
   void captureEvalCandidate(
@@ -1303,6 +1368,7 @@ export function maybeCaptureSearch(
       detail: null,
       job_id: ctx.jobId ?? null,
       subagent_id: ctx.subagentId ?? null,
+      ...(libraryEvidencePresent ? { libraryEvidencePresent: true } : {}),
     },
     { scrub_pii: isEvalScrubEnabled(ctx.config) },
   );

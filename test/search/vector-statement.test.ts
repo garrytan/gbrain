@@ -7,7 +7,7 @@
  * timeline `stale` column.
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { buildVectorSearchStatement, INDEX_WALK_MIN_SCOPE_SHARE, INDEX_WALK_PAGE_COLUMNS, indexWalkOverfetch, SCOPE_SCAN_FIRST_MAX_CHUNKS, SCOPE_SCAN_MAX_CHUNKS, SCOPE_SCAN_MAX_SHARE, sourceScope, sourceScopeShare, vectorScopeLoader, type PageSourceStats, type VectorSearchStatementInput } from '../../src/core/search/vector-statement.ts';
+import { buildVectorSearchStatement, INDEX_WALK_CHUNK_COLUMNS, INDEX_WALK_MIN_SCOPE_SHARE, INDEX_WALK_PAGE_COLUMNS, indexWalkOverfetch, SCOPE_SCAN_FIRST_MAX_CHUNKS, SCOPE_SCAN_MAX_CHUNKS, SCOPE_SCAN_MAX_SHARE, sourceScope, sourceScopeShare, vectorScopeLoader, type PageSourceStats, type VectorSearchStatementInput } from '../../src/core/search/vector-statement.ts';
 import { _resetVectorLegacyGuardForTests, readVectorLegacyGuard, resolveVectorLegacyGuard } from '../../src/core/search/vector-legacy-guard.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { TRUST_TIERS } from '../../src/core/trust/tier.ts';
@@ -101,13 +101,16 @@ describe('vector statement freshness placement (#5824)', () => {
 describe('vector index walk statement', () => {
   /** The `ann` CTE: the only part that touches the HNSW index. */
   function annCte(sql: string): string {
-    return sql.slice(sql.indexOf('WITH ann AS MATERIALIZED ('), sql.indexOf('hnsw_candidates AS ('));
+    return sql.slice(sql.indexOf('WITH ann AS NOT MATERIALIZED ('), sql.indexOf('walk_hits AS NOT MATERIALIZED ('));
   }
 
-  test('orders content_chunks alone and applies page filters and visibility after the key joins', () => {
+  test('streams content_chunks alone, filters pages/visibility to innerLimit, and probes narrow chunk columns only for survivors', () => {
     const stmt = build({ exclude_slugs: ['x'], sourceIds: ['a'], language: 'typescript', detail: 'low', excludePrivate: true });
     const walk = stmt.indexWalkSql!;
+    expect(walk).not.toContain('WITH ann AS MATERIALIZED');
     const ann = annCte(walk);
+    expect(ann).toContain('WITH ann AS NOT MATERIALIZED');
+    expect(ann).toContain('SELECT cc.id, cc.page_id, cc.body_generation,');
     expect(ann).toContain('FROM content_chunks cc');
     expect(ann).not.toMatch(/JOIN|pages|sources|p\./);
     expect(ann).toContain(`AND cc.chunk_source = 'compiled_truth'`);
@@ -115,30 +118,45 @@ describe('vector index walk statement', () => {
     expect(ann).toContain('AND (cc.model=$5 OR');
     expect(ann).not.toContain(MD5);
     expect(ann).toContain(`LIMIT $${stmt.innerLimitIdx + 1}::int * 2`);
+    const walkHits = walk.slice(walk.indexOf('walk_hits AS NOT MATERIALIZED ('), walk.indexOf('hnsw_candidates AS ('));
+    expect(walkHits).toContain(`CROSS JOIN LATERAL (SELECT ${INDEX_WALK_PAGE_COLUMNS.map(c => `pg.${c}`).join(', ')} FROM pages pg WHERE pg.id = ann.page_id OFFSET 0) p`);
+    expect(walkHits).toContain('AND p.slug != ALL($2::text[])');
+    expect(walkHits).toContain('AND p.source_id = ANY($4::text[])');
+    expect(walkHits).toContain(`COALESCE(p.frontmatter->>'visibility'`);
+    expect(walkHits).toContain('ann.body_generation');
+    expect(walkHits).toContain('ORDER BY ann.distance, ann.id');
+    expect(walkHits.indexOf('ORDER BY ann.distance, ann.id')).toBeLessThan(walkHits.indexOf(`LIMIT $${stmt.innerLimitIdx + 1}::int`));
     const candidates = walk.slice(walk.indexOf('hnsw_candidates AS ('), walk.indexOf('scored AS ('));
-    expect(candidates).toContain('CROSS JOIN LATERAL (SELECT * FROM content_chunks c WHERE c.id = ann.id OFFSET 0) cc');
-    expect(candidates).toContain(`CROSS JOIN LATERAL (SELECT ${INDEX_WALK_PAGE_COLUMNS.map(c => `pg.${c}`).join(', ')} FROM pages pg WHERE pg.id = cc.page_id OFFSET 0) p`);
-    expect(candidates).toContain('AND p.slug != ALL($2::text[])');
-    expect(candidates).toContain('AND p.source_id = ANY($4::text[])');
-    expect(candidates).toContain(`COALESCE(p.frontmatter->>'visibility'`);
-    expect(candidates).toContain('ORDER BY ann.distance, ann.id');
-    expect(candidates).toContain(`LIMIT $${stmt.innerLimitIdx + 1}::int`);
+    expect(candidates).toContain(`CROSS JOIN LATERAL (SELECT ${INDEX_WALK_CHUNK_COLUMNS.map(c => `c.${c}`).join(', ')} FROM content_chunks c WHERE c.id = p.walk_chunk_id OFFSET 0) cc`);
+    expect(candidates).not.toContain('SELECT * FROM content_chunks');
+    expect(candidates).not.toContain('ORDER BY ann.distance');
     expect(scoredCte(walk)).toContain('WHERE $5::text IS NULL OR hash_current');
   });
 
-  test('the page probe projects every page column the candidates read, and no body column', () => {
+  test('the page and chunk probes project every column the walk reads, and no body or vector columns', () => {
     const variants = [{}, { excludePrivate: true }, { sourceIds: ['a', 'b'] }, { exclude_slugs: ['x'] },
       { exclude_slug_prefixes: ['x/'] }, { include_slug_prefixes: ['y/'] }, { detail: 'low' as const }, { language: 'typescript', symbolKind: 'function' }, { minTrust: TRUST_TIERS[TRUST_TIERS.length - 1] }, { suppressFlagged: true },
       { excludePrivate: true, sourceIds: ['a', 'b'], exclude_slug_prefixes: ['x/'], detail: 'low' as const }];
-    const read = new Set<string>();
+    const pageRead = new Set<string>();
+    const chunkRead = new Set<string>();
     for (const dialect of ['postgres', 'pglite'] as const) for (const v of variants) for (const identity of [[], ['member:alice-example', 'group:team-a']]) {
       const walk = withCallerAccess({ identity, hidePrivate: true, applyRemoteReadPolicy: true }, () => build(v, dialect).indexWalkSql!);
-      const candidates = walk.slice(walk.indexOf('hnsw_candidates AS ('), walk.indexOf('ORDER BY ann.distance'));
-      for (const m of candidates.matchAll(/\bp\.(\w+)/g)) read.add(m[1]!);
+      const walkHits = walk.slice(walk.indexOf('walk_hits AS NOT MATERIALIZED ('), walk.indexOf('hnsw_candidates AS ('));
+      const candidates = walk.slice(walk.indexOf('hnsw_candidates AS ('), walk.indexOf('scored AS ('));
+      for (const m of walkHits.matchAll(/\bp\.(\w+)/g)) pageRead.add(m[1]!);
+      for (const m of candidates.matchAll(/\bp\.(\w+)/g)) {
+        if (m[1] !== 'walk_chunk_id' && m[1] !== 'walk_distance') pageRead.add(m[1]!);
+      }
+      for (const m of candidates.matchAll(/\bcc\.(\w+)/g)) chunkRead.add(m[1]!);
     }
-    expect([...read].filter(c => !(INDEX_WALK_PAGE_COLUMNS as readonly string[]).includes(c))).toEqual([]);
+    expect([...pageRead].filter(c => !(INDEX_WALK_PAGE_COLUMNS as readonly string[]).includes(c))).toEqual([]);
     expect(INDEX_WALK_PAGE_COLUMNS).not.toContain('compiled_truth');
     expect(INDEX_WALK_PAGE_COLUMNS).not.toContain('timeline');
+    expect([...chunkRead].filter(c => !(INDEX_WALK_CHUNK_COLUMNS as readonly string[]).includes(c))).toEqual([]);
+    expect(INDEX_WALK_CHUNK_COLUMNS).not.toContain('embedding');
+    expect(INDEX_WALK_CHUNK_COLUMNS).not.toContain('embedding_image');
+    expect(INDEX_WALK_CHUNK_COLUMNS).not.toContain('embedding_multimodal');
+    expect(INDEX_WALK_CHUNK_COLUMNS).not.toContain('search_vector');
   });
 
   test('exists only for the relaxed variant without a type or date filter, and binds the same parameters', () => {
@@ -277,6 +295,26 @@ describe('source scope strategy: walk overfetch, walk skip and scope scan', () =
     expect(sourceScope(stats, { sourceId: 'sessions' }, { pages: 7_900, sampled: 416, sample_chunks: 3_922 })).toEqual({ share: 0.25, chunks: 74_480 });
     expect(sourceScope(stats, { sourceId: 'sessions' }, { pages: 0, sampled: 0, sample_chunks: 0 })).toEqual({ share: 0.25, chunks: 50_000 });
     expect(sourceScope({ ...stats, chunk_reltuples: -1 }, { sourceId: 'sessions' }, { pages: 0, sampled: 0, sample_chunks: 0 })).toEqual({ share: 0.25 });
+  });
+
+  test('without planner statistics (row security hides pg_stats, #10500) the counted pages give the share', async () => {
+    const counted = { pages: 2_000, sampled: 400, sample_chunks: 4_000, all_pages: 8_000 };
+    expect(sourceScope(undefined, { sourceId: 'sessions' }, counted)).toEqual({ share: 0.25, chunks: 20_000 });
+    expect(sourceScope(undefined, { sourceIds: ['a', 'b'] }, { ...counted, pages: 8_000 })).toEqual({ share: 1, chunks: 80_000 });
+    expect(sourceScope(undefined, { sourceId: 'sessions' }, { ...counted, all_pages: 0 })).toBeUndefined();
+    expect(sourceScope(undefined, { sourceId: 'sessions' }, { ...counted, pages: 0, sampled: 0, sample_chunks: 0 })).toBeUndefined();
+    expect(sourceScope(undefined, { sourceId: 'sessions' })).toBeUndefined();
+    expect(sourceScope(undefined, {}, counted)).toBeUndefined();
+    expect(sourceScope(stats, { sourceId: 'sessions' }, counted)).toEqual({ share: 0.25, chunks: 20_000 });
+    const asked: Array<[string[], boolean]> = [];
+    const scope = vectorScopeLoader(async () => [], async (ids, total) => { asked.push([ids, total]); return [{ ...counted, pages: 6_000 }]; });
+    expect(await scope({ sourceId: 'notes' })).toBeUndefined();
+    await Bun.sleep(0);
+    expect(await scope({ sourceId: 'notes' })).toEqual({ share: 0.75, chunks: 60_000 });
+    expect(asked).toEqual([[['notes'], true]]);
+    const withStats: Array<[string[], boolean]> = [];
+    await vectorScopeLoader(async () => [stats], async (ids, total) => { withStats.push([ids, total]); return []; })({ sourceId: 'sessions' });
+    expect(withStats).toEqual([[['sessions'], false]]);
   });
 
   test('a scope of long pages routes on its counted chunks: walk first with the scan as fallback instead of scan first', () => {

@@ -29,6 +29,11 @@
  *   applies them (trust/page-handlers.ts).
  */
 import type { BrainEngine } from '../engine.ts';
+import { opError, type OperationError } from '../ops/contract.ts';
+import { readFix } from '../ops/op-fix.ts';
+import type { Action } from '../agent-output.ts';
+import { readTrustLoweringDetail } from '../persistence/publication-failure.ts';
+import { isOpPageSlug } from '../page-slug-grammar.ts';
 import { queuePageProjection } from '../page-state/projections.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { frontmatterTrustCaps, requestChannelTrust, stampTrustMarker } from './channel.ts';
@@ -46,10 +51,16 @@ import { asciiLower } from '../edge-whitespace.ts';
 const FENCE_EDIT_OPERATIONS = ['remember', 'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve', 'takes_remove',
   'decide_proposal', 'loops_close', 'relink_facts', 'retire_connector_facts', 'add_timeline_entry', 'add_link', 'remove_link', 'trust_release'];
 /** Page writes whose caller supplies the page content: they stamp the marker and can lower the page (CEO-12). */
-const CONTENT_OPERATIONS = ['put_page', 'capture', 'edit_page', 'append_page', 'revert_version', 'restore_page'];
+const CONTENT_OPERATIONS = ['put_page', 'capture', 'edit_page', 'append_page', 'revert_version'];
+
+/** Page writes that leave the page row's own tier as it is: fence edits, and a restore, which adds no text to the page it brings back (#13829). */
+export function keepsPageTier(row: Pick<WriteRequest, 'operation' | 'intent'>): boolean {
+  return row.operation === 'restore_page' || isFenceEditWrite(row);
+}
 
 export function isFenceEditWrite(row: Pick<WriteRequest, 'operation' | 'intent'>): boolean {
-  return FENCE_EDIT_OPERATIONS.includes(row.operation) || row.intent?.kind === 'managed_facts_entity';
+  return FENCE_EDIT_OPERATIONS.includes(row.operation)
+    || ((row.operation === 'extract_facts' || row.operation === 'submit_job') && row.intent?.kind === 'managed_facts_entity');
 }
 
 /** The write carries a derivation declaration, readable or not. */
@@ -74,16 +85,100 @@ export function pageWriteTrust(row: Pick<WriteRequest, 'id' | 'operation' | 'aut
 /**
  * The tier the page write gate assesses (ENG-18: the tier the page row ends
  * with): a writer below operator_curated cannot raise the page, so the gate
- * sees min(writer, stored). Fence edits are gated per row, not here.
+ * sees min(writer, stored), or the stored tier for a restore. Fence edits are gated per row, not here.
  */
 export function pageGateTrust(row: Pick<WriteRequest, 'operation' | 'intent'>, trust: WriteTrust | undefined, stored: TrustTier | null): WriteTrust | undefined {
   if (!trust || isFenceEditWrite(row)) return undefined;
+  if (stored && keepsPageTier(row)) return { ...trust, tier: stored };
   return stored && compareTrust(trust.tier, OWNER_TIER_FLOOR) < 0 ? { ...trust, tier: minTrust(trust.tier, stored) } : trust;
 }
 
 export async function storedPageTier(engine: BrainEngine, sourceId: string, slug: string): Promise<TrustTier | null> {
-  const [row] = await engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
-  return row ? storedTrustTier(row.trust_tier) : null;
+  const stored = await engine.readStoredPageTier(sourceId, slug);
+  return stored === null ? null : storedTrustTier(stored);
+}
+
+/**
+ * #10859: opt-in write guard (`refuse_lowering: true`) on put_page, edit_page, append_page and put_pages.
+ * Checked inside the publication transaction under the page lock (and early during preparation) so a concurrent
+ * confirm that does not bump knowledge_revision still refuses before any version, file or trust proposal is written.
+ */
+export const TRUST_LOWERING_DOCS = 'docs/guides/memory-trust.md#scoped-status-updates';
+const TRUST_LOWERING_FIX_WHY = "Read-only: inspects the page's trust_tier, type, and content or outgoing links so you can choose add_timeline_entry, remember, or a linked companion status page without lowering trust.";
+const SAFE_TRUST_FIX_SLUG = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,511}$/;
+const SAFE_TRUST_FIX_SOURCE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+
+/** Companion status slug for a curated tracker, avoiding double -status suffixes. */
+export function companionStatusSlug(slug: string): string {
+  return slug.endsWith('-status') ? `${slug}-updates` : `${slug}-status`;
+}
+
+/** Structured tier metadata carried on a trust_lowering_refused OperationError. */
+export function trustLoweringTiersOf(error: OperationError): { stored_tier: TrustTier; writer_tier: TrustTier } | undefined {
+  if (error.code !== 'trust_lowering_refused' || typeof error.detail !== 'string' || !error.detail.startsWith('{')) return undefined;
+  try {
+    const parsed = JSON.parse(error.detail) as Record<string, unknown> | null;
+    if (parsed && isTrustTier(parsed.stored_tier) && isTrustTier(parsed.writer_tier)) {
+      return { stored_tier: parsed.stored_tier, writer_tier: parsed.writer_tier };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Shared non-downgrading refusal copy and read-only get_page fix for live throws and receipt replays. */
+export function trustLoweringRefusalCopy(opts: {
+  slug: string;
+  sourceId: string;
+  storedTier?: TrustTier;
+  writerTier?: TrustTier;
+}): { suggestion: string; why: string; detail?: string; docs: string; fix?: Action } {
+  const target = opts.slug || 'this page';
+  const companion = opts.slug ? companionStatusSlug(opts.slug) : '<slug>-status';
+  const tierLabel = opts.storedTier ?? 'its stored trust tier';
+  const why = opts.storedTier && opts.writerTier
+    ? `This write ran at ${opts.writerTier} with refuse_lowering enabled, and ${target} is ${opts.storedTier}; replacing or editing it directly would lower its trust_tier. Use add_timeline_entry for dated logs or remember for facts to keep ${opts.storedTier} intact, or write mutable automated status to a linked companion page (${companion}) after checking it first.`
+    : `This write ran with refuse_lowering enabled and would lower ${target}'s trust_tier. Use add_timeline_entry for dated logs or remember for facts to keep the page's trust tier intact, or write mutable automated status to a linked companion page (${companion}) after checking it first.`;
+  const suggestion = `Nothing was written. Keep ${target} at ${tierLabel}: use add_timeline_entry for dated logs or remember for facts (both preserve ${tierLabel}). If recording mutable automated status for a curated tracker, write to a linked companion page such as ${companion} (check with get_page and get_backlinks before creating or overwriting so you never clobber an unrelated page). Only intentional full-page rewrites should omit refuse_lowering, because doing so downgrades the page's trust_tier.`;
+  const detail = opts.storedTier && opts.writerTier ? JSON.stringify({ stored_tier: opts.storedTier, writer_tier: opts.writerTier }) : undefined;
+  const fix = (SAFE_TRUST_FIX_SLUG.test(opts.slug) || isOpPageSlug(opts.slug)) && SAFE_TRUST_FIX_SOURCE.test(opts.sourceId)
+    ? readFix(TRUST_LOWERING_FIX_WHY, {
+      argv: ['gbrain', 'get', '--source', opts.sourceId, '--json', '--', opts.slug],
+      mcp: { tool: 'get_page', arguments: { slug: opts.slug, source_id: opts.sourceId } },
+    })
+    : undefined;
+  return { suggestion, why, ...(detail ? { detail } : {}), docs: TRUST_LOWERING_DOCS, ...(fix ? { fix } : {}) };
+}
+
+/** Reconstruct non-downgrading guidance, tier detail, docs, and read-only fix from a stored trust_lowering_refused receipt. */
+export function storedTrustLoweringRefusal(
+  row: Pick<WriteRequest, 'slug' | 'source_id' | 'error_detail'>,
+): { suggestion: string; why: string; detail?: string; docs: string; fix?: Action } {
+  const tiers = readTrustLoweringDetail(row.error_detail);
+  return trustLoweringRefusalCopy({
+    slug: row.slug ?? '',
+    sourceId: row.source_id,
+    storedTier: tiers?.stored_tier,
+    writerTier: tiers?.writer_tier,
+  });
+}
+
+export function assertNotLoweringTrust(
+  row: Pick<WriteRequest, 'operation' | 'slug' | 'source_id' | 'intent'>,
+  trust: WriteTrust | undefined,
+  stored: TrustTier | null,
+): void {
+  if (row.intent?.refuse_lowering !== true || isFenceEditWrite(row) || stored === null || !trust) return;
+  const writerTier: TrustTier = trust.tier;
+  if (compareTrust(writerTier, stored) >= 0) return;
+  const copy = trustLoweringRefusalCopy({ slug: row.slug, sourceId: row.source_id, storedTier: stored, writerTier });
+  throw opError(
+    'trust_lowering_refused',
+    `Refused ${row.operation} on ${row.slug}: refuse_lowering is set and this write (${writerTier}) would lower the page's trust tier from ${stored}. Nothing was written.`,
+    copy.suggestion,
+    { detail: copy.detail, why: copy.why, docs: copy.docs, ...(copy.fix ? { fix: copy.fix } : {}) },
+  );
 }
 
 /**
@@ -106,9 +201,48 @@ export function stampPageTrustMarker(row: Pick<WriteRequest, 'operation' | 'inte
   if (stamped !== frontmatter) frontmatter.trust_tier = stamped.trust_tier;
 }
 
+/**
+ * #10286: the frontmatter of the holding page a fence write creates (`memory/unattributed`). A fence edit keeps a page's
+ * tier and marker, but a page it creates has neither, so it starts with the writer's marker, as a content write stamps
+ * it; without one doctor `provenance_stamp_drift` counts the page `marker_missing`.
+ */
+export function newHoldingPageFrontmatter(row: Pick<WriteRequest, 'id' | 'operation' | 'authority' | 'intent'>, cap?: TrustTier): Record<string, unknown> {
+  const page = pageWriteTrust(row, {})?.tier;
+  const tier = page && cap ? minTrust(page, cap) : page ?? cap;
+  return tier ? stampTrustMarker({}, tier) : {};
+}
+
 /** GST-2518: the privacy flag keys (visibility and its aliases) and the readers key a lower-tier write cannot widen alone. */
 const PRIVACY_FLAG_KEYS = ['visibility', ...Object.keys(PRIVACY_ALIASES)];
 const READERS_KEY = 'readable_by';
+
+/** The labels that say who reads the page, for a writer that composes the page's frontmatter anew and has to leave them as they are (an empty `readable_by` closes a page too). */
+export function keptReaderLabels(page: { frontmatter?: Record<string, unknown> | null } | null | undefined): Record<string, unknown> {
+  const stored = page?.frontmatter ?? {};
+  return Object.fromEntries([...PRIVACY_FLAG_KEYS, READERS_KEY].filter(key => Object.hasOwn(stored, key)).map(key => [key, stored[key]]));
+}
+
+/** The label of a page gbrain saves when it was made from something other readers don't get, or when the person or agent that has it saved asks for it. */
+export const PRIVATE_LABEL = { visibility: 'private' } as const;
+
+/** Why the page is private: this save asks for it or read something hidden (`now`), or a setting or the run it resumes asked (`before`). */
+export type PrivateRequest = 'now' | 'before';
+
+/**
+ * The reader labels of a page gbrain writes: the ones it has, and the private one when `asked` says so. An earlier request
+ * leaves a live page alone that somebody has since set to `visibility: world`; a deleted page's label opens nothing.
+ */
+export function savedPageLabels(page: { frontmatter?: Record<string, unknown> | null; deleted_at?: unknown } | null | undefined, asked?: PrivateRequest): Record<string, unknown> {
+  const kept = keptReaderLabels(page);
+  return !asked || (asked === 'before' && kept.visibility === 'world' && !page?.deleted_at) ? kept : { ...kept, ...PRIVATE_LABEL };
+}
+
+/** Whether a save's `--visibility` asks for a private page. Any other value refuses, so a misspelled one never saves an open page. */
+export function privateSaveRequested(value: string | undefined, where: string): boolean {
+  if (value === undefined) return false;
+  if (value === PRIVATE_LABEL.visibility) return true;
+  throw opError('invalid_params', `${where} takes only the value private.`, `Write ${where} private, or leave it out: anyone you added to the brain or source can then read the page.`);
+}
 
 /** GST-2518: the labels a held write asked to change: the stored values the page kept and the requested ones (null: absent). */
 export interface HeldPrivacyLabels { keys: string[]; kept: Record<string, unknown>; requested: Record<string, unknown> }
@@ -188,14 +322,9 @@ export async function labelGuardTier(engine: BrainEngine, trust: WriteTrust, pag
   const labels = page.frontmatter ?? {};
   let tier: TrustTier | null = null;
   if (labelledPrivate(labels) || normalizeReaders(labels) !== null) {
-    const [guard] = await engine.executeRaw<{ owner_set: string | null; priors: (string | null)[] | null }>(`SELECT
-      (SELECT tier FROM page_label_guards WHERE page_id = $1) AS owner_set,
-      ARRAY(SELECT before_state->>'prior_tier' FROM trust_proposals WHERE target_table = 'pages' AND target_id = $1 AND action = 'lower_page' AND status <> 'accepted'
-        AND id > COALESCE((SELECT max(id) FROM trust_proposals WHERE target_table = 'pages' AND target_id = $1 AND action = 'lower_page' AND status = 'accepted'
-          AND after_state->>'resolution' IS DISTINCT FROM 'labels_applied'), 0)) AS priors`,
-    [Number(page.id)]);
+    const guard = await engine.readLabelGuardTiers(Number(page.id));
     tier = maxTrust(stored === 'unknown' ? minTrust(OWNER_TIER_FLOOR, ...frontmatterTrustCaps(labels)) : stored,
-      ...[guard?.owner_set ?? null, ...(guard?.priors ?? [])].filter(isTrustTier));
+      ...[guard.owner_set, ...guard.priors].filter(isTrustTier));
     if (compareTrust(trust.tier, tier) >= 0) tier = null;
   }
   return tier;
@@ -282,7 +411,8 @@ export function withLabels(frontmatter: Record<string, unknown>, labels: Record<
 export async function recordAgentPageLowering(tx: BrainEngine, row: Pick<WriteRequest, 'operation' | 'source_id' | 'slug'> & { intent?: WriteRequest['intent'] | null },
   prior: { tier: TrustTier; revision: string | null; pageTier?: TrustTier | null } | null, proposer?: string, labels?: HeldPrivacyLabels | null): Promise<{ proposal_ref: string } | null> {
   const derived = !CONTENT_OPERATIONS.includes(row.operation) && declaresDerivation(row.intent);
-  if (!prior || !(proposer || CONTENT_OPERATIONS.includes(row.operation) || derived)) return null;
+  // A restore lowers nothing; it only carries a pending item to the restored page's revision.
+  if (!prior || !(proposer || row.operation === 'restore_page' || CONTENT_OPERATIONS.includes(row.operation) || derived)) return null;
   const snapshot = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
   const [page] = snapshot ? await tx.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE id = $1', [snapshot.page.id]) : [];
   if (!snapshot || !page) return null;

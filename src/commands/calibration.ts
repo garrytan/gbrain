@@ -21,9 +21,11 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { runPhaseCalibrationProfile } from '../core/cycle/calibration-profile.ts';
 import { sourceScopeOpts, type OperationContext } from '../core/operations.ts';
+import { appliesRemoteReadPolicy } from '../core/search/private-visibility.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import { GBrainError } from '../core/types.ts';
-import { resolveOwnerHolder } from '../core/owner-holder.ts';
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { resolveOwnerHolders } from '../core/owner-holder.ts';
 
 export interface CalibrationProfileRow {
   /** BIGSERIAL → string (postgres.js int8 wire shape; never Number() — int8
@@ -49,15 +51,16 @@ export interface CalibrationProfileRow {
 /** Source-scoped read of the latest profile row for a holder. */
 export async function getLatestProfile(
   engine: BrainEngine,
-  opts: { holder: string; sourceId?: string; sourceIds?: string[] },
+  opts: { holder: string; holders?: string[]; sourceId?: string; sourceIds?: string[] },
 ): Promise<CalibrationProfileRow | null> {
+  const useList = Boolean(opts.holders && opts.holders.length > 1);
   let sql = `SELECT id, source_id, holder, wave_version, generated_at, published,
             total_resolved, brier, accuracy, partial_rate, grade_completion,
             pattern_statements, active_bias_tags,
             voice_gate_passed, voice_gate_attempts, model_id
        FROM calibration_profiles
-       WHERE holder = $1`;
-  const params: unknown[] = [opts.holder];
+       WHERE ${useList ? 'holder = ANY($1::text[])' : 'holder = $1'}`;
+  const params: unknown[] = [useList ? opts.holders : opts.holder];
 
   if (opts.sourceIds && opts.sourceIds.length > 0) {
     sql += ` AND source_id = ANY($2::text[])`;
@@ -168,10 +171,12 @@ export async function runCalibration(
   config: GBrainConfig,
 ): Promise<void> {
   const { opts } = parseArgs(args);
-  const holder = resolveOwnerHolder({
+  const resolvedOwner = await resolveOwnerHolders(engine, {
     override: opts.holder,
     configValue: await engine.getConfig('emotional_weight.user_holder'),
+    remote: false,
   });
+  const holder = resolvedOwner.canonical;
   // Resolve --source / GBRAIN_SOURCE / .gbrain-source so the (now reachable, #2035)
   // calibration command targets the right source in a multi-source brain instead
   // of always reading `default`. No signal → 'default' (prior behavior).
@@ -191,6 +196,7 @@ export async function runCalibration(
       dryRun,
       scrubGstack,
     });
+    if (result.resolutions_kept) setCliExitVerdict(1);
     if (opts.json) {
       process.stdout.write(JSON.stringify(result, null, 2) + '\n');
     } else {
@@ -198,13 +204,17 @@ export async function runCalibration(
       process.stdout.write(
         `${verb}:\n` +
           `  ${result.resolutions_reverted} take resolutions\n` +
+          (result.resolutions_kept ? `  ${result.resolutions_kept} take resolution(s) not reverted\n` : '') +
           `  ${result.profiles_deleted} calibration profile(s)\n` +
           `  ${result.nudges_purged} nudge log row(s)\n` +
           `  ${result.grade_cache_unapplied} grade-cache rows marked unapplied\n`,
       );
+      if (result.resolutions_kept) {
+        process.stderr.write(result.warnings.slice(0, result.resolutions_kept).map(w => `[calibration] ${w}\n`).join(''));
+      }
       if (result.gstack_scrub_attempted) {
-        if (result.warnings.length > 0) {
-          process.stdout.write(`  gstack scrub: failed (${result.warnings.join('; ')})\n`);
+        if (result.warnings.length > result.resolutions_kept) {
+          process.stdout.write(`  gstack scrub: failed (${result.warnings.slice(result.resolutions_kept).join('; ')})\n`);
         } else {
           process.stdout.write(`  gstack scrub: ok\n`);
         }
@@ -230,7 +240,7 @@ export async function runCalibration(
   if (opts.regenerate) {
     process.stderr.write(`[calibration] regenerating profile for holder=${holder}...\n`);
     const ctx = ctxFromCli(engine, config, sourceId);
-    const result = await runPhaseCalibrationProfile(ctx, { holder });
+    const result = await runPhaseCalibrationProfile(ctx, { holder: opts.holder });
     if (result.status === 'fail') {
       process.stderr.write(`[calibration] regenerate failed: ${result.error?.message ?? 'unknown'}\n`);
       process.exit(1);
@@ -238,7 +248,7 @@ export async function runCalibration(
     process.stderr.write(`[calibration] ${result.summary}\n`);
   }
 
-  const profile = await getLatestProfile(engine, { holder, sourceId });
+  const profile = await getLatestProfile(engine, { holder, holders: resolvedOwner.holders, sourceId });
 
   if (opts.json) {
     process.stdout.write(JSON.stringify(profile, null, 2) + '\n');
@@ -255,21 +265,22 @@ export async function runCalibration(
  */
 export async function getCalibrationProfileOp(
   ctx: OperationContext,
-  params: { holder?: string },
+  params: { holder?: string | null },
 ): Promise<CalibrationProfileRow | null> {
-  const holder = resolveOwnerHolder({
-    override: params.holder,
-    configValue: await ctx.engine.getConfig('emotional_weight.user_holder'),
-  });
-  if (typeof holder !== 'string' || holder.length === 0) {
+  if (params.holder !== undefined && params.holder !== null && (typeof params.holder !== 'string' || params.holder.trim().length === 0)) {
     throw new GBrainError(
       'INVALID_HOLDER',
       'get_calibration_profile.holder must be a non-empty string',
       'pass holder="<slug>" or omit to default to the owner holder (config emotional_weight.user_holder, else "self")',
     );
   }
+  const resolvedOwner = await resolveOwnerHolders(ctx.engine, {
+    override: params.holder ?? undefined,
+    configValue: await ctx.engine.getConfig('emotional_weight.user_holder'),
+    remote: appliesRemoteReadPolicy(ctx.remote),
+  });
   const scope = sourceScopeOpts(ctx);
-  return getLatestProfile(ctx.engine, { holder, ...scope });
+  return getLatestProfile(ctx.engine, { holder: resolvedOwner.canonical, holders: resolvedOwner.holders, ...scope });
 }
 
 export const __testing = {

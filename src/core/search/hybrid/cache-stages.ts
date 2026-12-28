@@ -15,7 +15,7 @@ import { adaptiveReturnFromConfig, resolveAdaptiveReturn } from '../return-polic
 import { classifyQuery, loadEngineIntentPatterns } from '../query-intent.ts';
 import { enforceTokenBudget } from '../token-budget.ts';
 import { isCacheSafe, resolveEmbeddingColumn } from '../embedding-column.ts';
-import { loadConfigWithEngine } from '../../config.ts';
+import { type GBrainConfig, loadConfigWithEngine } from '../../config.ts';
 import { normalizeExpansionVariantBudget } from '../fusion-lists.ts';
 import { normalizeKeywordArmConfidenceFloor } from '../arm-confidence.ts';
 import { normalizeMetadataBoostGate } from '../metadata-boost-gate.ts';
@@ -28,6 +28,7 @@ import { resolveHardExcludes } from '../source-boost.ts';
 import { loadConfigSnapshot } from '../../config-snapshot.ts';
 import { pickDecideConfig } from '../../ai/decide/config.ts';
 import { decideKnobsPart, resolveDecideSearchContext } from '../decide-stage.ts';
+import type { ParsedQueryOperators } from '../query-operators.ts';
 
 /** What prepareSemanticCache hands the wrapper when result caching is available. */
 export interface SemanticCacheHandle {
@@ -94,6 +95,7 @@ export async function resolveCacheSearchMode(engine: BrainEngine, opts: HybridSe
       metadata_boost_gate: normalizeMetadataBoostGate(opts?.metadataBoostGate),
       // W3 — rerank gate per-call thread-through (eval A/B; knobsHash `rrg=`).
       reranker_gate: normalizeRerankGate(opts?.rerankGate),
+      supersession_promote: typeof opts?.supersessionPromote === 'boolean' ? opts.supersessionPromote : undefined,
     },
   }), opts?.pageRankCut);
   return { modeInputForCache, resolvedForCache, knobsHash };
@@ -108,8 +110,15 @@ export async function prepareSemanticCache(
   knobsHash: typeof KnobsHashFn,
   queryPrefix = '',
 ): Promise<SemanticCacheHandle> {
-  const mergedCfgCached = await loadConfigWithEngine(engine).catch(() => null);
-  const cfgCached = mergedCfgCached ?? ((await import('../../config.ts')).loadConfig()) ?? { engine: 'pglite' as const };
+  const { loadConfig } = await import('../../config.ts');
+  let safeFileCfgCached: GBrainConfig | null = null;
+  try {
+    safeFileCfgCached = loadConfig();
+  } catch { // silent-read-ok: mounted brain cache key resolution must not crash when host config.json is unreadable
+    safeFileCfgCached = null;
+  }
+  const mergedCfgCached = await loadConfigWithEngine(engine, safeFileCfgCached ?? ({ engine: engine.kind } as GBrainConfig)).catch(() => null);
+  const cfgCached = mergedCfgCached ?? safeFileCfgCached ?? ({ engine: engine.kind } as GBrainConfig);
   const resolvedColCached = resolveEmbeddingColumn(opts, cfgCached);
   const isNonDefaultColumn = !isCacheSafe(resolvedColCached, cfgCached);
 
@@ -202,7 +211,7 @@ export async function prepareSemanticCache(
   return { cache, cacheKnobsHash, isNonDefaultColumn, providerProbe: resolvedColCached.embeddingModel || undefined };
 }
 
-export function semanticCacheSkipped(opts: HybridSearchOpts | undefined, semanticCache: SemanticCacheHandle | null): boolean {
+export function semanticCacheSkipped(opts: HybridSearchOpts | undefined, semanticCache: SemanticCacheHandle | null, operators?: ParsedQueryOperators): boolean {
   // Skip cache entirely when the request asks for two-pass walks, has
   // a non-default embedding column (per-call or via config default —
   // D8 closes the silent-corruption bug class), or near-symbol mode
@@ -219,8 +228,9 @@ export function semanticCacheSkipped(opts: HybridSearchOpts | undefined, semanti
   // of knobsHash, so a filtered result set could be served to an unfiltered
   // lookup (and vice versa). Relative forms ('60d') also resolve to a
   // now-relative timestamp, which a persisted cache row can't express.
+  const hasDateBound = (v: unknown) => typeof v === 'string' ? v.trim() !== '' : Boolean(v);
   const dateFiltered =
-    Boolean(opts?.since ?? opts?.afterDate) || Boolean(opts?.until ?? opts?.beforeDate);
+    hasDateBound(opts?.since) || hasDateBound(opts?.afterDate) || hasDateBound(opts?.until) || hasDateBound(opts?.beforeDate);
   // #3985: type-filtered requests skip the cache — `types` is not part of
   // knobsHash, so a filtered result set could be served to an unfiltered
   // lookup (and vice versa). Mirrors the #3442 date-filter bypass.
@@ -257,7 +267,8 @@ export function semanticCacheSkipped(opts: HybridSearchOpts | undefined, semanti
     opts?.dedupOpts !== undefined ||
     dateFiltered ||
     typeFiltered ||
-    pagedRequest;
+    pagedRequest ||
+    operators?.hasOperators === true;
   return skipCache;
 }
 

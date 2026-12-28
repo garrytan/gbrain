@@ -1,5 +1,6 @@
 /** Opt-in brain-level lock on writer claim, activation and transfer (#5285). Not a security boundary. */
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import { OperationError } from '../ops/contract.ts';
 import { WRITER_ADMIN_LOCK_KEY } from './admin-contract.ts';
 import { hostIdFor, existingHostIdFor } from './identity.ts';
@@ -11,6 +12,19 @@ export const WRITER_ADMIN_LOCKED_DOCS = 'docs/guides/write-refusals.md#writer_ad
 export const WRITER_ADMIN_LOCKED_SUGGESTION = 'Stop. The operator locked writer administration on this brain. Do not retry or work around this refusal; '
   + 'ask the operator to review and perform the claim, activation or transfer. Ordinary page and memory writes continue. '
   + `See ${WRITER_ADMIN_LOCKED_DOCS}.`;
+
+/** The lock a stored `WRITER_ADMIN_LOCK_KEY` value names (null when unset); an unreadable value reads locked. */
+export function parseWriterAdminLock(value: string | null | undefined): WriterAdminLock {
+  const unlocked: WriterAdminLock = { locked: false, set_at: null, host_id: null, generation: 0 };
+  if (!value) return unlocked;
+  let parsed: Partial<WriterAdminLock>;
+  try { parsed = JSON.parse(value) as Partial<WriterAdminLock>; }
+  catch { return { ...unlocked, locked: true }; }
+  // Anything but an explicit false stays locked: an unreadable row never unlocks administration.
+  return { locked: parsed?.locked !== false, set_at: typeof parsed?.set_at === 'string' ? parsed.set_at : null,
+    host_id: typeof parsed?.host_id === 'string' ? parsed.host_id : null,
+    generation: Number.isSafeInteger(parsed?.generation) ? parsed.generation! : 0 };
+}
 
 function parseLock(value: string | null | undefined): WriterAdminLock {
   const unlocked: WriterAdminLock = { locked: false, set_at: null, host_id: null, generation: 0 };
@@ -26,16 +40,21 @@ function parseLock(value: string | null | undefined): WriterAdminLock {
 
 export async function readWriterAdminLock(engine: SqlEngine): Promise<WriterAdminLock> {
   const [row] = await engine.executeRaw<{ value: string }>('SELECT value FROM config WHERE key=$1', [WRITER_ADMIN_LOCK_KEY]);
-  return parseLock(row?.value);
+  return parseWriterAdminLock(row?.value);
 }
 
 /**
  * Runs inside claim, activation and transfer transactions for every caller, reviewed or internal.
  * FOR SHARE serializes with lock/unlock (FOR UPDATE) without blocking admission, which also shares this row.
  */
-export async function assertWriterAdminUnlocked(tx: SqlEngine): Promise<void> {
-  await tx.executeRaw('SELECT singleton FROM persistence_brain WHERE singleton=1 FOR SHARE');
-  const lock = await readWriterAdminLock(tx);
+export async function assertWriterAdminUnlocked(tx: SqlEngine, lock = true): Promise<void> {
+  if (lock && !isReadOnlyEngine(tx)) {
+    await tx.executeRaw('SELECT singleton FROM persistence_brain WHERE singleton=1 FOR SHARE');
+  }
+  refuseWriterAdminLocked(await readWriterAdminLock(tx));
+}
+
+function refuseWriterAdminLocked(lock: WriterAdminLock): void {
   if (!lock.locked) return;
   throw new OperationError('writer_admin_locked',
     `Writer administration is locked on this brain (${WRITER_ADMIN_LOCK_KEY}${lock.set_at ? `, set ${lock.set_at}` : ''}${lock.host_id ? ` by host ${lock.host_id}` : ''}); `

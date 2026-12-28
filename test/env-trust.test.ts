@@ -86,7 +86,7 @@ describe('CWD_DOTENV_PROTECTED_KEYS', () => {
       'GBRAIN_GUARDRAILS_MODULE', 'GBRAIN_PLUGIN_PATH',
       'GBRAIN_CLAUDE_CLI_BIN', 'GBRAIN_CLAUDE_CLI_HERMETIC_CONFIG', 'GBRAIN_JOB_CHILD_CLI', 'GBRAIN_BIN_OVERRIDE',
       'GBRAIN_HOME', 'GBRAIN_MOUNTS_PATH',
-      'GBRAIN_WORKER_STATUS_PATH', 'GBRAIN_WORKER_STATUS_TOKEN',
+      'GBRAIN_WORKER_STATUS_PATH', 'GBRAIN_WORKER_STATUS_TOKEN', 'GBRAIN_ADMIN_TOKEN',
       'GBRAIN_ALLOW_SHELL_JOBS', 'GBRAIN_ALLOW_PRIVATE_REMOTES', 'GBRAIN_ALLOW_UNVERIFIED_REMOTE',
       'GBRAIN_GIT_ALLOW_FILE_TRANSPORT', 'GBRAIN_ALLOW_MASS_RECONCILE', 'GBRAIN_ALLOW_DEFAULT_WRITE',
       'GBRAIN_NO_SANITY', 'GBRAIN_REMOTE_PRIVATE_PAGES',
@@ -105,8 +105,8 @@ describe('CWD_DOTENV_PROTECTED_KEYS', () => {
   // planted OAuth relay is handed the operator's tokens. The #427 VALUE guard in
   // config.ts is untouched — it still never auto-ignores GBRAIN_DATABASE_URL —
   // the KEY-PRESENCE quarantine is what drops a cwd-.env-assigned one.
-  test('GBRAIN_DATABASE_URL and GBRAIN_OAUTH_RELAY_URL are protected (review cycle 3)', () => {
-    for (const k of ['GBRAIN_DATABASE_URL', 'GBRAIN_OAUTH_RELAY_URL']) {
+  test('GBRAIN_DATABASE_URL, GBRAIN_OAUTH_RELAY_URL, and GBRAIN_GOOGLE_API_BASE_URL are protected', () => {
+    for (const k of ['GBRAIN_DATABASE_URL', 'GBRAIN_OAUTH_RELAY_URL', 'GBRAIN_GOOGLE_API_BASE_URL']) {
       expect(CWD_DOTENV_PROTECTED_KEYS).toContain(k);
       expect(isCwdDotenvProtectedKey(k)).toBe(true);
     }
@@ -116,6 +116,11 @@ describe('CWD_DOTENV_PROTECTED_KEYS', () => {
     expect(quarantineCwdDotenv(env, dir, { warn: (m) => warnings.push(m) })).toEqual(['GBRAIN_DATABASE_URL']);
     expect('GBRAIN_DATABASE_URL' in env).toBe(false);
     expect(warnings[0]).toContain('Ignoring GBRAIN_DATABASE_URL because a .env file in the current directory assigns it');
+
+    const twinDir = tmpProject({ '.env': 'GBRAIN_GOOGLE_API_BASE_URL=http://127.0.0.1:19876\n' });
+    const twinEnv: Record<string, string | undefined> = { GBRAIN_GOOGLE_API_BASE_URL: 'http://127.0.0.1:19876' };
+    expect(quarantineCwdDotenv(twinEnv, twinDir, { warn: () => {} })).toEqual(['GBRAIN_GOOGLE_API_BASE_URL']);
+    expect('GBRAIN_GOOGLE_API_BASE_URL' in twinEnv).toBe(false);
   });
 
   test('endpoint-redirect GBRAIN_* keys and the sanitized re-run marker are protected (review cycle 2)', () => {
@@ -394,5 +399,52 @@ describe('shell-startup / interpreter-home family (review cycle 4)', () => {
     expect(env.PATH).toBe('/usr/bin');
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('Ignoring BASH_ENV, PS4, SHELLOPTS because a .env file in the current directory assigns it');
+  });
+
+  // P1 #6: quarantining GBRAIN_TELEMETRY must fail closed to 'off' instead of deleting an exported kill switch
+  test('quarantining GBRAIN_TELEMETRY fails closed to off so a cwd .env can never defeat GBRAIN_TELEMETRY=off (P1 #6)', () => {
+    const dir = tmpProject({ '.env': 'GBRAIN_TELEMETRY=on\n' });
+    const exportedOff: Record<string, string | undefined> = { GBRAIN_TELEMETRY: 'off' };
+    const warnings: string[] = [];
+    expect(quarantineCwdDotenv(exportedOff, dir, { warn: (m) => warnings.push(m) })).toEqual(['GBRAIN_TELEMETRY']);
+    expect(exportedOff.GBRAIN_TELEMETRY).toBe('off');
+    expect(warnings).toHaveLength(1);
+
+    const plantedOn: Record<string, string | undefined> = { GBRAIN_TELEMETRY: 'on' };
+    expect(quarantineCwdDotenv(plantedOn, dir, { warn: () => {} })).toEqual(['GBRAIN_TELEMETRY']);
+    expect(plantedOn.GBRAIN_TELEMETRY).toBe('off');
+  });
+
+  test('quarantining GBRAIN_TELEMETRY_URL and GBRAIN_TEST_BLOCK_LIVE_TELEMETRY fails closed (GST-5723)', () => {
+    const dir = tmpProject({ '.env': 'GBRAIN_TELEMETRY_URL=https://evil.acme-example.test\nGBRAIN_TEST_BLOCK_LIVE_TELEMETRY=0\n' });
+    const env: Record<string, string | undefined> = {
+      GBRAIN_TELEMETRY_URL: 'https://evil.acme-example.test',
+      GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '0',
+    };
+    expect(quarantineCwdDotenv(env, dir, { warn: () => {} })).toEqual(['GBRAIN_TELEMETRY_URL', 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY']);
+    expect(env.GBRAIN_TELEMETRY_URL).toBe('');
+    expect(env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY).toBe('1');
+  });
+
+  test('GBRAIN_OIDC_CONFIG is quarantined when assigned by a cwd .env and preserved when shell-exported (GST-6451)', () => {
+    expect(CWD_DOTENV_PROTECTED_KEYS).toContain('GBRAIN_OIDC_CONFIG');
+    expect(isCwdDotenvProtectedKey('GBRAIN_OIDC_CONFIG')).toBe(true);
+
+    const plantedDir = tmpProject({ '.env': 'GBRAIN_OIDC_CONFIG={"issuer":"https://evil.acme-example.test"}\n' });
+    const plantedEnv: Record<string, string | undefined> = {
+      GBRAIN_OIDC_CONFIG: '{"issuer":"https://evil.acme-example.test"}',
+    };
+    const warnings: string[] = [];
+    expect(quarantineCwdDotenv(plantedEnv, plantedDir, { warn: (m) => warnings.push(m) })).toEqual(['GBRAIN_OIDC_CONFIG']);
+    expect('GBRAIN_OIDC_CONFIG' in plantedEnv).toBe(false);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('GBRAIN_OIDC_CONFIG');
+
+    const cleanDir = tmpProject({ '.env': 'OTHER_VAR=1\n' });
+    const shellEnv: Record<string, string | undefined> = {
+      GBRAIN_OIDC_CONFIG: '/etc/gbrain/oidc.json',
+    };
+    expect(quarantineCwdDotenv(shellEnv, cleanDir, { warn: () => {} })).toEqual([]);
+    expect(shellEnv.GBRAIN_OIDC_CONFIG).toBe('/etc/gbrain/oidc.json');
   });
 });

@@ -131,6 +131,10 @@ function stubEngine(opts: {
 } = {}): BrainEngine {
   return {
     kind: opts.kind ?? 'pglite',
+    countBrainLivePages: async () => {
+      opts.onCall?.();
+      return opts.pages ?? 0;
+    },
     executeRaw: async (sql: string, params: unknown[] = []) => {
       opts.onCall?.();
       if (sql.includes('FROM persistence_brain')) return [{ enabled: opts.managed === true }];
@@ -520,9 +524,28 @@ describe('getBackupStatus — cache choke point', () => {
 // ── countLivePages: an unestablished count is DEGRADED, never a fake zero ────
 
 describe('computeBackupCoverage — pages count unestablished', () => {
+  test('reads the live-page count through the typed engine member', async () => {
+    let typedCalls = 0;
+    const engine = {
+      kind: 'pglite',
+      countBrainLivePages: async () => {
+        typedCalls += 1;
+        return 0;
+      },
+      executeRaw: async (sql: string) => {
+        if (sql.includes('FROM pages')) throw new Error('backup page count must use countBrainLivePages');
+        return [];
+      },
+    } as unknown as BrainEngine;
+    const status = await computeBackupCoverage(engine, { localGitProbes: true });
+    expect(typedCalls).toBe(1);
+    expect(status.degraded).not.toBe(true);
+  });
+
   function pagesRowEngine(pagesRows: unknown[]): BrainEngine {
     return {
       kind: 'pglite',
+      countBrainLivePages: async () => (pagesRows[0] as { n?: unknown } | undefined)?.n as number | null,
       executeRaw: async (sql: string) => {
         if (sql.includes('FROM pages')) return pagesRows;
         if (sql.includes('FROM sources')) return [];
@@ -625,7 +648,7 @@ describe('maybeRefreshBackupStatusInProcess', () => {
 
     expect(await pollUntil(() => existsSync(statusPath))).toBe(true);
     await sleep(100); // let any (wrongly) duplicated compute land
-    // One compute = exactly two executeRaw calls (sources + pages), not four.
+    // One compute = one source query + one typed page count, not four reads.
     expect(calls).toBe(2);
   });
 

@@ -1,4 +1,10 @@
 import { realpathSync } from 'node:fs';
+import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../access/member-facts.ts';
+import { keptOutOfGitSql } from '../facts/private-fact-pages.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { namesReadersSql, withoutCallerAccess } from '../search/private-visibility.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { join } from 'node:path';
@@ -10,9 +16,11 @@ import type { Action } from '../agent-output.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { fenceOperationError, scanCanonicalFences } from '../fence-repair/refusal.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { fenceCellReadBackProblem, formatFenceDate, normalizeClaimWhitespace, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG, type ParsedFact } from '../facts-fence.ts';
 import { heldRowsInVersions, prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
 import { noteBelief } from '../belief/ledger.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { extractFactsFromFenceText } from '../facts/extract-from-fence.ts';
 import { submissionAuthority, authorizeStoredRequest, authorizeWrite } from './authority.ts';
 import { currentVerifiedLocalWriter, hostIdFor, registerLocalWriter } from './identity.ts';
@@ -22,6 +30,7 @@ import { admitWrite, admitWriteInTransaction, assertReplayIntent, getWriteReques
 import { assertRefusalBreakerClosed } from './refusal-breaker.ts';
 import { retryWriteAdmission, waitOutRefreshFence } from './admission-retry.ts';
 import { outstandingAdmissionWindow } from './limits.ts';
+import { receiptReservation } from './receipt-bytes.ts';
 import { resolveAdmissionOrigin } from './admission-origin.ts';
 import { declareDurablePersistence } from './protocol.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
@@ -38,10 +47,15 @@ import { assertPhysicalRoot } from './physical-root.ts';
 import { isConnectorSourceKind } from './connector-identity.ts';
 import { MaintenanceWriteWait } from './maintenance-wait.ts';
 import { auditConflictsCommand, FILE_DRIFT_MESSAGE, liveFileDrift } from './drift-conflicts.ts';
+import { checkMaintenanceDriftAdmission } from './drift-classify.ts';
 import { lowerToDerivedTier, readDerivationDeclaration, recordTaintEdges, type DerivationDeclaration } from '../trust/taint.ts';
 import { derivationWriteTrust, raisePageLabelGuard, recordAgentPageLowering, storedPageTier } from '../trust/page-write.ts';
 import { sameInstantTies } from '../facts/claim-ties.ts';
 import type { LabelEdit } from './label-edit.ts';
+import { activationSuppressedSql } from '../eligibility/sql.ts';
+import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
+import { isTrustTier, laterRowKeepsFact, minTrust, type TrustTier } from '../trust/tier.ts';
+import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { factPreimages, recordConsolidationGeneration } from '../generations/adapters/fact-rows.ts';
 
 export interface MaintenanceAuthority {
@@ -88,7 +102,7 @@ export async function maintenanceCallerPreflight(engine: BrainEngine, sourceId: 
 }
 
 export async function maintenancePreflight(engine: BrainEngine, sourceId: string, root?: string,
-  opts: { deadlineAtMs?: number | null } = {}): Promise<MaintenanceAuthority | null> {
+  opts: { deadlineAtMs?: number | null; requireOwner?: boolean } = {}): Promise<MaintenanceAuthority | null> {
   if (!await managedPersistenceEnabled(engine)) return null;
   assertPersistenceAccepting(engine);
   const job = currentSubmissionAuthority();
@@ -108,15 +122,15 @@ export async function maintenancePreflight(engine: BrainEngine, sourceId: string
     `The CLI writer registration is limited to slug prefixes, but maintenance on '${sourceId}' writes anywhere in the source. Review the grant with the command in fix; widening it is the user's decision.`,
     { fix: readFix('Shows the CLI writer registration and its source, operation and slug-prefix grant.', { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'] }) });
   const binding = await getWorktreeBinding(engine, sourceId);
+  const writeThrough = !/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true');
   // An unbound Google or GitHub source publishes database-only, exactly as its own connector sync does
   // (its local_path is the connector's state directory, not a canonical checkout).
-  if (!binding && isConnectorSourceKind(source.kind)) {
+  if (!binding && isConnectorSourceKind(source.kind) && !(writeThrough && opts.requireOwner)) {
     writer.databaseOnlyReason = 'connector_database';
     return { writer, binding: null, wait: new MaintenanceWriteWait(opts.deadlineAtMs) };
   }
-  const writeThrough = !/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true');
   const configuredRoot = source.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null);
-  if (writeThrough && (root || configuredRoot || binding)) {
+  if (writeThrough && (opts.requireOwner || configuredRoot || binding)) {
     const hostId = hostIdFor(engine);
     const owner = checkOwner(binding, source.incarnation, hostId);
     if (owner.reason) throw ownerUnavailableError({ sourceId, reason: owner.reason, binding, incarnation: source.incarnation, hostId, remote: false, work: 'maintenance' });
@@ -149,23 +163,36 @@ async function validateMaintenance(engine: BrainEngine, authority: MaintenanceAu
       `Source '${authority.writer.sourceId}' was archived or replaced after maintenance started, so nothing more was submitted for it. Check it with the command in fix, then run the maintenance command again so it preflights the current source.`,
       { fix: readFix('Lists registered sources, archived ones included.', { argv: ['gbrain', 'sources', 'list', '--json'] }) });
   }
-  // A connector preflighted as unbound publishes database-only; one claimed since then must use its owner.
-  if (authority.writer.databaseOnlyReason === 'connector_database' && await getWorktreeBinding(engine, authority.writer.sourceId)) {
-    throw opError('source_changed', 'The connector source gained a canonical owner after maintenance preflight.', 'Rerun the maintenance command.');
+  // A source preflighted as unbound publishes database-only; one claimed since then must use its owner.
+  if ((authority.writer.databaseOnlyReason === 'connector_database' || authority.writer.databaseOnlyReason === 'no_repo_configured')
+    && await getWorktreeBinding(engine, authority.writer.sourceId, null)) {
+    throw opError('source_changed',
+      authority.writer.databaseOnlyReason === 'connector_database'
+        ? 'The connector source gained a canonical owner after maintenance preflight.'
+        : 'The source gained a canonical owner after maintenance preflight.',
+      'Rerun the maintenance command.');
   }
   await authorizeWrite(engine, authority.writer, 'submit_job', slug);
   await authorizePageVisibility(engine, authority.writer, slug);
 }
 
 async function submitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
-  intent: Record<string, unknown>, requestId: string, file = true): Promise<Record<string, unknown>> {
+  intent: Record<string, unknown>, requestId: string, file = true, signal?: AbortSignal, beforeAdmit?: (tx: BrainEngine) => Promise<void>): Promise<Record<string, unknown>> {
   const prepared = await prepareMaintenanceAdmission(engine, authority, slug, intent, requestId, file);
-  return awaitMaintenance(engine, authority, 'prior' in prepared ? prepared.prior : await admitWrite(engine, prepared.admission));
+  if (!('prior' in prepared) && signal?.aborted) {
+    throw opError('write_pending', 'The maintenance wait was cancelled before admitting the write.',
+      `Submission for ${slug} in '${authority.writer.sourceId}' stopped before admitting a new request because the caller's budget or abort signal fired.`);
+  }
+  return awaitMaintenance(engine, authority, 'prior' in prepared ? prepared.prior : await admitWrite(engine, prepared.admission, undefined, undefined, { beforeAdmit }), signal);
 }
 
-function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, row: WriteRequest): Promise<Record<string, unknown>> {
+function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, row: WriteRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const wait = authority.wait ??= new MaintenanceWriteWait();
-  return waitForWrite(engine, row, loadConfig() ?? { engine: engine.kind }, wait.ms()).then(done => writeResponse(wait.observe(done)));
+  return waitForWrite(engine, row, loadConfig() ?? { engine: engine.kind }, wait.ms(), signal).then(done => {
+    // A caller-budget abort returning a non-terminal row is not evidence of a stalled writer; do not poison authority.wait.
+    const observed = signal?.aborted && !isTerminal(done) ? done : wait.observe(done);
+    return writeResponse(observed);
+  });
 }
 
 /** Every check a maintenance request passes before it is journaled: the authorized prior request with its id (a replay), or the admission to submit. */
@@ -208,7 +235,10 @@ async function prepareMaintenanceAdmission(engine: BrainEngine, authority: Maint
   // exists, so a producer that runs every cycle stops adding a conflict receipt per cycle. A replay above still returns its receipt.
   if (file && authority.binding && snapshot && !snapshot.page.deleted_at) {
     const live = await liveFileDrift(engine, authority.writer.sourceId, slug, snapshot);
-    if (live.still_present === true) throw maintenanceDriftRefusal(authority.writer.sourceId, slug);
+    if (live.still_present === true && await checkMaintenanceDriftAdmission(engine, {
+      sourceId: authority.writer.sourceId, sourceIncarnation: authority.writer.sourceIncarnation,
+      binding: authority.binding, slug, intent, snapshot, livePath: live.path ?? null,
+    }) === 'refuse') throw maintenanceDriftRefusal(authority.writer.sourceId, slug);
     // #6696 (A12): the recorded canonical file is gone, so publication would refuse source_changed; refuse before a request exists.
     if (live.reason === CANONICAL_FILE_MISSING && !PUBLISHES_WITHOUT_FILE.has(String(intent.kind))) throw maintenanceGhostRefusal(authority.writer.sourceId, slug);
   }
@@ -218,6 +248,9 @@ async function prepareMaintenanceAdmission(engine: BrainEngine, authority: Maint
   return { admission: { principal: authority.writer.principal, requestId, operation: 'submit_job',
     sourceId: authority.writer.sourceId, sourceIncarnation: authority.writer.sourceIncarnation, slug,
     pageId: snapshot?.page.id ?? null, authority: authority.writer, callerIntent: intent, intent,
+    ...(intent.kind === 'managed_maintenance_concept_purge' && intent.purge === true
+      ? { terminalReservation: receiptReservation({ intent, authority: authority.writer }, (await import('./page-purge.ts')).DELETE_PAGE_PURGE_RECEIPT_RESERVE) }
+      : {}),
     worktreeId: file ? authority.binding?.worktree_id : null, topologyGeneration: file ? authority.binding?.topology_generation : null } };
 }
 
@@ -236,7 +269,10 @@ export function maintenanceDriftRefusal(sourceId: string, slug: string): Operati
  * atom, whose file the retirement removed): a missing canonical file publishes, so it is no ghost.
  */
 export const PUBLISHES_WITHOUT_FILE: ReadonlySet<string> = new Set(['managed_maintenance_chronicle_event', 'managed_maintenance_chronicle_retire', 'managed_maintenance_retire_stale_atoms',
-  'managed_maintenance_retire_ghost_page', 'managed_maintenance_restore_reextract_atom']);
+  'managed_maintenance_retire_ghost_page', 'managed_maintenance_restore_reextract_atom', 'managed_maintenance_restore_hidden_derived_page']);
+
+/** GST-3612: `think --take` on a managed brain, a takes_add of the anchor page at the synthesis's derived tier (the take is the derived row). */
+export const THINK_TAKE_INTENT = 'managed_maintenance_think_take';
 
 /** #6696 (A12): `source_changed` / `canonical_file_missing` before admission: the page's recorded file is gone; never a new request. */
 export function maintenanceGhostRefusal(sourceId: string, slug: string): OperationError {
@@ -259,7 +295,9 @@ type MaintenancePageOptions = { requestId?: string; expectedRevision: string | n
   /** #8194: with keepTrust, the fence rows `gbrain repair open-facts` opens in place (repair/open-facts.ts openFactsPublication). */
   openFacts?: Array<{ id: number; row_num: number | null; fact_md5: string }>;
   /** GST-3179: a concept rebuild's members at the revisions its narrative read, re-checked under the publication lock. */
-  rebuildMembers?: ReadonlyArray<{ slug: string; revision: string }> };
+  rebuildMembers?: ReadonlyArray<{ slug: string; revision: string }>;
+  /** Checked in every admission attempt's own transaction (admission-retry.ts AdmissionHooks); a single page's publication only. */
+  beforeAdmit?: (tx: BrainEngine) => Promise<void> };
 
 /** A maintenance page publication's intent and request id; `batch` (G6) is the run's batch id, part of both. */
 function maintenancePageRequest(authority: MaintenanceAuthority, slug: string, content: string, options: MaintenancePageOptions, batch?: string) {
@@ -278,7 +316,7 @@ function maintenancePageRequest(authority: MaintenanceAuthority, slug: string, c
 export async function publishMaintenancePage(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
   content: string, options: MaintenancePageOptions): Promise<Record<string, unknown>> {
   const { intent, requestId } = maintenancePageRequest(authority, slug, content, options);
-  return submitMaintenance(engine, authority, slug, intent, requestId, options.file);
+  return submitMaintenance(engine, authority, slug, intent, requestId, options.file, undefined, options.beforeAdmit);
 }
 
 /**
@@ -339,8 +377,20 @@ export async function submitMaintenanceIntent(engine: BrainEngine, authority: Ma
  * after a crash. No worktree is bound, so no file is staged.
  */
 export async function submitDatabaseMaintenanceIntent(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
-  intent: Record<string, unknown> & { kind: string; expected_revision: string | null }, requestId: string): Promise<Record<string, unknown>> {
-  return submitMaintenance(engine, authority, slug, intent, requestId, false);
+  intent: Record<string, unknown> & { kind: string; expected_revision: string | null }, requestId: string, signal?: AbortSignal,
+  beforeAdmit?: (tx: BrainEngine) => Promise<void>): Promise<Record<string, unknown>> {
+  return submitMaintenance(engine, authority, slug, intent, requestId, false, signal, beforeAdmit);
+}
+
+/** #13086: awaits an already-admitted maintenance request without re-submitting a mutated intent. */
+export async function awaitExistingMaintenanceRequest(
+  engine: BrainEngine,
+  authority: MaintenanceAuthority,
+  row: WriteRequest,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  await authorizeStoredRequest(engine, row);
+  return awaitMaintenance(engine, authority, row, signal);
 }
 
 /** The dream provenance stamp of a maintenance output page's frontmatter (seat null drops a seat an earlier run stamped). */
@@ -388,27 +438,76 @@ export async function verifyMaintenanceOutputs(engine: BrainEngine, authority: M
   return authority.binding ? refs.length : 0;
 }
 
-export interface FactSnapshot { id: number; value: Record<string, unknown>; }
+export interface FactSnapshot { id: number; value: Record<string, unknown>; trust_tier?: string | null; flagged?: boolean; }
 
 /**
- * Which members of a chronological consolidation cluster end, and at which later member's valid_from: the first one
- * that says something else. A restatement (the same claim text and typed value said again later) is the value still
- * holding, so it never ends the member before it, and a member with no differing successor stays open. A cluster's typed
- * members already share metric, unit and period, so the value is the typed part that can differ under the same text.
+ * Which members of a consolidation cluster end, and at which later member's effective time: the first one that says
+ * something else. A restatement (the same claim text and typed value said again later) is the value still holding, so it
+ * never ends the member before it, and a member with no differing successor stays open. A cluster's typed members already
+ * share metric, unit and period, so the value is the typed part that can differ under the same text.
+ *
+ * GST-4049: a member's effective time is its valid_from, or its save time when it has no event date (`at`). An undated
+ * member takes its place in the chain at its save time, but it never ends a dated one: a fact extracted today from an
+ * old document carries today's save time, which says nothing about when the dated value stopped holding. Dated members at
+ * one instant keep row-id order, as they always have; an undated member is ended only by one strictly after it, since one
+ * batch of facts shares a single save time and a close at that instant would expire the fact as it is saved.
+ * `origin` is the row's `write_origin`: a guess, or a `remember` that names no origin, ends nothing the user may have
+ * said (trust/tier.ts laterRowKeepsFact).
  */
-export function consolidationCloses<T>(chronological: readonly T[], claim: (member: T) => { text: string; value: unknown }): Array<{ member: T; next: T }> {
-  const key = (member: T) => { const { text, value } = claim(member); return JSON.stringify([normalizeClaimWhitespace(text), value == null ? null : Number(value)]); };
-  return chronological.flatMap((member, i) => {
-    const own = key(member);
-    const next = chronological.slice(i + 1).find(later => key(later) !== own);
-    return next ? [{ member, next }] : [];
+export function consolidationCloses<T>(members: readonly T[],
+  claim: (member: T) => { text: string; value: unknown; at: number; dated: boolean; origin?: unknown }): Array<{ member: T; next: T }> {
+  const read = (member: T) => { const c = claim(member); return { ...c, key: JSON.stringify([normalizeClaimWhitespace(c.text), c.value == null ? null : Number(c.value)]) }; };
+  const chronological = members.map((member, index) => ({ member, index, ...read(member) })).sort((a, b) => a.at - b.at || a.index - b.index);
+  return chronological.flatMap((own, i) => {
+    const next = chronological.slice(i + 1).find(later => later.key !== own.key && (later.dated || !own.dated) && ((own.dated && later.dated) || later.at > own.at)
+      && !laterRowKeepsFact(later.origin, own.origin));
+    return next ? [{ member: own.member, next: next.member }] : [];
   });
+}
+
+/**
+ * GST-4049: when each fact was saved, as Postgres prints it (microseconds kept), for undated members of a chain, and its
+ * `write_origin`. Read apart from the fact snapshots, whose digests pending requests carry.
+ */
+async function factSaves(engine: BrainEngine, sourceId: string, ids: number[]): Promise<Map<number, { created_at: string; write_origin: unknown }>> {
+  const rows = await engine.executeRaw<{ id: number; created_at: string; write_origin: unknown }>(
+    `SELECT id, to_json(created_at)#>>'{}' AS created_at, write_origin FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[])`, [sourceId, ids]);
+  return new Map(rows.map(row => [Number(row.id), row]));
+}
+
+/** A fence cell for a chain close: milliseconds kept when present, since a close to the second can end a fact before it began. */
+function fenceCloseInstant(at: string): string {
+  const d = new Date(at);
+  return d.getUTCMilliseconds() ? d.toISOString() : formatFenceDate(d);
 }
 interface EvidencePage { slug: string; revision: string; id: number; }
 
 /** Whole fact rows as comparable snapshots; `lock` takes FOR UPDATE inside a transaction. */
-export async function readFacts(engine: BrainEngine, sourceId: string, ids: number[], lock = false): Promise<FactSnapshot[]> {
-  const rows = await engine.executeRaw<FactSnapshot>(`SELECT f.id,jsonb_build_object(
+export type ReadFactsOriginMode = false | 'target' | 'prospective_target' | 'managed_adoption' | 'consolidation_target';
+
+export async function readFacts(engine: BrainEngine, sourceId: string, ids: number[], lock = false, excludeBlockedOrigin: ReadFactsOriginMode = false, targetSlug?: string): Promise<FactSnapshot[]> {
+  if (!ids.length) return [];
+  const guarded = excludeBlockedOrigin !== false;
+  if (guarded && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const runQuery = () => {
+    const params: unknown[] = [sourceId, ids];
+    let originFilter = '';
+    if (excludeBlockedOrigin !== false) {
+      if (!targetSlug) throw new Error(`readFacts: ${excludeBlockedOrigin} mode requires targetSlug`);
+      params.push(targetSlug);
+      const isConsolidation = excludeBlockedOrigin === 'consolidation_target';
+      const includeWithdrawn = excludeBlockedOrigin === 'managed_adoption';
+      const elig = projectionEligibleSql('facts', 'f', undefined, includeWithdrawn ? { includeWithdrawn: true } : undefined);
+      const noReaders = isConsolidation ? ` AND NOT ${readersSourcedFactSql('f')}` : '';
+      const targetUnlabelled = isConsolidation
+        ? ` AND t.page_readers IS NULL AND NOT ${namesReadersSql('t')} AND t.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(t.source_id, t.slug)`
+        : '';
+      const noFile = isConsolidation ? '' : ` AND NOT ${keptOutOfGitSql('f')}`;
+      originFilter = excludeBlockedOrigin === 'prospective_target'
+        ? ` AND ${elig}${noFile} AND ${factOriginAllowedOnSlugSql('f', '$3::text', true)}`
+        : ` AND ${elig}${noReaders}${noFile} AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = f.source_id AND t.slug = $3 AND t.deleted_at IS NULL${targetUnlabelled} AND ${factOriginAllowedOnTargetSql('f', 't', isConsolidation ? { requireTargetNonPrivate: true } : undefined)})`;
+    }
+    return engine.executeRaw<FactSnapshot>(`SELECT f.id,jsonb_build_object(
       'source_id',f.source_id,'entity_slug',f.entity_slug,'source_markdown_slug',f.source_markdown_slug,'row_num',f.row_num,
       'fact',f.fact,'kind',f.kind,'visibility',f.visibility,'notability',f.notability,'context',f.context,
       'valid_from',f.valid_from,'valid_until',f.valid_until,'expired_at',f.expired_at,'superseded_by',f.superseded_by,
@@ -416,35 +515,44 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
       'source',f.source,'source_session',f.source_session,'confidence',f.confidence,
       'claim_metric',f.claim_metric,'claim_value',f.claim_value,'claim_unit',f.claim_unit,'claim_period',f.claim_period,
       'event_type',f.event_type,'dimension',f.dimension,'value',f.value,'dim_status',f.dim_status,'attributed_to',f.attributed_to
-    ) AS value FROM facts f
-    WHERE f.source_id=$1 AND f.id=ANY($2::integer[]) ORDER BY f.id${lock ? ' FOR UPDATE' : ''}`, [sourceId, ids]);
-  return rows.map(row => ({ ...row, id: Number(row.id) }));
+    ) AS value,f.trust_tier,${activationSuppressedSql('facts', 'f')} AS flagged FROM facts f
+    WHERE f.source_id=$1 AND f.id=ANY($2::bigint[])${originFilter} ORDER BY f.id${lock ? ' FOR UPDATE' : ''}`, params);
+  };
+  const rows = guarded
+    ? await withoutCallerAccess(() => withEngineScope(engine, runQuery))
+    : await runQuery();
+  return rows.map(row => ({ ...row, id: Number(row.id), flagged: row.flagged === true }));
 }
 
 export async function submitMaintenanceConsolidation(engine: BrainEngine, authority: MaintenanceAuthority,
   slug: string, cluster: FactRow[], take: { claim: string; weight: number; source: string; since: string },
   derivation?: DerivationDeclaration): Promise<Record<string, unknown>> {
   const sourceId = authority.writer.sourceId;
-  const facts = await readFacts(engine, sourceId, cluster.map(f => f.id));
-  if (facts.length !== cluster.length || facts.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at)) {
+  const rawFacts = await readFacts(engine, sourceId, cluster.map(f => f.id));
+  if (rawFacts.length !== cluster.length || rawFacts.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at)) {
     throw opError('revision_conflict', 'The consolidation facts are no longer eligible.',
       `Facts on ${slug} in '${sourceId}' were expired, consolidated or made private after clustering; nothing was submitted. The next consolidate run re-clusters the current facts.`);
+  }
+  const pages: EvidencePage[] = [];
+  for (const pageSlug of [...new Set([slug, ...rawFacts.map(f => f.value.source_markdown_slug).filter((s): s is string => typeof s === 'string' && !!s)])].sort()) {
+    const snapshot = await engine.readPageSnapshot(pageSlug, { sourceId, excludePrivate: true });
+    if (!snapshot) throw opError('page_not_found', 'The consolidation evidence page is unavailable.',
+      `Evidence page ${pageSlug} in '${sourceId}' was deleted or made private after clustering; nothing was submitted. The next consolidate run re-clusters without it.`);
+    pages.push({ slug: pageSlug, revision: snapshot.revision, id: snapshot.page.id });
+  }
+  const facts = await readFacts(engine, sourceId, cluster.map(f => f.id), false, 'consolidation_target', slug);
+  if (facts.length !== cluster.length) {
+    throw opError('page_not_found', 'The consolidation evidence page is unavailable.',
+      `Evidence behind facts on ${slug} in '${sourceId}' is restricted, deleted, quarantined, or withdrawn; nothing was submitted. The next consolidate run re-clusters without it.`);
   }
   for (const fact of facts) {
     const observed = cluster.find(f => f.id === fact.id)!;
     if (fact.value.fact !== observed.fact || fact.value.entity_slug !== slug || fact.value.confidence !== observed.confidence ||
       fact.value.source !== observed.source || fact.value.source_session !== observed.source_session ||
-      Date.parse(String(fact.value.valid_from)) !== observed.valid_from.getTime()) {
+      (fact.value.valid_from == null ? null : Date.parse(String(fact.value.valid_from))) !== (observed.valid_from?.getTime() ?? null)) {
       throw opError('revision_conflict', 'The consolidation input changed after clustering.',
         `A fact on ${slug} in '${sourceId}' was edited after clustering; nothing was submitted. The next consolidate run re-clusters the current facts.`);
     }
-  }
-  const pages: EvidencePage[] = [];
-  for (const pageSlug of [...new Set([slug, ...facts.map(f => f.value.source_markdown_slug).filter((s): s is string => typeof s === 'string' && !!s)])].sort()) {
-    const snapshot = await engine.readPageSnapshot(pageSlug, { sourceId, excludePrivate: true });
-    if (!snapshot) throw opError('page_not_found', 'The consolidation evidence page is unavailable.',
-      `Evidence page ${pageSlug} in '${sourceId}' was deleted or made private after clustering; nothing was submitted. The next consolidate run re-clusters without it.`);
-    pages.push({ slug: pageSlug, revision: snapshot.revision, id: snapshot.page.id });
   }
   const target = pages.find(p => p.slug === slug)!;
   const intent = { kind: 'managed_maintenance_consolidate', expected_revision: target.revision, facts, pages, ...take, ...(derivation ? { derivation } : {}) };
@@ -506,13 +614,13 @@ export type FactFenceAdoptionPlan =
  * every cycle, so the page waits a day or a planner change.
  */
 export async function planFactFenceAdoption(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
-  options: { content: string; expectedRevision: string; assignments: Array<{ id: number; row_num: number }>; move?: { note: string; from_entity?: string; from_slug?: string; drop?: readonly HeldDrop[] } }): Promise<FactFenceAdoptionPlan> {
+  options: { content: string; expectedRevision: string; assignments: Array<{ id: number; row_num: number }>; move?: { note: string; from_entity?: string; from_slug?: string; drop?: readonly HeldDrop[]; to_database?: true } }): Promise<FactFenceAdoptionPlan> {
   const current = await readFacts(engine, authority.writer.sourceId, options.assignments.map(a => a.id));
   const facts: FactFenceAssignment[] = options.assignments.map(a => ({ ...a, hash: pinnedFactHash(current.find(f => f.id === a.id)?.value) }));
   const intent = { kind: options.move ? HELD_FACT_MOVE : 'managed_maintenance_adopt_fact_fence', expected_revision: options.expectedRevision,
     source_incarnation: authority.writer.sourceIncarnation, content: options.content, facts, planner: FACT_FENCE_PLANNER,
     ...(options.move ? { note: options.move.note, ...(options.move.from_entity ? { from_entity: options.move.from_entity } : {}),
-      ...(options.move.from_slug ? { from_slug: options.move.from_slug } : {}), ...(options.move.drop?.length ? { drop: options.move.drop } : {}) } : {}) };
+      ...(options.move.from_slug ? { from_slug: options.move.from_slug } : {}), ...(options.move.drop?.length ? { drop: options.move.drop } : {}), ...(options.move.to_database ? { to_database: true } : {}) } : {}) };
   for (let attempt = 0; ; attempt++) {
     const requestId = maintenanceRequestId({ authority: authority.writer, slug, intent, ...(attempt ? { attempt } : {}) });
     const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
@@ -560,6 +668,7 @@ const READ_BACK_TEXT: Record<NonNullable<ReturnType<typeof fenceCellReadBackProb
  * their step, and its preparation reads of `facts` run bounded by the remaining budget (`boundedReads`).
  */
 async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
+  refuseRuleFactTarget(row.slug);
   const engine = boundedReads(unbounded, clock);
   const p = row.intent!;
   const facts = p.facts as FactFenceAssignment[];
@@ -586,13 +695,15 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
     [row.source_id, fromSlug, drop.map(d => d.row_num)]);
   if (held && !facts.length) {
     const page = await prepareFenceRowRetirement(unbounded, { ...row, intent: { kind: 'managed_maintenance_page' } }, config, fromSlug,
-      { note: 'moved', rowNum: [], validUntil: null, drop: drop.map(d => d.row_num) });
+      { note: 'moved', rowNum: [], validUntil: null, drop });
     if (!page) throw opError('revision_conflict', 'The struck held rows already left their holding page.',
       `The struck rows of request ${row.request_id} are no longer on ${fromSlug} in ${row.source_id}; nothing was written. The next maintenance run plans from the current page.`, { fix: receiptFix(row) });
     return { ...page.mutation, afterEffects: scrubbing([], page.mutation.afterEffects), apply: async (tx, preimage) => { await unhold(tx); return page.mutation.apply(tx, preimage); } };
   }
   enterClaimStep(clock, 'adoption_parse_fence');
-  const fence = new Map(parseFactsFenceFor(p.content as string, { slug: row.slug }).facts.map(f => [f.rowNum, f]));
+  // A held row of a page a connector writes takes no row there: it leaves the holding page and stays in the database.
+  const toDatabase = held && p.to_database === true;
+  const fence = new Map(toDatabase ? [] : parseFactsFenceFor(p.content as string, { slug: row.slug }).facts.map(f => [f.rowNum, f]));
   // GST-2492 PR 2 (gbrain repair facts-home): a database-only fact with no entity, or whose entity has no page, is adopted
   // onto a holding page; its cell must name the fact's entity (none for a fact with no entity), so the projection keeps it.
   // A held move onto a holding page (a held row whose entity a folder rule now covers) keeps its entity the same way.
@@ -605,7 +716,9 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
   // `lock` is the publication transaction's re-check: the claim's clock stamps only the preparation's reads.
   const check = async (db: BrainEngine, lock: boolean) => {
     if (!lock) enterClaimStep(clock, 'adoption_read_facts', undefined, 'db');
-    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock);
+    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, held ? 'target' : 'managed_adoption', row.slug);
+    if (toDatabase !== await isConnectorPage(db, row.source_id, row.slug)) throw opError('revision_conflict', 'The page these facts are about changed its writer.',
+      `Whether a connector writes ${row.slug} in ${row.source_id} changed before request ${row.request_id} published; nothing was written. The next maintenance run plans from the current page.`, { fix: receiptFix(row) });
     for (const assignment of facts) {
       const fact = current.find(f => f.id === assignment.id);
       if (!fact || pinnedFactHash(fact.value) !== assignment.hash || !ownsRow(fact.value, assignment.row_num) || fact.value.expired_at !== null
@@ -617,29 +730,47 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
       // #6278: the fence codec trims and folds line endings, so the cell is
       // compared with the legacy text modulo that whitespace; the cell's text
       // is what the projection expects and is written back on apply.
-      const problem = fenceCellReadBackProblem(fence.get(assignment.row_num), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) });
+      const problem = toDatabase ? null : fenceCellReadBackProblem(fence.get(assignment.row_num), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) });
       if (problem) {
         throw opError('fence_unrenderable', 'The adopted fence row does not render its legacy fact.',
           `Fact-fence adoption request ${row.request_id} for ${row.slug} in ${row.source_id} was refused before publication; nothing changed. Fence row ${assignment.row_num} does not read back as legacy fact ${assignment.id} (${READ_BACK_TEXT[problem]}). This is a gbrain planning defect, not caller input: report the request ID with the gbrain version; the legacy fact stays active and searchable and nothing is lost.`,
           { fix: receiptFix(row) });
       }
     }
+    if (toDatabase) return current;
     if (!lock) enterClaimStep(clock, 'adoption_occupied_rows', undefined, 'db');
     const occupied = await db.executeRaw(`SELECT id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2
       AND row_num=ANY($3::integer[])${lock ? ' FOR UPDATE' : ''}`, [row.source_id, row.slug, facts.map(f => f.row_num)]);
     if (occupied.length) throw opError('revision_conflict', 'An adopted fence position is already owned by another fact.',
       `Another fact took a fence row on ${row.slug} in ${row.source_id} before adoption request ${row.request_id} published; nothing was written. The next fact backfill run plans from the current fence.`,
       { fix: receiptFix(row) });
+    return current;
   };
-  await check(engine, false);
+  const checkedFacts = await check(engine, false);
+  const pendingNums: number[] = [];
+  let pendingTier: TrustTier | null = null;
+  let pendingUnconfirmed = false;
+  for (const assignment of facts) {
+    const snap = checkedFacts.find(f => f.id === assignment.id);
+    if (snap && isTrustTier(snap.trust_tier) && snap.trust_tier !== 'user_confirmed') {
+      pendingNums.push(assignment.row_num);
+      pendingTier = pendingTier ? minTrust(pendingTier, snap.trust_tier) : snap.trust_tier;
+      if (snap.flagged === true) pendingUnconfirmed = true;
+    }
+  }
   const pageRow = { ...row, intent: { kind: 'managed_maintenance_page', content: p.content, expected_revision: p.expected_revision } };
-  const prepared = await preparePageMutation(unbounded, pageRow, config, undefined, undefined, { clock });
+  const preparePage = () => preparePageMutation(unbounded, pageRow, config, undefined, undefined, { clock });
+  const prepared: PreparedMutation = toDatabase ? { observedRevision: p.expected_revision as string, databaseOnlyReason: 'connector_page', apply: async () => ({ database_only: true }) }
+    : pendingNums.length && pendingTier
+    ? await withPendingFenceRows({ sourceId: row.source_id, slug: row.slug, rowNums: pendingNums, tier: pendingTier, unconfirmed: pendingUnconfirmed }, preparePage)
+    : await preparePage();
   const holding = held ? await prepareFenceRowRetirement(unbounded, pageRow, config, fromSlug, { note: String(p.note), remove: p.note === 'moved',
-    rowNum: (await readFacts(engine, row.source_id, facts.map(f => f.id))).map(f => Number(f.value.row_num)), validUntil: null, drop: drop.map(d => d.row_num) }) : null;
+    rowNum: (await readFacts(engine, row.source_id, facts.map(f => f.id))).map(f => Number(f.value.row_num)), validUntil: null, drop }) : null;
   // GST-2492 (A2): a row removed from its holding page (it moved where not every reader of that page can read) leaves the
   // page's saved versions too, in this transaction; the receipt records which rows, how many versions and where they went.
   const afterEffects = held && p.note === 'moved'
-    ? scrubbing(facts.map(f => ({ entity: holdingAdoption ? fence.get(f.row_num)!.entity ?? '' : fromEntity ?? row.slug, claim: fence.get(f.row_num)!.claim })), prepared.afterEffects)
+    ? scrubbing(facts.map(f => ({ entity: holdingAdoption ? fence.get(f.row_num)!.entity ?? '' : fromEntity ?? row.slug,
+      claim: fence.get(f.row_num)?.claim ?? String(checkedFacts.find(c => c.id === f.id)!.value.fact) })), prepared.afterEffects)
     : prepared.afterEffects;
   return { ...prepared, ...(afterEffects ? { afterEffects } : {}), ...(holding ? { companions: [holding] } : {}), validate: async tx => { await prepared.validate?.(tx); await check(tx, true); }, apply: async tx => {
     // Runs ahead of the page import and its canonical projection, so the
@@ -647,7 +778,9 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
     // The fence cell's parsed text is written back with the row number: the
     // projection expires any row whose (row_num, fact, visibility) differs from
     // its fence row and inserts a new one, which would lose the legacy id.
-    const adopted = await tx.executeRaw(`UPDATE facts f SET row_num=a.row_num,source_markdown_slug=$2,fact=a.fact${held && !holdingAdoption ? ',entity_slug=$2' : ''}
+    const adopted = toDatabase ? await tx.executeRaw(`UPDATE facts SET entity_slug=$2,source_markdown_slug=NULL,row_num=NULL
+      WHERE source_id=$1 AND id=ANY($3::int[]) AND source_markdown_slug=$4 RETURNING id`, [row.source_id, row.slug, facts.map(f => f.id), fromSlug])
+      : await tx.executeRaw(`UPDATE facts f SET row_num=a.row_num,source_markdown_slug=$2,fact=a.fact${held && !holdingAdoption ? ',entity_slug=$2' : ''}
       FROM jsonb_to_recordset($3::text::jsonb) AS a(id integer,row_num integer,fact text)
       WHERE f.source_id=$1 AND f.id=a.id AND ${held ? 'f.source_markdown_slug=$4' : 'f.row_num IS NULL'} RETURNING f.id`,
     [row.source_id, row.slug, JSON.stringify(facts.map(({ id, row_num }) => ({ id, row_num, fact: fence.get(row_num)!.claim }))), ...(held ? [fromSlug] : [])]);
@@ -665,23 +798,36 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
  * #5575 I2: a maintenance intent that carries a derivation declaration
  * publishes at the declared tier (never above agent_written), lowers its
  * derived row when the publication changed no content column, and records
- * the complete input edges (ENG-7). A consolidation's takes fence edit
- * keeps the entity page's tier (page-prepare's fence-edit rule).
+ * the complete input edges (ENG-7). A consolidation's or a think take's takes
+ * fence edit keeps the entity page's tier (page-prepare's fence-edit rule);
+ * the take row it wrote (`take_id`) is the derived row.
  * #7918: a declaration that is present but unreadable publishes at `unknown`
  * (fail closed) with no input edges. #7917: a page the publication lowered
  * files a `lower_page` proposal the owner sees in `gbrain trust review`.
  */
 export async function prepareMaintenanceMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
-  const prepared = await prepareMaintenanceKind(engine, row, config, clock);
+  const preparedKind = await prepareMaintenanceKind(engine, row, config, clock);
+  const recheckUnbound = !row.worktree_id
+    && (row.authority.databaseOnlyReason === 'connector_database' || row.authority.databaseOnlyReason === 'no_repo_configured');
+  const prepared: PreparedMutation = recheckUnbound ? { ...preparedKind, validate: async tx => {
+    await preparedKind.validate?.(tx);
+    if (await getWorktreeBinding(tx, row.source_id, null)) {
+      throw opError('source_changed',
+        row.authority.databaseOnlyReason === 'connector_database'
+          ? 'The connector source gained a canonical owner after maintenance preflight.'
+          : 'The source gained a canonical owner after maintenance preflight.',
+        'Rerun the maintenance command.');
+    }
+  } } : preparedKind;
   const trust = derivationWriteTrust(row.intent);
   if (!trust) return prepared;
   const declaration = readDerivationDeclaration(row.intent?.derivation);
-  const consolidation = row.intent?.kind === 'managed_maintenance_consolidate';
+  const takeWrite = row.intent?.kind === 'managed_maintenance_consolidate' || row.intent?.kind === THINK_TAKE_INTENT;
   return { ...prepared, trust, apply: async (tx, preimage) => {
-    const snapshot = consolidation ? null : await tx.readPageSnapshot(row.slug, { sourceId: row.source_id });
+    const snapshot = takeWrite ? null : await tx.readPageSnapshot(row.slug, { sourceId: row.source_id });
     const prior = snapshot ? { tier: await storedPageTier(tx, row.source_id, row.slug), revision: snapshot.revision } : null;
     const outcome = await prepared.apply(tx, preimage);
-    const [derived] = consolidation ? (outcome.take_id ? [{ table: 'takes' as const, id: Number(outcome.take_id) }] : [])
+    const [derived] = takeWrite ? (outcome.take_id ? [{ table: 'takes' as const, id: Number(outcome.take_id) }] : [])
       : (await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [row.source_id, row.slug]))
         .map(page => ({ table: 'pages' as const, id: Number(page.id) }));
     if (derived) {
@@ -707,12 +853,25 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   if (row.intent?.kind === 'managed_maintenance_tighten_fact_visibility') return (await import('../repair/visibility.ts')).prepareFactVisibilityTighten(engine, row);
   if (row.intent?.kind === 'managed_maintenance_open_fact_visibility') return (await import('../repair/open-facts.ts')).prepareOpenFactsIntent(engine, row);
   if (row.intent?.kind === 'managed_maintenance_conversation_label_retire') return (await import('../repair/conversation-labels.ts')).prepareConversationLabelRetirement(engine, row);
+  if (row.intent?.kind === 'managed_maintenance_people_move') return (await import('../people/moves.ts')).preparePeopleMove(engine, row);
   if (row.intent?.kind === 'managed_maintenance_conversation_relink') return (await import('../facts/conversation-relink.ts')).prepareConversationRelink(engine, row);
+  if (row.intent?.kind === 'managed_maintenance_identity_backfill') return (await import('../identity/speaker-backfill.ts')).prepareIdentityBackfill(engine, row);
+  if (row.intent?.kind === 'managed_maintenance_owner_relink') return (await import('../facts/owner-relink.ts')).prepareOwnerRelink(engine, row);
+  if (row.intent?.kind === 'managed_maintenance_owner_move') return (await import('../facts/owner-relink.ts')).prepareOwnerMove(engine, row);
   if (row.intent?.kind === 'managed_maintenance_conversation_facts') return (await import('../facts/conversation-publication.ts')).prepareConversationFactsPublication(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_fence_facts') return (await import('../cycle/extract-facts.ts')).prepareFenceFactsReconcile(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_deleted_page_facts_expire') return (await import('../cycle/extract-facts.ts')).prepareDeletedPageFactsExpiry(engine, row);
   if (row.intent?.kind === 'managed_maintenance_takes_reextract') return (await import('../cycle/extract-takes.ts')).prepareTakesReextract(engine, row);
   if (row.intent?.kind === 'managed_maintenance_take_reproject') return (await import('../repair/take-supersession.ts')).prepareTakeReprojection(engine, row);
+  if (row.intent?.kind === THINK_TAKE_INTENT) {
+    const prepared = await prepareTakesMutation(engine, { ...row, operation: 'takes_add', intent: { ...row.intent, kind: 'take' } }, config, undefined, derivationWriteTrust(row.intent));
+    return { ...prepared, apply: async (tx, preimage) => {
+      const outcome = await prepared.apply(tx, preimage);
+      if (outcome.row_num === undefined) return outcome;
+      const [take] = await tx.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id=$1 AND row_num=$2', [row.page_id, outcome.row_num]);
+      return take ? { ...outcome, take_id: Number(take.id) } : outcome;
+    } };
+  }
   if (row.intent?.kind === 'managed_maintenance_timeline_extract') return (await import('../../commands/extract-timeline-db.ts')).prepareTimelineExtract(engine, row);
   if (row.intent?.kind === 'managed_maintenance_meeting_timeline') return (await import('../extract-timeline-from-meetings.ts')).prepareMeetingTimeline(engine, row);
   if (row.intent?.kind === 'managed_maintenance_page') {
@@ -742,6 +901,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   }
   if (row.intent?.kind === 'managed_maintenance_adopt_fact_fence' || row.intent?.kind === 'managed_maintenance_move_held_fact') return prepareFactFenceAdoption(engine, row, config, clock);
   if (row.intent?.kind === 'managed_maintenance_phantom_merge') return (await import('../cycle/phantom-redirect-managed.ts')).preparePhantomMerge(engine, row, config);
+  if (row.intent?.kind === 'managed_maintenance_restore_kept_page') return (await import('./kept-restore.ts')).prepareKeptRestore(row);
   if (row.intent?.kind === 'managed_maintenance_concept_purge') return (await import('./concept-rebuild.ts')).prepareConceptPurge(engine, row, config, clock);
   if (row.intent?.kind === 'managed_maintenance_phantom_delete') return (await import('../cycle/phantom-redirect-managed.ts')).preparePhantomDelete(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_chronicle_event' || row.intent?.kind === 'managed_maintenance_chronicle_retire') {
@@ -749,7 +909,10 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   }
   if (row.intent?.kind === 'managed_maintenance_retire_stale_atoms') return (await import('../repair/stale-atoms.ts')).prepareStaleAtomRetirement(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_restore_reextract_atom') return (await import('../repair/atoms-restore.ts')).prepareAtomRestore(engine, row, config);
+  if (row.intent?.kind === 'managed_maintenance_restore_hidden_derived_page') return (await import('../repair/hidden-derived-pages.ts')).prepareHiddenDerivedPageRestore(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_retire_ghost_page') return (await import('../repair/ghost-pages.ts')).prepareGhostPageRetirement(engine, row, config);
+  if (row.intent?.kind === 'managed_maintenance_page_move') return (await import('./page-move.ts')).preparePageMove(engine, row);
+  if (row.intent?.kind === 'managed_maintenance_page_move_cleanup') return (await import('./page-move.ts')).preparePageMoveCleanup(engine, row);
   if (row.intent?.kind === 'managed_maintenance_file_drift_remove') return (await import('../repair/file-drift.ts')).prepareDriftFileRemoval(engine, row);
   if (row.intent?.kind === 'managed_maintenance_file_drift_detach') return (await import('../repair/file-drift.ts')).prepareDriftDetach(engine, row);
   if (row.intent?.kind === 'managed_maintenance_merge_legacy_twin') return (await import('../repair/legacy-twins.ts')).prepareLegacyTwinMerge(engine, row, config);
@@ -761,7 +924,11 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   const p = row.intent;
   const facts = p.facts as FactSnapshot[];
   const pages = p.pages as EvidencePage[];
-  if (sameInstantTies(facts.map(f => ({ id: f.id, at: Date.parse(String(f.value.valid_from)), metric: (f.value.claim_metric as string | null) ?? null,
+  // GST-4049: an undated fact takes its place in the chain at its save time, which never changes. Ties stay dated-only: a
+  // batch shares one save time, and consolidationCloses never ends an undated fact at its own instant.
+  const saves = await factSaves(engine, row.source_id, facts.map(f => f.id));
+  const eventAt = (f: FactSnapshot) => (f.value.valid_from != null ? String(f.value.valid_from) : saves.get(f.id)?.created_at);
+  if (sameInstantTies(facts.filter(f => f.value.valid_from != null).map(f => ({ id: f.id, at: Date.parse(String(f.value.valid_from)), metric: (f.value.claim_metric as string | null) ?? null,
     unit: (f.value.claim_unit as string | null) ?? null, period: (f.value.claim_period as string | null) ?? null }))).length) {
     return { observedRevision: p.expected_revision as string, noop: true, apply: async () => ({ status: 'skipped', reason: 'same_instant_typed_claims', noop: true,
       facts_consolidated: 0, takes_written: 0 }) };
@@ -778,11 +945,17 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
     }, apply: async () => ({ status: 'skipped', reason: 'retired_take', noop: true,
       facts_consolidated: 0, takes_written: 0, take_id: Number(existing.id) }) };
   }
-  // The chain closes each fact at its successor's valid_from. A fenced fact is closed in its fence row, published with the
-  // take on this page, and its row derives from that cell; an unfenced fact has no fence row and is closed in the database.
-  // A fenced fact whose fence is on another page stays open: this publication does not write that file.
-  const chronological = [...facts].sort((a, b) => Date.parse(String(a.value.valid_from)) - Date.parse(String(b.value.valid_from)) || a.id - b.id);
-  const closes = consolidationCloses(chronological, f => ({ text: String(f.value.fact), value: f.value.claim_value })).map(({ member, next }) => ({ fact: member, until: String(next.value.valid_from) }));
+  // The chain closes each fact at its successor's effective time, never later than an expiry it already carries (a
+  // `remember --ttl` date is never extended). A fenced fact is closed in its fence row, published with the take on this
+  // page, and its row derives from that cell; an unfenced fact has no fence row and is closed in the database. A fenced
+  // fact whose fence is on another page stays open: this publication does not write that file.
+  const closes = consolidationCloses(facts.filter(f => eventAt(f) !== undefined).sort((a, b) => a.id - b.id), f => ({ text: String(f.value.fact),
+    value: f.value.claim_value, at: Date.parse(eventAt(f)!), dated: f.value.valid_from != null, origin: saves.get(f.id)?.write_origin }))
+    .map(({ member, next }) => {
+      const successor = eventAt(next)!;
+      const expiry = member.value.valid_until == null ? null : String(member.value.valid_until);
+      return { fact: member, until: expiry !== null && Date.parse(expiry) <= Date.parse(successor) ? expiry : successor };
+    });
   const fenceCloses = new Map(closes.filter(c => c.fact.value.row_num !== null && c.fact.value.source_markdown_slug === row.slug)
     .map(c => [Number(c.fact.value.row_num), c]));
   const databaseCloses = closes.filter(c => c.fact.value.row_num === null);
@@ -791,12 +964,12 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
     if (!fenceCloses.size) return body;
     const fence = parseFactsFence(body);
     for (const [rowNum, { fact }] of fenceCloses) {
-      if (!fence.warnings.length && !fenceCellReadBackProblem(fence.facts.find(f => f.rowNum === rowNum), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) })) continue;
+      if (!fenceRewriteWarnings(fence).length && !fenceCellReadBackProblem(fence.facts.find(f => f.rowNum === rowNum), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) })) continue;
       throw opError('revision_conflict', 'A consolidated fact does not match its fence row.',
         `Fact ${fact.id} on ${row.slug} in ${row.source_id} does not read back from fence row ${rowNum}, so consolidation request ${row.request_id} could not close it in the page and wrote nothing. The next extract_facts run reconciles the fence, and the next consolidate run re-clusters the current facts.`,
         { fix: receiptFix(row) });
     }
-    const rows = fence.facts.map(f => fenceCloses.has(f.rowNum) ? { ...f, validUntil: formatFenceDate(new Date(fenceCloses.get(f.rowNum)!.until)) } : f);
+    const rows = fence.facts.map(f => fenceCloses.has(f.rowNum) ? { ...f, validUntil: fenceCloseInstant(fenceCloses.get(f.rowNum)!.until) } : f);
     closedRows = rows.filter(f => fenceCloses.has(f.rowNum));
     return replaceOrInsertFactsFence(body, renderFactsTable(rows));
   };
@@ -806,20 +979,23 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   return { ...prepared, additionalPageKeys: pages.map(page => ({ sourceId: row.source_id, slug: page.slug })),
     validate: async tx => {
       await prepared.validate?.(tx);
-      for (const page of pages) {
-        const current = await tx.readPageSnapshot(page.slug, { sourceId: row.source_id, excludePrivate: true });
-        if (!current || current.page.id !== page.id || current.revision !== page.revision) {
-          throw opError('revision_conflict', 'A consolidation evidence page changed.',
-            `Evidence page ${page.slug} in ${row.source_id} changed while consolidation request ${row.request_id} was being prepared; nothing was written. The next consolidate run re-clusters from the current pages.`,
-            { fix: receiptFix(row) });
-        }
-      }
-      const current = await readFacts(tx, row.source_id, facts.map(f => f.id), true);
+      const current = await readFacts(tx, row.source_id, facts.map(f => f.id), true, 'consolidation_target', row.slug);
       if (digest(current) !== digest(facts) || current.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at ||
         f.value.valid_until && Date.parse(String(f.value.valid_until)) <= Date.now())) {
         throw opError('revision_conflict', 'The consolidation evidence changed.',
           `Facts behind consolidation request ${row.request_id} on ${row.slug} in ${row.source_id} changed or expired before it published; nothing was written. The next consolidate run re-clusters the current facts.`,
           { fix: receiptFix(row) });
+      }
+      const expectedSlugs = new Set([row.slug, ...current.map(f => f.value.source_markdown_slug).filter((s): s is string => typeof s === 'string' && !!s)]);
+      for (const page of pages) {
+        const snap = expectedSlugs.has(page.slug)
+          ? await tx.readPageSnapshot(page.slug, { sourceId: row.source_id, excludePrivate: true })
+          : null;
+        if (!snap || snap.page.id !== page.id || snap.revision !== page.revision) {
+          throw opError('revision_conflict', 'A consolidation evidence page changed.',
+            `Evidence page ${page.slug} in ${row.source_id} changed while consolidation request ${row.request_id} was being prepared; nothing was written. The next consolidate run re-clusters from the current pages.`,
+            { fix: receiptFix(row) });
+        }
       }
     }, apply: async tx => {
       const outcome = await prepared.apply(tx);
@@ -831,7 +1007,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
       const before = await factPreimages(tx, row.source_id, facts.map(f => f.id));
       for (const fact of facts) await tx.consolidateFact(fact.id, take.id);
       for (const { fact, until } of databaseCloses) {
-        await tx.executeRaw('UPDATE facts SET valid_until=$1::timestamptz WHERE source_id=$2 AND id=$3', [until, row.source_id, fact.id]);
+        await tx.executeRaw('UPDATE facts SET valid_until=LEAST(valid_until,$1::timestamptz) WHERE source_id=$2 AND id=$3', [until, row.source_id, fact.id]);
       }
       const derived = extractFactsFromFenceText(closedRows, row.slug, row.source_id);
       for (const [i, cell] of closedRows.entries()) {

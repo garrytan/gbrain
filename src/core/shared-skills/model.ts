@@ -69,12 +69,20 @@ export interface SharedSkillSummary extends SharedSkillKey, Omit<SkillMetadata, 
   unavailable_requirements: string[];
   usable: boolean;
 }
+export interface SharedSkillSourceStatus {
+  source_id: string;
+  source_incarnation: string;
+  owner_only: boolean;
+  policy_enabled: boolean;
+  allow_follow: boolean;
+}
 export interface SharedSkillList {
   schema_version: 2;
   brain_id: string;
   view_token: string;
   skills: SharedSkillSummary[];
   next_cursor?: string;
+  source_status?: SharedSkillSourceStatus | null;
 }
 export interface SharedSkillDetail extends SharedSkillSummary {
   schema_version: 2;

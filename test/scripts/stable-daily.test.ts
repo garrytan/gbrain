@@ -16,9 +16,10 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
-import { promote, renderTagMessage, scheduleAuthorized, Refusal, type GitResult } from '../../scripts/promote-stable.ts';
-import { daily, integrityFailures, parseRecord, shapeFailures, type DailyDeps, type Scoreboard, type SoakRunRow } from '../../scripts/stable-daily.ts';
+import { listsDigest, promote, renderTagMessage, scheduleAuthorized, Refusal, type GitResult } from '../../scripts/promote-stable.ts';
+import { daily, integrityFailures, parseRecord, searchGateFailures, shapeFailures, type DailyDeps, type Scoreboard, type SoakRunRow } from '../../scripts/stable-daily.ts';
 import type { MatrixReceipt, MatrixRunRow } from '../../scripts/stable-matrix.ts';
+import { CANARY_CONTEXT, parseCanaryPosters, type CommitStatus } from '../../scripts/stable-canary.ts';
 import { parseStableRecord } from '../../src/core/stable-channel.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
@@ -29,7 +30,8 @@ const tree = (n: number) => String(n).padStart(40, 'e');
 const CLEAN: Scoreboard[] = [2, 65].map(rtt => ({
   label: `rtt${rtt}`, rtt_ms: rtt, hours: 2, elapsed_s: 7204, privacy: { probes: 40, probe_errors: 0 },
   brain: { fixture: { pages: 598_561, options: { pages: 600_000 } } },
-  gates: ['privacy_leaks', 'read_errors', 'version_skew', 'residents_alive', 'session_refusals', 'freshness_p95'].map(id => ({ id, pass: id === 'freshness_p95' ? false : true })),
+  gates: ['privacy_leaks', 'read_errors', 'version_skew', 'residents_alive', 'session_refusals', 'freshness_p95', 'search_gate_jit_on', 'search_gate_jit_off']
+    .map(id => ({ id, pass: id === 'freshness_p95' || (rtt === 65 && id.startsWith('search_gate_')) ? false : true })),
 }));
 const ok = (stdout = ''): GitResult => ({ code: 0, stdout: `${stdout}\n`, stderr: '' });
 const fail: GitResult = { code: 1, stdout: '', stderr: 'fatal: bad revision' };
@@ -55,7 +57,17 @@ interface World {
   scheduled?: boolean;
   /** The published stable.json; default: a record naming the current stable. null: none published yet. */
   published?: string | null;
+  /** Fetching stable-record fails; the checkout's own copy stays readable. */
+  failFetch?: boolean;
+  /** Commit statuses on each release's commit, by version; 'error' fails the read. Default: the install canary passed it. */
+  canary?: Record<string, CommitStatus[] | 'error'>;
 }
+
+/** A gbrain/install-canary status on v<version>, as the canary posts it. */
+const canaryStatus = (version: string, state = 'success', over: Partial<CommitStatus> = {}): CommitStatus => ({
+  context: CANARY_CONTEXT, state, description: `v${version} run 20261123T0254Z: ${state === 'failure' ? 'fail openclaw,hermes' : 'pass'}`,
+  creator: { login: 'capy-ai[bot]' }, created_at: '2026-11-10T03:00:00Z', ...over,
+});
 
 const stableMessage = (version: string, promotedAt: string, rollback = false) =>
   `gbrain stable channel: v${version}\n\nversion: ${version}\npromoted_at: ${promotedAt}\nrollback: ${rollback}\nreason: ${rollback ? 'sync regression' : '-'}\n`;
@@ -80,13 +92,15 @@ function world(w: World) {
   /** The evidence record promote() commits (GBRA-224 W1): blob, tree and commit objects, and the pushed stable-record head. */
   const objects: Record<string, string> = {};
   const record: { head?: string } = {};
-  const published = w.published === undefined ? JSON.stringify({ schema: 1, version: w.stable.version, commit: sha(w.stable.commit), known_bad: [] }) : w.published;
+  const parents: Record<string, string> = {};
+  const published = w.published === undefined ? JSON.stringify({ schema: 1, version: w.stable.version, commit: sha(w.stable.commit), promoted_at: parseRecord(w.stable.message).promoted_at, known_bad: [] }) : w.published;
   if (published !== null) { objects['rec-published'] = published; record.head = 'rec-published'; }
   const git = async (args: string[], input?: string): Promise<GitResult> => {
     const [cmd, ...rest] = args;
     if (cmd === 'hash-object') { const id = `blob-${Object.keys(objects).length}`; objects[id] = input ?? ''; return ok(id); }
     if (cmd === 'mktree') { const id = `tree-${Object.keys(objects).length}`; objects[id] = objects[/blob (\S+)\tstable\.json/.exec(input ?? '')![1]!]!; return ok(id); }
-    if (cmd === 'commit-tree') { const id = `rec-${Object.keys(objects).length}`; objects[id] = objects[rest[0]!]!; return ok(id); }
+    if (cmd === 'commit-tree') { const id = `rec-${Object.keys(objects).length}`; objects[id] = objects[rest[0]!]!; if (rest[1] === '-p') parents[id] = rest[2]!; return ok(id); }
+    if (cmd === 'rev-list') { const ids: string[] = []; for (let id = record.head; id; id = parents[id]) ids.push(id); return ok(ids.join('\n')); }
     if (cmd === 'show' && rest[0]!.endsWith(':stable.json')) { const body = objects[rest[0]!.replace(/:stable\.json$/, '')]; return body === undefined ? fail : ok(body); }
     if (cmd === 'rev-parse' && rest.at(-1) === 'refs/remotes/origin/stable-record^{commit}') return record.head ? ok(record.head) : fail;
     if (cmd === 'rev-parse') {
@@ -129,6 +143,7 @@ function world(w: World) {
       if (head) record.head = head.split(':')[0];
       return ok();
     }
+    if (cmd === 'fetch' && rest.join(' ').includes('stable-record') && w.failFetch) return fail;
     if (cmd === 'fetch') return ok();
     return fail;
   };
@@ -149,6 +164,13 @@ function world(w: World) {
         return { items: (w.importantPrs ?? []).map(p => ({ number: p.number })) };
       }
       if (path.includes('/issues?')) return w.breakIssues ?? [];
+      const statuses = /\/commits\/([0-9a-f]{40})\/statuses/.exec(path);
+      if (statuses) {
+        const version = Object.entries(w.releases).find(([, c]) => sha(c) === statuses[1])?.[0];
+        const rows = version === undefined ? [] : w.canary?.[version] ?? [canaryStatus(version)];
+        if (rows === 'error') throw new Error(`gh api ${path} failed: HTTP 403: Resource not accessible by integration`);
+        return rows;
+      }
       if (path.includes('/actions/workflows/upgrade-matrix.yml/runs')) {
         const q = new URLSearchParams(path.split('?')[1] ?? '');
         const rows = matrix.filter(r => !q.get('branch') || r.head_branch === q.get('branch'));
@@ -248,6 +270,16 @@ describe('integrity gates', () => {
     leak[0]!.gates!.find(g => g.id === 'read_errors')!.pass = null;
     expect(integrityFailures(leak)).toEqual(['rtt2: read_errors has no data', 'rtt65: privacy_leaks failed']);
     expect(integrityFailures([{ label: 'rtt2', gates: [] }])).toHaveLength(5);
+  });
+
+  test('the search speed gate must pass in the 2 ms cell only; a missing cell or gate fails closed', () => {
+    expect(searchGateFailures(CLEAN)).toEqual([]);
+    const slow = structuredClone(CLEAN);
+    slow[0]!.gates!.find(g => g.id === 'search_gate_jit_on')!.pass = false;
+    expect(searchGateFailures(slow)).toEqual(['rtt2: search_gate_jit_on failed']);
+    const before = CLEAN.map(b => ({ ...b, gates: b.gates!.filter(g => !g.id.startsWith('search_gate_')) }));
+    expect(searchGateFailures(before)).toEqual(['rtt2: search_gate_jit_on missing', 'rtt2: search_gate_jit_off missing']);
+    expect(searchGateFailures([CLEAN[1]!])).toEqual(['no 2 ms cell for the search speed gate']);
   });
 
   test('a soak short of the full default shape is not promotable: a missing cell, a short run, a small requested fixture, no clean privacy probes', () => {
@@ -351,6 +383,15 @@ describe('daily: important fixes', () => {
     expect(w.logs.some(l => l.includes('rtt2: privacy_leaks failed'))).toBe(true);
   });
 
+  test('a soak whose search speed gate failed in the 2 ms cell is skipped for an older one that passed', async () => {
+    const slow = structuredClone(CLEAN);
+    slow[0]!.gates!.find(g => g.id === 'search_gate_jit_off')!.pass = false;
+    const w = world(base({ importantPrs: [{ number: 30, merge: 3 }], runs: [soak(9, 3), soak(10, 4, { boards: slow })] }));
+    const r = await daily(w.deps);
+    expect(r.action === 'promoted' && r.promotion.version).toBe('1.0.3');
+    expect(w.logs.some(l => l.includes('rtt2: search_gate_jit_off failed'))).toBe(true);
+  });
+
   test('a soak already running means wait; a finished soak on the newest release that did not qualify is never re-dispatched', async () => {
     const running = world(base({ importantPrs: [{ number: 40, merge: 4 }], runs: [soak(9, 4, { status: 'in_progress', conclusion: null })] }));
     expect((await daily(running.deps)).action).toBe('waiting');
@@ -433,7 +474,7 @@ describe('daily: weekly floor', () => {
   });
 
   test('a soaked release stable.json lists as not_promotable is skipped on the important path: nothing is promoted and the fix release is soaked', async () => {
-    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), known_bad: [], not_promotable: [{ version: '1.0.3', reason: 'preview exceeds its statement bound', fixed_in: '1.0.4' }] });
+    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: '2026-11-08T05:17:00Z', known_bad: [], not_promotable: [{ version: '1.0.3', reason: 'preview exceeds its statement bound', fixed_in: '1.0.4' }] });
     const w = world(base({ published, importantPrs: [{ number: 20, merge: 2 }], runs: [soak(9, 3)] }));
     const r = await daily(w.deps);
     expect(r).toMatchObject({ action: 'soak_dispatched', version: '1.0.4' });
@@ -443,7 +484,7 @@ describe('daily: weekly floor', () => {
   });
 
   test('the weekly walk skips a not_promotable release too, and is never soaked', async () => {
-    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), known_bad: [], not_promotable: [{ version: '1.0.4', reason: 'regression', fixed_in: '1.0.5' }] });
+    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: '2026-11-02T05:17:00Z', known_bad: [], not_promotable: [{ version: '1.0.4', reason: 'regression', fixed_in: '1.0.5' }] });
     const w = world(base({ stable: old, published, runs: [soak(9, 3)] }));
     const r = await daily(w.deps);
     expect(r.action === 'promoted' && r.promotion.version).toBe('1.0.3');
@@ -452,7 +493,7 @@ describe('daily: weekly floor', () => {
   });
 
   test('a release stable.json lists as known_bad is never a candidate; an older qualifying release still promotes (#8792)', async () => {
-    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), known_bad: ['1.0.3'] });
+    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: '2026-11-02T05:17:00Z', known_bad: ['1.0.3'] });
     const w = world(base({ stable: old, published, runs: [soak(8, 2), soak(9, 3)] }));
     const r = await daily(w.deps);
     expect(r.action === 'promoted' && r.promotion.version).toBe('1.0.2');
@@ -622,11 +663,51 @@ describe('daily: stable.json backfill (GBRA-346)', () => {
     expect(parseStableRecord(w.record()!)).toMatchObject({ ok: true, record: { version: '1.0.1', commit: sha(1), tree: tree(1), soak_run: SOAK_7, previous: null, known_bad: [] } });
     expect(w.tags.stable!.message).toBe(tagged('1.0.1', 1));
     expect(w.api.some(a => a.startsWith('search/issues'))).toBe(false);
+  });
 
-    const stale = world(unrecorded({ published: JSON.stringify({ schema: 1, version: '1.0.0', commit: sha(0), known_bad: ['0.9.0'] }) }));
-    expect((await daily(stale.deps)).why).toBe('stable.json names v1.0.0, not stable v1.0.1');
-    expect(JSON.parse(stale.record()!)).toMatchObject({ version: '1.0.1', commit: sha(1), known_bad: ['0.9.0'] });
-    expect(stale.pushes[0]).toContain('--force-with-lease=refs/heads/stable-record:rec-published');
+  test('a record that disagrees with the stable tag stops the check, which writes, promotes and dispatches nothing', async () => {
+    for (const [version, commit, promoted_at] of [['1.0.0', 0, '2026-11-01T05:17:00Z'], ['1.0.1', 1, '2026-11-01T05:17:00Z'], ['1.0.0', 0, undefined], ['1.0.1', 1, undefined]] as const) {
+      for (const dryRun of [false, true]) {
+        const w = world(unrecorded({ dryRun, published: JSON.stringify({ schema: 1, version, commit: sha(commit), promoted_at, known_bad: ['0.9.0'] }), importantPrs: [{ number: 30, merge: 3 }], runs: [soak(7, 1), soak(9, 3)] }));
+        await expect(daily(w.deps)).rejects.toThrow(new RegExp(`newest record on stable-record is v${version.replaceAll('.', '\\.')} at ${promoted_at ?? 'an unreadable time'}, but the stable tag is v1\\.0\\.1 at 2026-11-08T05:17:00Z`));
+        expect([...w.pushes, ...w.posts]).toEqual([]);
+      }
+    }
+  });
+
+  test('a record that lost a list edit stops the check, also when the branch is gone; intact lists do not', async () => {
+    const at = '2026-11-08T05:17:00Z';
+    const np = [{ version: '1.0.3', reason: 'regression', fixed_in: '1.0.4' }];
+    const rec = (known_bad: string[], not_promotable: unknown[]) => JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: at, known_bad, not_promotable });
+    const with3 = (published: string | null, lists: string, dryRun = false) => {
+      const plain = unrecorded({ published, dryRun, importantPrs: [{ number: 30, merge: 3 }], runs: [soak(7, 1), soak(9, 3)] });
+      return world({ ...plain, stable: { ...plain.stable, message: `${plain.stable.message}lists: ${lists}\n` } });
+    };
+    for (const [kb, bars] of [[['0.9.0'], []], [[], np], [['0.9.0'], np]] as const) {
+      const lists = listsDigest([...kb], [...bars]);
+      for (const dryRun of [false, true]) {
+        for (const published of [rec([], []), null]) {
+          const w = with3(published, lists, dryRun);
+          await expect(daily(w.deps)).rejects.toThrow(/do not match the checksum in the stable tag's message/);
+          expect([...w.pushes, ...w.posts]).toEqual([]);
+        }
+      }
+      expect((await daily(with3(rec([...kb], [...bars]), lists).deps)).action).toBe(bars.length ? 'soak_dispatched' : 'promoted');
+    }
+    expect((await daily(with3(null, listsDigest([], [])).deps)).action).toBe('backfilled');
+  });
+
+  test('a record branch restored after the check found none is not written over', async () => {
+    const before = world(unrecorded());
+    const after = world(unrecorded({ published: JSON.stringify({ schema: 1, version: '1.0.0', commit: sha(0), promoted_at: '2026-11-01T05:17:00Z', known_bad: [] }) }));
+    let fetches = 0;
+    const git: DailyDeps['git'] = (args, input) => {
+      if (args[0] === 'fetch' && args.join(' ').includes('stable-record')) fetches++;
+      return (fetches < 2 ? before : after).deps.git(args, input);
+    };
+    await expect(daily({ ...before.deps, git })).rejects.toThrow(/stable-record changed while this check ran/);
+    expect(fetches).toBe(2);
+    expect([...before.pushes, ...after.pushes]).toEqual([]);
   });
 
   test('a dry run reports the backfill and writes nothing', async () => {
@@ -669,6 +750,249 @@ describe('daily: stable.json backfill (GBRA-346)', () => {
   });
 });
 
+describe('daily: the install canary gates stable', () => {
+  const old = { version: '1.0.1', commit: 1, message: stableMessage('1.0.1', '2026-11-02T05:17:00Z') };
+
+  test('a release the canary failed is skipped for an older release that passed, and the record carries the pass', async () => {
+    const w = world(base({ stable: old, runs: [soak(8, 2), soak(9, 3)], canary: { '1.0.3': [canaryStatus('1.0.3', 'failure')] } }));
+    const r = await daily(w.deps);
+    expect(r.action === 'promoted' && r.promotion.version).toBe('1.0.2');
+    expect(w.logs.some(l => l.includes('skipping v1.0.3: the install canary failed v1.0.3 (v1.0.3 run 20261123T0254Z: fail openclaw,hermes)'))).toBe(true);
+    expect(JSON.parse(w.record()!).install_canary).toBe('v1.0.2 run 20261123T0254Z: pass');
+    expect(w.tags.stable!.message).toContain('install_canary: v1.0.2 run 20261123T0254Z: pass\n');
+  });
+
+  test('no status, or a newest status that is pending, means not tested yet: the run waits, names the version, and writes nothing', async () => {
+    const started = [canaryStatus('1.0.4', 'pending', { created_at: '2026-11-10T04:00:00Z', description: 'v1.0.4 run 20261123T0400Z: started' }), canaryStatus('1.0.4', 'failure')];
+    for (const [rows, says] of [[[], 'has posted no status for it'], [started, 'newest status for it is pending']] as const) {
+      for (const dryRun of [false, true]) {
+        const w = world(base({ stable: old, runs: [soak(9, 4)], canary: { '1.0.4': [...rows], '1.0.2': [] }, dryRun }));
+        const r = await daily(w.deps);
+        expect(r).toMatchObject({ action: 'waiting', version: '1.0.4' });
+        expect(r.why).toContain('v1.0.4 is not tested yet');
+        expect(r.why).toContain(says);
+        expect(r.why).toContain('stable waits for the install canary');
+        expect(r.why).not.toMatch(/held|failed/);
+        expect([...w.pushes, ...w.posts]).toEqual([]);
+      }
+    }
+  });
+
+  test('a candidate only the canary failed holds for a maintainer, with a warning', async () => {
+    const w = world(base({ stable: old, runs: [soak(9, 4)], canary: { '1.0.4': [canaryStatus('1.0.4', 'failure')] } }));
+    const r = await daily(w.deps);
+    expect(r.action).toBe('held');
+    expect(r.why).toContain('the install canary failed v1.0.4');
+    expect(r.why).toContain('a maintainer decides');
+    expect([...w.pushes, ...w.posts]).toEqual([]);
+    expect(w.logs.some(l => l.startsWith('::warning::'))).toBe(true);
+  });
+
+  test('a status from an account off the allowlist, in another context, or naming another tag does not count', async () => {
+    const rows = [
+      canaryStatus('1.0.4', 'success', { creator: { login: 'mallory-example' } }),
+      canaryStatus('1.0.4', 'success', { creator: { login: 'garrytan' } }),
+      canaryStatus('1.0.4', 'success', { context: 'ci/other' }),
+      canaryStatus('1.0.4', 'success', { description: 'v1.0.40 run 1: pass' }),
+      canaryStatus('1.0.4', 'success', { description: 'run 1: pass v1.0.4' }),
+    ];
+    const w = world(base({ stable: old, runs: [soak(9, 4)], canary: { '1.0.4': rows } }));
+    const r = await daily(w.deps);
+    expect(r).toMatchObject({ action: 'waiting', version: '1.0.4' });
+    expect(r.why).toContain('4 gbrain/install-canary statuses ignored: not posted by capy-ai[bot] or not naming v1.0.4');
+    expect(w.pushes).toEqual([]);
+  });
+
+  test('STABLE_CANARY_POSTERS replaces the allowlist: its account counts and the default one no longer does', async () => {
+    const bot = world(base({ stable: old, runs: [soak(9, 4)], canary: { '1.0.4': [canaryStatus('1.0.4', 'success', { creator: { login: 'Canary-Bot' } })] } }));
+    bot.deps.canaryPosters = parseCanaryPosters(' canary-bot , ');
+    expect((await daily(bot.deps)).action).toBe('promoted');
+    const owner = world(base({ stable: old, runs: [soak(9, 4)] }));
+    owner.deps.canaryPosters = parseCanaryPosters('canary-bot');
+    expect((await daily(owner.deps)).action).toBe('waiting');
+  });
+
+  test('a scheduled promotion ignores a waiver: only a maintainer dispatch can waive the canary', async () => {
+    const w = world(base({ runs: [soak(9, 2)], canary: { '1.0.2': [canaryStatus('1.0.2', 'failure')] } }));
+    const run = { version: '1.0.2', soakRunUrl: `https://github.com/${REPO}/actions/runs/9`, scoreboardUrl: '', rollback: false, reason: '', matrixRunUrl: `https://github.com/${REPO}/actions/runs/${MATRIX_ID + 2}`, canaryWaiver: 'trust me' };
+    await expect(promote(w.deps, run)).rejects.toThrow(/the install canary failed v1\.0\.2/);
+    expect(w.pushes).toEqual([]);
+  });
+
+  test('a canary block on an older release does not stop the soak of a newer release that has none yet', async () => {
+    const w = world(base({ stable: old, runs: [soak(8, 2)], canary: { '1.0.2': [canaryStatus('1.0.2', 'failure')] } }));
+    const r = await daily(w.deps);
+    expect(r).toMatchObject({ action: 'soak_dispatched', version: '1.0.4' });
+    expect(r.why).toContain('the install canary failed v1.0.2');
+    expect(w.posts[0]!.path).toBe(`repos/${REPO}/actions/workflows/production-soak.yml/dispatches`);
+    expect(w.pushes).toEqual([]);
+  });
+
+  test('a newer release the canary failed and an older one it has not tested yet: the run waits for the older one', async () => {
+    const w = world(base({ stable: old, runs: [soak(8, 2), soak(9, 3), soak(10, 4)], canary: { '1.0.4': [canaryStatus('1.0.4', 'failure')], '1.0.3': [], '1.0.2': [canaryStatus('1.0.2', 'failure')] } }));
+    const r = await daily(w.deps);
+    expect(r).toMatchObject({ action: 'waiting', version: '1.0.3' });
+    expect(r.why).toContain('v1.0.3 is not tested yet');
+    expect(w.logs.some(l => l.includes('skipping v1.0.4: the install canary failed v1.0.4'))).toBe(true);
+  });
+
+  test('not tested yet past the weekly floor warns, so a stopped canary is seen; inside the week it waits quietly', async () => {
+    const late = world(base({ stable: old, runs: [soak(9, 4)], canary: { '1.0.4': [] } }));
+    expect((await daily(late.deps)).action).toBe('waiting');
+    expect(late.logs.some(l => l.startsWith('::warning::') && l.includes('past the 7-day floor') && l.includes('v1.0.4 is not tested yet'))).toBe(true);
+    const early = world(base({ runs: [soak(9, 4)], importantPrs: [{ number: 30, merge: 3, important: 'security' }], canary: { '1.0.4': [] } }));
+    expect((await daily(early.deps)).action).toBe('waiting');
+    expect(early.logs.some(l => l.startsWith('::warning::'))).toBe(false);
+  });
+
+  test('a soaked release the canary failed is skipped before its matrix is judged or dispatched', async () => {
+    const RELEASES = { '1.0.1': 1, '1.0.2': 2, '1.0.3': 3, '1.0.4': 4 };
+    const red = matrixRun(704, 4, RELEASES, { event: 'workflow_dispatch' }, { red: ['v1.0.1__pglite__keyless__repo'], cells: [{ id: 'v1.0.1__pglite__keyless__repo', from: 'v1.0.1', verdict: 'fail' }] });
+    const held = world(base({ stable: old, runs: [soak(9, 3), soak(10, 4)], matrix: [red, matrixRun(MATRIX_ID + 3, 3, RELEASES)], canary: { '1.0.4': [canaryStatus('1.0.4', 'failure')] } }));
+    expect((await daily(held.deps)).action === 'promoted').toBe(true);
+    expect(held.tags.stable!.commit).toBe(3);
+    const none = world(base({ stable: old, runs: [soak(9, 3), soak(10, 4)], matrix: [matrixRun(MATRIX_ID + 3, 3, RELEASES)], canary: { '1.0.4': [canaryStatus('1.0.4', 'failure')] } }));
+    expect((await daily(none.deps)).action).toBe('promoted');
+    expect(none.posts).toEqual([]);
+  });
+
+  test('statuses that cannot be read refuse the run instead of guessing', async () => {
+    const w = world(base({ stable: old, runs: [soak(9, 3)], canary: { '1.0.3': 'error' } }));
+    await expect(daily(w.deps)).rejects.toThrow(/install canary's statuses on v1\.0\.3 .*could not be read .*HTTP 403/);
+    expect(w.pushes).toEqual([]);
+  });
+
+  test('historical scheduled production-soak runs with qualifying scoreboards remain promotable (scheduler lives in separate workflow)', async () => {
+    const historicalCron = { ...soak(55, 4, { status: 'completed', conclusion: 'success' }), event: 'schedule' };
+    const w = world(base({ stable: old, runs: [historicalCron] }));
+    const r = await daily(w.deps);
+    expect(r).toMatchObject({ action: 'promoted' });
+    expect(w.tags.stable!.commit).toBe(4);
+  });
+});
+
+describe('stable moves forward at most once per UTC day, at least 23 hours apart', () => {
+  const HOUR = 3_600_000;
+  /** 1.0.3 qualifies now; ready4() makes 1.0.4 qualify too, so after the first move only the limit can stop a second. */
+  const busy = (over: Partial<World> = {}) => {
+    const runs = [soak(9, 3)];
+    const w = world(base({ importantPrs: [{ number: 30, merge: 3 }, { number: 40, merge: 4 }], runs, ...over }));
+    const at = (hours: number) => { w.deps.now = () => new Date(NOW.getTime() + hours * HOUR); return daily(w.deps); };
+    return { w, at, ready4: () => { runs.unshift(soak(10, 4)); } };
+  };
+  const movedAgo = (hours: number) => ({ version: '1.0.1', commit: 1, message: stableMessage('1.0.1', new Date(NOW.getTime() - hours * HOUR).toISOString()) });
+
+  test('repeated green signals and back-to-back runs move it once, and the first check at the limit promotes the held release', async () => {
+    const { w, at, ready4 } = busy();
+    expect(await at(0)).toMatchObject({ action: 'promoted', promotion: { version: '1.0.3' } });
+    ready4();
+    for (const h of [0, 0.01, 8, 16, 23 - 1 / 3600]) expect(await at(h)).toMatchObject({ action: 'waiting', version: '1.0.4' });
+    w.deps.dryRun = true;
+    expect(await at(8)).toMatchObject({ action: 'waiting', version: '1.0.4' });
+    w.deps.dryRun = false;
+    expect(w.pushes.length).toBe(1);
+    expect(w.posts).toEqual([]);
+    expect(await at(23)).toMatchObject({ action: 'promoted', promotion: { version: '1.0.4' } });
+    expect(w.pushes.length).toBe(2);
+  });
+
+  test('the 05:17 check can move stable every day, an hour late included; the 13:17 check of the same day waits', async () => {
+    const qualifies = (moved: string, now: string) => {
+      const w = world(base({ releases: { '1.0.1': 1, '1.0.2': 2, '1.0.3': 3 }, stable: { version: '1.0.1', commit: 1, message: stableMessage('1.0.1', moved) }, importantPrs: [{ number: 30, merge: 3 }], runs: [soak(9, 3)] }));
+      w.deps.now = () => new Date(now);
+      return daily(w.deps);
+    };
+    for (const started of ['05:17:00', '05:24:14', '06:17:00']) {
+      expect(await qualifies(`2026-12-22T${started}Z`, '2026-12-22T13:17:00Z')).toMatchObject({ action: 'waiting', version: '1.0.3' });
+      expect(await qualifies(`2026-12-22T${started}Z`, '2026-12-23T05:17:00Z')).toMatchObject({ action: 'promoted', promotion: { version: '1.0.3' } });
+    }
+    expect(await qualifies('2026-12-22T13:17:00Z', '2026-12-23T05:17:00Z')).toMatchObject({ action: 'waiting' });
+    expect(await qualifies('2026-12-22T13:17:00Z', '2026-12-23T13:17:00Z')).toMatchObject({ action: 'promoted' });
+  });
+
+  test('two runs that both read the old stable: one push lands, the other is refused, and a fresh retry waits', async () => {
+    let remote = 'tagobj-stable';
+    const clone = (n: number) => {
+      const w = world(base({ importantPrs: [{ number: 30, merge: 3 }, { number: 40, merge: 4 }], runs: [soak(8 + n, 2 + n)] }));
+      const git = w.deps.git;
+      w.deps.git = async (args, input) => {
+        if (args[0] !== 'push') return git(args, input);
+        if (!args.includes(`--force-with-lease=refs/tags/stable:${remote}`)) return { code: 1, stdout: '', stderr: 'stale info' };
+        remote = `moved-by-${n}`;
+        return git(args, input);
+      };
+      return w;
+    };
+    const both = [clone(1), clone(2)];
+    const results = await Promise.allSettled(both.map(w => daily(w.deps)));
+    expect(results.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(both.flatMap(w => w.pushes).length).toBe(1);
+    const retry = world(base({ stable: { version: '1.0.3', commit: 3, message: stableMessage('1.0.3', NOW.toISOString()) }, importantPrs: [{ number: 40, merge: 4 }], runs: [soak(10, 4)] }));
+    expect(await daily(retry.deps)).toMatchObject({ action: 'waiting', version: '1.0.4' });
+    expect(retry.pushes).toEqual([]);
+  });
+
+  test('a release that waits for the limit names the workflow files that differ from master', async () => {
+    const w = world(base({ stable: { version: '1.0.3', commit: 3, message: stableMessage('1.0.3', NOW.toISOString()) }, importantPrs: [{ number: 40, merge: 4 }], runs: [soak(10, 4)] }));
+    const git = w.deps.git;
+    w.deps.git = async (args, input) => (args[0] === 'diff' ? { code: 0, stdout: '.github/workflows/e2e.yml\n', stderr: '' } : git(args, input));
+    expect(await daily(w.deps)).toMatchObject({ action: 'waiting', version: '1.0.4' });
+    expect(w.logs).toContain('1 workflow file of v1.0.4 differs from master (e2e.yml); GitHub moves stable with up to 4.');
+  });
+
+  test('a retry after a failed push promotes once; a retry after the push landed waits', async () => {
+    const failed = busy();
+    const git = failed.w.deps.git;
+    failed.w.deps.git = async (args, input) => (args[0] === 'push' ? { code: 1, stdout: '', stderr: 'timeout' } : git(args, input));
+    await expect(failed.at(0)).rejects.toThrow(/nothing changed on the remote/);
+    expect(failed.w.pushes).toEqual([]);
+    const retry = busy();
+    expect(await retry.at(0.1)).toMatchObject({ action: 'promoted' });
+
+    const late = busy();
+    late.w.deps.ghApiWrite = async () => { throw new Error('HTTP 502'); };
+    await late.at(0).catch(() => null);
+    expect(late.w.pushes.length).toBe(1);
+    late.ready4();
+    expect(await late.at(0.1)).toMatchObject({ action: 'waiting', version: '1.0.4' });
+    expect(late.w.pushes.length).toBe(1);
+  });
+
+  test('no fix is exempt, and a maintainer dispatch or an earlier manual move does not change that', async () => {
+    const releases = { '1.0.1': 1, '1.0.2': 2, '1.0.3': 3 };
+    for (const important of ['security', 'data-loss', 'regression']) {
+      const w = world(base({ releases, stable: movedAgo(22.9), importantPrs: [{ number: 30, merge: 3, important }], runs: [soak(9, 3)] }));
+      expect(await daily(w.deps)).toMatchObject({ action: 'waiting', version: '1.0.3' });
+      expect(w.pushes).toEqual([]);
+    }
+    const stable = { ...movedAgo(8), message: `${movedAgo(8).message}promoted_by: alice-example\n` };
+    const w = world(base({ releases, stable, importantPrs: [{ number: 30, merge: 3 }], runs: [soak(9, 3)], scheduled: false }));
+    const api = w.deps.ghApi;
+    w.deps.ghApi = async path => (path.endsWith('/permission') ? { permission: 'admin', role_name: 'admin' } : api(path));
+    expect(await daily(w.deps)).toMatchObject({ action: 'waiting', version: '1.0.3' });
+    expect(w.pushes).toEqual([]);
+  });
+
+  test('while a release is held, the check still starts a missing soak on the newest release, once', async () => {
+    const held = busy({ stable: movedAgo(8) });
+    expect(await held.at(0)).toMatchObject({ action: 'soak_dispatched', version: '1.0.4' });
+    expect(held.w.pushes).toEqual([]);
+    const running = busy({ stable: movedAgo(8), runs: [soak(10, 4, { status: 'in_progress', conclusion: null }), soak(9, 3)] });
+    expect(await running.at(0)).toMatchObject({ action: 'waiting' });
+    const failed = busy({ stable: movedAgo(8), runs: [soak(10, 4, { conclusion: 'failure' }), soak(9, 3)] });
+    expect(await failed.at(0)).toMatchObject({ action: 'waiting' });
+    expect([...running.w.posts, ...failed.w.posts]).toEqual([]);
+  });
+
+  test('a record without a readable promoted_at, or one that cannot be fetched, stops the check instead of promoting', async () => {
+    const w = world(base({ stable: { version: '1.0.1', commit: 1, message: stableMessage('1.0.1', '-') }, importantPrs: [{ number: 30, merge: 3 }], runs: [soak(9, 3)] }));
+    await expect(daily(w.deps)).rejects.toThrow(/has no readable version and promoted_at/);
+    const unfetched = world(base({ failFetch: true, importantPrs: [{ number: 30, merge: 3 }], runs: [soak(9, 3)] }));
+    await expect(daily(unfetched.deps)).rejects.toThrow(/stable-record branch could not be fetched although stable is v1\.0\.1/);
+    expect([...w.pushes, ...unfetched.pushes]).toEqual([]);
+  });
+});
+
 describe('stable-daily.yml', () => {
   const wf = load(readFileSync(join(ROOT, '.github/workflows/stable-daily.yml'), 'utf8')) as {
     on: { schedule: Array<{ cron: string }>; workflow_dispatch: { inputs: Record<string, { default: unknown; type: string }> } };
@@ -677,18 +1001,18 @@ describe('stable-daily.yml', () => {
     jobs: { daily: { steps: Array<{ run?: string; env?: Record<string, string> }> } };
   };
 
-  test('runs twice a day plus a dry-run-by-default dispatch, sharing the promote-stable concurrency group', () => {
+  test('runs eight times a day plus a dry-run-by-default dispatch, sharing the promote-stable concurrency group', () => {
     expect(Object.keys(wf.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
-    expect(wf.on.schedule.map(s => s.cron)).toEqual(['17 5 * * *', '17 13 * * *']);
+    expect(wf.on.schedule.map(s => s.cron)).toEqual(['17 5 * * *', '17 13 * * *', '17 15 * * *', '17 16 * * *', '17 17 * * *', '17 18 * * *', '17 19 * * *', '17 21 * * *']);
     expect(wf.on.workflow_dispatch.inputs.dry_run).toMatchObject({ type: 'boolean', default: true });
-    expect(wf.permissions).toEqual({ contents: 'write', actions: 'write', issues: 'read', 'pull-requests': 'read' });
+    expect(wf.permissions).toEqual({ contents: 'write', actions: 'write', issues: 'read', 'pull-requests': 'read', statuses: 'read' });
     expect(wf.concurrency).toEqual({ group: 'promote-stable', 'cancel-in-progress': false });
   });
 
   test('inputs reach the script through env only, and no dependency install runs', () => {
     const step = wf.jobs.daily.steps.find(s => s.run?.includes('scripts/stable-daily.ts'))!;
     expect(step.run).not.toContain('${{');
-    expect(step.env).toMatchObject({ STABLE_AUTO_PROMOTE: '${{ vars.STABLE_AUTO_PROMOTE }}', STABLE_SOAK_WORKFLOW: '${{ vars.STABLE_SOAK_WORKFLOW }}' });
+    expect(step.env).toMatchObject({ STABLE_AUTO_PROMOTE: '${{ vars.STABLE_AUTO_PROMOTE }}', STABLE_SOAK_WORKFLOW: '${{ vars.STABLE_SOAK_WORKFLOW }}', STABLE_CANARY_POSTERS: '${{ vars.STABLE_CANARY_POSTERS }}' });
     expect(wf.jobs.daily.steps.some(s => /bun install|npm (ci|install)/.test(s.run ?? ''))).toBe(false);
   });
 });

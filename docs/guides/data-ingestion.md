@@ -5,11 +5,14 @@ One command, local or hosted, synchronous receipt:
 ```bash
 gbrain capture "the thought I want to remember"
 gbrain capture --file ./notes/today.md
+gbrain capture --file ./docs/report.docx        # auto-converts .docx/.xlsx/.pptx/.csv/.tsv/.svg offline
 echo "from a pipe" | gbrain capture --stdin
 SLUG=$(gbrain capture "..." --quiet)
 ```
 
 Page writes return durable receipts. Replacements require the revision you read or explicit `force`; keep the request UUID when retrying. Accepted work can remain queued while its owner is unavailable, and uncertain publication has an explicit recovery state. Embedding completion is separate from canonical commitment. A source without a configured repository can hold DB-only pages, which need a database backup alongside withdrawal and receipt records. See [concurrent writes](concurrent-writes.md) and the [persistence boundary](../architecture/system-of-record.md#page-write-persistence-boundary). Default slug `inbox/YYYY-MM-DD-<hash8>` so captures cluster in a predictable triage location. On thin-client installs the verb routes through MCP to the server.
+
+`gbrain capture --file` and single-file `gbrain import <file>` convert `.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, and `.svg` offline into bounded Markdown while keeping original files untouched (`gbrain import` defaults to `<stem>-<ext>`, accepts `--slug <slug>`, and refuses `slug_conflict` rather than overwriting an unrelated page; directory imports opt in with `gbrain import <dir> --convert-documents`). Importing a document again updates its note only while nobody has edited it; an edited note is kept, and a changed document is then reported as not imported. Conversion and image-decoding limits (`ingestion.zip_max_ratio`, `ingestion.max_image_pixels`) are in [limits per entry point](memory-boundaries.md#large-page-limits).
 
 **Say to your agent:** *"Remember this: ..."* — *"Save this thought to my brain"* — *"Capture this."* And to fill an empty brain from your existing life: *"Fill my brain"* (the cold-start skill walks your email, calendar, contacts, and archives one consented step at a time).
 
@@ -35,8 +38,19 @@ curl -X POST https://your-brain/ingest \
   -d "# a thought from a Shortcut"
 ```
 
-For mobile capture, the inbox folder source picks up anything dropped into
-`~/.gbrain/inbox/` from iOS Shortcuts / AirDrop / Drafts / Finder.
+The 202 answer means queued, not stored: it carries a `job_id`. If gbrain
+cannot store the note, for example because its frontmatter cannot be read, the
+job ends `dead` with the reason and the line to fix. List such jobs on the
+brain host with `gbrain jobs list --status dead`, read one with
+`gbrain jobs get <job_id>`, then send the corrected note.
+
+For mobile capture, the inbox folder source watches `~/.gbrain/inbox/` for
+text files (`.md`, `.txt`, `.html`, `.json`) and convertible documents
+(`.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, `.svg`) dropped from iOS
+Shortcuts / AirDrop / Drafts / Finder. Convertible documents are staged via
+private `0600` content-addressed snapshots under `.snapshots/` and archived
+to `.archived/YYYY-MM-DD/` only after durable dispatch acknowledgment;
+unrecognized extensions are refused in place.
 
 Your Gmail, calendar, and contacts sync natively. `gbrain google setup` walks
 bring-your-own OAuth end to end (your own free Google Cloud client — you own
@@ -59,18 +73,20 @@ Setup + troubleshooting: [`docs/guides/google-connect.md`](google-connect.md).
 How the open-loop engine decides who's waiting: [`docs/guides/open-loops.md`](open-loops.md).
 
 Your other agents' histories import in one command. `gbrain transcripts ingest`
-parses agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build) and extracted
+parses agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build, Gemini CLI) and extracted
 consumer chat exports (ChatGPT / Claude.ai `conversations.json`) into readable
 conversation pages with provenance back to the exact session file. Pattern-based redaction runs over message bodies, titles, speakers, and session
 metadata before anything is written — vendor key prefixes, JWTs, cloud/API key
-shapes, `Bearer` and `Authorization: Basic` headers, database and `http(s)`
+shapes, password-manager share links whose decryption key sits in the URL
+fragment (1Password, Bitwarden Send, Proton Pass, Keeper One-Time Share and
+Yopass; host-anchored so ordinary SPA routes stay untouched), `Bearer` and `Authorization: Basic` headers, database and `http(s)`
 URLs carrying a password, private keys (also when an excerpt cut off the
 `BEGIN` or `END` line), high-entropy `KEY=`/`TOKEN=`/`password=`
 assignments (quoted values may contain punctuation), and typed passwords
 after a credential label (see [Credential redaction](#credential-redaction)) become `<REDACTED:…>` placeholders (preview with
 `--dry-run`; no pattern set is complete, so if a secret still lands see
 ["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain):
-rotate it, then `gbrain delete <slug> --purge`). Embedding is off by default
+rotate it, then run the command `gbrain delete <slug> --purge --dry-run` prints). Embedding is off by default
 for bulk backfills, and re-runs are free — unchanged sessions skip on content hash:
 
 ```bash
@@ -78,8 +94,43 @@ gbrain transcripts ingest                    # discover importable session logs
 gbrain transcripts ingest --all              # import everything discovered
 gbrain transcripts ingest ~/Downloads/conversations.json  # consumer export (unzip first)
 gbrain transcripts ingest --max-bytes 4gb <store>          # oversized store; omit to keep per-format caps
+gbrain transcripts ingest --all --include-guardian         # also import Codex guardian_review rollouts
 gbrain transcripts status                    # found vs imported, per harness
 ```
+
+Importing a chat again adds what is new. It keeps the turns already on its page, also when the tool has shortened the
+chat file since, and the notes and dated entries someone added to the page ([which turns stay](conversation-archive.md#when-a-tool-shortens-its-chat-file)).
+
+`--since last` starts from the newest turn the previous clean run saw, or from the time that run started if that is
+earlier, so a turn written while it was reading is picked up by the next run. A session resumed into a new file (Claude
+Code, Codex) gets its own page beside the page of the session it continues, and a Gemini CLI session resumed from a
+legacy `.json` is read from that file and the `.jsonl` beside it together, whichever of the two you name. Releases before these rules could overwrite one page with the
+other file's text; `gbrain transcripts ingest <file>` on that session's files rewrites its page, if you still have
+them.
+
+Codex `guardian_review` approval rollouts are skipped by default across discovery, `transcripts ingest`, `transcripts status`, `transcripts recover codex`, and `transcripts archive` without tripping format-drift checks or stalling `--since last` watermarks (non-guardian Codex subagents stay included); pass `--include-guardian` or run `gbrain config set transcripts.codex.include_guardian true` to opt in. Imported transcript pages also do not populate `wanted_links` (run `gbrain extract --stale` on existing brains to prune older transcript-origin wanted rows without modifying transcript pages).
+
+A ChatGPT export keeps what was said in voice mode and the documents ChatGPT
+wrote in canvas; both are on the page (a canvas document as `Canvas: <name>`,
+a rewrite of all of it as `Canvas: <name> (edited)`; edits to a part and
+comments are left out). Releases before this one left them out without saying
+so: import the same export file again, without `--since`, to complete those
+pages in place. **Copy out notes and dated entries you added to a chat page
+first:** an import writes the page anew from the chat and removes them (#13821).
+They stay in the page's history: `gbrain history <slug> --include-body --json`.
+
+If you converted another platform's history to a supported format, set its
+origin separately from the parser:
+
+```bash
+gbrain transcripts ingest converted.json --format claude-export --provider muse-example
+```
+
+`--provider` moves the import under `conversations/<provider>/` and labels
+the page ID and provenance with that provider. It does not add a parser or
+rename pages from earlier imports. Use 1–40 characters: lowercase letters
+or digits, with single hyphens between them. Reruns with the same provider skip
+unchanged pages; `--since last` has a separate checkpoint for each provider.
 
 For one redacted page per conversation per local day plus a daily index (off until `gbrain transcripts archive on`), see the [conversation archive](conversation-archive.md).
 
@@ -165,8 +216,8 @@ never the text. The doctor check `transcript_secret_exposure` reads the
 audit's cached summary (it never scans pages itself) and says when no audit
 has run or what the last one found and how long ago. Review, edit and
 removal are separate steps: `gbrain get <slug>`, then `gbrain put <slug> <
-edited.md` to remove the credential, or `gbrain delete <slug> --purge` after
-asking the user. Rotate any real credential that reached a page (see
+edited.md` to remove the credential, or the command `gbrain delete <slug> --purge --dry-run`
+prints, after asking the user. Rotate any real credential that reached a page (see
 ["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain)),
 then re-run the audit.
 

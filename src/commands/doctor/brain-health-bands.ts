@@ -60,7 +60,7 @@ export function readBrainHealthBands(engine: BrainEngine, opts: { sourceIds?: st
 
 async function computeBands(engine: BrainEngine, sourceIds: string[] | undefined): Promise<BrainHealthBands> {
   const [capacity, failures, unsearchable, ghostPages, syncBlocked] = await Promise.all([
-    Promise.all([cachedCapacitySnapshot(engine), readCapacityThresholds(engine)])
+    Promise.all([cachedCapacitySnapshot(engine, Date.now(), { sharedCache: null }), readCapacityThresholds(engine)])
       .then(([snapshot, thresholds]) => snapshot.status !== 'ok'
         ? { capacity: 'unknown' as const, days: 'unknown' as const, max_pct_band: 'unknown' as const, forecast: 'unavailable' as const }
         : { ...capacityBands(snapshot, thresholds), forecast: 'available' as const })

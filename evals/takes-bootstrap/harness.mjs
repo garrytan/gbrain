@@ -3,7 +3,7 @@
 //
 // LIVE mode (default; requires a chat-capable key, spends real tokens):
 //   bun evals/takes-bootstrap/harness.mjs [--max N] [--out results.jsonl]
-//     [--model anthropic:claude-haiku-4-5] [--max-usd 1]
+//     [--model <provider:model>] [--max-usd 1]  (default: TIER_DEFAULTS.utility)
 // Configures the AI gateway with the shared eval bootstrap
 // (src/eval/shared/gateway-bootstrap.ts), then for each corpus case seeds the
 // page into a throwaway PGLite brain plus its markdown file in a temp brain
@@ -70,7 +70,8 @@ if (replay) {
 }
 
 // ── LIVE mode ───────────────────────────────────────────────────────────────
-const model = flag('--model') ?? 'anthropic:claude-haiku-4-5';
+const { TIER_DEFAULTS } = await import('../../src/core/model-config.ts');
+const model = flag('--model') ?? TIER_DEFAULTS.utility;
 const maxUsd = Number(flag('--max-usd') ?? 1);
 const { configureEvalGateway } = await import('../../src/eval/shared/gateway-bootstrap.ts');
 const { isAvailable, withBudgetTracker } = await import('../../src/core/ai/gateway.ts');

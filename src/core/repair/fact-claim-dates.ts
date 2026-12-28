@@ -31,6 +31,7 @@ import type { Page } from '../types.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { factsFenceSection, factsFenceSections, normalizeClaimWhitespace, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { claimDate, findBulkFactDays, type BulkFactDay } from '../facts/bulk-days.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -74,7 +75,7 @@ function cellDay(cell: string | undefined): string | null {
 function rewriteFence(page: Page, section: Section, rows: PlannedRow[]): string | null {
   const text = page[section] ?? '';
   const parsed = parseFactsFence(text);
-  if (parsed.warnings.length) return null;
+  if (fenceRewriteWarnings(parsed).length) return null;
   const planned = new Map(rows.map(row => [row.row, row]));
   if (rows.some(row => { const fact = parsed.facts.find(f => f.rowNum === row.row); return !fact?.active || cellDay(fact.validFrom) !== row.day; })) return null;
   const next = parsed.facts.map(fact => planned.has(fact.rowNum) ? { ...fact, validFrom: planned.get(fact.rowNum)!.date } : fact);
@@ -100,7 +101,7 @@ async function planPage(engine: BrainEngine, sourceId: string, slug: string, can
   if (Object.values(factsFenceSections(snapshot.page)).every(Boolean)) return { residual: 'split_fences' };
   const section: Section = factsFenceSection(snapshot.page);
   const parsed = parseFactsFence(snapshot.page[section] ?? '');
-  if (parsed.warnings.length) return { residual: 'unparsed' };
+  if (fenceRewriteWarnings(parsed).length) return { residual: 'unparsed' };
   const rows: PlannedRow[] = [];
   for (const { row, day, date } of candidates) {
     const fact = parsed.facts.find(f => f.rowNum === Number(row.row_num));
@@ -240,11 +241,7 @@ async function movePage(ctx: Parameters<RepairHandler['apply']>[0], entry: Repai
 /** Database-only facts on an unmanaged brain: one maintenance transaction; a fact edited since the preview is left alone. */
 async function moveFacts(engine: BrainEngine, plan: FactsPlan): Promise<RepairItemOutcome> {
   if (await managedPersistenceEnabled(engine)) return { applied: false, outcome: 'changed_since_preview', reason: 'the brain is managed now; database-only facts are kept' };
-  const moved = await maintenanceTransaction(engine, tx => tx.executeRaw<{ id: number | string }>(`UPDATE facts f
-      SET valid_from = (r.date || 'T00:00:00Z')::timestamptz
-     FROM jsonb_to_recordset($2::text::jsonb) AS r(id bigint, valid_from text, date text)
-    WHERE f.source_id = $1 AND f.id = r.id AND f.valid_from = r.valid_from::timestamptz AND f.expired_at IS NULL AND f.row_num IS NULL
-    RETURNING f.id`, [plan.source_id, JSON.stringify(plan.rows.map(({ id, valid_from, date }) => ({ id, valid_from, date })))]));
+  const moved = await maintenanceTransaction(engine, tx => tx.moveFactClaimDates(plan.source_id, plan.rows));
   if (!moved.length) return { applied: false, outcome: 'changed_since_preview', reason: 'every fact was edited or expired since the preview' };
   return { applied: true, outcome: 'updated', detail: { facts: moved.length }, ...(moved.length < plan.rows.length
     ? { reason: `${plan.rows.length - moved.length} fact(s) were edited or expired since the preview and kept` } : {}) };

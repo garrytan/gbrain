@@ -33,6 +33,7 @@ import { atomOriginScopeSql, atomRetirementsSql, ATOM_REEXTRACT_RETIRED_BY } fro
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { declareDerivation, deriveTrust, lowerToDerivedTier, recordTaintEdges } from '../trust/taint.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export const ATOMS_RESTORE_INTENT = 'managed_maintenance_restore_reextract_atom';
 
@@ -62,7 +63,8 @@ interface RestoreItem extends RepairItem { atom: RestorableAtom; hash: string; l
 interface ApprovedAtom extends RestorableAtom { selection: string[] }
 
 /** Restorable atoms of these sources in id order; `atomId` narrows to one atom (and its origin) for the apply recheck. */
-async function restorableAtoms(db: BrainEngine, sourceIds: string[], atomId?: number): Promise<RestorableAtom[]> {
+export async function restorableAtoms(db: BrainEngine, sourceIds: string[], atomId?: number): Promise<RestorableAtom[]> {
+  requireLegacyPart5Sql(db, 'listRestorableAtoms');
   const scope = atomId === undefined ? 'p.source_id=ANY($1::text[])' : `p.source_id=ANY($1::text[]) AND ${atomOriginScopeSql('$2::bigint')}`;
   const rows = await db.executeRaw<RestorableAtom>(`
     SELECT c.id, c.source_id, (SELECT s.incarnation::text FROM sources s WHERE s.id=c.source_id) AS incarnation,
@@ -78,7 +80,8 @@ async function restorableAtoms(db: BrainEngine, sourceIds: string[], atomId?: nu
 }
 
 /** The re-extraction retirements of these sources the rule keeps, by reason. */
-async function keptCounts(db: BrainEngine, sourceIds: string[]): Promise<{ origin_gone: number; replaced: number; older_generation: number }> {
+export async function keptCounts(db: BrainEngine, sourceIds: string[]): Promise<{ origin_gone: number; replaced: number; older_generation: number }> {
+  requireLegacyPart5Sql(db, 'countKeptAtomRetirements');
   const [row] = await db.executeRaw<{ origin_gone: number; replaced: number; older_generation: number }>(`
     SELECT count(*) FILTER (WHERE NOT origin_live)::int AS origin_gone,
            count(*) FILTER (WHERE origin_live AND replaced)::int AS replaced,

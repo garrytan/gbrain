@@ -102,7 +102,7 @@ const READS: Array<[string, string, (slug: string) => Record<string, unknown>, b
   ['search keyword', 'search', () => ({ query: 'planning notes', match: 'keyword', fields: 'full', limit: 100 }), false],
   ['query', 'query', () => ({ query: 'harbor ledger planning notes', expand: false, fields: 'full', limit: 100 }), false],
   ['facts since', 'recall', () => ({ since: '2000-01-01', limit: 100 }), false],
-  ['facts question', 'recall', () => ({ question: 'harbor fact planning' }), false],
+  ['facts question', 'recall', () => ({ question: 'harbor planning', limit: 100 }), false],
 ];
 
 for (const kind of testBackends()) {
@@ -163,8 +163,8 @@ for (const kind of testBackends()) {
         const out: Record<string, string[]> = {};
         for (const [label, op] of READS) {
           // Search finds a remembered fact through its entity page's indexed facts fence on the repo-less brain; the git fixture never re-syncs that page.
-          const withFacts = op === 'query' || (op === 'search' && store === 'database');
-          out[label] = op === 'recall' ? facts : withFacts ? KEYS.filter(k => pages.includes(k) || facts.includes(k)) : pages;
+          const withFacts = op === 'query' || label === 'facts question' || (op === 'search' && store === 'database');
+          out[label] = op === 'recall' && label !== 'facts question' ? facts : withFacts ? KEYS.filter(k => pages.includes(k) || facts.includes(k)) : pages;
         }
         out['facts entity'] = facts;
         return out;
@@ -218,7 +218,7 @@ for (const kind of testBackends()) {
               [SRC, spec.slug, `Harbor fact planning ${canary(`${o}.fact`)}`]);
             continue;
           }
-          const remembered = await dispatchToolCall(engine, 'remember', { fact: `Harbor fact planning ${canary(`${o}.fact`)}`, provenance: 'fixture', entity: spec.slug, visibility: 'world' }, { remote: false, sourceId: SRC });
+          const remembered = await dispatchToolCall(engine, 'remember', { fact: `Harbor fact planning ${canary(`${o}.fact`)}`, provenance: 'fixture', entity: spec.slug, visibility: 'world', valid_from: '2026-01-01' }, { remote: false, sourceId: SRC });
           if (remembered.isError) throw new Error(`fixture remember: ${remembered.content.map(c => c.text).join(' ')}`);
         }
         for (const [name, member] of [['owner', OWNER], ['alice', 'alice-example'], ['bob', 'bob-example'], ['unbound', null]] as const) {

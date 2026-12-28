@@ -644,14 +644,15 @@ describe('resolveMaxOutputTokens (#2778)', () => {
 });
 
 describe('subagent handler output-token cap (#2778)', () => {
-  test('default: SDK call carries max_tokens=8192 (was hardcoded 4096)', async () => {
+  test('default: SDK call carries the default model\'s cap (32000 for the default Sonnet 5.5, a thinking model; 8192 otherwise; was hardcoded 4096)', async () => {
     const client = new FakeMessagesClient([
       { content: [{ type: 'text', text: 'ok' }] as any, stop_reason: 'end_turn' },
     ]);
     const handler = makeSubagentHandler({ engine, client, toolRegistry: [] });
     const ctx = await makeCtx({ prompt: 'hi' });
     await handler(ctx);
-    expect(client.calls[0]!.max_tokens).toBe(8192);
+    expect(client.calls[0]!.max_tokens).toBe(32000);
+    expect(resolveMaxOutputTokens(undefined, null, 'claude-haiku-4-5-20251001')).toBe(8192);
   });
 
   test('data.max_tokens flows to the SDK call', async () => {
@@ -1228,7 +1229,7 @@ describe('oneshot mode dispatch (#4216)', () => {
     await engine.executeRaw(
       `INSERT INTO subagent_messages (job_id, message_idx, role, content_blocks, tokens_out)
        VALUES ($1, 0, 'user', '[{"type":"text","text":"synthesize"}]'::jsonb, NULL),
-              ($1, 1, 'assistant', '[{"type":"text","text":"truncated partial outp"}]'::jsonb, 8192)`,
+              ($1, 1, 'assistant', '[{"type":"text","text":"truncated partial outp"}]'::jsonb, 32000)`,
       [ctx.id],
     );
     await expect(handler(ctx)).rejects.toThrow(/did not finish cleanly.*max_tokens/);
@@ -1555,5 +1556,18 @@ describe('legacy loop: an accepted tool write that is still pending (#5474)', ()
     const ctx = { ...(await makeCtx({ prompt: 'go' })), deadlineAtMs: farDeadline() };
     expect((await makeSubagentHandler({ engine, client, toolRegistry: [lookalike] })(ctx)).stop_reason).toBe('end_turn');
     expect(dispatches).toBe(1);
+  });
+
+  test('repeated failing tool stops with stop_reason=doom_loop on direct path (GST-5462)', async () => {
+    const client = new FakeMessagesClient(Array.from({ length: 6 }, (_, i) => ({
+      content: [{ type: 'tool_use', id: `dl_${i}`, name: 'broken', input: { slug: 'notes/loop-example' } } as any],
+      stop_reason: 'tool_use' as any,
+    })));
+    const ctx = await makeCtx({ prompt: 'loop broken tool' });
+    const res = await makeSubagentHandler({ engine, client, toolRegistry: [makeThrowingTool('broken')] })(ctx);
+    expect(res.stop_reason).toBe('doom_loop');
+    expect(res.turns_count).toBe(5);
+    expect(client.calls.length).toBe(5);
+    expect(res.doom_loop).toMatchObject({ tool_name: 'broken', kind: 'error', count: 5, burst: false });
   });
 });

@@ -1,4 +1,5 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
+import * as fs from 'fs';
 import { mkdirSync, writeFileSync, symlinkSync, rmSync, mkdtempSync } from 'fs';
 import { execSync } from 'child_process';
 import { tmpdir } from 'os';
@@ -130,5 +131,66 @@ describe('collectSyncableFiles — malformed-filename exclusion (both routes)', 
     expect(files).toContain(join(root, 'legit.md'));
     expect(files).not.toContain(join(root, JUNK));
     expect(files).not.toContain(join(root, 'notes', '[wip] draft.md'));
+  });
+});
+
+describe('collectSyncableFiles — 64-bit NTFS/VirtioFS inodes (#10870)', () => {
+  test('visits distinct directories whose 64-bit inodes round to the same Number', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-walker-bigint-inodes-'));
+    const first = join(root, 'first');
+    const second = join(root, 'second');
+    const firstInode = -8074875493278981046n;
+    const secondInode = -8074875493278980617n;
+    expect(firstInode).not.toBe(secondInode);
+    expect(Number(firstInode)).toBe(Number(secondInode));
+
+    const realLstat = fs.lstatSync;
+    const statSpy = spyOn(fs, 'lstatSync').mockImplementation(((...args: Parameters<typeof realLstat>) => {
+      const stat = realLstat(...args);
+      if (stat && (args[0] === first || args[0] === second)) {
+        const inode = args[0] === first ? firstInode : secondInode;
+        (stat as { ino: number | bigint }).ino = typeof stat.ino === 'bigint' ? inode : Number(inode);
+      }
+      return stat;
+    }) as typeof realLstat);
+    try {
+      mkdirSync(first);
+      mkdirSync(second);
+      const expected = [join(first, 'note.md'), join(second, 'note.md')];
+      for (const file of expected) writeFileSync(file, '# note\n');
+
+      expect(collectSyncableFiles(root, { includeGitignored: true })).toEqual(expected);
+    } finally {
+      statSpy.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('still skips a genuine directory cycle sharing the same 64-bit bigint inode', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-walker-bigint-cycle-'));
+    const first = join(root, 'first');
+    const second = join(root, 'second');
+    const sameInode = -8074875493278981046n;
+
+    const realLstat = fs.lstatSync;
+    const statSpy = spyOn(fs, 'lstatSync').mockImplementation(((...args: Parameters<typeof realLstat>) => {
+      const stat = realLstat(...args);
+      if (stat && (args[0] === first || args[0] === second)) {
+        (stat as { ino: number | bigint }).ino = typeof stat.ino === 'bigint' ? sameInode : Number(sameInode);
+      }
+      return stat;
+    }) as typeof realLstat);
+    try {
+      mkdirSync(first);
+      mkdirSync(second);
+      writeFileSync(join(first, 'note.md'), '# first\n');
+      writeFileSync(join(second, 'note.md'), '# second\n');
+
+      const files = collectSyncableFiles(root, { includeGitignored: true });
+      expect(files).toHaveLength(1);
+    } finally {
+      statSpy.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

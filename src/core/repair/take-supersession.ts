@@ -47,6 +47,7 @@ import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../persis
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { TAKES_FENCE_BEGIN, parseTakesFence, type ParsedTake } from '../takes-fence.ts';
 import { countOutsideCode } from '../fence-scan.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { takesPreparation } from '../takes-write.ts';
 import { afterCursor, repairRequestId, type RepairCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairScope } from './core.ts';
 
@@ -165,7 +166,7 @@ async function readPage(engine: BrainEngine, page: TakePage): Promise<PageState>
   const content = serializePageToMarkdown(snapshot.page, snapshot.tags);
   if (countOutsideCode(content, TAKES_FENCE_BEGIN) !== 1) return { skipped: 'unparsed' };
   const parsed = parseTakesFence(content);
-  if (parsed.warnings.length || !parsed.takes.length) return { skipped: 'unparsed' };
+  if (fenceRewriteWarnings(parsed).length || !parsed.takes.length) return { skipped: 'unparsed' };
   const stored = await engine.executeRaw<{ row_num: number; superseded_by: number | null }>(
     'SELECT row_num, superseded_by FROM takes WHERE page_id = $1', [snapshot.page.id]);
   const journal = await engine.executeRaw<{ old_row: string | null; new_row: string | null }>(
@@ -218,7 +219,7 @@ const revisionConflict = (page: TakePage) => opError('revision_conflict', 'The p
 
 async function writeReprojection(tx: BrainEngine, plan: PagePlan): Promise<void> {
   for (const row of plan.reproject) {
-    await tx.executeRaw('UPDATE takes SET superseded_by = $3 WHERE page_id = $1 AND row_num = $2', [plan.page.id, row.row_num, row.to]);
+    await tx.setTakeSupersededBy(plan.page.id, row.row_num, row.to);
   }
 }
 

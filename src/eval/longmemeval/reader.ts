@@ -28,8 +28,8 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { ThinkLLMClient } from '../../core/think/index.ts';
 import type { ChatResult } from '../../core/ai/gateway.ts';
 import type { SearchResult } from '../../core/types.ts';
-import { renderChatBlock, type ChatSessionForPrompt } from './sanitize.ts';
-import { rawSessionId, sessionIdFromSlug, type SlugToRawMap } from './metrics.ts';
+import { renderRetrievedSessionsBlock } from './sanitize.ts';
+import { rawSessionId, type SlugToRawMap } from './metrics.ts';
 import { sha256Hex, stableStringify } from './run-config.ts';
 
 /** Re-exported for existing importers; the definition lives in metrics.ts (the SlugToRawMap owner). */
@@ -208,21 +208,7 @@ export async function generateAnswer(
   trajectoryBlock: string = '',
   config: ReaderConfig = resolveReaderConfig(),
 ): Promise<ReaderAnswer> {
-  const byId = new Map<string, { body: string; date?: string }>();
-  for (const p of pages) byId.set(p.slug, { body: p.content, date: p.date });
-  const seenSlugs = new Set<string>();
-  const sessions: ChatSessionForPrompt[] = [];
-  for (const r of results) {
-    if (seenSlugs.has(r.slug)) continue;
-    seenSlugs.add(r.slug);
-    const entry = byId.get(r.slug);
-    sessions.push({
-      session_id: sessionIdFromSlug(r.slug),
-      date: entry?.date,
-      body: entry?.body ?? r.chunk_text,
-    });
-  }
-  const { rendered, truncatedCount } = renderChatBlock(sessions, { maxSessionChars: READER_MAX_SESSION_CHARS });
+  const { rendered, truncatedCount, contextSessions } = renderRetrievedSessionsBlock(results, pages, READER_MAX_SESSION_CHARS);
   const request = buildReaderRequest({
     question: question.question,
     questionDate: typeof question.question_date === 'string' ? question.question_date : undefined,
@@ -234,6 +220,6 @@ export async function generateAnswer(
   const reported = typeof response.model === 'string' && response.model.length > 0 && response.model !== model
     ? response.model
     : null;
-  const receipt = { finish_reason: response.stop_reason ?? null, usage: readerUsageFromMessage(response), context_chars: rendered.length, context_sessions: sessions.length, sessions_truncated: truncatedCount };
+  const receipt = { finish_reason: response.stop_reason ?? null, usage: readerUsageFromMessage(response), context_chars: rendered.length, context_sessions: contextSessions, sessions_truncated: truncatedCount };
   return { text: response.content.filter(block => block.type === 'text').map(block => block.text).join('').trim(), response_model: reported, ...receipt };
 }

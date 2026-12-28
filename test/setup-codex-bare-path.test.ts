@@ -8,7 +8,7 @@
  * Bun that setup ran under; a compiled gbrain needs no Bun and gets none.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
@@ -20,10 +20,33 @@ import { launcherLaneFindings } from '../src/core/setup/launcher-lanes.ts';
 import { refreshHookLaunchers } from '../src/core/setup/hook-launcher-refresh.ts';
 
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
-const BARE_PATH = '/usr/bin:/bin';
 const SPAWN_TIMEOUT_MS = 60_000;
 const roots: string[] = [];
 afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
+
+/**
+ * The PATH a desktop app hands its children: the system directories, with no bun. A host that installs bun in /usr/bin
+ * (a distro package, a container image) gets one directory that links every other program of /usr/bin and /bin instead,
+ * so the test still runs without bun on PATH there.
+ */
+function bareSystemPath(): string {
+  const system = ['/usr/bin', '/bin'];
+  if (!Bun.which('bun', { PATH: system.join(':') })) return system.join(':');
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-bare-bin-'));
+  roots.push(dir);
+  // A name seen once is never linked again: /bin is often a link to /usr/bin, and existsSync reads a dangling link as absent.
+  const linked = new Set(['bun', 'bunx']);
+  for (const sys of system) {
+    if (!existsSync(sys)) continue;
+    for (const name of readdirSync(sys)) {
+      if (linked.has(name)) continue;
+      linked.add(name);
+      symlinkSync(join(sys, name), join(dir, name));
+    }
+  }
+  return dir;
+}
+const BARE_PATH = bareSystemPath();
 
 /** A temp HOME with a script-mode gbrain: a symlink to src/cli.ts in a bin directory that holds no bun, as `bun install -g` leaves it when bun itself lives elsewhere. */
 function box() {

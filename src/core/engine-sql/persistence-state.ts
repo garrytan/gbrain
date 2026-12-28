@@ -18,6 +18,15 @@ import { sqlFragment, trustedSql } from './fragment.ts';
 export const MANAGED_MODE_SQL = 'SELECT enabled FROM persistence_brain WHERE singleton=1';
 /** The same read as a scalar subquery (a JSON array of `{enabled}` rows) for a statement that folds it into other work. */
 export const MANAGED_MODE_ROWS_JSON_SQL = `(SELECT COALESCE(json_agg(json_build_object('enabled', b.enabled)), '[]'::json) FROM persistence_brain b WHERE b.singleton = 1)`;
+/**
+ * The combined sync routing statement's mode subquery lives here so `persistence_brain.enabled` keeps one canonical
+ * engine-sql home. `$1` is the source id; the left join deliberately returns one null-source row when it is absent.
+ */
+export const SYNC_DISPATCH_SQL = `SELECT s.id, s.archived, s.config, s.incarnation::text AS incarnation, s.local_path,
+  EXISTS(SELECT 1 FROM persistence_source_bindings b WHERE b.source_id=s.id AND b.source_incarnation=s.incarnation) AS claimed,
+  EXISTS(SELECT 1 FROM source_ingestion_receipts r WHERE r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.profile='company-brain') AS company_receipt,
+  (SELECT COALESCE(jsonb_agg(enabled), '[]'::jsonb) FROM persistence_brain WHERE singleton=1) AS modes
+  FROM (SELECT $1::text AS want) w LEFT JOIN sources s ON s.id=w.want`;
 
 /** `MANAGED_MODE_ROWS_JSON_SQL` as constant fragment text, for a statement that folds the managed-mode rows into other work. */
 export const managedModeRowsJson = trustedSql(MANAGED_MODE_ROWS_JSON_SQL);
@@ -25,7 +34,7 @@ export const managedModeRowsJson = trustedSql(MANAGED_MODE_ROWS_JSON_SQL);
 /** A local writer's grant: the sources, operations, scopes and slug prefixes its credential may use. */
 export interface LocalGrant { sourceIds: string[]; operations: string[] | null; scopes: string[]; slugPrefixes: string[] | null; }
 /** One `persistence_local_writers` row as the registration and verification checks read it. */
-export interface LocalWriterRow { lane: string; credential_hash: string; grant_ceiling: LocalGrant; revoked_at: unknown }
+export interface LocalWriterRow { lane: string; credential_hash: string; grant_ceiling: LocalGrant; revoked_at: unknown; config_value?: string | null }
 /** A local writer registration to insert; `credentialHash` is the sha256 of the credential and `grant` its ceiling. */
 export interface LocalWriterInsert { id: string; lane: string; credentialHash: string; grant: LocalGrant }
 
@@ -46,10 +55,10 @@ export async function readPersistenceBrainId(exec: LegacyUnscopedRead): Promise<
   return brain ? brain.brain_id : null;
 }
 
-/** The registration row of a local writer, or undefined; `lock` appends `FOR SHARE` so a revocation waits for the reader. */
-export async function readLocalWriterRow(exec: LegacyUnscopedRead, id: string, opts: { lock?: boolean } = {}): Promise<LocalWriterRow | undefined> {
+/** The registration row of a local writer, or undefined; `lock` appends `FOR SHARE` so a revocation waits for the reader, `configKey` adds that key's stored value (`config_value`, null without a row). */
+export async function readLocalWriterRow(exec: LegacyUnscopedRead, id: string, opts: { lock?: boolean; configKey?: string } = {}): Promise<LocalWriterRow | undefined> {
   const { rows: [row] } = await exec.run<LocalWriterRow>(
-    sqlFragment`SELECT lane,credential_hash,grant_ceiling,revoked_at FROM persistence_local_writers WHERE id=${id}::uuid${opts.lock ? trustedSql(' FOR SHARE') : sqlFragment``}`);
+    sqlFragment`SELECT lane,credential_hash,grant_ceiling,revoked_at${opts.configKey === undefined ? sqlFragment`` : sqlFragment`,(SELECT value FROM config WHERE key=${opts.configKey}) AS config_value`} FROM persistence_local_writers WHERE id=${id}::uuid${opts.lock ? trustedSql(' FOR SHARE') : sqlFragment``}`);
   return row;
 }
 
@@ -58,4 +67,17 @@ export async function insertLocalWriterRow(exec: SqlExecutor, row: LocalWriterIn
   const inserted = await exec.executeRaw<{ id: string }>(`INSERT INTO persistence_local_writers(id,lane,credential_hash,grant_ceiling)
     VALUES($1::uuid,$2,$3,$4::text::jsonb) ON CONFLICT DO NOTHING RETURNING id`, [row.id, row.lane, row.credentialHash, JSON.stringify(row.grant)]);
   return inserted.length > 0;
+}
+
+/** Revokes a local writer registration (a second revoke keeps the first time); true when the registration exists. */
+export async function revokeLocalWriterRow(exec: SqlExecutor, id: string): Promise<boolean> {
+  const rows = await exec.executeRaw('UPDATE persistence_local_writers SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid RETURNING id', [id]);
+  return rows.length === 1;
+}
+
+export interface LocalWriterListRow { id: string; lane: string; grant_ceiling: LocalGrant; revoked_at: Date | null; created_at: Date }
+
+export async function listLocalWriters(exec: LegacyUnscopedRead, opts: { before: string | null; limit: number }): Promise<LocalWriterListRow[]> {
+  return exec.executeRaw<LocalWriterListRow>(`SELECT id,lane,grant_ceiling,revoked_at,created_at FROM persistence_local_writers
+      WHERE ($1::uuid IS NULL OR id<$1::uuid) ORDER BY id DESC LIMIT $2`, [opts.before, opts.limit]);
 }

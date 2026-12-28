@@ -20,6 +20,7 @@
  * it as "no markers, nothing monitored".
  */
 import type { BrainEngine } from '../engine.ts';
+import { readNotifierSyncerHost } from '../engine-sql/notifier.ts';
 import { hostIdFor } from '../persistence/identity.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -62,6 +63,7 @@ export interface NotifierSourceRow {
   owner_kind: string | null;
   owner_pid: number | null;
   owner_seen_at: string | null;
+  db_now?: string | null;
 }
 
 /** True when the error says a v262 table does not exist yet (a brain mid-upgrade). */
@@ -91,6 +93,7 @@ function toSourceRow(row: Record<string, unknown>): NotifierSourceRow {
     last_error: optStr(row.last_error), last_error_at: iso(row.last_error_at), trace_path: optStr(row.trace_path),
     observed_head: optStr(row.observed_head), observed_at: iso(row.observed_at), detection_mode: row.detection_mode ? row.detection_mode as DetectionMode : null,
     owner_host_id: optStr(row.owner_host_id), owner_kind: optStr(row.owner_kind), owner_pid: optNum(row.owner_pid), owner_seen_at: iso(row.owner_seen_at),
+    ...(row.db_now !== undefined ? { db_now: iso(row.db_now) } : {}),
   };
 }
 
@@ -115,7 +118,7 @@ export async function upsertMarker(engine: Exec, m: { sourceId: string; intent: 
 }
 
 /** Names the queued job that will drain a marker, only while the marker is still the generation the submitter wrote. */
-export async function attachMarkerJob(engine: Exec, sourceId: string, intent: MarkerIntent, generation: number, jobId: number): Promise<void> {
+export async function attachMarkerJob(engine: Exec, sourceId: string, intent: MarkerIntent, generation: number, jobId: number | null): Promise<void> {
   await engine.executeRaw('UPDATE sync_wanted_markers SET job_id = $4 WHERE source_id = $1 AND intent = $2 AND generation = $3', [sourceId, intent, generation, jobId]);
 }
 
@@ -142,10 +145,8 @@ export async function readDueMarkers(engine: Exec, sourceIds?: string[]): Promis
  * Deletes freshness and pull markers that name a head the source already reached (a CLI sync, a refresh or another
  * resident got there first). State-based, so a newer request naming a newer head is never matched.
  */
-export async function pruneSatisfiedMarkers(engine: Exec, sourceIds: string[]): Promise<void> {
-  await engine.executeRaw(
-    `DELETE FROM sync_wanted_markers m USING sources s WHERE m.source_id = s.id AND m.source_id = ANY($1::text[])
-       AND m.intent IN ('freshness','pull') AND m.wanted_head IS NOT NULL AND m.wanted_head = s.last_commit`, [sourceIds]);
+export async function pruneSatisfiedMarkers(engine: Pick<BrainEngine, 'pruneSatisfiedWantedMarkers'>, sourceIds: string[]): Promise<void> {
+  await engine.pruneSatisfiedWantedMarkers(sourceIds);
 }
 
 /** Deletes the marker only when nobody re-recorded it since `generation` was read. */
@@ -221,7 +222,7 @@ export async function releaseLease(engine: Exec, hostId: string, ownerId: string
 
 export async function readNotifierSources(engine: Exec, sourceIds?: string[]): Promise<NotifierSourceRow[]> {
   const rows = await engine.executeRaw<Record<string, unknown>>(
-    'SELECT * FROM sync_notifier_sources WHERE ($1::text[] IS NULL OR source_id = ANY($1::text[])) ORDER BY source_id', [sourceIds ?? null]);
+    'SELECT *, now() AS db_now FROM sync_notifier_sources WHERE ($1::text[] IS NULL OR source_id = ANY($1::text[])) ORDER BY source_id', [sourceIds ?? null]);
   return rows.map(toSourceRow);
 }
 
@@ -272,20 +273,30 @@ export async function writeCoverage(engine: Exec, sourceId: string, c: Coverage)
     [sourceId, c.head, c.mode, c.ownerHostId, c.ownerKind, c.ownerPid]);
 }
 
+/**
+ * Reads the host that last advanced a classic source's current incarnation,
+ * or null when unrecorded or on a pre-v262 brain without sync_notifier_sources.
+ */
+export async function readRecordedSyncerHost(engine: Exec, sourceId: string): Promise<string | null> {
+  try {
+    return await readNotifierSyncerHost(engine, sourceId);
+  } catch (error) {
+    // silent-read-ok: pre-v262 brain mid-upgrade has no sync_notifier_sources table; any other error rethrows
+    if (missingTable(error)) return null;
+    throw error;
+  }
+}
+
 /** Records the host that advanced a classic source's last_commit; a no-op write when it did not change. */
-export async function recordSyncerHost(engine: Exec, sourceId: string, hostId: string): Promise<void> {
-  await engine.executeRaw(
-    `INSERT INTO sync_notifier_sources (source_id, source_incarnation, syncer_host_id, syncer_recorded_at, updated_at)
-     SELECT s.id, s.incarnation::text, $2, now(), now() FROM sources s WHERE s.id = $1
-     ON CONFLICT (source_id) DO UPDATE SET syncer_host_id = EXCLUDED.syncer_host_id, syncer_recorded_at = now(), updated_at = now()
-     WHERE sync_notifier_sources.syncer_host_id IS DISTINCT FROM EXCLUDED.syncer_host_id`, [sourceId, hostId]);
+export async function recordSyncerHost(engine: Pick<BrainEngine, 'recordNotifierSyncerHost'>, sourceId: string, hostId: string): Promise<void> {
+  await engine.recordNotifierSyncerHost(sourceId, hostId);
 }
 
 /**
  * Called where a sync advances a source's last_commit (sync-anchor.ts writeSyncAnchor): records this host as the
  * source's syncer, so this host's resident notifier watches it, and clears the markers that head satisfies. Best effort: a sync never fails on it.
  */
-export async function recordLocalSyncer(engine: Exec, sourceId: string): Promise<void> {
+export async function recordLocalSyncer(engine: Pick<BrainEngine, 'recordNotifierSyncerHost' | 'pruneSatisfiedWantedMarkers'>, sourceId: string): Promise<void> {
   try { await recordSyncerHost(engine, sourceId, hostIdFor(engine)); } catch { /* the notifier reports the source as unrecorded */ }
   // The CLI's re-check (GBRA-133 PR 2a.3): a run that reached a marker's head clears it, whoever ran it.
   try { await pruneSatisfiedMarkers(engine, [sourceId]); } catch { /* the residents' marker scan prunes it */ }

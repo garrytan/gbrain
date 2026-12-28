@@ -49,7 +49,9 @@ describe('gbrain-context engine', () => {
     const engine = createGBrainContextEngine({ workspaceDir: tmpDir });
     expect(engine.info.id).toBe(ENGINE_ID);
     expect(engine.info.name).toBe(ENGINE_NAME);
-    expect(engine.info.ownsCompaction).toBe(false);
+    expect(engine.info.ownsCompaction).toBe(true);
+    const legacy = createGBrainContextEngine({ workspaceDir: tmpDir, contextFolding: false });
+    expect(legacy.info.ownsCompaction).toBe(false);
   });
 
   it('injects systemPromptAddition on assemble', async () => {
@@ -592,7 +594,7 @@ describe('gbrain-context engine', () => {
     // Engine factory must NOT trigger SDK load.
     const engine = createGBrainContextEngine({ workspaceDir: tmpDir });
     expect(engine.info.id).toBe(ENGINE_ID);
-    expect(engine.info.ownsCompaction).toBe(false);
+    expect(engine.info.ownsCompaction).toBe(true);
 
     // First method call exercises the lazy path. Without the SDK installed,
     // the fallback returns the no-runtime shape.

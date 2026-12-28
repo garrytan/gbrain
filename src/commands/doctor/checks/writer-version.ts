@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../../../core/engine.ts';
+import { requireLegacyPart5Sql } from '../../../core/legacy-part5-surface.ts';
 import type { Check } from '../../doctor.ts';
 import { recentWriterVersions, WRITER_VERSION_FLOOR, writerVersionBelowFloor } from '../../../core/persistence/writer-versions.ts';
 
@@ -12,6 +13,7 @@ const SAMPLE = 20;
  * are expected to carry stamps.
  */
 export async function writerVersionCheck(engine: BrainEngine): Promise<Check> {
+  requireLegacyPart5Sql(engine, 'recentWriterVersions');
   try {
     const [brain] = await engine.executeRaw<{ cutoff: unknown }>('SELECT writer_version_cutoff AS cutoff FROM persistence_brain WHERE singleton=1');
     if (!brain?.cutoff) throw new Error('the writer-version migration cutoff is not recorded');

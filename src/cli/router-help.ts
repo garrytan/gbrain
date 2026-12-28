@@ -12,6 +12,8 @@ export interface RouterModule {
 
 /** The router modules, one per ROUTERS entry (the help gate checks they match). */
 export const ROUTER_MODULES: Readonly<Record<string, () => Promise<RouterModule>>> = {
+  episodes: () => import('../commands/episodes.ts'),
+  library: () => import('../commands/library.ts'),
   pages: () => import('../commands/pages.ts'),
   cache: () => import('../commands/cache.ts'),
   integrity: () => import('../commands/integrity.ts'),
@@ -24,7 +26,14 @@ export const ROUTER_MODULES: Readonly<Record<string, () => Promise<RouterModule>
   quarantine: () => import('../commands/quarantine.ts'),
   core: () => import('../commands/core.ts'),
   loops: () => import('../commands/loops.ts'),
+  batch: () => import('../commands/batch.ts'),
+  household: () => import('../commands/household.ts'),
   guests: () => import('../commands/guests.ts'),
+  people: () => import('../commands/people.ts'),
+  claims: () => import('../commands/claims.ts'),
+  beliefs: () => import('../commands/beliefs.ts'),
+  correct: () => import('../commands/correct.ts'),
+  rules: () => import('../commands/rules.ts'),
 };
 
 /**

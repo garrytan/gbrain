@@ -58,6 +58,7 @@
 import type { OperationError } from '../core/ops/contract.ts';
 import { CLI_FLAG_REGISTRY } from '../core/cli-flag-registry.generated.ts';
 import { unknownFlagError, usageError } from './cli-error.ts';
+import { dryRunRefusal, previewArgs } from './dry-run-policy.ts';
 import { loadCuratedHelp } from './help/render.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { SYNC_FLAGS } from '../core/sync-flags.ts';
@@ -79,9 +80,9 @@ export const READER_ALIASES: Readonly<Record<string, string>> = { repos: 'source
  * exact tokens.
  */
 export const OWN_EQUALS_PARSERS: ReadonlySet<string> = new Set([
-  'append', 'auth local-writer', 'eval longmemeval', 'git', 'google attachments', 'migrate embeddings', 'repair', 'retrieval-upgrade', 'schema add-type', 'skillpack remove',
+  'append', 'auth local-writer', 'creds set', 'creds status', 'custody', 'eval longmemeval', 'git', 'google attachments', 'migrate embeddings', 'repair', 'retrieval-upgrade', 'schema add-type', 'skillpack remove',
   'sources connect', 'sources inspect', 'sources reconcile', 'sources reset-upstream', 'sources writer',
-  'takes add', 'takes remove', 'takes resolve', 'takes supersede', 'takes update',
+  'takes add', 'takes remove', 'takes resolve', 'takes supersede', 'takes update', 'transcripts audit-unwritten', 'usage',
 ]);
 
 /**
@@ -102,6 +103,33 @@ export const COMMAND_SWITCHES: Readonly<Record<string, readonly string[]>> = {
 /** Value flags of a command with no curated help that every path reads as `--flag <value>` (migrate-engine.ts parseArgs, migrate-graduation.ts flagValue and routesToGraduation); their `=` form splits. */
 export const COMMAND_VALUES: Readonly<Record<string, readonly string[]>> = {
   migrate: ['--to', '--url'],
+  relay: [
+    '--host', '--port', '--db-path', '--socket', '--secret-path', '--allowed-host', '--harness',
+    '--tls-cert', '--tls-key', '--release-sha', '--ghome-dir', '--resolved-path', '--triage-inbox-dir',
+    '--openclaw-bin', '--poll-ms', '--reconcile-ms', '--device', '--child', '--role', '--ttl-days',
+    '--token-id', '--age-band', '--channels', '--blocked-channels', '--blocked-keywords', '--daily-limit',
+    '--key-path', '--out', '--version', '--ttl-hours', '--min-duration', '--file', '--queue-id',
+    '--op-id', '--action', '--decision', '--resolved-at', '--undoable-until', '--parent-note',
+    '--principal', '--label', '--auth', '--pubkey', '--require-route', '--allowed-tailnet-node-id',
+    '--allowed-tailnet-tag', '--bind-target', '--bind-session', '--isolation', '--trust-tier',
+    '--scopes', '--allowed-targets', '--allowed-harnesses', '--max-concurrent-sessions',
+    '--max-lanes', '--taint', '--out-token-file', '--out-key-file', '--grant-id',
+    '--surface', '--v2-db-path', '--core', '--token-file', '--session-id', '--target', '--driver',
+    '--prompt', '--text', '--title', '--lane', '--repo-handle', '--branch', '--rel-subdir',
+    '--approval-policy', '--mcp-passthrough-profile', '--idempotency-key', '--wait-ms', '--mode',
+    '--expected-epoch', '--approval-id', '--expected-sha256', '--note', '--after-seq', '--from',
+    '--limit', '--kinds', '--view', '--status', '--cursor', '--to', '--destination-harness',
+    '--destination-driver', '--strategy', '--artifact-ref', '--part', '--reason', '--ttl-seconds',
+    '--core-url', '--key-file', '--secret-file', '--target-id', '--config', '--description',
+    '--worker-socket', '--worker-secret-path', '--audience', '--codex-schema-hash',
+    '--opencode-v2-url', '--opencode-v2-username', '--opencode-v2-password-file',
+    '--hermes-gateway-url', '--hermes-gateway-token-file',
+    '--openclaw-gateway-url', '--openclaw-gateway-token-file', '--openclaw-device-key-file',
+    '--webhook-allow-cidr', '--tailnet-whois-socket', '--out-secret-file', '--allow-cidr',
+    '--events', '--url', '--webhook-id', '--delivery-id', '--push-remote', '--path',
+    '--x25519-pubkey', '--expected-audience', '--mailbox-retention-hours',
+    '--allowed-thread-prefix', '--retention-seconds', '--route-id', '--thread-id', '--message-id', '--before',
+  ],
 };
 
 /**
@@ -115,8 +143,8 @@ export const NO_VALUE_FLAG_PATHS: ReadonlySet<string> = new Set([
   'edge-proposals show', 'edge-proposals accept', 'edge-proposals reject', 'edge-proposals undo', 'edge-proposals date', 'edge-proposals retry',
 ]);
 
-/** Paths (`command sub`) whose handler treats a bare `--` as the end of its options; everywhere else the scan continues past it. */
-export const END_OF_OPTIONS: ReadonlySet<string> = new Set(['agent run', 'frontmatter validate']);
+/** Paths (`command` or `command sub`) whose handler treats a bare `--` as the end of its options; everywhere else the scan continues past it. */
+export const END_OF_OPTIONS: ReadonlySet<string> = new Set(['agent run', 'frontmatter validate', 'recall']);
 
 /** Switch evidence by name: shared-op boolean parameters (handler-free manifest) and boolean flags in any command's curated help. Loaded only when an `=` token needs it. */
 let switches: Promise<ReadonlySet<string>> | undefined;
@@ -135,7 +163,7 @@ export async function splitFlagEquals(command: string, args: readonly string[]):
   if (!args.some(a => /^-[^=\s]*=/.test(a))) return { args: [...args] };
   const legal = CLI_FLAG_REGISTRY[command];
   const keyed = READER_ALIASES[command] ?? command;
-  const sub = command === 'sync' && args[0] !== 'unblock' && args[0] !== 'trigger' && args.includes('--status') ? 'status' : command === 'forget' && args.includes('--purge') ? '--purge' : args[0];
+  const sub = command === 'sync' && args[0] !== 'unblock' && args[0] !== 'trigger' && args.includes('--status') ? 'status' : command === 'forget' && args.includes('--purge') ? '--purge' : command === 'extract' && args.includes('--stale') ? '--stale' : args[0];
   const readers = [...EQUALS_READERS[keyed] ?? [], ...EQUALS_READERS[`${keyed} ${sub}`] ?? []];
   let types: Map<string, string> | undefined;
   const out: string[] = [];
@@ -158,7 +186,7 @@ export async function splitFlagEquals(command: string, args: readonly string[]):
   }
   for (let i = 0; i < args.length; i++) {
     const token = args[i]!;
-    if (token === '--' && END_OF_OPTIONS.has(`${command} ${args[0]}`)) return { args: [...out, ...args.slice(i)] };
+    if (token === '--' && (END_OF_OPTIONS.has(command) || END_OF_OPTIONS.has(`${command} ${args[0]}`))) return { args: [...out, ...args.slice(i)] };
     if (values.has(i)) { out.push(token); continue; }
     if (i === promptAt && promptAt < tailAt) { out.push(...args.slice(i, tailAt)); i = tailAt - 1; continue; }
     pastDashDash ||= token === '--';
@@ -196,10 +224,15 @@ export async function splitFlagEquals(command: string, args: readonly string[]):
 }
 
 /** CLI_ONLY lane: token scan against the generated legal set. */
+/** A 32-byte relay public key in base64url (43 characters): `--x25519-pubkey` / `--pubkey` take one, and about 1 in 4,096 begins with `--`. */
+const RELAY_PUBLIC_KEY_ARG = /^[A-Za-z0-9_-]{43}$/;
+const RELAY_PUBLIC_KEY_FLAGS = new Set(['--x25519-pubkey', '--pubkey']);
+
 export function findUnknownFlag(args: string[], legal: ReadonlySet<string>): string | null {
-  for (const a of args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
     if (a === '--') break;
-    const m = /^--([a-z0-9][a-z0-9-]*)(?:=[\s\S]*)?$/i.exec(a);
+    const m = /^--([a-z0-9][a-z0-9-]*)(=[\s\S]*)?$/i.exec(a);
     if (!m) continue;
     // Casing typo = unknown flag: every handler in the repo is
     // case-sensitive-lowercase, so `--MIGRATE-ONLY` passing validation would
@@ -207,7 +240,10 @@ export function findUnknownFlag(args: string[], legal: ReadonlySet<string>): str
     // exists to kill.
     if (/[A-Z]/.test(m[1])) return `--${m[1]}`;
     const name = `--${m[1]}`;
-    if (legal.has(name)) continue;
+    if (legal.has(name)) {
+      if (RELAY_PUBLIC_KEY_FLAGS.has(name) && m[2] === undefined && args[i + 1] !== undefined && RELAY_PUBLIC_KEY_ARG.test(args[i + 1]!)) i++;
+      continue;
+    }
     // --no-<flag> negation of a known flag is legal.
     if (name.startsWith('--no-') && legal.has(`--${name.slice(5)}`)) continue;
     return name;
@@ -217,8 +253,11 @@ export function findUnknownFlag(args: string[], legal: ReadonlySet<string>): str
 
 /** auth.ts's direct `bun run` entry, in main's order: global flags stripped and applied, the `=` rule (`command sub` own `=` parsers pass through; auth has no whole-command own parser, strict spec or exempt path), and main's unknown-flag check with its envelope (legacy keys included). */
 export async function directEntryArgs(command: string, raw: string[]): Promise<{ args: string[] } | { refusal: OperationError; legacy?: Record<string, string> }> {
-  const { cliOpts, rest } = parseGlobalFlags(raw);
+  const { cliOpts, rest: typed } = parseGlobalFlags(raw);
   setCliOptions(cliOpts);
+  const rest = previewArgs(command, typed);
+  const ignoredDryRun = dryRunRefusal(command, rest);
+  if (ignoredDryRun) return { refusal: ignoredDryRun };
   const split = OWN_EQUALS_PARSERS.has(`${command} ${rest[0]}`) ? { args: rest } : await splitFlagEquals(command, rest);
   if ('refusal' in split) return split;
   const unknown = findUnknownFlag(split.args, new Set(CLI_FLAG_REGISTRY[command]));

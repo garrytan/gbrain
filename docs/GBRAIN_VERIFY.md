@@ -1,12 +1,10 @@
 # GBrain Installation Verification Runbook
 
-> **One-command equivalent:** `gbrain bootstrap verify` runs the whole install
-> contract (round-trip, graph floor, and more) automatically and exits non-zero
-> on failure — it is the first thing to run after any install. See
-> [docs/guides/bootstrap.md](guides/bootstrap.md). This runbook is the
-> **manual, deep-verification** companion: use it when `bootstrap verify` fails
-> and you need to isolate which layer broke, or when you want to understand
-> what "healthy" looks like check by check.
+> **One-command equivalent:** run `gbrain setup verify` after `gbrain setup` or `gbrain init`
+> (or `gbrain bootstrap verify` inside a full [bootstrap](guides/bootstrap.md) workspace) — both
+> check the round-trip, graph floor, and wiring and exit non-zero on failure. Use this runbook
+> when verification fails and you need to isolate which layer broke. On a thin client (a remote
+> brain) it probes the remote `/health` and skips the local engine, embedding and round-trip checks.
 
 > **Something feels off, or a gbrain call failed?** Start with the
 > [agent operator protocol](protocol/AGENT_OPERATOR_v1.md): the error's `code`
@@ -211,7 +209,7 @@ gbrain search "<text from the correction>"
 - Is the sync cron registered and running?
 - Is `gbrain sync --watch` still alive (if using watch mode)?
 - Run `gbrain config get sync.last_run` to see when sync last ran.
-- Run `gbrain sync --repo /data/brain` manually and check for errors.
+- Run `gbrain sync --source <id>` manually (for a registered source) and check for errors.
 - If sync errors mention an unreachable host or connection timeout, the direct
   connection isn't reachable on IPv4 (see 4a above).
 
@@ -378,8 +376,8 @@ objects/arrays"). If it reports double-encoded rows, run `gbrain repair-jsonb`.
 ## Quick Verification (all checks in one pass)
 
 ```bash
-# 0. The one-command contract check (exits non-zero on failure)
-gbrain bootstrap verify
+# 0. One-command check (setup/init installs; full bootstrap workspaces use `gbrain bootstrap verify`)
+gbrain setup verify
 
 # 1. Schema
 gbrain doctor --json

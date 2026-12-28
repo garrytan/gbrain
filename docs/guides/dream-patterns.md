@@ -12,7 +12,7 @@ anything.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `dream.patterns.enabled` | boolean | `true` | Turns the phase off (`gbrain dream --phase patterns --once` still forces one run). |
-| `dream.patterns.min_evidence` | integer ≥ 1 | `3` | Distinct reflections a pattern needs; also the smallest run worth submitting. |
+| `dream.patterns.min_evidence` | integer ≥ 1 | `3` | Distinct origin transcripts a pattern needs (multiple reflections from one transcript count once); also the smallest run worth submitting. |
 | `dream.patterns.subagent_timeout_ms` | milliseconds | `1800000` (30 min) | The child job's own timeout. Inside the cycle it is clamped to the time left. |
 | `dream.patterns.subagent_wait_timeout_ms` | milliseconds | `2100000` (35 min) | How long the phase waits for the child. Clamped the same way. |
 | `dream.patterns.min_interval_hours` | hours, 0 to 720 | `6` | Time an in-cycle run waits after the last completed run. `0` turns it off. See [Cadence](#cadence). |

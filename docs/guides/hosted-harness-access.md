@@ -133,9 +133,24 @@ gbrain connect https://your-machine.your-tailnet.ts.net/mcp --harness codex \
   --credentials-file /absolute/private/agent-example.json --install
 ```
 
-For Grok Bot, Muse, or another supported thin CLI adapter, also supply `--root /absolute/verified/persistent-root`. Grok Bot's recommended root is `/workspace/gbrain`. Discover and verify Muse's durable location before choosing a root. Use the generated **absolute launcher** for every later GBrain call; it pins routing and isolates inherited configuration.
+For Grok Bot, OpenClaw, Muse, or another supported thin CLI adapter, keep the GBrain CLI runtime installed outside `--root` (for example via `bun install -g` or `/workspace/gbrain-runtime`), and supply `--root /absolute/verified/persistent-root` (`/workspace/gbrain` is recommended for Grok Bot; discover and verify Muse's durable location before choosing a root). Thin-CLI adapters require a renewable OAuth 2.1 `client_credentials` handoff from `gbrain mcp grant`.
 
-The installer preserves unrelated configuration and refuses an unowned or edited connection. Codex, Claude Code, and opencode receive private managed configuration (mode 0600) with the bearer token stored **inline** in that file: `~/.codex/config.toml`, Claude Code's user MCP config, or opencode's global config. The receipt names it with `token_storage: "inline"` and `config_path`, gives the `renew_command` that exchanges and writes a fresh token (`--install --fresh-token`), and lists `if_exposed`: preview and apply `gbrain mcp admin invalidate-tokens <client_id>` on the brain host ([invalidate tokens](../mcp/ADMIN.md#invalidate-tokens-revoke-or-delete)), run the renew command, which exchanges a new token instead of reusing the cached invalidated one (a handoff without a client secret needs a new handoff from the owner), then reload the harness. Neither the receipt nor the output prints the token. Treat that config file as a secret: when it sits in a Git working tree that does not ignore it, the receipt adds `token_warning`; add the file to the repository's `.gitignore` or move it, and follow `if_exposed` if it was already committed. Rotating the client secret does not invalidate issued access tokens. Generic adapters supply endpoint/authentication guidance; there is no universal configuration file. [Adapter reference](harness-adapters.md) lists supported mechanisms and reload steps.
+Use the generated **absolute launcher** (`<root>/bin/gbrain`) for every later GBrain call: it strips inherited `GBRAIN_*` and provider env vars, pins `GBRAIN_HOME=<root>`, keeps `cd <root>` so a caller directory's `.env` cannot leak back to `~/.gbrain`, and exports `GBRAIN_CALLER_CWD` so relative CLI file arguments (`--file`, `publish`, `check-backlinks`) resolve from the caller's working directory with zero `~/.gbrain` reads or writes.
+
+By default, `gbrain connect ... --install` on a thin-CLI adapter runs a bounded post-install identity check through the installed launcher (`<root>/bin/gbrain whoami --json`, configurable with `--timeout-ms`, opt out with `--no-verify` for offline staging). That gate verifies the launcher script, `GBRAIN_HOME` isolation, HTTPS reachability, OAuth token mint, and `whoami` identity without failing installation on corpus hygiene checks such as `orphan_ratio`. Run `<root>/bin/gbrain doctor --json` (which includes `whoami_capabilities`) for full thin-client health diagnostics.
+
+The installer preserves unrelated configuration and refuses an unowned or edited connection. By default, Codex, Claude Code, and opencode receive private managed configuration (mode 0600) with the bearer token stored **inline** in that file: `~/.codex/config.toml`, Claude Code's user MCP config, or opencode's global config.
+
+To keep live bearer tokens out of `~/.codex/config.toml` and `~/.claude.json`, opt into **helper-based auth** with `--headers-helper` on `codex` or `claude-code`:
+
+```bash
+gbrain connect https://your-machine.your-tailnet.ts.net/mcp --harness codex \
+  --credentials-file /absolute/private/agent-example.json --install --headers-helper
+```
+
+With `--headers-helper`, GBrain stores the private mode-0600 credential handoff under `~/.gbrain/headers-helper/<harness>-<name>/`, creates an isolated mode-0700 launcher script (`bin/gbrain`), and writes Codex's `http_headers_helper` or Claude Code's `headersHelper` pointing to `<launcher> connect headers-helper` instead of an inline `Authorization` header. The helper outputs only `{"Authorization":"Bearer <token>"}` on stdout, caches and automatically refreshes expiring OAuth `client_credentials` tokens without editing the harness config, and never logs secrets. Keep `gbrain connect headers-helper` for harness invocation (it prints the live `Authorization` header to stdout); to rotate cached tokens safely without printing a bearer token, re-run `gbrain connect ... --install --headers-helper --fresh-token`, and pass `--remove` to clean up both the MCP entry and the private helper store. If the stored `credentials.json` (`client_secret`) itself is exposed, revoke the client with `gbrain mcp admin revoke <client_id>` and provision a new private handoff rather than only invalidating tokens.
+
+When using the default inline mode, the receipt names it with `token_storage: "inline"` and `config_path`, gives the `renew_command` that exchanges and writes a fresh token (`--install --fresh-token`), and lists `if_exposed`: preview and apply `gbrain mcp admin invalidate-tokens <client_id>` on the brain host ([invalidate tokens](../mcp/ADMIN.md#invalidate-tokens-revoke-or-delete)), run the renew command, which exchanges a new token instead of reusing the cached invalidated one (a handoff without a client secret needs a new handoff from the owner), then reload the harness. Neither the receipt nor the output prints the token. Treat that config file as a secret: when it sits in a Git working tree that does not ignore it, the receipt adds `token_warning`; add the file to the repository's `.gitignore` or move it, and follow `if_exposed` if it was already committed. Rotating the client secret does not invalidate issued access tokens. Generic adapters supply endpoint/authentication guidance; there is no universal configuration file. [Adapter reference](harness-adapters.md) lists supported mechanisms and reload steps.
 
 A configured server is only one step. Follow the adapter's reload instructions and enable the GBrain standing instruction through the harness's actual controls. Thin CLI installations write that instruction to `<ROOT>/GBRAIN-INSTRUCTIONS.md`. Grok Bot/Muse native skill activation remains a separate, visible step until observed in that harness. Generated files alone do not activate a skill.
 
@@ -297,12 +312,19 @@ from default backups.
 Keep the host runtime and schema current together. Keep native instructions enabled for each harness, check token expiry for static adapters, and periodically repeat a harmless memory round trip. The host's normal maintenance schedule serves its connected clients; installing a remote connection does not silently create another server or paid routine.
 
 For a hosted thin CLI connection, a removed runtime is repaired by reinstalling
-GBrain in the harness, then repeating `gbrain connect ... --install` with the
-existing private handoff, endpoint, harness identifier, and root. The installer
-updates its owned launcher while preserving the host's memory and client
-identity. This connection has no local database backup or `bin/gbrain-setup`
-helper; complete backups belong on the brain host. If the handoff was lost,
-recover it through the host's delivery procedure first.
+GBrain in the harness (outside `--root`), then repeating `gbrain connect ... --install`
+with the existing private handoff, endpoint, harness identifier, and root. Re-running
+with the same `(client_id, mcp_url, root)` — including a rotated `client_secret` — is
+idempotent and updates the owned launcher while preserving recall cursors, the host's
+memory, and client identity. To switch an existing managed thin-CLI root to a new
+`client_id` or `mcp_url` (for example after box replacement), pass `--replace`:
+the installer verifies owned-file SHA-256 hashes (never converting a local DB or
+overwriting user-edited files), verifies the candidate credential before overwriting,
+rolls back atomically if installation or post-install launcher verification fails,
+clears `$GBRAIN_HOME/.gbrain/recall-cursors/` and prior-principal owned `shared-skills/`
+state, and prints the host revocation command for the old client. This connection has
+no local database backup or `bin/gbrain-setup` helper; complete backups belong on the
+brain host. If the handoff was lost, recover it through the host's delivery procedure first.
 
 Before applying the grant migration, stop old servers and workers and take a protected backup. Start only runtimes that enforce the migrated grants. If rollout fails, disable the affected entry points and restore a compatible runtime while preserving memory and the tightened grants; do not run an older authorization implementation against the migrated database. Local installations can be released independently of hosted delegation.
 
@@ -330,7 +352,8 @@ policy history, revocations, or receipts. See
 | --- | --- | --- | --- | --- |
 | PGLite is busy | Use authenticated host administration (`--admin-token-file ~/.gbrain/serve/admin-token` against the running server) or wait for the current owner to close. Never remove a live lock. | brain host | none | `gbrain doctor --only connection --json` on the host |
 | Published URL unreachable from the agent | On the host, `gbrain mcp expose --status`. A cloud agent needs `--funnel`; tailnet-only reach serves only the owner's own devices. Certificate issuance can leave tailnet health `pending` for a minute. See the [remote MCP troubleshooting table](remote-mcp.md#troubleshooting). | brain host | `egress` when switching to `--funnel` | `gbrain mcp expose --status --json` |
-| Configuration conflict | Select a fresh connection name/root or inspect the changed entry; do not overwrite unrelated settings. | agent | none | re-read the harness's MCP configuration |
+| Configuration conflict | For a managed thin-CLI root rotating to a new client or host URL, use `--replace` (unchanged owned files only). Otherwise select a fresh connection name/root or inspect the changed entry; do not overwrite unrelated settings. | agent | none | re-read the harness's MCP configuration or run `<root>/bin/gbrain whoami --json` |
+| `verification_failed` / `whoami_capabilities` failure | Confirm the HTTPS endpoint is reachable, the OAuth client is active and has non-empty `read_sources`, and multi-user brains have bound the client (`requester_scope_required`). On `--replace`, the prior working installation is preserved automatically. | agent / brain host | none | `<root>/bin/gbrain doctor --json` |
 | `grant_conflict` | Fetch the new revision and preview again. | agent, after the user agrees | none | preview the grant again |
 | Delegation missing | Inspect repair reasons and explicitly bind supported tools, an active source, path policy, and positive concurrency. | brain host | none | the harness's tool list |
 | Read works, writes fail | Check issued/current scopes, operation snapshot, source grant, and direct fence. Full surface alone adds no authority. | brain host | none | `whoami` (where callable) or `gbrain doctor --json` on the host |

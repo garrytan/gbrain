@@ -18,7 +18,8 @@ import type { GBrainConfig } from './config.ts';
 import { shellQuote, type Action } from './agent-output.ts';
 import { embeddingEnablement } from './readiness.ts';
 import { OperationError } from './ops/contract.ts';
-import { PGVECTOR_HNSW_VECTOR_MAX_DIMS, hnswMaxDimsForType } from './vector-index.ts';
+import { HALFVEC_CHUNK_INDEX_NAME, PGVECTOR_HNSW_HALFVEC_MAX_DIMS, PGVECTOR_HNSW_VECTOR_MAX_DIMS, hnswMaxDimsForType } from './vector-index.ts';
+import { VECTOR_HALFVEC_STATE_KEY } from './search/vector-halfvec-index.ts';
 import { gbrainPath, loadConfig } from './config.ts';
 import { resolveRecipe } from './ai/model-resolver.ts';
 import type { Recipe } from './ai/types.ts';
@@ -127,46 +128,16 @@ export interface ColumnDimResult {
  * verify probe compares the runtime embedder against the registry-ACTIVE
  * column, which need not be the legacy one).
  *
- * Uses information_schema + a vector-specific catalog query, with the column
- * name bound as a parameter. Returns { exists: false, dims: null } when the
+ * Runs through the `readChunkVectorColumn` engine member (engine-sql/embedding-catalog.ts: information_schema + a
+ * vector-specific catalog query, with the column name bound as a parameter). Returns { exists: false, dims: null } when the
  * column doesn't exist. Returns { exists: true, dims: null } on a column
  * whose type isn't a pgvector type (defensive).
  */
 export async function readContentChunksColumnDim(
-  engine: BrainEngine,
+  engine: Pick<BrainEngine, 'readChunkVectorColumn'>,
   columnName: string,
 ): Promise<ColumnDimResult> {
-  // Probe column existence first to avoid noisy errors on fresh brains.
-  const existsRows = await engine.executeRaw<{ exists: boolean }>(
-    `SELECT EXISTS (
-       SELECT 1 FROM information_schema.columns
-       WHERE table_schema = 'public'
-         AND table_name = 'content_chunks'
-         AND column_name = $1
-     ) AS exists`,
-    [columnName],
-  );
-  const exists = !!existsRows?.[0]?.exists;
-  if (!exists) return { exists: false, dims: null };
-
-  // pgvector stores dim in pg_type.typmod when atttypmod is set; format_type
-  // returns the human-readable `vector(N)` / `halfvec(N)`. We parse N out.
-  const formatRows = await engine.executeRaw<{ formatted: string | null }>(
-    `SELECT format_type(a.atttypid, a.atttypmod) AS formatted
-       FROM pg_attribute a
-       JOIN pg_class c ON c.oid = a.attrelid
-       JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'public'
-        AND c.relname = 'content_chunks'
-        AND a.attname = $1
-        AND NOT a.attisdropped`,
-    [columnName],
-  );
-  const formatted = formatRows?.[0]?.formatted ?? null;
-  if (!formatted) return { exists: true, dims: null };
-
-  const m = formatted.match(/(?:vector|halfvec)\((\d+)\)/i);
-  return { exists: true, dims: m ? parseInt(m[1], 10) : null };
+  return engine.readChunkVectorColumn(columnName);
 }
 
 /**
@@ -174,7 +145,7 @@ export async function readContentChunksColumnDim(
  * default `embedding` column specifically. Thin wrapper over
  * readContentChunksColumnDim so both share one catalog query shape.
  */
-export async function readContentChunksEmbeddingDim(engine: BrainEngine): Promise<ColumnDimResult> {
+export async function readContentChunksEmbeddingDim(engine: Pick<BrainEngine, 'readChunkVectorColumn'>): Promise<ColumnDimResult> {
   return readContentChunksColumnDim(engine, 'embedding');
 }
 
@@ -188,9 +159,9 @@ export async function readContentChunksEmbeddingDim(engine: BrainEngine): Promis
  * - **PGLite** has no native pgvector extension (the WASM build can't
  *   `ALTER COLUMN TYPE vector(N)`). The recipe offers, in order: keeping the
  *   existing width when the model supports it (in-place `init --force` on
- *   the active database path), a previewed `gbrain migrate embeddings` that
- *   keeps pages and DB-only facts, and `gbrain reinit-pglite` as the labelled
- *   last resort. It never prints a hand-run wipe.
+ *   the active database path), then a previewed `gbrain migrate embeddings`
+ *   that keeps pages and DB-only facts. It never prints a wipe: `gbrain
+ *   reinit-pglite` refuses a brain that can be read (#13323).
  * - **Postgres** keeps the existing four-step SQL recipe.
  *
  * The old recipe pointed at `gbrain config set embedding_model X` which
@@ -248,10 +219,6 @@ export function embeddingMismatchMessage(opts: EmbeddingMismatchOpts): string {
       ``,
       `  gbrain migrate embeddings --to ${requestedModel ?? '<provider:model>'} --dim ${requestedDims} --dry-run`,
       ``,
-      `Last resort (moves the datastore aside; DB-only pages and facts are NOT carried over):`,
-      ``,
-      `  gbrain reinit-pglite${modelArg} --embedding-dimensions ${requestedDims}`,
-      ``,
       `Full guide: docs/embedding-migrations.md`,
     ];
     return lines.join('\n');
@@ -259,9 +226,12 @@ export function embeddingMismatchMessage(opts: EmbeddingMismatchOpts): string {
 
   // Postgres branch — preserve the existing SQL recipe.
   const supportsHnsw = requestedDims <= PGVECTOR_HNSW_VECTOR_MAX_DIMS;
+  const supportsHalfvecHnsw = !supportsHnsw && requestedDims <= PGVECTOR_HNSW_HALFVEC_MAX_DIMS;
   const reindexLine = supportsHnsw
     ? `CREATE INDEX IF NOT EXISTS idx_chunks_embedding\n  ON content_chunks USING hnsw (embedding vector_cosine_ops);`
-    : `-- Skip reindex. dims=${requestedDims} exceeds pgvector's HNSW cap of ${PGVECTOR_HNSW_VECTOR_MAX_DIMS};\n-- searchVector falls back to exact scan.`;
+    : supportsHalfvecHnsw
+      ? `-- Skip reindex. dims=${requestedDims} exceeds pgvector's HNSW cap of ${PGVECTOR_HNSW_VECTOR_MAX_DIMS} for fp32 vector;\n-- for pgvector >= 0.7 (up to ${PGVECTOR_HNSW_HALFVEC_MAX_DIMS} dims), run \`gbrain embeddings halfvec build\` after re-init.`
+      : `-- Skip reindex. dims=${requestedDims} exceeds pgvector's HNSW cap of ${PGVECTOR_HNSW_VECTOR_MAX_DIMS} (fp32) and ${PGVECTOR_HNSW_HALFVEC_MAX_DIMS} (halfvec);\n-- searchVector falls back to exact scan.`;
 
   const modelArg = requestedModel ? ` --embedding-model ${requestedModel}` : '';
   const lines = [
@@ -277,6 +247,8 @@ export function embeddingMismatchMessage(opts: EmbeddingMismatchOpts): string {
     ``,
     `  BEGIN;`,
     `  DROP INDEX IF EXISTS idx_chunks_embedding;`,
+    `  DROP INDEX IF EXISTS ${HALFVEC_CHUNK_INDEX_NAME};`,
+    `  DELETE FROM config WHERE key = '${VECTOR_HALFVEC_STATE_KEY}' AND value IS DISTINCT FROM 'opted_out';`,
     `  -- NULL embeddings BEFORE the alter: pgvector refuses to cast existing`,
     `  -- vectors across dimensions and aborts the transaction. NULLs cast fine.`,
     `  UPDATE content_chunks SET embedding = NULL, embedded_at = NULL, embedding_pending_since = now();`,

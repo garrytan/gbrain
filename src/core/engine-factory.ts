@@ -2,7 +2,6 @@ import type { BrainEngine } from './engine.ts';
 import type { EngineConfig } from './types.ts';
 import { registerChatUsageSink, makeEngineChatUsageSink } from './ai/chat-usage.ts';
 import { constructEngine } from './engine-construct.ts';
-import { shadowStateFor } from '../shadow/state.ts';
 
 /**
  * Create an engine instance based on config.
@@ -10,6 +9,11 @@ import { shadowStateFor } from '../shadow/state.ts';
  */
 export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
   const engine = await constructEngine(config);
+
+  // A purge also removes the page writes an older release recorded for shadow mode, which hold the page's text.
+  const { deleteRecordings, recordingsOf } = await import('../commands/shadow-home.ts');
+  const recordings = recordingsOf(config);
+  if (recordings) (await import('./belief/purge-record.ts')).onPurgeIntent(() => deleteRecordings(config), recordings);
 
   // #4218: route gateway.chat() usage accounting into this engine's
   // chat_usage_log. Every production engine flows through this factory, so
@@ -21,20 +25,14 @@ export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
   // top-of-stack best-effort; the sink is fail-open, so a not-yet-migrated
   // engine never breaks a chat call. An engine opened from settings never
   // comes through here (engine-open.ts): its sink is its own.
-  const deregisterUsageSink = registerChatUsageSink(makeEngineChatUsageSink(engine), engine);
+  const usageSink = makeEngineChatUsageSink(engine);
+  const deregisterUsageSink = registerChatUsageSink(usageSink, engine);
   const origDisconnect = engine.disconnect.bind(engine);
   engine.disconnect = async (): Promise<void> => {
     deregisterUsageSink();
+    await usageSink.drain();
     await origDisconnect();
   };
-
-  // Rust engine shadow mode (docs/ENGINES.md "Rust engine shadow mode"): off unless `gbrain engine shadow start`
-  // turned it on for this brain. Off costs one existsSync.
-  const shadow = shadowStateFor(config);
-  if (shadow) {
-    const { attachShadow } = await import('../shadow/attach.ts');
-    return attachShadow(engine, shadow.dir, shadow.state);
-  }
 
   return engine;
 }

@@ -34,9 +34,16 @@ const MB = 1024 * 1024;
 const SLUG = 'notes/managed-links-timeline';
 const WARM_SLUG = 'notes/managed-links-timeline-warm-up';
 
-const jsHeap = () => {
+const pgliteWasmBytes = (engine: BrainEngine | undefined): number => {
+  const db = (engine as { db?: { Module?: { wasmMemory?: { buffer?: { byteLength?: number } } } } } | undefined)?.db;
+  return db?.Module?.wasmMemory?.buffer?.byteLength ?? 0;
+};
+
+// Bun/JSC counts WebAssembly.Memory twice in heapUsed and once in arrayBuffers,
+// so subtract PGLite's live linear WASM heap as well to isolate JS heap growth.
+const jsHeap = (engine: BrainEngine | undefined) => {
   const usage = process.memoryUsage();
-  return usage.heapUsed - usage.arrayBuffers;
+  return usage.heapUsed - usage.arrayBuffers - pgliteWasmBytes(engine);
 };
 
 /** A short truth, then about `bytes` of dated bullets with distinct summaries, no blank line. */
@@ -83,7 +90,7 @@ for (const kind of testBackends()) {
       for (let i = 0; i < 20; i++) {
         await new Promise(resolve => setImmediate(resolve));
         Bun.gc(true);
-        const next = jsHeap();
+        const next = jsHeap(engine);
         if (next >= heap) return heap;
         heap = next;
       }
@@ -102,7 +109,7 @@ for (const kind of testBackends()) {
       const original = { readSegmentTexts: engine.readSegmentTexts.bind(engine), executeRaw: engine.executeRaw.bind(engine) };
       let peak = 0;
       let samples = 0;
-      const sample = () => { Bun.gc(true); peak = Math.max(peak, jsHeap()); samples++; };
+      const sample = () => { Bun.gc(true); peak = Math.max(peak, jsHeap(engine)); samples++; };
       const baseline = await settledHeap();
       engine.readSegmentTexts = (async (sourceId: string, shas: Uint8Array[]) => {
         sample();

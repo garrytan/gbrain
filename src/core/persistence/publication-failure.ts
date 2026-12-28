@@ -6,6 +6,7 @@ import type { WithdrawalFailureDetail } from '../facts/withdrawal.ts';
 import type { Action } from '../agent-output.ts';
 import { classifyPgAccessError } from '../pg-access-classify.ts';
 import { READ_ONLY_SQLSTATE } from '../postgres-engine/read-write-transactions.ts';
+import { isTrustTier, type TrustTier } from '../trust/tier.ts';
 
 /**
  * #5974: a database refusal during preparation or publication becomes a
@@ -69,16 +70,16 @@ export const SOURCE_CHECKOUT_MISSING = 'source_checkout_missing';
  * (`storedCheckoutRefusal` in verb-errors.ts): the checkout is missing, was recreated at its recorded path
  * (`physicalRootDirectoryChangedError`), or holds an ownership record other users can read (`ownershipRecordNotPrivateError`).
  */
-export const CHECKOUT_REFUSAL_ORIGINS = [SOURCE_CHECKOUT_MISSING, 'physical_root_directory_changed', 'ownership_record_not_private'] as const;
+export const CHECKOUT_REFUSAL_ORIGINS = [SOURCE_CHECKOUT_MISSING, 'physical_root_directory_changed', 'ownership_record_not_private', 'ownership_reservation_missing'] as const;
 export type CheckoutRefusalOrigin = typeof CHECKOUT_REFUSAL_ORIGINS[number];
 export interface CheckoutRefusalDetail { origin: CheckoutRefusalOrigin; stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null } }
 /** #6693: a page write refused because its file holds a committed change sync has not imported (`pending_import`) or sync holds the file (`sync_held`). */
 export interface PendingImportDetail { origin: 'pending_import' | 'sync_held'; stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null } }
 /** GST-1601: the cause of any other source_changed refusal, from its message (verb-errors.ts writeFailureDiagnostic). */
 export const SOURCE_CHANGED_ORIGINS = ['file_database_drift', 'canonical_path_occupied', 'raw_file_changed', 'pinned_git_worktree_conflict', 'unsafe_file_target',
-  'source_binding_changed', 'unbound_source'] as const;
+  'source_binding_changed', 'unbound_source', 'uncommitted_local_edit'] as const;
 export type SourceChangedOrigin = typeof SOURCE_CHANGED_ORIGINS[number];
-export interface SourceChangedDetail { origin: SourceChangedOrigin; stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null } }
+export interface SourceChangedDetail { origin: SourceChangedOrigin; reason?: SourceChangedOrigin; stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null } }
 /**
  * #8729: a segmented write refused body_staging_expired: the staging it names and, when the flip found the generation it
  * would publish incomplete, what that generation's rows covered. Fixed identifiers and counts only; owner-only (`staging`
@@ -89,9 +90,134 @@ export interface StagingRefusalDetail {
   staging: { staging_id: string; state?: string | null; reason?: 'generation_incomplete'; rows?: number; segment_count?: number; covered_bytes?: number | null; body_bytes?: number };
   stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null };
 }
-export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail }
-
+/**
+ * A shared-skill publication refused because a shared file would reach callers a skill that keeps it does not show it
+ * to (`shared-skills/publication.ts` refuseHiddenExposure). The closed reason outlives the receipt, so a waiter or a
+ * replay of a queued request reads the same typed reason the direct refusal carries.
+ */
+export const SHARED_FILE_AUDIENCE_REASONS = ['shared_file_hidden_holder', 'shared_file_holder_narrowed'] as const;
+export type SharedFileAudienceReason = typeof SHARED_FILE_AUDIENCE_REASONS[number];
+export interface SharedFileAudienceDetail { origin: SharedFileAudienceReason; stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null } }
+/** The closed shared-file audience reason a stored failure detail holds, if any. */
+export function sharedFileAudienceReason(detail: unknown): SharedFileAudienceReason | undefined {
+  const origin = (detail as { origin?: unknown } | null | undefined)?.origin;
+  return (SHARED_FILE_AUDIENCE_REASONS as readonly unknown[]).includes(origin) ? origin as SharedFileAudienceReason : undefined;
+}
+/** GST-7048: closed failure detail for trust_lowering_refused (tier enum values only; zero user content bytes). */
+export const TRUST_LOWERING_REFUSED_ORIGIN = 'trust_lowering_refused' as const;
+export interface TrustLoweringRefusalDetail {
+  origin: typeof TRUST_LOWERING_REFUSED_ORIGIN;
+  stored_tier: TrustTier;
+  writer_tier: TrustTier;
+  stage?: PublicationStage;
+  attempt?: { consumer_version: string; consumer_host_id: string | null };
+}
+const LEGACY_TRUST_DETAIL_RE = /^stored_tier=([a-z_]+),\s*writer_tier=([a-z_]+)$/;
+/** Extract bounded TrustLoweringRefusalDetail (closed TrustTier enums only) from a trust_lowering_refused OperationError. */
+export function trustLoweringFailureDetail(
+  error: Pick<OperationError, 'code' | 'detail'>,
+  tiers?: { stored_tier?: unknown; writer_tier?: unknown },
+): TrustLoweringRefusalDetail | undefined {
+  if (error.code !== 'trust_lowering_refused') return undefined;
+  let stored: unknown = tiers?.stored_tier;
+  let writer: unknown = tiers?.writer_tier;
+  if ((!isTrustTier(stored) || !isTrustTier(writer)) && typeof error.detail === 'string') {
+    const trimmed = error.detail.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as { stored_tier?: unknown; writer_tier?: unknown } | null;
+        if (parsed && typeof parsed === 'object') { stored = parsed.stored_tier; writer = parsed.writer_tier; }
+      } catch { /* ignore malformed detail */ }
+    } else {
+      const m = LEGACY_TRUST_DETAIL_RE.exec(trimmed);
+      if (m) { stored = m[1]; writer = m[2]; }
+    }
+  }
+  return isTrustTier(stored) && isTrustTier(writer)
+    ? { origin: TRUST_LOWERING_REFUSED_ORIGIN, stored_tier: stored, writer_tier: writer }
+    : undefined;
+}
+/** Validate a stored persistence_requests.error_detail as a TrustLoweringRefusalDetail. */
+export function readTrustLoweringDetail(detail: unknown): { stored_tier: TrustTier; writer_tier: TrustTier } | undefined {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
+  const d = detail as { origin?: unknown; stored_tier?: unknown; writer_tier?: unknown };
+  if (d.origin !== TRUST_LOWERING_REFUSED_ORIGIN || !isTrustTier(d.stored_tier) || !isTrustTier(d.writer_tier)) return undefined;
+  return { stored_tier: d.stored_tier, writer_tier: d.writer_tier };
+}
+/** #13006: bounded failure detail for timeline_rows_would_be_removed (dates, count, optional revision UUID; zero user content). */
+export const TIMELINE_OMISSION_REFUSAL_ORIGIN = 'timeline_rows_would_be_removed' as const;
+export interface TimelineOmissionRefusalDetail {
+  origin: typeof TIMELINE_OMISSION_REFUSAL_ORIGIN;
+  count: number;
+  earliest: string;
+  latest: string;
+  expected_revision?: string;
+  stage?: PublicationStage;
+  attempt?: { consumer_version: string; consumer_host_id: string | null };
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Validate a stored persistence_requests.error_detail as a TimelineOmissionRefusalDetail. */
+export function readTimelineOmissionDetail(detail: unknown): { count: number; earliest: string; latest: string; expected_revision?: string } | undefined {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
+  const d = detail as { origin?: unknown; count?: unknown; earliest?: unknown; latest?: unknown; expected_revision?: unknown };
+  if (d.origin !== TIMELINE_OMISSION_REFUSAL_ORIGIN) return undefined;
+  if (typeof d.count !== 'number' || !Number.isSafeInteger(d.count) || d.count < 1) return undefined;
+  if (typeof d.earliest !== 'string' || !ISO_DAY.test(d.earliest)) return undefined;
+  if (typeof d.latest !== 'string' || !ISO_DAY.test(d.latest)) return undefined;
+  const expectedRevision = typeof d.expected_revision === 'string' && UUID.test(d.expected_revision) ? d.expected_revision.toLowerCase() : undefined;
+  return { count: d.count, earliest: d.earliest, latest: d.latest, ...(expectedRevision ? { expected_revision: expectedRevision } : {}) };
+}
+/** Bounded failure detail for large-page shrink / force-without-revision refusals (numeric byte counts only; zero user content). */
+export const LARGE_PAGE_REFUSAL_ORIGIN = 'large_page_refusal' as const;
+export interface LargePageRefusalDetail {
+  origin: typeof LARGE_PAGE_REFUSAL_ORIGIN;
+  stored_bytes: number;
+  inline_body_bytes: number;
+  content_bytes?: number;
+  min_bytes?: number;
+  stage?: PublicationStage;
+  attempt?: { consumer_version: string; consumer_host_id: string | null };
+}
+const nonNegInt = (v: unknown): number | undefined => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+const posInt = (v: unknown): number | undefined => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 ? v : undefined;
+/** Extract bounded LargePageRefusalDetail from a page_shrink_refused or large-page revision_required OperationError. */
+export function largePageFailureDetail(error: Pick<OperationError, 'code' | 'detail'>): LargePageRefusalDetail | undefined {
+  if ((error.code !== 'page_shrink_refused' && error.code !== 'revision_required') || typeof error.detail !== 'string') return undefined;
+  let raw: Record<string, unknown> | null;
+  try { raw = JSON.parse(error.detail) as Record<string, unknown> | null; } catch { return undefined; }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const stored = nonNegInt(raw.stored_bytes);
+  const threshold = posInt(raw.inline_body_bytes);
+  if (stored === undefined || threshold === undefined) return undefined;
+  const contentBytes = nonNegInt(raw.content_bytes);
+  const minBytes = nonNegInt(raw.min_bytes);
+  return {
+    origin: LARGE_PAGE_REFUSAL_ORIGIN,
+    stored_bytes: stored,
+    inline_body_bytes: threshold,
+    ...(contentBytes !== undefined ? { content_bytes: contentBytes } : {}),
+    ...(minBytes !== undefined ? { min_bytes: minBytes } : {}),
+  };
+}
+/** Validate a stored persistence_requests.error_detail as a LargePageRefusalDetail. */
+export function readLargePageRefusalDetail(detail: unknown): { stored_bytes: number; inline_body_bytes: number; content_bytes?: number; min_bytes?: number } | undefined {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
+  const d = detail as Record<string, unknown>;
+  if (d.origin !== LARGE_PAGE_REFUSAL_ORIGIN) return undefined;
+  const stored = nonNegInt(d.stored_bytes);
+  const threshold = posInt(d.inline_body_bytes);
+  if (stored === undefined || threshold === undefined) return undefined;
+  const contentBytes = nonNegInt(d.content_bytes);
+  const minBytes = nonNegInt(d.min_bytes);
+  return {
+    stored_bytes: stored,
+    inline_body_bytes: threshold,
+    ...(contentBytes !== undefined ? { content_bytes: contentBytes } : {}),
+    ...(minBytes !== undefined ? { min_bytes: minBytes } : {}),
+  };
+}
+export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | SharedFileAudienceDetail | TrustLoweringRefusalDetail | TimelineOmissionRefusalDetail | LargePageRefusalDetail }
 const STAGING_STATES: readonly unknown[] = ['open', 'sealed', 'prepared', 'committed', 'aborted', 'expired'];
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
@@ -139,7 +265,7 @@ const RELATIONSHIP_TEXT: Record<string, string> = {
  * #7780: the tables an unreadable_state raise names in its DETAIL `state` (writer-guard-schema.ts, git-canonical-schema.ts),
  * and since #7632 the ledgers the purge and withdrawal guards read (derived-state-maintainers.ts requireLedgerPoliciesSql).
  */
-const UNREADABLE_STATES: ReadonlySet<unknown> = new Set(['persistence_brain', 'git_canonical_brain', 'sources', 'pages', 'guest_sources',
+const UNREADABLE_STATES: ReadonlySet<unknown> = new Set(['persistence_brain', 'git_canonical_brain', 'sources', 'pages', 'content_chunks', 'guest_sources', 'chunk_fts',
   'facts', 'fact_purges', 'fact_withdrawals', 'take_purges', 'page_purges', 'page_segment_derivation_purges', 'page_segment_derivation_purge_pages']);
 
 /**
@@ -462,7 +588,7 @@ export function withAttempt(failure: PublicationFailure, stage: PublicationStage
  * reason and problem classes; its row numbers stay owner-side (they can
  * number rows a remote caller never saw).
  */
-const PUBLIC_DETAIL_KEYS: ReadonlySet<string> = new Set(['origin', 'sqlstate', 'raiser', 'table', 'op', 'branch', 'relationship', 'reason', 'stage', 'fence', 'cause']);
+const PUBLIC_DETAIL_KEYS: ReadonlySet<string> = new Set(['origin', 'sqlstate', 'raiser', 'table', 'op', 'branch', 'relationship', 'reason', 'stage', 'fence', 'cause', 'stored_tier', 'writer_tier']);
 
 export function publicFailureDetail(detail: unknown): Record<string, unknown> | undefined {
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
@@ -471,7 +597,10 @@ export function publicFailureDetail(detail: unknown): Record<string, unknown> | 
   const rest = Object.fromEntries(Object.entries(detail).filter(([key, value]) => PUBLIC_DETAIL_KEYS.has(key)
     && (key !== 'reason' || (PUBLICATION_REASONS as readonly unknown[]).includes(value))
     // #6643: a cursor fence refusal's `cause` is public only as a member of its closed enum.
-    && (key !== 'cause' || cursorFenceCause({ cause: value }) !== null)));
+    && (key !== 'cause' || cursorFenceCause({ cause: value }) !== null)
+    // GST-7048: trust_lowering_refused tiers are public only as members of the closed TrustTier enum.
+    && (key !== 'stored_tier' || isTrustTier(value))
+    && (key !== 'writer_tier' || isTrustTier(value))));
   if ((rest as { origin?: unknown }).origin === 'fence') {
     const { rows: _rows, issues, ...fence } = ((rest as unknown as FenceFailureDetail).fence ?? {}) as FenceFailureDetail['fence'];
     const publicIssues = Array.isArray(issues) ? issues.map(({ row: _row, ...issue }) => issue) : undefined;

@@ -12,9 +12,9 @@ import { opAllowedForBoundClient } from '../core/ops/context.ts';
 import { isCallable, publishGatesFromDisabled } from '../core/ops/callable.ts';
 import { configReadiness, probedReadiness, readinessHttpView, readinessTail, type ReadinessCache, type ReadinessEntry } from '../core/readiness.ts';
 import { isEngineDegraded } from '../core/degraded-marker.ts';
-import { disabledOpsForPublishGates } from './publish-gates.ts';
+import { disabledOpsForPublishGates, EPISODE_QUERY_OP_NAME, episodesCallerEligible } from './publish-gates.ts';
 import type { InstructionTools } from './instructions.ts';
-import { advertisedOps, clientAdvertisedSurface } from './surface.ts';
+import { advertisedOps, clientAdvertisedSurface, grantedCompatOpsForAuth } from './surface.ts';
 
 /** Readiness entries the instructions tail may name, most limiting first. */
 const TAIL_PRIORITY = ['embeddings', 'chat_llm', 'migrations', 'worker', 'facts_drain', 'local_transcripts'] as const;
@@ -37,13 +37,15 @@ export async function instructionReadiness(
 /** HTTP (OAuth and legacy bearer): the same filters tools/list applies, publish gates read on initialize. */
 export async function httpInstructionTools(
   engine: BrainEngine, config: GBrainConfig | null | undefined,
-  opts: { ops: readonly OperationMeta[]; surface: 'verbs' | 'starter' | 'full'; auth: AuthInfo; allowedOps?: ReadonlySet<string>; cache?: ReadinessCache; advertise?: 'verbs' | 'starter' | 'full' | null },
+  opts: { ops: readonly OperationMeta[]; surface: 'verbs' | 'core' | 'starter' | 'full'; surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full'; auth: AuthInfo; allowedOps?: ReadonlySet<string>; cache?: ReadinessCache; advertise?: 'verbs' | 'core' | 'starter' | 'full' | null },
 ): Promise<InstructionTools> {
-  const gateDisabled = await disabledOpsForPublishGates(engine, config ?? undefined).catch(() => new Set(opts.ops.map(o => o.name)));
+  const gateDisabled = await disabledOpsForPublishGates(engine, config ?? undefined, { transport: 'http', auth: opts.auth }).catch(() => new Set(opts.ops.map(o => o.name)));
   const publishGates = publishGatesFromDisabled(opts.ops, gateDisabled);
+  const extraOps = grantedCompatOpsForAuth(opts.auth, opts.surface, opts.surfaceCeiling);
   const names = new Set(opts.ops.filter(op =>
-    isCallable(op, { transport: 'http', surface: opts.surface, scopes: opts.auth.scopes, publishGates, allowedOps: opts.allowedOps })
-    && opAllowedForBoundClient(opts.auth, op)).map(op => op.name));
+    isCallable(op, { transport: 'http', surface: opts.surface, scopes: opts.auth.scopes, publishGates, allowedOps: opts.allowedOps, extraOps })
+    && opAllowedForBoundClient(opts.auth, op)
+    && (op.name !== EPISODE_QUERY_OP_NAME || episodesCallerEligible(opts.auth, { transport: 'http' }))).map(op => op.name));
   const callable = opts.ops.filter(op => names.has(op.name));
   const listed = advertisedOps(callable, opts.surface, await clientAdvertisedSurface(opts.auth, engine, config, opts.advertise ?? null));
   const listedNames = new Set(listed.map(op => op.name));

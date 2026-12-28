@@ -45,6 +45,7 @@ export const NAME_TITLE_TOKENS: ReadonlySet<string> = new Set([
 ]);
 
 const NAME_SUFFIX_TOKENS: ReadonlySet<string> = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'phd', 'md', 'esq', 'mba', 'cpa']);
+const GENERATIONAL_SUFFIXES: ReadonlySet<string> = new Set(['jr', 'sr', 'ii', 'iii', 'iv']);
 
 /**
  * Common English given-name groups: names in one group are the same given
@@ -133,12 +134,95 @@ export function hasLeadingTitle(text: string): boolean {
   return parsePersonName(text).titles.length > 0;
 }
 
-function sameGivenName(a: string, b: string): boolean {
+export function sameGivenName(a: string, b: string): boolean {
   if (a === b) return true;
   const ga = NICKNAMES.get(a);
   const gb = NICKNAMES.get(b);
   if (ga && gb) for (const g of ga) if (gb.has(g)) return true;
   return false;
+}
+
+/** A word that is a given name the nickname table knows (`sarah`, `michael`, `mike`), lowercased. */
+export const isKnownGivenName = (word: string) => NICKNAMES.has(word.toLowerCase());
+
+/**
+ * Romanization and spelling equivalents of one given name across scripts and orthographies
+ * (e.g. Cyrillic/Arabic transliterations and common spelling pairs). Conservative: distinct gendered
+ * or lookalike pairs (`maria`/`mario`, `alex`/`alexa`, `jon`/`john`, `kate`/`katie`) stay apart.
+ */
+const TRANSLITERATION_GROUPS: readonly string[] = [
+  'aleksandr alexander alexandr', 'aleksandra alexandra', 'aleksei alexei alexey aleksey',
+  'dmitri dmitry dmitriy dimitri dimitry dmytro', 'sergei sergey sergii serhiy',
+  'andrei andrey andriy', 'yevgeny evgeny evgeni evgeniy yevgeniy',
+  'fyodor fedor fiodor', 'mikhail michail mikhayl mykhailo', 'ksenia xenia kseniya xeniya',
+  'yuliya yulia yuliia julia iulia', 'natalya natalia nataliya', 'tatyana tatiana',
+  'anastasiya anastasia', 'oksana oxana', 'ekaterina yekaterina katerina', 'elena yelena',
+  'mariya maria', 'viktoriya victoria', 'valeriya valeria', 'georgiy georgi',
+  'ilya ilia illya', 'yuri yury yuriy', 'nikolai nikolay mykola', 'oleg oleh',
+  'pavel pavlo pawel', 'viktor victor', 'maksim maxim', 'vladimir volodymyr',
+  'mohammed muhammad mohammad muhammed mohamad', 'yusuf youssef yousef yousuf yusef',
+  'ahmad ahmed', 'hussein hussain husein hossein', 'mustafa mostafa', 'aisha ayesha aishah',
+  'zainab zaynab', 'fatima fatimah', 'nadiya nadia', 'khalid khaled', 'ismail ismael',
+  'tariq tarik', 'karim kareem', 'salim saleem', 'rashid rasheed', 'hassan hasan',
+  'catherine katherine katharine kathryn', 'sofia sophia', 'sara sarah', 'stephen steven',
+  'philip phillip filip', 'geoffrey jeffrey', 'kristina christina', 'kristine christine',
+  'clara klara', 'lukas lucas', 'eric erik', 'carl karl', 'mark marc', 'brian bryan',
+  'sean shaun shawn', 'rebecca rebekah', 'rachel rachael', 'hannah hana',
+  'nicolas nicholas', 'jonathan johnathan',
+];
+
+const TRANSLITERATIONS: ReadonlyMap<string, ReadonlySet<number>> = (() => {
+  const map = new Map<string, Set<number>>();
+  TRANSLITERATION_GROUPS.forEach((group, id) => {
+    for (const name of group.split(' ')) {
+      if (!map.has(name)) map.set(name, new Set());
+      map.get(name)!.add(id);
+    }
+  });
+  return map;
+})();
+
+function latinWord(word: string): string | null {
+  const folded = foldNonDecomposingLatin(word).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/['’-]/g, '');
+  return /^[a-z]+$/.test(folded) ? folded : null;
+}
+
+/** True when two single given-name words belong to the same attested transliteration or spelling group. */
+export function sameTransliteration(a: string, b: string): boolean {
+  const x = latinWord(a);
+  const y = latinWord(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const gx = TRANSLITERATIONS.get(x);
+  const gy = TRANSLITERATIONS.get(y);
+  if (gx && gy) for (const g of gx) if (gy.has(g)) return true;
+  return false;
+}
+
+/**
+ * True when two multi-word person names have the exact same surname and differ only by attested
+ * transliteration or spelling variants of their given name(s). Surnames must match exactly so
+ * distinct surnames (such as `Pool` vs `Poll`) never match automatically.
+ */
+function generationalSuffix(text: string): string | null {
+  const words = personTokens(text);
+  let end = words.length;
+  while (end > 1 && NAME_SUFFIX_TOKENS.has(words[end - 1]!)) end--;
+  for (let i = end; i < words.length; i++) if (GENERATIONAL_SUFFIXES.has(words[i]!)) return words[i]!;
+  return null;
+}
+
+export function transliterationNamesMatch(a: string, b: string): boolean {
+  if (/[@\d]/.test(`${a}${b}`)) return false;
+  const genA = generationalSuffix(a);
+  const genB = generationalSuffix(b);
+  if (genA && genB && genA !== genB) return false;
+  const x = parsePersonName(a).core;
+  const y = parsePersonName(b).core;
+  if (x.length < 2 || x.length !== y.length) return false;
+  const last = x.length - 1;
+  if (x[last] !== y[last]) return false;
+  return x.slice(0, last).every((w, i) => w === y[i] || sameTransliteration(w, y[i]!));
 }
 
 /** Alternate forms that are English stopwords: full-text search drops them, so a variant would lose its given name. */
@@ -214,6 +298,23 @@ export function matchNameVariant(query: string, candidate: string): NameMatchKin
   const cLast = c.core[last]!;
   if (qLast.length >= 5 && q.core.slice(0, last).every((w, i) => w === c.core[i] || sameGivenName(w, c.core[i]!)) && editDistance(qLast, cLast) === 1) return 'typo';
   return null;
+}
+
+/**
+ * Can these two names belong to one person? null when either has no name words or reads as an address or a number
+ * (nothing to compare); true for any variant matchNameVariant knows, the same surname (or its initial) with the same
+ * given name, a nickname or an initial of it (a middle name may be missing on one side), or a one-word name equal to the
+ * other's given name, a nickname of it, or the surname; false otherwise.
+ */
+export function namesAgree(a: string, b: string): boolean | null {
+  const x = parsePersonName(a).core;
+  const y = parsePersonName(b).core;
+  if (!x.length || !y.length || /[@\d]/.test(`${a}${b}`)) return null;
+  if (matchNameVariant(a, b) || matchNameVariant(b, a)) return true;
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  if (short.length === 1) return sameGivenName(short[0]!, long[0]!) || short[0] === long.at(-1);
+  const same = (p: string, q: string) => p === q || (p.length === 1 && q.startsWith(p)) || (q.length === 1 && p.startsWith(q));
+  return same(short.at(-1)!, long.at(-1)!) && (sameGivenName(short[0]!, long[0]!) || same(short[0]!, long[0]!));
 }
 
 /**

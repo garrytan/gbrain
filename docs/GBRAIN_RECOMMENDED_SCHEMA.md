@@ -13,6 +13,8 @@ Drop this into your agent's workspace as a skill or system prompt. Your agent wi
 > `docs/schema-author-tutorial.md`. The prose schema here and the active
 > schema pack should describe the same brain; when you evolve one, evolve
 > the other.
+> For `ideas/` and `originals/` on the default `gbrain-base-v2` pack, use
+> [the idea capture frontmatter](guides/idea-capture.md#the-authorship-test).
 
 ---
 
@@ -787,7 +789,7 @@ Posts to the Emails notification channel:
 > From: David Park, GP at Ridgeline Ventures
 > He's reaching out about co-investing in NovaTech's Series A. Ridgeline focuses on enterprise SaaS.
 > NovaTech is already in the brain — you met their founder in February.
-> [Open in Gmail](link)
+> Open in Gmail (deep link)
 
 **The email monitor didn't just triage — it grew the brain by two pages** (one person, one company) and cross-linked them to an existing entity.
 

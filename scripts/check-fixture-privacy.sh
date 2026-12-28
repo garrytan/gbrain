@@ -49,7 +49,7 @@ for f in "${FIXTURE_FILES[@]}"; do
   [ -f "$f" ] && EXISTING_DIRS+=("$f")
 done
 # Eval corpora and audit evidence: real-entity tokens only (see header).
-SCOPED_DIRS=("evals" "docs/test-audit")
+SCOPED_DIRS=("evals" "docs/test-audit" "internal/docs/test-audit")
 EXISTING_SCOPED=()
 for d in "${SCOPED_DIRS[@]}"; do
   [ -d "$d" ] && EXISTING_SCOPED+=("$d")

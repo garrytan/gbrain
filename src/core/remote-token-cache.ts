@@ -28,26 +28,26 @@ export interface CachedToken {
   expires_at_ms: number;
 }
 
-const cacheDir = () => gbrainPath('remote-tokens');
-const entryPath = (key: string) => join(cacheDir(), `${key}.json`);
+const cacheDir = (dir?: string) => dir ?? gbrainPath('remote-tokens');
+const entryPath = (key: string, dir?: string) => join(cacheDir(dir), `${key}.json`);
 
 export function tokenCacheKey(remote: { issuer_url: string; mcp_url: string; oauth_client_id: string }, secret: string): string {
   return createHash('sha256').update(JSON.stringify([remote.issuer_url, remote.mcp_url, remote.oauth_client_id, secret])).digest('hex');
 }
 
-export function readCachedToken(key: string): CachedToken | undefined {
-  const path = entryPath(key);
+export function readCachedToken(key: string, dir?: string): CachedToken | undefined {
+  const path = entryPath(key, dir);
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ELOOP') dropCachedToken(key);
+    if ((e as NodeJS.ErrnoException).code === 'ELOOP') dropCachedToken(key, dir);
     return undefined;
   }
   try {
     const st = fstatSync(fd);
     if (!st.isFile() || (st.mode & 0o077) !== 0 || (typeof process.getuid === 'function' && st.uid !== process.getuid())) {
-      dropCachedToken(key);
+      dropCachedToken(key, dir);
       return undefined;
     }
     const entry = JSON.parse(readFileSync(fd, 'utf8')) as Partial<CachedToken>;
@@ -60,11 +60,12 @@ export function readCachedToken(key: string): CachedToken | undefined {
   }
 }
 
-export function writeCachedToken(key: string, token: CachedToken): void {
-  const path = entryPath(key);
+export function writeCachedToken(key: string, token: CachedToken, dir?: string): void {
+  const targetDir = cacheDir(dir);
+  const path = entryPath(key, targetDir);
   const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    mkdirSync(cacheDir(), { recursive: true, mode: 0o700 });
+    mkdirSync(targetDir, { recursive: true, mode: 0o700 });
     writeFileSync(tmp, JSON.stringify(token), { mode: 0o600, flag: 'wx' });
     renameSync(tmp, path);
   } catch {
@@ -72,10 +73,10 @@ export function writeCachedToken(key: string, token: CachedToken): void {
   }
 }
 
-export function dropCachedToken(key: string): void {
-  try { rmSync(entryPath(key), { force: true }); } catch { /* best-effort */ }
+export function dropCachedToken(key: string, dir?: string): void {
+  try { rmSync(entryPath(key, dir), { force: true }); } catch { /* best-effort */ }
 }
 
-export function clearTokenCacheFile(): void {
-  try { rmSync(cacheDir(), { recursive: true, force: true }); } catch { /* best-effort */ }
+export function clearTokenCacheFile(dir?: string): void {
+  try { rmSync(cacheDir(dir), { recursive: true, force: true }); } catch { /* best-effort */ }
 }

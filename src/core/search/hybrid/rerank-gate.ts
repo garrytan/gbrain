@@ -55,7 +55,10 @@ export interface IdentityLookups {
   exactHits: SearchResult[];
 }
 
-/** The identity tiers' reads; they depend on the query alone, so they run alongside the reranker. */
+/**
+ * The identity tiers' reads; they depend on the query alone, so they run alongside the reranker. `exactHits` still holds
+ * a page whose lead has an excluded word: the keyword-only paths promote that page's clean chunk before they filter.
+ */
 export async function readIdentityLookups(req: HybridRequest, exactLookupOpts: ExactLookupOpts): Promise<IdentityLookups> {
   const [alias, exactHits] = await Promise.all([
     lookupAliasHop(req.engine, req.query, req.aliasHopOpts),

@@ -23,7 +23,7 @@ import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { loadBoundedYaml } from '../core/data-frontmatter.ts';
-import { REGISTRATION_ADVERTISE, REGISTRATION_SURFACE, stdioServeArgv } from '../core/mcp-registration.ts';
+import { registeredAdvertise, registeredSurface, stdioServeArgv, type RegistrationProfile } from '../core/mcp-registration.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
 import { ensureHookLauncher, HOOK_LAUNCHER_NAME, hookLauncherPath } from '../core/setup/hook-launcher.ts';
@@ -32,7 +32,8 @@ import { STDIO_MEMBER_FLAG } from '../core/stdio-member-flag.ts';
 
 export type HermesRun = (argv: string[], input: string) => { ok: boolean; output: string };
 
-export interface HermesMcpOutcome { action: 'write' | 'keep' | 'print' | 'remove' | 'skip' | 'error'; path: string; detail: string; command?: string }
+/** `surface`: the surface the entry serves after a write or keep (the brain-first block and turn rule name its tools). */
+export interface HermesMcpOutcome { action: 'write' | 'keep' | 'print' | 'remove' | 'skip' | 'error'; path: string; detail: string; command?: string; surface?: McpSurface }
 
 export interface HermesMcpOptions {
   hermesHome: string;
@@ -95,6 +96,10 @@ function unmanaged(entry: Record<string, unknown>): string[] {
 }
 
 const tail = (s: string) => s.split('\n').filter(Boolean).slice(-3).join(' / ');
+const parseConnectTimeout = (v: unknown): number | null => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
 
 /** Register (or update) gbrain's entry with `hermes mcp add`. Never throws. */
 export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
@@ -109,12 +114,16 @@ export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
     const prior = entry?.env && typeof entry.env === 'object' ? entry.env as Record<string, unknown> : {};
     const gbrainHome = o.gbrainHome ?? (typeof prior.GBRAIN_HOME === 'string' ? prior.GBRAIN_HOME : process.env.HOME?.trim() || homedir());
     const env = { GBRAIN_HOME: gbrainHome };
-    const timeout = typeof entry?.connect_timeout === 'number' ? String(entry.connect_timeout) : '60';
+    const timeout = String(parseConnectTimeout(entry?.connect_timeout) ?? 60);
     const priorArgs = Array.isArray(entry?.args) ? (entry.args as unknown[]).map(String) : [];
     const member = priorArgs.includes(STDIO_MEMBER_FLAG) ? priorArgs[priorArgs.indexOf(STDIO_MEMBER_FLAG) + 1] : undefined;
     const wanted = { command: o.command, args: stdioServeArgv(o.gbrainBin, o.surface, o.advertise, member), env };
     const matches = (e: Record<string, unknown> | null) => !!e && e.enabled !== false && e.command === wanted.command && canon(e.args) === canon(wanted.args) && canon(e.env) === canon(env);
-    const argv = [bin ?? 'hermes', 'mcp', 'add', o.name, '--env', `GBRAIN_HOME=${gbrainHome}`, '--connect-timeout', timeout, '--command', o.command, '--args', ...wanted.args];
+    const addArgv = (withTimeout: boolean) => [
+      bin ?? 'hermes', 'mcp', 'add', o.name, '--env', `GBRAIN_HOME=${gbrainHome}`,
+      ...(withTimeout ? ['--connect-timeout', timeout] : []), '--command', o.command, '--args', ...wanted.args,
+    ];
+    const argv = addArgv(true);
     command = `printf 'y\\ny\\n' | ${argv.map(quote).join(' ')}`;
     if (matches(entry)) return { action: 'keep', path, detail: `MCP server ${o.name} in ${path}` };
     const extra = entry ? unmanaged(entry) : [];
@@ -128,24 +137,46 @@ export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
       const restored = back.ok && canon(readEntry(path, o.name)) === canon(entry);
       return { action: 'error', path, detail: `${detail}; ${restored ? 'the previous entry was put back' : `putting the previous entry back failed too (${tail(back.output) || 'no output'})`}`, command };
     };
-    const added = withHermesHookBlockSetAside(o.hermesHome, () => run(argv, 'y\ny\n'));
-    if (!matches(readEntry(path, o.name))) {
-      return fail(`hermes mcp add did not save the requested ${o.name} entry (${tail(added.output) || 'no output'}); run \`hermes mcp test ${o.name}\` to see why`);
+    const added = withHermesHookBlockSetAside(o.hermesHome, () => {
+      const first = run(argv, 'y\ny\n');
+      if (first.ok || !/(?:unrecognized arguments|no such option|unknown (?:option|argument)):[^\n]*--connect-timeout/i.test(first.output)) {
+        return { add: first, timeoutSet: null as { ok: boolean; output: string } | null, timeoutSkippedDot: false };
+      }
+      const bare = addArgv(false);
+      const timeoutArgv = [bin, 'config', 'set', `mcp_servers.${o.name}.connect_timeout`, timeout];
+      command = o.name.includes('.')
+        ? `printf 'y\\ny\\n' | ${bare.map(quote).join(' ')}`
+        : `printf 'y\\ny\\n' | ${bare.map(quote).join(' ')} && ${timeoutArgv.map(quote).join(' ')}`;
+      const retry = run(bare, 'y\ny\n');
+      if (!matches(readEntry(path, o.name))) return { add: retry, timeoutSet: null, timeoutSkippedDot: false };
+      if (o.name.includes('.')) return { add: retry, timeoutSet: null, timeoutSkippedDot: true };
+      return { add: retry, timeoutSet: run(timeoutArgv, ''), timeoutSkippedDot: false };
+    });
+    const saved = readEntry(path, o.name);
+    if (!matches(saved)) {
+      const out = added.timeoutSet ? (added.timeoutSet.output || added.add.output) : added.add.output;
+      return fail(`hermes mcp add did not save the requested ${o.name} entry (${tail(out) || 'no output'}); run \`hermes mcp test ${o.name}\` to see why`);
+    }
+    const timeoutApplied = parseConnectTimeout(saved?.connect_timeout) === Number(timeout);
+    if (added.timeoutSet && (!added.timeoutSet.ok || !timeoutApplied)) {
+      return fail(`registered ${o.name}, but hermes config set mcp_servers.${o.name}.connect_timeout ${timeout} failed (${tail(added.timeoutSet.output) || 'no output'})`);
     }
     const test = run([bin, 'mcp', 'test', o.name], '');
     if (!test.ok) return fail(`registered ${o.name}, but hermes mcp test ${o.name} failed (${tail(test.output) || 'no output'})`);
-    return { action: 'write', path, detail: `MCP server ${o.name} registered with hermes mcp add; hermes mcp test ${o.name} connected` };
+    const timeoutNote = added.timeoutSkippedDot ? ` (connect_timeout left at Hermes default because ${o.name} contains '.')` : '';
+    return { action: 'write', path, detail: `MCP server ${o.name} registered with hermes mcp add; hermes mcp test ${o.name} connected${timeoutNote}` };
   } catch (e) {
     return { action: 'error', path, detail: `the MCP server was not registered (${(e as Error).message})`, command };
   }
 }
 
 /**
- * The MCP step of `gbrain setup hermes`: a surface the user chose is listed in full, else Hermes lists the memory
- * verbs. Hermes starts the server through the hook launcher, as Codex does, so a script-mode gbrain never starts Bun
+ * The MCP step of `gbrain setup hermes`: a surface the user chose is listed in full, else gbrain's existing entry
+ * keeps its own surface and listing, else Hermes gets its default profile (registrationProfile('hermes'): starter
+ * listing the memory verbs). Hermes starts the server through the hook launcher, as Codex does, so a script-mode gbrain never starts Bun
  * next to a cloned repository's bunfig.toml.
  */
-export function hermesMcpStep(o: { hermesHome: string; name: string; surface?: McpSurface; gbrainBin: string | null; remove: boolean; dryRun: boolean }): HermesMcpOutcome {
+export function hermesMcpStep(o: { hermesHome: string; name: string; surface?: McpSurface; defaults: RegistrationProfile; gbrainBin: string | null; remove: boolean; dryRun: boolean }): HermesMcpOutcome {
   if (o.remove) return removeHermesMcp(o);
   const path = join(o.hermesHome, 'config.yaml');
   if (!o.gbrainBin?.startsWith('/')) return { action: 'print', path, detail: 'cannot resolve an absolute gbrain path for the MCP server, so it was not registered; run setup by its full path (~/.local/bin/gbrain setup hermes) or pass --gbrain-bin <absolute path>' };
@@ -153,8 +184,18 @@ export function hermesMcpStep(o: { hermesHome: string; name: string; surface?: M
   try { command = o.dryRun ? hookLauncherPath() : ensureHookLauncher(hookLauncherPath()); } catch (e) {
     return { action: 'error', path, detail: `the MCP server was not registered (${(e as Error).message})` };
   }
-  return syncHermesMcp({ hermesHome: o.hermesHome, name: o.name, command, gbrainBin: o.gbrainBin, surface: o.surface ?? REGISTRATION_SURFACE,
-    advertise: o.surface ? null : REGISTRATION_ADVERTISE, gbrainHome: process.env.GBRAIN_HOME?.trim() || null, dryRun: o.dryRun });
+  let profile: RegistrationProfile = o.surface ? { surface: o.surface, advertise: null } : o.defaults;
+  if (!o.surface) {
+    try {
+      const entry = readEntry(path, o.name);
+      const text = entry && ours(entry) && Array.isArray(entry.args) ? entry.args.map(String).join(' ') : '';
+      const surface = registeredSurface(text);
+      if (surface) profile = { surface, advertise: registeredAdvertise(text) };
+    } catch { /* silent-read-ok: syncHermesMcp reads the same file inside its own handler and reports the error */ }
+  }
+  const outcome = syncHermesMcp({ hermesHome: o.hermesHome, name: o.name, command, gbrainBin: o.gbrainBin, surface: profile.surface,
+    advertise: profile.advertise, gbrainHome: process.env.GBRAIN_HOME?.trim() || null, dryRun: o.dryRun });
+  return outcome.action === 'write' || outcome.action === 'keep' ? { ...outcome, surface: profile.surface } : outcome;
 }
 
 /** Remove gbrain's entry with `hermes mcp remove`. Never throws. */

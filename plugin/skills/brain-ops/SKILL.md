@@ -28,6 +28,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"any brain read/write/lookup/citation\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Brain Operations — The Ambient Context Layer
 
 Recall relevant context before responding. Save explicit requests with
@@ -89,9 +91,12 @@ ongoing capture.
 **Memory verbs (MEMORY_VERBS v1).** `remember(fact, provenance)` saves one formed
 fact (CLI: `gbrain remember "<fact>" --entity <slug> --provenance "<who, date>"`);
 `recall`, `entity`, `synthesize`, `context_pack` and `delta` read.
-`forget(id)` (`gbrain forget <fact-id>`) withdraws a fact from active memory;
+`forget(fact_id)` (alias `id`; `gbrain forget <fact-id>`) withdraws a fact from active memory;
 history, source material and backups may remain, so never promise erasure.
+After a local `forget` or `forget --purge`, check stderr (or `stale_compiled_views` in JSON) for saved `compile-context` files that may still hold the withdrawn claim, and re-run the printed refresh command (or inspect with `gbrain doctor`).
 `put_page` / `add_link` / `add_timeline_entry` stay the page and graph path.
+The user's own sizes, diet, allergies and constraints: `remember` with `facet` and no entity; read them with `context_pack {profile: true}` (`docs/guides/profile.md`).
+"What needs me this week" (bills, renewals, deadlines, invoices, at home and on the user's teams): `at_risk` (`request_tools {"pack":"household"}` on starter, or `gbrain at-risk`); every proposed action needs the user's yes (`docs/guides/household.md`).
 Contract: `docs/protocol/MEMORY_VERBS_v1.md`.
 
 **Keyless brains:** when `extract_facts` returns `skipped: extraction_unavailable`
@@ -110,7 +115,10 @@ fact, withdrawn afterward.
 
 **`<REDACTED:pattern>`** in a result means the brain withheld a credential-shaped
 value; the page is unchanged and `gbrain recall` on the brain host shows it.
-Say which kind was withheld; never retry to recover it or guess it.
+Say which kind was withheld; never retry to recover it or guess it. Saving text
+back with the placeholder where the read showed it keeps the stored value;
+leaving it out deletes the value. If GBrain refuses because it can't tell which
+one is meant, make a smaller edit that leaves the placeholder out.
 
 **Tight-budget page questions:**
 `gbrain recall --query '<q>' --budget-tokens 75 --budget-policy query_first --json`

@@ -1,19 +1,19 @@
 /**
  * The hosted-GBrain pointer (`hosted_option`, a coaching notice): one line
  * naming gbrain.io where running GBrain yourself costs the most. Shown when
- * `gbrain setup` or an in-agent install creates a brain, and when
- * `gbrain mcp expose` writes its first receipt or stops at a Tailscale or
- * service step. Never on bare `gbrain init`. No network call; attribution is
+ * `gbrain setup`, an in-agent install or a bare `gbrain init` (once, in its
+ * first-run readout) creates a brain, and when `gbrain mcp expose` writes its
+ * first receipt or stops at a Tailscale or service step. No network call; attribution is
  * the `?ref=` query only. Muted by the owner (`gbrain notices mute
  * hosted_option`) or through `mute_notice` on stdio.
  */
 import type { Notice } from '../agent-output.ts';
 import { writeCliNotices } from '../interop-notices.ts';
-import { isInteractive } from '../interaction.ts';
+import { isHumanStdout } from '../interaction.ts';
 import { mutedNoticeCodes } from '../notice-ledger.ts';
 
 export const HOSTED_URL = 'https://gbrain.io';
-const REF = { setup: 'cli-setup', in_agent: 'cli-in-agent', mcp_expose: 'cli-mcp-expose', mcp_expose_friction: 'cli-mcp-expose-friction' } as const;
+const REF = { init: 'cli-init', setup: 'cli-setup', in_agent: 'cli-in-agent', mcp_expose: 'cli-mcp-expose', mcp_expose_friction: 'cli-mcp-expose-friction' } as const;
 export type HostedOptionWhere = keyof typeof REF;
 const MUTE = 'gbrain notices mute hosted_option';
 
@@ -57,6 +57,6 @@ export function hostedOptionLine(where: HostedOptionWhere): string {
 export function writeHostedOption(where: HostedOptionWhere, muted: ReadonlySet<string>, opts: { tty?: boolean; mute?: string } = {}): void {
   const notice = hostedOptionNotice(where, muted, opts.mute);
   if (!notice) return;
-  if (!(opts.tty ?? isInteractive())) return writeCliNotices([notice]);
+  if (!(opts.tty ?? isHumanStdout())) return writeCliNotices([notice], { tty: false });
   process.stderr.write(`${hostedOptionLine(where)}\n`);
 }

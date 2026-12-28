@@ -32,10 +32,14 @@
 
 import { proactiveEligibility } from '../eligibility/registry.ts';
 import { renderTrustedInline } from '../eligibility/labels.ts';
+import { PROACTIVE_CANONICAL_COMPLETENESS_CUE } from './turn-context-envelope.ts';
 import { join } from 'node:path';
 import { mkdirSync, appendFileSync } from 'node:fs';
 import { gbrainPath, loadConfig, isEnvDisabled, type GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
+import { OWNER_ONLY_READ_MODE_SINCE } from '../access/owner-only.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { withReadDeadline } from '../read-deadline.ts';
 import {
   extractCandidates,
   extractCandidatesFromWindow,
@@ -44,15 +48,18 @@ import {
 } from './entity-salience.ts';
 import {
   resolveEntitiesToPointers,
+  resolveKnownPages,
   DEFAULT_MAX_POINTERS,
   type PointerBlock,
 } from './retrieval-reflex.ts';
 import {
   volunteerStage,
   VOLUNTEER_DEFAULT_MAX_PAGES,
+  VOLUNTEER_MAX_PAGES_CAP,
   type VolunteeredPage,
 } from './volunteer.ts';
-import { resolveViaIpc, resolveSocketPath, IPC_UNAVAILABLE } from './resolve-ipc.ts';
+import { resolveViaIpc, resolveSocketPathForConfig, IPC_UNAVAILABLE } from './resolve-ipc.ts';
+import type { ShownPage } from './kept-turns.ts';
 import { loadContextModule } from './load-warning.ts';
 
 /** Per-turn resolver options shared by every rung of the ladder. */
@@ -72,6 +79,10 @@ export interface ResolveEntitiesOpts {
    * an older serve ignores it too (accepted mixed-version stat noise, minor).
    */
   probe?: 'volunteer';
+  /** Pages to read by exact slug; the resolvers gbrain runs itself then ignore the candidates. */
+  slugs?: string[];
+  /** Hears about a read the resolver answered without; only the direct Postgres path calls it. */
+  onDegraded?: (stage: string, error: unknown) => void;
 }
 
 /**
@@ -187,25 +198,45 @@ function maxPointers(cfg: GBrainConfig | null): number {
   return typeof n === 'number' && n > 0 ? n : DEFAULT_MAX_POINTERS;
 }
 
+export interface ReflexBuildResult {
+  text: string | null;
+  /** True when a timeout, IPC/engine unavailability, or error prevented a complete build. */
+  degraded: boolean;
+  /** The pages the text names. */
+  pages?: ShownPage[];
+}
+
+const TIMEOUT_SENTINEL = Symbol('reflex_timeout');
+
+async function withTimeoutSentinel<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMEOUT_SENTINEL> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<typeof TIMEOUT_SENTINEL>((r) => {
+        timer = setTimeout(() => r(TIMEOUT_SENTINEL), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /**
- * Build the pointer-block markdown for this turn, or null to inject nothing.
- * Never throws.
+ * Build the pointer-block markdown with completeness metadata so same-turn
+ * memoizers never cache timed-out, partial, or failed builds. Never throws.
  */
-export async function buildReflexAddition(params: ReflexParams): Promise<string | null> {
+export async function buildReflexAdditionWithMeta(params: ReflexParams): Promise<ReflexBuildResult> {
   try {
     const cfg = loadConfig();
-    if (!reflexEnabled(cfg)) return null;
+    if (!reflexEnabled(cfg)) return { text: null, degraded: false };
 
-    // v0.43 (#2095): widen extraction across the last N turns when a window
-    // is supplied and configured > 1. Window=1 reproduces the legacy
-    // current-turn-only behavior exactly (including suppression mode).
     const windowN = windowTurnCount(cfg);
     const windowed = windowN > 1 && (params.windowTurns?.length ?? 0) > 0;
     const windowSlice = windowed ? params.windowTurns!.slice(-windowN) : null;
     const windowCandidates = windowSlice ? extractCandidatesFromWindow(windowSlice) : null;
     const candidates: EntityCandidate[] = windowCandidates ?? extractCandidates(params.currentUserText);
-    // Zero-candidate fast path: regex passes only, no brain touch.
-    if (!candidates.length) return null;
+    if (!candidates.length) return { text: null, degraded: false };
 
     const opts: ResolveEntitiesOpts = {
       priorContextText: params.priorContextText,
@@ -213,28 +244,28 @@ export async function buildReflexAddition(params: ReflexParams): Promise<string 
       suppression: windowed ? 'slug-only' : 'slug-and-title',
       lexicalArms: lexicalArmsEnabled(cfg),
     };
-    const startedAt = Date.now();
-    const block = await withTimeout(resolve(params, cfg, candidates, opts), TIMEOUT_MS);
+    // The deadline goes to the database too: a lookup this turn stops waiting for must not keep a connection.
+    const deadlineAt = Date.now() + TIMEOUT_MS;
+    let degraded = false;
+    const arm1 = await withTimeoutSentinel(
+      withReadDeadline(deadlineAt, () => resolveWithStatus(params, cfg, candidates, opts)),
+      TIMEOUT_MS,
+    );
+    // Past the deadline a read may have been ended or refused, and the resolver carries on without its rows.
+    if (arm1 === TIMEOUT_SENTINEL || Date.now() >= deadlineAt) {
+      return { text: null, degraded: true };
+    }
+    if (arm1.degraded) degraded = true;
+    const block = arm1.block;
     const pointers = block?.pointers ?? [];
 
-    // Arm 2 (2026-08 fix wave): volunteer stage — windowed lanes only (the
-    // gate needs window occurrence metadata). Same shared primitive the
-    // claude-code turn-context lane and the BrainBench openclaw adapter run.
-    // REMAINING-budget timeout, never a shared wrapper: expiry falls back to
-    // the pointer-only block instead of discarding resolved pointers.
     let volunteered: VolunteeredPage[] = [];
     if (windowCandidates && windowSlice && volunteerEnabled(cfg)) {
-      const remaining = TIMEOUT_MS - (Date.now() - startedAt);
+      const remaining = deadlineAt - Date.now();
       if (remaining > MIN_VOLUNTEER_BUDGET_MS) {
-        // Own try/catch, NOT just the timeout race (codex adversarial,
-        // 2026-09): a non-timeout REJECTION of the volunteer resolve would
-        // otherwise propagate through Promise.race to the outer catch and
-        // return null — destroying Arm 1's already-resolved pointer block, a
-        // floor regression vs the pointer-only lane. Arm 2 fails open to the
-        // pointer-only block on ANY failure mode, not just expiry.
         try {
-          const v = await withTimeout(
-            volunteerStage(
+          const v = await withTimeoutSentinel(
+            withReadDeadline(deadlineAt, () => volunteerStage(
               (cands, ropts) => resolve(params, cfg, cands, ropts),
               windowCandidates,
               windowSlice.length,
@@ -244,31 +275,27 @@ export async function buildReflexAddition(params: ReflexParams): Promise<string 
                 lexicalArms: opts.lexicalArms,
                 maxPages: VOLUNTEER_DEFAULT_MAX_PAGES,
               },
-            ),
+            )),
             remaining,
           );
-          volunteered = v ?? [];
+          if (v === TIMEOUT_SENTINEL || Date.now() >= deadlineAt) {
+            degraded = true;
+            volunteered = [];
+          } else {
+            volunteered = v ?? [];
+          }
         } catch {
+          // Arm 2 fails open to Arm 1 pointers while marking build degraded for caching.
+          degraded = true;
           volunteered = [];
         }
+      } else {
+        degraded = true;
       }
     }
 
-    if (!pointers.length && !volunteered.length) return null;
+    if (!pointers.length && !volunteered.length) return { text: null, degraded };
 
-    // Accept-side reflex-channel logging (red-team): the block survived the
-    // per-turn timeout, so these pointers ARE being injected. Only the
-    // direct-Postgres rung has an engine here; the IPC rung logs POINTER
-    // deliveries server-side (probe resolves excluded — see
-    // ResolveEntitiesOpts.probe); host-injected resolvers can't log
-    // (documented gap). Volunteered survivors log through the
-    // volunteer-events sink under the in-process 'openclaw' channel (NEVER
-    // wire-claimable — see HARNESS_CHANNELS) — on the DIRECT-POSTGRES RUNG
-    // ONLY: the PGLite/IPC rung has no engine handle client-side and the
-    // server only sees the ungated probe pool, so openclaw volunteer events
-    // are not logged there (documented gap, same class as the host-resolver
-    // one; a server-side volunteer-report IPC kind is the fix if stats ever
-    // need PGLite coverage).
     if (!params.resolveEntities && isPostgres(cfg)) {
       const engine = await getPostgresEngine(cfg);
       if (engine) {
@@ -287,10 +314,69 @@ export async function buildReflexAddition(params: ReflexParams): Promise<string 
     }
 
     writeHeartbeat(cfg, pointers.length + volunteered.length);
-    return renderReflexAddition(block?.text ?? null, volunteered);
+    return { text: renderReflexAddition(block?.text ?? null, volunteered), degraded, pages: [...pointers, ...volunteered].map(shownPage) };
   } catch {
-    return null; // fail-open: the live-context block still ships
+    return { text: null, degraded: true }; // fail-open: the live-context block still ships
   }
+}
+
+const PAGE_CHECK_TIMEOUT_MS = 2500;
+
+export const shownPageKey = (p: { source_id: string; slug: string }): string => `${p.source_id}\u0000${p.slug}`;
+
+function shownPage(p: { slug: string; source_id: string; display: string; synopsis: string; matchedNorm?: string; trust_tier?: string }): ShownPage {
+  return { slug: p.slug, source_id: p.source_id, display: p.display, synopsis: p.synopsis,
+    ...(p.matchedNorm ? { matchedNorm: p.matchedNorm } : {}), ...(p.trust_tier ? { trust_tier: p.trust_tier } : {}) };
+}
+
+/**
+ * Which of these pages gbrain would still show now, read through the same ladder and
+ * gates that showed them. A page missing from the map is deleted, private, withheld or
+ * no longer resolvable. Null when the brain could not be asked. Through a serve the
+ * requests keep the volunteer probe's shape, so it logs no delivery; a direct Postgres
+ * connection logs elsewhere and asks for every page at once to save round trips.
+ */
+export async function pagesStillShown(params: Pick<ReflexParams, 'workspaceDir' | 'resolveEntities'>, pages: readonly ShownPage[]): Promise<Map<string, ShownPage> | null> {
+  const wanted = [...new Map(pages.map((p) => [shownPageKey(p), p])).values()];
+  const found = new Map<string, ShownPage>();
+  if (!wanted.length) return found;
+  try {
+    const cfg = loadConfig();
+    const direct = !params.resolveEntities && isPostgres(cfg);
+    let failed = false;
+    const ask = async (group: readonly ShownPage[], queries: (p: ShownPage) => string[], slugs?: string[]): Promise<void> => {
+      const candidates = slugs ? [] : group.flatMap(queries).filter(Boolean).map((query) => ({ display: query, query }));
+      if (!candidates.length && !slugs) return;
+      const r = await resolveWithStatus({ ...params, currentUserText: '', priorContextText: '' }, cfg, candidates, {
+        maxPointers: direct ? candidates.length * 10 : VOLUNTEER_MAX_PAGES_CAP * 2,
+        suppression: 'slug-only', lexicalArms: false, probe: 'volunteer', ...(slugs ? { slugs } : {}), onDegraded: () => { failed = true; },
+      }, PAGE_CHECK_TIMEOUT_MS);
+      if (r.degraded || failed) throw new Error('page check unavailable');
+      for (const p of r.block?.pointers ?? []) found.set(shownPageKey(p), shownPage(p));
+    };
+    const askAll = async (list: readonly ShownPage[], size: number, queries: (p: ShownPage) => string[]) => {
+      for (let i = 0; i < list.length; i += size) await ask(list.slice(i, i + size), queries);
+    };
+    const done = await withTimeoutSentinel((async () => {
+      if (!params.resolveEntities) await ask(wanted, () => [], wanted.map((p) => p.slug));
+      // An older serve finds nothing by slug, and a host's own resolver only knows names, so what is missing is asked for by name.
+      await askAll(wanted.filter((p) => !found.has(shownPageKey(p))), direct ? wanted.length : VOLUNTEER_MAX_PAGES_CAP, (p) => [p.slug.slice(p.slug.lastIndexOf('/') + 1)]);
+      // A slug the resolver cannot match by its tail (accents, dots, another script) is asked for by the names that found it.
+      const missing = wanted.filter((p) => !found.has(shownPageKey(p)));
+      await askAll(missing, direct ? wanted.length : 1, (p) => [p.display, p.matchedNorm ?? '']);
+    })(), PAGE_CHECK_TIMEOUT_MS);
+    return done === TIMEOUT_SENTINEL ? null : found;
+  } catch { // silent-read-ok: null tells the caller the pages could not be confirmed, so their text is left out this turn
+    return null;
+  }
+}
+
+/**
+ * Build the pointer-block markdown for this turn, or null to inject nothing.
+ * Never throws.
+ */
+export async function buildReflexAddition(params: ReflexParams): Promise<string | null> {
+  return (await buildReflexAdditionWithMeta(params)).text;
 }
 
 /**
@@ -305,11 +391,44 @@ export function renderReflexAddition(
   if (!volunteered.length) return pointerText;
   const lines: string[] = pointerText ? [pointerText, ''] : [];
   lines.push('## Brain pages the brain volunteers');
+  if (!pointerText?.includes(PROACTIVE_CANONICAL_COMPLETENESS_CUE)) {
+    lines.push(PROACTIVE_CANONICAL_COMPLETENESS_CUE);
+  }
   for (const v of volunteered) {
     const syn = v.trust_tier ? ` — ${renderTrustedInline(v.synopsis, { trust_tier: v.trust_tier, origin: v.origin ?? 'legacy' })}` : v.synopsis ? ` — ${v.synopsis}` : '';
     lines.push(`- **${v.display}** → \`${v.slug}\` (${v.confidence.toFixed(2)}, ${v.rationale})${syn}`);
   }
   return lines.join('\n');
+}
+
+async function resolveWithStatus(
+  params: ReflexParams,
+  cfg: GBrainConfig | null,
+  candidates: EntityCandidate[],
+  opts: ResolveEntitiesOpts,
+  ipcTimeoutMs?: number,
+): Promise<{ block: PointerBlock | null; degraded: boolean }> {
+  if (params.resolveEntities) {
+    return { block: await params.resolveEntities(candidates, opts), degraded: false };
+  }
+  if (cfg?.engine === 'pglite' && cfg.database_path) {
+    const sock = resolveSocketPathForConfig(cfg);
+    if (!sock) return { block: null, degraded: true };
+    const r = await resolveViaIpc(sock, { candidates, ...opts }, ipcTimeoutMs ? { timeoutMs: ipcTimeoutMs } : {});
+    return r === IPC_UNAVAILABLE ? { block: null, degraded: true } : { block: r, degraded: false };
+  }
+  if (isPostgres(cfg)) {
+    const engine = await getPostgresEngine(cfg);
+    if (!engine) return { block: null, degraded: true };
+    const { resolveSourceId } = await loadContextModule('src/core/source-resolver.ts', () => import('../source-resolver.ts'));
+    const sourceId = await resolveSourceId(engine, null, params.workspaceDir);
+    const eligibility = await proactiveEligibility({ engine }, 'context_engine');
+    return {
+      block: opts.slugs ? await resolveKnownPages(engine, sourceId, opts.slugs, { eligibility }) : await resolveEntitiesToPointers(engine, sourceId, candidates, { ...opts, eligibility }),
+      degraded: false,
+    };
+  }
+  return { block: null, degraded: false };
 }
 
 async function resolve(
@@ -318,27 +437,7 @@ async function resolve(
   candidates: EntityCandidate[],
   opts: ResolveEntitiesOpts,
 ): Promise<PointerBlock | null> {
-  // 1. Host capability (any engine).
-  if (params.resolveEntities) {
-    return params.resolveEntities(candidates, opts);
-  }
-  // 2. PGLite → serve resolve IPC.
-  if (cfg?.engine === 'pglite' && cfg.database_path) {
-    const sock = resolveSocketPath(cfg.database_path);
-    const r = await resolveViaIpc(sock, { candidates, ...opts });
-    return r === IPC_UNAVAILABLE ? null : r;
-  }
-  // 3. Postgres → cached direct connection.
-  if (isPostgres(cfg)) {
-    const engine = await getPostgresEngine(cfg);
-    if (!engine) return null;
-    const { resolveSourceId } = await loadContextModule('src/core/source-resolver.ts', () => import('../source-resolver.ts'));
-    const sourceId = await resolveSourceId(engine, null, params.workspaceDir);
-    // #5575 (CEO-20): the OpenClaw context engine's direct rung is a proactive surface.
-    return resolveEntitiesToPointers(engine, sourceId, candidates, { ...opts, eligibility: await proactiveEligibility({ engine }, 'context_engine') });
-  }
-  // 4. Disabled (PGLite with no serve / unknown engine). Policy skill carries.
-  return null;
+  return (await resolveWithStatus(params, cfg, candidates, opts)).block;
 }
 
 export function isPostgres(cfg: GBrainConfig | null): boolean {
@@ -362,34 +461,56 @@ export async function getDirectPostgresEngine(cfg: GBrainConfig | null): Promise
 // ── Postgres process-singleton ──────────────────────────────────────────
 // One connection per process, reused across sessions/turns. Avoids the
 // connection-multiplication a per-session open would cause (Codex finding).
-let _pgEngine: BrainEngine | null = null;
-let _pgPending: Promise<BrainEngine | null> | null = null;
-let _pgFailedUntil = 0; // cooldown so a transient connect failure doesn't storm
+/** One database's connection: the engine, the one still connecting, and a cooldown so a transient connect failure doesn't storm. */
+interface PgConnection { url: string | undefined; engine: BrainEngine | null; pending: Promise<BrainEngine | null> | null; failedUntil: number }
+let _pg: PgConnection | null = null;
 
+/**
+ * The connection with its schema version recorded: connectEngine records it for every other command, and without it a
+ * brain that has held an owner-only source shows no page at all. This connection never migrates the brain, and before
+ * OWNER_ONLY_READ_MODE_SINCE the brain's own functions miss some pages made from owner-only ones, so an older version
+ * counts as unknown. An unknown version is read again on the next turn.
+ */
 async function getPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEngine | null> {
-  if (_pgEngine) return _pgEngine;
-  if (Date.now() < _pgFailedUntil) return null;
-  if (_pgPending) return _pgPending;
-  _pgPending = (async () => {
+  const engine = await connectPostgresEngine(cfg);
+  if (engine && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine, OWNER_ONLY_READ_MODE_SINCE);
+  return engine;
+}
+
+/** The connection to the database the settings name. One for another database is closed, and a caller still waiting for it gets null. */
+async function connectPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEngine | null> {
+  const url = cfg?.database_url;
+  if (_pg?.url !== url) void disposeReflex();
+  const conn = _pg ??= { url, engine: null, pending: null, failedUntil: 0 };
+  if (conn.engine) return conn.engine;
+  if (Date.now() < conn.failedUntil) return null;
+  return conn.pending ??= (async () => {
     try {
       const { createEngine } = await loadContextModule('src/core/engine-factory.ts', () => import('../engine-factory.ts'));
       const engineConfig = {
         engine: 'postgres' as const,
-        database_url: cfg?.database_url,
+        database_url: url,
         database_path: cfg?.database_path,
+        // A pool of its own: db.ts's shared one would move a turn still reading this brain to the next brain. The plugin's
+        // adapter sizes its own (GBRAIN_POOL_SIZE, else 4).
+        poolSize: 4,
       };
+      const { readFtsLanguageStamp } = await loadContextModule('src/core/fts-language-stamp.ts', () => import('../fts-language-stamp.ts'));
+      const { setBrainFtsLanguage } = await loadContextModule('src/core/fts-language.ts', () => import('../fts-language.ts'));
       const engine = await createEngine(engineConfig);
       await engine.connect(engineConfig);
-      _pgEngine = engine;
+      const lang = await readFtsLanguageStamp(engine).catch(async e => { await engine.disconnect().catch(() => {}); throw e; });
+      if (_pg !== conn) { await engine.disconnect(); return null; }
+      if (lang) setBrainFtsLanguage(lang);
+      conn.engine = engine;
       return engine;
     } catch {
-      _pgFailedUntil = Date.now() + 60_000; // 60s cooldown
+      conn.failedUntil = Date.now() + 60_000; // 60s cooldown
       return null;
     } finally {
-      _pgPending = null;
+      conn.pending = null;
     }
   })();
-  return _pgPending;
 }
 
 /**
@@ -407,13 +528,9 @@ export function warmReflex(): void {
 
 /** Dispose the cached Postgres connection (tests + clean shutdown). */
 export async function disposeReflex(): Promise<void> {
-  const e = _pgEngine;
-  _pgEngine = null;
-  _pgPending = null;
-  _pgFailedUntil = 0;
-  if (e) {
-    try { await e.disconnect(); } catch { /* noop */ }
-  }
+  const old = _pg;
+  _pg = null;
+  try { await old?.engine?.disconnect(); } catch { /* noop */ } // one still connecting closes itself
 }
 
 function writeHeartbeat(cfg: GBrainConfig | null, count: number): void {
@@ -430,21 +547,4 @@ function writeHeartbeat(cfg: GBrainConfig | null, count: number): void {
   }
 }
 
-async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
-  // Clear the race timer on settle (2026-08 wave, perf review): the volunteer
-  // arm added a second instance per windowed turn, and an uncleared timer
-  // parks the event loop for up to TIMEOUT_MS after the winner settled. The
-  // LOSING promise itself is not cancelled (no AbortSignal threading through
-  // the resolver rungs yet — noted on the single-pool micro-opt TODO).
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      p,
-      new Promise<null>((r) => {
-        timer = setTimeout(() => r(null), ms);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
+

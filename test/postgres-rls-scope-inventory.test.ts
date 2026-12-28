@@ -40,16 +40,16 @@ import { EXTRA_READ_CASES, SQL_CASES, runCase, withPinnedSqlEnvironment, type Sq
 import type { RecordedStatement } from './helpers/fake-postgres-sql.ts';
 
 const ENGINE_FILE = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine.ts');
+const FACADE_FILE = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine', 'facade-members.ts');
 const HELPER = 'withScopedReadTransaction';
 
 interface AstMember { directCallSites: number; calls: string[] }
 
 function scanEngineAst(): Record<string, AstMember> {
   // test-reads-source-ok[structural]: EO4 pins master's per-method RLS scoping by AST call-site scan of the engine class
-  const text = readFileSync(ENGINE_FILE, 'utf8');
-  const sf = ts.createSourceFile(ENGINE_FILE, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  // and of PostgresFacadeMembers, whose prototype methods the engine copies beside its own.
   const out: Record<string, AstMember> = {};
-  const visitClass = (cls: ts.ClassDeclaration) => {
+  const visitClass = (cls: ts.ClassDeclaration, sf: ts.SourceFile) => {
     for (const m of cls.members) {
       if (!(ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m)) || !m.name || !m.body) continue;
       const name = m.name.getText(sf);
@@ -67,7 +67,11 @@ function scanEngineAst(): Record<string, AstMember> {
       out[name] = entry;
     }
   };
-  ts.forEachChild(sf, (n) => { if (ts.isClassDeclaration(n) && n.name?.text === 'PostgresEngine') visitClass(n); });
+  for (const [file, clsName] of [[ENGINE_FILE, 'PostgresEngine'], [FACADE_FILE, 'PostgresFacadeMembers']] as const) {
+    const text = readFileSync(file, 'utf8');
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    ts.forEachChild(sf, (n) => { if (ts.isClassDeclaration(n) && n.name?.text === clsName) visitClass(n, sf); });
+  }
   return out;
 }
 
@@ -181,8 +185,8 @@ describe('EO4 RLS scope inventory (master)', () => {
     const scoping = astScoping(capture.ast);
 
     const callSites = Object.values(capture.ast).reduce((a, m) => a + m.directCallSites, 0);
-    expect(callSites).toBe(36);
-    expect(Object.values(capture.ast).filter((m) => m.directCallSites > 0).length).toBe(35);
+    expect(callSites).toBe(42);
+    expect(Object.values(capture.ast).filter((m) => m.directCallSites > 0).length).toBe(41);
 
     const byMethod = new Map<string, RuntimeObservation[]>();
     for (const [key, obs] of Object.entries(capture.runtime)) {
@@ -205,10 +209,11 @@ describe('EO4 RLS scope inventory (master)', () => {
     expect(stale).toEqual([]);
 
     // Flag off, a scoped read that did not already need a transaction on
-    // master stays on the pool: no new pool hold (#1794).
+    // master stays on the pool: no new pool hold (#1794). A timeline read with the privacy filter needs one, to run with JIT off (#6276).
     const newHolds = Object.entries(capture.runtime)
       .filter(([k, o]) => scoping[k.slice(0, k.indexOf('#'))] === 'direct' && o.flagOffOpensTransaction
-        && !/^(searchKeyword|searchKeywordChunks|searchTitles|searchVector|listCorpusSample)#/.test(k))
+        && !/^(searchKeyword|searchKeywordChunks|searchTitles|searchVector|listCorpusSample)#/.test(k)
+        && !/^(getTimeline|getTimelineForDate)#(sourceIds\+)?excludePrivate$/.test(k))
       .map(([k]) => k);
     expect(newHolds).toEqual([]);
 

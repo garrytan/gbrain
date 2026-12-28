@@ -145,6 +145,17 @@ describe('cross-modal-eval/aggregate', () => {
     expect(out.topImprovements[0]).toContain('Add concrete examples');
   });
 
+  test('two ok slots with zero scored dimensions FAIL instead of silently returning PASS', () => {
+    const out = aggregate({
+      slots: [
+        ok('openai:gpt-4o', {}),
+        ok('anthropic:claude-opus-4-7', {}),
+      ],
+    });
+    expect(out.verdict).toBe('fail');
+    expect(out.verdictMessage).toContain('zero dimensions');
+  });
+
   test('top improvements capped at 10', () => {
     const many = Array.from({ length: 30 }, (_, i) => `${i}. unique improvement number ${i}`);
     const out = aggregate({
@@ -154,5 +165,49 @@ describe('cross-modal-eval/aggregate', () => {
       ],
     });
     expect(out.topImprovements.length).toBeLessThanOrEqual(10);
+  });
+
+  test('imposes no minimum improvement count: 0, 1, and several findings aggregate cleanly with blocking verdicts intact', () => {
+    const zeroPass = aggregate({
+      slots: [
+        ok('a:m', { correctness: 10, sourcing: 9 }, []),
+        ok('b:m', { correctness: 9, sourcing: 9 }, []),
+        ok('c:m', { correctness: 10, sourcing: 10 }, []),
+      ],
+    });
+    expect(zeroPass.verdict).toBe('pass');
+    expect(zeroPass.topImprovements).toEqual([]);
+
+    const oneBlocker = aggregate({
+      slots: [
+        ok('a:m', { correctness: 3, sourcing: 8 }, ['Add --if-exists to pg_restore --clean on line 14.']),
+        ok('b:m', { correctness: 4, sourcing: 8 }, ['Add --if-exists to pg_restore --clean on line 14.']),
+        ok('c:m', { correctness: 8, sourcing: 9 }, []),
+      ],
+    });
+    expect(oneBlocker.verdict).toBe('fail');
+    expect(oneBlocker.dimensions.correctness!.failReason).toBe('mean_below_7');
+    expect(oneBlocker.topImprovements).toEqual(['Add --if-exists to pg_restore --clean on line 14.']);
+
+    const severalBlockers = aggregate({
+      slots: [
+        ok('a:m', { correctness: 2, sourcing: 6 }, [
+          'Use parameterized SQL in query builder.',
+          'Validate batch rows before DELETE.',
+        ]),
+        ok('b:m', { correctness: 4, sourcing: 7 }, [
+          'Validate batch rows before DELETE.',
+          'Add rollback verification step.',
+        ]),
+        ok('c:m', { correctness: 3, sourcing: 7 }, []),
+      ],
+    });
+    expect(severalBlockers.verdict).toBe('fail');
+    expect(severalBlockers.dimensions.correctness!.min).toBe(2);
+    expect(severalBlockers.topImprovements).toEqual([
+      'Use parameterized SQL in query builder.',
+      'Validate batch rows before DELETE.',
+      'Add rollback verification step.',
+    ]);
   });
 });

@@ -14,11 +14,17 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine, FactAttribution } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
-import { inferFactSubject, recordedPageSlug } from './subject-infer.ts';
+import { inferFactSubject, recordedPageSlug, resolveNonNameTokens } from './subject-infer.ts';
 import { entityLinkable } from './attribution.ts';
 import { RELINK_REASONS, type RelinkReason } from './relink-reasons.ts';
-import { estimateModelTokens, judgeBatch, MODEL_BATCH_SIZE, type ModelVerdict } from './relink-model.ts';
+import { estimateModelTokens, judgeBatch, MODEL_BATCH_SIZE, type ModelVerdict, type RelinkModelDiagnostic } from './relink-model.ts';
 import { relinkFactHash, submitRelinkGroup, type RelinkIntentFact } from './relink-publish.ts';
+import { segmentedOverCeiling } from '../persistence/segmented-apply.ts';
+import { factOriginAllowedInSourceSql, readersSourcedFactSql } from '../access/member-facts.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { withoutCallerAccess } from '../search/private-visibility.ts';
 
 export const RELINK_DEFAULT_LIMIT = 1000;
 export const RELINK_DEFAULT_MAX_USD = 1;
@@ -44,10 +50,12 @@ export interface RelinkOptions {
   /** Called before the first model call with the provider line. */
   onModelStart?: (line: string) => void;
   onProgress?: (done: number, total: number) => void;
+  /** Extra operator non-name tokens exempted from mention-tier vetoing (#10684). */
+  nonNameTokens?: readonly string[];
 }
 
 export type RelinkTier = 'page' | 'mention' | 'model';
-interface Example { id: number; fact: string; target?: string }
+interface Example { id: number; fact: string; target?: string; vetoed_by?: string[] }
 
 export interface RelinkReport {
   schema_version: number;
@@ -71,6 +79,8 @@ export interface RelinkReport {
   has_more: boolean;
   next_after_id: number | null;
   stopped?: string;
+  model_diagnostics?: RelinkModelDiagnostic[];
+  vetoed_tokens?: Array<{ token: string; count: number }>;
   examples: Record<string, Example[]>;
 }
 
@@ -90,15 +100,19 @@ function emptyReport(opts: RelinkOptions, runId: string): RelinkReport {
 
 export async function loadRelinkCandidates(engine: BrainEngine, opts: RelinkOptions): Promise<{ rows: Candidate[]; hasMore: boolean }> {
   const limit = opts.limit ?? RELINK_DEFAULT_LIMIT;
-  const rows = await engine.executeRaw<Candidate & { id: number | string }>(
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const rows = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<Candidate & { id: number | string }>(
     `SELECT id, fact, visibility, context, source, attributed_to FROM facts
       WHERE source_id = $1 AND entity_slug IS NULL AND expired_at IS NULL
         AND row_num IS NULL AND source_markdown_slug IS NULL
         AND (valid_until IS NULL OR valid_until > now())
+        AND ${projectionEligibleSql('facts', 'facts', undefined)}
+        AND NOT ${readersSourcedFactSql('facts')}
+        AND ${factOriginAllowedInSourceSql('facts')}
         AND id > $2 AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
       ORDER BY id LIMIT $4`,
     [opts.sourceId, opts.afterId ?? 0, opts.since ? opts.since.toISOString() : null, limit + 1],
-  );
+  )));
   return { rows: rows.slice(0, limit).map(r => ({ ...r, id: Number(r.id) })), hasMore: rows.length > limit };
 }
 
@@ -106,13 +120,29 @@ export async function runFactsRelink(engine: BrainEngine, opts: RelinkOptions): 
   const runId = randomUUID();
   const report = emptyReport(opts, runId);
   const keep = opts.examples ?? 3;
-  const note = (outcome: string, c: Candidate, target?: string) => {
+  const vetoCounts = new Map<string, { token: string; count: number }>();
+  const note = (outcome: string, c: Candidate, target?: string, vetoedBy?: string[]) => {
     const list = report.examples[outcome] ??= [];
-    if (list.length < keep) list.push({ id: c.id, fact: c.fact.length > 120 ? `${c.fact.slice(0, 117)}...` : c.fact, ...(target ? { target } : {}) });
+    if (list.length < keep) {
+      list.push({
+        id: c.id,
+        fact: c.fact.length > 120 ? `${c.fact.slice(0, 117)}...` : c.fact,
+        ...(target ? { target } : {}),
+        ...(vetoedBy?.length ? { vetoed_by: vetoedBy } : {}),
+      });
+    }
   };
-  const skip = (reason: RelinkReason, c: Candidate) => {
+  const skip = (reason: RelinkReason, c: Candidate, vetoedBy?: string[]) => {
     report.skipped[reason] = (report.skipped[reason] ?? 0) + 1;
-    note(reason, c);
+    if (vetoedBy?.length) {
+      for (const tok of vetoedBy) {
+        const key = tok.toLowerCase();
+        const entry = vetoCounts.get(key);
+        if (entry) entry.count += 1;
+        else vetoCounts.set(key, { token: tok, count: 1 });
+      }
+    }
+    note(reason, c, undefined, vetoedBy);
   };
 
   const [owned] = await engine.executeRaw<{ n: number | string }>(
@@ -127,8 +157,9 @@ export async function runFactsRelink(engine: BrainEngine, opts: RelinkOptions): 
   if (hasMore) report.status = 'partial';
 
   // Free tiers.
+  const extraNonNameTokens = resolveNonNameTokens(opts.nonNameTokens);
   const planned: Planned[] = [];
-  const leftovers: Array<Candidate & { freeReason: RelinkReason; resolved: string[] }> = [];
+  const leftovers: Array<Candidate & { freeReason: RelinkReason; resolved: string[]; vetoedBy?: string[] }> = [];
   for (const [i, c] of rows.entries()) {
     opts.signal?.throwIfAborted();
     if (!entityLinkable(c.attributed_to)) {
@@ -136,9 +167,9 @@ export async function runFactsRelink(engine: BrainEngine, opts: RelinkOptions): 
       opts.onProgress?.(i + 1, rows.length);
       continue;
     }
-    const r = await inferFactSubject(engine, opts.sourceId, { fact: c.fact, pageSlug: recordedPageSlug(c.context, c.source), mode: 'relink' });
+    const r = await inferFactSubject(engine, opts.sourceId, { fact: c.fact, pageSlug: recordedPageSlug(c.context, c.source), mode: 'relink', extraNonNameTokens });
     if (r.slug !== null) planned.push({ id: c.id, slug: r.slug, tier: r.via, model: null });
-    else leftovers.push({ ...c, freeReason: r.reason, resolved: r.resolved });
+    else leftovers.push({ ...c, freeReason: r.reason, resolved: r.resolved, ...(r.vetoed_by ? { vetoedBy: r.vetoed_by } : {}) });
     opts.onProgress?.(i + 1, rows.length);
   }
 
@@ -153,6 +184,11 @@ export async function runFactsRelink(engine: BrainEngine, opts: RelinkOptions): 
   const linkedIds: number[] = [];
   for (const [slug, group] of groups) {
     opts.signal?.throwIfAborted();
+    const target = await engine.readPageSnapshot(slug, { sourceId: opts.sourceId });
+    if (target && segmentedOverCeiling(target.page)) {
+      for (const p of group) skip('page_too_large', byId.get(p.id)!);
+      continue;
+    }
     if (opts.dryRun) {
       for (const p of group) {
         report.linked += 1;
@@ -193,26 +229,31 @@ export async function runFactsRelink(engine: BrainEngine, opts: RelinkOptions): 
       'SELECT COUNT(*) AS n FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[]) AND embedding IS NOT NULL', [opts.sourceId, linkedIds]);
     report.eligible_for_conflict = Number(eligible?.n ?? 0);
   }
+  if (vetoCounts.size) {
+    report.vetoed_tokens = [...vetoCounts.values()]
+      .sort((a, b) => b.count - a.count || a.token.localeCompare(b.token))
+      .slice(0, 50);
+  }
   if (report.stopped) report.status = 'partial';
   if (!opts.dryRun) await logRun(engine, report);
   return report;
 }
 
 async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: RelinkReport,
-  leftovers: Array<Candidate & { freeReason: RelinkReason; resolved: string[] }>, planned: Planned[],
-  skip: (reason: RelinkReason, c: Candidate) => void): Promise<void> {
+  leftovers: Array<Candidate & { freeReason: RelinkReason; resolved: string[]; vetoedBy?: string[] }>, planned: Planned[],
+  skip: (reason: RelinkReason, c: Candidate, vetoedBy?: string[]) => void): Promise<void> {
   if (opts.llm === false || leftovers.length === 0) {
-    for (const c of leftovers) skip(c.freeReason, c);
+    for (const c of leftovers) skip(c.freeReason, c, c.vetoedBy);
     return;
   }
   const memo = opts.retryModel ? new Map<number, string>() : await modelVerdicts(engine, opts.sourceId, leftovers.map(c => c.id));
   const eligible: typeof leftovers = [];
   for (const c of leftovers) {
     const prior = memo.get(c.id);
-    if (prior) skip(prior as RelinkReason, c);
+    if (prior) skip(prior as RelinkReason, c, c.vetoedBy);
     // Two entities resolved in the text is real ambiguity; the model would only be picking one.
-    else if (c.resolved.length > 1) skip(c.freeReason, c);
-    else if (c.visibility === 'private' && !opts.includePrivate) { report.private_excluded_from_model += 1; skip(c.freeReason, c); }
+    else if (c.resolved.length > 1) skip(c.freeReason, c, c.vetoedBy);
+    else if (c.visibility === 'private' && !opts.includePrivate) { report.private_excluded_from_model += 1; skip(c.freeReason, c, c.vetoedBy); }
     else eligible.push(c);
   }
   if (eligible.length === 0) return;
@@ -223,12 +264,12 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
   const est = estimateModelTokens(eligible);
   report.estimated_model_cost_usd = await estimateUsd(model, est);
   if (!available) {
-    for (const c of eligible) skip('model_unavailable', c);
+    for (const c of eligible) skip('model_unavailable', c, c.vetoedBy);
     return;
   }
   if (opts.dryRun) {
     report.facts_sent_to_model = eligible.length;
-    for (const c of eligible) skip(c.freeReason, c);
+    for (const c of eligible) skip(c.freeReason, c, c.vetoedBy);
     return;
   }
   opts.onModelStart?.(`model tier: ${eligible.length} fact(s) to ${model}, estimated $${(report.estimated_model_cost_usd ?? 0).toFixed(4)}` +
@@ -238,7 +279,14 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
   const { withBudgetTracker } = await import('../ai/gateway.ts');
   const tracker = new BudgetTracker({ label: 'facts:relink', pricingOverrides: await loadPricingOverrides(engine),
     ...(opts.maxUsd == null ? {} : { maxCostUsd: opts.maxUsd }) });
+  const MAX_MODEL_DIAGNOSTICS = 5;
+  const diagnostics: RelinkModelDiagnostic[] = [];
   const verdicts: ModelVerdict[] = [];
+  let earliestUnfinished: number | null = null;
+  const markUnfinished = (id: number) => {
+    if (earliestUnfinished === null || id < earliestUnfinished) earliestUnfinished = id;
+  };
+  let budgetStopped = false;
   let i = 0;
   try {
     await withBudgetTracker(tracker, async () => {
@@ -247,7 +295,18 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
         const batch = eligible.slice(i, i + MODEL_BATCH_SIZE);
         report.facts_sent_to_model += batch.length;
         try {
-          verdicts.push(...await judgeBatch(engine, opts.sourceId, model, batch, opts.signal));
+          verdicts.push(...await judgeBatch(engine, opts.sourceId, model, batch, opts.signal, {
+            onDiagnostic: d => { if (diagnostics.length < MAX_MODEL_DIAGNOSTICS) diagnostics.push(d); },
+            onBudgetExhausted: () => { budgetStopped = true; },
+          }));
+          if (budgetStopped) {
+            report.stopped = 'budget_exhausted';
+            for (const c of eligible.slice(i + batch.length)) {
+              markUnfinished(c.id);
+              skip('budget_exhausted', c);
+            }
+            break;
+          }
         } catch (err) {
           if (err instanceof BudgetExhausted) throw err;
           if ((err as Error)?.name === 'AbortError') throw err;
@@ -259,8 +318,14 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
     if (!(err instanceof BudgetExhausted)) throw err;
     report.stopped = 'budget_exhausted';
     const judged = new Set(verdicts.map(v => v.id));
-    for (const c of eligible.slice(i)) if (!judged.has(c.id)) skip('budget_exhausted', c);
+    for (const c of eligible.slice(i)) {
+      if (!judged.has(c.id)) {
+        markUnfinished(c.id);
+        skip('budget_exhausted', c);
+      }
+    }
   }
+  if (diagnostics.length > 0) report.model_diagnostics = diagnostics;
   report.spend_usd = Number(tracker.totalSpent.toFixed(6));
   // The gateway records a call's real cost after it returns; a last call that
   // went over the cap surfaces here rather than at a next reservation.
@@ -268,8 +333,16 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
   const byId = new Map(eligible.map(c => [c.id, c]));
   for (const v of verdicts) {
     if (v.slug !== null) { planned.push({ id: v.id, slug: v.slug, tier: 'model', model }); continue; }
-    skip(v.reason, byId.get(v.id)!);
+    if (v.reason === 'budget_exhausted') markUnfinished(v.id);
+    const left = byId.get(v.id)!;
+    skip(v.reason, left, left.vetoedBy);
     if (MODEL_VERDICT_SKIP.has(v.reason)) await recordModelVerdict(engine, opts.sourceId, v.id, v.reason, model, report.run_id);
+  }
+  // Rewind the continuation cursor before the earliest unfinished fact so resuming with --after-id
+  // visits every unjudged row in this scan page instead of jumping past it (#11241).
+  if (earliestUnfinished !== null) {
+    report.has_more = true;
+    report.next_after_id = Math.max(0, earliestUnfinished - 1);
   }
 }
 
@@ -306,10 +379,15 @@ async function estimateUsd(model: string, tokens: { input: number; output: numbe
 
 async function logRun(engine: BrainEngine, report: RelinkReport): Promise<void> {
   try {
+    const diagNote = report.model_diagnostics?.length
+      ? `; model_issues: ${report.model_diagnostics.map(d =>
+        `${d.kind} (stop_reason=${d.stop_reason}, output_tokens=${d.output_tokens}${d.reasoning_tokens !== undefined ? `, reasoning_tokens=${d.reasoning_tokens}` : ''}, chars=${d.response_chars})`,
+      ).join('; ')}`
+      : '';
     await engine.logIngest({
       source_id: report.source_id, source_type: 'facts:relink', source_ref: report.run_id, pages_updated: [],
       summary: `relink ${report.status}: scanned ${report.scanned}, linked ${report.linked} (page ${report.linked_by_tier.page}, mention ${report.linked_by_tier.mention}, model ${report.linked_by_tier.model}), ` +
-        `deduped ${report.deduped}, skipped ${Object.values(report.skipped).reduce((n, v) => n + (v ?? 0), 0)}, spend $${report.spend_usd.toFixed(4)}${report.provider ? ` (${report.provider})` : ''}`,
+        `deduped ${report.deduped}, skipped ${Object.values(report.skipped).reduce((n, v) => n + (v ?? 0), 0)}, spend $${report.spend_usd.toFixed(4)}${report.provider ? ` (${report.provider})` : ''}${diagNote}`,
     });
   } catch (err) {
     console.warn(`[facts:relink] run summary not logged: ${err instanceof Error ? err.message : String(err)}`);

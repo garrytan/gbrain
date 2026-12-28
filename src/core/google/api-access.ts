@@ -11,6 +11,7 @@
  * address it finds, while `gbrain google setup` and `gbrain google status`
  * probe every service and name each disabled API or missing scope at once.
  */
+import { calendarBaseUrl, peopleBaseUrl } from './base-url.ts';
 import { CredentialError } from '../creds/errors.ts';
 import { GOOGLE_SERVICE_SCOPES, fetchUserinfoEmail } from '../creds/providers/google.ts';
 import type { Action } from '../agent-output.ts';
@@ -54,9 +55,9 @@ export async function probeGoogleAccount(clients: GoogleIdentityClients, service
   const request = signal ? { signal } : {};
   const attempts: Array<[GoogleService | 'userinfo', () => Promise<string | undefined>]> = [
     ['gmail', async () => (await clients.gmail.getProfile(request)).emailAddress],
-    ['calendar', async () => (await clients.calendar.fetchJSON<{ id?: string }>('https://www.googleapis.com/calendar/v3/calendars/primary', 'calendar-json', request)).id],
+    ['calendar', async () => (await clients.calendar.fetchJSON<{ id?: string }>(`${calendarBaseUrl()}/calendars/primary`, 'calendar-json', request)).id],
     ['contacts', async () => {
-      await clients.people.fetchJSON('https://people.googleapis.com/v1/people/me/connections?pageSize=1&personFields=emailAddresses', 'people', request);
+      await clients.people.fetchJSON(`${peopleBaseUrl()}/people/me/connections?pageSize=1&personFields=emailAddresses`, 'people', request);
       return undefined;
     }],
     ['userinfo', clients.userinfo],

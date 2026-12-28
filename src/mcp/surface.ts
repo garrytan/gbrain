@@ -20,7 +20,7 @@
  * Resolution: stdio GBRAIN_SURFACE > --surface flag > config `mcp_surface` >
  * 'full' (resolveStdioSurface); `serve --http` ignores GBRAIN_SURFACE. Why
  * default full: a bare `serve` keeps existing advanced tooling, and the
- * registrations gbrain writes pin `REGISTRATION_SURFACE`
+ * registrations gbrain writes pin their harness's `registrationProfile`
  * (src/core/mcp-registration.ts) unless the user passes `--surface`.
  *
  * WP4 (D2 CEILING): on the OAuth HTTP transport the server-resolved surface is
@@ -37,21 +37,20 @@ import type { Notice } from '../core/agent-output.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { VERB_NAMES } from '../core/verbs.ts';
+import { isMcpSurface, type McpSurface } from '../core/mcp-surface-names.ts';
+export { isMcpSurface, type McpSurface };
+import { FORMER_STARTER_AGENT_PACK_OPS, isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS, type ToolPackName, type ToolPackSpec } from './packs.ts';
+export { FORMER_STARTER_AGENT_PACK_OPS, isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS, type ToolPackName, type ToolPackSpec };
 import { opError } from '../core/ops/contract.ts';
 import { BRAIN_TOOL_ALLOWLIST } from '../core/minions/tools/brain-tool-allowlist.ts';
 import { flagValues } from '../core/direct-pool-profile.ts';
 import { SUBMIT_AGENT_DEFAULT_MAX_TURNS } from '../core/ops/jobs.ts';
+import { sessionWidenOff } from '../core/mcp-registration.ts';
 
-export type McpSurface = 'verbs' | 'starter' | 'full';
+/** Widening order for the D2 ceiling math: verbs < core < starter < full. */
+const SURFACE_RANK: Record<McpSurface, number> = { verbs: 0, core: 1, starter: 2, full: 3 };
 
-/** Widening order for the D2 ceiling math: verbs < starter < full. */
-const SURFACE_RANK: Record<McpSurface, number> = { verbs: 0, starter: 1, full: 2 };
-
-export function isMcpSurface(v: unknown): v is McpSurface {
-  return v === 'verbs' || v === 'starter' || v === 'full';
-}
-
-/** The narrower of two surfaces (verbs < starter < full). */
+/** The narrower of two surfaces (verbs < core < starter < full). */
 export function minSurface(a: McpSurface, b: McpSurface): McpSurface {
   return SURFACE_RANK[a] <= SURFACE_RANK[b] ? a : b;
 }
@@ -73,6 +72,22 @@ export function surfaceWiderThan(a: McpSurface, b: McpSurface): boolean {
  * stranded). Corrected later by `scripts/derive-starter-ops.ts` + the E3
  * advisor drift check once the histogram pull lands.
  */
+/**
+ * The 'core' surface membership set: 25 pure memory tools for hosts that do
+ * not reload tool lists after `request_tools` (such as Codex), keeping the
+ * serialized tools/list schema well under 5K tokens while listing every
+ * everyday memory, search, page, graph, timeline, conflict and correction op
+ * directly. Strictly a subset of STARTER_OPS (`verbs ⊂ core ⊂ starter ⊂ full`)
+ * and contains no household, skill-management, action-policy or job ops.
+ */
+export const CORE_OPS: ReadonlySet<string> = new Set([
+  ...VERB_NAMES,
+  'search', 'query',
+  'get_page', 'put_page', 'edit_page', 'list_pages', 'capture', 'resolve_slugs',
+  'get_backlinks', 'traverse_graph', 'add_timeline_entry', 'entity_timeline', 'find_conflicts', 'correct',
+  'whoami', 'memory_conversation_mode', 'get_recent_salience', 'get_write_request',
+]);
+
 const FALLBACK_DAILY_OPS: readonly string[] = [
   ...BRAIN_TOOL_ALLOWLIST,
   'submit_agent',
@@ -106,12 +121,15 @@ export const STARTER_OPS: ReadonlySet<string> = new Set([
   // capture, so subagents do not gain a new write tool).
   'edit_page',
   'get_write_request', 'list_write_requests', 'cancel_write_request',
-  'list_skills', 'get_skill', 'list_brain_skillpack', 'get_skill_asset',
-  'join_brain', 'sync_brain_skills', 'leave_brain', 'put_skill', 'delete_skill',
   // The dismissal for the coaching notices starter sessions receive (onboarding, features).
   'mute_notice',
   // GBRA-219: the per-conversation memory switch rides next to remember.
   'memory_conversation_mode',
+  // Agent platform C2: the user's correction saves a standing rule and fixes the fact (a direct literal, so subagents gain nothing).
+  'correct',
+  // GST-4628: deterministic zero-LLM entity conflict and timeline views join starter (direct literals, so subagents gain nothing).
+  'find_conflicts', 'entity_timeline',
+  'library_list', 'library_cite',
 ]);
 
 /**
@@ -128,13 +146,12 @@ export const ALWAYS_INCLUDED_STARTER_OPS: ReadonlySet<string> = new Set([
   'request_tools',
   'submit_agent',
   'get_agent_job',
+  'library_list', 'library_cite',
   // [EV8] capture is contract-bearing on the starter lanes (the retired FAQ
   // points agents at it) — usage-driven re-derivation must never propose
   // evicting it as a zero-usage newcomer.
   'capture',
   'get_write_request', 'list_write_requests', 'cancel_write_request',
-  'list_skills', 'get_skill', 'list_brain_skillpack', 'get_skill_asset',
-  'join_brain', 'sync_brain_skills', 'leave_brain', 'put_skill', 'delete_skill',
 ]);
 
 /**
@@ -146,11 +163,11 @@ export function parseSurfaceFlag(args: string[]): McpSurface | null {
   if (!values.length) return null;
   for (const raw of values) {
     if (!raw || raw.startsWith('--')) {
-      throw opError('invalid_params', `--surface requires a value: verbs | starter | full`, 'Pass --surface verbs, --surface starter or --surface full (default full).');
+      throw opError('invalid_params', `--surface requires a value: verbs | core | starter | full`, 'Pass --surface verbs, --surface core, --surface starter or --surface full (default full).');
     }
     if (!isMcpSurface(raw)) {
-      throw opError('invalid_params', `Unknown --surface "${raw}". Use: verbs (the 7 memory verbs) | starter (the ~20 daily-driver ops) | full (all operations, default)`,
-        'Pass --surface verbs (the 7 memory verbs), --surface starter (the ~20 daily-driver ops) or --surface full (all operations, default).');
+      throw opError('invalid_params', `Unknown --surface "${raw}". Use: verbs (the 7 memory verbs) | core (the 25 core memory ops, <5K tokens) | starter (the daily-driver ops) | full (all operations, default)`,
+        'Pass --surface verbs (the 7 memory verbs), --surface core (the 25 core memory ops), --surface starter or --surface full (all operations, default).');
     }
   }
   return (values as McpSurface[]).reduce(minSurface);
@@ -158,7 +175,7 @@ export function parseSurfaceFlag(args: string[]): McpSurface | null {
 
 /**
  * `--advertise`: the surface tools/list shows, narrower than what is callable.
- * Registrations gbrain writes pass `--advertise verbs` (REGISTRATION_ADVERTISE);
+ * Registrations gbrain writes on the starter profile pass `--advertise verbs` (STARTER_PROFILE);
  * absent, `mcp.advertised_surface` decides.
  */
 export function parseAdvertiseFlag(args: string[]): McpSurface | null {
@@ -167,8 +184,8 @@ export function parseAdvertiseFlag(args: string[]): McpSurface | null {
   if (inline === undefined && idx < 0) return null;
   const raw = inline !== undefined ? inline.slice('--advertise='.length) : args[idx + 1];
   if (raw === undefined || raw.startsWith('--') || !isMcpSurface(raw)) {
-    throw opError('invalid_params', `gbrain serve --advertise takes verbs, starter or full${raw === undefined || raw.startsWith('--') ? '' : ` (got "${raw}")`}`,
-      'Run gbrain serve --advertise verbs (list the 7 memory verbs and request_tools), gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
+    throw opError('invalid_params', `gbrain serve --advertise takes verbs, core, starter or full${raw === undefined || raw.startsWith('--') ? '' : ` (got "${raw}")`}`,
+      'Run gbrain serve --advertise verbs (list the 7 memory verbs, get_page, correct and request_tools), gbrain serve --advertise core, gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
   }
   return raw;
 }
@@ -240,32 +257,131 @@ export function resolveStdioSurface(
   return { ...resolveSurfaceWithSource(flag, config), invalidEnv: env };
 }
 
-export function filterOpsForSurface<T extends OperationMeta>(ops: T[], surface: McpSurface): T[] {
+export interface GrantedCompatAuth {
+  scopes?: readonly string[];
+  allowedOperations?: readonly string[] | null;
+  surface?: string | null;
+  surfaceSetBy?: string | null;
+  grantProfile?: string | null;
+}
+
+const EMPTY_OP_SET: ReadonlySet<string> = new Set();
+
+/**
+ * Former-starter pack operations kept callable on `starter` for explicit HTTP
+ * grants behind a `full` server ceiling (never past a narrower ceiling or
+ * `GBRAIN_MCP_FORCE_SURFACE`, and never exposing previously `full`-only ops):
+ * - `skills_member_self` grants keep their explicitly permitted former-starter
+ *   `skills`-pack ops (9 ops; `get_skill_policy`/`set_skill_policy` stay full-only).
+ * - Operator-pinned `starter` delegating-agent grants keep their explicitly
+ *   permitted former-starter `household` (`household_due`, `at_risk`) and
+ *   `action-policy` (`policy_check`, `log_action`, `get_action`) ops.
+ */
+export function grantedCompatOpsForAuth(
+  auth: GrantedCompatAuth | undefined,
+  surface: McpSurface,
+  ceiling?: McpSurface,
+): ReadonlySet<string> {
+  if (surface !== 'starter' || ceiling !== 'full') return EMPTY_OP_SET;
+  const forced = readForceSurfaceEnv();
+  if (forced && forced !== 'full') return EMPTY_OP_SET;
+  if (!auth || !Array.isArray(auth.allowedOperations) || auth.allowedOperations.length === 0) return EMPTY_OP_SET;
+  const out = new Set<string>();
+  if (auth.scopes?.includes('skills_member_self')) {
+    const skillsOps = packOps('skills');
+    for (const name of auth.allowedOperations) {
+      if (skillsOps.has(name)) out.add(name);
+    }
+  }
+  const pinnedAgentStarter = auth.surface === 'starter' && auth.surfaceSetBy === 'operator'
+    && (auth.grantProfile === 'delegating-agent' || auth.scopes?.includes('agent') === true);
+  if (pinnedAgentStarter) {
+    for (const name of auth.allowedOperations) {
+      if (FORMER_STARTER_AGENT_PACK_OPS.has(name)) out.add(name);
+    }
+  }
+  return out.size > 0 ? out : EMPTY_OP_SET;
+}
+
+export function filterOpsForSurface<T extends OperationMeta>(
+  ops: T[],
+  surface: McpSurface,
+  enabledPacks?: Iterable<ToolPackName>,
+  extraOps?: Iterable<string>,
+): T[] {
   if (surface === 'full') return ops;
-  // FROZEN: 'verbs' is EXACTLY `op.verb === true` (MEMORY_VERBS v1) — starter
-  // extends the ladder above it and must never alter these semantics.
-  if (surface === 'verbs') return ops.filter(op => op.verb === true);
-  return ops.filter(op => STARTER_OPS.has(op.name)).map(starterParams);
+  // FROZEN: 'verbs' is EXACTLY `op.verb === true` (MEMORY_VERBS v1) — core and
+  // starter extend the ladder above it and must never alter these semantics.
+  const base = surface === 'verbs'
+    ? ops.filter(op => op.verb === true)
+    : surface === 'core'
+      ? ops.filter(op => CORE_OPS.has(op.name)).map(starterParams)
+      : ops.filter(op => STARTER_OPS.has(op.name)).map(starterParams);
+  if (!enabledPacks && !extraOps) return base;
+  const packNames = new Set<string>();
+  if (enabledPacks) {
+    for (const p of enabledPacks) for (const name of packOps(p)) packNames.add(name);
+  }
+  if (extraOps) {
+    for (const name of extraOps) packNames.add(name);
+  }
+  if (packNames.size === 0) return base;
+  const baseNames = new Set(base.map(op => op.name));
+  const extras = ops.filter(op => packNames.has(op.name) && !baseNames.has(op.name));
+  return extras.length ? [...base, ...extras] : base;
 }
 
 /** Shared params a starter op leaves off its schema; the op keeps the shared definition, so every surface validates the same object. */
 const STARTER_HIDDEN_PARAMS: Readonly<Record<string, ReadonlySet<string>>> = { remember: new Set(['expected_revision', 'force']) };
 
+/** Recursively strip fullSurfaceOnly fields inside nested object properties / array items / anyOf branches. */
+function stripNestedFullSurfaceOnly(p: ParamDef): ParamDef {
+  let next = p;
+  if (p.properties) {
+    const entries = Object.entries(p.properties);
+    const kept: Array<[string, ParamDef]> = [];
+    let changed = false;
+    for (const [k, child] of entries) {
+      if (child.fullSurfaceOnly) { changed = true; continue; }
+      const stripped = stripNestedFullSurfaceOnly(child);
+      if (stripped !== child) changed = true;
+      kept.push([k, stripped]);
+    }
+    if (changed) next = { ...next, properties: Object.fromEntries(kept) };
+  }
+  if (p.items) {
+    const items = stripNestedFullSurfaceOnly(p.items);
+    if (items !== p.items) next = { ...next, items };
+  }
+  if (p.anyOf) {
+    const anyOf = p.anyOf.map(stripNestedFullSurfaceOnly);
+    if (anyOf.some((b, i) => b !== p.anyOf![i])) next = { ...next, anyOf };
+  }
+  return next;
+}
+
 /** Starter ops advertise every param except the full-surface-only ones and their STARTER_HIDDEN_PARAMS. */
 function starterParams<T extends OperationMeta>(op: T): T {
   const hidden = STARTER_HIDDEN_PARAMS[op.name];
-  const keep = ([name, p]: [string, ParamDef]) => !p.fullSurfaceOnly && !hidden?.has(name);
-  const params = Object.entries(op.params);
-  if (params.every(keep)) return op;
-  return { ...op, params: Object.fromEntries(params.filter(keep)) };
+  const out: Record<string, ParamDef> = {};
+  let changed = false;
+  for (const [name, p] of Object.entries(op.params)) {
+    if (p.fullSurfaceOnly || hidden?.has(name)) { changed = true; continue; }
+    const stripped = stripNestedFullSurfaceOnly(p);
+    if (stripped !== p) changed = true;
+    out[name] = stripped;
+  }
+  return changed ? { ...op, params: out } : op;
 }
 
 const WINDOW = 'A window or part of the same page body that get_page already returns whole; gbrain\'s own large-page reads, next calls and refusals name it.';
-const SKILL = 'Sent by gbrain\'s shared-skill follower and named in its fixes; catalog reads stay confined to the grant.';
 const NARROW = 'Only narrows the read to sources the grant already reads, as search\'s listed source_ids does.';
 const LIST_FILTER = 'The starter list_pages description names it; it only filters pages the caller can already list.';
 const FULL_ROWS = 'The starter tool description and the lean-row contract name fields: "full" to restore every row field.';
+const NEXT_PART = 'The "Next part" line after a cut answer names it; it only reads on in the rows of the same call.';
 const THIN_SOURCE = 'gbrain\'s thin client maps GBRAIN_SOURCE, .gbrain-source or --source onto it; a source outside the grant is refused.';
+const REFUSE_LOWERING = 'Opt-in safety guard refusing writes that would lower a page\'s trust tier; narrows writes without widening access or starter schema bytes.';
+const WRITE_WAIT = 'Only sets how long the reply waits for the commit, as put_page\'s listed wait_ms does; it is not part of the write.';
 
 /**
  * #9669: parameters a starter caller may still pass although its tool schema leaves them out (to stay inside the starter
@@ -275,27 +391,57 @@ const THIN_SOURCE = 'gbrain\'s thin client maps GBRAIN_SOURCE, .gbrain-source or
 export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   get_page: {
     body: WINDOW, lines: WINDOW, bytes: WINDOW, around_chunk_id: WINDOW, context_lines: WINDOW, cursor: WINDOW, max_bytes: WINDOW,
-    view: WINDOW, outline_from: WINDOW, section: WINDOW, grep: WINDOW, context: WINDOW,
+    view: WINDOW, outline_from: WINDOW, grep: WINDOW, context: WINDOW,
     grammar_diagnostics: 'The line-grammar findings for the page being read; put_page and capture receipts on starter point at it.',
   },
-  edit_page: { within: 'Narrows an edit to the byte range a get_page window hands back as edit_target.' },
-  put_page: { drop_timeline: 'Confirms a timeline removal the starter schema already allows by omitting the section; put_page\'s own refusal names it.' },
+  edit_page: { within: 'Narrows an edit to the byte range a get_page window hands back as edit_target.', refuse_lowering: REFUSE_LOWERING, wait_ms: WRITE_WAIT },
+  capture: { wait_ms: WRITE_WAIT },
+  add_timeline_entry: { wait_ms: WRITE_WAIT },
+  correct: { resume: 'A stopped correction\'s receipt names correct {receipt_id, resume: true} as its next call; it finishes only the uncommitted steps of a receipt this caller made.' },
+  put_page: { drop_timeline: 'Confirms a timeline removal the starter schema already allows by omitting the section; put_page\'s own refusal names it.', refuse_lowering: REFUSE_LOWERING },
   remember: {
     visibility: 'Already accepted per item in items, which starter lists; the segmented-entity refusal and the connection check pass it.',
     infer_entity: 'false only turns entity inference off; the segmented-entity refusal\'s retry names it.',
     valid_from: 'Already accepted per item in items; it only dates the fact being written, to the same source under the same grant, and reads nothing.',
+    facet: 'The brain-ops skill and docs/guides/profile.md name it; it only labels a fact for the caller\'s own profile, and the profile checks refuse any other page.',
+    replaces: 'correct\'s refusal for a fact fix with no rule names remember {fact, replaces}; per call and per items[] entry, the target must be a world fact (or one on the caller\'s own member page) on the same entity and page, and a lower-tier write is held contested, so it changes only what forget plus remember could.',
+    promote_from_library: 'Explicit opt-in boolean confirming the user asked to save a reference-library excerpt into personal memory with provenance.',
+    wait_ms: WRITE_WAIT,
   },
+  forget: { wait_ms: WRITE_WAIT },
   recall: {
+    cursor: NEXT_PART,
     grep: 'A substring filter that only narrows the facts returned; gbrain\'s connection check passes it.',
     limit: 'Caps rows per arm at 100; gbrain\'s connection check passes it.',
     source_ids: NARROW,
+    max_chars: 'Only cuts the reply to whole facts and results within the cap, so a client with a response size limit can bound it; it reads nothing more.',
+    libraries: 'Narrows recall reference-library evidence to specific authorized attached library slugs.',
+    include_libraries: 'Opt out (false) or explicitly include attached reference libraries on recall without widening personal scope.',
+    library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',
   },
   list_pages: {
     source_ids: NARROW, slug_prefix: LIST_FILTER, where: LIST_FILTER,
     offset: 'The server\'s own default-sort continuation (pagination.next) and the listing_truncated fix name it; it only skips rows the caller can already list.',
+    updated_after_source_id: 'The updated_asc continuation (pagination.next) and the listing_truncated fix name it; it only positions the cursor among rows the caller can already list.',
   },
-  search: { fields: FULL_ROWS },
-  query: { fields: FULL_ROWS },
+  search: {
+    fields: FULL_ROWS,
+    since: 'Only narrows search results to pages dated on or after the bound, matching query\'s starter since filter.',
+    until: 'Only narrows search results and ranking metadata to pages dated on or before the cutoff, matching query\'s starter until filter.',
+    libraries: 'Narrows search reference-library evidence to specific authorized attached library slugs.',
+    include_libraries: 'Opt out (false) or explicitly include attached reference libraries on search without widening personal scope.',
+    library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',
+  },
+  query: {
+    fields: FULL_ROWS,
+    cursor: NEXT_PART,
+    libraries: 'Narrows query reference-library evidence to specific authorized attached library slugs.',
+    include_libraries: 'Opt out (false) or explicitly include attached reference libraries on query without widening personal scope.',
+    library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',
+  },
+  library_cite: {
+    session_id: 'Optional session identifier for reference-library taint tracking on stdio/local sessions.',
+  },
   submit_agent: {
     max_turns: 'May only lower the job\'s turns below the default a call without it gets (STARTER_PARAM_CEILINGS); gbrain\'s connection check passes max_turns: 1.',
     queue: 'Only routes the job to the worker that claims that queue (a delegating client runs its own); the grant\'s concurrency and budget still apply.',
@@ -303,10 +449,16 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     allowed_slug_prefixes: 'Only narrows the grant\'s delegated write fence: a prefix outside delegated_slug_prefixes, or any override of a job namespace, is refused.',
   },
   entity: { source_id: THIN_SOURCE, prefer_source_id: THIN_SOURCE },
-  context_pack: { source_id: THIN_SOURCE, prefer_source_id: THIN_SOURCE },
-  list_skills: { schema_version: SKILL, cursor: SKILL, source_id: SKILL },
-  get_skill: { schema_version: SKILL, qualified_id: SKILL, expected_brain_id: SKILL, source_incarnation: SKILL, pack_id: SKILL, revision: SKILL },
-  get_skill_asset: { source_incarnation: SKILL, pack_id: SKILL, qualified_id: SKILL, expected_brain_id: SKILL },
+  find_conflicts: { source_id: THIN_SOURCE, limit: 'Caps conflicts returned at 100; it only narrows the view the caller can already read.' },
+  entity_timeline: { source_id: THIN_SOURCE, limit: 'Caps events returned at 200; it only narrows the view the caller can already read.' },
+  context_pack: {
+    source_id: THIN_SOURCE, prefer_source_id: THIN_SOURCE,
+    profile: 'The brain-ops skill names it and gbrain profile on a thin client sends it; it adds only the caller\'s own profile, read at the caller\'s scope.',
+  },
+  request_tools: {
+    area: 'The request_tools {} catalog note names {area: "name"} to drill into one area; it only narrows the caller-visible catalog.',
+    detail: 'The request_tools {} catalog note names {detail: "full"} for per-tool summaries; it only expands summaries of the same caller-visible catalog.',
+  },
 };
 
 /**
@@ -317,6 +469,77 @@ export function paramCallable(op: OperationMeta, param: string, surface: McpSurf
   if (surface === 'full' || !(param in op.params)) return true;
   const listed = filterOpsForSurface([op], surface)[0];
   return !listed || param in listed.params || STARTER_CALLABLE_PARAMS[op.name]?.[param] !== undefined;
+}
+
+/**
+ * #9669: nested object/array-item parameters (`<param>[].<field>` or `<param>.<field>`) hidden via `fullSurfaceOnly`
+ * on narrower surfaces to keep the starter schema lean, yet still callable when passed directly or named in fixes.
+ */
+export const STARTER_CALLABLE_NESTED_PARAMS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  edit_page: {
+    'edits[].expect_matches': 'Optional exact-match count guard on an edit_page item; narrows an edit without widening access or starter schema bytes.',
+  },
+};
+
+/** #9669: nested paths present in `params` whose full-surface ParamDef is hidden on `surface`. */
+export function nestedHiddenParamKeys(op: OperationMeta, params: Record<string, unknown>, surface: McpSurface): string[] {
+  if (surface === 'full') return [];
+  const listed = filterOpsForSurface([op], surface)[0];
+  if (!listed) return [];
+  const out: string[] = [];
+  const walk = (fullDef: ParamDef, listedDef: ParamDef | undefined, val: unknown, path: string): void => {
+    if (val === null || val === undefined) return;
+    if (fullDef.properties && typeof val === 'object' && !Array.isArray(val)) {
+      const rec = val as Record<string, unknown>;
+      for (const [k, childFull] of Object.entries(fullDef.properties)) {
+        if (!Object.hasOwn(rec, k) || rec[k] === undefined) continue;
+        const childPath = `${path}.${k}`;
+        const childListed = listedDef?.properties?.[k];
+        if (childFull.fullSurfaceOnly && !childListed) out.push(childPath);
+        else walk(childFull, childListed, rec[k], childPath);
+      }
+    }
+    if (fullDef.items && Array.isArray(val)) {
+      for (const item of val) walk(fullDef.items, listedDef?.items, item, `${path}[]`);
+    }
+  };
+  for (const [k, fullDef] of Object.entries(op.params)) {
+    const listedDef = listed.params[k];
+    if (!listedDef || !Object.hasOwn(params, k)) continue;
+    walk(fullDef, listedDef, params[k], k);
+  }
+  return [...new Set(out)];
+}
+
+/** #9669: whether a nested `fullSurfaceOnly` field hidden on `surface` is allowed via STARTER_CALLABLE_NESTED_PARAMS. */
+export function nestedParamCallable(op: OperationMeta, nestedPath: string, surface: McpSurface): boolean {
+  if (surface === 'full') return true;
+  const listed = filterOpsForSurface([op], surface)[0];
+  if (!listed) return true;
+  return STARTER_CALLABLE_NESTED_PARAMS[op.name]?.[nestedPath] !== undefined;
+}
+
+/** Recursively filter nested fullSurfaceOnly fields in a ParamDef to those callable on `surface` (used by request_tools {tools}). */
+export function filterCallableNestedParamDef(op: OperationMeta, def: ParamDef, path: string, surface: McpSurface): ParamDef {
+  if (surface === 'full') return def;
+  let next = def;
+  if (def.properties) {
+    const kept: Array<[string, ParamDef]> = [];
+    let changed = false;
+    for (const [k, child] of Object.entries(def.properties)) {
+      const childPath = `${path}.${k}`;
+      if (child.fullSurfaceOnly && !nestedParamCallable(op, childPath, surface)) { changed = true; continue; }
+      const filtered = filterCallableNestedParamDef(op, child, childPath, surface);
+      if (filtered !== child) changed = true;
+      kept.push([k, filtered]);
+    }
+    if (changed) next = { ...next, properties: Object.fromEntries(kept) };
+  }
+  if (def.items) {
+    const items = filterCallableNestedParamDef(op, def.items, `${path}[]`, surface);
+    if (items !== def.items) next = { ...next, items };
+  }
+  return next;
 }
 
 /** GST-3170: ops whose array parameter's items take the op's own parameter names (remember's items[]). */
@@ -342,8 +565,13 @@ export function paramCeiling(op: OperationMeta, param: string, surface: McpSurfa
 }
 
 /** The fail-closed allow-set handed to dispatchToolCall. */
-export function allowedOpNames(ops: OperationMeta[], surface: McpSurface): ReadonlySet<string> {
-  return new Set(filterOpsForSurface(ops, surface).map(o => o.name));
+export function allowedOpNames(
+  ops: OperationMeta[],
+  surface: McpSurface,
+  enabledPacks?: Iterable<ToolPackName>,
+  extraOps?: Iterable<string>,
+): ReadonlySet<string> {
+  return new Set(filterOpsForSurface(ops, surface, enabledPacks, extraOps).map(o => o.name));
 }
 
 // ---------------------------------------------------------------------------
@@ -368,7 +596,7 @@ export function readForceSurfaceEnv(
   if (isMcpSurface(raw)) return raw;
   if (!warnedBadForceValue) {
     warnedBadForceValue = true;
-    warn(`[mcp] ignoring unknown GBRAIN_MCP_FORCE_SURFACE="${raw}" (use verbs | starter | full); surface stays as configured`);
+    warn(`[mcp] ignoring unknown GBRAIN_MCP_FORCE_SURFACE="${raw}" (use verbs | core | starter | full); surface stays as configured`);
   }
   return null;
 }
@@ -410,7 +638,7 @@ export function resolveClientRowSurface(
   if (!warnedUnknownRowSurface.has(clientId)) {
     if (warnedUnknownRowSurface.size >= WARNED_CLIENTS_CAP) warnedUnknownRowSurface.clear();
     warnedUnknownRowSurface.add(clientId);
-    warn(`[mcp] client ${clientId} carries unrecognized oauth_clients.surface value; ignoring it and falling back to the server/config surface (rescope with: gbrain auth rescope-client ${clientId} --surface verbs|starter|full|clear)`);
+    warn(`[mcp] client ${clientId} carries unrecognized oauth_clients.surface value; ignoring it and falling back to the server/config surface (rescope with: gbrain auth rescope-client ${clientId} --surface verbs|core|starter|full|clear)`);
   }
   return null;
 }
@@ -486,16 +714,27 @@ export async function clientAdvertisedSurface(
 }
 
 /**
- * The tools to list: the callable set narrowed to the advertised surface
- * (never wider). A narrowed list always keeps request_tools when it is
- * callable: it is how an agent reaches the unlisted tools (the verbs surface
- * itself has none).
+ * Tools a narrowed list always keeps when they are callable. request_tools is
+ * how an agent reaches the unlisted tools; get_page is the call a cut recall
+ * result names for the full text; correct (GST-4058) is the only tool
+ * for a user's standing rule, and agents that never saw it fell back to
+ * remember plus forget. The verbs surface itself lists none of them: it stays the
+ * seven frozen verbs.
  */
+const ALWAYS_LISTED: ReadonlySet<string> = new Set(['request_tools', 'correct', 'get_page']);
+
+/** Surfaces that include request_tools and can therefore narrow tools/list without stranding callable ops. */
+const SURFACE_HAS_DISCOVERY: Readonly<Record<McpSurface, boolean>> = { verbs: false, core: false, starter: true, full: true };
+
+/** The tools to list: the callable set narrowed to the advertised surface (never wider), plus ALWAYS_LISTED. */
 export function advertisedOps<T extends OperationMeta>(callable: T[], callableSurface: McpSurface, advertised: McpSurface | null): T[] {
-  if (!advertised || !surfaceWiderThan(callableSurface, advertised)) return callable;
+  if (!advertised || !SURFACE_HAS_DISCOVERY[callableSurface] || !surfaceWiderThan(callableSurface, advertised)) return callable;
   const listed = new Set(filterOpsForSurface(callable, advertised).map(op => op.name));
-  return callable.filter(op => listed.has(op.name) || op.name === 'request_tools');
+  return callable.filter(op => listed.has(op.name) || ALWAYS_LISTED.has(op.name));
 }
+
+/** For a session that already serves the surface it asked for but lists less of it: only {tools} adds to the list a client such as Claude Code calls from. */
+export const LOAD_BY_NAME_NOTE = 'This call added nothing to your tool list. To add the tools you need, name them: request_tools {"tools":["<name>"]}.';
 
 /**
  * A stdio session's tool listing: the advertised surface, plus every tool
@@ -506,20 +745,32 @@ export function advertisedOps<T extends OperationMeta>(callable: T[], callableSu
  */
 export function stdioToolListing(advertised: () => Promise<McpSurface | null>, session: { readonly surface: McpSurface },
   server: { sendToolListChanged(): Promise<void> }) {
-  const revealed = new Set<string>();
+  const revealed = new Set<string>(), served = new Set<string>();
   const startSurface = session.surface;
   const notify = () => { Promise.resolve(server.sendToolListChanged()).catch(() => { /* best-effort */ }); };
+  // `advertised` can read the database: concurrent questions about many tools share one read.
+  let reading: Promise<McpSurface | null> | null = null;
+  const advertisedNow = () => reading ??= advertised().finally(() => { reading = null; });
   return {
     async listed<T extends OperationMeta>(visible: T[]): Promise<T[]> {
       // A session the agent widened with request_tools {surface} lists everything it asked for.
       if (session.surface !== startSurface) return visible;
-      const listed = advertisedOps(visible, session.surface, await advertised());
+      const listed = advertisedOps(visible, session.surface, await advertisedNow());
       return listed.length === visible.length ? visible : visible.filter(op => revealed.has(op.name) || listed.includes(op));
     },
     /** D2: whether tools/list shows this (callable) tool now. */
     async isListed(op: OperationMeta): Promise<boolean> {
       if (session.surface !== startSurface || revealed.has(op.name)) return true;
-      return advertisedOps([op], session.surface, await advertised()).length > 0;
+      return advertisedOps([op], session.surface, await advertisedNow()).length > 0;
+    },
+    /** Records the names the latest tools/list answer served (the list the client last read). */
+    noteServed(names: string[]): void {
+      served.clear();
+      for (const name of names) served.add(name);
+    },
+    /** Whether the latest tools/list answer served this tool. */
+    servedToClient(name: string): boolean {
+      return served.has(name);
     },
     reveal(names: string[]): void {
       const before = revealed.size;
@@ -565,28 +816,47 @@ export function effectiveSurfaceForClient(opts: {
  */
 export interface StdioSurfaceState {
   surface: McpSurface;
+  /** The surface the session started at (its registration); `surface` moves on a widen, this never does. */
+  readonly registered: McpSurface;
   readonly source: SurfaceSource;
   readonly readOnly: boolean;
   /** `mcp.allow_session_widen` as last resolved (boot, then each request_tools call). */
   widenAllowed: boolean;
+  /** Opt-in tool packs loaded into this stdio session via `request_tools { pack }`. */
+  readonly enabledPacks: ReadonlySet<ToolPackName>;
+  /** Exact pack operations admitted into this stdio session (bounded by caller grants/host confirmation). */
+  readonly enabledPackOps: ReadonlySet<string>;
   surfacedOps: OperationMeta[];
   allowedOps: ReadonlySet<string> | undefined;
   widen(to: McpSurface): { from: McpSurface; to: McpSurface; added: string[] };
+  enablePack(pack: ToolPackName, allowedNames?: Iterable<string>): { pack: ToolPackName; alreadyEnabled: boolean; added: string[] };
 }
 
 export function createStdioSurfaceState(
   ops: OperationMeta[],
-  init: { surface: McpSurface; source: SurfaceSource; readOnly: boolean; onWiden?: (change: { from: McpSurface; to: McpSurface; added: string[] }) => void },
+  init: {
+    surface: McpSurface;
+    source: SurfaceSource;
+    readOnly: boolean;
+    onWiden?: (change: { from: McpSurface; to: McpSurface; added: string[] }) => void;
+    onEnablePack?: (change: { pack: ToolPackName; added: string[] }) => void;
+  },
 ): StdioSurfaceState {
+  const enabledPacks = new Set<ToolPackName>();
+  const enabledPackOps = new Set<string>();
   const compute = (surface: McpSurface) => {
-    const surfacedOps = filterOpsForSurface(ops, surface).filter(op => !init.readOnly || isReadOnlyOperation(op));
-    const allowedOps = init.readOnly ? new Set(surfacedOps.map(op => op.name)) : surface === 'full' ? undefined : allowedOpNames(ops, surface);
+    const merged = filterOpsForSurface(ops, surface, undefined, enabledPackOps);
+    const surfacedOps = merged.filter(op => !init.readOnly || isReadOnlyOperation(op));
+    const allowedOps = init.readOnly ? new Set(surfacedOps.map(op => op.name)) : surface === 'full' ? undefined : new Set(surfacedOps.map(op => op.name));
     return { surface, surfacedOps, allowedOps };
   };
   const state: StdioSurfaceState = {
     source: init.source,
+    registered: init.surface,
     readOnly: init.readOnly,
     widenAllowed: true,
+    enabledPacks,
+    enabledPackOps,
     ...compute(init.surface),
     widen(to) {
       const from = state.surface;
@@ -596,25 +866,52 @@ export function createStdioSurfaceState(
       init.onWiden?.(change);
       return change;
     },
+    enablePack(pack, allowedNames) {
+      const alreadyEnabled = enabledPacks.has(pack);
+      const before = new Set(state.surfacedOps.map(op => op.name));
+      const packSet = packOps(pack);
+      for (const name of allowedNames ? allowedNames : packSet) {
+        if (packSet.has(name)) enabledPackOps.add(name);
+      }
+      enabledPacks.add(pack);
+      Object.assign(state, compute(state.surface));
+      const added = state.surfacedOps.filter(op => !before.has(op.name)).map(op => op.name);
+      if (added.length > 0) init.onEnablePack?.({ pack, added });
+      return { pack, alreadyEnabled, added };
+    },
   };
   return state;
 }
 
 /** `mcp.allow_session_widen` (default true): DB plane, then the file plane (file only when `engine` is null). */
 export async function sessionWidenAllowed(engine: BrainEngine | null, config: GBrainConfig | null | undefined): Promise<boolean> {
-  const off = (v: unknown) => v === false || (typeof v === 'string' && /^(false|0|off|no)$/i.test(v.trim()));
   try {
     const dbVal = engine ? await engine.getConfig('mcp.allow_session_widen') : null;
-    if (dbVal != null) return !off(dbVal);
+    if (dbVal != null) return !sessionWidenOff(dbVal);
   } catch { /* the file plane decides */ }
-  return !off(config?.mcp?.allow_session_widen);
+  return !sessionWidenOff(config?.mcp?.allow_session_widen);
 }
 
 /** The once-per-process `surface_env_invalid` info notice for an ignored GBRAIN_SURFACE value. */
 export function surfaceEnvInvalidNotice(raw: string, served: McpSurface, source: SurfaceSource): Notice {
   return {
     code: 'surface_env_invalid', kind: 'info',
-    why: `GBRAIN_SURFACE="${raw}" is not a tool surface (use verbs, starter or full), so this server ignored it and serves '${served}' (source: ${SURFACE_SOURCE_LABEL[source]}).`,
-    user_message: `The gbrain MCP server's GBRAIN_SURFACE setting ("${raw}") is not valid; it takes verbs, starter or full. Can you fix it in the env of your agent app's MCP server entry for gbrain?`,
+    why: `GBRAIN_SURFACE="${raw}" is not a tool surface (use verbs, core, starter or full), so this server ignored it and serves '${served}' (source: ${SURFACE_SOURCE_LABEL[source]}).`,
+    user_message: `The gbrain MCP server's GBRAIN_SURFACE setting ("${raw}") is not valid; it takes verbs, core, starter or full. Can you fix it in the env of your agent app's MCP server entry for gbrain?`,
   };
+}
+
+/**
+ * Stderr warning printed when `gbrain serve` runs without `--surface`,
+ * `GBRAIN_SURFACE` (stdio), or `config mcp_surface` and therefore falls back
+ * to the ~200-tool `full` surface (~40K+ tokens per tools/list).
+ */
+export function defaultFullSurfaceWarning(opts: { isHttp?: boolean; advertise?: McpSurface | null } = {}): string {
+  if (opts.isHttp) {
+    return `[gbrain serve] WARNING: no --surface or config mcp_surface given; defaulting HTTP ceiling to full (all operations). Pass --surface core|starter|full (or set \`gbrain config set mcp_surface core\`) to silence this warning.`;
+  }
+  if (opts.advertise) {
+    return `[gbrain serve] WARNING: no --surface, GBRAIN_SURFACE, or config mcp_surface given; defaulting callable surface to full (all operations, advertising ${opts.advertise}). Pass --surface core|starter|full (or set \`gbrain config set mcp_surface core\`) to silence this warning.`;
+  }
+  return `[gbrain serve] WARNING: no --surface, GBRAIN_SURFACE, or config mcp_surface given; defaulting to full (~200 tools, ~40K+ tokens per tools/list). Pass --surface core (${CORE_OPS.size} memory tools, <5K tokens), --surface starter, or --surface full (or set \`gbrain config set mcp_surface core\`) to silence this warning.`;
 }

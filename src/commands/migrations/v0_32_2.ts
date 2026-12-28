@@ -11,13 +11,14 @@
  *   A. Schema       — assert migration v51 has run.
  *   B. Fence facts  — backfill DB facts → entity-page fences (dry-run
  *                     by default; explicit --write required).
- *   C. Verify       — re-parse each fence-owned page and compare its fence
- *                     row numbers with the DB rows for that page; a
+ *   C. Verify       — re-parse each fence-owned page (inline, file-backed, or
+ *                     segmented via bounded segment reads) and compare its
+ *                     fence row numbers with the DB rows for that page; a
  *                     duplicate active fence row may be absent from the
  *                     index (extract_facts indexes it once). Partial on
- *                     mismatch. Conversation-miner (`cli:`) facts are not
- *                     fence-owned (extract-conversation-facts writes the
- *                     chat log as source of truth) and are excluded.
+ *                     mismatch. Fence-less conversation-miner (`cli:`) rows
+ *                     stay excluded while `cli:`-origin rows present in a
+ *                     page's facts fence compare like-for-like.
  *   D. Record       — runner-owned ledger write (apply-migrations.ts).
  *
  * Idempotency: phase B only touches rows with row_num IS NULL. Re-runs
@@ -43,14 +44,18 @@ import type {
   Migration, OrchestratorOpts, OrchestratorResult, OrchestratorPhaseResult,
 } from './types.ts';
 import type { BrainEngine } from '../../core/engine.ts';
+import type { Page } from '../../core/types.ts';
 import { loadConfig, toEngineConfig } from '../../core/config.ts';
 import { createEngine } from '../../core/engine-factory.ts';
-import { parseFactsFence } from '../../core/facts-fence.ts';
+import { normalizeClaimWhitespace, parseFactsFenceFor, type FactsFenceParseResult } from '../../core/facts-fence.ts';
 import { duplicateActiveFenceRows } from '../../core/facts/extract-from-fence.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../../core/write-through.ts';
 import { serializePageToMarkdown } from '../../core/markdown.ts';
 import { managedPersistenceEnabled } from '../../core/persistence/ownership.ts';
 import { isSourceDbOnlySlug } from '../../core/persistence/source-storage.ts';
+import { confirmBodyPin, openSegmentedBody, type BodyPin } from '../../core/page-body/read-range.ts';
+import { segmentedFactsFence } from '../../core/page-body/segment-facts.ts';
+import { REVISION_BACKFILL_PENDING } from '../../core/page-state/types.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 import { fenceableRowCount, fenceUnfencedFacts, planUnfencedFacts, type UnfencedFactsOutcome } from '../../core/facts/unfenced-facts.ts';
 
@@ -223,6 +228,42 @@ function listDriftRows(rows: number[]): string {
   return rows.length > DRIFT_ROWS_SHOWN ? `${shown}, +${rows.length - DRIFT_ROWS_SHOWN} more` : shown;
 }
 
+async function readSegmentedFactsFence(
+  engine: BrainEngine,
+  page: Page,
+  sourceId: string,
+  slug: string,
+): Promise<FactsFenceParseResult> {
+  const pin: BodyPin = { revision: page.knowledge_revision ?? REVISION_BACKFILL_PENDING };
+  const body = await openSegmentedBody(engine, {
+    pageId: Number(page.id),
+    expect: { slug, sourceId },
+    pin,
+  });
+  const pinnedBody = { ...body, pin: { ...pin, generation: body.generation } };
+  const { view } = await segmentedFactsFence(engine, { id: Number(page.id), slug, source_id: sourceId });
+  await confirmBodyPin(engine, pinnedBody);
+  const sectionKeys = Object.keys(view.sections) as Array<keyof typeof view.sections>;
+  const warnings: string[] = [];
+  const facts: FactsFenceParseResult['facts'] = [];
+  const seenRowNums = new Set<number>();
+  for (const key of sectionKeys) {
+    if (view.repeated[key]) warnings.push('FACTS_FENCE_REPEATED: multiple facts fences in section');
+    const sec = view[key];
+    warnings.push(...sec.warnings);
+    if (!view.sections[key]) continue;
+    for (const fact of sec.facts) {
+      if (seenRowNums.has(fact.rowNum)) {
+        warnings.push(`FACTS_ROW_NUM_COLLISION: duplicate row_num ${fact.rowNum}`);
+      } else {
+        seenRowNums.add(fact.rowNum);
+      }
+      facts.push(fact);
+    }
+  }
+  return { facts, warnings };
+}
+
 async function phaseCVerify(
   engine: BrainEngine | null,
   opts: OrchestratorOpts,
@@ -240,17 +281,34 @@ async function phaseCVerify(
     const localPathById = new Map<string, string | null>();
     for (const s of sources) localPathById.set(s.id, s.local_path);
 
-    // Conversation-miner rows stamp row_num without a ## Facts fence
-    // (chat-log shape is the source of truth). Same cli: exclusion as
-    // extract_facts reconciliation. Counting them here fails every brain
-    // that ran extract-conversation-facts.
-    const groups = await engine.executeRaw<{ source_id: string; source_markdown_slug: string; row_nums: number[]; all_expired: boolean }>(
-      `SELECT source_id, source_markdown_slug, array_agg(row_num ORDER BY row_num) AS row_nums,
-              bool_and(expired_at IS NOT NULL) AS all_expired
+    // Split fence-owned rows (including cli:remember) from conversation-miner
+    // rows (cli:extract-conversation-facts%) so miner rows present in a page's
+    // ## Facts fence compare like-for-like by (row_num, claim, visibility,
+    // expiry) (#10995) while fence-less miner rows stay excluded and
+    // all_expired (#6685) keeps tracking only fence-owned rows.
+    type CliRow = { row_num: number; fact: string; visibility: string; expired: boolean };
+    const groups = await engine.executeRaw<{
+      source_id: string;
+      source_markdown_slug: string;
+      row_nums: number[];
+      cli_rows: CliRow[] | string;
+      all_expired: boolean;
+    }>(
+      `SELECT source_id,
+              source_markdown_slug,
+              COALESCE(array_agg(row_num ORDER BY row_num) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'), ARRAY[]::integer[]) AS row_nums,
+              COALESCE(
+                json_agg(
+                  json_build_object('row_num', row_num, 'fact', fact, 'visibility', visibility, 'expired', expired_at IS NOT NULL)
+                  ORDER BY row_num
+                ) FILTER (WHERE COALESCE(source, '') LIKE 'cli:extract-conversation-facts%'),
+                '[]'::json
+              ) AS cli_rows,
+              COALESCE(bool_and(expired_at IS NOT NULL) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'), true) AS all_expired
          FROM facts
         WHERE row_num IS NOT NULL
-          AND COALESCE(source, '') NOT LIKE 'cli:%'
-        GROUP BY source_id, source_markdown_slug`,
+        GROUP BY source_id, source_markdown_slug
+        ORDER BY source_id, source_markdown_slug`,
     );
 
     const mismatches: string[] = [];
@@ -266,7 +324,12 @@ async function phaseCVerify(
     const writeThroughOff = !managed && await isWriteThroughDisabled(engine);
 
     for (const g of groups) {
-      let body: string;
+      const ordinaryRows = (g.row_nums ?? []).map(Number);
+      const cliRows: CliRow[] = typeof g.cli_rows === 'string'
+        ? JSON.parse(g.cli_rows) as CliRow[]
+        : (g.cli_rows ?? []);
+      const hasOrdinary = ordinaryRows.length > 0;
+      let parsed: FactsFenceParseResult;
       const target = managed ? null : await resolvePageWriteTarget(engine, g.source_markdown_slug, g.source_id);
       const fileExists = target?.ok === true && existsSync(target.filePath);
       const root = localPathById.get(g.source_id) ?? (target?.ok ? target.writeRoot : null);
@@ -278,27 +341,45 @@ async function phaseCVerify(
       if (databaseOnly) {
         const snapshot = await engine.readPageSnapshot(g.source_markdown_slug, { sourceId: g.source_id });
         if (!snapshot) {
+          if (!hasOrdinary) continue;
           if (g.all_expired) skippedExpiredNoPage += 1;
           else mismatches.push(`${g.source_markdown_slug} (page missing)`);
           continue;
         }
         if (snapshot.page.body_storage === 'segmented') {
-          mismatches.push(`${g.source_markdown_slug} (page_body_segmented: verify cannot read its whole body; read it with gbrain get --source ${g.source_id} --body auto -- ${g.source_markdown_slug})`);
-          continue;
+          parsed = await readSegmentedFactsFence(engine, snapshot.page, g.source_id, g.source_markdown_slug);
+        } else {
+          const body = serializePageToMarkdown(snapshot.page, snapshot.tags);
+          parsed = parseFactsFenceFor(body, { slug: g.source_markdown_slug });
         }
-        body = serializePageToMarkdown(snapshot.page, snapshot.tags);
       } else {
         if (!target?.ok || !fileExists) {
+          if (!hasOrdinary) continue;
           // Skip only an absent file; an unresolvable target is still drift.
           if (target?.ok && g.all_expired) skippedExpiredNoPage += 1;
           else mismatches.push(`${g.source_markdown_slug} (file missing)`);
           continue;
         }
-        body = readFileSync(target.filePath, 'utf-8');
+        const body = readFileSync(target.filePath, 'utf-8');
+        parsed = parseFactsFenceFor(body, { slug: g.source_markdown_slug });
       }
-      const parsed = parseFactsFence(body);
-      const indexed = new Set(g.row_nums.map(Number));
+      if (parsed.warnings.length > 0) {
+        const code = parsed.warnings[0]!.match(/^[A-Z0-9_]+/)?.[0] ?? 'FACTS_FENCE_WARNING';
+        mismatches.push(`${g.source_markdown_slug} (fence warning: ${code})`);
+        pagesChecked += 1;
+        continue;
+      }
+      if (!hasOrdinary && parsed.facts.length === 0) continue;
       const fenced = new Set(parsed.facts.map(f => f.rowNum));
+      const fencedIdentities = new Set(
+        parsed.facts.map(f => `${f.rowNum}\0${normalizeClaimWhitespace(f.claim)}\0${f.visibility}\0${f.active ? 0 : 1}`),
+      );
+      const indexed = new Set([
+        ...ordinaryRows,
+        ...cliRows
+          .filter(r => fencedIdentities.has(`${Number(r.row_num)}\0${normalizeClaimWhitespace(r.fact)}\0${r.visibility}\0${r.expired ? 1 : 0}`))
+          .map(r => Number(r.row_num)),
+      ]);
       // #5814: a duplicate active row may be absent from the index.
       // extract_facts indexes it once (#1781) while the managed publication
       // projection indexes every fence row, so both states are in sync.

@@ -22,8 +22,9 @@ import { parseTakesFence } from '../src/core/takes-fence.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { runCase, EVAL_HOLDER } from '../evals/takes-bootstrap/run-case.ts';
 import { scoreCorpus, type CorpusCase } from '../evals/takes-bootstrap/scorer.ts';
+import { TIER_DEFAULTS } from '../src/core/model-config.ts';
 
-const MODEL = 'anthropic:claude-haiku-4-5';
+const MODEL = TIER_DEFAULTS.utility;
 const corpus: CorpusCase[] = readFileSync(join(import.meta.dir, '..', 'evals/takes-bootstrap/corpus.jsonl'), 'utf8')
   .trim().split('\n').map(l => JSON.parse(l));
 const takeCase = corpus.find(c => c.id === 'take-plain-v1')!;

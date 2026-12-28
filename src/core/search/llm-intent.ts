@@ -14,6 +14,7 @@
  */
 
 import type { ModalityMode } from './query-intent.ts';
+import { truncateUtf8 } from '../text-safe.ts';
 
 /** Default model tier for the tie-break call. Haiku 4.5 via utility tier. */
 const TIE_BREAK_TIMEOUT_MS = 1000;
@@ -54,7 +55,7 @@ export async function classifyModalityWithLLM(
   try {
     const result = await chat({
       system: SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: query.slice(0, 500) }],
+      messages: [{ role: 'user', content: truncateUtf8(query, 500) }],
       maxTokens: 16,
       thinking: 'off',
       abortSignal: controller.signal,

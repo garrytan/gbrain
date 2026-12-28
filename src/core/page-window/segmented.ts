@@ -33,10 +33,12 @@ import type { Page } from '../types.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { withoutBody } from '../page-body/page-shape.ts';
 import { ledgerApplies } from '../page-body/segment-ledger.ts';
-import { openSegmentedBody, projectedLayout, projectedOutline, projectedUnits, readBodyRange, type SegmentedBody } from '../page-body/read-range.ts';
+import { openSegmentedBody, projectedLayout, projectedOutline, projectedUnits, readBodyRange, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
 import { remoteReadStrips } from '../remote-body.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { TIMELINE_SEPARATOR, spanHoldsChunk } from './document.ts';
-import { DATE, sliceWindow, slabWindow, windowAround, windowForBytes, windowFrom, type DocumentSlab, type OutlineEntry, type PageOutline, type WindowSlice } from './window.ts';
+import { EMPTY_TIMELINE_SENTINEL, StreamedTruthSentinelTracker } from '../streamed-timeline-sentinel.ts';
+import { DateRange, sliceWindow, slabWindow, windowAround, windowForBytes, windowFrom, type DocumentSlab, type OutlineEntry, type PageOutline, type WindowSlice } from './window.ts';
 
 export type ViewAudience = 'trusted' | 'remote';
 
@@ -61,6 +63,8 @@ export interface DocumentUnit {
   newlines: number;
   /** Index into body.rows; -1 for literal `text`. */
   row: number;
+  /** The last row of a unit that covers a run of rows (a facts fence a forced cut splits, read joined); `row` when absent. */
+  last?: number;
   text?: string;
 }
 
@@ -244,7 +248,9 @@ export function markdownHead(page: Page, tags: string[]): string {
 /**
  * The markdown view: `head`, the body this audience may see, and serializeMarkdown's final newline. Remote: the read
  * projection. Trusted: the stored body after the withdrawal overlay (rows the overlay can rewrite, those with facts
- * regions, are measured when the page has a ledger), the timeline after TIMELINE_SEPARATOR when it has text.
+ * regions, are measured when the page has a ledger), the timeline after TIMELINE_SEPARATOR when it has text. #10589: a
+ * facts fence a forced cut splits is overlaid whole, so the rows `trustedSegments` joins are one unit, measured and
+ * read together.
  */
 export async function segmentedMarkdownDocument(engine: BrainEngine, body: SegmentedBody, head: string, audience: ViewAudience): Promise<SegmentedDocument> {
   const units: DocumentUnit[] = [textUnit(0, head)];
@@ -255,28 +261,50 @@ export async function segmentedMarkdownDocument(engine: BrainEngine, body: Segme
     const projected = await segmentedReadDocument(engine, body);
     const h = pos;
     for (const u of projected.units) push(u);
+    const needsSentinel = projected.timelineByte < 0 && projected.total > 0
+      && await needsSegmentedEmptySentinel(engine, body, 'remote', pos + 1, projected.total);
+    if (needsSentinel) push(textUnit(0, EMPTY_TIMELINE_SENTINEL));
+    const tailBuf = Buffer.from(needsSentinel ? EMPTY_TIMELINE_SENTINEL + '\n' : '\n', 'utf8');
     read = async (start, end) => {
       const parts: Buffer[] = [Buffer.from(head, 'utf8').subarray(Math.min(start, h), Math.min(end, h))];
       if (end > h && start < h + projected.total) parts.push(await projectedBytes(engine, body, Math.max(0, start - h), Math.min(projected.total, end - h)));
-      if (end > h + projected.total) parts.push(Buffer.from('\n'));
+      const tailStart = h + projected.total;
+      if (end > tailStart) parts.push(tailBuf.subarray(Math.max(0, start - tailStart), Math.min(tailBuf.length, end - tailStart)));
       return Buffer.concat(parts);
     };
   } else {
-    const measured = new Map<number, { bytes: number; newlines: number }>();
+    const measured = new Map<number, { bytes: number; newlines: number; last: number }>();
     segmentedReadWork.units += body.rows.length;
     if (ledgerApplies(body.ledger)) {
-      for (const [i, row] of body.rows.entries()) {
-        if (!row.hasFacts) continue;
-        const text = await trustedBytes(engine, body, row.byteStart, row.byteStart + row.byteLen);
-        measured.set(i, { bytes: text.length, newlines: newlinesIn(text) });
+      for (let i = 0, done = -1; i < body.rows.length; i++) {
+        if (!body.rows[i]!.hasFacts) continue;
+        let j = i;
+        while (j + 1 < body.rows.length && body.rows[j + 1]!.hasFacts && body.rows[j + 1]!.region === body.rows[i]!.region) j++;
+        // The row before a run records no facts slot when a forced cut fell inside the run's opener; it is read with the run.
+        let first = i - 1 > done && body.rows[i - 1]!.region === body.rows[i]!.region ? i - 1 : i;
+        for await (const seg of trustedSegments(engine, body, body.rows.slice(first, j + 1))) {
+          let last = first;
+          while (body.rows[last]!.byteStart + body.rows[last]!.byteLen < seg.row.byteStart + seg.row.byteLen) last++;
+          const text = Buffer.from(seg.pieces.map(piece => piece.text).join(''), 'utf8');
+          measured.set(first, { bytes: text.length, newlines: newlinesIn(text), last });
+          first = last + 1;
+        }
+        i = done = j;
       }
     }
-    const rowUnits = body.rows.map((row, i) => ({ bytes: row.byteLen, newlines: row.lineCount, ...measured.get(i), row: i }));
+    const rowUnits: Array<Omit<DocumentUnit, 'start'>> = [];
+    for (let i = 0; i < body.rows.length; i++) {
+      const joined = measured.get(i);
+      rowUnits.push({ bytes: body.rows[i]!.byteLen, newlines: body.rows[i]!.lineCount, ...joined, row: i });
+      if (joined) i = joined.last;
+    }
     rowUnits.filter(u => body.rows[u.row]!.region === 'truth').forEach(push);
     const timeline = rowUnits.filter(u => body.rows[u.row]!.region === 'timeline');
     if (timeline.some(u => u.bytes > 0)) {
       push(textUnit(0, TIMELINE_SEPARATOR));
       timeline.forEach(push);
+    } else if (body.truthBytes > 0 && await needsSegmentedEmptySentinel(engine, body, 'trusted', pos + 1)) {
+      push(textUnit(0, EMPTY_TIMELINE_SENTINEL));
     }
     read = async (start, end) => {
       let i = unitAt(units, start);
@@ -288,7 +316,7 @@ export async function segmentedMarkdownDocument(engine: BrainEngine, body: Segme
         if (u.row < 0) { parts.push(Buffer.from(u.text!, 'utf8')); i++; continue; }
         let j = i;
         while (j + 1 < units.length && units[j + 1]!.row >= 0 && units[j + 1]!.start < end) j++;
-        const last = body.rows[units[j]!.row]!;
+        const last = body.rows[units[j]!.last ?? units[j]!.row]!;
         parts.push(await trustedBytes(engine, body, body.rows[u.row]!.byteStart, last.byteStart + last.byteLen));
         i = j + 1;
       }
@@ -299,9 +327,80 @@ export async function segmentedMarkdownDocument(engine: BrainEngine, body: Segme
   return new SegmentedDocument(engine, body, pos, units, (start, end) => read(start, end));
 }
 
-interface Digest { total_bytes: number; total_lines: number; sha256: string | null }
+const SENTINEL_SCAN_COLLECT_BYTES = 4 * 1024 * 1024;
+const SENTINEL_CACHE_MAX_ENTRIES = 1024;
+const EMPTY_SENTINEL_CACHE_SYM = Symbol('gbrain.emptySentinelCache');
 
-async function readDigest(doc: SegmentedDocument, revision: string, view: 'read' | 'markdown', audience: ViewAudience): Promise<Digest | null> {
+function emptySentinelCacheKey(
+  body: SegmentedBody,
+  audience: ViewAudience,
+  baseTotalBytes: number,
+  projectedEnd?: number,
+): string {
+  const hash = createHash('sha256');
+  hash.update(`${body.pageId}\0${body.generation}\0${body.pin?.revision ?? ''}\0${audience}\0${body.hideHeld ? 1 : 0}\0${body.stale ? 1 : 0}\0${baseTotalBytes}\0${projectedEnd ?? -1}\0${audience === 'remote' ? (body.layout?.lowTier ?? '') : ''}\0`);
+  for (const row of body.rows) if (row.region === 'truth') hash.update(row.sha256);
+  if (ledgerApplies(body.ledger)) hash.update(JSON.stringify(body.ledger));
+  return hash.digest('hex');
+}
+
+/**
+ * Whether a timeline-less segmented markdown view needs #7738's trailing empty `<!-- timeline -->` sentinel.
+ * Streams truth bytes once in O(1) memory through `StreamedTruthSentinelTracker` and memoizes the boolean in a
+ * bounded per-engine LRU cache keyed on the page's immutable truth segments, audience, revision, and ledger so
+ * cursor pagination stays O(1) per window (even with facts fences or withdrawals) without trusting pre-upgrade
+ * `page_view_digests` totals or adding a DB read to `streamSegmentedGet`.
+ */
+async function needsSegmentedEmptySentinel(
+  engine: BrainEngine,
+  body: SegmentedBody,
+  audience: ViewAudience,
+  baseTotalBytes: number,
+  projectedEnd?: number,
+): Promise<boolean> {
+  const host = engine as unknown as Record<symbol, Map<string, boolean> | undefined>;
+  let cache = host[EMPTY_SENTINEL_CACHE_SYM];
+  const key = emptySentinelCacheKey(body, audience, baseTotalBytes, projectedEnd);
+  const cached = cache?.get(key);
+  if (cached !== undefined) {
+    cache!.delete(key);
+    cache!.set(key, cached);
+    return cached;
+  }
+  const tracker = new StreamedTruthSentinelTracker();
+  let uncollected = 0;
+  const range = audience === 'remote'
+    ? readBodyRange(engine, { pageId: body.pageId, space: 'projected', start: 0, end: projectedEnd ?? Infinity, audience: 'remote', body })
+    : readBodyRange(engine, { pageId: body.pageId, space: 'stored', start: 0, end: Infinity, audience: 'trusted', region: 'truth', body });
+  for await (const piece of range) {
+    if (!piece.bytes.length) continue;
+    segmentedReadWork.bytes += piece.bytes.length;
+    tracker.push(piece.bytes);
+    uncollected += piece.bytes.length;
+    if (uncollected >= SENTINEL_SCAN_COLLECT_BYTES) {
+      Bun.gc(true);
+      uncollected = 0;
+    }
+  }
+  const result = tracker.finish();
+  if (!cache && Object.isExtensible(engine)) {
+    cache = new Map();
+    Object.defineProperty(engine, EMPTY_SENTINEL_CACHE_SYM, { value: cache, configurable: true });
+  }
+  if (cache) {
+    if (cache.size >= SENTINEL_CACHE_MAX_ENTRIES) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(key, result);
+  }
+  return result;
+}
+
+export interface PageViewDigest { total_bytes: number; total_lines: number; sha256: string | null }
+
+export async function readPageViewDigest(doc: SegmentedDocument, revision: string, view: 'read' | 'markdown', audience: ViewAudience): Promise<PageViewDigest | null> {
+  requireLegacyPart5Sql(doc.engine, 'readPageViewDigest');
   const [row] = await doc.engine.executeRaw<{ total_bytes: unknown; total_lines: unknown; sha256: string | null }>(
     `SELECT total_bytes, total_lines, sha256 FROM page_view_digests WHERE page_id=$1 AND revision=$2 AND view=$3 AND audience=$4`,
     [doc.body.pageId, revision, view, audience]);
@@ -310,7 +409,8 @@ async function readDigest(doc: SegmentedDocument, revision: string, view: 'read'
 }
 
 /** Best effort: a reader that cannot write the cache recomputes next time. Rows of older revisions go. */
-async function writeDigest(doc: SegmentedDocument, revision: string, view: 'read' | 'markdown', audience: ViewAudience, d: Digest): Promise<void> {
+export async function writePageViewDigest(doc: SegmentedDocument, revision: string, view: 'read' | 'markdown', audience: ViewAudience, d: PageViewDigest): Promise<void> {
+  requireLegacyPart5Sql(doc.engine, 'writePageViewDigest');
   try {
     await doc.engine.executeRaw('DELETE FROM page_view_digests WHERE page_id=$1 AND revision<>$2', [doc.body.pageId, revision]);
     await doc.engine.executeRaw(`INSERT INTO page_view_digests (page_id, revision, view, audience, total_bytes, total_lines, sha256) VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -321,7 +421,7 @@ async function writeDigest(doc: SegmentedDocument, revision: string, view: 'read
 
 /** {total_bytes, total_lines, sha256} of a markdown view: one streamed pass per (page, revision, audience). */
 export async function markdownDigest(doc: SegmentedDocument, revision: string, audience: ViewAudience): Promise<{ total_bytes: number; total_lines: number; sha256: string }> {
-  const cached = await readDigest(doc, revision, 'markdown', audience);
+  const cached = await readPageViewDigest(doc, revision, 'markdown', audience);
   if (cached?.sha256) return { total_bytes: cached.total_bytes, total_lines: cached.total_lines, sha256: cached.sha256 };
   const hash = createHash('sha256');
   let bytes = 0, lines = 0, last = -1;
@@ -332,16 +432,16 @@ export async function markdownDigest(doc: SegmentedDocument, revision: string, a
     last = b[b.length - 1]!;
   }
   const digest = { total_bytes: bytes, total_lines: bytes === 0 ? 0 : lines + (last === NL ? 0 : 1), sha256: hash.digest('hex') };
-  await writeDigest(doc, revision, 'markdown', audience, digest);
+  await writePageViewDigest(doc, revision, 'markdown', audience, digest);
   return digest;
 }
 
 /** The read view's line count, cached so a window does not read the last segment each call. */
 export async function readViewLines(doc: SegmentedDocument, revision: string): Promise<number> {
-  const cached = await readDigest(doc, revision, 'read', 'remote');
+  const cached = await readPageViewDigest(doc, revision, 'read', 'remote');
   if (cached) return cached.total_lines;
   const total_lines = await doc.totalLines();
-  await writeDigest(doc, revision, 'read', 'remote', { total_bytes: doc.total, total_lines, sha256: null });
+  await writePageViewDigest(doc, revision, 'read', 'remote', { total_bytes: doc.total, total_lines, sha256: null });
   return total_lines;
 }
 
@@ -379,17 +479,6 @@ async function storedDates(doc: SegmentedDocument, rowIndexes: number[]): Promis
       AND staging_id IS NULL AND gen_from<=$3 AND (gen_to IS NULL OR gen_to>$3)`, [doc.body.pageId, [...byOccurrence.keys()], doc.body.generation]);
   for (const r of rows) if (r.date_min && r.date_max) out.set(byOccurrence.get(Number(r.occurrence_id))!, { min: r.date_min, max: r.date_max });
   return out;
-}
-
-class DateRange {
-  min?: string;
-  max?: string;
-  add(min: string, max = min): void {
-    if (!this.min || min < this.min) this.min = min;
-    if (!this.max || max > this.max) this.max = max;
-  }
-  scan(text: string): void { for (const m of text.matchAll(DATE)) this.add(m[0]); }
-  fields(): { date_min?: string; date_max?: string } { return this.min ? { date_min: this.min, date_max: this.max } : {}; }
 }
 
 /**
@@ -494,7 +583,11 @@ async function blocksOutline(doc: SegmentedDocument, from: number, limit: number
   const rows = new Set<number>();
   const end = (k: number) => starts[from + k + 1] ?? doc.total;
   page.forEach((start, k) => {
-    for (let i = doc.unitAt(start); i <= doc.unitAt(end(k) - 1); i++) { segmentedReadWork.units++; if (doc.units[i]!.row >= 0) rows.add(doc.units[i]!.row); }
+    for (let i = doc.unitAt(start); i <= doc.unitAt(end(k) - 1); i++) {
+      segmentedReadWork.units++;
+      const u = doc.units[i]!;
+      for (let row = u.row; row >= 0 && row <= (u.last ?? u.row); row++) rows.add(row);
+    }
   });
   const dates = await storedDates(doc, [...rows]);
   const entries: OutlineEntry[] = page.map((start, k) => {
@@ -504,7 +597,7 @@ async function blocksOutline(doc: SegmentedDocument, from: number, limit: number
       segmentedReadWork.units++;
       const u = doc.units[i]!;
       if (u.row < 0) range.scan(u.text!);
-      else { const d = dates.get(u.row); if (d) range.add(d.min, d.max); }
+      else for (let row = u.row; row <= (u.last ?? u.row); row++) { const d = dates.get(row); if (d) range.add(d.min, d.max); }
     }
     const lineStart = 1 + (start === 0 ? 0 : doc.linesBefore(doc.unitAt(start)));
     const lineEnd = stop === doc.total ? totalLines : Math.max(lineStart, doc.linesBefore(doc.unitAt(stop)));

@@ -268,9 +268,9 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   const flag = (n: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
   const seed = Number(flag('--seed') ?? 42);
-  const { resolveModel } = await import('../../src/core/model-config.ts');
+  const { resolveModel, TIER_DEFAULTS } = await import('../../src/core/model-config.ts');
   const answerModel = flag('--answer-model') ?? await resolveModel(null, { configKey: 'models.standing_questions', tier: 'deep', fallback: 'opus' });
-  const readerModel = flag('--reader-model') ?? 'anthropic:claude-sonnet-5-5';
+  const readerModel = flag('--reader-model') ?? TIER_DEFAULTS.reasoning;
   const workload = generateWorkload(seed, Number(flag('--entities') ?? 4), Number(flag('--batches') ?? 3));
   const json = args.includes('--json');
   if (args.includes('--plan') || (!args.includes('--offline') && !args.includes('--run'))) {

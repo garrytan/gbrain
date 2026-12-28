@@ -36,7 +36,7 @@ recordStatementDepth(engine, {
   scope: () => request.getStore() ?? null,
   onRecord: record => {
     appendFileSync(log, JSON.stringify(record) + '\n');
-    if (interleave === null || interleaved || record.scope !== interleave || !/^SELECT key, value FROM config$/.test(record.sql)) return;
+    if (interleave === null || interleaved || record.scope !== interleave || !/^SELECT key, value FROM config WHERE key NOT LIKE 'transcripts\.archive\.ledger\.%'$/.test(record.sql)) return;
     interleaved = true;
     request.exit(() => setTimeout(() => { void engine.executeRaw('SELECT count(*)::int AS n FROM page_projection_jobs'); }, 0));
   },

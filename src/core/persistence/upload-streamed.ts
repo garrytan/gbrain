@@ -12,6 +12,7 @@
  * page bound to a worktree publishes database-only (`db_only`): its canonical file is not written from this path. An
  * always-loaded core page (before or after) refuses: the core guard renders the page whole.
  */
+import { createReadStream } from 'node:fs';
 import { lstat, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,14 +27,23 @@ import type { WriteTrust } from '../trust/tier.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { coreMarking } from '../core-memory.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
+import { stripNul } from '../batch-rows.ts';
+import { frontmatterBodyOffset } from '../markdown.ts';
+import { fenceTranscriptText, holdsReadQuote } from '../search/transcript-quote.ts';
+import { unquotedPutContent, withoutReadQuotes } from './page-mutations.ts';
+import { assertToolCallsKept, decoded } from './read-quote-guard.ts';
+import { assertUploadKeepsSecrets } from './secret-placeholders.ts';
+import { assertNoHiddenText } from './hidden-text.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
-import { parseFactsFence, type FactsFenceParseResult } from '../facts-fence.ts';
+import { hasRepeatedFactsFenceMarker, parseFactsFenceFor, type FactsFenceParseResult } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { bodyStagingGoneError } from '../engine-sql/page-body.ts';
 import { ownerSourceGateInput, writeTrustOfGate } from './attribution.ts';
+import { writeContentAuthor } from './content-author-schema.ts';
 import { keepStoredProvenance, pageDatabaseOnlyPublication, provenanceWriteTrust } from './page-prepare.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { remoteLinkHint } from './page-advisories.ts';
@@ -42,7 +52,9 @@ import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } from './visibility-request.ts';
 import { assertReadersKeyCanonical } from './readers-request.ts';
-import { defaultSourceMemberWriter, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, remoteLabelsChecked } from './page-visibility.ts';
+import { admitPolicyFrontmatter } from '../policy/admission.ts';
+import { admitRuleFrontmatter } from '../rules/admission.ts';
+import { authorizePageVisibility, defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, remoteLabelsChecked, storedWriterReadsHeld } from './page-visibility.ts';
 
 const text = (value: unknown) => (typeof value === 'string' ? value : null);
 
@@ -50,9 +62,10 @@ const text = (value: unknown) => (typeof value === 'string' ? value : null);
  * put_page keeps, for a remote writer, the takes fence and the non-world facts rows remote reads hide
  * (preserveProtectedTakes, mergeHiddenFactRowsIntoBody) and refuses to drop timeline rows its content omits
  * (assertTimelineNotOmitted); all compare whole bodies. Streamed, this refuses instead: a remote replace over the
- * ceiling of a page holding a takes fence, a facts fence with a non-world row (or one that does not parse), or timeline
- * rows (unless drop_timeline), is `upload_protected_content`. Bounded: one probe of the live manifest and of
- * timeline_entries, and the facts fence alone (segmentedFactsFenceView reads only the runs holding a fence marker).
+ * ceiling of a page holding a takes fence, a repeated or malformed facts fence or one with a non-world row or a world
+ * row held from the writer (GST-2891), or timeline rows (unless drop_timeline), is `upload_protected_content`. Bounded:
+ * one probe of the live manifest and of timeline_entries, the facts fence alone (segmentedFactsFenceView reads only the
+ * runs holding a fence marker) and one overlay read of its rows.
  */
 async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, p: Record<string, unknown>): Promise<void> {
   const [found] = await engine.executeRaw<{ has_takes: boolean; has_timeline: boolean }>(`SELECT
@@ -62,10 +75,23 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
       EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1) AS has_timeline`, [Number(snapshot.page.id)]);
   const segmented = isSegmentedPage(snapshot.page);
   const inline = segmented ? null : await inlineRegions(engine, Number(snapshot.page.id));
-  const fences = inline ? Object.values(inline).map(region => parseFactsFence(region))
-    : Object.values(await segmentedFactsFenceView(engine, { id: Number(snapshot.page.id), slug: row.slug, source_id: row.source_id }))
-      .filter((value): value is FactsFenceParseResult => typeof value === 'object' && value !== null && 'facts' in value);
-  const hiddenFacts = fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
+  let repeated: boolean;
+  let fences: FactsFenceParseResult[];
+  if (inline) {
+    repeated = Object.values(inline).some(hasRepeatedFactsFenceMarker);
+    fences = Object.values(inline).map(region => parseFactsFenceFor(region, { slug: row.slug }));
+  } else {
+    const view = await segmentedFactsFenceView(engine, { id: Number(snapshot.page.id), slug: row.slug, source_id: row.source_id });
+    repeated = Object.values(view.repeated).some(Boolean);
+    fences = Object.values(view).filter((value): value is FactsFenceParseResult => typeof value === 'object' && value !== null && 'facts' in value);
+  }
+  let hiddenFacts = repeated || fences.some(fence => fenceRewriteWarnings(fence).length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
+  // GST-2891: a world row whose stored fact is narrower is held from a writer that reads world facts only (heldRowSql);
+  // put_page restores such a row (mergeHiddenFactRows), so here it refuses like any other hidden row.
+  if (!hiddenFacts && !await storedWriterReadsHeld(engine, row.authority)) {
+    const rows = fences.flatMap(fence => fence.facts).map(fact => ({ row_num: fact.rowNum, claim: fact.claim, visibility: fact.visibility, fp: null }));
+    hiddenFacts = (await engine.readFenceOverlayRows({ sourceId: row.source_id, slug: row.slug }, rows, { hideHeld: true })).some(found => found.narrower);
+  }
   const reason = found?.has_takes || (inline && Object.values(inline).some(region => region.includes(TAKES_FENCE_BEGIN))) ? 'takes'
     : hiddenFacts ? 'facts'
     : found?.has_timeline && p.drop_timeline !== true ? 'timeline' : null;
@@ -73,12 +99,42 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
   throw opError('upload_protected_content', reason === 'takes'
     ? `Page ${row.slug} holds a takes fence that remote reads hide, and a remote replace over ${PAGE_MAX_BYTES} bytes cannot carry it over, so nothing was written.`
     : reason === 'facts'
-      ? `Page ${row.slug} holds facts rows that remote reads hide, and a remote replace over ${PAGE_MAX_BYTES} bytes cannot carry them over, so nothing was written.`
+      ? `Page ${row.slug} has hidden facts rows or a facts fence that cannot be read unambiguously. A remote replace over ${PAGE_MAX_BYTES} bytes cannot safely carry those rows over, so nothing was written.`
       : `Page ${row.slug} has timeline rows, and a remote replace over ${PAGE_MAX_BYTES} bytes cannot check which of them its content keeps, so nothing was written.`,
     reason === 'takes' || reason === 'facts'
       ? `Replace the page with content of at most ${PAGE_MAX_BYTES} bytes (put_page keeps the hidden ${reason === 'takes' ? 'takes fence' : 'facts rows'}), or ask the user to write it locally on the brain host.`
       : `Upload the page again and commit it with drop_timeline: true only if deleting every timeline entry of the page is intended; otherwise replace it with content of at most ${PAGE_MAX_BYTES} bytes, which put_page checks entry by entry.`,
     { reason, docs: 'docs/guides/write-refusals.md#upload_protected_content' });
+}
+
+/**
+ * #13054: a smaller upload has a read's quote fences taken off (unquotedPutContent) and is refused when it puts a tool
+ * call's summary in place of the call. A streamed one is stored as sent, so it is refused for either. Whether a fence is
+ * the read's or the page's own is that function's answer, asked for the frontmatter (or a text that starts with the fence)
+ * and for the body apart, since a page can quote itself in one and not the other.
+ */
+async function assertNoReadText(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null, path: string, headText: string): Promise<void> {
+  const head = stripNul(headText);
+  const body = async function* () {
+    const file = await open(path);
+    try {
+      for await (const chunk of decoded(file.createReadStream({ start: Buffer.byteLength(headText.slice(0, frontmatterBodyOffset(headText))), highWaterMark: 1024 * 1024, autoClose: false }))) yield stripNul(chunk);
+    } finally { await file.close(); }
+  };
+  // The head can end inside a line, which could then read as the end of a quote.
+  const lines = Buffer.byteLength(headText) < FRONTMATTER_HEAD_MAX_BYTES ? head : head.slice(0, head.lastIndexOf('\n') + 1);
+  const front = lines.slice(0, frontmatterBodyOffset(lines)) || lines;
+  const plain = withoutReadQuotes(row.slug, front);
+  const samples = [...(plain !== front ? [front] : []),
+    ...(await holdsReadQuote(row.slug, body()) ? [`${front === lines ? '' : plain}\n${fenceTranscriptText('', row.slug)}\n`] : [])];
+  for (const sample of samples) {
+    if (await unquotedPutContent(engine, row.source_id, row.slug, sample, 'commit_page_upload') !== sample) {
+      await authorizePageVisibility(engine, row.authority, row.slug);
+      throw opError('invalid_params', `commit_page_upload: this content has a quote fence that a read of ${row.slug} added; storing it would replace the page with a quoted copy of itself, so nothing was written.`,
+        `Remove the "[quoted conversation excerpt from ${row.slug}; …]" lines and their code fences, then upload again. An upload of at most ${PAGE_MAX_BYTES} bytes, put_page, edit_page and append_page take them off themselves.`);
+    }
+  }
+  await assertToolCallsKept(engine, row, snapshot?.page, 'commit_page_upload', body);
 }
 
 export async function prepareStreamedUpload(engine: BrainEngine, row: WriteRequest, ref: StagingBodyRef): Promise<PreparedMutation> {
@@ -92,10 +148,12 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
   assertPageRevision(snapshot, { expectedRevision: text(p.expected_revision) });
   if ((snapshot?.page.id ?? null) !== row.page_id) throw pageIdentityError(!!snapshot, 'The accepted page was deleted or recreated.');
   const remote = row.authority.remote === true;
+  if (remote && snapshot) await authorizePageVisibility(engine, row.authority, row.slug);
   if (remote && snapshot && !snapshot.page.deleted_at) await assertNothingHiddenDropped(engine, row, snapshot, p);
+  if (remote && snapshot) await assertNoHiddenText(engine, row, snapshot);
   const storedTier = remote && snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   const defaultSourceWriter = await defaultSourceMemberWriter(engine, row.authority);
-  const defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter);
+  const defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter) || await defaultSourceWriterFolderShared(engine, row.authority, row.source_id, row.slug, defaultSourceWriter);
   const ownerRewrite = await ownerRewriteOf(engine, row.authority, row.source_id, row.slug, row.operation === 'put_page');
   let trust: WriteTrust | undefined;
   const dir = await mkdtemp(join(tmpdir(), 'gbrain-upload-'));
@@ -121,9 +179,15 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     headText = Buffer.concat(head).toString('utf8');
     const stat = await lstat(path);
     if (stat.size !== ref.bytes) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
+    if (remote) await assertNoReadText(engine, row, snapshot, path, headText);
+    await assertUploadKeepsSecrets(engine, row, snapshot, () => createReadStream(path));
     stagedUploadWork.streamed++;
     result = await importStreamedMarkdownFile(engine, path, `${row.slug}.md`, { sourceId: row.source_id, noEmbed: true, inferFrontmatter: false,
-      content: { provenance: { source_kind: text(p.source_kind), source_uri: text(p.source_uri), ingested_via: text(p.ingested_via) },
+      // GST-4037 D: a remote replace keeps the stored page's first-ingest record, as edit_page does (#10330). GST-4056: the
+      // text's author is this write's own channel, server-set for a remote writer.
+      content_author: writeContentAuthor(row),
+      content: { provenance: remote && snapshot ? { source_kind: null, source_uri: null, ingested_via: null }
+        : { source_kind: text(p.source_kind), source_uri: text(p.source_uri), ingested_via: text(p.ingested_via) },
         ...(remote ? { writer: {
           gate: async (frontmatter: Record<string, unknown>) => {
             trust = provenanceWriteTrust(row, frontmatter, snapshot?.page.frontmatter);
@@ -134,6 +198,8 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
             keepStoredProvenance(frontmatter, snapshot?.page.frontmatter);
             stampPageTrustMarker(row, frontmatter, trust, storedTier, snapshot?.page.frontmatter);
             defaultSourceWriterReaders(defaultSourceWriter, frontmatter, snapshot?.page, defaultSourceOwner, ownerRewrite);
+            admitPolicyFrontmatter(row.authority.remote, row.slug, { frontmatter }, snapshot?.page.type);
+            admitRuleFrontmatter(row.authority.remote, row.slug, { frontmatter }, snapshot?.page.type);
           },
         } } : {}) },
       coordinated: { snapshot, sha256: ref.sha256, slug: row.slug, prepare: async value => { ready = value; return value.result; },

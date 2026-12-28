@@ -19,6 +19,9 @@ import { resolve as resolvePath } from 'path';
 import { msysToNativePath } from '../core/path-confine.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { assertNoOverlappingPath, SourceOpError } from '../core/sources-ops.ts';
+import { parseSourceConfig } from '../core/sources-load.ts';
+import { SOURCE_CONFIG_OBJECT_SQL } from '../core/source-config-sql.ts';
+import { defaultCloneDir, isInsideManagedClonesDir } from '../core/url-clone.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { clearConnectorLocalPath } from '../core/persistence/connector-path.ts';
 import { readGuestSource } from '../core/guests/sources.ts';
@@ -30,12 +33,13 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
     if (await runConnectedSourceLifecycle(engine, ['set-path', ...rawArgs])) return;
   }
   const force = rawArgs.includes('--force');
-  const args = rawArgs.filter((a) => a !== '--force');
+  const dryRun = rawArgs.includes('--dry-run');
+  const args = rawArgs.filter((a) => a !== '--force' && a !== '--dry-run');
   const id = args[0];
   const rawPath = args[1];
 
   if (!id || !rawPath) {
-    console.error('Usage: gbrain sources set-path <id> <path> [--force] | gbrain sources set-path <id> --clear');
+    console.error('Usage: gbrain sources set-path <id> <path> [--force] [--dry-run] | gbrain sources set-path <id> --clear');
     console.error("  Sets the source's local_path — the on-disk directory gbrain treats as");
     console.error('  its write-through target and walks for sync/audit. Non-destructive: only');
     console.error('  updates the pointer, never touches files on disk.');
@@ -52,8 +56,8 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- set-path is a trusted local CLI repair command (CLI_ONLY); absolutizing the operator's own directory is the #3696 fix
   const path = resolvePath(msysToNativePath(rawPath));
 
-  const existing = await engine.executeRaw<{ id: string; local_path: string | null }>(
-    `SELECT id, local_path FROM sources WHERE id = $1 LIMIT 1`,
+  const existing = await engine.executeRaw<{ id: string; local_path: string | null; config: unknown }>(
+    `SELECT id, local_path, config FROM sources WHERE id = $1 LIMIT 1`,
     [id],
   );
   if (existing.length === 0) {
@@ -63,6 +67,7 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
   }
 
   const priorPath = existing[0]!.local_path;
+  const existingConfig = parseSourceConfig(existing[0]!.config);
 
   if (await readGuestSource(engine, id)) {
     console.error(`Error: source "${id}" is a guest source. A guest source is database-only, so it takes no local path or repository.`);
@@ -89,12 +94,49 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
     }
   }
 
-  await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = $2`, [path, id]);
+  // #13013: config.managed_clone authorizes sync and sources restore to
+  // re-clone over local_path. Clear it whenever set-path repoints the source
+  // or points at a path outside GBrain's managed clones directory, and also
+  // clear stale gh_managed / g_managed flags when leaving their default dirs.
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- compares normalized prior local_path against already-resolved target path
+  const pathChanged = priorPath === null || resolvePath(priorPath) !== path;
+  const hasRemoteUrl = typeof existingConfig.remote_url === 'string' && existingConfig.remote_url.trim().length > 0;
+  const clearManagedClone = existingConfig.managed_clone === true && (pathChanged || !isInsideManagedClonesDir(path));
+  const clearUrlClone = existingConfig.url_clone === true && (pathChanged || !hasRemoteUrl);
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- compares resolved target against default GitHub connector clone path only
+  const clearGhManaged = existingConfig.gh_managed === true && path !== resolvePath(defaultCloneDir(`${id}-github`));
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- compares resolved target against default Google connector clone path only
+  const clearGManaged = existingConfig.g_managed === true && path !== resolvePath(defaultCloneDir(`${id}-google`));
+  const stripKeys = [
+    clearManagedClone ? 'managed_clone' : null,
+    clearUrlClone ? 'url_clone' : null,
+    clearGhManaged ? 'gh_managed' : null,
+    clearGManaged ? 'g_managed' : null,
+  ].filter((k): k is string => k !== null);
+
+  if (dryRun) {
+    console.log(`Dry run: source "${id}" local_path would change: ${priorPath ?? '(NULL)'} -> ${path}. Nothing was changed.`);
+    if (clearManagedClone) {
+      console.log(`Dry run: config.managed_clone would be cleared so sync and sources restore will not re-clone over ${path}.`);
+    }
+    return;
+  }
+
+  const configSetClause = stripKeys.length > 0
+    ? `, config = ${SOURCE_CONFIG_OBJECT_SQL} - $3::text[]`
+    : '';
+  await engine.executeRaw(
+    `UPDATE sources SET local_path = $1${configSetClause} WHERE id = $2`,
+    stripKeys.length > 0 ? [path, id, stripKeys] : [path, id],
+  );
 
   if (priorPath) {
     console.log(`Updated source "${id}" local_path: ${priorPath} -> ${path}`);
   } else {
     console.log(`Set source "${id}" local_path (was NULL) -> ${path}`);
+  }
+  if (clearManagedClone) {
+    console.log(`Cleared managed_clone on source "${id}": sync and sources restore will not re-clone over ${path}.`);
   }
   console.log('Run `gbrain doctor` to confirm the change resolves any related warning.');
 }

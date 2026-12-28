@@ -22,18 +22,210 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import type { RetirementHopRow, RetirementPrivacy } from '../engine-sql/entity-reads.ts';
+import type { TrustTier } from '../trust/tier.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { foldNonDecomposingLatin } from '../latin-fold.ts';
 import { slugifySegment } from '../sync.ts';
+import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
+import { resolveSearchDateBounds } from '../search/date-bounds.ts';
+import { normalizeStrictUtcTimestamp, resolvePartialUtcBound, resolveTighterUpperBound, type UtcDateBound } from '../link-validity.ts';
+import { readRenamedPage } from '../engine-sql/old-slug-facts.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 /** Lazy: the mentions graph stays out of the OpenClaw plugin's static import graph. */
 const siblingCanonical: typeof import('../mentions/siblings.ts').siblingCanonical = async (...args) =>
   (await import('../mentions/siblings.ts')).siblingCanonical(...args);
 import { isMissingSchemaObject, normalizeSlug } from '../utils.ts';
-import { privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
+import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
-import { BASENAME_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
+import { isSignedName, keyToName, signedWords, slugWithSigns, wordsWithSigns } from './name-signs.ts';
+import { BASENAME_DIRS, NAME_KEY_PAGE_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
+
+/** Cutoff and read-policy options for shared entity resolution (B2). */
+export interface EntityResolveOpts {
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
+  until?: string;
+  excludePrivate?: boolean;
+  forCaller?: boolean;
+  minTrust?: TrustTier;
+  suppressFlagged?: boolean;
+  liveReadPolicy?: boolean;
+  /**
+   * GST-7207: a writer's match. It tells `C++`, `C#` and `C` apart, reads a key's signs back, and takes no page when two fit
+   * a file name. A reader's does none of that, so it still finds what was saved before.
+   */
+  forSave?: boolean;
+  /** #13121: whether a renamed page's current slug may answer for its old one. A refused one is treated as no record. */
+  acceptRename?: (slug: string) => boolean;
+}
+
+interface NormalizedResolveCtx {
+  acceptRename?: (slug: string) => boolean;
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
+  excludePrivate: boolean;
+  forCaller: boolean;
+  retirementPrivacy: RetirementPrivacy;
+  minTrust?: TrustTier;
+  suppressFlagged: boolean;
+  liveReadPolicy: boolean;
+  hasPolicy: boolean;
+  forSave: boolean;
+}
+
+function normalizeCutoff(opts?: Pick<EntityResolveOpts, 'beforeDate' | 'beforeDateInclusive' | 'until'>): { beforeDate?: string; beforeDateInclusive?: boolean } {
+  let bound: UtcDateBound | undefined;
+  if (opts?.beforeDate !== undefined) {
+    bound = {
+      iso: normalizeStrictUtcTimestamp(opts.beforeDate, 'beforeDate'),
+      inclusive: opts.beforeDateInclusive === true,
+    };
+  }
+  const untilTrimmed = opts?.until?.trim();
+  if (untilTrimmed) {
+    const partial = resolvePartialUtcBound(untilTrimmed, 'until');
+    let untilBound: UtcDateBound;
+    if (partial) {
+      untilBound = partial;
+    } else {
+      const resolved = resolveSearchDateBounds({ until: untilTrimmed });
+      if (!resolved.beforeDate) throw new TypeError(`invalid until value: ${JSON.stringify(opts?.until)}`);
+      untilBound = {
+        iso: normalizeStrictUtcTimestamp(resolved.beforeDate, 'until'),
+        inclusive: resolved.beforeDateInclusive === true,
+      };
+    }
+    bound = bound ? resolveTighterUpperBound(bound, untilBound) : untilBound;
+  }
+  return bound ? { beforeDate: bound.iso, beforeDateInclusive: bound.inclusive } : {};
+}
+
+function normalizeResolveOpts(opts?: EntityResolveOpts, defaultForCaller = true): NormalizedResolveCtx {
+  const { beforeDate, beforeDateInclusive } = normalizeCutoff(opts);
+  const excludePrivate = opts?.excludePrivate === true;
+  const forCaller = opts?.forCaller ?? defaultForCaller;
+  const minTrust = opts?.minTrust;
+  const suppressFlagged = opts?.suppressFlagged === true;
+  const liveReadPolicy = opts?.liveReadPolicy ?? Boolean(beforeDate || minTrust || suppressFlagged);
+  return {
+    beforeDate,
+    beforeDateInclusive,
+    excludePrivate,
+    forCaller,
+    retirementPrivacy: excludePrivate ? (forCaller ? 'caller' : 'floor') : 'none',
+    minTrust,
+    suppressFlagged,
+    liveReadPolicy,
+    forSave: opts?.forSave === true,
+    acceptRename: opts?.acceptRename,
+    hasPolicy: Boolean(beforeDate || excludePrivate || minTrust || suppressFlagged || liveReadPolicy),
+  };
+}
+
+function isNormalizedCtx(v: unknown): v is NormalizedResolveCtx {
+  return typeof v === 'object' && v !== null && 'hasPolicy' in v && 'retirementPrivacy' in v;
+}
+
+function assertCutoffSqlCapable(engine: BrainEngine, beforeDate?: string): void {
+  if (beforeDate) requireLegacyPart5Sql(engine, 'resolveEntitySlug');
+}
+
+function resolvePagePolicySql(alias: string, ctx: NormalizedResolveCtx, params: unknown[]): string {
+  if (!ctx.hasPolicy) return '';
+  const clauses: string[] = [];
+  if (ctx.excludePrivate) clauses.push(ctx.forCaller ? privatePagesFilterForCaller(alias) : remoteReadFloorSql(alias));
+  if (ctx.minTrust || ctx.suppressFlagged) clauses.push(pageEligibleSql(alias, { floor: ctx.minTrust, suppressFlagged: ctx.suppressFlagged }));
+  if (ctx.beforeDate) {
+    params.push(ctx.beforeDate);
+    clauses.push(`COALESCE(${alias}.effective_date, ${alias}.updated_at, ${alias}.created_at) ${ctx.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`);
+  }
+  if (ctx.liveReadPolicy) {
+    clauses.push(
+      rederiveHiddenSql('pages', alias),
+      quarantineFilterFragment(alias),
+      `EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = ${alias}.source_id AND NOT read_source.archived)`,
+    );
+  }
+  return clauses.length ? ` AND ${clauses.join(' AND ')}` : '';
+}
+
+function retirementPrivacySqlFor(privacy: RetirementPrivacy, alias: string): string {
+  switch (privacy) {
+    case 'none': return '';
+    case 'caller': return ` AND ${privatePagesFilterForCaller(alias)}`;
+    case 'floor': return ` AND ${remoteReadFloorSql(alias)}`;
+    case 'member_access': return ` AND ${callerAccessAllowedSql(alias)}`;
+  }
+}
+
+async function selectLiveSlugs(
+  engine: BrainEngine,
+  source_id: string,
+  slugs: string[],
+  ctx: NormalizedResolveCtx,
+): Promise<Array<{ slug: string; type: string | null; title: string }>> {
+  const unique = [...new Set(slugs)];
+  if (!unique.length) return [];
+  const params: unknown[] = [source_id, unique];
+  const policy = resolvePagePolicySql('p', ctx, params);
+  return engine.executeRaw<{ slug: string; type: string | null; title: string }>(
+    `SELECT p.slug, p.type, p.title FROM pages p
+      WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[])${policy}`,
+    params,
+  );
+}
+
+/** A markdown file name without a folder. Left in a reference only when no page is that file's (readReference). */
+const MARKDOWN_FILE = /^[^\s/]+\.mdx?$/i;
+
+export const isMarkdownFileName = (name: string): boolean => MARKDOWN_FILE.test(name);
+/** A markdown path or file name without its leading `./` and extension; null for any other reference. */
+function markdownBase(trimmed: string): string | null {
+  return /^(?:\S*[^/\s])\.mdx?$/i.test(trimmed) ? trimmed.replace(/^(?:\.?\/)+/, '').replace(/\.mdx?$/i, '') : null;
+}
+
+/**
+ * A reference as resolution reads it: trimmed, and a markdown file name with no whitespace
+ * (`people/alice-example.md`, `alice-example.mdx`) names the page its file holds (#12452).
+ * A file name without a folder names a live page with exactly that slug, or, for a name of two or more words, the one
+ * under it in an entity directory (the same spelling first, then the one without accents); else the one entity page titled
+ * with the file name itself (`projects/claude-md`, "CLAUDE.md"). Any other (`CLAUDE.md`, `README.md`) stays a file name,
+ * which only an alias matches: read as a name, it would land on a person, company or project that shares the word (#13278)
+ * or whose own name ends in MD. `pages` are the two or more pages a file name fits equally (GST-7207); a page at the bare
+ * file name itself comes before any in a folder.
+ */
+async function readReference(engine: BrainEngine, source_id: string, raw: string, ctx: NormalizedResolveCtx): Promise<{ text: string; pages?: string[] }> {
+  let trimmed = raw.trim();
+  // A key's signs are read back, unless a page from before #7305 sits at that very slug.
+  if (ctx.forSave && keyToName(trimmed) !== trimmed && !(await selectLiveSlugs(engine, source_id, [trimmed], ctx)).length) trimmed = keyToName(trimmed);
+  const base = markdownBase(trimmed);
+  if (base === null || base.includes('/')) return { text: base ?? trimmed };
+  const file = trimmed.replace(/^(?:\.?\/)+/, '');
+  const spelled = normalizeSlug(base);
+  const inDirs = (name: string) => name.includes('-') ? NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${name}`) : [];
+  for (const own of [[base, ...inDirs(spelled)], inDirs(fallbackSlugify(base) ?? '')]) {
+    const found = await selectLiveSlugs(engine, source_id, own, ctx);
+    if (found.length === 1) return { text: found[0].slug };
+    if (found.length > 1) {
+      const pages = found.map(row => row.slug).sort();
+      return slugify(base) !== spelled ? { text: file, pages } : { text: base, ...(pages.includes(base) ? {} : { pages }) };
+    }
+  }
+  const titled = (await selectLiveSlugs(engine, source_id, NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${fallbackSlugify(file)}`), ctx))
+    .filter(row => normalizeSlug(row.title) === normalizeSlug(file));
+  return { text: titled.length === 1 ? titled[0].slug : file };
+}
+
+/** The ASCII token names are matched by; empty for a markdown file name, which is never matched as a name. */
+function matchToken(raw: string, ctx: NormalizedResolveCtx): string {
+  if (MARKDOWN_FILE.test(raw)) return '';
+  return ctx.forSave && isSignedName(raw) ? slugWithSigns(raw, slugify) : slugify(raw);
+}
 
 /**
  * Canonicalize a free-form entity reference to a page slug.
@@ -45,7 +237,8 @@ import { BASENAME_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
  *      it next, before any other page's alias, and so does (#6925) a
  *      slug-shaped organization reference's one live page under another
  *      organization directory (`companies/x` → `orgs/x`). Then an
- *      unambiguous alias.
+ *      unambiguous alias. A slug a page was renamed or merged away from
+ *      (#13121) resolves to that page before any of these.
  *   2. Resolve a bare name only when prefix expansion finds one candidate,
  *      or one candidate whose title is exactly that name.
  *   3. For multi-token input, take a fuzzy candidate within the source only
@@ -62,34 +255,44 @@ export async function resolveEntitySlug(
   engine: BrainEngine,
   source_id: string,
   raw: string,
+  opts?: EntityResolveOpts,
 ): Promise<string | null> {
   if (!raw) return null;
-  const trimmed = raw.trim();
+  const ctx = normalizeResolveOpts(opts, true);
+  assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const { text: trimmed, pages: filePages } = await readReference(engine, source_id, raw, ctx);
   if (!trimmed) return null;
+
+  const fileSibling = filePages && MARKDOWN_FILE.test(trimmed) && await siblingCanonical(engine, source_id, filePages, { excludePrivate: ctx.excludePrivate });
+  if (fileSibling) return fileSibling;
 
   // 1. Exact match on slug. If raw already looks like a slug (or matches
   //    a row exactly), use it.
   const slugForm = exactSlugForm(trimmed);
   if (looksLikeSlug(slugForm)) {
-    const exact = await tryExactSlug(engine, source_id, slugForm);
-    if (exact) return exact.retired ? (await followRetirement(engine, source_id, exact.slug))?.slug ?? fallbackSlugify(trimmed) : exact.slug;
+    const exact = await tryExactSlug(engine, source_id, slugForm, ctx);
+    if (exact) return exact.retired ? (await followRetirementWithCtx(engine, source_id, exact.slug, ctx))?.slug ?? fallbackSlugify(trimmed) : exact.slug;
   }
+
+  // 1.1. A renamed page's old slug names that page (#13121).
+  const renamed = await followSlugAliasWithCtx(engine, source_id, trimmed, ctx);
+  if (renamed) return renamed.slug;
 
   // 1.25. Exact own name: a live page whose slug basename IS the mention wins
   //       over another page's alias — "Jordan Lee-Example" is
   //       people/jordan-lee-example even when a different person lists it as
   //       a former name.
-  const basenames = await findExactBasenameCandidates(engine, source_id, trimmed);
+  const basenames = await findExactBasenameCandidates(engine, source_id, trimmed, ctx);
   if (basenames.length === 1) return basenames[0].slug;
 
   // 1.5. Alias-exact (v0.46.15 identity wave, #3730): an unambiguous
   //      page_aliases hit resolves BEFORE prefix expansion / fuzzy — the
   //      alias table is curated ground truth ("saoirse" → people/saoirse-x)
   //      while fuzzy is a guess. Live-page verified (page_aliases has no FK).
-  const orgVariant = await tryOrgDirVariant(engine, source_id, trimmed);
+  const orgVariant = await tryOrgDirVariant(engine, source_id, trimmed, ctx);
   if (orgVariant) return orgVariant;
 
-  const aliased = await tryAliasExact(engine, source_id, trimmed);
+  const aliased = await tryAliasExact(engine, source_id, trimmed, ctx);
   if (aliased) return aliased;
 
   if (basenames.length > 1) return fallbackSlugify(trimmed);
@@ -101,19 +304,19 @@ export async function resolveEntitySlug(
   //    is below the fuzzy threshold — so this is the layer that catches
   //    `"Alice"` → `people/alice-example` before we phantom-stub a bare
   //    `people/alice.md`.
-  if (isBareName(trimmed)) {
-    const expanded = await tryUnambiguousPrefixExpansion(engine, source_id, trimmed);
+  if (isBareName(trimmed, ctx)) {
+    const expanded = await tryUnambiguousPrefixExpansion(engine, source_id, trimmed, ctx);
     if (expanded) return expanded;
   } else {
     // 3. Fuzzy match against existing pages within the source. Bare names
     //    deliberately skip this arm: a shared first name is not specific
     //    enough to choose one person by trigram score or popularity.
-    const fuzzy = await tryFuzzyMatch(engine, source_id, trimmed);
+    const fuzzy = await tryFuzzyMatch(engine, source_id, trimmed, true, ctx);
     if (fuzzy) return fuzzy;
   }
 
   // 4. Fallback: deterministic slugify.
-  return await accentedSlugFallback(engine, source_id, trimmed) ?? fallbackSlugify(trimmed);
+  return await accentedSlugFallback(engine, source_id, trimmed, ctx) ?? fallbackSlugify(trimmed);
 }
 
 /**
@@ -124,11 +327,11 @@ export async function resolveEntitySlug(
  * (`people/unal-example`) still wins when a live page already holds it (a page
  * imported from a file, whose slug sync folds). Null for any other reference.
  */
-async function accentedSlugFallback(engine: BrainEngine, source_id: string, trimmed: string): Promise<string | null> {
+async function accentedSlugFallback(engine: BrainEngine, source_id: string, trimmed: string, ctx: NormalizedResolveCtx = normalizeResolveOpts()): Promise<string | null> {
   const slugForm = storedSlugForm(trimmed);
   if (!trimmed.includes('/') || !/[^\x00-\x7f]/.test(slugForm) || !looksLikeSlug(slugForm)) return null;
   const folded = fallbackSlugify(trimmed);
-  if (folded && folded !== slugForm && (await tryExactSlug(engine, source_id, folded))?.retired === false) return folded;
+  if (folded && folded !== slugForm && (await tryExactSlug(engine, source_id, folded, ctx))?.retired === false) return folded;
   return slugForm;
 }
 
@@ -172,13 +375,29 @@ function orgDirVariants(raw: string): string[] {
 }
 
 /** #6925: the one live page a slug-shaped organization reference names under another organization directory. */
-async function tryOrgDirVariant(engine: BrainEngine, source_id: string, raw: string): Promise<string | null> {
+async function tryOrgDirVariant(engine: BrainEngine, source_id: string, raw: string, ctx: NormalizedResolveCtx = normalizeResolveOpts()): Promise<string | null> {
   const variants = orgDirVariants(raw);
   if (!variants.length) return null;
-  const rows = await engine.executeRaw<{ slug: string }>(
-    'SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [source_id, variants]);
-  const live = await canonicalPages(engine, source_id, rows.map(r => r.slug));
+  const rows = await selectLiveSlugs(engine, source_id, variants, ctx);
+  const live = await canonicalPages(engine, source_id, rows.map(r => r.slug), ctx.retirementPrivacy, ctx);
   return live.length === 1 ? live[0].slug : null;
+}
+
+/**
+ * #13121: the live page a path-shaped slug was renamed or merged into, when no other page ever had that slug (readRenamedPage).
+ * A live page that holds the slug now wins, also when the reference spells it in another case, and one the caller may
+ * not read hides the record: the slug names that page, not the one that left it. Null for a bare name, a slug with no
+ * record, a page gone or outside the caller's read policy, and a renamed page that names another page as its
+ * replacement: facts under the old slug would then be read as, or filed on, a page that never had it.
+ */
+async function followSlugAliasWithCtx(engine: BrainEngine, source_id: string, trimmed: string, ctx: NormalizedResolveCtx): Promise<{ slug: string; type: string | null } | null> {
+  if (!trimmed.includes('/')) return null;
+  const slug = storedSlugForm(trimmed);
+  const held = await engine.heldTargetPageLive(source_id, slug);
+  const target = held ? slug : await readRenamedPage(engine, source_id, slug);
+  if (!target) return null;
+  const [page] = await canonicalPages(engine, source_id, [target], ctx.retirementPrivacy, ctx);
+  return page && (held || page.slug === target && (!ctx.acceptRename || ctx.acceptRename(page.slug))) ? page : null;
 }
 
 const NAME_NOISE_TOKENS = new Set(['the', 'inc', 'llc', 'ltd', 'co', 'corp', 'corporation', 'plc', 'gmbh']);
@@ -188,19 +407,33 @@ export function isIdentityEntity(slug: string, type?: string | null): boolean {
   return !isHoldingSlug(slug) && ((type != null && IDENTITY_TYPES.has(type)) || IDENTITY_DIRS.some(dir => slug.startsWith(dir)));
 }
 
-const FACT_ENTITY_TYPES = new Set(['concept', 'project', 'deal']);
-const FACT_ENTITY_DIRS = ['hosts/', 'projects/', 'concepts/', 'deals/'];
+const FACT_ENTITY_TYPES = new Set(['concept', 'project', 'deal', 'team', 'product', 'service', 'org', 'yc', 'civic', 'entity', 'vendor', 'host']);
+const LEGACY_FACT_ENTITY_DIRS = ['hosts/', 'projects/', 'concepts/', 'deals/'];
+const TYPED_FACT_ENTITY_DIRS = ['teams/', 'products/', 'services/', 'vendors/'];
+const EXPLICIT_DOCUMENT_TYPES = new Set([
+  'meeting', 'conversation', 'transcript', 'email', 'slack', 'podcast', 'video', 'talk', 'media',
+  'writing', 'source', 'inbox', 'decision', 'event', 'daily', 'journal', 'memo', 'digest', 'summary',
+  'report', 'atom', 'question', 'session', 'thread', 'doc', 'document',
+]);
 
-/** Pages a fuzzy fact attribution may land on: entities, never meetings, notes or other documents. */
+/** Pages a fuzzy fact attribution may land on: entities, never meetings, nested notes or other documents. */
 export function isFactEntityPage(slug: string, type: string | null): boolean {
-  return !isHoldingSlug(slug) && (isIdentityEntity(slug, type) || (type != null && FACT_ENTITY_TYPES.has(type))
-    || FACT_ENTITY_DIRS.some(dir => slug.startsWith(dir)));
+  if (isHoldingSlug(slug)) return false;
+  if (type != null && EXPLICIT_DOCUMENT_TYPES.has(type)) return false;
+  if (type === 'note' && slug.indexOf('/') !== slug.lastIndexOf('/')) return false;
+  if (isIdentityEntity(slug, type)) return true;
+  if (type != null && FACT_ENTITY_TYPES.has(type)) return true;
+  if (LEGACY_FACT_ENTITY_DIRS.some(dir => slug.startsWith(dir))) return true;
+  return (type == null || type === '' || type === 'page' || type === 'note')
+    && TYPED_FACT_ENTITY_DIRS.some(dir => slug.startsWith(dir) && !slug.slice(dir.length).includes('/'));
 }
 
-function nameTokens(value: string): string {
-  const folded = foldNonDecomposingLatin(value).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-  const tokens = folded.split(/[^\p{L}\p{N}]+/u).filter(token => token && !NAME_NOISE_TOKENS.has(token));
-  return [...new Set(tokens)].sort().join(' ');
+const foldedWords = (text: string): string[] =>
+  foldNonDecomposingLatin(text).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+function nameTokens(value: string, keepSigns = false): string {
+  const tokens = keepSigns && isSignedName(value) ? wordsWithSigns(value, foldedWords) : foldedWords(value);
+  return [...new Set(tokens.filter(token => !NAME_NOISE_TOKENS.has(token)))].sort().join(' ');
 }
 
 /**
@@ -208,11 +441,11 @@ function nameTokens(value: string): string {
  * the same name tokens, ignoring case, punctuation, order, accents and
  * corporate suffixes. "Example, Alice" matches "Alice Example"; "Alicia
  * Example" and "Alice Examples" do not, so a near-name never resolves to a
- * different entity.
+ * different entity. With `keepSigns`, neither do "C" and "C++".
  */
-export function sameEntityName(reference: string, candidateTitle: string | null | undefined, candidateSlug: string): boolean {
-  const wanted = nameTokens(reference);
-  return wanted !== '' && (wanted === nameTokens(candidateTitle ?? '') || wanted === nameTokens(candidateSlug.split('/').pop() ?? ''));
+export function sameEntityName(reference: string, candidateTitle: string | null | undefined, candidateSlug: string, keepSigns = false): boolean {
+  const wanted = nameTokens(reference, keepSigns);
+  return wanted !== '' && (wanted === nameTokens(candidateTitle ?? '', keepSigns) || wanted === nameTokens(candidateSlug.split('/').pop() ?? ''));
 }
 
 /**
@@ -225,6 +458,24 @@ export function sameEntityName(reference: string, candidateTitle: string | null 
  * and a merged company or a superseded decision is still a record of its own
  * unless it names a target.
  */
+const RETIRED_STATUS_RE = /(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)/i;
+
+function jsonbText(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+/** JS mirror of `retiredPageSql` and Rust `cli_reads/{entities,reads}.rs` (Postgres `jsonb ->> key` coercion and U+0020 `btrim`). */
+export function isRetiredPageFrontmatter(frontmatter: Record<string, unknown> | null | undefined): boolean {
+  if (!frontmatter || typeof frontmatter !== 'object') return false;
+  const canonical = jsonbText(frontmatter.canonical).toLowerCase();
+  if (canonical === 'false' || canonical === 'no') return true;
+  if (/[^ ]/.test(jsonbText(frontmatter.superseded_by))) return true;
+  if (/[^ ]/.test(jsonbText(frontmatter.merged_into))) return true;
+  if (RETIRED_STATUS_RE.test(jsonbText(frontmatter.status))) return true;
+  return false;
+}
+
 export function retiredPageSql(p: string): string {
   return `(lower(COALESCE(${p}.frontmatter->>'canonical', '')) IN ('false', 'no')
     OR btrim(COALESCE(${p}.frontmatter->>'superseded_by', '')) <> ''
@@ -254,20 +505,48 @@ export async function followRetirement(
   engine: BrainEngine,
   source_id: string,
   slug: string,
-  privacy = '',
+  privacy: RetirementPrivacy = 'none',
+  opts?: Pick<EntityResolveOpts, 'beforeDate' | 'beforeDateInclusive' | 'until' | 'minTrust' | 'suppressFlagged' | 'liveReadPolicy'>,
 ): Promise<{ slug: string; type: string | null } | null> {
+  const { beforeDate, beforeDateInclusive } = normalizeCutoff(opts);
+  const minTrust = opts?.minTrust;
+  const suppressFlagged = opts?.suppressFlagged === true;
+  const liveReadPolicy = opts?.liveReadPolicy ?? Boolean(beforeDate || minTrust || suppressFlagged);
+  const needsPolicyQuery = Boolean(beforeDate || minTrust || suppressFlagged || liveReadPolicy);
+  if (needsPolicyQuery) requireLegacyPart5Sql(engine, 'followRetirement');
   const seen = new Set<string>();
   let current: string | null = slug;
   while (current && !seen.has(current) && seen.size <= MAX_RETIREMENT_HOPS) {
     seen.add(current);
-    const [row]: Array<{ slug: string; type: string | null; retired: boolean; target: string | null }> = await engine.executeRaw(
-      `SELECT p.slug, p.type, ${retiredPageSql('p')} AS retired,
-              COALESCE(NULLIF(btrim(p.frontmatter->>'superseded_by'), ''), NULLIF(btrim(p.frontmatter->>'merged_into'), '')) AS target
-         FROM pages p
-        WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ${privacy}
-        LIMIT 1`,
-      [source_id, current],
-    );
+    let row: RetirementHopRow | null;
+    if (!needsPolicyQuery) {
+      row = await engine.readRetirementHop(source_id, current, privacy);
+    } else {
+      const params: unknown[] = [source_id, current];
+      const clauses: string[] = [];
+      if (minTrust || suppressFlagged) clauses.push(pageEligibleSql('p', { floor: minTrust, suppressFlagged }));
+      if (beforeDate) {
+        params.push(beforeDate);
+        clauses.push(`COALESCE(p.effective_date, p.updated_at, p.created_at) ${beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`);
+      }
+      if (liveReadPolicy) {
+        clauses.push(
+          rederiveHiddenSql('pages', 'p'),
+          quarantineFilterFragment('p'),
+          'EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = p.source_id AND NOT read_source.archived)',
+        );
+      }
+      const extra = clauses.length ? ` AND ${clauses.join(' AND ')}` : '';
+      const [found] = await engine.executeRaw<RetirementHopRow>(
+        `SELECT p.slug, p.type, ${retiredPageSql('p')} AS retired,
+                COALESCE(NULLIF(btrim(p.frontmatter->>'superseded_by'), ''), NULLIF(btrim(p.frontmatter->>'merged_into'), '')) AS target
+           FROM pages p
+          WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL${retirementPrivacySqlFor(privacy, 'p')}${extra}
+          LIMIT 1`,
+        params,
+      );
+      row = found ?? null;
+    }
     if (!row) return null;
     if (!row.retired) return { slug: row.slug, type: row.type };
     current = row.target ? redirectSlug(row.target) : null;
@@ -275,16 +554,39 @@ export async function followRetirement(
   return null;
 }
 
+function followRetirementWithCtx(
+  engine: BrainEngine,
+  source_id: string,
+  slug: string,
+  ctx: NormalizedResolveCtx,
+): Promise<{ slug: string; type: string | null } | null> {
+  return followRetirement(engine, source_id, slug, ctx.retirementPrivacy, {
+    beforeDate: ctx.beforeDate,
+    beforeDateInclusive: ctx.beforeDateInclusive,
+    minTrust: ctx.minTrust,
+    suppressFlagged: ctx.suppressFlagged,
+    liveReadPolicy: ctx.liveReadPolicy,
+  });
+}
+
 /** #6898: the distinct live pages that answer for `slugs` (see followRetirement); unfollowable ones drop out. */
 async function canonicalPages(
   engine: BrainEngine,
   source_id: string,
   slugs: string[],
-  privacy = '',
+  privacy: RetirementPrivacy = 'none',
+  ctx?: NormalizedResolveCtx,
 ): Promise<Array<{ slug: string; type: string | null }>> {
   const out = new Map<string, { slug: string; type: string | null }>();
+  const retOpts = ctx ? {
+    beforeDate: ctx.beforeDate,
+    beforeDateInclusive: ctx.beforeDateInclusive,
+    minTrust: ctx.minTrust,
+    suppressFlagged: ctx.suppressFlagged,
+    liveReadPolicy: ctx.liveReadPolicy,
+  } : undefined;
   for (const slug of new Set(slugs)) {
-    const page = await followRetirement(engine, source_id, slug, privacy);
+    const page = await followRetirement(engine, source_id, slug, privacy, retOpts);
     if (page) out.set(page.slug, page);
   }
   return [...out.values()];
@@ -314,10 +616,60 @@ function aliasSpellings(raw: string): { literal: string; folded: string[]; dir: 
  * reaches an `orgs/` page's `acme example` alias).
  * Throws what resolveAliases throws.
  */
-async function aliasHitSlugs(engine: BrainEngine, source_id: string, raw: string): Promise<string[]> {
+async function readAliasesWithPolicy(
+  engine: BrainEngine,
+  source_id: string,
+  aliases: string[],
+  ctx: NormalizedResolveCtx,
+): Promise<Map<string, Array<{ slug: string; source_id: string }>>> {
+  const out = new Map<string, Array<{ slug: string; source_id: string }>>();
+  if (!aliases.length) return out;
+  const params: unknown[] = [aliases, source_id];
+  const aliasCtx: NormalizedResolveCtx = { ...ctx, liveReadPolicy: true, hasPolicy: true };
+  const titleShadowCtx: NormalizedResolveCtx = ctx.forCaller ? aliasCtx : { ...aliasCtx, excludePrivate: false };
+  const policyP = resolvePagePolicySql('p', aliasCtx, params);
+  const policyT = resolvePagePolicySql('t', titleShadowCtx, params);
+  const rows = await engine.executeRaw<{ alias_norm: string; slug: string; source_id: string; rank: number }>(
+    `WITH a AS MATERIALIZED (
+        SELECT m.alias_norm, m.slug, m.source_id,
+               CASE m.origin WHEN 'subject' THEN 2 WHEN 'declared' THEN 1 ELSE 0 END AS rank
+        FROM page_aliases m
+        WHERE m.alias_norm = ANY($1::text[]) AND m.source_id = $2
+      )
+      SELECT a.alias_norm, a.slug, a.source_id, a.rank FROM a
+      CROSS JOIN LATERAL (SELECT id, source_id, slug, type, title, deleted_at, frontmatter, trust_tier, effective_date, updated_at, created_at, page_readers, folder_rule_ids, body_storage, body_generation, text_projection_revision, knowledge_revision, chunker_version, body_flags FROM pages WHERE source_id = a.source_id AND slug = a.slug OFFSET 0) p
+      WHERE p.deleted_at IS NULL${policyP}
+        AND (a.rank = 0 OR NOT EXISTS (
+          SELECT 1 FROM pages t
+          WHERE t.source_id = a.source_id AND t.deleted_at IS NULL${policyT}
+            AND lower(t.title) = a.alias_norm AND t.slug <> a.slug
+        ))
+      ORDER BY a.alias_norm, a.source_id, a.rank, a.slug`,
+    params,
+  );
+  const best = new Map<string, number>();
+  for (const row of rows) {
+    const k = `${row.alias_norm}\0${row.source_id}`;
+    best.set(k, Math.min(best.get(k) ?? Infinity, Number(row.rank)));
+  }
+  for (const row of rows) {
+    if (Number(row.rank) > best.get(`${row.alias_norm}\0${row.source_id}`)!) continue;
+    const refs = out.get(row.alias_norm) ?? [];
+    if (!refs.some(ref => ref.slug === row.slug && ref.source_id === row.source_id)) {
+      refs.push({ slug: row.slug, source_id: row.source_id });
+    }
+    out.set(row.alias_norm, refs);
+  }
+  return out;
+}
+
+async function aliasHitSlugs(engine: BrainEngine, source_id: string, raw: string, ctx: NormalizedResolveCtx = normalizeResolveOpts()): Promise<string[]> {
   const { literal, folded, dir } = aliasSpellings(raw);
   if (!literal) return [];
-  const hits = await engine.resolveAliases([literal, ...folded], { sourceId: source_id });
+  const needsCustomAliasRead = Boolean(ctx.beforeDate || ctx.minTrust || ctx.suppressFlagged || ctx.liveReadPolicy || (ctx.excludePrivate && !ctx.forCaller));
+  const hits = needsCustomAliasRead
+    ? await readAliasesWithPolicy(engine, source_id, [literal, ...folded], ctx)
+    : await engine.resolveAliases([literal, ...folded], { sourceId: source_id, ...(ctx.excludePrivate ? { excludePrivate: true } : {}) });
   const exact = (hits.get(literal) ?? []).map(h => h.slug);
   if (exact.length) return exact;
   const parentDir = (slug: string) => slug.split('/').slice(-2, -1)[0] ?? null;
@@ -335,13 +687,14 @@ async function aliasHitSlugs(engine: BrainEngine, source_id: string, raw: string
  * other errors warn once per process so degradation isn't silent.
  */
 let aliasExactWarned = false;
-async function tryAliasExact(engine: BrainEngine, source_id: string, raw: string): Promise<string | null> {
+async function tryAliasExact(engine: BrainEngine, source_id: string, raw: string, ctx: NormalizedResolveCtx = normalizeResolveOpts()): Promise<string | null> {
   try {
-    const hits = await aliasHitSlugs(engine, source_id, raw);
+    const hits = await aliasHitSlugs(engine, source_id, raw, ctx);
     if (!hits.length) return null;
-    const live = await canonicalPages(engine, source_id, hits);
-    return live.length === 1 ? live[0].slug : await siblingCanonical(engine, source_id, live.map(p => p.slug));
+    const live = await canonicalPages(engine, source_id, hits, ctx.retirementPrivacy, ctx);
+    return live.length === 1 ? live[0].slug : await siblingCanonical(engine, source_id, live.map(p => p.slug), { excludePrivate: ctx.excludePrivate });
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     if (!isMissingSchemaObject(err, 'table', 'page_aliases') && !aliasExactWarned) {
       aliasExactWarned = true;
       console.error(`[gbrain] alias-exact resolution degraded (falling through to fuzzy): ${err instanceof Error ? err.message : String(err)}`);
@@ -356,12 +709,12 @@ async function tryAliasExact(engine: BrainEngine, source_id: string, raw: string
  * Multi-word inputs (e.g. "Alice Example") are handled by fuzzy match;
  * this gate only fires for short first-name-shaped tokens.
  */
-function isBareName(raw: string): boolean {
+function isBareName(raw: string, ctx: NormalizedResolveCtx): boolean {
   if (raw.includes('/')) return false;
   // One-token input. Whitespace-tokenize: "Alice" → 1, "Alice Example" → 2.
   const tokens = raw.trim().split(/\s+/).filter(Boolean);
   if (tokens.length !== 1) return false;
-  const slug = slugify(raw);
+  const slug = matchToken(raw, ctx);
   if (!slug) return false;
   // Reject hyphenated multi-token slugs like "alice-example" — those
   // should hit the exact-slug or fuzzy path, not prefix expansion.
@@ -375,21 +728,26 @@ async function findExactBasenameCandidates(
   engine: BrainEngine,
   source_id: string,
   raw: string,
+  ctx: NormalizedResolveCtx = normalizeResolveOpts(),
 ): Promise<Array<{ slug: string }>> {
-  const token = slugify(raw);
+  const token = matchToken(raw, ctx);
   if (raw.includes('/') || !token.includes('-')) return [];
   let rows: Array<{ slug: string }>;
+  assertCutoffSqlCapable(engine, ctx.beforeDate);
   try {
+    const params: unknown[] = [source_id, BASENAME_DIRS.map(dir => `${dir}/${token}`)];
+    const policy = resolvePagePolicySql('pages', ctx, params);
     rows = await engine.executeRaw<{ slug: string }>(
       `SELECT slug FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND slug = ANY($2::text[])
+        WHERE source_id = $1 AND deleted_at IS NULL AND slug = ANY($2::text[])${policy}
         LIMIT 2`,
-      [source_id, BASENAME_DIRS.map(dir => `${dir}/${token}`)],
+      params,
     );
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(ctx.hasPolicy ? err : null);
     return [];
   }
-  return canonicalPages(engine, source_id, rows.map(r => r.slug));
+  return canonicalPages(engine, source_id, rows.map(r => r.slug), ctx.retirementPrivacy, ctx);
 }
 
 /**
@@ -423,45 +781,68 @@ export async function resolveEntitySlugWithSource(
   engine: BrainEngine,
   source_id: string,
   raw: string,
+  opts?: EntityResolveOpts,
 ): Promise<ResolveResult | null> {
   if (!raw) return null;
-  const trimmed = raw.trim();
+  const ctx = normalizeResolveOpts(opts, true);
+  assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const { text: trimmed, pages: filePages } = await readReference(engine, source_id, raw, ctx);
   if (!trimmed) return null;
+
+  if (filePages && (ctx.forSave || MARKDOWN_FILE.test(trimmed))) {
+    const sibling = await siblingCanonical(engine, source_id, filePages, { excludePrivate: ctx.excludePrivate });
+    if (sibling) return { slug: sibling, source: 'fuzzy_match' };
+    if (ctx.forSave) return fallbackResult(raw);
+  }
 
   // Mirror resolveEntitySlug's resolution chain but tag each branch.
   const slugForm = exactSlugForm(trimmed);
   if (looksLikeSlug(slugForm)) {
-    const exact = await tryExactSlug(engine, source_id, slugForm);
+    const exact = await tryExactSlug(engine, source_id, slugForm, ctx);
     if (exact) {
-      const canonical = exact.retired ? (await followRetirement(engine, source_id, exact.slug))?.slug : exact.slug;
+      const canonical = exact.retired ? (await followRetirementWithCtx(engine, source_id, exact.slug, ctx))?.slug : exact.slug;
       return canonical ? { slug: canonical, source: 'exact_page' } : fallbackResult(trimmed);
     }
   }
 
-  const basenames = await findExactBasenameCandidates(engine, source_id, trimmed);
+  const renamed = await followSlugAliasWithCtx(engine, source_id, trimmed, ctx);
+  if (renamed) return { slug: renamed.slug, source: 'alias_exact' };
+
+  const basenames = await findExactBasenameCandidates(engine, source_id, trimmed, ctx);
   if (basenames.length === 1) return { slug: basenames[0].slug, source: 'fuzzy_match' };
 
-  const orgVariant = await tryOrgDirVariant(engine, source_id, trimmed);
+  const orgVariant = await tryOrgDirVariant(engine, source_id, trimmed, ctx);
   if (orgVariant) return { slug: orgVariant, source: 'fuzzy_match' };
 
-  const aliased = await tryAliasExact(engine, source_id, trimmed);
+  const aliased = await tryAliasExact(engine, source_id, trimmed, ctx);
   if (aliased) return { slug: aliased, source: 'alias_exact' };
 
   if (basenames.length > 1) {
-    const sibling = await siblingCanonical(engine, source_id, basenames.map(b => b.slug));
+    const sibling = await siblingCanonical(engine, source_id, basenames.map(b => b.slug), { excludePrivate: ctx.excludePrivate });
     return sibling ? { slug: sibling, source: 'fuzzy_match' } : fallbackResult(trimmed);
   }
 
-  if (isBareName(trimmed)) {
-    const expanded = await tryUnambiguousPrefixExpansion(engine, source_id, trimmed);
+  if (isBareName(trimmed, ctx)) {
+    const expanded = await tryUnambiguousPrefixExpansion(engine, source_id, trimmed, ctx);
     if (expanded) return { slug: expanded, source: 'prefix_expansion' };
   } else {
-    const fuzzy = await tryFuzzyMatch(engine, source_id, trimmed);
+    const fuzzy = await tryFuzzyMatch(engine, source_id, trimmed, true, ctx);
     if (fuzzy) return { slug: fuzzy, source: 'fuzzy_match' };
   }
 
-  const accented = await accentedSlugFallback(engine, source_id, trimmed);
+  const accented = await accentedSlugFallback(engine, source_id, trimmed, ctx);
   return accented ? { slug: accented, source: 'fallback_slugify' } : fallbackResult(trimmed);
+}
+
+/**
+ * `resolveEntitySlugWithSource` for a caller that may not read private pages (#13121): the slug it gave stands when a page
+ * holds it, and any other page answers only if the caller may read it, so a page it may not read is never named.
+ */
+export async function resolveEntityForCaller(engine: BrainEngine, source_id: string, raw: string, opts: Pick<EntityResolveOpts, 'excludePrivate' | 'acceptRename' | 'forSave'>): Promise<ResolveResult | null> {
+  const page = await resolveEntitySlugWithSource(engine, source_id, raw, { acceptRename: opts.acceptRename, forSave: opts.forSave });
+  const path = markdownBase(raw.trim());
+  return !opts.excludePrivate || page?.slug === exactSlugForm(path?.includes('/') ? path : raw.trim()) ? page
+    : resolveEntitySlugWithSource(engine, source_id, raw, { ...opts, forCaller: true });
 }
 
 function fallbackResult(trimmed: string): ResolveResult | null {
@@ -501,16 +882,13 @@ export async function resolveStrictEntityReference(
   engine: BrainEngine,
   source_id: string,
   raw: string,
-  opts: { sameName?: boolean; excludePrivate?: boolean; forCaller?: boolean } = {},
+  opts: EntityResolveOpts & { sameName?: boolean; wholeWordBasename?: boolean } = {},
 ): Promise<StrictResolution> {
-  const trimmed = raw.trim();
+  const ctx = normalizeResolveOpts(opts, false);
+  assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const { text: trimmed, pages: filePages } = await readReference(engine, source_id, raw, ctx);
   if (!trimmed) return { slug: null, miss: 'no_page' };
-  const privacy = opts.excludePrivate ? `AND ${opts.forCaller ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}` : '';
-  const live = async (slugs: string[]) => slugs.length === 0 ? [] : engine.executeRaw<{ slug: string; type: string | null }>(
-    `SELECT p.slug, p.type FROM pages p
-      WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) ${privacy}`,
-    [source_id, [...new Set(slugs)]],
-  );
+  const live = (slugs: string[]) => selectLiveSlugs(engine, source_id, slugs, ctx);
   // The source pack's linkable entity types (accounts, CRM records, ...) are fact entities too.
   let linkable: Set<string> | null = null;
   const isEntity = async (r: { slug: string; type: string | null }) => {
@@ -521,52 +899,59 @@ export async function resolveStrictEntityReference(
   const pick = async (found: Array<{ slug: string; type: string | null }>, arm: StrictResolutionArm): Promise<StrictResolution | null> => {
     if (found.length === 0) return null;
     // #6898: a retired page answers through its superseded_by target, which must be readable too.
-    const rows = await canonicalPages(engine, source_id, found.map(r => r.slug), privacy);
+    const rows = await canonicalPages(engine, source_id, found.map(r => r.slug), ctx.retirementPrivacy, ctx);
     if (rows.length === 0) return { slug: null, miss: 'not_entity' };
     if (rows.length > 1) {
-      const sibling = await siblingCanonical(engine, source_id, rows.map(r => r.slug), { excludePrivate: opts.excludePrivate });
+      const sibling = await siblingCanonical(engine, source_id, rows.map(r => r.slug), { excludePrivate: ctx.excludePrivate });
       return sibling ? { slug: sibling, arm } : { slug: null, miss: 'ambiguous' };
     }
     return await isEntity(rows[0]) ? { slug: rows[0].slug, arm } : { slug: null, miss: 'not_entity' };
   };
 
+  if (filePages) return await pick(await live(filePages), 'basename') ?? { slug: null, miss: 'no_page' };
   if (looksLikeSlug(exactSlugForm(trimmed))) {
     const exact = await pick(await live([exactSlugForm(trimmed)]), 'exact_page');
     if (exact) return exact;
   }
-  const token = slugify(trimmed);
-  if (!trimmed.includes('/') && token.includes('-')) {
+  const renamed = await followSlugAliasWithCtx(engine, source_id, trimmed, ctx);
+  if (renamed) return await isEntity(renamed) ? { slug: renamed.slug, arm: 'alias_exact' } : { slug: null, miss: 'not_entity' };
+  const token = matchToken(trimmed, ctx);
+  // #12451: a one-word name matches a page's whole basename only when the caller explicitly named the entity;
+  // inferred subjects keep the multi-word rule so bare prose words never attach to a page.
+  if (!trimmed.includes('/') && (token.includes('-') || (opts.wholeWordBasename === true && token !== ''))) {
     const basename = await pick(await live(BASENAME_DIRS.map(dir => `${dir}/${token}`)), 'basename');
     if (basename) return basename;
   }
   const orgVariant = await pick(await live(orgDirVariants(trimmed)), 'basename');
   if (orgVariant) return orgVariant;
   try {
-    const aliased = await pick(await live(await aliasHitSlugs(engine, source_id, trimmed)), 'alias_exact');
+    const aliased = await pick(await live(await aliasHitSlugs(engine, source_id, trimmed, ctx)), 'alias_exact');
     if (aliased) return aliased;
   } catch (err) {
     if (!isMissingSchemaObject(err, 'table', 'page_aliases')) throw err;
   }
-  if (opts.sameName && !isBareName(trimmed)) {
+  if (opts.sameName && !isBareName(trimmed, ctx) && !MARKDOWN_FILE.test(trimmed)) {
     try {
+      const params: unknown[] = [source_id, trimmed.toLowerCase(), token];
+      const policy = resolvePagePolicySql('p', ctx, params);
       const rows = await engine.executeRaw<{ slug: string; title: string; type: string | null }>(
         `SELECT p.slug, p.title, p.type FROM pages p
-          WHERE p.source_id = $1 AND p.deleted_at IS NULL ${privacy} AND NOT ${retiredPageSql('p')}
-            AND (lower(p.title) % $2 OR p.slug ILIKE '%' || $3 || '%')
+          WHERE p.source_id = $1 AND p.deleted_at IS NULL${policy} AND NOT ${retiredPageSql('p')}
+            AND (lower(p.title) = $2 OR lower(p.title) % $2 OR p.slug ILIKE '%' || $3 || '%')
           ORDER BY GREATEST(similarity(lower(p.title), $2), similarity(p.slug, $3)) DESC, p.slug ASC
           LIMIT 5`,
-        [source_id, trimmed.toLowerCase(), token],
+        params,
       );
-      const named = await pick(rows.filter(row => isFactEntityPage(row.slug, row.type) && sameEntityName(trimmed, row.title, row.slug)), 'same_name');
+      const named = await pick(rows.filter(row => isFactEntityPage(row.slug, row.type) && sameEntityName(trimmed, row.title, row.slug, ctx.forSave)), 'same_name');
       if (named) return named;
     } catch (err) {
       if (!isMissingTrigramError(err)) throw err;
     }
   }
-  if (isBareName(trimmed) && token) {
-    const prefixed = (await findPrefixCandidates(engine, source_id, token)).map(c => c.slug);
+  if (isBareName(trimmed, ctx) && token) {
+    const prefixed = (await findPrefixCandidates(engine, source_id, token, ctx)).map(c => c.slug);
     // Readable scope applies here too, so a private namesake never changes a remote outcome.
-    if ((opts.excludePrivate ? await live(prefixed) : prefixed).length > 0) return { slug: null, miss: 'unverified' };
+    if ((ctx.hasPolicy ? await live(prefixed) : prefixed).length > 0) return { slug: null, miss: 'unverified' };
   }
   return { slug: null, miss: 'no_page' };
 }
@@ -582,32 +967,41 @@ export async function entityReferenceCandidates(
   engine: BrainEngine,
   source_id: string,
   raw: string,
-  opts: { excludePrivate?: boolean; forCaller?: boolean } = {},
+  opts: EntityResolveOpts = {},
 ): Promise<string[]> {
-  const trimmed = raw.trim();
-  const token = slugify(trimmed);
-  if (!token) return [];
-  const privacy = opts.excludePrivate ? `AND ${opts.forCaller ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}` : '';
-  const aliases = await aliasHitSlugs(engine, source_id, trimmed).catch(() => [] as string[]);
-  const prefixed = (await findPrefixCandidates(engine, source_id, token)).map(c => c.slug);
+  const ctx = normalizeResolveOpts(opts, false);
+  assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const { text: trimmed, pages: filePages } = await readReference(engine, source_id, raw, ctx);
+  if (filePages) return filePages.slice(0, 5);
+  const token = MARKDOWN_FILE.test(trimmed) ? slugify(trimmed) : matchToken(trimmed, ctx);
+  // A file name is suggested pages by its whole name only: what is left of `東京-acme-example.md` in ASCII names something else.
+  if (!token || (MARKDOWN_FILE.test(trimmed) && token !== fallbackSlugify(trimmed))) return [];
+  const aliases = await aliasHitSlugs(engine, source_id, trimmed, ctx).catch(err => { rethrowCapabilityRefusal(err); return [] as string[]; });
+  const prefixed = (await findPrefixCandidates(engine, source_id, token, ctx)).map(c => c.slug);
+  const namedParams: unknown[] = [source_id, [...new Set([...(looksLikeSlug(exactSlugForm(trimmed)) ? [trimmed] : []), ...BASENAME_DIRS.map(dir => `${dir}/${token}`), ...orgDirVariants(trimmed), ...aliases, ...prefixed])]];
+  const namedPolicy = resolvePagePolicySql('p', ctx, namedParams);
   const named = await engine.executeRaw<{ slug: string }>(
     `SELECT p.slug FROM pages p
-      WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')} AND p.slug = ANY($2::text[]) ${privacy}
+      WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')} AND p.slug = ANY($2::text[])${namedPolicy}
       ORDER BY p.slug LIMIT 5`,
-    [source_id, [...new Set([...BASENAME_DIRS.map(dir => `${dir}/${token}`), ...orgDirVariants(trimmed), ...aliases, ...prefixed])]],
+    namedParams,
   );
   if (named.length) return named.map(r => r.slug);
+  const nearParams: unknown[] = [source_id, trimmed.toLowerCase(), token];
+  const nearPolicy = resolvePagePolicySql('p', ctx, nearParams);
   const near = await engine.executeRaw<{ slug: string; title: string; type: string | null }>(
     `SELECT p.slug, p.title, p.type FROM pages p
-      WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')} ${privacy}
-        AND (lower(p.title) % $2 OR p.slug ILIKE '%' || $3 || '%')
+      WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')}${nearPolicy}
+        AND (lower(p.title) = $2 OR lower(p.title) % $2 OR p.slug ILIKE '%' || $3 || '%')
       ORDER BY GREATEST(similarity(lower(p.title), $2), similarity(p.slug, $3)) DESC, p.slug ASC
       LIMIT 20`,
-    [source_id, trimmed.toLowerCase(), token],
+    nearParams,
   ).catch(err => { if (isMissingTrigramError(err)) return []; throw err; });
   const lead = token.split('-')[0]!;
   const sharesLead = (r: { slug: string; title: string }) => slugify(r.title).split('-')[0] === lead || (r.slug.split('/').pop() ?? '').split('-')[0] === lead;
-  return near.filter(r => isFactEntityPage(r.slug, r.type) && sharesLead(r)).slice(0, 5).map(r => r.slug).sort();
+  const signs = ctx.forSave ? signedWords(trimmed) : [];
+  const sharesSigns = (r: { title: string }) => signs.every(word => signedWords(r.title).includes(word));
+  return near.filter(r => isFactEntityPage(r.slug, r.type) && sharesLead(r) && sharesSigns(r)).slice(0, 5).map(r => r.slug).sort();
 }
 
 /**
@@ -700,8 +1094,11 @@ export async function findPrefixCandidates(
   engine: BrainEngine,
   source_id: string,
   token: string,
+  opts?: EntityResolveOpts | NormalizedResolveCtx,
 ): Promise<Array<{ slug: string; connection_count: number }>> {
   if (!token) return [];
+  const ctx = isNormalizedCtx(opts) ? opts : normalizeResolveOpts(opts, true);
+  assertCutoffSqlCapable(engine, ctx.beforeDate);
   // Build LIKE pattern set for each configured directory:
   //   people/<token>      (bare child — covers `people/alice` exactly)
   //   people/<token>-%    (suffixed child — covers `people/alice-example`)
@@ -714,26 +1111,48 @@ export async function findPrefixCandidates(
     patterns.push(`${dir}/${token}-%`);
   }
   try {
+    const params: unknown[] = [source_id, patterns];
+    const policy = resolvePagePolicySql('p', ctx, params);
+    let inCountSql: string;
+    let outCountSql: string;
+    if (ctx.hasPolicy) {
+      const nbInPolicy = resolvePagePolicySql('nb', ctx, params);
+      const loInPolicy = resolvePagePolicySql('lo', ctx, params);
+      const nbOutPolicy = resolvePagePolicySql('nb', ctx, params);
+      const loOutPolicy = resolvePagePolicySql('lo', ctx, params);
+      inCountSql = `(SELECT COUNT(*)::int FROM links l
+        JOIN pages nb ON nb.id = l.from_page_id AND nb.deleted_at IS NULL${nbInPolicy}
+        JOIN pages lo ON lo.id = COALESCE(l.origin_page_id, l.from_page_id) AND lo.deleted_at IS NULL${loInPolicy}
+        WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')})`;
+      outCountSql = `(SELECT COUNT(*)::int FROM links l
+        JOIN pages nb ON nb.id = l.to_page_id AND nb.deleted_at IS NULL${nbOutPolicy}
+        JOIN pages lo ON lo.id = COALESCE(l.origin_page_id, l.from_page_id) AND lo.deleted_at IS NULL${loOutPolicy}
+        WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')})`;
+    } else {
+      inCountSql = `(SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')})`;
+      outCountSql = `(SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')})`;
+    }
     const rows = await engine.executeRaw<{
       slug: string;
       connection_count: number;
     }>(
       `SELECT p.slug,
-              ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')})
-               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')})
+              (${inCountSql}
+               + ${outCountSql}
                + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
                 AS connection_count
        FROM pages p
        WHERE p.source_id = $1
          AND p.deleted_at IS NULL
          AND NOT ${retiredPageSql('p')}
-         AND p.slug LIKE ANY($2::text[])
+         AND p.slug LIKE ANY($2::text[])${policy}
        ORDER BY connection_count DESC, p.slug ASC
        LIMIT 10`,
-      [source_id, patterns],
+      params,
     );
     return rows;
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(ctx.hasPolicy ? err : null);
     // Defensive: any SQL hiccup returns "no candidates" so the caller's
     // ambiguity gate doesn't crash the cycle. The downstream
     // `resolvePhantomCanonical` runs the per-dir tryPrefixExpansion path
@@ -753,30 +1172,33 @@ async function tryUnambiguousPrefixExpansion(
   engine: BrainEngine,
   source_id: string,
   raw: string,
+  ctx: NormalizedResolveCtx = normalizeResolveOpts(),
 ): Promise<string | null> {
   const token = slugify(raw);
-  const candidates = await findPrefixCandidates(engine, source_id, token);
+  const candidates = await findPrefixCandidates(engine, source_id, token, ctx);
   if (candidates.length === 1) return candidates[0].slug;
   if (candidates.length === 0) return null;
   const patterns = PREFIX_EXPANSION_DIRS.flatMap(dir => [`${dir}/${token}`, `${dir}/${token}-%`]);
   try {
-    const dirs = await engine.executeRaw<{ dir: string }>(
-      `SELECT DISTINCT split_part(slug, '/', 1) AS dir FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')} AND slug LIKE ANY($2::text[])
-        LIMIT 2`,
-      [source_id, patterns],
-    );
-    if (dirs.length !== 1) return null;
-    const rows = await engine.executeRaw<{ slug: string; title: string | null }>(
-      `SELECT slug, title FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')}
-          AND slug LIKE ANY($2::text[]) AND lower(title) = lower($3)
+    const params: unknown[] = [source_id, patterns, raw.trim()];
+    const policyP = resolvePagePolicySql('p', ctx, params);
+    const policyD = resolvePagePolicySql('d', ctx, params);
+    const rows = await engine.executeRaw<{ slug: string; title: string | null; dir_count: number }>(
+      `SELECT p.slug, p.title,
+              (SELECT COUNT(DISTINCT split_part(d.slug, '/', 1))::int FROM pages d
+                WHERE d.source_id = $1 AND d.deleted_at IS NULL AND NOT ${retiredPageSql('d')}
+                  AND d.slug LIKE ANY($2::text[])${policyD}) AS dir_count
+         FROM pages p
+        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')}
+          AND p.slug LIKE ANY($2::text[]) AND lower(p.title) = lower($3)${policyP}
         LIMIT 3`,
-      [source_id, patterns, raw.trim()],
+      params,
     );
+    if (!rows.length || Number(rows[0].dir_count) !== 1) return null;
     const exact = rows.filter(r => sameEntityName(raw, r.title, r.slug));
     return exact.length === 1 ? exact[0].slug : null;
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(ctx.hasPolicy ? err : null);
     return null;
   }
 }
@@ -879,13 +1301,18 @@ async function tryExactSlug(
   engine: BrainEngine,
   source_id: string,
   candidate: string,
+  ctx: NormalizedResolveCtx = normalizeResolveOpts(),
 ): Promise<{ slug: string; retired: boolean } | null> {
   // A database error propagates: degrading to the fallback slug would
   // silently attribute the caller's facts to a different entity.
-  const exact = (retired: boolean) => engine.executeRaw<{ slug: string }>(
-    `SELECT slug FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL AND ${retired ? '' : 'NOT'} ${retiredPageSql('pages')} LIMIT 1`,
-    [source_id, candidate],
-  );
+  const exact = (retired: boolean) => {
+    const params: unknown[] = [source_id, candidate];
+    const policy = resolvePagePolicySql('pages', ctx, params);
+    return engine.executeRaw<{ slug: string }>(
+      `SELECT slug FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL AND ${retired ? '' : 'NOT'} ${retiredPageSql('pages')}${policy} LIMIT 1`,
+      params,
+    );
+  };
   const [live] = await exact(false);
   if (live) return { slug: live.slug, retired: false };
   const [retired] = await exact(true);
@@ -897,13 +1324,17 @@ async function tryFuzzyMatch(
   source_id: string,
   raw: string,
   sameNameOnly = true,
+  ctx: NormalizedResolveCtx = normalizeResolveOpts(),
 ): Promise<string | null> {
+  if (sameNameOnly && MARKDOWN_FILE.test(raw)) return null;
   const lc = raw.toLowerCase();
   const fragment = slugify(raw);
   // Prefer titles (display names) over slug fragments since user input
   // tends to be display-name-shaped ("Alice Example" vs "alice-example"). Cap at
   // 3 candidates; pick the first deterministic one.
   try {
+    const params: unknown[] = [source_id, lc, fragment];
+    const policy = resolvePagePolicySql('pages', ctx, params);
     const rows = await engine.executeRaw<{ slug: string; title: string; type: string | null; score: number }>(
       `SELECT slug, title, type,
          GREATEST(
@@ -913,14 +1344,15 @@ async function tryFuzzyMatch(
        FROM pages
        WHERE source_id = $1
          AND deleted_at IS NULL
-         AND NOT ${retiredPageSql('pages')}
+         AND NOT ${retiredPageSql('pages')}${policy}
          AND (
-           lower(title) % $2
+           lower(title) = $2
+           OR lower(title) % $2
            OR slug ILIKE '%' || $3 || '%'
          )
        ORDER BY score DESC, slug ASC
        LIMIT 5`,
-      [source_id, lc, fragment],
+      params,
     );
     // A trigram score alone attributes facts about "Alicia Example" to Alice,
     // and facts about a person with no page to a meeting page that carries
@@ -930,7 +1362,7 @@ async function tryFuzzyMatch(
     // is not Dana), and two entity pages carrying the same name are
     // ambiguous: neither wins by trigram score.
     if (sameNameOnly) {
-      const named = rows.filter(row => isFactEntityPage(row.slug, row.type) && sameEntityName(raw, row.title, row.slug));
+      const named = rows.filter(row => isFactEntityPage(row.slug, row.type) && sameEntityName(raw, row.title, row.slug, ctx.forSave));
       return named.length === 1 ? named[0].slug : null;
     }
     // Phantom canonicals: a clear winner only, with a margin over the runner-up.

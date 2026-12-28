@@ -20,7 +20,7 @@ import { sha256 } from './digest.ts';
 import { PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import { writeSwitchOn } from './switches.ts';
 
-const IMPORT_HELD_OPERATIONS = ['put_page', 'capture', 'remember', 'add_timeline_entry'];
+const IMPORT_HELD_OPERATIONS = ['put_page', 'capture', 'remember', 'add_timeline_entry', 'append_page'];
 /** A held write that renders the caller's whole body over the imported page, so it names what it replaced. */
 const REPLACING_OPERATIONS = ['put_page', 'capture'];
 export const SUPERSEDES_TRAILER_KEY = 'gbrain-supersedes';

@@ -102,6 +102,7 @@ describe('valid-time normaliser and verdict (pure)', () => {
     const orig = process.stderr.write.bind(process.stderr);
     (process.stderr as { write: unknown }).write = (s: string) => { writes.push(String(s)); return true; };
     try {
+      // expiry-clock-ok: pure formatGetPage rendering fixture, never compared to wall clock
       const expired = { slug: 's', valid_time: { as_of: '2027-02-01', status: 'not_in_force', chosen_version_id: null, chosen_is_current: true, valid_from: '2026-07-01', valid_until: '2027-01-01', history: 'retained', uncertain: false, why: null },
         last_in_force: { compiled_truth: 'Expired text.' } };
       expect(formatGetPage(expired)).toBe('status: not_in_force\nwhy: none\n');
@@ -231,7 +232,7 @@ for (const backend of testBackends()) {
       const slug = fresh('privacy');
       await put(slug, 'World edition one.', ["valid_from: '2026-01-01'"]);
       await put(slug, 'Private edition.', ["valid_from: '2026-06-01'", 'visibility: private'], 'reason-r2-private-time');
-      await put(slug, 'World edition two.', ["valid_from: '2026-09-01'"], 'reason-r3-back-to-world');
+      await put(slug, 'World edition two.', ["valid_from: '2026-09-01'", 'visibility: world'], 'reason-r3-back-to-world');
       const hidden = await refusal(read(slug, '2026-07-01', true));
       expect(hidden?.code).toBe('page_not_found');
       const local = await read(slug, '2026-07-01');
@@ -250,7 +251,7 @@ for (const backend of testBackends()) {
     test('a remote as_of read never shows the reason recorded on a hidden earlier edition', async () => {
       const slug = fresh('hidden-reason');
       await put(slug, 'Private January edition.', ["valid_from: '2026-01-01'", 'visibility: private']);
-      await put(slug, 'Public June edition.', ["valid_from: '2026-06-01'"], 'reason-june-made-public');
+      await put(slug, 'Public June edition.', ["valid_from: '2026-06-01'", 'visibility: world'], 'reason-june-made-public');
       expect(await call('get_versions', { slug }, true)).toEqual([]);
       const remote = await read(slug, '2026-07-01', true);
       expect(remote.compiled_truth).toContain('Public June edition.');

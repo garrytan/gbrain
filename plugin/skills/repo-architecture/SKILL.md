@@ -17,6 +17,8 @@ mutating: false
 when_to_use: "Use when the user asks: \"where does this go\", \"filing rules\", \"create new page\", \"which directory\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Repo Architecture — Filing Rules
 
 > **Full filing rules:** See `skills/_brain-filing-rules.md`
@@ -35,7 +37,7 @@ This skill guarantees:
    - About a person → `people/{name-slug}.md`
    - About a company → `companies/{name-slug}.md`
    - A reusable concept/framework → `concepts/{slug}.md`
-   - An original idea → `originals/{slug}.md`
+   - Original thinking → `originals/{slug}.md`; product or business idea → `ideas/{slug}.md`. On `gbrain-base-v2`, write `type: concept` with `subtype: original` or `subtype: idea`, respectively.
    - A meeting → `meetings/{slug}.md`
    - Media content → `media/{type}/{slug}.md`
    - Raw data import → `sources/{slug}.md`

@@ -6,13 +6,26 @@
 import { describe, expect, test } from 'bun:test';
 import { PGlite } from '@electric-sql/pglite';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { load as loadYaml } from 'js-yaml';
 import { resolveFromVersions, stableWindow, type Release, type StableRecordTag } from '../../scripts/upgrade-matrix/versions.ts';
 import { failingFrom, parseRedFrom, renderRedFrom } from '../../scripts/upgrade-matrix/marker.ts';
-import { createCertificates, parseFixturePath, startGithubFixture } from '../../scripts/upgrade-matrix/github-fixture.ts';
-import { CELL_RELEASE_CHANNEL_ENV, compareInstalledTree, upgradeRefs } from '../../scripts/upgrade-matrix/cell.ts';
+import {
+  computeSha512Integrity,
+  createCertificates,
+  extractExternalReleaseTarballs,
+  fetchExternalGitHubReleaseTarball,
+  parseExternalReleaseTarballUrl,
+  parseFixturePath,
+  startGithubFixture,
+  verifySha512Integrity,
+} from '../../scripts/upgrade-matrix/github-fixture.ts';
+import { CELL_RELEASE_CHANNEL_ENV, compareInstalledTree, killHomeProcesses, snapshotHomeProcesses, upgradeRefs } from '../../scripts/upgrade-matrix/cell.ts';
+import { linuxStatIsDead } from '../../src/core/bounded-child-exec.ts';
 import { diffCatalog, diffContent, takeSnapshot, type Query } from '../../scripts/upgrade-matrix/snapshot.ts';
 import { CHECKS, doctorVerdict, judgeCell, loadKnownExceptions, summarize, validateKnownExceptions, type CellSummary } from '../../scripts/upgrade-matrix/verdict.ts';
 import { buildSummary, type Plan } from '../../scripts/upgrade-matrix.ts';
@@ -230,6 +243,369 @@ describe('GitHub fixture', () => {
       rmSync(installed, { recursive: true, force: true }); rmSync(src.dir, { recursive: true, force: true });
     }
   });
+
+  test('parseExternalReleaseTarballUrl accepts pinned external GitHub release tarballs and rejects garrytan/gbrain, floating refs, and traversal', () => {
+    expect(parseExternalReleaseTarballUrl('https://github.com/garrytan/gskills/releases/download/v1.0.0/gskills-core-1.0.0.tgz'))
+      .toBe('https://github.com/garrytan/gskills/releases/download/v1.0.0/gskills-core-1.0.0.tgz');
+    expect(parseExternalReleaseTarballUrl('https://github.com/acme-example/tools/releases/download/v2.3.4/pkg.tar.gz'))
+      .toBe('https://github.com/acme-example/tools/releases/download/v2.3.4/pkg.tar.gz');
+    // garrytan/gbrain is always rejected (any casing or .git suffix)
+    expect(parseExternalReleaseTarballUrl('https://github.com/garrytan/gbrain/releases/download/v0.60.810.0/gbrain.tgz')).toBeNull();
+    expect(parseExternalReleaseTarballUrl('https://github.com/GARRYTAN/GBRAIN/releases/download/v0.60.810.0/gbrain.tgz')).toBeNull();
+    expect(parseExternalReleaseTarballUrl('https://github.com/garrytan/gbrain.git/releases/download/v0.60.810.0/gbrain.tgz')).toBeNull();
+    // floating latest, non-release paths, non-tarballs, non-HTTPS, query/hash, traversal
+    expect(parseExternalReleaseTarballUrl('https://github.com/acme-example/tools/releases/latest/download/pkg.tgz')).toBeNull();
+    expect(parseExternalReleaseTarballUrl('https://github.com/acme-example/tools/releases/download/latest/pkg.tgz')).toBeNull();
+    expect(parseExternalReleaseTarballUrl('https://github.com/acme-example/tools/archive/refs/heads/main.tar.gz')).toBeNull();
+    expect(parseExternalReleaseTarballUrl('https://github.com/acme-example/tools/releases/download/v1.0.0/notes.txt')).toBeNull();
+    expect(parseExternalReleaseTarballUrl('http://github.com/acme-example/tools/releases/download/v1.0.0/pkg.tgz')).toBeNull();
+    expect(parseExternalReleaseTarballUrl('https://evil.example.com/acme-example/tools/releases/download/v1.0.0/pkg.tgz')).toBeNull();
+    expect(parseExternalReleaseTarballUrl('https://github.com/acme-example/tools/releases/download/v1.0.0/pkg.tgz?raw=1')).toBeNull();
+    expect(parseExternalReleaseTarballUrl('https://github.com/garrytan/gbrain/../acme-example/tools/releases/download/v1.0.0/pkg.tgz')).toBeNull();
+    expect(parseExternalReleaseTarballUrl('https://github.com/acme-example/tools/releases/download/v1.0.0/%2e%2e%2fpkg.tgz')).toBeNull();
+  });
+
+  test('extractExternalReleaseTarballs reads package.json + JSONC bun.lock with SHA-512 integrity and ignores garrytan/gbrain', () => {
+    const depUrl = 'https://github.com/acme-example/core/releases/download/v1.0.0/core-1.0.0.tgz';
+    const transitiveUrl = 'https://github.com/acme-example/sub/releases/download/v0.2.0/sub-0.2.0.tar.gz';
+    const gbrainUrl = 'https://github.com/garrytan/gbrain/releases/download/v0.60.810.0/gbrain.tgz';
+    const devUrl = 'https://github.com/acme-example/dev/releases/download/v1.0.0/dev.tgz';
+    const hashA = computeSha512Integrity(new TextEncoder().encode('tarball-a'));
+    const hashB = computeSha512Integrity(new TextEncoder().encode('tarball-b'));
+    const pkg = JSON.stringify({
+      dependencies: { '@acme/core': depUrl, gbrain: gbrainUrl, zod: '^4.0.0' },
+      devDependencies: { '@acme/dev': devUrl },
+    });
+    const lock = `{
+      "lockfileVersion": 1,
+      "packages": {
+        "@acme/core": ["@acme/core@${depUrl}", { "dependencies": {} }, "${hashA}"],
+        "@acme/sub": ["@acme/sub@${transitiveUrl}", {}, "${hashB}"],
+        "gbrain": ["gbrain@${gbrainUrl}", {}, "${hashA}"],
+      },
+    }`;
+    const found = extractExternalReleaseTarballs(pkg, lock);
+    expect([...found.keys()].sort()).toEqual([depUrl, transitiveUrl].sort());
+    expect(found.get(depUrl)).toEqual({ url: depUrl, integrity: hashA });
+    expect(found.get(transitiveUrl)).toEqual({ url: transitiveUrl, integrity: hashB });
+    expect(found.has(gbrainUrl)).toBe(false);
+    expect(found.has(devUrl)).toBe(false);
+
+    // Malformed bun.lock fails closed when package.json declares an external tarball dep
+    const broken = extractExternalReleaseTarballs(pkg, '{ invalid jsonc');
+    expect(broken.get(depUrl)?.integrityConflict).toContain('unparseable bun.lock');
+  });
+
+  test('serves declared pinned external GitHub release tarballs 200 (cached once in memory and on disk), denies unlisted URLs 404, and preserves garrytan/gbrain interposition', async () => {
+    const depUrl = 'https://github.com/acme-example/core/releases/download/v1.0.0/core-1.0.0.tgz';
+    const unlistedUrl = 'https://github.com/acme-example/other/releases/download/v1.0.0/unlisted-1.0.0.tgz';
+    const gbrainReleaseUrl = 'https://github.com/garrytan/gbrain/releases/download/v0.0.2/gbrain-0.0.2.tgz';
+    const payload = new TextEncoder().encode('fake-tgz-bytes-for-acme-core-v1.0.0');
+    const sha512 = computeSha512Integrity(payload);
+    expect(verifySha512Integrity(payload, sha512)).toBe(true);
+
+    const dir = mkdtempSync(join(tmpdir(), 'um-ext-src-'));
+    const work = mkdtempSync(join(tmpdir(), 'um-ext-fx-'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }).trim();
+    git('init', '-q', '-b', 'master');
+    writeFileSync(join(dir, 'VERSION'), '0.0.1\n');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'gbrain', version: '0.0.1', dependencies: {} }) + '\n');
+    git('add', '.'); git('commit', '-qm', 'one');
+    const first = git('rev-parse', 'HEAD');
+
+    writeFileSync(join(dir, 'VERSION'), '0.0.2\n');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'gbrain',
+      version: '0.0.2',
+      dependencies: { '@acme/core': depUrl, 'self-sneak': gbrainReleaseUrl },
+    }) + '\n');
+    writeFileSync(join(dir, 'bun.lock'), `{
+      "lockfileVersion": 1,
+      "packages": {
+        "@acme/core": ["@acme/core@${depUrl}", {}, "${sha512}"],
+      },
+    }\n`);
+    git('add', '.'); git('commit', '-qm', 'two');
+    const second = git('rev-parse', 'HEAD');
+
+    let fetchCount = 0;
+    const fx = await startGithubFixture({
+      source: dir,
+      mirrorDir: join(work, 'mirror.git'),
+      archiveDir: join(work, 'archives'),
+      certDir: join(work, 'certs'),
+      allowHosts: [],
+      fetchExternalTarball: async (url) => {
+        fetchCount++;
+        expect(url).toBe(depUrl);
+        return payload;
+      },
+    });
+    let fx2: Awaited<ReturnType<typeof startGithubFixture>> | null = null;
+    try {
+      // While pointed at commit 1 (no external dep), the URL still returns 404.
+      fx.setRefs({ HEAD: first, 'v0.0.1': first });
+      const beforeSwitch = await curl(['-w', '\n%{http_code}', '--proxy', fx.proxyUrl, '--cacert', fx.caFile, depUrl]);
+      expect(beforeSwitch.stdout.trim().endsWith('404')).toBe(true);
+      expect(fetchCount).toBe(0);
+
+      // Switch to commit 2: declared external tarball is fetched once, verified, and served 200.
+      fx.setRefs({ HEAD: second, 'v0.0.2': second });
+      const firstGet = await curl(['-w', '\n%{http_code}', '--proxy', fx.proxyUrl, '--cacert', fx.caFile, depUrl]);
+      expect(firstGet.stdout).toBe('fake-tgz-bytes-for-acme-core-v1.0.0\n200');
+      expect(fetchCount).toBe(1);
+
+      const secondGet = await curl(['-w', '\n%{http_code}', '--proxy', fx.proxyUrl, '--cacert', fx.caFile, depUrl]);
+      expect(secondGet.stdout).toBe('fake-tgz-bytes-for-acme-core-v1.0.0\n200');
+      expect(fetchCount).toBe(1);
+
+      const headReq = await curl(['-I', '-w', '%{http_code}', '--proxy', fx.proxyUrl, '--cacert', fx.caFile, depUrl]);
+      expect(headReq.stdout).toContain('200');
+      expect(headReq.stdout.toLowerCase()).toContain('content-length: ' + payload.byteLength);
+      expect(fetchCount).toBe(1);
+
+      // Unlisted external github.com URL, query string, and garrytan/gbrain on github.com all fail closed with 404.
+      const unlisted = await curl(['-w', '\n%{http_code}', '--proxy', fx.proxyUrl, '--cacert', fx.caFile, unlistedUrl]);
+      expect(unlisted.stdout.trim().endsWith('404')).toBe(true);
+      const withQuery = await curl(['-w', '\n%{http_code}', '--proxy', fx.proxyUrl, '--cacert', fx.caFile, depUrl + '?x=1']);
+      expect(withQuery.stdout.trim().endsWith('404')).toBe(true);
+      const gbrainOnGithub = await curl(['-w', '\n%{http_code}', '--proxy', fx.proxyUrl, '--cacert', fx.caFile, gbrainReleaseUrl]);
+      expect(gbrainOnGithub.stdout.trim().endsWith('404')).toBe(true);
+      expect(fetchCount).toBe(1);
+
+      // Third-party redirect host stays denied at the CONNECT proxy.
+      const deniedRedirectHost = await curl(['--proxy', fx.proxyUrl, '--cacert', fx.caFile, 'https://release-assets.githubusercontent.com/anything']);
+      expect(deniedRedirectHost.status).not.toBe(0);
+      expect(fx.proxy.some(p => p.host === 'release-assets.githubusercontent.com' && p.action === 'denied')).toBe(true);
+
+      // garrytan/gbrain still answers exclusively from the local mirror with commit sha attribution.
+      const rawVer = await curl(['--proxy', fx.proxyUrl, '--cacert', fx.caFile, 'https://raw.githubusercontent.com/garrytan/gbrain/master/VERSION']);
+      expect(rawVer.stdout).toBe('0.0.2\n');
+
+      // External dep requests are logged distinctly without a gbrain commit sha.
+      const extLogs = fx.requests.filter(r => r.external_dep === depUrl && r.status === 200);
+      expect(extLogs).toHaveLength(3);
+      expect(extLogs.map(r => r.cached)).toEqual([false, true, true]);
+      expect(extLogs.every(r => r.sha === undefined && r.integrity === sha512)).toBe(true);
+      const gbrainLogs = fx.requests.filter(r => r.sha === second && r.status === 200);
+      expect(gbrainLogs).toHaveLength(1);
+      expect(gbrainLogs[0]!.external_dep).toBeUndefined();
+
+      // A second fixture sharing archiveDir serves from the on-disk cache with 0 upstream fetches.
+      let fetchCount2 = 0;
+      fx2 = await startGithubFixture({
+        source: dir,
+        mirrorDir: join(work, 'mirror2.git'),
+        archiveDir: join(work, 'archives'),
+        certDir: join(work, 'certs'),
+        allowHosts: [],
+        fetchExternalTarball: async () => { fetchCount2++; return payload; },
+      });
+      fx2.setRefs({ HEAD: second });
+      const diskHit = await curl(['-w', '\n%{http_code}', '--proxy', fx2.proxyUrl, '--cacert', fx2.caFile, depUrl]);
+      expect(diskHit.stdout).toBe('fake-tgz-bytes-for-acme-core-v1.0.0\n200');
+      expect(fetchCount2).toBe(0);
+      expect(fx2.requests.find(r => r.external_dep === depUrl)).toMatchObject({ status: 200, cached: true, integrity: sha512 });
+    } finally {
+      fx2?.stop();
+      fx.stop();
+      rmSync(work, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('external tarball SHA-512 integrity mismatch fails closed without poisoning disk cache, and corrupt cached files are evicted and repaired', async () => {
+    const depUrl = 'https://github.com/acme-example/core/releases/download/v1.0.0/core-1.0.0.tgz';
+    const goodBytes = new TextEncoder().encode('verified-tarball-payload');
+    const badBytes = new TextEncoder().encode('tampered-tarball-payload');
+    const sha512 = computeSha512Integrity(goodBytes);
+
+    const dir = mkdtempSync(join(tmpdir(), 'um-sha-src-'));
+    const work = mkdtempSync(join(tmpdir(), 'um-sha-fx-'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }).trim();
+    git('init', '-q', '-b', 'master');
+    writeFileSync(join(dir, 'VERSION'), '0.0.1\n');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'gbrain', version: '0.0.1', dependencies: { '@acme/core': depUrl } }) + '\n');
+    writeFileSync(join(dir, 'bun.lock'), `{ "lockfileVersion": 1, "packages": { "@acme/core": ["@acme/core@${depUrl}", {}, "${sha512}"] } }\n`);
+    git('add', '.'); git('commit', '-qm', 'one');
+    const sha = git('rev-parse', 'HEAD');
+
+    let returnGood = false;
+    let fetches = 0;
+    const archiveDir = join(work, 'archives');
+    const cacheFile = join(archiveDir, 'external-tarballs', createHash('sha256').update(depUrl).digest('hex') + '.tgz');
+    const fx = await startGithubFixture({
+      source: dir,
+      mirrorDir: join(work, 'mirror.git'),
+      archiveDir,
+      certDir: join(work, 'certs'),
+      allowHosts: [],
+      fetchExternalTarball: async () => {
+        fetches++;
+        return returnGood ? goodBytes : badBytes;
+      },
+    });
+    try {
+      fx.setRefs({ HEAD: sha });
+      const mismatch = await curl(['-w', '\n%{http_code}', '--proxy', fx.proxyUrl, '--cacert', fx.caFile, depUrl]);
+      expect(mismatch.stdout.trim().endsWith('502')).toBe(true);
+      expect(mismatch.stdout).toContain('SHA-512 integrity mismatch');
+      expect(existsSync(cacheFile)).toBe(false);
+      expect(fx.requests.at(-1)).toMatchObject({ status: 502, external_dep: depUrl });
+
+      // Corrupt pre-existing disk cache file is detected, evicted, and repaired via fresh fetch.
+      mkdirSync(join(archiveDir, 'external-tarballs'), { recursive: true });
+      writeFileSync(cacheFile, badBytes);
+      returnGood = true;
+      const repaired = await curl(['-w', '\n%{http_code}', '--proxy', fx.proxyUrl, '--cacert', fx.caFile, depUrl]);
+      expect(repaired.stdout).toBe('verified-tarball-payload\n200');
+      expect(fetches).toBe(2);
+      expect(readFileSync(cacheFile, 'utf8')).toBe('verified-tarball-payload');
+    } finally {
+      fx.stop();
+      rmSync(work, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('fetchExternalGitHubReleaseTarball follows GitHub release-asset redirects, retries transient 503 once, and refuses disallowed redirect targets', async () => {
+    const depUrl = 'https://github.com/acme-example/core/releases/download/v1.0.0/core-1.0.0.tgz';
+    const expected = new TextEncoder().encode('ok-bytes');
+
+    // Valid redirect chain + transient 503 retry
+    let calls = 0;
+    const bytes = await fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async (input) => {
+        calls++;
+        const u = String(input);
+        if (calls === 1) return new Response('busy', { status: 503 });
+        if (u === depUrl) return new Response(null, { status: 302, headers: { location: 'https://release-assets.githubusercontent.com/asset/1' } });
+        if (u === 'https://release-assets.githubusercontent.com/asset/1') return new Response(expected, { status: 200 });
+        return new Response('unexpected', { status: 500 });
+      },
+    });
+    expect(new TextDecoder().decode(bytes)).toBe('ok-bytes');
+    expect(calls).toBe(3);
+
+    // Disallowed host redirect is refused
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => new Response(null, { status: 302, headers: { location: 'https://evil.example.com/payload.tgz' } }),
+    })).rejects.toThrow('refused external tarball redirect target');
+
+    // HTTP downgrade redirect is refused
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => new Response(null, { status: 302, headers: { location: 'http://release-assets.githubusercontent.com/asset/1' } }),
+    })).rejects.toThrow('refused external tarball redirect target');
+
+    // Redirect back into garrytan/gbrain is refused
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => new Response(null, { status: 302, headers: { location: 'https://github.com/garrytan/gbrain/releases/download/v1/x.tgz' } }),
+    })).rejects.toThrow('refused external tarball redirect into garrytan/gbrain');
+
+    // Redirect with non-default port, userinfo, or malformed Location is refused without retrying
+    let badRedirectCalls = 0;
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => { badRedirectCalls++; return new Response(null, { status: 302, headers: { location: 'https://release-assets.githubusercontent.com:8443/asset/1' } }); },
+    })).rejects.toThrow('refused external tarball redirect target');
+    expect(badRedirectCalls).toBe(1);
+
+    const userinfoRedirect = new URL('https://release-assets.githubusercontent.com/asset/1');
+    userinfoRedirect.username = 'example-user';
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => new Response(null, { status: 302, headers: { location: userinfoRedirect.toString() } }),
+    })).rejects.toThrow('refused external tarball redirect target');
+
+    let malformedLocCalls = 0;
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => { malformedLocCalls++; return new Response(null, { status: 302, headers: { location: 'http://[::1' } }); },
+    })).rejects.toThrow('malformed redirect Location header');
+    expect(malformedLocCalls).toBe(1);
+
+    // Non-retryable 404 fails on attempt 1 without retry
+    let notFoundCalls = 0;
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => { notFoundCalls++; return new Response('missing', { status: 404 }); },
+    })).rejects.toThrow('HTTP 404');
+    expect(notFoundCalls).toBe(1);
+
+    // Redirect hop cap (>5) fails closed
+    let hops = 0;
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => { hops++; return new Response(null, { status: 302, headers: { location: 'https://release-assets.githubusercontent.com/hop/' + hops } }); },
+    })).rejects.toThrow('too many redirects');
+
+    // Oversized Content-Length and empty 200 body fail closed
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => new Response('x', { status: 200, headers: { 'content-length': String(200 * 1024 * 1024) } }),
+    })).rejects.toThrow('exceeds max size');
+
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => new Response('', { status: 200 }),
+    })).rejects.toThrow('empty body');
+  });
+
+  test('conflicting SHA-512 hashes for the same external URL across lockfile entries or active refs fail closed with 502 and 0 upstream fetches', async () => {
+    const depUrl = 'https://github.com/acme-example/core/releases/download/v1.0.0/core-1.0.0.tgz';
+    const hashA = computeSha512Integrity(new TextEncoder().encode('payload-a'));
+    const hashB = computeSha512Integrity(new TextEncoder().encode('payload-b'));
+
+    const sameLockConflict = extractExternalReleaseTarballs(null, JSON.stringify({
+      lockfileVersion: 1,
+      packages: {
+        '@acme/a': ['@acme/a@' + depUrl, {}, hashA],
+        '@acme/b': ['@acme/b@' + depUrl, {}, hashB],
+      },
+    }));
+    expect(sameLockConflict.get(depUrl)?.integrityConflict).toContain('conflicting sha512');
+
+    const dir = mkdtempSync(join(tmpdir(), 'um-conflict-src-'));
+    const work = mkdtempSync(join(tmpdir(), 'um-conflict-fx-'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }).trim();
+    git('init', '-q', '-b', 'master');
+    writeFileSync(join(dir, 'VERSION'), '0.0.1\n');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'gbrain', version: '0.0.1', dependencies: { '@acme/core': depUrl } }) + '\n');
+    writeFileSync(join(dir, 'bun.lock'), JSON.stringify({ lockfileVersion: 1, packages: { '@acme/core': ['@acme/core@' + depUrl, {}, hashA] } }) + '\n');
+    git('add', '.'); git('commit', '-qm', 'one');
+    const first = git('rev-parse', 'HEAD');
+
+    writeFileSync(join(dir, 'VERSION'), '0.0.2\n');
+    writeFileSync(join(dir, 'bun.lock'), JSON.stringify({ lockfileVersion: 1, packages: { '@acme/core': ['@acme/core@' + depUrl, {}, hashB] } }) + '\n');
+    git('add', '.'); git('commit', '-qm', 'two');
+    const second = git('rev-parse', 'HEAD');
+
+    let fetches = 0;
+    const fx = await startGithubFixture({
+      source: dir,
+      mirrorDir: join(work, 'mirror.git'),
+      archiveDir: join(work, 'archives'),
+      certDir: join(work, 'certs'),
+      allowHosts: [],
+      fetchExternalTarball: async () => { fetches++; return new TextEncoder().encode('payload-b'); },
+    });
+    try {
+      fx.setRefs({ HEAD: second, 'v0.0.1': first });
+      const res = await curl(['-w', '\n%{http_code}', '--proxy', fx.proxyUrl, '--cacert', fx.caFile, depUrl]);
+      expect(res.stdout.trim().endsWith('502')).toBe(true);
+      expect(res.stdout).toContain('conflicting sha512');
+      expect(fetches).toBe(0);
+      expect(fx.requests.at(-1)).toMatchObject({ status: 502, external_dep: depUrl });
+    } finally {
+      fx.stop();
+      rmSync(work, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe('preservation and mixed-version snapshots (real PGLite)', () => {
@@ -335,3 +711,202 @@ describe('verdicts', () => {
     expect(buildSummary(plan, [receipt(), door('fail')]).status).toBe('red');
   });
 });
+
+describe('upgrade-matrix.yml cell cache (GST-3494)', () => {
+  type Step = { id?: string; name?: string; uses?: string; run?: string; if?: string; 'timeout-minutes'?: number; 'continue-on-error'?: boolean; with?: Record<string, string> };
+  const workflow = loadYaml(readFileSync(join(import.meta.dir, '../../.github/workflows/upgrade-matrix.yml'), 'utf8')) as { jobs: { cell: { 'timeout-minutes': number; steps: Step[] } } };
+  const cell = workflow.jobs.cell;
+  const at = (pattern: RegExp) => cell.steps.findIndex(s => pattern.test(s.uses ?? ''));
+
+  test('no combined cache action: its post-step save ran into the job timeout and cancelled passing cells', () => {
+    expect(cell.steps.filter(s => /^actions\/cache@/.test(s.uses ?? ''))).toEqual([]);
+  });
+
+  test('restore and save are bounded and cannot fail the cell, and save runs after the receipts upload', () => {
+    const restore = cell.steps[at(/^actions\/cache\/restore@/)]!;
+    const save = cell.steps[at(/^actions\/cache\/save@/)]!;
+    for (const step of [restore, save]) {
+      expect(step['continue-on-error']).toBe(true);
+      expect(step['timeout-minutes']).toBeGreaterThan(0);
+    }
+    expect(restore['timeout-minutes']! + save['timeout-minutes']!).toBeLessThan(cell['timeout-minutes'] / 2);
+    expect(save.with!.key).toBe(restore.with!.key);
+    expect(save.with!.path).toBe(restore.with!.path);
+    expect(save.if).toBe(`steps.${restore.id}.outputs.cache-hit != 'true'`);
+    const run = cell.steps.findIndex(s => s.name === 'Run the cells');
+    const upload = at(/^actions\/upload-artifact@/);
+    expect(at(/^actions\/cache\/restore@/)).toBeLessThan(run);
+    expect(upload).toBeGreaterThan(run);
+    expect(at(/^actions\/cache\/save@/)).toBeGreaterThan(upload);
+  });
+
+  test('a restore that did not finish is deleted before the cells run, so a partial cache is never used or saved', () => {
+    const restoreAt = at(/^actions\/cache\/restore@/);
+    const restore = cell.steps[restoreAt]!;
+    const drop = cell.steps.findIndex(s => s.if === `steps.${restore.id}.outcome != 'success'`);
+    expect(drop).toBeGreaterThan(restoreAt);
+    expect(drop).toBeLessThan(cell.steps.findIndex(s => s.name === 'Run the cells'));
+    expect(cell.steps[drop]!.run).toBe(`rm -rf "${restore.with!.path!.replace('~', '$HOME')}"`);
+  });
+});
+
+describe('upgrade-matrix teardown leaves no hanging handles or orphan processes', () => {
+  test('startGithubFixture.stop() destroys open CONNECT proxy tunnels so the event loop drains without process.exit', () => {
+    const src = gitRepo();
+    const work = mkdtempSync(join(tmpdir(), 'um-fx-teardown-'));
+    try {
+      const childCode = `
+        import { join } from 'node:path';
+        import { connect, createServer } from 'node:net';
+        import { startGithubFixture } from ${JSON.stringify(join(ROOT, 'scripts/upgrade-matrix/github-fixture.ts'))};
+
+        const slow = createServer({ allowHalfOpen: true }, sock => { sock.on('error', () => {}); });
+        await new Promise<void>(r => slow.listen(0, '127.0.0.1', () => r()));
+        const slowPort = (slow.address() as { port: number }).port;
+        slow.unref();
+        const fx = await startGithubFixture({
+          source: ${JSON.stringify(src.dir)},
+          mirrorDir: join(${JSON.stringify(work)}, 'mirror.git'),
+          archiveDir: join(${JSON.stringify(work)}, 'archives'),
+          certDir: join(${JSON.stringify(work)}, 'certs'),
+          allowHosts: ['127.0.0.1'],
+        });
+        const u = new URL(fx.proxyUrl);
+        const client = connect(Number(u.port), u.hostname);
+        await new Promise<void>((res, rej) => {
+          client.once('connect', () => client.write('CONNECT 127.0.0.1:' + slowPort + ' HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n'));
+          client.once('data', () => res());
+          client.once('error', rej);
+        });
+        client.end();
+        client.unref();
+        fx.stop();
+        console.log('STOPPED_OK');
+      `;
+      const started = Date.now();
+      const out = execFileSync(process.execPath, ['--no-env-file', '-e', childCode], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(out.trim()).toContain('STOPPED_OK');
+      expect(Date.now() - started).toBeLessThan(10_000);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+      rmSync(src.dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('StdioMcp.close() clears exit timers and cancels stream readers so the event loop drains immediately', () => {
+    const childCode = `
+      import { StdioMcp } from ${JSON.stringify(join(ROOT, 'scripts/upgrade-matrix/mcp-probe.ts'))};
+
+      const proc = Bun.spawn([process.execPath, '-e', 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));'], {
+        stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+      });
+      const client = new StdioMcp(proc as never);
+      await client.close();
+      console.log('MCP_CLOSED_OK');
+    `;
+    const started = Date.now();
+    const out = execFileSync(process.execPath, ['--no-env-file', '-e', childCode], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 8_000,
+    });
+    expect(out.trim()).toContain('MCP_CLOSED_OK');
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 30_000);
+
+  test('killHomeProcesses terminates processes carrying GBRAIN_HOME and their descendants', async () => {
+    if (process.platform !== 'linux') return;
+    const home = mkdtempSync(join(tmpdir(), 'um-killhome-'));
+    const pidFile = join(home, 'grandchild.pid');
+    let parentPid = 0;
+    let grandchildPid = 0;
+    try {
+      const proc = Bun.spawn(
+        ['sh', '-c', `(unset GBRAIN_HOME; exec sleep 30) </dev/null >/dev/null 2>&1 & echo $! > '${pidFile}.tmp' && mv '${pidFile}.tmp' '${pidFile}'; wait`],
+        { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', GBRAIN_HOME: home }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+      );
+      parentPid = proc.pid;
+      for (const until = Date.now() + 5_000; !readFileSyncSafe(pidFile) && Date.now() < until;) await Bun.sleep(10);
+      grandchildPid = Number(readFileSyncSafe(pidFile));
+      expect(grandchildPid).toBeGreaterThan(0);
+      for (const until = Date.now() + 5_000; readFileSyncSafe(`/proc/${grandchildPid}/comm`) !== 'sleep' && Date.now() < until;) await Bun.sleep(10);
+      expect(readFileSyncSafe(`/proc/${grandchildPid}/comm`)).toBe('sleep');
+      const hasHome = readFileSync(`/proc/${grandchildPid}/environ`, 'utf8').split('\0').includes('GBRAIN_HOME=' + home);
+      expect(hasHome).toBe(false);
+
+      const killed = await killHomeProcesses(home);
+      expect(killed).toContain(parentPid);
+      expect(killed).toContain(grandchildPid);
+      await proc.exited;
+      const alive = (pid: number) => {
+        try { process.kill(pid, 0); } catch { return false; }
+        try { return !linuxStatIsDead(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
+      };
+      expect(alive(parentPid)).toBe(false);
+      expect(alive(grandchildPid)).toBe(false);
+    } finally {
+      if (grandchildPid > 0) try { process.kill(grandchildPid, 'SIGKILL'); } catch { /* gone */ }
+      if (parentPid > 0) try { process.kill(parentPid, 'SIGKILL'); } catch { /* gone */ }
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('killHomeProcesses reaps a reparented descendant captured by snapshotHomeProcesses without touching mismatched startTicks', async () => {
+    if (process.platform !== 'linux') return;
+    const home = mkdtempSync(join(tmpdir(), 'um-reparent-'));
+    const pidFile = join(home, 'orphan.pid');
+    let parentPid = 0;
+    let orphanPid = 0;
+    let bystanderPid = 0;
+    try {
+      const proc = Bun.spawn(
+        ['sh', '-c', `(unset GBRAIN_HOME; exec sleep 30) </dev/null >/dev/null 2>&1 & echo $! > '${pidFile}.tmp' && mv '${pidFile}.tmp' '${pidFile}'; wait`],
+        { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', GBRAIN_HOME: home }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+      );
+      parentPid = proc.pid;
+      const bystander = Bun.spawn(['sleep', '30'], { env: { PATH: process.env.PATH ?? '/usr/bin:/bin' }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+      bystanderPid = bystander.pid;
+
+      for (const until = Date.now() + 5_000; !readFileSyncSafe(pidFile) && Date.now() < until;) await Bun.sleep(10);
+      orphanPid = Number(readFileSyncSafe(pidFile));
+      expect(orphanPid).toBeGreaterThan(0);
+      for (const until = Date.now() + 5_000; readFileSyncSafe(`/proc/${orphanPid}/comm`) !== 'sleep' && Date.now() < until;) await Bun.sleep(10);
+      const hasHome = readFileSync(`/proc/${orphanPid}/environ`, 'utf8').split('\0').includes('GBRAIN_HOME=' + home);
+      expect(hasHome).toBe(false);
+
+      const snapshot = snapshotHomeProcesses(home);
+      expect(snapshot.map(p => p.pid)).toContain(orphanPid);
+
+      // Kill parent first so orphan is reparented and no longer reachable via GBRAIN_HOME or parent chain.
+      proc.kill('SIGKILL');
+      await proc.exited;
+      const alive = (pid: number) => {
+        try { process.kill(pid, 0); } catch { return false; }
+        try { return !linuxStatIsDead(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
+      };
+      expect(alive(orphanPid)).toBe(true);
+
+      const killed = await killHomeProcesses(home, 2_000, [
+        ...snapshot,
+        { pid: bystanderPid, startTicks: '0-wrong-start-ticks' },
+      ]);
+      expect(killed).toContain(orphanPid);
+      expect(killed).not.toContain(bystanderPid);
+      expect(alive(orphanPid)).toBe(false);
+      expect(alive(bystanderPid)).toBe(true);
+    } finally {
+      if (orphanPid > 0) try { process.kill(orphanPid, 'SIGKILL'); } catch { /* gone */ }
+      if (bystanderPid > 0) try { process.kill(bystanderPid, 'SIGKILL'); } catch { /* gone */ }
+      if (parentPid > 0) try { process.kill(parentPid, 'SIGKILL'); } catch { /* gone */ }
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+function readFileSyncSafe(path: string): string {
+  try { return readFileSync(path, 'utf8').trim(); } catch { return ''; }
+}

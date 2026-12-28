@@ -556,15 +556,16 @@ New prose appended here.`;
       buildPage({ slug: 'wiki/slow-b', body: 'page b' }),
     ];
     const { engine, captured } = buildMockEngine({ pages });
+    let clock = 1_000_000;
     let extractorCalls = 0;
     const extractor: ProposeTakesExtractor = async () => {
       extractorCalls++;
-      await new Promise((r) => setTimeout(r, 10));
+      clock += 10;
       return [{ claim_text: 'x', kind: 'take', holder: 'brain', weight: 0.5 }];
     };
     // 5ms deadline: page 1 processes (elapsed 0 at check), the 10ms extractor
-    // call pushes elapsed past the cap, page 2 is never scanned.
-    const result = await runPhaseProposeTakes(buildCtx(engine), { extractor, deadlineMs: 5 });
+    // call advances the injected clock past the cap, page 2 is never scanned.
+    const result = await runPhaseProposeTakes(buildCtx(engine), { extractor, deadlineMs: 5, now: () => clock });
 
     expect(result.status).toBe('warn');
     const details = result.details as Record<string, unknown>;
@@ -733,7 +734,8 @@ New prose appended here.`;
     const pageSelect = captured.find(c => c.sql.includes('FROM pages'));
     expect(pageSelect).toBeDefined();
     expect(pageSelect!.sql).toContain('SELECT slug, source_id, compiled_truth');
-    expect(pageSelect!.sql).not.toContain('*');
+    // A star inside a string literal is a value (pg_policy.polcmd = '*'), never a column list.
+    expect(pageSelect!.sql.replace(/'[^']*'/g, "''")).not.toContain('*');
     // Scalar sourceId scope from ctx binds as a plain equality param.
     expect(pageSelect!.params[0]).toBe('default');
   });
@@ -901,14 +903,23 @@ describe('deadlineAtMs threading through the phase (#4168)', () => {
       buildPage({ slug: 'wiki/prec-b', body: 'page b' }),
     ];
     const { engine } = buildMockEngine({ pages });
+    // Even if pre-loop async work stalls in wall time (the CI scheduling jitter
+    // that used to flake this 5ms test), the injected clock makes deadline
+    // accounting 100% deterministic.
+    (engine as { getConfig?: (k: string) => Promise<string | null> }).getConfig = async () => {
+      await new Promise((r) => setTimeout(r, 15));
+      return null;
+    };
+    let clock = 1_000_000;
     const extractor: ProposeTakesExtractor = async () => {
-      await new Promise((r) => setTimeout(r, 10));
+      clock += 10;
       return [];
     };
     const result = await runPhaseProposeTakes(buildCtx(engine), {
       extractor,
       deadlineMs: 5, // explicit override
-      deadlineAtMs: Date.now() + 60 * 60 * 1000, // generous job budget must NOT mask it
+      deadlineAtMs: clock + 60 * 60 * 1000, // generous job budget must NOT mask it
+      now: () => clock,
     });
     const details = result.details as Record<string, unknown>;
     expect(details.deadline_hit).toBe(true);

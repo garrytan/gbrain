@@ -31,7 +31,9 @@ export type PassResultReason = 'not_converged' | 'admission_paused' | 'reconcile
   | 'held_needs_human';
 /** #6712 PR 4b: `SyncResult.pass`, the live pass that produced a sync result (non-company managed sources; sync-pass-run.ts). */
 export interface PassResultSummary { pass_id: string; kind: PassKind; round: number; outcome: string; stop_reason: string | null; candidates: number; settled: number;
-  remaining: number; not_converged_streak: number }
+  remaining: number; not_converged_streak: number;
+  /** Files an older parser read: how many this pass read again after its stamp, and how many it left to the next ones. */
+  reread?: { done: number; left: number } }
 
 /** What a pass syncs (design §6): an episode stores it, the configured one stamps `last_commit`. */
 export interface SyncSelection { exclude: string[]; includeHidden: string[]; strategy: string | null; srcSubpath: string | null; mode: 'committed' | 'working' }
@@ -94,6 +96,11 @@ export interface ManagedSyncPassValue {
     /** #6712 PR 4b (design §2.6): the set hash of a withheld mass delete; with the env valve set the next tick runs a full round to apply it. */
     deletes_withheld?: string | null;
     /**
+     * GST-3534: the pass stamped `commit`, older than the HEAD it saw (`head_seen`), because other writers kept committing. Written and
+     * cleared only by a checkpoint: the next pass reads in full, never idle, and a stamp of the HEAD a pass read clears it.
+     */
+    stamped_behind?: { commit: string; head_seen: string };
+    /**
      * #6694 on the pass: the slug-root mode a subdirectory source's pass admitted pages under before a stamp published it. Later
      * passes read under it, so a pin changed meanwhile is refused `slug_root_mode_mismatch` at the stamp instead of importing the
      * same files again under the other mode's slugs. A configured stamp clears it; keeping the new pin retires it
@@ -133,6 +140,8 @@ export interface ManagedSyncPassValue {
     step?: { name: 'level_read' | 'drift_history'; at: string; done?: number; total?: number };
     /** GST-3534: the commits the pass's rounds read, and how many rounds read `I⋈P` whole or patched the previous read. */
     levels?: { heads: number; whole: number; patched: number };
+    /** sync-pass-reread.ts: files an older parser read, re-read after the stamp (`done`) or left to the next pass (`left`), which goes on behind the path `after`. */
+    reread?: { done: number; left: number; after?: string };
   };
 }
 
@@ -239,5 +248,5 @@ export function passHealth(row: PassRow, opts: { head?: string | null; now?: num
     : null;
   const ended = t.outcome === 'synced' || t.outcome === 'up_to_date';
   return { unhealthy: reason !== null, reason, remaining: ended ? 0 : t.remaining,
-    nothing_pending: ended && !!o.converged && (opts.head == null || o.converged.target === opts.head), last_progress_at: row.updated_at };
+    nothing_pending: ended && !!o.converged && !o.stamped_behind && (opts.head == null || o.converged.target === opts.head), last_progress_at: row.updated_at };
 }

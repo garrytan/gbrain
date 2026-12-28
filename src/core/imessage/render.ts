@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
-import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
+import { BUILTIN_PATTERNS, cleanSpeaker } from '../conversation-parser/builtins.ts';
 import type { IMessageMessage, IMessageThread } from './types.ts';
 import { SPEAKER_OWNER_KEY, speakerOwnerFromTurns, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 
@@ -107,7 +107,7 @@ export function renderIMessageDay(input: IMessageDayInput): string {
     messages: shown.length,
     visibility: 'private',
   };
-  const owner = input.owner ? speakerOwnerFromTurns(shown.map(m => ({ label: speakerOf(m, input.thread), owner: m.isFromMe })), 'is_from_me', input.owner.member) : null;
+  const owner = input.owner ? speakerOwnerFromTurns(shown.map(m => ({ label: cleanSpeaker(speakerOf(m, input.thread)), owner: m.isFromMe })), 'is_from_me', input.owner.member) : null;
   if (owner) frontmatter[SPEAKER_OWNER_KEY] = owner;
   const lines = [`# ${inline(title)} ${input.day}`, '', `**Chat:** ${inline(title)} · **Day:** ${input.day} (${input.timezone}) · **Messages:** ${shown.length}`, '',
     ...shown.flatMap(m => messageLines(m, input.thread, input.timezone))];

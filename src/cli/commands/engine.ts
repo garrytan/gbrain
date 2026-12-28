@@ -13,12 +13,25 @@ export async function run(args: string[]): Promise<void> {
     setCliExitVerdict(await runEngineShadow(args.slice(1)));
     return;
   }
+  if (args[0] === 'install') {
+    // Refuses: the first Rust engine is retired (retired-rust-engine.ts). Opens no brain.
+    const { runEngineInstall } = await import('../../commands/engine-install.ts');
+    setCliExitVerdict(await runEngineInstall(args.slice(1)));
+    return;
+  }
   if (args[0] === 'swap') {
-    // The read-only swap plan opens the brain itself (no migration) and writes nothing (S5a).
-    const { runEngineSwap } = await import('../../commands/engine-swap.ts');
-    setCliExitVerdict(await runEngineSwap(args.slice(1)));
+    const { refuseRetiredEngineCommand } = await import('../../commands/engine-install.ts');
+    setCliExitVerdict(refuseRetiredEngineCommand('engine swap', args, { out: console.log, err: console.error }));
+    return;
+  }
+  if (args[0] === 'copy' || args[0] === 'compare') {
+    const { runEngineCopy } = await import('../../commands/engine-copy.ts');
+    setCliExitVerdict(await runEngineCopy(args[0], args.slice(1)));
     return;
   }
   const { runEngineStatus } = await import('../../commands/engine-status.ts');
-  setCliExitVerdict(await runEngineStatus(args));
+  const { getCliOptions } = await import('../../core/cli-options.ts');
+  const cliBrain = getCliOptions().brain;
+  const statusArgs = cliBrain && !args.includes('--brain') ? [...args, '--brain', cliBrain] : args;
+  setCliExitVerdict(await runEngineStatus(statusArgs));
 }

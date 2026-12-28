@@ -80,4 +80,15 @@ describe('#5881 gbrain-owned page types are declared by gbrain-base-v2', () => {
     const reportType = /^\s*type: ([a-z-]+)/m.exec(reports);
     expect(await basePackKind(reportType![1])).toBe('canonical');
   });
+
+  test('#11128: household records are declared canonical on gbrain-base-v2 (non-extractable, frontmatter-only)', async () => {
+    expect(await basePackKind('household')).toBe('canonical');
+    const pack = await loadResolvedPackByName('gbrain-base-v2');
+    const def = pack.manifest.page_types.find((t) => t.name === 'household');
+    expect(def).toBeDefined();
+    expect(def?.primitive).toBe('annotation');
+    expect(def?.path_prefixes).toEqual([]);
+    expect(def?.extractable).toBe(false);
+    expect(def?.expert_routing).toBe(false);
+  });
 });

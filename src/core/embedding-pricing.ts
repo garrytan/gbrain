@@ -1,3 +1,4 @@
+import { splitProviderModelId } from './model-id.ts';
 /**
  * v0.32.7 CJK wave — embedding model pricing lookup table.
  *
@@ -111,11 +112,9 @@ const EMBEDDING_PROVIDER_ALIASES: Record<string, string> = {
  * `provider:model` and bare `model` forms (bare assumes openai).
  */
 export function lookupEmbeddingPrice(modelString: string): PriceLookupResult {
-  const [providerRaw, modelRaw] = modelString.includes(':')
-    ? modelString.split(':', 2)
-    : ['openai', modelString];
-  const provider = providerRaw.trim().toLowerCase();
-  const model = (modelRaw ?? '').trim();
+  const split = splitProviderModelId(modelString);
+  const provider = split.provider?.trim().toLowerCase() ?? 'openai';
+  const model = split.model.trim();
   const key = `${provider}:${model}`;
   const hit = EMBEDDING_PRICING[key];
   if (hit) return { kind: 'known', pricePerMTok: hit.pricePerMTok, key };

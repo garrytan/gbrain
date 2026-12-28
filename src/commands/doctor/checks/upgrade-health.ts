@@ -18,6 +18,16 @@ import { launcherName, type RestartPlan } from '../../../core/upgrade-restart.ts
 import { VERSION as GBRAIN_BINARY_VERSION } from '../../../version.ts';
 import type { Check } from '../../doctor.ts';
 import { agentFix, doctorVerify } from '../check-fix.ts';
+import {
+  isMacOsVolumeCheckActive,
+  MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS,
+  removableVolumeTccAction,
+  type ConfiguredLocalPath,
+  type MacOsVolumeProbeOpts,
+} from '../../../core/macos-removable-volume.ts';
+import { runtimeInstallRoot } from '../../../core/runtime-build.ts';
+import { cloneRecovery, unfinishedCloneUpgrade } from '../../upgrade-clone.ts';
+import { assessHostMacOsLaunchAgentUpgradeRisk } from '../../macos-removable-volume-host.ts';
 
 /**
  * #4517: is the latest upgrade-errors.jsonl record superseded? True when the
@@ -83,16 +93,19 @@ function heldAutoUpgrade(recent: SelfUpgradeAuditEvent[], runningVersion: string
  * autopilot launcher and a second Bun global install the upgrade replaces are
  * named in the message.
  */
-export function checkSelfUpgradeHealth(restart?: RestartPlan | null): Check {
+export function checkSelfUpgradeHealth(
+  restart?: RestartPlan | null,
+  opts?: { sourcePaths?: ReadonlyArray<ConfiguredLocalPath>; macOsVolumeProbe?: MacOsVolumeProbeOpts; remote?: boolean },
+): Check {
   try {
-    const { loadConfig } = require('../../../core/config.ts');
+    const { tryLoadConfig } = require('../../../cli/safe-config.ts');
     const {
       resolveSelfUpgradeMode,
       pendingUpgradeVersion,
     } = require('../../../core/self-upgrade.ts');
     const { readRecentSelfUpgrades } = require('../../../core/audit/self-upgrade-audit.ts');
 
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     const mode = resolveSelfUpgradeMode(cfg);
     if (mode === 'off') {
       return {
@@ -203,6 +216,40 @@ export function checkSelfUpgradeHealth(restart?: RestartPlan | null): Check {
           : agentFix(['gbrain', 'upgrade', '--restart-only', '--dry-run', '--json'], 'Read-only: lists every gbrain process on this host with the restart each one needs and the steps the upgrade cannot take.', 'self_upgrade_health', { docs: 'docs/guides/upgrades-auto-update.md#restart' }),
       };
     }
+    const shouldProbeMacOs = !opts?.remote && (opts?.macOsVolumeProbe?.platform
+      ? opts.macOsVolumeProbe.platform === 'darwin'
+      : isMacOsVolumeCheckActive());
+    if (shouldProbeMacOs) {
+      const cfgPaths: ConfiguredLocalPath[] = [...(opts?.sourcePaths ?? [])];
+      const cfgRecord = cfg as Record<string, unknown> | null;
+      const syncRepoPath = (cfgRecord?.sync as { repo_path?: unknown } | undefined)?.repo_path;
+      if (typeof syncRepoPath === 'string' && !cfgPaths.some((p) => p.path === syncRepoPath)) cfgPaths.push({ path: syncRepoPath });
+      if (typeof cfgRecord?.database_path === 'string' && !cfgPaths.some((p) => p.path === cfgRecord.database_path)) {
+        cfgPaths.push({ path: cfgRecord.database_path });
+      }
+      const volumeRisk = assessHostMacOsLaunchAgentUpgradeRisk({ sourcePaths: cfgPaths, probe: opts?.macOsVolumeProbe });
+      if (volumeRisk) {
+        const meta = {
+          macos_removable_volume: {
+            kind: volumeRisk.kind,
+            install_method: volumeRisk.installMethod,
+            launch_agent_mode: volumeRisk.launchAgentMode,
+            paths: volumeRisk.removablePaths,
+          },
+        };
+        if (volumeRisk.kind === 'blocked') {
+          return {
+            name: 'self_upgrade_health',
+            status: 'fail',
+            message: `${volumeRisk.message} (${parts.join('; ')})`,
+            details: meta,
+            fix: removableVolumeTccAction({ docs: MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS, verifyCheck: 'commit_notifier' }),
+          };
+        }
+        parts.push(`macOS removable-volume note: ${volumeRisk.message}`);
+        return { name: 'self_upgrade_health', status: 'ok', message: parts.join('; '), details: meta };
+      }
+    }
     return { name: 'self_upgrade_health', status: 'ok', message: parts.join('; ') };
   } catch (e) {
     return {
@@ -236,8 +283,12 @@ export function checkSelfUpgradeHealth(restart?: RestartPlan | null): Check {
  */
 export async function checkUpgradeErrors(
   engine: Pick<BrainEngine, 'getConfig'> | null,
+  root: string | null = runtimeInstallRoot(),
 ): Promise<Check | null> {
   try {
+    // #13327: a clone runs the new version before its packages are installed, so neither the version nor the schema resolves this.
+    const unfinished = root ? unfinishedCloneUpgrade(root) : null;
+    if (unfinished) return { name: 'upgrade_errors', status: 'warn', message: `The upgrade of the clone at ${root} from gbrain ${unfinished.from_version} did not get to its end. Recovery: ${cloneRecovery(root!)}` };
     const errPath = gbrainPath('upgrade-errors.jsonl');
     if (!existsSync(errPath)) return null;
     const lines = readFileSync(errPath, 'utf-8').split('\n').filter(l => l.trim());

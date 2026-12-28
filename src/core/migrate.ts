@@ -1,4 +1,6 @@
 import type { BrainEngine } from './engine.ts';
+import { isDeadlockError } from './deadlock-retry.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import type { Migration } from './schema-migrations/types.ts';
 import { isLockTimeoutError } from './retry-matcher.ts';
 import { resolveSchemaLockTimeoutMs, schemaLockBlockedError } from './postgres-engine/schema-lock-timeout.ts';
@@ -38,8 +40,8 @@ export function isMigrationIdempotent(m: Migration): boolean {
 
 /**
  * Migration drift error — verify hook failed and migration is non-idempotent.
- * Caller surfaces the column/table names that diverged and requires
- * `--skip-verify` to force re-run.
+ * Caller surfaces the column/table names that diverged so the operator can
+ * inspect and repair the schema before retrying.
  */
 export class MigrationDriftError extends Error {
   constructor(
@@ -308,13 +310,24 @@ export async function tryRunPendingMigrations(
   const deadlineMs = opts.deadlineMs ?? 5000;
   const pollIntervalMs = opts.pollIntervalMs ?? 250;
   const retryBackoffMs = opts.retryBackoffMs ?? 250;
-  const initSchema = opts._hooks?.initSchema ?? (() => engine.initSchema());
+  const initSchema = opts._hooks?.initSchema ?? (() => engine.initSchema({ ifNeeded: true }));
   const hasPending = opts._hooks?.hasPending ?? (() => hasPendingMigrations(engine));
   const sleep = opts._hooks?.sleep ?? ((ms: number) => new Promise(r => setTimeout(r, ms)));
   const now = opts._hooks?.now ?? (() => Date.now());
 
   // Quick early-exit: if no migrations are actually pending, skip entirely.
-  if (!await hasPending()) return { status: 'not_needed' };
+  // Transient probe failures return { status: 'error' } (or fall through on 40P01
+  // so the deadlock retry/poll loop handles contention) rather than throwing raw.
+  let pending: boolean;
+  try {
+    pending = await hasPending();
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    const probeErr = err instanceof Error ? err : new Error(String(err));
+    if (!isDeadlockError(probeErr)) return { status: 'error', error: probeErr };
+    pending = true;
+  }
+  if (!pending) return { status: 'not_needed' };
 
   let attempts = 0;
   let lastErr: Error | null = null;
@@ -356,20 +369,7 @@ export async function tryRunPendingMigrations(
   };
 }
 
-/**
- * Detect Postgres SQLSTATE 40P01 (deadlock_detected) from arbitrary
- * thrown values. Pattern-matches on:
- *   - postgres.js `.code === '40P01'`
- *   - error message containing `40P01` or `deadlock detected`
- * The text-fallback covers cases where the driver doesn't expose `.code`.
- */
-export function isDeadlockError(err: unknown): boolean {
-  if (!err) return false;
-  const maybe = err as { code?: string; sqlState?: string; message?: string };
-  if (maybe.code === '40P01' || maybe.sqlState === '40P01') return true;
-  const msg = String(maybe.message ?? err);
-  return /40P01|deadlock detected/i.test(msg);
-}
+export { isDeadlockError };
 
 export { withSchemaMigrationLock };
 
@@ -546,7 +546,7 @@ async function runMigrationsLocked(engine: BrainEngine): Promise<{ applied: numb
 /** One migration's full body (SQL + handler + verify), extracted so the
  *  runMigrations loop can name the failing migration in quiet-replay mode. */
 async function applyOneMigration(engine: BrainEngine, m: Migration): Promise<void> {
-    // Pick SQL: engine-specific `sqlFor` wins over `sql`; Rust has no dialect (D18) and its runMigration refuses raw_sql.
+    // Pick SQL: engine-specific `sqlFor` wins over `sql`.
     const sql = (m.sqlFor as Partial<Record<string, string>> | undefined)?.[engine.kind] ?? m.sql;
 
     if (sql) {
@@ -596,7 +596,7 @@ async function applyOneMigration(engine: BrainEngine, m: Migration): Promise<voi
     // v0.30.1 (D6): post-condition probe. If a verify hook is declared, run
     // it before bumping config.version. When verify returns false, check
     // idempotent — if true, log + retry the same migration once; if false,
-    // throw MigrationDriftError so operator runs --skip-verify deliberately.
+    // throw MigrationDriftError so the operator repairs the drift before retry.
     if (m.verify) {
       const verifyOk = await m.verify(engine).catch(() => false);
       if (!verifyOk) {
@@ -611,7 +611,7 @@ async function applyOneMigration(engine: BrainEngine, m: Migration): Promise<voi
           throw new MigrationDriftError(
             m.version,
             m.name,
-            `Schema does not match expected post-condition. Run with --skip-verify to force.`,
+            `Schema does not match expected post-condition. Run gbrain doctor --json and repair the drifted schema before retrying.`,
           );
         }
       }

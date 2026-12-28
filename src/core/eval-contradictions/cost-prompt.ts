@@ -25,8 +25,8 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { isInteractive } from '../interaction.ts';
-import { agentBlock } from '../agent-markers.ts';
+import { isHumanStderr, isInteractive } from '../interaction.ts';
+import { directiveBlock } from '../agent-markers.ts';
 import { estimateUpperBoundCost } from './cost-tracker.ts';
 import { PROMPT_VERSION } from './types.ts';
 
@@ -125,8 +125,9 @@ export async function maybePromptForCostBeforeProbe(
   if (!isTty) {
     // Autopilot / scripted invocation: emit the estimate and proceed.
     // A4 "no silent flip": unattended runs proceed under the --budget-usd hard cap and say so.
+    const human = opts.isTtyOverride === undefined && isHumanStderr();
     stderr(`${banner}\nNon-TTY: proceeding automatically. Set GBRAIN_NO_PROBE_PROMPT=1 to suppress.\n`
-      + agentBlock({ why: `The contradiction probe re-judges unattended (upper bound ~$${estimatedCost.toFixed(2)}), capped by --budget-usd.`, consent: 'paid', next: 'run' }));
+      + directiveBlock({ why: `The contradiction probe re-judges unattended (upper bound ~$${estimatedCost.toFixed(2)}), capped by --budget-usd.`, consent: 'paid', next: 'run' }, { human }));
     return { kind: 'proceed', reason: 'non_tty_auto' };
   }
 

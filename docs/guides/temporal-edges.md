@@ -82,6 +82,11 @@ the page states:
   Re-run `add_link` with `valid_until` to record that a relationship ended. On a
   managed brain the edge and its dates are a row of the from page's `## Links` table
   (`<!--- gbrain:links:begin -->`); editing or deleting that row edits or removes the edge.
+  After the linked page is renamed or merged, a row that still has its old name stays the same
+  link, and you can edit or delete it as before. A row newly written under an old name makes no
+  link, and neither does one whose type and dates (or, without dates, its note) change in the same
+  edit, or one that comes back changed after the section was missing: use the page's current name.
+  `remove_link` of an old name removes only the rows written under it.
   Each row (target, type, source) keeps its own dates: if a rewrite drops the section,
   the next `add_link` puts every kept row back with its own dates, and `remove_link`
   with a `link_source` removes that row's dates only. Dates stored before rows kept
@@ -236,7 +241,7 @@ inferred end, whether its date is earlier or later.
 
 | Setting | Default |
 |---|---|
-| `dream.edge_contradictions.mode` | `apply` for certified models (`claude-haiku-4-5`, the utility default, plus `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-1`, `gpt-6.1-sol`); `propose` for any other chat model; `off` without one |
+| `dream.edge_contradictions.mode` | `apply` for certified models (`claude-haiku-4-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-1`, `gpt-6.1-sol`); `propose` for any other chat model, including the utility default `claude-haiku-5-5`; `off` without one |
 | `models.dream.edge_contradictions` | utility tier |
 | `dream.edge_contradictions.max_subjects` | 200 per cycle |
 | `dream.edge_contradictions.max_usd` | $1.00 per cycle |
@@ -371,6 +376,10 @@ gbrain extract links --source db --include-frontmatter
 Older gbrain releases load the same pack, but they rank amends edges like any
 typed link and hide future-dated ones, so set the pack's `gbrain_min_version` to
 the release that adds this policy (the example does).
+
+Every rebuild reads the dates again from the whole page, frontmatter included, and finds a renamed page under the slug
+the text still has for it. If people came back to a company they left after an older release rebuilt links, run
+`gbrain extract links --source db` once: the dates return.
 
 ## Turning it off
 

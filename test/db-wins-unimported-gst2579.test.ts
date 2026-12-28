@@ -38,6 +38,7 @@ import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { prepareDriftPage } from '../src/core/repair/file-drift.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { stripGitIdentityEnv } from './helpers/git-identity-env.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -45,7 +46,7 @@ import { testBackends } from './helpers/test-backends.ts';
 const SYNC = { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true };
 const logger = { info() {}, warn() {}, error() {} };
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Other Writer', '-c', 'user.email=other@example.invalid',
-  '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: stripGitIdentityEnv(), stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const FIRST = '---\ntype: concept\ntitle: A\n---\n\nThe first body.\n';
 const EDIT = '---\ntype: concept\ntitle: A\n---\n\nAn edit by another writer.\n';
 const UNBOUND_DB = '---\ntype: note\ntitle: B\n---\n\nWritten while the source had no canonical owner.\n';

@@ -137,7 +137,7 @@ export const HANDLER_COVERAGE: Record<string, { covered: ContractCase } | { exem
   'contextual_reindex_per_chunk': { exempt: 'chunk-level reindex child of contextual retrieval; writes content_chunks only (unguarded)' },
   'embed': { exempt: 'chunk embedding; writes content_chunks only (unguarded); embed_backfill drives the source-scoped path' },
   'embed-catch-up': { exempt: 'brain-wide embedding catch-up over the same path embed_backfill drives' },
-  'enrich': { exempt: 'operator-requested entity enrichment; not an automatic connector job' },
+  'enrich': { exempt: 'a job an older version queued for the removed thin-page filling; its handler does nothing' },
   'extract-ner': { exempt: 'opt-in NER over checkout sources; not dispatched for connector sources' },
   'extract-takes-from-pages': { exempt: 'takes extraction; covered by managed-takes tests, not dispatched for connector sources' },
   'extract-timeline-from-meetings': { exempt: 'operator-requested backfill; the db timeline path is covered by extract_timeline_db' },
@@ -151,6 +151,7 @@ export const HANDLER_COVERAGE: Record<string, { covered: ContractCase } | { exem
   'doctor-refresh': { exempt: 'read-only doctor checks; records last known results in op_checkpoints (#7142)' },
   'patterns': { exempt: 'dream patterns phase over synthesis output, not connector pages' },
   'purge': { exempt: 'operator purge of deleted pages; covered by purge tests' },
+  'purge-approved': { exempt: 'the purge handler run for an approved restricted purge; covered by policy-carried-notes purge tests' },
   'recompute_emotional_weight': { exempt: 'writes pages.emotional_weight, a physical projection column outside the guard' },
   'reindex': { exempt: 'search reindex; projection tables only' },
   'repair-jsonb': { exempt: 'one-shot JSONB repair migration helper' },
@@ -161,6 +162,7 @@ export const HANDLER_COVERAGE: Record<string, { covered: ContractCase } | { exem
   'subagent_aggregator': { exempt: 'agent runtime aggregator' },
   'sync-retry-failed': { exempt: 'checkout sync retry; connector retries are covered by persistence-connector-retry tests' },
   'unify-types': { exempt: 'operator type unification migration' },
+  'unify-types-checked': { exempt: 'operator type unification migration, as a submitted unify-types is queued' },
 };
 
 const USAGE = { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 };
@@ -537,7 +539,7 @@ async function extractLoops(state: CaseState) {
 
 async function activeFacts(state: CaseState) {
   return state.brain.engine.executeRaw<{ id: number; fact: string; expired_at: string | null }>(
-    'SELECT id,fact,expired_at::text FROM facts WHERE source_id=$1 ORDER BY id', [state.sourceId]);
+    'SELECT id,fact,expired_at::text FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [state.sourceId]);
 }
 
 async function outcomeRows(state: CaseState) {

@@ -22,6 +22,8 @@ export function requestSignal(): AbortSignal | undefined {
   return store.getStore();
 }
 
+
+
 /** `exec` whose every statement first refuses an aborted request, as `executeRaw` does for each statement of a multi-statement read. */
 export function abortGuarded<T extends object>(exec: T): T {
   return new Proxy(exec, { get(target, key) {

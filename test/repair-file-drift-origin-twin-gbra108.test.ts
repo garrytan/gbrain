@@ -18,6 +18,7 @@ import { liveFileDrift } from '../src/core/persistence/drift-conflicts.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
+import { stripGitIdentityEnv } from './helpers/git-identity-env.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
@@ -29,7 +30,7 @@ const BULLET = '- 2026-10-01: an appended bullet';
 const logger = { info() {}, warn() {}, error() {} };
 
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid',
-  '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).trim();
+  '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: stripGitIdentityEnv() }).trim();
 const setupRepo = ({ root }: { root: string }) => {
   mkdirSync(join(root, 'notes'), { recursive: true });
   git(root, 'init', '-q');

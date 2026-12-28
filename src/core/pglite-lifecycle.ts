@@ -1,3 +1,10 @@
+import { ENGINE_ROOT } from './engine-root.ts';
+
+const PRE_OPEN_LOCKS_SYM: unique symbol = Symbol.for('gbrain.pglite-pre-open-locks');
+const ACTIVE_LOCKS_SYM: unique symbol = Symbol.for('gbrain.pglite-active-lock-tokens');
+const RECONNECT_STATE_SYM: unique symbol = Symbol.for('gbrain.pglite-reconnect-state');
+const MARK_CLOSING_SYM: unique symbol = Symbol.for('gbrain.pglite-mark-closing');
+const CLOSING_WAIT_CAP_SYM: unique symbol = Symbol.for('gbrain.pglite-closing-wait-cap-ms');
 const openedDatastores = new WeakMap<object, string | undefined>();
 const reopenListeners = new WeakMap<object, Set<(sameDatastore: boolean) => void>>();
 
@@ -12,6 +19,39 @@ export function registerPgliteReopen(engine: object, listener: (sameDatastore: b
 /** The datastore path `engine` last opened (undefined: never opened, in-memory, or not a PGLite engine). */
 export function openedPgliteDatastore(engine: object): string | undefined {
   return openedDatastores.get(engine);
+}
+
+/** Attach a best-effort closing-hint writer to a lock handle or PGLite engine. */
+export function registerPgliteClosingMarker(target: object, mark: () => void): void {
+  (target as Record<symbol, unknown>)[MARK_CLOSING_SYM] = mark;
+}
+
+/** Notify waiting contenders that this process's PGLite owner is actively tearing down. */
+export function markPgliteClosing(target: object | null | undefined): void {
+  if (!target || typeof target !== 'object') return;
+  const host = (target as { [ENGINE_ROOT]?: object })[ENGINE_ROOT] ?? target;
+  const mark = (host as Record<symbol, unknown>)[MARK_CLOSING_SYM];
+  if (typeof mark === 'function') {
+    try { (mark as () => void)(); }
+    catch { // silent-read-ok: diagnostic closing hint; OS kernel lock remains authoritative
+    }
+  }
+}
+
+/** Attach an explicit cap (ms) on closing-serve lock waits to an engine or lock-options object. */
+export function withPgliteClosingWaitCap<T extends object>(target: T, capMs: number | undefined): T {
+  const host = (target as { [ENGINE_ROOT]?: object })[ENGINE_ROOT] ?? target;
+  if (capMs === undefined) delete (host as Record<symbol, unknown>)[CLOSING_WAIT_CAP_SYM];
+  else (host as Record<symbol, unknown>)[CLOSING_WAIT_CAP_SYM] = capMs;
+  return target;
+}
+
+/** Read an explicit closing-serve lock-wait cap (ms) attached via withPgliteClosingWaitCap. */
+export function getPgliteClosingWaitCapMs(target: unknown): number | undefined {
+  if (!target || typeof target !== 'object') return undefined;
+  const host = (target as { [ENGINE_ROOT]?: object })[ENGINE_ROOT] ?? target;
+  const val = (host as Record<symbol, unknown>)[CLOSING_WAIT_CAP_SYM];
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0 ? val : undefined;
 }
 
 export function notifyPgliteOpened(engine: object, databasePath: string | undefined): void {
@@ -83,4 +123,173 @@ export class PgliteClosingError extends Error {
   constructor(message = 'PGLite datastore is still closing; its kernel lock remains held until close completes or the process exits.') {
     super(message); this.name = 'PgliteClosingError';
   }
+}
+
+interface PreOpenLockHost {
+  [ENGINE_ROOT]?: PreOpenLockHost;
+  [PRE_OPEN_LOCKS_SYM]?: Map<string, string | null>;
+  [ACTIVE_LOCKS_SYM]?: Set<string>;
+  [RECONNECT_STATE_SYM]?: PgliteReconnectState;
+  holdsDatastoreLock?: () => boolean;
+  readCycleLocks?: (filter: { by: 'all' }) => Promise<Array<{ id: string; acquisition_token: string | null }>>;
+}
+
+export interface PgliteReconnectState {
+  disconnectSeq: number;
+  reconnectWork: Promise<void> | null;
+  pendingRelease: Promise<void> | null;
+}
+
+export function pgliteReconnectState(engine: object): PgliteReconnectState {
+  const host = engine as PreOpenLockHost;
+  let state = host[RECONNECT_STATE_SYM];
+  if (!state) { state = { disconnectSeq: 0, reconnectWork: null, pendingRelease: null }; host[RECONNECT_STATE_SYM] = state; }
+  return state;
+}
+
+export async function runPgliteReconnectRetainingLock<TLock>(
+  engine: object,
+  ops: {
+    closeRetainingLock: () => Promise<TLock>;
+    connectWithHeldLock: (lock: TLock) => Promise<void>;
+    releaseLock: (lock: TLock) => Promise<void>;
+    isPoisoned: () => boolean;
+    timeoutMs: number;
+    onTimeout: () => void;
+  },
+): Promise<void> {
+  const state = pgliteReconnectState(engine);
+  if (state.reconnectWork) return state.reconnectWork;
+  const seq = state.disconnectSeq;
+  const work = (async () => {
+    const closePromise = ops.closeRetainingLock();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    let lock: TLock;
+    try {
+      lock = await Promise.race([
+        closePromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            ops.onTimeout();
+            reject(new PgliteClosingError());
+          }, ops.timeoutMs);
+        }),
+      ]);
+    } catch (error) {
+      if (timedOut) {
+        const cleanup = closePromise.then(
+          async (settledLock) => { if (!ops.isPoisoned()) await ops.releaseLock(settledLock); },
+          () => { /* failed close already poisoned the engine and retained ownership */ },
+        ).finally(() => { if (state.pendingRelease === cleanup) state.pendingRelease = null; });
+        state.pendingRelease = cleanup;
+      }
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (state.disconnectSeq !== seq || ops.isPoisoned()) {
+      if (!ops.isPoisoned()) await ops.releaseLock(lock);
+      return;
+    }
+    try {
+      await ops.connectWithHeldLock(lock);
+    } catch (error) {
+      if (!ops.isPoisoned()) await ops.releaseLock(lock);
+      throw error;
+    }
+  })();
+  state.reconnectWork = work;
+  try { await work; }
+  finally { if (state.reconnectWork === work) state.reconnectWork = null; }
+}
+
+function activeTokensFor(engine: object): Set<string> | undefined {
+  const host = ((engine as PreOpenLockHost)[ENGINE_ROOT] ?? engine) as PreOpenLockHost;
+  return host[ACTIVE_LOCKS_SYM];
+}
+export function trackActiveDbLockToken(engine: object, token: string): void {
+  const host = ((engine as PreOpenLockHost)[ENGINE_ROOT] ?? engine) as PreOpenLockHost;
+  let tokens = host[ACTIVE_LOCKS_SYM];
+  if (!tokens) { tokens = new Set(); host[ACTIVE_LOCKS_SYM] = tokens; }
+  tokens.add(token);
+}
+export function untrackActiveDbLockToken(engine: object, token: string): void {
+  const host = ((engine as PreOpenLockHost)[ENGINE_ROOT] ?? engine) as PreOpenLockHost;
+  const tokens = host[ACTIVE_LOCKS_SYM];
+  if (!tokens) return;
+  tokens.delete(token);
+  if (tokens.size === 0) delete host[ACTIVE_LOCKS_SYM];
+}
+export function isActiveProcessDbLockToken(engine: object, token: string | null | undefined): boolean {
+  return typeof token === 'string' && activeTokensFor(engine)?.has(token) === true;
+}
+
+/**
+ * Sync, filesystem, and cycle lock namespaces eligible for immediate pre-open
+ * reclamation on persistent PGLite datastores. Matches `reapDeadHolderLocks`'s
+ * blast-radius boundary plus `gbrain-fs:*` (taken by `performSync` around the
+ * source worktree) and legacy bare `gbrain-sync`. Other lock families (such as
+ * `company-brain:*` and `gbrain-embedding-migration`) keep their explicit
+ * grace/TTL/manual-recovery contracts.
+ */
+function isPgliteReclaimableLockId(lockId: string): boolean {
+  return (
+    lockId === 'gbrain-sync' ||
+    lockId.startsWith('gbrain-sync:') ||
+    lockId.startsWith('gbrain-fs:') ||
+    lockId === 'gbrain-cycle' ||
+    lockId.startsWith('gbrain-cycle:')
+  );
+}
+
+/**
+ * Snapshot reclaimable `gbrain_cycle_locks` rows already present when a
+ * persistent PGLite datastore opens under its exclusive OS kernel lock. Because
+ * no other OS process can open the datastore concurrently, pre-existing sync,
+ * filesystem, and cycle rows not held by an active lease on this engine belong
+ * to exited prior processes (e.g. SIGKILL / exit 137) and can be reclaimed safely.
+ */
+export async function snapshotPglitePreOpenLocks(
+  engine: object,
+  databasePath: string | undefined,
+  hasTable?: () => Promise<boolean>,
+): Promise<void> {
+  const host = ((engine as PreOpenLockHost)[ENGINE_ROOT] ?? engine) as PreOpenLockHost;
+  if (!databasePath || host.holdsDatastoreLock?.() !== true || typeof host.readCycleLocks !== 'function') {
+    delete host[PRE_OPEN_LOCKS_SYM];
+    return;
+  }
+  try {
+    if (hasTable && !(await hasTable())) {
+      delete host[PRE_OPEN_LOCKS_SYM];
+      return;
+    }
+    const rows = (await host.readCycleLocks({ by: 'all' }))
+      .filter(row => isPgliteReclaimableLockId(row.id) && !isActiveProcessDbLockToken(host, row.acquisition_token));
+    if (rows.length === 0) delete host[PRE_OPEN_LOCKS_SYM];
+    else host[PRE_OPEN_LOCKS_SYM] = new Map(rows.map(row => [row.id, row.acquisition_token ?? null]));
+  } catch { // silent-read-ok: a brand-new or pre-v98 datastore may lack gbrain_cycle_locks or its newer columns
+    delete host[PRE_OPEN_LOCKS_SYM];
+  }
+}
+
+export function isAbandonedPgliteLock(engine: object, lockId: string, acquisitionToken: string | null): boolean {
+  if (!isPgliteReclaimableLockId(lockId)) return false;
+  const root = (engine as PreOpenLockHost)[ENGINE_ROOT];
+  if (!root || root.holdsDatastoreLock?.() !== true) return false;
+  if (isActiveProcessDbLockToken(root, acquisitionToken)) return false;
+  const preOpen = root[PRE_OPEN_LOCKS_SYM];
+  if (!preOpen || !preOpen.has(lockId)) return false;
+  const recorded = preOpen.get(lockId);
+  return recorded === acquisitionToken;
+}
+
+export function consumeAbandonedPgliteLock(engine: object, lockId: string): void {
+  const root = (engine as PreOpenLockHost)[ENGINE_ROOT];
+  const preOpen = root?.[PRE_OPEN_LOCKS_SYM];
+  if (!preOpen) return;
+  preOpen.delete(lockId);
+  if (preOpen.size === 0) delete root![PRE_OPEN_LOCKS_SYM];
 }

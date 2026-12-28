@@ -180,6 +180,70 @@ export function mountAdminMemoryProposals(app: Express, requireAdmin: RequestHan
   });
 }
 
+/**
+ * L1: the owner session's approval of a pending agent policy revision, the remote twin of gbrain policy accept. The
+ * owner session is the owner, so the session itself is the confirmation; the approval binds the one revision named,
+ * which must be the policy page's current revision, and leaves one audit row.
+ */
+export function mountAdminPolicy(app: Express, requireAdmin: RequestHandler, engine: BrainEngine): void {
+  app.get('/admin/api/policy', requireAdmin, async (_req, res) => {
+    await answer(res, false, async () => {
+      const { POLICY_SCOPES, resolvePolicy } = await import('../core/policy/store.ts');
+      const { enforcementMode } = await import('../core/policy/enforcement.ts');
+      const served = await Promise.all(POLICY_SCOPES.map(s => resolvePolicy(engine, s)));
+      return { enforcement: await enforcementMode(engine), scopes: served.map(p => ({ scope: p.scope, state: p.state, served_revision: p.served_revision, page_revision: p.page_revision, rules: p.rules })) };
+    });
+  });
+
+  app.post('/admin/api/policy/accept', requireAdmin, express.json(), async (req, res) => {
+    const body = req.body ?? {};
+    const { scope = 'owner', revision } = body;
+    if (scope !== 'owner' && scope !== 'company') return refuse(res, 'scope must be owner or company.');
+    if (typeof revision !== 'string' || !revision) return refuse(res, 'revision is required: the pending revision gbrain policy status shows.');
+    const unknown = Object.keys(body).find(key => key !== 'scope' && key !== 'revision');
+    if (unknown !== undefined) return refuse(res, `Unknown field ${unknown}: an approval takes scope and revision.`);
+    await answer(res, true, async () => {
+      const { acceptRevision } = await import('../core/policy/store.ts');
+      const { ownerSessionProof } = await import('../core/policy/authority.ts');
+      const result = await acceptRevision(engine, scope, revision, { proof: digest => ownerSessionProof(digest, 'admin-api') });
+      if (result.status === 'approved') await audit(engine, 'policy_accept', { scope, revision: result.revision, digest: result.digest });
+      // The harness hooks read served.json: a change made in the owner session reaches them now, not at the next refresh.
+      await (await import('../core/policy/served.ts')).tryPublishServedPolicy(engine);
+      return { applied: result.status === 'approved', ...result };
+    }, 'Read the policy state (GET /admin/api/policy)');
+  });
+
+  app.post('/admin/api/policy/enforce', requireAdmin, express.json(), async (req, res) => {
+    const body = req.body ?? {};
+    const unknown = Object.keys(body).find(key => key !== 'mode');
+    if (unknown !== undefined) return refuse(res, `Unknown field ${unknown}: an enforcement change takes mode.`);
+    const { parseEnforcementMode, setEnforcement } = await import('../core/policy/enforcement.ts');
+    const mode = parseEnforcementMode(body.mode);
+    if (!mode) return refuse(res, 'mode must be advisory, enforced or host.');
+    await answer(res, true, async () => {
+      const { ownerSessionProof } = await import('../core/policy/authority.ts');
+      const result = await setEnforcement(engine, mode, { proof: digest => ownerSessionProof(digest, 'admin-api') });
+      if (result.status === 'changed') await audit(engine, 'policy_enforce', { mode, was: result.was });
+      await (await import('../core/policy/served.ts')).tryPublishServedPolicy(engine);
+      return { applied: result.status === 'changed', ...result };
+    }, 'Read the policy state (GET /admin/api/policy)');
+  });
+
+  app.post('/admin/api/policy/approve', requireAdmin, express.json(), async (req, res) => {
+    const body = req.body ?? {};
+    const unknown = Object.keys(body).find(key => key !== 'approval_id');
+    if (unknown !== undefined) return refuse(res, `Unknown field ${unknown}: an approval takes approval_id.`);
+    if (typeof body.approval_id !== 'string' || !body.approval_id) return refuse(res, 'approval_id is required: the id policy_approval_required named.');
+    await answer(res, true, async () => {
+      const { approveAction } = await import('../core/policy/approvals.ts');
+      const { ownerSessionProof } = await import('../core/policy/authority.ts');
+      const record = await approveAction(engine, body.approval_id, { proof: digest => ownerSessionProof(digest, 'admin-api') });
+      await audit(engine, 'policy_approve', { approval_id: record.id, op: record.op });
+      return { applied: true, approval_id: record.id, op: record.op, effect: record.effect, valid_until: record.valid_until };
+    }, 'Read the policy state (GET /admin/api/policy)');
+  });
+}
+
 function refuse(res: Response, message: string): void {
   res.status(400).json({ error: 'invalid_params', code: 'invalid_params', message, outcome: 'failed' });
 }

@@ -34,6 +34,18 @@ const CLIENT = 'client-freshness';
 let engine: PGLiteEngine;
 let home: string;
 
+const PERSON_BODY = `---
+type: person
+title: Bob Example
+---
+
+Met [[people/alice-example]] today. Bob works at [[companies/acme-example]] as head of research.
+
+## Timeline
+
+- **2026-09-14** | meeting — Bob joined [[companies/acme-example]].
+`;
+
 const BODY = `---
 type: note
 title: Freshness example
@@ -98,20 +110,21 @@ const timelineRows = (slug: string) => engine.executeRaw<{ date: string }>(`SELE
 describe('remote put_page graph freshness', () => {
   test('commit, then mention links from the effect, then typed edges from extract', async () => {
     const t0 = Date.now();
-    await remoteWrite('notes/freshness-example', BODY);
+    // #10921: role verbs (works_at) require an entity subject, not a document note.
+    await remoteWrite('people/bob-example', PERSON_BODY);
     const commitMs = Date.now() - t0;
-    expect(await timelineRows('notes/freshness-example')).toEqual([{ date: '2026-09-14' }]);
-    expect(await edges('notes/freshness-example')).toEqual([]);
+    expect(await timelineRows('people/bob-example')).toEqual([{ date: '2026-09-14' }]);
+    expect(await edges('people/bob-example')).toEqual([]);
 
     await drainEffects();
     const mentionMs = Date.now() - t0;
-    const afterEffect = await edges('notes/freshness-example');
+    const afterEffect = await edges('people/bob-example');
     expect(afterEffect.filter(e => e.link_type === 'mentions').map(e => e.to_slug)).toEqual(['companies/acme-example', 'people/alice-example']);
     expect(afterEffect.some(e => e.link_type === 'works_at')).toBe(false);
 
     await withEnv({ GBRAIN_HOME: home }, () => runCycle(engine, { brainDir: null, sourceId: SOURCE, phases: ['extract'] } as never));
     const typedMs = Date.now() - t0;
-    const afterExtract = await edges('notes/freshness-example');
+    const afterExtract = await edges('people/bob-example');
     console.log(`[remote-graph-freshness] commit=${commitMs}ms mention_links=${mentionMs}ms typed_edges=${typedMs}ms edges=${JSON.stringify(afterExtract)}`);
     expect(afterExtract.some(e => e.link_type === 'mentions' && e.to_slug === 'people/alice-example')).toBe(true);
     expect(afterExtract.some(e => e.link_type !== 'mentions')).toBe(true);
@@ -139,3 +152,43 @@ describe('remote put_page graph freshness', () => {
     }
   }, 120_000);
 });
+
+describe('links effect slug listing (#10101)', () => {
+  async function countListings(run: () => Promise<void>) {
+    let listings = 0;
+    const getAllSlugs = engine.getAllSlugs.bind(engine);
+    engine.getAllSlugs = (async (...args: Parameters<typeof getAllSlugs>) => { listings++; return getAllSlugs(...args); }) as typeof engine.getAllSlugs;
+    try { await run(); } finally { engine.getAllSlugs = getAllSlugs; }
+    return listings;
+  }
+
+  test('ten same-source page effects share one cached basename index instead of listing every slug each', async () => {
+    const listings = await countListings(async () => {
+      for (let i = 0; i < 10; i++) {
+        await remoteWrite(`notes/listing-${i}`, `---\ntype: note\ntitle: Listing ${i}\n---\n\nSee [[custom/no-such-page]] and [[people/alice-example]].\n`);
+        await drainEffects();
+      }
+    });
+    const [queued] = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM persistence_effects WHERE state='queued'");
+    expect(queued!.n).toBe(0);
+    expect(listings).toBe(0);
+    expect((await edges('notes/listing-9')).filter(e => e.link_type === 'mentions').map(e => e.to_slug)).toEqual(['people/alice-example']);
+  }, 120_000);
+
+  test('the shared index still sees a page created after it was built', async () => {
+    await engine.setConfig('link_resolution.global_basename', 'true');
+    try {
+      await remoteWrite('notes/basename-warm', '---\ntype: note\ntitle: Warm\n---\n\nSee [[Fresh Target Example]].\n');
+      await drainEffects();
+      await engine.putPage('people/fresh-target-example', { type: 'person', title: 'Fresh Target Example', compiled_truth: 'fixture.', timeline: '', frontmatter: {} }, { sourceId: SOURCE });
+      expect(await countListings(async () => {
+        await remoteWrite('notes/basename-after', '---\ntype: note\ntitle: After\n---\n\nSee [[Fresh Target Example]].\n');
+        await drainEffects();
+      })).toBe(0);
+      expect((await edges('notes/basename-after')).filter(e => e.link_type === 'mentions').map(e => e.to_slug)).toEqual(['people/fresh-target-example']);
+    } finally {
+      await engine.unsetConfig('link_resolution.global_basename');
+    }
+  }, 120_000);
+});
+

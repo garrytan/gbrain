@@ -25,10 +25,16 @@
  *    judgeMatrixRun), and any matrix run named is checked the same way, so a
  *    red or foreign run is refused; a maintainer may promote without one, and
  *    the record then says matrix_run: null with the maintainer as promoted_by;
+ * 4c. a forward promotion needs the install canary's pass on the release
+ *    commit (a trusted gbrain/install-canary commit status; scripts/stable-canary.ts
+ *    judgeCanary); a failed or untested release is refused, except that a
+ *    maintainer may promote it with a canary_waiver reason, which the record keeps;
+ * 4d. a forward promotion comes on a later UTC day than the last one and at least MIN_HOURS_BETWEEN_PROMOTIONS after it, whoever starts it
+ *    (promotionLimit), read from the stable-record history, which must be fetchable; a rollback is exempt;
  * 5. the version is strictly newer than the current stable, unless this is a
- *    rollback with a reason; promoting the current stable again moves no
- *    tag and only writes its evidence record when the published one does
- *    not name it (recordCurrentStable, the GBRA-346 backfill), else no-ops;
+ *    rollback with a reason; promoting the current stable again leaves it
+ *    on its commit and only writes its evidence record when the published one
+ *    does not name it or a list is edited (recordCurrentStable), else no-ops;
  * 6. the annotated record tag `stable-v<VERSION>` is created (once per
  *    version, never moved) and the annotated `stable` tag is moved to the
  *    release commit, both carrying renderTagMessage();
@@ -61,10 +67,12 @@
  * sentence saying what to do. Docs: docs/RELEASING.md#stable-channel-promotion
  */
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { upgradeSummary } from '../src/core/upgrade-summary.ts';
+import { judgeCanary, parseCanaryPosters, readCanaryStatuses } from './stable-canary.ts';
 import { judgeMatrixRun, MATRIX_RECEIPT_ARTIFACT, type BreakIssue, type MatrixReceipt, type MatrixRunRow } from './stable-matrix.ts';
 
 export const DOCS = 'docs/RELEASING.md#stable-channel-promotion';
@@ -95,6 +103,10 @@ export interface PromoteInputs {
   matrixRunUrl?: string;
   /** The open break issue a security or data-loss promotion passes (stable-daily only); the run may fail only on its named from-versions. */
   matrixExcuse?: BreakIssue | null;
+  /** The stable-record head the daily check judged (null: none) before writing the current stable's record; another head at write time is refused. */
+  expectedRecord?: string | null;
+  /** A maintainer's reason for promoting a release the install canary failed or has not tested (never the schedule's). */
+  canaryWaiver?: string;
 }
 
 /** A release outside evidence shows is bad although it may soak clean, with the release that fixes it. */
@@ -111,6 +123,8 @@ export interface PromoteDeps {
   actor: string;
   /** True only for the scheduled stable-daily.yml run (scheduleAuthorized); it replaces the role check. */
   scheduled?: boolean;
+  /** Logins whose gbrain/install-canary statuses count (STABLE_CANARY_POSTERS); unset: DEFAULT_CANARY_POSTERS. */
+  canaryPosters?: string[];
   soakWorkflow: string;
   ghApi(path: string): Promise<unknown>;
   /** A write to the GitHub API (only the release edit that marks stable Latest). */
@@ -128,6 +142,7 @@ export interface SoakRun {
   conclusion?: string | null;
   path?: string | null;
   head_sha?: string | null;
+  event?: string | null;
 }
 
 export interface TagFields {
@@ -138,6 +153,10 @@ export interface TagFields {
   scoreboard: string;
   /** The upgrade matrix run; absent or empty when a maintainer promoted without one. */
   matrixRun?: string;
+  /** The install canary's verdict (its status description), or `waived: <reason>`; absent on a rollback and before the gate. */
+  installCanary?: string;
+  /** listsDigest() of the record written with this tag; absent on tags from before it. */
+  lists?: string;
   promotedBy: string;
   promotedAt: string;
   previous: string | null;
@@ -148,7 +167,7 @@ export interface TagFields {
 export interface Promotion extends TagFields { recordCreated: boolean; knownBad: string[] }
 
 /** The evidence record clients read (src/core/stable-channel.ts parseStableRecord); generation 1: soak evidence. */
-export function renderRecord(f: TagFields, knownBad: readonly string[], notPromotable: readonly NotPromotable[] = []): string {
+export function renderRecord(f: TagFields, knownBad: readonly string[], notPromotable: readonly NotPromotable[] = [], historyGap = false): string {
   return JSON.stringify({
     schema: 1,
     channel: 'stable',
@@ -158,6 +177,7 @@ export function renderRecord(f: TagFields, knownBad: readonly string[], notPromo
     soak_run: f.soakRun,
     scoreboard: f.scoreboard,
     matrix_run: f.matrixRun || null,
+    install_canary: f.installCanary || null,
     promoted_by: f.promotedBy,
     promoted_at: f.promotedAt,
     previous: f.previous,
@@ -165,6 +185,7 @@ export function renderRecord(f: TagFields, knownBad: readonly string[], notPromo
     reason: f.reason.trim().replace(/\s+/g, ' '),
     known_bad: [...knownBad],
     not_promotable: notPromotable.map(e => ({ version: e.version, reason: e.reason, fixed_in: e.fixed_in })),
+    ...(historyGap ? { history_gap: true } : {}),
   }, null, 2) + '\n';
 }
 
@@ -289,6 +310,8 @@ export function renderTagMessage(f: TagFields): string {
     `previous: ${f.previous ?? 'none'}`,
     `rollback: ${f.rollback}`,
     `reason: ${f.reason.trim().replace(/\s+/g, ' ') || '-'}`,
+    ...(f.installCanary ? [`install_canary: ${f.installCanary.replace(/\s+/g, ' ')}`] : []),
+    ...(f.lists ? [`lists: ${f.lists}`] : []),
     '',
   ].join('\n');
 }
@@ -311,8 +334,10 @@ export function parseTagMessage(message: string): TagFields | null {
   if (!soakRun || !scoreboard || !promotedBy || !promotedAt || !reason || (rollback !== 'true' && rollback !== 'false')) return null;
   if (!previous || (previous !== 'none' && !VERSION_RE.test(previous))) return null;
   const matrixRun = kv.get('matrix_run');
+  const installCanary = kv.get('install_canary');
+  const lists = kv.get('lists');
   return {
-    version, commit, tree, soakRun, scoreboard, ...(matrixRun ? { matrixRun } : {}), promotedBy, promotedAt,
+    version, commit, tree, soakRun, scoreboard, ...(matrixRun ? { matrixRun } : {}), ...(installCanary ? { installCanary } : {}), ...(lists ? { lists } : {}), promotedBy, promotedAt,
     previous: previous === 'none' ? null : previous,
     rollback: rollback === 'true',
     reason: reason === '-' ? '' : reason,
@@ -327,6 +352,7 @@ export function renderSummary(p: Promotion, notPromotable: readonly NotPromotabl
     ['Soak run', p.soakRun],
     ['Scoreboard', p.scoreboard],
     ['Upgrade matrix', p.matrixRun || 'none (promoted without one)'],
+    ['Install canary', p.installCanary || 'not checked (rollback, or a re-record of the current stable)'],
     ['Previous stable', p.previous ? `v${p.previous}` : 'none'],
     ['Rollback', p.rollback ? `yes: ${p.reason.trim()}` : 'no'],
     ['Known bad', p.knownBad.length ? p.knownBad.map(v => `v${v}`).join(', ') : 'none'],
@@ -340,8 +366,46 @@ export function renderSummary(p: Promotion, notPromotable: readonly NotPromotabl
 
 async function gitOut(deps: PromoteDeps, args: string[], refusal: string, input?: string): Promise<string> {
   const r = await deps.git(args, input);
-  if (r.code !== 0) throw new Refusal(`${refusal}${r.stderr.trim() ? ` (git: ${r.stderr.trim().split('\n').at(-1)})` : ''}`);
+  if (r.code !== 0) {
+    const stderr = r.stderr.trim();
+    if (stderr.includes('\n')) deps.log(`[promote-stable] git ${args[0]} said:\n${stderr}`);
+    throw new Refusal(`${refusal}${stderr ? ` (git: ${stderr.split('\n').at(-1)})` : ''}`);
+  }
   return r.stdout.trim();
+}
+
+/** GitHub looks up every workflow file a pushed tag changes against master and gives up after about 5 seconds: up to 4 files always passed, 5 passed 2 of 8 times (measured 2026-12-25). */
+export const MAX_DIFFERING_WORKFLOWS = 4;
+const WORKFLOW_LOOKUP_TIMEOUT = 'Unable to determine if workflow can be created or updated due to timeout';
+const STABLE_PUSH_TRIES = 3;
+
+/** The workflow files of `commit` that differ from master's, or null when git cannot compare them. */
+export async function differingWorkflows(deps: PromoteDeps, commit: string): Promise<string[] | null> {
+  const r = await deps.git(['diff', '--name-only', '--no-renames', commit, RELEASE_BRANCH_REF, '--', '.github/workflows']);
+  return r.code === 0 ? r.stdout.split('\n').filter(Boolean) : null;
+}
+
+/** One log line on how many workflow files keep `commit` from being pushed as stable; a warning past the limit. */
+export function workflowsNote(version: string, files: string[]): string {
+  const names = files.map(f => f.replace('.github/workflows/', '')).join(', ');
+  const count = `${files.length} workflow file${files.length === 1 ? '' : 's'} of v${version} differ${files.length === 1 ? 's' : ''} from master${names ? ` (${names})` : ''}`;
+  if (files.length > MAX_DIFFERING_WORKFLOWS) return `::warning::${count}; GitHub usually refuses to move stable past ${MAX_DIFFERING_WORKFLOWS}. Docs: ${DOCS}`;
+  return `${count}; GitHub moves stable with up to ${MAX_DIFFERING_WORKFLOWS}${files.length === MAX_DIFFERING_WORKFLOWS ? ', so merge no other workflow change before this promotion' : ''}.`;
+}
+
+/** The atomic stable push. Only GitHub's workflow lookup timeout is tried again: it refuses the whole push, so the leases still hold. */
+async function pushStable(deps: PromoteDeps, version: string, commit: string, args: string[], refusal: string): Promise<void> {
+  const files = await differingWorkflows(deps, commit);
+  if (files) deps.log(workflowsNote(version, files));
+  for (let attempt = 1; ; attempt++) {
+    const r = await deps.git(['push', '--atomic', ...args]);
+    if (r.code === 0) return;
+    const stderr = r.stderr.trim();
+    deps.log(`[promote-stable] git push said:\n${stderr}`);
+    if (!stderr.includes(WORKFLOW_LOOKUP_TIMEOUT)) throw new Refusal(`${refusal}${stderr ? ` (git: ${stderr.split('\n').at(-1)})` : ''}`);
+    if (attempt < STABLE_PUSH_TRIES) continue;
+    throw new Refusal(`GitHub refused to move stable to v${version} ${STABLE_PUSH_TRIES} times and nothing changed on the remote: it ran out of time comparing workflow files (${files ? `${files.length} differ from master` : 'the number that differ is unknown'}; up to ${MAX_DIFFERING_WORKFLOWS} work). ${files && files.length <= MAX_DIFFERING_WORKFLOWS ? 'Re-run this workflow later' : 'Merge no more workflow changes and promote the next release, whose files match master'} (${DOCS}).`);
+  }
 }
 
 export async function refExists(deps: PromoteDeps, ref: string): Promise<boolean> {
@@ -359,15 +423,16 @@ export async function currentStable(deps: PromoteDeps): Promise<{ version: strin
   return { version: versions.sort(compareVersions).at(-1)!, tagObject };
 }
 
-export interface PriorRecord { commit: string; version: string | null; releaseCommit: string | null; knownBad: string[]; notPromotable: NotPromotable[] }
+/** `fetched` is false when GitHub did not hand over the branch this time, so `commit` is the copy the checkout already had. */
+export interface PriorRecord { commit: string; fetched: boolean; version: string | null; promotedAt: string | null; releaseCommit: string | null; knownBad: string[]; notPromotable: NotPromotable[] }
 
 /** The published evidence record (the remote stable-record head), or null before the first record. */
 export async function readPriorRecord(deps: PromoteDeps): Promise<PriorRecord | null> {
-  await deps.git(['fetch', '--no-tags', 'origin', `+${RECORD_BRANCH_REF}:${RECORD_REMOTE_REF}`]);
+  const fetched = (await deps.git(['fetch', '--no-tags', 'origin', `+${RECORD_BRANCH_REF}:${RECORD_REMOTE_REF}`])).code === 0;
   if (!(await refExists(deps, `${RECORD_REMOTE_REF}^{commit}`))) return null;
   const commit = await gitOut(deps, ['rev-parse', `${RECORD_REMOTE_REF}^{commit}`], `Could not resolve ${RECORD_REMOTE_REF}; re-run this workflow.`);
   const shown = await deps.git(['show', `${commit}:${RECORD_FILE}`]);
-  let prior: { version?: unknown; commit?: unknown; known_bad?: unknown; not_promotable?: unknown };
+  let prior: { version?: unknown; promoted_at?: unknown; commit?: unknown; known_bad?: unknown; not_promotable?: unknown };
   try {
     prior = JSON.parse(shown.stdout);
   } catch {
@@ -382,17 +447,96 @@ export async function readPriorRecord(deps: PromoteDeps): Promise<PriorRecord | 
     throw new Refusal(`The previous stable record (${commit}:${RECORD_FILE}) has a not_promotable list that is not {version, reason, fixed_in} entries, so it cannot be carried forward; repair the stable-record branch by hand (${DOCS}).`);
   }
   return {
-    commit,
+    commit, fetched,
     version: typeof prior.version === 'string' ? prior.version : null,
+    promotedAt: typeof prior.promoted_at === 'string' ? prior.promoted_at : null,
     releaseCommit: typeof prior.commit === 'string' ? prior.commit : null,
     knownBad: Array.isArray(prior.known_bad) ? prior.known_bad.filter((v): v is string => typeof v === 'string' && VERSION_RE.test(v)) : [],
     notPromotable: notPromotable.map(e => ({ version: e.version, reason: e.reason, fixed_in: e.fixed_in })),
   };
 }
 
+/** Stable moves forward at most once per UTC day and at least this many hours apart, whoever starts it and whatever the fix. 23, not 24, so the 05:17 check can move it every day although its start time drifts by minutes. */
+export const MIN_HOURS_BETWEEN_PROMOTIONS = 23;
+
+/** Checksum of a record's withdrawn and barred versions (not the reasons, so an entry can be put back from its version alone), kept in the stable tag's message so that a record which lost one is noticed. */
+export const listsDigest = (knownBad: readonly string[], notPromotable: readonly NotPromotable[]): string =>
+  createHash('sha256').update(JSON.stringify([[...new Set(knownBad)].sort(), notPromotable.map(e => e.version).sort()])).digest('hex');
+
+type CheckedRecord = Pick<PriorRecord, 'version' | 'promotedAt' | 'knownBad' | 'notPromotable'>;
+
+/**
+ * Why the newest stable record (null: none) is not the one the stable tag's message describes, or null when they agree.
+ * Every promotion and list edit writes both in one push, so they differ only when stable-record was restored from an
+ * outdated copy or lost, stable was moved by hand or a promotion landed after stable was read. The record's history and
+ * withdrawals cannot be trusted then. A tag from before the checksum is compared by version and time only.
+ */
+export async function recordMismatch(deps: PromoteDeps, record: CheckedRecord | null, stable: string): Promise<string | null> {
+  const tag = await deps.git(['for-each-ref', '--format=%(contents)', STABLE_REF]);
+  if (tag.code !== 0) return `The stable tag's message could not be read (git: ${tag.stderr.trim() || `exit ${tag.code}`}), so the newest record on stable-record cannot be checked against it.`;
+  const tagged = /^promoted_at: (\S+)$/m.exec(tag.stdout)?.[1];
+  const lists = /^lists: (\S+)$/m.exec(tag.stdout)?.[1];
+  const moved = record && (record.version !== stable || (tagged && tagged !== record.promotedAt));
+  if (!moved && (!lists || lists === listsDigest(record?.knownBad ?? [], record?.notPromotable ?? []))) return null;
+  const what = moved
+    ? `The newest record on stable-record is ${record.version ? `v${record.version}` : 'for an unreadable version'} at ${record.promotedAt ?? 'an unreadable time'}, but the stable tag is v${stable}${tagged ? ` at ${tagged}` : ''}, so the two disagree and the time since stable last moved is unknown.`
+    : `The known_bad and not_promotable lists ${record ? 'of the newest record on stable-record' : '(empty, because stable-record is missing)'} do not match the checksum in the stable tag's message, so a withdrawn or barred release is missing from them or was taken off.`;
+  return `${what} If a promotion just landed, re-run this workflow. If the branch was deleted or restored from an outdated copy, push its last commit, which the repository's Activity page names: git push origin <commit>:${RECORD_BRANCH_REF}. If that commit is lost, promote v${stable} again on its own soak run with every missing withdraw and not_promotable entry, which writes its record (${DOCS}).`;
+}
+
+/** Refuse a check or a forward move on a record that recordMismatch rejects. */
+export async function checkRecordIsCurrent(deps: PromoteDeps, record: CheckedRecord | null, stable: string): Promise<void> {
+  const why = await recordMismatch(deps, record, stable);
+  if (why) throw new Refusal(`${why} A rollback is not limited.`);
+}
+
+export interface PromotionLimit { version: string; at: string; opens: string }
+
+/**
+ * The last time stable moved forward, while the next move is still closed, or null. It opens at the later of
+ * MIN_HOURS_BETWEEN_PROMOTIONS after that move and the start of the next UTC day after it. Every move commits its
+ * own stable.json, so the history behind `record` (what readPriorRecord returned) shows them all, newest first: a rollback
+ * hides neither the promotion before it nor a restore. A move to an older release never counts; rollback=true on a newer one
+ * does. A rollback that starts the history, or was written on a record that disagreed with the tag (`history_gap`), has lost
+ * the promotion before it, so its own time counts instead. Refuses instead of guessing when `stable` exists but its record
+ * branch is missing, was not fetched or is not current (checkRecordIsCurrent), and on a record without a readable version
+ * and promoted_at. Before the first stable release there is nothing to wait for.
+ */
+export async function promotionLimit(deps: PromoteDeps, record: PriorRecord | null, stable: string | null, now: Date): Promise<PromotionLimit | null> {
+  if (stable !== null && !record?.fetched) throw new Refusal(`The stable-record branch could not be fetched although stable is v${stable}, so the time since stable last moved is unknown. If GitHub did not answer, re-run this workflow. If the branch is missing, restore its last commit, which the repository's Activity page names (origin/stable-record in a clone may be out of date): git push origin <commit>:${RECORD_BRANCH_REF} (${DOCS}). A rollback is not limited.`);
+  if (!record) return null;
+  const limit = await lastForwardMove(deps, record.commit, now);
+  if (!limit && stable !== null) await checkRecordIsCurrent(deps, record, stable);
+  return limit;
+}
+
+async function lastForwardMove(deps: PromoteDeps, head: string, now: Date): Promise<PromotionLimit | null> {
+  let first: PromotionLimit | null = null;
+  for (const commit of (await gitOut(deps, ['rev-list', '--first-parent', head], 'Could not list the stable record history; re-run this workflow.')).split('\n')) {
+    let r: { version?: unknown; previous?: unknown; rollback?: unknown; promoted_at?: unknown; history_gap?: unknown } = {};
+    try { r = JSON.parse((await deps.git(['show', `${commit}:${RECORD_FILE}`])).stdout); } catch { /* refused below */ }
+    const at = typeof r.promoted_at === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(r.promoted_at) ? r.promoted_at : '';
+    const ms = Date.parse(at);
+    if (typeof r.version !== 'string' || !VERSION_RE.test(r.version) || !Number.isFinite(ms)) throw new Refusal(`The stable record ${commit}:${RECORD_FILE} has no readable version and promoted_at, so the time since stable last moved is unknown; repair the stable-record branch by hand (${DOCS}).`);
+    const opens = Math.max(ms + MIN_HOURS_BETWEEN_PROMOTIONS * 3_600_000, new Date(ms).setUTCHours(24, 0, 0, 0));
+    if (now.getTime() >= opens) return null;
+    first = { version: r.version, at, opens: new Date(opens).toISOString().replace('.000Z', 'Z') };
+    const back = r.rollback === true && typeof r.previous === 'string' && VERSION_RE.test(r.previous) && compareVersions(r.version, r.previous) < 0;
+    if (!back || r.history_gap === true) return first;
+  }
+  return first;
+}
+
+/** Whether the record about to be written lands on one that disagrees with the stable tag; warns that its withdrawals may be incomplete. */
+async function onOutdatedRecord(deps: PromoteDeps, prior: PriorRecord | null, stable: string | null): Promise<boolean> {
+  const why = stable !== null ? await recordMismatch(deps, prior, stable) : null;
+  if (why) deps.log(`::warning::${why} This run carries forward only the known_bad and not_promotable lists it found; pass any withdrawal it is missing.`);
+  return why !== null;
+}
+
 /** Commit stable.json for `fields` on top of the previous record commit (none before the first record). */
-async function commitRecord(deps: PromoteDeps, fields: TagFields, knownBad: string[], notPromotable: NotPromotable[], parent: string | null): Promise<string> {
-  const record = renderRecord(fields, knownBad, notPromotable);
+async function commitRecord(deps: PromoteDeps, fields: TagFields, knownBad: string[], notPromotable: NotPromotable[], parent: string | null, historyGap: boolean): Promise<string> {
+  const record = renderRecord(fields, knownBad, notPromotable, historyGap);
   const bytes = Buffer.byteLength(record);
   if (bytes > STABLE_RECORD_MAX_BYTES) throw new Refusal(`stable.json would be ${bytes} bytes, over the ${STABLE_RECORD_MAX_BYTES} clients accept, so nothing was pushed; shorten the not_promotable reasons or take old entries off with not_promotable_remove.`);
   const blob = await gitOut(deps, ['hash-object', '-w', '--stdin'], 'Could not write the stable record blob; re-run this workflow.', record);
@@ -404,7 +548,7 @@ async function commitRecord(deps: PromoteDeps, fields: TagFields, knownBad: stri
 }
 
 /**
- * GBRA-346 bridge: promoting the current stable again writes its stable.json and moves no tag. Promotions made before
+ * GBRA-346 bridge: promoting the current stable again writes its stable.json and leaves stable on its commit. Promotions made before
  * the evidence record existed moved `stable` without one, so a client that reads only the record would see
  * `stable_missing`. The record is the stable tag's own message (the release, its tree and the soak run it was promoted
  * on), checked against the release just verified and the soak run passed in, with known_bad carried forward. The push
@@ -420,18 +564,27 @@ async function recordCurrentStable(deps: PromoteDeps, inputs: PromoteInputs, rel
   if (tagged.soakRun !== inputs.soakRunUrl.trim()) throw new Refusal(`${already}, promoted on soak run ${tagged.soakRun}, not ${inputs.soakRunUrl.trim()}; pass the soak run the stable tag names to write its record.`);
 
   const prior = await readPriorRecord(deps);
+  if (inputs.expectedRecord !== undefined && (prior?.commit ?? null) !== inputs.expectedRecord) throw new Refusal('stable-record changed while this check ran, so nothing was written; re-run this workflow, which reads it again.');
   const knownBad = mergeKnownBad(prior?.knownBad ?? [], inputs.withdraw ?? [], version);
   const notPromotable = mergeNotPromotable(prior?.notPromotable ?? [], inputs.notPromotable ?? [], version, inputs.notPromotableRemove ?? []);
-  const sameNotPromotable = JSON.stringify(notPromotable) === JSON.stringify(mergeNotPromotable(prior?.notPromotable ?? [], [], version));
-  if (prior && prior.version === version && prior.releaseCommit === commit && knownBad.length === new Set(prior.knownBad).size && sameNotPromotable) {
+  const lists = listsDigest(knownBad, notPromotable);
+  const priorLists = listsDigest(prior?.knownBad ?? [], prior?.notPromotable ?? []);
+  // The checksum is the only trace of an entry the record lost, so it is replaced only when the lists it describes are complete.
+  if (tagged.lists && tagged.lists !== priorLists && tagged.lists !== lists) throw new Refusal(`${await recordMismatch(deps, prior, version)} The lists this run would write do not match the checksum either, so nothing was written.`);
+  if (prior && prior.version === version && prior.releaseCommit === commit && prior.promotedAt === tagged.promotedAt && knownBad.length === new Set(prior.knownBad).size
+    && JSON.stringify(notPromotable) === JSON.stringify(mergeNotPromotable(prior.notPromotable, [], version))) {
     throw new Refusal(`${already}, and stable.json on stable-record records it, so there is nothing to promote.`);
   }
   deps.log(`[promote-stable] ${already}; writing its stable.json from the stable tag's message (${prior ? `the record named v${prior.version ?? 'nothing'}` : 'no record was published'}).`);
-  const recordCommit = await commitRecord(deps, tagged, knownBad, notPromotable, prior?.commit ?? null);
-  await gitOut(deps, ['push', '--atomic', `--force-with-lease=${STABLE_REF}:${current.tagObject}`, `--force-with-lease=${RECORD_BRANCH_REF}:${prior?.commit ?? ''}`, 'origin',
+  const recordCommit = await commitRecord(deps, tagged, knownBad, notPromotable, prior?.commit ?? null, await onOutdatedRecord(deps, prior, version));
+  // A list edit rewrites the tag's message on the same commit; every promotion field in it, promoted_at included, stays.
+  if (lists !== (tagged.lists ?? priorLists)) {
+    await gitOut(deps, ['tag', '-a', '-f', '--cleanup=verbatim', '-m', renderTagMessage({ ...tagged, lists }), 'stable', commit], 'Could not rewrite the stable tag; re-run this workflow.');
+  }
+  await pushStable(deps, version, commit, [`--force-with-lease=${STABLE_REF}:${current.tagObject}`, `--force-with-lease=${RECORD_BRANCH_REF}:${prior?.commit ?? ''}`, 'origin',
     `${STABLE_REF}:${STABLE_REF}`, `${recordCommit}:${RECORD_BRANCH_REF}`],
     'Writing the stable record failed and nothing changed on the remote (stable or the record may have moved since this run read them); re-run this workflow, which re-reads both.');
-  deps.log(`[promote-stable] stable.json now records v${version} (${commit}); no tag moved.`);
+  deps.log(`[promote-stable] stable.json now records v${version} (${commit}); stable did not move.`);
   const promotion: Promotion = { ...tagged, recordCreated: false, knownBad };
   deps.summary(renderSummary(promotion, notPromotable));
   return promotion;
@@ -489,18 +642,21 @@ export async function promote(deps: PromoteDeps, inputs: PromoteInputs): Promise
     if (recordCommit !== commit) throw new Refusal(`stable-v${version} points at ${recordCommit}, not the release commit ${commit}; investigate the tags before promoting.`);
   }
   deps.log(`[promote-stable] record tag stable-v${version} ${recordExists ? 'exists (rollback re-promotion): keeping it' : 'is new: creating it'}.`);
+  const wasStableOrOlder = recordExists || (current !== null && compareVersions(version, current.version) < 0);
+  const installCanary = await checkCanary(deps, inputs, { version, commit }, wasStableOrOlder);
 
+  const now = deps.now();
   const fields: TagFields = {
     version, commit, tree,
     soakRun: inputs.soakRunUrl.trim(),
     scoreboard: inputs.scoreboardUrl.trim() || inputs.soakRunUrl.trim(),
     ...(matrixRun ? { matrixRun } : {}),
+    ...(installCanary ? { installCanary } : {}),
     promotedBy: deps.scheduled ? `schedule (${DAILY_WORKFLOW})` : deps.actor,
-    promotedAt: deps.now().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    promotedAt: now.toISOString().replace(/\.\d{3}Z$/, 'Z'),
     previous: current?.version ?? null,
     rollback, reason,
   };
-  const message = renderTagMessage(fields);
   const changelog = rollback ? null : await deps.git(['show', `${releaseRef}:CHANGELOG.md`]);
   const notes = changelog === null ? null : rolledUpNotes(changelog.code === 0 ? changelog.stdout : '', fields.previous, version, deps.repo, fields.previous ? upgradeSummary(fields.previous, version) : null);
 
@@ -509,7 +665,14 @@ export async function promote(deps: PromoteDeps, inputs: PromoteInputs): Promise
   const priorRecordCommit = prior?.commit ?? null;
   const knownBad = mergeKnownBad(prior?.knownBad ?? [], inputs.withdraw ?? [], version);
   const notPromotable = mergeNotPromotable(prior?.notPromotable ?? [], inputs.notPromotable ?? [], version, inputs.notPromotableRemove ?? []);
-  const recordCommit = await commitRecord(deps, fields, knownBad, notPromotable, priorRecordCommit);
+  fields.lists = listsDigest(knownBad, notPromotable);
+  const message = renderTagMessage(fields);
+  // Checked on the record just fetched, because another promotion may have landed since this run started. One that lands
+  // after this moves both leased refs, so the push below refuses. Only a move to an older release, or back to one that was
+  // stable before, is exempt; those need rollback=true.
+  const limit = wasStableOrOlder ? null : await promotionLimit(deps, prior, current?.version ?? null, now);
+  if (limit) throw new Refusal(`stable moved to v${limit.version} at ${limit.at} and moves forward at most once per UTC day, at least ${MIN_HOURS_BETWEEN_PROMOTIONS} hours apart, whatever the fix; promote v${version} at or after ${limit.opens}. A rollback is not limited.`);
+  const recordCommit = await commitRecord(deps, fields, knownBad, notPromotable, priorRecordCommit, await onOutdatedRecord(deps, prior, current?.version ?? null));
 
   if (!recordExists) {
     await gitOut(deps, ['tag', '-a', '--cleanup=verbatim', '-m', message, `stable-v${version}`, commit], `Could not create the tag stable-v${version}; re-run this workflow.`);
@@ -518,7 +681,7 @@ export async function promote(deps: PromoteDeps, inputs: PromoteInputs): Promise
   // One atomic push: the record tag, stable and the evidence record land together or not at all. stable and the record
   // branch are leased on the values read above (empty: must not exist yet), so a concurrent move refuses instead of being
   // overwritten.
-  await gitOut(deps, ['push', '--atomic', `--force-with-lease=${STABLE_REF}:${current?.tagObject ?? ''}`,
+  await pushStable(deps, version, commit, [`--force-with-lease=${STABLE_REF}:${current?.tagObject ?? ''}`,
     `--force-with-lease=${RECORD_BRANCH_REF}:${priorRecordCommit ?? ''}`, 'origin',
     ...(recordExists ? [] : [`${recordRef}:${recordRef}`]), `${STABLE_REF}:${STABLE_REF}`, `${recordCommit}:${RECORD_BRANCH_REF}`],
     'Moving the stable tag failed and nothing changed on the remote (stable may have moved since this run read it); re-run this workflow, which re-reads the current stable.');
@@ -554,6 +717,31 @@ async function checkMatrix(deps: PromoteDeps, inputs: PromoteInputs, release: { 
 }
 
 const MATRIX_DOCS = 'docs/RELEASING.md#daily-stable-check';
+
+/**
+ * The install canary's verdict on a forward promotion (scripts/stable-canary.ts). A pass is recorded as its status
+ * description. A failed or untested release is refused; a maintainer's canary_waiver promotes it anyway and is
+ * recorded as `waived: <reason>`. A real rollback (to an older release, or back to one that was stable before) is
+ * not checked; rollback=true on a newer release that was never stable is. An unreadable status list refuses.
+ */
+async function checkCanary(deps: PromoteDeps, inputs: PromoteInputs, release: { version: string; commit: string }, wasStableOrOlder: boolean): Promise<string> {
+  if (inputs.rollback && wasStableOrOlder) return '';
+  let statuses;
+  try {
+    statuses = await readCanaryStatuses(deps.ghApi, deps.repo, release.commit);
+  } catch (error) {
+    throw new Refusal(`the install canary's statuses on v${release.version} (${release.commit}) could not be read (${(error as Error).message.split('\n')[0]}), so stable holds; re-run this workflow (${MATRIX_DOCS}).`);
+  }
+  const verdict = judgeCanary(statuses, release.version, deps.canaryPosters ?? parseCanaryPosters(undefined));
+  if (verdict.state === 'success') {
+    deps.log(`[promote-stable] ${verdict.why}.`);
+    return verdict.description;
+  }
+  const waiver = (inputs.canaryWaiver ?? '').trim().replace(/\s+/g, ' ');
+  if (!waiver || deps.scheduled) throw new Refusal(`${verdict.why}; promote only a release the install canary passed, or have a maintainer pass canary_waiver with the reason (${MATRIX_DOCS}).`);
+  deps.log(`[promote-stable] ${verdict.why}; promoted anyway on ${deps.actor}'s waiver: ${waiver}.`);
+  return `waived: ${waiver}`;
+}
 
 /** GitHub's limit on a release body is 125,000 characters; stay under it with room for the trailer. */
 export const RELEASE_NOTES_MAX = 120_000;
@@ -647,6 +835,7 @@ export function processDeps(env: NodeJS.ProcessEnv = process.env, cwd = process.
     repo: env.GITHUB_REPOSITORY ?? '',
     actor: env.GITHUB_ACTOR ?? '',
     soakWorkflow: env.STABLE_SOAK_WORKFLOW ?? '',
+    canaryPosters: parseCanaryPosters(env.STABLE_CANARY_POSTERS),
     async ghApi(path) {
       const r = spawnSync('gh', ['api', path], { cwd, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
       if (r.status !== 0) throw new Error(`gh api ${path} failed: ${(r.stderr || r.error?.message || '').trim()}`);
@@ -692,6 +881,7 @@ if (import.meta.main) {
       .map(version => ({ version, reason: env.PROMOTE_NOT_PROMOTABLE_REASON ?? '', fixed_in: (env.PROMOTE_NOT_PROMOTABLE_FIXED_IN ?? '').trim().replace(/^v/, '') })),
     notPromotableRemove: (env.PROMOTE_NOT_PROMOTABLE_REMOVE ?? '').split(',').map(v => v.trim().replace(/^v/, '')).filter(Boolean),
     matrixRunUrl: env.PROMOTE_MATRIX_RUN_URL ?? '',
+    canaryWaiver: env.PROMOTE_CANARY_WAIVER ?? '',
   };
   const deps = processDeps();
   try {

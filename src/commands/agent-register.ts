@@ -132,7 +132,7 @@ export interface AgentRegisterArgs {
   url?: string;
   port?: number;
   tokenTtlSeconds?: number;
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   showToken: boolean;
   json: boolean;
   /** Accept a PROVEN-too-old serve (< SCOPES_MIN_SERVE_VERSION verifies
@@ -144,7 +144,7 @@ const REGISTER_USAGE =
   'Usage: gbrain agent register <name> --harness claude-code|codex|opencode|openclaw ' +
   '[--preset daily-driver|coding-agent] [--source ID] [--federated-read S1,S2] ' +
   '[--scopes "read write"] (--url URL | --port N) [--token-ttl SECONDS] ' +
-  '[--surface verbs|starter|full] [--allow-old-serve] [--show-token] [--json]\n' +
+  '[--surface verbs|core|starter|full] [--allow-old-serve] [--show-token] [--json]\n' +
   '       gbrain agent register --reissue <client-id> --harness H (--url URL | --port N) [--show-token] [--json]';
 
 export function parseAgentRegisterArgs(args: string[]): AgentRegisterArgs {
@@ -241,8 +241,8 @@ export function parseAgentRegisterArgs(args: string[]): AgentRegisterArgs {
       }
       case '--surface': {
         const v = requireValue();
-        if (v !== 'verbs' && v !== 'starter' && v !== 'full') {
-          throw new Error(`--surface must be verbs | starter | full (got "${v}")`);
+        if (v !== 'verbs' && v !== 'core' && v !== 'starter' && v !== 'full') {
+          throw new Error(`--surface must be verbs | core | starter | full (got "${v}")`);
         }
         out.surface = v;
         i += 2; break;
@@ -280,7 +280,7 @@ export interface ResolvedPreset {
   writeSource: string;
   /** 'snapshot' = all non-archived sources at registration time. */
   federatedRead: string[] | 'snapshot';
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   /** INSTALL_SURFACE_SET_BY when the preset chose `surface` (no --surface): the client lists the memory verbs. */
   surfaceSetBy?: typeof INSTALL_SURFACE_SET_BY;
   /** The write source is the derived `<name>-workspace` (auto-creatable). */

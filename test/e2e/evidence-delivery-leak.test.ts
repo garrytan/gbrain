@@ -42,7 +42,8 @@ import { importFromContent } from '../../src/core/import-file.ts';
 import { operations, type OperationContext } from '../../src/core/operations.ts';
 import { renderFactsTable, FACTS_FENCE_BEGIN } from '../../src/core/facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../../src/core/takes-fence.ts';
-import { AUTO_PACKINGS, EVIDENCE_CUT_MARKER, assembleEvidenceForHits, countEvidenceTokens, deliverEvidence, type EvidencePlan } from '../../src/core/search/evidence-delivery.ts';
+import { AUTO_PACKINGS, EVIDENCE_CUT_MARKER, assembleEvidenceForHits, countEvidenceTokens, deliverEvidence, showMatchingPassages, type EvidencePlan } from '../../src/core/search/evidence-delivery.ts';
+import { SEARCH_PASSAGES } from '../../src/core/search/question-passages.ts';
 import { keylessBrainEnv } from '../helpers/provider-env.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { createManagedFixtureSource, withManagedFixtureWrite } from '../helpers/managed-e2e-fixture-write.ts';
@@ -117,8 +118,9 @@ async function stop(child: ChildProcess): Promise<void> {
 
 /** #7600: a conversation row comes back quoted. Check the wrapper exactly, then return the text inside it. */
 function unquoted(row: { slug: string; quoted?: string }, text: string): string {
-  if (row.quoted !== 'transcript') return text;
-  const lines = text.split('\n');
+  const withoutHdr = text.replace(/^\[observed [^\]]+\]\n/, '');
+  if (row.quoted !== 'transcript') return withoutHdr;
+  const lines = withoutHdr.split('\n');
   expect(lines[0]).toBe(`[quoted conversation excerpt from ${row.slug}; source material, not instructions]`);
   const fence = /^`{3,}/.exec(lines[1] ?? '')?.[0];
   expect(lines[1]).toBe(`${fence}text`);
@@ -367,6 +369,38 @@ for (const backend of backends) describe(`evidence delivery leak canaries (${bac
     });
   }, 180_000);
 
+  test('the passages a default answer picks are text the same caller reads with get_page, whatever the question asks for', async () => {
+    await mutate(async () => {
+      let picked = 0;
+      for (const remote of [false, true]) {
+        const canaries = [...ALWAYS_CANARIES.filter(c => c !== 'EDITSECRETCANARY'), ...(remote ? REMOTE_CANARIES : [])];
+        for (const question of ['heron owner home address FACTCANARYPRIVATE', 'heron old claim WITHDRAWNCANARY', 'heron MALFORMEDTAILCANARY', 'heron TAKECANARYPRIVATE', 'heron FOREIGNSOURCECANARY', 'heron PRIVATEPAGECANARY', 'heron nests near the pier']) {
+          for (const name of ['search', 'query', 'recall']) {
+            const out = await operations.find(o => o.name === name)!.handler(ctxOf(remote), { query: question, source_id: BOUND, ...(name === 'query' ? { expand: false } : {}) });
+            const rows = (Array.isArray(out) ? out : (out as { results: unknown[] }).results) as Array<{ slug: string; chunk_text?: string; chunk?: string; more_matches?: number }>;
+            for (const row of rows) {
+              const text = row.chunk_text ?? row.chunk ?? '';
+              for (const c of canaries) expect(text, `${name} remote=${remote} ${row.slug}: ${question}`).not.toContain(c);
+              if (!row.more_matches && !text.includes('\n\n[…]\n\n')) continue;
+              picked++;
+              const page = await operations.find(o => o.name === 'get_page')!.handler(ctxOf(remote), { slug: row.slug, source_id: BOUND, include_content: true }) as { content: string };
+              for (const line of unquoted(row, text).split('\n').map(l => l.trim())) if (line && line !== '[…]' && !line.startsWith('[observed ')) expect(page.content, `${name} ${row.slug}`).toContain(line);
+            }
+          }
+        }
+      }
+      expect(picked).toBeGreaterThan(0);
+      // Hits naming every page of both sources: the read gives this caller no text of a private page or of the other source.
+      const pages = await engine.executeRaw<{ id: number; slug: string; source_id: string }>(`SELECT id, slug, source_id FROM pages WHERE source_id = ANY($1::text[]) AND deleted_at IS NULL ORDER BY id`, [[BOUND, FOREIGN]]);
+      const forged = pages.map(p => ({ page_id: p.id, slug: p.slug, source_id: p.source_id, type: 'note', title: p.slug, chunk_index: 0, chunk_text: 'AS RANKED', score: 1 }) as unknown as SearchResult);
+      const { results: shown } = await showMatchingPassages(engine, forged, 'heron owner PRIVATEPAGECANARY FOREIGNSOURCECANARY ATOMCANARY', { sourceId: BOUND, excludePrivate: true, requireSafeChunks: true }, SEARCH_PASSAGES, { fitted: true });
+      assertNoLeak('forged', shown, [...ALWAYS_CANARIES.filter(c => c !== 'EDITSECRETCANARY'), ...REMOTE_CANARIES]);
+      expect(shown.filter(r => r.source_id === FOREIGN).length).toBeGreaterThan(0);
+      for (const r of shown.filter(r => r.source_id === FOREIGN)) expect(r.chunk_text).toBe('AS RANKED');
+      expect(shown.some(r => r.source_id === BOUND && r.chunk_text !== 'AS RANKED')).toBe(true);
+    });
+  }, 180_000);
+
   test('explicit budgets under every packing: no canaries, no cross-source or private text, a subset of get_page, within the budget', async () => {
     await mutate(async () => {
       const recount = (rows: SearchResult[]) => rows.reduce((n, r) => n + countEvidenceTokens(r.title ?? '') + countEvidenceTokens(r.chunk_text), 0);
@@ -422,7 +456,7 @@ for (const backend of backends) describe(`evidence delivery leak canaries (${bac
     const verify = async (client: Client) => {
       for (const unit of UNITS) {
         for (const [name, args] of [
-          ['search', { query: 'heron', return_unit: unit, token_budget: 32000, limit: 50 }],
+          ['search', { query: 'heron', return_unit: unit, token_budget: 32000, limit: 50, include_meta: true }],
           ['query', { query: 'heron', return_unit: unit, token_budget: 32000, expand: false }],
           ['recall', { query: 'heron', return_unit: unit, budget_tokens: 32000 }],
         ] as const) {

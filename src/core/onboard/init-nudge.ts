@@ -15,7 +15,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { writeCliNotices } from '../interop-notices.ts';
-import { collectOnboardOpportunities, LINK_COVERAGE_MIN, TIMELINE_COVERAGE_MIN } from './mcp-onboarding.ts';
+import { collectOnboardOpportunities, isOnboardNudgeMuted, LINK_COVERAGE_MIN, TIMELINE_COVERAGE_MIN } from './mcp-onboarding.ts';
 
 const NUDGE_BUDGET_MS = 3000;
 
@@ -34,7 +34,7 @@ const NUDGE_BUDGET_MS = 3000;
  */
 export async function runInitNudge(engine: BrainEngine): Promise<void> {
   try {
-    if (process.env.GBRAIN_NO_ONBOARD_NUDGE === '1') return;
+    if (isOnboardNudgeMuted()) return;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), NUDGE_BUDGET_MS);
@@ -103,7 +103,7 @@ export async function runInitNudge(engine: BrainEngine): Promise<void> {
  */
 export async function runUpgradeBanner(_engine: BrainEngine): Promise<void> {
   try {
-    if (process.env.GBRAIN_NO_ONBOARD_NUDGE === '1') return;
+    if (isOnboardNudgeMuted()) return;
     writeCliNotices([{
       code: 'onboard_opportunities', kind: 'coaching',
       why: "Upgrade complete. Run 'gbrain onboard --check' to see if the new version surfaces any new opportunities.",

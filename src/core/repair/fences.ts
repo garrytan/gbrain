@@ -43,6 +43,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
 import { parseMarkdown } from '../markdown.ts';
+import { stoppedKeysNote } from '../ai/saved-provider-keys.ts';
 import { FENCE_REPAIR_MEASURED_MODELS } from '../fence-repair/measured.ts';
 import { FENCE_REPAIR_MODEL_KEY, resolveFenceRepairModel } from '../fence-repair/model.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
@@ -54,6 +55,7 @@ import { loadApprovedSet, previewChangedError, previewHash, retireAfterLastItem,
 import { readGitSourceHolds, recordFenceHoldRepair } from '../persistence/sync-holds.ts';
 import { attemptStore } from '../fence-repair/attempts.ts';
 import { listFenceCandidates, runFenceCensus, type FenceCandidate } from '../fence-repair/census.ts';
+import { withReadOnlyCensusScope } from '../fence-repair/census-store.ts';
 import { fenceRepairLlmEnabled, readFenceRepairCaps } from '../fence-repair/config.ts';
 import { mergedReceipt } from '../fence-repair/merge.ts';
 import { FENCE_REASONS } from '../fence-repair/reasons.ts';
@@ -63,7 +65,7 @@ import type { OwnerRefusal } from '../persistence/owner-refusal.ts';
 import { repairBusy, repairBusyMessage } from '../persistence/repair-busy.ts';
 import { analyzeFences, attemptCandidate, runTier3, tier3Estimate, tier3Memo, type AnalyzeOpts, type FenceAnalysis } from '../fence-repair/repair-tiers.ts';
 import type { FenceFix, FenceIssue, FencePage, FenceReason, FenceTier, GateLetter } from '../fence-repair/types.ts';
-import { lineDiff } from './frontmatter.ts';
+import { lineDiff } from '../brain-writer.ts';
 import type { RepairHandler, RepairItem, RepairItemOutcome, RepairListing, RepairPlan, RepairPlanOptions, RepairResult, RepairScope } from './core.ts';
 import { rotate, rotationAfter, rotationBrain, rotationKeyOf, saveRotation } from './rotation.ts';
 
@@ -123,7 +125,7 @@ const ROTATION_OP = 'fence-repair-rotation';
 /** Held because no measured model has a key: the exact choice the user makes. */
 function noMeasuredModel(rows: readonly number[]): string {
   return `No model measured accurate enough for fence repair has a provider key here (${FENCE_REPAIR_MEASURED_MODELS.join(', ')}) and ${FENCE_REPAIR_MODEL_KEY} is unset, `
-    + `so row(s) ${rows.join(', ') || '?'} stay held. Fix them by hand, or ask the user which model to trust, then: gbrain config set ${FENCE_REPAIR_MODEL_KEY} <provider:model>.`;
+    + `so row(s) ${rows.join(', ') || '?'} stay held. Fix them by hand, or ask the user which model to trust, then: gbrain config set ${FENCE_REPAIR_MODEL_KEY} <provider:model>.${stoppedKeysNote()}`;
 }
 
 function previewArgv(scope: RepairScope, selection: Selection): string[] {
@@ -248,10 +250,12 @@ export const fencesRepair: RepairHandler = {
       return { items, preview_hash: opts.expect, residuals: {}, llm: { usd: items.reduce((sum, i) => sum + (i.llm_usd ?? 0), 0), cap_remaining_usd: s.llmEnabled ? s.dayRemaining : 0 } };
     }
     const now = Date.now();
-    const runs = await runFenceCensus(engine, { sourceIds: scope.source_ids, deadline: Math.min(now + SCAN_MS(), opts?.deadline ?? Infinity) });
-    const sources = new Map<string, FenceSource | null>();
-    for (const id of scope.source_ids) sources.set(id, await loadFenceSource(engine, id, { remote: opts?.remote !== false }));
-    const found = await listFenceCandidates(engine, scope.source_ids);
+    const { runs, sources, found } = await withReadOnlyCensusScope(engine, async scoped => {
+      const r = await runFenceCensus(scoped, { sourceIds: scope.source_ids, deadline: Math.min(now + SCAN_MS(), opts?.deadline ?? Infinity) });
+      const sMap = new Map<string, FenceSource | null>();
+      for (const id of scope.source_ids) sMap.set(id, await loadFenceSource(scoped, id, { remote: opts?.remote !== false }));
+      return { runs: r, sources: sMap, found: await listFenceCandidates(scoped, scope.source_ids) };
+    });
     const { extra, unknown } = await extraCandidates(engine, scope, selection, found, sources);
     const candidates = rotate([...found, ...extra].filter(cand => selected(cand, selection)), c => rotationKey({ source_id: c.source_id, key: c.key }),
       opts?.apply ? await rotationAfter(engine, ROTATION_OP, scope.brain_id) : null);
@@ -434,7 +438,7 @@ async function applyFence(ctx: OperationContext, entry: ApprovedFence, opts: App
   const read = await readFenceTarget(engine, src, { key: entry.key, path: entry.path });
   if (!read.ok) return skipped(moved, `The candidate is ${read.reason === 'gone' ? 'gone' : read.reason}.`);
   const target = read.target;
-  if (target.before !== entry.before || (target.snapshot?.revision ?? null) !== entry.revision && target.mode !== 'managed' && target.mode !== 'legacy') {
+  if (target.mode !== entry.mode || target.before !== entry.before || (target.snapshot?.revision ?? null) !== entry.revision && target.mode !== 'managed' && target.mode !== 'legacy') {
     return skipped(moved, `${entry.path ?? entry.slug} changed since it was ${opts.expect ? 'previewed' : 'read'}; preview again with gbrain repair fences --source ${src.id}.`);
   }
   const runModel = (await settings(engine, { noLlm: opts.noLlm })).model;

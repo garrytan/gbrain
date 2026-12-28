@@ -12,16 +12,33 @@
  * against a Supabase brain spent over 3 seconds on config reads that
  * pg_stat_statements showed the server answering in under 3ms total.
  *
- * The config table is a handful of rows, so read it once and answer every key
- * from memory. The snapshot lives for one resolution pass, not for the life of
- * the process, so a `gbrain config set` from another process is picked up by
- * the next command exactly as before.
+ * The settings in the config table are a handful of rows (conversation archive
+ * ledger rows under `transcripts.archive.ledger.*` can be megabytes across
+ * thousands of rows, so bulk reads exclude that prefix in SQL and single-key
+ * reads of it fall through live). Read the settings once and answer every
+ * settings key from memory. The snapshot lives for one resolution pass, not for
+ * the life of the process, so a `gbrain config set` from another process is
+ * picked up by the next command exactly as before.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+/**
+ * Conversation archive ledger rows (`transcripts.archive.ledger.<source>.<harness>.<hash>.<day>`)
+ * hold per-day message id lists (35–47 KB/row across thousands of rows) and are read directly by
+ * `readArchiveLedger`, `getConfig`, `listConfigKeys`, and `getConfigValues`. Bulk config reads
+ * (`getAllConfig`, `preparationConfigView`) exclude this prefix server-side in SQL so those blobs
+ * never cross the wire from hosted Postgres (#10881).
+ */
+export const BULK_CONFIG_EXCLUDED_PREFIX = 'transcripts.archive.ledger.';
+export const BULK_CONFIG_EXCLUDED_WHERE = `key NOT LIKE '${BULK_CONFIG_EXCLUDED_PREFIX}%'`;
+
+export function isBulkConfigExcludedKey(key: string): boolean {
+  return key.startsWith(BULK_CONFIG_EXCLUDED_PREFIX);
+}
+
 /** The only thing config resolution needs from an engine. */
 export interface ConfigReader {
-  getConfig(key: string): Promise<string | null | undefined>;
+  getConfig(key: string, opts?: { timeoutMs?: number }): Promise<string | null | undefined>;
 }
 
 /** An engine that can read its whole config table in one query. */
@@ -30,7 +47,11 @@ export interface BulkConfigReader extends ConfigReader {
 }
 
 /**
- * Read the whole config table as a key -> value map.
+ * Read the config table's settings as a key -> value map.
+ *
+ * Bulk snapshots exclude `transcripts.archive.ledger.*` rows (`BULK_CONFIG_EXCLUDED_PREFIX`);
+ * callers that need excluded keys must use `engine.getConfig(key)` or `snapshotConfigReader(engine)`
+ * rather than reading the returned map directly.
  *
  * Returns null when the bulk read is unavailable or fails — a brain
  * mid-migration has no config table, and an engine implemented outside this
@@ -59,8 +80,9 @@ export async function snapshotConfigReader(
   const rows = await loadConfigSnapshot(engine);
   if (!rows) return engine;
   return {
-    async getConfig(key: string): Promise<string | null> {
-      return rows[key] ?? null;
+    async getConfig(key: string, opts?: { timeoutMs?: number }): Promise<string | null> {
+      if (isBulkConfigExcludedKey(key)) return (await engine.getConfig(key, opts)) ?? null;
+      return Object.hasOwn(rows, key) ? rows[key]! : null;
     },
   };
 }
@@ -91,6 +113,8 @@ interface RequestSnapshot {
   engine: object;
   open: boolean;
   rows: Promise<Map<string, string> | null> | null;
+  /** Latest synchronously resolved copy of `rows` for sync peeks inside an active request. */
+  resolvedRows: Map<string, string> | null | undefined;
   /** Other request-stable reads of the same engine (`requestSnapshotRead`), dropped with `rows`. */
   reads: Map<string, Promise<unknown>>;
 }
@@ -127,11 +151,24 @@ export async function withRequestConfigSnapshot<T>(engine: BulkConfigReader, fn:
 export interface RequestConfigSnapshot { run<T>(fn: () => Promise<T>): Promise<T>; close(): void }
 
 export function openRequestConfigSnapshot(engine: BulkConfigReader, seed?: Record<string, string>): RequestConfigSnapshot {
-  const held: RequestSnapshot = { engine, open: true, rows: seed ? Promise.resolve(new Map(Object.entries(seed))) : null, reads: new Map() };
+  const seeded = seed ? new Map(Object.entries(seed).filter(([k]) => !isBulkConfigExcludedKey(k))) : undefined;
+  const held: RequestSnapshot = {
+    engine,
+    open: true,
+    rows: seeded ? Promise.resolve(seeded) : null,
+    resolvedRows: seeded,
+    reads: new Map(),
+  };
   return {
     run: fn => activeSnapshot(engine) ? fn() : requestSnapshot.run({ held, live: false }, fn),
     close: () => { held.open = false; },
   };
+}
+
+/** Run `fn` reading config live and leave the request's snapshot as it was: a read that must see the current value. */
+export async function withLiveConfigReads<T>(fn: () => Promise<T>): Promise<T> {
+  const store = requestSnapshot.getStore();
+  return store ? requestSnapshot.run({ held: store.held, live: true }, fn) : fn();
 }
 
 /** Run `fn` reading config live (a write operation inside a request); the request's snapshot is retaken after it. */
@@ -142,14 +179,30 @@ export async function withoutRequestConfigSnapshot<T>(fn: () => Promise<T>): Pro
     return await requestSnapshot.run({ held: store.held, live: true }, fn);
   } finally {
     store.held.rows = null;
+    store.held.resolvedRows = undefined;
     store.held.reads.clear();
   }
 }
 
 function snapshotRows(engine: BulkConfigReader, held: RequestSnapshot): Promise<Map<string, string> | null> {
   held.rows ??= requestSnapshot.run({ held, live: true }, () => loadConfigSnapshot(engine))
-    .then(rows => rows ? new Map(Object.entries(rows)) : null);
+    .then(rows => {
+      const map = rows ? new Map(Object.entries(rows)) : null;
+      held.resolvedRows = map;
+      return map;
+    });
   return held.rows;
+}
+
+/**
+ * Synchronous peek of `key` when the active request snapshot of `engine` is
+ * already resolved (seeded or previously awaited); undefined otherwise.
+ */
+export function peekRequestConfigValue(engine: object, key: string): string | null | undefined {
+  if (isBulkConfigExcludedKey(key)) return undefined;
+  const held = activeSnapshot(engine);
+  if (!held || held.resolvedRows === undefined) return undefined;
+  return held.resolvedRows ? (held.resolvedRows.get(key) ?? null) : undefined;
 }
 
 /**
@@ -159,10 +212,16 @@ function snapshotRows(engine: BulkConfigReader, held: RequestSnapshot): Promise<
  * the key itself.
  */
 export async function requestConfigValue(engine: BulkConfigReader, key: string): Promise<string | null | undefined> {
+  if (isBulkConfigExcludedKey(key)) return undefined;
   const held = activeSnapshot(engine);
   if (!held) return undefined;
   const rows = await snapshotRows(engine, held);
   return rows ? rows.get(key) ?? null : undefined;
+}
+
+/** True when `engine` has an active request config snapshot whose rows are already loaded or in flight. */
+export function hasRequestConfigSnapshot(engine: object): boolean {
+  return Boolean(activeSnapshot(engine));
 }
 
 /** The request's whole snapshot of `engine` as `getAllConfig` returns it, or undefined when none applies. */
@@ -191,12 +250,19 @@ export function commandStartupConfig(engine: object, now: number = Date.now()): 
 
 /** Keep an open snapshot of `engine` equal to a write the engine just made (value null = key removed). */
 export function noteRequestConfigWrite(engine: object, key: string, value: string | null): void {
+  if (isBulkConfigExcludedKey(key)) return;
   const held = activeSnapshot(engine);
   if (!held?.rows) return;
+  if (held.resolvedRows) {
+    const next = new Map(held.resolvedRows);
+    if (value === null) next.delete(key); else next.set(key, value);
+    held.resolvedRows = next;
+  }
   held.rows = held.rows.then(rows => {
     if (!rows) return rows;
     const next = new Map(rows);
     if (value === null) next.delete(key); else next.set(key, value);
+    held.resolvedRows = next;
     return next;
   });
 }
@@ -214,4 +280,33 @@ export function requestSnapshotRead<T>(engine: object, key: string, load: () => 
   let read = held.reads.get(key) as Promise<T> | undefined;
   if (!read) held.reads.set(key, read = requestSnapshot.run({ held, live: true }, load));
   return read;
+}
+
+/**
+ * L1 agent policy: config keys only an owner-confirmed path writes (the policy approvals and
+ * C2's standing-rule confirmations). Both engines' setConfig and unsetConfig refuse them outside
+ * withReservedConfigWrite, which src/core/policy/authority.ts enters carrying the owner's proof, and
+ * copyMigrationConfig enters to copy the rows a brain already holds, unchanged, to its new engine.
+ */
+export const RESERVED_CONFIG_PREFIXES = ['policy.approved.', 'policy.enforcement', 'policy.approval.', 'policy.tool_map', 'policy.saved_rule.', 'ledger.dispatched.', 'rules.confirmed.', 'facts.scoped_withdrawn_ids'] as const;
+const reservedWriteScope = new AsyncLocalStorage<true | readonly string[]>();
+
+/** Run fn with reserved writes allowed: every reserved key, or with `only`, just the keys under those prefixes. */
+export function withReservedConfigWrite<T>(fn: () => Promise<T>, only?: readonly string[]): Promise<T> {
+  return reservedWriteScope.run(only ?? true, fn);
+}
+
+export function isReservedConfigKey(key: string): boolean {
+  return RESERVED_CONFIG_PREFIXES.some(prefix => key.startsWith(prefix));
+}
+
+export function reservedConfigWriteRefused(key: string): boolean {
+  if (!isReservedConfigKey(key)) return false;
+  const scope = reservedWriteScope.getStore();
+  return scope !== true && !(Array.isArray(scope) && scope.some(prefix => key.startsWith(prefix)));
+}
+
+export function assertReservedConfigWrite(key: string): void {
+  if (!reservedConfigWriteRefused(key)) return;
+  throw Object.assign(new Error(`${key} is reserved: only an owner-confirmed gbrain policy command writes it, so nothing was changed.`), { name: 'ReservedConfigKeyError', code: 'policy_approval_reserved' });
 }

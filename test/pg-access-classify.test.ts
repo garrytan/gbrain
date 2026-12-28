@@ -49,6 +49,26 @@ const REASON_SAMPLES: Array<{
     message: new Error('no pg_hba.conf entry for host "1.2.3.4", user "u", database "d", no encryption'),
   },
   {
+    reason: 'tls_cert_untrusted',
+    code: errWithCode('SELF_SIGNED_CERT_IN_CHAIN', 'self signed certificate in certificate chain'),
+    message: new Error('self-signed certificate in certificate chain'),
+  },
+  {
+    reason: 'tls13_unsupported',
+    code: errWithCode('ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION', 'protocol version rejected'),
+    message: new Error('error:1000042e:SSL routines:OPENSSL_internal:TLSV1_ALERT_PROTOCOL_VERSION'),
+  },
+  {
+    reason: 'md5_auth_refused',
+    code: errWithCode('POSTGRES_MD5_AUTH_REFUSED', 'md5 refused'),
+    message: errWithCode('postgres_md5_auth_refused', 'md5 refused'),
+  },
+  {
+    reason: 'channel_binding_required',
+    code: errWithCode('POSTGRES_CHANNEL_BINDING_REQUIRED', 'channel binding required'),
+    message: errWithCode('postgres_channel_binding_required', 'channel binding required'),
+  },
+  {
     reason: 'pool_exhausted',
     code: errWithCode('53300', 'too many connections'),
     message: new Error('Max client connections reached: EMAXCONNSESSION'),

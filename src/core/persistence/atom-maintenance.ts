@@ -12,6 +12,7 @@ import { currentVerifiedLocalWriter, hostIdFor, registerLocalWriter } from './id
 import { admitWriteInTransaction, getWriteRequest, receiptFor } from './journal.ts';
 import { digest, requireUuid, sha256 } from './digest.ts';
 import { getWorktreeBinding, MANAGED_WRITER_PROBE_WAIT_MS, managedPersistenceEnabled, probeWorktreeWriter, type WorktreeBinding } from './ownership.ts';
+import { foreignCheckout } from './git-durability-policy.ts';
 import { isConnectorSourceKind } from './connector-identity.ts';
 import { preparePageMutation } from './page-prepare.ts';
 import { assertPersistenceAccepting, waitForWrite, writeResponse } from './service.ts';
@@ -20,15 +21,26 @@ import { STORAGE_ROLE } from '../storage-manifest/door.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteAuthority, WriteRequest } from './model.ts';
 import type { WriteReceipt } from './types.ts';
-import { MAX_DETERMINISTIC_FAILURES, writeAtomPageState } from '../cycle/extract-atoms-page-state.ts';
+import { MAX_DETERMINISTIC_FAILURES, renamedFromSql, sameInstant, withdrawnQuoteAtoms, writeAtomPageState, type AtomPageInput } from '../cycle/extract-atoms-page-state.ts';
 import { effectiveVisibility, withFolderRestricted } from '../search/private-visibility.ts';
+import { storedPageTier } from '../trust/page-write.ts';
 import { declareDerivation, deriveTrust, lowerToDerivedTier, recordTaintEdges } from '../trust/taint.ts';
 import { stampDerivedRetirement, type DerivedRetiredBy } from './derived-retirement-hold.ts';
 import type { GenerationKey, HeldReason } from '../generations/contract.ts';
-import { atomGenerationAdapter, atomPagePin, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
+import { atomGenerationAdapter, atomOwnerKey, atomPagePin, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
 import { markdownItem } from '../generations/adapters/page.ts';
 import { assertMemberPending, GENERATION_ACTIVATE_SLUG, listPendingMembers, memberRequestId, planManagedGeneration,
   recordActivation, settleMember, type ActivationIntent } from '../generations/managed.ts';
+import { generationFenced, generationKeyLock, liveConflict, lockGeneration } from '../generations/publish.ts';
+import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
+import { clearHeldGenerationRow } from '../engine-sql/generation-holds.ts';
+import { PageSourceMissingError } from '../page-state/guards.ts';
+import {
+  assertManagedAtomOwned, atomVisibilityCurrent, extractMarkdownVisibility, extractorOwnedAtomSql,
+  heldAtomPrivacyLabels, isPreservableExistingAtom, ownerPrivacyGuardTier, persistAtomGuardLowering,
+  preserveAtomMarkdownMetadata, readTranscriptGenerationOwnership, resolveHeldRequestedVisibility,
+  supersedeWithdrawnLabelsOnlyProposal,
+} from './atom-preservation.ts';
 
 export interface AtomOrigin {
   kind: 'page' | 'transcript';
@@ -41,12 +53,20 @@ export interface AtomOrigin {
   generation?: number;
   /** #6503: the model read only the first `partialInputChars` characters; the batch records a partial disposition, not a completion. */
   partialInputChars?: number;
+  /** GST-4061: the newest world withdrawal of the page's claims when the input was read; a later one is a new input. */
+  withdrawnAt?: string;
+  /** GST-4061: when the page's content was read; its completed scan is stamped at it, so a withdrawal during the model call counts. */
+  readAt?: string;
+  /** GST-4135: the digest of the complete model input, kept on the completion so an unchanged input is not extracted again. */
+  inputSha256?: string;
 }
 export interface ManagedAtomSession {
   sourceId: string;
   incarnation: string;
   authority: WriteAuthority;
   binding: WorktreeBinding | null;
+  /** Physical worktree binding observed at session preflight (may be non-null when `binding` is null for database-only modes). */
+  observedBinding?: WorktreeBinding | null;
   config: GBrainConfig;
   /** #5854: the publish wait of the job this session runs in (a drain attempt shares one across its batches). */
   wait: MaintenanceWriteWait;
@@ -74,12 +94,24 @@ export interface AtomIntent extends Record<string, unknown> {
   activationId?: string;
   /** A page member: create (a new identity, admitted before the activation) or overwrite (after it, pending on it). */
   phase?: 'create' | 'overwrite';
+  /** #13265: the member belongs to an operator's release, whose create never overwrites a page saved since it was planned. */
+  release?: boolean;
   /** A retirement member's stamp (the extractor's, or stale-atoms for an approved repair). */
   retiredBy?: DerivedRetiredBy;
   /** The generation key the batch publishes, so a retry republishes under the same key. */
   generationKey?: GenerationKey;
+  /** Retained live generation key when a non-empty extraction took the unchanged branch without a new activation. */
+  retainedGenerationKey?: GenerationKey;
+  /** #10922: replacement activation/key+origin required before a non-private rename retirement commits. */
+  replacementActivationId?: string;
+  replacementGenerationKey?: GenerationKey;
+  replacementOrigin?: AtomOrigin;
   /** #7514: a hold completion records the strike count it holds at instead of counting one more failure. */
   attempts?: number;
+  /** Raw derived visibility before pre-preservation when a guarded visibility widening was held. */
+  requested_visibility?: string;
+  /** Held generation identity cleared atomically inside managed_atom_complete for unchanged releases. */
+  releaseHold?: { key: GenerationKey; holdId: string };
 }
 
 const ownerStatusFix = (sourceId: string): Action => readFix(
@@ -150,7 +182,9 @@ export async function managedAtomSession(engine: BrainEngine, sourceId: string, 
   if (refusal) throw opError('owner_unavailable', refusal,
     `No extraction was started for source ${sourceId}. Check its canonical owner: run atom extraction on the host that owns the checkout, or have the user claim the checkout on this host with gbrain sources writer claim.`,
     { fix: ownerStatusFix(sourceId) });
-  if (writeThrough && binding) {
+  // GST-3743: a checkout nothing on this host commits (foreignCheckout) gets no atom file and no atom file removal.
+  const foreign = writeThrough && await foreignCheckout(engine, sourceId, binding);
+  if (writeThrough && binding && !foreign) {
     if (!await probeWorktreeWriter(binding, engine, wait.probeMs(MANAGED_WRITER_PROBE_WAIT_MS), signal)) throw opError('writer_lock_unavailable', 'The canonical atom writer is busy; no extraction was started.',
       `Another write holds source ${sourceId}'s canonical writer. Nothing was started, so run the atom drain again once the owner status shows it idle.`,
       { fix: ownerStatusFix(sourceId) });
@@ -158,7 +192,8 @@ export async function managedAtomSession(engine: BrainEngine, sourceId: string, 
   if (!writeThrough) authority.databaseOnlyReason = 'disabled_by_config';
   else if (connectorDatabase) authority.databaseOnlyReason = 'connector_database';
   else if (!binding) authority.databaseOnlyReason = 'no_repo_configured';
-  const session: ManagedAtomSession = { sourceId, incarnation: source.incarnation, authority, binding: writeThrough ? binding : null, config: { engine: engine.kind } as GBrainConfig, wait };
+  else if (foreign) authority.databaseOnlyReason = 'foreign_checkout';
+  const session: ManagedAtomSession = { sourceId, incarnation: source.incarnation, authority, binding: writeThrough && !foreign ? binding : null, observedBinding: binding, config: { engine: engine.kind } as GBrainConfig, wait };
   if (retry) {
     if (!retry.retryId || retry.retryId.length > 128) throw opError('invalid_params', 'A bounded explicit atom retry identity is required.',
       `Submit the atom retry for request ${retry.requestId} as an extract-atoms-drain job; the job supplies its own bounded retry identity. Nothing was started.`,
@@ -197,7 +232,7 @@ export async function managedAtomSession(engine: BrainEngine, sourceId: string, 
 }
 
 export async function readAtomOrigin(engine: BrainEngine, session: ManagedAtomSession,
-  item: { kind: 'page'; slug: string; content: string; contentHash: string } | { kind: 'transcript'; filePath: string; content: string; contentHash: string }): Promise<AtomOrigin> {
+  item: { kind: 'page'; slug: string; content: string; contentHash: string; readAt?: string } | { kind: 'transcript'; filePath: string; content: string; contentHash: string }): Promise<AtomOrigin> {
   if (item.kind === 'transcript') {
     if (sha256(readFileSync(item.filePath)) !== sha256(item.content)) throw opError('source_changed', 'The atom transcript changed before extraction.',
       `The transcript was edited while source ${session.sourceId}'s atom extraction read it; nothing was extracted from it. Run the drain again to extract the current file.`,
@@ -212,8 +247,12 @@ export async function readAtomOrigin(engine: BrainEngine, session: ManagedAtomSe
       { fix: drainFix(session.sourceId) });
   }
   const generation = await atomGeneration(engine, snapshot.page.id, item.contentHash);
+  const [withdrawn] = await engine.executeRaw<{ at: string | null }>(
+    `SELECT to_json(max(withdrawn_at))#>>'{}' AS at FROM fact_withdrawals WHERE source_id=$1 AND visibility='world' AND subject IN ('*', $2)
+       AND ($3::timestamptz IS NULL OR withdrawn_at <= $3::timestamptz)`, [session.sourceId, item.slug, item.readAt ?? null]);
   return { kind: item.kind, locator: item.slug, contentHash: item.contentHash, textHash: sha256(item.content), pageId: snapshot.page.id,
-    revision: snapshot.revision, visibility: effectiveVisibility({ kind: 'page', page: await withFolderRestricted(engine, snapshot.page) }), ...(generation > 0 ? { generation } : {}) };
+    revision: snapshot.revision, visibility: effectiveVisibility({ kind: 'page', page: await withFolderRestricted(engine, snapshot.page) }), ...(generation > 0 ? { generation } : {}),
+    ...(withdrawn?.at ? { withdrawnAt: withdrawn.at } : {}), ...(item.readAt ? { readAt: item.readAt } : {}) };
 }
 
 export const ATOM_GENERATION_OP = 'managed-atoms-generation';
@@ -253,12 +292,13 @@ export async function bumpAtomGeneration(tx: BrainEngine, sourceId: string, inca
 /**
  * The atom input a run key covers. Revision and visibility are left out, so a
  * revision-only source change (a tag, a timeline row) is the same input for
- * the drain and for an explicit retry (#5699).
+ * the drain and for an explicit retry (#5699). GST-4061: a world withdrawal of the page's claims changes its canonical
+ * body without changing its hash, so the newest one is part of the input (only when there is one: older keys stay).
  */
 function atomInput(session: ManagedAtomSession, origin: AtomOrigin): unknown[] {
   // #6503: a cut item's run is keyed by the cap it was read under, so a raised cap is a new run (the partial checkpoint is released first).
   return ['managed-atoms-v1', session.incarnation, origin.kind, origin.locator, origin.pageId, origin.contentHash,
-    ...(origin.partialInputChars ? ['partial', origin.partialInputChars] : [])];
+    ...(origin.partialInputChars ? ['partial', origin.partialInputChars] : []), ...(origin.withdrawnAt ? ['withdrawn', origin.withdrawnAt] : [])];
 }
 
 /** A retirement's regeneration generation enters the drain's key above 0, so earlier receipts are not replayed. */
@@ -317,11 +357,17 @@ export interface ManagedAtomGeneration {
   approved?: { retire: string[]; retiredBy: DerivedRetiredBy; expect?: Record<string, string> };
   /** An operator release of the held row this result matches (gbrain repair generations --mode release-held). */
   release?: { holdId: string; reason: HeldReason };
+  /** #13086: preserves partial-generation semantics when releasing a held partial atom generation. */
+  partial?: boolean;
+  /** GST-4061: the live generation the caller's decision was read from; another one refuses (generation_fenced). */
+  expectedGeneration?: number;
+  /** #10922: non-private rename retirement binds to the new slug's replacement activation or live generation. */
+  replacement?: { activationId?: string; generationKey?: GenerationKey; origin: AtomOrigin };
 }
 
 export type ManagedAtomPublication =
   | { state: 'held'; reason: string; holdId: string; receipts: WriteReceipt[] }
-  | { state: 'admitted' | 'unchanged'; receipts: WriteReceipt[]; activationId?: string };
+  | { state: 'admitted' | 'unchanged'; receipts: WriteReceipt[]; activationId?: string; edited?: string[] };
 
 /**
  * GBRA-161 PR 1b: publishes one origin's atoms as a managed generation (generations/managed.ts). A held result admits
@@ -331,20 +377,48 @@ export type ManagedAtomPublication =
  * members, retire delete members and the completion; every member id is digest(activation id, slug, action).
  */
 export async function publishManagedAtomGeneration(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
-  atoms: Array<{ slug: string; content: string; links: LinkBatchInput[] }>, generation: ManagedAtomGeneration): Promise<ManagedAtomPublication> {
-  const context: AtomGenerationContext = { ...generation.context, ...(origin.kind === 'transcript' ? { locator: origin.locator, verifyFile: true } : {}) };
-  const claim = atomClaim(session, origin);
-  const plan = await planManagedGeneration(engine, atomGenerationAdapter, { key: generation.key, items: atoms.map(atom => markdownItem(atom.slug, atom.content)),
-    input: generation.approved ? undefined : originInput(origin, generation.content), partial: Boolean(origin.partialInputChars), context, runId: generation.runId,
-    approved: generation.approved, release: generation.release }, { retiredBy: ATOM_RETIRED_BY_REEXTRACT, scope: generation.approved ? null : claim.runKey, locator: generation.locator ?? (origin.kind === 'transcript' ? origin.locator : null) });
+  atoms: Array<{ slug: string; content: string; links: LinkBatchInput[]; requestedVisibility?: string }>, generation: ManagedAtomGeneration): Promise<ManagedAtomPublication> {
+  const originTrust = atoms.length
+    ? (await deriveTrust(engine, origin.kind === 'page' && origin.pageId !== null ? [{ table: 'pages', id: origin.pageId }] : [], { channel: 'derive:atoms' })).trust
+    : undefined;
+  const transcriptOwnership = origin.kind === 'transcript' && atoms.length
+    ? await readTranscriptGenerationOwnership(engine, generation.key, undefined, atoms.map(a => a.slug)) : undefined;
+  const preparedAtoms: Array<{ slug: string; content: string; links: LinkBatchInput[]; requestedVisibility?: string }> = [];
+  for (const atom of atoms) {
+    const snapshot = await engine.readPageSnapshot(atom.slug, { sourceId: session.sourceId, includeDeleted: true });
+    await assertManagedAtomOwned(engine, session.sourceId, atom.slug, snapshot, origin, generation.key, undefined, transcriptOwnership);
+    if (isPreservableExistingAtom(snapshot)) {
+      const rawVis = atom.requestedVisibility ?? extractMarkdownVisibility(atom.content);
+      const guardTier = await ownerPrivacyGuardTier(engine, session.sourceId, snapshot!.page, originTrust, { managed: true });
+      const content = preserveAtomMarkdownMetadata(atom.content, snapshot!.page.frontmatter, { guardedPrivate: guardTier !== null });
+      const heldVis = guardTier !== null && heldAtomPrivacyLabels(rawVis, snapshot!.page.frontmatter, guardTier) ? rawVis : undefined;
+      preparedAtoms.push({ ...atom, content, ...(heldVis ? { requestedVisibility: heldVis } : {}) });
+    } else {
+      preparedAtoms.push(atom);
+    }
+  }
+  // #13086: when releasing a held partial atom generation without a recorded truncation cap, use conservative lower bound 1 so cap-raise re-extraction rediscovers the page.
+  const effectiveOrigin: AtomOrigin = generation.partial === true && !origin.partialInputChars
+    ? { ...origin, partialInputChars: 1 }
+    : origin;
+  const context: AtomGenerationContext = { ...generation.context, ...(effectiveOrigin.kind === 'transcript' ? { locator: effectiveOrigin.locator, verifyFile: true } : {}) };
+  const claim = atomClaim(session, effectiveOrigin);
+  const plan = await planManagedGeneration(engine, atomGenerationAdapter, { key: generation.key, items: preparedAtoms.map(atom => markdownItem(atom.slug, atom.content)),
+    input: generation.approved ? undefined : originInput(effectiveOrigin, generation.content), partial: Boolean(effectiveOrigin.partialInputChars), context, runId: generation.runId,
+    approved: generation.approved, release: generation.release, expectedGeneration: generation.expectedGeneration }, { retiredBy: ATOM_RETIRED_BY_REEXTRACT, scope: generation.approved ? null : claim.runKey, locator: generation.locator ?? (effectiveOrigin.kind === 'transcript' ? effectiveOrigin.locator : null) });
   if (plan.kind === 'held') return { state: 'held', reason: plan.outcome.reason, holdId: plan.outcome.holdId, receipts: [] };
-  if (plan.kind === 'unchanged') return { state: 'unchanged', receipts: generation.approved ? [] : await publishManagedAtoms(engine, session, origin, []) };
+  if (plan.kind === 'unchanged') {
+    const unchangedRunKey = generation.release ? digest(['managed-atoms-release-unchanged', generation.key.sourceId, generation.key.ownerKey, generation.release.holdId]) : undefined;
+    const releaseHold = generation.release && !generation.approved ? { key: generation.key, holdId: generation.release.holdId } : undefined;
+    const receipts = generation.approved ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined, unchangedRunKey, releaseHold);
+    return { state: 'unchanged', receipts, edited: plan.edited };
+  }
   // #9079: a release is its own run; under the drain's key its completion collides with the drain's for this input.
   const runKey = generation.approved ? digest(['managed-atoms-approved', plan.intent.activationId])
     : generation.release ? digest(['managed-atoms-release', plan.intent.activationId]) : claim.runKey;
   const advance = !generation.approved && claim.checkpointKey ? { checkpointKey: claim.checkpointKey, expectedCheckpoint: claim.expectedCheckpoint ?? null } : {};
   const { activationId } = plan.intent;
-  const bySlug = new Map(atoms.map(atom => [atom.slug, atom]));
+  const bySlug = new Map(preparedAtoms.map(atom => [atom.slug, atom]));
   type Admission = { slug: string; pageId: number | null; requestId: string; intent: Record<string, unknown>; child: boolean };
   const inputs: Admission[] = [];
   const later: Admission[] = [];
@@ -352,23 +426,25 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     await authorizeWrite(engine, session.authority, member.action === 'retire' ? 'delete_page' : 'put_page', member.slug);
     const snapshot = await engine.readPageSnapshot(member.slug, { sourceId: session.sourceId, includeDeleted: true });
     const requestId = memberRequestId(activationId, member.slug, member.action);
-    const shared = { runKey, origin, activationId, generationKey: generation.key, ...advance };
+    const shared = { runKey, origin: effectiveOrigin, activationId, generationKey: generation.key, ...(generation.release ? { release: true } : {}), ...advance };
     if (member.action === 'retire') {
       if (!snapshot || snapshot.page.deleted_at) throw opError('page_identity_changed', 'An atom the generation retires changed before admission.',
         `Atom ${member.slug} in source ${session.sourceId} was removed after the generation was planned; nothing was admitted. Run the producer again.`, { fix: pageFix(session.sourceId, member.slug) });
       later.push({ slug: member.slug, pageId: snapshot.page.id, requestId, child: true, intent: { kind: 'managed_atom_delete', ...shared,
-        expected_revision: snapshot.revision, retiredBy: plan.intent.retiredBy } });
+        expected_revision: snapshot.revision, retiredBy: plan.intent.retiredBy,
+        ...(generation.replacement?.activationId ? { replacementActivationId: generation.replacement.activationId } : {}),
+        ...(generation.replacement?.generationKey ? { replacementGenerationKey: generation.replacement.generationKey } : {}),
+        ...(generation.replacement?.origin ? { replacementOrigin: generation.replacement.origin } : {}) } });
       continue;
     }
     const atom = bySlug.get(member.slug)!;
-    if (snapshot && ((snapshot.page.deleted_at && !snapshot.page.frontmatter.retired_by) || snapshot.page.type !== 'atom' ||
-      (origin.kind === 'page' ? snapshot.page.frontmatter.source_slug !== origin.locator : snapshot.page.frontmatter.source_path !== origin.locator))) {
-      throw opError('page_identity_changed', 'The atom target belongs to another origin or was removed.',
-        `Atom slug ${member.slug} in source ${session.sourceId} is held by a page this extraction does not own (another origin, a non-atom page or a deleted page); nothing was admitted. Read that page; whether to move or remove it is the user's decision.`,
-        { fix: pageFix(session.sourceId, member.slug) });
-    }
+    if (generation.release && member.action === 'create' && snapshot && !snapshot.page.deleted_at) throw liveConflict(generation.key, [member.slug]);
+    await assertManagedAtomOwned(engine, session.sourceId, member.slug, snapshot, origin, generation.key, undefined, transcriptOwnership);
+    const memberContent = member.item?.content ?? atom.content;
+    const reqVis = resolveHeldRequestedVisibility(atom.requestedVisibility, atom.content, memberContent);
     const entry: Admission = { slug: member.slug, pageId: snapshot?.page.id ?? null, requestId, child: true, intent: { kind: 'managed_atom_page', ...shared, phase: member.action,
-      ...(snapshot ? { expected_revision: snapshot.revision } : {}), content: atom.content, links: atom.links } };
+      ...(snapshot ? { expected_revision: snapshot.revision } : {}), content: memberContent, links: atom.links,
+      ...(reqVis ? { requested_visibility: reqVis } : {}) } };
     (member.action === 'create' ? inputs : later).push(entry);
   }
   const activation: ActivationIntent = { ...plan.intent, runKey };
@@ -379,7 +455,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     const children: string[] = [];
     const accepted: WriteRequest[] = [];
     const complete: Admission[] = generation.approved ? [] : [{ slug: '__managed_atom_complete__', pageId: null, requestId: atomRequestId(runKey, '__managed_atom_complete__'), child: false,
-      intent: { kind: 'managed_atom_complete', runKey, origin, children, activationId, generationKey: generation.key, ...advance } }];
+      intent: { kind: 'managed_atom_complete', runKey, origin: effectiveOrigin, children, activationId, generationKey: generation.key, ...advance } }];
     for (const input of [...inputs, ...complete]) {
       const row = await admitWriteInTransaction(tx, { principal: session.authority.principal, authority: session.authority,
         operation: 'submit_job', sourceId: session.sourceId, sourceIncarnation: session.incarnation,
@@ -390,7 +466,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     }
     return accepted;
   });
-  return { state: 'admitted', activationId, receipts: await waitAtomReceipts(engine, session, rows) };
+  return { state: 'admitted', activationId, receipts: await waitAtomReceipts(engine, session, rows), edited: plan.edited };
 }
 
 async function waitAtomReceipts(engine: BrainEngine, session: ManagedAtomSession, rows: WriteRequest[]): Promise<WriteReceipt[]> {
@@ -410,7 +486,7 @@ async function waitAtomReceipts(engine: BrainEngine, session: ManagedAtomSession
   return receipts;
 }
 
-export interface ResumedMember { slug: string; activation_id: string; action: 'overwrite' | 'retire'; outcome: 'waited' | 'resubmitted' | 'kept_edited' | 'unrecoverable' | 'held_session_source'; reason?: string }
+export interface ResumedMember { slug: string; activation_id: string; action: 'overwrite' | 'retire'; outcome: 'waited' | 'resubmitted' | 'kept_edited' | 'unrecoverable' | 'held_session_source' | 'blocked_replacement' | 'conflict'; reason?: string }
 
 /**
  * GBRA-161 PR 1b: finishes what a crash after an activation left pending in this source. A member request still queued
@@ -426,6 +502,14 @@ export async function resumeManagedGenerationMembers(engine: BrainEngine, sessio
   const resumed: ResumedMember[] = [];
   for (const member of pending) {
     let row = await getWriteRequest(engine, session.authority.principal, memberRequestId(member.activation_id, member.slug, member.action));
+    // Follow any earlier :after:<id> retries until the chain tip so repeated failures advance instead of replaying.
+    const seen = new Set<string>();
+    while (row && !seen.has(row.id) && ['conflict', 'failed', 'cancelled'].includes(row.state)) {
+      seen.add(row.id);
+      const next = await getWriteRequest(engine, session.authority.principal, memberRequestId(member.activation_id, member.slug, `${member.action}:after:${row.id}`));
+      if (!next) break;
+      row = next;
+    }
     if (row && ['queued', 'running', 'recovering'].includes(row.state)) {
       row = session.wait.observe(await waitForWrite(engine, row, session.config, session.wait.ms()));
       if (row.state === 'committed') { resumed.push({ slug: member.slug, activation_id: member.activation_id, action: member.action, outcome: 'waited' }); continue; }
@@ -456,6 +540,15 @@ async function resubmitMember(engine: BrainEngine, session: ManagedAtomSession, 
   }
   const prior = failed?.intent as AtomIntent | null | undefined;
   if (!prior?.origin || (member.action === 'overwrite' && typeof prior.content !== 'string')) return 'unrecoverable';
+  if (member.action === 'retire') {
+    const checkRow = { source_id: session.sourceId, source_incarnation: session.incarnation, slug: member.slug, request_id: failed?.request_id ?? member.activation_id } as WriteRequest;
+    try {
+      await checkManagedDeleteReplacement(engine, checkRow, prior);
+    } catch (error) {
+      if (error instanceof OperationError && error.code === 'revision_conflict') return 'blocked_replacement';
+      throw error;
+    }
+  }
   const intent: Record<string, unknown> = { ...prior, expected_revision: snapshot.revision };
   delete intent.checkpointKey;
   delete intent.expectedCheckpoint;
@@ -464,9 +557,23 @@ async function resubmitMember(engine: BrainEngine, session: ManagedAtomSession, 
     operation: 'submit_job', sourceId: session.sourceId, sourceIncarnation: session.incarnation,
     worktreeId: session.binding?.worktree_id, topologyGeneration: session.binding?.topology_generation,
     slug: member.slug, pageId: snapshot.page.id, requestId, callerIntent: intent, intent }));
-  await waitAtomReceipts(engine, session, [row]);
+  const finished = session.wait.observe(await waitForWrite(engine, row, session.config, session.wait.ms()));
+  if (finished.error_code === 'revision_conflict') return member.action === 'retire' ? 'blocked_replacement' : 'conflict';
+  try { writeResponse(finished); }
+  catch (error) {
+    if (!acceptedPendingReceipt(error)) throw error;
+  }
   return 'resubmitted';
 }
+
+/**
+ * A batch's rows: its atom requests (by run key), its completion and the children the completion names. #10605: each arm is
+ * indexed (persistence_requests_atom_run, the request id and the primary key), so the read no longer walks every receipt of
+ * the writer and its TOASTed intent.
+ */
+export const ATOM_BATCH_ROWS_SQL = `SELECT * FROM persistence_requests WHERE source_id=$1 AND source_incarnation=$2::uuid
+    AND principal_kind=$3 AND principal_id=$4 AND ((intent->>'runKey'=$5 AND intent->>'kind' LIKE 'managed_atom_%')
+      OR request_id=$6::uuid OR id=ANY($7::uuid[])) ORDER BY sequence`;
 
 async function atomBatchRows(engine: BrainEngine, session: ManagedAtomSession, key: string): Promise<WriteRequest[]> {
   const completionId = atomRequestId(key, '__managed_atom_complete__');
@@ -478,9 +585,7 @@ async function atomBatchRows(engine: BrainEngine, session: ManagedAtomSession, k
       { fix: receiptFix(completionId) });
   }
   const children = (completion?.intent as AtomIntent | null)?.children ?? [];
-  return engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests WHERE source_id=$1 AND source_incarnation=$2::uuid
-    AND principal_kind=$3 AND principal_id=$4 AND ((intent->>'runKey'=$5 AND intent->>'kind' LIKE 'managed_atom_%')
-      OR request_id=$6::uuid OR id=ANY($7::uuid[])) ORDER BY sequence`,
+  return engine.executeRaw<WriteRequest>(ATOM_BATCH_ROWS_SQL,
   [session.sourceId, session.incarnation, session.authority.principal.kind, session.authority.principal.id, key, completionId, children]);
 }
 
@@ -595,30 +700,39 @@ export interface ManagedAtomRetirement {
 }
 
 export async function publishManagedAtoms(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
-  atoms: Array<{ slug: string; content: string; links: LinkBatchInput[]; expectedTarget?: { pageId: number | null; revision: string | null } }>,
-  failure?: string, reviewedRetirements?: ManagedAtomRetirement[], heldAttempts?: number): Promise<WriteReceipt[]> {
+  atoms: Array<{ slug: string; content: string; links: LinkBatchInput[]; requestedVisibility?: string; generationKey?: GenerationKey; expectedTarget?: { pageId: number | null; revision: string | null } }>,
+  failure?: string, reviewedRetirements?: ManagedAtomRetirement[], heldAttempts?: number, retainedGenerationKey?: GenerationKey, runKeyOverride?: string, releaseHold?: { key: GenerationKey; holdId: string }): Promise<WriteReceipt[]> {
   const claim = atomClaim(session, origin);
-  const key = claim.runKey;
+  const key = runKeyOverride ?? claim.runKey;
   const advance = claim.checkpointKey ? { checkpointKey: claim.checkpointKey, expectedCheckpoint: claim.expectedCheckpoint ?? null } : {};
+  const originTrust = atoms.length
+    ? (await deriveTrust(engine, origin.kind === 'page' && origin.pageId !== null ? [{ table: 'pages', id: origin.pageId }] : [], { channel: 'derive:atoms' })).trust
+    : undefined;
   const inputs: Array<{ slug: string; pageId: number | null; intent: AtomIntent }> = [];
   for (const atom of atoms) {
     await authorizeWrite(engine, session.authority, 'put_page', atom.slug);
     const snapshot = await engine.readPageSnapshot(atom.slug, { sourceId: session.sourceId, includeDeleted: true });
-    if (snapshot && ((snapshot.page.deleted_at && !snapshot.page.frontmatter.retired_by) || snapshot.page.type !== 'atom' ||
-      (origin.kind === 'page' ? snapshot.page.frontmatter.source_slug !== origin.locator : snapshot.page.frontmatter.source_path !== origin.locator))) {
-      throw opError('page_identity_changed', 'The atom target belongs to another origin or was removed.',
-        `Atom slug ${atom.slug} in source ${session.sourceId} is held by a page this extraction does not own (another origin, a non-atom page or a deleted page); nothing was admitted. Read that page; whether to move or remove it is the user's decision.`,
-        { fix: pageFix(session.sourceId, atom.slug) });
-    }
+    const ownershipKey = atom.generationKey ?? retainedGenerationKey;
+    await assertManagedAtomOwned(engine, session.sourceId, atom.slug, snapshot, origin, ownershipKey);
     const target = atom.expectedTarget ?? { pageId: snapshot?.page.id ?? null, revision: snapshot?.revision ?? null };
     if ((snapshot?.page.id ?? null) !== target.pageId || (snapshot?.revision ?? null) !== target.revision) {
       throw opError('page_identity_changed', 'The reviewed atom retry target changed before admission.',
         `Atom page ${atom.slug} in source ${session.sourceId} changed after the retry was reviewed; nothing was admitted. Read its current revision; the regular drain extracts against it as a new run.`,
         { fix: pageFix(session.sourceId, atom.slug) });
     }
+    let content = atom.content;
+    let heldVis: string | undefined;
+    if (isPreservableExistingAtom(snapshot)) {
+      const rawVis = atom.requestedVisibility ?? extractMarkdownVisibility(atom.content);
+      const guardTier = await ownerPrivacyGuardTier(engine, session.sourceId, snapshot!.page, originTrust, { managed: true });
+      content = preserveAtomMarkdownMetadata(atom.content, snapshot!.page.frontmatter, { guardedPrivate: guardTier !== null });
+      if (guardTier !== null && heldAtomPrivacyLabels(rawVis, snapshot!.page.frontmatter, guardTier)) heldVis = rawVis;
+    }
     inputs.push({ slug: atom.slug, pageId: target.pageId, intent: { kind: 'managed_atom_page', runKey: key, origin,
       ...advance,
-      ...(target.revision ? { expected_revision: target.revision } : {}), content: atom.content, links: atom.links } as AtomIntent });
+      ...(ownershipKey ? { generationKey: ownershipKey } : {}),
+      ...(target.revision ? { expected_revision: target.revision } : {}), content, links: atom.links,
+      ...(heldVis ? { requested_visibility: heldVis } : {}) } as AtomIntent });
   }
   const originKey = origin.kind === 'page' ? 'source_slug' : 'source_path';
   // #6503: a partial extraction read only the head, so it retires nothing an earlier extraction produced.
@@ -628,7 +742,7 @@ export async function publishManagedAtoms(engine: BrainEngine, session: ManagedA
       WHERE source_id=$1 AND type='atom' AND deleted_at IS NULL
         AND frontmatter->>'${originKey}'=$2
         AND COALESCE(frontmatter->>'source_hash','')<>$3
-        AND NULLIF(frontmatter->>'imported_from','') IS NULL
+        AND ${extractorOwnedAtomSql('pages')}
         AND NOT (slug=ANY($4::text[]))
       ORDER BY slug`,
     [session.sourceId, origin.locator, origin.contentHash.slice(0, 16), atoms.map(atom => atom.slug)],
@@ -643,7 +757,7 @@ export async function publishManagedAtoms(engine: BrainEngine, session: ManagedA
     const children: string[] = [];
     const accepted: WriteRequest[] = [];
     for (const input of [...inputs, { slug: '__managed_atom_complete__', pageId: null,
-      intent: { kind: 'managed_atom_complete', runKey: key, origin, children, ...(failure ? { failure } : {}), ...(heldAttempts ? { attempts: heldAttempts } : {}), ...advance } as AtomIntent }]) {
+      intent: { kind: 'managed_atom_complete', runKey: key, origin, children, ...(failure ? { failure } : {}), ...(heldAttempts ? { attempts: heldAttempts } : {}), ...(retainedGenerationKey ? { retainedGenerationKey } : {}), ...(releaseHold ? { releaseHold } : {}), ...advance } as AtomIntent }]) {
       const requestId = atomRequestId(key, input.slug);
       const row = await admitWriteInTransaction(tx, { principal: session.authority.principal, authority: session.authority,
         operation: 'submit_job', sourceId: session.sourceId, sourceIncarnation: session.incarnation,
@@ -741,11 +855,13 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
   const additionalPageKeys = p.origin.kind === 'page' ? [{ sourceId: row.source_id, slug: p.origin.locator }] : [];
   if (p.kind === 'managed_atom_delete') {
     if (!p.activationId) await replacementPublished(engine, row, p);
+    const siblingSlugs = await collectDeleteReplacementSlugs(engine, row, p);
+    for (const slug of siblingSlugs) if (slug && slug !== row.slug) additionalPageKeys.push({ sourceId: row.source_id, slug });
     await authorizeWrite(engine, row.authority, 'delete_page', row.slug);
     const prepared = await preparePageMutation(engine, { ...row, operation: 'delete_page' }, config, undefined, undefined, { allowMissingFile: true });
     return { ...prepared, additionalPageKeys, validate: async tx => {
       await validate(tx);
-      if (!p.activationId) await replacementPublished(tx, row, p);
+      await checkManagedDeleteReplacement(tx, row, p);
       await authorizeWrite(tx, row.authority, 'delete_page', row.slug);
       await prepared.validate?.(tx);
     }, apply: async tx => {
@@ -765,6 +881,11 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
       [p.children ?? [], row.source_incarnation]);
     additionalPageKeys.push(...targets.map(target => ({ sourceId: row.source_id, slug: target.slug })));
     return { observedRevision: null, noop: true, additionalPageKeys, validate, apply: async tx => {
+      if (p.releaseHold) {
+        if (p.releaseHold.key.sourceId !== row.source_id) throw opError('permission_denied', 'Cross-source release hold is not allowed.', `Release hold source ${p.releaseHold.key.sourceId} does not match request source ${row.source_id}.`);
+        await lockGenerationKey(tx.executeRaw.bind(tx), generationKeyLock(p.releaseHold.key));
+        if (!await clearHeldGenerationRow(tx.executeRaw.bind(tx), p.releaseHold.key, p.releaseHold.holdId)) throw generationFenced('stale_generation', p.releaseHold.key, `held generation ${p.releaseHold.holdId} was already released or superseded`);
+      }
       const children = p.children ?? [];
       const committed = await tx.executeRaw<{ id: string; kind: AtomIntent['kind'] }>(`SELECT r.id,
         COALESCE(r.intent->>'kind',r.outcome->>'atom_kind') AS kind FROM persistence_requests r
@@ -775,11 +896,38 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
           AND atom.knowledge_revision::text=r.outcome->>'revision' AND atom.deleted_at IS NULL)
           OR (COALESCE(r.intent->>'kind',r.outcome->>'atom_kind')='managed_atom_delete'
           AND atom.id=r.page_id AND atom.deleted_at IS NOT NULL))`, [children, row.source_incarnation, p.runKey]);
+      let activeAtomCount: number | null = null;
+      let checkpointActivationId: string | undefined = p.activationId;
+      let checkpointAtomsHash: string | undefined;
       if (p.activationId) {
-        const [activation] = await tx.executeRaw<{ state: string }>('SELECT state FROM derived_generation_activations WHERE id=$1', [p.activationId]);
+        const [activation] = await tx.executeRaw<{ state: string; active_atoms: number | string }>(
+          `SELECT a.state,
+                  (SELECT count(*)::int FROM derived_generation_items i
+                     JOIN derived_generations g ON g.id=i.generation_id
+                    WHERE g.activation_id=a.id AND g.state='live' AND i.action IN ('published','kept','adopted','revived')) AS active_atoms
+             FROM derived_generation_activations a WHERE a.id=$1`,
+          [p.activationId],
+        );
         if (activation?.state !== 'activated') throw opError('revision_conflict', 'The atom batch\'s generation was not activated.',
           `Activation ${p.activationId} of atom batch ${row.request_id} in source ${row.source_id} did not commit (another generation of its origin landed first, or an atom changed), so the batch was not marked complete; atoms it created are listed as orphan candidates and kept. The next atom drain extracts the source again.`,
           { fix: receiptFix(p.activationId) });
+        activeAtomCount = Number(activation.active_atoms);
+      } else if (p.retainedGenerationKey) {
+        const [retained] = await tx.executeRaw<{ activation_id: string | null; input_pin: string | null; active_atoms: number | string }>(
+          `SELECT g.activation_id, g.input_pin,
+                  (SELECT count(*)::int FROM derived_generation_items i
+                    WHERE i.generation_id=g.id AND i.action IN ('published','kept','adopted','revived')) AS active_atoms
+             FROM derived_generations g
+            WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='live'`,
+          [p.retainedGenerationKey.sourceId, p.retainedGenerationKey.kind, p.retainedGenerationKey.ownerKey],
+        );
+        if (!retained) throw opError('revision_conflict', 'The retained atom generation is no longer live.',
+          `Retained generation ${p.retainedGenerationKey.ownerKey} in source ${row.source_id} changed before atom batch ${row.request_id} completed, so the batch was not marked complete. The next atom drain extracts the source again.`,
+          { fix: receiptFix(row.request_id) });
+        activeAtomCount = Number(retained.active_atoms);
+        checkpointActivationId = retained.activation_id ?? undefined;
+        const pinHash = typeof retained.input_pin === 'string' ? retained.input_pin.split(':')[0] : null;
+        if (pinHash && /^[0-9a-f]{64}$/i.test(pinHash) && pinHash !== p.origin.contentHash) checkpointAtomsHash = pinHash;
       }
       if (committed.length !== children.length) throw opError('revision_conflict', 'The atom batch is not fully committed.',
         `Some atom pages in batch ${row.request_id} for source ${row.source_id} did not commit or changed afterwards, so the batch was not marked complete. Read the batch receipt; the next atom drain extracts the source again.`,
@@ -790,17 +938,25 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
           `Page ${p.origin.locator} in source ${row.source_id} is gone since atom batch ${row.request_id} was accepted, so the batch was not marked complete. Read the page to confirm; nothing more is extracted from a removed page.`,
           { fix: pageFix(row.source_id, p.origin.locator) });
         // #6503: a partial batch stamps nothing; its checkpoint below carries the disposition.
+        // Leave input_sha256 null on extract_atoms_page_state so deactivating the managed writer never lets classic reuse trust a managed scan.
         if (p.failure || !p.origin.partialInputChars) await writeAtomPageState(tx, row.source_id, { slug: p.origin.locator, content: snapshot.page.compiled_truth,
           contentHash: p.origin.contentHash, identity: { pageId: p.origin.pageId!, sourceIncarnation: row.source_incarnation,
-            revision: p.origin.revision! } }, p.failure ? 'failure' : 'complete');
+            revision: p.origin.revision! }, readAt: p.origin.readAt }, p.failure ? 'failure' : 'complete');
       }
       // #6325: one strike per completed failure of this content, counted on the checkpoint it advances.
       const prior = Array.isArray(p.expectedCheckpoint) ? p.expectedCheckpoint[0] as AtomCheckpoint | undefined : undefined;
       const attempts = p.attempts ?? (prior?.failure ? Number(prior.attempts ?? 1) : 0) + 1;
+      const atomCount = activeAtomCount ?? committed.filter(child => child.kind === 'managed_atom_page').length;
+      const destination = row.worktree_id ? `worktree:${row.worktree_id}`
+        : row.authority.databaseOnlyReason === 'connector_database' ? 'connector_database' : 'database';
       const checkpoint = JSON.stringify([{ sourceId: row.source_id, incarnation: row.source_incarnation, requestId: row.request_id,
-        kind: p.origin.kind, locator: p.origin.locator, pageId: p.origin.pageId, contentHash: p.origin.contentHash,
+        kind: p.origin.kind, locator: p.origin.locator, pageId: p.origin.pageId, contentHash: p.origin.contentHash, withdrawnAt: p.origin.withdrawnAt ?? null,
+        destination,
+        ...(checkpointAtomsHash ? { atomsContentHash: checkpointAtomsHash } : {}),
+        ...(p.origin.inputSha256 ? { inputSha256: p.origin.inputSha256 } : {}),
         ...(p.failure ? { failure: p.failure, attempts, ...(attempts >= MAX_DETERMINISTIC_FAILURES ? { held: true } : {}) }
-          : p.origin.partialInputChars ? { partial: p.origin.partialInputChars } : {}) }]);
+          : p.origin.partialInputChars ? { partial: p.origin.partialInputChars }
+          : { atomCount, ...(checkpointActivationId && activeAtomCount! > 0 ? { activationId: checkpointActivationId } : {}) }) }]);
       await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-atoms',$1,$2::text::jsonb)
         ON CONFLICT(op,fingerprint) DO NOTHING`, [p.runKey, checkpoint]);
       if (p.checkpointKey) {
@@ -820,21 +976,77 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
     } };
   }
   await authorizeWrite(engine, row.authority, 'put_page', row.slug);
+  const existingSnapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+  await assertManagedAtomOwned(engine, row.source_id, row.slug, existingSnapshot, p.origin, p.generationKey, p.activationId);
+  if (p.release && p.phase === 'create' && p.generationKey && existingSnapshot && !existingSnapshot.page.deleted_at) throw liveConflict(p.generationKey, [row.slug]);
   // #5575 I2: the extractor read only the origin (a page, or a transcript file of the user's own sessions); the page write carries the declaration.
   const derivation = await deriveTrust(engine, p.origin.kind === 'page' && p.origin.pageId !== null ? [{ table: 'pages', id: p.origin.pageId }] : [],
     { channel: 'derive:atoms', requestId: row.id });
-  const prepared = await preparePageMutation(engine, { ...row, operation: 'put_page', intent: { ...p, derivation: declareDerivation(derivation.trust, derivation.inputs) } },
-    config, undefined, undefined, { allowMissingFile: true });
-  return { ...prepared, trust: derivation.trust, additionalPageKeys, validate: async tx => { await validate(tx); await authorizeWrite(tx, row.authority, 'put_page', row.slug); await prepared.validate?.(tx); }, apply: async tx => {
+  const priorTierBefore = existingSnapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
+  const guardTierBefore = isPreservableExistingAtom(existingSnapshot)
+    ? await ownerPrivacyGuardTier(engine, row.source_id, existingSnapshot!.page, derivation.trust, { managed: true })
+    : null;
+  const rawVis = typeof p.requested_visibility === 'string'
+    ? p.requested_visibility
+    : (typeof p.content === 'string' ? extractMarkdownVisibility(p.content) : undefined);
+  const heldLabelsBefore = existingSnapshot ? heldAtomPrivacyLabels(rawVis, existingSnapshot.page.frontmatter, guardTierBefore) : null;
+  const preservedContent = typeof p.content === 'string' && isPreservableExistingAtom(existingSnapshot)
+    ? preserveAtomMarkdownMetadata(p.content, existingSnapshot!.page.frontmatter, { guardedPrivate: guardTierBefore !== null })
+    : p.content;
+  const pageRow = { ...row, operation: 'put_page' as const, intent: { ...p, ...(preservedContent !== undefined ? { content: preservedContent } : {}), derivation: declareDerivation(derivation.trust, derivation.inputs) } };
+  const prepared = await preparePageMutation(engine, pageRow, config, undefined, undefined, { allowMissingFile: true });
+  return { ...prepared, trust: derivation.trust, additionalPageKeys, validate: async tx => {
+    await validate(tx);
+    await authorizeWrite(tx, row.authority, 'put_page', row.slug);
+    const liveNow = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+    await assertManagedAtomOwned(tx, row.source_id, row.slug, liveNow, p.origin, p.generationKey, p.activationId);
+    const derivationNow = await deriveTrust(tx, p.origin.kind === 'page' && p.origin.pageId !== null ? [{ table: 'pages', id: p.origin.pageId }] : [],
+      { channel: 'derive:atoms', requestId: row.id });
+    const priorTierNow = liveNow ? await storedPageTier(tx, row.source_id, row.slug) : null;
+    const guardTierNow = isPreservableExistingAtom(liveNow)
+      ? await ownerPrivacyGuardTier(tx, row.source_id, liveNow!.page, derivationNow.trust, { managed: true })
+      : null;
+    if ((liveNow?.page.id ?? null) !== (existingSnapshot?.page.id ?? null) || (liveNow?.revision ?? null) !== (existingSnapshot?.revision ?? null) ||
+      priorTierNow !== priorTierBefore || guardTierNow !== guardTierBefore || derivationNow.trust.tier !== derivation.trust.tier) {
+      throw opError('revision_conflict', 'The atom target changed during publication preparation.',
+        `Atom slug ${row.slug} in source ${row.source_id} changed before publication; retrying against its current metadata.`,
+        { fix: pageFix(row.source_id, row.slug) });
+    }
+    await prepared.validate?.(tx);
+  }, apply: async tx => {
+    if (isPreservableExistingAtom(existingSnapshot) && heldLabelsBefore === null) {
+      await supersedeWithdrawnLabelsOnlyProposal(tx, Number(existingSnapshot!.page.id));
+    }
     const result = await prepared.apply(tx);
     if (gated) await settleMember(tx, p.activationId!, row.slug);
     if (p.links?.length) await tx.addLinksBatch(p.links, { auditSite: 'cycle.extract_atoms.provenance' });
     const [atom] = await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [row.source_id, row.slug]);
+    let loweredIds: number[] = [];
     if (atom) {
-      await lowerToDerivedTier(tx, 'pages', [Number(atom.id)], derivation.trust);
+      loweredIds = await lowerToDerivedTier(tx, 'pages', [Number(atom.id)], derivation.trust);
       await recordTaintEdges(tx, { table: 'pages', id: Number(atom.id), sourceId: row.source_id }, derivation.inputs);
     }
-    return { ...result, atom_run_key: p.runKey, atom_kind: p.kind };
+    const guardLowered = existingSnapshot && priorTierBefore
+      ? await persistAtomGuardLowering(tx, pageRow, {
+          priorTier: priorTierBefore,
+          priorRevision: existingSnapshot.revision,
+          priorFrontmatter: existingSnapshot.page.frontmatter,
+          guardTier: guardTierBefore,
+          heldLabels: heldLabelsBefore,
+          alreadyHeldLabels: Boolean(result.privacy_labels_kept),
+          alreadyRecordedLowering: Boolean(result.trust_lowered),
+          loweredIds,
+        })
+      : null;
+    return {
+      ...result,
+      ...(guardLowered && !result.trust_lowered ? { trust_lowered: guardLowered } : {}),
+      ...(guardLowered && heldLabelsBefore && !result.privacy_labels_kept
+        ? { privacy_labels_kept: { keys: heldLabelsBefore.keys, proposal_ref: guardLowered.proposal_ref } }
+        : {}),
+      atom_run_key: p.runKey,
+      atom_kind: p.kind,
+    };
   } };
 }
 
@@ -843,14 +1055,150 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
  * of the same run, every one of them committed (they are admitted ahead of the retirements). A put that conflicted
  * or failed, or a batch with no put at all (a zero-yield batch accepted before this check), retires nothing.
  */
+/**
+ * #10922: a generation-activated managed atom retirement publishes only once every active item of that live
+ * generation has settled (no pending overwrite) and still exists live in `pages` bound to the origin, unless the
+ * generation itself carries an explicit approval or empty-source proof.
+ */
+async function collectDeleteReplacementSlugs(db: BrainEngine, row: WriteRequest, p: AtomIntent): Promise<string[]> {
+  const slugs = new Set<string>();
+  const addActivationSlugs = async (activationId: string) => {
+    const rows = await db.executeRaw<{ slug: string }>(
+      `SELECT DISTINCT m->>'slug' AS slug FROM derived_generation_activations a
+         CROSS JOIN LATERAL jsonb_array_elements(a.members) m
+        WHERE a.id=$1 AND a.source_id=$2 AND m->>'action'<>'retire'
+       UNION
+       SELECT DISTINCT i.item_key AS slug FROM derived_generation_activations a
+         JOIN derived_generation_items i ON i.generation_id=a.generation_id
+        WHERE a.id=$1 AND a.source_id=$2 AND i.action IN ('published','kept','adopted','revived')
+       UNION
+       SELECT DISTINCT k AS slug FROM persistence_requests r
+         CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(r.intent->'kept','[]'::jsonb) || COALESCE(r.intent->'carried','[]'::jsonb)) k
+        WHERE r.request_id=$1::uuid AND r.source_id=$2`,
+      [activationId, row.source_id],
+    );
+    for (const s of rows) if (s.slug) slugs.add(s.slug);
+  };
+  if (p.activationId) await addActivationSlugs(p.activationId);
+  else {
+    const rows = await db.executeRaw<{ slug: string }>(
+      `SELECT DISTINCT slug FROM persistence_requests
+        WHERE source_id=$1 AND source_incarnation=$2::uuid AND state='committed'
+          AND COALESCE(intent->>'runKey',outcome->>'atom_run_key')=$3
+          AND COALESCE(intent->>'kind',outcome->>'atom_kind')='managed_atom_page'`,
+      [row.source_id, row.source_incarnation, p.runKey],
+    );
+    for (const s of rows) if (s.slug) slugs.add(s.slug);
+  }
+  if (p.replacementActivationId) await addActivationSlugs(p.replacementActivationId);
+  else if (p.replacementGenerationKey) {
+    const rows = await db.executeRaw<{ slug: string }>(
+      `SELECT DISTINCT i.item_key AS slug FROM derived_generations g
+         JOIN derived_generation_items i ON i.generation_id=g.id
+        WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='live'
+          AND i.action IN ('published','kept','adopted','revived')`,
+      [p.replacementGenerationKey.sourceId, p.replacementGenerationKey.kind, p.replacementGenerationKey.ownerKey],
+    );
+    for (const s of rows) if (s.slug) slugs.add(s.slug);
+  }
+  return [...slugs];
+}
+
+async function checkManagedDeleteReplacement(db: BrainEngine, row: WriteRequest, p: AtomIntent): Promise<void> {
+  if (p.activationId) await generationReplacementReady(db, row, p.activationId, p.origin, true);
+  else await replacementPublished(db, row, p);
+  if (p.replacementActivationId) {
+    await generationReplacementReady(db, row, p.replacementActivationId, p.replacementOrigin ?? p.origin, false);
+  } else if (p.replacementGenerationKey) {
+    await liveGenerationReplacementReady(db, row, p.replacementGenerationKey, p.replacementOrigin ?? p.origin);
+  }
+}
+
+async function generationReplacementReady(db: BrainEngine, row: WriteRequest, activationId: string, origin: AtomOrigin, allowApproved: boolean): Promise<void> {
+  const [state] = await db.executeRaw<{ approved_or_proven: boolean; active_total: number; active_pending: number; active_live: number }>(
+    `SELECT (g.completeness->>'approved' IS NOT NULL OR g.completeness->>'proof' IS NOT NULL) AS approved_or_proven,
+            count(*) FILTER (WHERE i.action IN ('published','kept','adopted','revived'))::int AS active_total,
+            count(*) FILTER (WHERE i.action IN ('published','kept','adopted','revived') AND i.pending)::int AS active_pending,
+            count(*) FILTER (WHERE i.action IN ('published','kept','adopted','revived') AND EXISTS (
+              SELECT 1 FROM pages ap
+               WHERE ap.source_id=g.source_id AND ap.slug=i.item_key AND ap.type='atom'
+                 AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL
+                 AND (($3::text='page' AND ap.frontmatter->>'source_slug'=$4)
+                   OR ($3::text<>'page' AND ap.frontmatter->>'source_path'=$4))
+            ))::int AS active_live
+       FROM derived_generation_activations a
+       JOIN derived_generations g ON g.id=a.generation_id
+       LEFT JOIN derived_generation_items i ON i.generation_id=g.id
+      WHERE a.id=$1 AND a.source_id=$2 AND a.state='activated' AND g.state='live'
+      GROUP BY g.id`,
+    [activationId, row.source_id, origin.kind, origin.locator],
+  );
+  if (!state) {
+    throw opError('revision_conflict', 'The atom generation is not live, so its earlier atom is kept.',
+      `Atom ${row.slug} in source ${row.source_id} would be retired by activation ${activationId}, but that generation is not live; request ${row.request_id} retired nothing.`,
+      { fix: receiptFix(row.request_id) });
+  }
+  if (allowApproved && state.approved_or_proven) return;
+  const total = Number(state.active_total);
+  const pending = Number(state.active_pending);
+  const live = Number(state.active_live);
+  if (total > 0 && pending === 0 && live > 0) return;
+  const why = total === 0 ? 'the live generation has no active replacement atoms'
+    : pending > 0 ? `${pending} replacement overwrite(s) in activation ${activationId} are still pending`
+    : `none of the ${total} replacement atom(s) in activation ${activationId} are live`;
+  throw opError('revision_conflict', 'The atom generation\'s replacement atoms are not ready yet, so the earlier atom is kept.',
+    `Atom ${row.slug} in source ${row.source_id} would be retired by activation ${activationId}, but ${why}; request ${row.request_id} retired nothing. Read the receipt; the next atom drain resumes pending members in order.`,
+    { fix: receiptFix(row.request_id) });
+}
+
+async function liveGenerationReplacementReady(db: BrainEngine, row: WriteRequest, key: GenerationKey, origin: AtomOrigin): Promise<void> {
+  const [state] = await db.executeRaw<{ active_total: number; active_pending: number; active_live: number }>(
+    `SELECT count(*) FILTER (WHERE i.action IN ('published','kept','adopted','revived'))::int AS active_total,
+            count(*) FILTER (WHERE i.action IN ('published','kept','adopted','revived') AND i.pending)::int AS active_pending,
+            count(*) FILTER (WHERE i.action IN ('published','kept','adopted','revived') AND EXISTS (
+              SELECT 1 FROM pages ap
+               WHERE ap.source_id=g.source_id AND ap.slug=i.item_key AND ap.type='atom'
+                 AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL
+                 AND (($4::text='page' AND ap.frontmatter->>'source_slug'=$5)
+                   OR ($4::text<>'page' AND ap.frontmatter->>'source_path'=$5))
+            ))::int AS active_live
+       FROM derived_generations g
+       LEFT JOIN derived_generation_items i ON i.generation_id=g.id
+      WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='live'
+      GROUP BY g.id`,
+    [key.sourceId, key.kind, key.ownerKey, origin.kind, origin.locator],
+  );
+  const total = Number(state?.active_total ?? 0);
+  const pending = Number(state?.active_pending ?? 0);
+  const live = Number(state?.active_live ?? 0);
+  if (total > 0 && pending === 0 && live > 0) return;
+  const why = !state || total === 0 ? `the replacement generation for ${key.ownerKey} has no active atoms`
+    : pending > 0 ? `${pending} replacement overwrite(s) for ${key.ownerKey} are still pending`
+    : `none of the ${total} replacement atom(s) for ${key.ownerKey} are live`;
+  throw opError('revision_conflict', 'The renamed page\'s replacement atoms are not live, so its earlier atom is kept.',
+    `Atom ${row.slug} in source ${row.source_id} would be retired after rename, but ${why}; request ${row.request_id} retired nothing.`,
+    { fix: receiptFix(row.request_id) });
+}
+
 async function replacementPublished(db: BrainEngine, row: WriteRequest, p: AtomIntent): Promise<void> {
-  const [batch] = await db.executeRaw<{ puts: number; committed: number }>(`SELECT count(*)::int AS puts,
-      count(*) FILTER (WHERE state='committed')::int AS committed FROM persistence_requests
-    WHERE source_id=$1 AND source_incarnation=$2::uuid AND COALESCE(intent->>'runKey',outcome->>'atom_run_key')=$3
-      AND COALESCE(intent->>'kind',outcome->>'atom_kind')='managed_atom_page'`, [row.source_id, row.source_incarnation, p.runKey]);
-  if (batch && batch.puts > 0 && batch.committed === batch.puts) return;
+  const [batch] = await db.executeRaw<{ puts: number; committed: number; live: number }>(`SELECT count(*)::int AS puts,
+      count(*) FILTER (WHERE r.state='committed')::int AS committed,
+      count(*) FILTER (WHERE r.state='committed' AND EXISTS (
+        SELECT 1 FROM pages ap
+         WHERE ap.source_id=r.source_id AND ap.slug=r.slug AND ap.type='atom'
+           AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL
+           AND (($4::text='page' AND ap.frontmatter->>'source_slug'=$5)
+             OR ($4::text<>'page' AND ap.frontmatter->>'source_path'=$5))
+      ))::int AS live
+    FROM persistence_requests r
+    WHERE r.source_id=$1 AND r.source_incarnation=$2::uuid AND COALESCE(r.intent->>'runKey',r.outcome->>'atom_run_key')=$3
+      AND COALESCE(r.intent->>'kind',r.outcome->>'atom_kind')='managed_atom_page'`, [row.source_id, row.source_incarnation, p.runKey, p.origin.kind, p.origin.locator]);
+  if (batch && batch.puts > 0 && batch.committed === batch.puts && batch.live > 0) return;
+  const why = !batch?.puts ? 'that batch published no new atom'
+    : batch.committed < batch.puts ? `${batch.puts - batch.committed} of its ${batch.puts} new atom page(s) did not commit`
+    : `none of its ${batch.puts} committed replacement atom(s) are live`;
   throw opError('revision_conflict', 'The atom batch\'s replacement generation did not publish, so its earlier atom is kept.',
-    `Atom ${row.slug} in source ${row.source_id} would be retired by batch ${p.runKey.slice(0, 12)}, but ${batch?.puts ? `${batch.puts - batch.committed} of its ${batch.puts} new atom page(s) did not commit` : 'that batch published no new atom'}; request ${row.request_id} retired nothing. Read the batch receipt; the next atom drain extracts the source again.`,
+    `Atom ${row.slug} in source ${row.source_id} would be retired by batch ${p.runKey.slice(0, 12)}, but ${why}; request ${row.request_id} retired nothing. Read the batch receipt; the next atom drain extracts the source again.`,
     { fix: receiptFix(row.request_id) });
 }
 
@@ -874,15 +1222,225 @@ export function managedAtomCompletedSql(page: { sourceId: string; pageId: string
 /**
  * #6325: discovery and the backlog skip a page whose current content completed or is held after repeated failures.
  * #7391: given the current input cap, a partial checkpoint recorded below it (one `releasePartialDispositions` clears) is not skipped.
+ * GST-4061: a completion settles the page only while no world withdrawal of its claims (subject the page or '*') is newer
+ * than the newest one its run read (`withdrawnAt`, null when it read none), so a withdrawal recorded during the model call
+ * still counts; the content hash does not change. A checkpoint written before that key existed compares its write time.
  */
 export function managedAtomDiscoverySql(maxInputChars?: string): string {
   return `AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ${managedAtomIdentitySql({ sourceId: 'p.source_id', pageId: 'p.id', contentHash: 'p.content_hash' })}
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true')${maxInputChars ? `
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true')${maxInputChars ? `
     AND (ac.completed_keys->0->>'partial' IS NULL OR (ac.completed_keys->0->>'partial')::integer >= ${maxInputChars})` : ''})`;
 }
 
 export const MANAGED_ATOM_DISCOVERY_SQL = managedAtomDiscoverySql();
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const parseJsonb = <T>(v: unknown): T => (typeof v === 'string' ? JSON.parse(v) : v) as T;
+
+/**
+ * GST-4135 / #10886: a managed page offered again after a fence-only edit (e.g. accepting a take, which changes
+ * `contentHash` without changing the prose the model reads) or after a world withdrawal that changed nothing the model
+ * sees needs no model call when its newest failure-free completion for the same page and locator read the same complete
+ * model input (`inputSha256`, keyed by the extractor version). Before recording the completion under the new drain key
+ * and `contentHash`, every live managed atom and live generation item for the page is verified against the current
+ * visibility, date, hash lineage, withdrawal quotes, and non-empty generation completeness so renamed pages, visibility
+ * or date flips, missing/deleted atoms, partial reads, legacy pre-digest checkpoints, and post-withdrawal empty rescans
+ * with surviving atoms still extract normally.
+ */
+export async function reuseManagedAtomCompletion(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
+  item: AtomPageInput, promptContent: string, page: { visibility: string; date: string | null; legacyInputSha256s?: string[]; omitRows?: ReadonlySet<number> }): Promise<boolean | 'stale_session'> {
+  if (session.retry || origin.kind !== 'page' || origin.pageId === null || !origin.revision || !origin.inputSha256 || origin.partialInputChars) return false;
+  const pinnedItem: AtomPageInput = item.identity
+    ? item
+    : { ...item, identity: { pageId: origin.pageId, sourceIncarnation: session.incarnation, revision: origin.revision }, readAt: origin.readAt };
+  const ownerKey = atomOwnerKey({ kind: 'page', slug: origin.locator });
+  const genKey: GenerationKey = { kind: 'atom', sourceId: session.sourceId, ownerKey };
+  const preCandidates = await engine.executeRaw<{ slug: string }>(
+    `SELECT DISTINCT slug FROM (
+       SELECT a.slug FROM pages a
+        WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL
+          AND a.frontmatter->>'managed_extraction'='true'
+          AND (a.frontmatter->>'source_slug' = ANY(ARRAY[$2::text] || ARRAY(${renamedFromSql}))
+            OR a.id IN (SELECT l.to_page_id FROM links l WHERE l.from_page_id=$3 AND l.link_source='atom-provenance'))
+       UNION
+       SELECT i.item_key AS slug FROM derived_generation_items i
+         JOIN derived_generations dg ON dg.id=i.generation_id
+        WHERE dg.source_id=$1 AND dg.kind='atom' AND dg.owner_key=$4 AND dg.state='live'
+          AND i.action IN ('published','kept','adopted','revived')
+     ) c`,
+    [session.sourceId, origin.locator, origin.pageId, ownerKey],
+  );
+  const candidateSlugs = preCandidates.map(row => row.slug);
+  const lockedSlugs = new Set(candidateSlugs);
+  try {
+  return await engine.transaction(async tx => {
+    // Acquire the generation writer's locks (sorted page_write_guards + pages FOR UPDATE, then generationKeyLock) before validating.
+    await lockGeneration(tx, atomGenerationAdapter, genKey, candidateSlugs);
+    const [state] = await tx.executeRaw<{
+      archived: boolean;
+      incarnation: string;
+      canonical_git: boolean;
+      last_k: Record<string, unknown> | string | null;
+      atoms: Array<{ slug: string; source_slug: string | null; visibility: string | null; date: string | null; source_hash: string | null }> | string;
+      gen: { input_pin: string | null; activation_id: string | null; pending_items: number | string; active_items: string[] } | string | null;
+    }>(`SELECT
+        s.archived,
+        s.incarnation::text AS incarnation,
+        COALESCE(s.config->>'canonical', '') = 'git' AS canonical_git,
+        (SELECT ac.completed_keys->0 FROM op_checkpoints ac
+          WHERE ac.op='managed-atoms'
+            AND ac.completed_keys->0->>'sourceId'=p.source_id
+            AND ac.completed_keys->0->>'incarnation'=s.incarnation::text
+            AND ac.completed_keys->0->>'kind'='page'
+            AND ac.completed_keys->0->>'pageId'=p.id::text
+            AND ac.completed_keys->0->>'failure' IS NULL
+          ORDER BY ac.updated_at DESC, ac.fingerprint DESC LIMIT 1) AS last_k,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object(
+            'slug', a.slug,
+            'source_slug', a.frontmatter->>'source_slug',
+            'visibility', a.frontmatter->>'visibility',
+            'date', a.frontmatter->>'date',
+            'source_hash', regexp_replace(COALESCE(a.frontmatter->>'source_hash', ''), '^pending:', '')))
+          FROM pages a
+         WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL
+           AND a.frontmatter->>'managed_extraction'='true'
+           AND (a.frontmatter->>'source_slug' = ANY(ARRAY[$2::text] || ARRAY(${renamedFromSql}))
+             OR a.id IN (SELECT l.to_page_id FROM links l WHERE l.from_page_id=p.id AND l.link_source='atom-provenance'))), '[]'::jsonb) AS atoms,
+        (SELECT jsonb_build_object(
+            'input_pin', dg.input_pin,
+            'activation_id', dg.activation_id,
+            'pending_items', (SELECT count(*)::int FROM derived_generation_items i WHERE i.generation_id=dg.id AND i.pending),
+            'active_items', COALESCE((SELECT jsonb_agg(i.item_key ORDER BY i.item_key) FROM derived_generation_items i
+              WHERE i.generation_id=dg.id AND i.action IN ('published','kept','adopted','revived')), '[]'::jsonb))
+          FROM derived_generations dg
+         WHERE dg.source_id=p.source_id AND dg.kind='atom' AND dg.owner_key=$6 AND dg.state='live') AS gen
+      FROM pages p
+      JOIN sources s ON s.id=p.source_id
+     WHERE p.source_id=$1 AND p.slug=$2 AND p.id=$3
+       AND p.content_hash=$4 AND p.knowledge_revision=$5::uuid AND p.deleted_at IS NULL
+     FOR SHARE OF p, s`,
+    [session.sourceId, origin.locator, origin.pageId, origin.contentHash, origin.revision, ownerKey]);
+    if (!state) return false;
+    if (state.archived || state.incarnation !== session.incarnation) return 'stale_session';
+    if (!(await managedPersistenceEnabled(tx))) return 'stale_session';
+    const liveWriteThrough = !/^(false|0|off|no)$/i.test(await tx.getConfig('sync.write_through') ?? 'true');
+    if (liveWriteThrough !== (session.authority.databaseOnlyReason !== 'disabled_by_config')) return 'stale_session';
+    if (session.authority.databaseOnlyReason === 'foreign_checkout' && state.canonical_git) return 'stale_session';
+    const expectedBinding = session.observedBinding !== undefined ? session.observedBinding : session.binding;
+    const liveBinding = await getWorktreeBinding(tx, session.sourceId, hostIdFor(engine));
+    if ((liveBinding?.worktree_id ?? null) !== (expectedBinding?.worktree_id ?? null)
+      || (liveBinding && expectedBinding && (liveBinding.state !== expectedBinding.state
+        || liveBinding.owner_host_id !== expectedBinding.owner_host_id
+        || liveBinding.owner_epoch !== expectedBinding.owner_epoch
+        || liveBinding.topology_generation !== expectedBinding.topology_generation
+        || liveBinding.git_durability !== expectedBinding.git_durability
+        || liveBinding.local_path !== expectedBinding.local_path
+        || liveBinding.relative_path !== expectedBinding.relative_path))) {
+      return 'stale_session';
+    }
+    if (!state.last_k) return false;
+    if ((await withdrawnQuoteAtoms(tx, session.sourceId, pinnedItem, promptContent, true, page.omitRows)).length) return false;
+
+    const k = parseJsonb<Record<string, unknown>>(state.last_k);
+    const lastContentHash = typeof k.contentHash === 'string' ? k.contentHash : null;
+    const digestMatches = k.inputSha256 === origin.inputSha256 || (typeof k.inputSha256 === 'string' && Boolean(page.legacyInputSha256s?.includes(k.inputSha256)));
+    if (!lastContentHash || k.locator !== origin.locator || k.partial != null || k.held != null || !digestMatches) {
+      return false;
+    }
+
+    const atomsContentHash = typeof k.atomsContentHash === 'string' ? k.atomsContentHash : lastContentHash;
+    const expectedHash16 = atomsContentHash.slice(0, 16);
+    const currentHash16 = origin.contentHash.slice(0, 16);
+    const atoms = parseJsonb<Array<{ slug: string; source_slug: string | null; visibility: string | null; date: string | null; source_hash: string | null }>>(state.atoms) ?? [];
+    const fits = atoms.every(atom =>
+      atom.source_slug === origin.locator
+      && (atom.source_hash === expectedHash16 || atom.source_hash === currentHash16)
+      && sameInstant(atom.date, page.date)
+      && atomVisibilityCurrent(page.visibility, atom.visibility));
+    if (!fits) return false;
+
+    const gen = state.gen ? parseJsonb<{ input_pin: string | null; activation_id: string | null; pending_items: number | string; active_items: string[] }>(state.gen) : null;
+    if (atoms.some(atom => !lockedSlugs.has(atom.slug))) return false;
+    if (gen) {
+      if (Number(gen.pending_items) > 0) return false;
+      const activeItems = gen.active_items ?? [];
+      if (activeItems.some(slug => !lockedSlugs.has(slug))) return false;
+      const liveSlugs = new Set(atoms.map(atom => atom.slug));
+      if (liveSlugs.size !== activeItems.length || activeItems.some(slug => !liveSlugs.has(slug))) return false;
+      if (!gen.input_pin?.startsWith(`${atomsContentHash}:${origin.pageId}:`)) return false;
+    }
+
+    const sessionDestination = session.binding?.worktree_id ? `worktree:${session.binding.worktree_id}`
+      : session.authority.databaseOnlyReason === 'connector_database' ? 'connector_database' : 'database';
+    let priorDestination: string | null = typeof k.destination === 'string' ? k.destination : null;
+    let expectedAtomCount = typeof k.atomCount === 'number' ? k.atomCount : null;
+    let expectedActivationId = typeof k.activationId === 'string' ? k.activationId : null;
+    if ((expectedAtomCount === null || priorDestination === null) && typeof k.requestId === 'string' && UUID_RE.test(k.requestId)) {
+      const [receipt] = await tx.executeRaw<{ atoms: number | string | null; activation_id: string | null; worktree_id: string | null; db_only_reason: string | null }>(
+        `SELECT CASE WHEN outcome ? 'atoms' THEN (outcome->>'atoms')::int ELSE NULL END AS atoms,
+                intent->>'activationId' AS activation_id,
+                worktree_id::text AS worktree_id,
+                authority->>'databaseOnlyReason' AS db_only_reason
+           FROM persistence_requests
+          WHERE source_id=$1 AND source_incarnation=$2::uuid AND request_id=$3::uuid AND state='committed'`,
+        [session.sourceId, session.incarnation, k.requestId],
+      );
+      if (receipt) {
+        if (expectedAtomCount === null) {
+          expectedAtomCount = receipt.atoms === null ? null : Number(receipt.atoms);
+          expectedActivationId = expectedAtomCount === 0 ? null : receipt.activation_id;
+        }
+        if (priorDestination === null) {
+          priorDestination = receipt.worktree_id ? `worktree:${receipt.worktree_id}`
+            : receipt.db_only_reason === 'connector_database' ? 'connector_database' : 'database';
+        }
+      }
+    }
+    if (priorDestination === null) {
+      if (sessionDestination !== 'database') return false;
+    } else if (priorDestination !== sessionDestination) {
+      return false;
+    }
+    if (expectedAtomCount === null && (atoms.length === 0 || !gen)) return false;
+    if (expectedAtomCount !== null) {
+      if (expectedAtomCount === 0 && atoms.length > 0) return false;
+      if (expectedAtomCount > 0 && atoms.length < expectedAtomCount) return false;
+    }
+    if (expectedActivationId !== null && gen?.activation_id !== expectedActivationId) return false;
+
+    const nextCheckpoint = JSON.stringify([{
+      ...k,
+      contentHash: origin.contentHash,
+      atomsContentHash,
+      destination: sessionDestination,
+      inputSha256: origin.inputSha256,
+      withdrawnAt: origin.withdrawnAt ?? null,
+      ...(expectedAtomCount !== null ? { atomCount: expectedAtomCount } : {}),
+      ...(expectedActivationId !== null ? { activationId: expectedActivationId } : {}),
+    }]);
+    const key = drainKey(session, origin);
+    const rows = await tx.executeRaw<{ fingerprint: string }>(
+      `INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-atoms',$1,$2::text::jsonb)
+        ON CONFLICT(op,fingerprint) DO NOTHING RETURNING fingerprint`,
+      [key, nextCheckpoint],
+    );
+    if (!rows.length) {
+      // Re-read in a fresh statement so PostgreSQL READ COMMITTED sees a sibling drain that committed while INSERT waited.
+      const existing = (await readAtomCheckpoint(tx, key))?.[0];
+      return Boolean(existing && existing.failure == null && existing.partial == null && existing.held == null);
+    }
+    await writeAtomPageState(tx, session.sourceId, pinnedItem, 'complete');
+    return true;
+  });
+  } catch (error) { // capability-refusal-ok: only handles PageSourceMissingError; all other errors are rethrown
+    if (error instanceof PageSourceMissingError) return 'stale_session';
+    throw error;
+  }
+}
 
 export interface HeldManagedAtom {
   source_id: string;
@@ -892,6 +1450,8 @@ export interface HeldManagedAtom {
   failure: string;
   attempts: number;
   held_at: string;
+  /** #11154: true when the held request's retained payload (or one of its batch children) was compacted and cannot be recovered by batch retry. */
+  receipt_expired: boolean;
 }
 
 /**
@@ -900,11 +1460,27 @@ export interface HeldManagedAtom {
  * changed since is back in the backlog and not listed.
  */
 export async function listHeldManagedAtoms(engine: BrainEngine, sourceIds?: string[]): Promise<HeldManagedAtom[]> {
-  const rows = await engine.executeRaw<HeldManagedAtom & { attempts: string | number; held_at: string | Date }>(
+  const rows = await engine.executeRaw<HeldManagedAtom & { attempts: string | number; held_at: string | Date; receipt_expired: boolean }>(
     `SELECT DISTINCT ON (h.completed_keys->0->>'requestId')
         h.completed_keys->0->>'sourceId' AS source_id, h.completed_keys->0->>'kind' AS kind,
         h.completed_keys->0->>'locator' AS locator, h.completed_keys->0->>'requestId' AS request_id,
-        h.completed_keys->0->>'failure' AS failure, h.completed_keys->0->>'attempts' AS attempts, h.updated_at AS held_at
+        h.completed_keys->0->>'failure' AS failure, h.completed_keys->0->>'attempts' AS attempts, h.updated_at AS held_at,
+        EXISTS (SELECT 1 FROM persistence_requests pr
+          WHERE pr.source_id=s.id AND pr.source_incarnation=s.incarnation
+            AND pr.operation='submit_job'
+            AND pr.request_id=(CASE WHEN (h.completed_keys->0->>'requestId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              THEN (h.completed_keys->0->>'requestId')::uuid END)
+            AND (
+              (pr.compacted IS TRUE AND pr.intent IS NULL)
+              OR (pr.intent IS NOT NULL AND jsonb_typeof(pr.intent->'children')='array'
+                AND EXISTS (SELECT 1 FROM persistence_requests child
+                  WHERE child.source_id=s.id AND child.source_incarnation=s.incarnation
+                    AND child.compacted IS TRUE AND child.intent IS NULL
+                    AND child.id=ANY(ARRAY(
+                      SELECT CASE WHEN elem ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN elem::uuid END
+                        FROM jsonb_array_elements_text(pr.intent->'children') AS elem
+                    ))))
+            )) AS receipt_expired
        FROM op_checkpoints h JOIN sources s ON s.id=h.completed_keys->0->>'sourceId' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
       WHERE h.op='managed-atoms' AND h.completed_keys->0->>'held'='true'
         AND ($1::text[] IS NULL OR s.id=ANY($1::text[])) AND s.config->>'role' IS DISTINCT FROM $2
@@ -917,6 +1493,6 @@ export async function listHeldManagedAtoms(engine: BrainEngine, sourceIds?: stri
             ELSE ac.completed_keys->0->>'locator'=h.completed_keys->0->>'locator' END)
           AND ac.completed_keys->0->>'contentHash'=h.completed_keys->0->>'contentHash')
       ORDER BY h.completed_keys->0->>'requestId', h.updated_at`, [sourceIds ?? null, STORAGE_ROLE]);
-  return rows.map(row => ({ ...row, attempts: Number(row.attempts), held_at: new Date(row.held_at).toISOString() }))
+  return rows.map(row => ({ ...row, attempts: Number(row.attempts), held_at: new Date(row.held_at).toISOString(), receipt_expired: Boolean(row.receipt_expired) }))
     .sort((a, b) => a.source_id.localeCompare(b.source_id) || a.locator.localeCompare(b.locator));
 }

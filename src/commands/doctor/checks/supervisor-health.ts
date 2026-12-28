@@ -82,7 +82,7 @@ async function runSupervisor(ctx: DoctorContext): Promise<Check[]> {
           status: 'fail',
           message: `Supervisor gave up at ${maxCrashesEvent.ts} (max_crashes_exceeded). Restart with: gbrain jobs supervisor start --detach`,
         });
-      } else if (!running && dbLockCheckSkippedUnderFast && events.length > 0) {
+      } else if (!running && dbLockCheckSkippedUnderFast && supervisorPid === null && events.length > 0) {
         // #4518: pidfile check found nothing at the HOME-derived default
         // path, but under --fast we never got to try the #1849 DB-lock
         // fallback that would prove a per-queue --pid-file supervisor is
@@ -93,7 +93,7 @@ async function runSupervisor(ctx: DoctorContext): Promise<Check[]> {
           status: 'ok',
           message: `Not found at the default pidfile path (last_start=${lastStart ?? 'unknown'}) — inconclusive under --fast (DB-lock fallback needs a connection). Run \`gbrain doctor\` without --fast to verify a per-queue --pid-file supervisor.`,
         });
-      } else if (!running && events.length > 0) {
+      } else if (!running) {
         checks.push({
           name: 'supervisor',
           status: 'warn',
@@ -155,7 +155,9 @@ async function runSupervisor(ctx: DoctorContext): Promise<Check[]> {
       const pidFilePath = typeof lastStarted.pid_file === 'string' && lastStarted.pid_file.length > 0
         ? lastStarted.pid_file
         : DEFAULT_PID_FILE;
-      const { pid: localPid, host: pidfileHost } = readSupervisorPid(pidFilePath);
+      const pidStatus = readSupervisorPid(pidFilePath);
+      const localPid = pidStatus.running ? pidStatus.pid : null;
+      const pidfileHost = pidStatus.running ? pidStatus.host : undefined;
       const localHost = hostname();
 
       // Read the DB singleton lock holder for this queue.

@@ -134,9 +134,10 @@ tasks where no LLM reasoning loop is needed.
 - **MCP boundary:** shell-job submission is CLI-only. `submit_job name="shell"`
   over MCP throws an `OperationError` with code `permission_denied`; generic
   remote submission accepts only `sync`, `import`, `lint`, and `lint-fix`.
-  Agents CAN observe shell jobs via `get_job` / `list_jobs` / `get_job_progress`
-  (not protected), but cannot submit them. Operator or autopilot submits;
-  agent observes.
+  A remote agent sees only the jobs it submitted, so an operator's shell job
+  shows in `get_job` / `list_jobs` / `get_job_progress` only for a credential
+  bound to the brain owner (`access.owner_member`); anyone else asks the
+  operator, who runs `gbrain jobs get <id>`.
 - **Verify setup:** after configuration, run `gbrain jobs stats` (CLI) to
   confirm the worker is registered and consuming the queue.
 
@@ -314,9 +315,10 @@ convention the agent follows, not a mechanical guarantee — nothing stops a
 bare background shell except this skill saying don't.
 
 **Paid work gets consent before it is submitted.** A job runs without a
-terminal, so a paid command (`embed --stale`, or anything else that calls a
-model provider) stops with exit 3 and a consent payload unless it already
-carries the user's approval. Get that approval first, in the conversation:
+terminal, so a paid command (anything that calls a model provider) stops with
+exit 3 and a consent payload unless it already carries the user's approval.
+Only embedding (`embed --stale`) at or below `sync.cost_gate_min_usd` starts
+without one. Get that approval first, in the conversation:
 run the command's preview (for example `gbrain embed --stale --dry-run`),
 relay the estimate, and only after the user agrees put the approval in the
 submitted command (`gbrain embed --stale --yes --max-usd <cap>` with the cap

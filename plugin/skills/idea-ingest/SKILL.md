@@ -29,6 +29,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"shares a link or URL\", \"read this\", \"save this\", \"think about this\", \"put this in brain\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Idea Ingest Skill
 
 > **Filing rule:** Read `skills/_brain-filing-rules.md` before creating any new page.
@@ -86,7 +88,7 @@ Format: `- **YYYY-MM-DD** | Referenced in [page title](path) — brief context`
    - Connections — does this involve known people/companies?
    - Don't just summarize. Tell the user things they wouldn't have noticed.
 
-6. **Sync.** `gbrain sync` to update the index.
+6. **Sync.** When autopilot is live, verify with `gbrain get <slug>` or nudge with `gbrain sync trigger --source <id>`; otherwise run `gbrain sync --source <id> --no-pull`.
 
 ## Output Format
 

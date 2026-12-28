@@ -24,6 +24,8 @@ import { redactUrlsInText } from './url-redact.ts';
 import { parseRepoBase } from './repo-base.ts';
 import { recordAgentContractEvent } from './agent-contract-log.ts';
 import { cliRouting, pinRouting, type FixRouting } from './fix-routing.ts';
+export { noteResolvedBrain } from './fix-routing.ts';
+import { noteCliErrorCode } from './telemetry/error-tally.ts';
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -33,7 +35,7 @@ export type Next = 'run' | 'ask_user' | 'tell_user_to_run' | 'wait' | 'report';
 /** A fix expected to run longer than this is the user's or host admin's (`tell_user_to_run`), never the agent's. */
 export const AGENT_TOOL_LIMIT_MS = 120_000;
 export type Transport = 'cli' | 'stdio' | 'http';
-export type Surface = 'verbs' | 'starter' | 'full';
+export type Surface = 'verbs' | 'core' | 'starter' | 'full';
 export type ErrorClass = 'caller' | 'consent' | 'retryable' | 'unavailable' | 'server' | 'host_only';
 
 export interface McpCall { tool: string; arguments: Record<string, unknown> }
@@ -57,6 +59,7 @@ export interface Action {
   inputs?: ActionInput[];
   plan_hash?: string;
   preview_argv?: string[];
+  chain_then?: true;
   then?: Action;
 }
 
@@ -70,7 +73,7 @@ export interface RenderedAction extends Omit<Action, 'then' | 'docs' | 'ask_user
 
 export type NoticeKind = 'safety' | 'degraded' | 'coaching' | 'ask' | 'info';
 export interface DecisionOption { id: string; label: string; argv?: string[] }
-export interface Decision { id: string; question: string; options: DecisionOption[]; default: string; default_reason: string }
+export interface Decision { id: string; question: string; options: DecisionOption[]; default: string; default_reason: string; recommended?: string }
 
 export interface Notice {
   code: string;
@@ -108,6 +111,8 @@ export interface AgentEnvelope {
   docs_cmd: string[];
   class: ErrorClass;
   retryable: boolean;
+  /** GST-5715: additive Agent Contract v1 flag set ONLY when a mutating write refusal proves nothing was admitted. */
+  not_admitted?: true;
   notices?: RenderedNotice[];
   contract_version: 1;
   detail?: string; protocol_version?: 1; write_request?: unknown; write_error?: string;
@@ -155,10 +160,24 @@ export function cliRenderContext(overrides: Partial<RenderContext> = {}): Render
   return { transport: 'cli', isCallable: () => false, preapproved: () => false, ...(routing ? { routing } : {}), ...overrides };
 }
 
+/**
+ * Every gbrain argv inside `value`, naming the brain this CLI ran on, for commands printed outside a rendered `Action`
+ * (which pins its own).
+ */
+export function onThisBrain<T>(value: T): T {
+  if (Array.isArray(value)) return (value[0] === 'gbrain' ? pinRouting(value as string[], { brain: cliRouting()?.brain }) : value.map(onThisBrain)) as T;
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, onThisBrain(v)])) as T;
+}
+
+/** `gbrain <argv>` as shell text, naming the brain this CLI ran on. */
+export const commandOnThisBrain = (...argv: string[]): string => shellQuote(onThisBrain(['gbrain', ...argv]));
+
 // ── text safety ────────────────────────────────────────────────────────────
 
 const MARKER_RE = /\[(\/?)(AGENT|SHOW USER|gbrain notice)/gi;
 const MAX_INLINE = 2_000;
+export const MAX_USER_MESSAGE = 4_000;
 
 /**
  * Neutralise interpolated text for any agent-visible channel: newlines become
@@ -259,6 +278,11 @@ export function deriveNext(a: Action, ctx: RenderContext): Next {
   return 'run';
 }
 
+/** What the user is told about a fix that is only an MCP call, which this command line cannot make. */
+export function relayMessage(call: McpCall): string {
+  return `Call the ${call.tool} tool over MCP with ${JSON.stringify(call.arguments)}; this command line cannot call it.`;
+}
+
 function renderVerify(v: Action['verify'], ctx: RenderContext): RenderedAction['verify'] {
   if (!v) return undefined;
   const mcp = v.mcp && ctx.isCallable(v.mcp.tool, v.mcp.arguments) ? v.mcp : undefined;
@@ -276,7 +300,7 @@ export function renderAction(a: Action, ctx: RenderContext): RenderedAction {
   const mcp = callable ?? relay;
   const actor: Actor = cliOnlyOnMcp ? (ctx.transport === 'http' ? 'host_admin' : 'user') : relay && a.actor === 'agent' ? 'user' : a.actor;
   const effective: Action = { ...a, mcp, actor };
-  const userMessage = a.user_message ?? (relay ? `Call the ${relay.tool} tool over MCP with ${JSON.stringify(relay.arguments)}; this command line cannot call it.` : undefined);
+  const userMessage = a.user_message ?? (relay ? relayMessage(relay) : undefined);
   const verify = renderVerify(a.verify, ctx);
   const remote = { remote: ctx.transport === 'http' };
   const argv = a.argv ? pinRouting(a.argv, ctx.routing, remote) : undefined;
@@ -294,6 +318,7 @@ export function renderAction(a: Action, ctx: RenderContext): RenderedAction {
     ...(a.inputs?.length ? { inputs: a.inputs } : {}),
     ...(a.plan_hash ? { plan_hash: a.plan_hash } : {}),
     ...(a.preview_argv ? { preview_argv: pinRouting(a.preview_argv, ctx.routing, remote) } : {}),
+    ...(a.chain_then ? { chain_then: true as const } : {}),
     ...(a.then ? { then: renderAction(a.then, ctx) } : {}),
   };
   return out;
@@ -305,7 +330,7 @@ export function renderNotice(n: Notice, ctx: RenderContext): RenderedNotice {
     kind: n.kind,
     why: inertText(n.why),
     ...(n.fix ? { fix: renderAction(n.fix, ctx) } : {}),
-    ...(n.user_message !== undefined ? { user_message: inertText(n.user_message) } : {}),
+    ...(n.user_message !== undefined ? { user_message: inertText(n.user_message, MAX_USER_MESSAGE) } : {}),
     ...(n.decisions?.length ? { decisions: n.decisions } : {}),
     contract_version: CONTRACT_VERSION,
   };
@@ -324,17 +349,36 @@ function renderedStep(fix: RenderedAction): string | undefined {
   return fix.command;
 }
 
+export function actionSteps(fix: RenderedAction, maxDepth = 16): string[] {
+  const steps: string[] = [];
+  const first = renderedStep(fix);
+  if (first) steps.push(first);
+  if (fix.chain_then !== true || (fix.next !== 'run' && fix.next !== 'tell_user_to_run') || fix.consent.length > 0 || (fix.inputs?.length ?? 0) > 0) {
+    return steps;
+  }
+  let cur: RenderedAction | undefined = fix.then;
+  for (let depth = 1; cur && depth < maxDepth; depth++, cur = cur.then) {
+    if (cur.chain_then !== true || cur.next !== fix.next || cur.actor !== fix.actor || cur.consent.length > 0 || (cur.inputs?.length ?? 0) > 0) {
+      break;
+    }
+    const step = renderedStep(cur);
+    if (step) steps.push(step);
+  }
+  return steps;
+}
+
 /** The MCP extra text block for one notice. First line is the fixed prefix clients key on. */
 export function noticeBlock(n: RenderedNotice): string {
   const lines = [`${NOTICE_PREFIX}${n.code} kind=${n.kind}]`, `why: ${n.why}`];
   if (n.fix) {
-    const step = renderedStep(n.fix);
-    if (step) lines.push(`fix: ${step}`);
+    const steps = actionSteps(n.fix);
+    if (steps.length > 0) lines.push(`fix: ${steps[0]}`);
+    for (let i = 1; i < steps.length; i++) lines.push(`then: ${steps[i]}`);
     lines.push(`next: ${n.fix.next}`);
   }
   if (n.user_message) lines.push(`user_message: ${n.user_message}`);
   for (const d of n.decisions ?? []) {
-    lines.push(`decision ${d.id}: ${inertText(d.question)} (default: ${d.default})`);
+    lines.push(`decision ${d.id}: ${inertText(d.question)} (default: ${inertText(d.default, 80)}${d.recommended ? `, recommended: ${inertText(d.recommended, 80)}` : ''})`);
   }
   return lines.join('\n');
 }
@@ -345,7 +389,7 @@ const HTTP_DROP_KEYS = new Set(['pid', 'lock_owner', 'path', 'data_dir', 'databa
 const ABS_PATH_RE = /(?:^|(?<=[\s'"`(=]))(?:\/(?:home|Users|root|tmp|var|private|opt|srv|mnt|etc)\/[^\s'"`)]*|[A-Za-z]:\\[^\s'"`)]*|~\/[^\s'"`)]*)/g;
 // No letter or digit before it, so `owner_pid=123` in a detail is redacted too (`\b` does not break after `_`).
 const PID_RE = /(?<![A-Za-z0-9])(PID|pid)\s*[:=]?\s*\d+/g;
-const KEY_NAME_RE = /\b[A-Z][A-Z0-9]*_(?:API_KEY|TOKEN|SECRET)\b/g;
+const KEY_NAME_RE = /\b[A-Z][A-Z0-9_]*_(?:API_KEY|TOKEN|SECRET|ACCESS_KEY_ID|SECRET_ACCESS_KEY)\b/g;
 
 function redactString(s: string): string {
   return s.replace(ABS_PATH_RE, '<path>').replace(PID_RE, '$1 <redacted>').replace(KEY_NAME_RE, '<provider key>');
@@ -388,6 +432,7 @@ export interface EnvelopeParts {
   write_request?: unknown;
   write_error?: string;
   retryable?: boolean;
+  not_admitted?: boolean;
   fence?: Record<string, unknown>;
   fence_issues?: Array<Record<string, unknown>>;
   withdrawn?: WithdrawnDetail;
@@ -448,6 +493,7 @@ export function buildEnvelope(p: EnvelopeParts, ctx: RenderContext): AgentEnvelo
     docs_cmd: ['gbrain', 'errors', p.code],
     class: codeClass(p.code, p.reason),
     retryable: p.retryable ?? codeRetryable(p.code, p.reason),
+    ...(p.not_admitted === true ? { not_admitted: true as const } : {}),
     ...(notices ? { notices } : {}),
     contract_version: CONTRACT_VERSION,
   };
@@ -564,9 +610,28 @@ const REMOTE_REASON_CODE: Record<string, string> = {
   'network:timeout': 'timeout', 'network:aborted': 'interrupted', parse: 'internal_error',
 };
 
+/** A fix a brain host rendered, back to the stored form: `next` is computed again here, so "ask the user first" is kept as `ask_user`. */
+function receivedAction(fix: RenderedAction): Action {
+  const { next, command: _command, then, ...rest } = fix;
+  return { ...rest, ...(next === 'ask_user' ? { ask_user: true as const } : {}), ...(then ? { then: receivedAction(then) } : {}) };
+}
+
 const named = (name: string) => (e: unknown) => e instanceof Error && e.name === name;
 
 /** The normaliser table: first matching row wins; the last row is the unknown-throw fallback. */
+/** Leaf check for raw Postgres/PGLite trust_raise_refused trigger errors without pulling persistence modules into CLI leaf graphs. */
+function trustRaiseRefusalMessage(error: unknown): string | null {
+  if (error instanceof OperationError || !error || typeof error !== 'object') return null;
+  const e = error as Record<string, unknown>;
+  if (e.code !== 'P0001') return null;
+  const message = typeof e.message === 'string' ? e.message : '';
+  const constraint = typeof (e.constraint_name ?? e.constraint) === 'string' ? String(e.constraint_name ?? e.constraint) : '';
+  if (!message.startsWith('trust_raise_refused:') && constraint !== 'trust_tier_guard') return null;
+  const rawTable = e.table_name ?? e.table;
+  const table = typeof rawTable === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(rawTable) ? rawTable : undefined;
+  return `The trust-tier guard refused a write${table ? ` on ${table}` : ''}: raising a tier needs the owner's confirmation. Nothing was committed.`;
+}
+
 const ROWS: Row[] = [
   {
     match: e => e instanceof OperationError,
@@ -587,6 +652,7 @@ const ROWS: Row[] = [
         ...(e.withdrawn ? { withdrawn: e.withdrawn } : {}),
         ...(e.writableSourceIds ? { writable_source_ids: e.writableSourceIds } : {}),
         ...(e.retryable !== undefined ? { retryable: e.retryable } : {}),
+        ...(provesNotAdmitted(e) ? { not_admitted: true } : {}),
       };
     },
   },
@@ -601,6 +667,19 @@ const ROWS: Row[] = [
     match: isReadOnlyTransactionError,
     map: (e: Error) => ({ error: 'connection_inherited_read_only', code: 'connection_inherited_read_only', message: e.message,
       fix: registryTemplateFix('connection_inherited_read_only', {}) }),
+  },
+  {
+    match: e => trustRaiseRefusalMessage(e) !== null,
+    map: (e: unknown) => ({
+      error: 'trust_raise_refused',
+      code: 'trust_raise_refused',
+      message: trustRaiseRefusalMessage(e)!,
+      suggestion: codeEntry('trust_raise_refused')?.suggestion,
+    }),
+  },
+  {
+    match: e => e instanceof Error && (e as { code?: unknown }).code === 'spend_hook_stop',
+    map: (e: Error) => ({ error: 'spend_hook_stop', code: 'spend_hook_stop', message: e.message, suggestion: codeEntry('spend_hook_stop')?.suggestion }),
   },
   {
     match: e => e instanceof Error && (e as { tag?: unknown }).tag === 'BUDGET_EXHAUSTED',
@@ -636,8 +715,10 @@ const ROWS: Row[] = [
         detail: typeof d.server_detail === 'string' ? d.server_detail : undefined,
         protocol_version: d.protocol_version === 1 ? 1 : undefined,
         write_request: d.write_request, write_error: typeof d.write_error === 'string' ? d.write_error : undefined,
-        notices: Array.isArray(d.notices) ? d.notices as Notice[] : undefined,
-        fix: d.fix && typeof d.fix === 'object' ? d.fix as Action
+        ...(typeof d.retryable === 'boolean' ? { retryable: d.retryable } : {}),
+        ...(d.not_admitted === true ? { not_admitted: true } : {}),
+        notices: Array.isArray(d.notices) ? (d.notices as RenderedNotice[]).map(n => n.fix ? { ...n, fix: receivedAction(n.fix) } : n as Notice) : undefined,
+        fix: d.fix && typeof d.fix === 'object' ? receivedAction(d.fix as RenderedAction)
           : e.reason !== 'tool_error' ? { argv: ['gbrain', 'remote', 'doctor'], consent: [], actor: 'agent', requires_exclusive: false,
             why: 'remote doctor checks the remote brain URL, OAuth discovery and credentials from this machine.' } : undefined,
       };
@@ -669,6 +750,16 @@ const ROWS: Row[] = [
       suggestion: `Re-run ${ctx.command ? `gbrain ${ctx.command}` : 'the same command'}; it re-reads the current projection. If it conflicts again, another worker is still installing: wait for it to finish, then re-run.`,
       fix: { argv: ['gbrain', 'get', '--source', e.sourceId, '--', e.slug], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Reads the page as stored now (read-only) before the command is re-run.' },
+    }),
+  },
+  {
+    match: named('RelayV2StoreSecurityError'),
+    map: (e: Error) => ({
+      error: 'relay_store_security_error',
+      code: 'relay_store_security_error',
+      message: e.message,
+      why: 'Relay v2 isolates cryptographic grants and session logs inside an owner-only mode-0600 database strictly disjoint from Relay v1.',
+      suggestion: 'Fix directory/file ownership and mode 0700/0600, verify the path does not alias relay.sqlite, and retry.',
     }),
   },
   {
@@ -728,9 +819,10 @@ const ROWS: Row[] = [
   },
   {
     match: named('GBrainError'),
-    map: (e: Error & { problem: string; cause_description: string; fix: string; docs_url?: string }) => ({
+    map: (e: Error & { problem: string; cause_description: string; fix: string; docs_url?: string; reason?: string }) => ({
       error: 'config_error', code: 'config_error', message: e.problem,
       why: e.cause_description || undefined, suggestion: e.fix, docs: e.docs_url,
+      ...(e.reason ? { reason: e.reason } : {}),
     }),
   },
   {
@@ -784,6 +876,15 @@ function dbParts(e: unknown, ctx: AgentErrorContext): EnvelopeParts | undefined 
         verify: { argv: ['gbrain', 'doctor', '--json'] },
       },
       ...(verb ? { detail: 'schema_missing', protocol_version: 1 as const } : {}),
+    };
+  }
+  if (d.reason === 'storage_interrupted') {
+    // #10408: a fault on the database host's storage; db-repair only probes the connection, which still answers.
+    return {
+      error: verb ? 'unavailable' : 'database_error', code: verb ? 'unavailable' : 'database_error', reason: d.reason,
+      message: d.message, suggestion: `${formatDbAccessMarker(d)}. ${d.remediation}`,
+      fix: { consent: [], actor: 'host_admin', why: d.remediation, requires_exclusive: false },
+      ...(verb ? { detail: d.reason, protocol_version: 1 as const } : {}),
     };
   }
   return {
@@ -844,7 +945,8 @@ export function toAgentError(e: unknown, ctx: AgentErrorContext): AgentEnvelope 
     if (!parts.fix && (codeClass(parts.code) === 'server' || codeClass(parts.code) === 'unavailable')) {
       parts = { ...parts, fix: diagnosticFix(ctx, 'Doctor reports what is missing or failing on the brain host.') };
     }
-    if (ctx.mutating === true && ctx.idempotent !== true && !provesNotAdmitted(e)) parts = { ...parts, retryable: false };
+    const notAdmitted = provesNotAdmitted(e) || parts.not_admitted === true;
+    if (ctx.mutating === true && ctx.idempotent !== true && !notAdmitted) parts = { ...parts, retryable: false };
     const env = buildEnvelope(parts, ctx.render);
     if (env.code === 'internal_error' || env.code === 'internal' || !env.suggestion) {
       recordAgentContractEvent({ transport: ctx.transport, op: ctx.op, command: ctx.command, code: env.code, has_suggestion: !!env.suggestion, outcome: ctx.outcome });
@@ -870,6 +972,7 @@ export function projectionConflictLine(e: unknown, command: string): string | nu
 export function renderCliError(e: unknown, opts: { json: boolean; command: string; tty: boolean }): CliErrorRender {
   const env = toAgentError(e, { transport: 'cli', command: opts.command, render: cliRenderContext() });
   const exitCode = exitCodeForCode(env.code, env.reason);
+  noteCliErrorCode(env.code);
   if (opts.json) return { stdout: `${JSON.stringify(env, null, 2)}\n`, exitCode };
   const lines = [`Error [${env.code}]: ${env.message}`];
   const relay = env.fix && !env.fix.command && env.fix.mcp ? `call ${env.fix.mcp.tool} over MCP with ${JSON.stringify(env.fix.mcp.arguments)}` : undefined;

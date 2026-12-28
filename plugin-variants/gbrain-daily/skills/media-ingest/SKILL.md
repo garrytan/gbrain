@@ -8,6 +8,9 @@ description: |
 triggers:
   - "watch this video"
   - "process this YouTube link"
+  - "ingest this YouTube channel"
+  - "ingest this playlist"
+  - "ingest all videos from"
   - "ingest this PDF"
   - "save this podcast"
   - "process this book"
@@ -31,14 +34,18 @@ writes_to:
   - people/
   - companies/
   - sources/
-when_to_use: "Use when the user asks: \"watch this video\", \"process this YouTube link\", \"ingest this PDF\", \"save this podcast\", \"process this book\"."
+when_to_use: "Use when the user asks: \"watch this video\", \"process this YouTube link\", \"ingest this YouTube channel\", \"ingest this playlist\", \"ingest all videos from\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Media Ingest Skill
 
 Ingest video, audio, PDF, book, screenshot, and GitHub repo content into the brain.
 
 > **Filing rule:** Read `skills/_brain-filing-rules.md` before creating any new page.
+> **First-party catalog:** If the user wants to catalog their OWN published YouTube channel, playlists, podcast RSS, talks, or archive continuously (keyless, deterministic, zero-AI), use `gbrain sources add <id> --kind published-works` and `gbrain works` instead of manual single-item scraping — see `docs/guides/published-works.md`.
+> **Bulk third-party channels, playlists, or >20 media items:** Keep `media-ingest` as the per-item page template and extraction schema, and pair it with `bulk-ingestion` for manifest, trial, and shard orchestration instead of inventing a custom video schema.
 
 ## Input
 
@@ -73,6 +80,8 @@ Every mention of a person or company with a brain page MUST create a back-link.
 | Book PDF | Extract text, identify chapters/sections |
 | Screenshot/image | OCR via vision model, extract text and entities |
 | GitHub repo | Clone, read README + key files, summarize architecture |
+
+Whether to trust a repository is for you and the user to decide. If it comes from someone the user doesn't know, check with them before you open it or run anything in it.
 
 ### Phase 2: Upload raw source
 
@@ -114,7 +123,7 @@ A media item is NOT fully ingested until entity propagation is complete.
 
 ### Phase 5: Sync
 
-`gbrain sync` to update the index.
+When autopilot is live, verify with `gbrain get <slug>` or nudge with `gbrain sync trigger --source <id>`; otherwise run `gbrain sync --source <id> --no-pull` to update the index.
 
 ## Output Format
 

@@ -39,7 +39,7 @@ p95 latency is unchanged. On the LongMemEval-S development sample, `think` answe
 correctly with the date frame against 80.7% without it (+9.3 points, 95% CI
 [+4.0, +15.3]); on the LoCoMo development conversations, 89.1% against 76.7%.
 Retrieval is unchanged. Results:
-[`docs/eval/TIME_AWARE_RETRIEVAL_RESULTS.md`](../eval/TIME_AWARE_RETRIEVAL_RESULTS.md).
+[`internal/docs/eval/TIME_AWARE_RETRIEVAL_RESULTS.md`](../../internal/docs/eval/TIME_AWARE_RETRIEVAL_RESULTS.md).
 
 ## Measuring it
 

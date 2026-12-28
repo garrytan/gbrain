@@ -16,6 +16,7 @@ import type { resolveSkillsDir } from '../check-resolvable.ts';
 import type { Check } from '../doctor.ts';
 import type { DoctorDeadline } from './budget.ts';
 import type { BrainHealth } from '../../core/types.ts';
+import type { DoctorPriority } from '../../core/doctor-priority.ts';
 
 /** Returned by an entry to end the run; the checks gathered so far are the result. */
 export const STOP_DOCTOR: unique symbol = Symbol('STOP_DOCTOR');
@@ -47,12 +48,20 @@ export interface DoctorEntry {
   engineChecks?: readonly string[];
   /** The lowest tier that runs this entry (default `standard`). */
   tier?: DoctorTier;
+  /** Entry only runs under `--scope=all` (skipped under `--scope=brain`). */
+  scopeAllOnly?: boolean;
   /**
    * #6696 B1: an `ops` entry whose reads go past counters, config and catalog on
    * PGLite. Under `--tier ops` on PGLite it reports `not_applicable` instead of
    * running, and the ops report stays complete.
    */
   opsPglite?: 'not_applicable';
+  /** The entry's checks are never stored as a last known result: they describe this machine only. */
+  unrecorded?: true;
+  /** Only the owner of this machine ever gets it, so a remote caller is never told that it exists. */
+  ownerOnly?: true;
+  /** When false, the entry produces no checks for this run; normal traversal still invokes run(ctx) (which returns []), while expired-budget, ops-skip, --only unrun, and last-known bookkeeping omit it. */
+  appliesTo?(ctx: DoctorContext): boolean;
   run(ctx: DoctorContext): Promise<Check[] | typeof STOP_DOCTOR>;
 }
 
@@ -81,6 +90,8 @@ export interface DoctorContext {
   only?: ReadonlySet<string> | null;
   /** #6696 B1: the tier this run selected (default `standard`). */
   tier: DoctorTier;
+  /** GST-4426: `--priority` (default `all`): skip the entries that emit no check of this priority. */
+  priority?: DoctorPriority;
   /** #6696 B1: the run's absolute deadline (absent in tests that build a context by hand). */
   deadline?: DoctorDeadline;
   /** #6696 B2: the remote caller's readable sources (run_doctor tier/only); undefined: brain-wide or `--source`. */

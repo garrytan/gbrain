@@ -21,10 +21,10 @@ tool swap.
 
 | Question | If YES -> Agent Repo | If YES -> Brain Repo |
 |----------|---------------------|---------------------|
-| Would this file transfer if you switched AI agents? | YES | -- |
-| Would this file transfer if you switched to a different person? | -- | YES |
+| Would this file transfer if you switched AI agents? | -- | YES |
+| Would this generic tool/skill still apply to a different person (no personal knowledge)? | YES | -- |
 | Is this about how the agent behaves? | YES | -- |
-| Is this about a person, company, deal, meeting, or idea? | -- | YES |
+| Is this about a person, company, deal, meeting, idea, or personal task? | -- | YES |
 
 ### Quick Decision Tree
 
@@ -33,9 +33,10 @@ New file to create?
   |-- About a person, company, deal, project, meeting, idea? -> brain/
   |-- A spec, research doc, or strategic analysis? -> brain/
   |-- An original idea or observation? -> brain/originals/
+  |-- A personal task or todo? -> brain/ (slug ops/tasks, via daily-task-manager)
+  |-- A project/engineering backlog? -> project repo / issue tracker (not ops/tasks)
   |-- A daily session log or heartbeat state? -> agent-repo/
   |-- A skill, config, cron, or ops file? -> agent-repo/
-  |-- A task or todo? -> agent-repo/tasks/
 ```
 
 ### Agent Repo (operational config)
@@ -57,8 +58,6 @@ agent-repo/
 │   └── ...
 ├── cron/                  # Scheduled jobs
 │   └── jobs.json
-├── tasks/                 # Current task list
-│   └── current.md
 ├── hooks/                 # Event hooks + transforms
 ├── scripts/               # Operational scripts (collectors, gates)
 └── memory/                # Session logs, state files
@@ -70,6 +69,10 @@ agent-repo/
 
 What you know. People, companies, deals, meetings, ideas, media.
 This is the repo GBrain indexes.
+
+On `gbrain-base-v2`, `originals/` and `ideas/` both use `type: concept`.
+Set `subtype: original` or `subtype: idea` in frontmatter; see
+[Idea Capture](idea-capture.md#the-authorship-test).
 
 ```
 brain/
@@ -89,6 +92,7 @@ brain/
 │   └── calendar/
 │       └── YYYY/
 │           └── YYYY-MM-DD.md
+├── ops/                   # Personal task list (slug ops/tasks; daily-task-manager)
 ├── projects/              # Project specs and docs
 ├── writing/               # Essays, drafts, published work
 ├── diligence/             # Investment diligence materials
@@ -119,8 +123,8 @@ without losing your agent setup.
 **Privacy.** The brain contains sensitive information (people, deals, personal
 notes). The agent repo contains operational config. Different access controls.
 
-**GBrain indexes the brain repo.** Run `gbrain sync --repo ~/brain/` to keep
-the search index current. The agent repo is not indexed by default.
+**GBrain indexes registered brain repos.** Register with `gbrain sources add <id> --path ~/brain`
+and run `gbrain sync --source <id>`; the agent repo is not indexed by default.
 
 **Multi-source nuance.** With multi-source brains
 ([multi-source-brains.md](multi-source-brains.md)), "the brain repo" means

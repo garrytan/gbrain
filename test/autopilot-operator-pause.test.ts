@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { withEnv, emptyHome } from './helpers/with-env.ts';
-import { autopilotOperatorPauseMarkerPath, autopilotPaused, autopilotPausedMarkerPath } from '../src/core/autopilot-paths.ts';
+import { autopilotOperatorPauseMarkerPath, autopilotPaused, autopilotPausedMarkerPath, autopilotPauseReason } from '../src/core/autopilot-paths.ts';
 import { runAutopilotPauseCommand } from '../src/commands/autopilot-pause.ts';
 import { resolveAutopilotPositionals, runAutopilot, runAutopilotStatus } from '../src/commands/autopilot.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -49,6 +49,19 @@ describe('autopilot operator pause', () => {
       expect(out(() => runAutopilotPauseCommand(['--resume']))).toContain('Operator pause cleared');
       expect(autopilotPaused()).toBe(false);
       expect(out(() => runAutopilotPauseCommand(['--resume']))).toContain('No operator pause was set');
+    });
+  });
+
+  test('GST-4230: a pause marker whose reason cannot be read still names a pause', async () => {
+    await withEnv({ GBRAIN_HOME: emptyHome() }, () => {
+      expect(autopilotPauseReason()).toBeNull();
+      // A directory where the marker file belongs: it exists, so the host is paused, but it has no readable reason.
+      mkdirSync(autopilotOperatorPauseMarkerPath(), { recursive: true });
+      expect(autopilotPaused()).toBe(true);
+      expect(autopilotPauseReason()).toBe('pause marker present (its reason could not be read)');
+      rmSync(autopilotOperatorPauseMarkerPath(), { recursive: true, force: true });
+      writeFileSync(autopilotPausedMarkerPath(), 'migration hold\n');
+      expect(autopilotPauseReason()).toBe('migration hold');
     });
   });
 

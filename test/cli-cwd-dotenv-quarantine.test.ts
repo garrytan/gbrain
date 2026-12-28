@@ -11,6 +11,7 @@
  * cwd. The quarantine warning on stderr only appears when Bun really loaded
  * the file, so it doubles as the harness self-check.
  */
+import { BUN_START_FLAGS } from '../src/core/bun-start-flags.ts';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -717,7 +718,7 @@ describe('a cwd .env cannot reach the programs gbrain spawns (sanitized re-run)'
     });
     const r = await runCli([process.execPath, '--smol', entry, '--preflight'], dir, hermeticEnv(dir));
     expect(r.exitCode).toBe(7);
-    expect(r.stdout).toContain('EXECARGV=["--smol"]');
+    expect(r.stdout).toContain(`EXECARGV=${JSON.stringify(['--smol', ...BUN_START_FLAGS])}`);
   });
 
   // E5-2 (review cycle 5): execArgv was copied verbatim, so a RELATIVE runtime
@@ -749,9 +750,9 @@ describe('a cwd .env cannot reach the programs gbrain spawns (sanitized re-run)'
       expect(r.stderr).not.toContain('preload not found');
       expect(r.exitCode).toBe(7);
       expect(loadCount(pre.loads)).toBe(2);
-      // The re-run's execArgv carries the ABSOLUTE spelling, other flags untouched, order preserved.
+      // The re-run's execArgv carries the ABSOLUTE spelling, other flags untouched, order preserved, then gbrain's own start flags.
       const expected = argv(pre.rel).map((a) => a.replace(pre.rel, realpathSync(pre.abs)));
-      expect(r.stdout).toContain(`EXECARGV=${JSON.stringify(expected)}`);
+      expect(r.stdout).toContain(`EXECARGV=${JSON.stringify([...expected, ...BUN_START_FLAGS])}`);
     });
   }
 
@@ -761,7 +762,7 @@ describe('a cwd .env cannot reach the programs gbrain spawns (sanitized re-run)'
     const r = await runCli([process.execPath, '--preload', pre.abs, entry, '--preflight'], dir, hermeticEnv(dir));
     expect(r.exitCode).toBe(7);
     expect(loadCount(pre.loads)).toBe(2);
-    expect(r.stdout).toContain(`EXECARGV=${JSON.stringify(['--preload', pre.abs])}`);
+    expect(r.stdout).toContain(`EXECARGV=${JSON.stringify(['--preload', pre.abs, ...BUN_START_FLAGS])}`);
   });
 
   // A3-4 (red team): a relative `TMPDIR=t` in the .env would make mkdtemp return
@@ -1087,5 +1088,27 @@ describe('sanitized re-run: chdir back to the caller', () => {
     expect(r.exitCode).toBe(3);
     expect(r.stdout).toContain(`CWD=${live}`);
     expect(r.stderr).not.toContain('cannot return');
+  });
+
+  // P1 #6: end-to-end CLI quarantine test — a cwd .env assigning GBRAIN_TELEMETRY must force telemetry off (fail closed),
+  // never dropping an exported GBRAIN_TELEMETRY=off back to a saved community tier.
+  test('a cwd .env assigning GBRAIN_TELEMETRY forces telemetry off even when settings.json opted into community (P1 #6)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-telemetry-env-'));
+    scratch.push(dir);
+    writeFileSync(join(dir, '.env'), 'GBRAIN_TELEMETRY=on\n');
+    const env = hermeticEnv(dir, { GBRAIN_TELEMETRY: 'off', GBRAIN_TELEMETRY_URL: 'http://127.0.0.1:9' });
+    const telDir = join(env.GBRAIN_HOME, '.gbrain', 'telemetry');
+    mkdirSync(telDir, { recursive: true });
+    writeFileSync(join(telDir, 'settings.json'), JSON.stringify({
+      tier: 'community',
+      installation_id: '3f1b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d',
+      answered_at: new Date().toISOString(),
+    }));
+    const r = await runCli([process.execPath, CLI_PATH, 'telemetry', '--json'], dir, env);
+    expect(r.exitCode).toBe(0);
+    expect(r.stderr).toContain('[env] Ignoring GBRAIN_TELEMETRY');
+    const status = JSON.parse(r.stdout) as { tier: string; forced_off_by_env: boolean };
+    expect(status.tier).toBe('off');
+    expect(status.forced_off_by_env).toBe(true);
   });
 });

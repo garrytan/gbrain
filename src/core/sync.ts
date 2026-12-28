@@ -65,6 +65,8 @@ interface SyncableOptions {
    * and isn't waivable.
    */
   includeHidden?: string[];
+  /** Optional mapper from Git-root-relative path to source-scope-relative path for pruned-dir classification. */
+  scopeRel?: (path: string) => string;
   /**
    * Whether a path named like scaffolding (`isSyncMetafile`) is imported as a page all the same: a caller's
    * `metafilePagePredicate` (`sync-metafile-pages.ts`), which reads the file's head under the brain's
@@ -73,13 +75,7 @@ interface SyncableOptions {
   metafilePage?: (path: string) => boolean;
 }
 
-// v0.19.0 shipped a 9-extension allowlist (ts/tsx/js/jsx/mjs/cjs/py/rb/go). The
-// chunker already supports ~35 extensions via detectCodeLanguage but the sync
-// classifier dropped every other language on the floor — Rust/Java/C#/C++/etc.
-// files never reached the chunker on a normal repo sync, making v0.19.0's
-// "165 languages" claim aspirational (codex F1). v0.20.0 Layer 2 (1a) rewrites
-// isCodeFilePath to delegate to detectCodeLanguage so the sync classifier
-// matches the chunker's actual coverage.
+// v0.19.0 shipped a 9-extension allowlist (ts/tsx/js/jsx/mjs/cjs/py/rb/go).
 //
 // Kept as-is for now for `isAllowedByStrategy` fast-path + tests that
 // structurally reference it. Derived from the chunker's language map at
@@ -344,10 +340,44 @@ function globToRegex(pattern: string): RegExp {
   return new RegExp(regex);
 }
 
+const GLOB_REGEX_CACHE_MAX = 4096;
+const globRegexCache = new Map<string, RegExp>();
+const globRegexKeys: string[] = [];
+let globRegexEvictState = 0x9e3779b9;
+
+function cachedGlobToRegex(pattern: string): RegExp {
+  const cached = globRegexCache.get(pattern);
+  if (cached) return cached;
+  const compiled = globToRegex(pattern);
+  if (globRegexCache.size >= GLOB_REGEX_CACHE_MAX) {
+    globRegexEvictState = (Math.imul(globRegexEvictState, 1664525) + 1013904223) >>> 0;
+    const slot = (globRegexEvictState >>> 20) & (GLOB_REGEX_CACHE_MAX - 1);
+    const evicted = globRegexKeys[slot];
+    if (evicted !== undefined) globRegexCache.delete(evicted);
+    globRegexKeys[slot] = pattern;
+  } else {
+    globRegexKeys.push(pattern);
+  }
+  globRegexCache.set(pattern, compiled);
+  return compiled;
+}
+
 export function matchesAnyGlob(path: string, patterns?: string[]): boolean {
   if (!patterns || patterns.length === 0) return false;
   const normalized = path.replace(/\\/g, '/');
-  return patterns.some((pattern) => globToRegex(pattern).test(normalized));
+  return patterns.some((pattern) => cachedGlobToRegex(pattern).test(normalized));
+}
+
+/**
+ * The globs of a stored `sync.exclude` (commas, lines or a JSON list, also one with a path added behind it) and a run's
+ * `--exclude`, ready to match against a path relative to the source root: a leading `/` or `./` means that root, and a folder (`raw/`) means everything in it (#13603).
+ */
+export function excludeGlobs(stored: string | null | undefined, extra: readonly string[] = []): string[] {
+  let listed: unknown;
+  try { listed = JSON.parse(stored ?? ''); } catch { /* not a JSON list */ }
+  const patterns = Array.isArray(listed) && listed.every(p => typeof p === 'string') ? listed as string[] : (stored ?? '').split(/[\n,]/).map(p => p.replace(/^\s*\[?\s*"/, '').replace(/"\s*\]?\s*$/, ''));
+  return [...new Set([...extra, ...patterns].map(p => p.trim().replace(/^(?:\.?\/)+/, '')).filter(Boolean)
+    .map(p => (p.endsWith('/') ? `${p}**` : p)))];
 }
 
 /**
@@ -464,12 +494,29 @@ export function pruneDir(name: string, parentDir?: string): boolean {
  * git-listing fast path this function guards, so the gap is scoped to
  * importing a bare (non-git) directory.
  */
-export function isPathPruned(path: string, includeHidden?: string[]): boolean {
+/**
+ * True when `path` is under an underscore-prefixed retired/staging folder or
+ * stub inside `atoms/` (`atoms/_culled/...`, `atoms/_merged/...`,
+ * `atoms/_review/...`, `atoms/_extraction-2026-04-01.md`,
+ * `atoms/2026-04-01/_culled/...`). Non-leading underscores (`atoms/my_atom.md`)
+ * and underscore paths outside `atoms/` (`people/_draft.md`) are unaffected.
+ */
+export function isRetiredAtomPath(path: string): boolean {
+  const normalized = path.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!normalized.startsWith('atoms/')) return false;
+  return normalized.slice('atoms/'.length).split('/').some((seg) => seg.startsWith('_'));
+}
+
+export function isPathPruned(path: string, includeHidden?: string[], rawPath?: string): boolean {
   const segments = path.split('/');
   if (segments.some((seg) => PRUNE_DIR_NAMES.has(seg) || seg === OWNED_FOLDER_ROOT || seg.endsWith('.raw'))) return true;
-  const dotPruned = segments.some((seg) => seg.startsWith('.'));
-  if (!dotPruned) return false;
-  return !(includeHidden && includeHidden.length > 0 && matchesAnyGlob(path, includeHidden));
+  const hiddenPruned = segments.some((seg) => seg.startsWith('.')) || isRetiredAtomPath(path);
+  if (!hiddenPruned) return false;
+  if (!includeHidden || includeHidden.length === 0) return true;
+  return !(
+    matchesAnyGlob(path, includeHidden)
+    || (rawPath !== undefined && rawPath !== path && matchesAnyGlob(rawPath, includeHidden))
+  );
 }
 
 /**
@@ -669,7 +716,7 @@ function classifySync(path: string, opts: SyncableOptions = {}): SyncableReason 
   // vendor/generated trees (`node_modules/`, `vendor/`, …) at any depth.
   // `opts.includeHidden` can waive the leading-dot part of this — see
   // `isPathPruned`'s doc comment for exactly what is and isn't waivable.
-  if (isPathPruned(path, opts.includeHidden)) return 'pruned-dir';
+  if (isPathPruned(opts.scopeRel ? opts.scopeRel(path) : path, opts.includeHidden, path)) return 'pruned-dir';
 
   // Skip meta files that aren't pages (a typed nested one is a page when the caller's predicate says so)
   if (isSyncMetafile(path) && !opts.metafilePage?.(path)) return 'metafile';
@@ -811,14 +858,9 @@ export function pathToSlug(
 /**
  * v0.20.0 Cathedral II Layer 1a (SP-5 fix) — centralized slug dispatcher.
  *
- * Before Cathedral II, `importFromFile` / `importCodeFile` chose between
- * `slugifyPath` and `slugifyCodePath` inline, but the sync delete/rename
- * paths in `performSync` always called `pathToSlug(path)` with the default
- * pageKind='markdown'. For a 9-extension-wide code classifier this was
- * mostly correct (code files were rare), but Layer 1a widens the classifier
- * to ~35 extensions and without this dispatcher, deleting or renaming a
- * Rust/Java/Ruby/etc. file would try to delete the wrong slug (the
- * markdown-style slug) and leave the real code-slug page orphaned forever.
+ * Before Cathedral II, `importFromFile` / `importCodeFile` chose between `slugifyPath` and
+ * `slugifyCodePath` inline, but the sync delete/rename paths in `performSync` always called
+ * `pathToSlug(path)` with the default pageKind='markdown'.
  *
  * Every sync-path caller that used to pick a pageKind manually should now
  * call resolveSlugForPath — it derives the right slug shape from

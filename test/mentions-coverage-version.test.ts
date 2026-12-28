@@ -92,7 +92,7 @@ describe('coverage after a version bump on an unchanged brain', () => {
 
     const coverage = await readMentionCoverage(engine, ['default']);
     expect(coverage).toMatchObject({ state: 'pending', pending_pages: 6, degraded: true });
-    expect(mentionCoverageNotice(coverage)?.fix?.argv).toEqual(['gbrain', 'extract', '--stale', '--catch-up']);
+    expect(mentionCoverageNotice(coverage)?.fix?.argv).toEqual(['gbrain', 'extract', '--stale', '--catch-up', '--source-id', 'default']);
     // The recount is saved once on the status row with this binary's stamp.
     expect(await statusRow()).toMatchObject({ state: 'pending', pending: 6 });
     expect((await statusRow()).policy_fingerprint).toEndWith(`;${INDEX_VERSION_STAMP}`);

@@ -304,7 +304,15 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
   },
   {
     id: 'vector_plan', resolution: 'operator', registration: 'wave',
-    count: d => (d.outcome === 'index_unused' || d.outcome === 'legacy_guard' ? 1 : 0),
+    count: d => (
+      d.outcome === 'index_unused'
+      || d.outcome === 'legacy_guard'
+      || d.outcome === 'halfvec_deferred_disk'
+      || d.outcome === 'halfvec_deferred_dsm'
+      || d.outcome === 'halfvec_retry_exhausted'
+      || d.outcome === 'halfvec_fallback'
+      ? 1 : 0
+    ),
     impact: 'Vector search on the active embedding column does not use its HNSW index, so vector candidates can time out and hybrid search falls back to keyword hits',
     instruction: 'Upgrade gbrain on the brain host and rerun `gbrain doctor`; check the HNSW index state doctor reports; remove `search.vector_legacy_guard` / GBRAIN_VECTOR_LEGACY_GUARD unless it rolled back a regression, then restart the owning service (docs/guides/troubleshooting.md#hybrid-search-returns-only-keyword-hits).',
     run: async engine => (await import('./checks/vector-plan.ts')).vectorPlanCheck(engine),
@@ -348,8 +356,8 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
   {
     id: 'atom_provenance_drift', resolution: 'repair', registration: 'doctor.ts',
     hostOnly: 'Retiring stale atoms is a host-side, explicit-only repair.',
-    count: d => Number(d.drifted ?? 0),
-    impact: 'Some atoms reference a source page that is gone or was edited, and still surface in search with a quote no current page contains',
+    count: d => Number(d.retirable ?? d.drifted ?? 0),
+    impact: 'Some atoms reference a source page that is gone, or was edited and extracted again, and still surface in search with a quote no current page contains',
     run: async engine => (await import('./checks/extraction-sync.ts')).computeAtomProvenanceDriftCheck(engine),
   },
   {
@@ -361,9 +369,9 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
   },
   {
     id: 'atom_fence_rows', resolution: 'repair', registration: 'wave',
-    hostOnly: 'Narrowing atoms to private is a host-side, explicit-only repair.',
-    count: d => Number(d.count ?? 0),
-    impact: 'Some world atoms carry text of a fence row their source page shows only to the owner',
+    hostOnly: 'Hiding these from other readers is a host-side, explicit-only repair.',
+    count: d => Number(d.count ?? 0) + Number(d.events_deleted ?? 0),
+    impact: 'Some atoms, timeline events, open loops or syntheses carry a row that only the owner should get',
     run: async (engine, scope) => (await import('./checks/atom-fence-rows.ts')).atomFenceRowsCheck(engine, scope.sourceIds),
   },
   {
@@ -458,6 +466,14 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
     run: async (engine, scope) => (await import('./checks/loop-facts.ts')).loopFactsDriftCheck(engine, scope.sourceIds),
   },
   {
+    id: 'people_promotions_pending', resolution: 'operator', registration: 'wave',
+    hostOnly: 'People candidates and promote receipts are for the brain owner on the host only.',
+    count: d => Number(d.pending ?? 0),
+    impact: 'Some people promotes stopped before they finished and hold their candidate until finished or released',
+    instruction: 'On the brain host, finish each with the `gbrain people promote <candidate> --expect <digest>` command doctor prints, or release it with `gbrain people undo <receipt>` (docs/guides/people-from-chats.md#unsettled-promotes).',
+    run: async (engine, scope) => (await import('./checks/people-promotions.ts')).peoplePromotionsPendingCheck(engine, scope.sourceIds),
+  },
+  {
     id: 'ontology_facts_fenced', resolution: 'repair', registration: 'wave',
     hostOnly: 'Restoring fenced ontology observations is a host-side, explicit-only repair.',
     count: d => Number(d.fenced ?? 0) + Number(d.retired ?? 0),
@@ -511,8 +527,11 @@ export function findingSource(finding: Pick<WaveFinding, 'check'>): string | und
 }
 
 /** The repair kind that clears a wave finding, when its resolution is `repair`. */
-export function waveRepairKind(spec: WaveCheckSpec) {
-  return spec.resolution === 'repair' ? repairForCheck(spec.id)?.kind : undefined;
+export function waveRepairKind(spec: WaveCheckSpec, check?: Pick<WaveFinding['check'], 'details'>) {
+  if (spec.resolution !== 'repair') return undefined;
+  const held = Number(check?.details?.held);
+  if (spec.id === 'git_held_files' && Number.isFinite(held) && held > 0 && check?.details?.fences === held) return 'fences' as const;
+  return repairForCheck(spec.id)?.kind;
 }
 
 export const REMOTE_HOST_ACTION = 'host operator action required: on the brain host run `gbrain doctor --remediation-plan`';

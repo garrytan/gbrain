@@ -38,12 +38,12 @@ const SYNC_PAGE_KINDS = "r.intent->>'kind' IN ('managed_sync_import','managed_sy
  * #6712 retired the knock-on exemption ($6): no page is cancelled for another page's failure any more, and the cursor
  * converts a legacy knock-on it meets in place (sync-run.ts `refreezeInPlace`).
  */
-const incompleteSyncReceiptSql = (limit: number) => `(SELECT r.request_id::text AS request_id FROM persistence_requests r
+const incompleteSyncReceiptSql = (limit: number) => `(SELECT r.id::text AS id, r.request_id::text AS request_id FROM persistence_requests r
     WHERE r.worktree_id=$1::uuid AND r.recovery IS NOT NULL LIMIT ${limit})
-  UNION ALL (SELECT r.request_id::text FROM persistence_requests r
+  UNION ALL (SELECT r.id::text, r.request_id::text FROM persistence_requests r
     WHERE r.worktree_id=$1::uuid AND r.intent->>'runId'=$2 AND r.state<>'committed' AND ${SYNC_PAGE_KINDS}
       AND r.state IN ('queued','running','recovering') LIMIT ${limit})
-  UNION ALL (SELECT r.request_id::text FROM persistence_requests r
+  UNION ALL (SELECT r.id::text, r.request_id::text FROM persistence_requests r
     LEFT JOIN LATERAL (SELECT true AS found FROM persistence_requests committed WHERE committed.source_id=r.source_id
         AND committed.intent->>'runId'=$2 AND committed.intent->>'index'=r.intent->>'index'
         AND committed.state='committed' AND committed.intent ? 'runId' LIMIT 1) sibling ON true
@@ -128,11 +128,13 @@ export async function probeCheckpointBlocker(...args: Parameters<typeof findInco
  * knock-on from a root; read-only. The checkpoint itself names only the first (`findIncompleteSyncReceipt`).
  */
 export async function listIncompleteSyncReceipts(engine: Pick<BrainEngine, 'executeRaw'>, worktreeId: string, runId: string, superseded: string[] = [],
-  settled: SyncSettledIndexes | null = null): Promise<Array<{ request_id: string; slug: string; state: string; code: string | null; index: number | null; recovery: boolean }>> {
+  settled: SyncSettledIndexes | null = null): Promise<Array<{ internal_id: string; request_id: string; slug: string; state: string; code: string | null; index: number | null; recovery: boolean }>> {
   const ranges = settled?.ranges ?? [];
-  return engine.executeRaw(`SELECT r.request_id::text AS request_id, r.slug, r.state, r.error_code AS code, (r.intent->>'index')::int AS index, r.recovery IS NOT NULL AS recovery
-      FROM persistence_requests r WHERE r.request_id::text IN (SELECT request_id FROM (${incompleteSyncReceiptSql(20)}) blockers) ORDER BY r.sequence LIMIT 20`,
+  const rows = await engine.executeRaw<{ internal_id: string; request_id: string; slug: string; state: string; code: string | null; index: number | null; recovery: boolean }>(
+    `SELECT r.id::text AS internal_id, r.request_id::text AS request_id, r.slug, r.state, r.error_code AS code, (r.intent->>'index')::int AS index, r.recovery IS NOT NULL AS recovery
+      FROM persistence_requests r WHERE r.id::text IN (SELECT id FROM (${incompleteSyncReceiptSql(20)}) blockers) ORDER BY r.sequence LIMIT 20`,
     [worktreeId, runId, superseded, ranges.map(range => range[0]), ranges.map(range => range[1])]);
+  return rows;
 }
 
 /** #6643: `settled` with `[from, to]` added, merged into the last range when contiguous. */

@@ -25,6 +25,7 @@ import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
 import { bindOrigin } from './origin-guard.ts';
+import { markMovedOn } from './moved-on.ts';
 
 /** The frozen intent fields of an image entry: the bytes as base64 and their hash (`rawHash` and `content` agree on a committed, clean file). */
 export function frozenImageIntent(bytes: Buffer): { content: string; contentHash: string } {
@@ -93,8 +94,10 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
   const mutation: PreparedMutation = { observedRevision: ready.observedRevision, trust: await ownerImportTrust(engine, row, null, p.sourcePath),
     validate: async tx => { await ctx.validate(tx); await ready.validate(tx); },
     noop: ready.noop && !ctx.renamedFrom, contentUnchanged: ready.noop && !ctx.renamedFrom, deferEmbedding: true, apply: async tx => {
+      const old = ctx.renamedFrom && await tx.getPage(ctx.renamedFrom.slug, { sourceId: row.source_id });
       if (ctx.renamedFrom) { await tx.createVersion(ctx.renamedFrom.slug, { sourceId: row.source_id }); await tx.softDeletePage(ctx.renamedFrom.slug, { sourceId: row.source_id }); }
       await ready.apply(tx);
+      if (old) await markMovedOn(tx, old.id, (await tx.getPage(row.slug, { sourceId: row.source_id }))!.id);
       await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath: p.sourcePath, liveOnly: true });
       await ctx.releaseHold(tx);
       await ctx.recordProvenance(tx);

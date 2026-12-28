@@ -18,6 +18,7 @@
  * Reader: doctor `sync_soak_counters` (`readSoakCounters`).
  */
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import { GIT_HOLD_OP, gitHoldFingerprint } from './sync-holds.ts';
 
 export const SOAK_COUNTERS_OP = 'sync-soak-counters';
@@ -26,7 +27,7 @@ export const INTERVENTION_KINDS = ['sync_non_plain', 'repair_apply', 'unblock_ap
 export const CONTENT_DECISION_KINDS = ['file_drift_apply', 'file_drift_hold'] as const;
 export type SoakKind = typeof INTERVENTION_KINDS[number] | typeof CONTENT_DECISION_KINDS[number];
 /** Sync flags an operator reaches for to recover a run; a scheduler's run carries none of them. */
-export const NON_PLAIN_SYNC_FLAGS = ['--retry-failed', '--full', '--skip-failed', '--break-lock', '--force-break-lock', '--reset-checkpoint', '--no-delegate', '--acknowledge-managed'] as const;
+export const NON_PLAIN_SYNC_FLAGS = ['--retry-failed', '--full', '--skip-failed', '--break-lock', '--force-break-lock', '--reset-checkpoint', '--no-delegate', '--acknowledge-managed', '--rebind-checkout'] as const;
 /** Holds the sweep stamps per sync; the rest are counted by the next sync. */
 const SWEEP_LIMIT = 500;
 
@@ -35,7 +36,7 @@ const day = (at: number) => new Date(at).toISOString().slice(0, 10);
 
 /** Adds `n` to one counter of today's row. Never throws. */
 export async function recordSoakEvent(engine: Exec, kind: SoakKind, n = 1): Promise<void> {
-  if (n <= 0) return;
+  if (n <= 0 || isReadOnlyEngine(engine)) return;
   const today = day(Date.now());
   await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,jsonb_build_array(jsonb_build_object('day',$2::text,$3::text,$4::int)))
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array(op_checkpoints.completed_keys->0

@@ -172,7 +172,7 @@ describe('owner behaviour is unchanged', () => {
 /** The SQL between `marker` recipe comments in docs/ENGINES.md, for `role`. */
 function docsRecipe(marker: string, role: string): string {
   // test-reads-source-ok[structural]: the operator recipes are applied verbatim, so the documented policies are the tested ones.
-  const doc = readFileSync(new URL('../docs/ENGINES.md', import.meta.url), 'utf8');
+  const doc = readFileSync(new URL('../docs/reference/engines-internals.md', import.meta.url), 'utf8');
   const block = new RegExp(`<!-- gbrain:${marker}:begin[^>]*-->\\s*\`\`\`sql\\n([\\s\\S]*?)\`\`\`\\s*<!-- gbrain:${marker}:end -->`).exec(doc);
   if (!block) throw new Error(`docs/ENGINES.md has no ${marker} block`);
   return block[1]!.replaceAll('<writer-role>', role);

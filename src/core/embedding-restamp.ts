@@ -16,23 +16,48 @@
  * read and the stamp makes the UPDATE match nothing; that page is retried on
  * a later run. It never touches content or vectors.
  *
- * Bounded: at most EMBEDDING_RESTAMP_MAX_PAGES pages per run. A run that
- * throws counts a failed attempt in the heal audit; after
- * EMBEDDING_RESTAMP_FAILURE_BOUND consecutive failed runs doctor's
- * `embedding_restamp_stalled` check (page class) reports it. A run that
- * completes resets the count. `embed.restamp.enabled=false` turns it off.
+ * Bounded: scans pages in keyset primary-key windows (`selectRestampWindow`,
+ * up to EMBEDDING_RESTAMP_SCAN_WINDOW rows per statement, evaluating chunk
+ * readiness with a single grouped `ANY($ids)` aggregate only on eligible page
+ * IDs in the window) within per-run stamp, scan, and wall-clock budgets. The
+ * scan cursor persists in `config` (`embed.restamp.cursor`) bound to the
+ * active signature and column, wraps to 0 past the end of `pages`, and resets
+ * cleanly when the signature or active column changes. A run that throws counts
+ * a failed attempt in the heal audit; after EMBEDDING_RESTAMP_FAILURE_BOUND
+ * consecutive failed runs doctor's `embedding_restamp_stalled` check (page
+ * class) reports it. A run that completes resets the count.
+ * `embed.restamp.enabled=false` turns it off.
  */
 import type { BrainEngine } from './engine.ts';
 import { resolveActiveEmbeddingColumnFromEngine, quoteIdentifier } from './search/embedding-column.ts';
 import { pageBudgetLimitedFilter } from './page-size-policy.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { currentSpaceChunkPredicate, splitEmbeddingSignature } from './embedding-invalidation.ts';
+import { selectRestampWindow } from './engine-sql/embedding-restamp.ts';
 import { healEnabled, readHealAudit, recordHealAudit } from './heal-audit.ts';
 
 export const EMBEDDING_RESTAMP_ENABLED_KEY = 'embed.restamp.enabled';
+export const EMBEDDING_RESTAMP_CURSOR_KEY = 'embed.restamp.cursor';
 export const EMBEDDING_RESTAMP_CODE = 'embedding_restamp';
 export const EMBEDDING_RESTAMP_MAX_PAGES = 500;
+export const EMBEDDING_RESTAMP_SCAN_WINDOW = 500;
+export const EMBEDDING_RESTAMP_MAX_SCAN_PAGES = 50_000;
+export const EMBEDDING_RESTAMP_TIME_BUDGET_MS = 15_000;
 export const EMBEDDING_RESTAMP_FAILURE_BOUND = 3;
+
+export interface EmbeddingRestampCursorState {
+  signature: string;
+  column: string;
+  cursor: number;
+}
+
+export interface EmbeddingRestampOpts {
+  maxPages?: number;
+  scanWindow?: number;
+  maxScanPages?: number;
+  timeBudgetMs?: number;
+  signal?: AbortSignal;
+}
 
 export interface EmbeddingRestampResult {
   /** Pages stamped this run. */
@@ -40,9 +65,13 @@ export interface EmbeddingRestampResult {
   chunks: number;
   /** Pages the guarded UPDATE no longer matched (changed between read and stamp); retried next run. */
   rejected: number;
-  /** More candidates remain past the per-run bound. */
+  /** More pages remain past this run's stamp, scan, or time bound. */
   capped: boolean;
   max_pages: number;
+  /** Candidate pages scanned by primary-key window this run. */
+  scanned: number;
+  /** Persisted keyset cursor after this run (0 after wrapping past the end of pages). */
+  cursor: number;
   /** Consecutive failed runs including this one (0 after a completed run). */
   failed_runs: number;
   error?: string;
@@ -69,44 +98,153 @@ async function lastFailedRuns(engine: BrainEngine): Promise<number> {
   return last?.outcome === 'failed' || last?.outcome === 'escalated' ? last.attempt : 0;
 }
 
+function parseSavedCursor(raw: string | null, signature: string, column: string): { cursor: number; hasStoredRow: boolean } {
+  if (raw === null) return { cursor: 0, hasStoredRow: false };
+  try {
+    const parsed = JSON.parse(raw) as Partial<EmbeddingRestampCursorState>;
+    const cursor = Number(parsed?.cursor);
+    if (parsed?.signature === signature && parsed?.column === column && Number.isSafeInteger(cursor) && cursor > 0) {
+      return { cursor, hasStoredRow: true };
+    }
+    return { cursor: 0, hasStoredRow: true };
+  } catch {
+    return { cursor: 0, hasStoredRow: true };
+  }
+}
+
+async function persistCursor(engine: BrainEngine, signature: string, column: string, cursor: number, hasStoredRow: boolean): Promise<boolean> {
+  if (cursor === 0 && !hasStoredRow) return false;
+  const state: EmbeddingRestampCursorState = { signature, column, cursor };
+  await engine.setConfig(EMBEDDING_RESTAMP_CURSOR_KEY, JSON.stringify(state));
+  return true;
+}
+
 /**
- * Restamp up to `maxPages` current-space pages under `signature`. Returns null
- * when the heal is off or the signature carries no width. Never calls a provider.
+ * Restamp up to `maxPages` current-space pages under `signature` across
+ * bounded primary-key scan windows. Returns null when the heal is off or the
+ * signature carries no width. Never calls a provider.
  */
 export async function restampCurrentSpaceSignatures(engine: BrainEngine, signature: string,
-  opts: { maxPages?: number; signal?: AbortSignal } = {}): Promise<EmbeddingRestampResult | null> {
+  opts: EmbeddingRestampOpts = {}): Promise<EmbeddingRestampResult | null> {
   if (!await healEnabled(engine, EMBEDDING_RESTAMP_ENABLED_KEY)) return null;
   const { model, dims } = splitEmbeddingSignature(signature);
   if (dims === null) return null;
-  const maxPages = opts.maxPages ?? EMBEDDING_RESTAMP_MAX_PAGES;
-  const result: EmbeddingRestampResult = { pages: 0, chunks: 0, rejected: 0, capped: false, max_pages: maxPages, failed_runs: 0 };
+  const rawMaxPages = Math.trunc(opts.maxPages ?? EMBEDDING_RESTAMP_MAX_PAGES);
+  const maxPages = Number.isFinite(rawMaxPages) && rawMaxPages >= 0 ? rawMaxPages : EMBEDDING_RESTAMP_MAX_PAGES;
+  const rawScanWindow = Math.trunc(opts.scanWindow ?? EMBEDDING_RESTAMP_SCAN_WINDOW);
+  const scanWindow = Number.isFinite(rawScanWindow) && rawScanWindow >= 1 ? rawScanWindow : EMBEDDING_RESTAMP_SCAN_WINDOW;
+  const rawMaxScan = Math.trunc(opts.maxScanPages ?? EMBEDDING_RESTAMP_MAX_SCAN_PAGES);
+  const maxScanPages = Number.isFinite(rawMaxScan) && rawMaxScan >= 1 ? rawMaxScan : EMBEDDING_RESTAMP_MAX_SCAN_PAGES;
+  const timeBudgetMs = opts.timeBudgetMs ?? EMBEDDING_RESTAMP_TIME_BUDGET_MS;
+  const deadline = Number.isFinite(timeBudgetMs) && timeBudgetMs > 0 ? Date.now() + timeBudgetMs : Infinity;
+  const result: EmbeddingRestampResult = {
+    pages: 0, chunks: 0, rejected: 0, capped: false, max_pages: maxPages, scanned: 0, cursor: 0, failed_runs: 0,
+  };
+  if (maxPages === 0) return result;
   try {
-    const colId = quoteIdentifier((await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name);
-    const candidates = await engine.executeRaw<{ id: number; source_id: string; slug: string; revision: string; signature: string | null; chunks: number }>(
-      `SELECT p.id, p.source_id, p.slug, p.knowledge_revision::text AS revision, p.embedding_signature AS signature,
-              (SELECT count(*)::int FROM content_chunks cc WHERE cc.page_id = p.id AND ${chunkGenerationFilter('p', 'cc')}) AS chunks
-         FROM pages p WHERE ${restampablePage(colId)}
-        ORDER BY p.id LIMIT ${maxPages + 1}`, [signature, model, dims]);
-    result.capped = candidates.length > maxPages;
-    for (const page of candidates.slice(0, maxPages)) {
+    const colName = (await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
+    const colId = quoteIdentifier(colName);
+    const saved = parseSavedCursor(await engine.getConfig(EMBEDDING_RESTAMP_CURSOR_KEY), signature, colName);
+    let hasStoredRow = saved.hasStoredRow;
+    const startCursor = saved.cursor;
+    let cursor = startCursor;
+    result.cursor = cursor;
+    let wrapped = false;
+    let upperBound: number | undefined;
+    let attempted = 0;
+    let batches = 0;
+
+    while (attempted < maxPages && result.scanned < maxScanPages) {
       if (opts.signal?.aborted) break;
-      await beforeStampForTests?.(page.id);
-      const stamped = await engine.transaction(async tx => {
-        await tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]);
-        const active = quoteIdentifier((await resolveActiveEmbeddingColumnFromEngine(tx, { fallbackToLegacy: true })).name);
-        if (active !== colId) return false;
-        const rows = await tx.executeRaw<{ id: number }>(
-          `UPDATE pages p SET embedding_signature = $1
-            WHERE p.id = $4 AND p.knowledge_revision = $5::uuid AND p.embedding_signature IS NOT DISTINCT FROM $6::text
-              AND ${restampablePage(active)}
-            RETURNING p.id`, [signature, model, dims, page.id, page.revision, page.signature]);
-        return rows.length === 1;
+      if (batches > 0 && Date.now() >= deadline) {
+        result.capped = true;
+        break;
+      }
+      const batchLimit = Math.min(scanWindow, maxScanPages - result.scanned);
+      const win = await selectRestampWindow(engine, {
+        signature, model, dims, column: colName, afterPageId: cursor, maxPageId: upperBound, limit: batchLimit,
       });
-      if (stamped) { result.pages++; result.chunks += Number(page.chunks); } else result.rejected++;
+      batches++;
+      result.scanned += win.scanned;
+
+      if (win.scanned === 0 || win.lastPageId === null) {
+        if (!wrapped && startCursor > 0 && result.scanned === 0) {
+          cursor = 0;
+          wrapped = true;
+          upperBound = startCursor;
+          hasStoredRow = await persistCursor(engine, signature, colName, 0, hasStoredRow);
+          result.cursor = 0;
+          continue;
+        }
+        cursor = 0;
+        hasStoredRow = await persistCursor(engine, signature, colName, 0, hasStoredRow);
+        result.cursor = 0;
+        break;
+      }
+
+      let stoppedEarly = false;
+      let lastProcessedId: number | null = null;
+      for (const page of win.candidates) {
+        if (opts.signal?.aborted) {
+          stoppedEarly = true;
+          break;
+        }
+        if (attempted >= maxPages || ((attempted > 0 || batches > 1) && Date.now() >= deadline)) {
+          result.capped = true;
+          stoppedEarly = true;
+          break;
+        }
+        await beforeStampForTests?.(page.id);
+        const stamped = await engine.transaction(async tx => {
+          await tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]);
+          const active = quoteIdentifier((await resolveActiveEmbeddingColumnFromEngine(tx, { fallbackToLegacy: true })).name);
+          if (active !== colId) return false;
+          const rows = await tx.executeRaw<{ id: number }>(
+            `UPDATE pages p SET embedding_signature = $1
+              WHERE p.id = $4 AND p.knowledge_revision = $5::uuid AND p.embedding_signature IS NOT DISTINCT FROM $6::text
+                AND ${restampablePage(active)}
+              RETURNING p.id`, [signature, model, dims, page.id, page.revision, page.signature]);
+          return rows.length === 1;
+        });
+        attempted++;
+        lastProcessedId = page.id;
+        if (stamped) { result.pages++; result.chunks += Number(page.chunks); } else result.rejected++;
+      }
+
+      if (stoppedEarly) {
+        if (lastProcessedId !== null) {
+          cursor = lastProcessedId;
+          hasStoredRow = await persistCursor(engine, signature, colName, cursor, hasStoredRow);
+          result.cursor = cursor;
+        }
+        break;
+      }
+
+      if (win.scanned < batchLimit) {
+        cursor = 0;
+        hasStoredRow = await persistCursor(engine, signature, colName, 0, hasStoredRow);
+        result.cursor = 0;
+        break;
+      }
+
+      cursor = win.lastPageId;
+      if (upperBound !== undefined && cursor >= upperBound) {
+        cursor = 0;
+        hasStoredRow = await persistCursor(engine, signature, colName, 0, hasStoredRow);
+        result.cursor = 0;
+        break;
+      }
+      hasStoredRow = await persistCursor(engine, signature, colName, cursor, hasStoredRow);
+      result.cursor = cursor;
+      if (attempted >= maxPages || result.scanned >= maxScanPages) {
+        result.capped = true;
+        break;
+      }
     }
+
     if (result.pages > 0 || await lastFailedRuns(engine) > 0) {
       await recordHealAudit(engine, [{ code: EMBEDDING_RESTAMP_CODE, outcome: 'restamped', attempt: 0, bound: EMBEDDING_RESTAMP_FAILURE_BOUND,
-        subject: signature, detail: `${result.pages} page(s), ${result.chunks} chunk(s); ${result.rejected} changed under the stamp${result.capped ? `; more remain past the ${maxPages}-page bound` : ''}` }]);
+        subject: signature, detail: `${result.pages} page(s), ${result.chunks} chunk(s); ${result.rejected} changed under the stamp; scanned ${result.scanned} page(s) to cursor ${result.cursor}${result.capped ? `; more remain past the run bound` : ''}` }]);
     }
     return result;
   } catch (error) {

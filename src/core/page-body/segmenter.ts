@@ -40,7 +40,8 @@ import { isMaterializedMarkerLine, materializedMarkerSpans } from '../timeline-m
 import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
 import { TIMELINE_HEADING_RE } from '../link-extraction.ts';
 import { DAY_HEADER_RE, matchAnchorLine } from '../conversation-parser/parse.ts';
-import { clip, DATE, FENCE, HEADING, HEADING_MAX_CHARS } from '../page-window/window.ts';
+import { clip, DateRange, HEADING, HEADING_MAX_CHARS } from '../page-window/window.ts';
+import { stepCodeFence } from '../fence-scan.ts';
 import { SEGMENT_MAX_BYTES, SEGMENT_MIN_BYTES, SEGMENT_RANK4_BYTES, SEGMENT_TARGET_BYTES } from './limits.ts';
 import type { BodyRegion, JsonObject, SegmentCutKind } from './types.ts';
 import { cloneEntryState, type EntryState } from './entry-state.ts';
@@ -55,7 +56,7 @@ export const SEGMENTER_VERSION = 1;
 
 /** Between min and target, a candidate cuts when the top bits of its line's gear hash are zero (1 in 1024 candidates). */
 const GEAR_TOP_BITS = 10;
-const OUTLINE_MAX_HEADINGS = 64;
+export const OUTLINE_MAX_HEADINGS = 64;
 /** Projection text is handed to the PEM scan in batches of this many chars (its buffer is re-read per feed). */
 const PEM_FEED_CHARS = 64 * 1024;
 /** Closed segments waiting on the PEM lookahead are held up to this many bytes, then released fail closed. */
@@ -222,14 +223,18 @@ export class Segmenter {
   private cur: OpenSegment;
   private closed: ClosedSegment[] = [];
   private ready: SegmentOut[] = [];
-  private outline: { fence: boolean; midLine: boolean };
+  private outline: { fence: boolean; midLine: boolean; fenceOpener: string | null };
   private done = false;
 
   constructor(entry: EntryState, private readonly opts: SegmentOptions) {
     this.st = cloneEntryState(entry);
     this.split = newLineSplit(opts.byteStart, entry.at);
     this.pem = initialPemScan(entry.pem.start);
-    this.outline = { ...entry.outline };
+    this.outline = {
+      fence: entry.outline.fence,
+      midLine: entry.outline.midLine,
+      fenceOpener: entry.outline.fenceOpener !== undefined ? entry.outline.fenceOpener : (entry.outline.fence ? '```' : null),
+    };
     this.cur = this.openSegment(cloneEntryState(entry), opts.byteStart, opts.lineStart);
   }
 
@@ -562,19 +567,22 @@ export class Segmenter {
     };
   }
 
-  /** pageOutline's heading and date reading over one segment's static projection, carrying its fence toggle. */
+  /** pageOutline's heading and date reading over one segment's static projection, carrying CommonMark fence state. */
   private outlineOf(text: string): { outline: OutlineHeading[]; dateMin: string | null; dateMax: string | null } {
     const outline: OutlineHeading[] = [];
     let at = 0;
     let byte = 0;
     let skip = this.outline.midLine;
+    let open = this.outline.fenceOpener;
     while (at < text.length) {
       const nl = text.indexOf('\n', at);
       const end = nl === -1 ? text.length : nl;
       if (!skip) {
-        const line = text.slice(at, end);
-        if (FENCE.test(line)) this.outline.fence = !this.outline.fence;
-        else if (!this.outline.fence && outline.length < OUTLINE_MAX_HEADINGS) {
+        const rawLine = text.slice(at, end);
+        const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+        const step = stepCodeFence(line, open);
+        open = step.open;
+        if (!step.isFenceLine && open === null && outline.length < OUTLINE_MAX_HEADINGS) {
           const h = HEADING.exec(line);
           if (h) outline.push({ proj_byte: byte, level: h[1]!.length, text: detached(clip(h[2]!, HEADING_MAX_CHARS)) });
         }
@@ -585,14 +593,12 @@ export class Segmenter {
       byte += utf8Len(text, at, next);
       at = next;
     }
+    this.outline.fenceOpener = open;
+    this.outline.fence = open !== null;
     if (text.length) this.outline.midLine = !text.endsWith('\n');
-    let dateMin: string | null = null;
-    let dateMax: string | null = null;
-    for (const m of text.matchAll(DATE)) {
-      if (dateMin === null || m[0] < dateMin) dateMin = m[0];
-      if (dateMax === null || m[0] > dateMax) dateMax = m[0];
-    }
-    return { outline, dateMin: dateMin && detached(dateMin), dateMax: dateMax && detached(dateMax) };
+    const range = new DateRange();
+    range.scan(text);
+    return { outline, dateMin: range.min ? detached(range.min) : null, dateMax: range.max ? detached(range.max) : null };
   }
 }
 
@@ -678,6 +684,8 @@ export interface ProjectionPart {
   /** Projected text (text and pem parts), or the raw region text (facts parts). */
   text: string;
   region?: StoredRegion;
+  /** A pem part's stored text without the regions inside it. */
+  key?: string;
 }
 
 /**
@@ -718,15 +726,17 @@ export function segmentProjectionParts(raw: string, regions: readonly StoredRegi
     if (r.kind === 'pem') {
       let newlines = 0;
       let k = from;
+      let key = '';
       for (let j = i + 1; j < sorted.length && sorted[j]!.start < r.end; j++) {
         segmenterWork.entries++;
         const inner = sorted[j]!;
         newlines += countNewlines(raw, k, charAt.get(inner.start)!);
+        key += raw.slice(k, Math.max(k, charAt.get(inner.start)!));
         k = Math.max(k, charAt.get(inner.end)!);
       }
       newlines += countNewlines(raw, k, to);
       const token = !(r.start === 0 && r.open_start !== undefined && r.open_start < byteStart);
-      parts.push({ kind: 'pem', start: r.start, end: r.end, text: (token ? PRIVATE_KEY_PROJECTION_TOKEN : '') + '\n'.repeat(newlines), region: r });
+      parts.push({ kind: 'pem', start: r.start, end: r.end, text: (token ? PRIVATE_KEY_PROJECTION_TOKEN : '') + '\n'.repeat(newlines), region: r, key: key + raw.slice(k, Math.max(k, to)) });
     } else {
       parts.push({ kind: r.kind === 'facts' ? 'facts' : 'removed', start: r.start, end: r.end, text: r.kind === 'facts' ? raw.slice(from, to) : '', region: r });
     }

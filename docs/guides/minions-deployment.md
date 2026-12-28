@@ -64,7 +64,11 @@ gbrain jobs supervisor --concurrency 4 --max-rss 4096
 
 An agent seeing exit=2 can safely treat it as "one is already running";
 exit=4 as "restart me — the DB lock refresh failed"; exit=1 should page
-a human.
+a human. The supervisor pairs its PID file with a sibling kernel lock file
+(`<pidfile>.lock`) and verifies live process identity before holding or
+signaling it, so stale PID files left after a crash or reboot are cleared
+automatically even if the OS recycled that PID to another process, and
+`gbrain jobs supervisor stop` refuses to signal an unrelated process.
 
 A local configuration fault does not produce a supervisor exit code. When
 the worker finds that its installation or selected job child cannot run jobs
@@ -269,11 +273,11 @@ Every `jobs get --json`, `jobs list --json`, `get_job` and `list_jobs` row carri
 - `heartbeat_age_ms`, `lock_expires_in_ms` and `stalled` for an active job: how long since its lease was last renewed, measured on the database clock, and whether the lease has already run out.
 - `spend`: the token counts plus `cost_usd`, the settled, priced spend of the job and its children. `cost_usd` is `null` (`cost_basis: 'unpriced'`) when nothing priced it, never a made-up 0.
 
-An agent token without admin sees another principal only by kind: a foreign submitter, parent, slot holder or lock holder is never named, and another principal's children are left out of its spend.
+A fenced remote caller (every remote credential, admin scope included, except an admin credential bound to the brain owner that names no person or audience) sees only the jobs it submitted and another principal only by kind: a foreign submitter, parent, slot holder or lock holder is never named, and another principal's children are left out of its spend and token counts.
 
 `gbrain jobs wait <id> [--timeout 10m] [--json]` blocks until the job ends and prints it. It exits 0 when the job completed, 1 when it failed, died or was cancelled, and 124 when the timeout elapsed and the job is still running (the job is not cancelled). MCP agents call `wait_job {id, timeout_s}`, which answers after at most 55 s with `terminal: true|false`; call it again while `terminal` is false.
 
-To learn about every job that finished without polling each one, read the terminal event cursor: `gbrain jobs list --finished-since <ISO time> --json` (MCP: `list_jobs {finished_since}`) returns `{jobs, next_cursor}`, oldest first. Pass `next_cursor` back on the next call. Rows deleted on completion or pruned are not in it.
+To learn about every job that finished without polling each one, read the terminal event cursor: `gbrain jobs list --finished-since <ISO time> --json` (MCP: `list_jobs {finished_since}`) returns `{jobs, next_cursor}`, oldest first. Pass `next_cursor` back on the next call. Rows deleted on completion or pruned are not in it, and over MCP it lists only the jobs the caller can see.
 
 #### Terminal hook
 
@@ -350,8 +354,8 @@ env UI or CLI.
 
 For short deterministic scripts on a fixed schedule where you don't need
 a persistent worker between runs. Each cron run brings its own temporary
-worker. `--follow` starts one on the queue and blocks until the
-just-submitted job reaches a terminal state (`completed` / `failed` /
+worker. `--follow` starts one for the just-submitted job (it leaves other
+waiting jobs alone) and blocks until that job reaches a terminal state (`completed` / `failed` /
 `dead` / `cancelled`). 2-3 s startup overhead per job; negligible vs job
 duration for scheduled work.
 
@@ -365,8 +369,7 @@ GBRAIN_ALLOW_SHELL_JOBS=1 gbrain jobs submit shell \
 
 Replace `gbrain embed --stale` with whichever gbrain subcommand you're
 scheduling (`sync`, `extract`, `orphans`, `doctor`, `check-backlinks`,
-`lint`, `autopilot`). For strict single-job semantics on shared queues,
-use a dedicated queue name like `nightly-enrich` above.
+`lint`, `autopilot`).
 
 ## Upgrading from an older deployment
 
@@ -394,7 +397,7 @@ gbrain jobs supervisor start --detach --json
 
 # 3. Verify.
 gbrain jobs supervisor status --json
-gbrain doctor   # 'supervisor' check should report running=true
+gbrain doctor --only supervisor   # should report running=true
 ```
 
 ### Schema / migration hygiene

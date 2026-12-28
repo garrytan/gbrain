@@ -35,6 +35,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { keylessBrainEnv } from './helpers/provider-env.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const REPO = join(import.meta.dir, '..');
 const CLI = join(REPO, 'src', 'cli.ts');
@@ -167,15 +170,40 @@ describe('injection: a hostile page title renders inert', () => {
     }
   }, 240_000);
 
+  async function seedSoftDeletedSlugs(slugs: string[]): Promise<void> {
+    for (const slug of slugs) {
+      const absent = await gbrain(['get', '--json', '--', slug]);
+      expect(absent.json).toMatchObject({ code: 'page_not_found', message: `Page not found: ${slug}` });
+      expect(absent.json.fix).toBeUndefined();
+    }
+    const engine = new PGLiteEngine();
+    await engine.connect({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
+    try {
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        for (const s of slugs) {
+          await tx.executeRaw(
+            "INSERT INTO pages (source_id, slug, title, type, compiled_truth, deleted_at) VALUES ('default', $1, $2, 'note', $3, now())",
+            [s.toLowerCase(), `Tombstone ${s}`, `Stored marker for ${s}`],
+          );
+        }
+      }, TEST_WRITE_ATTRIBUTION));
+    } finally {
+      await engine.disconnect();
+    }
+  }
+
   test('ids starting with -/--yes land after `--`; the fix runs and reads that id', async () => {
+    await seedSoftDeletedSlugs(['--yes', '-rf']);
     for (const slug of ['--yes', '-rf']) {
       const r = await gbrain(['get', '--json', '--', slug]);
       expect(r.json).toMatchObject({ code: 'page_not_found', message: `Page not found: ${slug}` });
       const argv: string[] = r.json.fix.argv;
+      expect(argv).toContain('--include-deleted');
       expect(argv.slice(-2)).toEqual(['--', slug]);
       expect(r.json.fix.next).toBe('run');
       const followed = await gbrain(argv.slice(1));
-      expect(followed.stdout + followed.stderr).toContain(`Page not found: ${slug}`);
+      expect(followed.exitCode).toBe(0);
+      expect(followed.stdout + followed.stderr).toContain(`Stored marker for ${slug}`);
     }
   }, 120_000);
 
@@ -186,14 +214,17 @@ describe('injection: a hostile page title renders inert', () => {
     chmodSync(join(bin, 'gbrain'), 0o755);
     const canary = join(home, 'PWNED');
     const slug = `a;touch ${canary};$(touch ${canary})\`touch ${canary}\``;
+    await seedSoftDeletedSlugs([slug]);
     const r = await gbrain(['get', '--json', '--', slug]);
     expect(r.json.code).toBe('page_not_found');
+    expect(r.json.fix.argv).toContain('--include-deleted');
     expect(r.json.fix.argv.at(-1)).toBe(slug);
     const command: string = r.json.fix.command;
     expect(command).toContain('-- \'');
     const ran = spawnSync('sh', ['-c', command], { cwd: home, env: { ...childEnv(), PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8', timeout: 120_000 });
     expect(existsSync(canary)).toBe(false);
-    expect(`${ran.stdout}${ran.stderr}`).toContain(`Page not found: ${slug}`);
+    expect(ran.status).toBe(0);
+    expect(`${ran.stdout}${ran.stderr}`).toContain(`Stored marker for ${slug}`);
   }, 180_000);
 });
 

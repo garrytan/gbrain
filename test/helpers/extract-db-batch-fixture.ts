@@ -113,7 +113,7 @@ const TABLES: Record<string, string> = {
   tags: `SELECT jsonb_build_array(p.source_id, p.slug, t.tag)::text AS r FROM tags t JOIN pages p ON p.id=t.page_id`,
   facts: `SELECT jsonb_build_array(source_id, fact, kind, visibility)::text AS r FROM facts`,
   extract_requests: `SELECT jsonb_build_array(operation, state, source_id, slug, error_code)::text AS r FROM persistence_requests
-    WHERE operation <> 'put_page' AND operation <> 'put_skill'`,
+    WHERE operation <> 'put_page' AND operation <> 'put_skill' AND operation <> 'put_skill_git'`,
 };
 
 /** Every row the walk writes or must keep, on natural keys, sorted by code unit (collation-independent). */

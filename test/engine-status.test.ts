@@ -39,7 +39,7 @@ interface RunResult {
   status: number;
 }
 
-function run(args: string[], envOverrides: Record<string, string> = {}, cwd: string = REPO): RunResult {
+function run(args: string[], envOverrides: Record<string, string | undefined> = {}, cwd: string = REPO): RunResult {
   const r = spawnSync('bun', ['run', CLI, ...args], {
     cwd,
     encoding: 'utf8',
@@ -132,6 +132,29 @@ describe('gbrain engine status', () => {
     }
   }, 60_000);
 
+  test.each([
+    ['postgres://user-example:abc/hidden-pw@db.example.com:5432/app', 'postgres://***@db.example.com:5432/app'],
+    ['postgres://user-example:abc?hidden-pw@db.example.com:5432/app', 'postgres://***@<redacted>'],
+    ['postgres://user-example:abc@x/hidden-pw@db.example.com:5432/app', 'postgres://***@db.example.com:5432/app'],
+    ['postgres://user-example:abc/hidden-pw', 'postgres://<redacted>'],
+    ['postgres://db.example.com:5432/app?password=hidden-pw&sslmode=require', 'postgres://db.example.com:5432/app'],
+    ['mysql://user-example:hidden-pw@db.example.com/app', '<redacted-url>'],
+  ])('a folder .env URL never shows its password: %s', (url, shown) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'gbrain-shadow-cwd-'));
+    try {
+      writeFileSync(join(cwd, '.env'), `DATABASE_URL=${url}
+`);
+      for (const args of [['engine', 'status', '--json'], ['engine', 'status']]) {
+        const { stdout, stderr } = run(args, { DATABASE_URL: undefined }, cwd);
+        expect(stdout + stderr).not.toContain('hidden-pw');
+        expect(stdout + stderr).not.toContain('user-example');
+        if (args.includes('--json')) expect(parseReport(stdout).env.database_url).toBe(shown);
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test('--probe against a closed port: classified conn_refused, exit 1, no raw password', () => {
     const { stdout, status } = run(['engine', 'status', '--json', '--probe'], {
       GBRAIN_DATABASE_URL: 'postgresql://u:p@localhost:59987/x',
@@ -165,6 +188,20 @@ describe('gbrain engine status', () => {
     expect(report.probe.note).toBe('data_dir_missing');
     // The store must not have been created by the probe.
     expect(existsSync(missing)).toBe(false);
+  }, 60_000);
+
+  test('--probe on a config that names the retired rust engine reports the refusal and creates nothing', () => {
+    const store = join(home, 'brain.rust');
+    writeConfig({ engine: 'rust', database_path: store });
+    const { stdout, status } = run(['engine', 'status', '--json', '--probe']);
+    expect(status).toBe(1);
+    const report = parseReport(stdout);
+    expect(report.effective_engine).toBe('rust');
+    expect(report.probe.ok).toBe(false);
+    expect(report.probe.note).toBe('rust_engine_retired');
+    expect(report.probe.refusal).toMatchObject({ code: 'rust_engine_retired' });
+    expect(report.probe.diagnosis).toBeUndefined();
+    expect(existsSync(store)).toBe(false);
   }, 60_000);
 
   test('unknown token reaching the command parser: exit 2', () => {

@@ -25,7 +25,7 @@
  */
 import type { GBrainConfig } from './config.ts';
 import type { McpSurface } from '../mcp/surface.ts';
-import { REGISTRATION_SURFACE, registrationAdvertise, stdioServeArgv } from './mcp-registration.ts';
+import { registrationAdvertise, registrationProfile, stdioServeArgv } from './mcp-registration.ts';
 import { gbrainPath } from './config.ts';
 import { hookLauncherPath } from './setup/hook-launcher.ts';
 import { localSetupRecords } from './setup/local-receipts.ts';
@@ -41,6 +41,7 @@ import { heldLockFor, peekLock, type LockPeekResult } from './pglite-lock.ts';
 import { listRecipes, RECIPES } from './ai/recipes/index.ts';
 import type { Recipe } from './ai/types.ts';
 import { mergedProviderEnv } from './ai/provider-env.ts';
+import { savedKeyNote, savedKeysRevision } from './ai/saved-provider-keys.ts';
 import { resolveSchemaEmbeddingDim } from './embedding-dim-check.ts';
 import { DEFAULT_EMBEDDING_DIMENSIONS, NEW_INSTALL_DEFAULT_EMBEDDING_MODEL } from './ai/defaults.ts';
 import { getCliOptions, parseGlobalFlags } from './cli-options.ts';
@@ -48,6 +49,8 @@ import { validateMountId } from './brain-registry.ts';
 import { agentProcessMarker } from './interaction.ts';
 import { resolveGbrainBin } from './gbrain-bin.ts';
 import { resolveWritebackConfigFromFile } from './facts/writeback-config.ts';
+import { requireLegacyPart5Sql } from './legacy-part5-surface.ts';
+import { isEngineCapabilityRefusal } from './engine-capability-refusal.ts';
 import { liveStatusMarkers, type HttpStatusMarker } from './serve-http-status-marker.ts';
 import { initialStatusState, statusFix, statusHeadline, type StatusReason } from '../mcp/status-mode.ts';
 
@@ -95,7 +98,7 @@ export const BACKUP_REASONS = [
   'verified', 'covered', 'no_remote', 'unpushed', 'dirty', 'failing', 'unverified', 'info',
   'engine_unreachable', 'probe_failed', 'probe_timeout',
 ] as const;
-export const TOOL_SURFACE_REASONS = ['surface_full', 'surface_starter', 'surface_verbs', 'remote_brain'] as const;
+export const TOOL_SURFACE_REASONS = ['surface_full', 'surface_starter', 'surface_core', 'surface_verbs', 'remote_brain'] as const;
 export const SYNC_REASONS = [
   'git_sources', 'no_repo_sources', 'remote_brain', 'engine_unreachable', 'probe_failed', 'probe_timeout',
 ] as const;
@@ -297,7 +300,7 @@ function embeddingsEntry(cfg: GBrainConfig): ReadinessEntry {
   const keys = recipe.auth_env?.required ?? [];
   return {
     ...base, state: 'degraded', reason: 'key_missing',
-    why: `Embeddings are configured for ${model} but ${keys.join(', ')} is not set, so new content gets no vectors and search falls back to keyword-only.`,
+    why: `Embeddings are configured for ${model} but ${keys.join(', ')} is not set, so new content gets no vectors and search falls back to keyword-only.${savedKeyNote(keys[0])}`,
     fix: {
       consent: ['credentials'], actor: 'user', requires_exclusive: false,
       why: `Provide ${keys.join(', ')}: ${keys.map(keyHow).join('; ')}. Queued chunks then embed on the next \`gbrain embed --stale\`.`,
@@ -348,7 +351,8 @@ function toolSurfaceEntry(cfg: GBrainConfig): ReadinessEntry {
   const surface = cfg.mcp_surface ?? 'full';
   const why = surface === 'full' ? 'gbrain serve exposes every operation by default.'
     : surface === 'starter' ? 'gbrain serve defaults to the starter surface (the daily-driver tool set); `--surface full` exposes everything.'
-      : 'gbrain serve defaults to the seven memory verbs; `--surface full` exposes everything.';
+      : surface === 'core' ? 'gbrain serve defaults to the core surface (the essential memory tool set, under 5K tokens); `--surface full` exposes everything.'
+        : 'gbrain serve defaults to the seven memory verbs; `--surface full` exposes everything.';
   return { ...base, reason: `surface_${surface}`, why };
 }
 
@@ -391,8 +395,10 @@ function lockOwnerFor(cfg: GBrainConfig): LockOwner | null {
 export type ReadinessHarness = 'claude-code' | 'codex' | 'opencode';
 export interface HarnessWiringInput {
   transport: Transport;
-  /** The surface the registration pins; default REGISTRATION_SURFACE (`gbrain init --surface` overrides). */
+  /** The surface the registration pins; default the harness's registrationProfile (`gbrain init --surface` overrides). */
   surface?: McpSurface;
+  /** The config whose `mcp.default_surface_<harness>` knob registrationProfile reads; absent = the shipped defaults. */
+  config?: GBrainConfig | null;
   /** Harnesses detected on this machine (config plane: from process-scoped agent markers). */
   harnesses: readonly ReadinessHarness[];
   lockOwner: LockOwner | null;
@@ -412,13 +418,15 @@ const MEMORY_VERBS_INSTALL = 'docs/protocol/MEMORY_VERBS_v1.md#install-the-4-com
 
 const SURFACE_GLOSS: Record<McpSurface, string> = {
   verbs: 'the seven memory verbs',
+  core: 'the core memory tools (verbs, search, query, pages and graph)',
   starter: 'the seven memory verbs plus page, timeline-write, skill and agent tools',
   full: 'every operation',
 };
 
-function stdioRegistration(h: ReadinessHarness, bin: string, chosen?: McpSurface): Action {
-  const surface = chosen ?? REGISTRATION_SURFACE;
-  const advertise = registrationAdvertise({ userChoseSurface: chosen !== undefined });
+function stdioRegistration(h: ReadinessHarness, bin: string, chosen?: McpSurface, config?: GBrainConfig | null): Action {
+  const profile = registrationProfile(h, config);
+  const surface = chosen ?? profile.surface;
+  const advertise = registrationAdvertise({ userChoseSurface: chosen !== undefined, profile });
   // A setup install's hooks decision lives in its receipt, so a --no-hooks rerun would turn its hooks off: rerun with what it recorded.
   const record = h === 'opencode' ? undefined : localSetupRecords().find((r) => r.harness === h && r.name === 'gbrain' && r.status === 'installed' && r.scope !== 'project');
   const receipt = record && (() => { try { return (h === 'claude-code' ? readSetupReceipt(record.path) : readCodexSetupReceipt(record.path)).setup; } catch { return null; } })();
@@ -482,7 +490,7 @@ export function harnessWiringEntry(input: HarnessWiringInput): ReadinessEntry {
   if (harnesses.length === 0) {
     return { ...base, state: 'missing', reason: 'no_harness_detected', why: 'No agent harness was detected.',
       fix: { consent: ['persistent_install'], actor: 'user', requires_exclusive: false, docs: MEMORY_VERBS_INSTALL,
-        why: `For Claude Code or Codex, run \`gbrain setup claude-code\` or \`gbrain setup codex\` (it registers serve behind gbrain's launcher, so the session directory's bunfig.toml and .env never load). For any other host, register \`${stdioServeArgv('<absolute path to gbrain>', input.surface ?? REGISTRATION_SURFACE, registrationAdvertise({ userChoseSurface: input.surface !== undefined })).join(' ')}\` as a stdio MCP server in your agent host; the install section lists the exact command per harness (Claude Code, Codex, Grok Build, opencode, OpenClaw).`,
+        why: `For Claude Code or Codex, run \`gbrain setup claude-code\` or \`gbrain setup codex\` (it registers serve behind gbrain's launcher, so the session directory's bunfig.toml and .env never load). For any other host, register \`${stdioServeArgv('<absolute path to gbrain>', input.surface ?? registrationProfile('other').surface, registrationAdvertise({ userChoseSurface: input.surface !== undefined, profile: registrationProfile('other') })).join(' ')}\` as a stdio MCP server in your agent host; the install section lists the exact command per harness (Claude Code, Codex, Grok Build, opencode, OpenClaw).`,
         user_message: 'Which agent app should get gbrain memory? The install guide has a one-line command for each.' } };
   }
   if (lockOwner?.transport === 'http') {
@@ -500,7 +508,7 @@ export function harnessWiringEntry(input: HarnessWiringInput): ReadinessEntry {
       fix: { consent: ['persistent_install'], actor: 'user', requires_exclusive: false, docs: 'INSTALL_FOR_AGENTS.md',
         why: 'Install gbrain globally (`bun install -g github:garrytan/gbrain`) so `gbrain` resolves to an absolute path, then re-run readiness.' } };
   }
-  return { ...base, state: 'unknown', reason: 'registration_unverified', why: `${HARNESS_LABEL[h]} is the active harness; its gbrain registration has not been verified from this process.`, fix: stdioRegistration(h, input.gbrainBin, input.surface) };
+  return { ...base, state: 'unknown', reason: 'registration_unverified', why: `${HARNESS_LABEL[h]} is the active harness; its gbrain registration has not been verified from this process.`, fix: stdioRegistration(h, input.gbrainBin, input.surface, input.config) };
 }
 
 const MARKER_HARNESS: Record<string, ReadinessHarness> = {
@@ -509,17 +517,17 @@ const MARKER_HARNESS: Record<string, ReadinessHarness> = {
 
 let cachedBin: { value: string | null } | null = null;
 
-function harnessConfigEntry(transport: Transport, lockOwner: LockOwner | null, surface?: McpSurface): ReadinessEntry {
+function harnessConfigEntry(transport: Transport, lockOwner: LockOwner | null, surface: McpSurface | undefined, config: GBrainConfig): ReadinessEntry {
   if (transport !== 'cli') return harnessWiringEntry({ transport, harnesses: [], lockOwner, gbrainBin: null });
   const marker = agentProcessMarker();
   const harness = marker ? MARKER_HARNESS[marker] : undefined;
   cachedBin ??= { value: resolveGbrainBin() };
-  return harnessWiringEntry({ transport, harnesses: harness ? [harness] : [], lockOwner, gbrainBin: cachedBin.value, httpStatusServer: liveStatusMarkers()[0] ?? null, ...(surface ? { surface } : {}) });
+  return harnessWiringEntry({ transport, harnesses: harness ? [harness] : [], lockOwner, gbrainBin: cachedBin.value, httpStatusServer: liveStatusMarkers()[0] ?? null, ...(surface ? { surface } : {}), config });
 }
 
 // ── config plane ───────────────────────────────────────────────────────────
 
-const configMemo = new WeakMap<GBrainConfig, Map<Transport, ConfigReadiness>>();
+const configMemo = new WeakMap<GBrainConfig, Map<string, ConfigReadiness>>();
 const lockMemo = new WeakMap<GBrainConfig, LockOwner | null>();
 
 /** Forget memoized config-plane results (status-mode re-probe, config reload). */
@@ -534,21 +542,20 @@ export function readinessHttpView(entries: readonly ReadinessEntry[]): Readiness
 }
 
 export function configReadiness(cfg: GBrainConfig, ctx: { transport: Transport; surface?: McpSurface }): ConfigReadiness {
-  const memo = ctx.surface ? undefined : configMemo.get(cfg)?.get(ctx.transport);
+  const memoKey = `${ctx.transport}:${savedKeysRevision()}`;
+  const memo = ctx.surface ? undefined : configMemo.get(cfg)?.get(memoKey);
   if (memo) return memo;
   if (!lockMemo.has(cfg)) lockMemo.set(cfg, lockOwnerFor(cfg));
   const lockOwner = lockMemo.get(cfg) ?? null;
   const entries: ReadinessEntry[] = [embeddingsEntry(cfg), chatEntry(cfg), writebackEntry(cfg), toolSurfaceEntry(cfg)];
   const sync = syncConfigEntry(cfg);
   if (sync) entries.push(sync);
-  entries.push(harnessConfigEntry(ctx.transport, lockOwner, ctx.surface));
+  entries.push(harnessConfigEntry(ctx.transport, lockOwner, ctx.surface, cfg));
   const result: ConfigReadiness = ctx.transport === 'http'
     ? { entries: readinessHttpView(entries), lock_owner: null }
     : { entries: entries.map(e => (e.fix ? { ...e, fix: exclusiveFix(e.fix, lockOwner) } : e)), lock_owner: lockOwner };
   if (ctx.surface) return result;
-  const byTransport = configMemo.get(cfg) ?? new Map<Transport, ConfigReadiness>();
-  byTransport.set(ctx.transport, result);
-  configMemo.set(cfg, byTransport);
+  configMemo.set(cfg, new Map([...(configMemo.get(cfg) ?? [])].filter(([key]) => key.endsWith(memoKey.slice(ctx.transport.length)))).set(memoKey, result));
   return result;
 }
 
@@ -594,7 +601,8 @@ async function bounded(probe: Prober, engine: BrainEngine): Promise<ReadinessEnt
     const out = await Promise.race([probe.run(engine), timeout]);
     if (out === 'timeout') return [failedEntry(probe.capability, 'probe_timeout')];
     return Array.isArray(out) ? out : [out];
-  } catch {
+  } catch (error) {
+    if (isEngineCapabilityRefusal(error)) throw error;
     return [failedEntry(probe.capability, 'probe_failed')];
   } finally {
     clearTimeout(timer);
@@ -602,6 +610,7 @@ async function bounded(probe: Prober, engine: BrainEngine): Promise<ReadinessEnt
 }
 
 async function countWaitingJobs(engine: BrainEngine): Promise<number> {
+  requireLegacyPart5Sql(engine, 'countWaitingJobs');
   // PGLite facts-absorb jobs belong to the automatic facts drain (its own readiness entry), not a worker.
   const [row] = await engine.executeRaw<{ n: number }>(engine.kind === 'pglite'
     ? `SELECT count(*)::int AS n FROM minion_jobs WHERE status = 'waiting' AND name <> 'facts-absorb'`
@@ -721,6 +730,7 @@ const PROBERS: readonly Prober[] = [workerProbe, backupProbe, migrationsProbe, s
 
 async function runProbes(engine: BrainEngine): Promise<ReadinessEntry[]> {
   if (isEngineDegraded(engine)) return PROBERS.map(p => failedEntry(p.capability, 'engine_unreachable'));
+  requireLegacyPart5Sql(engine, 'countWaitingJobs');
   return (await Promise.all(PROBERS.map(p => bounded(p, engine)))).flat();
 }
 

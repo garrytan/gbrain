@@ -24,7 +24,17 @@
  * (`gbrain.write_open_facts`, trust/fence-guard.ts) to the fence guard's two fact reads; same statements, same order.
  * The typed engine methods of the import path rewrite three statement texts one-for-one: the config read
  * (getConfigValues, `key = ANY($1::text[])`), the write-settings set_config (applyTransactionSettings, one unnest)
- * and the managed-rows coverage read (parameters renumbered); same statements, same order.
+ * and the managed-rows coverage read (parameters renumbered); same statements, same order. The publication authorization's
+ * locking local writer read (persistence/authority.ts) is the typed readLocalWriterRow, whose statement is the one the
+ * identity check already sent (credential_hash added, columns reordered); same row, same FOR SHARE, same order. Both entries
+ * were re-captured with CAPTURE_FOLD_NOOP=1 and differ only in that statement. GST-4037 rewrites put_page's provenance
+ * update one-for-one so a managed rewrite keeps the stored `ingested_at` (a CASE on a sixth parameter); same statement, same order.
+ * The timeline detail refresh is the typed updateTimelineDetails, which leaves out an entry linked to a purged fact (as does the
+ * canonical timeline insert); same statements, same order, re-captured with CAPTURE_FOLD_NOOP=1.
+ * The fence guard's locked fact read (trust/fence-guard.ts) also keeps a row a guess may not end (guessKeepsFactSql). Both entries were
+ * re-captured with CAPTURE_FOLD_NOOP=1 and differ only in that statement; same position, same order.
+ * The page's facts are read locked and in id order, and the fence guard's locked read also keeps a private row that came from a page no longer
+ * there (factInputGoneSql). Both entries were re-captured with CAPTURE_FOLD_NOOP=1 and differ only in those two statements; same positions, same order.
  * CAPTURE_FOLD_NOOP=1 rewrites the fixture for the engine under test (only ever from the pre-hook commit).
  */
 import { describe, expect, test } from 'bun:test';

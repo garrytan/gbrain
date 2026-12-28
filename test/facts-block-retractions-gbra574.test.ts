@@ -30,6 +30,7 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { newSource, page, putPage } from './helpers/pinned-questions-fixture.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 type Row = { result_type?: string; chunk_text?: string };
 const CONVERSATION = 'cli:extract-conversation-facts:v1';
@@ -63,8 +64,8 @@ for (const backend of testBackends()) {
     const remote = async (query: string) => {
       __resetPrivateVisibilityCacheForTests();
       const auth = { token: 't', clientId: 'retractions-remote', scopes: ['read'], sourceId, allowedSources: [sourceId] };
-      const r = await dispatchToolCall(engine, 'query', { query, expand: false, use_cache: false, limit: 50, token_budget: 5500 },
-        { remote: true, transport: 'stdio', sourceId, auth, config: { engine: engine.kind } as never, logger: { info() {}, warn() {}, error() {} } });
+      const r = await withEnv({ GBRAIN_BACKUP_CHECK: 'off' }, () => dispatchToolCall(engine, 'query', { query, expand: false, use_cache: false, limit: 50, token_budget: 5500 },
+        { remote: true, transport: 'stdio', sourceId, auth, config: { engine: engine.kind } as never, logger: { info() {}, warn() {}, error() {} } }));
       return r.content.map(c => (c as { text?: string }).text ?? '').join('\n');
     };
     const asMember = async (member: string, query: string) => {

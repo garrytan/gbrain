@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
+import { extractPlainTextBodyAttendees } from './attendance-extraction.ts';
+import { findLegacyMeetingPageIdsSql, isPageRetiredByIdSql } from './engine-sql/meeting-timeline-eligibility.ts';
 import { extractPageLinks, extractEntityRefs, attendanceEvidenceRanges, hasAttendanceEvidence,
   resolvedLinkCandidate, normalizeBasename, LINK_EXTRACTOR_VERSION_TS,
   type LinkExtractionPack, type SlugResolver } from './link-extraction.ts';
@@ -28,8 +30,21 @@ export function attendanceRepairHash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
 }
 
-interface PagePin { id: string; slug: string; source_id: string; type: string; revision: string }
+interface PagePin { id: string; slug: string; source_id: string; type: string; revision: string; legacy_meeting?: boolean }
 interface ScanPage extends PagePin { deleted: boolean }
+
+function isRepairOriginPage(page: Pick<PagePin, 'type' | 'legacy_meeting'>): boolean {
+  return page.type === 'meeting' || (page.type === 'note' && page.legacy_meeting === true);
+}
+
+async function annotateLegacyMeetingPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, pages: ScanPage[]): Promise<void> {
+  const liveNoteIds = pages.filter(page => page.type === 'note' && !page.deleted).map(page => page.id);
+  if (!liveNoteIds.length) return;
+  const legacyIds = await findLegacyMeetingPageIdsSql(engine, sourceId, liveNoteIds);
+  for (const page of pages) {
+    if (page.type === 'note' && !page.deleted && legacyIds.has(page.id)) page.legacy_meeting = true;
+  }
+}
 interface OriginPage extends PagePin {
   compiled_truth: string | null;
   timeline: string | null;
@@ -131,7 +146,11 @@ async function readOrigin(engine: BrainEngine, sourceId: string, id: string): Pr
     CASE WHEN octet_length(compiled_truth)+octet_length(COALESCE(timeline,''))<=$3 THEN timeline END AS timeline
     FROM pages WHERE source_id=$1 AND id=$2::bigint AND deleted_at IS NULL`, [sourceId, id, MAX_BYTES]);
   if (!rows.length) throw new Error('Attendance repair origin changed or was deleted');
-  return rows[0];
+  const page = rows[0];
+  if (page.type === 'note' && (await findLegacyMeetingPageIdsSql(engine, sourceId, [page.id])).has(page.id)) {
+    page.legacy_meeting = true;
+  }
+  return page;
 }
 
 async function readEdges(engine: BrainEngine, id: string) {
@@ -150,7 +169,9 @@ async function readEdges(engine: BrainEngine, id: string) {
 }
 
 function pagePin(page: PagePin): PagePin {
-  return { id: page.id, slug: page.slug, source_id: page.source_id, type: page.type, revision: page.revision };
+  return page.legacy_meeting
+    ? { id: page.id, slug: page.slug, source_id: page.source_id, type: page.type, revision: page.revision, legacy_meeting: true }
+    : { id: page.id, slug: page.slug, source_id: page.source_id, type: page.type, revision: page.revision };
 }
 
 async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkExtractionPack | null, direction: string, pinnedSlugs: string[] = []) {
@@ -163,14 +184,21 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
   result.before = adjacent.edges;
   result.adjacentRows = adjacent.count;
   if (direction !== 'person_to_meeting') return stop(direction);
-  if (page.type !== 'meeting') return stop('origin_type_unsupported');
+  if (!isRepairOriginPage(page)) return stop('origin_type_unsupported');
   if (page.bytes > MAX_BYTES || page.compiled_truth === null) return stop('origin_size_limit');
   if (adjacent.count > MAX_EDGES) return stop('edge_limit');
   if (result.before.some(edge => edge.row_hash === null)) return stop('edge_size_limit');
+  const retiredOrigin = await isPageRetiredByIdSql(engine, page.source_id, page.id);
+  result.contentHash = attendanceRepairHash([page.compiled_truth, page.timeline, page.bytes, retiredOrigin]);
+  const fm: Record<string, unknown> = {
+    ...(page.legacy_meeting ? { legacy_type: 'meeting' } : {}),
+    ...(retiredOrigin ? { canonical: false } : {}),
+  };
   const needed = new Set<string>(pinnedSlugs);
   const resolver: SlugResolver = { async resolve() { return null; } };
   const content = `${page.compiled_truth}\n${page.timeline ?? ''}`;
-  const first = await extractPageLinks(page.slug, content, {}, page.type, resolver,
+  const hasPlainTextAttendance = !retiredOrigin && extractPlainTextBodyAttendees(content, { isTranscriptLike: true }).length > 0;
+  const first = await extractPageLinks(page.slug, content, fm, page.type, resolver,
     { pack, skipFrontmatter: true, targetType: () => 'person' });
   for (const candidate of first.candidates) {
     if (!candidate.targetSourceId || candidate.targetSourceId === page.source_id) needed.add(candidate.targetSlug);
@@ -186,8 +214,8 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
     WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL ORDER BY slug`, [page.source_id, result.lookupSlugs]) : [];
   result.endpoints = endpoints;
   const index = new Map(endpoints.map(endpoint => [endpoint.slug, endpoint]));
-  const ranges = attendanceEvidenceRanges(content);
-  const ambiguousBare = extractEntityRefs(content).filter(ref => ref.needsResolution && !ref.slug.includes('/')
+  const ranges = retiredOrigin ? [] : attendanceEvidenceRanges(content);
+  const ambiguousBare = retiredOrigin ? [] : extractEntityRefs(content).filter(ref => ref.needsResolution && !ref.slug.includes('/')
     && ref.index !== undefined && hasAttendanceEvidence(ranges, ref.index)
     && [...new Set([slugifyPath(ref.slug), normalizeBasename(ref.slug)])]
       .filter(slug => index.get(slug)?.type === 'person').length !== 1);
@@ -197,7 +225,7 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
     result.ambiguous = unresolvedBody.length + ambiguousBare.length;
     return stop('unresolved_attendees');
   }
-  const extracted = await extractPageLinks(page.slug, content, {}, page.type, resolver,
+  const extracted = await extractPageLinks(page.slug, content, fm, page.type, resolver,
     { pack, skipFrontmatter: true, targetType: (slug, source) => !source || source === page.source_id ? index.get(slug)?.type : undefined });
   const desired = new Map<string, LinkBatchInput>();
   for (const candidate of extracted.candidates) {
@@ -218,6 +246,7 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
       && endpoint.type === 'person')) return stop('endpoint_unavailable');
     if (owned) {
       if (desired.has(canonicalKey)) { retained.add(canonicalKey); result.unchanged++; }
+      else if (hasPlainTextAttendance) result.skipped++;
       else result.remove.push(edge.id);
     } else if (legacy) {
       if (!desired.has(`${edge.to_page_id}:markdown`)) return stop('legacy_evidence_unproven');
@@ -248,9 +277,10 @@ export async function previewAttendanceRepair(engine: BrainEngine, options: Atte
   const schema = await ontology(engine, options.sourceId);
   const window = await engine.executeRaw<ScanPage>(`SELECT ${PAGE_PIN_SQL}, deleted_at IS NOT NULL AS deleted
     FROM pages WHERE source_id=$1 AND slug>$2 ORDER BY slug LIMIT $3`, [options.sourceId, afterSlug, limit]);
+  await annotateLegacyMeetingPages(engine, options.sourceId, window);
   const origins: AttendanceOriginPreview[] = [];
   let retainedBytes = 0;
-  for (const page of window.filter(page => page.type === 'meeting' && !page.deleted)) {
+  for (const page of window.filter(page => isRepairOriginPage(page) && !page.deleted)) {
     const { result } = await prepareOrigin(engine, await readOrigin(engine, options.sourceId, page.id), schema.pack, schema.direction);
     if (attendanceRepairHash(result.page) !== attendanceRepairHash(pagePin(page))) throw new Error('Attendance origin changed during preview');
     if (result.reason) { result.remove = []; result.add = []; }
@@ -296,8 +326,11 @@ export async function applyAttendanceRepair(engine: BrainEngine, preview: Attend
     || preview.frontmatter !== 'report_only' || preview.nextAfterSlug !== (preview.window.at(-1)?.slug ?? preview.afterSlug)) {
     throw new Error('Attendance preview identity mismatch');
   }
+  if (preview.window.some(page => page.legacy_meeting !== undefined && (page.legacy_meeting !== true || page.type !== 'note' || page.deleted))) {
+    throw new Error('Attendance preview window mismatch');
+  }
   if (attendanceRepairHash(preview.origins.map(origin => origin.page)) !== attendanceRepairHash(preview.window
-    .filter(page => page.type === 'meeting' && !page.deleted).map(pagePin))) throw new Error('Attendance preview window mismatch');
+    .filter(page => isRepairOriginPage(page) && !page.deleted).map(pagePin))) throw new Error('Attendance preview window mismatch');
   if (preview.origins.some(origin => origin.lookupSlugs.length > MAX_REFS || origin.endpoints.length > MAX_REFS
     || origin.before.length > MAX_EDGES + 1 || origin.add.length > MAX_REFS || origin.remove.length > MAX_EDGES
     || !/^\d+$/.test(origin.page.id)) || new Set(preview.origins.map(origin => origin.page.id)).size !== preview.origins.length) {
@@ -336,6 +369,7 @@ export async function applyAttendanceRepair(engine: BrainEngine, preview: Attend
         || actualSchema.hash !== preview.ontology) throw new Error('Attendance source, brain or ontology changed; preview again');
       const actualSegment = segment.length ? await tx.executeRaw<ScanPage>(`SELECT ${PAGE_PIN_SQL}, deleted_at IS NOT NULL AS deleted
         FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) ORDER BY slug`, [preview.sourceId, segment.map(page => page.slug)]) : [];
+      await annotateLegacyMeetingPages(tx, preview.sourceId, actualSegment);
       if (attendanceRepairHash(actualSegment) !== attendanceRepairHash(segment)) throw new Error('Attendance scan window changed; preview again');
       const [{ checked_at }] = await tx.executeRaw<{ checked_at: string }>(
         'SELECT floor(extract(epoch FROM clock_timestamp())*1000)::text AS checked_at');

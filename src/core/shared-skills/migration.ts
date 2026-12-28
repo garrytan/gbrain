@@ -10,6 +10,7 @@ import { contentSetupKey, installPackagedSharedSkills, setupSharedBrainContent, 
 import type { DatabaseContentExportReceipt } from './migration-export.ts';
 import { inspectSharedMemberMigration, type SharedMemberMigration } from './migration-members.ts';
 import { sharedSkillSourcePolicyOrPreserve } from './setup-source-policy.ts';
+import { rootlessSourceContent } from './migration-host-work.ts';
 import { INVENTORY_LIMIT_CEILINGS, readInventoryLimits, type InventoryLimits } from './inventory-limits.ts';
 import { SHARED_SKILL_LIMITS } from './model.ts';
 
@@ -145,6 +146,12 @@ export async function runSharedSkillsMigration(ctx: OperationContext, options: {
         await pending('projection', sourcePolicy.reason);
         continue;
       }
+      if (await rootlessSourceContent(ctx.engine, source.id) === 'empty') {
+        row.stages.push({ stage: 'inventory', status: row.status, reason: 'no_pages: the source has no content root and holds no page, so there is nothing to export. '
+          + 'Once it holds pages, run gbrain apply-migrations --migration 0.53.0 --yes again.' });
+        await persist();
+        continue;
+      }
       await pending('inventory', 'db_only_export_required: preview gbrain apply-migrations --migration 0.53.0 --export-db-only --content-root <new-root> --export-source ' + source.id + ' --dry-run --json; approve quiescence and backup choice before exporting. Memory stays available.');
       continue;
     }
@@ -166,7 +173,7 @@ export async function runSharedSkillsMigration(ctx: OperationContext, options: {
       row.inventory = inventorySkillpack(row.root, limits);
       if (prior && (prior.source_incarnation !== source.incarnation || prior.root !== row.root)) {
         // #5569: an inventory that never completed has nothing to preserve, so it is taken again at the current root.
-        if (prior.stages?.some(stage => stage.stage === 'inventory' && stage.status === 'complete')) {
+        if (prior.stages?.some(stage => stage.stage === 'inventory' && stage.status === 'complete' && !stage.reason?.startsWith('no_pages'))) {
           throw opError('local_conflict', 'The source root changed since migration inventory.',
             `Source ${source.id} was recreated or moved since its migration inventory was taken; review the checkpoint with the user before continuing the migration.`);
         }

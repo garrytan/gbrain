@@ -124,12 +124,54 @@ const JSON_ROWS: Record<string, JsonRow> = {
   trust: { ok: ['trust', 'backfill', '--dry-run', '--json'], fail: ['trust', 'explain', 'f999999', '--json'], failOnBrain: true },
   // W1 belief ledger: status is read-only; an unknown source is an invalid_params envelope.
   beliefs: { ok: ['beliefs', 'status', '--source', 'notes', '--json'], fail: ['beliefs', 'status', '--source', 'no-such-source', '--json'], failOnBrain: true },
+  // Lane 3 P1: the owner's profile on a fresh keyless brain; a budget that is not a positive whole number is an invalid_params envelope.
+  profile: { ok: ['profile', '--json'], fail: ['profile', '--json', '--budget-tokens', '0'], failOnBrain: true },
   // GBRA-151: the bundle is read-only and bounded; a budget that is not a positive number is an invalid_params envelope.
   diag: { ok: ['diag', '--json', '--budget-ms', '20000'], fail: ['diag', '--json', '--budget-ms', '0'], failOnBrain: true },
   // D8: the dry run resolves and prints the target without writing; an unwired harness id is a coded refusal.
   setup: { ok: ['setup', 'claude-code', '--dry-run', '--json', '--gbrain-bin', process.execPath], fail: ['setup', 'codex', '--json'], okOnEmpty: true },
   // Spring-loaded skills: the catalog listing reads the binary only; an unknown skill name is a skill_not_found envelope.
   'bundled-skill': { ok: ['bundled-skill', '--json'], fail: ['bundled-skill', 'definitely-not-a-skill', '--json'], okOnEmpty: true },
+  // Roadmap PR 3: the value card on the fixture brain; with no brain it is a no_brain envelope.
+  value: { ok: ['value', '--json'], fail: ['value', '--json'] },
+  // Opt-in telemetry: status reads local settings only; with no telemetry address the pulse is a telemetry_pulse_unavailable envelope.
+  telemetry: { ok: ['telemetry', '--json'], fail: ['telemetry', 'pulse', '--json'], okOnEmpty: true },
+  // Local usage ledger (GST-5756): status reads sidecar metadata only; unsupported contract fails closed with usage_contract_mismatch.
+  usage: { ok: ['usage', 'status', '--json', '--contract', 'v1'], fail: ['usage', 'summary', '--contract', 'v99', '--json'], okOnEmpty: true },
+  // Standalone engine-free MCP relay surface (GST-5687): all subcommands run pre-connect without a brain.
+  'relay status': { ok: ['relay', 'status', '--json'], fail: ['relay', 'status', '--port', 'bogus', '--json'], okOnEmpty: true },
+  'relay canary': { ok: ['relay', 'canary', '--no-record', '--json'], fail: ['relay', 'canary', '--port', 'bogus', '--json'], okOnEmpty: true },
+  'relay token': { ok: ['relay', 'token', 'list', '--json'], fail: ['relay', 'token', 'mint', '--json'], okOnEmpty: true },
+  'relay grant': { ok: ['relay', 'grant', 'list', '--json'], fail: ['relay', 'grant', 'create', '--json'], okOnEmpty: true },
+  'relay session': { ok: ['relay', 'session', 'list', '--json'], fail: ['relay', 'session', 'start', '--json'], okOnEmpty: true, okE2E: 'test/relay-v2-mcp-sse.test.ts' },
+  'relay worker': { ok: ['relay', 'worker', 'probe', '--json'], fail: ['relay', 'worker', 'repo', 'add', '--json'], okOnEmpty: true },
+  'relay webhook': { ok: ['relay', 'webhook', 'list', '--json'], fail: ['relay', 'webhook', 'create', '--json'], okOnEmpty: true },
+  'relay mailbox': { ok: ['relay', 'mailbox', 'route', 'list', '--json'], fail: ['relay', 'mailbox', 'route', 'create', '--json'], okOnEmpty: true },
+  'relay sync-decision': {
+    ok: ['relay', 'sync-decision', '--queue-id', 'bobochang:00000000000000000000000000000000', '--decision', 'yes', '--direct', '--json'],
+    fail: ['relay', 'sync-decision', '--json'],
+    okOnEmpty: true,
+  },
+  // catalog-refresh fetches live YouTube feeds on success; unit mock coverage lives in test/relay-canary-catalog.test.ts.
+  'relay catalog-refresh': {
+    ok: ['relay', 'catalog-refresh', '--json'],
+    fail: ['relay', 'catalog-refresh', '--json'],
+    okOnEmpty: true,
+    okE2E: 'test/relay-canary-catalog.test.ts',
+  },
+  // Additive v1.1 relay subcommands (GST-5739): run pre-connect against standalone relay.sqlite.
+  'relay digest-list': {
+    ok: ['relay', 'digest-list', '--child', 'child-a', '--json'],
+    fail: ['relay', 'digest-list', '--json'],
+    okOnEmpty: true,
+  },
+  'relay homework-push': {
+    ok: ['relay', 'homework-push', '--json'],
+    fail: ['relay', 'homework-push', '--json'],
+    okOnEmpty: true,
+    okE2E: 'test/relay-v1-1.test.ts',
+  },
+  episodes: { ok: ['episodes', 'status', '--json'], fail: ['episodes', 'status', '--json'] },
 };
 
 function parsedShape(mode: 'document' | 'ndjson', stdout: string): unknown[] {

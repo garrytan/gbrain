@@ -32,13 +32,13 @@ describe('Gemini defaults after gemini-2.5-flash retires (#9776)', () => {
     }
   });
 
-  test('the takes judge panel uses gemini-3.5-flash-lite', () => {
-    expect(DEFAULT_MODEL_PANEL).toContain('google:gemini-3.5-flash-lite');
+  test('the takes judge panel uses gemini-4-neon (not retired gemini-2.5-flash)', () => {
+    expect(DEFAULT_MODEL_PANEL).toContain('google:gemini-4-neon');
     expect(DEFAULT_MODEL_PANEL).not.toContain('google:gemini-2.5-flash');
   });
 
   test('gemini-3.5-flash-lite is priced at Google\'s rates; the retired id still prices old rows', () => {
-    expect(canonicalLookup('google:gemini-3.5-flash-lite')).toEqual({ input: 0.3, output: 2.5 });
+    expect(canonicalLookup('google:gemini-3.5-flash-lite')).toEqual({ input: 0.3, output: 2.5, cache_read: 0.03 });
     expect(CANONICAL_PRICING['google:gemini-2.5-flash']).toEqual({ input: 0.3, output: 2.5 });
   });
 });

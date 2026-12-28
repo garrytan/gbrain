@@ -13,7 +13,7 @@
  * nothing. docs/protocol/AGENT_OPERATOR_v1.md, "Degraded stamp".
  */
 import type { Notice } from './agent-output.ts';
-import type { RetrievalCoverage } from './search/retrieval-coverage.ts';
+import { isPendingProjectionCappedZero, type RetrievalCoverage } from './search/retrieval-coverage.ts';
 import { affectsRecall } from './types.ts';
 
 export interface DegradedStamp {
@@ -25,7 +25,8 @@ export interface DegradedStamp {
 const RESULT_NOTICE_REASONS: ReadonlySet<string> = new Set([
   'held_files', 'references_unavailable', 'mention_index',
   'relational_chain', 'graph_walk_truncated', 'pinned_answer_stale', 'facts_unembedded', 'delta_incomplete',
-  'room_hints_unavailable', 'read_shared_unresolved',
+  'room_hints_unavailable', 'read_shared_unresolved', 'source_closed',
+  'library_index_unavailable', 'library_deadline_exceeded', 'library_range_read_failed',
 ]);
 
 /** One condition, one code: recall's keyword-only markers name the stage search and query already use. */
@@ -92,7 +93,7 @@ export function degradedStampFor(
   const expected = keywordOnlyByChoice(stages) || r.search_degraded === KEYWORD_ONLY_BY_CHOICE;
   for (const d of stages) {
     if (typeof d?.stage !== 'string' || !affectsRecall(d as { stage: string }) || (expected && expectedWhenKeywordOnlyByChoice(d))) continue;
-    if (d.stage === 'projection_pending' && pendingCould === 0) continue;
+    if (d.stage === 'projection_pending' && pendingCould === 0 && !isPendingProjectionCappedZero(retrieval?.coverage)) continue;
     reasons.add(stageCode(d.stage));
   }
   if (typeof r.search_degraded === 'string' && r.search_degraded !== KEYWORD_ONLY_BY_CHOICE) reasons.add('embed_unavailable');

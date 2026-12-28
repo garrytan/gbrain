@@ -33,12 +33,16 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { chat as defaultChat, type ChatResult, type ChatOpts } from '../ai/gateway.ts';
+import { readsHiddenInput } from '../trust/hidden-inputs.ts';
 import { embedQueryWithPrefix } from '../search/query-prefix.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { hybridSearch, hybridSearchCached } from '../search/hybrid.ts';
+import { LITERAL_QUERY_OPERATORS } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { fetchFar, type CloseRef, type FarPage } from './domain-bank.ts';
 import { StructuredAgentError } from '../errors.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import { classifyBrainstormError } from './error-classify.ts';
 import {
   runJudge,
@@ -76,8 +80,8 @@ import { ensureWellFormed } from '../text-safe.ts';
 
 import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { withBudgetTracker } from '../ai/gateway.ts';
-import { isInteractive } from '../interaction.ts';
-import { agentBlock } from '../agent-markers.ts';
+import { isHumanStderr, isInteractive } from '../interaction.ts';
+import { directiveBlock } from '../agent-markers.ts';
 import {
   computeRunId,
   loadCheckpoint,
@@ -87,7 +91,7 @@ import {
   type BrainstormCheckpoint,
   type CheckpointCross,
 } from './checkpoint.ts';
-import { resolveOwnerHolder } from '../owner-holder.ts';
+import { resolveOwnerHolders } from '../owner-holder.ts';
 
 export { BudgetExhausted };
 
@@ -229,6 +233,8 @@ export interface BrainstormOptions {
    * saved instead of landing under a fresh nonce.
    */
   ideaSlug?: string;
+  /** The caller asked for a private idea page; kept in the checkpoint, so a `--resume` saves it private too. */
+  ideaPrivate?: boolean;
 }
 
 /** One idea emitted to the user, with citation transparency (D6). */
@@ -262,6 +268,8 @@ export interface BrainstormResult {
   close_set: Array<{ slug: string; title: string | null }>;
   /** Far-set citations for the run header. */
   far_set: Array<{ slug: string; title: string | null; distance_score: number; source: 'prefix-stratified' | 'corpus-sample' }>;
+  /** A page the ideas were made from is hidden from other readers, or holds rows that are; the saved page is then private. */
+  reads_hidden?: boolean;
   /** Calibration context applied during judging; `null` on cold-start. */
   active_bias_tags: string[] | null;
   /** D11 sparse signal — true when domain-bank couldn't fill m_far. */
@@ -273,6 +281,8 @@ export interface BrainstormResult {
    * resuming a run that already saved one, else the caller's `ideaSlug`.
    */
   idea_slug?: string;
+  /** Set when this run or the one it resumes asked for a private page. */
+  idea_private?: boolean;
   /** Cost actuals (codex r2 #10). */
   cost: {
     estimated_usd: number;
@@ -350,12 +360,13 @@ export async function previewCostAndWait(opts: {
   if (opts.skip) return { aborted: false, estimate };
   if (!interactive) {
     // A4 "no silent flip": unattended runs keep proceeding, under the hard cap, and say so.
-    opts.stderrWrite(agentBlock({
+    const human = opts.interactive === undefined && isHumanStderr();
+    opts.stderrWrite(directiveBlock({
       why: `${opts.profile.label} runs unattended: about ${fmtUsd(estimate)} of model spend${opts.capUsd !== undefined ? `, hard-capped at ${fmtUsd(opts.capUsd)} (--max-usd)` : ''}.`,
       consent: 'paid',
       next: 'run',
-      if_no: 'Tell the user the spend is happening; lower it with --max-usd <usd>.',
-    }));
+      if_no: human ? 'Lower the spend cap with --max-usd <usd>.' : 'Tell the user the spend is happening; lower it with --max-usd <usd>.',
+    }, { human }));
     return { aborted: false, estimate };
   }
   opts.stderrWrite(`[${opts.profile.label}] Press Ctrl-C within 10s to abort, or wait to proceed...\n`);
@@ -389,20 +400,22 @@ export async function previewCostAndWait(opts: {
  */
 export async function loadCalibrationContext(
   engine: BrainEngine,
-  opts: { holder: string; sourceId?: string }
+  opts: { holder: string; holders?: string[]; sourceId?: string }
 ): Promise<{ active_bias_tags: string[]; pattern_statements: string[] } | null> {
-  const sourceClause = opts.sourceId
-    ? `AND source_id = '${opts.sourceId.replace(/'/g, "''")}'`
-    : '';
+  const useList = Boolean(opts.holders && opts.holders.length > 1);
+  const holderClause = useList ? 'holder = ANY($1::text[])' : 'holder = $1';
+  const params: unknown[] = [useList ? opts.holders : opts.holder];
+  const sourceClause = opts.sourceId ? 'AND source_id = $2' : '';
+  if (opts.sourceId) params.push(opts.sourceId);
   let rows: Array<{ active_bias_tags: string[]; pattern_statements: string[] }>;
   try {
     rows = await engine.executeRaw(
       `SELECT active_bias_tags, pattern_statements
          FROM calibration_profiles
-         WHERE holder = $1 ${sourceClause}
+         WHERE ${holderClause} ${sourceClause}
          ORDER BY generated_at DESC
          LIMIT 1`,
-      [opts.holder]
+      params
     ) as Array<{ active_bias_tags: string[]; pattern_statements: string[] }>;
   } catch {
     // Pre-v0.36.1 brains: calibration_profiles table doesn't exist.
@@ -414,6 +427,33 @@ export async function loadCalibrationContext(
   const patterns = Array.isArray(row.pattern_statements) ? row.pattern_statements : [];
   if (tags.length === 0) return null; // codex #8 cold-start gate
   return { active_bias_tags: tags, pattern_statements: patterns };
+}
+
+async function resolveBrainstormCalibrationContext(
+  engine: BrainEngine,
+  config: { emotional_weight?: { user_holder?: string } },
+  opts: { holderOverride?: string; sourceId?: string },
+): Promise<{ active_bias_tags: string[]; pattern_statements: string[] } | null> {
+  let dbUserHolder: string | null = null;
+  if (typeof engine.getConfig === 'function') {
+    try {
+      dbUserHolder = await engine.getConfig('emotional_weight.user_holder');
+    } catch (err) {
+      // silent-read-ok: pre-config schema lacks config table; fall back to file config and rethrow real errors
+      rethrowCapabilityRefusal(err);
+      if (!isMissingSchemaObject(err, 'table', 'config')) throw err;
+    }
+  }
+  const resolvedOwner = await resolveOwnerHolders(engine, {
+    override: opts.holderOverride,
+    configValue: dbUserHolder ?? config.emotional_weight?.user_holder ?? null,
+    remote: false,
+  });
+  return loadCalibrationContext(engine, {
+    holder: resolvedOwner.canonical,
+    holders: resolvedOwner.holders,
+    sourceId: opts.sourceId,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -566,7 +606,7 @@ export function resolveBrainstormChatModel(
   modelOverride?: string,
   gatewayChatModel?: string | null,
 ): string {
-  return modelOverride ?? gatewayChatModel ?? config.chat_model ?? 'anthropic:claude-sonnet-4-6';
+  return modelOverride ?? gatewayChatModel ?? config.chat_model ?? 'anthropic:claude-sonnet-5-5';
 }
 
 /** Models and cost gate resolved once per run, before the tracker scope opens. */
@@ -654,6 +694,12 @@ async function runBrainstormImpl(
     _runBrainstormInner(engine, config, opts, { chatModel, judgeModel, gate }));
 }
 
+/** Whether one of the pages the ideas are made from is hidden from other readers, or holds a row that is. */
+function readsHiddenPage(engine: BrainEngine, close: readonly { page_id?: number }[], far: readonly { page_id: number }[]): Promise<boolean> {
+  const ids = [...close, ...far].flatMap(page => page.page_id === undefined ? [] : [Number(page.page_id)]);
+  return readsHiddenInput(engine, ids.map(id => ({ table: 'pages' as const, id })), 'default', { rawPages: true });
+}
+
 async function _runBrainstormInner(
   engine: BrainEngine,
   config: BrainstormRunConfig,
@@ -703,6 +749,7 @@ async function _runBrainstormInner(
   // hybridSearch for close-set. Limit to profile.k_close. Source-scoped.
   let closeResults = await hybridSearch(engine, opts.question, {
     ...INTERNAL_BREADTH_SEARCH_OPTS,
+    ...LITERAL_QUERY_OPERATORS,
     limit: profile.k_close,
     sourceId: opts.sourceId,
     sourceIds: opts.sourceIds,
@@ -750,11 +797,7 @@ async function _runBrainstormInner(
   }
 
   // ---- Phase 3: calibration context (cold-start fallback) ----
-  const holder = resolveOwnerHolder({ override: opts.holderOverride, configValue: config.emotional_weight?.user_holder });
-  const calibContext = await loadCalibrationContext(engine, {
-    holder,
-    sourceId: opts.sourceId,
-  });
+  const calibContext = await resolveBrainstormCalibrationContext(engine, config, opts);
   const activeBiasTags = calibContext?.active_bias_tags ?? null;
   if (!activeBiasTags) {
     stderr(`[${profile.label}] calibration cold-start, judging without bias context.\n`);
@@ -770,6 +813,7 @@ async function _runBrainstormInner(
         slug: r.slug,
         title: page?.title ?? null,
         content: page?.compiled_truth ?? '',
+        page_id: page?.id,
       };
     })
   );
@@ -843,6 +887,8 @@ async function _runBrainstormInner(
     failed_crosses: prevCheckpoint?.failed_crosses.slice() ?? [],
     judge_done: false,
     idea_slug: prevCheckpoint?.idea_slug ?? opts.ideaSlug,
+    ...(prevCheckpoint?.idea_private || opts.ideaPrivate ? { idea_private: true } : {}),
+    ...(prevCheckpoint?.reads_hidden || activeBiasTags !== null || await readsHiddenPage(engine, closeFull, farResult.pages) ? { reads_hidden: true } : {}),
   };
   let crossesSinceFlush = 0;
   const flush = (): void => {
@@ -1045,6 +1091,7 @@ async function _runBrainstormInner(
     embedding_model: config.embedding_model ?? null,
     ideas,
     close_set: closeFull.map((c) => ({ slug: c.slug, title: c.title })),
+    reads_hidden: liveCheckpoint.reads_hidden === true || await readsHiddenPage(engine, closeFull, farResult.pages),
     far_set: farResult.pages.map((f) => ({
       slug: f.slug,
       title: f.title,
@@ -1055,6 +1102,7 @@ async function _runBrainstormInner(
     short_of_target: farResult.short_of_target,
     judge_failed: judgeFailed,
     idea_slug: liveCheckpoint.idea_slug,
+    ...(liveCheckpoint.idea_private ? { idea_private: true } : {}),
     cost: {
       estimated_usd: estimate,
       actual_usd: actual,
@@ -1192,6 +1240,7 @@ export function buildBrainstormFrontmatterObject(
     far_slugs: result.far_set.map((f) => f.slug),
     short_of_target: result.short_of_target,
     calibration_cold_start: result.active_bias_tags === null,
+    ...(result.reads_hidden ? { visibility: 'private' } : {}),
     cost_usd: Number(result.cost.actual_usd.toFixed(4)),
   };
   if (result.judge_failed) {

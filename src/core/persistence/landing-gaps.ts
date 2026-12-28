@@ -7,13 +7,19 @@
  * Bounded and read-only: the newest committed managed-sync receipts of the source's current incarnation in the last
  * 24 h (at most LANDING_RECEIPT_LIMIT, newest first, through the `persistence_requests_sync_watermark` partial index),
  * the newest receipt per slug only (a later delete explains a missing page), then one page read and one embedding-state
- * read for those slugs (`embedding-state.ts` classifier). A read that times out says `unknown`, never `ok`. Readers:
- * `gbrain sync status` (`landing`) and doctor `sync_landing_gaps`.
+ * read for those slugs (`embedding-state.ts` classifier). A read that times out or cannot be read says `unknown`, never
+ * `ok`. Readers: `gbrain sync status` (`landing`) and doctor `sync_landing_gaps`.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
 import { embeddingsDisabled } from '../embedding-disabled.ts';
-import { embeddingStateFix, DELETED_PAGE_PURGE_WINDOW_HOURS, type EmbeddingState } from '../embedding-state.ts';
+import { embeddingStateFix, DELETED_PAGE_PURGE_WINDOW_HOURS, type EmbeddingState, type EmbeddingStateRow } from '../embedding-state.ts';
+import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { requestSignal } from '../request-signal.ts';
+import { StatementDeadlineError, currentStatementDeadline } from '../statement-deadline.ts';
+import { redactUrlsInText } from '../url-redact.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import { readFreshnessTarget } from './sync-freshness.ts';
 
 export const LANDING_WINDOW_HOURS = 24;
@@ -38,11 +44,26 @@ export type LandingGaps = { status: 'ok'; window_hours: number; after_seconds: n
 const GAP: Partial<Record<EmbeddingState, LandingGapState>> = { pending: 'pending_embedding', chunkless_healable: 'chunkless', quarantined: 'quarantined' };
 const ORDER: EmbeddingState[] = ['quarantined', 'chunkless_healable', 'pending'];
 
+function landingReadUnknown(prefix: string, error: unknown): LandingGaps {
+  if (error instanceof StatementDeadlineError || currentStatementDeadline()?.expired || requestSignal()?.aborted) throw error;
+  const detail = redactConnectionInfo(redactUrlsInText(error instanceof Error ? error.message : String(error))).slice(0, 120);
+  return { status: 'unknown', reason: `${prefix}: ${detail}` };
+}
+
 /** The landing gaps of one managed source; `not_applicable` without a binding (classic or connector sources keep no receipts). */
 export async function readLandingGaps(engine: BrainEngine, sourceId: string, opts: { afterSeconds?: number; limit?: number } = {}): Promise<LandingGaps> {
   const after = opts.afterSeconds ?? (await readFreshnessTarget(engine)).seconds;
-  const [binding] = await engine.executeRaw<{ worktree_id: string; incarnation: string }>(`SELECT b.worktree_id::text AS worktree_id, b.source_incarnation::text AS incarnation
-    FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation WHERE b.source_id=$1`, [sourceId]).catch(() => []);
+  let binding: { worktree_id: string; incarnation: string } | undefined;
+  try {
+    [binding] = await engine.executeRaw<{ worktree_id: string; incarnation: string }>(`SELECT b.worktree_id::text AS worktree_id, b.source_incarnation::text AS incarnation
+      FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation WHERE b.source_id=$1`, [sourceId]);
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
+    if (isMissingSchemaObject(error, 'table', ['persistence_source_bindings', 'sources']) || isMissingSchemaObject(error, 'column', 'incarnation')) {
+      return { status: 'not_applicable', reason: 'no_managed_binding' };
+    }
+    return landingReadUnknown('landing binding could not be read', error);
+  }
   if (!binding) return { status: 'not_applicable', reason: 'no_managed_binding' };
   let receipts: Array<{ slug: string; kind: string; completed_at: Date | string; age: number | string }>;
   try {
@@ -53,16 +74,25 @@ export async function readLandingGaps(engine: BrainEngine, sourceId: string, opt
          ORDER BY r.completed_at DESC LIMIT ${LANDING_RECEIPT_LIMIT}) w
       ORDER BY w.slug, w.sequence DESC`, [binding.worktree_id, binding.incarnation, LANDING_WINDOW_HOURS], { timeoutMs: LANDING_PROBE_MS, signal: AbortSignal.timeout(LANDING_PROBE_MS + 500) });
   } catch (error) {
-    return { status: 'unknown', reason: `receipt read did not answer within ${LANDING_PROBE_MS / 1000} s: ${error instanceof Error ? error.message.slice(0, 120) : String(error)}` };
+    rethrowCapabilityRefusal(error);
+    return landingReadUnknown(`receipt read did not answer within ${LANDING_PROBE_MS / 1000} s`, error);
   }
   const imports = receipts.filter(r => r.kind === 'managed_sync_import' && Number(r.age) >= after);
   const base = { status: 'ok' as const, window_hours: LANDING_WINDOW_HOURS, after_seconds: after, checked: imports.length, complete: receipts.length < LANDING_RECEIPT_LIMIT };
   if (!imports.length) return { ...base, gaps: 0, by_state: {}, pages: [] };
   const slugs = imports.map(r => r.slug);
-  const live = new Set((await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sourceId, slugs])).map(p => p.slug));
-  const disabled = await embeddingsDisabled(engine);
-  const states = ORDER.filter(state => !(disabled && state === 'pending'));
-  const rows = live.size ? await engine.listEmbeddingStateRows({ sourceIds: [sourceId], slugs: [...live], states, limit: live.size * states.length, purgeWindowHours: DELETED_PAGE_PURGE_WINDOW_HOURS }) : [];
+  let live: Set<string>;
+  let disabled: boolean;
+  let rows: EmbeddingStateRow[];
+  try {
+    live = new Set((await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sourceId, slugs])).map(p => p.slug));
+    disabled = await embeddingsDisabled(engine);
+    const states = ORDER.filter(state => !(disabled && state === 'pending'));
+    rows = live.size ? await engine.listEmbeddingStateRows({ sourceIds: [sourceId], slugs: [...live], states, limit: live.size * states.length, purgeWindowHours: DELETED_PAGE_PURGE_WINDOW_HOURS }) : [];
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
+    return landingReadUnknown('landing measurement could not be read', error);
+  }
   const worst = new Map<string, EmbeddingState>();
   for (const row of rows) { const prior = worst.get(row.slug); if (!prior || ORDER.indexOf(row.state) < ORDER.indexOf(prior)) worst.set(row.slug, row.state); }
   const verify = { argv: ['gbrain', 'sync', 'status', '--source', sourceId, '--json'] };

@@ -76,7 +76,10 @@ function bindingOf(opName: LinkOp, p: Record<string, unknown>, policy: PageReadP
 function decodeCursor(raw: unknown, binding: string): number | null {
   if (typeof raw !== 'string' || !raw.startsWith(CURSOR_PREFIX)) return null;
   try {
-    const c = JSON.parse(Buffer.from(raw.slice(CURSOR_PREFIX.length), 'base64url').toString('utf8')) as { i?: unknown; b?: unknown };
+    const payload = raw.slice(CURSOR_PREFIX.length);
+    const bytes = Buffer.from(payload, 'base64url');
+    if (bytes.length === 0 || bytes.toString('base64url') !== payload) return null;
+    const c = JSON.parse(bytes.toString('utf8')) as { i?: unknown; b?: unknown };
     return c.b === binding && typeof c.i === 'number' && Number.isSafeInteger(c.i) && c.i >= 0 ? c.i : null;
   } catch {
     return null;

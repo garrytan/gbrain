@@ -11,6 +11,8 @@
  * which owns the outcome reducer (see recordDecisionReceipts).
  * Contract: docs/architecture/decide.md.
  */
+import { paidCallsAreOff, paidModelBlocked } from '../../paid-calls-off.ts';
+import { splitProviderModelId } from '../../model-id.ts';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
 import { loadConfigSnapshot } from '../../config-snapshot.ts';
@@ -31,11 +33,26 @@ import {
 import { buildTypeSafeRequest, classifyTypeSafeHttpError, parseTypeSafeResponse, toWireQuestion } from './providers/typesafe.ts';
 import { SLOT_SPECS } from './slots.ts';
 import { dailySpend, recordSpend } from './store.ts';
+import { isReadOnlyEngine } from '../../read-only-state.ts';
 import {
   DecideError, type DecideAnswer, type DecideLane, type DecideQuestion, type DecideRequest, type DecideResult, type EvidenceItem,
 } from './types.ts';
 
 export * from './types.ts';
+export {
+  aggregateDeciderReliability,
+  formatDeciderReliabilityText,
+  readDeciderReliability,
+  type AggregateReliabilityInput,
+  type DeciderReliabilityReport,
+  type DeciderReliabilitySummary,
+  type ModelReliability,
+  type ReliabilityCounts,
+  type ReliabilityDenominators,
+  type ReliabilityLatencyBucket,
+  type ResolvedModelStat,
+  type SlotReliability,
+} from './reliability.ts';
 
 export interface DecideContext {
   /** Needed for egress page checks, the spend ledger and the daily cap. */
@@ -62,6 +79,7 @@ export async function loadDecideConfig(engine: BrainEngine | null, opts: { evalS
 
 /** TypeSafe key presence in the gateway env snapshot (falls back to process env before configure). */
 export function hasTypesafeKey(): boolean {
+  if (paidCallsAreOff()) return false;
   try { return typesafeApiKey(requireConfig().env) !== null; } catch { return typesafeApiKey(process.env) !== null; }
 }
 
@@ -84,10 +102,15 @@ export async function runDecide(req: DecideRequest, ctx: DecideContext): Promise
   const lane = req.lane ?? SLOT_SPECS[req.slot].lane;
   const kind = providerKind(provider);
   if (kind === 'none') throw new DecideError('no_provider', 'decide: no provider configured');
+  if (paidModelBlocked(kind === 'llm' ? provider.slice('llm:'.length) : provider, kind === 'llm' ? 'chat' : 'decide')) throw new DecideError('remote_off', 'decide: paid model calls are off for this connection (mcp.paid_calls_off)');
+  if (req.remote && !cfg.remote) throw new DecideError('remote_off', 'decide: decisions for remote callers are off (decide.remote)');
   if (req.questions.length === 0) return emptyResult(provider, lane, {});
   if (new Set(req.questions.map((q) => q.id)).size !== req.questions.length) throw new Error('decide: question ids must be unique');
+  if (ctx.engine && isReadOnlyEngine(ctx.engine)) {
+    throw new DecideError('budget_exhausted', 'decide: paid model calls are disabled on read-only engines because spend cannot be recorded');
+  }
 
-  const verdict = await checkEgress(ctx.engine, cfg, provider, req.state, req.questions, { consent: req.consent, slot: req.slot });
+  const verdict = await checkEgress(ctx.engine, cfg, provider, req.state, req.questions, { consent: req.consent });
   const refusedIds = new Set(Object.keys(verdict.refused));
   const allowed = req.questions.filter((q) => !refusedIds.has(q.id));
   const withFallback = async (result: DecideResult): Promise<DecideResult> => {
@@ -171,6 +194,9 @@ async function runTypesafe(req: DecideRequest, ctx: DecideContext, cfg: DecideCo
     throw new DecideError('unpriced_model', `decide: ${a.provider} has no price; register one with gbrain pricing set ${a.provider} --rate <usd-per-1M-input-tokens> --source <url>`);
   }
   const priced = (tokens: number) => usageCostUsd(a.provider, tokens, 0, budgetKind, cfg.pricingOverrides)!;
+  if (ctx.engine && isReadOnlyEngine(ctx.engine)) {
+    throw new DecideError('budget_exhausted', 'decide: paid model calls are disabled on read-only engines because spend cannot be recorded');
+  }
   if (budgetKind === 'decide' && ctx.engine) {
     const spent = await dailySpend(ctx.engine, a.now()).catch(() => ({ total: 0, remote: 0 }));
     const estimate = priced(estimatedTokens);
@@ -262,7 +288,7 @@ async function runLlm(req: DecideRequest, cfg: DecideConfig, a: RunArgs): Promis
   let outputTokens = 0;
   let baseUrl: string | undefined;
   try {
-    const recipe = getRecipe(model.split(':')[0]!);
+    const recipe = getRecipe(splitProviderModelId(model).provider?.toLowerCase() ?? '');
     baseUrl = recipe ? requireConfig().base_urls?.[recipe.id] ?? recipe.base_url_default : undefined;
   } catch { /* identity falls back to the requested id */ }
   try {

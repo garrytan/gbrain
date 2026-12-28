@@ -21,16 +21,14 @@
  *   - Empty-query guard returns null without binding SQL.
  */
 import type { SearchOpts } from '../types.ts';
-import { buildBestPerPagePoolCte } from './sql-ranking.ts';
 import { frontmatterWhereSql } from './frontmatter-where.ts';
-import { escapeLikePattern, cjkMatchTerms } from '../cjk.ts';
+import { timelineStaleAtCutoffSql } from './read-policy-sql.ts';
+import { escapeLikePattern, cjkMatchAlternatives, cjkMatchTerms } from '../cjk.ts';
 
 /** Query-shape context shared by both engines' CJK fallback call sites. */
 export interface CjkKeywordCtx {
   limit: number;
   offset: number;
-  /** Dedup headroom for the inner CTE; unused when dedup=false. */
-  innerLimit: number;
   sourceFactorCase: string;
   hardExcludeClause: string;
   visibilityClause: string;
@@ -58,10 +56,26 @@ export interface CjkKeywordVariant {
 }
 
 /** Bound for the matched-term count inside the OR score, above any realistic per-chunk TF sum. */
-const MATCHED_TERM_WEIGHT = 1000;
+export const MATCHED_TERM_WEIGHT = 1000;
+
+/**
+ * GST-4141: the match tier of a row a tiered statement returned (the any-term retry, or a strict pass of several
+ * alternatives), whose score is `MATCHED_TERM_WEIGHT * tier` plus a term-frequency part below one tier. Kept off the
+ * enumerable fields, so it never reaches a response and a copy of the row (a fused row with a fused score) drops it.
+ */
+const KEYWORD_TIER = Symbol('cjk keyword tier');
+type Tiered = { [KEYWORD_TIER]?: number };
+export function markKeywordTier<T extends object>(row: T, tier: unknown): T {
+  const n = Number(tier);
+  if (Number.isInteger(n) && n > 0) Object.defineProperty(row, KEYWORD_TIER, { value: n, enumerable: false });
+  return row;
+}
+export function keywordTier(row: object): number | undefined {
+  return (row as Tiered)[KEYWORD_TIER];
+}
 
 export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: CjkKeywordVariant = {}): CjkKeywordSql | null {
-  const { limit, offset, innerLimit, sourceFactorCase, hardExcludeClause, visibilityClause, detailFilter, opts, dedup } = ctx;
+  const { limit, offset, sourceFactorCase, hardExcludeClause, visibilityClause, detailFilter, opts, dedup } = ctx;
   const qRaw = query;
   if (qRaw.length === 0) return null;
   const terms = cjkMatchTerms(qRaw);
@@ -88,33 +102,21 @@ export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: C
   params.push(qRaw);
   const qRawIndex = params.length;
 
-  // Pagination limits & offset
-  let innerLimitIndex = 0;
-  let limitIndex = 0;
-  let offsetIndex = 0;
+  params.push(limit);
+  const limitIndex = params.length;
+  params.push(offset);
+  const offsetIndex = params.length;
 
-  if (dedup) {
-    params.push(innerLimit);
-    innerLimitIndex = params.length;
-    params.push(limit);
-    limitIndex = params.length;
-    params.push(offset);
-    offsetIndex = params.length;
-  } else {
-    params.push(limit);
-    limitIndex = params.length;
-    params.push(offset);
-    offsetIndex = params.length;
-  }
-
-  const extraFilter = shapeFilters(opts, params);
+  const { extraFilter, beforeDateParam } = shapeFilters(opts, params);
   let fromClause = 'content_chunks cc';
   if (variant.candidateIds) {
     params.push(variant.candidateIds);
     // chunk-visibility-ok: ctx.visibilityClause is buildVisibilityClause(..., { chunkAlias: 'cc' }) (engine searchKeywordCJK)
     fromClause = `unnest($${params.length}::bigint[]) AS cand(id) JOIN content_chunks cc ON cc.id = cand.id`;
   }
-  const { whereLikeClause, matchedExpr } = likeClauses(terms, likeParamIndices, any);
+  const groups = cjkMatchAlternatives(qRaw);
+  const { whereLikeClause, matchedExpr: matched } = likeClauses(terms, likeParamIndices, any, groups);
+  const matchedExpr = matched();
 
   const termFreqExpr = rawTermIndices
     .map(idx => `((LENGTH(cc.chunk_text) - LENGTH(REPLACE(cc.chunk_text, $${idx}, ''))) / NULLIF(LENGTH($${idx}), 0)::real)`)
@@ -125,7 +127,6 @@ export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: C
     : '';
 
   const positionExpr = `COALESCE(1.0 / NULLIF(POSITION($${qRawIndex} IN cc.chunk_text), 0)::real, 0.0)`;
-  const orderExpr = any ? `(${matchedExpr}) DESC, score DESC` : 'score DESC';
 
   // Term-frequency count: count occurrences of each term in chunk_text via
   // (length(chunk) - length(replace(chunk, term, ''))) / length(term),
@@ -138,8 +139,16 @@ export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: C
         + ${positionExpr})
       * ${sourceFactorCase})
     `;
-  const scoreExpr = any ? `(${MATCHED_TERM_WEIGHT} * (${matchedExpr}) + ${tfScoreExpr})` : tfScoreExpr;
-  return assemble({ dedup, fromClause, scoreExpr, orderExpr, whereLikeClause, detailFilter, extraFilter, hardExcludeClause, visibilityClause, innerLimitIndex, limitIndex, offsetIndex, params });
+  // GST-4037: rows order by the matched-term tier, then by the uncapped term-frequency score, as two keys. A strict pass
+  // and its any-term retry share that order, so the strict rows are exactly the retry's leading rows and an OFFSET page
+  // means the same rows whichever pass served it (hybrid search runs the retry only when the strict page comes back
+  // short). A strict pass of one alternative has a single tier and returns the term-frequency score; a pass with tiers
+  // (the retry, or a strict pass of several alternatives) returns #10417's matched-terms score with the term-frequency
+  // part held below one tier, so callers that re-sort by score (keyless hybrid search) keep the tier order.
+  const tierExpr = any || (terms.length > 1 && groups.length > 1) ? `(${matchedExpr})` : undefined;
+  const scoreOf = tierExpr ? `(${MATCHED_TERM_WEIGHT} * match_tier + LEAST(tf_rank, ${MATCHED_TERM_WEIGHT - 1}))` : 'tf_rank';
+  const staleColumn = `${timelineStaleAtCutoffSql('p.id', 'p.updated_at', beforeDateParam, opts?.beforeDateInclusive)} AS stale`;
+  return assemble({ dedup, fromClause, tierExpr, tfExpr: tfScoreExpr, scoreOf, whereLikeClause, detailFilter, extraFilter, hardExcludeClause, visibilityClause, staleColumn, limitIndex, offsetIndex, params });
 }
 
 /**
@@ -154,18 +163,27 @@ export function buildCJKCandidateSql(
   ctx: CjkKeywordCtx,
   stage: { match: 'all' | 'any'; cap: number; excludeIds?: number[] },
 ): CjkKeywordSql | null {
-  const terms = cjkMatchTerms(query);
+  const groups = cjkMatchAlternatives(query);
+  const any = stage.match === 'any' && cjkMatchTerms(query).length > 1;
+  // Bind only the terms the stage's WHERE names: a relaxed alternative holding a quoted phrase names its phrases alone.
+  const terms = [...new Set(any ? groups.flatMap(group => group.phrases.length ? group.phrases : group.terms) : groups.flatMap(group => group.terms))];
   if (query.length === 0 || terms.length === 0) return null;
   const params: unknown[] = [];
   const likeParamIndices = terms.map(term => { params.push(`%${escapeLikePattern(term)}%`); return params.length; });
-  let extraFilter = shapeFilters(ctx.opts, params);
+  let { extraFilter } = shapeFilters(ctx.opts, params);
   if (stage.excludeIds?.length) {
     params.push(stage.excludeIds);
     extraFilter += ` AND cc.id != ALL($${params.length}::bigint[])`;
   }
   params.push(stage.cap);
   const capIndex = params.length;
-  const { whereLikeClause } = likeClauses(terms, likeParamIndices, stage.match === 'any' && terms.length > 1);
+  // #10613: inside candidate narrowing AND-groups, test longer (more selective / trigram-indexable)
+  // CJK terms first so short 1-2 character terms don't scan before selective terms short-circuit.
+  const orderedGroups = groups.map((group) => ({
+    terms: [...group.terms].sort((a, b) => b.length - a.length),
+    phrases: [...group.phrases].sort((a, b) => b.length - a.length),
+  }));
+  const { whereLikeClause } = likeClauses(terms, likeParamIndices, any, orderedGroups);
   return {
     // chunk-visibility-ok: ctx.visibilityClause is buildVisibilityClause(..., { chunkAlias: 'cc' }) (engine searchKeywordCJK)
     sql: `SELECT cc.id AS chunk_id
@@ -179,20 +197,36 @@ export function buildCJKCandidateSql(
   };
 }
 
-function likeClauses(terms: string[], likeParamIndices: number[], any: boolean): { whereLikeClause: string; matchedExpr: string } {
+/**
+ * #10417: the all-terms stage requires every term of one cjkMatchAlternatives alternative; the any-term stage any term,
+ * ranking a chunk that satisfies an alternative above every partial one. GST-4037: a quoted phrase stays required in the
+ * any-term stage, so an alternative holding one matches on its phrases alone and its unquoted words only rank.
+ */
+const anyOf = (alternatives: string[]) => alternatives.length === 1 ? alternatives[0]! : `(${alternatives.map(alt => `(${alt})`).join(' OR ')})`;
+
+function likeClauses(terms: string[], likeParamIndices: number[], any: boolean, groups: Array<{ terms: string[]; phrases: string[] }>): { whereLikeClause: string; matchedExpr: () => string } {
   const likes = likeParamIndices.map((idx, termIndex) => {
     const term = terms[termIndex];
     const operator = term.toLowerCase() === term.toUpperCase() ? 'LIKE' : 'ILIKE';
     return `cc.chunk_text ${operator} $${idx} ESCAPE '\\'`;
   });
+  const firstIndex = new Map<string, number>();
+  terms.forEach((term, i) => { if (!firstIndex.has(term)) firstIndex.set(term, i); });
+  const like = (term: string) => likes[firstIndex.get(term)!]!;
+  const strict = () => anyOf(groups.map(group => group.terms.map(like).join(' AND ')));
+  const relaxed = () => groups.some(group => group.phrases.length)
+    ? anyOf(groups.map(group => group.phrases.length ? group.phrases.map(like).join(' AND ') : `(${group.terms.map(like).join(' OR ')})`))
+    : `(${likes.join(' OR ')})`;
   return {
-    whereLikeClause: any ? `(${likes.join(' OR ')})` : likes.join(' AND '),
-    matchedExpr: likes.map(l => `(${l})::int`).join(' + '),
+    whereLikeClause: any ? relaxed() : strict(),
+    // Read only by the scoring query, which binds every term.
+    matchedExpr: () => likes.map(l => `(${l})::int`).join(' + ') + (groups.length > 1 ? ` + (${strict()})::int * ${likes.length + 1}` : ''),
   };
 }
 
-function shapeFilters(opts: SearchOpts | undefined, params: unknown[]): string {
+function shapeFilters(opts: SearchOpts | undefined, params: unknown[]): { extraFilter: string; beforeDateParam?: string } {
   let extraFilter = '';
+  let beforeDateParam: string | undefined;
   // #4480: the CJK arm must honor the SAME shape filters as the main
   // keyword arm. type/types/exclude_slugs were silently dropped here, so a
   // typed query (`gbrain whoknows` → types:['person','company']) or an
@@ -225,7 +259,8 @@ function shapeFilters(opts: SearchOpts | undefined, params: unknown[]): string {
   }
   if (opts?.beforeDate) {
     params.push(opts.beforeDate);
-    extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
+    beforeDateParam = `$${params.length}::text::timestamptz`;
+    extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
   }
   // v0.34.1 (#861 — P0 leak seal): source-isolation on the CJK fallback path.
   if (opts?.sourceIds && opts.sourceIds.length > 0) {
@@ -235,62 +270,63 @@ function shapeFilters(opts: SearchOpts | undefined, params: unknown[]): string {
     params.push(opts.sourceId);
     extraFilter += ` AND p.source_id = $${params.length}`;
   }
-  return extraFilter;
+  return { extraFilter, beforeDateParam };
 }
 
-function assemble(a: {
-  dedup: boolean; fromClause: string; scoreExpr: string; orderExpr: string; whereLikeClause: string; detailFilter: string; extraFilter: string;
-  hardExcludeClause: string; visibilityClause: string; innerLimitIndex: number; limitIndex: number; offsetIndex: number; params: unknown[];
-}): CjkKeywordSql {
-  const { dedup, fromClause, scoreExpr, orderExpr, whereLikeClause, detailFilter, extraFilter, hardExcludeClause, visibilityClause, innerLimitIndex, limitIndex, offsetIndex, params } = a;
-  if (dedup) {
-    return {
-      sql: `WITH ranked AS (
-           SELECT
-             p.slug, p.id as page_id, p.title, p.type, p.source_id,
-             p.effective_date, p.effective_date_source,
-             CASE WHEN NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL
-               THEN p.frontmatter->>'message_id' END AS message_id, p.frontmatter->>'thread_id' AS thread_id,
-             CASE WHEN NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL
-               THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
-             cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
-             ${scoreExpr} AS score,
-             CASE WHEN p.updated_at < (
-               SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = p.id
-             ) THEN true ELSE false END AS stale
-           FROM ${fromClause}
-           JOIN pages p ON p.id = cc.page_id
-           JOIN sources s ON s.id = p.source_id
-           WHERE ${whereLikeClause} ${detailFilter}${extraFilter} ${hardExcludeClause} ${visibilityClause}
-             AND cc.modality = 'text'
-           ORDER BY ${orderExpr}, page_id ASC, chunk_id ASC
-           LIMIT $${innerLimitIndex}
-         ),
-         ${buildBestPerPagePoolCte('ranked')}
-         SELECT * FROM best_per_page
-         ORDER BY score DESC, page_id ASC, chunk_id ASC
-         LIMIT $${limitIndex} OFFSET $${offsetIndex}`,
-      params,
-    };
-  }
-  return {
-    sql: `SELECT
-           p.slug, p.id as page_id, p.title, p.type, p.source_id,
+const DISPLAY_COLUMNS = `p.slug, p.id as page_id, p.title, p.type, p.source_id,
            p.effective_date, p.effective_date_source,
            CASE WHEN NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL
              THEN p.frontmatter->>'message_id' END AS message_id, p.frontmatter->>'thread_id' AS thread_id,
            CASE WHEN NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL
              THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
-           cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
-           ${scoreExpr} AS score,
-           CASE WHEN p.updated_at < (
-             SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = p.id
-           ) THEN true ELSE false END AS stale
-         FROM ${fromClause}
-         JOIN pages p ON p.id = cc.page_id
-         JOIN sources s ON s.id = p.source_id
-         WHERE ${whereLikeClause} ${detailFilter}${extraFilter} ${hardExcludeClause} ${visibilityClause}
-         ORDER BY ${orderExpr}, page_id ASC, chunk_id ASC
+           cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source`;
+/**
+ * Page grain (GST-4037): every matching chunk is scored with ids only, the best chunk per page is kept, and LIMIT/OFFSET
+ * cut that page list, so the window is a slice of one fixed page order: a long page with many matching chunks can no
+ * longer fill a chunk pool and push other pages past a later OFFSET. Display columns and `stale` are read for the
+ * window's rows alone.
+ */
+function assemble(a: {
+  dedup: boolean; fromClause: string; tierExpr: string | undefined; tfExpr: string; scoreOf: string; whereLikeClause: string; detailFilter: string;
+  extraFilter: string; hardExcludeClause: string; visibilityClause: string; staleColumn: string; limitIndex: number; offsetIndex: number; params: unknown[];
+}): CjkKeywordSql {
+  const { dedup, fromClause, tierExpr, tfExpr, scoreOf, whereLikeClause, detailFilter, extraFilter, hardExcludeClause, visibilityClause, staleColumn, limitIndex, offsetIndex, params } = a;
+  const scored = `SELECT ${dedup ? 'p.slug, p.source_id, p.id AS page_id, cc.id AS chunk_id' : `${DISPLAY_COLUMNS}, ${staleColumn}`},
+             ${tierExpr ?? '0'} AS match_tier, ${tfExpr} AS tf_rank
+           FROM ${fromClause}
+           JOIN pages p ON p.id = cc.page_id
+           JOIN sources s ON s.id = p.source_id
+           WHERE ${whereLikeClause} ${detailFilter}${extraFilter} ${hardExcludeClause} ${visibilityClause}`;
+  const order = 'match_tier DESC, tf_rank DESC, page_id ASC, chunk_id ASC';
+  if (dedup) {
+    return {
+      // chunk-visibility-ok: the display join reads only the window's chunk ids, which `ranked` took through ctx.visibilityClause (buildVisibilityClause with chunkAlias 'cc')
+      sql: `WITH ranked AS (
+           ${scored}
+             AND cc.modality = 'text'
+         ),
+         best_per_page AS (
+           SELECT DISTINCT ON (COALESCE(source_id, 'default'), slug) * FROM ranked
+           ORDER BY COALESCE(source_id, 'default'), slug, ${order}
+         ),
+         page_window AS (
+           SELECT page_id, chunk_id, match_tier, tf_rank, ${scoreOf} AS score FROM best_per_page
+           ORDER BY ${order}
+           LIMIT $${limitIndex} OFFSET $${offsetIndex}
+         )
+         SELECT ${DISPLAY_COLUMNS}, w.score, w.match_tier, ${staleColumn}
+         FROM page_window w
+         JOIN content_chunks cc ON cc.id = w.chunk_id
+         JOIN pages p ON p.id = w.page_id
+         ORDER BY w.match_tier DESC, w.tf_rank DESC, w.page_id ASC, w.chunk_id ASC`,
+      params,
+    };
+  }
+  return {
+    sql: `SELECT *, ${scoreOf} AS score FROM (
+           ${scored}
+         ) scored
+         ORDER BY ${order}
          LIMIT $${limitIndex} OFFSET $${offsetIndex}`,
     params,
   };

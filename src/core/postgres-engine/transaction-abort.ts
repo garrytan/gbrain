@@ -85,3 +85,79 @@ export async function withTransactionAbort<T>(
     signal.removeEventListener('abort', onAbort);
   }
 }
+
+import { hasPostgresCancellationCapability, postgresCancellationUnavailable } from './cancellation.ts';
+
+export interface AbortableReservedHandle extends Discardable {
+  unsafe: (query: string, params?: unknown[], opts?: { prepare?: boolean; cancelFence?: boolean }) => Promise<unknown[]> & { cancel: () => Promise<void> };
+  release: () => void;
+}
+
+/**
+ * Runs a reserved Postgres connection session with optional session- and call-level AbortSignals.
+ * On session abort, cancels any fenced in-flight query and discards the socket so the pool slot frees immediately.
+ */
+export async function runReservedSession<T>(
+  reserved: AbortableReservedHandle,
+  fn: (executeRaw: <R = Record<string, unknown>>(query: string, params?: unknown[], callOpts?: { signal?: AbortSignal; prepare?: boolean }) => Promise<R[]>) => Promise<T>,
+  opts: { signal?: AbortSignal; cancelSettleMs: () => number },
+): Promise<T> {
+  const sessionSignal = opts.signal;
+  let discarded = false;
+  let aborting: Promise<void> | undefined;
+  const discardBestEffort = () => { try { reserved.discard?.(); } catch {} };
+  const cancelSession = () => {
+    if (discarded) return;
+    discarded = true;
+    aborting = typeof reserved.cancelAndDiscard === 'function'
+      ? reserved.cancelAndDiscard({ timeout: opts.cancelSettleMs() }).catch(discardBestEffort)
+      : (discardBestEffort(), Promise.resolve());
+  };
+  try {
+    if (sessionSignal && !hasPostgresCancellationCapability(reserved)) throw postgresCancellationUnavailable();
+    sessionSignal?.addEventListener('abort', cancelSession, { once: true });
+    if (sessionSignal?.aborted) { cancelSession(); throw new DOMException('aborted', 'AbortError'); }
+    return await fn(async <R = Record<string, unknown>>(query: string, params?: unknown[], callOpts?: { signal?: AbortSignal; prepare?: boolean }): Promise<R[]> => {
+      const callSignal = callOpts?.signal;
+      if (callSignal && !hasPostgresCancellationCapability(reserved)) throw postgresCancellationUnavailable();
+      if (callSignal?.aborted || sessionSignal?.aborted) throw new DOMException('aborted', 'AbortError');
+      const driverOpts = { prepare: callOpts?.prepare === true, ...(callSignal || sessionSignal ? { cancelFence: true } : {}) };
+      const pending = reserved.unsafe(query, params, driverOpts);
+      if (!callSignal || callSignal === sessionSignal) return await pending as unknown as R[];
+      let settled = false, retired = false;
+      let cancellation: Promise<void> | undefined;
+      let settleTimer: ReturnType<typeof setTimeout> | undefined;
+      const onCallAbort = () => {
+        if (settled || cancellation || discarded) return;
+        pending.then(() => { settled = true; }, () => { settled = true; });
+        settleTimer = setTimeout(() => { if (!settled && !discarded) { retired = true; discarded = true; discardBestEffort(); } }, opts.cancelSettleMs());
+        try { cancellation = pending.cancel().catch(() => { retired = true; }); } catch { retired = true; }
+      };
+      callSignal.addEventListener('abort', onCallAbort, { once: true });
+      try {
+        return await pending as unknown as R[];
+      } finally {
+        settled = true;
+        callSignal.removeEventListener('abort', onCallAbort);
+        clearTimeout(settleTimer);
+        if (cancellation) {
+          let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+          const settledCancel = await Promise.race([
+            cancellation.then(() => true),
+            new Promise<false>(resolve => { cancelTimer = setTimeout(() => resolve(false), opts.cancelSettleMs()); }),
+          ]);
+          clearTimeout(cancelTimer);
+          if (!settledCancel) retired = true;
+        }
+        if (retired && !discarded) { discarded = true; discardBestEffort(); }
+      }
+    });
+  } catch (error) {
+    if (sessionSignal?.aborted && hasPostgresCancellationCapability(reserved)) { cancelSession(); throw new DOMException('aborted', 'AbortError'); }
+    throw error;
+  } finally {
+    sessionSignal?.removeEventListener('abort', cancelSession);
+    if (aborting) await aborting;
+    if (!discarded) { try { reserved.release(); } catch {} }
+  }
+}

@@ -1,5 +1,6 @@
 /** `gbrain jobs supervisor` (dispatched by runJobs in src/commands/jobs.ts). */
-import { hasFlag, parseFlag, parseJobIsolationFlag, parseMaxRssFlag, parseNiceFlag, type JobsCommandContext } from './shared.ts';
+import { hasFlag, parseFlag, parseJobIsolationFlag, parseMaxRssFlag, parseNiceFlag, parseStrictPositiveInt, type JobsCommandContext } from './shared.ts';
+import { parseHealthIntervalFlag } from './health-interval.ts';
 import { applyNiceness, formatNice, getEffectiveNiceness } from '../../core/minions/niceness.ts';
 import { resolveChildCliInvocation } from '../../core/minions/job-isolation.ts';
 import { WORKER_EXIT_CONFIGURATION } from '../../core/minions/worker-exit-codes.ts';
@@ -14,7 +15,7 @@ export async function runJobsSupervisor({ args, engine, engineOrNull }: JobsComm
   //   gbrain jobs supervisor start [--detach]   → foreground or detached start
   //   gbrain jobs supervisor status             → JSON liveness + queue stats
   //   gbrain jobs supervisor stop               → SIGTERM + drain wait
-  const { MinionSupervisor, DEFAULT_PID_FILE } = await import('../../core/minions/supervisor.ts');
+  const { MinionSupervisor, DEFAULT_PID_FILE, resolveExistingSupervisorPidFile } = await import('../../core/minions/supervisor.ts');
   const { writeSupervisorEvent } = await import('../../core/minions/handlers/supervisor-audit.ts');
 
   const supCmd = args[1];
@@ -23,7 +24,7 @@ export async function runJobsSupervisor({ args, engine, engineOrNull }: JobsComm
   const isStartCmd = supCmd === 'start' || supCmd === undefined || supCmd === '--detach' ||
                       (typeof supCmd === 'string' && supCmd.startsWith('--'));
   const jsonMode = hasFlag(args, '--json');
-  const pidFile = parseFlag(args, '--pid-file') ?? DEFAULT_PID_FILE;
+  const pidFile = parseFlag(args, '--pid-file') ?? (isStatusCmd || isStopCmd ? resolveExistingSupervisorPidFile() : DEFAULT_PID_FILE);
 
   // ----- status subcommand -----
   if (isStatusCmd) {
@@ -45,6 +46,48 @@ export async function runJobsSupervisor({ args, engine, engineOrNull }: JobsComm
       'Example: gbrain jobs supervisor start --detach --json'), 'jobs', { json: jsonMode }));
   }
 
+  const queueName = parseFlag(args, '--queue') ?? 'default';
+
+  let concurrency = 2;
+  if (args.includes('--concurrency')) {
+    const raw = parseFlag(args, '--concurrency');
+    const parsed = parseStrictPositiveInt(raw);
+    if (parsed === null) {
+      const msg = `--concurrency must be a positive integer, got "${raw ?? ''}"`;
+      process.exit(writeCliRefusal(usageError(msg, 'Example: gbrain jobs supervisor start --concurrency 2'), 'jobs',
+        { json: jsonMode, human: `Error: ${msg}` }));
+    }
+    concurrency = parsed;
+  }
+
+  let maxCrashes = 10;
+  if (args.includes('--max-crashes')) {
+    const raw = parseFlag(args, '--max-crashes');
+    const parsed = parseStrictPositiveInt(raw);
+    if (parsed === null) {
+      const msg = `--max-crashes must be a positive integer, got "${raw ?? ''}"`;
+      process.exit(writeCliRefusal(usageError(msg, 'Example: gbrain jobs supervisor start --max-crashes 10'), 'jobs',
+        { json: jsonMode, human: `Error: ${msg}` }));
+    }
+    maxCrashes = parsed;
+  }
+
+  // --health-interval (supervisor): strict non-negative integer in ms (0 disables,
+  // 1..999 rejected as unit confusion, trailing suffixes like 0s/60s/60000ms rejected).
+  const supHealth = parseHealthIntervalFlag(args);
+  if (!supHealth.ok) {
+    if (supHealth.kind === 'too_low') {
+      const msg = `--health-interval ${supHealth.parsed} is suspiciously low (likely a unit-confusion typo). ` +
+        `The flag takes milliseconds; for 60-second probes pass 60000. Use 0 to disable.`;
+      process.exit(writeCliRefusal(usageError(msg, 'Example: gbrain jobs supervisor start --health-interval 60000'), 'jobs',
+        { json: jsonMode, human: `Error: ${msg}` }));
+    }
+    const msg = `--health-interval must be a non-negative integer (ms), got "${supHealth.raw}"`;
+    process.exit(writeCliRefusal(usageError(msg, 'Example: gbrain jobs supervisor start --health-interval 60000'), 'jobs',
+      { json: jsonMode, human: `Error: ${msg}` }));
+  }
+  const healthInterval = supHealth.value;
+
   const config = (await import('../../core/config.ts')).loadConfig();
   if (config?.engine === 'pglite') {
     process.exit(writeCliRefusal(opError('config_error', 'Supervisor requires Postgres. PGLite uses an exclusive file lock that blocks other processes.',
@@ -53,29 +96,6 @@ export async function runJobsSupervisor({ args, engine, engineOrNull }: JobsComm
   }
 
   const { resolveGbrainCliPath } = await import('../autopilot.ts');
-
-  const concurrency = parseInt(parseFlag(args, '--concurrency') ?? '2', 10);
-  const queueName = parseFlag(args, '--queue') ?? 'default';
-  const maxCrashes = parseInt(parseFlag(args, '--max-crashes') ?? '10', 10);
-  // --health-interval (supervisor): validate same as `jobs work` so NaN /
-  // negative / sub-1000ms typos fail-fast instead of silently disabling
-  // the supervisor's own health probe.
-  const supHealthRaw = parseFlag(args, '--health-interval');
-  let healthInterval = 60_000;
-  if (supHealthRaw !== undefined) {
-    const parsed = parseInt(supHealthRaw, 10);
-    if (!Number.isFinite(parsed) || parsed < 0) {
-      process.exit(writeCliRefusal(usageError(`--health-interval must be a non-negative integer (ms), got "${supHealthRaw}"`,
-        'Example: gbrain jobs supervisor start --health-interval 60000'), 'jobs',
-      { json: jsonMode, human: `Error: --health-interval must be a non-negative integer (ms), got "${supHealthRaw}"` }));
-    }
-    if (parsed > 0 && parsed < 1000) {
-      const msg = `--health-interval ${parsed} is suspiciously low (likely a unit-confusion typo). ` +
-        `The flag takes milliseconds; for 60-second probes pass 60000. Use 0 to disable.`;
-      process.exit(writeCliRefusal(usageError(msg, 'Example: gbrain jobs supervisor start --health-interval 60000'), 'jobs', { json: jsonMode, human: `Error: ${msg}` }));
-    }
-    healthInterval = parsed;
-  }
   const allowShellJobs = hasFlag(args, '--allow-shell-jobs') ||
                          process.env.GBRAIN_ALLOW_SHELL_JOBS === '1'; // same literal the shell handler checks
   const detach = hasFlag(args, '--detach');
@@ -257,7 +277,7 @@ async function showSupervisorStatus(
     worker_identity: processing?.worker_identity ?? null,
     child_identity: processing?.child_identity ?? null,
     detected_via: detectedViaDbLock ? 'db_lock' : (pidfileRunning ? 'pidfile' : null),
-    supervisor_pid: supervisorPid ?? dbLockHolder?.holder_pid ?? null,
+    supervisor_pid: pidfileRunning ? supervisorPid : (dbLockHolder?.holder_pid ?? supervisorPid ?? null),
     db_lock_holder: dbLockHolder,
     pid_file: pidFile,
     queue: supQueue,
@@ -320,7 +340,7 @@ const STOP_WAIT_MS = 45_000;
  * (start time mismatch) is reported `stale_pid_file` without signaling it.
  */
 async function stopSupervisor(engine: BrainEngine, args: string[], pidFile: string, jsonMode: boolean): Promise<void> {
-  const { existsSync, readFileSync } = await import('fs');
+  const { classifySupervisorPid } = await import('../../core/minions/supervisor-pid.ts');
   const { hostname } = await import('os');
   const { readSupervisorRun } = await import('../../core/minions/handlers/supervisor-audit.ts');
   const { supervisorLockId } = await import('../../core/minions/supervisor.ts');
@@ -343,28 +363,28 @@ async function stopSupervisor(engine: BrainEngine, args: string[], pidFile: stri
     return typeof recordedStart !== 'string' || current === null || current === recordedStart;
   };
 
-  if (!existsSync(pidFile)) {
-    report({ stopped: false, reason: 'pid_file_missing', pid_file: pidFile }, `No PID file at ${pidFile}; supervisor not running.`, false);
+  const initial = classifySupervisorPid(pidFile);
+  if (initial.state === 'missing') {
+    return report({ stopped: false, reason: 'pid_file_missing', pid_file: pidFile }, `No PID file at ${pidFile}; supervisor not running.`, false);
   }
-  let supervisorPid: number;
-  let recordedStart: string | null;
-  try {
-    const [pidLine, startLine] = readFileSync(pidFile, 'utf8').trim().split('\n');
-    supervisorPid = parseInt(pidLine, 10);
-    if (isNaN(supervisorPid) || supervisorPid <= 0) throw new Error('invalid pid');
-    recordedStart = /^\d+$/.test(startLine?.trim() ?? '') ? startLine!.trim() : null;
-  } catch (err) {
-    return report({ stopped: false, reason: 'pid_file_corrupt', error: String(err) }, `PID file corrupt: ${err}`, false);
+  const supervisorPid = initial.pid;
+  if (initial.state === 'corrupt' || supervisorPid === null) {
+    return report({ stopped: false, reason: 'pid_file_corrupt', error: 'Unreadable or invalid PID file' }, `PID file corrupt: ${pidFile}`, false);
   }
+  const gone = () => report({ stopped: false, reason: 'process_gone', supervisor_pid: supervisorPid },
+    `Supervisor ${supervisorPid} is no longer running.`, true);
+  const stale = () => report({ stopped: false, reason: 'stale_pid_file', supervisor_pid: supervisorPid, pid_file: pidFile },
+    `PID file ${pidFile} no longer identifies supervisor ${supervisorPid}; nothing was signaled.`, true);
+  if (initial.state === 'dead') return gone();
+  if (initial.state === 'stale') return stale();
 
-  const before = readSupervisorRun(supervisorPid, { supervisorStart: recordedStart });
-  const supervisorStart = recordedStart ?? before.started?.supervisor_start;
-  if (isAlive(supervisorPid) && !sameProcess(supervisorPid, supervisorStart)) {
-    report({ stopped: false, reason: 'stale_pid_file', supervisor_pid: supervisorPid, pid_file: pidFile },
-      `PID file ${pidFile} names pid ${supervisorPid}, which now belongs to a different process; the supervisor is not running and nothing was signaled.`, true);
-  }
+  const before = readSupervisorRun(supervisorPid, { supervisorStart: initial.recordedStart });
+  const supervisorStart = initial.recordedStart ?? before.started?.supervisor_start;
   const queue = (typeof before.started?.queue === 'string' ? before.started.queue : undefined) ?? parseFlag(args, '--queue') ?? 'default';
 
+  const verified = classifySupervisorPid(pidFile, { auditSupervisorStart: typeof supervisorStart === 'string' ? supervisorStart : null });
+  if (verified.state === 'dead') return gone();
+  if (verified.state !== 'live' || verified.pid !== supervisorPid || verified.lockToken !== initial.lockToken) return stale();
   try { process.kill(supervisorPid, 'SIGTERM'); }
   catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException)?.code;
@@ -379,10 +399,10 @@ async function stopSupervisor(engine: BrainEngine, args: string[], pidFile: stri
   }
 
   const deadline = Date.now() + STOP_WAIT_MS;
-  while (Date.now() < deadline && isAlive(supervisorPid)) {
+  while (Date.now() < deadline && sameProcess(supervisorPid, supervisorStart)) {
     await new Promise(r => setTimeout(r, 250));
   }
-  if (isAlive(supervisorPid)) {
+  if (sameProcess(supervisorPid, supervisorStart)) {
     report({ stopped: false, supervisor_pid: supervisorPid, reason: 'timeout', waited_ms: STOP_WAIT_MS },
       `Supervisor ${supervisorPid} did not exit within ${STOP_WAIT_MS / 1000}s.`, false);
   }

@@ -21,7 +21,9 @@ import { helpFlagRequested } from '../cli/subcommands.ts';
 import type { CliDispatchContext } from '../cli/command-table.ts';
 import type { RecentTranscript } from '../core/transcripts.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
-import type { TranscriptFormat } from '../core/transcripts/types.ts';
+import { parseTranscriptMaxBytes } from '../core/transcripts/byte-cap.ts';
+import { TOOL_RESULTS_MISSING } from '../core/libraries/session-mark.ts';
+import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, unclearRemovalsNote, type TranscriptFormat } from '../core/transcripts/types.ts';
 import { runTranscriptsIngest, type TranscriptsIngestResult } from '../core/transcripts/ingest.ts';
 import { isOpenclawCheckpointFile } from '../core/transcripts/openclaw.ts';
 import { isGrokSessionSidecarStrict } from '../core/transcripts/grok.ts';
@@ -66,6 +68,7 @@ const FORMATS: readonly TranscriptFormat[] = [
   'openclaw',
   'hermes',
   'grok',
+  'gemini-cli',
   'chatgpt',
   'claude-export',
 ];
@@ -73,6 +76,7 @@ const FORMATS: readonly TranscriptFormat[] = [
 interface IngestCliOpts {
   paths: string[];
   format?: TranscriptFormat;
+  provider?: string;
   dryRun?: boolean;
   limit?: number;
   since?: string;
@@ -87,6 +91,8 @@ interface IngestCliOpts {
   quiet?: boolean;
   /** #4472: include gbrain's own claude-cli subprocess sessions in discovery. */
   includeSelf?: boolean;
+  /** #12830: opt in to importing Codex guardian_review approval rollouts (skipped by default). */
+  includeGuardian?: boolean;
 }
 
 /**
@@ -98,20 +104,23 @@ export function ingestCheckpointFingerprintInput(args: {
   sourceId: string;
   pathspec: string | string[];
   format: string;
+  provider?: string;
   version: string | number;
   maxBytes?: number;
-}): Record<string, string | number | string[]> {
+  includeGuardian?: boolean;
+}): Record<string, string | number | boolean | string[]> {
   return {
     sourceId: args.sourceId,
     pathspec: args.pathspec,
     format: args.format,
+    ...(args.provider !== undefined ? { provider: args.provider } : {}),
     version: args.version,
-    // Key present ONLY for an explicit cap (review finding, multi-specialist
-    // confirmed): an unconditional `maxBytes: 'auto'` would re-hash EVERY
-    // pre-existing watermark at upgrade and silently force a one-time full
-    // rescan. Omitting the key keeps the default path on the legacy
-    // fingerprint; every explicit cap still gets its own scope.
+    // Key present ONLY for an explicit cap / opt-in: an unconditional key
+    // would re-hash EVERY pre-existing watermark at upgrade and silently force
+    // a one-time full rescan. Omitting it keeps the default path on the legacy
+    // fingerprint; every explicit cap or guardian opt-in gets its own scope.
     ...(args.maxBytes != null ? { maxBytes: args.maxBytes } : {}),
+    ...(args.includeGuardian ? { includeGuardian: true } : {}),
   };
 }
 
@@ -127,12 +136,21 @@ export function parseIngestArgs(args: string[]): IngestCliOpts | { help: true } 
     if (a === '--facts') { opts.facts = true; continue; }
     if (a === '--all') { opts.all = true; continue; }
     if (a === '--include-self') { opts.includeSelf = true; continue; }
+    if (a === '--include-guardian') { opts.includeGuardian = true; continue; }
     if (a === '--format') {
       const v = args[++i] as TranscriptFormat | undefined;
       if (!v || !FORMATS.includes(v)) {
         return { error: `unknown format '${v ?? ''}' (expected one of: ${FORMATS.join(', ')})` };
       }
       opts.format = v;
+      continue;
+    }
+    if (a === '--provider') {
+      const v = args[++i];
+      if (!v || !TRANSCRIPT_PROVIDER_RE.test(v)) {
+        return { error: TRANSCRIPT_PROVIDER_ERROR };
+      }
+      opts.provider = v;
       continue;
     }
     if (a === '--limit') {
@@ -172,17 +190,11 @@ export function parseIngestArgs(args: string[]): IngestCliOpts | { help: true } 
       continue;
     }
     if (a === '--max-bytes') {
-      // gbrain#4149: optional VALIDATED override for the per-format byte
-      // caps (e.g. the Hermes store guard). Omission preserves each
-      // adapter's native default — one global cap must not replace
-      // format-specific safety limits. Accepts plain bytes or kb/mb/gb.
-      const raw = (args[++i] ?? '').toLowerCase();
-      const m = raw.match(/^(\d+(?:\.\d+)?)(kb|mb|gb)?$/);
-      if (!m) return { error: `max-bytes must be a positive size like 800000000, 512mb, or 4gb (got '${raw || ''}')` };
-      const mult = m[2] === 'kb' ? 1024 : m[2] === 'mb' ? 1024 ** 2 : m[2] === 'gb' ? 1024 ** 3 : 1;
-      const n = Math.floor(parseFloat(m[1]) * mult);
-      if (!Number.isFinite(n) || n <= 0) return { error: 'max-bytes must resolve to a positive byte count' };
-      opts.maxBytes = n;
+      // gbrain#4149, #10853: validated override up to the 16 GiB ceiling.
+      // Omission preserves each adapter's native default.
+      const parsed = parseTranscriptMaxBytes(args[++i], 'max-bytes');
+      if (!parsed.ok) return { error: parsed.error };
+      opts.maxBytes = parsed.bytes;
       continue;
     }
     if (a.startsWith('-')) return { error: `unknown flag ${a}` };
@@ -198,6 +210,8 @@ const HELP = `Usage:
   gbrain transcripts status              # found vs imported gap table
   gbrain transcripts recover codex       # restore user turns lost to #5163 (preview; --apply)
   gbrain transcripts audit-secrets       # list imported pages that still carry a credential (read-only)
+  gbrain transcripts audit-unwritten     # measure unkept memory promises & unwritten corrections (read-only, engine-free)
+  gbrain transcripts accept-fences       # review fence rows on imported transcripts in one pass (preview; --yes --expect)
   gbrain transcripts archive run|backfill|status|adopt-legacy|on|off   # day-sliced conversation archive (on by default on a personal brain, offered on a shared one)
   gbrain transcripts recent [options]
 
@@ -207,12 +221,17 @@ long sessions split into searchable parts). Re-runs are free (content-hash
 skip). Embedding is OFF by default; run the embed backfill later or opt in.
 
   --all             Import every session log discovered under the harness
-                    roots (claude/codex/openclaw/grok projects + the hermes store)
+                    roots (claude/codex/openclaw/grok/gemini-cli + the hermes store)
   --include-self    Also discover gbrain's OWN claude-cli subprocess sessions
                     (recorded by Claude Code for the provider's scratch cwds;
                     excluded by default to avoid a self-ingestion loop)
+  --include-guardian Also import Codex guardian_review approval rollouts
+                    (skipped by default; or set transcripts.codex.include_guardian true)
   --format F        claude-code | codex | openclaw | hermes | grok |
-                    chatgpt | claude-export (auto-detected when omitted)
+                    gemini-cli | chatgpt | claude-export (auto-detected when omitted)
+  --provider SLUG   Label the origin of a converted transcript, without
+                    changing its format (e.g. muse-example; up to 40
+                    lowercase letters or digits with single hyphens)
   --dry-run         Parse + redact + report; writes nothing
   --limit N         Max sessions this run
   --since T         Only sessions newer than ISO time T; the word "last"
@@ -222,7 +241,7 @@ skip). Embedding is OFF by default; run the embed backfill later or opt in.
   --facts           Extract facts from imported pages (budget-capped)
   --max-cost-usd F  Facts budget cap (default 5)
   --max-bytes N     Override the per-format file/store byte caps (e.g. 4gb
-                    for a multi-GB hermes store). Omit to keep each
+                    for a multi-GB hermes store; up to 16gb). Omit to keep each
                     format's native safety default. Changing it starts a
                     fresh --since last scope (caps are part of the
                     checkpoint fingerprint). Adapters differ over budget:
@@ -315,7 +334,9 @@ export async function expandPaths(specs: string[]): Promise<string[]> {
   );
 }
 
-export function fmtSummary(r: TranscriptsIngestResult): string {
+const PURGED_NAMED = 5;
+
+export function fmtSummary(r: TranscriptsIngestResult, sourceId = 'default'): string {
   const byHarness = new Map<string, number>();
   for (const f of r.files) {
     for (const s of f.sessions) {
@@ -329,6 +350,7 @@ export function fmtSummary(r: TranscriptsIngestResult): string {
       `${r.sessionsFiltered} filtered, ${r.sessionsErrored} errored, ` +
       (r.sessionsPending ? `${r.sessionsPending} pending, ` : '') +
       (r.sessionsSkippedNoTimestamp ? `${r.sessionsSkippedNoTimestamp} skipped (no timestamps), ` : '') +
+      (r.sessionsSkippedPurged ? `${r.sessionsSkippedPurged} left out (purged), ` : '') +
       `${r.sessionsSeen} seen`,
   );
   lines.push(
@@ -338,9 +360,18 @@ export function fmtSummary(r: TranscriptsIngestResult): string {
       (r.pages.pending ? `, ${r.pages.pending} accepted and still publishing (the next run finishes them without a second write)` : '') +
       (r.partsDeleted ? `, ${r.partsDeleted} stale parts deleted` : ''),
   );
+  if (r.sessionsSkippedPurged) {
+    const slugs = r.files.flatMap(f => f.sessions).flatMap(s => s.purgedSlug ?? []);
+    lines.push(`left out: ${slugs.length} chat(s) with a page that was purged. To let one back in, run its command, then import the chat again without --since:`,
+      ...slugs.slice(0, PURGED_NAMED).map(slug => `  gbrain pages unpurge ${slug} --source ${sourceId}`),
+      ...(slugs.length > PURGED_NAMED ? [`  and ${slugs.length - PURGED_NAMED} more: gbrain pages purges list --source ${sourceId}`] : []));
+  }
   if (r.redactions > 0) lines.push(`redactions: ${r.redactions} secrets/patterns redacted before write`);
   if (r.imperatives > 0) lines.push(`flagged: ${r.imperatives} agent-directed imperative(s) noted in frontmatter`);
+  if (r.keptTurns) lines.push(`kept: ${r.keptTurns} saved turn(s) that the chat files no longer hold`);
+  if (r.unclearRemovals) lines.push(unclearRemovalsNote(r.unclearRemovals));
   if (r.subagentRollouts > 0) lines.push(`${r.subagentRollouts} sub-agent rollouts (no user turns by design)`);
+  if ((r.guardianReviewSkipped ?? 0) > 0) lines.push(`${r.guardianReviewSkipped} Codex guardian_review rollout(s) skipped by default (pass --include-guardian to import)`);
   if (r.driftFiles > 0) {
     const userless = r.files.filter((f) => f.userTurnsMissing).length;
     const zero = r.driftFiles - userless;
@@ -379,6 +410,9 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
     setCliExitVerdict(2);
     return;
   }
+  // #12641: taken before any file is listed or read. A turn stamped from here on
+  // can be in a file this run has already read, so the watermark never passes it.
+  const readFrom = new Date(Date.now() - 1).toISOString();
   // The watermark fingerprint binds the USER-STATED spec, captured BEFORE
   // discovery expands it — binding expanded file lists would mint a new
   // fingerprint every time a harness writes a new session, so the all-lane
@@ -398,15 +432,19 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
       ? ['--all-discovery', hostname(), ...harnessRoots().map((r) => r.root).sort()]
       : [...parsed.paths].map((p) => resolve(p)).sort();
 
+  const { isCodexGuardianIncluded } = await import('../core/transcripts/codex.ts');
+  const includeGuardian = parsed.includeGuardian === true || await isCodexGuardianIncluded(engine);
+
   // No paths: discovery. Without the all flag, show what WOULD be imported
   // and stop (a safe default for a command that can touch five harness
   // histories); with it, import the discovered set.
   let discoveredFormats: Map<string, TranscriptFormat> | undefined;
   if (parsed.paths.length === 0) {
     const { discoverTranscriptFiles } = await import('../core/transcripts/discover.ts');
-    // #4472: discovery excludes gbrain's own claude-cli subprocess sessions
-    // (self-ingestion loop) unless --include-self is passed.
-    const discovered = discoverTranscriptFiles(undefined, { includeSelf: parsed.includeSelf });
+    // #4472 / #12830: discovery excludes gbrain's own claude-cli subprocess
+    // sessions unless --include-self is passed, and Codex guardian_review
+    // rollouts unless --include-guardian or transcripts.codex.include_guardian is set.
+    const discovered = discoverTranscriptFiles(undefined, { includeSelf: parsed.includeSelf, includeGuardian });
     if (discovered.length === 0) {
       console.log('discovery: no session logs found under the harness roots');
       return;
@@ -466,19 +504,21 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
   // different root never inherits this watermark.
   const { fingerprint, loadOpCheckpoint, recordCompleted } = await import('../core/op-checkpoint.ts');
   const { TRANSCRIPT_IMPORT_VERSION } = await import('../core/transcripts/render.ts');
+  const checkpointFormat = parsed.format ?? 'auto';
   const checkpointKey = {
     op: 'transcripts-ingest',
-    // gbrain#4149: the effective cap is part of scan coverage — a checkpoint
-    // written under a different cap (or the auto defaults) must not be
-    // silently reused, or a capped run's skipped tail reads as
-    // already-imported. The input builder distinguishes 'auto' from every
-    // explicit value.
+    // gbrain#4149 / #12830: effective cap and (for codex/auto scans) guardian
+    // opt-in are part of scan coverage — a checkpoint written under a different
+    // cap or guardian setting must not be silently reused, while toggling
+    // transcripts.codex.include_guardian leaves other formats' watermarks intact.
     fingerprint: fingerprint(ingestCheckpointFingerprintInput({
       sourceId,
       pathspec: checkpointSpec,
-      format: parsed.format ?? 'auto',
+      format: checkpointFormat,
+      provider: parsed.provider,
       version: TRANSCRIPT_IMPORT_VERSION,
       maxBytes: parsed.maxBytes,
+      includeGuardian: includeGuardian && (checkpointFormat === 'codex' || checkpointFormat === 'auto'),
     })),
   };
   let sinceIso = parsed.since;
@@ -491,8 +531,14 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
         if (!sinceIso || v > sinceIso) sinceIso = v;
       }
     }
+    // An earlier release recorded a session stamped ahead of the clock as the
+    // watermark. It hid sessions no run has read, so it bounds nothing here.
+    const aheadOfClock = sinceIso !== undefined && sinceIso > readFrom;
+    if (aheadOfClock) sinceIso = undefined;
     if (!sinceIso && !parsed.quiet) {
-      console.error('transcripts ingest: no previous clean run for this scope — full scan');
+      console.error(aheadOfClock
+        ? 'transcripts ingest: the previous watermark is ahead of the clock — full scan'
+        : 'transcripts ingest: no previous clean run for this scope — full scan');
     }
   }
 
@@ -507,12 +553,14 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
     result = await runTranscriptsIngest(engine, {
       paths,
       format: parsed.format,
+      provider: parsed.provider,
       discoveredFormats,
       dryRun: parsed.dryRun,
       limit: parsed.limit,
       sinceIso,
       sourceId,
       maxBytes: parsed.maxBytes,
+      includeGuardian,
       embed: parsed.embed,
       activePack,
       context,
@@ -535,10 +583,12 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
   // Watermark: advance ONLY on a clean, untruncated, non-dry scan — and only
   // when the run ATTESTED full coverage (no since bound, or since=last). An
   // explicit since run never scanned below its cutoff and must not vouch for
-  // sessions there.
+  // sessions there. The newest turn seen can be later than what was read (a
+  // file read last holds a turn written during the run, or a clock is ahead),
+  // so the watermark stops at the moment the run started reading.
   const attestsCoverage = parsed.since === undefined || parsed.since === 'last';
   if (result.cleanScan && result.maxSessionTs && attestsCoverage) {
-    await recordCompleted(engine, checkpointKey, [`since:${result.maxSessionTs}`]);
+    await recordCompleted(engine, checkpointKey, [`since:${result.maxSessionTs < readFrom ? result.maxSessionTs : readFrom}`]);
   }
 
   // --facts: ONE extractor invocation over every touched slug (including
@@ -557,7 +607,7 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
   if (parsed.json) {
     console.log(JSON.stringify({ ...result, facts: factsSummary ?? null, source_id: sourceId }, null, 2));
   } else if (!parsed.quiet) {
-    console.log(fmtSummary(result));
+    console.log(fmtSummary(result, sourceId));
     if (factsSummary) {
       console.log(
         `facts: attempted ${factsSummary.pages} page(s), ${factsSummary.pagesFailed} failed` +
@@ -568,12 +618,18 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
         ? 'facts: stopped because a model has no pricing; pages after the stop have no facts yet (raising --max-cost-usd cannot fix this)'
         : `facts: stopped at the ${factsSummary.budgetReason ?? 'cost'} budget; pages after the stop have no facts yet (re-run with a higher --max-cost-usd to continue)`);
       if (factsSummary.pagesSkippedTooLarge) console.log(`facts: ${factsSummary.pagesSkippedTooLarge} page(s) skipped as too large to extract`);
+      if (factsSummary.pagesSkippedRetryPaused || factsSummary.pagesRetryPaused) console.log(`facts: ${factsSummary.pagesRetryPaused ?? 0} newly paused, ${factsSummary.pagesSkippedRetryPaused ?? 0} paused and skipped`);
       if (factsSummary.pagesLockSkipped) console.log(`facts: ${factsSummary.pagesLockSkipped} page(s) skipped while another run held them (re-run to finish them)`);
     }
     const firstImported = result.files.flatMap((f) => f.sessions).find((s) => !s.error && s.baseSlug);
     if (firstImported && !parsed.dryRun) {
-      console.log(`try it: gbrain query "${firstImported.baseSlug.split('/').pop()}"`);
+      console.log(`try it: gbrain get ${firstImported.baseSlug} --source-id ${sourceId}`);
     }
+  }
+
+  const unsaved = result.files.flatMap((f) => f.sessions).filter((s) => s.code === TOOL_RESULTS_MISSING).length;
+  if (parsed.quiet && !parsed.json && unsaved > 0) {
+    console.error(`gbrain transcripts ingest: ${unsaved} conversation(s) not saved, because gbrain could not check them for text from a reference library; run again without --quiet to see which`);
   }
 
   const allFailed =
@@ -594,7 +650,12 @@ async function runStatus(engine: BrainEngine, args: string[]): Promise<void> {
   const { buildStatusRows, discoverTranscriptFiles, indexImportedSessions } = await import(
     '../core/transcripts/discover.ts'
   );
-  const rows = buildStatusRows(discoverTranscriptFiles(), await indexImportedSessions(engine, sourceId));
+  const { isCodexGuardianIncluded } = await import('../core/transcripts/codex.ts');
+  const includeGuardian = args.includes('--include-guardian') || await isCodexGuardianIncluded(engine);
+  const rows = buildStatusRows(
+    discoverTranscriptFiles(undefined, { includeGuardian }),
+    await indexImportedSessions(engine, sourceId),
+  );
   if (json) {
     console.log(JSON.stringify({ source_id: sourceId, rows }, null, 2));
     return;
@@ -630,6 +691,16 @@ export async function runTranscripts(engine: BrainEngine, args: string[], dispat
     await runTranscriptsAuditSecrets(engine, args.slice(1));
     return;
   }
+  if (sub === 'audit-unwritten') {
+    const { runTranscriptsAuditUnwritten } = await import('./transcripts-audit-unwritten.ts');
+    await runTranscriptsAuditUnwritten(args.slice(1), { engine });
+    return;
+  }
+  if (sub === 'accept-fences') {
+    const { runTranscriptsAcceptFences } = await import('./transcripts-accept-fences.ts');
+    await runTranscriptsAcceptFences(engine, args.slice(1));
+    return;
+  }
   if (sub === 'archive') {
     const { runTranscriptsArchive } = await import('./transcripts-archive.ts');
     await runTranscriptsArchive(engine, args.slice(1), dispatch);
@@ -643,7 +714,7 @@ export async function runTranscripts(engine: BrainEngine, args: string[], dispat
   if (sub !== 'recent') {
     if (sub !== '--help' && sub !== '-h' && args.includes('--json')) {
       const { exitCliError, usageError } = await import('../cli/cli-error.ts');
-      exitCliError(usageError(sub && !sub.startsWith('-') ? `Unknown transcripts subcommand: ${sub}` : 'gbrain transcripts needs a subcommand: ingest, status, recover, audit-secrets, archive or recent.',
+      exitCliError(usageError(sub && !sub.startsWith('-') ? `Unknown transcripts subcommand: ${sub}` : 'gbrain transcripts needs a subcommand: ingest, status, recover, audit-secrets, audit-unwritten, accept-fences, archive or recent.',
         'Run `gbrain transcripts recent --json` to list recent transcripts, or `gbrain transcripts --help`.'), 'transcripts', { json: true });
     }
     console.log(HELP);
@@ -680,7 +751,7 @@ function renderRecentTranscripts(rows: RecentTranscript[], json: boolean): strin
 export async function runDelegatedTranscriptsRecent(args: string[]): Promise<boolean> {
   const parsed = parseRecentArgs(args);
   if ('help' in parsed) return false;
-  const { loadConfig } = await import('../core/config.ts');
+  const { tryLoadConfig } = await import('../cli/safe-config.ts');
   const { getCliOptions } = await import('../core/cli-options.ts');
   const { runDelegatedCliOperation } = await import('./persistence-delegate.ts');
   const params: Record<string, unknown> = {
@@ -689,6 +760,6 @@ export async function runDelegatedTranscriptsRecent(args: string[]): Promise<boo
     summary: !parsed.full,
     ...(parsed.json ? { json: true } : {}),
   };
-  return runDelegatedCliOperation('get_recent_transcripts', params, loadConfig(), { brain: getCliOptions().brain },
+  return runDelegatedCliOperation('get_recent_transcripts', params, tryLoadConfig(), { brain: getCliOptions().brain },
     (_op, result) => `${renderRecentTranscripts(Array.isArray(result) ? result as RecentTranscript[] : [], parsed.json === true)}\n`);
 }

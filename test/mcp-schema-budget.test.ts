@@ -57,24 +57,26 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operations, type Operation } from '../src/core/operations.ts';
-import { filterOpsForSurface, STARTER_OPS } from '../src/mcp/surface.ts';
+import { CORE_OPS, filterOpsForSurface, STARTER_OPS } from '../src/mcp/surface.ts';
 import { buildToolDefs } from '../src/mcp/tool-defs.ts';
 import { stdioVisibleTools } from '../src/mcp/server.ts';
 import { buildMcpInstructions, GBRAIN_MCP_INSTRUCTIONS } from '../src/mcp/instructions.ts';
 import { cl100kAvailable, estimateTokens } from '../src/core/chunkers/token-estimate.ts';
 
-const SERVED_STARTER_MAX_CHARS = 18_971; // GBRA-217: +120 for get_page `as_of` on starter (decision 9: valid-time reads for delegating agents; `reason` moved to the full surface to pay part of it); GST-927: +100 for get_page's one-window-selector rule (GPT-6.1 Sol sent lines, bytes and around_chunk_id together on 436 of 607 recorded calls); get_page's own text paid 3; GBRA-219 (#7795, GBRA-108 decision A): memory_conversation_mode joins starter (the per-conversation save switch, approved in the GBRA-219 plan), its description and the instructions clause trimmed first: +407 (18,507 served, 200 headroom kept); 18,609 served on the train (headroom 218); GST-2243 (approved option A): remember `share` on starter so a member can share a fact with the team, tool-description sentence dropped to pay part of it: +144 (18,771 served, 200 headroom kept)
+const SERVED_STARTER_MAX_CHARS = 19_905; // GBRA-2098: +until on recall (prev 19,820); GBRA-2134: +content_origin on remember (prev 19,600); GST-5395 (ossgb-1206 A1): exposed get_page section: on starter + compact edit_page section: param (expect_matches hidden via #9669); core stays strictly <= 16,500 / 18,000 (prev 19,200 after GST-4984 B2)
 /** Headroom the served starter list must keep under the ceiling (wave 16: 24,998 of 25,000 left 2 characters; 200 is what the wave reaches without touching text other threads own, raised to 300 once the entity card and query/search trims land). */
 const SERVED_STARTER_MIN_HEADROOM = 200;
-const SERVED_STARTER_MAX_TOKENS = 4_300; // 4,244 measured on the GBRA-286 train
-/** The whole tools/list JSON, annotations included (25,735 measured at v0.60.46.0; traverse_graph's `hops` is full-surface-only, 25,941 measured; 26,402 once mute_notice, the dismissal for the coaching notices starter sessions receive, joined starter; 26,671 with #6007's put_page wait_ms param and write guidance, which carry the put_pages hint and the receipt poll rule starter agents need; 26,679 with delta's opaque `cursor` param, paid for by trimming delta's own descriptions, model-visible 24,985; 26,692 with recall's `question` param, paid for by trimming recall's own parameter text, model-visible 24,998; 24,996 after the #6446 merge, recall's grep text trimmed again). */
-const SERVED_STARTER_MAX_JSON_CHARS = 20_524; // GBRA-286 train: +81 for the agent-contract annotations its starter ops now declare (memory_conversation_mode readOnlyHint false + idempotentHint); GBRA-156: 19,431 measured; GST-927: +100 for get_page's one-window-selector rule; GBRA-217 get_page as_of: +100 (19,905 measured at the lane D merge); GBRA-219 (#7795, GBRA-108 decision A): +301 for memory_conversation_mode on starter, trimmed first; GBRA-216 (#7810, train merge): +15 for remember's typed-claim params (20,362 measured on the train); GST-2243 (approved option A): remember `share` on starter so a member can share a fact with the team, tool-description sentence dropped to pay part of it: +127
+const SERVED_STARTER_MAX_TOKENS = 4_500; // GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 4,400 after GST-4984 B2)
+/** The whole tools/list JSON, annotations included. */
+const SERVED_STARTER_MAX_JSON_CHARS = 21_845; // GBRA-2098: +until on recall (prev 21,760); GBRA-2134: +content_origin on remember (prev 21,700); GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 21,300 after GST-4984 B2)
 /** GBRA-156: the UTF-8 bytes of the served starter tools/list result (`{"tools":[...]}`, annotations included) that harnesses re-fetch every turn. */
-const SERVED_STARTER_MAX_RESULT_BYTES = 20_583; // GBRA-286 train: +81 for the same annotations; 26,546 before GBRA-156, 19,489 after; GST-927: +100 for get_page's one-window-selector rule; GBRA-217 get_page as_of: +100 (19,963 measured at the lane D merge); GBRA-219 (#7795, GBRA-108 decision A): memory_conversation_mode joins starter (the per-conversation save switch, approved in the GBRA-219 plan), its description and the instructions clause trimmed first: +360; GBRA-216 (#7810, train merge): +15 for remember's typed-claim params (20,421 measured on the train); GST-2243 (approved option A): remember `share` on starter so a member can share a fact with the team, tool-description sentence dropped to pay part of it: +127
+const SERVED_STARTER_MAX_RESULT_BYTES = 21_900; // GBRA-2098: +until on recall (prev 21,820); GBRA-2134: +content_origin on remember (prev 21,800); GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 21,400 after GST-4984 B2)
 /** 4,042 at the cost wave + 586 for the operator contract's error protocol, notice prefix and memory loop (F1); no schema guidance moved here. */
-const INSTRUCTIONS_MAX_CHARS = 5_219; // GBRA-219 (#7795, GBRA-108 decision A): memory_conversation_mode joins starter (the per-conversation save switch, approved in the GBRA-219 plan), its description and the instructions clause trimmed first: +111 for the switch clause at the maximal rendering; #6007: +240 for the issue-required write guidance (put_pages, wait_ms); Cat 40 Hard round 4: +107 for batching lists of names (entity names, keyword OR) and sending independent calls together; d5b: +70 for the brief naming the fields compact `entity names` rows carry (the maximal rendering, record types enrolled; +39 at the default) instead of a `referenced_by` walk batch mode cannot do; F4: +63 for instruction 7's governing rule (the record whose terms are in effect on the date asked about governs; page dates are named as page dates), 74 characters longer than the "prefer the newest governing source" sentence it replaces, 11 paid by cutting "the best-ranked excerpts" to "top excerpts" in the same clause
+const INSTRUCTIONS_MAX_CHARS = 5_469; // GST-6435 (GBEV-267 P0): +142 for Clause 5 simple-lookup stop rule (prev 5_327); GST-4628: +108 for the one-line find_conflicts and entity_timeline clause after the governing rule (5,327 maximal); prev 5_219 — // GBRA-219 (#7795, GBRA-108 decision A): memory_conversation_mode joins starter (the per-conversation save switch, approved in the GBRA-219 plan), its description and the instructions clause trimmed first: +111 for the switch clause at the maximal rendering; #6007: +240 for the issue-required write guidance (put_pages, wait_ms); Cat 40 Hard round 4: +107 for batching lists of names (entity names, keyword OR) and sending independent calls together; d5b: +70 for the brief naming the fields compact `entity names` rows carry (the maximal rendering, record types enrolled; +39 at the default) instead of a `referenced_by` walk batch mode cannot do; F4: +63 for instruction 7's governing rule (the record whose terms are in effect on the date asked about governs; page dates are named as page dates), 74 characters longer than the "prefer the newest governing source" sentence it replaces, 11 paid by cutting "the best-ranked excerpts" to "top excerpts" in the same clause
 const DESCRIPTION_HARD_CAP = 1_200;
 const PARAM_DESCRIPTION_HARD_CAP = 200;
+/** GBRA-2134: the wording measured with real agents, kept whole on every surface; a shorter one saves 29 tokens. */
+const PARAM_DESCRIPTION_CAPS: Readonly<Record<string, number>> = { 'remember.content_origin': 306 };
 
 /**
  * Per-tool budget: JSON.stringify of the served tool definition. get_backlinks / traverse_graph carry the temporal status + as_of params (live relationships by default).
@@ -104,15 +106,35 @@ const PARAM_DESCRIPTION_HARD_CAP = 200;
  * that a reply without valid_time is the current page) on top of GST-927's one-window-selector rule, measured at 700.
  * memory_conversation_mode 420 -> 470 (GBRA-286 train): the agent-contract annotations it now declares (readOnlyHint
  * false, idempotentHint), measured at 470.
+ * household_due 800 (agent platform plan H1, approved 2026-11-25): what is overdue or at risk at home, on starter so every
+ * harness reaches it without request_tools; about, handled_by, limit and source_id stay on the full surface; measured at 781.
+ * get_action 440 (GST-4183 decision F, Garry's "do it" 2026-11-29T20:20Z): read one ledger action back by action_id or the
+ *   caller's request_id after a lost response; both params on starter, description trimmed first; measured at 420.
+ * policy_check 1000 (GST-4183 PR 3b, decision F): ask the agent policy before an outside action, on starter so every harness
+ *   reaches it without request_tools; all five params on starter, description trimmed first; measured at 985.
+ * log_action 1880 (GST-4183 PR 3b, decision F): record the outside action after it, on starter beside policy_check; purpose,
+ *   harness, at, approval_by, approval_rule, policy_revision, cost_usd, supersedes and owner_only stay on the full surface,
+ *   description and param text trimmed first; measured at 1,868.
+ * at_risk 610 (three-features PR 1, GST-4183, approved 2026-11-29): what needs the user this week at home and on their
+ * teams, on starter beside household_due; team, kinds, include, limit and source_id stay on the full surface; measured at 602.
+ * correct 640 (agent platform plan C2): the user's correction saves a standing rule and fixes the fact in one call; rule, fact_id,
+ * corrected_fact, entity and receipt_id on starter, the other params on the full surface; measured at 620.
+ * correct 640 -> 750 (GST-4058): the description says when to call it (a correction or a standing rule only), that a
+ * rule can wait for owner approval, and to call remember for anything else; measured at 743.
+ * library_list 280 & library_cite 430 (GBLIB-289767, approved autoplan-jkfcro-20261221013659 D2): read-only reference library
+ * discovery and exact cit:v1 verification join starter (37, 35 stdio) while core stays at 25 pure memory tools (<= 16,500 /
+ * 18,000); measured at 255 and 408; all existing served core/starter char, token, byte, and instruction ceilings hold unchanged.
+ * remember 1080 -> 1495 (GBRA-2134): content_origin joins the small lists. Without it an agent on a default install cannot say
+ * that a pasted page is tool_output, so its claim was saved like the agent's own note. +96 cl100k tokens on each list; measured at 1,494.
+ * recall 840 -> 925 (GBRA-2098): until joins the small lists, so a question about a period can put that period's pages first; measured at 922.
  */
 const TOOL_BUDGETS: Record<string, number> = {
   add_timeline_entry: 730, cancel_job: 270, cancel_write_request: 350, capture: 710, context_pack: 500,
-  delete_skill: 810, delta: 580, edit_page: 1040, entity: 550, find_anomalies: 400, forget: 530, get_agent_job: 270,
-  get_backlinks: 710, get_ingest_log: 280, get_page: 700, get_recent_salience: 450, get_skill: 490,
-  get_skill_asset: 530, get_write_request: 360, join_brain: 560, leave_brain: 540, list_brain_skillpack: 230,
-  list_link_sources: 220, list_pages: 850, list_skills: 400, list_write_requests: 370, put_page: 1090,
-  memory_conversation_mode: 470, mute_notice: 420, put_skill: 1420, query: 1700, recall: 840, remember: 1080, request_tools: 530, resolve_slugs: 410, search: 1420,
-  submit_agent: 420, sync_brain_skills: 770, synthesize: 510, traverse_graph: 600, whoami: 230,
+  correct: 750, delta: 580, edit_page: 1500, entity: 550, entity_timeline: 610, find_anomalies: 400, find_conflicts: 490, forget: 530, get_agent_job: 270,
+  get_backlinks: 710, get_ingest_log: 280, get_page: 810, get_recent_salience: 450, get_write_request: 360,
+  library_cite: 430, library_list: 280, list_link_sources: 220, list_pages: 850, list_write_requests: 370, put_page: 1090,
+  memory_conversation_mode: 470, mute_notice: 420, query: 1700, recall: 925, remember: 1495, request_tools: 530, resolve_slugs: 410, search: 1420,
+  submit_agent: 420, synthesize: 510, traverse_graph: 600, whoami: 230,
 };
 
 /** DX-14: phrases each tool's description must keep. */
@@ -164,18 +186,48 @@ async function served(publishSkills: boolean): Promise<Operation[]> {
   return stdioVisibleTools(engine, filterOpsForSurface(operations, 'starter'));
 }
 
+const SERVED_CORE_MAX_MODEL_CHARS = 16_885; // GBRA-2098: +until on recall (prev 16,800); GBRA-2134: +content_origin on remember (prev 16,500)
+const SERVED_CORE_MAX_JSON_CHARS = 18_455; // GBRA-2098: +until on recall (prev 18,370); GBRA-2134: +content_origin on remember (prev 18,000)
+const SERVED_CORE_MAX_TOKENS = 5_000;
+
+describe('served core tool list (<5K token profile for non-reloading hosts)', () => {
+  test('pure memory ops only, strict subset of starter, and strictly under 5K cl100k tokens', async () => {
+    await engine.setConfig('mcp.publish_skills', 'true');
+    const ops = await stdioVisibleTools(engine, filterOpsForSurface(operations, 'core'));
+    expect(ops.length).toBe(CORE_OPS.size);
+    expect(ops.length).toBeGreaterThanOrEqual(18);
+    expect(ops.length).toBeLessThanOrEqual(26);
+    for (const op of ops) {
+      expect(STARTER_OPS.has(op.name)).toBe(true);
+      expect(op.publishGateKey).toBeUndefined();
+    }
+    expect(ops.map(o => o.name)).not.toContain('request_tools');
+    expect(size(ops)).toBeLessThanOrEqual(SERVED_CORE_MAX_MODEL_CHARS);
+    expect(json(ops)).toBeLessThanOrEqual(SERVED_CORE_MAX_JSON_CHARS);
+    if (cl100kAvailable()) {
+      expect(estimateTokens(JSON.stringify(modelVisible(ops)))).toBeLessThan(SERVED_CORE_MAX_TOKENS);
+      expect(estimateTokens(JSON.stringify(buildToolDefs(ops)))).toBeLessThan(SERVED_CORE_MAX_TOKENS);
+    }
+  });
+});
+
 describe('served starter tool list (Cat 40 configuration)', () => {
-  test('publish_skills on (the fresh-init default): 36 tools within the character ceiling', async () => {
+  test('publish_skills on (the fresh-init default): 35 stdio-callable pure-memory/core/discovery tools within the character ceiling', async () => {
     const ops = await served(true);
-    expect(ops.map(o => o.name)).toContain('get_skill');
-    expect(ops.length).toBe(36); // GBRA-219: +1, memory_conversation_mode
+    for (const moved of ['household_due', 'at_risk', 'policy_check', 'log_action', 'get_action', 'list_skills', 'get_skill', 'submit_agent', 'get_agent_job']) {
+      expect(ops.map(o => o.name)).not.toContain(moved);
+    }
+    expect(ops.length).toBe(35); // STARTER_OPS (37) minus the 2 OAuth-only scope='agent' ops hidden on stdio
     expect(size(ops)).toBeLessThanOrEqual(SERVED_STARTER_MAX_CHARS);
     expect(json(ops)).toBeLessThanOrEqual(SERVED_STARTER_MAX_JSON_CHARS);
   });
 
-  test('publish_skills off: within the character ceiling', async () => {
+  test('publish_skills off: identical 35 stdio-callable tools within the character ceiling', async () => {
     const ops = await served(false);
     expect(ops.map(o => o.name)).not.toContain('get_skill');
+    expect(ops.map(o => o.name)).not.toContain('submit_agent');
+    expect(ops.map(o => o.name)).not.toContain('get_agent_job');
+    expect(ops.length).toBe(35);
     expect(size(ops)).toBeLessThanOrEqual(SERVED_STARTER_MAX_CHARS);
   });
 
@@ -232,7 +284,7 @@ describe('per-tool schema budgets', () => {
       expect(JSON.stringify(def).length).toBeLessThanOrEqual(TOOL_BUDGETS[op.name]);
       expect(op.description.length).toBeLessThanOrEqual(DESCRIPTION_HARD_CAP);
       const walk = (p: { description?: string; items?: unknown; properties?: Record<string, unknown> }, path: string): void => {
-        expect((p.description ?? '').length, path).toBeLessThanOrEqual(PARAM_DESCRIPTION_HARD_CAP);
+        expect((p.description ?? '').length, path).toBeLessThanOrEqual(PARAM_DESCRIPTION_CAPS[path] ?? PARAM_DESCRIPTION_HARD_CAP);
         if (p.items) walk(p.items as never, `${path}[]`);
         for (const [k, v] of Object.entries(p.properties ?? {})) walk(v as never, `${path}.${k}`);
       };
@@ -254,7 +306,7 @@ describe('minimum guidance (DX-14)', () => {
       const op = filterOpsForSurface(operations, surface).find(o => o.name === 'remember')!;
       const [def] = buildToolDefs([op]);
       const items = (def.inputSchema.properties as Record<string, { description?: string }>).items;
-      for (const field of ['fact', 'entity', 'provenance', 'kind', 'ttl', 'visibility']) {
+      for (const field of ['fact', 'entity', 'provenance', 'kind', 'ttl', 'visibility', 'content_origin']) {
         expect(items.description, `${surface}: ${field}`).toContain(field);
       }
     }

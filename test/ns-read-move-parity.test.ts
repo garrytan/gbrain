@@ -7,19 +7,15 @@
  * second block compares the text the Postgres engine sends with master's text, byte for byte.
  *
  * 1. Protects: hasExtractedEvents (chronicle/ledger.ts), readMaxTimelineEntryId (doctor timeline_history),
- *    notifierCoverageRecorded (notifier/status.ts), storedTimelineRowsByPageIds, countSegmentedTimelinePages and
+ *    hasNotifierCoverage (notifier/status.ts), storedTimelineRowsByPageIds, countSegmentedTimelinePages and
  *    countTimelineCommentMarkupRows (repair/timeline.ts) answer what the statement they replaced answered, on rows that
  *    sit on each side of every predicate (state, event rows, soft-deleted pages, other sources, segmented or not).
  *    listOpenLoops and readEntityOpenLoops (no caller moved yet) answer what loops-store.ts and entity-card.ts asked.
  * 2. Fails when: a member drops or adds a predicate, changes a join, a cast, a limit or a column; sends text other than
  *    master's (Postgres text block); or a member's answer type differs from what the caller read before.
  * 3. Existing coverage: test/engine-parity/timeline-reads.test.ts and open-loops.test.ts compare the engines with each
- *    other through the typed members; neither compares a member with the statement master ran, and a Rust engine has no
- *    raw SQL to run master's text. write-misc-sql-pin.test.ts checks fragments of the text, not the rows.
+ *    other through the typed members; neither compares a member with the statement master ran. write-misc-sql-pin.test.ts checks fragments of the text, not the rows.
  * 4. Seam: none. Real engines, the typed members as the "after", `executeRaw` with master's text as the "before".
- *    Rust: listOpenLoops and readEntityOpenLoops are the members Rust serves among these; with
- *    GBRAIN_TEST_RUST_ARM=1 the Rust members are compared with master's text run on a PGLite brain holding the same
- *    loops. The other members are `raw_sql` on Rust and refuse `engine_capability_missing`, so no Rust row is compared.
  *    `open_loops` has no visibility column and master's two loop reads carry no privacy filter (entity-card.ts skips the
  *    read for a world-only caller in JavaScript, `remote ? [] : ...`, a line this move does not touch), so there is no
  *    private row to add; the source-scoped counterparty rows below are the only filter the statements have.
@@ -38,8 +34,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { pageMeta } from './helpers/page-body-fixtures.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { makeFakeSql } from './helpers/fake-postgres-sql.ts';
-import { createSource, resetArm, type ParityArm } from './engine-parity/harness.ts';
-import { openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
+import { resetArm, type ParityArm } from './engine-parity/harness.ts';
 
 // ---------------------------------------------------------------- master's statements, verbatim from 33433faa84
 
@@ -94,7 +89,7 @@ const MASTER_UPSERT_LOOP = `INSERT INTO open_loops (
                                      ELSE EXCLUDED.counterparty_source_id END,
        counterparty_email = COALESCE(EXCLUDED.counterparty_email, open_loops.counterparty_email),
        summary = EXCLUDED.summary,
-       evidence = EXCLUDED.evidence,
+       evidence = EXCLUDED.evidence || CASE WHEN open_loops.evidence @> '[{"owner_only": true}]'::jsonb THEN '[{"owner_only": true}]'::jsonb ELSE '[]'::jsonb END,
        page_slug = COALESCE(EXCLUDED.page_slug, open_loops.page_slug),
        due_at = COALESCE(EXCLUDED.due_at, open_loops.due_at),
        confidence = EXCLUDED.confidence,
@@ -218,11 +213,11 @@ describe('the Postgres members send master\'s statement text (no database)', () 
     return { engine, sent: () => fake.statements().map(s => ({ text: s.text, params: s.params })) };
   }
 
-  test('hasExtractedEvents, readMaxTimelineEntryId and notifierCoverageRecorded send the call site\'s text and binds', async () => {
+  test('hasExtractedEvents, readMaxTimelineEntryId and hasNotifierCoverage send the call site\'s text and binds', async () => {
     const { engine, sent } = recording();
     await engine.hasExtractedEvents('src-a', 7);
     await engine.readMaxTimelineEntryId();
-    await engine.notifierCoverageRecorded();
+    await engine.hasNotifierCoverage();
     expect(sent()).toEqual([
       { text: MASTER_HAS_EXTRACTED, params: ['src-a', 7] },
       { text: MASTER_MAX_ENTRY, params: [] },
@@ -364,16 +359,16 @@ for (const kind of testBackends()) {
       expect(await engine.readMaxTimelineEntryId()).toBeLessThan(max);
     });
 
-    test('notifierCoverageRecorded: false with no row or only unobserved rows, true once any row is observed', async () => {
-      expect(await engine.notifierCoverageRecorded()).toBe(await before.notifierCovered());
-      expect(await engine.notifierCoverageRecorded()).toBe(false);
+    test('hasNotifierCoverage: false with no row or only unobserved rows, true once any row is observed', async () => {
+      expect(await engine.hasNotifierCoverage()).toBe(await before.notifierCovered());
+      expect(await engine.hasNotifierCoverage()).toBe(false);
       await newSource(engine, 'work');
       await engine.executeRaw(`INSERT INTO sync_notifier_sources (source_id) VALUES ('default')`);
-      expect(await engine.notifierCoverageRecorded()).toBe(await before.notifierCovered());
-      expect(await engine.notifierCoverageRecorded()).toBe(false);
+      expect(await engine.hasNotifierCoverage()).toBe(await before.notifierCovered());
+      expect(await engine.hasNotifierCoverage()).toBe(false);
       await engine.executeRaw(`INSERT INTO sync_notifier_sources (source_id, observed_at) VALUES ('work', now())`);
-      expect(await engine.notifierCoverageRecorded()).toBe(await before.notifierCovered());
-      expect(await engine.notifierCoverageRecorded()).toBe(true);
+      expect(await engine.hasNotifierCoverage()).toBe(await before.notifierCovered());
+      expect(await engine.hasNotifierCoverage()).toBe(true);
     });
 
     /** Pages with own rows, event rows, a second source, a soft-deleted page and a segmented page, for the repair reads. */
@@ -569,70 +564,3 @@ for (const kind of testBackends()) {
   });
 }
 
-// ---------------------------------------------------------------- the Rust arm (opt-in): the two loop reads Rust serves
-
-describe.skipIf(!rustArmRequested())('the Rust members before and after: master\'s loop reads on PGLite against Rust', () => {
-  let rust: BrainEngine;
-  let dir: string;
-  let pglite: PGLiteEngine;
-
-  beforeAll(async () => {
-    const opened = await openRustBrain();
-    rust = opened.engine as unknown as BrainEngine;
-    dir = opened.dir;
-    pglite = new PGLiteEngine();
-    await pglite.connect({ engine: 'pglite' } as never);
-    await pglite.initSchema();
-    // The Rust brain takes the loops through its own member; the PGLite brain through the SQL one. Both hold the same loops.
-    await seedLoopsOn(rust, 'rust');
-    await seedLoopsOn(pglite, 'pglite');
-  }, 120_000);
-  afterAll(async () => {
-    await rust.disconnect();
-    removeBrainDir(dir);
-    await pglite.disconnect();
-  });
-
-  /** Source rows through the arm's own path (Rust has no executeRaw). */
-  async function seedLoopsOn(e: BrainEngine, backend: 'rust' | 'pglite'): Promise<void> {
-    await createSource(e, backend, 'work');
-    for (const l of [
-      loop({ dedupKey: 'k1', counterpartySourceId: 'default', lastActivityAt: T2 }),
-      loop({ dedupKey: 'k2', counterpartySourceId: 'work', lastActivityAt: T2, summary: 'in work' }),
-      loop({ dedupKey: 'k3', sourceId: 'work', counterpartyEmail: 'people/alice-example', counterpartySlug: undefined, loopType: 'decision_pending', lastActivityAt: T1 }),
-      loop({ dedupKey: 'k4', sourceId: 'work', lastActivityAt: T3, loopType: 'commitment_owed_by_me' }),
-      loop({ dedupKey: 'k6', lastActivityAt: T2, dueAt: '2026-04-01T00:00:00.000Z', factId: 7 }),
-    ]) await e.upsertOpenLoop(l);
-  }
-
-  test('listOpenLoops on Rust returns the rows master\'s statement returns on PGLite, for every filter and limit', async () => {
-    let nonEmpty = 0;
-    for (const { name, opts } of LIST_CASES) {
-      const o = opts.loopId === -1 ? { ...opts, loopId: Number((await pglite.listOpenLoops({ sourceIds: ['work'], loopType: 'decision_pending' }))[0]!.id) } : opts;
-      const limit = Math.min(Math.max(o.limit ?? 200, 1), 1000);
-      const old = await pglite.executeRaw<Record<string, unknown>>(masterListLoopsSql(limit), masterListBinds(o));
-      const now = await rust.listOpenLoops(o);
-      const strip = (rows: ReadonlyArray<Record<string, unknown>>) => rows.map(({ id, created_at, updated_at, ...r }) => r);
-      if (opts.loopId === -1) continue; // the ids of two brains differ; the id filter is covered by the PGLite and Postgres arms above
-      expect(observe(strip(now) as never, []), name).toEqual(observe(strip(old) as never, []));
-      if (now.length > 0) nonEmpty++;
-    }
-    expect(nonEmpty).toBeGreaterThanOrEqual(LIST_CASES.length - 4);
-  });
-
-  test('readEntityOpenLoops on Rust returns the rows master\'s statement returns on PGLite: its source only, newest first', async () => {
-    for (const [slug, source, limit] of [['people/alice-example', 'default', 10], ['people/alice-example', 'work', 10], ['people/alice-example', 'default', 1], ['people/nobody', 'default', 10]] as const) {
-      const everything = await pglite.executeRaw<Record<string, unknown>>(masterEntityLoopsSql(1000), [slug, source]);
-      const now = await rust.readEntityOpenLoops(slug, source, limit);
-      const byId = (rows: ReadonlyArray<Record<string, unknown>>) => [...rows].sort((a, b) => Number(a.id) - Number(b.id));
-      expect(now.length).toBe(Math.min(limit, everything.length));
-      if (limit >= everything.length) {
-        // Both brains took the same loops in the same order, so their ids match: the same rows master's statement returns.
-        expect(observe(byId(now as never), [])).toEqual(observe(byId(everything), []));
-      } else {
-        // A limit that cuts inside a tie on activity: master left the order to the plan, Rust takes the highest id first.
-        expect(Number(now[0]!.id)).toBe(Math.max(...everything.map(r => Number(r.id))));
-      }
-    }
-  });
-});

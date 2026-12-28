@@ -14,6 +14,7 @@ import { installFixtureChunks } from './page-projection.ts';
 import { withEnv } from './with-env.ts';
 import { leanRow } from '../../src/core/search/lean-rows.ts';
 import { degradedStampFor, degradedStampLine } from '../../src/core/degraded-stamp.ts';
+import { leanRetrievalMeta } from '../../src/core/lean-meta.ts';
 import { fenceTranscriptText } from '../../src/core/search/transcript-quote.ts';
 
 export const OFF_PATH_PAGES: Array<{ slug: string; body: string; timeline?: string; frontmatter?: Record<string, unknown> }> = [
@@ -31,12 +32,13 @@ export const OFF_PATH_PAGES: Array<{ slug: string; body: string; timeline?: stri
 ];
 
 /**
- * Per-call stage timings (`retrieval.timings`) are additive and differ on every call; they are pinned in
- * test/search/stage-timings-ops.test.ts, and the off path compares the rest.
+ * Per-call stage timings (`retrieval.timings`) and request-outcome telemetry (`retrieval.outcome`) are additive
+ * and carry wall-clock durations that differ on every call; they are pinned in test/search/stage-timings-ops.test.ts
+ * and test/search/outcome-telemetry.test.ts, and the off path compares the rest.
  */
 function withoutTimings(value: unknown): unknown {
-  if (value === null || typeof value !== 'object' || !('timings' in value)) return value;
-  const { timings: _timings, ...rest } = value as Record<string, unknown>;
+  if (value === null || typeof value !== 'object' || (!('timings' in value) && !('outcome' in value))) return value;
+  const { timings: _timings, outcome: _outcome, ...rest } = value as Record<string, unknown>;
   return rest;
 }
 
@@ -116,10 +118,15 @@ function withoutCounts(meta: Record<string, unknown>): Record<string, unknown> {
   return rest;
 }
 
-/** Recall's additive `facts_order` (MEMORY_VERBS v1), which every response carries right after `total`; these captures are all newest-first. */
+/**
+ * Recall's `facts_order` (MEMORY_VERBS v1), which every response carries right after `total`. These captures pass only
+ * `query`, which ranks facts by that query since #10225, so they read `relevance`; this fixture is keyless, so the
+ * ranking is keyword-only and says so in `facts_degraded` right after it.
+ */
 function withFactsOrder(payload: Record<string, unknown>): Record<string, unknown> {
-  if ('facts_order' in payload || !('total' in payload)) return payload;
-  return Object.fromEntries(Object.entries(payload).flatMap(([k, v]) => k === 'total' ? [[k, v], ['facts_order', 'newest']] : [[k, v]]));
+  if (!('total' in payload)) return payload;
+  const ranked: Array<[string, unknown]> = [['facts_order', 'relevance'], ['facts_degraded', { reason: 'keyword_only_no_embedding_provider' }]];
+  return Object.fromEntries(Object.entries(payload).flatMap(([k, v]) => k === 'total' ? [[k, v], ...ranked] : k === 'facts_order' ? [] : [[k, v]]));
 }
 
 /** GST-687's remote quote of one row: its text (#8384: and title) fenced as an excerpt of its slug and `quoted` set (recall places it before `trust_tier`). */
@@ -136,17 +143,28 @@ function quotedRow(row: Record<string, unknown>, field: 'chunk_text' | 'chunk'):
  * The cost wave changes remote output on purpose: C1 projects remote
  * search/query rows to lean rows (and reports `rows: "lean"` in the retrieval
  * meta), and C2 serializes MCP content[0] as compact JSON. Recall's question
- * ranking adds `facts_order` to every recall response. GST-687 quotes text
+ * ranking adds `facts_order` to every recall response, and a query-only recall ranks
+ * its facts by the query (#10225). GST-687 quotes text
  * below the owner's trust tier for remote readers, and this fixture's pages
  * carry no trust declaration (`unknown`), so every remote row comes back
  * fenced and marked `quoted`. GBRA-200 appends the degraded stamp (a last
  * text block and `_meta.degraded`) to an MCP reply whose frozen meta names a
- * recall-affecting stage. The frozen pre-feature bytes stay as captured;
+ * recall-affecting stage. C3 (GST-3827) appends a `precedence` label to every
+ * local search and query row, and every page here sits in the default source
+ * with no rule or facts marking, so each reads `curated`. The frozen pre-feature bytes stay as captured;
  * this applies exactly those declared transforms to them, so every other byte
  * of the capture is still compared.
  */
+/** GST-6435: keyless (vectorRan: false) low-score rows emit weak_keyword instead of weak_semantic. */
+const withWeakKeyword = (row: Record<string, unknown>): Record<string, unknown> =>
+  row.evidence === 'weak_semantic' ? { ...row, evidence: 'weak_keyword' } : row;
+
 export function withCostWave(key: string, frozen: string): string {
   const base = key.replace(/:chunk$/, '');
+  if (['search', 'search-subagent', 'query', 'query-budget', 'query-low'].includes(base)) {
+    const v = JSON.parse(frozen) as { result: Record<string, unknown>[] };
+    return JSON.stringify({ ...v, result: v.result.map(r => ({ ...withWeakKeyword(r), precedence: 'curated' })) });
+  }
   if (base === 'recall' || base === 'recall-budget') {
     const v = JSON.parse(frozen) as { result: Record<string, unknown>; meta: unknown };
     return JSON.stringify({ ...v, result: withFactsOrder(v.result) });
@@ -154,7 +172,7 @@ export function withCostWave(key: string, frozen: string): string {
   if (base === 'search-remote') {
     const v = JSON.parse(frozen) as { result: Record<string, unknown>[]; meta: Array<{ key: string; value: Record<string, unknown> }> };
     return JSON.stringify({
-      result: v.result.map(r => quotedRow(leanRow(r), 'chunk_text')),
+      result: v.result.map(r => quotedRow(leanRow(withWeakKeyword(r)), 'chunk_text')),
       meta: v.meta.map(m => m.key === 'retrieval' ? { key: m.key, value: leanRetrieval(m.value) } : m),
     });
   }
@@ -162,14 +180,20 @@ export function withCostWave(key: string, frozen: string): string {
   const res = JSON.parse(frozen) as { content: Array<{ type: string; text: string }>; _meta?: Record<string, Record<string, unknown>> };
   const body = JSON.parse(res.content[0].text);
   const lean = base === 'mcp-search' || base === 'mcp-query';
-  res.content[0].text = JSON.stringify(lean ? (body as Record<string, unknown>[]).map(r => quotedRow(leanRow(r), 'chunk_text'))
+  res.content[0].text = JSON.stringify(lean ? (body as Record<string, unknown>[]).map(r => quotedRow(leanRow(withWeakKeyword(r)), 'chunk_text'))
     : base === 'mcp-recall' ? { ...withFactsOrder(body), results: (body.results as Record<string, unknown>[]).map(r => quotedRow(r, 'chunk')) } : body);
-  if (lean && res._meta?.retrieval) res._meta.retrieval = leanRetrieval(res._meta.retrieval);
-  const stamp = degradedStampFor(base.slice('mcp-'.length), body, res._meta ?? {}, []);
+  const fullMetaForStamp = lean && res._meta?.retrieval ? { ...res._meta, retrieval: leanRetrieval(res._meta.retrieval) } : (res._meta ?? {});
+  if (lean && res._meta?.retrieval) {
+    const projected = leanRetrievalMeta(leanRetrieval(res._meta.retrieval));
+    if (projected) res._meta.retrieval = projected;
+    else delete res._meta.retrieval;
+  }
+  const stamp = degradedStampFor(base.slice('mcp-'.length), body, fullMetaForStamp, []);
   if (stamp) {
     res.content.push({ type: 'text', text: degradedStampLine(stamp) });
     res._meta = { ...res._meta, degraded: stamp as unknown as Record<string, unknown> };
   }
+  if (res._meta && Object.keys(res._meta).length === 0) delete res._meta;
   return JSON.stringify(res);
 }
 

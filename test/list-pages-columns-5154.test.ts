@@ -31,6 +31,7 @@ beforeAll(async () => {
     "SELECT column_name FROM information_schema.columns WHERE table_name = 'pages' AND column_name NOT IN ('compiled_truth', 'timeline')");
   await engine.executeRaw('CREATE ROLE list_columns_reader');
   await engine.executeRaw('GRANT SELECT ON ALL TABLES IN SCHEMA public TO list_columns_reader');
+  await engine.executeRaw('CREATE POLICY list_columns_reader_nr ON needs_rederive FOR SELECT TO list_columns_reader USING (true)');
   await engine.executeRaw('REVOKE SELECT ON pages FROM list_columns_reader');
   await engine.executeRaw(`GRANT SELECT (${columns.map(c => `"${c.column_name}"`).join(', ')}) ON pages TO list_columns_reader`);
 }, 60_000);

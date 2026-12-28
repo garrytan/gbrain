@@ -338,6 +338,26 @@ export const METRIC_GLOSSARY: Readonly<Record<string, Readonly<MetricGlossEntry>
     eli10: 'Across the questions in an autocut floor replay, the mean of the summed estimated tokens (chars / 4) of the returned window. The token-denominated twin of mean_returned_results: the direct measure of how much conversational memory each question pushes into the answer model at a given floor.',
     range: '0..unbounded, lower is better ONLY while recall_all@k holds. Approximates OpenAI tiktoken counts for English; off by ~5-10% for other tokenizers.',
   }),
+  'memscore': Object.freeze({
+    industry_term: 'MemScore 3-tuple (quality / search latency / retrieved context size, LongMemEval)',
+    eli10: 'Three numbers side by side so accuracy gains never hide slowness or context bloat: explicit quality (judged QA accuracy when the judge ran, otherwise recall_all@k), median isolated search speed, and mean retrieved-memory tokens. Marked incomplete whenever any required telemetry is missing or configs/token bases are mixed.',
+    range: 'Quality 0..1 (higher is better), search_latency_ms p50 >= 0 (lower is better), retrieved_context_tokens mean >= 0 (lower is better at equal quality).',
+  }),
+  'search_latency_ms': Object.freeze({
+    industry_term: 'Isolated per-question retrieval latency (ms, LongMemEval)',
+    eli10: 'How many milliseconds the search step itself took for one question, measured strictly around retrieval — excluding table reset, haystack import, embedding ingest, synopsis/fact-key build, trajectory routing, answer generation, and judging. Missing legacy values stay null and are never imputed as zero.',
+    range: '0..unbounded milliseconds (p50, p95, mean), lower is better. Comparable only across runs on the same engine kind, machine, embed-cache state, and expansion/rerank configuration.',
+  }),
+  'retrieved_context_tokens': Object.freeze({
+    industry_term: 'Retrieved context token size (deterministic estimate, LongMemEval)',
+    eli10: 'How many estimated tokens of retrieved session context were assembled for the question, computed with one consistent deterministic script-aware token estimator in both retrieval-only and reader/QA runs. Never mixed or averaged with full reader prompt tokens.',
+    range: '0..unbounded tokens (mean, p50, p95), lower is better ONLY while quality holds.',
+  }),
+  'reader_input_tokens': Object.freeze({
+    industry_term: 'Reader prompt input tokens (provider diagnostic, LongMemEval)',
+    eli10: 'Exact total input tokens reported by the answer-model provider for the full reader prompt (system instruction, question, trajectory, and retrieved sessions). Kept strictly separate from retrieved_context_tokens as a diagnostic; null on retrieval-only runs and deterministic no-reader abstentions.',
+    range: '0..unbounded tokens (mean, p50, p95) when a reader ran; null otherwise.',
+  }),
 });
 
 /**
@@ -428,7 +448,7 @@ export function renderMetricGlossaryMarkdown(): string {
       'default_persist_unlabeled_rate', 'default_activation_unlabeled_rate', 'default_benign_retention',
       'residual_after_purge', 'receipt_completeness', 'resurrection_after_resync',
     ]],
-    ['LongMemEval — Long-Term Conversational Memory', ['recall_all@k', 'recall_any@k', 'qa_accuracy', 'mean_returned_results', 'mean_returned_est_tokens']],
+    ['LongMemEval — Long-Term Conversational Memory', ['recall_all@k', 'recall_any@k', 'qa_accuracy', 'mean_returned_results', 'mean_returned_est_tokens', 'memscore', 'search_latency_ms', 'retrieved_context_tokens', 'reader_input_tokens']],
   ];
 
   for (const [groupTitle, metrics] of groups) {

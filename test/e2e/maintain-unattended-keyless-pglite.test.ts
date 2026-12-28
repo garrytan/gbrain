@@ -1,10 +1,10 @@
 /**
  * GBRA-438 PR 1, done item 9: free upkeep on a fresh keyless, repo-less
- * PGLite brain, black-box through the real CLI. Import leaves links
- * unextracted (link_count 0); one \`gbrain maintain --unattended\` extracts
- * them, writes maintenance.last_run, and doctor's unattended_maintenance
- * shows the ok line. A second run is not due. \`maintain --status\` on a home
- * with no brain refuses no_brain with exit 1.
+ * PGLite brain, black-box through the real CLI. Putting alpha before beta
+ * leaves the alpha -> [[beta]] edge unresolved (link_count 0); one
+ * \`gbrain maintain --unattended\` extracts it, writes maintenance.last_run, and
+ * doctor's unattended_maintenance shows the ok line. A second run is not due.
+ * \`maintain --status\` on a home with no brain refuses no_brain with exit 1.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -27,7 +27,8 @@ describe('maintain --unattended on a fresh keyless repo-less PGLite brain', () =
     mkdirSync(notes);
     writeFileSync(join(notes, 'alpha.md'), '---\ntitle: Alpha\ntype: concept\n---\n# Alpha\n\nAlpha relies on [[beta]].\n');
     writeFileSync(join(notes, 'beta.md'), '---\ntitle: Beta\ntype: concept\n---\n# Beta\n\nBeta.\n');
-    expect((await gbrain(['import', notes, '--no-embed'])).exitCode).toBe(0);
+    expect((await gbrain(['put', 'alpha', '--file', join(notes, 'alpha.md')])).exitCode).toBe(0);
+    expect((await gbrain(['put', 'beta', '--file', join(notes, 'beta.md')])).exitCode).toBe(0);
   }, TIMEOUT_MS);
 
   afterAll(() => rmSync(home, { recursive: true, force: true }));

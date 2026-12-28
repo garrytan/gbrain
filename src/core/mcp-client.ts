@@ -19,6 +19,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { isPersistenceIpcMutation } from './persistence/ipc.ts';
+import { isUnpinnedSectionAdd } from './persistence/page-edit.ts';
 import { replayWhilePending } from './persistence/write-wait.ts';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -213,6 +214,8 @@ export function extractToolErrorDetail(message: string): RemoteMcpErrorDetail {
     if (typeof envelope.why === 'string') detail.why = envelope.why;
     if (envelope.fix && typeof envelope.fix === 'object' && !Array.isArray(envelope.fix)) detail.fix = envelope.fix as Record<string, unknown>;
     if (Array.isArray(envelope.notices)) detail.notices = envelope.notices.filter(n => n && typeof n === 'object') as Array<Record<string, unknown>>;
+    if (typeof envelope.retryable === 'boolean') detail.retryable = envelope.retryable;
+    if (envelope.not_admitted === true) detail.not_admitted = true;
     if (envelope.contract_version === 1) detail.contract_version = 1;
     if (isWriteReceipt(envelope.write_request)) detail.write_request = publicWriteReceipt(envelope.write_request);
     if (isWriteErrorCode(envelope.write_error)) detail.write_error = envelope.write_error;
@@ -313,15 +316,24 @@ async function getAccessToken(config: GBrainConfig, force = false, signal?: Abor
  * The SDK replaces requestInit.signal with its own transport signal. Compose
  * them in fetch so cancellation covers HTTP bodies as well as SDK requests.
  */
-async function buildClient(mcpUrl: string, accessToken: string, signal?: AbortSignal, clientName: string = GBRAIN_THIN_CLIENT_NAME): Promise<Client> {
+async function buildClient(
+  mcpUrl: string,
+  accessToken: string,
+  signal?: AbortSignal,
+  clientName: string = GBRAIN_THIN_CLIENT_NAME,
+  clientCapabilities?: readonly string[],
+): Promise<Client> {
   const { Client, StreamableHTTPClientTransport } = await loadHttpClientSdk();
+  const clientHeader = clientCapabilities?.length
+    ? `${clientName}/${VERSION}+${clientCapabilities.join('+')}`
+    : `${clientName}/${VERSION}`;
   const transport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
     requestInit: {
       headers: {
         'Authorization': `Bearer ${accessToken}`,
         // Hosts serve full search/query rows to gbrain's own CLI (renderers,
         // --explain). A row-shape hint only, never an authority claim.
-        [GBRAIN_CLIENT_HEADER]: `${clientName}/${VERSION}`,
+        [GBRAIN_CLIENT_HEADER]: clientHeader,
       },
     },
     fetch: (input, init) => fetch(input, {
@@ -418,6 +430,10 @@ export function buildAbortController(opts: CallRemoteToolOptions): { signal: Abo
  *   - tool-call errors (tool_error)
  *   - network errors
  */
+let remoteNoticeSink: ((notices: Array<Record<string, unknown>>) => void) | null = null;
+/** #13245: receives the notices of every successful `callRemoteTool` answer. The CLI of a thin client sets it; null stops it. */
+export function onRemoteNotices(sink: typeof remoteNoticeSink): void { remoteNoticeSink = sink; }
+
 export async function callRemoteTool(
   config: GBrainConfig,
   toolName: string,
@@ -475,6 +491,7 @@ export async function callRemoteTool(
           throw new RemoteMcpError('tool_error', `Remote tool ${toolName}: request ${pending.request_id} was accepted and publishes after the worktree refresh.`,
             { mcp_url: remote.mcp_url, code: 'write_pending', write_error: 'write_pending', write_request: pending, request_id: pending.request_id });
         }
+        remoteNoticeSink?.(extractNotices(res));
         return res;
       } finally {
         try { await client.close(); } catch { /* best-effort */ }
@@ -551,7 +568,7 @@ export interface RemoteToolDefs {
 }
 
 /** Which client the host sees: the thin client's own name by default (its header asks for full rows). */
-export interface RemoteClientOptions extends CallRemoteToolOptions { clientName?: string }
+export interface RemoteClientOptions extends CallRemoteToolOptions { clientName?: string; clientCapabilities?: readonly string[] }
 
 /**
  * #6696 B2: the tools a remote serve lists for this client's token (tools/list
@@ -569,7 +586,7 @@ export async function listRemoteToolDefs(config: GBrainConfig, opts: RemoteClien
   const remote = requireRemoteMcp(config);
   const { signal, cleanup } = buildAbortController(opts);
   const list = async (token: string): Promise<RemoteToolDefs> => {
-    const client = await buildClient(remote.mcp_url, token, signal, opts.clientName);
+    const client = await buildClient(remote.mcp_url, token, signal, opts.clientName, opts.clientCapabilities);
     try {
       const { tools } = await client.listTools(undefined, buildMcpRequestOptions(opts, signal));
       const instructions = client.getInstructions();
@@ -606,6 +623,15 @@ export interface ForwardRemoteToolOptions extends RemoteClientOptions {
 }
 
 /**
+ * True when a forwarded write gets a `request_id` here. A section add without `expected_revision` does not: with an id
+ * minted per call, the agent's own retry would add the text twice, so the host's refusal asks the agent for one.
+ */
+export function mintsRequestId(toolName: string, args: Record<string, unknown>): boolean {
+  return isPersistenceIpcMutation(toolName) && args.request_id === undefined && args.dry_run !== true
+    && !(toolName === 'edit_page' && isUnpinnedSectionAdd(args));
+}
+
+/**
  * The stdio bridge's call path: send one tool call to the remote serve and
  * return its `CallToolResult` exactly as the host answered, `isError`
  * envelopes and pending write receipts included (`callRemoteTool` turns those
@@ -624,12 +650,12 @@ export async function forwardRemoteToolCall(
   opts: ForwardRemoteToolOptions = {},
 ): Promise<CallToolResult> {
   const remote = requireRemoteMcp(config);
-  const sent = isPersistenceIpcMutation(toolName) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
+  const sent = mintsRequestId(toolName, args) ? { ...args, request_id: randomUUID() } : args;
   const requestId = isPersistenceIpcMutation(toolName) && isWriteRequestId(sent.request_id) ? sent.request_id : undefined;
   let submitted = false;
   const { signal, cleanup } = buildAbortController(opts);
   const send = async (token: string): Promise<CallToolResult> => {
-    const client = await buildClient(remote.mcp_url, token, signal, opts.clientName);
+    const client = await buildClient(remote.mcp_url, token, signal, opts.clientName, opts.clientCapabilities);
     try {
       const refused = opts.admit?.(client.getServerVersion());
       if (refused) return refused;
@@ -797,6 +823,8 @@ export interface UploadPageOptions {
   retries?: number;
   /** commit_page_upload's wait_ms. */
   wait_ms?: number;
+  /** commit_page_upload's content_origin. */
+  content_origin?: string;
   /** begin_page_upload's reply when the caller already began the session (with this body's total_bytes and sha256). */
   begun?: Record<string, unknown>;
 }
@@ -874,5 +902,9 @@ export async function uploadPageBody(call: UploadToolCall, begin: Record<string,
     if (!transient(error) && code !== 'idempotency_conflict') await call('abort_page_upload', { upload_id: uploadId }).catch(() => undefined);
     throw error;
   }
-  return retry(() => call('commit_page_upload', { upload_id: uploadId, ...(opts.wait_ms !== undefined ? { wait_ms: opts.wait_ms } : {}) }));
+  return retry(() => call('commit_page_upload', {
+    upload_id: uploadId,
+    ...(opts.wait_ms !== undefined ? { wait_ms: opts.wait_ms } : {}),
+    ...(opts.content_origin !== undefined ? { content_origin: opts.content_origin } : {}),
+  }));
 }

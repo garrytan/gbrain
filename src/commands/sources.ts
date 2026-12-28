@@ -33,8 +33,10 @@
  *   - MCP tool-def regen for full source-scoping of all ops (part of Step 2+5)
  */
 
-import { writeFileSync, unlinkSync, existsSync } from 'fs';
+import { existsSync } from 'fs';
 import { join } from 'path';
+import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
+import { previewArchiveSource, previewPurgeExpiredSources, previewPurgeSource, refuseRestoreDryRun, runAttach, runDetach } from './sources-dry-run.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import {
@@ -48,7 +50,6 @@ import {
   formatSoftDelete,
   clientsReferencingSource,
   formatClientReferentsBlock,
-  SOFT_DELETE_TTL_HOURS,
 } from '../core/destructive-guard.ts';
 import {
   addSource as opsAddSource,
@@ -59,7 +60,7 @@ import {
 } from '../core/sources-ops.ts';
 import { isValidRepoName } from '../core/github-source.ts';
 import { ALL_GOOGLE_SERVICES, DEFAULT_CALENDAR_ID } from '../core/google/types.ts';
-import { defaultGoogleAddTuning, parseGoogleAddFlag, preflightGoogleAccess } from './sources-google-flags.ts';
+import { defaultGoogleAddTuning, parseGoogleAddFlag, parseGoogleIngestTiersFlag, preflightGoogleAccess } from './sources-google-flags.ts';
 import { noGrantFloorNext, reportAddOutcome } from './sources-add-next.ts';
 import {
   resolveSourceWithTier,
@@ -81,6 +82,7 @@ import { isSyncStrategy } from '../core/sync.ts';
 import { pullStrategyOf } from '../core/git-remote.ts';
 import { isValidSourceId } from '../core/source-id.ts';
 import { opError } from '../core/ops/contract.ts';
+import { requireLegacyPart5Sql } from '../core/legacy-part5-surface.ts';
 
 // ── Validation ──────────────────────────────────────────────
 
@@ -148,11 +150,11 @@ async function countPages(engine: BrainEngine, sourceId: string): Promise<number
 
 async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
   const apiKind = args.includes('--kind') ? args[args.indexOf('--kind') + 1] : undefined;
-  if (args[0] && (apiKind === 'meetings' || apiKind === 'slack' || apiKind === 'imessage' || apiKind === 'apple-contacts')) return (await import('./sources-add-api.ts')).runApiSourceAdd(engine, args);
+  if (args[0] && (apiKind === 'meetings' || apiKind === 'slack' || apiKind === 'imessage' || apiKind === 'apple-contacts' || apiKind === 'published-works')) return (await import('./sources-add-api.ts')).runApiSourceAdd(engine, args);
   const id = args[0];
   if (!id) {
     console.error(
-      'Usage: gbrain sources add <id> [--path <path> | --url <https-url> | --kind github|google|meetings|slack|imessage|apple-contacts] ' +
+      'Usage: gbrain sources add <id> [--path <path> | --url <https-url> | --kind github|google|meetings|slack|imessage|apple-contacts|published-works] ' +
         '[--name <display>] [--federated|--no-federated] [--clone-dir <path>] [--force] [--json]\n' +
         '       github kind: [--token-env <env>] [--scope auto|repos] ' +
         '[--repos owner/name,...] [--dir <path>] ' +
@@ -162,7 +164,9 @@ async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
         '                    [--access vault|command|env] [--token-command "<cmd>"] [--token-env <VAR>]   (non-vault Google access: gog/gcloud/gateway)\n' +
         '                    [--access gbrainio] [--gbrainio-command <path>]   (Gmail read through a gbrain.io terminal)\n' +
         '                    [--private-senders-file <path>]   (threads with these addresses or @domains become owner-only pages)\n' +
-        '       apple-contacts kind: --helper-host <host> --token-file <0600 json> [--helper-port <port>] [--proxy socks5h://host:port] [--contacts-dir <dir>] [--record git|database] [--dir <path>]',
+        '                    [--ingest-tiers | --no-ingest-tiers]   (sort Gmail threads into tiers before import; default on for gbrainio only)\n' +
+        '       apple-contacts kind: --helper-host <host> --token-file <0600 json> [--helper-port <port>] [--proxy socks5h://host:port] [--contacts-dir <dir>] [--record git|database] [--dir <path>]\n' +
+        '       published-works kind: [--owner-slug <slug>] [--youtube-channel <X> | --youtube-playlist <X> | --podcast-feed <X> | --blog-feed <X>] [--ownership solo|shared|third_party] [--role host|author|guest] [--record git|database] [--dir <path>]',
     );
     process.exit(2);
   }
@@ -237,6 +241,7 @@ async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
         .filter(Boolean);
       continue;
     }
+    if (parseGoogleIngestTiersFlag(a, gTuning)) continue;
     if (parseGoogleAddFlag(a, args[i + 1], gTuning)) { i++; continue; }
     if (a === '--scope') {
       const scope = args[++i];
@@ -288,6 +293,10 @@ async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
   }
   if (gKind && (remoteUrl || localPath || ghKind)) {
     console.error('Error: --kind google is mutually exclusive with --url, --path, and --kind github.');
+    process.exit(2);
+  }
+  if (!gKind && gTuning.ingestTiers !== undefined) {
+    console.error(`Error: --${gTuning.ingestTiers ? '' : 'no-'}ingest-tiers requires --kind google.`);
     process.exit(2);
   }
   if (gKind && !gAccount) {
@@ -424,6 +433,17 @@ async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
     `  federated: ${fed}${fed ? ' — appears in cross-source default search' : ' — only searched when explicitly named via --source'}`,
   );
   const notices = await reportAddOutcome({ id, chosen: ghKind || gKind ? true : federated, federated: fed, path: finalRemoteUrl || ghKind || gKind ? null : created.local_path, json, say });
+  let duplicateImport: import('../core/duplicate-import-check.ts').PriorDirectoryImport[] = [];
+  if (force && created.local_path && !finalRemoteUrl && !ghKind && !gKind) {
+    try {
+      const dupMod = await import('../core/duplicate-import-check.ts');
+      duplicateImport = await dupMod.findPriorDirectoryImport(engine, created.local_path, id);
+      if (duplicateImport.length > 0) say(dupMod.formatDuplicateImportWarning(id, duplicateImport));
+    } catch (err) {
+      (await import('../core/engine-capability-refusal.ts')).rethrowCapabilityRefusal(err);
+      console.error(`[gbrain] Warning: could not check for prior duplicate imports: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   const next = !fed && federated === null ? await noGrantFloorNext(engine, id).catch(() => null) : null;
   if (next) say(`  next: ${next.command} — ${next.why}`);
   if (ghKind || gKind) {
@@ -459,7 +479,7 @@ async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
       console.error(`         Run \`gbrain sources harden ${id}\` to retry.`);
     }
   }
-  if (json) console.log(JSON.stringify({ id, name: created.name, local_path: created.local_path, remote_url: finalRemoteUrl ?? null, federated: fed, ...(next ? { next } : {}), ...(notices ? { notices } : {}) }));
+  if (json) console.log(JSON.stringify({ id, name: created.name, local_path: created.local_path, remote_url: finalRemoteUrl ?? null, federated: fed, ...(next ? { next } : {}), ...(notices ? { notices } : {}), ...(duplicateImport.length ? { duplicate_import: duplicateImport } : {}) }));
 }
 
 /**
@@ -487,7 +507,10 @@ async function maybeAnnounceBrainPack(engine: BrainEngine, created: OpsSourceRow
     const { loadNagState, saveNagState, findNag, decideNagAction, recordNagDisplay, upsertNag } = await import(
       '../core/skillpack/nag-state.ts'
     );
-    const { buildBrainPackAdvisory } = await import('../core/skillpack/brain-pack-advisory.ts');
+    const [{ buildBrainPackAdvisory }, { isHumanStderr }] = await Promise.all([
+      import('../core/skillpack/brain-pack-advisory.ts'),
+      import('../core/interaction.ts'),
+    ]);
 
     // Installed = pack present in skillpack-state at this exact version (#12: state-based).
     const stateEntry = findEntry(loadState(), manifest.name);
@@ -515,6 +538,7 @@ async function maybeAnnounceBrainPack(engine: BrainEngine, created: OpsSourceRow
         scaffoldSource: localPath,
         installed: true,
         activeSchemaPack,
+        human: isHumanStderr(),
       });
       if (text) process.stderr.write(text);
       return;
@@ -530,6 +554,7 @@ async function maybeAnnounceBrainPack(engine: BrainEngine, created: OpsSourceRow
       installed: false,
       activeSchemaPack,
       level: decision.level,
+      human: isHumanStderr(),
     });
     if (!text) return;
     process.stderr.write(text);
@@ -560,8 +585,8 @@ function deriveBrainId(created: OpsSourceRow, localPath: string): string {
 //
 // `gbrain sources push [<id>|--path <dir>]` — scan-gated add→commit→pull→push
 // of a workspace repo. The heavy lifting (single-flight lock, deny-glob
-// backstop, secret scan, commit-first-then-pull ordering, remote-privacy
-// refusal, push-status.json) lives in src/core/workspace-push.ts; this
+// backstop, secret scan, commit-first-then-pull ordering, the public-remote
+// warning, push-status.json) lives in src/core/workspace-push.ts; this
 // wrapper only parses args, resolves <id> → local_path, and maps statuses
 // to exit codes:
 //   0  pushed / skipped (push already in flight — clean single-flight skip)
@@ -619,6 +644,7 @@ async function runPush(engine: BrainEngine, args: string[]): Promise<void> {
     pullStrategy,
     commitMessage: message,
     allowUnverifiedRemote: allowUnverified,
+    seen: process.env.GBRAIN_PUSH_UNSEEN !== '1',
     ...(scanTimeout ? { scanTimeoutMs: Number(scanTimeout) * 1000 } : {}),
     logger: (l) => console.error(`[gbrain] ${l}`),
   });
@@ -739,13 +765,13 @@ async function runList(engine: BrainEngine, args: string[]): Promise<void> {
 // ── Subcommand: remove ──────────────────────────────────────
 
 async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args[0];
+  const id = firstPositionalArg(args);
   if (!id) {
     console.error('Usage: gbrain sources remove <id> [--yes] [--confirm-destructive] [--dry-run] [--keep-storage]');
     process.exit(2);
   }
   const yes = args.includes('--yes');
-  const dryRun = args.includes('--dry-run');
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args, '--dry-run');
   const confirmDestructive = args.includes('--confirm-destructive');
   const keepStorage = args.includes('--keep-storage');
 
@@ -790,10 +816,9 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
   // PR6 D5b: FK-RESTRICT pre-check — a referenced source refuses with revoke
   // guidance, never a raw FK violation.
   const referents = await clientsReferencingSource(engine, id);
-  if (referents.length > 0) {
-    console.error(formatClientReferentsBlock(id, referents));
-    process.exit(5);
-  }
+  if (referents.length > 0) { console.error(formatClientReferentsBlock(id, referents)); process.exit(5); }
+  const epBlock = await (await import('../core/episodes/removal-guard.ts')).episodeBlockMessageForCli(engine, id);
+  if (epBlock) { console.error(epBlock); process.exit(5); }
 
   // cathedral-6 (F1): the row DELETE commits FIRST — atomically with an in-tx
   // referents re-check — and external teardown (unharden: git scaffolding /
@@ -806,20 +831,20 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
   // registration committing between the re-check and the DELETE.
   // GST-3022: an owned-folder source's files leave its folder in one commit first (Git is the parent); a failure keeps the row.
   class SourceReferencedError extends Error {}
+  let deleted = false;
   try {
-    await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { keep: keepStorage }, () => engine.transaction(async (tx) => {
+    await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { keep: keepStorage, cleanupOperation: 'remove', cleanupHolder: 'unmanaged:cli-remove' }, (claim) => engine.transaction(async (tx) => {
+      await (await import('../core/episodes/removal-guard.ts')).assertSourceCleanupClaimInTx(tx, id, claim);
       const cols = await preflightOauthClientColumns(sqlQueryForEngine(tx));
       if (cols.has('source_id')) {
-        // PHYSICAL count (no deleted_at filter): the FK ignores soft-deletion.
-        const rows = await tx.executeRaw<{ n: string }>(
-          `SELECT COUNT(*)::text AS n FROM oauth_clients WHERE source_id = $1`,
-          [id],
-        );
+        const rows = await tx.executeRaw<{ n: string }>(`SELECT COUNT(*)::text AS n FROM oauth_clients WHERE source_id = $1`, [id]);
         if (Number(rows[0]?.n ?? 0) > 0) throw new SourceReferencedError();
       }
-      await deleteSourceRow(tx, id);
+      deleted = await deleteSourceRow(tx, id);
     }));
   } catch (e) {
+    const epMsg = await (await import('../core/episodes/removal-guard.ts')).episodeRemovalFailureMessageForCli(engine, id, e);
+    if (epMsg) { console.error(epMsg); process.exit(5); }
     const code = typeof e === 'object' && e !== null && 'code' in e ? String((e as { code?: unknown }).code) : '';
     if (e instanceof SourceReferencedError || code === '23503') {
       const raced = await clientsReferencingSource(engine, id);
@@ -836,9 +861,12 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
   // (the path/label were captured from `src` before the delete). Best-effort;
   // on failure the DB row is already gone — print exactly what remains so the
   // operator can sweep the residue (doctor also surfaces it).
-  try {
+  if (deleted) try {
+    const { isHostAbsolutePath } = await import('../core/path-confine.ts');
     const { unhardenBrainRepo } = await import('../core/brain-repo-durability.ts');
-    await unhardenBrainRepo({ repoPath: src.local_path ?? '', sourceId: id, logger: (l) => console.error(l) });
+    if (src.local_path && isHostAbsolutePath(src.local_path)) {
+      await unhardenBrainRepo({ repoPath: src.local_path, sourceId: id, verifyCronOwnership: true, logger: (l) => console.error(l) });
+    }
   } catch (e) {
     console.error(
       `[gbrain] source row "${id}" is deleted, but durability teardown failed (non-fatal): ${(e as Error).message}. ` +
@@ -867,7 +895,7 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
 // run; future fields may need bespoke prompts). The generic mutator is
 // filed as a v0.41+ TODO when 3+ writable fields exist.
 
-async function runSetCrMode(engine: BrainEngine, args: string[]): Promise<void> {
+export async function runSetCrMode(engine: BrainEngine, args: string[]): Promise<void> {
   const { isCRMode, CR_MODES } = await import('../core/types.ts');
   const id = args[0];
   const mode = args[1];
@@ -891,6 +919,7 @@ async function runSetCrMode(engine: BrainEngine, args: string[]): Promise<void> 
   // Modes "critical gap": pre-v0.40.3.0 there was no surface that wrote to
   // sources.contextual_retrieval_mode, so the silent-no-op via SQL UPDATE
   // matching 0 rows was the failure mode the gap warning called out.
+  requireLegacyPart5Sql(engine, 'setSourceContextualMode');
   const exists = await engine.executeRaw<{ id: string }>(
     `SELECT id FROM sources WHERE id = $1 LIMIT 1`,
     [id],
@@ -915,7 +944,7 @@ async function runSetCrMode(engine: BrainEngine, args: string[]): Promise<void> 
 }
 
 async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args[0];
+  const id = firstPositionalArg(args);
   if (!id) {
     console.error('Usage: gbrain sources archive <id>');
     process.exit(2);
@@ -933,6 +962,11 @@ async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
     process.exit(4);
   }
 
+  if (hasExplicitDryRunOrPreviewFlag(args)) {
+    await previewArchiveSource(engine, id, impact, args.includes('--json'));
+    return;
+  }
+
   const result = await softDeleteSource(engine, id);
   if (!result) {
     // #2792: softDeleteSource returns null both for "not found" (handled by
@@ -945,7 +979,7 @@ async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
     );
     if (rows[0]?.archived) {
       console.log(`Source "${id}" is already archived — nothing to do.`);
-      console.log(`  'gbrain sources archived' shows its purge expiry; 'gbrain sources restore ${id}' un-archives it.`);
+      console.log(`  It stays stored; 'gbrain sources restore ${id}' un-archives it.`);
       return;
     }
     console.error(`Failed to archive source "${id}".`);
@@ -964,6 +998,7 @@ async function runRestore(engine: BrainEngine, args: string[]): Promise<void> {
     console.error('Usage: gbrain sources restore <id> [--no-federate]');
     process.exit(2);
   }
+  refuseRestoreDryRun(args);
 
   const restored = await restoreSource(engine, id, !noFederate);
   if (!restored) {
@@ -971,10 +1006,10 @@ async function runRestore(engine: BrainEngine, args: string[]): Promise<void> {
     process.exit(4);
   }
 
-  console.log(`Source "${id}" restored. ${noFederate ? 'Not re-federated.' : 'Re-federated.'}`);
-  console.log(`All pages, chunks, and embeddings are intact.`);
+  const federated = isFederated((await fetchSource(engine, id))?.config);
+  console.log(`Source "${id}" restored. ${federated ? 'Re-federated.' : 'Not re-federated.'}\nAll pages, chunks, and embeddings are intact.`);
   const exposure = await import('../core/access/federation-exposure.ts');
-  const exposed = await exposure.remotePagesFederationExposesOrWarn(engine, id, !noFederate && id !== 'default' && isFederated((await fetchSource(engine, id))?.config));
+  const exposed = await exposure.remotePagesFederationExposesOrWarn(engine, id, id !== 'default' && federated);
   if (exposed) console.error(exposure.pagesExposedLines(id, exposed).join('\n'));
 
   // T4 (eng-review): if the source has a remote_url AND its clone dir was
@@ -1007,15 +1042,23 @@ async function runRestore(engine: BrainEngine, args: string[]): Promise<void> {
 // ── Subcommand: purge ───────────────────────────────────────
 
 async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args[0];
+  const id = firstPositionalArg(args);
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
+  const json = args.includes('--json');
   const confirmDestructive = args.includes('--confirm-destructive');
 
   if (id) {
-    // Purge a specific source (must be archived)
+    if (id === 'default') { console.error('Error: cannot purge the "default" source.'); process.exit(USAGE_EXIT_CODE); }
+    const src = await fetchSource(engine, id);
     const impact = await assessDestructiveImpact(engine, id);
     if (!impact) {
       console.error(`Source "${id}" not found.`);
       process.exit(4);
+    }
+
+    if (dryRun) {
+      previewPurgeSource(id, impact, json);
+      return;
     }
 
     console.log(formatImpact(impact));
@@ -1028,18 +1071,32 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
     // PR6 D5b: FK-RESTRICT pre-check — refuse with revoke guidance instead of
     // letting the raw FK violation surface from the DELETE.
     const referents = await clientsReferencingSource(engine, id);
-    if (referents.length > 0) {
-      console.error(formatClientReferentsBlock(id, referents));
-      process.exit(5);
+    if (referents.length > 0) { console.error(formatClientReferentsBlock(id, referents)); process.exit(5); }
+    const epBlock = await (await import('../core/episodes/removal-guard.ts')).episodeBlockMessageForCli(engine, id);
+    if (epBlock) { console.error(epBlock); process.exit(5); }
+    let deleted = false;
+    try {
+      deleted = await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { cleanupOperation: 'purge', cleanupHolder: 'unmanaged:cli-purge' }, (claim) => deleteSourceRow(engine, id, { claim }));
+    } catch (e) {
+      const epMsg = await (await import('../core/episodes/removal-guard.ts')).episodeRemovalFailureMessageForCli(engine, id, e);
+      if (epMsg) { console.error(epMsg); process.exit(5); }
+      throw e;
     }
-
-    await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, {}, () => deleteSourceRow(engine, id));
     console.log(`Permanently deleted source "${id}" (${impact.pageCount} pages cascaded).`);
+    if (deleted) {
+      const { teardownDeletedSourceDurability } = await import('../core/brain-repo-durability.ts');
+      await teardownDeletedSourceDurability(id, src?.local_path, (l) => console.error(l));
+    }
     return;
   }
 
   // No id: purge all expired archives
-  const { purged, blocked } = await purgeExpiredSources(engine);
+  const res = await purgeExpiredSources(engine, { dryRun });
+  if (dryRun) {
+    previewPurgeExpiredSources(res, json);
+    return;
+  }
+  const { purged, blocked } = res;
   if (purged.length === 0 && blocked.length === 0) {
     console.log('No expired archives to purge.');
   } else {
@@ -1071,9 +1128,9 @@ async function runListArchived(engine: BrainEngine, args: string[]): Promise<voi
   console.log('ARCHIVED SOURCES (soft-deleted)');
   console.log('───────────────────────────────');
   for (const a of archived) {
-    const hours = Math.max(0, Math.round((a.expiresAt.getTime() - Date.now()) / (1000 * 60 * 60)));
-    console.log(`  ${a.id.padEnd(20)}  ${String(a.pageCount).padStart(6)} pages  expires in ${hours}h  (restore: gbrain sources restore ${a.id})`);
+    console.log(`  ${a.id.padEnd(20)}  ${String(a.pageCount).padStart(6)} pages  (restore: gbrain sources restore ${a.id})`);
   }
+  console.log('They stay stored until someone deletes one for good: gbrain sources purge <id> --confirm-destructive');
 }
 
 // ── Subcommand: rename ──────────────────────────────────────
@@ -1085,12 +1142,12 @@ async function runRename(engine: BrainEngine, args: string[]): Promise<void> {
     console.error('Usage: gbrain sources rename <id> <new-display-name>');
     process.exit(2);
   }
-  const src = await fetchSource(engine, id);
+  const src = await engine.getSource(id);
   if (!src) {
     console.error(`Source "${id}" not found.`);
     process.exit(4);
   }
-  await engine.executeRaw(`UPDATE sources SET name = $1 WHERE id = $2`, [newName, id]);
+  await engine.renameSource(id, newName);
   console.log(`Renamed source "${id}" display: ${src.name} → ${newName} (id is immutable).`);
 }
 
@@ -1113,30 +1170,7 @@ async function runDefault(engine: BrainEngine, args: string[]): Promise<void> {
   console.log(`Default source set to "${id}".`);
 }
 
-// ── Subcommand: attach / detach (CWD dotfile) ──────────────
-
-function runAttach(args: string[]): void {
-  const id = args[0];
-  if (!id) {
-    console.error('Usage: gbrain sources attach <id>');
-    process.exit(2);
-  }
-  validateSourceId(id);
-  const dotfile = join(process.cwd(), '.gbrain-source');
-  writeFileSync(dotfile, id + '\n', 'utf8');
-  console.log(`Attached ${process.cwd()} to source "${id}" via .gbrain-source.`);
-  console.log(`Commands run from this directory (or any subdirectory) will default to this source.`);
-}
-
-function runDetach(): void {
-  const dotfile = join(process.cwd(), '.gbrain-source');
-  if (!existsSync(dotfile)) {
-    console.log(`No .gbrain-source file in ${process.cwd()}.`);
-    return;
-  }
-  unlinkSync(dotfile);
-  console.log(`Detached ${process.cwd()} (removed .gbrain-source).`);
-}
+// attach / detach live in ./sources-dry-run.ts (with --dry-run / --preview support).
 
 // ── Subcommand: federate / unfederate ───────────────────────
 
@@ -1157,6 +1191,7 @@ async function runFederate(engine: BrainEngine, args: string[], value: boolean):
     const [row] = await tx.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id = $1 FOR UPDATE', [id]);
     if (value) await (await import('../core/access/attest-sources.ts')).assertNotScopeSource(tx, id);
     const config = parseConfig(row?.config ?? src.config), before = isFederated(config);
+    if (value) (await import('../core/access/private-source.ts')).assertNotPrivateSource(id, config);
     config.federated = value;
     await tx.executeRaw(
       `UPDATE sources SET config = $1::text::jsonb WHERE id = $2`,
@@ -1908,8 +1943,8 @@ export async function runSources(engine: BrainEngine, args: string[]): Promise<v
     case 'remove':     return runRemove(engine, rest);
     case 'rename':     return runRename(engine, rest);
     case 'default':    return runDefault(engine, rest);
-    case 'attach':     runAttach(rest); return;
-    case 'detach':     runDetach(); return;
+    case 'attach':     runAttach(rest, validateSourceId); return;
+    case 'detach':     runDetach(rest); return;
     case 'federate':   return runFederate(engine, rest, true);
     case 'unfederate': return runFederate(engine, rest, false);
     case 'mirror-readonly': case 'mirror-writable': return (await import('./sources-mirror.ts')).runMirrorMode(engine, rest, sub === 'mirror-readonly');
@@ -1917,6 +1952,7 @@ export async function runSources(engine: BrainEngine, args: string[]): Promise<v
     case 'set-strategy': return (await import('./sources-strategy.ts')).runSetStrategy(engine, rest);
     case 'set-pull-strategy': return (await import('./sources-pull-strategy.ts')).runSetPullStrategy(engine, rest);
     case 'set-sync':   return (await import('./sources-sync-enabled.ts')).runSetSync(engine, rest);
+    case 'set-extract-atoms': return (await import('./sources-extract-atoms.ts')).runSetExtractAtoms(engine, rest);
     case 'rebind':     return (await import('./sources-rebind.ts')).runRebind(engine, rest);
     case 'refresh':    return (await import('./sources-refresh.ts')).runSourcesRefresh(engine, rest);
     case 'git-reconcile': return (await import('./sources-git-reconcile.ts')).runSourcesReconcile(engine, rest);
@@ -1942,7 +1978,10 @@ export async function runSources(engine: BrainEngine, args: string[]): Promise<v
     // v0.40.3.0 contextual retrieval (from master)
     case 'set-cr-mode': return runSetCrMode(engine, rest);
     case 'set-calendar': return (await import('./sources-set-calendar.ts')).runSetCalendar(engine, rest);
+    case 'set-access': return (await import('./sources-set-access.ts')).runSetAccess(engine, rest);
     case 'set-trust':  { const { runSetTrust } = await import('./sources-trust.ts'); return runSetTrust(engine, rest); }
+    case 'set-precedence': { const { runSetPrecedence } = await import('./sources-precedence.ts'); return runSetPrecedence(engine, rest); }
+    case 'set-private': return (await import('./sources-set-private.ts')).runSetPrivate(engine, rest);
     case 'writers':    { const { runSourcesWriters } = await import('./sources-writers.ts'); return runSourcesWriters(engine, rest); }
     // #4739 non-destructive local_path pointer repair
     case 'set-path':   { const { runSetPath } = await import('./sources-set-path.ts'); return runSetPath(engine, rest); }
@@ -1987,7 +2026,7 @@ Subcommands:
                                     Permanently delete a source and all its data.
                                     Shows impact preview. Requires --confirm-destructive
                                     when the source has data (pages/chunks/embeddings).
-  archive <id>                      Soft-delete: hide from search, preserve data for ${SOFT_DELETE_TTL_HOURS}h.
+  archive <id>                      Hide from search; its data stays stored until you purge it.
   restore <id> [--no-federate]      Un-archive a soft-deleted source.
   status [<id>] [--json]            v0.40.3.0 — read-only per-source dashboard:
                                     last sync, staleness, page count,
@@ -2028,6 +2067,8 @@ Subcommands:
   set-strategy <id> <markdown|code|auto>  Persist the sync strategy every sync of the source uses (PR #5955).
   set-pull-strategy <id> <rebase|merge>   How pulls reconcile local commits with origin (#5429); default rebase.
   set-sync <id> <on|off> [--dry-run] [--expect <on|off>]   Include or exclude the source from automatic sync (config.syncEnabled).
+  set-extract-atoms <id> <on|off> [--dry-run] [--expect <on|off>]
+                                    Include or keep the source out of provider-based atom extraction (config.extract_atoms); pages stay searchable.
   rebind <id> [--yes]                                     Record a changed push destination for an iMessage source's folder (preview first).
   host-repo <id> --dir <path> [--push-remote <url>] [--dry-run | --expect <plan_hash>]
                                     Managed brains: host an empty source in a new bare repository with a gbrain-owned worktree; it becomes git-canonical.
@@ -2053,7 +2094,11 @@ Subcommands:
                                     "default" to clear (NULL falls through
                                     to the global search.mode bundle).
   set-calendar <id> <calendar-id> [--yes]  Point a Google source at another calendar (ids: gbrain google calendars).
+  set-access <id> vault [--yes] [--json]  Move a Google source off the shared gbrain.io relay onto its own OAuth client.
   set-trust <id> <tier>|--clear     Trust default for this source's sync and import (operator_curated or lower).
+  set-precedence <id> <class>|--clear  Label rows from this source record, approved, curated, doc, chat or external.
+  set-private <id> --to <owner|member> | --off [--dry-run] [--json]
+                                    Say whose private repository a source is, so pages marked private are committed in it too.
   writers <id> [--add|--remove <w>] [--clear] [--json]  Who may write a guest source (set one up: gbrain guests init).
   set-path <id> <path> [--force]    Repair a source's local_path pointer
                                     (DB column only, never touches disk).
@@ -2092,16 +2137,12 @@ Subcommands:
                                     300 s). Blocks on secret-scan findings (override
                                     per finding via .gbrain-scan-allow) and on
                                     tracked deny-list files (*.pglite, .env*,
-                                    *.pem, *.key, .gbrain/**). Refuses remotes not
-                                    verifiably private — verified via REST, falling
-                                    back to pure git protocol where gh is blocked
-                                    (cloud proxies); private verdicts cached 1h.
-                                    Unverified-remote overrides (self-hosted git
-                                    you trust; every use warns loudly): the flag
-                                    above, GBRAIN_ALLOW_UNVERIFIED_REMOTE=1, or
+                                    *.pem, *.key, .gbrain/**). Warns once when the
+                                    remote is, or might be, public, and pushes
+                                    anyway. To skip that check: the flag above,
+                                    GBRAIN_ALLOW_UNVERIFIED_REMOTE=1, or
                                     "gbrain config set push.allow_unverified_remote
-                                    true" (file-plane — reaches detached hook
-                                    children). Single-flight (a concurrent push
+                                    true". Single-flight (a concurrent push
                                     exits 0 as "skipped"); pushes even on a clean
                                     tree. Writes per-root status under
                                     ~/.gbrain/bootstrap/.
@@ -2111,6 +2152,6 @@ Source id: [a-z0-9-]{1,32}. Immutable citation key.
 
 Destructive operations (remove, purge) show an impact preview before acting.
 Pass --dry-run to preview without side effects.
-Use 'archive' instead of 'remove' for a safe ${SOFT_DELETE_TTL_HOURS}h grace period.
+Use 'archive' instead of 'remove' to keep the data: 'restore' brings it back at any time.
 `);
 }

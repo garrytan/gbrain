@@ -98,6 +98,10 @@ describe('claude-cli recipe registration', () => {
     // #6675: the CLI serves Haiku 5.5 (the anthropic recipe lists it), so both lists carry it.
     expect(recipe!.touchpoints.chat!.models).toContain('claude-haiku-5-5');
     expect(recipe!.touchpoints.expansion!.models).toContain('claude-haiku-5-5');
+    for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+      expect(recipe!.touchpoints.chat!.models).toContain(model);
+      expect(recipe!.touchpoints.expansion!.models).toContain(model);
+    }
     expect(recipe!.touchpoints.embedding).toBeUndefined();
     // Expansion IS declared. Without it `isAvailable('expansion')` is false
     // for every claude-cli model, so expandQuery() returns [query] before any
@@ -117,8 +121,8 @@ describe('claude-cli recipe registration', () => {
   test('recipe aliases map short names to canonical model ids', async () => {
     const { getRecipe } = await import('../src/core/ai/recipes/index.ts');
     const recipe = getRecipe('claude-cli');
-    expect(recipe!.aliases!['sonnet']).toBe('claude-sonnet-4-6');
-    expect(recipe!.aliases!['haiku']).toBe('claude-haiku-4-5-20251001');
+    expect(recipe!.aliases!['sonnet']).toBe('claude-sonnet-5-5');
+    expect(recipe!.aliases!['haiku']).toBe('claude-haiku-5-5');
   });
 });
 
@@ -1209,11 +1213,17 @@ describe('claude-cli LanguageModel — abort + error envelopes', () => {
     // handler; the child stdin 'error' (EPIPE) handler swallows the pipe failure
     // so it never escalates to an unhandled rejection that would down the worker.
     await withEnv({ GBRAIN_CLAUDE_CLI_BIN: join(stubDir, 'nonexistent-claude') }, async () => {
-      const { ClaudeCliLanguageModel } = await import('../src/core/ai/providers/claude-cli-language-model.ts');
-      const model = new ClaudeCliLanguageModel('claude-sonnet-4-6');
-      await expect(
-        model.doGenerate({ prompt: [userMessage('x')] } as LanguageModelV2CallOptions),
-      ).rejects.toThrow(/claude-cli spawn failed/);
+      const { ClaudeCliLanguageModel, claudeCliSpawnRetry } = await import('../src/core/ai/providers/claude-cli-language-model.ts');
+      const savedDelays = claudeCliSpawnRetry.delaysMs;
+      claudeCliSpawnRetry.delaysMs = [];
+      try {
+        const model = new ClaudeCliLanguageModel('claude-sonnet-4-6');
+        await expect(
+          model.doGenerate({ prompt: [userMessage('x')] } as LanguageModelV2CallOptions),
+        ).rejects.toThrow(/claude-cli spawn failed/);
+      } finally {
+        claudeCliSpawnRetry.delaysMs = savedDelays;
+      }
     });
   });
 

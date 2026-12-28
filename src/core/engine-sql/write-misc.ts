@@ -1,9 +1,9 @@
 /**
  * The statements a page write ran through `executeRaw` that belong to no other storage domain: the source-state reads
  * of admission, publication and effect recovery, the shared-skillpack screen, the writer-binding read of ownership,
- * the chronicle retire check, the access-member read of `brainServes`, memory-proposal upkeep and the path attach of
- * `sources add`. Each function keeps the statement text its call site ran, so PGLite and Postgres answer exactly as
- * before. The Rust engine has no native method for these members yet, so they refuse there (members.ts).
+ * the chronicle retire check, the access-member read of `brainServes`, the credential-holder read of whoami's
+ * `shared`, memory-proposal upkeep and the path attach of `sources add`. Each function keeps the statement text its
+ * call site ran, so PGLite and Postgres answer exactly as before.
  */
 import { GUEST_SOURCES_HIDDEN_SQL } from '../guests/note.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
@@ -170,6 +170,12 @@ export async function getWorktreeBinding(exec: LegacyUnscopedRead, sourceId: str
   return row ?? null;
 }
 
+/** `getWorktreeBinding` for a handle that has only `executeRaw` (ownership.ts, the backup path): the same statement, the same row. */
+export async function getWorktreeBindingRaw(handle: Pick<SqlExecutor, 'executeRaw'>, sourceId: string, hostId: string | null): Promise<WorktreeBinding | null> {
+  const [row] = await handle.executeRaw<WorktreeBinding>(WORKTREE_BINDING_SQL, [sourceId, hostId]);
+  return row ?? null;
+}
+
 /** Whether the page has an extracted chronicle generation with events. */
 export async function hasExtractedEvents(exec: LegacyUnscopedRead, sourceId: string, pageId: number): Promise<boolean> {
   const rows = await exec.executeRaw(
@@ -191,6 +197,20 @@ export async function listActiveAccessMembers(exec: LegacyUnscopedRead): Promise
  */
 export async function hasLabelledOnlyMember(exec: LegacyUnscopedRead): Promise<boolean> {
   return (await exec.executeRaw('SELECT 1 FROM access_members WHERE labelled_only LIMIT 1')).length > 0;
+}
+
+/**
+ * whoami's `shared` read (access/serves.ts brainShared): one row when an enabled member other than the owner exists, or a
+ * live (unrevoked) token or live (undeleted) OAuth client bound to a member other than the owner. `deleted_at` is read
+ * through to_jsonb so a schema without the column reads as no deletion.
+ */
+const NON_OWNER_ACCESS_HOLDER_SQL = `SELECT 1 AS n FROM access_members WHERE disabled_at IS NULL AND tombstoned_at IS NULL AND id <> $1
+      UNION ALL SELECT 1 FROM access_tokens WHERE revoked_at IS NULL AND member_id IS NOT NULL AND member_id <> $1
+      UNION ALL SELECT 1 FROM oauth_clients WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL AND member_id IS NOT NULL AND member_id <> $1 LIMIT 1`;
+
+/** Whether anyone besides `ownerMemberId` holds access here (an empty owner counts every enabled member). */
+export async function hasNonOwnerAccessHolder(exec: LegacyUnscopedRead, ownerMemberId: string): Promise<boolean> {
+  return (await exec.executeRaw(NON_OWNER_ACCESS_HOLDER_SQL, [ownerMemberId])).length > 0;
 }
 
 /**
@@ -282,4 +302,36 @@ export async function purgeMemoryProposals(exec: SqlExecutor, retentionDays: num
   const rows = await exec.executeRaw(`DELETE FROM memory_proposals WHERE state<>'awaiting_owner'
     AND COALESCE(decided_at, updated_at) <= now() - ($1::integer * interval '1 day') RETURNING 1`, [retentionDays]);
   return rows.length;
+}
+
+/** One checkpoint parent as `readOpCheckpointRecord` returns it. */
+export interface OpCheckpointRecord {
+  /** The stored JSON, as written (a JSON array on every write path). */
+  completed_keys: unknown;
+  /** The stamp on the database clock, ISO 8601 with milliseconds, UTC. */
+  updated_at: string;
+  /** Whether the stamp is within `freshWithinDays` of the database clock; null when the caller did not ask. */
+  fresh: boolean | null;
+}
+
+/**
+ * The parent row of one checkpoint whose keys are JSON records rather than text keys: the repair runner's cursor
+ * (repair/core.ts, op `repair`) and the preview-approval sets (persistence/preview-approval.ts, op
+ * `repair-approval`). Freshness is measured on the database clock, the clock the checkpoint purge uses.
+ */
+export async function readOpCheckpointRecord(exec: LegacyUnscopedRead, op: string, fingerprint: string,
+  opts: { freshWithinDays?: number } = {}): Promise<OpCheckpointRecord | null> {
+  const days = opts.freshWithinDays === undefined ? null : String(opts.freshWithinDays);
+  const [row] = await exec.executeRaw<{ completed_keys: unknown; updated_at: string; fresh: boolean | null }>(
+    `SELECT completed_keys,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at,
+            updated_at >= now() - ($3::text || ' days')::interval AS fresh
+       FROM op_checkpoints WHERE op=$1 AND fingerprint=$2`,
+    [op, fingerprint, days]);
+  return row ? { completed_keys: row.completed_keys, updated_at: row.updated_at, fresh: row.fresh ?? null } : null;
+}
+
+export async function hasSharedSkillPack(exec: LegacyUnscopedRead, sourceId: string, incarnation: string): Promise<boolean> {
+  const rows = await exec.executeRaw('SELECT 1 FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [sourceId, incarnation]);
+  return rows.length > 0;
 }

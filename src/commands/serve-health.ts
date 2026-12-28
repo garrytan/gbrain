@@ -29,6 +29,7 @@
  * but never triggers the exit (the variable is named for its one trigger).
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { unwrapReadOnlyEngine } from '../core/read-only-state.ts';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { gbrainPath } from '../core/config.ts';
@@ -62,8 +63,9 @@ const transports = new WeakMap<BrainEngine, ServeTransport>();
 /** Reads the transport facts of this engine's read pool (`SHOW statement_timeout`, `SHOW application_name`). */
 export async function readServeTransport(engine: BrainEngine): Promise<ServeTransport> {
   const { pooler_mode } = consumerConnectionRoute(engine);
-  const options = (engine as { sql?: { options?: { max_pipeline?: unknown; prepare?: unknown } } }).sql?.options;
-  const url = (engine as { _savedConfig?: { database_url?: string } })._savedConfig?.database_url;
+  const raw = unwrapReadOnlyEngine(engine);
+  const options = (raw as { sql?: { options?: { max_pipeline?: unknown; prepare?: unknown } } }).sql?.options;
+  const url = (raw as { _savedConfig?: { database_url?: string } })._savedConfig?.database_url;
   const details = ((await sessionTimeoutsCheck(engine)) as { details?: { applied?: unknown; reason?: unknown; role_fix?: unknown } }).details ?? {};
   const notApplied = details.reason === 'session_timeouts_not_applied';
   const [app] = await engine.executeRaw<{ application_name?: string }>('SHOW application_name').catch(() => []);

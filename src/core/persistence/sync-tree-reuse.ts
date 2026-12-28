@@ -52,17 +52,20 @@ export type TreeReuse = 'read' | 'same' | 'patched';
  * `T` at `head` under `scope`, from the last listing this process kept for `key` when `allowed`; `keep` stores it for the
  * next pass once the caller has walked it (until then the next pass reads whole), and the caller must not change it.
  */
-export async function readTreeLevelReusing(gitRoot: string, head: string, scope: string, opts: { key: readonly string[]; canonical?: string; allowed: boolean; shared?: LoopYield }):
+export async function readTreeLevelReusing(gitRoot: string, head: string, scope: string, opts: { key: readonly string[]; canonical?: string; allowed: boolean; shared?: LoopYield; signal?: AbortSignal }):
   Promise<{ tree: Map<string, GitTreeEntry>; reuse: TreeReuse; keep: () => void }> {
   const key = JSON.stringify([...opts.key, gitRoot, scope]);
   const prior = opts.allowed ? entries.get(key) : undefined;
   if (prior) { clearTimeout(prior.expiry); entries.delete(key); }
   const keep = (tree: Map<string, GitTreeEntry>) => () => { entries.set(key, { head, canonical: opts.canonical, tree, at: Date.now(), expiry: dropWhenIdle(entries, key, 'tree', tree) }); };
-  const whole = async () => { const tree = await readTreeLevel(gitRoot, head, scope, opts.shared); return { tree, reuse: 'read' as const, keep: opts.allowed ? keep(tree) : () => {} }; };
+  const whole = async () => { const tree = await readTreeLevel(gitRoot, head, scope, opts.shared, opts.signal); return { tree, reuse: 'read' as const, keep: opts.allowed ? keep(tree) : () => {} }; };
   if (!opts.allowed || !prior || prior.canonical !== opts.canonical || Date.now() - prior.at > TREE_REUSE_MAX_AGE_MS || /[\\[*?]|^:/.test(scope)) return whole();
   let reuse: TreeReuse = 'same';
   if (prior.head !== head) {
-    const changes = await readTreeChanges(gitRoot, prior.head, head, scope, opts.shared).catch(() => null);
+    const changes = await readTreeChanges(gitRoot, prior.head, head, scope, opts.shared, opts.signal).catch(err => {
+      if (opts.signal?.aborted) throw err;
+      return null;
+    });
     if (!changes || changes.length > Math.max(TREE_REUSE_MIN_DIFF_BOUND, prior.tree.size / 4)) return whole();
     for (const { path, entry } of changes) { if (entry) prior.tree.set(path, entry); else prior.tree.delete(path); }
     reuse = 'patched';

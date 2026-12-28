@@ -141,17 +141,24 @@ describe('PostgresEngine.searchKeyword: statements per search transaction', () =
     return { engine, transactions, options };
   }
 
-  test('strict attempt: settings then query; OR fallback: the same two, with enable_seqscan off in the one settings statement (work_mem in both, GBRA-156)', async () => {
+  test('strict attempt and OR fallback (with rarity probe sharing the relaxed transaction): settings then query with enable_seqscan off for chunk-driven reads; page-filtered strict omits enable_seqscan (GBRA-156, #7082)', async () => {
     const { engine, transactions } = recordingEngine();
     expect(await engine.searchKeyword('alpha beta', { orFallback: true })).toEqual([]);
     expect(transactions).toHaveLength(2);
     const [strict, relaxed] = transactions.map(statements => statements.map(s => s.sql.trim().split('\n')[0]!.slice(0, 60)));
     expect(strict).toEqual(["SELECT set_config('jit', $1, true), set_config('statement_ti", 'WITH ranked_chunks AS (']);
-    expect(relaxed).toEqual(["SELECT set_config('jit', $1, true), set_config('statement_ti", 'WITH ranked_chunks AS (']);
-    expect(transactions[0]![0]!.sql).toBe("SELECT set_config('jit', $1, true), set_config('statement_timeout', $2, true), set_config('work_mem', $3, true)");
-    expect(transactions[0]![0]!.params).toEqual(['off', '8000ms', '32MB']);
-    expect(transactions[1]![0]!.sql).toBe("SELECT set_config('jit', $1, true), set_config('statement_timeout', $2, true), set_config('enable_seqscan', $3, true), set_config('work_mem', $4, true)");
-    expect(transactions[1]![0]!.params).toEqual(['off', '8000ms', 'off', '32MB']);
+    expect(relaxed).toEqual(["SELECT set_config('jit', $1, true), set_config('statement_ti", 'WITH ranked_chunks AS (', "SELECT u.term, m.chunks, COALESCE(m.page_ids, '{}') AS page_"]);
+    const chunkDrivenSettings = "SELECT set_config('jit', $1, true), set_config('statement_timeout', $2, true), set_config('enable_seqscan', $3, true), set_config('work_mem', $4, true)";
+    for (const tx of [transactions[0]!, transactions[1]!]) {
+      expect(tx[0]!.sql).toBe(chunkDrivenSettings);
+      expect(tx[0]!.params).toEqual(['off', '8000ms', 'off', '32MB']);
+    }
+
+    const filtered = recordingEngine();
+    expect(await filtered.engine.searchKeyword('alpha beta', { types: ['note'] })).toEqual([]);
+    expect(filtered.transactions).toHaveLength(1);
+    expect(filtered.transactions[0]![0]!.sql).toBe("SELECT set_config('jit', $1, true), set_config('statement_timeout', $2, true), set_config('work_mem', $3, true)");
+    expect(filtered.transactions[0]![0]!.params).toEqual(['off', '8000ms', '32MB']);
   });
 
   test('GBRA-156: every search read transaction sends its settings and its read behind BEGIN, before BEGIN\'s answer', async () => {
@@ -165,6 +172,45 @@ describe('PostgresEngine.searchKeyword: statements per search transaction', () =
       expect(statements.map(s => ({ head: s.sql.trim().slice(0, 40), sent: early!(s.sql) })))
         .toEqual(statements.map(s => ({ head: s.sql.trim().slice(0, 40), sent: true })));
     }
+  });
+
+  test('rarity probe failure inside the shared relaxed transaction returns relaxed rows without poisoning the keyword timeout cache (#7082)', async () => {
+    const transactions: Statement[][] = [];
+    const relaxedRow = { slug: 'notes/a', page_id: 1, title: 'A', type: 'note', source_id: 'default', effective_date: null, effective_date_source: null, message_id: null, thread_id: null, source_subject: null, chunk_id: 10, chunk_index: 0, chunk_text: 'alpha', chunk_source: 'compiled_truth', score: 0.5, bounded_rows: 1, stale: false };
+    const timeoutErr = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    const handle = (into: () => Statement[]) => Object.assign(
+      async (strings: TemplateStringsArray, ...params: unknown[]) => { into().push({ sql: strings.join('$'), params }); return []; },
+      {
+        unsafe: async (sql: string, params: unknown[] = []) => {
+          into().push({ sql, params });
+          if (sql.includes('unnest($1::text[]) WITH ORDINALITY AS u(term, ord)')) throw timeoutErr;
+          if (sql.includes('WITH ranked_chunks') && typeof params[0] === 'string' && params[0].includes(' OR ')) return [relaxedRow];
+          return [];
+        },
+      },
+    );
+    const pool: Statement[] = [];
+    const sql = Object.assign(handle(() => pool), {
+      begin: async (first: unknown, second?: (tx: unknown) => Promise<unknown>) => {
+        const fn = (second ?? first) as (tx: unknown) => Promise<unknown>;
+        const statements: Statement[] = [];
+        transactions.push(statements);
+        return fn(Object.assign(handle(() => statements), { savepoint: (inner: (tx: unknown) => Promise<unknown>) => inner(handle(() => statements)) }));
+      },
+    });
+    const engine = new PostgresEngine();
+    const priv = engine as unknown as { _sql: unknown; _connectionStyle: string; _savedConfig: unknown; registerBeforeDisconnect: () => () => void };
+    priv._sql = sql;
+    priv._connectionStyle = 'instance';
+    priv._savedConfig = { keyword_statement_timeout_ms: 8000 };
+    priv.registerBeforeDisconnect = () => () => {};
+
+    const first = await engine.searchKeyword('alpha beta', { orFallback: true, keywordTimeoutCache: true });
+    expect(first.map(r => r.slug)).toEqual(['notes/a']);
+    // Second call must still run (relaxed query was not cached as timed out).
+    const second = await engine.searchKeyword('alpha beta', { orFallback: true, keywordTimeoutCache: true });
+    expect(second.map(r => r.slug)).toEqual(['notes/a']);
+    expect(transactions).toHaveLength(4);
   });
 });
 

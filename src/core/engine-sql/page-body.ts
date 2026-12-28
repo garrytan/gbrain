@@ -31,15 +31,41 @@ import { validateSlug } from '../utils.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
+import { HOLD_BIND_CTE, HOLD_BIND_RETURNING } from './hold-binding.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { joinFragments, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { compileRowNormalizer } from './normalize.ts';
 import { liveTilingSql, stagingNeedsTextSql, untiledSql } from '../page-body/schema.ts';
 import { DerivationWriteRefused, type SegmentDerivationInput, type SegmentDerivationKind, type SegmentDerivationRow, type SegmentDerivationState } from '../page-body/derivations.ts';
 import { RELEASE_STAGED_CTE } from '../persistence/limits.ts';
+import { NON_TEXT_FRONTMATTER_KEYS_SQL, textFrontmatterSql } from '../persistence/content-author-schema.ts';
 import { pageSearchVectorSql } from '../fts-language.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { overlayCanonicalBodies, readPageSnapshot } from '../page-state/snapshot.ts';
+/**
+ * Segmented page storage (Wave B): one SQL implementation for both engines.
+ * Segment texts, the generation-ranged body manifest, staged chunk rows, the
+ * generation flip and garbage collection (docs: wave-b spec 1.2, 3.3-3.5, 4.2).
+ *
+ * Contracts the callers keep:
+ * - Every staged manifest row's `staging_id` names a row `openBodyStaging`
+ *   recorded; a staging is a GC root while it is open, sealed or prepared, or
+ *   while a non-terminal persistence request's `intent.body_ref` names it.
+ * - Manifest rows are staged before the chunk rows of their occurrences: a
+ *   staged chunk row no live staging's manifest row owns is garbage.
+ * - Insert-reference-before-GC: staging a text that already exists refreshes
+ *   its `created_at` under the row lock (a concurrent sweep skips the locked
+ *   row, then sees it inside the grace window), and the text sweep keeps every
+ *   text touched since the oldest live staging of its source opened, so a
+ *   text a preparation staged or deduped onto stays until its manifest row
+ *   references it, however long publication waits.
+ *
+ * Statement sizes stay bounded whatever the page size: texts by
+ * STAGE_BATCH_BYTES per engine, manifest and chunk rows by `jsonRowBatches`
+ * under the same byte bound; the flip touches O(changed rows).
+ */
+import type { SegmentedEmbedPage, SegmentedEmbedRef } from '../page-body/types.ts';
+import { currentTextProjectionFilter } from '../search/safe-chunks.ts';
 
 export const LIVE_STAGING_STATES = ['open', 'sealed', 'prepared'];
 const TERMINAL_STAGING_STATES = ['committed', 'aborted', 'expired'];
@@ -172,6 +198,18 @@ export async function readManifest(exec: LegacyUnscopedRead, pageId: number,
   return opts.lastN !== undefined ? out.reverse() : out;
 }
 
+/**
+ * `readSegmentedEmbedPage`: a segmented page that is live, sealed and in a live source, by id or by source and slug;
+ * null otherwise (inline pages included). The statement page-body/segmented-embedding.ts always sent, byte for byte.
+ */
+export async function readSegmentedEmbedPage(exec: LegacyUnscopedRead, ref: SegmentedEmbedRef): Promise<SegmentedEmbedPage | null> {
+  const where = 'id' in ref ? sqlFragment`p.id = ${ref.id}` : sqlFragment`p.source_id = ${ref.sourceId} AND p.slug = ${ref.slug}`;
+  const { rows: [row] } = await exec.run<{ id: number; slug: string; source_id: string; title: string; contextual_retrieval_mode: SegmentedEmbedPage['contextual_retrieval_mode']; body_bytes: number | string }>(sqlFragment`SELECT p.id, p.slug, p.source_id, p.title, p.contextual_retrieval_mode, p.body_bytes
+       FROM pages p JOIN sources s ON s.id = p.source_id
+      WHERE ${where} AND p.body_storage = 'segmented' AND p.deleted_at IS NULL AND NOT s.archived AND ${trustedSql(currentTextProjectionFilter('p'))}`);
+  return row ? { ...row, id: Number(row.id), body_storage: 'segmented', body_bytes: Number(row.body_bytes) } : null;
+}
+
 /** The write column and model label the chunk rows carry, resolved on this executor's handle (as upsertChunks does). */
 async function resolveChunkWrite(exec: SqlExecutor, chunks: readonly SegmentChunkInput[], embeddingColumn?: ResolvedColumn): Promise<{ column: ResolvedColumn; model: string }> {
   const { rows } = await exec.run<{ key: string; value: string }>(sqlFragment`SELECT key, value FROM config
@@ -266,21 +304,25 @@ function metaParams(meta: SegmentedPageMeta) {
     effectiveDate: meta.effective_date ?? null, effectiveDateSource: meta.effective_date_source ?? null, importFilename: meta.import_filename ?? null,
     chunkerVersion: meta.chunker_version === undefined || meta.chunker_version === null ? null : Math.min(meta.chunker_version, SAFE_FENCE_CHUNKER_VERSION - 1),
     sourcePath: meta.source_path ?? null, sourceKind: meta.source_kind ?? null, sourceUri: meta.source_uri ?? null, ingestedVia: meta.ingested_via ?? null,
-    ingestedAt: ingested ? new Date() : null,
+    ingestedAt: ingested ? sqlFragment`now()` : null, contentAuthor: meta.content_author ?? null,
   };
 }
 
 export async function createSegmentedPageShell(exec: SqlExecutor, slug: string, meta: SegmentedPageMeta, opts: { sourceId: string }): Promise<{ id: number }> {
   const m = metaParams(meta);
+  // The new page takes over the quarantine holds waiting for its slug in the same statement (engine-sql/hold-binding.ts).
   // origin-guard-ok: applySegmentedBody runs assertOriginUnclaimed in this transaction first
   const { rows } = await exec.run<{ id: number }>(sqlFragment`
+    WITH ins AS (
     INSERT INTO pages (source_id, slug, type, page_kind, title, compiled_truth, timeline, frontmatter, updated_at, effective_date,
       effective_date_source, import_filename, chunker_version, source_path, source_kind, source_uri, ingested_via, ingested_at,
       body_storage, body_generation, body_bytes)
     VALUES (${opts.sourceId}, ${validateSlug(slug)}, ${meta.type}, ${m.pageKind}, ${m.title}, NULL, NULL, ${m.frontmatter}, now(), ${m.effectiveDate},
       ${m.effectiveDateSource}, ${m.importFilename}, ${m.chunkerVersion ?? 0}::smallint, ${m.sourcePath}, ${m.sourceKind}, ${m.sourceUri},
       ${m.ingestedVia}, ${m.ingestedAt}, 'segmented', 0, 0)
-    RETURNING id`);
+    RETURNING ${HOLD_BIND_RETURNING}
+    ), ${HOLD_BIND_CTE}
+    SELECT id FROM ins`);
   return { id: Number(rows[0]!.id) };
 }
 
@@ -343,7 +385,17 @@ export async function flipBodyGeneration(exec: SqlExecutor, input: BodyFlipInput
         chunker_version = COALESCE(${m.chunkerVersion}::smallint, chunker_version),
         source_path = COALESCE(${m.sourcePath}::text, source_path), source_kind = COALESCE(${m.sourceKind}::text, source_kind),
         source_uri = COALESCE(${m.sourceUri}::text, source_uri), ingested_via = COALESCE(${m.ingestedVia}::text, ingested_via),
-        ingested_at = COALESCE(${m.ingestedAt}::timestamptz, ingested_at)
+        ingested_at = COALESCE(${m.ingestedAt}::timestamptz, ingested_at),
+        content_author = CASE WHEN ${input.textUnchanged === true}::boolean
+            AND (type, title, ${trustedSql(textFrontmatterSql('frontmatter'))}) IS NOT DISTINCT FROM (${input.meta.type}::text, ${m.title}::text,
+              CASE WHEN jsonb_typeof(${m.frontmatter}::jsonb) = 'object' THEN ${m.frontmatter}::jsonb - ${trustedSql(NON_TEXT_FRONTMATTER_KEYS_SQL)} ELSE ${m.frontmatter}::jsonb END)
+          THEN CASE WHEN content_author_hash = content_hash THEN content_author END ELSE ${m.contentAuthor}::text END,
+        content_author_hash = NULL,
+        -- The tier trigger sees no change in a segmented body (its columns stay NULL), so a new text names its writer here.
+        write_origin = CASE WHEN ${input.textUnchanged === true}::boolean
+            OR 'pages' = ANY(string_to_array(COALESCE(current_setting('gbrain.write_trust_keep', true), ''), ','))
+            OR COALESCE(current_setting('gbrain.write_trust_backfill', true), '') = 'on'
+          THEN write_origin ELSE NULLIF(current_setting('gbrain.write_origin', true), '')::jsonb END
       WHERE id = ${input.pageId}`);
     // GST-1209: the generation this flip made live must tile the body it recorded, as every reader checks it; rows the
     // write staged that went missing would otherwise commit a body nothing can read.
@@ -409,7 +461,7 @@ export async function sealSegmentedPage(exec: SqlExecutor, pageId: number, timel
   const query = <T>(text: string, params?: unknown[]) => exec.executeRaw<T>(text, params);
   const ledger = await readPageSnapshot(query, page.slug, { sourceId: page.source_id, includeDeleted: true });
   const { timeline } = await overlayCanonicalBodies(query, '', timelineLead ?? page.timeline_lead ?? '', ledger?.withdrawals ?? [],
-    { sourceId: page.source_id, marker: ledger?.globalPurges });
+    { sourceId: page.source_id, marker: ledger?.globalPurges, withdrawalMarker: ledger?.globalWithdrawals });
   await exec.run(sqlFragment`UPDATE pages SET text_projection_revision = knowledge_revision,
     chunker_version = ${older ? stamped : SEGMENTED_CHUNKER_VERSION}::smallint,
     search_vector = ${trustedSql(pageSearchVectorSql('pages.title', 'seal.lead'))}
@@ -455,12 +507,14 @@ export async function sweepSegments(exec: SqlExecutor, opts: SegmentSweepOptions
   const pageScope = joinFragments([
     opts.pageId !== undefined ? sqlFragment`p.id = ${opts.pageId}::int` : sqlFragment`TRUE`,
     opts.sourceId !== undefined ? sqlFragment`p.source_id = ${opts.sourceId}` : sqlFragment`TRUE`,
+    opts.sourceIds !== undefined ? sqlFragment`p.source_id = ANY(${[...opts.sourceIds]}::text[])` : sqlFragment`TRUE`,
   ], ' AND ');
   let stagingsExpired = 0;
   if (opts.expireStagings) {
     const stagingScope = joinFragments([
       opts.pageId !== undefined ? sqlFragment`s.page_id = ${opts.pageId}::int` : sqlFragment`TRUE`,
       opts.sourceId !== undefined ? sqlFragment`s.source_id = ${opts.sourceId}` : sqlFragment`TRUE`,
+      opts.sourceIds !== undefined ? sqlFragment`s.source_id = ANY(${[...opts.sourceIds]}::text[])` : sqlFragment`TRUE`,
     ], ' AND ');
     const { rows: expired } = await exec.run<{ n: number }>(sqlFragment`WITH gone AS (UPDATE page_body_stagings s SET state = 'expired', updated_at = ${now}
       WHERE s.state = ANY(${LIVE_STAGING_STATES}::text[]) AND ${stagingScope}
@@ -479,7 +533,12 @@ export async function sweepSegments(exec: SqlExecutor, opts: SegmentSweepOptions
   const { affectedRows: retiredChunksDeleted } = await exec.run(sqlFragment`DELETE FROM content_chunks c USING pages p
     WHERE c.page_id = p.id AND ${pageScope} AND c.body_generation IS NOT NULL AND c.body_generation > p.body_generation
       AND NOT EXISTS (SELECT 1 FROM page_body_manifest m
-            WHERE m.page_id = c.page_id AND m.occurrence_id = c.occurrence_id AND m.staging_id::text IN ${liveStagingIds})`);
+            WHERE m.page_id = c.page_id AND m.occurrence_id = c.occurrence_id AND m.staging_id::text IN ${liveStagingIds})
+      -- Rows staged again for text the page already holds have no staged manifest row: the live staging of their generation keeps them.
+      AND NOT (EXISTS (SELECT 1 FROM page_body_manifest u
+              WHERE u.page_id = c.page_id AND u.occurrence_id = c.occurrence_id AND u.staging_id IS NULL AND u.gen_to IS NULL)
+            AND EXISTS (SELECT 1 FROM page_body_stagings s
+              WHERE s.page_id = c.page_id AND s.base_generation = c.body_generation - 1 AND s.id::text IN ${liveStagingIds}))`);
   // Rows at or below the live generation of an occurrence that only a dead staging owns: a preparation that lost the flip
   // to another write of its generation and staged a late batch before stageSegmentChunks refused one. Found through the
   // dead staging's manifest rows (deleted next), so the sweep's cost is the garbage's, not the page's.
@@ -502,7 +561,8 @@ export async function sweepSegments(exec: SqlExecutor, opts: SegmentSweepOptions
   const textScope = opts.pageId !== undefined
     ? sqlFragment`AND t.source_id = (SELECT source_id FROM pages WHERE id = ${opts.pageId}::int)
         AND t.sha256 = ANY(SELECT decode(h, 'hex') FROM unnest(${[...released]}::text[]) AS h)`
-    : opts.sourceId !== undefined ? sqlFragment`AND t.source_id = ${opts.sourceId}` : sqlFragment``;
+    : opts.sourceId !== undefined ? sqlFragment`AND t.source_id = ${opts.sourceId}`
+    : opts.sourceIds !== undefined ? sqlFragment`AND t.source_id = ANY(${[...opts.sourceIds]}::text[])` : sqlFragment``;
   const textsDeleted = opts.pageId !== undefined && released.size === 0 ? 0 : (await exec.run(sqlFragment`DELETE FROM page_segment_texts d
     WHERE (d.source_id, d.sha256) IN (SELECT t.source_id, t.sha256 FROM page_segment_texts t
       WHERE t.created_at < ${now} - (${graceMs}::bigint * interval '1 millisecond') ${textScope}

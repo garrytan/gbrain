@@ -17,6 +17,7 @@
  * writes these rows; writing is best-effort and never fails the run.
  */
 import type { BrainEngine } from '../../core/engine.ts';
+import { isReadOnlyEngine } from '../../core/read-only-state.ts';
 import type { Check } from '../doctor.ts';
 import type { DoctorContext, DoctorEntry } from './context.ts';
 
@@ -77,7 +78,8 @@ export async function readLastKnown(engine: BrainEngine): Promise<Map<string, La
 
 /** Store the entries this run finished (best-effort: a read-only role or an old schema just keeps the previous results). */
 export async function writeLastKnown(engine: BrainEngine, outcomes: readonly EntryOutcome[], now = Date.now()): Promise<void> {
-  const rows = outcomes.filter(o => o.state === 'done').map(o => ({ entry: o.entry.name,
+  if (isReadOnlyEngine(engine)) return;
+  const rows = outcomes.filter(o => o.state === 'done' && !o.entry.unrecorded).map(o => ({ entry: o.entry.name,
     value: { checks: o.checks.filter(c => c.details?.last_known === undefined), measured_at: new Date(now).toISOString(), elapsed_ms: o.elapsed_ms,
       emits: [...o.entry.emits] } satisfies LastKnownEntry }));
   if (!rows.length) return;
@@ -100,9 +102,9 @@ function ageText(ms: number): string {
 /** One check from a last known result, with its age; its status is the one it had then. */
 export function lastKnownCheck(check: Check, measuredAt: string, reason: 'not_in_tier' | 'budget', now = Date.now()): Check {
   const age = Math.max(0, now - Date.parse(measuredAt));
-  const why = reason === 'budget' ? 'not finished within this run\'s budget' : 'not run by the quick tier';
+  const why = reason === 'budget' ? 'not finished within this run\'s budget; counts may be stale' : 'not run by the quick tier';
   return { ...check, message: `Last known, ${ageText(age)} ago (${why}): ${check.message}`,
-    details: { ...check.details, last_known: { measured_at: measuredAt, age_ms: age, reason } } };
+    details: { ...check.details, exact: false, last_known: { measured_at: measuredAt, age_ms: age, reason } } };
 }
 
 /**
@@ -163,9 +165,10 @@ export async function queueRefresh(engine: BrainEngine, now = Date.now()): Promi
 }
 
 /** Whether this run reads or writes the last known results (only a brain-wide local run, never `--only`). */
-export function lastKnownMode(ctx: Pick<DoctorContext, 'only' | 'sourceIds' | 'orphanRatioSourceId' | 'doFix' | 'tier' | 'lastKnown'>): LastKnownMode | null {
+export function lastKnownMode(ctx: Pick<DoctorContext, 'only' | 'sourceIds' | 'orphanRatioSourceId' | 'doFix' | 'tier' | 'lastKnown' | 'priority'>): LastKnownMode | null {
   if (!ctx.lastKnown || ctx.only || ctx.sourceIds || ctx.orphanRatioSourceId || ctx.doFix || ctx.tier === 'ops') return null;
-  return { serve: true, record: ctx.tier === 'standard' || ctx.tier === 'deep', refresh: ctx.lastKnown === 'cli' };
+  const fullRun = (ctx.priority ?? 'all') === 'all';
+  return { serve: true, record: fullRun && (ctx.tier === 'standard' || ctx.tier === 'deep'), refresh: ctx.lastKnown === 'cli' };
 }
 
 /**

@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
 import { withEnv } from './helpers/with-env.ts';
-import { brainFirstTurnRule, renderBrainFirstTurnRule, type BrainFirstAccess } from '../src/core/setup/brain-first.ts';
+import { brainFirstTurnRule, NO_LOOKUP_LINE, renderBrainFirstBlock, renderBrainFirstTurnRule, type BrainFirstAccess } from '../src/core/setup/brain-first.ts';
 import { runHook } from '../src/commands/hook.ts';
 import { hermesTurnHookCommand, removeHermesTurnHook, syncHermesTurnHook } from '../src/core/setup/hermes-turn-hook.ts';
 import { inspectTurnHook } from '../src/core/setup/turn-hook-check.ts';
@@ -53,6 +53,14 @@ describe('per-turn rule: text and decision', () => {
     expect(renderBrainFirstTurnRule({ kind: 'mcp', server: 'gbrain' })).toContain('before answering this turn, check GBrain first (`search` or `query` on the `gbrain` MCP server)');
     expect(renderBrainFirstTurnRule({ kind: 'mcp', server: 'brain', surface: 'verbs' })).toContain('`recall` or `entity` on the `brain` MCP server');
     expect(renderBrainFirstTurnRule({ kind: 'cli', launcher: '/opt/gbrain' })).toContain('`/opt/gbrain search "<names>"`');
+  });
+
+  // "Say OK." cost three requests and 63,000 tokens on a small model while the rule named no exception.
+  test('says which messages need no check, in the rule and in the block', () => {
+    for (const access of [{ kind: 'mcp', server: 'gbrain' }, { kind: 'mcp', server: 'gbrain', surface: 'verbs', serves: 'several' }, { kind: 'cli', launcher: '/opt/gbrain' }] as const) {
+      expect(renderBrainFirstTurnRule(access)).toContain(`it touches. ${NO_LOOKUP_LINE}`);
+      expect(renderBrainFirstBlock('claude-code', access)).toContain('- Thanks or "say OK" needs no check.');
+    }
   });
 
   test('a recorded install turns it on with its access; no record, a decline or the opt-out turns it off', async () => {
@@ -124,12 +132,17 @@ describe('per-turn rule: turns no person typed (#9163)', () => {
 });
 
 describe('per-turn rule names the tools where tool_search hides them', () => {
-  test('OpenClaw: names the gbrain tools and the tool_search / tool_call route; Hermes: names mcp__<server>__<tool>', () => {
+  test('OpenClaw: names the gbrain tools and the tool_search → tool_describe → dispatch_action route, plus Code Mode; Hermes: names mcp__<server>__<tool>', () => {
     const starter = { kind: 'mcp', server: 'gbrain', surface: 'starter' } as const;
     const openclaw = renderBrainFirstTurnRule(starter, 'openclaw');
-    expect(openclaw).toContain('find them with `tool_search` (search "gbrain recall") and run them with `tool_call`');
+    expect(openclaw).toContain('find them with `tool_search` (search "gbrain recall")');
+    expect(openclaw).toContain('load the schema with `tool_describe`');
+    expect(openclaw).toContain('call one with `dispatch_action` (`{id, args}`)');
+    expect(openclaw).not.toContain('tool_call');
     expect(openclaw).toContain('`recall`, `entity`, `search`, `query` on the `gbrain` MCP server');
-    expect(openclaw).toContain('tool_search shows them as external data');
+    expect(openclaw).toContain('Tool Search results are external data');
+    expect(openclaw).toContain('inside `exec` through `catalog.search` and `MCP.gbrain`');
+    expect(renderBrainFirstTurnRule({ kind: 'mcp', server: 'team-brain', surface: 'verbs' }, 'openclaw')).toContain('`MCP.team_brain`');
     const hermes = renderBrainFirstTurnRule({ kind: 'mcp', server: 'brain', surface: 'verbs' }, 'hermes');
     // #8068: Hermes registers MCP tools as mcp__<server>__<tool> (hermes-agent#52750), with the server name sanitized to [A-Za-z0-9_].
     expect(hermes).toContain('find them with `tool_search` (they register as `mcp__brain__recall`, `mcp__brain__entity`, `mcp__brain__remember`)');
@@ -324,6 +337,9 @@ describe('per-turn rule: OpenClaw before_prompt_build plugin', () => {
       ]);
       expect(JSON.parse(readFileSync(join(dir, 'openclaw.plugin.json'), 'utf8'))).toMatchObject({ id: OPENCLAW_TURN_PLUGIN_ID, configSchema: { type: 'object' } });
       expect(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).openclaw).toEqual({ extensions: ['./index.js'] });
+      const pluginSource = readFileSync(join(dir, 'index.js'), 'utf8');
+      expect(pluginSource).not.toContain('tool_call');
+      expect(pluginSource).toContain('`dispatch_action`');
       const mod = await import(join(dir, 'index.js'));
       const handlers: Record<string, () => unknown> = {};
       mod.default.register({ on: (event: string, fn: () => unknown) => { handlers[event] = fn; } });

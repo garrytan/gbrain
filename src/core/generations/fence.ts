@@ -14,12 +14,13 @@
 import type { Action } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, renderFactsTable } from '../facts-fence.ts';
-import { locateOutsideCode } from '../fence-scan.ts';
+import { locateOutsideCode, repeatsOutsideCode, scanMarkdownCode } from '../fence-scan.ts';
 import type { BodyStorage } from '../page-body/types.ts';
 import { digest } from '../persistence/digest.ts';
 import { renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { readGenerationsConfig } from './config.ts';
 import type { GenerationKey, HeldReason, Preimage } from './contract.ts';
+import { listOrphanedFenceHoldRows } from '../engine-sql/fence-holds.ts';
 import { activateGeneration, generationKeyLock, itemSetHash, readLiveGeneration, recordHeld, type LedgerItem } from './publish.ts';
 
 export const FACT_FENCE_KIND = 'fact_fence';
@@ -44,11 +45,15 @@ export type FenceRead = { state: 'parsed'; blocks: FenceBlocks } | { state: 'abs
 export function readFenceBlocks(page: { compiled_truth: string | null; timeline?: string | null; body_storage?: BodyStorage | null }, fence: 'facts' | 'takes'): FenceRead {
   if (page.body_storage === 'segmented') return { state: 'segmented' };
   const [begin, end] = fence === 'facts' ? [FACTS_FENCE_BEGIN, FACTS_FENCE_END] : [TAKES_FENCE_BEGIN, TAKES_FENCE_END];
-  const block = (text: string | null | undefined) => {
-    const { beginIdx, endIdx } = locateOutsideCode(text ?? '', begin, end);
-    return beginIdx !== -1 && endIdx > beginIdx ? text!.slice(beginIdx, endIdx + end.length) : null;
-  };
-  return fenceReadOf({ body: block(page.compiled_truth), timeline: block(page.timeline) });
+  const blocks: FenceBlocks = { body: null, timeline: null };
+  for (const [section, text] of [['body', page.compiled_truth], ['timeline', page.timeline]] as const) {
+    if (!text || (!text.includes(begin) && !text.includes(end))) continue;
+    const code = scanMarkdownCode(text);
+    if (repeatsOutsideCode(text, begin, code) || repeatsOutsideCode(text, end, code)) return { state: 'unread' };
+    const { beginIdx, endIdx } = locateOutsideCode(text, begin, end, code);
+    if (beginIdx !== -1 && endIdx > beginIdx) blocks[section] = text.slice(beginIdx, endIdx + end.length);
+  }
+  return fenceReadOf(blocks);
 }
 
 /** The read of a fence whose blocks were read whole (each from its begin to its end marker): `absent` when neither section holds one. */
@@ -82,6 +87,8 @@ export interface FenceGenerationRequest {
   originGone?: boolean;
   /** Which writer published (projection, extract_facts, extract_takes, deleted_page, restore). */
   writer: string;
+  /** Optional page revision pinned onto held_context so deleted-page holds bind to the revision observed. */
+  pageRevision?: string | null;
   runId?: string;
 }
 
@@ -132,10 +139,12 @@ export async function publishFenceGeneration(tx: BrainEngine, request: FenceGene
   const hold = async (reason: HeldReason): Promise<FenceGenerationOutcome> => {
     const proposal = request.items.map(item => ({ key: item.key, content: '', identityHash: item.identityHash }));
     const outcome = await recordHeld(tx, key, await readGenerationsConfig(tx), { key, items: proposal, input, runId: request.runId }, setHash, reason,
-      { slug: request.slug, fence: fenceName(request.kind), writer: request.writer, read: request.read.state, rows: request.retire.length });
+      { slug: request.slug, fence: fenceName(request.kind), writer: request.writer, read: request.read.state, rows: request.retire.length,
+        ...(request.pageRevision ? { page_revision: request.pageRevision } : {}) });
     return outcome.state === 'held' ? { state: 'held', reason: outcome.reason, holdId: outcome.holdId } : { state: 'unchanged' };
   };
   let proof: string | null = null;
+  if (request.read.state === 'unread' && !request.originGone) return hold('fence_absent');
   if (request.retire.length) {
     if (request.originGone) {
       if (!await originGoneNow(tx, request.sourceId, request.slug) || (!live && request.read.state !== 'parsed')) return hold('no_proof');
@@ -166,8 +175,7 @@ export async function publishFenceGeneration(tx: BrainEngine, request: FenceGene
 
 /** A readable fence answers a held `fence_absent` (or `no_proof`) row: it is the proof the hold waited for. */
 export async function clearFenceHold(tx: BrainEngine, key: GenerationKey): Promise<void> {
-  await tx.executeRaw(`DELETE FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND held_reason IN ('fence_absent','no_proof')`,
-    [key.sourceId, key.kind, key.ownerKey]);
+  await tx.clearFenceHoldRows(key);
 }
 
 /** A held fence result, as doctor, `get_page` and `gbrain sync status` list it. */
@@ -189,9 +197,39 @@ export async function listFenceHolds(db: BrainEngine, sources: readonly string[]
 /** A held fence result with the owner's decision it waits for (`fenceAbsentFix`), as the three surfaces show it. */
 export type FenceHoldEntry = FenceHold & { fix: Action };
 
+/** #10669: held fence rows whose page was physically purged (neither live nor soft-deleted) and has no active rows remaining. */
+export async function listOrphanedFenceHolds(db: BrainEngine, sources: readonly string[], slug?: string): Promise<Array<FenceHold & { id: number; hold_id: string }>> {
+  const rows = await listOrphanedFenceHoldRows(
+    db.executeRaw.bind(db),
+    sources,
+    FENCE_GENERATION_KINDS,
+    slug === undefined ? {} : { ownerKey: fenceOwnerKey(slug) },
+  );
+  return rows.map(row => ({
+    id: row.id,
+    hold_id: row.hold_id,
+    source_id: row.source_id,
+    kind: row.kind as FenceGenerationKind,
+    slug: fenceSlugOf(row.owner_key) ?? row.owner_key,
+    reason: row.held_reason as HeldReason,
+    read: String(row.held_context?.read ?? 'absent'),
+    rows: Number(row.held_context?.rows ?? 0),
+    since: row.created_at,
+    writer: typeof row.held_context?.writer === 'string' ? row.held_context.writer : null,
+  }));
+}
+
 /** `listFenceHolds` with each hold's fix; a page without a recorded file gets the put_page/edit_page form. At most `limit`. */
-export async function fenceHoldEntries(db: BrainEngine, sources: readonly string[], opts: { slug?: string; limit?: number } = {}): Promise<FenceHoldEntry[]> {
-  const holds = (await listFenceHolds(db, sources, opts.slug)).slice(0, opts.limit ?? 20);
+export async function fenceHoldEntries(db: BrainEngine, sources: readonly string[], opts: { slug?: string; limit?: number; excludeOrphaned?: boolean } = {}): Promise<FenceHoldEntry[]> {
+  let allHolds = await listFenceHolds(db, sources, opts.slug);
+  if (opts.excludeOrphaned && allHolds.length) {
+    const orphans = await listOrphanedFenceHolds(db, sources, opts.slug);
+    if (orphans.length) {
+      const orphanKeys = new Set(orphans.map(o => `${o.source_id}\u0000${o.kind}\u0000${o.slug}`));
+      allHolds = allHolds.filter(h => !orphanKeys.has(`${h.source_id}\u0000${h.kind}\u0000${h.slug}`));
+    }
+  }
+  const holds = allHolds.slice(0, opts.limit ?? 20);
   if (!holds.length) return [];
   const files = await db.executeRaw<{ source_id: string; slug: string; database_only: boolean }>(
     `SELECT source_id, slug, NULLIF(btrim(source_path), '') IS NULL AS database_only FROM pages

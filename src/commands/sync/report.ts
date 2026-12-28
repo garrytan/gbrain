@@ -27,7 +27,7 @@ export function shouldNudgeAfterSync(status: SyncResult['status']): boolean {
  */
 export function isFailedPartial(result: Pick<SyncResult, 'status' | 'reason'>): boolean {
   return result.status === 'partial'
-    && (result.reason === 'pull_failed' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial');
+    && (result.reason === 'pull_failed' || result.reason === 'behind_other_host' || result.reason === 'unreadable_paths' || result.reason === 'rename_unclear' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial');
 }
 
 /**
@@ -73,6 +73,19 @@ export async function maybeExtractionNudge(engine: BrainEngine, sourceId?: strin
   } catch { /* nudge is best-effort — never block sync on it */ }
 }
 
+export async function maybeDuplicateImportNotice(engine: BrainEngine, sourceId?: string, status?: string, firstSync = false): Promise<void> {
+  if (!sourceId || sourceId === 'default') return;
+  if (status !== undefined && status !== 'first_sync' && !(status === 'synced' && firstSync)) return;
+  try {
+    const { findDuplicateSourceOverlap, formatDuplicateImportWarning } = await import('../../core/duplicate-import-check.ts');
+    const overlap = await findDuplicateSourceOverlap(engine, sourceId);
+    if (!overlap.length) return;
+    for (const line of formatDuplicateImportWarning(sourceId, overlap, '[gbrain sync]').split('\n')) serr(line);
+  } catch (err) { // silent-read-ok: post-sync overlap notice is best-effort stderr advisory
+    (await import('../../core/engine-capability-refusal.ts')).rethrowCapabilityRefusal(err);
+  }
+}
+
 /**
  * Render a SyncResult to a Writable sink.
  *
@@ -93,6 +106,7 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
       `(${u.added} untracked/added, ${u.modified} modified, ${u.deleted} deleted) — ` +
       `commit them or run 'gbrain sync --working-tree'.`,
     );
+  if (result.pass?.reread?.left) write(`  ${result.pass.reread.left} unchanged file(s) are still to be read again after a GBrain update; each later sync reads some more. New commits don't wait for them.`);
   switch (result.status) {
     case 'up_to_date':
       write('Already up to date.');
@@ -155,6 +169,36 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
           `git pull failed — the local checkout may be behind its remote.`,
         );
         write(`  Fix the pull (see the warning above), then re-run 'gbrain sync' (last_commit unchanged; safe to retry).`);
+        break;
+      }
+      if (result.reason === 'behind_other_host') {
+        write(
+          `Sync INCOMPLETE at ${result.fromCommit?.slice(0, 8) ?? '<initial>'}: ` +
+          `another host synced this source ahead of this checkout — refusing to overwrite its commits.`,
+        );
+        if (result.pullFailed) {
+          write(`  Fix the pull failure shown above to update this checkout, then re-run 'gbrain sync' (last_commit unchanged; nothing was changed).`);
+        } else {
+          write(
+            `  Pull that host's commits, then re-run 'gbrain sync' (or if branch history was intentionally rewritten or reset, ` +
+            `run 'gbrain sync --full' once — only on the checkout that already has the new history; last_commit unchanged).`,
+          );
+        }
+        break;
+      }
+      if (result.reason === 'unreadable_paths') {
+        write(
+          `Sync INCOMPLETE at ${result.fromCommit?.slice(0, 8) ?? '<initial>'}: ` +
+          (result.extract_error
+            ? `unreadable path(s) prevented link/timeline extraction; saved links were preserved.`
+            : `unreadable path(s) could not be checked on disk; kept live page(s).`),
+        );
+        write(`  Restore directory/file permissions (see the warning above), then re-run 'gbrain sync' (last_commit unchanged; safe to retry).`);
+        break;
+      }
+      if (result.reason === 'rename_unclear') {
+        write(`Sync INCOMPLETE at ${result.fromCommit?.slice(0, 8) ?? '<initial>'}: the last synced commit is gone and sync can't tell which file some pages belong to now. It kept the pages.`);
+        write(`  Put the right file back at each page's old path (see the warning above), commit, then re-run 'gbrain sync' (last_commit unchanged; safe to retry).`);
         break;
       }
       if (result.reason === 'connector_item_failures') {

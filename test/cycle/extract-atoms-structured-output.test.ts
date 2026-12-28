@@ -3,6 +3,7 @@ import { createServer } from 'node:net';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { parseAtomsOutcome, runPhaseExtractAtoms } from '../../src/core/cycle/extract-atoms.ts';
 import { configureGateway, resetGateway, __setGenerateTextTransportForTests } from '../../src/core/ai/gateway.ts';
+import { BudgetTracker } from '../../src/core/budget/budget-tracker.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import { validateAgainstSchema } from '../../src/core/verbs/conformance.ts';
 
@@ -45,9 +46,10 @@ function respond(text: string) {
   });
 }
 
-function extract(hash = 'a') {
+function extract(hash = 'a', budgetTracker?: BudgetTracker) {
   return runPhaseExtractAtoms(engine, {
     sourceId: 'default', _pages: [],
+    ...(budgetTracker ? { attempt: { budgetTracker } } : {}),
     _transcripts: [{ filePath: '/synthetic/2026-01-01-example.txt', content: CONTENT, contentHash: hash.repeat(64) }],
   });
 }
@@ -154,20 +156,40 @@ describe('atom extraction structured output (#5627)', () => {
     }
   });
 
-  test('schema rejection retries once, then later extraction uses the cached schemaless path', async () => {
+  function rejectSchema() {
     __setGenerateTextTransportForTests(async (args: any) => {
       calls.push(args);
       if (args.output) throw Object.assign(new Error('response_format json_schema is unsupported'), { name: 'AI_APICallError', statusCode: 400 });
       return { content: [{ type: 'text', text: '{"atoms":[]}' }], finishReason: 'stop', usage: { inputTokens: 20, outputTokens: 20 } } as any;
     });
-    const first = await extract();
+  }
+
+  test('schema rejection retries once, then later extraction uses the cached schemaless path', async () => {
+    rejectSchema();
+    const uncapped = new BudgetTracker({ label: 'cycle.extract_atoms' });
+    const first = await extract('a', uncapped);
     expect(first.details?.failures).toEqual([]);
     expect(calls).toHaveLength(2);
+    expect(calls[0].maxRetries).toBeUndefined();
     expect(calls[0].output).toBeDefined();
     expect(calls[1].output).toBeUndefined();
     const second = await extract('b');
     expect(second.details?.failures).toEqual([]);
     expect(calls).toHaveLength(3);
     expect(calls[2].output).toBeUndefined();
+  });
+
+  test('under the default cap, schema rejection waits for the next reserved call before going schemaless', async () => {
+    rejectSchema();
+    const first = await extract();
+    expect(first.details?.failures).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].maxRetries).toBe(0);
+    expect(calls[0].output).toBeDefined();
+    const second = await extract();
+    expect(second.details?.failures).toEqual([]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].maxRetries).toBe(0);
+    expect(calls[1].output).toBeUndefined();
   });
 });

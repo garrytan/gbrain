@@ -18,14 +18,14 @@
  *    runs the call, a race overspends, a folded grant is booked twice, or booking ignores what the provider reported.
  * PGLite always; Postgres too when DATABASE_URL is set (test/postgres-unit-arms.txt).
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PAGE_EMBED_CAP_KEY, estimateChatCallUsd, estimateFactsExtractionUsd, meterPaidCall, planPageEmbedding, reservePageSpend, spendGrant,
   type PageSpendSignature } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
-import { __setChatTransportForTests, __setEmbedTransportForTests, __setGenerateTextTransportForTests, chat, configureGateway, resetGateway, withBudgetTracker, type ChatResult } from '../src/core/ai/gateway.ts';
+import { __setChatTransportForTests, __setEmbedTransportForTests, __setGenerateTextTransportForTests, chat, configureGateway, getCurrentBudgetTracker, resetGateway, withBudgetTracker, type ChatResult } from '../src/core/ai/gateway.ts';
 import { embedBatch } from '../src/core/embedding.ts';
 import { reservationCostUsd } from '../src/core/budget/reservation-cost.ts';
 import { BudgetExhausted, BudgetTracker, parsePricingOverrides } from '../src/core/budget/budget-tracker.ts';
@@ -428,5 +428,31 @@ describe('per-page spend ledgers', () => {
     expect(estimateChatCallUsd(HAIKU, 4000, 1000, overrides)).toBeCloseTo(((4000 / 4 + 1500) * 10 + 1000 * 100) / 1_000_000, 12);
     expect(estimateChatCallUsd(HAIKU, 4000, 1000, overrides)).toBeGreaterThan(base);
     expect(estimateFactsExtractionUsd(HAIKU, 4000, 1000)).toBeCloseTo(base + 2 * estimateChatCallUsd(HAIKU, 4000, 2000), 12);
+  });
+
+  test('MeteredStepTracker.admitReservation passes split through and releases the parent hold if step reserve throws', async () => {
+    const engine = engines[0]!.engine;
+    const page = await segmentedPage(engine);
+    const est = { modelId: 'openai:text-embedding-3-small', estimatedInputTokens: 1_000_000, maxOutputTokens: 0, kind: 'embed' as const };
+    const singleUsd = reservationCostUsd(est.modelId, 'embed', est.estimatedInputTokens, 0)!;
+    const parent = new BudgetTracker({ label: 'step-admit', maxCostUsd: singleUsd * 1.2, auditPath: '/dev/null' });
+    await withBudgetTracker(parent, () => meterPaidCall(engine, page, `facts:${HAIKU}`, 0.2, async () => {
+      const step = getCurrentBudgetTracker()!;
+      const split = await step.admitReservation({ ...est, estimatedInputTokens: est.estimatedInputTokens * 2 }, { allowSplit: true });
+      expect(split.kind).toBe('split');
+      const origReserve = BudgetTracker.prototype.reserve;
+      const spy = spyOn(BudgetTracker.prototype, 'reserve').mockImplementation(function (this: BudgetTracker, arg) {
+        if (this !== parent) throw new Error('simulated step reserve failure');
+        return origReserve.call(this, arg);
+      });
+      try {
+        await expect(step.admitReservation(est, { allowSplit: false })).rejects.toThrow('simulated step reserve failure');
+      } finally {
+        spy.mockRestore();
+      }
+      // If the parent hold leaked on rollback, reserving the full singleUsd again would exceed singleUsd * 1.2.
+      const res = parent.reserve(est);
+      parent.release(res);
+    }));
   });
 });

@@ -7,6 +7,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { NO_LOOKUP_LINE } from '../src/core/setup/brain-first.ts';
 import { hermesTurnHookCommand, inspectHermesTurnHook } from '../src/core/setup/hermes-turn-hook.ts';
 
 const dirs: string[] = [];
@@ -26,6 +27,12 @@ describe('inspectHermesTurnHook with no recorded access', () => {
   test('a hand-added turn-rule entry beside another hook is found and approved', () => {
     const r = inspectHermesTurnHook(hermesHome(['/usr/local/bin/own-writeback', rule], [rule]));
     expect(r).toMatchObject({ state: 'approved', command: rule });
+  });
+
+  test('a rule an older gbrain wrote, without the line about messages that need no check, still counts', () => {
+    const older = rule.replace(` ${NO_LOOKUP_LINE}`, '').replace(` ${JSON.stringify(NO_LOOKUP_LINE).slice(1, -1)}`, '');
+    expect(older).not.toBe(rule);
+    expect(inspectHermesTurnHook(hermesHome([older], [older]))).toMatchObject({ state: 'approved', command: older });
   });
 
   test('an unapproved hand-added entry reads as unapproved, not absent', () => {

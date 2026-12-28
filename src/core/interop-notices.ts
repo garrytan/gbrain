@@ -7,15 +7,15 @@
  * `ctx.emitNotice` (ops) or dispatch's notice list (MCP). Notices interpolate
  * ids and closed-vocabulary stage names only, never page text.
  */
-import { cliRenderContext, renderNotice, type Action, type Notice } from './agent-output.ts';
+import { cliRenderContext, commandOnThisBrain, renderNotice, type Action, type Notice } from './agent-output.ts';
 import { renderCliNotices } from './agent-markers.ts';
-import { isInteractive } from './interaction.ts';
+import { isHumanTerminal } from './interaction.ts';
 import type { GBrainConfig } from './config.ts';
 import type { ExplicitReadBinding } from './ops/contract.ts';
 import { configReadiness } from './readiness.ts';
 import { affectsRecall, type DegradedStage } from './types.ts';
 import type { RerankFailedReason } from './search/rerank.ts';
-import type { RetrievalCoverage } from './search/retrieval-coverage.ts';
+import { isPendingProjectionCappedZero, type RetrievalCoverage } from './search/retrieval-coverage.ts';
 import { localTranscriptsFix } from './transcripts.ts';
 
 // ── degraded recall (F3) ───────────────────────────────────────────────────
@@ -44,6 +44,7 @@ export const DEGRADED_STAGE_GUIDANCE: Readonly<Record<RecallStage, StageGuidance
   vector_arm_failed: { why: 'the vector retrieval arm failed', fix: 'doctor' },
   keyword_arm_failed: { why: 'the keyword retrieval arm failed', fix: 'doctor' },
   supersede_check_failed: { why: 'the check for pages a newer page replaced failed, so results may include outdated pages that are neither flagged superseded nor ranked below their replacement; if currency matters, repeat the call', fix: 'doctor' },
+  supersede_chain_truncated: { why: 'the supersession graph exceeded the bounded hop or visited-node limit, so multi-hop promotion stopped fail-closed and results may not include deeper replacement pages', fix: null },
   title_arm_failed: { why: 'the title retrieval arm failed', fix: 'doctor' },
   entity_lookup_failed: { why: 'the page lookup for this name failed, so "not found" cannot be told from a lookup that did not run; that is not evidence the entity is absent', fix: 'doctor' },
   budget_dropped_all: { why: 'the token budget dropped every result; raise the budget parameter to see them', fix: null },
@@ -63,7 +64,9 @@ export const DEGRADED_STAGE_GUIDANCE: Readonly<Record<RecallStage, StageGuidance
   saved_facts_withheld: { why: 'saved facts could not be checked for third-party text to quote, so they were withheld; the page results are complete', fix: 'doctor' },
   fact_observed_date_unavailable: { why: 'when saved facts were said could not be read, so their date headers show observed unknown; that is not evidence the date is unknown', fix: 'doctor' },
   contested_unavailable: { why: 'whether saved facts are disputed by another saved fact could not be checked, so no fact row carries a contested label; that is not evidence none is disputed', fix: 'doctor' },
-  facts_history_unavailable: { why: 'the saved values a history question asks about (every job title, employer or city of the named person or company) could not be read, so the facts block may be missing some; that is not evidence the brain has none', fix: 'doctor' },
+  facts_history_unavailable: { why: 'the saved values or dated facts a history question asks about for the named entity could not be read, so the facts block may be missing some; that is not evidence the brain has none', fix: 'doctor' },
+  steps_failed: { why: 'following links, names and dates between notes failed, so these are plain search results and an answer spread over several notes can be missing', fix: null },
+  steps_incomplete: { why: 'following links, names and dates between notes hit a limit, so part of an answer spread over several notes can be missing', fix: null },
   deadline: { why: 'the pack hit its time limit and is partial', fix: null },
   server_budget: { why: 'the server ran out of time budget for this pack', fix: null },
   no_query_terms: { why: 'the question has no searchable words and semantic search did not run, so no saved fact could be ranked against it', fix: 'embeddings' },
@@ -77,7 +80,7 @@ export const DEGRADED_STAGE_GUIDANCE: Readonly<Record<RecallStage, StageGuidance
  * Every other recall stage is transient and rides each affected call.
  */
 const CONFIGURATION_PERSISTENT_STAGES: ReadonlySet<string> = new Set([
-  'embed_unavailable:embedding_disabled', 'embed_unavailable:no_provider', 'keyword_only_no_embedding_provider:',
+  'embed_unavailable:embedding_disabled', 'embed_unavailable:no_provider', 'embed_unavailable:paid_calls_off', 'keyword_only_no_embedding_provider:',
 ]);
 
 const NOT_ABSENCE = 'Treat a thin or empty result as "not found with a degraded search", never as "the brain has nothing on this".';
@@ -196,9 +199,10 @@ export function degradedRecallNotice(
 ): Notice | null {
   const entries = stages.map(s => (typeof s === 'string' ? { stage: s } : s));
   const pendingTotal = opts.coverage?.pending_projection, pendingCould = opts.coverage?.could_affect?.pending_projection;
-  const pendingCounted = typeof pendingTotal === 'number' && typeof pendingCould === 'number';
+  const pendingCappedZero = isPendingProjectionCappedZero(opts.coverage);
+  const pendingCounted = typeof pendingTotal === 'number' && typeof pendingCould === 'number' && !pendingCappedZero;
   const names = [...new Set(entries
-    .filter(s => affectsRecall(s) && (s.stage as string) in DEGRADED_STAGE_GUIDANCE && !(s.stage === 'projection_pending' && pendingCould === 0))
+    .filter(s => affectsRecall(s) && (s.stage as string) in DEGRADED_STAGE_GUIDANCE && !(s.stage === 'projection_pending' && pendingCould === 0 && !pendingCappedZero))
     .map(s => s.stage as RecallStage))];
   if (names.length === 0) return null;
   const pairs = [...new Set(entries.filter(s => names.includes(s.stage as RecallStage)).map(s => `${s.stage}:${s.reason ?? ''}`))].sort();
@@ -348,9 +352,54 @@ export function degradedDedupNotice(cfg?: GBrainConfig | null): Notice {
   };
 }
 
+/**
+ * #11411: remember saved a fact while an active matching or near-identical claim
+ * already exists on another entity in the same source. Non-blocking info notice;
+ * interpolates fact ids and entity slugs only, never raw fact text.
+ */
+export function crossEntityDuplicateNotice(opts: {
+  sourceId: string;
+  savedId: string | number;
+  savedEntity: string | null;
+  matches: ReadonlyArray<{ id: number; entitySlug: string | null; match: 'exact' | 'near_duplicate'; withdrawalCoversSurvivor?: boolean }>;
+}): Notice {
+  const first = opts.matches[0]!;
+  const formatMatch = (m: { id: number; entitySlug: string | null }) =>
+    `fact #${m.id} (${m.entitySlug ?? 'no entity'})`;
+  const list = opts.matches.slice(0, 3).map(formatMatch).join(', ');
+  const extra = opts.matches.length > 3 ? ` (+${opts.matches.length - 3} more)` : '';
+  const savedLabel = opts.savedEntity ?? 'no entity';
+  const kindLabel = opts.matches.every(m => m.match === 'exact') ? 'matching' : 'near-identical';
+  const unsafeForget = opts.matches.some(m => m.withdrawalCoversSurvivor === true || (m.match === 'exact' && (!m.entitySlug || !opts.savedEntity)));
+  const actionHint = unsafeForget
+    ? 'Keep both if they belong to separate subjects; do not run forget(id) on this exact match because its withdrawal subject also covers the other copy and would expire both.'
+    : 'Keep both if they belong to separate subjects, or retire a duplicate with forget(id) (replaces applies only within the same entity).';
+  const dedupeKey = [opts.sourceId, String(opts.savedId), String(first.id)].join('\0');
+  return {
+    code: 'cross_entity_duplicate',
+    kind: 'info',
+    dedupe_key: dedupeKey,
+    why: `Fact #${opts.savedId} was saved on ${savedLabel}, and an active ${kindLabel} claim already exists on another entity: ${list}${extra}. ${actionHint}`,
+  };
+}
+
+/**
+ * remember saved a fact private by default: its source has no page for the subject, and the caller's own private page
+ * about it is in another source. Emitted only for a caller who reads that page itself.
+ */
+export function privatePageElsewhereNotice(sourceId: string, entitySlug: string, page: { source: string; slug: string }): Notice {
+  return {
+    code: 'private_page_elsewhere',
+    kind: 'info',
+    dedupe_key: [sourceId, entitySlug].join('\0'),
+    why: `This fact was saved private: ${sourceId} has no page for ${entitySlug}, and the page about it, ${page.slug} in source ${page.source}, is private. `
+      + `To keep such facts with that page, call remember with source_id "${page.source}". If the user wants everyone who reads ${sourceId} to see this fact, call remember with visibility "world".`,
+  };
+}
+
 /** Local CLI remember with visibility private: recall-only, never pushed into agent sessions (#6606). */
 export function privateFactNotice(factId?: string | number): Notice {
-  const forget = factId !== undefined ? ` (then \`gbrain forget ${factId}\` drops the private copy; replaces cannot change visibility)` : '';
+  const forget = factId !== undefined ? ` (then \`${commandOnThisBrain('forget', String(factId))}\` drops the private copy; replaces cannot change visibility)` : '';
   return {
     code: 'private_fact_not_pushed',
     kind: 'info',
@@ -359,17 +408,54 @@ export function privateFactNotice(factId?: string | number): Notice {
 }
 
 /**
+ * Lane 3 P1: on a brain with no person members an unbound remote credential speaks for the owner, so its profile
+ * writes land on the owner's profile, but it reads world facts only. A private profile fact (allergies by default) is
+ * then saved and never read back: remember says so once per session (no count), and context_pack {profile: true}
+ * names how many of the owner's private profile rows it left out. Private facts stay private; the fix binds the
+ * credential to the owner.
+ */
+export function profilePrivateHiddenNotice(hidden?: number): Notice {
+  const what = hidden === undefined
+    ? 'This private profile fact is saved on the owner\'s profile, but this credential cannot read it back'
+    : `${hidden} private profile fact${hidden === 1 ? ' is' : 's are'} on the owner's profile and left out of this read`;
+  return {
+    code: 'profile_private_hidden',
+    kind: 'info',
+    ...(hidden === undefined ? { dedupe_key: 'remember' } : {}),
+    why: `${what}: the credential is not bound to the brain owner, so it reads world-visible facts only (allergy facts are private by default). A missing allergy or constraint in its profile does not mean there is none. Tell the user; the owner lets this credential read them by naming an owner member and binding the credential to it.`,
+    fix: {
+      argv: ['gbrain', 'access', 'owner', 'set', '<member>'],
+      inputs: [{ name: 'member', how: 'The brain owner\'s enabled member id; on a brain with no members, add one first with gbrain access member add <id>. Then bind this credential: gbrain auth rescope --token <name> --member <member>.' }],
+      consent: [], actor: 'host_admin', requires_exclusive: false, docs: 'docs/guides/profile.md#who-a-profile-belongs-to',
+      why: 'Names the brain owner; a credential bound to that member then reads the owner\'s private profile facts.',
+    },
+  };
+}
+
+/**
  * GST-2446: remember saved a fact for an entity that has no page, on a source whose pages are in Git. Once per entity
  * per session. GST-2492: a fact held in Git (on memory/unattributed) needs nothing, so the notice only says where it is
  * and when it moves; a fact in the database alone needs the user's word, so the step asks before creating the page.
  */
-export function entityPageMissingNotice(sourceId: string, entitySlug: string, held?: { slug: string; committed: boolean }): Notice {
+export function entityPageMissingNotice(sourceId: string, entitySlug: string, held?: { slug: string; committed: boolean }, formerly?: string | null): Notice {
   const base = { code: 'entity_page_missing', kind: 'info' as const, dedupe_key: `${sourceId}\0${entitySlug}` };
   if (held) return { ...base,
-    why: `${held.committed ? 'Saved and committed to Git' : 'Saved in the database only, as its folder keeps its pages out of Git'}; held on ${held.slug} until ${entitySlug} has a page. Say that when you report the save. Nothing needs to run: once the page exists, the next maintenance cycle (gbrain dream) moves the fact into the page's Facts table${held.committed ? ', in its file' : ''}.` };
+    why: `${held.committed ? 'Saved and committed to Git' : 'Saved in the database only, as its folder keeps its pages out of Git'}; held on ${held.slug} until ${entitySlug} has a page. Say that when you report the save. Nothing needs to run: once the page exists, the next maintenance cycle (gbrain dream) moves the fact into the page's Facts table${held.committed ? ', in its file' : ''}.${formerly ? ` ${formerly} had this name before it was renamed: ask the user whether the fact is about that page, and if so save it again with entity ${formerly}; this copy can stay.` : ''}` };
+  if (formerly) return { ...base,
+    why: `No page in source ${sourceId} is named ${entitySlug} now, so the fact is stored in the database only: recall returns it under ${entitySlug}, but it is on no page and in no file in Git. ${formerly} had this name before it was renamed. gbrain does not decide whether the fact is about that page; say that when you report the save, and ask the user.`,
+    user_message: `The fact is saved, but it is not filed on a page: no page is named ${entitySlug} now. ${formerly} had that name before it was renamed. Is the fact about ${formerly}?`,
+    fix: {
+      ask_user: true,
+      argv: ['gbrain', 'remember', '<fact>', '--entity', formerly],
+      mcp: { tool: 'remember', arguments: { fact: '<fact>', entity: formerly } },
+      inputs: [{ name: 'fact', how: 'The same fact text you just saved.' }],
+      consent: [], actor: 'agent', requires_exclusive: false,
+      why: `Saves the fact on ${formerly}. Run it only after the user says the fact is about that page. The first copy can stay: it is in no file.`,
+      verify: { argv: ['gbrain', 'get', formerly], mcp: { tool: 'get_page', arguments: { slug: formerly } } },
+    } };
   const userMessage = `The fact is saved in the database only: ${entitySlug} has no page, so it is in no file in Git. Should I create a page for ${entitySlug}?`;
   return { ...base,
-    why: `Entity ${entitySlug} has no page in source ${sourceId}, so a fact saved for it is stored in the database only: recall returns it, but it is on no page and in no file in Git. Say that when you report the save, and ask the user whether to create the page; once it exists, the next maintenance cycle (gbrain dream) can move the facts saved for ${entitySlug} into the page's Facts table, in its file.`,
+    why: `Entity ${entitySlug} has no page in source ${sourceId}, so a fact saved for it is stored in the database only: recall returns it, but it is on no page and in no file in Git. Say that when you report the save, and ask the user whether to create the page; once it exists, gbrain doctor lists the facts saved for ${entitySlug} that are not on it, and gbrain repair facts-rehome moves them there after the user agrees.`,
     user_message: userMessage,
     fix: {
       ask_user: true,
@@ -544,14 +630,15 @@ export function hiddenTakesNotice(hidden: { pages: string[]; count: number }, ro
  * stdout, and a `--json` invocation keeps stdout for its document (stderr).
  * Never throws.
  */
-export function writeCliNotices(notices: readonly Notice[]): void {
+export function writeCliNotices(notices: readonly Notice[], opts: { tty?: boolean } = {}): void {
   try {
     if (notices.length === 0) return;
     const rendered = notices.map(n => renderNotice(n, cliRenderContext()));
     const args = process.argv.slice(2);
     const end = args.indexOf('--');
     const json = (end < 0 ? args : args.slice(0, end)).some(a => a === '--json' || a === '--json=true');
-    const out = renderCliNotices(rendered, { json: false, tty: isInteractive(), stdoutIsData: json });
+    const tty = opts.tty ?? isHumanTerminal({ streamIsTTY: (json ? process.stderr.isTTY : process.stdout.isTTY) === true });
+    const out = renderCliNotices(rendered, { json: false, tty, stdoutIsData: json });
     if (out.stdout) process.stdout.write(out.stdout);
     if (out.stderr) process.stderr.write(out.stderr);
   } catch { /* coaching never breaks a command */ }

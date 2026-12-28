@@ -10,7 +10,8 @@
  * pages carry is only counted. Names fold with nameWords, a run of single letters in a company name read as one word
  * (strict: every word kept) and, for "likely" and conflicts, with leading titles and company suffixes dropped (variant).
  *
- * Matchers propose member sets; the finder merges proposals with the same kind and members, adds the key
+ * Matchers propose member sets; a cross-source set holding two or more pages of one source also yields those pages as
+ * an in_source group, so they can be collapsed. The finder merges proposals with the same kind and members, adds the key
  * evidence (every shared key type, with how many other pages carry a shared contact or handle value, and every
  * key type two members carry with different values), decides each class in one place (classOf, with the clean
  * rule in isCleanGroup; a cross-source group with no shared exclusive key and a vetoing key is a conflict), joins clean groups that share a page and
@@ -104,9 +105,10 @@ export interface FindDuplicatesOptions {
   matchers?: DuplicateMatcher[];
   /**
    * The owner's recorded decisions (gbrain dedupe confirm and reject): every pair inside an `apart` set is kept out of every
-   * group, like `distinct_from`; a group whose members all sit in one `confirmed` set is decided and left out.
+   * group, like `distinct_from`; a group whose members all sit in one `confirmed` set is decided and left out. `heldIds`
+   * are the ids decisions already use: pages that took renamed pages' old names get another one.
    */
-  decided?: { apart: DuplicateMember[][]; confirmed: DuplicateMember[][]; apartEvidence?: string[][] };
+  decided?: { apart: DuplicateMember[][]; confirmed: DuplicateMember[][]; apartEvidence?: string[][]; heldIds?: ReadonlySet<string> };
   /**
    * Read only these pages and every page that shares an exclusive key value (LinkedIn, GitHub, a declared id) with them,
    * two hops out: every group a `clean` class can come from (the company sweep after a sync). Other groups of these pages
@@ -197,7 +199,8 @@ const STRONG_KEYS: ReadonlySet<KeyType> = new Set(['linkedin', 'github', 'domain
  * so "Acme" and "Acme Ltd" agree) and its strong key values (LinkedIn, GitHub, domain, declared ids), never the values
  * themselves. A "different" decision keeps its members' fingerprints, so the pair stays apart after a new slug, a move
  * to another source or a suffix added to the name; a page edited to new keys or another name is new evidence. A page
- * with no strong key has none, since its name alone would keep every namesake apart; its pair stays apart by slug.
+ * with no strong key has none, since its name alone would keep every namesake apart; its pair stays apart by slug,
+ * which follows a rename (membersNow).
  */
 export function pageFingerprint(type: EntityKind, name: string, keys: ReadonlyMap<string, PageKey>): string | null {
   const values = [...keys].filter(([, k]) => STRONG_KEYS.has(k.key)).flatMap(([id, k]) => [...k.values].map(v => `${id}=${v}`)).sort();
@@ -213,7 +216,22 @@ function keyTokens(k: PageKey): string[] {
 
 const pageKey = (m: DuplicateMember) => `${m.source_id}\t${m.slug}`;
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const isRoleAddress = (email: string) => ROLE_MAILBOXES.has(email.slice(0, email.indexOf('@')));
+/**
+ * True when an email address is a shared role, team, support or household mailbox: exact local-part match
+ * (`team@`, `support@`), digit- or separator-stripped match (`support42@`, `no-reply@`, `front-desk@`),
+ * or a tokenized local part containing a role word (`team-orsini223@`, `sato.family14@`) that is not one of
+ * the person's own name words (so `alice.press@` for "Alice Press" stays personal).
+ */
+export function isRoleAddress(email: string, personNames?: readonly string[]): boolean {
+  const at = email.indexOf('@');
+  if (at <= 0) return false;
+  const local = email.slice(0, at).toLowerCase();
+  const compact = local.replace(/[^a-z]+/g, '');
+  if (ROLE_MAILBOXES.has(local) || ROLE_MAILBOXES.has(local.replace(/\d+$/, '')) || ROLE_MAILBOXES.has(compact)) return true;
+  const nameTokens = personNames?.length ? new Set(personNames.flatMap(n => nameWords(n))) : null;
+  const parts = local.split(/[^a-z]+/).filter(Boolean);
+  return parts.some(w => ROLE_MAILBOXES.has(w) && !(nameTokens && nameTokens.has(w)));
+}
 
 interface SourceTypes { person: Set<string>; company: Set<string>; declared: Record<EntityKind, Set<string>> }
 
@@ -231,6 +249,13 @@ async function sourceTypes(engine: BrainEngine, sourceId: string, override: Find
     }
   }
   return { person, company, declared };
+}
+
+/** Every page type a source's schema pack reads as a person, across the sources that are not archived. */
+export async function personPageTypes(engine: BrainEngine): Promise<string[]> {
+  const out = new Set<string>();
+  for (const s of await engine.listAllSources()) for (const t of (await sourceTypes(engine, s.id, undefined)).person) out.add(t);
+  return [...out].sort();
 }
 
 async function loadScan(engine: BrainEngine, opts: FindDuplicatesOptions): Promise<{ scan: DuplicateScan; byKey: Map<string, EntityPage>; crowded: number; carriers: Map<string, EntityPage[]> }> {
@@ -474,7 +499,7 @@ function keyEvidence(members: EntityPage[], carriers: Map<string, EntityPage[]>)
     if (sets.every(Boolean)) {
       const common = [...sets[0]!.values].filter(v => sets.every(s => s!.values.has(v)));
       if (common.length) {
-        const role = spec.key === 'email' ? { role_address: common.some(isRoleAddress) } : {};
+        const role = spec.key === 'email' ? { role_address: common.some(e => isRoleAddress(e, members.map(m => m.title))) } : {};
         const carrying = common.map(v => carriers.get(`${id}\n${v}`) ?? []);
         const others = [...new Map(carrying.flat().filter(p => !inGroup.has(pageKey(p))).map(p => [pageKey(p), p])).values()];
         const sameName = others.filter(p => names.has(p.strict)).length;
@@ -550,9 +575,12 @@ function decidedChecks(decided: FindDuplicatesOptions['decided']) {
   };
 }
 
-function groupId(kind: DuplicateKind, members: DuplicateMember[]): string {
+function groupId(kind: DuplicateKind, members: DuplicateMember[], held?: ReadonlySet<string>): string {
   const lines = members.map(pageKey).sort(cmp).join('\n');
-  return `dedupe/${createHash('sha256').update(`${kind}\n${lines}`).digest('hex').slice(0, 16)}`;
+  for (let n = 1; ; n++) {
+    const id = `dedupe/${createHash('sha256').update(`${kind}\n${lines}${n > 1 ? `\n${n}` : ''}`).digest('hex').slice(0, 16)}`;
+    if (!held?.has(id)) return id;
+  }
 }
 
 /** The finder's view of these pages (missing ones are left out), for the fingerprints a "different" decision keeps. */
@@ -595,7 +623,12 @@ export async function findTypedDuplicateGroups(engine: BrainEngine, opts: FindDu
         const item: DuplicateEvidence = { matcher: matcher.name, rule: e.rule, ...(e.key ? { key: e.key } : {}), ...(e.field ? { field: e.field } : {}) };
         evidence.set(evidenceKey(item), item);
       }
-      add({ kind, members, evidence, proposed: !builtin && p.class ? [p.class] : builtin ? [] : ['likely'], builtin });
+      const proposed: DuplicateClass[] = !builtin && p.class ? [p.class] : builtin ? [] : ['likely'];
+      add({ kind, members, evidence, proposed, builtin });
+      if (kind !== 'cross_source') continue;
+      for (const same of groupBy(members, m => m.source_id).values()) {
+        if (same.length > 1) add({ kind: 'in_source', members: same, evidence: new Map(evidence), proposed: [...proposed], builtin });
+      }
     }
   }
 
@@ -628,7 +661,7 @@ export async function findTypedDuplicateGroups(engine: BrainEngine, opts: FindDu
       .sort((a, b) => cmp(a.source_id, b.source_id) || cmp(a.slug, b.slug));
     const sorted = [...new Map(evidence.map(e => [evidenceKey(e), e])).values()]
       .sort((a, b) => cmp(a.matcher, b.matcher) || cmp(a.rule, b.rule) || cmp(a.key ?? '', b.key ?? '') || cmp(a.field ?? '', b.field ?? ''));
-    const id = groupId(d.kind, members);
+    const id = groupId(d.kind, members, opts.decided?.heldIds);
     kindOf.set(id, d.members[0]!.type);
     groups.push({ id, kind: d.kind, class: cls, members, evidence: sorted });
   }

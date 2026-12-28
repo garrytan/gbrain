@@ -11,7 +11,7 @@
  * Options:
  *   --repo OWNER/NAME     default $GITHUB_REPOSITORY, else garrytan/gbrain
  *   --days N              window length (default 7), ending at --until (default now)
- *   --max-requests N      API request budget, listing included (default 700:
+ *   --max-requests N      API request budget, listing included (default 850:
  *                         GITHUB_TOKEN allows 1000 an hour per repository)
  *   --concurrency N       parallel requests (default 8)
  *   --report-only         print a regression as a ::warning and exit 0
@@ -55,7 +55,14 @@ import { join, resolve } from "node:path";
 export const USD_PER_VCPU_MINUTE = 0.000625;
 const ROOT = resolve(import.meta.dir, "..");
 const DEFAULT_BASELINE = join(ROOT, "scripts/ci-cost-baseline.json");
-const TRACKED: Array<[string, string]> = [["Test", "pull_request"], ["Test", "push"], ["E2E Tests", "pull_request"], ["E2E Tests", "push"]];
+const TRACKED: Array<[string, string]> = [
+  ["Test", "pull_request"],
+  ["Test", "push"],
+  ["Test", "workflow_dispatch"],
+  ["E2E Tests", "pull_request"],
+  ["E2E Tests", "push"],
+  ["E2E Tests", "workflow_dispatch"],
+];
 const DEFAULT_THRESHOLD = 0.2;
 const MIN_JUDGED = 5;
 const SEARCH_CAP = 1000;
@@ -143,9 +150,11 @@ const groupKey = (r: Run) => `${r.name}\t${r.event}\t${r.conclusion}`;
  * the most runs).
  */
 export function pickSample(runs: Run[], budget: number): Run[] {
+  if (budget <= 0 || runs.length === 0) return [];
   const groups = new Map<string, Run[]>();
   for (const r of runs) groups.set(groupKey(r), [...(groups.get(groupKey(r)) ?? []), r]);
-  const weight = (g: Run[]) => (g[0]!.conclusion === "success" && TRACKED.some(([w, e]) => w === g[0]!.name && e === g[0]!.event) ? TRACKED_WEIGHT : 1);
+  const isTracked = (g: Run[]) => g[0]!.conclusion === "success" && TRACKED.some(([w, e]) => w === g[0]!.name && e === g[0]!.event);
+  const weight = (g: Run[]) => (isTracked(g) ? TRACKED_WEIGHT : 1);
   const take = (g: Run[], cap: number) => Math.min(g.length, cap * weight(g));
   const fits = (cap: number) => [...groups.values()].reduce((n, g) => n + take(g, cap), 0) <= budget;
   let lo = 0;
@@ -155,10 +164,44 @@ export function pickSample(runs: Run[], budget: number): Run[] {
     if (fits(mid)) lo = mid;
     else hi = mid - 1;
   }
+  const counts = new Map<Run[], number>();
+  if (lo > 0) {
+    for (const g of groups.values()) counts.set(g, take(g, lo));
+  } else {
+    // Budget is smaller than the sum of group weights (e.g. a high-volume week
+    // with many groups): never return []; prioritize tracked green groups first,
+    // then remaining groups by descending run count.
+    const ordered = [...groups.values()].sort((a, b) => {
+      const ta = isTracked(a) ? 1 : 0;
+      const tb = isTracked(b) ? 1 : 0;
+      if (ta !== tb) return tb - ta;
+      return b.length - a.length;
+    });
+    let rem = budget;
+    for (const g of ordered) {
+      if (rem <= 0) break;
+      counts.set(g, 1);
+      rem--;
+    }
+    while (rem > 0) {
+      let added = false;
+      for (const g of ordered) {
+        if (rem <= 0) break;
+        const cur = counts.get(g) ?? 0;
+        const limit = isTracked(g) ? Math.min(g.length, TRACKED_WEIGHT) : Math.min(g.length, 1);
+        if (cur < limit) {
+          counts.set(g, cur + 1);
+          rem--;
+          added = true;
+        }
+      }
+      if (!added) break;
+    }
+  }
   const picked: Run[] = [];
-  for (const g of groups.values()) {
+  for (const [g, n] of counts) {
+    if (n <= 0) continue;
     const sorted = [...g].sort((a, b) => a.created_at.localeCompare(b.created_at));
-    const n = take(g, lo);
     for (let i = 0; i < n; i++) picked.push(sorted[Math.floor((i * sorted.length) / n)]!);
   }
   return picked;
@@ -179,7 +222,7 @@ export interface LedgerDeps {
 }
 
 export async function runLedger(argv: string[], deps: LedgerDeps = {}): Promise<LedgerResult> {
-  const o = { repo: process.env.GITHUB_REPOSITORY || "garrytan/gbrain", days: 7, until: "", maxRequests: 700, concurrency: 8, reportOnly: false, stepSummary: false, writeBaseline: false, baseline: DEFAULT_BASELINE };
+  const o = { repo: process.env.GITHUB_REPOSITORY || "garrytan/gbrain", days: 7, until: "", maxRequests: 850, concurrency: 8, reportOnly: false, stepSummary: false, writeBaseline: false, baseline: DEFAULT_BASELINE };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const value = () => {
@@ -212,11 +255,16 @@ export async function runLedger(argv: string[], deps: LedgerDeps = {}): Promise<
   const listed = await listRuns(http, o.repo, since, until, { concurrency: o.concurrency });
   const completed = listed.runs.filter((r) => r.status === "completed");
   const inProgress = listed.runs.length - completed.length;
-  const sample = pickSample(completed.filter((r) => !NO_JOBS.has(r.conclusion ?? "")), Math.floor(Math.max(0, o.maxRequests - listed.requests) * SAMPLE_SHARE));
+  const completedWithJobs = completed.filter((r) => !NO_JOBS.has(r.conclusion ?? ""));
+  const remainingAfterList = Math.max(0, o.maxRequests - listed.requests);
+  const sampleBudget = remainingAfterList > 0 ? Math.max(1, Math.floor(remainingAfterList * SAMPLE_SHARE)) : 0;
+  const sample = pickSample(completedWithJobs, sampleBudget);
   const costs = new Map<number, number>();
   let unpricedJobs = 0;
   let unreadRuns = 0;
-  let partial = "";
+  let partial = completedWithJobs.length > 0 && sample.length === 0
+    ? `the request budget (${o.maxRequests}) was exhausted while listing ${listed.runs.length} runs (${listed.requests} requests used, 0 left for jobs)`
+    : "";
   let budget = o.maxRequests - listed.requests;
   await pool(sample, o.concurrency, async (r) => {
     if (partial) return;
@@ -256,6 +304,10 @@ export async function runLedger(argv: string[], deps: LedgerDeps = {}): Promise<
     return { workflow, event, conclusion, runs: g.runs, read: g.read, weekly: perRun * g.runs * week, unread: !g.sampled.length };
   }).sort((a, b) => b.weekly - a.weekly);
   const total = rows.reduce((s, r) => s + r.weekly, 0);
+  const unreadGroups = rows.filter((r) => r.unread).length;
+  if (!partial && unreadGroups > 0) {
+    partial = `${unreadGroups} of ${rows.length} group(s) had 0 jobs read within the ${o.maxRequests}-request budget`;
+  }
 
   const baselineText = (() => {
     try { return (deps.readFile ?? ((p: string) => readFileSync(p, "utf8")))(o.baseline); } catch { return ""; }

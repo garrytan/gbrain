@@ -32,9 +32,9 @@ const LEASE_WAIT_MAX_MS = 1_000;
 
 /**
  * Test seams: `contended` runs each time a path finds a page's lease held by another path, before it waits;
- * `waitBoundMs` replaces the default wait bound (one TTL).
+ * `factsContended` does the same for a source's fact backfill lease; `waitBoundMs` replaces the default wait bound (one TTL).
  */
-export const pageEmbeddingLeaseProbe: { contended?: (pageId: number) => void; waitBoundMs?: number } = {};
+export const pageEmbeddingLeaseProbe: { contended?: (pageId: number) => void; factsContended?: (sourceId: string) => void; waitBoundMs?: number } = {};
 
 /** Every page embedding lease id starts with this; the writer admin fingerprint leaves these rows out (admin-intent.ts). */
 export const PAGE_EMBEDDING_LEASE_PREFIX = 'embed-page:';
@@ -56,13 +56,30 @@ export function pageEmbeddingLeaseId(pageId: number): string {
  * caller leaves the page to that path. Otherwise `assertHeld(tx)` renews it inside the install transaction and
  * throws `lock_busy` when the renewal matches no row (it expired and was taken or deleted), so nothing installs.
  */
-export type PageEmbeddingLease = AsyncDisposable & ({ busy: true } | { busy: false; assertHeld(tx: Pick<BrainEngine, 'executeRaw'>): Promise<void> });
+export type PageEmbeddingLease = AsyncDisposable & ({ busy: true } | { busy: false; assertHeld(tx: Pick<BrainEngine, 'renewPageEmbeddingLease'>): Promise<void> });
+
+/**
+ * The lease `embedStaleFacts` holds over one batch, from its read through its install. A page's embedding effect waits
+ * for it before it reads the facts saved with the page, and the backfill leaves the facts of a page whose effect is
+ * still queued or running to that effect, so a fact's text goes to the provider once.
+ */
+export function factBackfillLeaseId(sourceId: string): string {
+  return `${PAGE_EMBEDDING_LEASE_PREFIX}facts:${sourceId}`;
+}
 
 /** The retryable error for a page whose embedding lease another path holds (`lost`: this holder's lease was taken over). */
 export function pageEmbeddingLeaseUnavailable(pageId: number, lost: boolean): OperationError {
   return opError('lock_busy', lost ? 'This page\'s embedding lease was lost before the install.' : 'Another path is embedding this page.',
     lost ? `The embedding lease of page ${pageId} expired and was taken or reclaimed by another path, so this attempt installed no vectors; that path or the next embed run embeds the page.`
       : `Another path held the embedding lease of page ${pageId} through the whole wait, so this attempt sent nothing to the provider; that path embeds the page, and a retry embeds only what it leaves.`,
+    { fix: readFix('Shows the gbrain_cycle_locks rows, embed-page leases included, with holder and expiry, read-only.', { argv: ['gbrain', 'status', '--section', 'locks', '--json'] }) });
+}
+
+/** The retryable error for a source whose fact backfill lease another path holds (`lost`: this holder's lease was taken over). */
+export function factBackfillLeaseUnavailable(sourceId: string, lost: boolean): OperationError {
+  return opError('lock_busy', lost ? 'The fact embedding lease was lost before the install.' : 'Another run is embedding this source\'s facts.',
+    lost ? `The fact embedding lease of source ${sourceId} expired and was taken by another run, so this batch installed no vectors; the next run embeds what is left.`
+      : `Another run held the fact embedding lease of source ${sourceId} through the whole wait, so this attempt sent nothing to the provider; a retry embeds only what that run leaves.`,
     { fix: readFix('Shows the gbrain_cycle_locks rows, embed-page leases included, with holder and expiry, read-only.', { argv: ['gbrain', 'status', '--section', 'locks', '--json'] }) });
 }
 
@@ -80,29 +97,33 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
  * renews its claim there); an abort of `signal` ends the wait by throwing its reason. Bind the result with
  * `await using` in the scope that ends with the install: leaving it releases the lease.
  */
-export async function acquirePageEmbeddingLease(engine: BrainEngine, pageId: number,
-  opts: { signal?: AbortSignal; deadline?: number; whileWaiting?: () => Promise<void> } = {}): Promise<PageEmbeddingLease> {
-  const id = pageEmbeddingLeaseId(pageId);
+export function acquirePageEmbeddingLease(engine: BrainEngine, pageId: number, opts: EmbeddingLeaseOpts = {}): Promise<PageEmbeddingLease> {
+  return acquireLease(engine, pageEmbeddingLeaseId(pageId), opts, {
+    contended: () => pageEmbeddingLeaseProbe.contended?.(pageId), lost: () => pageEmbeddingLeaseUnavailable(pageId, true) });
+}
+
+/** Takes source `sourceId`'s fact backfill lease (`factBackfillLeaseId`) with the same wait and renewal rules. */
+export function acquireFactBackfillLease(engine: BrainEngine, sourceId: string, opts: EmbeddingLeaseOpts = {}): Promise<PageEmbeddingLease> {
+  return acquireLease(engine, factBackfillLeaseId(sourceId), opts, {
+    contended: () => pageEmbeddingLeaseProbe.factsContended?.(sourceId), lost: () => factBackfillLeaseUnavailable(sourceId, true) });
+}
+
+interface EmbeddingLeaseOpts { signal?: AbortSignal; deadline?: number; whileWaiting?: () => Promise<void> }
+
+async function acquireLease(engine: BrainEngine, id: string, opts: EmbeddingLeaseOpts, on: { contended?: () => void; lost: () => OperationError }): Promise<PageEmbeddingLease> {
   const token = randomUUID();
-  const take = async () => (await engine.executeRaw(
-    `INSERT INTO gbrain_cycle_locks (id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at, acquisition_token)
-     VALUES ($1, $2, $3, now(), now() + make_interval(mins => $4::int), now(), $5::uuid)
-     ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id, holder_pid = EXCLUDED.holder_pid, holder_host = EXCLUDED.holder_host, acquired_at = now(),
-       ttl_expires_at = EXCLUDED.ttl_expires_at, last_refreshed_at = now(), acquisition_token = EXCLUDED.acquisition_token
-     WHERE gbrain_cycle_locks.ttl_expires_at < now()
-     RETURNING id`, [id, process.pid, hostname(), PAGE_EMBEDDING_LEASE_TTL_MINUTES, token])).length > 0;
+  const take = () => engine.takePageEmbeddingLease(id, { holderPid: process.pid, holderHost: hostname(), acquisitionToken: token, ttlMinutes: PAGE_EMBEDDING_LEASE_TTL_MINUTES });
   const bound = Math.min(opts.deadline ?? Infinity, Date.now() + (pageEmbeddingLeaseProbe.waitBoundMs ?? PAGE_EMBEDDING_LEASE_TTL_MINUTES * 60_000));
   for (let waitMs = 50; !await take(); waitMs = Math.min(waitMs * 2, LEASE_WAIT_MAX_MS)) {
-    pageEmbeddingLeaseProbe.contended?.(pageId);
+    on.contended?.();
     if (Date.now() >= bound) return { busy: true, [Symbol.asyncDispose]: async () => {} };
     await opts.whileWaiting?.();
     await pause(Math.min(waitMs, Math.max(0, bound - Date.now())), opts.signal);
     opts.signal?.throwIfAborted();
   }
   let lost = false;
-  const renew = async (exec: Pick<BrainEngine, 'executeRaw'>) => {
-    if (!lost) lost = (await exec.executeRaw(`UPDATE gbrain_cycle_locks SET ttl_expires_at = now() + make_interval(mins => $3::int), last_refreshed_at = now()
-      WHERE id = $1 AND acquisition_token = $2::uuid RETURNING id`, [id, token, PAGE_EMBEDDING_LEASE_TTL_MINUTES])).length === 0;
+  const renew = async (exec: Pick<BrainEngine, 'renewPageEmbeddingLease'>) => {
+    if (!lost) lost = !await exec.renewPageEmbeddingLease(id, { acquisitionToken: token, ttlMinutes: PAGE_EMBEDDING_LEASE_TTL_MINUTES });
     return !lost;
   };
   const refresh = setInterval(() => {
@@ -111,11 +132,10 @@ export async function acquirePageEmbeddingLease(engine: BrainEngine, pageId: num
   refresh.unref?.();
   return {
     busy: false,
-    assertHeld: async tx => { if (!await renew(tx)) throw pageEmbeddingLeaseUnavailable(pageId, true); },
+    assertHeld: async tx => { if (!await renew(tx)) throw on.lost(); },
     [Symbol.asyncDispose]: async () => {
       clearInterval(refresh);
-      await engine.executeRaw(`DELETE FROM gbrain_cycle_locks
-        WHERE (id = $1 AND acquisition_token = $2::uuid) OR (id LIKE '${PAGE_EMBEDDING_LEASE_PREFIX}%' AND ttl_expires_at < now())`, [id, token])
+      await engine.releasePageEmbeddingLease(id, { acquisitionToken: token })
         .catch(() => { /* the TTL is the backstop */ });
     },
   };

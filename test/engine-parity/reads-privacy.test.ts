@@ -4,25 +4,30 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: for each of searchVector, getBacklinkCounts, getAdjacencyBoosts, supersedingPageSlugs, resolveAliases,
- *    aliasCanonicalRefs, getSalienceScores, getContentFlagsByPageIds, getUnverifiedExtractionPageIds and getEffectiveDates,
- *    a brain that holds a private page, a page of an owner-only source, a concept synthesized from an owner-only page, pages
+ *    aliasCanonicalRefs, getSalienceScores, getContentFlagsByPageIds, getUnverifiedExtractionPageIds, getEffectiveDates,
+ *    getLinks, getBacklinks, getTimeline, getPage and listPages, a brain that holds a private page, a page of an owner-only source, a concept synthesized from an owner-only page, pages
  *    of another source and pages a rename moved answers the same on every arm. PGLite's answer is asserted in the case, so a
  *    Rust refusal never stands in for an answer nobody checked.
  *  - Regression: a Rust arm that returns a page the SQL policy hides. These members called the store's page policy with no
  *    owner-only sources, so `excludePrivate` returned the page of an owner-only source, and a concept derived from it, on the
  *    Rust arm only (keyword search had the same leak until the owner-only rule reached the store's copy of the policy).
+ *    The Rust page, link and timeline reads refused `excludePrivate` (capability_missing in shadow mode), so they were
+ *    never compared; they refuse on master and answer with the fix.
+ *  - Contract (unread options): `requireSafeChunks` and an empty `takesHoldersAllowList` change nothing on getLinks,
+ *    getBacklinks, getTimeline, getPage and listPages on any arm, while the same values do change listTakes and keyword
+ *    search, so the case would fail if one of the five reads started to read them.
  *  - Why existing coverage misses it: the excludePrivate cases of search-reads.test.ts and links.test.ts seed no owner-only
  *    source, and search-privacy.test.ts reads only the keyword and chunk members.
  *  - Seam: none for the cases (typed methods only). Page ids are engine-dependent, so every case maps them back to slugs.
  *    One further test reads the Rust arm's own engine, because a parity case counts a refusal as a pass.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
 import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
-import { basisEmbedding, createSource, parityArms, resetArm, sorted, type EngineMethod, type ParityBackend } from './harness.ts';
+import { basisEmbedding, createSource, parityArms, sorted, type EngineMethod, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 import { whoCanRead } from '../../src/commands/access.ts';
@@ -119,7 +124,7 @@ async function seedBrain(engine: BrainEngine, backend: ParityBackend): Promise<S
   await seedPage(engine, { slug: 'notes/hub', input: { type: 'note', title: 'Hub', compiled_truth: 'hub', timeline: '' } });
   for (const key of SUPERSEDED) {
     const [source] = key.split(':');
-    await seedPage(engine, { slug: supersederSlug(key), input: { type: 'note', title: supersederSlug(key), compiled_truth: 'newer', timeline: '' } }, { sourceId: source! });
+    await seedPage(engine, { slug: supersederSlug(key), input: { type: 'note', title: supersederSlug(key), compiled_truth: 'newer', timeline: '' }, chunks: [chunk(0, 'newer')] }, { sourceId: source! });
   }
   // Links name the page by the slug it holds while they are written, so the renamed pages are linked before the rename.
   for (const p of MAIN) {
@@ -135,6 +140,8 @@ async function seedBrain(engine: BrainEngine, backend: ParityBackend): Promise<S
   for (const p of MAIN) {
     if (p.was) await engine.updateSlug(p.was, p.slug, { sourceId: p.source });
     await engine.setPageAliases(p.slug, p.source, [aliasOf(p.slug)]);
+    // One dated event on each page, for the timeline read (no other reader here reads timeline rows).
+    await engine.addTimelineEntry(p.slug, { date: '2024-03-05', summary: `event of ${p.slug}` }, { sourceId: p.source });
   }
   const ids = new Map<string, number>();
   for (const p of MAIN) ids.set(mainKey(p), (await engine.getPage(p.slug, { sourceId: p.source }))!.id);
@@ -193,6 +200,12 @@ const READERS: Reader[] = [
       const name = nameOf(s);
       return sorted([...found].map(([id, by]) => `${name(id)}<${by}`));
     } },
+  { member: 'supersedingPageEdges', universe: SUPERSEDED,
+    run: async (e, s, o) => {
+      const found = await e.supersedingPageEdges(SUPERSEDED.map((k) => s.ids.get(k)!), o as never);
+      const name = nameOf(s);
+      return sorted(found.map((row) => `${name(row.to_page_id)}<${row.by_slug}`));
+    } },
   { member: 'resolveAliases', universe: MAIN_KEYS,
     run: async (e, _s, o) => {
       const found = await e.resolveAliases(MAIN.map((p) => aliasOf(p.slug)), o as never);
@@ -208,15 +221,41 @@ const READERS: Reader[] = [
     run: async (e, s, o) => mapKeys(await e.getUnverifiedExtractionPageIds(MAIN_KEYS.map((k) => s.ids.get(k)!), o as never), nameOf(s)) },
   { member: 'getEffectiveDates', universe: MAIN_KEYS,
     run: async (e, s, o) => mapKeys(await e.getEffectiveDates(MAIN_KEYS.map(refOf), o as never), nameOf(s)) },
+  // The hub links to every main page; a renamed page is named by its new slug (links follow the page id).
+  { member: 'getLinks', universe: MAIN_KEYS,
+    run: async (e, _s, o) => sorted((await e.getLinks('notes/hub', o as never)).map((l) => `${l.to_source_id}:${l.to_slug}`)) },
+  { member: 'getBacklinks', universe: MAIN_KEYS,
+    run: async (e, _s, o) => {
+      const seen: string[] = [];
+      for (const p of MAIN) {
+        const links = await e.getBacklinks(p.slug, { sourceId: p.source, ...o } as never);
+        if (links.some((l) => l.from_slug === 'notes/hub')) seen.push(mainKey(p));
+      }
+      return sorted(seen);
+    } },
+  { member: 'getTimeline', universe: MAIN_KEYS,
+    run: async (e, _s, o) => {
+      const seen: string[] = [];
+      for (const p of MAIN) if ((await e.getTimeline(p.slug, { sourceId: p.source, ...o } as never)).length > 0) seen.push(mainKey(p));
+      return sorted(seen);
+    } },
+  { member: 'getPage', universe: MAIN_KEYS,
+    run: async (e, _s, o) => {
+      const seen: string[] = [];
+      for (const p of MAIN) if (await e.getPage(p.slug, { sourceId: p.source, ...o } as never)) seen.push(mainKey(p));
+      return sorted(seen);
+    } },
+  { member: 'listPages', universe: MAIN_KEYS,
+    run: async (e, _s, o) => sorted((await e.listPages({ limit: 500, ...o } as never)).map((p) => `${p.source_id}:${p.slug}`).filter((k) => MAIN_KEYS.includes(k))) },
 ];
 
 /** The expected view for the pages of the member's universe that the served policy leaves visible. */
 function visibleView(r: Reader): string[] {
-  if (r.member === 'supersedingPageSlugs') return sorted(['default:notes/open<sup/open', 'other:notes/other<sup/other']);
+  if (r.member === 'supersedingPageSlugs' || r.member === 'supersedingPageEdges') return sorted(['default:notes/open<sup/open', 'other:notes/other<sup/other']);
   return sorted(r.universe.filter((k) => !HIDDEN.includes(k)));
 }
 function allView(r: Reader): string[] {
-  if (r.member === 'supersedingPageSlugs') return sorted(SUPERSEDED.map((k) => `${k}<${supersederSlug(k)}`));
+  if (r.member === 'supersedingPageSlugs' || r.member === 'supersedingPageEdges') return sorted(SUPERSEDED.map((k) => `${k}<${supersederSlug(k)}`));
   return sorted(r.universe);
 }
 const reader = (member: EngineMethod): Reader => READERS.find((r) => r.member === member)!;
@@ -251,7 +290,7 @@ const openedCase = (r: Reader) => async (engine: BrainEngine, backend: ParityBac
   await engine.updateSourceConfig('vault', { owner_only: false });
   const view = await inBrainScope(backend, () => r.run(engine, seeded, { excludePrivate: true }));
   const rules = ['default:notes/private', 'default:notes/alias', 'default:notes/readers', 'other:notes/other-private', 'default:notes/private-moved'];
-  const expected = r.member === 'supersedingPageSlugs'
+  const expected = r.member === 'supersedingPageSlugs' || r.member === 'supersedingPageEdges'
     ? sorted(['default:notes/open<sup/open', 'other:notes/other<sup/other', 'vault:notes/vault<sup/vault'])
     : sorted(r.universe.filter((k) => !rules.includes(k)));
   expect(view).toEqual(expected);
@@ -294,6 +333,10 @@ describe('private pages, owner-only pages and other sources across the reads and
   parityTest('supersedingPageSlugs: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['supersedingPageSlugs'] }, servedCase(reader('supersedingPageSlugs')));
   parityTest('supersedingPageSlugs: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['supersedingPageSlugs'] }, closedCase(reader('supersedingPageSlugs')));
   parityTest('supersedingPageSlugs: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['supersedingPageSlugs'] }, openedCase(reader('supersedingPageSlugs')));
+  parityTest('supersedingPageEdges: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['supersedingPageEdges'] }, plainCase(reader('supersedingPageEdges')));
+  parityTest('supersedingPageEdges: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['supersedingPageEdges'] }, servedCase(reader('supersedingPageEdges')));
+  parityTest('supersedingPageEdges: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['supersedingPageEdges'] }, closedCase(reader('supersedingPageEdges')));
+  parityTest('supersedingPageEdges: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['supersedingPageEdges'] }, openedCase(reader('supersedingPageEdges')));
   parityTest('resolveAliases: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['resolveAliases'] }, plainCase(reader('resolveAliases')));
   parityTest('resolveAliases: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['resolveAliases'] }, servedCase(reader('resolveAliases')));
   parityTest('resolveAliases: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['resolveAliases'] }, closedCase(reader('resolveAliases')));
@@ -319,10 +362,37 @@ describe('private pages, owner-only pages and other sources across the reads and
   parityTest('getEffectiveDates: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['getEffectiveDates'] }, closedCase(reader('getEffectiveDates')));
   parityTest('getEffectiveDates: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['getEffectiveDates'] }, openedCase(reader('getEffectiveDates')));
 
+  parityTest('getLinks: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['getLinks'] }, plainCase(reader('getLinks')));
+  parityTest('getLinks: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['getLinks'] }, servedCase(reader('getLinks')));
+  parityTest('getLinks: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['getLinks'] }, closedCase(reader('getLinks')));
+  parityTest('getLinks: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['getLinks'] }, openedCase(reader('getLinks')));
+  parityTest('getLinks: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getLinks', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('getLinks')));
+  parityTest('getBacklinks: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['getBacklinks'] }, plainCase(reader('getBacklinks')));
+  parityTest('getBacklinks: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['getBacklinks'] }, servedCase(reader('getBacklinks')));
+  parityTest('getBacklinks: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['getBacklinks'] }, closedCase(reader('getBacklinks')));
+  parityTest('getBacklinks: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['getBacklinks'] }, openedCase(reader('getBacklinks')));
+  parityTest('getBacklinks: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getBacklinks', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('getBacklinks')));
+  parityTest('getTimeline: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['getTimeline'] }, plainCase(reader('getTimeline')));
+  parityTest('getTimeline: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['getTimeline'] }, servedCase(reader('getTimeline')));
+  parityTest('getTimeline: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['getTimeline'] }, closedCase(reader('getTimeline')));
+  parityTest('getTimeline: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['getTimeline'] }, openedCase(reader('getTimeline')));
+  parityTest('getTimeline: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getTimeline', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('getTimeline')));
+  parityTest('getPage: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['getPage'] }, plainCase(reader('getPage')));
+  parityTest('getPage: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['getPage'] }, servedCase(reader('getPage')));
+  parityTest('getPage: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['getPage'] }, closedCase(reader('getPage')));
+  parityTest('getPage: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['getPage'] }, openedCase(reader('getPage')));
+  parityTest('getPage: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getPage', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('getPage')));
+  parityTest('listPages: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['listPages'] }, plainCase(reader('listPages')));
+  parityTest('listPages: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['listPages'] }, servedCase(reader('listPages')));
+  parityTest('listPages: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['listPages'] }, closedCase(reader('listPages')));
+  parityTest('listPages: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['listPages'] }, openedCase(reader('listPages')));
+  parityTest('listPages: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['listPages', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('listPages')));
+
   parityTest('searchVector: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['searchVector', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('searchVector')));
   parityTest('getBacklinkCounts: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getBacklinkCounts', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('getBacklinkCounts')));
   parityTest('getAdjacencyBoosts: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getAdjacencyBoosts', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('getAdjacencyBoosts')));
   parityTest('supersedingPageSlugs: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['supersedingPageSlugs', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('supersedingPageSlugs')));
+  parityTest('supersedingPageEdges: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['supersedingPageEdges', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('supersedingPageEdges')));
   parityTest('resolveAliases: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['resolveAliases', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('resolveAliases')));
   parityTest('aliasCanonicalRefs: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['aliasCanonicalRefs', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('aliasCanonicalRefs')));
   parityTest('getSalienceScores: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getSalienceScores', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('getSalienceScores')));
@@ -346,6 +416,62 @@ describe('private pages, owner-only pages and other sources across the reads and
       }
       expect(canonical).toEqual(['default:notes/open-moved']);
       return { vector, canonical, aliases };
+    },
+  );
+});
+
+/**
+ * readPolicyOpts (src/core/ops/context.ts) sends `requireSafeChunks` and `takesHoldersAllowList` with every remote read.
+ * The page, link and timeline SQL never reads them. These values change a read that does read them (the second case), so
+ * an equal view in the first case shows the five members ignore them on every arm.
+ */
+const UNREAD = { requireSafeChunks: true, takesHoldersAllowList: [] as string[] };
+const UNREAD_READERS = ['getLinks', 'getBacklinks', 'getTimeline', 'getPage', 'listPages'] as const;
+
+/** The fixture brain, with `notes/open`'s chunk rewritten (not sealed, so not safe) and a take on it held by alice-example. */
+async function unsafeAndHeld(engine: BrainEngine, backend: ParityBackend): Promise<Seeded> {
+  const seeded = await seedBrain(engine, backend);
+  await engine.upsertChunks('notes/open', [chunk(0, 'reads ledger of notes/open, rewritten', { embedding: basisEmbedding(3), token_count: 3 })]);
+  await engine.addTakesBatch([{ page_id: seeded.ids.get('default:notes/open')!, row_num: 1, claim: 'Open page claim', kind: 'fact', holder: 'alice-example' }]);
+  return seeded;
+}
+
+describe('the read-policy options that the page, link and timeline reads never read', () => {
+  parityTest(
+    'requireSafeChunks and an empty takesHoldersAllowList change nothing on getLinks, getBacklinks, getTimeline, getPage and listPages',
+    { methods: ['getLinks', 'getBacklinks', 'getTimeline', 'getPage', 'listPages', 'upsertChunks', 'addTakesBatch'] },
+    async (engine, backend) => {
+      const seeded = await unsafeAndHeld(engine, backend);
+      const out: Record<string, unknown> = {};
+      for (const member of UNREAD_READERS) {
+        const r = reader(member);
+        const plain = await r.run(engine, seeded, { ...UNREAD });
+        const served = await inBrainScope(backend, () => r.run(engine, seeded, { excludePrivate: true, ...UNREAD }));
+        // The rewritten page and the page with the take stay in the view: neither option was read.
+        expect({ member, plain, served }).toEqual({ member, plain: allView(r), served: visibleView(r) });
+        expect(served).toContain('default:notes/open');
+        out[member] = { plain, served };
+      }
+      return out;
+    },
+  );
+
+  // Rust arm: searchKeyword takes requireSafeChunks only with excludePrivate (store-members/keyword.ts), so the case ends on
+  // its typed refusal after the takes read; PGLite's answer is asserted.
+  parityTest(
+    'the same values change the reads that do read them: an empty holder list drops the take and a safe-chunk search drops the rewritten page',
+    { methods: ['listTakes', 'searchKeyword', 'upsertChunks', 'addTakesBatch'] },
+    async (engine, backend) => {
+      const seeded = await unsafeAndHeld(engine, backend);
+      const page_id = seeded.ids.get('default:notes/open')!;
+      const claims = async (o: Record<string, unknown>) => (await engine.listTakes({ page_id, ...o })).map((t) => t.claim);
+      const takes = { all: await claims({}), none: await claims({ takesHoldersAllowList: UNREAD.takesHoldersAllowList }) };
+      expect(takes).toEqual({ all: ['Open page claim'], none: [] });
+      const finds = async (o: Record<string, unknown>) =>
+        (await engine.searchKeyword('ledger', { limit: 100, ...o })).some((row) => row.source_id === 'default' && row.slug === 'notes/open');
+      const keyword = { plain: await finds({}), safe: await finds({ requireSafeChunks: UNREAD.requireSafeChunks }) };
+      expect(keyword).toEqual({ plain: true, safe: false });
+      return { takes, keyword };
     },
   );
 });
@@ -397,35 +523,3 @@ describe('who-can-read and the open-page count on a brain that has, or once had,
   );
 });
 
-describe('the Rust arm serves each member and returns exactly the pages PGLite leaves visible', () => {
-  // A parity case counts a typed refusal as a pass, so this test reads the Rust arm's own engine: each member must answer
-  // (not refuse) with the view PGLite gave above, in a served brain and outside a scope.
-  test('every member answers under excludePrivate with the served view and the closed view', async () => {
-    const rust = arms().find((arm) => arm.backend === 'rust');
-    if (!rust) return;
-    await resetArm(rust);
-    const engine = rust.engine;
-    const seeded = await seedBrain(engine, 'rust');
-    for (const r of READERS) {
-      const served = await inBrainScope('rust', () => r.run(engine, seeded, { excludePrivate: true }));
-      expect({ member: r.member, served }).toEqual({ member: r.member, served: visibleView(r) });
-      const closed = await r.run(engine, seeded, { excludePrivate: true });
-      expect({ member: r.member, closed }).toEqual({ member: r.member, closed: [] });
-    }
-  });
-
-  // The members whose SQL reads a page policy but that the store does not serve under excludePrivate refuse it, naming the option.
-  test('the members the store does not serve under excludePrivate refuse it', async () => {
-    const rust = arms().find((arm) => arm.backend === 'rust');
-    if (!rust) return;
-    const engine = rust.engine;
-    const calls: Array<[string, () => Promise<unknown>]> = [
-      ['getTags', () => engine.getTags('notes/open', { excludePrivate: true })],
-    ];
-    for (const [member, call] of calls) {
-      const error = await (async () => call())().then(() => null, (e: unknown) => e as { code?: string; message?: string });
-      expect({ member, code: error?.code, message: error?.message })
-        .toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining('excludePrivate') });
-    }
-  });
-});

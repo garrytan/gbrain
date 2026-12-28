@@ -70,7 +70,7 @@ import { getWorktreeBinding } from './ownership.ts';
 import { checkOwner, ownerUnavailableError } from './owner-refusal.ts';
 import { loadRepairBusySet, repairBusy, repairBusyError } from './repair-busy.ts';
 import { submitPageMutation } from './page-mutations.ts';
-import { clearGitHold, recordSyncImportProvenance, syncDiskProvenance, syncImportParserFor } from './sync-holds.ts';
+import { clearGitHold, lockSummary, readGitHold, recordSyncImportProvenance, syncDiskProvenance, syncImportParserFor } from './sync-holds.ts';
 import { screenSyncImport } from './sync-prepare.ts';
 import type { SyncRename } from './sync-discovery.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
@@ -80,6 +80,7 @@ import { ADOPTED_CHANGE_REASON, adoptedHeadHolds, assertAdoptionCaller, commitAd
 import { recordSlugLineAlias } from '../page-state/rename-alias.ts';
 import type { WriteRequest } from './model.ts';
 import { bindOrigin } from './origin-guard.ts';
+import { isTombstoneRenameTarget, renamePageKeys, vacateTombstoneForRename } from './sync-rename-tombstone.ts';
 
 export interface ManagedFileRepairIntent extends Record<string, unknown> {
   kind: 'managed_file_repair';
@@ -358,12 +359,14 @@ export async function prepareManagedFileRepairMutation(engine: BrainEngine, row:
   const source = { sourceId: row.source_id };
   const snapshot = await engine.readPageSnapshot(row.slug, { ...source, includeDeleted: true });
   assertPageRevision(snapshot, { expectedRevision: p.expected_revision ?? null }); // null: admitted against an absent page; still a revision_conflict if one appeared (#5385)
-  if ((snapshot?.page.id ?? null) !== row.page_id || (snapshot?.page.source_path != null && snapshot.page.source_path !== p.sourcePath)) {
+  const moved = p.renameFrom && p.renameFrom.slug !== row.slug ? p.renameFrom : undefined;
+  const tombstoneTarget = isTombstoneRenameTarget(moved, row.slug, snapshot);
+  const deletedHoldImport = !moved && snapshot?.page.deleted_at != null && p.holdObservedAt !== undefined;
+  if ((snapshot?.page.id ?? null) !== row.page_id || (!tombstoneTarget && !deletedHoldImport && snapshot?.page.source_path != null && snapshot.page.source_path !== p.sourcePath)) {
     throw opError('page_identity_changed', 'The repaired path no longer names the previewed page.',
       `Page ${row.slug} in source ${row.source_id} was replaced, removed, or now maps to a different file than ${p.sourcePath}, so repair request ${row.request_id} published nothing. Preview the repair again.`,
       { fix: previewFix(row.source_id, kind) });
   }
-  const moved = p.renameFrom && p.renameFrom.slug !== row.slug ? p.renameFrom : undefined;
   const assertRenameSource = async (tx: BrainEngine) => {
     if (!moved) return null;
     const previous = await tx.readPageSnapshot(moved.slug, { ...source, includeDeleted: true });
@@ -387,7 +390,7 @@ export async function prepareManagedFileRepairMutation(engine: BrainEngine, row:
   // afterCommit follows the import that published (a page stored in segments chunks what its publication left unsealed).
   let published = ready;
   return { observedRevision: snapshot?.revision ?? null, noop: ready.noop && !fileChanges && !moved, contentUnchanged: ready.noop && !fileChanges && !moved,
-    trust: await ownerImportTrust(engine, row, ready.parsedPage.frontmatter, p.sourcePath), deferEmbedding: p.noEmbed, ...(moved ? { additionalPageKeys: [{ sourceId: row.source_id, slug: moved.slug }] } : {}),
+    trust: await ownerImportTrust(engine, row, ready.parsedPage.frontmatter, p.sourcePath), deferEmbedding: p.noEmbed, ...(moved ? { additionalPageKeys: renamePageKeys(row.source_id, row.slug, moved, snapshot) } : {}),
     ...(ready.afterCommit || moved ? { afterCommit: async (target: BrainEngine) => { await published.afterCommit?.(target); } } : {}),
     ...(fileChanges || adopted ? { file: { root, path: target, content: bytes, expectedBeforeHash: p.beforeHash,
       ...(adoptNote ? { commit: adoptNote }
@@ -402,6 +405,10 @@ export async function prepareManagedFileRepairMutation(engine: BrainEngine, row:
       if (adopted && !await adoptedHeadHolds(binding, root, target, adopted.head, adopted.blob)) throw changedSincePreview(row.source_id, p.path, 'git HEAD moved after its local edit was read', kind);
       // #8755: the caller's claim and the index are read again here, where the adoption commits: a cancel or a conflict may come after preparation.
       if (adopted && !await adoptionLanded()) await assertAdoptionCaller(tx, row, adopted.caller, true);
+      if (adopted) {
+        await lockSummary(tx, row.source_id, row.source_incarnation);
+        if (await readGitHold(tx, row.source_id, row.source_incarnation, p.path)) throw changedSincePreview(row.source_id, p.path, 'sync holds this canonical path', kind);
+      }
       if (adopted && adopted.head !== null && await conflictOrOperation(root, target)) throw changedSincePreview(row.source_id, p.path, 'a merge, rebase or conflicted path appeared after its local edit was read', kind);
       if (contentRepair?.declared_alias) await assertDeclaredSlugAbsent(tx, row.source_id, root, p, contentRepair.declared_alias, row.slug, kind);
       await assertRenameSource(tx);
@@ -410,6 +417,9 @@ export async function prepareManagedFileRepairMutation(engine: BrainEngine, row:
     apply: async tx => {
       let applied = ready;
       if (moved) {
+        if (tombstoneTarget) await vacateTombstoneForRename(tx, { sourceId: row.source_id, slug: row.slug, tombstoneId: snapshot!.page.id,
+          onMissing: () => changedSincePreview(row.source_id, p.path, `tombstone ${row.slug} changed before ${moved.slug} could move onto it`, kind),
+          onAccessRestricted: () => changedSincePreview(row.source_id, p.path, `deleted page ${row.slug} is protected by an exact page access rule and cannot be vacated until purged`, kind) });
         if (await tx.updateSlug(moved.slug, row.slug, source) !== 1) throw changedSincePreview(row.source_id, p.path, `page ${moved.slug} could not move to ${row.slug}`, kind);
         if (publication.renamedType) await tx.executeRaw('UPDATE pages SET type=$3 WHERE source_id=$1 AND slug=$2', [row.source_id, row.slug, publication.renamedType]);
         let movedImport: PreparedContentImport | undefined;
@@ -425,7 +435,7 @@ export async function prepareManagedFileRepairMutation(engine: BrainEngine, row:
       await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath: p.sourcePath });
       // A body stored in segments was sealed by its import's apply when complete (sealSegmentedPage); the inline text seal reads the whole timeline.
       if (!applied.noop) { await project(tx); if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id); }
-      const holdCleared = await clearGitHold(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, path: p.path, observedAt: p.holdObservedAt ?? new Date().toISOString() });
+      const holdCleared = adopted ? false : await clearGitHold(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, path: p.path, observedAt: p.holdObservedAt ?? new Date().toISOString() });
       if (contentRepair?.declared_alias) await recordSlugLineAlias(tx, row.source_id, contentRepair.declared_alias, row.slug);
       // #6712 PR 1: the record names what is on disk now (the approved bytes), the page revision they produced and the parser, so the next discovery prescreens the file.
       const page = await tx.readPageSnapshot(row.slug, { ...source, includeDeleted: true });

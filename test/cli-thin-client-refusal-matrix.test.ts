@@ -58,6 +58,7 @@ const ROUTING_ROWS: string[][] = [
   ['eval', 'whoknows'],
   ['doctor'],
   ['waiting'],
+  ['onboard', '--propose'],
   ['think', 'q'],
   ['recall', 'q'],
   ['query', 'q'],
@@ -112,8 +113,10 @@ describe('A16b thin-client refusal matrix', () => {
     routing = await run(ROUTING_ROWS);
   }, 300_000);
 
-  test('the matrix covers all 77 handleCliOnly cases', () => {
-    expect(CASES.length).toBe(77);
+  test('the matrix covers all 90 handleCliOnly cases', () => {
+    expect(CASES.filter(command => command !== 'episodes')).toHaveLength(90);
+    expect(CASES).toContain('episodes');
+    expect(CASES.length).toBe(91);
   });
 
   test('every handleCliOnly case, run bare on a thin client, matches the golden', () => {

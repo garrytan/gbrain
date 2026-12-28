@@ -221,7 +221,7 @@ export function syncOutcome(result: Pick<SyncResult, 'status' | 'reason' | 'mana
   if (result.drain) return result.drain.outcome;
   if (TERMINAL_STATUSES.has(result.status)) return 'synced';
   if (result.status === 'blocked_by_failures' || result.managedWrite) return 'blocked';
-  if (result.reason === 'pull_failed' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial') return 'blocked';
+  if (result.reason === 'pull_failed' || result.reason === 'behind_other_host' || result.reason === 'unreadable_paths' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial') return 'blocked';
   return 'resumable';
 }
 
@@ -296,10 +296,12 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
  * Aborts shortly before the earlier of a strict out-of-band deadline and the caller's own deadline (#6706: a job's
  * `timeout_at`), so the drain writes the final result instead of the watchdog.
  */
-function cooperativeDeadline(callerAtMs?: number): { signal?: AbortSignal; dispose(): void } {
+function cooperativeDeadline(callerAtMs?: number, yieldSignal?: AbortSignal): { signal?: AbortSignal; dispose(): void } {
   const run = currentRunDeadline();
   const atMs = Math.min(run?.strict ? run.atMs : Infinity, callerAtMs ?? Infinity);
-  if (!Number.isFinite(atMs)) return { dispose() {} };
+  if (!Number.isFinite(atMs)) {
+    return yieldSignal ? { signal: yieldSignal, dispose() {} } : { dispose() {} };
+  }
   const remaining = atMs - Date.now();
   const stopAt = Date.now() + Math.max(0, remaining - Math.min(DEADLINE_MARGIN_MS, remaining / 2));
   const controller = new AbortController();
@@ -307,12 +309,13 @@ function cooperativeDeadline(callerAtMs?: number): { signal?: AbortSignal; dispo
   // A past stop instant aborts now; a far one re-arms in steps, because setTimeout fires at once past 2^31-1 ms.
   const arm = () => {
     const wait = stopAt - Date.now();
-    if (wait <= 0) { controller.abort(new Error('run deadline')); return; }
+    if (wait <= 0) { controller.abort(new DOMException('run deadline', 'AbortError')); return; }
     timer = setTimeout(arm, Math.min(wait, MAX_TIMER_MS));
     timer.unref?.();
   };
   arm();
-  return { signal: controller.signal, dispose: () => clearTimeout(timer) };
+  const signal = yieldSignal ? AbortSignal.any([controller.signal, yieldSignal]) : controller.signal;
+  return { signal, dispose: () => clearTimeout(timer) };
 }
 
 export interface StallProbe {
@@ -339,6 +342,8 @@ export interface DrainInput {
   signal?: AbortSignal;
   /** #6706: absolute epoch ms the drain stops before (cooperatively, `resumable / deadline`); a job passes its `timeout_at`. */
   deadlineAtMs?: number;
+  /** Cooperative yield signal: stops the drain as `resumable / deadline` when a notifier preempts a long slice for a waiting source. */
+  yieldSignal?: AbortSignal;
   onProgress?: SyncOpts['onProgress'];
   probe?: StallProbe;
   /** Throttled progress lines on stderr (CLI). */
@@ -395,7 +400,7 @@ function inPassHeadAge(): (requestId: string | null | undefined, at: number, flo
 export async function runDrain(input: DrainInput): Promise<SyncResult> {
   const clock = input.clock ?? Date.now;
   const startedAt = clock(), headAge = inPassHeadAge();
-  const coop = cooperativeDeadline(input.deadlineAtMs);
+  const coop = cooperativeDeadline(input.deadlineAtMs, input.yieldSignal);
   const signal = coop.signal && input.signal ? AbortSignal.any([input.signal, coop.signal]) : coop.signal ?? input.signal;
   /** #6706: the drain's own deadline (not the caller's cancellation) stopped it, so the stop is a resumable report. */
   const deadlineStop = () => !!coop.signal?.aborted && !input.signal?.aborted;
@@ -524,13 +529,13 @@ export async function runDrain(input: DrainInput): Promise<SyncResult> {
     // #6706: the pass already sees the deadline through its signal; one that has not returned within the grace is abandoned like a
     // stalled pass (its signal aborted, its late result dropped), so the drain still reports before the caller's hard deadline.
     let graceTimer: ReturnType<typeof setTimeout> | undefined, onDeadline: (() => void) | undefined;
-    const expired = coop.signal ? new Promise<{ deadline: true }>(resolve => {
+    const expired = signal ? new Promise<{ deadline: true }>(resolve => {
       onDeadline = () => { graceTimer = setTimeout(() => { live = false; markPassAbandoned(passSignal); controller.abort(new DrainPassAbandoned('deadline')); resolve({ deadline: true }); }, input.deadlineGraceMs ?? DEADLINE_PASS_GRACE_MS); graceTimer.unref?.(); };
-      if (coop.signal!.aborted) onDeadline(); else coop.signal!.addEventListener('abort', onDeadline, { once: true });
+      if (signal.aborted) onDeadline(); else signal.addEventListener('abort', onDeadline, { once: true });
     }) : null;
     return Promise.race([running.then(result => ({ result })), stopped, ...(expired ? [expired] : [])]).finally(() => {
       live = false; if (timer) clearInterval(timer); timer = null; inPass = false;
-      clearTimeout(graceTimer); if (onDeadline) coop.signal?.removeEventListener('abort', onDeadline);
+      clearTimeout(graceTimer); if (onDeadline) signal?.removeEventListener('abort', onDeadline);
     });
   };
   const finish = (result: SyncResult, outcome: DrainOutcome, stopReason?: DrainStopReason, extra?: Partial<DrainReport>): SyncResult => {
@@ -555,7 +560,7 @@ export async function runDrain(input: DrainInput): Promise<SyncResult> {
         inPass = true;
         const governed = await governedPass();
         if ('stall' in governed) return finish(last ?? NO_PASS_RESULT, 'blocked', 'drain_stalled', { stall: governed.stall });
-        if ('deadline' in governed) return finish(last ?? NO_PASS_RESULT, 'resumable', 'deadline');
+        if ('deadline' in governed) return finish(last ?? NO_PASS_RESULT, 'resumable', abortStop(signal) === 'terminated' ? 'terminated' : 'deadline');
         result = governed.result;
         attempt = 0; capacity = null;
         // A cursor slice's counts are its run's so far; a pass result carries its own pass's (each resumed slice is a new pass_id).
@@ -564,7 +569,7 @@ export async function runDrain(input: DrainInput): Promise<SyncResult> {
           const sum: RunCounts = carried ?? { added: 0, modified: 0, deleted: 0, renamed: 0, chunksCreated: 0 };
           carried = { added: sum.added + last.added, modified: sum.modified + last.modified, deleted: sum.deleted + last.deleted, renamed: sum.renamed + last.renamed, chunksCreated: sum.chunksCreated + last.chunksCreated };
         }
-        last = result;
+        result = last = carryDeletesWithheldResult(last, result);
       } catch (error) {
         // #6706: a retryable stop or the drain's own abort that lands after its deadline is the deadline, reported resumable; a fatal error still throws.
         const retryable = isWriteCapacityWait(error) || isConnectionDrop(error) || error === coop.signal?.reason || error instanceof DrainPassAbandoned
@@ -852,7 +857,7 @@ export async function drainManagedSync(engine: BrainEngine, opts: SyncOpts, anno
   // #6696 (A7): the first pass checks the run's estimated receipts against the capacity left before any admission.
   let preflighted = false;
   try {
-    result = await runDrain({ signal: opts.signal, deadlineAtMs: opts.deadlineAtMs, onProgress: opts.onProgress, probe: engineStallProbe(engine, opts.sourceId), announce, publicationCeilingMs, governMs: opts.governMs,
+    result = await runDrain({ signal: opts.signal, deadlineAtMs: opts.deadlineAtMs, yieldSignal: opts.yieldSignal, onProgress: opts.onProgress, probe: engineStallProbe(engine, opts.sourceId), announce, publicationCeilingMs, governMs: opts.governMs,
       reconnect: error => engine.reconnect({ error }),
       bulk: { enabled: bulk.enabled, reason: bulk.reason, lanes: bulk.lanes ?? 1, lanesMax: bulk.lanesMax, lanesReason: bulk.lanesReason ?? null, lanesCap: bulk.lanesCap },
       pass: (signal, onProgress) => {
@@ -864,24 +869,66 @@ export async function drainManagedSync(engine: BrainEngine, opts: SyncOpts, anno
       } });
   } finally {
     if (laneRun) {
-      // #6706: a caller deadline bounds lane teardown too; stats a late close would have added are simply left out of the report.
-      const left = opts.deadlineAtMs === undefined ? null : Math.max(0, opts.deadlineAtMs - Date.now());
-      const stats = left === null ? await closeLaneRun(laneRun)
-        : await Promise.race([closeLaneRun(laneRun), new Promise<undefined>(resolve => { const t: ReturnType<typeof setTimeout> = setTimeout(() => resolve(undefined), left); t.unref?.(); })]);
-      const lanes = result?.drain?.bulk?.lanes;
-      if (lanes && stats) Object.assign(lanes, { busy: stats.busy, apply_ms_per_page: stats.applyMsPerPage, turn_wait_share: stats.turnWaitShare });
+      // #6706 / GST-6165: a caller abort or deadline aborts in-flight lane waits and bounds lane teardown so open
+      // lane transactions release their Postgres pool slots instead of sitting for up to 90s.
+      const abortedAtEntry = opts.signal?.aborted === true || opts.yieldSignal?.aborted === true || result?.drain?.stop_reason === 'deadline' || deadlinePassed(opts.deadlineAtMs);
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      let deadlineCtrl: AbortController | undefined;
+      if (!abortedAtEntry && opts.deadlineAtMs !== undefined) {
+        deadlineCtrl = new AbortController();
+        deadlineTimer = setTimeout(() => deadlineCtrl!.abort(new DOMException('deadline', 'AbortError')), Math.max(0, opts.deadlineAtMs - Date.now()));
+        deadlineTimer.unref?.();
+      }
+      const closeSignals = [opts.signal, opts.yieldSignal, deadlineCtrl?.signal].filter((s): s is AbortSignal => !!s);
+      const closeSignal = closeSignals.length > 1 ? AbortSignal.any(closeSignals) : closeSignals[0];
+      try {
+        const left = abortedAtEntry
+          ? Math.min(opts.deadlineAtMs === undefined ? 2_000 : Math.max(200, opts.deadlineAtMs - Date.now()), 2_000)
+          : opts.deadlineAtMs === undefined ? null : Math.max(200, opts.deadlineAtMs - Date.now() + 200);
+        const closing = closeLaneRun(laneRun, left ?? undefined, { abort: abortedAtEntry, signal: closeSignal, abortMaxMs: 2_000 });
+        const stats = left === null && !closeSignal ? await closing
+          : await new Promise<Awaited<typeof closing> | undefined>(resolve => {
+              let settled = false;
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const done = (v: Awaited<typeof closing> | undefined) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                closeSignal?.removeEventListener('abort', onAbortDuringClose);
+                resolve(v);
+              };
+              const arm = (ms: number) => {
+                clearTimeout(timer);
+                timer = setTimeout(() => done(undefined), Math.max(0, ms));
+                timer.unref?.();
+              };
+              const onAbortDuringClose = () => {
+                arm(opts.deadlineAtMs === undefined ? 2_000 : Math.min(2_000, Math.max(200, opts.deadlineAtMs - Date.now())));
+              };
+              if (left !== null) arm(left);
+              if (closeSignal) {
+                if (closeSignal.aborted) onAbortDuringClose();
+                else closeSignal.addEventListener('abort', onAbortDuringClose, { once: true });
+              }
+              closing.then(done, () => done(undefined));
+            });
+        const lanes = result?.drain?.bulk?.lanes;
+        if (lanes && stats) Object.assign(lanes, { busy: stats.busy, apply_ms_per_page: stats.applyMsPerPage, turn_wait_share: stats.turnWaitShare });
+      } finally {
+        clearTimeout(deadlineTimer);
+      }
     }
   }
   // #6340: on a live checkout HEAD moves while the run drains its pinned manifest. One bounded extra pass imports the commits
   // since the pin (an incremental pin..HEAD discovery, which also re-screens holds whose file a later commit changed), so the
   // invocation ends at HEAD instead of leaving the gap to the next launch. Never a second extra pass: a checkout that keeps
   // committing would otherwise loop forever.
-  if (result.drain?.outcome === 'synced' && result.toCommit && !opts.dryRun && !opts.signal?.aborted && result.status !== 'up_to_date' && !result.staged && !deadlinePassed(opts.deadlineAtMs)) {
+  if (result.drain?.outcome === 'synced' && result.toCommit && !opts.dryRun && !opts.signal?.aborted && !opts.yieldSignal?.aborted && result.status !== 'up_to_date' && !result.staged && !deadlinePassed(opts.deadlineAtMs)) {
     const head = await headOfSource(engine, opts);
     if (head && head !== result.toCommit) {
       if (announce) serr(`[sync] HEAD moved past the pinned target ${result.toCommit.slice(0, 8)} while the run drained; one more pass imports the commits since (to ${head.slice(0, 8)}).`);
       const pin = result.toCommit;
-      const again = await runDrain({ signal: opts.signal, deadlineAtMs: opts.deadlineAtMs, onProgress: opts.onProgress, probe: engineStallProbe(engine, opts.sourceId), announce: false, publicationCeilingMs, governMs: opts.governMs,
+      const again = await runDrain({ signal: opts.signal, deadlineAtMs: opts.deadlineAtMs, yieldSignal: opts.yieldSignal, onProgress: opts.onProgress, probe: engineStallProbe(engine, opts.sourceId), announce: false, publicationCeilingMs, governMs: opts.governMs,
         reconnect: error => engine.reconnect({ error }),
         bulk: { enabled: bulk.enabled, reason: bulk.reason, lanes: bulk.lanes ?? 1, lanesMax: bulk.lanesMax, lanesReason: bulk.lanesReason ?? null, lanesCap: bulk.lanesCap },
         pass: (signal, onProgress) => performManagedSync(engine, { ...opts, signal, onProgress, drainStartedAt, ...(bulk.enabled ? { bulk: { ...bulk, laneRun } } : {}) }) });
@@ -905,14 +952,22 @@ async function headOfSource(engine: BrainEngine, opts: SyncOpts): Promise<string
   } catch { return null; }
 }
 
+/** Preserve `newly_withheld: true` across passes in one invocation when a later pass reports the same withheld set hash. */
+function carryDeletesWithheldResult(prev: SyncResult | null | undefined, next: SyncResult): SyncResult {
+  if (!prev?.deletes_withheld?.newly_withheld || !next.deletes_withheld || prev.deletes_withheld.set_hash !== next.deletes_withheld.set_hash) return next;
+  return { ...next, deletes_withheld: { ...next.deletes_withheld, newly_withheld: true } };
+}
+
 /** #6340: the first drain's report plus the extra pass's: page counts and holds add up, the outcome and `next` are the extra pass's. */
-function mergeExtraPass(first: SyncResult, extra: SyncResult, span: { from: string; to: string }): SyncResult {
+export function mergeExtraPass(first: SyncResult, extra: SyncResult, span: { from: string; to: string }): SyncResult {
   const f = first.drain!, e = extra.drain;
   const held = [...(first.held ?? []), ...(extra.held ?? [])];
+  const withheld = extra.deletes_withheld ? carryDeletesWithheldResult(first, extra).deletes_withheld : undefined;
   return { ...extra, added: first.added + extra.added, modified: first.modified + extra.modified, deleted: first.deleted + extra.deleted, renamed: first.renamed + extra.renamed,
     chunksCreated: first.chunksCreated + extra.chunksCreated, fromCommit: first.fromCommit,
     waived: { imports: (first.waived?.imports ?? 0) + (extra.waived?.imports ?? 0), deletes: (first.waived?.deletes ?? 0) + (extra.waived?.deletes ?? 0) },
     ...(held.length ? { held, held_count: held.length } : {}),
+    ...(withheld ? { deletes_withheld: withheld } : {}),
     drain: { ...(e ?? f), outcome: e?.outcome ?? 'synced', passes: f.passes + (e?.passes ?? 1), processed: f.processed + (e?.processed ?? 0), written: f.written + (e?.written ?? 0),
       waived: f.waived + (e?.waived ?? 0), extra_pass: span } };
 }

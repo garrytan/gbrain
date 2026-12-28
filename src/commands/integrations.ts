@@ -1044,11 +1044,16 @@ import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   statSync as fsStatSync,
+  lstatSync,
   realpathSync,
   chmodSync,
   appendFileSync as fsAppendFileSync,
 } from 'node:fs';
 import { resolve as pathResolve, dirname as pathDirname } from 'node:path';
+import {
+  backUpBeforeUpdate, INSTALL_RECORD_FORMAT, leavesRepo, placeFile, regularFileHash, repairFromJournal, settledRecord, writeInstallRecord,
+  type GbrainSourceJson, type InstalledFileRecord,
+} from './integrations-install-record.ts';
 
 interface ManifestFileEntry {
   src: string;
@@ -1065,21 +1070,6 @@ interface InstallManifest {
   files: ManifestFileEntry[];
   skills: ManifestFileEntry[];
   resolver_rows_to_append?: string[];
-}
-
-interface InstalledFileRecord {
-  src: string;
-  target: string;
-  sha256: string;
-  mode: string;
-}
-
-interface GbrainSourceJson {
-  recipe: string;
-  gbrain_version: string;
-  install_kind: InstallKind;
-  copied_at: string;
-  files: InstalledFileRecord[];
 }
 
 function sha256OfFile(path: string): string {
@@ -1188,6 +1178,8 @@ interface RefreshClassification {
   recordedSha?: string;
   currentSrcSha?: string;
   currentHostSha?: string;
+  /** The path leads out of the host repository, so refresh neither writes nor removes it. */
+  outside?: boolean;
 }
 
 /**
@@ -1205,10 +1197,11 @@ function sha256OfBuffer(buf: Buffer): string {
  * For every manifest entry + every host file:
  *   - identical:        host hash == src hash → no-op
  *   - stale:            host hash == recorded hash && host hash != src hash → safe to update
- *   - locally-modified: host hash != recorded hash && host hash != src hash → operator edited
+ *   - locally-modified: any other host file → operator edited it, or put their own file or a link at that path; also
+ *                       every path that leads out of the host repository
  *   - source-deleted:   manifest dropped this file; host still has it
- *   - host-deleted:     manifest has it; host file missing
- *   - new-in-manifest:  file in manifest, not in prior install record
+ *   - host-deleted:     manifest and install record have it; host file missing
+ *   - new-in-manifest:  manifest has it, install record does not; host file missing
  */
 function classifyForRefresh(
   manifestEntries: ManifestFileEntry[],
@@ -1236,40 +1229,24 @@ function classifyForRefresh(
       continue;
     }
 
-    let currentHostSha: string | undefined;
-    let hostExists = false;
-    try {
-      currentHostSha = sha256OfBuffer(readFileSync(targetPath));
-      hostExists = true;
-    } catch {
-      hostExists = false;
-    }
+    const outside = leavesRepo(resolvedTarget, entry.target);
+    const hostExists = lstatSync(targetPath, { throwIfNoEntry: false }) !== undefined;
+    const currentHostSha = regularFileHash(targetPath);
 
     const recorded = recordedByTarget.get(entry.target);
-
-    if (!hostExists) {
-      classifications.push({ src: entry.src, target: entry.target, state: 'host-deleted', recordedSha: recorded?.sha256, currentSrcSha });
-      continue;
-    }
-
-    if (!recorded) {
-      classifications.push({ src: entry.src, target: entry.target, state: 'new-in-manifest', currentSrcSha, currentHostSha });
-      continue;
-    }
-
-    if (currentHostSha === currentSrcSha) {
-      classifications.push({ src: entry.src, target: entry.target, state: 'unchanged-identical', recordedSha: recorded.sha256, currentSrcSha, currentHostSha });
-    } else if (currentHostSha === recorded.sha256) {
-      classifications.push({ src: entry.src, target: entry.target, state: 'unchanged-stale', recordedSha: recorded.sha256, currentSrcSha, currentHostSha });
-    } else {
-      classifications.push({ src: entry.src, target: entry.target, state: 'locally-modified', recordedSha: recorded.sha256, currentSrcSha, currentHostSha });
-    }
+    let state: FileRefreshState;
+    if (outside) state = 'locally-modified';
+    else if (!hostExists) state = recorded ? 'host-deleted' : 'new-in-manifest';
+    else if (currentHostSha === currentSrcSha) state = 'unchanged-identical';
+    else if (currentHostSha && currentHostSha === recorded?.sha256) state = 'unchanged-stale';
+    else state = 'locally-modified';
+    classifications.push({ src: entry.src, target: entry.target, state, recordedSha: recorded?.sha256, currentSrcSha, currentHostSha, outside });
   }
 
   // Pass 2: anything in recorded but NOT in current manifest = source-deleted.
   for (const r of recordedFiles) {
     if (!manifestTargets.has(r.target)) {
-      classifications.push({ src: r.src, target: r.target, state: 'source-deleted', recordedSha: r.sha256 });
+      classifications.push({ src: r.src, target: r.target, state: 'source-deleted', recordedSha: r.sha256, outside: leavesRepo(resolvedTarget, r.target) });
     }
   }
 
@@ -1282,6 +1259,7 @@ function classifyForRefresh(
 function appendRefreshLog(targetVoiceAgentDir: string, event: object) {
   try {
     const logPath = pathResolve(targetVoiceAgentDir, '.gbrain-source.refresh.log');
+    if (lstatSync(logPath, { throwIfNoEntry: false })?.isSymbolicLink()) return; // never append to a file elsewhere
     fsAppendFileSync(logPath, JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n');
   } catch {
     /* non-fatal */
@@ -1324,6 +1302,11 @@ async function refreshRecipeIntoHostRepo(
     throw new Error(`.gbrain-source.json not found at ${sourceFilePath} — this target was never installed via copy-into-host-repo; run without --refresh first`);
   }
 
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- this call is the check that refuses a path outside the repository.
+  if (leavesRepo(resolvedTarget, join(manifest.target_root_relative_to_host_repo, '.gbrain-source.json'))) {
+    throw new Error(`${sourceFilePath} is outside ${resolvedTarget}, through a linked folder. Refresh only changes files inside the repository it is given; nothing was changed.`);
+  }
+
   let recorded: GbrainSourceJson;
   try {
     recorded = JSON.parse(readFileSync(sourceFilePath, 'utf8'));
@@ -1336,7 +1319,11 @@ async function refreshRecipeIntoHostRepo(
   }
 
   const allManifestEntries: ManifestFileEntry[] = [...(manifest.files || []), ...(manifest.skills || [])];
-  const classifications = classifyForRefresh(allManifestEntries, recorded.files || [], recipeBundleRoot, resolvedTarget);
+  const targetVoiceAgentDir = pathResolve(resolvedTarget, manifest.target_root_relative_to_host_repo);
+  const olderRecord = recorded.record_format !== INSTALL_RECORD_FORMAT;
+  let record: GbrainSourceJson = { ...recorded, files: recorded.files ?? [] };
+  if (olderRecord) record = repairFromJournal(record, allManifestEntries, pathResolve(targetVoiceAgentDir, '.gbrain-source.refresh.log'));
+  const classifications = classifyForRefresh(allManifestEntries, record.files, recipeBundleRoot, resolvedTarget);
 
   // Print classification summary.
   const counts: Record<string, number> = {};
@@ -1354,7 +1341,14 @@ async function refreshRecipeIntoHostRepo(
     return { classifications, applied: 0, manifestPath };
   }
 
-  const targetVoiceAgentDir = pathResolve(resolvedTarget, manifest.target_root_relative_to_host_repo);
+  if (olderRecord) {
+    const stale = classifications.filter((c) => c.state === 'unchanged-stale');
+    const saved = backUpBeforeUpdate(stale.map((c) => ({ target: c.target, hash: c.currentHostSha! })), resolvedTarget, targetVoiceAgentDir);
+    for (const c of stale) if (!saved.has(c.target)) c.state = 'locally-modified'; // it changed since the scan
+    record = settledRecord(record, saved);
+    // Before anything is copied or journaled, so a refresh that stops half-way leaves a record the next one can trust.
+    writeInstallRecord(sourceFilePath, record);
+  }
   appendRefreshLog(targetVoiceAgentDir, { event: 'refresh_started', recipe: recipeId, counts });
 
   let applied = 0;
@@ -1364,69 +1358,61 @@ async function refreshRecipeIntoHostRepo(
     const srcAbs = pathResolve(recipeBundleRoot, c.src);
     const targetAbs = pathResolve(resolvedTarget, c.target);
     const manifestEntry = allManifestEntries.find((e) => e.target === c.target);
+    const recordEntry = record.files.find((f) => f.target === c.target);
+    const written = { src: c.src, target: c.target, sha256: c.currentSrcSha!, mode: manifestEntry?.mode || '0644' };
+    const place = (seen: Parameters<typeof placeFile>[3], event: string, decision?: string): boolean => {
+      if (placeFile(srcAbs, targetAbs, manifestEntry?.mode, seen)) {
+        updatedFiles.push(written);
+        applied++;
+        appendRefreshLog(targetVoiceAgentDir, { event, src: c.src, target: c.target, decision });
+        return true;
+      }
+      if (recordEntry) updatedFiles.push(olderRecord ? { ...recordEntry, sha256: '' } : recordEntry);
+      appendRefreshLog(targetVoiceAgentDir, { event: 'preserved_local', src: c.src, target: c.target, decision: 'keep-mine' });
+      console.log(`  [${c.state}] ${c.target} → keep-mine: it changed while the refresh ran`);
+      return false;
+    };
 
     switch (c.state) {
       case 'unchanged-identical': {
-        // No-op. Carry forward the recorded entry.
-        const r = recorded.files.find((f) => f.target === c.target);
-        if (r) updatedFiles.push(r);
+        // No-op on the file. Without a record entry it is the operator's own, equal by chance, and stays theirs.
+        if (recordEntry) updatedFiles.push(written);
         break;
       }
       case 'unchanged-stale': {
         // Operator's file matches the recorded SHA; source has moved. Auto-update.
-        copyFileSync(srcAbs, targetAbs);
-        if (manifestEntry?.mode) {
-          try { chmodSync(targetAbs, parseInt(manifestEntry.mode, 8)); } catch { /* ignore */ }
-        }
-        const newSha = sha256OfBuffer(readFileSync(srcAbs));
-        updatedFiles.push({ src: c.src, target: c.target, sha256: newSha, mode: manifestEntry?.mode || '0644' });
-        applied++;
-        appendRefreshLog(targetVoiceAgentDir, { event: 'updated', src: c.src, target: c.target, decision: 'take-theirs' });
+        place({ hash: c.currentHostSha! }, 'updated', 'take-theirs');
         break;
       }
       case 'locally-modified': {
-        const decision = opts.autoMode || 'keep-mine'; // Default to safety: preserve local edit.
+        const decision = c.outside ? 'keep-mine' : opts.autoMode || 'keep-mine'; // Default to safety: preserve local edit.
         if (decision === 'take-theirs') {
-          copyFileSync(srcAbs, targetAbs);
-          if (manifestEntry?.mode) {
-            try { chmodSync(targetAbs, parseInt(manifestEntry.mode, 8)); } catch { /* ignore */ }
-          }
-          const newSha = sha256OfBuffer(readFileSync(srcAbs));
-          updatedFiles.push({ src: c.src, target: c.target, sha256: newSha, mode: manifestEntry?.mode || '0644' });
-          applied++;
-          appendRefreshLog(targetVoiceAgentDir, { event: 'overwrote_local', src: c.src, target: c.target, decision: 'take-theirs' });
+          place('anything', 'overwrote_local', 'take-theirs');
         } else {
-          // keep-mine — the operator's file stays; we update the recorded SHA to their current host SHA
-          // so future refreshes don't re-flag the same file until either side changes again.
-          updatedFiles.push({ src: c.src, target: c.target, sha256: c.currentHostSha!, mode: manifestEntry?.mode || '0644' });
+          // keep-mine — the operator's file stays and so does its record entry. The edit's hash is never recorded: the
+          // next refresh would read the edit as an untouched copy. A file gbrain never wrote gets no entry.
+          if (recordEntry) updatedFiles.push(recordEntry);
           appendRefreshLog(targetVoiceAgentDir, { event: 'preserved_local', src: c.src, target: c.target, decision: 'keep-mine' });
         }
-        console.log(`  [locally-modified] ${c.target} → ${decision}`);
+        console.log(`  [locally-modified] ${c.target} → ${decision}${c.outside ? ': it leads out of this repository' : ''}`);
         break;
       }
       case 'host-deleted': {
         // Operator removed the file. Offer to restore (auto-mode 'take-theirs') or leave it gone (default).
         const decision = opts.autoMode === 'take-theirs' ? 'restore' : 'leave-deleted';
         if (decision === 'restore') {
-          mkdirSync(pathDirname(targetAbs), { recursive: true });
-          copyFileSync(srcAbs, targetAbs);
-          if (manifestEntry?.mode) {
-            try { chmodSync(targetAbs, parseInt(manifestEntry.mode, 8)); } catch { /* ignore */ }
-          }
-          const newSha = sha256OfBuffer(readFileSync(srcAbs));
-          updatedFiles.push({ src: c.src, target: c.target, sha256: newSha, mode: manifestEntry?.mode || '0644' });
-          applied++;
-          appendRefreshLog(targetVoiceAgentDir, { event: 'restored', src: c.src, target: c.target, decision: 'restore' });
+          if (!place('nothing', 'restored', 'restore')) break;
         } else {
           appendRefreshLog(targetVoiceAgentDir, { event: 'host_deleted_left_alone', src: c.src, target: c.target });
-          // Don't carry forward into updatedFiles — the file is genuinely gone.
+          // Stays in the record, so the next refresh reads it as deleted here and not as new.
+          updatedFiles.push(recordEntry!);
         }
         console.log(`  [host-deleted] ${c.target} → ${decision}`);
         break;
       }
       case 'source-deleted': {
         // gbrain reference removed this file; offer cleanup with --auto take-theirs.
-        const decision = opts.autoMode === 'take-theirs' ? 'cleanup' : 'leave-orphan';
+        const decision = opts.autoMode === 'take-theirs' && !c.outside ? 'cleanup' : 'leave-orphan';
         if (decision === 'cleanup') {
           try {
             // Just unlink — keep things conservative.
@@ -1445,15 +1431,7 @@ async function refreshRecipeIntoHostRepo(
       }
       case 'new-in-manifest': {
         // Wasn't in the recorded manifest; was added in this refresh. Default: install it.
-        mkdirSync(pathDirname(targetAbs), { recursive: true });
-        copyFileSync(srcAbs, targetAbs);
-        if (manifestEntry?.mode) {
-          try { chmodSync(targetAbs, parseInt(manifestEntry.mode, 8)); } catch { /* ignore */ }
-        }
-        const newSha = sha256OfBuffer(readFileSync(srcAbs));
-        updatedFiles.push({ src: c.src, target: c.target, sha256: newSha, mode: manifestEntry?.mode || '0644' });
-        applied++;
-        appendRefreshLog(targetVoiceAgentDir, { event: 'added_new', src: c.src, target: c.target });
+        place('nothing', 'added_new');
         break;
       }
     }
@@ -1468,14 +1446,14 @@ async function refreshRecipeIntoHostRepo(
   })();
 
   const updatedRecord: GbrainSourceJson = {
+    record_format: INSTALL_RECORD_FORMAT,
     recipe: recipeId,
     gbrain_version: gbrainVersion,
     install_kind: 'copy-into-host-repo',
     copied_at: new Date().toISOString(),
     files: updatedFiles,
   };
-  const fsModule = require('node:fs');
-  fsModule.writeFileSync(sourceFilePath, JSON.stringify(updatedRecord, null, 2) + '\n');
+  writeInstallRecord(sourceFilePath, updatedRecord);
   appendRefreshLog(targetVoiceAgentDir, { event: 'refresh_complete', applied });
 
   return { classifications, applied, manifestPath };
@@ -1565,6 +1543,7 @@ export async function installRecipeIntoHostRepo(
   })();
 
   const gbrainSource: GbrainSourceJson = {
+    record_format: INSTALL_RECORD_FORMAT,
     recipe: recipeId,
     gbrain_version: gbrainVersion,
     install_kind: 'copy-into-host-repo',

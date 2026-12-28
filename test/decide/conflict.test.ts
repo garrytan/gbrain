@@ -61,6 +61,10 @@ describe('candidate eligibility', () => {
   test('a candidate with no fence page and a future valid_until is eligible', () => {
     expect(eligibleCandidate(fact, { ...base, source_markdown_slug: null, valid_until: '2027-01-01T00:00:00Z' }, now)).toBe(true);
   });
+  test('a conversation-derived candidate from another page is eligible (#10895)', () => {
+    expect(eligibleCandidate(fact, { ...base, source_markdown_slug: 'conversations/claude-code/2026-04-01/chat-1', source: 'cli:extract-conversation-facts:v2' }, now)).toBe(true);
+    expect(eligibleCandidate(fact, { ...base, source_markdown_slug: 'companies/acme-example', source: 'markdown-fence' }, now)).toBe(false);
+  });
 });
 
 describe('pairs and direction', () => {
@@ -135,7 +139,7 @@ const FENCE = `# Alice Example
 
 function pf(over: Partial<PairFact>): PairFact {
   return { id: 1, source_id: 'default', entity_slug: 'people/alice-example', visibility: 'private', fact: 'x', expired_at: null, valid_until: null,
-    superseded_by: null, row_num: 1, source_markdown_slug: 'people/alice-example', ...over };
+    superseded_by: null, row_num: 1, source_markdown_slug: 'people/alice-example', source: 'chat', ...over };
 }
 
 describe('accept and undo plans', () => {

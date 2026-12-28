@@ -19,6 +19,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
+import { git } from '../git/git-run.ts';
 import type { FolderRule } from './folder-rules.ts';
 import { appliedRules, ensurePolicyState, getRevision, listRevisions, lockSource, readAccessStore, writeAccessStore, type AccessStore } from './policy.ts';
 import { APPROVED_FILE, commitPolicyFile, isGitWorkTree, POLICY_FILE, sourcePolicyRoot, syncGitPolicy } from './policy-git.ts';
@@ -32,6 +33,15 @@ export interface MigratePreview {
   desired: FolderRule[];
   approved: FolderRule[];
   resume: { id: string; phase: string } | null;
+}
+
+/** #10906: untracked policy paths ignored by Git in `gitRoot` (tracked files are excluded by `git check-ignore`). */
+export function ignoredPolicyPaths(gitRoot: string, paths: readonly string[] = [APPROVED_FILE, POLICY_FILE]): string[] {
+  const ignored = git(gitRoot, ['check-ignore', '--', ...paths]);
+  if (ignored.code === 0) return ignored.stdout.trim().split('\n').filter(Boolean);
+  if (ignored.code === 1) return [];
+  throw opError('git_unavailable', `Cannot check ignored policy paths in ${gitRoot}: ${ignored.stderr.trim() || 'git check-ignore failed'}.`,
+    'Check the source checkout and retry the migration preview.');
 }
 
 /** Test seam: runs after a phase is journaled ('committed', then 'switched'), before the next step. */
@@ -65,6 +75,14 @@ export async function previewMigrate(engine: BrainEngine, sourceId: string, requ
     throw opError('invalid_params', `Source ${sourceId} has no git work tree at its root (${root ?? 'no local path'}), so its folder rules stay in the database store.`,
       'Initialize or clone the repository at the source root first, then run gbrain access rule migrate again.');
   }
+  if (to === 'git' && gitRoot && (!pending || pending.phase === 'started' || pending.phase === 'exported')) {
+    const paths = pending?.phase === 'exported' ? [POLICY_FILE] : [APPROVED_FILE, POLICY_FILE];
+    const ignored = ignoredPolicyPaths(gitRoot, paths);
+    if (ignored.length) {
+      throw opError('commit_paths_invalid', `Git ignores the untracked policy path(s) ${ignored.join(', ')}. This invocation wrote nothing.`,
+        `Keep the current rules in force. If Git storage is intended, review the ignore rules and preview the migration again with gbrain access rule migrate --source ${sourceId} --to git.`);
+    }
+  }
   const applied = await appliedRules(engine, sourceId);
   const desired = (await getRevision(engine, sourceId))?.rules ?? applied;
   const approved = (await listRevisions(engine, sourceId, 500)).find(r => r.approved_at)?.rules ?? applied;
@@ -95,6 +113,7 @@ export async function migrateAccessStore(engine: BrainEngine, sourceId: string, 
       await record('committed');
     }
   } else if (job.phase === 'started') {
+    receipts.git_work_tree_present = p.root !== null;
     await record('committed');
   }
   await migrateSeams.afterPhase?.('committed');

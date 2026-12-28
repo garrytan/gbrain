@@ -44,6 +44,14 @@ files, credentials or database URLs into a public report.
 
 ### Upgrade and rollback ordering
 
+If a container's process manager or another external launcher runs
+`gbrain jobs work` and starts it again when it exits, declare that with
+`gbrain config set self_upgrade.worker_launcher external`. During an upgrade,
+gbrain sends SIGTERM so that worker drains its jobs, then waits up to six
+minutes for the launcher to start a worker on the installed build for the same
+brain. Leave the key unset for a hand-started worker. See
+[upgrade restarts](upgrades-auto-update.md#restart) to preview the handoff.
+
 Upgrading while an older owner (0.59.0.0 or earlier) is still running keeps
 working: that owner respawns the upgraded worker, which processes jobs without
 publishing readiness status. Restart the owner when convenient to get readiness
@@ -267,7 +275,7 @@ API or bypass its guard.
 Run this Bash block under the owner's account, working directory and environment,
 including its `GBRAIN_HOME`, brain selection and `GBRAIN_JOB_CHILD_CLI` if set.
 Edit the absolute launcher and owner-status array first. For a checkout, use
-`actual_cli=(/absolute/path/to/bun /absolute/path/to/gbrain/src/cli.ts)`.
+`actual_cli=(/absolute/path/to/bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null /absolute/path/to/gbrain/src/cli.ts)`.
 Use the CLI itself, not the service start wrapper: a wrapper may ignore the
 diagnostic arguments and start processing instead.
 For autopilot, replace the status array with

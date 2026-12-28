@@ -34,8 +34,8 @@ export const TRUST_CLAIM_USAGE = [
   '  they were captured, clipped, imported, extracted or written by an agent (they keep their lower tier).',
   '  Nothing becomes "confirmed by you". Connector sources (Google, GitHub) cannot be claimed. --dry-run lists',
   '  without writing; --resume finishes an interrupted claim. Needs you at a terminal; --yes never claims.',
-  '  --relower only lowers: rows a claim lifted whose own signals now say they were written by an agent (atoms',
-  '  extracted before gbrain recorded that) go back to that tier. --relower --dry-run lists them first.',
+  '  --relower only lowers: rows classified by a claim, deterministic backfill, or earlier relower (without an',
+  '  owner decision) whose own signals or parent page now rank lower go down to that tier. --relower --dry-run lists them first.',
 ].join('\n');
 
 const mix = (counts: TierCounts | undefined) =>
@@ -85,8 +85,8 @@ export async function runTrustClaimSources(engine: BrainEngine, args: string[], 
       if (json) { await writeStdoutFinal(`${JSON.stringify(report, null, 2)}\n`); return; }
       if (report.rows === 0) { console.log('No claimed row needs lowering.'); return; }
       console.log([
-        dryRun ? `Would lower ${report.rows} row(s) a claim lifted above what they say they are (dry run, nothing written):`
-          : `Lowered ${report.rows} row(s) a claim lifted above what they say they are:`,
+        dryRun ? `Would lower ${report.rows} row(s) a claim or backfill placed above their current signals or page tier (dry run, nothing written):`
+          : `Lowered ${report.rows} row(s) a claim or backfill placed above their current signals or page tier:`,
         ...report.tables.filter(t => t.rows > 0).map(t => `  ${t.table}: ${mix(t.to)}`),
         ...report.sample.map(r => `  ${r.source_id}/${r.slug}: ${trustLabel(r.from)} -> ${trustLabel(r.to)}`),
         ...(dryRun ? [`Apply with: ${TRUST_RELOWER_COMMAND.join(' ')}${named.map(id => ` --source ${id}`).join('')}`] : []),

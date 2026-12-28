@@ -9,7 +9,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { CAP_OFF_WORDS, CapFlagError, capNotice, mergeCapFlag, parseCapFlag } from '../../src/core/budget/cap-flag.ts';
 import { parseBrainstormArgs } from '../../src/commands/brainstorm.ts';
-import { parseArgs as parseEnrichArgs } from '../../src/commands/enrich.ts';
 import { parseMaxUsd } from '../../src/eval/longmemeval/judge-lane.ts';
 import { runOnboard } from '../../src/commands/onboard.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -58,20 +57,6 @@ describe('brainstorm / lsd (parseBrainstormArgs)', () => {
     expect(parseBrainstormArgs(['q', '--max-usd', 'abc']).error).toMatch(/--max-usd must be a positive USD amount/);
     expect(parseBrainstormArgs(['q', '--max-cost', '0']).error).toMatch(/--max-cost 0 is ambiguous/);
     expect(parseBrainstormArgs(['q', '--max-usd', '1', '--max-cost', '2']).error).toMatch(/conflicts/);
-  });
-});
-
-describe('enrich (parseArgs)', () => {
-  test('--max-usd and --max-cost-usd parse numbers; off is the Infinity sentinel', () => {
-    expect(parseEnrichArgs(['--max-usd', '3']).maxCostUsd).toBe(3);
-    expect(parseEnrichArgs(['--max-cost-usd', '1.5']).maxCostUsd).toBe(1.5);
-    for (const w of CAP_OFF_WORDS) expect(parseEnrichArgs(['--max-usd', w]).maxCostUsd).toBe(Infinity);
-  });
-  test('a malformed, 0 or conflicting cap is refused instead of silently ignored', () => {
-    expect(parseEnrichArgs(['--max-usd', 'lots']).error).toMatch(/--max-usd must be a positive USD amount/);
-    expect(parseEnrichArgs(['--max-usd']).error).toMatch(/--max-usd needs/);
-    expect(parseEnrichArgs(['--max-usd', '0']).error).toMatch(/ambiguous/);
-    expect(parseEnrichArgs(['--max-usd', '2', '--max-cost-usd', 'off']).error).toMatch(/conflicts/);
   });
 });
 

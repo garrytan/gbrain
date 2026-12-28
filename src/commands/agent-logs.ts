@@ -15,6 +15,7 @@ import { readSubagentAuditForJob } from '../core/minions/handlers/subagent-audit
 import type { SubagentAuditEvent } from '../core/minions/handlers/subagent-audit.ts';
 import { loadTranscriptRows, renderTranscript } from '../core/minions/transcript.ts';
 import type { SubagentMessageRow } from '../core/minions/transcript.ts';
+import { usageError } from '../cli/cli-error.ts';
 import { parseSince } from '../core/since.ts';
 
 export interface AgentLogsOpts {
@@ -37,7 +38,8 @@ export async function runAgentLogs(
   opts: AgentLogsOpts = {},
 ): Promise<void> {
   const write = opts.write ?? ((s: string) => { process.stdout.write(s); });
-  const sinceIso = parseSince(opts.since);
+  let sinceIso: string | undefined;
+  try { sinceIso = parseSince(opts.since); } catch (e) { throw usageError((e as Error).message, 'Pass --since 7d, 24h or 2026-10-01.'); }
 
   // Seeded render: dump everything we have right now.
   let lastTs: string | undefined = sinceIso;
@@ -117,6 +119,9 @@ function formatAudit(e: SubagentAuditEvent): string {
   if (e.mode) parts.push(`mode=${e.mode}`);
   if (e.reason) parts.push(`reason=${e.reason}`);
   if (e.tool_name) parts.push(`tool=${e.tool_name}`);
+  if (e.kind) parts.push(`kind=${e.kind}`);
+  if (e.count != null) parts.push(e.window_size != null ? `count=${e.count}/${e.window_size}` : `count=${e.count}`);
+  if (e.burst !== undefined) parts.push(`burst=${e.burst}`);
   if (e.ms_elapsed != null) parts.push(`${e.ms_elapsed}ms`);
   if (e.tokens) {
     const t = e.tokens;

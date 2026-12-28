@@ -23,6 +23,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"ingest this\", \"save this to brain\", \"process this meeting\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Ingest Skill
 
 Ingest meetings, articles, media, documents, and conversations into the brain.
@@ -92,9 +94,9 @@ brain compound over time. Without the opt-in, write only what the user asks to s
    - **If no:** assess notability (see `skills/_brain-filing-rules.md`). If the entity
      is worth tracking, create a new page with `gbrain put <type/slug>` (a put that names no source is refused if the slug already lives in another source; retry with the `--source-id` the error names) and populate
      with what you know.
-3. **After creating or updating pages:** sync to gbrain:
+3. **After creating or updating pages:** when autopilot is live, verify with `gbrain get <slug>` or nudge with `gbrain sync trigger --source <id>` (never block on bare `gbrain sync`); without autopilot, sync the target source:
    ```bash
-   gbrain sync --no-pull --no-embed
+   gbrain sync --source <id> --no-pull --no-embed
    ```
 4. **Don't block the conversation.** Entity detection and enrichment should happen
    alongside the response, not before it. The user shouldn't wait for brain writes

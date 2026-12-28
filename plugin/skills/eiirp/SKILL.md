@@ -76,6 +76,8 @@ distinct_from:
 when_to_use: "Use when the user asks: \"everything in its right place\", \"eiirp\", \"store this research\", \"put this in the brain\", \"file this properly\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # EIIRP — Everything In Its Right Place
 
 > *"Everything in its right place"* — Radiohead, Kid A
@@ -312,8 +314,7 @@ For each entity mentioned:
 - If not: create with enrichment.
 
 ### 4c. Commit and verify
-After ALL pages are written, run `gbrain sync` (or commit + push in the
-brain repo). Verify every link resolves.
+After ALL pages are written, commit and push in the brain repo; when autopilot is live, verify via `gbrain get <slug>` or `gbrain sync trigger --source <id>`, otherwise run `gbrain sync --source <id> --no-pull`. Verify every link resolves.
 
 ## Phase 5: SKILL GRAPH AUDIT — DRY + MECE on capabilities
 

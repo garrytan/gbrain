@@ -34,7 +34,7 @@ const PRESERVED_URL = 'postgresql://gbrain:gbrain@127.0.0.1:9/gbrain_preserved';
 
 async function runCli(
   args: string[],
-  opts: { gbrainHome: string; cwd: string },
+  opts: { gbrainHome: string; cwd: string; env?: Record<string, string> },
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const { spawn } = await import('child_process');
   return new Promise((resolve) => {
@@ -45,6 +45,7 @@ async function runCli(
         PATH: process.env.PATH,
         HOME: process.env.HOME,
         GBRAIN_HOME: opts.gbrainHome,
+        ...opts.env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       cwd: opts.cwd,
@@ -201,6 +202,76 @@ describe('--non-interactive with no engine flag keeps the brain the config file 
       expect(r.exitCode).toBe(1);
       expect(r.stderr).toMatch(/--non-interactive requires --url/);
       expect(existsSync(join(home, '.gbrain', 'config.json'))).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * A config that names the retired first Rust engine. `init` with no engine flag refuses before it opens or writes anything,
+ * so the old brain's folder stays findable for scripts/recover-rust-brain.ts. It used to be possible for init to route such a
+ * config into the PGLite branch, which rewrote config.json and orphaned the store.
+ */
+describe('init on a config that names the retired rust engine', () => {
+  function makeRustHome(): { home: string; cwd: string; store: string; before: string; cleanup: () => void } {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-init-retired-rust-home-'));
+    const cwd = mkdtempSync(join(tmpdir(), 'gbrain-init-retired-rust-cwd-'));
+    const store = join(home, 'rust-store');
+    mkdirSync(join(home, '.gbrain'));
+    const before = JSON.stringify({ engine: 'rust', database_path: store }, null, 2);
+    writeFileSync(join(home, '.gbrain', 'config.json'), before);
+    return { home, cwd, store, before, cleanup: () => { rmSync(home, { recursive: true, force: true }); rmSync(cwd, { recursive: true, force: true }); } };
+  }
+
+  for (const args of [['init'], ['init', '--non-interactive'], ['init', '--force']]) {
+    test(`${args.join(' ')} refuses, names the export script and creates nothing`, async () => {
+      const { home, cwd, store, before, cleanup } = makeRustHome();
+      try {
+        const r = await runCli(args, { gbrainHome: home, cwd });
+        expect(r.exitCode).toBe(1);
+        expect(r.stderr).toContain('scripts/recover-rust-brain.ts');
+        expect(readFileSync(join(home, '.gbrain', 'config.json'), 'utf-8')).toBe(before);
+        expect(existsSync(join(home, '.gbrain', 'brain.pglite'))).toBe(false);
+        expect(existsSync(store)).toBe(false);
+      } finally { cleanup(); }
+    });
+  }
+
+  test('init --json answers one error document with the code', async () => {
+    const { home, cwd, before, cleanup } = makeRustHome();
+    try {
+      const r = await runCli(['init', '--json'], { gbrainHome: home, cwd });
+      expect(r.exitCode).toBe(1);
+      expect(JSON.parse(r.stdout.trim().split('\n').pop() ?? '')).toMatchObject({ status: 'error', reason: 'rust_engine_retired' });
+      expect(readFileSync(join(home, '.gbrain', 'config.json'), 'utf-8')).toBe(before);
+    } finally { cleanup(); }
+  });
+
+  test('--pglite sets up a new brain and leaves the old store alone', async () => {
+    const { home, cwd, store, cleanup } = makeRustHome();
+    try {
+      mkdirSync(store);
+      writeFileSync(join(store, 'FORMAT'), '{}');
+      const r = await runCli(['init', '--pglite', '--no-embedding'], { gbrainHome: home, cwd });
+      expect(r.exitCode).toBe(0);
+      expect(readConfig(home).engine).toBe('pglite');
+      expect(readFileSync(join(store, 'FORMAT'), 'utf-8')).toBe('{}');
+    } finally { cleanup(); }
+  });
+});
+
+describe('init --non-interactive engine routing', () => {
+  test('no config and no engine flag: init --non-interactive still demands --url and writes no config', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-init-noninteractive-fresh-home-'));
+    const cwd = mkdtempSync(join(tmpdir(), 'gbrain-init-noninteractive-fresh-cwd-'));
+    try {
+      const r = await runCli(['init', '--non-interactive', '--no-embedding'], { gbrainHome: home, cwd });
+      expect(r.exitCode).toBe(1);
+      expect(r.stderr).toMatch(/--non-interactive requires --url/);
+      expect(existsSync(join(home, '.gbrain', 'config.json'))).toBe(false);
+      expect(existsSync(join(home, '.gbrain', 'brain.pglite'))).toBe(false);
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(cwd, { recursive: true, force: true });

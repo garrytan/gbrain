@@ -1,3 +1,5 @@
+import { splitProviderModelId } from '../model-id.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 /**
  * AI service error hierarchy. Three classes mapping to caller decisions:
  *
@@ -37,6 +39,8 @@ export class AIConfigError extends AIServiceError {
     super(message, cause);
     this.name = 'AIConfigError';
   }
+  /** True when the owner switched off or removed the saved key this call needs, so no other provider may take its work. */
+  savedKeyStopped?: boolean;
 }
 
 export class AITransientError extends AIServiceError {
@@ -66,21 +70,20 @@ function carryStatusFields(from: unknown, to: AIServiceError): AIServiceError {
 }
 
 /**
- * Scrub upstream text in place along a wrapped error's cause chain (message,
- * stack, the SDK's responseBody and parsed data), keeping status, headers and
+ * Scrub upstream text in place along a wrapped error's cause chain and the
+ * attempts a retry error holds (message, stack, the request URL, the SDK's
+ * responseBody and parsed data), keeping status, headers and
  * shape, so `.cause` walkers still classify it and nothing serialized or
  * printed later carries what `redact` removes.
  */
-function scrubErrorChain(err: unknown, redact: (text: string) => string): void {
-  let cur = err;
-  for (let depth = 0; depth < 4 && cur && typeof cur === 'object'; depth++) {
-    const node = cur as Record<string, unknown>;
-    for (const key of ['message', 'stack', 'responseBody']) {
-      if (typeof node[key] === 'string') try { node[key] = redact(node[key] as string); } catch { /* read-only field */ }
-    }
-    if (node.data && typeof node.data === 'object') try { node.data = JSON.parse(redact(JSON.stringify(node.data))); } catch { /* not plain data */ }
-    cur = node.cause;
+function scrubErrorChain(err: unknown, redact: (text: string) => string, depth = 0): void {
+  if (depth >= 4 || !err || typeof err !== 'object') return;
+  const node = err as Record<string, unknown>;
+  for (const key of ['message', 'stack', 'responseBody', 'url']) {
+    if (typeof node[key] === 'string') try { node[key] = redact(node[key] as string); } catch { /* read-only field */ }
   }
+  if (node.data && typeof node.data === 'object') try { node.data = JSON.parse(redact(JSON.stringify(node.data))); } catch { /* not plain data */ }
+  for (const inner of [node.cause, node.lastError, ...(Array.isArray(node.errors) ? node.errors : [])]) scrubErrorChain(inner, redact, depth + 1);
 }
 
 /** #9466: the registry code of a success response whose body the AI SDK could not parse as one JSON document. */
@@ -113,8 +116,8 @@ const KNOWN_MODEL_RENAMES: Readonly<Record<string, string>> = {
  * (`model-not-found-hint.ts`), appended when the caller knows it.
  */
 export function modelNotFoundFix(context: string | undefined, routeHint = ''): string {
-  const model = context?.match(/\(([^()\s]+:[^()\s]+)\)\s*$/)?.[1];
-  const provider = model?.slice(0, model.indexOf(':'));
+  const model = context?.match(/\(([^()\s:/]+[:/][^()\s]+)\)\s*$/)?.[1];
+  const provider = splitProviderModelId(model).provider;
   const rename = model ? KNOWN_MODEL_RENAMES[model] : undefined;
   return `Check the model id: ${model ? `the ${provider} provider does not serve ${model}` : 'the provider does not serve this model'}, or this key has no access to it. ` +
     'Run `gbrain models` to see the configured model routes, then set a model the provider lists.' +
@@ -272,7 +275,8 @@ export function providerItemRefusal(err: unknown): 'content_rejected' | 'request
 }
 
 /** Whole-run LLM failure classes — see classifyGlobalLlmError. */
-export type GlobalLlmErrorClass = 'auth' | 'billing' | 'rate_limit' | 'model_not_found';
+/** `spend_hook`: the user's own spending hook said stop (../spend-hook/hook.ts), which ends the phase's paid work without any item having failed. */
+export type GlobalLlmErrorClass = 'auth' | 'billing' | 'rate_limit' | 'model_not_found' | 'spend_hook';
 
 /**
  * Consecutive rate_limit-classified failures a cycle phase tolerates before
@@ -435,6 +439,7 @@ function statusToClass(status: number): GlobalLlmErrorClass | null {
  * condition, not a transient rate limit.
  */
 export function classifyGlobalLlmError(err: unknown): GlobalLlmErrorClass | null {
+  if (isSpendHookStop(err)) return 'spend_hook';
   const messages: string[] = [];
   let status: number | undefined;
   let cur: unknown = err;
@@ -492,6 +497,7 @@ export type GlobalLlmHaltDecision =
   | 'halt-billing'
   | 'halt-rate_limit'
   | 'halt-model_not_found'
+  | 'halt-spend_hook'
   | 'continue';
 
 /** Map a halt decision back to its GlobalLlmErrorClass ('continue' → null). */
@@ -531,6 +537,10 @@ export function createGlobalLlmHaltTracker(): GlobalLlmHaltTracker {
     observe(err, opts) {
       const cls = classifyGlobalLlmError(err);
       lastCls = cls;
+      if (cls === 'spend_hook') {
+        lastNote = 'the spending hook said stop';
+        return 'halt-spend_hook';
+      }
       if (cls === 'auth' || cls === 'billing' || cls === 'model_not_found') {
         lastNote = `${cls} error is a whole-run condition`;
         return `halt-${cls}`;

@@ -10,7 +10,7 @@ tutorial are a different workflow, not follow-up steps for that import.
 
 This tutorial picks up where the [personal brain tutorial](personal-brain.md) leaves off. You already have a working agent (OpenClaw on Render, talking to you on Telegram, with GBrain as memory and Supabase storing embeddings). Now you want your whole team to use it as shared institutional memory, with each person seeing only what they're allowed to see.
 
-**Time:** about 90 more minutes on top of the personal-brain install.
+**Time:** about 90 more minutes of hands-on work on top of the personal-brain install. The commands themselves run in seconds; the time goes to the steps you and each teammate take.
 **Cost:** under $100 a month sustained for a 25-person company.
 
 > **Want a team brain without operating one?** [gbrain.io](https://gbrain.io/?ref=company-brain) is hosted GBrain built for exactly this: one brain the whole team prompts together, accounts connected once with a permission level for each AI, and pricing per workspace rather than per person. Keep reading to deploy and run it yourself.
@@ -33,7 +33,7 @@ The personal brain you built is a single-user system: one git repo, one agent, y
 
 ### What this is NOT
 
-It is **not** a different install. The agent runtime, Supabase backend, GBrain CLI, and AlphaClaw harness from the personal brain stay exactly as you set them up. We're adding to that stack, not replacing it.
+It is **not** a different install. The agent runtime (OpenClaw), Supabase backend, and GBrain CLI from the personal brain stay exactly as you set them up. We're adding to that stack, not replacing it.
 
 It is also **not** a thin-client-everywhere setup. Your personal agent stays as it is (OpenClaw + Telegram). Each teammate adds their own client of choice (Claude Code, Cursor, Claude Desktop, their own OpenClaw, whatever) and points it at the brain.
 
@@ -268,7 +268,7 @@ You should see all three sources with recent sync timestamps and page counts.
 
 ## Part 4: Expose the brain over HTTP MCP with OAuth
 
-The personal brain talks to you through the AlphaClaw harness over Telegram. For a company brain we need a path that each teammate's AI client can hit independently. The HTTP MCP server is that path.
+The personal brain talks to you through OpenClaw over Telegram. For a company brain we need a path that each teammate's AI client can hit independently. The HTTP MCP server is that path.
 
 ```bash
 gbrain serve --http --port 3131 --bind 0.0.0.0
@@ -417,7 +417,7 @@ gbrain search "widget launch plan"
 
 The personal-brain install runs the dream cycle (overnight enrichment) once per night for one user. A company brain needs per-person crons because each teammate has their own context: Alice wants a 7am customer-pipeline digest, Bob wants a 9am ops-status report, Carol wants a contract-compliance check every Monday.
 
-Each cron is just a scheduled `gbrain agent run` call scoped to the teammate's client credentials. The schedule lives in the workspace repo (the one AlphaClaw deployed in the personal-brain tutorial), in a `crons/` directory. A typical layout:
+Each cron is just a scheduled `gbrain agent run` call scoped to the teammate's client credentials. The schedule lives in the workspace repo (the one your agent runs from in the personal-brain tutorial), in a `crons/` directory. A typical layout:
 
 ```
 your-org/myagent/
@@ -448,7 +448,15 @@ copy to customers/alice-example/digests/YYYY-MM-DD-pipeline.md.
 
 The `client:` field tells the cron runner which OAuth client to use, which enforces the scoping. Alice's cron can only read Alice's sources and write to Alice's folder. It cannot accidentally touch Bob's customer notes.
 
-To install the cron schedule, commit the file to the workspace repo and let AlphaClaw pick it up on next deploy. The cron-scheduler skill (one of the bundled skills GBrain installed) handles the dispatch. (The `client:` frontmatter field is a workspace/harness convention — your cron runner reads it and picks the matching OAuth credential; GBrain enforces the scoping once the credential is used.)
+To install the cron schedule, commit the file to the workspace repo, then register it with your harness's own scheduler. On OpenClaw, run this where the agent runs:
+
+```bash
+openclaw cron add --name alice-customer-digest --cron "0 7 * * *" --tz America/Los_Angeles \
+  --message "Read crons/alice-example/07am-customer-digest.md and do what it says."
+openclaw cron list
+```
+
+OpenClaw reads the schedule from the command, not from the file's frontmatter, so keep the two the same. Such a job runs with the agent's own access to the brain, not with Alice's, unless your runner switches to her credential. (The `client:` frontmatter field is a workspace/harness convention — your cron runner reads it and picks the matching OAuth credential; GBrain enforces the scoping once the credential is used.)
 
 ---
 
@@ -571,9 +579,11 @@ gbrain init --mcp-only \
   --oauth-client-secret <their client_secret>
 ```
 
+To keep the secret out of command-line arguments and shell history on a shared host, omit `--oauth-client-secret` and put `GBRAIN_REMOTE_CLIENT_SECRET=<their client_secret>` (plain `KEY=VALUE`, no `export`) in `chmod 600 ~/.gbrain/.env` or the process environment instead; `init --mcp-only` does not save an env-sourced secret to `config.json` or create `~/.gbrain/.env` (see [Storing the OAuth secret](../architecture/topologies.md#storing-the-oauth-secret)).
+
 Bun's installer needs `unzip` and stops with `error: unzip is required to install bun` without it. Check with `command -v unzip`; if it prints nothing, install it first: `apt-get update && apt-get install -y unzip` (Debian, Ubuntu), `dnf install -y unzip` (Fedora, RHEL) or `apk add unzip` (Alpine), with `sudo` in front unless you are root. No way to install packages? Use the [no-unzip route](../../INSTALL_FOR_AGENTS.md#no-unzip), not an improvised one.
 
-The thin-client install creates a local config that knows how to talk to your brain but never opens its own database. From then on, plain CLI commands (`gbrain search`, `gbrain query`, `gbrain think`, `gbrain whoami`, ...) route through your remote server transparently, as that teammate's OAuth client. Local-only commands (`gbrain sync`, `gbrain serve`, `gbrain embed`, ...) are refused with a hint — those run on the brain host, not on teammate laptops.
+The thin-client install creates a local config that knows how to talk to your brain but never opens its own database. From then on, plain CLI commands (`gbrain search`, `gbrain query`, `gbrain think`, `gbrain whoami`, ...) route through your remote server transparently, as that teammate's OAuth client. Bare `gbrain serve` relays stdio MCP calls to the same server. Local-only commands (`gbrain sync`, `gbrain serve --http`, `gbrain embed`, ...) are refused with a hint — those run on the brain host, not on teammate laptops.
 
 **2. Their AI client, connected directly to `https://brain.acme-co.com/mcp`.** Each client has its own connection shape; the per-client pages in [`docs/mcp/`](../mcp/) are the reference:
 

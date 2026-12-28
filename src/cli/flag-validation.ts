@@ -8,6 +8,7 @@
 import type { OperationMeta } from '../core/ops/contract.ts';
 import { OPERATION_MANIFEST, cliOps } from './op-manifest.ts';
 import { CLI_ONLY } from './command-table.ts';
+import { dryRunRefusal } from './dry-run-policy.ts';
 import { findUnknownFlag } from './flag-equals.ts';
 import { isBooleanLiteral } from '../core/op-flag-tokens.ts';
 import { CLI_FLAG_REGISTRY } from '../core/cli-flag-registry.generated.ts';
@@ -67,14 +68,17 @@ export const cliAliases = buildCliAliases(OPERATION_MANIFEST, cliOps, CLI_ONLY);
 //    memory REGRESSION rather than a typo; brainbench maps a bad flag to exit 2
 //    (error) with its own usage. Its legal flags still land in the generated
 //    registry (the generator scans eval's modules), so freshness/drift hold.
+//  - custody: its own parser refuses an unknown option without repeating it,
+//    because the text may be a secret typed in the wrong place.
 function flagValidationExempt(command: string, subArgs: string[]): boolean {
-  return command === 'call' || command === 'config'
+  return command === 'call' || command === 'config' || command === 'custody'
     || (command === 'jobs' && subArgs[0] === 'submit')
     || (command === 'eval' && subArgs[0] === 'brainbench');
 }
 
 /** Returns the first unknown flag (e.g. '--dry-run') or null when clean. */
 export function validateCommandFlags(command: string, subArgs: string[]): string | null {
+  if (dryRunRefusal(command, subArgs)) return '--dry-run';
   if (flagValidationExempt(command, subArgs)) return null;
   if (command === 'retrieval-upgrade' || command === 'migrate' && subArgs[0] === 'embeddings') return migrationCliArgumentError(command, subArgs)?.flag ?? null;
   // Lane order MUST mirror dispatch order (CLI_ONLY first): commands that are
@@ -87,11 +91,24 @@ export function validateCommandFlags(command: string, subArgs: string[]): string
     // Registry drift fails OPEN at runtime (never brick a command); the
     // drift-guard test fails the build instead.
     if (!legal) return null;
-    return findUnknownFlag(subArgs, new Set(legal));
+    const unknown = findUnknownFlag(subArgs, new Set(legal));
+    return unknown && command === 'engine' && subArgs[0] === 'shadow' ? redactedShadowFlag(subArgs, unknown) : unknown;
   }
   const op = cliOps.get(command) ?? cliAliases.get(command);
   if (op) return findUnknownOpFlag(op, op.name === 'put_page' ? subArgs.filter((a, i) => !/^--file(=|$)/.test(a) && subArgs[i - 1] !== '--file') : subArgs); // put --file: cli/commands/append.ts
   return null; // unknown command — the dispatcher's own error handles it
+}
+
+/**
+ * `engine shadow` never echoes a token it does not know: an unknown option
+ * can carry a pasted secret or a path. It is named by its position only
+ * (the subcommand's own parser follows the same rule).
+ */
+const SHADOW_SUBCOMMANDS = new Set(['start', 'status', 'stop', 'report', 'seed', 'drill', 'reconcile', 'bench', 'capture', 'replay']);
+function redactedShadowFlag(subArgs: string[], unknown: string): string {
+  const at = subArgs.findIndex(a => a === unknown || a.split('=', 1)[0] === unknown); // the token's position only; no value is read
+  const sub = SHADOW_SUBCOMMANDS.has(subArgs[1]) && at > 1 ? subArgs[1] : null;
+  return sub ? `(argument ${at - 1} of engine shadow ${sub}; it is not shown)` : '(an option of engine shadow; it is not shown)';
 }
 
 /** Op lane: mirrors parseOpArgs so flag VALUES starting with '--' are skipped. */
@@ -99,7 +116,7 @@ export function findUnknownOpFlag(op: OperationMeta, args: string[]): string | n
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--') break;
-    const m = /^--([a-z0-9][a-z0-9-]*)(?:=(.*))?$/i.exec(a);
+    const m = /^--([a-z0-9][a-z0-9-]*)(?:=(.*))?$/is.exec(a);
     if (!m) continue;
     // Casing typo = unknown flag (see findUnknownFlag).
     if (/[A-Z]/.test(m[1])) return `--${m[1]}`;
@@ -118,6 +135,10 @@ export function findUnknownOpFlag(op: OperationMeta, args: string[]): string | n
     }
     // Bare-only even where an op also declares `explain` (search/query): the `=` form is refused, never parsed as a value.
     if (rawKey === 'explain' || rawKey === 'help') { if (m[2] === undefined) continue; return `--${rawKey}`; }
+    if (op.name === 'edit_page' && (rawKey === 'edits-file' || rawKey === 'section-file')) {
+      if (m[2] === undefined) i++;
+      continue;
+    }
     if (rawKey === 'source' || rawKey === 'dry-run') {
       // Non-boolean-style CLI-locals consume the next token as their value
       // in parseOpArgs (source does; dry-run is boolean-read) — mirror the

@@ -30,7 +30,7 @@ import { stripFactsFence } from '../facts-fence.ts';
 import { redactFindings } from '../secret-scan.ts';
 import { typeAliasPairs, type PackTypes } from './policy.ts';
 import { quarantineFilterFragment, isQuarantined } from '../quarantine.ts';
-import { activationSuppressedSql, pageEligibleSql } from '../eligibility/sql.ts';
+import { activationSuppressedSql, pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { trustFields, type TrustFields } from '../eligibility/labels.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 
@@ -99,7 +99,8 @@ async function targetPages(engine: BrainEngine, scope: ReferrerScope, union?: bo
 function referrerFilters(scope: Pick<ReferrerScope, 'excludePrivate' | 'eligibility' | 'includeQuarantined'>) {
   return {
     targetPriv: scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('t')}` : '',
-    linkPriv: scope.excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : '',
+    linkPriv: ` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages o WHERE o.id = l.origin_page_id AND ${rederiveHiddenSql('pages', 'o')}))`
+      + (scope.excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : ''),
     pagePriv: scope.excludePrivate ? ` AND ${privatePagesFilterFastForCaller('f')}` : '',
     pageTrust: ` AND ${pageEligibleSql('f', scope.eligibility)}${scope.includeQuarantined ? '' : ` AND ${quarantineFilterFragment('f')}`}`,
   };
@@ -109,7 +110,7 @@ function referrersCte(scope: ReferrerScope): string {
   const { targetPriv, linkPriv, pagePriv, pageTrust } = referrerFilters(scope);
   return `WITH tgt AS MATERIALIZED (
       SELECT t.id FROM pages t JOIN unnest($1::text[], $2::text[]) AS k(s, g) ON t.source_id = k.s AND t.slug = k.g
-       WHERE t.deleted_at IS NULL${targetPriv}
+       WHERE t.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 't')}${targetPriv}
     ),
     refs AS MATERIALIZED (
       SELECT DISTINCT l.from_page_id AS id FROM links l WHERE l.to_page_id IN (SELECT id FROM tgt)${linkPriv}
@@ -120,7 +121,7 @@ function referrersCte(scope: ReferrerScope): string {
              COALESCE(($5::text[])[array_position($4::text[], f.type)], NULLIF(f.type, ''), 'untyped') AS canonical_type
         FROM pages f
        WHERE f.id IN (SELECT id FROM refs)
-         AND f.deleted_at IS NULL AND f.source_id = ANY($3::text[])
+         AND f.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'f')} AND f.source_id = ANY($3::text[])
          AND f.id NOT IN (SELECT id FROM tgt)${pagePriv}${pageTrust}
     )`;
 }
@@ -144,7 +145,7 @@ async function hydrate(engine: BrainEngine, rows: RawRow[], keep: ('private' | '
     `SELECT id, title, left(${boundedBodyPrefixSql('pages')}, 4000) AS body,
             CASE WHEN effective_date IS NULL THEN 'updated_at' ELSE COALESCE(effective_date_source, 'effective_date') END AS date_source,
             trust_tier, write_origin, ${activationSuppressedSql('pages', 'pages')} AS flagged, frontmatter
-       FROM pages WHERE id = ANY($1::int[])`, [rows.map(r => r.id)])).map(r => [Number(r.id), r]));
+       FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`, [rows.map(r => r.id)])).map(r => [Number(r.id), r]));
   return rows.map(r => {
     const page = pages.get(Number(r.id));
     const fields = page ? trustFields(page.trust_tier, page.write_origin) : { trust_tier: 'unknown' as const, origin: 'unrecorded' };
@@ -327,7 +328,7 @@ function referrersCteBatched(scope: Pick<ReferrerScope, 'excludePrivate' | 'elig
   const { targetPriv, linkPriv, pagePriv, pageTrust } = referrerFilters(scope);
   return `WITH tgt AS MATERIALIZED (
       SELECT k.i, t.id FROM pages t JOIN unnest($1::text[], $2::text[], $3::int[]) AS k(s, g, i) ON t.source_id = k.s AND t.slug = k.g
-       WHERE t.deleted_at IS NULL${targetPriv}
+       WHERE t.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 't')}${targetPriv}
     ),
     refs AS MATERIALIZED (
       SELECT DISTINCT tg.i, l.from_page_id AS id FROM links l JOIN tgt tg ON l.to_page_id = tg.id WHERE true${linkPriv}
@@ -337,7 +338,7 @@ function referrersCteBatched(scope: Pick<ReferrerScope, 'excludePrivate' | 'elig
              COALESCE(f.effective_date, f.updated_at) AS d,
              COALESCE(($6::text[])[array_position($5::text[], f.type)], NULLIF(f.type, ''), 'untyped') AS canonical_type
         FROM refs r JOIN pages f ON f.id = r.id
-       WHERE f.deleted_at IS NULL AND f.source_id = ANY($4::text[])
+       WHERE f.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'f')} AND f.source_id = ANY($4::text[])
          AND NOT EXISTS (SELECT 1 FROM tgt x WHERE x.i = r.i AND x.id = f.id)${pagePriv}${pageTrust}
     )`;
 }
@@ -363,7 +364,7 @@ export async function readPageStatusByRef(engine: BrainEngine, refs: Array<{ sou
   const rows = await engine.executeRaw<{ source_id: string; slug: string; status: unknown }>(
     `SELECT p.source_id, p.slug, p.frontmatter->'status' AS status
        FROM pages p JOIN unnest($1::text[], $2::text[]) AS u(s, g) ON p.source_id = u.s AND p.slug = u.g
-      WHERE p.deleted_at IS NULL AND p.frontmatter ? 'status'${priv}${quarantine}`,
+      WHERE p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.frontmatter ? 'status'${priv}${quarantine}`,
     [refs.map(r => r.source_id), refs.map(r => r.slug)]);
   for (const row of rows) {
     const value = pageStatusValue(row.status);
@@ -385,15 +386,15 @@ export async function readRecordMetadata(engine: BrainEngine, pageIds: number[],
   scope: Pick<ReferrerScope, 'referrerSources' | 'excludePrivate' | 'includeQuarantined'>): Promise<Map<number, RecordMetadata>> {
   const out = new Map<number, RecordMetadata>();
   if (!pageIds.length) return out;
-  const linkPriv = scope.excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : '';
-  const targetPriv = scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('t')}` : '';
+  const { linkPriv, targetPriv } = referrerFilters(scope);
   const targetQuarantine = scope.includeQuarantined ? '' : ` AND ${quarantineFilterFragment('t')}`;
   const [status, links] = await Promise.all([
-    engine.executeRaw<{ id: number; status: unknown }>(`SELECT id, frontmatter->'status' AS status FROM pages WHERE id = ANY($1::int[])`, [pageIds]),
+    engine.executeRaw<{ id: number; status: unknown }>(`SELECT id, frontmatter->'status' AS status FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`, [pageIds]),
     engine.executeRaw<{ from_id: number; slug: string; link_type: string; since: string | null }>(
       `SELECT DISTINCT l.from_page_id AS from_id, t.slug, l.link_type,
               CASE WHEN l.link_type = 'amends' THEN to_char(r.first_start, 'YYYY-MM-DD') END AS since
-         FROM links l JOIN pages t ON t.id = l.to_page_id AND t.deleted_at IS NULL AND t.source_id = ANY($3::text[])${targetPriv}${targetQuarantine}
+         FROM links l JOIN pages f ON f.id = l.from_page_id AND ${rederiveHiddenSql('pages', 'f')}
+         JOIN pages t ON t.id = l.to_page_id AND t.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 't')} AND t.source_id = ANY($3::text[])${targetPriv}${targetQuarantine}
          LEFT JOIN link_relationships r ON r.from_page_id = l.from_page_id AND r.to_page_id = l.to_page_id
               AND r.link_type = l.link_type AND r.scope = $2
         WHERE l.from_page_id = ANY($1::int[]) AND l.link_type IN ('amends', 'supersedes')${linkPriv}
@@ -508,7 +509,7 @@ async function hydrateRecords(engine: BrainEngine, rows: RecordCandidate[],
   const [pages, meta] = await Promise.all([
     engine.executeRaw<{ id: number; title: string | null; date_source: string }>(
       `SELECT id, title, CASE WHEN effective_date IS NULL THEN 'updated_at' ELSE COALESCE(effective_date_source, 'effective_date') END AS date_source
-         FROM pages WHERE id = ANY($1::int[])`, [ids]),
+         FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`, [ids]),
     readRecordMetadata(engine, ids, scope),
   ]);
   const byId = new Map(pages.map(p => [Number(p.id), p]));

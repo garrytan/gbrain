@@ -1,6 +1,6 @@
 # Thin-client routing (remote MCP)
 
-On-demand reference (see CLAUDE.md Reference map). Current behavior + invariants
+On-demand reference. Current behavior + invariants
 only; release history lives in `CHANGELOG.md` + git.
 
 `gbrain init --mcp-only` sets up a thin-client install: no local brain content,
@@ -81,7 +81,7 @@ carries the routing-seam picture):
   without its own route fails with its hint, never "No database URL". localOnly ops on
   thin-client refuse via `refuseThinClient` (with pinpoint hint table
   `THIN_CLIENT_REFUSE_HINTS`, which covers the full DB-bound command surface —
-  sync, embed, extract, migrate, enrich, dream, jobs, sources, pages, files,
+  sync, embed, extract, migrate, dream, jobs, sources, pages, files,
   eval, code-*, and more). Banner via `printIdentityBannerBestEffort`
   before each routed call (suppressed by `--quiet`, `GBRAIN_NO_BANNER=1`,
   non-TTY default). Exhaustive TS `never` switch on `RemoteMcpError.reason`
@@ -95,21 +95,25 @@ carries the routing-seam picture):
   `checkHostHonoredParams` fails the command when the host's unknown-parameter
   warning names a scope param the client sent (an older host would otherwise
   answer unscoped); hosts that predate those warnings cannot be detected.
+  The host's notices are kept as they arrive (`onRemoteNotices` in
+  `mcp-client.ts`, `keepHostNotices` in `src/cli/op-notices.ts`), rewritten to
+  the command a shell can run, and printed with the result: under `notices` in
+  a `--json` object, else on stderr. A command that prints its own document and
+  never asks for them gets them on stderr at exit (#13245).
 - `src/core/mcp-client.ts` — `callRemoteTool(config, toolName, args, opts)`,
   the transport under the routing seam. All transport errors normalize to
   `RemoteMcpError` via the `toRemoteMcpError` funnel, with a stable
   `RemoteMcpErrorReason` union the dispatcher's `never` switch keys off.
   Full symbol-level detail: the `src/core/mcp-client.ts` entry in
   [`KEY_FILES.md`](./KEY_FILES.md).
-- `src/commands/recall.ts` — explicit `--budget-policy` calls bypass the local
-  engine in the CLI dispatcher and use the remote recall operation, as do the
-  fact-list forms (no `--query`/`--budget-tokens`). An in-process `--query` or
-  `--budget-tokens` call without a policy is refused with a hint naming the
-  policy flag. The dispatcher reuses the command's parser, so a query value that
-  resembles a policy flag does not activate this route. An explicit `--brain` is
-  rejected as on the shared thin route. `--source`/`--source-id`, environment and dotfile scope use the
-  engine-free resolver; an explicit `default` is forwarded, not dropped.
-  The host's declared `recall.source_id` narrows both arms through the existing
+- `src/commands/recall.ts` — every `recall` form (fact-list reads, `--question`,
+  `--query`, `--budget-tokens`, and explicit `--budget-policy`) bypasses the
+  local engine in the CLI dispatcher and calls remote `recall`, forwarding
+  `query` and `budget_tokens` unchanged without manufacturing `budget_policy`.
+  An explicit `--brain` is rejected as on the shared thin route.
+  `--source`/`--source-id`, environment and dotfile scope use the engine-free
+  resolver; an explicit `default` is forwarded, not dropped. The host's
+  declared `recall.source_id` narrows both arms through the existing
   authorization resolver. On a local install, a call without a policy runs locally.
 - `src/core/cli-options.ts` — `parseGlobalFlags` supports `--timeout=Ns`
   (accepts `30s`, `2m`, `500ms`, plain ms). Default `null` = per-command
@@ -127,6 +131,23 @@ carries the routing-seam picture):
   chunk_count, last_sync_iso}` for the thin-client identity banner. Reuses
   `engine.getStats()`; the banner's 60s client-side TTL bounds frequency to
   ≤1/60s per CLI process.
+- `src/cli/commands/waiting.ts` + `src/cli/commands/loops.ts` + `src/commands/loops.ts` — Thin-client
+  `waiting` and `loops` (`list`, `show`, `done`, `drop`, and scoped
+  `mute`/`unmute`) route over remote `open_loops`/`loops_close`/`loops_mute`/
+  `loops_unmute` without opening a local engine, omitting the local
+  `ALL_SOURCES` sentinel and rendering redacted `waiting` payloads client-side
+  with host-operator stale sync hints. Host-only `loops drop sender` and
+  sourceless `loops mute`/`unmute` refuse with Agent Operator v1
+  `requires_local_engine` (`fix.actor = "host_admin"`, `fix.next = "tell_user_to_run"`).
+- `src/cli/edit-file-args.ts` + `src/commands/takes-format.ts` — `gbrain edit`
+  (`edit_page`) and `gbrain capabilities` route through `runThinClientRouted`;
+  `edit` explicitly JSON-decodes `--edits-file`/`--section-file` (accepting
+  `-` for stdin and resolving relative paths via `resolveCallerPath`, as
+  `query --image` also does), enforces `edits`/`section` XOR before RPC, and
+  preserves `request_id` minting, write-wait replay, and exit-10 pending
+  receipts. Thin-client `takes search` renders human output through pure
+  `takes-format.ts` and rejects unsupported `--who`/`--holder`/`--semantic`
+  flags before RPC.
 - `src/commands/{salience,anomalies,graph-query,think}.ts` — Per-command
   thin-client routing branches. These commands bypass the operation-layer
   dispatch in cli.ts (call `engine.foo()` directly), so each gets its own
@@ -160,11 +181,14 @@ same entry it would use for a local one.
   (`gbrain auth register-client <name> --grant-types client_credentials
   --scopes read`) used from its own `GBRAIN_HOME`.
 - **Failures.** A transport failure becomes the v1 agent envelope with a
-  bounded `recovery` and a `fix` that never adds a scope. A write that may
+  bounded `recovery` and a `fix` that never adds a scope. A journaled write that may
   have reached the host keeps its `request_id` with
   `submission_status: "unknown"` (`write_outcome_unknown`): read the receipt
   with `get_write_request` or `gbrain write-request -- <id>`, or resend with
-  the same `request_id`. One HTTP 401 re-mints the token and resends once with
+  the same `request_id`. For `log_action` and `policy_reserve`, check
+  `get_action` with the original `request_id` instead. If you sent no ID,
+  do not resend: check `ledger_entries` or ask the host owner to check for
+  the entry or hold. One HTTP 401 re-mints the token and resends once with
   the same `request_id`. URLs in every envelope and stderr line lose their
   userinfo, query and fragment. An unexpected fault writes a 0600 trace under
   `<GBRAIN_HOME>/.gbrain/bridge-traces/`, answers `internal_error`, and the
@@ -176,8 +200,10 @@ same entry it would use for a local one.
 - **Lifecycle.** Same as local stdio serve: signals, the parent watchdog,
   `MCP_STDIO=1` (stdin EOF is not a disconnect), and a stdin-EOF drain whose
   bound is the call timeout (`gbrain --timeout=Ns serve`, default 180 s). A
-  write still in flight when the drain expires is logged with its
-  `request_id` and the exit code is 1.
+  write still in flight when the drain expires is logged as
+  `write_outcome_unknown` with its `request_id` (when set; blank ledger IDs
+  are omitted) and recovery advice (`get_action` or `ledger_entries` for
+  `log_action` and `policy_reserve`), and the exit code is 1.
 
 Code: `src/mcp/remote-bridge.ts`, `src/mcp/remote-bridge-errors.ts`,
 `src/mcp/remote-bridge-args.ts`, `src/mcp/stdio-lifecycle.ts`, and

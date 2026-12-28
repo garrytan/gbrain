@@ -131,9 +131,10 @@ const whois: Operation = {
   },
   handler: async (ctx, p) => {
     const params = parseParams(ctx, p);
-    if (!params.query.email && PHONE_SHAPED.test(params.raw)) {
+    const phoneInput = params.raw.normalize('NFKC').replace(EDGE_QUOTES, '');
+    if (!params.query.email && PHONE_SHAPED.test(phoneInput)) {
       const countryCode = parsePhoneCountryCode(await ctx.engine.getConfig(PHONE_COUNTRY_CODE_CONFIG_KEY).catch(() => null) ?? DEFAULT_PHONE_COUNTRY_CODE);
-      const phone = canonicalPhone(params.raw, countryCode);
+      const phone = canonicalPhone(phoneInput, countryCode);
       if (phone) params.query = { ...params.query, phone, countryCode };
     }
     const sourceIdParam = parseSourceIdParam(p.source_id, 'whois', { allowAll: true });
@@ -146,13 +147,13 @@ const whois: Operation = {
     const resolution = params.types
       ? { status: 'explicit' as const, filter: { types: params.types, per_source: [] } }
       : await resolveEntityTypes(ctx.engine, sourceIds);
-    const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
+    const { appliesRemoteReadPolicy, resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     const { text, params: values } = exactIdentityStatement({
       probes: probesFor(params.raw, params.query),
       sourceIds,
       types: resolution.filter,
-      ...(ctx.remote !== false ? { remote: { excludePrivate } } : {}),
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { remote: { excludePrivate } } : {}),
       limit: WHOIS_CANDIDATE_CAP + 1,
     });
     const rows = await ctx.engine.executeRaw<ExactIdentityRow>(text, values);

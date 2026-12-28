@@ -1,9 +1,9 @@
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { SKILL_CATALOG_INSTRUCTIONS, SKILL_CLIENT_GUIDANCE } from '../operations-descriptions.ts';
 import { parseSkillFrontmatter } from '../skill-frontmatter.ts';
-import { getSharedSkill, listSharedSkills } from './catalog.ts';
+import { getSharedSkill, getSharedSkillAsset, listSharedSkills } from './catalog.ts';
 import type { SharedSkillSummary } from './model.ts';
-import type { GetSkillResult, ListSkillsResult } from '../skill-catalog.ts';
+import { MAX_SKILL_MD_BYTES, formatHardeningDocSection, isSafeHardeningDocRelPath, type GetSkillResult, type ListSkillsResult } from '../skill-catalog.ts';
 import type { ResidentPackResult, ResidentSkillDetail } from '../skillpack/brain-resident-locate.ts';
 
 export async function sharedCatalogActive(ctx: OperationContext): Promise<boolean> {
@@ -35,13 +35,47 @@ export async function getLegacySharedSkill(ctx: OperationContext, name: unknown,
     throw new OperationError('invalid_params', 'A legacy skill request requires name.', 'Pass name exactly as list_skills returned it.');
   }
   const skill = await getSharedSkill(ctx, { name, source_id: sourceId });
-  if (sourceId) return { source_id: skill.source_id, pack_name: skill.pack_id, name: skill.name, description: skill.description, body: skill.body };
   const fm = parseSkillFrontmatter(skill.body);
+  let body = skill.body;
+  const safeDocs: string[] = [];
+  if (fm?.hardening_docs?.length) {
+    let budget = MAX_SKILL_MD_BYTES - Buffer.byteLength(body, 'utf8');
+    const sections: string[] = [];
+    for (const rawDoc of fm.hardening_docs) {
+      const doc = rawDoc.trim();
+      if (!isSafeHardeningDocRelPath(doc)) {
+        throw new OperationError('catalog_unavailable',
+          `Skill ${skill.name} declares an invalid hardening_doc path (${JSON.stringify(rawDoc)}); refusing to serve unoverridden SKILL.md.`,
+          'Fix the skill frontmatter so hardening_docs lists relative .md paths inside the skill folder.');
+      }
+      const assetPath = `skills/${skill.name}/${doc}`;
+      const approved = skill.files.find(f => f.path === assetPath);
+      if (!approved) {
+        throw new OperationError('catalog_unavailable',
+          `Skill ${skill.name} requires hardening_doc ${doc}, which is not published or approved in revision ${skill.revision}; refusing to serve unoverridden SKILL.md.`,
+          'Publish and approve the required hardening_docs asset in the shared skill revision (or set publication policy for its file class) before serving.');
+      }
+      const asset = await getSharedSkillAsset(ctx, { qualified_id: skill.qualified_id, revision: skill.revision, path: assetPath });
+      const docContent = Buffer.from(asset.content, 'base64').toString('utf8');
+      const rendered = formatHardeningDocSection(doc, docContent);
+      const total = Buffer.byteLength(rendered, 'utf8');
+      if (total > budget) {
+        throw new OperationError('payload_too_large',
+          `Skill ${skill.name} with required hardening_docs exceeds the ${MAX_SKILL_MD_BYTES}-byte cap.`,
+          'Raise GBRAIN_MAX_SKILL_MD_BYTES if this is a legitimately large skill.');
+      }
+      safeDocs.push(doc);
+      sections.push(rendered);
+      budget -= total;
+    }
+    body += sections.join('');
+  }
+  if (sourceId) return { source_id: skill.source_id, pack_name: skill.pack_id, name: skill.name, description: skill.description, body };
   const tools = skill.requirements.filter(r => r.startsWith('tool:')).map(r => r.slice(5));
   const { sharedSkillToolAccess } = await import('./tool-access.ts');
   const access = await sharedSkillToolAccess(ctx);
   return { schema_version: 1, name: skill.name, frontmatter: { name: skill.name, description: skill.description, triggers: skill.triggers,
-    tools, writes_pages: fm?.writes_pages ?? false, mutating: fm?.mutating ?? false }, body: skill.body,
+    tools, writes_pages: fm?.writes_pages ?? false, mutating: fm?.mutating ?? false, ...(safeDocs.length ? { hardening_docs: safeDocs } : {}) }, body,
     usable_tools: skill.usable_tools, unavailable_tools: skill.unavailable_tools,
     client_guidance: { nature: SKILL_CLIENT_GUIDANCE.nature, protocol: [...SKILL_CLIENT_GUIDANCE.protocol], available_brain_tools: access, mutating: fm?.mutating ?? false } };
 }

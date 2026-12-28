@@ -9,8 +9,10 @@
  * `src/core/confirm-prompt.ts` re-export them for one release.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { fstatSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { isConsoleLogOnStderr } from './cli-force-exit.ts';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 
 export interface InteractiveProbe {
@@ -19,12 +21,50 @@ export interface InteractiveProbe {
 }
 
 /** Process-scoped markers only: a variable set inside an agent's child process, never a user-level home dir. */
-const AGENT_MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_CI', 'OPENCODE', 'OPENCODE_PID'] as const;
+export const AGENT_MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_CI', 'OPENCODE', 'OPENCODE_PID'] as const;
+
+const ambientEnv = (env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv => env ?? process.env;
 
 /** The first agent-process marker present in env, or null. Never CODEX_HOME (a human's shell sets it). */
-export function agentProcessMarker(env: NodeJS.ProcessEnv = process.env): string | null {
+export function agentProcessMarker(env: NodeJS.ProcessEnv = ambientEnv()): string | null {
   for (const k of AGENT_MARKERS) if (env[k]) return k;
   return null;
+}
+
+/** Variables a human's own shell sets, so their presence says nothing about an agent. */
+const HUMAN_SHELL_VARS: ReadonlySet<string> = new Set(['CODEX_HOME', 'OPENCLAW_HOME']);
+/** gbrain's own child processes: an agent job, the in-agent setup flow, a session agent. */
+const AGENT_CHILD_MARKER_VARS = ['GBRAIN_JOB_CHILD', 'GBRAIN_JOB_CHILD_CLI', 'GBRAIN_IN_AGENT_SETUP', 'GBRAIN_SESSION_AGENT'] as const;
+
+/**
+ * The wider net an owner-only write uses (agent policy): AGENT_MARKERS, any other CODEX_* or
+ * OPENCLAW_* variable an agent harness sets in its children, and gbrain's own agent children.
+ * A marker can only add a refusal; its absence never proves the owner is at the keyboard.
+ */
+export function ownerWriteAgentMarker(given?: NodeJS.ProcessEnv): string | null {
+  const env = ambientEnv(given);
+  const direct = agentProcessMarker(env);
+  if (direct) return direct;
+  for (const k of AGENT_CHILD_MARKER_VARS) if (env[k]) return k;
+  for (const k of Object.keys(env).sort()) {
+    if (env[k] && !HUMAN_SHELL_VARS.has(k) && (k.startsWith('CODEX_') || k.startsWith('OPENCLAW_'))) return k;
+  }
+  return given === undefined ? delegatedAgentMarker.getStore() ?? null : null;
+}
+
+const delegatedAgentMarker = new AsyncLocalStorage<string | undefined>();
+
+/**
+ * GST-4183: a resident owner (gbrain serve) runs a call its local CLI delegated under that CLI's agent marker, so the
+ * agent policy guard and every owner-only check see the calling agent, not the serve's own environment.
+ */
+export function withDelegatedAgentMarker<T>(marker: string | undefined, fn: () => T): T {
+  return marker ? delegatedAgentMarker.run(marker, fn) : fn();
+}
+
+/** Runs `fn` outside any delegated caller's agent marker (background host work). */
+export function withoutDelegatedAgentMarker<T>(fn: () => T): T {
+  return delegatedAgentMarker.run(undefined, fn);
 }
 
 const truthy = (v: string | undefined) => v !== undefined && v !== '' && v !== '0' && v.toLowerCase() !== 'false';
@@ -42,7 +82,7 @@ function noteForcedNonInteractive(cause: string): void {
 }
 
 export function isInteractive(probe: InteractiveProbe = {}): boolean {
-  const env = probe.env ?? process.env;
+  const env = ambientEnv(probe.env);
   const stdinTTY = probe.stdinIsTTY ?? process.stdin.isTTY === true;
   const stdoutTTY = probe.stdoutIsTTY ?? process.stdout.isTTY === true;
   if (!stdinTTY || !stdoutTTY) return false;
@@ -52,6 +92,48 @@ export function isInteractive(probe: InteractiveProbe = {}): boolean {
   if (cause === null) return true;
   noteForcedNonInteractive(cause);
   return false;
+}
+
+/** Whether the brain's owner can answer here: a prompt at a terminal, and none of the marks of an agent's process, which GBRAIN_INTERACTIVE does not lift. */
+export const isOwnerAtTerminal = (probe: InteractiveProbe = {}): boolean => isInteractive(probe) && ownerWriteAgentMarker(probe.env) === null;
+
+export interface HumanTerminalProbe {
+  /** Whether the stream being written to is a TTY (pass stdout or stderr). Defaults to stdout. */
+  streamIsTTY?: boolean;
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * True when output written to `streamIsTTY` reaches an interactive human
+ * terminal rather than a pipe, capture, CI runner, or agent harness. Unlike
+ * `isInteractive()` (which gates stdin prompts), a human viewing a TTY with
+ * redirected stdin still gets plain output without `[AGENT]` blocks, while
+ * `CI`, any agent marker (Claude Code, Codex, OpenClaw, gbrain's own agent
+ * children, delegated serve calls), or explicit `GBRAIN_AGENT_OUTPUT=1` /
+ * `GBRAIN_NON_INTERACTIVE=1` preserves agent directives.
+ */
+export function isHumanTerminal(probe: HumanTerminalProbe = {}): boolean {
+  const env = ambientEnv(probe.env);
+  const streamTTY = probe.streamIsTTY ?? process.stdout.isTTY === true;
+  if (!streamTTY) return false;
+  if (truthy(env.GBRAIN_AGENT_OUTPUT)) return false;
+  if (truthy(env.GBRAIN_NON_INTERACTIVE)) return false;
+  if (truthy(env.GBRAIN_INTERACTIVE)) return true;
+  if (truthy(env.CI)) return false;
+  return ownerWriteAgentMarker(probe.env) === null;
+}
+
+/** True when stdout (or stderr while the `--json` guard routes `console.log` there) is a human TTY. */
+export function isHumanStdout(env?: NodeJS.ProcessEnv): boolean {
+  return isHumanTerminal({
+    streamIsTTY: (isConsoleLogOnStderr() ? process.stderr.isTTY : process.stdout.isTTY) === true,
+    env,
+  });
+}
+
+/** True when stderr is an interactive human terminal (no agent marker or override). */
+export function isHumanStderr(env?: NodeJS.ProcessEnv): boolean {
+  return isHumanTerminal({ streamIsTTY: process.stderr.isTTY === true, env });
 }
 
 export type LineRead = { kind: 'line'; text: string } | { kind: 'eof' } | { kind: 'timeout' };
@@ -301,4 +383,33 @@ export async function readStdinBounded(opts: StdinReadOptions = {}): Promise<Std
     stream.once('close', onClose);
     stream.resume();
   });
+}
+
+/** Undoes readHidden's change to the terminal, for a process that is about to end in the middle of it. */
+export function showTyping(): void { if (process.stdin.isTTY) process.stdin.setRawMode?.(false); }
+
+/** Reads one line without echo. The terminal is restored however the read ends. */
+export async function readHidden(prompt: string): Promise<Buffer | null> {
+  const input = process.stdin;
+  process.stderr.write(prompt);
+  input.setRawMode(true);
+  input.resume();
+  try {
+    return await new Promise<Buffer | null>(done => {
+      const bytes: number[] = [];
+      const onData = (chunk: Buffer | string): void => {
+        for (const byte of Buffer.from(chunk as Buffer)) {
+          if (byte === 0x0d || byte === 0x0a) return finish(Buffer.from(bytes));
+          if (byte === 0x03 || byte === 0x04) return finish(null);
+          if (byte === 0x7f || byte === 0x08) bytes.pop(); else bytes.push(byte);
+        }
+      };
+      const finish = (value: Buffer | null): void => { input.off('data', onData); done(value); };
+      input.on('data', onData);
+    });
+  } finally {
+    input.setRawMode(false);
+    input.pause();
+    process.stderr.write('\n');
+  }
 }

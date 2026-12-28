@@ -112,4 +112,52 @@ for (const backend of testBackends()) describe(`[${backend}] the sync's held-fac
     expect(await moveRuledSharedHeld(engine, 'default')).toMatchObject({ rehomed: 1, unmovable: [], write_errors: 0 });
     expect(await heldOn(engine, claim)).toEqual(['clients/acme-example/memory/unattributed']);
   }), 300_000);
+  // The plan's page checks (holdingHome's deleted-entity check, heldFactTarget's live-page check) are typed members
+  // that run on the engine's own executor; on the sync path they end at the same deadline as the plan's raw reads.
+  test.skipIf(backend !== 'postgres')('on the sync path the plan\'s typed page checks end at the sync preparation budget while another session locks the pages table', () => strict(async ({ engine, ctx }) => {
+    const entity = 'clients/acme-example/brief';
+    const claim = 'The acme-example brief carries a pages-locked clause.';
+    expect(await remember(ctx, claim, entity)).toMatchObject({ page: HOLD });
+    policySeams.afterInstall = () => { throw new Error('interrupted'); };
+    await expect(proposeRevision(engine, 'default', [rule('clients', 'clients/acme-example/', ['alice-example'])], { origin: 'cli', store: 'database', approved: false })).rejects.toThrow('interrupted');
+    policySeams.afterInstall = undefined;
+    __resetPrivateVisibilityCacheForTests();
+    const budget = 1_000;
+    await engine.setConfig('persistence.sync_preparation_ms', String(budget));
+    resetSyncPreparationBudget();
+    const [{ db }] = await engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
+    const url = new URL(databaseUrl!); url.pathname = `/${db}`;
+    const holder = postgres(url.toString(), { max: 1, prepare: false, onnotice: () => {} });
+    let release: () => void = () => {};
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let locked: Promise<void> | null = null;
+    let lockHeld: Promise<void> | null = null;
+    const checked: string[] = [];
+    // Each check is intercepted only to take the lock right before its first run; the check itself runs unchanged.
+    const spies = (['heldEntityPageDeleted', 'heldTargetPageLive'] as const).map(member => {
+      const real = engine[member];
+      return spyOn(engine, member).mockImplementation(async function (this: BrainEngine, ...args: unknown[]) {
+        checked.push(member);
+        if (!locked) {
+          lockHeld = holder.begin(async sql => {
+            await sql.unsafe('LOCK TABLE pages IN ACCESS EXCLUSIVE MODE');
+            await new Promise<void>(resolve => { locked = Promise.resolve(); resolve(); });
+            await Promise.race([released, Bun.sleep(budget * 6)]);
+          }).then(() => undefined);
+          while (!locked) await Bun.sleep(5);
+        }
+        return (real as (...a: unknown[]) => Promise<boolean>).apply(this, args);
+      } as never);
+    });
+    try {
+      const started = performance.now();
+      const error = await caught(moveRuledSharedHeld(engine, 'default'));
+      const ms = performance.now() - started;
+      release();
+      await lockHeld;
+      expect(checked.length).toBeGreaterThan(0);
+      expect({ code: error?.code, inBudget: ms < budget + 3_000 }).toEqual({ code: 'preparation_deadline', inBudget: true });
+    } finally { release(); await lockHeld; for (const spy of spies) spy.mockRestore(); await holder.end(); resetSyncPreparationBudget(); }
+    expect(await moveRuledSharedHeld(engine, 'default')).toMatchObject({ rehomed: 1, unmovable: [], write_errors: 0 });
+  }), 300_000);
 });

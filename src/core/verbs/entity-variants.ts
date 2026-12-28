@@ -20,6 +20,7 @@ import { warnOncePerProcess } from '../utils.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { followRetirement, isIdentityEntity } from '../entities/resolve.ts';
+import type { RetirementPrivacy } from '../engine-sql/entity-reads.ts';
 import { NAME_MATCH_RANK, NAME_TITLE_TOKENS, WEAK_NAME_MATCHES, hasLeadingTitle, matchNameVariant, parsePersonName, probeWords, stripLeadingTitles, type NameMatchKind } from '../entities/name-variants.ts';
 
 /** Candidate rows read per source; a full read means another page may have matched, so nothing resolves. */
@@ -64,8 +65,8 @@ export function isTitleStub(name: string): boolean {
 
 /**
  * A lookup read failed: the arm contributes nothing, and `degraded` says so (a miss is then not proof the entity is
- * absent). The Rust engine's typed capability refusal is not a database failure and ends the call; the raw error text is
- * printed nowhere: stderr names the failure class only, and the wire carries the same class.
+ * absent). The raw error text is printed nowhere: stderr names the failure class only, and the wire carries the same
+ * class.
  */
 export function lookupReadFailed(err: unknown, degraded: DegradedStageEntry[] | undefined): void {
   rethrowCapabilityRefusal(err);
@@ -86,7 +87,7 @@ export async function resolveNameVariant<R extends VariantRow>(
   engine: BrainEngine,
   sourceId: string,
   name: string,
-  opts: { selectColumns: string; privatePredicate: string; retirementPrivacy: string; entityTypes: ReadonlySet<string>; omitQuarantined?: boolean; exclude?: readonly string[]; degraded?: DegradedStageEntry[] },
+  opts: { selectColumns: string; privatePredicate: string; retirementPrivacy: RetirementPrivacy; entityTypes: ReadonlySet<string>; omitQuarantined?: boolean; exclude?: readonly string[]; degraded?: DegradedStageEntry[] },
 ): Promise<VariantResult<R>> {
   const words = probeWords(name);
   if (!words.length || parsePersonName(name).core.length > MAX_NAME_WORDS || name.includes('/')) return { matches: [] };
@@ -154,7 +155,7 @@ export async function readPossibleDuplicates<R extends VariantRow>(
   engine: BrainEngine,
   sourceId: string,
   row: VariantRow,
-  opts: { selectColumns: string; privatePredicate: string; retirementPrivacy: string; entityTypes: ReadonlySet<string>; omitQuarantined?: boolean },
+  opts: { selectColumns: string; privatePredicate: string; retirementPrivacy: RetirementPrivacy; entityTypes: ReadonlySet<string>; omitQuarantined?: boolean },
 ): Promise<PossibleDuplicate[]> {
   if (!row.slug.startsWith('people/') && row.type !== 'person') return [];
   const basename = basenameName(row.slug);

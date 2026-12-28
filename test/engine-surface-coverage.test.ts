@@ -47,10 +47,29 @@ const DIM = 1536;
  * method) is asserted separately on the instance in the smoke block.
  */
 const INTERFACE_METHODS: readonly string[] = [
+  'countPageChunks', 'countPendingProjectionPages', 'probeTargetRows', 'projectionRebuildProgress', 'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readRetirementHop', 'readStoredSlugSpellings', 'readWindowChunk', 'resolveFrozenHits',
+  // Real C1 reads: engine-parity/c1-count-bindings.test.ts and c1-privacy-bindings.test.ts.
+  'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
+  // Typed persistence effect, no-op embedding, and remember members (part 5b-02).
+  'advanceEffectRow', 'retryEffectRow', 'retryBusyEffectRow', 'requeueEffectRow', 'parkEffectRow', 'selectClaimableEffect', 'readMirrorGateRows',
+  'probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'settleNoopEmbeddingRows',
+  'maxFenceRowNum', 'readStoredPageTier',
+  // Part5 public engine surface: these branch-new members were already public on both engines before their pure facade extraction.
+  'accessTokenLive', 'addAccessGroupMembers', 'adjustGitHoldSummary', 'advanceSyncCheckpoint', 'appendOpCheckpointPaths', 'applyAccessRuleChanges', 'applyRetrievalRatings', 'approveAccessPolicyRevision', 'archiveSource', 'blankPurgeCoreEditNotices', 'cancelWriteRow', 'chargeTransientInterruption', 'claimHousekeepingTurn', 'claimWakeForgets', 'claimWakeWatch', 'clearChangedTakeResolutions', 'clearFenceCandidateParts', 'clearOntologySlots', 'clearQueryCache', 'clearTieHeldGenerationRows', 'completeHousekeepingTurn', 'completeSyncedRefresh', 'computeFactFingerprints', 'continueDerivationSweep', 'convertLegacyAccessTokenGrant', 'countGitHolds', 'countHeldBehindImport', 'countMemberBoundCredentials', 'countMemberPage', 'countMemberPageFacts', 'countOauthAccessTokens', 'countOutstandingBySource', 'countPageCascadeRows', 'countPageManifestRows', 'countPendingWakeForgets', 'countPeopleFolderPages', 'countSegmentedEmbedRows', 'countSourcePages', 'countUncomparableFacts', 'deleteAccessGroup', 'deleteExpiredOauthCredentials', 'deleteGitHoldRow', 'deleteOAuthClient', 'deleteOauthClientCodes', 'deleteOauthClientTokens', 'deleteOauthCode', 'deleteOauthRefreshToken', 'deleteOauthTokenByHash', 'deleteOpCheckpointPaths', 'deleteOriginHoldRows', 'deletePageStagings', 'deletePurgeOpenLoops', 'deletePurgeTrustProposals', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'deletePurgedChunks', 'deletePurgedFacts', 'deletePurgedFeedbackRows', 'deletePurgedNameStoreRows', 'deletePurgedPageFacts', 'deletePurgedPageFiles', 'deletePurgedPageGateReceipts', 'deletePurgedPageHolds', 'deletePurgedPageTrustProposals', 'deletePurgedSlugHolds', 'deletePurgedSlugStoreRows', 'deletePurgedTakes', 'deleteRekeyLosers', 'deleteSourceRecord', 'deleteTakesByIds', 'detachFenceFactRows', 'endWakeWatches', 'ensureAccessPolicyState', 'ensureDreamMapConfigRow', 'expireFactAtDate', 'expireFactRows', 'expireFactSuperseded', 'expireFenceFacts', 'expireStaleWriteClaims', 'filterUnarchivedSourceIds', 'findExactSlug', 'finishAccessRestamp', 'forgetWakeCredential', 'forgetWakeMember', 'gitDurabilityStore', 'groupPublishStore', 'hasAccessPolicyState', 'hasClaimableWrite', 'hasCoveringFactWithdrawal', 'hasDeferralRoom', 'hasFenceAbsentHold', 'hasLiveSegmentedPage', 'hasPositionedPageFacts', 'hasSegmentStorage', 'hasSharedSkillPack', 'hasStoredVectors', 'hasWakeTermsAcceptance', 'holdPageEmbedding', 'insertAccessMember', 'insertAccessPolicyRevision', 'insertAccessToken', 'insertCanonicalTimelineRows', 'insertOauthClient', 'insertOauthClientGrant', 'insertOauthCode', 'insertOpCheckpointIfAbsent', 'insertPageFactPurges', 'insertRemirrorEffects', 'insertRetrievalEvents', 'insertSource', 'insertTopologyChange', 'insertWithdrawalEffects', 'insertWriteRequestGroup', 'installSegmentedVectors', 'isAccessStateUnreadable', 'isFactWithdrawn', 'issueOauthTokens', 'listAccessCoverage', 'listAccessGroupMemberships', 'listAccessMemberLinks', 'listAccessMemberRows', 'listAccessMemberStatuses', 'listAccessPrefixSlugs', 'listAccessRules', 'listAccessTokenRows', 'listActiveFactsForEntity', 'listArchivedSourceRows', 'listAudienceAccessMembers', 'listBeliefCarrierEvents', 'listBeliefQuotingRows', 'listCallOffCueFacts', 'listCapacityCounters', 'listCompactableReceipts', 'listDerivationClaimForms', 'listDerivedOriginParks', 'listDerivedStreamSlugs', 'listDueWakeWatches', 'listEmbeddingStores', 'listExpiredPageIds', 'listFactIdsBySourcePrefix', 'listFactsAboveWriter', 'listFactsForRelevance', 'listFactQuotedPageMatches', 'readPeoplePromotionReceipt', 'listPendingPeoplePromotions', 'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt', 'acquirePeoplePromotionLease', 'releasePeoplePromotionLease', 'listFenceCandidateRecords', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listFenceCensusSources', 'listFenceFactRows', 'listFenceHoldRows', 'listFenceRetireCandidates', 'listGuardedTakeRows', 'listHandoverPrefixPages', 'listHandoverReaderPages', 'listHeldGenerationRows', 'listHeldRows', 'listHostConsumerRows', 'listKnownBeliefSubjectKeys', 'listLifetimeClaimEvents', 'listLiveEmbedSegments', 'listLiveFencePageIds', 'listLivePageTitles', 'listLiveSlugSourceIds', 'listLocalWriters', 'listMemberSourceRows', 'listMissingPreimages', 'listNearestFacts', 'listOauthClients', 'listOccupiedFenceRowNums', 'listOverdueHeldWrites', 'listOwedPurgeRecords', 'listOwnerRecoveryHeads', 'listPageBeliefLifetimes', 'listPageFenceFactCells', 'listPageLinkStreams', 'listPageMirrorFacts', 'listPageMirrorTakeHashes', 'listPagePurgeLiveClaims', 'listPageSecretOccurrences', 'listPageSegmentShas', 'listPageTakeRowNums', 'listPageTimelineReceipts', 'listPageVersionBodiesForPurge', 'listPageVersionFenceBodies', 'listPageVersionSourcePaths', 'listPagesByOriginPath', 'listPagesForPurgeRewrite', 'listPoolEntityPairs', 'listPoolUnbackedKeys', 'listPooledFactRows', 'listPurgeCarrierVersions', 'listPurgeClaimFacts', 'listPurgeClaimTakes', 'listPurgeMatchCandidates', 'listPurgeOrigins', 'listPurgePagesById', 'listPurgeSegmentClaims', 'listPurgeVersionBodies', 'listQueuedPagePurges', 'listQuotedTakeRows', 'listRederiveHeldConceptIds', 'listRekeyLosers', 'listReleasedPurgeOrigins', 'listRequestsCarryingClaim', 'listRequestsForSlugs', 'listRevivalPages', 'listSegmentChunkRows', 'listSegmentedStaleRows', 'listSourceCheckpointRecords', 'listSourceIds', 'listSourceLastCommits', 'listStagingPartEdges', 'listStagingsHoldingClaim', 'listStoredTimelineRows', 'listTakeIdsLeavingFence', 'listTimelineHistoryPages', 'listTimelineVersionWitnesses', 'listTopologyRecoveries', 'listTrustedPrivateCopies', 'listUnattributedFacts', 'listUnboundTokenNames', 'listUntiledSegmentedPages', 'listVectorlessChunkIndexes', 'listWakeWatches', 'listWantedPages', 'listWriteRequestRows', 'listWriteRequestsByRequestIds', 'lockAccessPolicy', 'lockActiveAccessTokens', 'lockDreamMapConfigRow', 'lockGenerationKey', 'lockGitHoldSummary', 'lockLegacyAccessTokens', 'lockOauthClientName', 'lockPurgeSource', 'lockSourceForUpdate', 'logMcpRequest', 'markAccessRevisionsApplied', 'markPurgeParksInactive', 'matchHeadStems', 'matchSavedFacts', 'moveFactWithdrawalSubject', 'moveGuardedFenceRows', 'nextLivePageAfter', 'oauthClientHoldsAuthorization', 'oauthClientLive', 'openWakeWatch', 'pageHasFrontmatterKey', 'patchOauthClient', 'persistOauthClientGrant', 'persistenceUpkeepStore', 'planFactPurgeIds', 'planFactPurgeTakes', 'probeIdleWork', 'pruneOriginParkRecords', 'pruneOwedPurgeRecords', 'prunePurgeParkRecords', 'purgeSubjectPageLive', 'queueWakeForget', 'readAccessGroups', 'readAccessPolicyMarks', 'readAccessPolicyRevisions', 'readAccessStateUnreadable', 'readAccessStoreConfig', 'readAccessTokenMemberGrant', 'readAccessTokenReceiptGrant', 'readActiveAccessTokenByHash', 'readActiveAccessTokenGrant', 'readAdmittedWriteRequests', 'readBeliefEventValue', 'readBeliefRedactions', 'readBeliefTombstones', 'readCallerPageAccess', 'readChatCensusRows', 'readChunkVectorColumn', 'readContentSetupSource', 'readCredentialBindingForUpdate', 'readCurrentWriteTrust', 'readDatabaseClock', 'readDerivationPurgeState', 'readDreamJobStatus', 'readEffectBytes', 'readEmbeddingIdentity', 'readEntityNewestFacts', 'readFactActivity', 'readFactPreimages', 'readFactSubject', 'readFactWithdrawalClaim', 'readFactsEmbeddingColumn', 'readFeedbackStatus', 'readFencePassHorizon', 'readFenceScanRecord', 'readFenceTrendRecords', 'readFreshContentDatabase', 'readGenerationRestored', 'readGitHoldCodeCountRows', 'readGitHoldListingRows', 'readGitHoldRecords', 'readGitHoldReportInputs', 'readGitHoldRetryRequest', 'readGitHoldRow', 'readGitImageHoldCountRows', 'readGraduationGateRow', 'readHandoverRow', 'readIdentitySiblingCandidates', 'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readInlinePageRegions', 'readJournalCeiling', 'readLastUndoneHandoverId', 'readLatestCatalogProvenanceAudit', 'readLatestVersionId', 'readLegacyClaimFingerprints', 'readLinkRelationshipEvidence', 'readLiveFenceFactAt', 'readLiveGenerationRow', 'readLiveOauthClients', 'readLiveSyncPassRows', 'readMcpLifetimeUsage', 'readOAuthClientReceiptGrant', 'readOauthAccessTokenRows', 'readOauthClientColumns', 'readOauthClientForUpdate', 'readOauthCodeChallenge', 'readOauthCodeForUpdate', 'readOauthRefreshTokenForUpdate', 'readOpCheckpointDoc', 'readOpCheckpointRecord', 'readOpCheckpointRecords', 'readOpenPassWork', 'readPageChunkerVersion', 'readPageHiddenFromCaller', 'readPageSizeRows', 'readPageTierRef', 'readPageTierRows', 'readPageWorldVisible', 'readPrivateOnlySlugs', 'readPurgePageBody', 'readReceiptBudget', 'readRefreshTiming', 'readRemirrorEffects', 'readRequestIndexStates', 'readRetainedSources', 'readRetrievalEvent', 'readSearchStats', 'readSegmentChunkInputHashes', 'readSegmentedLivePage', 'readSegmentedRechunkPage', 'readSegmentedRewritePage', 'readSharedSkillCatalogIdentity', 'readSharedSkillServingEpoch', 'readSharedSourceRows', 'readSiblingGroupRows', 'readSourceArchivedForShare', 'readSourceAttestState', 'readSourceCheckoutRoot', 'readSourceWriteRow', 'readSyncAdmissionEffects', 'readSyncAdmissionSettingRow', 'readSyncConversionRows', 'readSyncPassRow', 'readTimelineVersionBody', 'readTokenLifetimeClampedClients', 'readTopologyChange', 'readTopologyChangeDigest', 'readUnembeddedPageSummary', 'readWorktreeAdmission', 'readWriteRequestProgress', 'readWriteWatermarkRow', 'rechainBeliefPriorHash', 'reclaimReleasedWrite', 'recordConnectorSyncAttempt', 'recordDerivationEdges', 'recordDerivationPurgeRow', 'recordOwedPurgeRows', 'recordPurgeFailureRecord', 'recordRenameAlias', 'recordSearchTelemetry', 'recordSyncConversion', 'recordWakeTermsAcceptance', 'redactPurgedBeliefKeys', 'redactWriteRequestRow', 'refreshFenceFactFields', 'registerPurgeRedaction', 'relationExists', 'releasePurgeRedactionsForField', 'releaseStaleOriginParkHolds', 'releaseTerminalBytes', 'removeAccessGroupMembers', 'replaceAccessInvalidCoverage', 'replaceGitHoldRow', 'repointSupersededToKept', 'requestGitHoldRetry', 'resolveChainAnchorRows', 'restampAccessWindow', 'restoreFactPreimage', 'restorePageDeletedAt', 'restorePageUpdatedAt', 'revokeAccessToken', 'revokeAccessTokensNamed', 'revokeLocalWriterRow', 'rewriteBeliefEventFields', 'runSyncStatement', 'scanExactBatch', 'selectClaimableLaneHead', 'selectClaimableWrite', 'setAccessMemberDisabled', 'setAccessMemberEmail', 'setAccessMemberKind', 'setAccessTokenReadSharedRevision', 'setLocalStatementTimeout', 'setMaterializingRevision', 'setOauthClientReadSharedRevision', 'setOauthClientTokenTtl', 'setSegmentedVersionHash', 'settleWakeForget', 'settleWakeWatch', 'softDeleteOauthClient', 'splitManifestGeneration', 'stampEffectClaim', 'stampLaneHeadClaim', 'stampVersionChangeReason', 'stampWorktreeHeartbeats', 'sweepJournalChunk', 'sweepPageTextsForClaims', 'tombstoneAccessMember', 'topologyStore', 'touchAccessTokenLastUsed', 'updatePageBodyForPurge', 'upsertDerivedOriginPark', 'upsertFenceCandidatePart', 'upsertFenceTrendRunRecord', 'wordLexemes', 'writeAccessStoreConfig', 'writeAccessTokenGrant', 'writeAccessTokenPrivateGrant', 'writeCredentialBinding', 'writeCredentialReadsUnscoped', 'writeDreamMapConfigRow', 'writeFenceScanRecord', 'writeFenceTakeResolutions', 'writeGitHoldRow', 'writeOpCheckpointKeys', 'writeOpCheckpointRecords', 'writeSyncAdmissionStamp', 'writeSyncPassRow', 'writerReleaseStore',
+  'hasGuestSource', 'readExactSnippetChunks',
+  // The import path's typed reads (part A), each the statement a raw executeRaw call ran on master:
+  // sources (engine-sql/sources.ts): the resolver's local-path, routing, default-split and one-row reads, the active-source configs that scope a legacy remote caller, and the folder-import stamp.
+  'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listActiveSourceConfigs', 'markSourceSynced',
+  // cli reads (engine-sql/cli-reads-import.ts): the source list, a source's incarnation and company-brain receipt, and the guest lookup.
+  'listSourceRecords', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow',
+  // named sync and import source routing (5b-03): the routing, claim, quarantine and tombstone reads, the file-claim and page-head preparation reads, the mention and extraction stamp reads, the notifier writes and job admission.
+  'admitJob', 'isSourceClaimed', 'listQuarantinedSlugs', 'readReasonPurgeTombstones', 'readSyncDispatchRow', 'readStoredPageHead', 'readPageDatabaseOnlyReason', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readSourceLocalPath', 'readPageFileOrigin', 'listMentionSourceIds', 'readPageStampTimes', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost',
+  // entity reads and writer state: the ignored-privacy-label notice reads, the committed page's frontmatter, the writer-admin state, and whether this role owns the schema tables.
+  'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'ownsSchemaTables',
   // Cycle-lock leases
   'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale',
   // Alias fan-out reads (engine-sql/alias-fanout-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)
-  'resolveCaseSensitiveAliases', 'readPageTitle', 'readPageAliasRows', 'readEntityAliasRows',
+  'findPagesByTitles', 'resolveCaseSensitiveAliases', 'readPageTitle', 'readPageAliasRows', 'readEntityAliasRows', 'listExactRescanChunks',
   // CLI export and segmented-body reads (engine-sql/export-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)
   'listExportPageKeys', 'readExportWithdrawalLedgerBytes', 'listExportWithdrawals', 'readExportPageRows', 'normalizeFenceLines', 'readSegmentedPageHead',
   'readBodyManifestRows', 'readBodyManifestMeta', 'readBodyManifestOutline', 'listForcedCutSeqs', 'readSegmentedVersionBodyBytes', 'listAccessPolicySourceIds',
@@ -60,18 +79,17 @@ const INTERFACE_METHODS: readonly string[] = [
   'readQueueHealthSignals', 'listWaitingByQueue', 'readQueueDivergence', 'listQueueWedgeCounts', 'listPrivateQueueHealth',
   'readWedgeSignals', 'readOldestWaitingAge', 'listStuckActiveJobsByName',
   // Trust-tier reads (engine-sql/trust-tier-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)
-  'listVersionTrustTiers', 'listVersionReasonWriters', 'listPageTypesByIds',
-  // Withdrawal discovery (engine-sql/withdrawal-discovery.ts)
+  'listVersionTrustTiers', 'listVersionReasonWriters',   // Withdrawal discovery (engine-sql/withdrawal-discovery.ts)
   'readWithdrawalDiscovery',
   // Lifecycle
   'connect', 'disconnect', 'reconnect', 'initSchema', 'transaction', 'transactionDirect', 'registerBeforeDisconnect', 'withReservedConnection',
   // Pages CRUD
   'getPage', 'readPageSnapshot', 'readPageSnapshotsBatch', 'lockPageKeys', 'putPage', 'findDuplicatePage', 'findDuplicatePages', 'deletePage', 'deletePages', 'resolveSlugsByPaths',
-  'softDeletePage', 'softDeletePages', 'restorePage', 'purgeDeletedPages', 'listPages', 'findPages', 'countPagesBy', 'resolveSlugs', 'getAllSlugs',
+  'softDeletePage', 'softDeletePages', 'restorePage', 'purgeDeletedPages', 'listPages', 'findPages', 'listKnownNames', 'countPagesBy', 'resolveSlugs', 'getAllSlugs',
   'listAllPageRefs', 'listEntityKeyRows', 'listIdentityDecisions', 'listRestrictedIdentityMembers', 'applyIdentityDecisions', 'listAllSources', 'listSourceLocalPaths', 'updateSourceConfig', 'getSource', 'listPrefixSampledPages', 'listCorpusSample',
   // Hybrid search reads (engine-sql/search-reads.ts) and the onboarding signal count (engine-sql/health.ts)
-  'cosinesByChunkIds', 'hasSupersedeEdges', 'supersedingPageSlugs', 'aliasCanonicalRefs', 'pageCollapseFacts', 'slugsEndingIn',
-  'generatedPagesIn', 'livePageIdsAt', 'pagesLinkingTo', 'countOnboardSignal',
+  'cosinesByChunkIds', 'hasSupersedeEdges', 'supersedingPageSlugs', 'supersedingPageEdges', 'aliasCanonicalRefs', 'pageCollapseFacts', 'slugsEndingIn',
+  'generatedPagesIn', 'livePageIdsAt', 'pagesLinkingTo', 'readPageTwinCandidates', 'readPageTwinMeta', 'countOnboardSignal',
   'readFieldUsageSamples',
   // schema detect --fields page samples (engine-sql/field-usage.ts; covered by test/engine-parity/field-usage.test.ts)
   'hasWithdrawnFenceClaim',
@@ -80,7 +98,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // Withdrawal page statements (engine-sql/withdrawal-pages.ts; SQL text pinned by test/withdrawal-pages-sql-pin.test.ts)
   // Import writes (engine-sql/chunks.ts, tags.ts, pages.ts)
   'deleteChunksExcept', 'setChunkerVersion', 'writeTextProjectionSeal', 'moveChunkIndexes', 'getChunkReuseRows', 'pruneFrontmatterTags',
-  'addPageTagsById', 'replaceDerivedAliases', 'getPageSealState', 'refreshPageOrigin',
+  'addPageTagsById', 'replaceDerivedAliases', 'getPageSealState', 'refreshPageOrigin', 'bumpPageRetrievals',
   'readPageBodySizes',
   'readStoredBodyBytes',
   // The large-page write guard's stored body size read (engine-sql/large-page.ts).
@@ -90,7 +108,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // Search
   'searchKeyword', 'countKeywordPages', 'searchKeywordPages', 'searchTitles', 'searchVector', 'getEmbeddingsByChunkIds',
   // Chunks
-  'upsertChunks', 'sealChunks', 'getChunks', 'getChunkPage', 'getChunkWindows', 'countStaleChunks', 'sumStaleChunkChars', 'setPageEmbeddingSignature',
+  'upsertChunks', 'sealChunks', 'getChunks', 'getChunkPage', 'getChunkWindows', 'readSegmentRegions', 'countStaleChunks', 'sumStaleChunkChars', 'setPageEmbeddingSignature',
   'invalidateStaleSignatureEmbeddings', 'invalidateContentDriftEmbeddings', 'listStaleChunks',
   'countChunklessPagesWithContent', 'listChunklessPagesWithContent', 'readEmbeddingStateCounts', 'listEmbeddingStateRows', 'deleteChunks',
   // Extraction watermark
@@ -167,17 +185,69 @@ const INTERFACE_METHODS: readonly string[] = [
   'listDecideResolvedModels', 'listDecideSpendBySlot', 'pruneDecideReceipts', 'readDecideState',
   'setDecideCalibrationRetired', 'storeDecideQualification', 'upsertDecideState',
   // Open loops (src/core/engine-sql/open-loops.ts; covered by test/engine-parity/open-loops.test.ts)
-  'closeOpenLoop', 'listOpenLoops', 'readEntityOpenLoops', 'upsertOpenLoop',
+  'closeOpenLoop', 'countOpenLoopsByCounterpartyEmail', 'listOpenLoops', 'readEntityOpenLoops', 'upsertOpenLoop',
   // Timeline reads (src/core/engine-sql/timeline-reads.ts; covered by test/engine-parity/timeline-reads.test.ts)
   'countSegmentedTimelinePages', 'countTimelineCommentMarkupRows', 'deleteTimelineRows', 'listStoredTimelineRowsOrdered',
   'listTimelineOrphanPages', 'readMaxTimelineEntryId', 'sampleEffectiveDateSources', 'sampleEffectiveDates',
   'storedTimelineRowsByPageIds',
   // Small write-side reads (src/core/engine-sql/write-misc.ts; pinned by test/write-misc-sql-pin.test.ts)
   'attachSourcePath', 'expireMemoryProposals', 'getWorktreeBinding', 'hasExtractedEvents', 'hasLabelledOnlyMember',
+  'hasNonOwnerAccessHolder',
   'listAccessTokens', 'listActiveAccessMembers', 'listAwaitingMemoryProposals', 'listMemoryProposalRows',
-  'listOwnerProposalRows', 'listSharedSkillPackRoots', 'listSynopsisSourceIds', 'notifierCoverageRecorded',
-  'purgeMemoryProposals', 'readAdmissionSource', 'readHealthMemoClock', 'readMemoryProposal', 'readOpCheckpointKeys',
+  'listOwnerProposalRows', 'listSharedSkillPackRoots', 'listSynopsisSourceIds',   'purgeMemoryProposals', 'readAdmissionSource', 'readHealthMemoClock', 'readMemoryProposal', 'readOpCheckpointKeys',
   'readPendingProposalSummary', 'readSourceState', 'sharedSkillPackTablePresent',
+  // Held members the member layer adds before any caller moves (engine-sql/trust-tier-reads.ts, engine-sql/op-checkpoint.ts)
+  'listPendingCoreEditNotices', 'purgeStaleAppliedCaptures',
+  // The chronicle typed surface (engine-sql/chronicle-ledger.ts, chronicle-executor.ts, chronicle-reads.ts; pinned by
+  // test/chronicle-executor-sql-pin.test.ts, parity by test/engine-parity/chronicle-backfill.test.ts)
+  'upsertChronicleRow', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations',
+  'reserveChronicleJudgeSlot', 'pruneChronicleReservations', 'chronicleStore', 'insertConfigIfAbsent', 'readPageTruthLead',
+  'readChronicleBackfillBatch',
+  // Members that land ahead of their callers (Rust engine landing parts), as on the main branch.
+  'beginSnapshotRead', 'compactTerminalIntent', 'completeEffectRow', 'completeWriteRow', 'countPagePurgeTombstones', 'countPurgeProbe', 'declarePersistence', 'deleteOpCheckpoint', 'deleteOwnedLinks', 'deletePurgeDecideProposals', 'deletePurgeReviewProposals', 'deletePurgeReviewQueue', 'failEffectRow', 'findTakeId', 'getLatestCalibrationProfile', 'getTrustProposal', 'getWriteGateHoldRow', 'insertCalibrationProfile', 'insertFactPurge', 'insertPublicationEffects', 'insertTakePurge', 'insertTrustProposal', 'insertWriteRequest', 'installChunkEmbeddings', 'isFactPurged', 'listFactProvenance', 'listGuestSourceIds', 'listPurgeEffects', 'listPurgeProbeItems', 'listSlotRows', 'listSlugAliases', 'listTrustProposals', 'listWriteGateHoldRows', 'listWriteGateReceiptsFor', 'loadPurgeTarget', 'lockEffectClaimRow', 'lockEffectGuard', 'lockEmbeddingSwitch', 'lockPersistenceCounters', 'lockSourceRow', 'lockWriteRequest', 'lockWriteRequestsById', 'markBeliefCommits', 'openPageEmbeddingHold', 'probePurgeDerivations', 'readAccessTokenWriteGrant', 'readAudiencePrincipals', 'readBeliefStateRows', 'readCounterRows', 'readEmbeddingCompletion', 'readFolderAccess', 'readLinkTargetPages', 'readLinkedMember', 'readLiveMember', 'readLivePageIdBySlug', 'readMayActFor', 'readOAuthClientWriteGrant', 'readOauthClient', 'readOwnedLinks', 'readOwnerOnlySourceConfig', 'readOwnerOnlySourcesPresent', 'readPageEmbeddingBudget', 'readPageIndexingState', 'readPageTrustRows', 'readReflexLiveKeys', 'readReflexPages', 'readRequestEffects', 'readScopeSourceConfigs', 'readSegmentedEmbedPage', 'readSegmentedGateEvidence', 'readSourceMembership', 'readSourceRow', 'readWriteRequest', 'readWriteRequestById', 'readWriteVisibilityProbe', 'readWriterAdminState', 'readWriterSlugFence', 'recordPageEmbeddingHold', 'releasePageEmbeddingLease', 'renewEffectClaim', 'renewPageEmbeddingLease', 'renewWriteClaim', 'requireSynchronousCommit', 'reservePageEmbedding', 'setEffectTransactionLimits', 'setPurgeProbeTimeout', 'settlePageEmbeddingReservation', 'shareLockWriteCredential', 'stampWriteClaim', 'takePageEmbeddingLease', 'upsertPagePurges', 'upsertWriteGateHold', 'upsertWriteGateReceipt', 'worktreeClaimStore', 'writerAdminStore',
+  // Members that land ahead of their callers (Rust engine landing parts), as on the main branch.
+  'abortPurgedStagings', 'addPersistenceCounters', 'bumpSourcePurgeEpoch', 'clearChunkVectors', 'clearUnkeptChunkVectors', 'countFactFingerprintLeftovers', 'countLegacyDerivedPages', 'countPendingTextChunks', 'countPurgeFingerprintResidue', 'countPurgeReviewRows', 'countPurgeVersionsCarryingClaim', 'countUnscannedTrustRows', 'deactivateDerivedTakes', 'deletePageViewDigests', 'deleteProjectionJob', 'deletePurgeTakeProposals', 'deletePurgedStagingParts', 'deleteRewrittenSegmentDerivations', 'deleteUnkeptChunks', 'deleteUnreferencedPurgedTexts', 'endBeliefLifetime', 'expireDerivedFacts', 'findPurgeBlockedPublication', 'findTopologyChanges', 'hasBeliefEvents', 'hasDrainableProjectionJob', 'hasNotifierCoverage', 'hasPersistenceTable', 'hasUnsealedPages', 'insertBeliefEvents', 'insertFactWithdrawal', 'insertHoldingPagePurges', 'insertPurgeEffects', 'isDeferredReplacementHeld', 'listAmendmentsNotApplied', 'listBeliefEventsForPurgeProbe', 'listClaimPendingSourceIds', 'listCorePageRows', 'listDerivedRows', 'listFactContextsForPurgeProbe', 'listHeldFenceCells', 'listLiveChunksByIds', 'listLiveTakesByIds', 'listManagedRootBindings', 'listNearestFactsForPurge', 'listPageChangeReasons', 'listPageGitEffectsForStrip', 'listPageProseHits', 'listPageRefsByIds', 'listPageSourcePathsForPurge', 'listPageTrustTiersByKey', 'listPurgeStreamSlugs', 'listPurgedPageRevisions', 'listPurgedTakeRows', 'listRequestsHoldingStagings', 'listRequestsRecordingReasons', 'listSegmentedPageBodies', 'listSegmentedVersionBodies', 'listSegmentedVersionsForPurge', 'listStaleChunkVectors', 'listTrustScanRows', 'listValidTimeIdentities', 'listVisibleBeliefLifetimes', 'lockLivePagesByKey', 'markNeedsRederive', 'pageAwaitsRederive', 'pickValidTimeEdition', 'publicationJournalStore', 'purgeCalibrationProfilesByWave', 'queuePageProjectionJob', 'readAccessMembers', 'readAdmissionRate', 'readBeliefFactsById', 'readBeliefHistoryRows', 'readCapacityForecastInputs', 'readChunkKeepState', 'readChunkRowsFingerprint', 'readCursorEdition', 'readDeletePageRequest', 'readFenceOverlayRows', 'readJournalLimitRows', 'readLinkContextMatches', 'readLinkContextOriginPages', 'readLiveStoredBody', 'readNotifierStatusRows', 'readOpenBeliefLifetimes', 'readOwnerHostBinding', 'readPageOrigin', 'readPageVersionEdition', 'readProjectionHead', 'readPurgeReceiptSourcePath', 'readRowTrustRows', 'readSourcePurgeEpoch', 'readSourcePurgeFlags', 'readStoredConfigValue', 'readTrustScanCeilings', 'readTrustScanCursor', 'readWorktreeManifest', 'readWriteRequestsByRequestIds', 'rearmLinksEffects', 'redactVersionChangeReasons', 'releaseDeferredReplacementClaim', 'releaseUnpublishedClaim', 'renewDeferredReplacementClaim', 'sealImportedPage', 'setProjectionChunkerVersion', 'setPurgeVersionBody', 'setWriteContext', 'softDeleteDerivedPages', 'storeSegmentDerivationsIfLive', 'upsertPageWriteGateReceipt', 'vacuumPurgedTables', 'writeTrustScanCursor',
+  // Part 6 typed engine members.
+  'probePageTypes', 'readLongPageSizes', 'listMalformedReaderPages', 'listUnknownReaders', 'listRecentReaderNarrowings',
+  'listGuestSourceRows', 'listCheckoutRoots', 'listPendingRoster', 'countDefaultSourceFiles', 'listAdoptedSkillPackSourceIds',
+  'listTrustClaimTargets', 'listPageAccessKeys', 'moveTwinRelationships', 'insertVolunteerEvents', 'readVolunteerUsage',
+  'deleteVolunteerEventsOlderThan', 'listStaleSyncSourceIds', 'readSoleSourceId', 'lockAllSourceRows', 'readSourceChunkerVersion',
+  'setSourceChunkerVersion', 'writeSourceUpstreamObservation', 'hasOAuthBoundSourceColumn', 'listDanglingOAuthClients',
+  'listAttendedOriginSlugs', 'linkRelationshipKeysForPages', 'staleLinkRelationshipKeys', 'removeManualLinkTransitions',
+  'edgeValidityCounts', 'listPageStatusByRef', 'readPageReferenceDate', 'replaceSearchVectorTriggerFunction',
+  'backfillSearchVectors', 'ensureFactsKeywordIndex', 'logChatUsage', 'countOffGridTakeWeights', 'listTakeRowsForPage',
+  'listHeldFenceTakeRows', 'readTakeRowTrust', 'listCatalogForeignKeys', 'countZeroWeightWithTakes', 'readDoctorSources',
+  'recordHeldGenerationRow', 'renameSource', 'advanceSourceCommit', 'writeLinkRelationshipState', 'writeManualLinkTransitions',
+  'readChatUsage',
+  // Own-33 typed caller replacements, installed through the composed SQL-engine facade.
+  // Their exact master SQL/binds are pinned by part7-facts-master-sql-pin and
+  // part7-repair33-master-sql; parity coverage is in part7-facts21 and part7-repair33.
+  'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace', 'expireFactsByIds',
+  'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch', 'installFactEmbeddings',
+  'linkConversationFact', 'lockPageById', 'maxConversationRowNum', 'moveConversationSourceWindows',
+  'narrowConversationExpiredCopies', 'placeRelinkedFact', 'scanUnfencedFactRows', 'setFactSupersededBy',
+  'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence', 'clearFenceHoldRows',
+  'moveKeptFactRows', 'setRowTrustTier', 'replayPagePurges', 'restoreArchivedSource',
+  'writeReasonPurgeTombstones', 'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts',
+  'rehomeEntityFacts', 'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes',
+  'deriveAccessReaders', 'rewriteTimelineRow',
+  // Exact-21 typed caller replacements (7a's second half): the manifest members with no contract.
+  // Their exact master SQL/binds are pinned by part7-exact21-master-sql-pin; parity
+  // coverage is in part7-exact21 (per cut) plus the caller byte capture tests.
+  'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
+  'expireFactsOfGonePages', 'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
+  'lockSourceShared', 'lockAgentWritebackSetting',
+  'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
+  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
+  'detachFenceRowFacts', 'setTakeSupersededBy',
+  // First-day fact bindings (7.2 owner-identity privacy and the reads a remember, a retire, a forget and the
+  // write gate use): contracts in engine-members/facts-statements.ts and persistence.ts, SQL in
+  // engine-sql/facts-trust.ts and version-prune.ts, Rust adapters in store-members/facts-remember.ts,
+  // facts-write-path.ts, facts-trust.ts, facts-trust-reads.ts and versions.ts.
+  'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies',
+  'readPendingWriteReceipt', 'listFactsToRetireFromPage',
+  'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget', 'readFactForForget',
+  'pruneHoldingPageVersions', 'countPageVersionRows',
 ];
 
 /**
@@ -189,6 +259,13 @@ const INTERFACE_METHODS: readonly string[] = [
  */
 const ENGINE_INTERNAL_HELPERS: readonly string[] = [
   'db',
+  // Facade extraction copies this private accessor descriptor onto the engine prototype; it is not part of BrainEngine.
+  'rawTransaction',
+  // The member layer's private executors: the raw read the CLI reads run through, and the unscoped CLI-reads executor.
+  'rawRead',
+  // The raw read the entity reads run through (no statement bound): readIgnoredPrivacyLabelPages, readLivePageFrontmatter.
+  'untimedRead',
+  'cliReads',
   'connectForRestore',
   'applyForwardReferenceBootstrap',
   'getBulkRetryOpts',
@@ -210,6 +287,10 @@ const ENGINE_INTERNAL_HELPERS: readonly string[] = [
   'holdsDatastoreLock',
   // The unscoped engine-sql executors the timeline reads and the write-side reads run through.
   'timelineRead', 'writeMiscReads',
+  'chunkRead', 'linkRead',
+  // Private executor accessor supplied by the installed Part 7 facts facade.
+  'part7FactsSql',
+  'factsPurgeRaw',
 ];
 
 /**
@@ -233,8 +314,17 @@ const ENGINE_INTERNAL_HELPERS: readonly string[] = [
  *   - rewriteLinks left the list when the BrainEngine parity suite
  *     (test/engine-parity/sync-aliases.test.ts) began calling it on every
  *     engine arm. Its PGLite smoke stays below as an ex-UNCALLED shape pin.
+ *   - chronicleStore and readChronicleBackfillBatch left the list when other
+ *     tests in test/ began calling them. Their PGLite smokes stay below,
+ *     unchanged, as ex-UNCALLED shape pins.
  */
-const UNCALLED: readonly string[] = [];
+const UNCALLED: readonly string[] = [
+  'readSyncConversionRows',
+  // The chronicle typed surface (engine-sql/chronicle-{reads,executor,ledger}.ts): the callers move one at a time,
+  // so until then the members are held with a smoke each (the pins and parity suites land with their caller moves).
+  'upsertChronicleRow', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations',
+  'reserveChronicleJudgeSlot', 'pruneChronicleReservations', 'insertConfigIfAbsent', 'readPageTruthLead',
+];
 
 function methodNames(): string[] {
   return Object.getOwnPropertyNames(PGLiteEngine.prototype).filter((n) => n !== 'constructor');
@@ -325,6 +415,18 @@ function unitEmbedding(): Float32Array {
 // Ex-UNCALLED shape pins: methods that gained references elsewhere (the
 // ratchet shrank, as designed); each keeps its original seeded-PGLite smoke.
 const EX_UNCALLED_SHAPE_PINS: Record<string, () => Promise<void>> = {
+  chronicleStore: async () => {
+    // The executor store answers an unknown campaign with the aggregate's zero row.
+    expect(await (await engine.chronicleStore()).campaignSpentUsd('surface-smoke-campaign')).toEqual({ usd: 0 });
+  },
+  readChronicleBackfillBatch: async () => {
+    const rows = await engine.readChronicleBackfillBatch({ types: ['note'], slugPatterns: [], extractorVersion: 2, afterId: 0 });
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) {
+      expect(typeof r.slug).toBe('string');
+      expect(typeof r.done).toBe('boolean');
+    }
+  },
   listPrefixSampledPages: async () => {
     // One row per two-segment prefix, ordered by prefix; inbound-link count
     // is the tiebreaker inside a prefix; representative_chunk_id resolves to
@@ -389,7 +491,49 @@ const EX_UNCALLED_SHAPE_PINS: Record<string, () => Promise<void>> = {
   },
 };
 
-const SMOKES: Record<string, () => Promise<void>> = {};
+const SMOKES: Record<string, () => Promise<void>> = {
+  readSyncConversionRows: async () => {
+    // The store’s typed read short-circuits empty source sets; this pins the facade-installed method without inventing a database row.
+    expect(await engine.readSyncConversionRows([])).toEqual([]);
+  },
+  upsertChronicleRow: async () => {
+    // A decision row keyed like the ledger's (chronicle_page_state's primary key); true when written.
+    expect(await engine.upsertChronicleRow({
+      sourceId: 'default', pageId: fundAPageId, contentHash: 'surface-smoke-upsert', extractorVersion: 2,
+      slug: 'wiki/vc/fund-a', state: 'skipped', reason: 'too_short', trigger: 'auto', principalKind: null,
+      principalId: null, requestId: null, noExtract: false, nextAttemptAt: null,
+    })).toBe(true);
+  },
+  readChronicleRow: async () => {
+    const row = await engine.readChronicleRow({ sourceId: 'default', pageId: fundAPageId, contentHash: 'surface-smoke-upsert', extractorVersion: 2 });
+    expect(row?.state).toBe('skipped');
+    expect(row?.reason).toBe('too_short');
+  },
+  hasPendingAutoChronicleRow: async () => {
+    // The smoke's row is skipped, so no automatic extraction of the page is pending.
+    expect(await engine.hasPendingAutoChronicleRow('default', fundAPageId, 2)).toBe(false);
+  },
+  countRecentChronicleReservations: async () => {
+    expect(await engine.countRecentChronicleReservations()).toBeGreaterThanOrEqual(0);
+  },
+  reserveChronicleJudgeSlot: async () => {
+    // A fresh page key takes a slot under a generous limit.
+    expect(await engine.reserveChronicleJudgeSlot(99, { sourceId: 'default', pageId: fundAPageId, contentHash: 'surface-smoke-reserve' })).toBe(true);
+  },
+  pruneChronicleReservations: async () => {
+    await engine.pruneChronicleReservations();
+  },
+  insertConfigIfAbsent: async () => {
+    await engine.insertConfigIfAbsent('chronicle.surface-smoke', 'v1');
+    // An existing value stays.
+    await engine.insertConfigIfAbsent('chronicle.surface-smoke', 'v2');
+    expect(await engine.getConfig('chronicle.surface-smoke')).toBe('v1');
+  },
+  readPageTruthLead: async () => {
+    // An inline-body page has no truth_lead (that column stages a segmented page's body prefix).
+    expect(await engine.readPageTruthLead(fundAPageId)).toBeNull();
+  },
+};
 
 describe('uncovered-method smokes (seeded PGLite)', () => {
   beforeAll(async () => {

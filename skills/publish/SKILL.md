@@ -126,7 +126,7 @@ gbrain publish brain/trips/japan-2026.md --out trip.html
 ## Password Protection Details
 
 - **Algorithm:** AES-256-GCM
-- **Key derivation:** PBKDF2 with 100K iterations, SHA-256
+- **Key derivation:** PBKDF2 with 600K iterations, SHA-256 (v2 envelope; legacy 100K payloads remain supported)
 - **Salt:** Random 16 bytes per encryption
 - **IV:** Random 12 bytes per encryption
 - **Decryption:** Client-side via Web Crypto API (SubtleCrypto)

@@ -791,5 +791,86 @@ for (const kind of testBackends()) {
           rssBytes: process.memoryUsage().rss }));
       } finally { engine.executeRaw = original; }
     }, 120_000);
+
+    test('GST-5971: live legacy_type=meeting note pages repair across preview, prepare, and apply while plain notes stay skipped', async () => {
+      const migrated = 'meetings/migrated-live';
+      const plainNote = 'notes/ordinary-note';
+      await seed(migrated, 'note', positive, { legacy_type: 'meeting' });
+      await seed(plainNote, 'note', positive, {});
+      await engine.executeRaw(`INSERT INTO links(from_page_id,to_page_id,link_type,context,link_source)
+        SELECT f.id,t.id,'attended','legacy migrated evidence','markdown' FROM pages f,pages t
+        WHERE f.source_id=$1 AND t.source_id=$1 AND f.slug=$2 AND t.slug=$3`, [sourceId, migrated, person]);
+      const receipt = await preview();
+      const originSlugs = receipt.origins.map(o => o.page.slug);
+      expect(originSlugs).toContain(migrated);
+      expect(originSlugs).not.toContain(plainNote);
+      const migratedOrigin = receipt.origins.find(o => o.page.slug === migrated)!;
+      expect(migratedOrigin.add).toHaveLength(1);
+      expect(migratedOrigin.remove).toHaveLength(1);
+      const applied = await apply(receipt);
+      expect(applied).toMatchObject({ created: 2, removed: 1, committed: 2 });
+      const backlinks = (await engine.getBacklinks(migrated, { sourceId })).filter(row => row.link_type === 'attended');
+      expect(backlinks.map(row => row.from_slug)).toEqual([person]);
+      expect((await engine.getLinks(migrated, { sourceId })).filter(row => row.link_type === 'attended')).toEqual([]);
+      expect((await engine.getBacklinks(plainNote, { sourceId })).filter(row => row.link_type === 'attended')).toEqual([]);
+      expect(await apply(receipt)).toMatchObject({ created: 0, removed: 0, replayed: 2 });
+      const second = await preview();
+      expect(second.origins.find(o => o.page.slug === migrated)).toMatchObject({ add: [], remove: [], unchanged: 1 });
+    });
+
+    test('GST-5971: retired legacy_type=meeting note pages emit no new attendance and remove stale owned attendance', async () => {
+      const retiredWithEdge = 'meetings/migrated-retired';
+      const retiredClean = 'meetings/migrated-retired-clean';
+      await seed(retiredWithEdge, 'note', positive, { legacy_type: 'meeting', merged_into: meeting });
+      await seed(retiredClean, 'note', positive, { legacy_type: 'meeting', canonical: false });
+      await engine.addLink(person, retiredWithEdge, 'stale owned attendance', 'attended', 'markdown', retiredWithEdge, undefined,
+        { fromSourceId: sourceId, toSourceId: sourceId, originSourceId: sourceId });
+      const receipt = await preview();
+      const retiredOrigin = receipt.origins.find(o => o.page.slug === retiredWithEdge);
+      const cleanOrigin = receipt.origins.find(o => o.page.slug === retiredClean);
+      expect(retiredOrigin).toBeDefined();
+      expect(cleanOrigin).toBeDefined();
+      expect(retiredOrigin!.add).toEqual([]);
+      expect(retiredOrigin!.remove).toHaveLength(1);
+      expect(cleanOrigin!.add).toEqual([]);
+      expect(cleanOrigin!.remove).toEqual([]);
+      await apply(receipt);
+      expect((await engine.getBacklinks(retiredWithEdge, { sourceId })).filter(row => row.link_type === 'attended')).toEqual([]);
+      expect((await engine.getBacklinks(retiredClean, { sourceId })).filter(row => row.link_type === 'attended')).toEqual([]);
+    });
+
+    test('GST-5971: legacy_type=meeting preserves frontmatter-free SQL size guard and rejects legacy_type or retirement drift on apply', async () => {
+      const migrated = 'meetings/migrated-guard';
+      await seed(migrated, 'note', positive, { legacy_type: 'meeting' });
+      const receipt = await preview();
+      expect(receipt.origins.some(o => o.page.slug === migrated)).toBe(true);
+      await engine.executeRaw(`UPDATE pages SET frontmatter='{}'::jsonb WHERE source_id=$1 AND slug=$2`, [sourceId, migrated]);
+      await expect(apply(receipt)).rejects.toThrow('scan window changed');
+      expect(checkpoints).toHaveLength(0);
+
+      await engine.executeRaw(`UPDATE pages SET frontmatter=jsonb_build_object('legacy_type','meeting') WHERE source_id=$1 AND slug=$2`, [sourceId, migrated]);
+      const receipt2 = await preview();
+      await engine.executeRaw(`UPDATE pages SET frontmatter=jsonb_build_object('legacy_type','meeting','merged_into',$3::text) WHERE source_id=$1 AND slug=$2`, [sourceId, migrated, meeting]);
+      await expect(apply(receipt2)).rejects.toThrow(/scan window changed|origin or endpoint changed/);
+      expect(checkpoints).toHaveLength(0);
+
+      await engine.executeRaw(`UPDATE pages SET compiled_truth=repeat('x',1048576),
+        frontmatter=jsonb_build_object('legacy_type','meeting','attendees',repeat('x',2097152)) WHERE source_id=$1 AND slug=$2`, [sourceId, migrated]);
+      const original = engine.executeRaw;
+      const originTransfers: Record<string, unknown>[] = [];
+      engine.executeRaw = (async function(this: BrainEngine, sql: string, params?: unknown[]) {
+        const result = await original.call(this, sql, params);
+        if (sql.includes('AS bytes')) originTransfers.push(...result as Record<string, unknown>[]);
+        return result;
+      }) as BrainEngine['executeRaw'];
+      try {
+        const oversizedReceipt = await preview();
+        const diag = oversizedReceipt.origins.find(o => o.page.slug === migrated);
+        expect(diag?.reason).toBe('origin_size_limit');
+        const migratedTransfer = originTransfers.find(row => row.slug === migrated);
+        expect(migratedTransfer).toMatchObject({ compiled_truth: null, timeline: null, bytes: 1048576 });
+        expect(Object.hasOwn(migratedTransfer!, 'frontmatter')).toBe(false);
+      } finally { engine.executeRaw = original; }
+    });
   });
 }

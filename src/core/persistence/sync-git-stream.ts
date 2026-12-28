@@ -53,7 +53,7 @@ function outcome(result: HardenedGitStreamResult): string {
 
 const malformed = (read: string, record: string) => new SyncTreeReadIncomplete(read, `malformed record ${JSON.stringify(record.slice(0, 80))}`);
 
-async function readRecords(gitRoot: string, args: string[], read: string, visit: (record: Buffer) => void, shared?: LoopYield): Promise<void> {
+async function readRecords(gitRoot: string, args: string[], read: string, visit: (record: Buffer) => void, shared?: LoopYield, signal?: AbortSignal): Promise<void> {
   const splitter = new NulRecordSplitter();
   // A 600k-path read arrives faster than it parses: past the stretch budget, the stream waits one macrotask.
   const step = shared ?? loopYield();
@@ -67,7 +67,7 @@ async function readRecords(gitRoot: string, args: string[], read: string, visit:
   const take = (chunk: Buffer) => shared?.over() ? shared.pause().then(() => visitChunk(chunk)) : visitChunk(chunk);
   // Bun can close the stream (and hand the next chunk) before a held chunk settles: chunks chain here and the read waits for the last.
   let tail: Promise<void> | undefined;
-  const result = await gitStream(gitRoot, args, { timeoutMs: READ_TIMEOUT_MS, onChunk: chunk => {
+  const result = await gitStream(gitRoot, args, { timeoutMs: READ_TIMEOUT_MS, ...(signal ? { signal } : {}), onChunk: chunk => {
     const held = tail ? tail.then(() => take(chunk)) : take(chunk);
     if (!held) return;
     const settled: Promise<void> = held.finally(() => { if (tail === settled) tail = undefined; });
@@ -124,19 +124,19 @@ function* lines(items: readonly string[], terminator: string): Generator<Buffer>
  * Symlinks (120000) and gitlinks (160000) are kept with their mode so a caller
  * can mark them unknown.
  */
-export async function readTreeLevel(gitRoot: string, commit: string, scope: string, shared?: LoopYield): Promise<Map<string, GitTreeEntry>> {
+export async function readTreeLevel(gitRoot: string, commit: string, scope: string, shared?: LoopYield, signal?: AbortSignal): Promise<Map<string, GitTreeEntry>> {
   const tree = new Map<string, GitTreeEntry>();
-  await walkTreeLevel(gitRoot, commit, scope, (path, mode, oid) => tree.set(path, { mode, oid }), shared);
+  await walkTreeLevel(gitRoot, commit, scope, (path, mode, oid) => tree.set(path, { mode, oid }), shared, signal);
   return tree;
 }
 
 /** `readTreeLevel`'s entries handed to `visit` in `ls-tree` order as they arrive, none kept: a caller that needs only a pass over `T` holds no map of it. */
-export async function walkTreeLevel(gitRoot: string, commit: string, scope: string, visit: (path: string, mode: string, oid: string) => void, shared?: LoopYield): Promise<void> {
+export async function walkTreeLevel(gitRoot: string, commit: string, scope: string, visit: (path: string, mode: string, oid: string) => void, shared?: LoopYield, signal?: AbortSignal): Promise<void> {
   await readRecords(gitRoot, ['ls-tree', '-r', '-z', commit, '--', scope === '' ? '.' : scope], 'ls-tree', record => {
     const fields = headerFields(record);
     if (!fields || !OID.test(fields.b)) throw malformed('ls-tree', record.toString('utf8'));
     if (fields.a === 'blob' || fields.a === 'commit') visit(fields.path, fields.mode, fields.b);
-  }, shared);
+  }, shared, signal);
 }
 
 /** One `diff-tree -r` change of a `T` path: its entry at the new commit, or null where the new commit has none. */
@@ -148,7 +148,7 @@ const TREE_ENTRY_MODE = /^(?:10[0-7]{4}|120000|160000)$/;
  * The changes of `T` under `scope` from commit `from` to `to` (one `diff-tree -r -z --no-renames`, raw: full OIDs),
  * or null when a record names an entry `readTreeLevel` would not list the same way: the caller reads `T` whole then.
  */
-export async function readTreeChanges(gitRoot: string, from: string, to: string, scope: string, shared?: LoopYield): Promise<GitTreeChange[] | null> {
+export async function readTreeChanges(gitRoot: string, from: string, to: string, scope: string, shared?: LoopYield, signal?: AbortSignal): Promise<GitTreeChange[] | null> {
   const changes: GitTreeChange[] = [];
   let meta: string | null = null, foreign = false;
   await readRecords(gitRoot, ['diff-tree', '-r', '-z', '--no-renames', from, to, ...(scope ? ['--', scope] : [])], 'diff-tree', bytes => {
@@ -163,20 +163,20 @@ export async function readTreeChanges(gitRoot: string, from: string, to: string,
     if (status === 'D') changes.push({ path, entry: null });
     else if ((status === 'A' || status === 'M' || status === 'T') && TREE_ENTRY_MODE.test(dstMode) && OID.test(dstOid)) changes.push({ path, entry: { mode: dstMode, oid: dstOid } });
     else foreign = true;
-  }, shared);
+  }, shared, signal);
   if (meta !== null) throw new SyncTreeReadIncomplete('diff-tree', 'a status record had no path');
   return foreign ? null : changes;
 }
 
 /** `X`: the index (never the worktree), keyed by Git-root-relative path; a conflicted path keeps its highest stage. */
-export async function readIndexLevel(gitRoot: string, shared?: LoopYield): Promise<Map<string, GitIndexEntry>> {
+export async function readIndexLevel(gitRoot: string, shared?: LoopYield, signal?: AbortSignal): Promise<Map<string, GitIndexEntry>> {
   const index = new Map<string, GitIndexEntry>();
   await readRecords(gitRoot, ['ls-files', '-s', '-z'], 'ls-files', record => {
     const fields = headerFields(record);
     if (!fields || !OID.test(fields.a) || !/^[0-3]$/.test(fields.b)) throw malformed('ls-files', record.toString('utf8'));
     const stage = Number(fields.b);
     if ((index.get(fields.path)?.stage ?? -1) < stage) index.set(fields.path, { mode: fields.mode, oid: fields.a, stage });
-  }, shared);
+  }, shared, signal);
   return index;
 }
 
@@ -186,7 +186,7 @@ export async function readIndexLevel(gitRoot: string, shared?: LoopYield): Promi
  * map of every path. Paths outside `tree` are not kept; when some tree path never appeared, the index is read whole
  * once more to name them.
  */
-export async function readIndexDelta(gitRoot: string, tree: Map<string, GitTreeEntry>, shared?: LoopYield): Promise<Map<string, GitIndexEntry | null>> {
+export async function readIndexDelta(gitRoot: string, tree: Map<string, GitTreeEntry>, shared?: LoopYield, signal?: AbortSignal): Promise<Map<string, GitIndexEntry | null>> {
   const delta = new Map<string, GitIndexEntry | null>();
   let same = 0;
   await readRecords(gitRoot, ['ls-files', '-s', '-z'], 'ls-files', record => {
@@ -200,9 +200,9 @@ export async function readIndexDelta(gitRoot: string, tree: Map<string, GitTreeE
     const stage = Number(fields.b);
     if (stage === 0 && fields.a === committed.oid && fields.mode === committed.mode) { same++; return; }
     if ((delta.get(fields.path)?.stage ?? -1) < stage) delta.set(fields.path, { mode: fields.mode, oid: fields.a, stage });
-  }, shared);
+  }, shared, signal);
   if (same + delta.size === tree.size) return delta;
-  const index = await readIndexLevel(gitRoot, shared);
+  const index = await readIndexLevel(gitRoot, shared, signal);
   const whole = new Map<string, GitIndexEntry | null>();
   for (const [path, committed] of tree) {
     const indexed = index.get(path);
@@ -260,12 +260,13 @@ class HistoryRead extends Error {}
  * cannot carry has no entry and is in neither set.
  */
 export async function pathBlobHistories(gitRoot: string, commit: string, paths: readonly string[], depth: number,
-  onPath?: (path: string) => void, options: { beat?: () => void; deadline?: number; partial?: Set<string>; unstarted?: Set<string> } = {}): Promise<Map<string, string[]>> {
+  onPath?: (path: string) => void, options: { beat?: () => void; deadline?: number; partial?: Set<string>; unstarted?: Set<string>; signal?: AbortSignal } = {}): Promise<Map<string, string[]>> {
   const histories = new Map<string, string[]>();
   if (!OID.test(commit) || depth < 1) return histories;
   const carried = paths.filter(path => !/[\n\r]/.test(path));
   let beatAt = Date.now();
   for (let start = 0; start < carried.length; start += HISTORY_GROUP_PATHS) {
+    if (options.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     const left = (options.deadline ?? Infinity) - Date.now();
     if (left <= 0) { for (const path of carried.slice(start)) options.unstarted?.add(path); break; }
     const group = carried.slice(start, start + HISTORY_GROUP_PATHS);
@@ -273,7 +274,7 @@ export async function pathBlobHistories(gitRoot: string, commit: string, paths: 
     const splitter = new NulRecordSplitter();
     let raw: string | null = null, full = 0;
     const result = await gitStream(gitRoot, ['log', ...HISTORY_LOG_OPTIONS, '--end-of-options', commit, '--', ...group.map(path => `:(literal)${path}`)], {
-      timeoutMs: Math.min(READ_TIMEOUT_MS, left), onChunk: chunk => {
+      timeoutMs: Math.min(READ_TIMEOUT_MS, left), ...(options.signal ? { signal: options.signal } : {}), onChunk: chunk => {
         if (options.beat && Date.now() - beatAt >= HISTORY_BEAT_MS) { beatAt = Date.now(); options.beat(); }
         for (const record of splitter.push(chunk)) {
           if (raw === null) {
@@ -589,9 +590,10 @@ async function readAttributes(gitRoot: string, paths: string[]): Promise<Map<str
  * it had when its bytes were hashed, or `absent`. A user can restore `mtime` but
  * not `ctime`, so a same-size, same-inode edit still changes the key. Plain JSON;
  * entries are self-contained, so two caches of one root merge by spreading
- * their entries.
+ * their entries. `unvouched` lists the paths the read saw but wrote no entry
+ * for: they read as changed even once they are gone (#8527).
  */
-export interface WorkingStatCache { v: 1; root: string; entries: Record<string, string> }
+export interface WorkingStatCache { v: 1; root: string; entries: Record<string, string>; unvouched: string[] }
 
 const WORKING_RACY_WINDOW_NS = 2_000_000_000n;
 
@@ -642,12 +644,12 @@ function rootStill(root: string): boolean {
  * hold (new, racy when hashed, past the bound), a stat that fails or has no
  * `ctime`, and every path when there is no cache or its root moved. Uncertainty is
  * never "no change". Returns the changed paths, sorted, and the cache without
- * them.
+ * their entries.
  */
 export function workingChanged(cache: WorkingStatCache | null, paths: Iterable<string>): { changed: string[]; cache: WorkingStatCache | null } {
   const all = new Set(paths);
   if (!cache || !rootStill(cache.root)) return { changed: [...all].sort(), cache: null };
-  for (const path of Object.keys(cache.entries)) all.add(path);
+  for (const path of [...Object.keys(cache.entries), ...cache.unvouched]) all.add(path);
   const changed: string[] = [];
   const entries: Record<string, string> = {};
   for (const path of [...all].sort()) {
@@ -655,7 +657,7 @@ export function workingChanged(cache: WorkingStatCache | null, paths: Iterable<s
     if (entry !== undefined && statAt(cache.root, path) === entry) entries[path] = entry;
     else changed.push(path);
   }
-  return { changed, cache: { v: 1, root: cache.root, entries } };
+  return { changed, cache: { v: 1, root: cache.root, entries, unvouched: changed } };
 }
 
 /**
@@ -698,17 +700,19 @@ export async function hashWorkingLevel(root: string, gitRoot: string, paths: str
   }
   if (realGitRoot === null) return { probes, cache: null };
   const kept = [...entries.keys()].sort().slice(0, Math.max(0, opts.maxEntries ?? WORKING_STAT_CACHE_MAX_ENTRIES));
-  return { probes, cache: { v: 1, root: realGitRoot, entries: Object.fromEntries(kept.map(path => [path, entries.get(path)!])) } };
+  return { probes, cache: { v: 1, root: realGitRoot, entries: Object.fromEntries(kept.map(path => [path, entries.get(path)!])),
+    unvouched: [...probes.keys()].filter(path => !entries.has(path)) } };
 }
 
 /** A serialized cache (a pass row's copy), or null for anything that is not one; null reads as "everything changed". */
 export function parseWorkingStatCache(value: unknown): WorkingStatCache | null {
   if (!value || typeof value !== 'object') return null;
-  const { v, root, entries } = value as Record<string, unknown>;
-  if (v !== 1 || typeof root !== 'string' || !entries || typeof entries !== 'object' || Array.isArray(entries)) return null;
+  const { v, root, entries, unvouched } = value as Record<string, unknown>;
+  if (v !== 1 || typeof root !== 'string' || !entries || typeof entries !== 'object' || Array.isArray(entries)
+    || !Array.isArray(unvouched) || !unvouched.every(path => typeof path === 'string')) return null;
   const list = Object.entries(entries as Record<string, unknown>);
   if (list.length > WORKING_STAT_CACHE_MAX_ENTRIES || !list.every(([, key]) => typeof key === 'string' && (key === ABSENT || STAT_KEY.test(key)))) return null;
-  return { v: 1, root, entries: Object.fromEntries(list) as Record<string, string> };
+  return { v: 1, root, entries: Object.fromEntries(list) as Record<string, string>, unvouched };
 }
 
 const rememberedCaches = new Map<string, WorkingStatCache>();

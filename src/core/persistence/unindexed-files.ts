@@ -57,10 +57,21 @@ import { screenImportContent } from '../import-screen.ts';
 import { isReservedSkillBundlePath } from '../skill-reserved-paths.ts';
 import { loadSyncEligibility, resolveManagedSyncContext, syncExcludePatterns, syncGit, type ManagedSyncContext } from './sync-discovery.ts';
 import { heldGitPaths, readGitHoldRetryPaths, requestGitHoldRetry } from './sync-holds.ts';
+import { originMarkerFingerprint } from './sync-markers.ts';
+import { SYNC_ORIGIN_DELETED_OP } from './sync-pass-row.ts';
 import { readBlobContents, type TreeBlob } from './sync-blobs.ts';
 import { isWindowsColonTarget } from './native-file-target.ts';
 import { danglingLink } from './sync-entry-fault.ts';
 import { createHash } from 'node:crypto';
+import { isPlainUnindexedDirectory } from './root-registry.ts';
+
+/**
+ * #9546/#8886: shared plain-directory applicability across Dream, doctor and `sources retry-held --unindexed`.
+ * Missing roots, broken `.git` markers, and previously synced sources stay on the error/unknown path.
+ */
+export function plainUnindexedSource(source: { local_path: string | null; last_commit: string | null }): boolean {
+  return isPlainUnindexedDirectory(source.local_path, source.last_commit);
+}
 
 export const UNINDEXED_FILES_OP = 'unindexed-files';
 /** Paths one pass schedules for a re-screen, and the most scheduled paths a stored result names. */
@@ -193,6 +204,13 @@ async function* treeBatches(gitRoot: string, target: string, scope: string, afte
 
 const eligibilityKey = (scope: string, slugMode: string, exclude: string[]) => createHash('sha256').update(JSON.stringify([scope, slugMode, exclude])).digest('hex').slice(0, 16);
 
+type OriginDeletedValue = { kind?: unknown; blob_oids?: unknown; deletion?: unknown } | null | undefined;
+function isDeletedOriginMarker(value: OriginDeletedValue, blobOid: string): boolean {
+  if (!value || typeof value !== 'object') return false;
+  if (!Array.isArray(value.blob_oids) || !value.blob_oids.includes(blobOid)) return false;
+  return value.kind !== 'legacy' || (typeof value.deletion === 'string' && value.deletion.length > 0);
+}
+
 /** Files of one managed Git source with no live page, no hold and no scheduled re-screen; bounded by `opts`. */
 export async function findUnindexedFiles(engine: BrainEngine, sourceId: string, opts: UnindexedScanOpts = {}): Promise<UnindexedScan> {
   const context = opts.context ?? await resolveManagedSyncContext(engine, { sourceId, noPull: true } as SyncOpts);
@@ -209,7 +227,7 @@ export async function findUnindexedFiles(engine: BrainEngine, sourceId: string, 
     && !isReservedSkillBundlePath(sourcePath(path)) && eligible(`${path.slice(0, path.lastIndexOf('/') + 1)}gbrain-metafile-probe${path.slice(path.lastIndexOf('.'))}`);
   const retry = new Set(await readGitHoldRetryPaths(engine, sourceId, incarnation));
   const pastDeadline = () => opts.deadlineAt !== undefined && now() >= opts.deadlineAt;
-  let screened = 0;
+  let screened = 0, keptSchedulable = 0, keptBlocked = 0;
   const floor = opts.cursor ? Buffer.from(opts.cursor, 'utf8') : null;
   for await (const batch of treeBatches(gitRoot, scan.target, scope, opts.cursor ?? null, opts.batch ?? BATCH, opts.revisit)) {
     metafileHeads.prime(batch);
@@ -248,8 +266,22 @@ export async function findUnindexedFiles(engine: BrainEngine, sourceId: string, 
       const slugs = fresh.map(row => resolveSlugForPath(row.origin)).filter(Boolean);
       const taken = new Set(slugs.length ? (await engine.executeRaw<{ slug: string }>(
         'SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sourceId, slugs])).map(page => page.slug) : []);
-      const deleted = new Set(fresh.length ? (await engine.executeRaw<{ source_path: string }>(
-        'SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL AND source_path = ANY($2::text[])', [sourceId, fresh.map(row => row.origin)])).map(page => page.source_path) : []);
+      const deletedOrigins = [...new Set(fresh.flatMap(row => row.legacy ? [row.origin, row.legacy] : [row.origin]))];
+      const markerFps = [...new Set(fresh.flatMap(row => { try { return [originMarkerFingerprint(sourceId, incarnation, row.origin)]; } catch { return []; } }))];
+      const deletedRows = fresh.length ? await engine.executeRaw<{ source_path: string | null; slug: string | null; fingerprint: string | null; marker: OriginDeletedValue }>(
+        `SELECT source_path, slug, NULL::text AS fingerprint, NULL::jsonb AS marker FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL AND source_path = ANY($2::text[])
+         UNION ALL
+         SELECT NULL::text AS source_path, NULL::text AS slug, fingerprint, completed_keys->0 AS marker FROM op_checkpoints WHERE op=$3 AND fingerprint = ANY($4::text[])`,
+        [sourceId, deletedOrigins, SYNC_ORIGIN_DELETED_OP, markerFps]) : [];
+      const deleted = new Map<string, Set<string>>();
+      const deletedMarkers = new Map<string, OriginDeletedValue>();
+      for (const row of deletedRows) {
+        if (row.source_path !== null) {
+          const set = deleted.get(row.source_path) ?? new Set<string>();
+          if (row.slug !== null) set.add(row.slug);
+          deleted.set(row.source_path, set);
+        } else if (row.fingerprint !== null) deletedMarkers.set(row.fingerprint, row.marker);
+      }
       // #7149: a committed symlink's blob is its target path, not page content; it is named as one instead of screened.
       const codes = new Map<string, string>(fresh.filter(row => row.mode === SYMLINK_MODE).map(row => [row.root, 'symlink']));
       const toScreen = fresh.filter(row => row.mode !== SYMLINK_MODE).slice(0, Math.max(0, screenLimit - screened));
@@ -260,13 +292,19 @@ export async function findUnindexedFiles(engine: BrainEngine, sourceId: string, 
         codes.set(row.root, result.status === 'refused' ? result.refusal.code : 'clean');
       }, pastDeadline);
       for (const row of fresh) {
-        const code = codes.get(row.root) ?? 'unscreened', slugTaken = taken.has(resolveSlugForPath(row.origin)), deletedPage = deleted.has(row.origin);
+        let markerDeleted = false;
+        try { markerDeleted = isDeletedOriginMarker(deletedMarkers.get(originMarkerFingerprint(sourceId, incarnation, row.origin)), row.oid); } catch { markerDeleted = false; }
+        const code = codes.get(row.root) ?? 'unscreened', deletedPage = deleted.has(row.origin) || (row.legacy !== null && (deleted.get(row.legacy)?.has(resolveSlugForPath(row.root)) ?? false)) || markerDeleted;
+        const slugTaken = !deletedPage && taken.has(resolveSlugForPath(row.origin)), blocked = deletedPage || slugTaken;
         scan.unindexed++;
         if (slugTaken) scan.slug_taken++;
         if (deletedPage) scan.deleted_page++;
         scan.by_code[code] = (scan.by_code[code] ?? 0) + 1;
         if (scan.samples.length < UNINDEXED_SAMPLE_LIMIT) scan.samples.push({ path: row.root, code, ...(slugTaken ? { slug_taken: true as const } : {}), ...(deletedPage ? { deleted_page: true as const } : {}) });
-        if (scan.files.length < keep) scan.files.push({ path: row.root, source_path: row.origin, code, slug_taken: slugTaken, deleted_page: deletedPage });
+        if (blocked ? keptBlocked < Math.min(keep, UNINDEXED_SAMPLE_LIMIT) : keptSchedulable < keep) {
+          if (blocked) keptBlocked++; else keptSchedulable++;
+          scan.files.push({ path: row.root, source_path: row.origin, code, slug_taken: slugTaken, deleted_page: deletedPage });
+        }
       }
     }
     if (pastDeadline() || (opts.maxScanned !== undefined && scan.scanned >= opts.maxScanned)) {

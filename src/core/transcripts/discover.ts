@@ -17,13 +17,15 @@
  */
 
 import { lstatSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { TranscriptFormat } from './types.ts';
 import { harnessRoots, type HarnessRoot } from './detect.ts';
 import { isOpenclawArchivedFile, isOpenclawCheckpointFile, isOpenclawSkippedArtifact } from './openclaw.ts';
 import { isGrokChatHistoryFile } from './grok.ts';
+import { isGeminiCliSessionFile } from './gemini-cli.ts';
 import { isClaudeCodeSubagentFile, isClaudeCodeWorkflowArtifactFile } from './claude-code.ts';
+import { isCodexGuardianRolloutFile, resumedCodexRollout } from './codex.ts';
 import { isClaudeCliSelfTranscriptPath } from '../ai/providers/claude-cli-scratch.ts';
 
 export interface DiscoveredFile {
@@ -50,15 +52,26 @@ export interface DiscoverOpts {
    * session, asks for them; ingest keeps one file per session.
    */
   includeArchived?: boolean;
+  /**
+   * #12830: include Codex `guardian_review` approval rollouts in discovery and
+   * status counts. Off by default to match `codexAdapter.parse()` so skipped
+   * guardian rollouts never appear as permanent phantom gaps in `transcripts status`.
+   */
+  includeGuardian?: boolean;
+  /** Called for each folder or file that is there but could not be looked at, so its sessions are missing from the list. */
+  onUnreadable?: () => void;
 }
 
+const isGone = (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT';
+
 /** Recursively list regular files under root (lstat: symlinks are skipped). */
-function walk(dir: string, out: string[], depth = 0): void {
+function walk(dir: string, out: string[], onUnreadable?: () => void, depth = 0): void {
   if (depth > 6) return; // harness layouts are shallow; don't wander
   let entries: string[];
   try {
     entries = readdirSync(dir);
-  } catch {
+  } catch (err) {
+    if (!isGone(err)) onUnreadable?.();
     return;
   }
   for (const name of entries) {
@@ -66,18 +79,38 @@ function walk(dir: string, out: string[], depth = 0): void {
     let st;
     try {
       st = lstatSync(p);
-    } catch {
+    } catch (err) {
+      if (!isGone(err)) onUnreadable?.();
       continue;
     }
     if (st.isSymbolicLink()) continue;
-    if (st.isDirectory()) walk(p, out, depth + 1);
+    if (st.isDirectory()) walk(p, out, onUnreadable, depth + 1);
     else if (st.isFile()) out.push(p);
+  }
+}
+
+/**
+ * #12766: Codex moves an archived rollout out of `<codex home>/sessions/` into
+ * the flat `<codex home>/archived_sessions/` beside it. For a Codex `sessions`
+ * root, that sibling is part of the same store; other roots have none.
+ */
+export function codexArchivedSibling(root: string): string | undefined {
+  return basename(root) === 'sessions' ? join(dirname(root), 'archived_sessions') : undefined;
+}
+
+/** A real directory (lstat: symlinks are never followed), for the archived store walk. */
+function isRealDir(dir: string): boolean {
+  try {
+    const st = lstatSync(dir);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch {
+    return false;
   }
 }
 
 export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpts = {}): DiscoveredFile[] {
   const out: DiscoveredFile[] = [];
-  for (const { format, root, extension } of harnessRoots(roots)) {
+  for (const { format, root, extension, extensions } of harnessRoots(roots)) {
     if (format === 'hermes') {
       const store = join(root, 'state.db');
       try {
@@ -88,10 +121,23 @@ export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpt
       }
       continue;
     }
+    if (format === 'gemini-cli') {
+      try {
+        const rootStat = lstatSync(root);
+        if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) continue;
+      } catch {
+        continue;
+      }
+    }
+    const exts = extensions && extensions.length > 0 ? extensions : [extension];
     const files: string[] = [];
-    walk(root, files);
+    walk(root, files, opts.onUnreadable);
+    if (format === 'codex') {
+      const archived = codexArchivedSibling(root);
+      if (archived && isRealDir(archived)) walk(archived, files, opts.onUnreadable);
+    }
     for (const p of files) {
-      if (!p.endsWith(extension) && !(opts.includeArchived && format === 'openclaw' && isOpenclawArchivedFile(p))) continue;
+      if (!exts.some((ext) => p.endsWith(ext)) && !(opts.includeArchived && format === 'openclaw' && isOpenclawArchivedFile(p))) continue;
       if (isOpenclawCheckpointFile(p) || (format === 'openclaw' && isOpenclawSkippedArtifact(p))) continue;
       // Grok: only chat_history.jsonl is a session; updates/events/rewind
       // JSONL next to it would otherwise inflate found-counts and freeze
@@ -99,6 +145,8 @@ export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpt
       // bare-UUID directory segment in another harness's tree must never
       // hide that harness's legitimate sessions.
       if (format === 'grok' && !isGrokChatHistoryFile(p)) continue;
+      // Gemini CLI: only chats/*.{jsonl,json} and depth-1 subagent chats under tmp/<project>/chats/.
+      if (format === 'gemini-cli' && !isGeminiCliSessionFile(p, root)) continue;
       // #4796: Claude Code subagent logs (<session>/subagents/agent-*.jsonl)
       // are all-isSidechain — they parse to zero turns and carry the PARENT
       // session id, so they can never import. Left in, each one is a
@@ -108,6 +156,9 @@ export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpt
       // adapter format). Discoverable, it errored every ingest and froze the
       // shared --since watermark via cleanScan.
       if (format === 'claude-code' && isClaudeCodeWorkflowArtifactFile(p)) continue;
+      // #12830: skip Codex guardian_review approval rollouts unless opted in,
+      // matching codexAdapter.parse() so status gap counts stay truthful.
+      if (format === 'codex' && !opts.includeGuardian && isCodexGuardianRolloutFile(p)) continue;
       // #4472: skip gbrain's own claude-cli subprocess sessions (see
       // DiscoverOpts.includeSelf) — the scratch-cwd fingerprint survives
       // Claude Code's project-dir slugification.
@@ -153,8 +204,8 @@ export async function indexImportedSessions(
     const fm = (typeof row.frontmatter === 'string' ? JSON.parse(row.frontmatter) : row.frontmatter) as
       | Record<string, unknown>
       | null;
-    const ti = fm?.transcript_import as { harness?: string; session_id?: string } | undefined;
-    if (!ti || typeof ti.harness !== 'string' || typeof ti.session_id !== 'string') continue;
+    const ti = fm?.transcript_import as { harness?: string; session_id?: string; format?: string } | undefined;
+    if (!ti || typeof ti.harness !== 'string' || typeof ti.session_id !== 'string' || ti.format !== undefined) continue;
     let set = byHarness.get(ti.harness);
     if (!set) {
       set = new Set();
@@ -175,7 +226,7 @@ export async function indexImportedSessions(
  * Identity-safe for the JSONL harnesses too, where the basename stem already
  * IS the session id (normalizing both sides is a no-op on a match).
  */
-function sessionKey(raw: string): string {
+export function sessionKey(raw: string): string {
   return raw.toLowerCase().replace(/[-_]/g, '');
 }
 
@@ -246,17 +297,25 @@ export function resolveTranscriptPageSlugs(
  * basename is always `chat_history.jsonl` and the session id is the parent
  * directory UUID (or summary.json `info.id`, which matches that UUID).
  */
-function pathMatchesImportedSession(path: string, sessionIds: Set<string>): boolean {
+function pathMatchesImportedSession(path: string, sessionIds: Set<string>, format: TranscriptFormat): boolean {
   const segs = path.split(/[/\\]/);
   const base = segs[segs.length - 1] ?? '';
   // Fast path: for claude-code/openclaw the basename stem IS the session id
   // — a Set hit avoids the O(ids) substring scan.
-  const stem = base.replace(/\.jsonl$/, '');
+  const stem = base.replace(/\.jsonl?$/, '');
   if (sessionIds.has(stem)) return true;
-  const parent = segs[segs.length - 2] ?? '';
-  if (sessionIds.has(parent)) return true;
+  // A resumed rollout's name also holds the thread id, whose page is the first rollout's (#12714).
+  const resumed = format === 'codex' ? resumedCodexRollout(base) : null;
+  if (resumed) return sessionIds.has(resumed.rolloutId);
+  if (format === 'grok') {
+    const parent = segs[segs.length - 2] ?? '';
+    if (sessionIds.has(parent)) return true;
+  }
+  const geminiShort = format === 'gemini-cli' ? /^session-.+-([0-9a-f]{8})$/i.exec(stem)?.[1]?.toLowerCase() : undefined;
   for (const id of sessionIds) {
-    if (id && base.includes(id)) return true;
+    if (!id) continue;
+    if (base.includes(id)) return true;
+    if (geminiShort && id.toLowerCase().startsWith(geminiShort)) return true;
   }
   return false;
 }
@@ -285,7 +344,7 @@ export function buildStatusRows(
     const sessionIds = imported.byHarness.get(format) ?? new Set<string>();
     let gapFiles: number | null = null;
     if (format !== 'hermes') {
-      gapFiles = files.filter((f) => !pathMatchesImportedSession(f.path, sessionIds)).length;
+      gapFiles = files.filter((f) => !pathMatchesImportedSession(f.path, sessionIds, format)).length;
     }
     return { format, found: files.length, importedSessions: sessionIds.size, gapFiles };
   });

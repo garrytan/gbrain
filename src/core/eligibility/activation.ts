@@ -23,6 +23,8 @@ import { activationSuppressedSql, type EligibilityTable } from './sql.ts';
 import type { ReadEligibility } from './policy.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
+/** pageActivationVerdicts reads page trust through the typed member; guest marks are still read raw. */
+type PageExec = Pick<BrainEngine, 'executeRaw' | 'readPageTrustRows'>;
 
 export interface ActivationRef { table: EligibilityTable; id: number }
 
@@ -39,6 +41,10 @@ export interface ActivationVerdict {
    * "unconfirmed, agent-written" label, so it never reaches proactive context unlabeled.
    */
   unconfirmed: boolean;
+  /** GST-5461: true when a facts row carries a non-null row_num (markdown ## Facts fence row). */
+  fenced?: boolean;
+  /** GST-5461: stored facts.source_markdown_slug for domain-safe clustering (absent on non-fact tables). */
+  sourceMarkdownSlug?: string | null;
 }
 
 const TABLE_SQL: Readonly<Record<EligibilityTable, string>> = {
@@ -51,8 +57,9 @@ export async function activationVerdicts(engine: Exec, refs: readonly Activation
   const byTable = new Map<EligibilityTable, number[]>();
   for (const r of refs) if (Number.isFinite(r.id)) byTable.set(r.table, [...(byTable.get(r.table) ?? []), r.id]);
   for (const [table, ids] of byTable) {
-    const rows = await engine.executeRaw<{ id: number | string; trust_tier: string; flagged: boolean }>(
-      `SELECT a.id, a.trust_tier, ${activationSuppressedSql(table, 'a')} AS flagged FROM ${TABLE_SQL[table]} a WHERE a.id = ANY($1::bigint[])`, [[...new Set(ids)]]);
+    const factCols = table === 'facts' ? ', (a.row_num IS NOT NULL) AS fenced, a.source_markdown_slug' : '';
+    const rows = await engine.executeRaw<{ id: number | string; trust_tier: string; flagged: boolean; fenced?: boolean; source_markdown_slug?: string | null }>(
+      `SELECT a.id, a.trust_tier, ${activationSuppressedSql(table, 'a')} AS flagged${factCols} FROM ${TABLE_SQL[table]} a WHERE a.id = ANY($1::bigint[])`, [[...new Set(ids)]]);
     for (const row of rows) {
       const tier = storedTrustTier(row.trust_tier);
       const flagged = row.flagged === true;
@@ -61,6 +68,8 @@ export async function activationVerdicts(engine: Exec, refs: readonly Activation
         belowFloor: policy.floor ? !admitsTrust(tier, policy.floor) : false,
         suppressed: policy.suppressFlagged === true && flagged,
         unconfirmed: flagged,
+        ...(row.fenced === true ? { fenced: true } : {}),
+        ...(typeof row.source_markdown_slug === 'string' ? { sourceMarkdownSlug: row.source_markdown_slug } : {}),
       });
     }
   }
@@ -69,7 +78,7 @@ export async function activationVerdicts(engine: Exec, refs: readonly Activation
 
 export interface ActivationPartition<T> {
   /** `unconfirmed`: the kept row carries an unconfirmed instruction-family flag; render its label. */
-  kept: Array<{ item: T; tier: TrustTier; unconfirmed: boolean }>;
+  kept: Array<{ item: T; tier: TrustTier; unconfirmed: boolean; fenced?: boolean; sourceMarkdownSlug?: string | null }>;
   /** Items activation control withheld (authorized for an explicit read, not for injection). */
   withheld: number;
 }
@@ -93,7 +102,13 @@ export async function partitionForActivation<T>(
     const v = verdicts.get(`${ref.table}:${ref.id}`);
     if (!v || v.belowFloor) continue;
     if (v.suppressed) { withheld++; continue; }
-    kept.push({ item, tier: v.tier, unconfirmed: v.unconfirmed });
+    kept.push({
+      item,
+      tier: v.tier,
+      unconfirmed: v.unconfirmed,
+      ...(v.fenced ? { fenced: true } : {}),
+      ...(v.sourceMarkdownSlug !== undefined ? { sourceMarkdownSlug: v.sourceMarkdownSlug } : {}),
+    });
   }
   return { kept, withheld };
 }
@@ -126,17 +141,15 @@ export interface PageKey { source_id: string; slug: string }
  * (retrieval reflex pointers, volunteered pages): verdicts per live page
  * key, with the label fields. Missing pages are absent (callers drop them).
  */
-export async function pageActivationVerdicts(engine: Exec, keys: readonly PageKey[], policy: ReadEligibility):
+export async function pageActivationVerdicts(engine: PageExec, keys: readonly PageKey[], policy: ReadEligibility, opts: { guestMarks?: false } = {}):
   Promise<Map<string, ActivationVerdict & { origin: unknown; guest?: GuestStamp }>> {
   const out = new Map<string, ActivationVerdict & { origin: unknown; guest?: GuestStamp }>();
   if (keys.length === 0) return out;
-  const rows = await withGuestSourceSql(guestSql => engine.executeRaw<{ id: number; source_id: string; slug: string; trust_tier: string; write_origin: unknown; flagged: boolean; guest: boolean }>(
-    `SELECT a.id, a.source_id, a.slug, a.trust_tier, a.write_origin, ${activationSuppressedSql('pages', 'a')} AS flagged,
-        ${guestSql('s.config', 'a.source_id')} AS guest FROM pages a LEFT JOIN sources s ON s.id = a.source_id
-      WHERE a.deleted_at IS NULL AND (a.source_id, a.slug) IN (SELECT * FROM unnest($1::text[], $2::text[]))`,
-    [keys.map(k => k.source_id), keys.map(k => k.slug)]));
+  // The typed member every engine serves, with the same guest_sources fallback withGuestSourceSql gave the inline
+  // statement this replaced.
+  const rows = await engine.readPageTrustRows({ keys: keys.map(k => ({ source_id: k.source_id, slug: k.slug })) });
   // GBRA-504: a page in a guest source carries its guest mark (one batched read), or reads unattributed.
-  const marks = rows.some(r => r.guest === true) ? await loadGuestMarks(engine, rows.filter(r => r.guest === true).map(r => Number(r.id))) : null;
+  const marks = opts.guestMarks !== false && rows.some(r => r.guest === true) ? await loadGuestMarks(engine, rows.filter(r => r.guest === true).map(r => Number(r.id))) : null;
   for (const row of rows) {
     const tier = row.guest === true ? minTrust(storedTrustTier(row.trust_tier), 'external_untrusted') : storedTrustTier(row.trust_tier);
     const flagged = row.flagged === true;

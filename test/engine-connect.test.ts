@@ -19,6 +19,7 @@ import { withoutRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { stubSourceMembers } from './helpers/source-members-stub.ts';
 
 const hooks = (completeStartup: (e: BrainEngine) => Promise<void> = async () => {}): EngineConnectHooks => ({
   SELECTED_CONFIG_BY_ENGINE: new WeakMap<BrainEngine, GBrainConfig>(), completeStartup,
@@ -28,7 +29,15 @@ describe('connectEngineForServe', () => {
   test('no config throws no_brain with the keyless-init fix instead of exiting', async () => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-engine-connect-none-'));
     try {
-      await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      await withEnv({
+        HOME: home,
+        GBRAIN_HOME: home,
+        CLAUDE_CONFIG_DIR: undefined,
+        CODEX_HOME: undefined,
+        XDG_CONFIG_HOME: undefined,
+        DATABASE_URL: undefined,
+        GBRAIN_DATABASE_URL: undefined,
+      }, async () => {
         const err = await connectEngineForServe(hooks()).then(() => null, (e: unknown) => e as { code?: string; fix?: { argv?: string[] } });
         expect(err?.code).toBe('no_brain');
         expect(err?.fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
@@ -117,7 +126,8 @@ describe('connectEngineForServe', () => {
 
 describe('gbrain call sizes its connect by the operation scope', () => {
   const stub = {
-    executeRaw: async (sql: string) => sql.includes('FROM sources') ? [{ id: 'default' }] : [],
+    ...stubSourceMembers([{ id: 'default' }]),
+    executeRaw: async () => [],
     getStats: async () => ({ pages: 1, chunks: 1 }),
     getTags: async () => [],
   } as unknown as BrainEngine;

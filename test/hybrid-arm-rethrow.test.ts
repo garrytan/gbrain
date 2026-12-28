@@ -27,6 +27,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { sqlEngineKind } from '../src/core/sql-engine-kind.ts';
 import { isEngineCapabilityRefusal } from '../src/core/engine-capability-refusal.ts';
+import { capabilitiesForEngineKind } from '../src/core/engine-capabilities.ts';
+import { remoteAccessRefusal } from '../src/mcp/engine-access-refusal.ts';
 
 function accessError(msg = 'connect ECONNREFUSED 127.0.0.1:5432'): Error & { code: string } {
   const e = new Error(msg) as Error & { code: string };
@@ -142,8 +144,7 @@ describe('a failed lexical arm is stamped in meta.degraded (#5324)', () => {
   });
 });
 
-// An engine that refuses an option (engine_capability_missing, raised only by
-// the Rust engine) must reach the caller, never read as an empty lexical arm.
+// An engine that refuses an option (engine_capability_missing) must reach the caller, never read as an empty lexical arm.
 // Any other error keeps the fail-open path above, which is all PGLite and
 // Postgres can raise: neither engine produces engine_capability_missing.
 describe('a refused lexical option reaches the caller', () => {
@@ -175,9 +176,8 @@ describe('a refused lexical option reaches the caller', () => {
 });
 
 // The rethrow above is a no-op for PGLite and Postgres because neither engine
-// raises engine_capability_missing: outside the Rust engine, the one raiser
-// (`capabilityMissing`) is called only by `sqlEngineKind`, which returns for
-// both SQL kinds and refuses any other kind.
+// raises engine_capability_missing: every call of the one raiser (`capabilityMissing`)
+// sits behind a check both SQL kinds pass: the engine's kind (`sqlEngineKind`) or its capability set.
 describe('no PGLite or Postgres path raises engine_capability_missing', () => {
   test('sqlEngineKind returns for pglite and postgres and refuses anything else', () => {
     expect(sqlEngineKind('pglite', 'm')).toBe('pglite');
@@ -187,7 +187,7 @@ describe('no PGLite or Postgres path raises engine_capability_missing', () => {
     expect(isEngineCapabilityRefusal(caught)).toBe(true);
   });
 
-  test('outside the Rust engine only sqlEngineKind calls capabilityMissing', () => {
+  test('only the known capability checks call capabilityMissing', () => {
     const root = join(import.meta.dir, '..', 'src');
     const callers: string[] = [];
     const walk = (dir: string) => {
@@ -196,11 +196,28 @@ describe('no PGLite or Postgres path raises engine_capability_missing', () => {
         if (statSync(path).isDirectory()) { walk(path); continue; }
         if (!path.endsWith('.ts')) continue;
         const rel = relative(root, path).split(sep).join('/');
-        if (rel.startsWith('core/rust-engine/') || rel === 'core/rust-engine.ts') continue;
+        if (rel === 'core/engine-capability-errors.ts') continue; // defines it
         if (/\bcapabilityMissing\s*\(/.test(readFileSync(path, 'utf8'))) callers.push(rel);
       }
     };
     walk(root);
-    expect(callers).toEqual(['core/sql-engine-kind.ts']);
+    // Past sqlEngineKind, each caller refuses only on an engine without `access_control` or `raw_sql`. PGLite and
+    // Postgres report both (pinned by the next tests), so they never reach those calls.
+    expect(callers.sort()).toEqual([
+      'core/cycle/extract-facts.ts', 'core/legacy-part5-surface.ts', 'core/sql-engine-kind.ts', 'mcp/engine-access-refusal.ts',
+    ]);
+  });
+
+  test('PGLite and Postgres report raw_sql', () => {
+    for (const kind of ['pglite', 'postgres'] as const) expect(capabilitiesForEngineKind(kind).has('raw_sql')).toBe(true);
+  });
+
+  test('the MCP remote-caller refusal never fires on PGLite or Postgres', () => {
+    for (const kind of ['pglite', 'postgres'] as const) {
+      for (const remote of [true, undefined]) {
+        expect(remoteAccessRefusal({ capabilities: capabilitiesForEngineKind(kind) }, 'get_page', remote)).toBeNull();
+      }
+    }
+    expect(isEngineCapabilityRefusal(remoteAccessRefusal({ capabilities: new Set(['raw_sql']) }, 'get_page', true))).toBe(true);
   });
 });

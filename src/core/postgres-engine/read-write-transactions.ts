@@ -44,7 +44,7 @@ function standbyRefusal(error: unknown): boolean {
 }
 
 /** `options.first` is the pipelined-first-statement test (GBRA-156), kept beside the read-write mode. */
-export async function beginReadWrite<T>(pool: Sql, fn: (tx: postgres.TransactionSql) => Promise<T>, options?: { first?: unknown }): Promise<T> {
+export async function beginReadWrite<T>(pool: Sql, fn: (tx: postgres.TransactionSql) => Promise<T>, options?: { first?: unknown; early?: unknown; mode?: string; signal?: AbortSignal }): Promise<T> {
   let entered = false;
   const run = (tx: postgres.TransactionSql) => { entered = true; return fn(tx); };
   try {
@@ -59,7 +59,7 @@ export async function beginReadWrite<T>(pool: Sql, fn: (tx: postgres.Transaction
 export function readWriteTransactions(conn: Sql): Sql {
   if (!isPool(conn)) return conn;
   type Body = (tx: postgres.TransactionSql) => Promise<unknown>;
-  return { begin: (options: Body | { first?: unknown }, fn?: Body) => typeof options === 'function' ? beginReadWrite(conn, options) : beginReadWrite(conn, fn!, options) } as unknown as Sql;
+  return { begin: (options: Body | { first?: unknown; early?: unknown; mode?: string; signal?: AbortSignal }, fn?: Body) => typeof options === 'function' ? beginReadWrite(conn, options) : beginReadWrite(conn, fn!, options) } as unknown as Sql;
 }
 
 export async function retryReadOnlyAutocommit<T>(conn: Sql, run: (conn: Sql) => Promise<T>): Promise<T> {

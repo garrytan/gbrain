@@ -10,7 +10,7 @@
  * One notifier per process: `nudgeResidentNotifier` (the IPC sync_nudge handler, the serve runner) reaches it.
  */
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, statSync, writeFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, readdirSync, readlinkSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { gbrainPath } from '../config.ts';
@@ -22,10 +22,12 @@ import {
   notifierDisabledByEnv, parseExcludedSources, parseOnCommit, startCommitNotifier,
   type CommitNotifier, type CommitNotifierOptions, type NotifierSource, type NotifierStore, type ResidentKind, type SkippedSource,
 } from '../commit-notifier.ts';
+import { syncOutcome } from '../persistence/sync-drain.ts';
 import {
   claimLease, holdsLease, readDueMarkers, readNotifierSources, releaseLease, settleMarkers, upsertMarker, writeCoverage, writeState, pruneSatisfiedMarkers,
 } from './store.ts';
-import { gitQuiet, resolveGitDirs, revParseHead, watchGitDirs, watchTargets } from './detect.ts';
+import { gitQuiet, resolveGitDirsWithFailure, revParseHead, watchGitDirs, watchTargets } from './detect.ts';
+import { classifyRemovableVolumeTccFailure, findRemovableVolumeTccFailures, formatRemovableVolumeTccMessage, isMacOsRemovableVolumePath, isMacOsVolumeCheckActive, probeDirectoryReadAccess } from '../macos-removable-volume.ts';
 
 /** Per-source opt-out: source ids whose HEAD the notifier does not watch (markers still drain). */
 export const SYNC_ON_COMMIT_SOURCES_KEY = 'sync.on_commit.sources';
@@ -78,7 +80,7 @@ export async function listHostSources(engine: BrainEngine, hostId: string, env: 
   const bind = classicBinding(env);
   const sources: NotifierSource[] = [];
   const skipped: SkippedSource[] = [];
-  const dirs = new Map<string, Awaited<ReturnType<typeof resolveGitDirs>>>();
+  const dirs = new Map<string, Awaited<ReturnType<typeof resolveGitDirsWithFailure>>>();
   for (const row of rows) {
     let root: string | null;
     let kind: 'managed' | 'classic';
@@ -101,9 +103,24 @@ export async function listHostSources(engine: BrainEngine, hostId: string, env: 
       }
     }
     if (!root) { skipped.push({ sourceId: row.id, reason: 'no local checkout path' }); continue; }
-    if (!dirs.has(root)) dirs.set(root, await resolveGitDirs(root));
-    const d = dirs.get(root) ?? null;
-    if (!d) { skipped.push({ sourceId: row.id, reason: `${root} is not a git checkout on this host` }); continue; }
+    if (!dirs.has(root)) dirs.set(root, await resolveGitDirsWithFailure(root));
+    const resolved = dirs.get(root);
+    const d = resolved?.dirs ?? null;
+    if (!d) {
+      const err = resolved && !resolved.dirs ? resolved.error : null;
+      let tcc = classifyRemovableVolumeTccFailure(root, err, { lstatSync, readlinkSync });
+      if (!tcc && isMacOsRemovableVolumePath(root, { lstatSync, readlinkSync })) {
+        const probed = probeDirectoryReadAccess(root, { statSync, readdirSync: (p) => readdirSync(p), lstatSync, readlinkSync });
+        if (!probed.ok && probed.kind === 'permission_denied' && probed.tcc) tcc = probed.tcc;
+      }
+      if (tcc) {
+        const message = formatRemovableVolumeTccMessage(tcc, { sourceId: row.id, operation: 'background watch' });
+        skipped.push({ sourceId: row.id, reason: message, blocked: { code: tcc.code, reason: tcc.subreason, message } });
+      } else {
+        skipped.push({ sourceId: row.id, reason: `${root} is not a git checkout on this host` });
+      }
+      continue;
+    }
     sources.push({ sourceId: row.id, root, gitDir: d.gitDir, commonDir: d.commonDir, lastCommit: row.last_commit, kind, ...(isSyncDisabledConfig(row.config) ? { syncDisabled: true } : {}) });
   }
   return { sources, skipped };
@@ -123,8 +140,20 @@ export function appendTrace(sourceId: string, event: Record<string, unknown>): s
   return path;
 }
 
+/** Maps a delegated sync status response into the notifier's JobStatus, using actual per-run progress for non-drain results. */
+export function delegatedStatusToJobStatus(s: import('../context/sync-ipc.ts').SyncStatusResponse): import('../commit-notifier.ts').JobStatus | null {
+  if (!s.ok || !s.state) return null;
+  const nonDrainOutcome = !s.drain && s.result ? syncOutcome({ status: s.result.status as import('../../commands/sync.ts').SyncResult['status'], reason: s.result.reason, drain: s.drain }) : null;
+  const outcomeFields = s.drain
+    ? { outcome: s.drain.outcome, committed: s.drain.written + s.drain.waived > 0, ...(s.drain.stop_reason ? { reason: s.drain.stop_reason } : {}) }
+    : nonDrainOutcome && nonDrainOutcome !== 'synced'
+      ? { outcome: nonDrainOutcome, committed: (s.result!.filesImported ?? 0) > 0 || s.result!.pagesAffectedTotal > 0, ...(s.result!.reason ? { reason: s.result!.reason } : {}) }
+      : {};
+  return { state: s.state, ...outcomeFields, ...(s.jobError ? { error: s.jobError } : {}) };
+}
+
 /** The production start: the in-process delegated runner, as this host's cli writer, never pulling unless asked. */
-export function runnerStart(engine: BrainEngine): Pick<CommitNotifierOptions, 'startSync' | 'jobStatus' | 'syncRunning' | 'drainHeld'> {
+export function runnerStart(engine: BrainEngine): Pick<CommitNotifierOptions, 'startSync' | 'jobStatus' | 'abortSync' | 'syncRunning' | 'drainHeld'> {
   let runner: typeof import('../serve-sync-runner.ts') | null = null;
   const load = async () => runner ??= await import('../serve-sync-runner.ts');
   return {
@@ -144,16 +173,15 @@ export function runnerStart(engine: BrainEngine): Pick<CommitNotifierOptions, 's
     },
     jobStatus: (jobId) => {
       const s = runner?.getDelegatedSyncStatus(jobId);
-      if (!s || !s.ok || !s.state) return null;
-      return { state: s.state, ...(s.drain ? { outcome: s.drain.outcome, committed: s.drain.written + s.drain.waived > 0, ...(s.drain.stop_reason ? { reason: s.drain.stop_reason } : {}) } : {}),
-        ...(s.jobError ? { error: s.jobError } : {}) };
+      return s ? delegatedStatusToJobStatus(s) : null;
     },
+    abortSync: (jobId) => { runner?.abortDelegatedSync(jobId, 'yield'); },
     syncRunning: async () => (await load()).isDelegatedSyncRunning(),
     drainHeld: async (sourceId) => {
       // #7614: a killed holder's lock row defers nothing; the sync this starts takes its expired lease over.
       const { holderStalled, readLiveDrainLease } = await import('../persistence/sync-lease.ts');
       const lease = await readLiveDrainLease(engine, sourceId);
-      return lease === null ? false : holderStalled(lease.holder, lease.db_now) ? 'stalled' : true;
+      return lease === null ? false : (lease.holder.kind !== 'unknown' && holderStalled(lease.holder, lease.db_now)) ? 'stalled' : true;
     },
   };
 }
@@ -178,6 +206,7 @@ export function residentNotifierOptions(engine: BrainEngine, opts: ResidentNotif
     quiet: (s) => gitQuiet(s.gitDir),
     watch: (s, onChange) => s.gitDir ? watchGitDirs(watchTargets(s.gitDir, s.commonDir ?? null), onChange) : null,
     trace: appendTrace,
+    volumeProbe: { lstatSync, readlinkSync },
     ...runnerStart(engine),
   };
   return { ...defaults, ...Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined)), hostId } as CommitNotifierOptions;
@@ -206,8 +235,20 @@ export function startResidentNotifier(engine: BrainEngine, opts: ResidentNotifie
     enabled: { get: () => notifier.enabled }, owner: { get: () => notifier.owner }, decisions: { get: () => notifier.decisions },
   });
   entry.notifier = wrapped;
-  // Catch up at once on whatever moved while no resident ran (in the background).
-  (opts.setTimeout ?? ((fn: () => void, ms: number) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }))(() => { void notifier.tick(); }, 0);
+  // Catch up at once on whatever moved while no resident ran (in the background),
+  // and immediately surface any macOS removable-volume TCC block on configured sources.
+  (opts.setTimeout ?? ((fn: () => void, ms: number) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }))(() => {
+    if (isMacOsVolumeCheckActive()) {
+      void engine.listAllSources({ localPathOnly: true }).then((rows) => {
+        const failures = findRemovableVolumeTccFailures(
+          rows.filter((r) => Boolean(r.local_path) && !isSyncDisabledConfig(r.config)).map((r) => ({ sourceId: r.id, path: r.local_path! })),
+          { statSync, readdirSync: (p) => readdirSync(p), lstatSync, readlinkSync },
+        );
+        for (const item of failures) opts.log(`[gbrain error] ${formatRemovableVolumeTccMessage(item.failure, { sourceId: item.sourceId, operation: 'background ingestion' })}`);
+      }).catch(() => { /* silent-read-ok: best-effort startup diagnostic; never blocks notifier startup */ });
+    }
+    void notifier.tick();
+  }, 0);
   return wrapped;
 }
 

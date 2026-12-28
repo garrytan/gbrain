@@ -244,6 +244,9 @@ describe('judge-runner — retries, error classes, usage, cost', () => {
     expect(calls).toHaveLength(3);
     expect(sleeps).toEqual([500, 1000]);
     expect(out.usage).toEqual({ input_tokens: 200, output_tokens: 2 }); // throws carry no usage
+    expect(out.unknown_attempts).toBe(2);
+    expect(out.unknown_hold_usd).toBeGreaterThan(0);
+    expect(out.cost_usd).toBeGreaterThan(0);
   });
 
   test('429 exhausted after 2 retries → judge_error rate_limit (not incorrect)', async () => {
@@ -357,7 +360,7 @@ describe('judgeRow — budget skip, verdict fields, re-judge hygiene', () => {
 
   test('errorJudgeFields: judgeRow\'s error branch and the backfill catch-all stamp the SAME key set', async () => {
     // Path 1: the runner reported an error (every attempt threw).
-    const { fn: bad } = scriptedClient([new Error('boom'), new Error('boom'), new Error('boom')]);
+    const { fn: bad } = scriptedClient([Object.assign(new Error('boom'), { status: 400 })]);
     const viaJudgeRow = await judgeRow(Q, { client: bad, model: DEFAULT_JUDGE_MODEL, ledger: new BudgetLedger(null, null), configHashFor: hashFor, retries: 0 });
     expect(viaJudgeRow.judge_error).toBe('provider_error');
     expect(viaJudgeRow.judge_attempts).toBe(1);
@@ -383,6 +386,20 @@ describe('judgeRow — budget skip, verdict fields, re-judge hygiene', () => {
       'judge_model_snapshot', 'judge_prompt_kind', 'judge_prompt_version', 'judge_raw',
     ]);
     expect(row).toMatchObject({ judge_model_snapshot: null, judge_raw: '', judge_cost_usd: null, judge_attempts: 1, judge_prompt_kind: 'standard', judge_config_hash: hashFor(row) });
+  });
+
+  test('unknown bills survive both a provider failure and a successful retry, separately from measured spend', async () => {
+    const ledger = new BudgetLedger(1, null);
+    const { fn, calls } = scriptedClient([new Error('boom'), new Error('timeout'), okResult('yes')]);
+    const ctx = { client: fn, model: DEFAULT_JUDGE_MODEL, ledger, configHashFor: hashFor, backoffMs: 0 };
+    const failed = await judgeRow(Q, ctx);
+    const retried = await judgeRow(Q, ctx);
+    expect(failed).toMatchObject({ judge_error: 'provider_error', judge_unknown_attempts: 1, judge_attempts: 1, judge_raw: '' });
+    expect(retried).toMatchObject({ judge_correct: true, judge_unknown_attempts: 1, judge_attempts: 2 });
+    expect(calls.map(c => c.maxRetries)).toEqual([0, 0, 0]);
+    expect(failed.judge_unknown_hold_usd).toBeGreaterThan(0);
+    expect(retried.judge_unknown_hold_usd).toBe(failed.judge_unknown_hold_usd);
+    expect(ledger.snapshot()).toMatchObject({ unknown_attempts: 2, unknown_hold_usd: 2 * failed.judge_unknown_hold_usd!, actual_usd: retried.judge_cost_usd });
   });
 
   test('stripJudgeFields removes every judge_* key and nothing else', () => {
@@ -486,6 +503,15 @@ describe('qa-accuracy — headline vs excluding-errors vs 470 view', () => {
     { kind: 'by_type_summary', question_id: undefined },
   ];
   const opts = { judgeModel: 'openai:gpt-4o', judgePromptVersion: 'v1', judgeConfigHash: 'H', estCostUsd: 0.01, methodologyNote: 'note' };
+
+  test('unknown bills use the latest receipt per question and keep this run separate', () => {
+    const old = { ...rows[0], judge_unknown_attempts: 3, judge_unknown_hold_usd: 2 };
+    const latest = { ...rows[0], judge_unknown_attempts: 1, judge_unknown_hold_usd: 0.5 };
+    const qa = buildQaAccuracy([old, latest, latest], { ...opts, runUnknownAttempts: 2, runUnknownHoldUsd: 1 });
+    expect(qa).toMatchObject({ unknown_attempts: 1, unknown_hold_usd: 0.5, run_unknown_attempts: 2, run_unknown_hold_usd: 1, cost_incomplete: true, actual_cost_usd: 0.001 });
+    expect(buildQaAccuracy([old, rows[0]!], opts)).toEqual(buildQaAccuracy([rows[0]!], opts));
+    expect(buildQaAccuracy([rows[0]!], opts)).not.toHaveProperty('cost_incomplete');
+  });
 
   test('denominators and sub-blocks', () => {
     const qa = buildQaAccuracy(rows, opts);

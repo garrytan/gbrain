@@ -94,6 +94,11 @@ before the flag was set, and strict (Git wins) if it stopped after. Wait until
 `gbrain sync status --source <id> --json` shows it idle, preview again and apply
 the new hash.
 
+While any live page in the source is marked `needs_rederive`, the preview
+and the apply refuse with `git_conversion_blocked` (reason
+`rederive_hidden_pages`), because those pages are left out of the inventory.
+Wait for rederive to clear, then preview again.
+
 ### Pages with no import record: content evidence
 
 A page whose database copy differs from its committed file and that has no
@@ -229,7 +234,9 @@ Every write goes through the same door, whoever sends it:
   `gbrain git commit-push -m "<msg>" -- <paths>`
   ([shared checkout rules](shared-checkout-git.md#scripts-and-the-managed-checkout)).
   The next sync pass indexes the commit. An edit nobody commits is never
-  indexed.
+  indexed. `gbrain import` commits a new file for you, except when its text
+  looks like it holds a secret: that file is refused with `git_home_required`
+  until you remove the secret or commit the file yourself.
 
 Pushing is off the write path. A push conflict on a page path parks only the
 push; local commits and writes keep going.
@@ -242,13 +249,14 @@ file is refused with [`git_home_required`](write-refusals.md#git_home_required).
 
 | Class | What happens |
 |---|---|
-| Private, alias-private and lineage-private pages | Never committed. A page turning private is published as the door commit that removes its file; turning world again writes the file back at the path it had. Commits made before it turned private still hold the old text, and gbrain never rewrites history. A write that would commit private bytes is refused with [`git_private_commit_refused`](write-refusals.md#git_private_commit_refused). |
+| Private, alias-private and lineage-private pages | Never committed, unless the source is a [private source](multi-source-brains.md#private-sources): there they are ordinary pages with a file and a commit. In any other source, a page turning private is published as the door commit that removes its file; turning world again writes the file back at the path it had. Commits made before it turned private still hold the old text, and gbrain never rewrites history. A write that would commit private bytes is refused with [`git_private_commit_refused`](write-refusals.md#git_private_commit_refused). |
 | Pages under a `storage.db_only` directory in `gbrain.yml` | The door never commits under them ([storage tiering](../storage-tiering.md)). |
 | Derive-phase pages that never had a file | Kept database-only. |
 | Paths the checkout's Git ignores | Never committed and never given a Git effect. |
 | Detached pages and origin twins | Kept database-only. |
 | Derived data: chunks, embeddings, links and rows parsed from pages | Rebuilt from Git, never content of record. |
 | Write receipts and other operational records | Kept in the database as metadata; Git commits don't carry them. |
+| Facts taken from a private page | Saved in the database only and private, whichever page they are about: neither the subject's page nor `memory/unattributed` gets a row. `recall` finds them for the owner. A database backup keeps them; a rebuild from Git alone does not. A [private source](multi-source-brains.md#private-sources) keeps them in its files like other facts. |
 | Facts held for an entity under a folder that is database-only | Held on that folder's holding page, which is database-only like the entity's own page would be. |
 
 A file under a Git LFS rule is refused with `git_lfs_not_enabled` unless
@@ -302,9 +310,9 @@ database-only classes, the write receipts or the other operational records.
 | Where | What it tells you |
 |---|---|
 | `gbrain doctor` → `git_index_lag` | Per strict source, how many commits and seconds the index trails HEAD. It warns once the oldest unindexed commit is older than 900 s (`GBRAIN_DOCTOR_GIT_INDEX_LAG_WARN_SECONDS`), and its fix is `gbrain sync --source <id> --no-pull`. Until then, search and reads show the older version. A lag it cannot read is a warning with health unknown, never ok. |
-| `gbrain doctor` → `strict_facts_outside_git` | Per strict source, the facts with no Git home, the facts held on a holding page for more than 30 days, and held facts that cannot move (with the reason, or the candidate pages of a bare name). It warns when any is non-zero, and its fix is the read-only preview of [`gbrain repair facts-home`](repair.md#facts-home). Its page walk covers the same 800 most recently changed pages as `db_ahead_of_git` and names that window; a census the budget stopped or could not run, or a fenced fact on a page older than the window, is a warning with health unknown, never ok. A source that is not strict is not judged. |
+| `gbrain doctor` → `strict_facts_outside_git` | Per strict source, the facts with no Git home, the facts held on a holding page for more than 30 days, and held facts that cannot move (with the reason, or the candidate pages of a bare name). It warns when any is non-zero, and its fix is the read-only preview of [`gbrain repair facts-home`](repair.md#facts-home). Its page walk covers the same 800 most recently changed pages as `db_ahead_of_git` and names that window; a census the budget stopped or could not run, or a fenced fact on a page older than the window, is a warning with health unknown, never ok. A fact about a page a connector writes stays in the database [by design](entity-scoped-facts.md#facts-about-connector-pages): the check names how many there are and does not count them. It does the same for facts taken from a private page. A source that is not strict is not judged. |
 | `gbrain doctor` → `db_ahead_of_git` | The git-gap totals for every source with a checkout, strict or not, over the 800 most recently changed pages of each source, with how far back that reached (`checked the 800 most recently changed of <live> live page(s), back to <time>`); `gbrain sources git-gap <id>` reads every page. The gap is informational and never warns; a scan the budget stopped (`PARTIAL, <read> of <live> live page(s) read`) or a source that could not be compared is a warning with health unknown, never ok. Bounded by `GBRAIN_DOCTOR_GIT_GAP_TIMEOUT_MS` (10 s by default). |
-| `gbrain sources git-gap <id> [--sample n] [--json]` | Each page's state against HEAD: `equal`, `database_ahead`, `git_ahead`, declared or undeclared database-only, `worktree_only`, `unparseable`, `unsafe_path`, with a sample of paths, the source's `live_pages`, and `direction_evidence` for differing pages with no import record. Read-only. |
+| `gbrain sources git-gap <id> [--sample n] [--json]` | Each page's state against HEAD: `equal`, `database_ahead`, `git_ahead`, declared or undeclared database-only, `worktree_only`, `unparseable`, `unsafe_path`, with a sample of paths, the source's `live_pages`, `direction_evidence` for differing pages with no import record, and `withdrawals`: the forgotten facts with [a file in Git](../architecture/system-of-record.md#withdrawals-in-git), those the next sync will write and those that stay in the database, by reason. Read-only. |
 | `gbrain sources reindex <id> --from-git` | A preview of every database version Git would replace, bound to HEAD by a hash; `--apply --expect <hash>` runs that pass. Use it to re-derive a strict source's index on purpose. |
 | `gbrain sync status --source <id> --json` | The sync pass that indexes commits: state, reason and the last error. |
 | A write receipt | `persistence.git_commit` and `git_state: committed`. A door commit that landed before its row, on a write that then ended without committing, keeps `landed_before_row: true`: Git holds those bytes and the indexer imports them. |

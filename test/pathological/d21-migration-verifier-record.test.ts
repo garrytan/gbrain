@@ -114,33 +114,38 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       }, 180_000);
     }
 
-    test('segmented database-only page is held without changing its generation or history', async () => {
-      await withBrain(databaseUrl, async (engine, root) => {
-        const f = await seed(engine, root, { db: 1, segmented: true });
-        await engine.putPage('zz/healthy', { type: 'note', title: 'Healthy', compiled_truth: fence(1) });
-        await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
-          VALUES ('default','zz/healthy','A synthetic claim','fact','private','medium','2026-01-01','manual',1,1,'zz/healthy')`);
-        const before = await state(engine, f.path);
-        const segments = await segmentedPageState(engine, f.id);
-        const checked: string[] = [];
-        const ordered = new Proxy(engine, { get(target, key) {
-          if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => {
-            const rows = await target.executeRaw(sql, params);
-            return sql.includes('array_agg(row_num') ? rows.sort((a, b) => String(a.source_markdown_slug).localeCompare(String(b.source_markdown_slug))) : rows;
-          };
-          if (key === 'readPageSnapshot') return async (...args: Parameters<BrainEngine['readPageSnapshot']>) => {
-            checked.push(args[0]);
-            return target.readPageSnapshot(...args);
-          };
-          const value = Reflect.get(target, key, target);
-          return typeof value === 'function' ? value.bind(target) : value;
-        } });
-        expect(await __testing.phaseCVerify(ordered, OPTS)).toMatchObject({ status: 'failed',
-          detail: expect.stringContaining(`1 pages drifted: ${SLUG} (page_body_segmented:`) });
-        expect(checked).toEqual([SLUG, 'zz/healthy']);
-        expect(await state(engine, f.path)).toEqual(before);
-        expect(await segmentedPageState(engine, f.id)).toEqual(segments);
-      });
+    test('segmented database-only page verifies through bounded segment reads without changing its generation or history (#10996)', async () => {
+      for (const db of [1, 2] as const) {
+        await withBrain(databaseUrl, async (engine, root) => {
+          const f = await seed(engine, root, { db, segmented: true });
+          await engine.putPage('zz/healthy', { type: 'note', title: 'Healthy', compiled_truth: fence(1) });
+          await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+            VALUES ('default','zz/healthy','A synthetic claim','fact','private','medium','2026-01-01','manual',1,1,'zz/healthy')`);
+          const before = await state(engine, f.path);
+          const segments = await segmentedPageState(engine, f.id);
+          const checked: string[] = [];
+          const ordered = new Proxy(engine, { get(target, key) {
+            if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => {
+              const rows = await target.executeRaw(sql, params);
+              return sql.includes('array_agg(row_num') ? rows.sort((a, b) => String(a.source_markdown_slug).localeCompare(String(b.source_markdown_slug))) : rows;
+            };
+            if (key === 'readPageSnapshot') return async (...args: Parameters<BrainEngine['readPageSnapshot']>) => {
+              checked.push(args[0]);
+              return target.readPageSnapshot(...args);
+            };
+            const value = Reflect.get(target, key, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          } });
+          expect(await __testing.phaseCVerify(ordered, OPTS)).toMatchObject(
+            db === 1
+              ? { status: 'complete', detail: 'pages_checked=2' }
+              : { status: 'failed', detail: `1 pages drifted: ${SLUG} (fence=1, db=1; not indexed: 2; not in fence: 1)` },
+          );
+          expect([...new Set(checked)]).toEqual([SLUG, 'zz/healthy']);
+          expect(await state(engine, f.path)).toEqual(before);
+          expect(await segmentedPageState(engine, f.id)).toEqual(segments);
+        });
+      }
     }, 180_000);
 
     test('snapshot read failures stop verification without mutation, not a successful zero-page scan', async () => {

@@ -32,6 +32,7 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
 import { parseMarkdown, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { EMPTY_TIMELINE_SENTINEL, StreamedTruthSentinelTracker } from '../streamed-timeline-sentinel.ts';
 import { buildContentFlagMarker, CONTENT_FLAG_KEY, isQuarantined } from '../quarantine.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
@@ -39,9 +40,9 @@ import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { contentRefusalError, loadImportSanityConfig } from '../import-screen.ts';
 import { assessWriteGate, DEFAULT_WRITE_GATE_CONFIG, frontmatterText, stripManagedFenceRows, writeGateApplies, writeGateDetail } from '../write-gate.ts';
 import { applyTrustAllowRules } from '../trust/allow-rules.ts';
-import { gateField, gateInput } from '../trust/gate-outcomes.ts';
+import { gateField, gateInput, loadAgentActivationMode } from '../trust/gate-outcomes.ts';
 import { recordPageGateReceipt } from '../write-gate-store.ts';
-import { pageGateTrust, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier } from '../trust/page-write.ts';
+import { assertNotLoweringTrust, pageGateTrust, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier } from '../trust/page-write.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { openSegmentedBody, readBodyRange } from '../page-body/read-range.ts';
@@ -54,11 +55,13 @@ import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, type RegionTail } f
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { remoteLinkHint } from './page-advisories.ts';
-import { applySegmentedBody, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
+import { applySegmentedBody, materializedSnapshot, sealAppliedPage } from './segmented-apply.ts';
 import { StreamedFileContent } from './large-file.ts';
 import { pageDatabaseOnlyPublication, pageFix, pageRefusal, preparePageMutation, prepareFileTarget, snapshotLedger } from './page-prepare.ts';
 import { submitPageMutation } from './page-mutations.ts';
 import { stagedUploadText } from './page-upload.ts';
+import { assertSplicedTablesKeepTheirKind } from './hidden-text.ts';
+import { keepSplicedSecrets, type SentText } from './secret-placeholders.ts';
 import { isWriteRequestId } from './types.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
@@ -83,6 +86,7 @@ export interface AppendPageInput {
   expected_tail_sha256?: string;
   region?: AppendRegion;
   separator?: AppendSeparator;
+  refuse_lowering?: boolean;
   wait_ms?: unknown;
 }
 
@@ -92,6 +96,7 @@ interface AppendIntent {
   body_ref?: AppendBodyRef;
   region: AppendRegion;
   separator: AppendSeparator;
+  refuse_lowering?: boolean;
   preconditions: { expected_revision?: string; expected_tail_sha256?: string };
 }
 
@@ -106,7 +111,7 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const invalid = (message: string, suggestion: string) => opError('invalid_params', message, suggestion);
 
 /** Rejects appended text append_page never writes; the same rules for an inline and a segmented page. */
-function assertAppendText(text: string): void {
+export function assertAppendText(text: string): void {
   if (!text.length) throw invalid('append_page text is empty.', 'Pass the text to add as text.');
   if (text.includes('\0')) throw invalid('append_page text contains a NUL byte.', 'Pass text without NUL bytes; binary files are stored with file_upload.');
   if (!text.isWellFormed()) throw invalid('append_page text contains a lone UTF-16 surrogate.', 'Pass well-formed text.');
@@ -158,8 +163,12 @@ function parseAppendInput(input: AppendPageInput): AppendIntent {
     if (ref?.kind !== 'staging' || !isWriteRequestId(ref.staging_id) || typeof ref.sha256 !== 'string' || !SHA256.test(ref.sha256)
       || !Number.isSafeInteger(ref.bytes) || ref.bytes <= 0) throw invalid('body_ref must name a sealed upload staging.', 'Commit the upload session with commit_page_upload.');
   }
+  if (input.refuse_lowering !== undefined && typeof input.refuse_lowering !== 'boolean') {
+    throw invalid('refuse_lowering must be a boolean.', 'Pass refuse_lowering: true to refuse appends that would lower a page trust tier, or omit it.');
+  }
   return { kind: 'append_page', ...(input.text !== undefined ? { text: input.text } : { body_ref: { kind: 'staging', staging_id: input.body_ref!.staging_id,
     sha256: input.body_ref!.sha256, bytes: input.body_ref!.bytes } }), region, separator,
+    ...(input.refuse_lowering !== undefined ? { refuse_lowering: input.refuse_lowering } : {}),
     preconditions: { ...(input.expected_revision ? { expected_revision: input.expected_revision.toLowerCase() } : {}),
       ...(tail ? { expected_tail_sha256: tail.toLowerCase() } : {}) } };
 }
@@ -168,7 +177,7 @@ function parseAppendInput(input: AppendPageInput): AppendIntent {
  * Admit one append (append_page, and lane 3b's commit_page_upload for mode 'append' with `body_ref`) and wait for its
  * receipt as put_page does. A `tail_changed` refusal carries the current tail digest when the caller may see it.
  */
-export async function admitPageAppend(ctx: OperationContext, input: AppendPageInput, opts: { stagedBody?: true } = {}): Promise<Record<string, unknown>> {
+export async function admitPageAppend(ctx: OperationContext, input: AppendPageInput, opts: { stagedBody?: true; includeDanglingLinks?: true; unsourcedForkGuard?: true; sentText?: SentText } = {}): Promise<Record<string, unknown>> {
   const intent = parseAppendInput(input);
   const params = { slug: input.slug, ...(input.source_id !== undefined ? { source_id: input.source_id } : {}), request_id: input.request_id,
     ...(input.wait_ms !== undefined ? { wait_ms: input.wait_ms } : {}), ...intent };
@@ -243,15 +252,17 @@ function revisionRefusal(row: WriteRequest, current: string): OperationError {
         mcp: { tool: 'get_page', arguments: { slug: row.slug, source_id: row.source_id, body: 'none' } } }) });
 }
 
-/** The appended text: the intent's, or an upload session's staged parts read back in order and checked against the reference. */
-async function appendedText(engine: BrainEngine, intent: AppendIntent): Promise<string> {
+/** The appended text: the intent's, or an upload session's staged parts read back in order, checked against the reference and (remote, #13054) without a read's quote fences. */
+async function appendedText(engine: BrainEngine, row: WriteRequest, intent: AppendIntent): Promise<string> {
   if (intent.text !== undefined) return intent.text;
   const ref = intent.body_ref!;
-  const text = await stagedUploadText(engine, ref);
-  if (text === null) {
+  const sent = await stagedUploadText(engine, ref);
+  if (sent === null) {
     throw opError('body_staging_expired', 'The staged text of this append is gone or changed, so nothing was appended.',
       'Begin a new upload session and send the text again.', { detail: JSON.stringify({ staging_id: ref.staging_id }) });
   }
+  if (row.authority.remote) await (await import('./page-visibility.ts')).authorizePageVisibility(engine, row.authority, row.slug);
+  const text = row.authority.remote ? await (await import('./page-mutations.ts')).unquotedPutContent(engine, row.source_id, row.slug, sent, 'commit_page_upload', true) : sent;
   assertAppendText(text);
   return text;
 }
@@ -260,35 +271,56 @@ async function appendedText(engine: BrainEngine, intent: AppendIntent): Promise<
 async function splicedPageFile(engine: BrainEngine, snapshot: PageSnapshot, frontmatter: Record<string, unknown>, replacements: readonly BodyReplacement[],
   appendTo?: 'truth' | 'timeline'): Promise<StreamedFileContent | null> {
   const ledger = snapshotLedger(snapshot);
-  if (!appendTo && (ledgerApplies(ledger) || replacements.some(r => r.start === r.end))) return null;
+  if (!appendTo && ledgerApplies(ledger)) return null;
   const head = serializePageToMarkdown({ ...withoutBody(snapshot.page), frontmatter, compiled_truth: '', timeline: '' } as never, snapshot.tags).slice(0, -1);
   const pageId = Number(snapshot.page.id);
   const produce = async function* (exec: BrainEngine): AsyncIterable<Uint8Array | string> {
     const body = await openSegmentedBody(exec, { pageId, ledger });
+    // Exact same region ownership rule as page-body/splice.ts: an insertion at truthBytes appends to truth.
+    const regionOf = (r: BodyReplacement): 'truth' | 'timeline' =>
+      body.bodyBytes > body.truthBytes && (r.start === r.end ? r.start > body.truthBytes : r.start >= body.truthBytes) ? 'timeline' : 'truth';
     yield head;
+    const truthTracker = new StreamedTruthSentinelTracker();
     let separated = false;
     for (const region of ['truth', 'timeline'] as const) {
       const pieces = async function* (): AsyncIterable<Uint8Array> {
+        let first = true;
         for await (const piece of readBodyRange(exec, { pageId, space: 'stored', start: 0, end: Infinity, audience: 'trusted', region, body })) {
           if (appendTo) { yield piece.bytes; continue; }
+          if (!piece.bytes.length) continue;
           const start = piece.storedStart, end = start + piece.bytes.length;
-          let at = 0;
-          for (const r of replacements) {
-            if (r.start >= end || r.end <= start) continue;
-            if (r.start > start + at) yield piece.bytes.subarray(at, r.start - start);
-            if (r.start >= start) yield r.bytes;
-            at = Math.max(at, Math.min(r.end, end) - start);
+          const mine = replacements.filter(r => r.start === r.end
+            ? regionOf(r) === region && (r.start > start || (first && r.start === start)) && r.start <= end
+            : r.start < end && r.end > start);
+          first = false;
+          let cur = start;
+          for (const r of mine) {
+            if (r.start === r.end || r.start >= start) {
+              if (r.start > cur) yield piece.bytes.subarray(cur - start, r.start - start);
+              if (r.bytes.length) yield r.bytes;
+              cur = r.start === r.end ? r.start : Math.min(r.end, end);
+            } else {
+              cur = Math.max(cur, Math.min(r.end, end));
+            }
           }
-          if (at < piece.bytes.length) yield piece.bytes.subarray(at);
+          if (cur < end) yield piece.bytes.subarray(cur - start);
         }
-        if (appendTo === region) for (const r of replacements) yield r.bytes;
+        if (appendTo === region) {
+          for (const r of replacements) yield r.bytes;
+        } else if (!appendTo && first) {
+          for (const r of replacements) {
+            if (r.start === r.end && regionOf(r) === region && r.bytes.length) yield r.bytes;
+          }
+        }
       };
       for await (const bytes of pieces()) {
         if (!bytes.length) continue;
+        if (region === 'truth') truthTracker.push(bytes);
         if (region === 'timeline' && !separated) { yield TIMELINE_SEPARATOR; separated = true; }
         yield bytes;
       }
     }
+    if (!separated && truthTracker.finish()) yield EMPTY_TIMELINE_SENTINEL;
     yield '\n';
   };
   return StreamedFileContent.measure(engine, produce);
@@ -299,6 +331,12 @@ export interface SegmentedSpliceRequest {
   replacements(page: SplicePage): Promise<{ replacements: BodyReplacement[]; appendTo?: 'truth' | 'timeline'; outcome?: Record<string, unknown> } | null>;
   /** Restage the whole body (appendProbe). */
   full?: boolean;
+  /**
+   * #10589: the page's new Markdown file from the frontmatter the write stamps, for a splice whose file its caller already
+   * renders (a facts fence edit, which writes the file its whole-body path would); otherwise the stored regions with the
+   * replacements applied.
+   */
+  file?: (frontmatter: Record<string, unknown>) => string;
 }
 
 /**
@@ -315,6 +353,7 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
   const [, pack, storedTier] = await Promise.all([assertKnowledgePublicationAllowed(engine, row),
     loadActivePackForEngine(engine, { remote: row.authority.remote, sourceId: row.source_id }).catch(() => null), storedPageTier(engine, row.source_id, row.slug)]);
   const trust = pageWriteTrust(row, frontmatter);
+  assertNotLoweringTrust(row, trust, storedTier);
   const gateTrust = pageGateTrust(row, trust, storedTier);
   const gateConfig = (await loadImportSanityConfig(engine)).writeGate ?? DEFAULT_WRITE_GATE_CONFIG;
   if (gateTrust?.tier === 'external_untrusted' && writeGateApplies(gateTrust.tier, gateConfig)) return null;
@@ -336,7 +375,7 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
     ['body', stripManagedFenceRows(built.replacements.map(r => Buffer.from(r.bytes).toString('utf8')).join('\n'))], ['frontmatter', frontmatterText(frontmatter)]],
     gateInput(gateTrust, row.id), gateConfig), { sourceId: row.source_id, sourceUri: gateTrust.origin?.source_uri ?? null }) : null;
   if (gate?.verdict === 'flag' && !isQuarantined(frontmatter)) frontmatter[CONTENT_FLAG_KEY] = buildContentFlagMarker('instruction_like', writeGateDetail(gate));
-  const content = row.worktree_id ? await splicedPageFile(engine, stored, frontmatter, built.replacements, built.appendTo) : undefined;
+  const content = !row.worktree_id ? undefined : request.file ? request.file(frontmatter) : await splicedPageFile(engine, stored, frontmatter, built.replacements, built.appendTo);
   if (content === null) return null;
   const quarantined = isQuarantined(frontmatter);
   const splice = await spliceSegmentedBody(engine, { sourceId: row.source_id, slug: row.slug, page, frontmatter, tags: stored.tags, replacements: built.replacements,
@@ -348,16 +387,18 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
   try {
     const file = content ? await prepareFileTarget(engine, row, stored, content, undefined, { activePack: pack?.manifest, remote: row.authority.remote }) : undefined;
     const { flipRetireMaxRows } = policy;
-    let applied: { complete: boolean } | null = null;
+    let applied: { complete: boolean; rebuildOwed: boolean } | null = null;
     return { observedRevision: stored.revision, file, ...await pageDatabaseOnlyPublication(engine, row, file), ...(trust ? { trust } : {}),
+      validate: async tx => { assertNotLoweringTrust(row, trust, await storedPageTier(tx, row.source_id, row.slug)); },
       apply: async tx => {
         await tx.createVersion(row.slug, source);
         applied = await applySegmentedBody(tx, { slug: row.slug, sourceId: row.source_id, pageId, prepared, promotion: false, retireMaxRows: flipRetireMaxRows,
-          meta: { title: stored.page.title, type: stored.page.type, frontmatter: frontmatter as never, page_kind: page.pageKind as never } });
+          meta: { title: stored.page.title, type: stored.page.type, frontmatter: frontmatter as never, page_kind: page.pageKind as never,
+            content_author: row.authority.remote ? `mcp:${row.operation}` : null } });
         const lowered = storedTier ? await recordAgentPageLowering(tx, row, { tier: storedTier, revision: stored.revision }) : null;
-        if (applied.complete) await sealSegmentedPage(tx, pageId);
+        await sealAppliedPage(tx, pageId, applied);
         if (gate) await recordPageGateReceipt(tx, { slug: row.slug, sourceId: row.source_id, assessment: gate, requestId: row.id });
-        const gateOutcome = gateField(gate, `p:${row.source_id}/${row.slug}`, null);
+        const gateOutcome = gate && gate.verdict !== 'allow' ? gateField(gate, `p:${row.source_id}/${row.slug}`, null, await loadAgentActivationMode(tx)) : undefined;
         const [after] = await tx.executeRaw<{ body_bytes: string }>('SELECT body_bytes::text AS body_bytes FROM pages WHERE id=$1', [pageId]);
         return { ...remoteLinkHint(row), status: 'created_or_updated', slug: row.slug, source_id: row.source_id, chunks: prepared.rows.chunks, noop: false,
           searchable: quarantined ? false : applied.complete ? true : 'pending', ...(applied.complete ? {} : { projection: 'pending' }),
@@ -368,7 +409,7 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
       },
       afterCommit: async target => {
         if (!applied) { await abort(); return; }
-        if (!applied.complete) await buildSegmentedProjection(target, { sourceId: row.source_id, slug: row.slug }).catch(() => undefined);
+        if (!applied.complete || applied.rebuildOwed) await buildSegmentedProjection(target, { sourceId: row.source_id, slug: row.slug }).catch(() => undefined);
         await segmentWriteScope(target, row.source_id).then(writes => writes(exec => exec.sweepSegments({ pageId }))).catch(() => undefined);
       } };
   } catch (error) {
@@ -388,7 +429,7 @@ export async function prepareAppendMutation(engine: BrainEngine, row: WriteReque
   if ((stored.page.id ?? null) !== row.page_id) throw pageIdentityError(true, 'The accepted page was deleted or recreated.');
   const expected = intent.preconditions?.expected_revision;
   if (expected && expected !== stored.revision) throw revisionRefusal(row, stored.revision);
-  const text = await appendedText(engine, intent);
+  const text = await appendedText(engine, row, intent);
   const remote = row.authority.remote;
   const expectedTail = intent.preconditions?.expected_tail_sha256;
   const checkTail = (tail: RegionTail) => {
@@ -406,7 +447,12 @@ export async function prepareAppendMutation(engine: BrainEngine, row: WriteReque
       const bytes = Buffer.from(separatorFor(tail) + text, 'utf8');
       const at = region === 'truth' ? page.truthBytes : page.bodyBytes;
       mentionRange = region === 'truth' ? { start: at, end: at + bytes.length, sha256: sha256Hex(bytes) } : undefined;
-      return { replacements: [{ start: at, end: at, bytes }], appendTo: region, outcome: { appended_bytes: bytes.length, region } };
+      const replacements = [{ start: at, end: at, bytes }];
+      // Only a code fence in the text, or text joined to the page's last line, can change what code the page's tables sit in.
+      const joined = tail.bytes.length > 0 && tail.bytes[tail.bytes.length - 1] !== 0x0a && !separatorFor(tail);
+      if (remote && (joined || /```|~~~/.test(text))) await assertSplicedTablesKeepTheirKind(engine, row, stored.page, replacements);
+      await keepSplicedSecrets(engine, row, stored, replacements);
+      return { replacements, appendTo: region, outcome: { appended_bytes: bytes.length, region } };
     } });
     if (prepared) {
       if (mentionRange) prepared.mentionRange = mentionRange;

@@ -41,13 +41,25 @@ import { importFromFile } from ${JSON.stringify(join(REPO, 'src/core/import-file
 import { readPageBodyPolicy } from ${JSON.stringify(join(REPO, 'src/core/page-body/limits.ts'))};
 import { installFaultHook } from ${JSON.stringify(join(REPO, 'src/core/persistence/fault-points.ts'))};
 const [file, brain] = process.argv.slice(-2);
-const live = () => { Bun.gc(true); const s = heapStats(); return (s.heapSize + s.extraMemorySize) / 2 ** 20; };
 const engine = await createEngine({ engine: 'pglite', database_path: brain });
+const wasmBytes = () => (engine as { db?: { Module?: { wasmMemory?: { buffer?: { byteLength?: number } } } } }).db?.Module?.wasmMemory?.buffer?.byteLength ?? 0;
+// Bun/JSC heapSize includes extraMemorySize and counts WebAssembly.Memory twice; isolate JS heap + strings.
+const live = () => { Bun.gc(true); const s = heapStats(); return (s.heapSize - 2 * wasmBytes()) / 2 ** 20; };
+const settledLive = async () => {
+  let prev = Infinity;
+  for (let i = 0; i < 20; i++) {
+    await new Promise(r => setImmediate(r));
+    const cur = live();
+    if (cur >= prev) return prev;
+    prev = cur;
+  }
+  return prev;
+};
 await engine.connect({ engine: 'pglite', database_path: brain });
 await engine.initSchema();
 await engine.setConfig('pages.segmented_storage', 'on');
 const bodyPolicy = await readPageBodyPolicy(engine);
-const start = live();
+const start = await settledLive();
 writeFileSync('/proc/self/clear_refs', '5');
 let retained = null;
 installFaultHook(async point => { if (point === 'segmented:texts_staged') retained = live() - start; });

@@ -12,7 +12,7 @@ export function prepareDelegatedReplay(name: string, original: Record<string, un
   const snapshot = snapshotFromJob(original);
   if (snapshot) {
     if (name !== 'subagent' || snapshot.legacy) throw new DelegationDeniedError(['replay_original_snapshot_missing']);
-    const bounds = ['allowed_tools', 'allowed_slug_prefixes', 'source_id', 'sourceId', 'brain_id', 'brainId', 'max_turns', 'max_tokens'];
+    const bounds = ['allowed_tools', 'allowed_slug_prefixes', 'source_id', 'sourceId', 'brain_id', 'brainId', 'max_turns', 'max_tokens', 'doom_loop'];
     if (bounds.some(key => Object.prototype.hasOwnProperty.call(overrides, key))) throw new DelegationDeniedError(['replay_bound_override_forbidden']);
   }
   return { data: { ...original, ...overrides }, ...(snapshot ? { clientId: snapshot.clientId } : {}) };

@@ -50,10 +50,14 @@ import { CONVERSATION_UNRESOLVED } from './relink-reasons.ts';
 import { conversationTriedSql } from './conversation-memo.ts';
 import { appendContextNote } from './subject-infer.ts';
 import { ENTITY_LINKABLE_SQL, entityLinkable } from './attribution.ts';
-import { inferConversationSubject } from './conversation-subject-infer.ts';
+import { inferConversationSubject, inferSubjectFromHints } from './conversation-subject-infer.ts';
+import { conversationEntityHints } from './conversation-entity-hints.ts';
 import { unbackedEntitySql } from './withdrawal-schema.ts';
-import { resolveStrictEntityReference } from '../entities/resolve.ts';
+import { isMarkdownFileName, resolveStrictEntityReference } from '../entities/resolve.ts';
+import { isOneWordFileKey } from '../entities/name-key.ts';
+import { isSignedName } from '../entities/name-signs.ts';
 import { dropRekeyDuplicates } from './ontology-rekey.ts';
+import { isOwnerSubject, sourceOwner, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
 
 export const CONVERSATION_RELINK_INTENT = 'managed_maintenance_conversation_relink';
 /** The request slug: a dot-led segment no page can hold; the page's own key is locked with it. */
@@ -63,7 +67,7 @@ export const CONVERSATION_RELINK_PAGES = 50;
 /** The SQL predicate (on alias `f`, audit sources as `$audit`) of a conversation extractor's derived fact row. */
 export const derivedConversationRow = (audit: string) => `f.source LIKE 'cli:extract-conversation-facts%' AND f.source <> ALL(${audit}::text[])`;
 const LIVE = 'f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
-const ACTIVE = `f.entity_slug IS NULL AND ${LIVE}`;
+const ACTIVE = `f.entity_slug IS NULL AND ${LIVE} AND COALESCE(f.context, '') NOT LIKE '%${SPEAKER_UNKNOWN_NOTE}%'`;
 /** GBRA-574: a derived row on an unbacked name key (`--unbacked`). */
 const UNBACKED = `${unbackedEntitySql('f')} AND ${LIVE}`;
 
@@ -110,15 +114,18 @@ async function planUnbackedPages(engine: BrainEngine, sourceId: string, slugs: s
       ORDER BY f.source_markdown_slug, f.id`, [sourceId, slugs, [...AUDIT_ROW_SOURCES]]);
   const targets = new Map<string, string | null>();
   const pages = new Map<string, PagePlan>();
+  const owner = await sourceOwner(engine, sourceId);
   for (const row of rows) {
     const page = pages.get(row.slug) ?? { slug: row.slug, link: [], misses: [], notUserAttributed: 0 };
     pages.set(row.slug, page);
     if (!entityLinkable(row.attributed_to)) { page.notUserAttributed++; continue; }
     const cacheKey = `${row.entity_slug}\u0000${row.visibility}`;
-    if (!targets.has(cacheKey)) targets.set(cacheKey, (await resolveStrictEntityReference(engine, sourceId, row.entity_slug.replace(/-/g, ' '),
-      { sameName: true, excludePrivate: row.visibility === 'world' })).slug);
+    if (!targets.has(cacheKey)) targets.set(cacheKey, isOneWordFileKey(row.entity_slug) ? null
+      : (await resolveStrictEntityReference(engine, sourceId, isMarkdownFileName(row.entity_slug) || isSignedName(row.entity_slug) ? row.entity_slug : row.entity_slug.replace(/-/g, ' '),
+        { sameName: true, forSave: true, excludePrivate: row.visibility === 'world' })).slug);
     const target = targets.get(cacheKey);
     if (!target) page.misses.push({ id: Number(row.id), reason: 'no_page' });
+    else if (isOwnerSubject(owner, target)) page.misses.push({ id: Number(row.id), reason: 'owner_unproven' });
     else page.link.push({ id: Number(row.id), fact: row.fact, entity_slug: target, from: row.entity_slug, context: appendContextNote(row.context, 'entity relinked from unbacked') });
   }
   return slugs.flatMap(slug => pages.get(slug) ?? []);
@@ -130,12 +137,29 @@ async function planPages(engine: BrainEngine, sourceId: string, slugs: string[])
       WHERE f.source_id = $1 AND f.source_markdown_slug = ANY($2::text[]) AND ${ACTIVE} AND ${derivedConversationRow('$3')}
       ORDER BY f.source_markdown_slug, f.id`, [sourceId, slugs, [...AUDIT_ROW_SOURCES]]);
   const pages = new Map<string, PagePlan>();
+  const hints = new Map<string, Array<{ slug: string; title: string; type: string | null }>>();
+  // GST-3216: a name in the text, or a page's links, never make the brain's owner a row's subject.
+  const owner = await sourceOwner(engine, sourceId);
   for (const row of rows) {
     const page = pages.get(row.slug) ?? { slug: row.slug, link: [], misses: [], notUserAttributed: 0 };
     pages.set(row.slug, page);
     if (!entityLinkable(row.attributed_to)) { page.notUserAttributed++; continue; }
     const inferred = await inferConversationSubject(engine, sourceId, row.visibility, row.fact);
-    if (inferred.slug === null) page.misses.push({ id: Number(row.id), reason: inferred.reason });
+    if (inferred.slug === null && inferred.reason !== 'withdrawn' && inferred.resolved.length === 0) {
+      const key = `${row.slug}\u0000${row.visibility}`;
+      if (!hints.has(key)) {
+        const pages = [];
+        for (const slug of await conversationEntityHints(engine, sourceId, row.slug, row.visibility)) {
+          const hinted = await engine.getPage(slug, { sourceId });
+          if (hinted) pages.push({ slug, title: hinted.title, type: hinted.type });
+        }
+        hints.set(key, pages);
+      }
+      const hinted = await inferSubjectFromHints(engine, sourceId, row.visibility, row.fact, hints.get(key)!);
+      if (hinted && !isOwnerSubject(owner, hinted)) { page.link.push({ id: Number(row.id), fact: row.fact, entity_slug: hinted, context: appendContextNote(row.context, 'entity relinked from page links') }); continue; }
+    }
+    if (inferred.slug !== null && isOwnerSubject(owner, inferred.slug)) page.misses.push({ id: Number(row.id), reason: 'owner_unproven' });
+    else if (inferred.slug === null) page.misses.push({ id: Number(row.id), reason: inferred.reason });
     else page.link.push({ id: Number(row.id), fact: row.fact, entity_slug: inferred.slug, context: appendContextNote(row.context, `entity relinked from ${inferred.via}`) });
   }
   return slugs.flatMap(slug => pages.get(slug) ?? []);
@@ -149,12 +173,9 @@ async function linkRows(tx: BrainEngine, sourceId: string, slug: string, rows: C
     // A re-keyed row's slot gives way to one its target already holds on the page (facts/ontology-rekey.ts), so the move never collides.
     if (row.from) await dropRekeyDuplicates(tx, sourceId, { where: `f.id = $2::bigint AND ${UNBACKED}`, entity: '$3::text', sms: 'f.source_markdown_slug',
       params: [row.id, row.entity_slug] });
-    const done = await tx.executeRaw<{ id: number | string }>(
-      `UPDATE facts f SET entity_slug = $4, context = $5 WHERE f.source_id = $1 AND f.id = $2 AND f.source_markdown_slug = $3 AND f.fact = $6
-          AND ${row.from ? `f.entity_slug = $8 AND ${UNBACKED}` : ACTIVE} AND ${ENTITY_LINKABLE_SQL} AND ${derivedConversationRow('$7')}
-          AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $4 AND p.deleted_at IS NULL) RETURNING f.id`,
-      [sourceId, row.id, slug, row.entity_slug, row.context, row.fact, [...AUDIT_ROW_SOURCES], ...(row.from ? [row.from] : [])]);
-    if (!done.length) continue;
+    const done = await tx.linkConversationFact(sourceId, { factId: row.id, pageSlug: slug, fact: row.fact,
+      entitySlug: row.entity_slug, context: row.context, from: row.from ?? null });
+    if (!done) continue;
     linked.push(row.id);
     const tier = row.from ? 'unbacked' : 'mention';
     if (attempts) await tx.executeRaw(

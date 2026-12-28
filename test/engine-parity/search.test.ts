@@ -5,8 +5,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: every search method returns the same ranked slugs (and the same
  *    rounded scores where the score is a pure function of the data) on every
- *    engine arm (PGLite always; Postgres with DATABASE_URL; a Rust arm later
- *    through test/engine-parity/harness.ts).
+ *    engine arm (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine whose keyword/vector ranking, filters (type, slug
  *    excludes, soft delete, quarantine), paging or AND-to-OR fallback drifts:
  *    `query` and `search` return different pages depending on the backend.
@@ -335,6 +334,58 @@ describe('engine parity: search', () => {
   );
 
   parityTest(
+    'searchVector: a long run of equal distances takes its window by chunk id',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      // Every chunk below has the same vector, so all of them tie on distance and the candidate
+      // window (offset + max(limit * 5, 100)) takes the tied chunks by chunk id. `tie-a` is created
+      // first (the lowest page id) but gets its chunk last (the highest chunk id); `tie-b` holds 150
+      // tied chunks; 40 one-chunk pages follow. A limit-1 window holds only tie-b's chunks; a wider
+      // window reaches the rest. The Rust engine orders the run by the chunk ids its vector index
+      // keeps, a window at a time, instead of reading a chunk record for every tied vector.
+      const dim = 910;
+      const same = () => basisEmbedding(dim);
+      await engine.putPage('notes/tie-a', { type: 'note', title: 'Tie A', compiled_truth: 'a.', timeline: '' });
+      await seedPage(engine, {
+        slug: 'notes/tie-b',
+        input: { type: 'note', title: 'Tie B', compiled_truth: 'b.', timeline: '' },
+        chunks: Array.from({ length: 150 }, (_, i) => chunk(i, `tb ${i}`, { embedding: same(), token_count: 2 })),
+      });
+      const tieC = Array.from({ length: 40 }, (_, p) => `notes/tie-c-${String(p).padStart(2, '0')}`);
+      for (const [p, slug] of tieC.entries()) {
+        await seedPage(engine, {
+          slug,
+          input: { type: 'note', title: `Tie C ${p}`, compiled_truth: 'c.', timeline: '' },
+          chunks: [chunk(0, `tc ${p}`, { embedding: same(), token_count: 2 })],
+        });
+      }
+      await installChunks(engine, 'notes/tie-a', [chunk(0, 'ta 0', { embedding: same(), token_count: 2 })]);
+      const rank = async (opts: Parameters<BrainEngine['searchVector']>[1]) =>
+        (await engine.searchVector(same(), opts)).map((r) => `${r.slug}#${r.chunk_index} ${round(r.score)}`);
+      const row = (slug: string) => `${slug}#0 1`;
+      const wide = await rank({ limit: 50 });
+      expect(wide).toEqual(['notes/tie-a', 'notes/tie-b', ...tieC].map(row));
+      // Every arm answers a limit-1 search with one tied chunk at score 1.
+      const one = await rank({ limit: 1 });
+      expect(one).toHaveLength(1);
+      expect(one[0]).toMatch(/^notes\/tie-[a-c][-\d]*#\d+ 1$/);
+      // The window cut inside the run: a limit-1 window (100) holds only tie-b; a limit-2 window
+      // holds only tie-b too, so it widens to every chunk and tie-a's lower page id ranks first;
+      // offset 1 widens past tie-c-00. These need an exact window. Postgres serves this query from
+      // its HNSW index (or a fallback that cuts on distance alone), which returns an arbitrary
+      // subset of a tie that long, so its arm checks only the shape of `one` and the `wide` rows.
+      if (backend !== 'postgres') {
+        expect(one).toEqual([row('notes/tie-b')]);
+        expect(await rank({ limit: 2 })).toEqual([row('notes/tie-a'), row('notes/tie-b')]);
+        expect(await rank({ limit: 3, offset: 1 })).toEqual(
+          [row('notes/tie-b'), row('notes/tie-c-00'), row('notes/tie-c-01')],
+        );
+      }
+      return { wide };
+    },
+  );
+
+  parityTest(
     'getEmbeddingsByChunkIds returns stored vectors keyed by chunk id',
     { methods: ['putPage', 'getChunks', 'getEmbeddingsByChunkIds'] },
     async (engine) => {
@@ -533,52 +584,6 @@ describe('engine parity: search', () => {
       return out;
     },
   );
-
-  // The harness counts a typed refusal as an acceptable Rust outcome for a case, so the case above would also pass on a Rust
-  // arm that still refused excludePrivate (the arm's tally says how many cases ended on a refusal). This test fails on that
-  // arm: it reads the answer, and it asserts the options the store still cannot answer. A refusal caught inside a parity
-  // case would fail the arm's check, so both are asserted here on the Rust arm's own engine.
-  test('the Rust arm answers excludePrivate and still refuses the options it cannot answer beside it', async () => {
-    const rust = arms().find((arm) => arm.backend === 'rust');
-    if (!rust) return;
-    const engine = rust.engine;
-    await seedPage(engine, { slug: 'notes/refusal-probe', input: { type: 'note', title: 'Refusal probe', compiled_truth: 'periwinkle ledger', timeline: '' }, chunks: [chunk(0, 'periwinkle ledger')] });
-    await seedPage(engine, {
-      slug: 'notes/refusal-hidden',
-      input: { type: 'note', title: 'Refusal hidden', compiled_truth: 'periwinkle periwinkle periwinkle ledger', timeline: '', frontmatter: { visibility: 'private' } },
-      chunks: [chunk(0, 'periwinkle periwinkle periwinkle ledger')],
-    });
-    const slugs = async (opts: Parameters<BrainEngine['searchKeyword']>[1]) => (await engine.searchKeyword('periwinkle ledger', opts)).map((r) => r.slug);
-    expect(await slugs({ limit: 5 })).toEqual(['notes/refusal-hidden', 'notes/refusal-probe']);
-    expect(await slugs({ limit: 5, excludePrivate: true })).toEqual(['notes/refusal-probe']);
-    expect(await slugs({ limit: 1, excludePrivate: true })).toEqual(['notes/refusal-probe']);
-    const refusal = async (run: () => Promise<unknown>) => {
-      const error = await run().then(() => null, (e: unknown) => e as { code?: string; message?: string });
-      return { code: error?.code, message: error?.message };
-    };
-    for (const extra of [{ minTrust: 'medium' }, { suppressFlagged: true }, { notAnOption: true }]) {
-      const got = await refusal(() => engine.searchKeyword('periwinkle', { excludePrivate: true, ...extra } as never));
-      expect(got.code).toBe('engine_capability_missing');
-      expect(got.message).toContain(Object.keys(extra)[0]!);
-    }
-    // The title arm answers excludePrivate too (its own parity case reads the rows); the other keyword members refuse it.
-    expect((await engine.searchTitles('refusal probe', { limit: 5, excludePrivate: true })).map((r) => r.slug)).toEqual(['notes/refusal-probe']);
-    expect((await engine.searchTitles('refusal', { limit: 5 })).map((r) => r.slug).sort()).toEqual(['notes/refusal-hidden', 'notes/refusal-probe']);
-    for (const extra of [{ minTrust: 'medium' }, { suppressFlagged: true }, { notAnOption: true }]) {
-      const got = await refusal(() => engine.searchTitles('refusal', { excludePrivate: true, ...extra } as never));
-      expect(got.code).toBe('engine_capability_missing');
-      expect(got.message).toContain(Object.keys(extra)[0]!);
-    }
-    const others: Array<[string, () => Promise<unknown>]> = [
-      ['searchKeywordChunks', () => engine.searchKeywordChunks('periwinkle', { excludePrivate: true })],
-      ['countKeywordPages', () => engine.countKeywordPages('periwinkle', { excludePrivate: true })],
-      ['searchKeywordPages', () => engine.searchKeywordPages('periwinkle', { excludePrivate: true }, { limit: 5, offset: 0 })],
-    ];
-    for (const [member, run] of others) {
-      const got = await refusal(run);
-      expect({ member, code: got.code, message: got.message }).toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining('option excludePrivate') });
-    }
-  });
 
   parityTest(
     'searchTitles with excludePrivate hides the pages the private-page policy hides, matches titles only and counts only visible pages',

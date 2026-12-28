@@ -31,13 +31,15 @@ import { dropFactFenceRowsByNumber } from '../facts/purge-overlay.ts';
 import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
 import { compareTrust, isTrustTier, minTrust, TRUST_TIERS, type TrustTier } from '../trust/tier.ts';
 import { compactTrustLabel } from './labels.ts';
-import { activationSuppressedSql } from './sql.ts';
+import { activationSuppressedSql, projectionEligibleSql } from './sql.ts';
 import { holdFingerprint } from '../write-gate-store.ts';
-import { grantedPrivateFactSql, memberFactAdmitSql } from '../access/member-facts.ts';
+import { factOriginAllowedInSourceSql, grantedPrivateFactSql, memberFactAdmitSql } from '../access/member-facts.ts';
 import { worldOnlyFacts } from '../search/private-visibility.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { MANAGED_LINK_SOURCES, maskLinksFence } from '../links-fence.ts';
 import { ensureWellFormed } from '../text-safe.ts';
+import { holdAppliesToPageSql } from '../write-gate-binding.ts';
+import { endedWithoutInputSql } from '../facts/private-fact-pages.ts';
 
 /** The origin slot of a fence trust marker: the chunk holds facts-fence rows, not page prose. */
 export const FENCE_TRUST_ORIGIN = 'facts-fence';
@@ -51,6 +53,12 @@ export interface FenceChunkOverlay {
   unconfirmed?: ReadonlySet<number>;
   /** GST-2891: world cells held from the current caller (`hideHeld`), all of them in `omit` too. */
   held?: ReadonlySet<number>;
+}
+
+/** Two overlays with the same key split every body the same way. */
+export function fenceOverlayKey(overlay: FenceChunkOverlay | null | undefined): string {
+  const sorted = (rows: Iterable<number> | undefined) => [...rows ?? []].sort((a, b) => a - b);
+  return JSON.stringify([sorted(overlay?.omit), [...overlay?.demote ?? []].sort(([a], [b]) => a - b), sorted(overlay?.unconfirmed)]);
 }
 
 export function fenceOverlayIsEmpty(overlay: FenceChunkOverlay | null | undefined): boolean {
@@ -178,6 +186,24 @@ export function withPendingFenceRows<T>(rows: PendingFenceRows, fn: () => Promis
 }
 
 /**
+ * `fn` prepares the text of a page a restore brings back: a fence row that has no fact row gets one in this publication, at
+ * a restore's tier for new facts, so it is not the page's own.
+ */
+export async function withRestoredFenceRows<T>(engine: Pick<BrainEngine, 'readFenceOverlayRows'>, page: { sourceId: string; slug: string; compiled_truth: string; timeline?: string | null }, fn: () => Promise<T>): Promise<T> {
+  const rows = [...worldFenceRows(page.compiled_truth), ...worldFenceRows(page.timeline)];
+  if (!rows.length) return fn();
+  const found = await engine.readFenceOverlayRows({ sourceId: page.sourceId, slug: page.slug }, rows.map(row => ({ row_num: row.rowNum, claim: row.claim, visibility: row.visibility, fp: null })), { hideHeld: false });
+  const rowNums = found.filter(row => !isTrustTier(row.row_tier)).map(row => Number(row.row_num));
+  return rowNums.length ? withPendingFenceRows({ sourceId: page.sourceId, slug: page.slug, rowNums, tier: fenceAppendPendingTier() }, fn) : fn();
+}
+
+/** `fn` with the pending rows declared here, wherever it is called later (a publication applied outside the preparation's context). */
+export function bindPendingFenceRows<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const pending = pendingRows.getStore();
+  return (...args) => pending ? pendingRows.run(pending, () => fn(...args)) : fn(...args);
+}
+
+/**
  * The tier a fence append's new rows are labeled with while chunks are
  * prepared. Fence appends (remember, extract_facts entity facts) are
  * agent-classified (trust/backfill.ts); a lower declared tier lowers it.
@@ -215,19 +241,37 @@ export function fenceRowHoldTexts(row: Pick<ParsedFact, 'claim' | 'context'>): H
  * GST-2891: SQL true when the world fence cell (`rowNum`, `claim`) of page (`sourceId`, `slug`) is held from the current
  * caller: the live facts row at that row number is narrower than world, or the claim is a live narrower fact of the page
  * that no live world fact of the page states (the restatement rule without the tier, so it also holds a restatement whose
- * own row is not stored yet), and the caller's fact reads do not admit that narrower fact (memberFactAdmitSql, or GST-2900
+ * own row is not stored yet; one ended after its source page went still counts, endedWithoutInputSql), and the caller's fact reads do not admit that narrower fact (memberFactAdmitSql, or GST-2900
  * a private-facts grant, grantedPrivateFactSql, when the grant also reads every private copy a visibility proposal names
  * for that fact, so a restatement of a copy kept on a page the grant cannot read stays held). For a
  * caller that reads private facts (worldOnlyFacts false) nothing is held: callers skip the check. `partial` (an SQL
  * boolean) marks a claim cut by a chunk boundary: it then matches a fact that contains it rather than one equal to it.
  */
+const heldPageSql = (a: string, sourceId: string, slug: string) => `${a}.source_id = ${sourceId} AND ${a}.source_markdown_slug = ${slug} AND ${a}.expired_at IS NULL`;
+const heldNarrowerSql = (a: string, sourceId: string, slug: string) => `${heldPageSql(a, sourceId, slug)} AND ${heldNarrowerAdmitExclusionSql(a)}`;
+const heldStatesSql = (a: string, claim: string, partial = 'false') => `(CASE WHEN ${partial} THEN strpos(${a}.fact, ${claim}) > 0 ELSE ${a}.fact = ${claim} END)`;
+
+export function heldNarrowerAdmitExclusionSql(alias: string): string {
+  return `${alias}.visibility <> 'world' AND NOT ${memberFactAdmitSql(alias)} AND NOT ${grantedPrivateFactSql(alias)}`;
+}
+
+export function heldNarrowerByRowSql(sourceId: string, slug: string, rowNum: string): string {
+  return `EXISTS (SELECT 1 FROM facts hr WHERE ${heldNarrowerSql('hr', sourceId, slug)} AND hr.row_num = ${rowNum})`;
+}
+
+export function heldNarrowerByClaimSql(sourceId: string, slug: string, claim: string, partial = 'false'): string {
+  return `EXISTS (SELECT 1 FROM facts hc WHERE hc.source_id = ${sourceId} AND hc.source_markdown_slug = ${slug} AND (hc.expired_at IS NULL OR ${endedWithoutInputSql('hc', heldStatesSql('hc', claim, partial))})
+    AND ${heldNarrowerAdmitExclusionSql('hc')} AND ${heldStatesSql('hc', claim, partial)})`;
+}
+
+export function heldWorldEligibleClaimSql(sourceId: string, slug: string, claim: string, partial = 'false'): string {
+  return `EXISTS (SELECT 1 FROM facts hw WHERE ${heldPageSql('hw', sourceId, slug)} AND hw.visibility = 'world' AND (hw.valid_until IS NULL OR hw.valid_until > now()) AND ${projectionEligibleSql('facts', 'hw', undefined)} AND ${factOriginAllowedInSourceSql('hw', { requireUnrestrictedEntity: true })} AND ${heldStatesSql('hw', claim, partial)})`;
+}
+
 export function heldRowSql(sourceId: string, slug: string, rowNum: string, claim: string, partial = 'false'): string {
-  const page = (a: string) => `${a}.source_id = ${sourceId} AND ${a}.source_markdown_slug = ${slug} AND ${a}.expired_at IS NULL`;
-  const narrower = (a: string) => `${page(a)} AND ${a}.visibility <> 'world' AND NOT ${memberFactAdmitSql(a)} AND NOT ${grantedPrivateFactSql(a)}`;
-  const states = (a: string) => `(CASE WHEN ${partial} THEN strpos(${a}.fact, ${claim}) > 0 ELSE ${a}.fact = ${claim} END)`;
-  return `(EXISTS (SELECT 1 FROM facts hr WHERE ${narrower('hr')} AND hr.row_num = ${rowNum})
-    OR (EXISTS (SELECT 1 FROM facts hc WHERE ${narrower('hc')} AND ${states('hc')})
-      AND NOT EXISTS (SELECT 1 FROM facts hw WHERE ${page('hw')} AND hw.visibility = 'world' AND ${states('hw')})))`;
+  return `(${heldNarrowerByRowSql(sourceId, slug, rowNum)}
+    OR (${heldNarrowerByClaimSql(sourceId, slug, claim, partial)}
+      AND NOT ${heldWorldEligibleClaimSql(sourceId, slug, claim, partial)}))`;
 }
 
 const OVERLAY_SQL = (held: boolean, hideHeld = false) => `WITH incoming AS MATERIALIZED (
@@ -240,8 +284,8 @@ const OVERLAY_SQL = (held: boolean, hideHeld = false) => `WITH incoming AS MATER
       ORDER BY f.id DESC LIMIT 1) AS row_flagged,
     EXISTS (SELECT 1 FROM fact_purges fp WHERE fp.source_id=$1 AND fp.visibility=incoming.visibility
       AND fp.fact_hash=gbrain_fact_fingerprint(incoming.claim) AND (fp.subject='*' OR fp.subject=$2)) AS purged,
-    ${held ? `EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.kind='fact' AND h.source_id=$1 AND h.slug=$2
-      AND h.status='held' AND h.fingerprint=incoming.fp)` : 'false'} AS held,
+    ${held ? `EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.kind='fact' AND h.source_id=$1
+      AND h.status='held' AND h.fingerprint=incoming.fp AND ${holdAppliesToPageSql('h', '(SELECT p.id FROM pages p WHERE p.source_id=$1 AND p.slug=$2)', '$2')})` : 'false'} AS held,
     ${hideHeld ? heldRowSql('$1', '$2', 'incoming.row_num', 'incoming.claim') : 'false'} AS narrower
   FROM incoming`;
 const OVERLAY_SQL_WITH_HOLDS = OVERLAY_SQL(true);
@@ -261,7 +305,7 @@ export interface LoadFenceOverlayOpts {
  * that publishes it inserts it at the writer's tier, which is the page's).
  */
 export async function loadFenceChunkOverlay(
-  engine: Pick<BrainEngine, 'executeRaw'>,
+  engine: Pick<BrainEngine, 'readFenceOverlayRows'>,
   page: { sourceId: string; slug: string; compiled_truth: string; timeline?: string | null },
   opts: LoadFenceOverlayOpts = {},
 ): Promise<FenceChunkOverlay | undefined> {
@@ -270,9 +314,7 @@ export async function loadFenceChunkOverlay(
   const fingerprint = opts.holdFingerprint === undefined ? factHoldFingerprint : opts.holdFingerprint;
   const incoming = rows.map(row => ({ row_num: row.rowNum, claim: row.claim, visibility: row.visibility,
     fp: fingerprint ? fingerprint(fenceRowHoldTexts(row)) : null }));
-  const sql = opts.hideHeld ? OVERLAY_SQL(fingerprint !== null, true) : fingerprint ? OVERLAY_SQL_WITH_HOLDS : OVERLAY_SQL_WITHOUT_HOLDS;
-  const found = await engine.executeRaw<{ row_num: number; page_tier: string | null; row_tier: string | null; row_flagged: boolean | null; purged: boolean; held: boolean; narrower: boolean }>(
-    sql, [page.sourceId, page.slug, JSON.stringify(incoming)]);
+  const found = await engine.readFenceOverlayRows({ sourceId: page.sourceId, slug: page.slug }, incoming, { hideHeld: opts.hideHeld === true });
   const pending = pendingRows.getStore();
   const pendingHere = pending && pending.sourceId === page.sourceId && pending.slug === page.slug ? new Set(pending.rowNums) : null;
   const omit = new Set<number>();
@@ -298,13 +340,13 @@ export async function loadFenceChunkOverlay(
  * fact reads are world-only (heldRowSql, against the facts as they stand now), as sanitizeRemoteBody's `omitRows`;
  * undefined for any other caller, who reads the body as stored.
  */
-export async function heldRowsForCaller(engine: Pick<BrainEngine, 'executeRaw'>, remote: boolean | undefined,
+export async function heldRowsForCaller(engine: Pick<BrainEngine, 'readFenceOverlayRows'>, remote: boolean | undefined,
   page: { sourceId: string; slug: string; compiled_truth: string; timeline?: string | null }): Promise<ReadonlySet<number> | undefined> {
   return worldOnlyFacts(remote) ? (await loadFenceChunkOverlay(engine, page, { hideHeld: true }))?.held : undefined;
 }
 
 /** Link producers whose context is an excerpt of a page body (link-extraction.ts); a null source is a legacy row. */
-const BODY_EXCERPT_LINK_SOURCES: readonly string[] = MANAGED_LINK_SOURCES.filter(s => s !== 'frontmatter');
+const BODY_EXCERPT_LINK_SOURCES: readonly string[] = [...MANAGED_LINK_SOURCES.filter(s => s !== 'frontmatter'), 'google-loops'];
 
 /** The most origin pages whose bodies one worldLinkContexts call reads; contexts from pages past it come back empty. */
 export const LINK_CONTEXT_PAGE_BOUND = 200;
@@ -328,35 +370,26 @@ export function storedEdge(e: { from_source_id: string; from_slug: string; to_so
  * (`edge(row)`, the same text or a read's truncation of it); the caller keeps it when one of them was supplied by a writer
  * (add_link provenances, frontmatter fields) and holds no fence marker (unify-types' preserve_notes stores a page's
  * opening as a manual context), or reads, whitespace-collapsed as the extractor collapses it, inside its origin page as
- * it is now and as get_page shows it to the caller (sanitizeRemoteBody less heldRowsForCaller). The origin bodies are
- * read in one query, for at most LINK_CONTEXT_PAGE_BOUND pages in result order. Otherwise it is emptied, as it is when
- * no stored row matches, the page is past the bound, stored in segments or gone, or a lookup fails (fail closed).
+ * it is now and as get_page shows it to the caller (sanitizeRemoteBody less heldRowsForCaller). The stored rows are
+ * one typed read (readLinkContextMatches) and the origin bodies another (readLinkContextOriginPages), for at most
+ * LINK_CONTEXT_PAGE_BOUND pages in result order. Otherwise it is emptied, as it is when no stored row matches, the page
+ * is past the bound, stored in segments or gone, or a lookup fails (fail closed).
  * Every other caller reads contexts as stored and costs no query.
  */
 export async function worldLinkContexts<T extends { context?: string | null }>(
-  engine: Pick<BrainEngine, 'executeRaw'>, remote: boolean | undefined, rows: T[], edge: (row: T) => StoredEdgeRef,
+  engine: Pick<BrainEngine, 'readFenceOverlayRows' | 'readLinkContextMatches' | 'readLinkContextOriginPages'>, remote: boolean | undefined, rows: T[], edge: (row: T) => StoredEdgeRef,
 ): Promise<T[]> {
   if (!worldOnlyFacts(remote)) return rows;
   const asked = rows.flatMap((row, i) => (row.context ? [{ i, ref: edge(row), context: row.context }] : []));
   if (asked.length === 0) return rows;
   const kept = new Set<number>();
   try {
-    const matches = await engine.executeRaw<{ i: number; link_source: string | null; context: string; page_id: number | null }>(
-      `SELECT u.i, l.link_source, l.context, e.id AS page_id
-       FROM unnest($1::int[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) AS u(i, fs, fslug, ts, tslug, lt, ctx)
-       JOIN pages f ON f.source_id = u.fs AND f.slug = u.fslug
-       JOIN pages t ON t.source_id = u.ts AND t.slug = u.tslug
-       JOIN links l ON l.from_page_id = f.id AND l.to_page_id = t.id AND l.link_type = u.lt
-         AND (l.context = u.ctx OR (right(u.ctx, 1) = '…' AND left(l.context, char_length(u.ctx) - 1) = left(u.ctx, char_length(u.ctx) - 1)))
-       LEFT JOIN pages e ON e.id = COALESCE(l.origin_page_id, l.from_page_id) AND e.deleted_at IS NULL`,
-      [asked.map(a => a.i), asked.map(a => a.ref.from.sourceId), asked.map(a => a.ref.from.slug), asked.map(a => a.ref.to.sourceId),
-        asked.map(a => a.ref.to.slug), asked.map(a => a.ref.linkType), asked.map(a => a.context)]);
+    const matches = await engine.readLinkContextMatches(asked.map(a => ({ i: a.i, fromSourceId: a.ref.from.sourceId, fromSlug: a.ref.from.slug,
+      toSourceId: a.ref.to.sourceId, toSlug: a.ref.to.slug, linkType: a.ref.linkType, context: a.context })));
     const excerpted = matches.filter(m => m.link_source == null || BODY_EXCERPT_LINK_SOURCES.includes(m.link_source)).sort((a, b) => Number(a.i) - Number(b.i));
     for (const m of matches) if (!excerpted.includes(m) && !holdsFenceMarker(m.context)) kept.add(Number(m.i));
     const pageIds = [...new Set(excerpted.flatMap(m => (m.page_id == null ? [] : [Number(m.page_id)])))].slice(0, LINK_CONTEXT_PAGE_BOUND);
-    const pages = pageIds.length ? await engine.executeRaw<{ id: number; source_id: string; slug: string; compiled_truth: string | null; timeline: string | null }>(
-      `SELECT id, source_id, slug, compiled_truth, timeline FROM pages
-       WHERE id = ANY($1::bigint[]) AND body_storage IS DISTINCT FROM 'segmented'`, [pageIds]) : [];
+    const pages = pageIds.length ? await engine.readLinkContextOriginPages(pageIds) : [];
     const views = new Map<number, string>();
     for (const p of pages) {
       const compiled = p.compiled_truth ?? '';

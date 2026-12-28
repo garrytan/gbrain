@@ -5,6 +5,7 @@
  * dimension-parameter passthrough (preserving existing 1536-dim brains).
  */
 
+import { splitProviderModelId } from './model-id.ts';
 import {
   embed as gatewayEmbed,
   embedOne as gatewayEmbedOne,
@@ -14,6 +15,7 @@ import {
 } from './ai/gateway.ts';
 import { lookupEmbeddingPrice } from './embedding-pricing.ts';
 import { isEmbeddingZeroNormError, mergeZeroNormErrors, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
+import { attachPartialEmbedProgress, readPartialEmbedProgress } from './ai/embed-batch-plan.ts';
 
 // v0.27.1: re-export multimodal embedding so callers can pull both text and
 // image embedding APIs from `src/core/embedding`. import-image-file consumes
@@ -100,7 +102,24 @@ export async function embedBatch(
     try {
       slices.push({ offset: i, vectors: await gatewayEmbed(slice, gwOpts) });
     } catch (error) {
-      if (!isEmbeddingZeroNormError(error)) throw error;
+      if (!isEmbeddingZeroNormError(error)) {
+        const partial = readPartialEmbedProgress(error);
+        if (slices.length > 0 || (partial && (partial.completed > 0 || partial.refused))) {
+          const vectors: (Float32Array | null)[] = new Array(texts.length).fill(null);
+          let completed = 0;
+          for (const done of slices) {
+            const src = done.error?.vectors ?? done.vectors ?? [];
+            src.forEach((v, j) => { if (v) { vectors[done.offset + j] = v; completed++; } });
+          }
+          if (partial) {
+            partial.vectors.forEach((v, j) => { if (v) { vectors[i + j] = v; completed++; } });
+          }
+          const refusalSlices = [...slices, ...(partial?.refused ? [{ offset: i, vectors: null, error: partial.refused }] : [])];
+          const refused = mergeZeroNormErrors(texts.length, refusalSlices, refusalSlices.find(s => s.error)?.error?.model ?? '') ?? undefined;
+          if (completed > 0 || refused) attachPartialEmbedProgress(error, { vectors, completed, ...(refused ? { refused } : {}) });
+        }
+        throw error;
+      }
       slices.push({ offset: i, vectors: null, error });
     }
     options.onBatchComplete?.(Math.min(i + BATCH_SIZE, texts.length), texts.length);
@@ -112,7 +131,7 @@ export async function embedBatch(
 
 /** Currently-configured embedding model (short form without provider prefix). */
 export function getEmbeddingModelName(): string {
-  return gatewayGetModel().split(':').slice(1).join(':') || 'text-embedding-3-large';
+  return splitProviderModelId(gatewayGetModel()).model || 'text-embedding-3-large';
 }
 
 /** Currently-configured embedding dimensions. */

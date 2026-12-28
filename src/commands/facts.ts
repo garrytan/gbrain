@@ -4,11 +4,16 @@
  * src/core/facts/relink.ts and src/core/facts/relink-publish.ts.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { LIMIT_STOPPED_KEY, limitStoppedLine, readLimitStoppedFactsPages, releaseLimitStoppedFactsPages } from '../core/facts/limit-stopped.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import { RELINK_DEFAULT_LIMIT, RELINK_DEFAULT_MAX_USD, runFactsRelink, type RelinkOptions, type RelinkReport } from '../core/facts/relink.ts';
+import { NON_NAME_TOKENS_ENV_VAR, parseNonNameTokens } from '../core/facts/subject-infer.ts';
 import { RELINK_REASONS, type RelinkReason } from '../core/facts/relink-reasons.ts';
 import { CONVERSATION_RELINK_PAGES, runConversationRelink, type ConversationRelinkReport } from '../core/facts/conversation-relink.ts';
+import { runOwnerFactRelink, runOwnerMoveEntity } from '../core/facts/owner-relink.ts';
+import { shellQuote } from '../core/agent-output.ts';
 import { DEFAULT_MAX_RESUBMITS, FACTS_ABSORB_RETRY_MAX_KEY, factsRetryDeadCommand, readDeadFactsAbsorbRetry, updateDeadFactsAbsorbKeys } from '../core/facts/dead-absorb-retry.ts';
+import { formatStrandedRecoveryReport, recoverStrandedFactsAbsorb } from '../core/facts/stranded-recovery.ts';
 
 export function factsHelpText(): string {
   return `Usage: gbrain facts <subcommand>
@@ -43,12 +48,27 @@ gbrain facts relink --conversation [--unbacked] [--source <id>] [--slugs <a,b>] 
   resolves to (exact slug, unique basename, unique alias or the same name);
   preview with --dry-run first.
 
+gbrain facts relink --owner [--source <id>] [--slugs <a,b>] [--limit <n>] [--apply] [--json]
+  Preview-first repair for conversation facts left unlinked with "speaker
+  unknown" before speaker_owner existed. Links only rows whose page now carries
+  a trusted speaker_owner marker and proves the row's window (no model call,
+  $0); rows whose owner subject came only from mention inference stay unlinked
+  and list the paid re-extraction preview. Applies only with --apply.
+
+gbrain facts relink --owner --move-entity [--source <id>] [--from <slug>] [--limit <n>] [--apply --expect <hash>] [--json]
+  Preview-first move of active derived conversation facts off a prior or
+  alternate owner entity onto the current owner entity after an owner-page flip
+  (reported by gbrain doctor --only owner_identity). Applies only with
+  --apply --expect <hash>.
+
 Relink never creates pages and never supersedes a fact. Exact duplicates are
 retired (expired, kept in history). Linked facts are queued for the System One
 conflict sweep when that slot is on. Free tiers cost nothing; the model tier
 uses facts.extraction_model and stops at --max-usd.
 
 gbrain facts retry-dead [--list] [--json]
+gbrain facts retry-dead --dry-run [--source <id>] [--json]
+gbrain facts retry-dead --apply [--source <id>] [--json]
 gbrain facts retry-dead --reset <key>|--all [--json]
 gbrain facts retry-dead --clear <key>|--all [--json]
   A put_page's facts-absorb job that died on a provider or configuration
@@ -57,7 +77,9 @@ gbrain facts retry-dead --clear <key>|--all [--json]
   ${FACTS_ABSORB_RETRY_MAX_KEY} times per job (default ${DEFAULT_MAX_RESUBMITS}; 0 disables) and at most
   once an hour. --list shows the set: pending, exhausted (at the limit),
   cleared and not retryable (a deterministic failure). --reset lets the next
-  pass re-submit a key again (naming a not-retryable job's key, after its
+  pass re-submit a key again (${LIMIT_STOPPED_KEY}: every page given up after
+  five stops by a spending limit, --list shows how many and what they cost;
+  naming a not-retryable job's key, after its
   cause is fixed, adds it); --clear stops re-submitting a key. Keys are the
   jobs' idempotency keys (facts-absorb:write:<request id>). Each re-submitted
   job is one paid extraction call when it runs.`;
@@ -66,7 +88,8 @@ gbrain facts retry-dead --clear <key>|--all [--json]
 interface ParsedArgs { opts: Omit<RelinkOptions, 'config'>; json: boolean; error?: string }
 
 function parseRelinkArgs(args: string[], sourceId: string): ParsedArgs {
-  const opts: Omit<RelinkOptions, 'config'> = { sourceId, maxUsd: RELINK_DEFAULT_MAX_USD };
+  const envTokens = [...parseNonNameTokens(process.env[NON_NAME_TOKENS_ENV_VAR])];
+  const opts: Omit<RelinkOptions, 'config'> = { sourceId, maxUsd: RELINK_DEFAULT_MAX_USD, ...(envTokens.length ? { nonNameTokens: envTokens } : {}) };
   let json = false;
   const value = (i: number, flag: string): string => {
     const v = args[i + 1];
@@ -141,9 +164,22 @@ export function formatRelinkReport(report: RelinkReport, args: string[]): string
     for (const [reason, n] of skipped.sort((a, b) => b[1] - a[1])) lines.push(`  ${reason}: ${n}. ${RELINK_REASONS[reason].fix}`);
   }
   if (report.fence_owned) lines.push(`  fence_owned: ${report.fence_owned} (not examined). ${RELINK_REASONS.fence_owned.fix}`);
+  if (report.model_diagnostics?.length) {
+    lines.push(`Model diagnostics (first ${report.model_diagnostics.length} batch issue(s)):`);
+    for (const d of report.model_diagnostics) {
+      const tokens = d.reasoning_tokens !== undefined ? `${d.output_tokens} (reasoning ${d.reasoning_tokens})` : String(d.output_tokens);
+      const retryTag = d.retried ? ', retried' : '';
+      const preview = d.snippet ? `, preview: ${JSON.stringify(d.snippet)}` : '';
+      lines.push(`  ${d.kind}: stop_reason=${d.stop_reason}, output_tokens=${tokens}, max_tokens=${d.max_tokens}, response_chars=${d.response_chars}${retryTag}${preview}`);
+    }
+  }
+  if (report.vetoed_tokens?.length) {
+    const top = report.vetoed_tokens.slice(0, 10).map(v => `${v.token} (${v.count})`).join(', ');
+    lines.push(`Top vetoed tokens: ${top}`);
+  }
   for (const [outcome, list] of Object.entries(report.examples)) {
     lines.push(`Examples (${outcome}):`);
-    for (const e of list) lines.push(`  #${e.id} ${e.fact}${e.target ? ` -> ${e.target}` : ''}`);
+    for (const e of list) lines.push(`  #${e.id} ${e.fact}${e.target ? ` -> ${e.target}` : ''}${e.vetoed_by?.length ? ` [vetoed by: ${e.vetoed_by.join(', ')}]` : ''}`);
   }
   if (report.stopped) lines.push(`Stopped early: ${report.stopped}.`);
   const next = continuation(report, args);
@@ -190,25 +226,213 @@ async function runConversation(engine: BrainEngine, args: string[], config: GBra
   return 0;
 }
 
-/** C-9: the dead facts-absorb retry set (src/core/facts/dead-absorb-retry.ts). Exit 1 on a usage error. */
+function quoteArgv(argv: readonly string[]): string {
+  return shellQuote(argv);
+}
+
+export function formatOwnerRelinkReport(r: Awaited<ReturnType<typeof runOwnerFactRelink>>): string {
+  const lines = [
+    r.dry_run
+      ? `Preview: ${r.eligible} owner fact(s) in source ${r.source_id} can be linked to ${r.to_entity} (estimated spend: $${r.estimated_spend_usd.toFixed(2)}).`
+      : `Linked ${r.linked} owner fact(s) to ${r.to_entity} in source ${r.source_id}${r.changed ? ` (${r.changed} changed before write; run again)` : ''}.`,
+  ];
+  const skipped = Object.entries(r.skipped).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  if (skipped.length) {
+    lines.push('Skipped:');
+    for (const [reason, count] of skipped) lines.push(`  ${reason}: ${count}`);
+  }
+  if (r.dry_run && r.eligible > 0) lines.push(`Apply with:\n  ${quoteArgv(r.apply_argv)}`);
+  if (r.reextract_slugs.length && r.paid_reextract_preview_argv) {
+    lines.push(`Owner-mention rows need re-extraction (paid); preview first:\n  ${quoteArgv(r.paid_reextract_preview_argv)}`);
+  }
+  return lines.join('\n');
+}
+
+export function formatOwnerMoveReport(r: Awaited<ReturnType<typeof runOwnerMoveEntity>>): string {
+  const from = r.from_entities.length ? r.from_entities.join(', ') : 'none';
+  const lines = [
+    r.dry_run
+      ? `Preview: ${r.eligible} owner fact(s) in source ${r.source_id} can move from ${from} to ${r.to_entity} (estimated spend: $${r.estimated_spend_usd.toFixed(2)}).`
+      : `Moved ${r.moved} owner fact(s) to ${r.to_entity} in source ${r.source_id}${r.changed ? ` (${r.changed} changed before write; preview again)` : ''}.`,
+  ];
+  if (r.advance_empty_record && r.dry_run) {
+    lines.push(`No active derived owner facts remain on ${from}; applying advances the recorded owner entity to ${r.to_entity}.`);
+  }
+  if (r.excluded_fenced || r.excluded_non_conversation) {
+    lines.push(`Not moved (out of scope): ${r.excluded_fenced} fenced, ${r.excluded_non_conversation} non-conversation.`);
+  }
+  if (r.slot_collisions) lines.push(`Duplicate claim slots that will collapse on move: ${r.slot_collisions}.`);
+  const skipped = Object.entries(r.skipped).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  if (skipped.length) {
+    lines.push('Skipped:');
+    for (const [reason, count] of skipped) lines.push(`  ${reason}: ${count}`);
+  }
+  if (r.dry_run) {
+    lines.push(`Preview hash: ${r.preview_hash}`);
+    if (r.eligible > 0 || r.advance_empty_record) {
+      lines.push(`Apply with:\n  ${quoteArgv(r.apply_argv)}`);
+      if (r.has_more) lines.push('More facts remain after this batch; preview again after applying.');
+    }
+  }
+  return lines.join('\n');
+}
+
+/** GST-3216 `--owner` (and `--move-entity`): preview-first owner fact relink and entity-flip move. */
+async function runOwner(engine: BrainEngine, args: string[], config: GBrainConfig, sourceId: string, brainFlag?: string): Promise<number> {
+  let targetSource = sourceId;
+  let slugs: string[] | undefined;
+  let from: string | undefined;
+  let limit: number | undefined;
+  let moveEntity = false;
+  let apply = false;
+  let dryRunFlag = false;
+  let expect: string | undefined;
+  let json = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const v = args[i + 1];
+    if (a === '--owner') continue;
+    if (a === '--json') json = true;
+    else if (a === '--move-entity') moveEntity = true;
+    else if (a === '--apply') apply = true;
+    else if (a === '--dry-run') dryRunFlag = true;
+    else if (a === '--source' || a === '--slugs' || a === '--from' || a === '--limit' || a === '--expect') {
+      if (v === undefined || v.startsWith('--')) {
+        console.error(`gbrain facts relink --owner: ${a} requires a value`);
+        return 1;
+      }
+      if (a === '--source') targetSource = v;
+      else if (a === '--slugs') slugs = v.split(',').map(s => s.trim()).filter(Boolean);
+      else if (a === '--from') from = v;
+      else if (a === '--expect') expect = v;
+      else {
+        const parsed = Number(v);
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+          console.error(`gbrain facts relink --owner: --limit must be a positive whole number (got ${v})`);
+          return 1;
+        }
+        limit = parsed;
+      }
+      i++;
+    } else {
+      console.error(`gbrain facts relink --owner: unknown flag ${a} (takes --move-entity, --source, --slugs, --from, --limit, --dry-run, --apply, --expect, --json)`);
+      return 1;
+    }
+  }
+  if (apply && dryRunFlag) {
+    console.error('gbrain facts relink --owner: pass either --dry-run or --apply, not both.');
+    return 1;
+  }
+  if (moveEntity) {
+    if (slugs) {
+      console.error('gbrain facts relink --owner --move-entity: --slugs is not supported with --move-entity (use --from and --limit).');
+      return 1;
+    }
+    if (!apply && expect) {
+      console.error('gbrain facts relink --owner --move-entity: --expect requires --apply.');
+      return 1;
+    }
+    const report = await runOwnerMoveEntity(engine, config, { sourceId: targetSource, from, limit, apply, expect, brainFlag });
+    console.log(json ? JSON.stringify(report, null, 2) : formatOwnerMoveReport(report));
+    return 0;
+  }
+  if (from || expect) {
+    console.error('gbrain facts relink --owner: --from and --expect are only valid with --move-entity.');
+    return 1;
+  }
+  const report = await runOwnerFactRelink(engine, config, { sourceId: targetSource, slugs, limit, apply, brainFlag });
+  console.log(json ? JSON.stringify(report, null, 2) : formatOwnerRelinkReport(report));
+  return 0;
+}
+
+interface ParsedRetryDeadArgs {
+  mode: 'list' | 'dry-run' | 'apply' | 'reset' | 'clear';
+  json: boolean;
+  sourceFilter?: string;
+  target?: string;
+  all: boolean;
+  error?: string;
+}
+
+function parseRetryDeadArgs(args: string[]): ParsedRetryDeadArgs {
+  let mode: ParsedRetryDeadArgs['mode'] | null = null;
+  let json = false;
+  let all = false;
+  let sourceFilter: string | undefined;
+  let target: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--json') { json = true; continue; }
+    if (a === '--all') { all = true; continue; }
+    if (a === '--dry-run' || a === '--apply' || a === '--list') {
+      const next: ParsedRetryDeadArgs['mode'] = a === '--dry-run' ? 'dry-run' : a === '--apply' ? 'apply' : 'list';
+      if (mode !== null && mode !== next) return { mode: 'list', json, all, error: 'pass only one of --dry-run, --apply, --list, --reset, or --clear.' };
+      mode = next;
+      continue;
+    }
+    if (a === '--reset' || a === '--clear') {
+      const next: ParsedRetryDeadArgs['mode'] = a === '--reset' ? 'reset' : 'clear';
+      if (mode !== null && mode !== next) return { mode: 'list', json, all, error: 'pass only one of --dry-run, --apply, --list, --reset, or --clear.' };
+      mode = next;
+      if (args[i + 1] && !args[i + 1]!.startsWith('--')) target = args[++i];
+      continue;
+    }
+    if (a === '--source') {
+      if (sourceFilter !== undefined) return { mode: 'list', json, all, error: '--source may only be passed once.' };
+      const v = args[i + 1];
+      if (!v || v.startsWith('--')) return { mode: 'list', json, all, error: '--source requires a value.' };
+      sourceFilter = v;
+      i++;
+      continue;
+    }
+    return {
+      mode: 'list',
+      json,
+      all,
+      error: a.startsWith('-')
+        ? `unknown flag ${a} (takes --dry-run, --apply, --list, --reset, --clear, --source, --all, --json)`
+        : `unexpected argument ${a}`,
+    };
+  }
+  const resolved: ParsedRetryDeadArgs['mode'] = mode ?? 'list';
+  if (all && resolved !== 'reset' && resolved !== 'clear') {
+    return { mode: resolved, json, all, error: '--all is only valid with --reset or --clear.' };
+  }
+  if ((resolved === 'reset' || resolved === 'clear') && all && target) {
+    return { mode: resolved, json, all, error: `pass either a key or --all with --${resolved}, not both.` };
+  }
+  return { mode: resolved, json, sourceFilter, target, all };
+}
+
+/** C-9 + GST-6991: dead facts-absorb retry set and revision-checked stranded recovery. Exit 1 on a usage error. */
 async function runRetryDead(engine: BrainEngine, args: string[]): Promise<number> {
   if (args.includes('--help') || args.includes('-h')) { console.log(factsHelpText()); return 0; }
-  const json = args.includes('--json');
-  const action = args.includes('--reset') ? 'reset' : args.includes('--clear') ? 'clear' : null;
-  if (args.includes('--reset') && args.includes('--clear')) { console.error('gbrain facts retry-dead: pass one of --reset or --clear.'); return 1; }
+  const parsed = parseRetryDeadArgs(args);
+  if (parsed.error) { console.error(`gbrain facts retry-dead: ${parsed.error}`); return 1; }
+  const { mode, json, sourceFilter, target, all } = parsed;
+  if (mode === 'dry-run' || mode === 'apply') {
+    const report = await recoverStrandedFactsAbsorb(engine, { dryRun: mode === 'dry-run', sourceId: sourceFilter });
+    console.log(json ? JSON.stringify(report, null, 2) : formatStrandedRecoveryReport(report));
+    return 0;
+  }
+  const action = mode === 'reset' ? 'reset' : mode === 'clear' ? 'clear' : null;
   if (!action) {
     const status = await readDeadFactsAbsorbRetry(engine);
-    if (json) { console.log(JSON.stringify(status, null, 2)); return 0; }
+    const limitStopped = await readLimitStoppedFactsPages(engine);
+    if (json) { console.log(JSON.stringify(limitStopped ? { ...status, limit_stopped: limitStopped } : status, null, 2)); return 0; }
     console.log(`Dead facts-absorb retry set (limit ${status.max_resubmits} re-submit(s) per job${status.max_resubmits === 0 ? ', disabled' : ''}):`);
     console.log(`  pending ${status.pending}, exhausted ${status.exhausted.length}, cleared ${status.cleared}, not retryable ${status.not_retryable.length}${status.waiting_on ? ` (waiting on ${status.waiting_on})` : ''}`);
     for (const e of status.exhausted) console.log(`  exhausted  job ${e.job_id} ${e.slug ?? ''} after ${e.resubmits} re-submit(s); reset: ${factsRetryDeadCommand('--reset', e.key)}`);
     for (const e of status.not_retryable.slice(0, 20)) console.log(`  not retryable  job ${e.job_id} ${e.slug ?? ''}: fix the cause in its error (gbrain jobs get ${e.job_id}), then gbrain jobs retry ${e.job_id}`);
+    if (limitStopped) console.log(`  ${limitStoppedLine(limitStopped)}`);
     return 0;
   }
-  const flag = args.indexOf(`--${action}`);
-  const target = args[flag + 1];
-  const all = args.includes('--all');
   if (!all && (!target || target.startsWith('--'))) { console.error(`gbrain facts retry-dead --${action} needs a key (facts-absorb:write:<request id>) or --all; gbrain facts retry-dead --list shows them.`); return 1; }
+  if (action === 'reset' && !all && target === LIMIT_STOPPED_KEY) {
+    const pages = await releaseLimitStoppedFactsPages(engine);
+    console.log(json ? JSON.stringify({ status: action, pages }, null, 2) : `${pages} page(s) wait for fact extraction again; the next maintenance passes queue them.`);
+    return 0;
+  }
   const changed = await updateDeadFactsAbsorbKeys(engine, action, all ? 'all' : [target!]);
   if (json) console.log(JSON.stringify({ status: action, keys: changed }, null, 2));
   else if (changed.length === 0) console.log(`No dead facts-absorb job matches ${all ? '--all' : target}; gbrain facts retry-dead --list shows the set.`);
@@ -219,7 +443,7 @@ async function runRetryDead(engine: BrainEngine, args: string[]): Promise<number
 }
 
 /** Exit code: 0 for complete and partial runs (limit or budget), 1 for usage errors. */
-export async function runFactsCommand(engine: BrainEngine, args: string[], config: GBrainConfig, sourceId: string): Promise<number> {
+export async function runFactsCommand(engine: BrainEngine, args: string[], config: GBrainConfig, sourceId: string, brainFlag?: string): Promise<number> {
   const sub = args[0];
   if (!sub || sub === '--help' || sub === '-h') {
     console.log(factsHelpText());
@@ -235,6 +459,11 @@ export async function runFactsCommand(engine: BrainEngine, args: string[], confi
     console.log(factsHelpText());
     return 0;
   }
+  if (rest.includes('--owner') && rest.includes('--conversation')) {
+    console.error('gbrain facts relink: pass either --owner or --conversation, not both.');
+    return 1;
+  }
+  if (rest.includes('--owner')) return runOwner(engine, rest, config, sourceId, brainFlag);
   if (rest.includes('--conversation')) return runConversation(engine, rest, config, sourceId);
   const parsed = parseRelinkArgs(rest, sourceId);
   if (parsed.error) {

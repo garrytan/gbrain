@@ -40,7 +40,8 @@ describe('#6911 recreatable caches', () => {
     const rebuild = GRADUATION_INVENTORY.entries.filter(e => e.class === 'rebuild' && e.kind === 'table').map(e => e.relation);
     for (const table of RECREATABLE_TABLES) expect(rebuild).toContain(table);
     const engine = engines[0]!;
-    for (const table of rebuild.filter(t => !RECREATABLE_TABLES.includes(t))) {
+    const pgliteRebuild = GRADUATION_INVENTORY.entries.filter(e => e.class === 'rebuild' && e.kind === 'table' && e.engines.pglite).map(e => e.relation);
+    for (const table of pgliteRebuild.filter(t => !RECREATABLE_TABLES.includes(t))) {
       await engine.executeRaw(`DROP TABLE ${table}`);
       await engine.initSchema();
       expect({ table, missing: (await readMissingTables(engine) as { missing: Array<{ table: string }> }).missing.map(m => m.table) }).toEqual({ table, missing: [] });
@@ -49,8 +50,10 @@ describe('#6911 recreatable caches', () => {
   });
 
   test('each recreated table has the columns, types, defaults and indexes of the migrated brain', async () => {
+    const entryByTable = new Map(GRADUATION_INVENTORY.entries.map(e => [e.relation, e]));
     for (const engine of engines) {
-      for (const table of RECREATABLE_TABLES) {
+      const kind = engine.kind === 'postgres' ? 'postgres' : 'pglite';
+      for (const table of RECREATABLE_TABLES.filter(t => entryByTable.get(t)?.engines[kind])) {
         const expected = await shape(engine, table);
         expect(expected.columns.length).toBeGreaterThan(0);
         await engine.executeRaw(`DROP TABLE ${table}`);

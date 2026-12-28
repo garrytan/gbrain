@@ -27,6 +27,7 @@
  * logged, or echoed.
  */
 
+import { noteDatabaseWasEmpty } from './usage-counts.ts';
 import { randomBytes } from 'node:crypto';
 
 import { effectiveEnvDatabaseUrl, isThinClient, loadConfigFileOnly } from '../core/config.ts';
@@ -43,6 +44,7 @@ import {
 } from '../core/docker-postgres.ts';
 import { redactPgUrl, redactUrlsInText } from '../core/url-redact.ts';
 import { classifyPgAccessError } from '../core/pg-access-classify.ts';
+import { OperationError } from '../core/ops/contract.ts';
 
 export interface PreferPostgresOpts {
   jsonOutput: boolean;
@@ -112,15 +114,11 @@ async function probeUrl(url: string): Promise<string | null> {
  */
 async function classifyDbContent(url: string): Promise<'gbrain' | 'empty' | 'foreign' | 'unknown'> {
   try {
+    const { probeForeignDatabaseTables } = await import('../core/foreign-database-guard.ts');
     return await dbRepairDeps.withEngine({ engine: 'postgres', database_url: url }, async (engine) => {
-      const pages = await engine.executeRaw<{ n: string | number }>(
-        "SELECT count(*)::int AS n FROM pg_catalog.pg_tables WHERE schemaname = 'public' AND tablename = 'pages'",
-      );
-      if (Number(pages[0]?.n) > 0) return 'gbrain' as const;
-      const tables = await engine.executeRaw<{ n: string | number }>(
-        "SELECT count(*)::int AS n FROM pg_catalog.pg_tables WHERE schemaname = 'public'",
-      );
-      return Number(tables[0]?.n) === 0 ? ('empty' as const) : ('foreign' as const);
+      const probe = await probeForeignDatabaseTables(engine);
+      if (probe.isForeign) return 'foreign' as const;
+      return probe.tables.length === 0 ? ('empty' as const) : ('gbrain' as const);
     });
   } catch {
     return 'unknown';
@@ -131,10 +129,12 @@ async function initPostgresRung(
   o: PreferPostgresOpts,
   databaseUrl: string,
   rung: LadderRung,
+  urlSource?: import('../core/config.ts').DbUrlSource,
 ): Promise<LadderRung | null> {
   try {
     await withStdoutToStderr(o.jsonOutput, () => initPostgresCore({
       databaseUrl,
+      urlSource,
       // Inner JSON stays off in --json mode: the ladder emits ONE final
       // envelope (two JSON objects on stdout would break every parser),
       // and withStdoutToStderr keeps the core's human lines off stdout too.
@@ -147,8 +147,11 @@ async function initPostgresRung(
     } as Parameters<typeof initPostgresCore>[0]));
     return rung;
   } catch (e) {
-    if (e instanceof InitPostgresFailure) {
-      note(`${rung}: init failed (${e.reason}) — falling through`);
+    const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+    const taken = e instanceof OperationError && e.code === 'foreign_table';
+    if (taken) note(`${rung}: ${e.message}`);
+    if (e instanceof InitPostgresFailure || taken || isForeignDatabaseError(e)) {
+      note(`${rung}: init failed (${e instanceof InitPostgresFailure ? e.reason : taken ? 'foreign_table' : 'foreign_database'}) — falling through`);
       return null;
     }
     const d = classifyPgAccessError(e, { url: databaseUrl });
@@ -164,6 +167,7 @@ export async function runPreferPostgresLadder(o: PreferPostgresOpts): Promise<vo
   // Postgres brain whose server is temporarily down falls through every rung
   // and the PGLite floor overwrites config.json, orphaning the whole brain
   // because of an OUTAGE. Outages are db-repair's lane, not init's.
+  noteDatabaseWasEmpty(false); // a rung may meet an earlier brain and move on, so this init never counts as new
   const existing = loadConfigFileOnly();
   if (existing && (existing.engine || existing.database_url || existing.database_path || isThinClient(existing))) {
     console.error(
@@ -203,7 +207,7 @@ export async function runPreferPostgresLadder(o: PreferPostgresOpts): Promise<vo
     }
     if (adoptable) {
       note(`rung 1 (env URL): trying ${redactPgUrl(envUrl)}`);
-      rung = await initPostgresRung(o, envUrl, 'env_url');
+      rung = await initPostgresRung(o, envUrl, 'env_url', bare ? 'env:DATABASE_URL' : 'env:GBRAIN_DATABASE_URL');
       if (rung) urlSource = 'env';
     }
   } else {

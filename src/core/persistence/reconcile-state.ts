@@ -3,6 +3,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { loadConfig, loadConfigFileOnly, loadConfigWithEngine, type GBrainConfig } from '../config.ts';
 import { loadOperatorLiterals } from '../content-sanity-literals.ts';
+import { readCanonicalAsImported } from '../frontmatter-inference.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { alignWithStored } from './align-stored.ts';
 import { parseDataFrontmatter } from '../data-frontmatter.ts';
@@ -26,7 +27,7 @@ import { SYNC_ORIGIN_DELETED_OP } from './sync-pass-row.ts';
 import { reconcileCanonical, strictReconcileKeys, validateReconcileJson, type ReconcileConflict, type ReconcileDecision } from './reconcile-merge.ts';
 import type { ParsedPage } from '../import-file.ts';
 import type { AutoDecision } from './reconcile-additive.ts';
-import { publishesDatabaseOnly, readCanonicalAsImported } from './page-prepare.ts';
+import { publishesDatabaseOnly } from './page-prepare.ts';
 import { isMirrorOnlyPage, staleMirrorPage } from './mirror-read-only.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
 
@@ -134,7 +135,7 @@ export interface DeletedDriftTarget {
 }
 /** Why a held path no longer has a deleted side to resolve; a fresh sync re-classifies it. */
 export type DeletedDriftChange = 'file_gone' | 'live_page' | 'no_deletion';
-export async function readDeletedDriftTarget(engine: BrainEngine, sourceId: string, input: { path: string; sourcePath: string; pageId?: number | null }):
+export async function readDeletedDriftTarget(engine: BrainEngine, sourceId: string, input: { path: string; sourcePath: string; pageId?: number | null; slug?: string | null }):
   Promise<DeletedDriftTarget | { changed: DeletedDriftChange }> {
   const binding = await getWorktreeBinding(engine, sourceId);
   if (!binding?.local_path || binding.owner_host_id !== hostIdFor(engine) || binding.state !== 'active') {
@@ -154,10 +155,11 @@ export async function readDeletedDriftTarget(engine: BrainEngine, sourceId: stri
   }
   const raw = readFileSync(path);
   const pin = { root, path, relative_path: input.path, source_path: input.sourcePath, raw, raw_file_hash: sha256(raw) };
-  const claims = await engine.executeRaw<{ id: number; slug: string; deleted: boolean }>(
-    `SELECT id, slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id=$1 AND source_path=$2 ORDER BY deleted_at DESC NULLS FIRST, id DESC`, [sourceId, input.sourcePath]);
+  const claims = await engine.executeRaw<{ id: number; slug: string; deleted: boolean; by_path: boolean }>(
+    `SELECT id, slug, deleted_at IS NOT NULL AS deleted, COALESCE(source_path=$2, false) AS by_path FROM pages WHERE source_id=$1 AND (source_path=$2 OR ($3::int IS NOT NULL AND $4::text IS NOT NULL AND id=$3 AND slug=$4)) ORDER BY COALESCE(source_path=$2, false) DESC, deleted_at DESC NULLS FIRST, id DESC`,
+    [sourceId, input.sourcePath, input.pageId ?? null, input.slug ?? null]);
   if (claims.some(row => !row.deleted)) return { changed: 'live_page' };
-  const tombstone = claims.find(row => Number(row.id) === input.pageId) ?? claims[0];
+  const tombstone = claims.find(row => row.by_path && Number(row.id) === input.pageId) ?? claims.find(row => row.by_path) ?? claims[0];
   if (tombstone) {
     const snapshot = await engine.readPageSnapshot(tombstone.slug, { sourceId, includeDeleted: true });
     if (!snapshot || Number(snapshot.page.id) !== Number(tombstone.id) || !snapshot.page.deleted_at) staleReconcile('the deleted page changed during the preview');
@@ -183,9 +185,9 @@ function insideGitCheckout(root: string): boolean {
 export function missingFileRoute(sourceId: string, slug: string, rel: string, state: ReturnType<typeof canonicalDeletionState>): string {
   const fileDrift = `gbrain repair file-drift --source ${sourceId} --slug ${slug} --prefer database`;
   const ghosts = `gbrain repair ghost-pages --source ${sourceId}`;
-  if (state === 'in_head') return `${rel} is deleted in the worktree but still committed, so this is not file drift: commit the deletion (sync then imports it), or remove the page with ${ghosts}; to keep the page, restore the file from Git (git checkout -- ${rel}) and sync.`;
+  if (state === 'in_head') return `${rel} is deleted in the worktree but still committed, so this is not file drift: to keep the page, restore the file from Git (git checkout HEAD -- '${rel}') and sync; to remove it, commit the deletion and sync (${ghosts} lists it apart and removes nothing while HEAD still holds the file).`;
   if (state === 'gone') return `${rel} is gone from the last commit. Preview the resolution with ${fileDrift} (recreates the file from the page) or with --prefer file (soft-deletes the page), then apply the printed command after the user decides.`;
-  return `Git could not say whether the deletion of ${rel} is committed. If it is (gone from HEAD), preview ${fileDrift} or --prefer file; if it is deleted only in the worktree, commit the deletion or remove the page with ${ghosts}.`;
+  return `Git could not say whether the deletion of ${rel} is committed. If it is (gone from HEAD), preview ${fileDrift} or --prefer file; if it is deleted only in the worktree, restore it (git checkout HEAD -- '${rel}') or commit the deletion and sync.`;
 }
 /** The refusal for a canonical file that is gone, routed by where its deletion stands in Git (#6712 wave). */
 function missingCanonicalFile(sourceId: string, slug: string, root: string, path: string): OperationError {
@@ -317,7 +319,7 @@ async function reconcilePins(engine: BrainEngine, input: { brain_id: string; sou
   return { brain_id: input.brain_id, source_id: input.sourceId, source_incarnation: snapshot.sourceIncarnation, slug: input.slug,
     page_id: snapshot.page.id, worktree_id: binding.worktree_id, binding_digest: digest({ binding, root, path: input.canonicalPath }), owner_epoch: String(binding.owner_epoch),
     revision: snapshot.revision, raw_file_hash: input.rawFileHash, relative_path: relative(root, path),
-    policy_digest: await reconcilePolicyDigest(engine, input.sourceId), withdrawals_digest: digest({ withdrawals: snapshot.withdrawals, global_purges: snapshot.globalPurges ?? null }), assessment_at: input.assessmentAt };
+    policy_digest: await reconcilePolicyDigest(engine, input.sourceId), withdrawals_digest: digest({ withdrawals: snapshot.withdrawals, global_purges: snapshot.globalPurges ?? null, global_withdrawals: snapshot.globalWithdrawals ?? null }), assessment_at: input.assessmentAt };
 }
 /** #6394: a preview made with --adopt-slug-path recorded a page with no origin; apply and publication adopt the same pinned file. */
 export function reconcilePreviewAdopts(artifact: Pick<ReconcileArtifact, 'preimages'>): boolean {
@@ -368,9 +370,10 @@ export function validateReconcileArtifact(value: unknown): ReconcileArtifact {
   strictReconcileKeys(value.preimages, ['file_base64', 'database', 'stored_page']);
   // globalPurges is optional here so an artifact written before the '*' purge marker validates and then reads stale (assertPreimages).
   // A page stored in segments (`body_storage`) is reconciled from its materialized body; its snapshot pins the body generation.
-  strictReconcileKeys(value.preimages.database, ['page', 'tags', 'revision', 'sourceIncarnation', 'withdrawals', 'globalPurges', 'bodyGeneration'],
+  strictReconcileKeys(value.preimages.database, ['page', 'tags', 'revision', 'sourceIncarnation', 'withdrawals', 'globalPurges', 'globalWithdrawals', 'bodyGeneration'],
     ['page', 'tags', 'revision', 'sourceIncarnation', 'withdrawals']);
   if (value.preimages.database.globalPurges !== undefined) strictReconcileKeys(value.preimages.database.globalPurges, ['count', 'latest', 'world_only']);
+  if (value.preimages.database.globalWithdrawals !== undefined) strictReconcileKeys(value.preimages.database.globalWithdrawals, ['count', 'latest', 'world_only']);
   strictReconcileKeys(value.preimages.database.page, ['id', 'slug', 'source_id', 'type', 'title', 'compiled_truth', 'timeline', 'frontmatter',
     'content_hash', 'source_path', 'knowledge_revision', 'text_projection_revision', 'emotional_weight', 'created_at', 'updated_at', 'updated_at_iso',
     'deleted_at', 'effective_date', 'effective_date_source', 'import_filename', 'salience_touched_at', 'source_kind', 'source_uri', 'ingested_via',

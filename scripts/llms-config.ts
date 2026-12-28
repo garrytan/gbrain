@@ -11,6 +11,7 @@
  * regenerate without manual URL rewrites:
  *   LLMS_REPO_BASE=https://raw.githubusercontent.com/fork-org/gbrain/main bun run build:llms
  */
+import { INSTALL_RAW_BASE } from '../src/core/install-ref.ts';
 import { repoBaseOrThrow } from '../src/core/repo-base.ts';
 
 export type DocEntry = {
@@ -29,9 +30,12 @@ export type DocSection = {
 export const PROJECT = {
   name: "GBrain",
   summary:
-    "GBrain is a personal knowledge brain and GStack mod for agent platforms. Pluggable engines (PGLite default, Postgres+pgvector for scale), contract-first operations, fat-markdown skills, and one agent operator contract for every error and recommendation. Teaches agents brain ops, ingestion, enrichment, scheduling, identity, and access control.",
+    "GBrain gives AI agents shared, cited memory over plain Markdown via MCP and the CLI. Keyless by default on local PGLite (keyword search and a typed knowledge graph; Postgres + pgvector for scale; synthesis needs a connected agent or chat API key), MIT-licensed to self-host or managed at gbrain.io. 0.x with frequent releases; #stable tracks soaked builds with a 14-day / 2-release contract deprecation window; PostgreSQL and PGLite are the supported engines.",
   repoUrl: "https://github.com/garrytan/gbrain",
-  rawBaseUrl: repoBaseOrThrow(process.env.LLMS_REPO_BASE, "https://raw.githubusercontent.com/garrytan/gbrain/master"),
+  // Intentional: default raw URLs target INSTALL_RAW_BASE (stable) so downstream
+  // readers stay on soaked docs; newly added master docs resolve on stable after
+  // the next weekly/urgent promotion (override with LLMS_REPO_BASE when needed).
+  rawBaseUrl: repoBaseOrThrow(process.env.LLMS_REPO_BASE, INSTALL_RAW_BASE),
 };
 
 export const SECTIONS: DocSection[] = [
@@ -40,6 +44,7 @@ export const SECTIONS: DocSection[] = [
     entries: [
       // Linked, not inlined: AGENTS.md (inlined) already routes agents to this guide, and
       // inlining it left llms-full.txt within a few bytes of FULL_SIZE_BUDGET.
+      { title: "Google token socket", path: "docs/guides/google-socket.md", description: "`gbrain google mint serve`: a private Unix socket that gives local agents short-lived read-only Google tokens and makes owner-approved Google Workspace writes through an allowlisted broker; peers, approvals, gwscli and error codes.", includeInFull: false },
       { title: "Use your brain from anywhere over MCP", path: "docs/guides/remote-mcp.md", description: "`gbrain mcp expose`: publish serve --http on your Tailscale tailnet (Funnel explicit for cloud agents), user service, admin token file, grant/connect/verify hand-off, --status/--remove, troubleshooting, security posture, ngrok and cloud-host alternatives.", includeInFull: false },
       // Linked, not inlined: these three guides only apply inside Grok Bot, Muse or another
       // hosted agent, and AGENTS.md (inlined) routes those agents to them. Dropping them from the
@@ -47,10 +52,17 @@ export const SECTIONS: DocSection[] = [
       { title: "Grok Bot", path: "docs/guides/grok-bot.md", description: "Recommended: keep the brain on your computer, publish it with `gbrain mcp expose --funnel`, grant the Bot a client and install the thin CLI; local in-Bot memory as the no-host alternative. Native skill activation, shared-computer trust and dated evidence.", includeInFull: false },
       { title: "Muse personal agent", path: "docs/guides/muse.md", description: "Verify durable storage first; connect Muse to your published brain (`gbrain mcp expose --funnel` + thin CLI) or add local explicit memory with provenance alongside Muse's native memory; distinguish Muse Code and unverified native MCP.", includeInFull: false },
       { title: "Inside an existing agent", path: "docs/guides/in-agent-setup.md", description: "Isolated setup, absolute launcher, receipts, keyless maintenance, complete private backup and safe restoration.", includeInFull: false },
+      { title: "Inside an app", path: "docs/guides/inside-an-app.md", description: "For an app that ships a pinned gbrain and runs `gbrain serve` for its users: self-upgrade off, one home and a clean environment per brain, one server per brain, windowed reads, and backup, restore and rollback.", includeInFull: false },
       { title: "Owner turns in a shared room", path: "docs/guides/rooms.md", description: "Declare the group chat an answer goes into (X-Gbrain-Room, _meta.room, a room argument): the owner's read is unchanged and every page and fact is marked room_access with whether the room could have read it; reasons, notices, who may ask, and keeping raw results out of the group transcript.", includeInFull: false },
       { title: "Guest notes", path: "docs/guides/guest-notes.md", description: "Keep what outside guests in a group chat say apart from your own pages: a database-only guest source (`gbrain guests init`), the writer list, how the broker saves a note with its sender and group, the warning every read shows, `gbrain guests promote`, `gbrain guests grant-owner-clients` and the guest_source doctor check.", includeInFull: false },
+      { title: "Portable profile", path: "docs/guides/profile.md", description: "Save your sizes, diet, allergies and constraints with remember --facet; any connected agent reads them with context_pack {profile: true} or gbrain profile, scoped to the caller (a member reads only its own).", includeInFull: false },
+      { title: "Known names", path: "docs/guides/known-names.md", description: "`gbrain known-names --json` (MCP tool `known_names`): every name the brain knows a person by (title, aliases, handle), for a privacy check a tool runs on its own machine before it publishes text; the digest for unchanged lists, source and type filters.", includeInFull: false },
       { title: "Memory boundaries", path: "docs/guides/memory-boundaries.md", description: "Durable shared preferences versus harness state; remote graph maintenance, provider text disclosure, authorization and full-backup limits; large pages (segmented storage up to 256 MiB on Postgres, append_page / gbrain append, upload sessions, windowed reads, limits per entry point).", includeInFull: false },
       { title: "Page history", path: "docs/guides/page-history.md", description: "Why a page changed: an optional reason on page writes, replaced_because in get_versions, the gbrain-reason commit trailer, remote visibility and repo-less brains.", includeInFull: false },
+      { title: "The value card", path: "docs/guides/value-card.md", description: "gbrain value, a command on the brain host only (not an MCP tool): real counts of what the brain holds and has done, each measured, off or unavailable.", includeInFull: false },
+      { title: "Where gbrain wins and loses", path: "docs/proof.md", description: "Ten verified wins and six honest losses from gbrain-evals at a pinned commit, each with its build, date, size, judge and interval where published, including where simpler setups win or trade accuracy for cost; vendor LongMemEval figures and why they aren't comparable.", includeInFull: false },
+      { title: "What you'd build without gbrain", path: "docs/guides/what-youd-build.md", description: "Each part of gbrain (sync with a writer lock, hybrid search, facts with provenance, per-page access, entity resolution, the conversation archive, doctor and repair, the MCP server, evals), what it does and what a simpler setup covers instead.", includeInFull: false },
+      { title: "The morning note", path: "docs/guides/morning-note.md", description: "What the nightly cycle learned and how to answer it: gbrain learned, learned-keep and learned-undo, the session-start count line, expiry and the defaults that turn nightly learning on.", includeInFull: false },
       { title: "Brain versus session memory", path: "docs/guides/brain-vs-memory.md", description: "Route durable facts and preferences to shared memory, configuration to the harness, and temporary work to session state.", includeInFull: false },
       // Linked, not inlined: it applies only once a brain already runs on another machine, and AGENTS.md (inlined) routes those agents to it; dropping it gave the bundle room under FULL_SIZE_BUDGET.
       { title: "Connect a hosted brain", path: "docs/guides/hosted-harness-access.md", description: "Getting the HTTPS endpoint (`gbrain mcp expose`, admin token file), host-side grants, private credential handoff, harness installation, profile repair, delegation limits and honest verification.", includeInFull: false },
@@ -64,14 +76,14 @@ export const SECTIONS: DocSection[] = [
       {
         title: "AGENTS.md",
         description:
-          "Start here if you are not Claude Code. Install order, the agent operator quick contract, trust boundary, skill resolver, config/debug/migration pointers.",
+          "Rules for every agent: install pointer, build and test, landing, what never to commit, data protection, memory operating protocol, shared-checkout Git rules, and operator error contract.",
         path: "AGENTS.md",
       },
       {
         title: "CLAUDE.md",
-        description:
-          "Orientation + resolver. North Star, two axes, architecture + cross-cutting invariants, the reference map pointing at on-demand docs, and the inline ship IRON RULES.",
+        description: "Claude Code entry point: imports AGENTS.md.",
         path: "CLAUDE.md",
+        includeInFull: false,
       },
       {
         title: "docs/architecture/KEY_FILES.md",
@@ -117,8 +129,14 @@ export const SECTIONS: DocSection[] = [
       },
       {
         title: "README.md",
-        description: "Project overview, benchmarks, 30-minute setup.",
+        description: "Project overview, keyless quickstart, hosted option, benchmarks, and architecture.",
         path: "README.md",
+      },
+      {
+        title: "docs/README.md",
+        description: "One-screen map of GBrain documentation with reading orders for new users, agent/MCP setup, operators, and contributors.",
+        path: "docs/README.md",
+        includeInFull: false,
       },
     ],
   },
@@ -133,14 +151,33 @@ export const SECTIONS: DocSection[] = [
       },
       {
         title: "docs/ENGINES.md",
-        description: "PGLite vs Postgres trade-off and when to migrate.",
+        description: "Choosing an engine (PGLite default, Postgres + pgvector), TLS, vector index limits, engine status, db-repair, and pool sizing.",
         path: "docs/ENGINES.md",
+      },
+      {
+        title: "docs/architecture/rust-roadmap.md",
+        description: "Current public Rust roadmap: supported PostgreSQL and PGLite engines, why the PostgreSQL Rust accelerator was shelved, the retired first Rust engine, the active standalone rust-next/ engine, merged milestones, remaining work, reproducible benchmark scopes, and how to contribute.",
+        path: "docs/architecture/rust-roadmap.md",
+        includeInFull: false,
+      },
+      {
+        title: "docs/reference/engines-internals.md",
+        description: "Engine internals and operator reference: engine-sql domains, Postgres RLS SQL recipes, openEngine embedded-host API, canonical schema sources, pool diagnostics, and JSONB rules.",
+        path: "docs/reference/engines-internals.md",
+        includeInFull: false,
       },
       {
         title: "docs/guides/move-to-postgres.md",
         description:
           "Move a PGLite brain to Postgres with its history: --url-env target setup, plan (exit 3) then --yes --expect, status/resume/rollback, what moves vs stays on this computer, recovery by error code.",
         path: "docs/guides/move-to-postgres.md",
+        includeInFull: false,
+      },
+      {
+        title: "docs/guides/pooled-postgres-operations.md",
+        description:
+          "Multi-process pooled Postgres 16 + PgBouncer operations: search-outcome buckets, dual-denominator per-1,000 comparable-search cancellation normalization, independent per-workaround retirement gates, and the parameterized topology regression profile.",
+        path: "docs/guides/pooled-postgres-operations.md",
         includeInFull: false,
       },
       {
@@ -218,6 +255,10 @@ export const SECTIONS: DocSection[] = [
         title: "docs/guides/live-sync.md",
         description: "Incremental markdown sync setup.",
         path: "docs/guides/live-sync.md",
+        // Linked, not inlined: a one-time setup runbook (56 KB) that AGENTS.md (inlined) links
+        // under Configure; dropping it, with MEMORY_VERBS_v1.md, restored about 140 KB of
+        // FULL_SIZE_BUDGET after the bundle reached 799,998 bytes.
+        includeInFull: false,
       },
       {
         title: "docs/guides/on-commit-sync.md",
@@ -385,6 +426,9 @@ export const SECTIONS: DocSection[] = [
         description:
           "The frozen memory-verb protocol (recall/remember/entity/synthesize/forget plus context_pack and delta): response envelopes, error contract, additive-forever versioning, surface modes, conformance certification, per-harness installs.",
         path: "docs/protocol/MEMORY_VERBS_v1.md",
+        // Linked, not inlined: an 85 KB frozen wire spec for harness and server implementers;
+        // `gbrain protocol --json` emits the same contract and CLAUDE.md (inlined) routes to it.
+        includeInFull: false,
       },
     ],
   },
@@ -434,8 +478,15 @@ export const SECTIONS: DocSection[] = [
       {
         title: "docs/guides/error-codes.md",
         description:
-          "Generated: every error code with meaning, why, next step, who acts and consent, verify, exit code and retryability. Offline: `gbrain errors <code>`.",
+          "Generated user guide: error classes, common errors, frozen legacy `error` pairs, and direct code index. Offline: `gbrain errors <code>`.",
         path: "docs/guides/error-codes.md",
+        includeInFull: false,
+      },
+      {
+        title: "docs/reference/error-codes-catalog.md",
+        description:
+          "Generated full catalog: every registered error code with meaning, why, next step, actor and consent, verify command, exit code, retryability, reasons, and overrides.",
+        path: "docs/reference/error-codes-catalog.md",
         includeInFull: false,
       },
       {
@@ -454,8 +505,15 @@ export const SECTIONS: DocSection[] = [
       {
         title: "docs/guides/repair.md",
         description:
-          "`gbrain repair <kind>`: dry run vs --apply, --source/--limit/--json, resume, capacity stop, thin-client refusal, what each kind fixes and costs; held files walkthrough (sync holds a broken file, `gbrain repair frontmatter` two-pass preview and apply).",
+          "`gbrain repair <kind>` user guide: preview vs --apply, kind index, resume, capacity stop, doctor remediation plans, and upgrade recovery steps.",
         path: "docs/guides/repair.md",
+        includeInFull: false,
+      },
+      {
+        title: "docs/reference/repair-runbook.md",
+        description:
+          "Detailed per-kind `gbrain repair` runbooks, held-files and fences walkthroughs, upgrade symptom tables, refusal codes, setup refusals, connection notices, and identity backfill.",
+        path: "docs/reference/repair-runbook.md",
         includeInFull: false,
       },
       {
@@ -518,6 +576,13 @@ export const SECTIONS: DocSection[] = [
     optional: true,
     entries: [
       {
+        title: "docs/guides/reporting-bugs-with-an-agent.md",
+        description:
+          "How to report and fix GBrain bugs with a coding agent: what to check before filing, how to validate a fix, report order, and follow-up.",
+        path: "docs/guides/reporting-bugs-with-an-agent.md",
+        includeInFull: false,
+      },
+      {
         title: "docs/TESTING.md",
         description:
           "Test command tiers, the test-isolation lint (R1-R4), the canonical PGLite block, withEnv, the E2E DB lifecycle, and the file taxonomy. Maintainer-facing.",
@@ -527,7 +592,7 @@ export const SECTIONS: DocSection[] = [
       {
         title: "docs/RELEASING.md",
         description:
-          "Full release + contributor process: pre-ship test requirements, the CHANGELOG voice + release-summary template, the 'To take advantage of vX' block, version migrations, GitHub Actions SHA refresh, PR conventions, community-PR-wave. (Ship IRON RULES stay inline in CLAUDE.md.)",
+          "Full release + contributor process: pre-ship test requirements, the CHANGELOG voice + release-summary template, the 'To take advantage of vX' block, version migrations, GitHub Actions SHA refresh, PR conventions, community-PR-wave. (The rules for an ordinary change are in AGENTS.md.)",
         path: "docs/RELEASING.md",
         includeInFull: false,
       },
@@ -555,12 +620,6 @@ export const SECTIONS: DocSection[] = [
     heading: "Optional",
     optional: true,
     entries: [
-      {
-        title: "docs/designs/",
-        description: "Forward-looking designs.",
-        path: "docs/designs/",
-        includeInFull: false,
-      },
       {
         title: "docs/architecture/generations.md",
         description:

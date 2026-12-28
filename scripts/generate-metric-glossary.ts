@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * v0.32.3 — auto-generate docs/eval/METRIC_GLOSSARY.md from
+ * v0.32.3 — auto-generate internal/docs/eval/METRIC_GLOSSARY.md from
  * src/core/eval/metric-glossary.ts.
  *
  * Run: bun run scripts/generate-metric-glossary.ts
@@ -16,7 +16,7 @@ import { renderMetricGlossaryMarkdown } from '../src/core/eval/metric-glossary.t
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
-const OUT_PATH = join(REPO_ROOT, 'docs', 'eval', 'METRIC_GLOSSARY.md');
+const OUT_PATH = join(REPO_ROOT, 'internal', 'docs', 'eval', 'METRIC_GLOSSARY.md');
 
 const md = renderMetricGlossaryMarkdown();
 

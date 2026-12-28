@@ -5,8 +5,8 @@
  * and records, at each pipeline stage, whether the target page was present
  * and at what rank: every retrieval arm instance, the keyword arm before and
  * after relaxed-row demotion, fusion, dedup, rerank, return sizing (autocut,
- * adaptive return, identity tiers, relational evidence slot), the limit slice
- * and the token budget. `diagnoseTrace` turns those observations into one
+ * adaptive return, identity tiers, relational evidence slot), the limit slice,
+ * the token budget and the remote page cap. `diagnoseTrace` turns those observations into one
  * state — retrieved / dropped / reinjected / not_retrieved / not_recorded —
  * naming the first stage that lost the page. It never claims a cause it did
  * not observe: boost stages only re-order (they are reported through
@@ -21,10 +21,10 @@
  * Tracking runs only when a target is set; normal searches pay nothing.
  */
 
+import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, PageReadPolicy } from '../types.ts';
 import type { Action, Effect } from '../agent-output.ts';
-import { pageReadFilter } from './read-policy-sql.ts';
-import { belowSafeChunkFence, chunkGenerationFilter } from './safe-chunks.ts';
+import { belowSafeChunkFence } from './safe-chunks.ts';
 
 export interface ExplainTargetRef {
   slug: string;
@@ -75,6 +75,7 @@ const LOSS_STAGES: ReadonlyArray<{ stage: string; code: string; why: string }> =
   { stage: 'return_pool', code: 'target_dropped_return_sizing', why: 'Return sizing cut the page: autocut found a relevance cliff above it, or adaptive return sizing trimmed the tail.' },
   { stage: 'limit_slice', code: 'target_beyond_limit', why: 'The page ranked below the requested result limit (or before the offset).' },
   { stage: 'token_budget', code: 'target_dropped_token_budget', why: 'The token budget filled before the page was reached.' },
+  { stage: 'page_cap', code: 'target_dropped_page_cap', why: 'The operator\'s page cap (search.remote_page_cap) left the page out: a remote call without `limit` keeps the pages that match the whole query and fills up to the cap with the best of the others.' },
 ];
 
 export type TargetState = 'retrieved' | 'dropped' | 'reinjected' | 'not_retrieved' | 'not_recorded';
@@ -148,11 +149,15 @@ export function diagnoseTrace(
   const idx = returned.findIndex(r => trace.matches(r));
   if (idx >= 0) {
     const reinjected = stages.some(o => o.stage === 'reranked' && !o.present) && trace.last('return_pool')?.present === true;
+    const promotedFrom = returned[idx]?.supersession_promoted_from;
+    const promotedSuffix = promotedFrom
+      ? ` It was promoted via the supersession chain from superseded ancestor ${promotedFrom}.`
+      : '';
     return reinjected
       ? { target, state: 'reinjected', code: 'target_reinjected', rank: idx + 1, arms, stages,
-          why: 'The page was cut earlier and put back on page 1 by the relational evidence slot or an identity tier (exact slug/title, declared alias).' }
+          why: `The page was cut earlier and put back on page 1 by the relational evidence slot or an identity tier (exact slug/title, declared alias).${promotedSuffix}` }
       : { target, state: 'retrieved', code: 'target_returned', rank: idx + 1, arms, stages,
-          why: `The page is result #${idx + 1}; score_details on that row shows how its score was formed.${returned[idx].keyword_fill === true ? ' It matched only some of the query\'s words, so it was added after the other results (keyword_fill: the keyless any-word fill).' : returned[idx].keyword_relaxed === true ? ' It matched only some of the query\'s words (keyword_relaxed: the any-word fallback).' : ''}` };
+          why: `The page is result #${idx + 1}; score_details on that row shows how its score was formed.${promotedSuffix}${returned[idx].keyword_fill === true ? ' It matched only some of the query\'s words, so it was added after the other results (keyword_fill: the keyless any-word fill).' : returned[idx].keyword_relaxed === true ? ' It matched only some of the query\'s words (keyword_relaxed: the any-word fallback).' : ''}` };
   }
   const into = returned.findIndex(r => r.collapsed?.some(c => c.slug === trace.target.slug && (trace.target.sourceId === undefined || (c.source_id ?? 'default') === trace.target.sourceId)));
   if (into >= 0) {
@@ -165,10 +170,10 @@ export function diagnoseTrace(
     return { target, state: 'not_recorded', code: 'target_not_recorded', arms, stages,
       why: 'This search path did not record stage observations for the target.' };
   }
-  if (arms.length === 0) {
+  if (arms.length === 0 && !trace.last('supersession_promote')?.present) {
     return { target, state: 'not_retrieved', code: 'target_not_retrieved', arms, stages,
       why: `No retrieval arm (semantic, keyword, title, relational) returned the page for this query.${degradedClause(degraded)}`,
-      fix: retryAction('query', { ...retry.arguments, expand: true }, 'Expansion (one LLM call) recovers pages phrased differently from the question; or read the page directly with get_page.', ['paid', 'egress']) };
+      fix: retryAction('query', { ...retry.arguments, expand: true }, 'Expansion (one LLM call) recovers pages phrased differently from the question; or read the page directly with get_page.', ['paid']) };
   }
   // The page reached at least one arm: find the first post-arm stage that lost it.
   const keywordRaw = trace.last('arm:keyword_raw');
@@ -177,7 +182,7 @@ export function diagnoseTrace(
     const loss = LOSS_STAGES[0];
     return { target, state: 'dropped', code: loss.code, why: loss.why, arms, stages, lost_at: 'fused', last_seen: keywordRaw, last_rank: keywordRaw.rank, fix: getPage };
   }
-  let lastSeen: TargetObservation | undefined = trace.arms().filter(o => o.present).pop();
+  let lastSeen: TargetObservation | undefined = trace.arms().filter(o => o.present).pop() ?? (trace.last('supersession_promote')?.present ? trace.last('supersession_promote') : undefined);
   for (const loss of LOSS_STAGES) {
     const o = trace.last(loss.stage);
     if (!o) continue;
@@ -190,10 +195,29 @@ export function diagnoseTrace(
     if (loss.code === 'target_dropped_token_budget') {
       return { ...base, fix: retryAction(retry.tool, { ...retry.arguments, token_budget: 12000 }, 'Repeat the same search with a larger evidence token budget, or read the page directly with get_page.') };
     }
+    if (loss.code === 'target_dropped_page_cap') {
+      return { ...base, fix: retryAction(retry.tool, { ...retry.arguments, limit: Math.min(100, (lastSeen?.rank ?? 0) + 5) }, 'Repeat the same search with a limit: the page cap applies only to calls without one.') };
+    }
     return { ...base, fix: getPage };
   }
   return { target, state: 'not_recorded', code: 'target_not_recorded', arms, stages, last_seen: lastSeen,
     why: 'The page reached the pipeline but the stage that removed it was not observed (evidence delivery or an output filter after the traced stages).', fix: getPage };
+}
+
+/**
+ * The search returned the target, but an answer fitted to the agent's client holds only the rows `from` to `to`
+ * (0-based, `to` excluded) of `rows`: a target outside them did not reach the reader. `callAt` gives the arguments
+ * that start at a row.
+ */
+export function targetInPart(d: ExplainTargetDiagnosis | undefined, rows: ReadonlyArray<{ slug?: unknown; source_id?: unknown }>, from: number, to: number,
+  tool: 'search' | 'query', callAt: (row: number) => Record<string, unknown>): ExplainTargetDiagnosis | undefined {
+  if (!d?.rank || (d.state !== 'retrieved' && d.state !== 'reinjected')) return d;
+  const { slug, source_id } = rows[d.rank - 1] ?? {};
+  const at = rows.flatMap((r, i) => (r.slug === slug && r.source_id === source_id ? [i] : []));
+  if (at.length === 0 || at.some(i => i >= from && i < to)) return d;
+  const why = `The page is result #${at[0]! + 1}, and this part of the answer holds results ${from + 1}-${to}.`;
+  return { ...d, state: 'dropped', code: 'target_in_other_part', lost_at: 'answer_size', last_rank: at[0]! + 1, rank: undefined, why,
+    fix: retryAction(tool, callAt(at[0]!), 'The same search, from this page on.') };
 }
 
 /** One readable copy of the target page. */
@@ -206,20 +230,9 @@ export interface TargetProbeRow {
   chunker_version: number | null;
 }
 
-type ReadQuery = <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T[]>;
-
-/** Every readable live copy of `slug` under the caller's policy (one query). */
-export async function probeTarget(query: ReadQuery, slug: string, policy: PageReadPolicy, chunkManifest = true): Promise<TargetProbeRow[]> {
-  const params: unknown[] = [slug];
-  const filter = pageReadFilter('p', policy, params, true);
-  const rows = await query<{ source_id: string; chunks: number; embedded: number; current: boolean; chunker_version: number | null }>(
-    `SELECT p.source_id,
-       (SELECT COUNT(*)::int FROM content_chunks cc WHERE cc.page_id = p.id AND ${chunkGenerationFilter('p', 'cc', chunkManifest)}) AS chunks,
-       (SELECT COUNT(*)::int FROM content_chunks cc WHERE cc.page_id = p.id AND cc.embedding IS NOT NULL AND ${chunkGenerationFilter('p', 'cc', chunkManifest)}) AS embedded,
-       ((p.text_projection_revision = p.knowledge_revision) IS TRUE) AS current,
-       p.chunker_version
-     FROM pages p WHERE p.slug = $1 AND ${filter} ORDER BY p.source_id`, params);
-  return rows.map(r => ({ source_id: r.source_id, chunks: Number(r.chunks), embedded: Number(r.embedded), current: r.current === true, chunker_version: r.chunker_version == null ? null : Number(r.chunker_version) }));
+/** Every readable live copy of `slug` under the caller's policy (one typed read). */
+export async function probeTarget(engine: Pick<BrainEngine, 'probeTargetRows'>, slug: string, policy: PageReadPolicy, chunkManifest = true): Promise<TargetProbeRow[]> {
+  return engine.probeTargetRows(slug, policy, chunkManifest);
 }
 
 /**

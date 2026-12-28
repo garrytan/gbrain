@@ -17,8 +17,19 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { operations } from '../../src/core/operations.ts';
+import { renderCliError } from '../../src/core/agent-output.ts';
+import { __resetCliRoutingForTests, installCliRouting } from '../../src/core/fix-routing.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { parseOpArgs } from '../../src/cli/main.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import type { McpSurface } from '../../src/mcp/surface.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
-import { DOMINANT_SLUG, MIXED_TYPES, TERM, callSearch, seedKeywordCorpus, seedPage, walkKeyword } from '../helpers/keyword-paging-fixture.ts';
+import { withEnv } from '../helpers/with-env.ts';
+import {
+  DOMINANT_SLUG, FILTER_TERM, MIXED_TYPES, TERM, callSearch, cleanupFilteredKeywordCorpus, federatedMcpOpts,
+  seedFilteredKeywordCorpus, seedKeywordCorpus, seedPage, visibleNextFromMcp, walkKeyword, walkKeywordMcp,
+} from '../helpers/keyword-paging-fixture.ts';
 
 const backends = process.env.DATABASE_URL ? ['pglite', 'postgres'] as const : ['pglite'] as const;
 const arms: Partial<Record<(typeof backends)[number], { engine: BrainEngine; matching: string[] }>> = {};
@@ -127,6 +138,128 @@ for (const backend of backends) {
         await e.executeRaw(`DELETE FROM pages WHERE slug = 'notes/fenced'`);
       }
     });
+
+    test('filtered pagination conformance (GST-6558): limit 1 walk equals one-shot across where, source_ids, min_trust, and grants', async () => {
+      const e = arm().engine;
+      await seedFilteredKeywordCorpus(e);
+      try {
+        const cases: Array<{ label: string; surface: McpSurface; params: Record<string, unknown>; expectedCount: number }> = [
+          { label: 'where', surface: 'full', params: { query: FILTER_TERM, where: { status: 'active', cycle: 2024 } }, expectedCount: 3 },
+          { label: 'source_ids core', surface: 'core', params: { query: FILTER_TERM, source_ids: ['other'] }, expectedCount: 4 },
+          { label: 'source_ids starter', surface: 'starter', params: { query: FILTER_TERM, source_ids: ['other'] }, expectedCount: 4 },
+          { label: 'source_ids full', surface: 'full', params: { query: FILTER_TERM, source_ids: ['other'] }, expectedCount: 4 },
+          { label: 'min_trust', surface: 'full', params: { query: FILTER_TERM, min_trust: 'operator_curated' }, expectedCount: 4 },
+          { label: 'combined', surface: 'full', params: { query: FILTER_TERM, types: ['note'], where: { status: 'active' }, source_ids: ['other'], min_trust: 'operator_curated' }, expectedCount: 2 },
+        ];
+        for (const c of cases) {
+          const opts = federatedMcpOpts({ surface: c.surface });
+          const oneShot = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => walkKeywordMcp(e, { ...c.params, limit: 50 }, () => opts));
+          const walked = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => walkKeywordMcp(e, { ...c.params, limit: 1 }, () => opts));
+          expect(oneShot.results.every(r => !r.isError), `${backend}/${c.label}: one-shot`).toBe(true);
+          expect(walked.results.every(r => !r.isError), `${backend}/${c.label}: walk`).toBe(true);
+          expect(walked.keys, `${backend}/${c.label}: keys`).toEqual(oneShot.keys);
+          expect(walked.keys.length, `${backend}/${c.label}: count`).toBe(c.expectedCount);
+          expect(walked.totals.every(t => t === c.expectedCount), `${backend}/${c.label}: totals`).toBe(true);
+        }
+
+        // Surface denial controls retained on core & starter.
+        for (const surface of ['core', 'starter'] as const) {
+          const denied = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(e, 'search', { query: FILTER_TERM, match: 'keyword', where: { status: 'active' } }, federatedMcpOpts({ surface })));
+          expect(denied.isError).toBe(true);
+          expect(JSON.parse(denied.content[0]!.text).code).toBe('param_not_on_surface');
+        }
+
+        // Canonical reordering passes; tampering rejects with runnable restart fix.
+        const fullOpts = federatedMcpOpts({ surface: 'full' });
+        const first = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(e, 'search', { query: FILTER_TERM, match: 'keyword', limit: 1, where: { cycle: 2024, status: 'active' }, source_ids: ['other', 'default'], min_trust: 'operator_curated' }, fullOpts));
+        const next = visibleNextFromMcp(first)!;
+        const canonOk = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(e, 'search', { ...next, where: { status: ['active'], cycle: 2024 }, source_ids: ['default', 'other'] }, fullOpts));
+        expect(canonOk.isError).toBeUndefined();
+        const tampered = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(e, 'search', { ...next, min_trust: 'agent_written' }, fullOpts));
+        expect(tampered.isError).toBe(true);
+        const tBody = JSON.parse(tampered.content[0]!.text) as { code: string; suggestion: string; fix?: { mcp?: { arguments: Record<string, unknown> } } };
+        expect(tBody.code).toBe('invalid_params');
+        expect(tBody.suggestion).not.toContain('the next object from the previous response');
+        expect(tBody.fix?.mcp?.arguments?.cursor).toBeUndefined();
+        expect(tBody.fix?.mcp?.arguments?.match).toBe('keyword');
+
+        // Narrowed source grant mid-walk refuses explicit source_ids on page 2.
+        const narrowed = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => walkKeywordMcp(
+          e,
+          { query: FILTER_TERM, source_ids: ['other', 'default'], limit: 1 },
+          page => federatedMcpOpts({ surface: 'starter', allowedSources: page === 0 ? ['default', 'other'] : ['default'] }),
+        ));
+        expect(narrowed.results[0]?.isError).toBeUndefined();
+        expect(narrowed.results[1]?.isError).toBe(true);
+        expect(JSON.parse(narrowed.results[1]!.content[0]!.text).code).toBe('permission_denied');
+
+        // Local member preview omits runnable retry while keeping --as restart prose;
+        // normal local federated and remote restarts stay runnable and preserve source scope on both engines.
+        const searchOp = operations.find(o => o.name === 'search')!;
+        await e.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('third', 'Third', '{"federated": false}'::jsonb) ON CONFLICT (id) DO NOTHING`);
+        await seedPage(e, 'notes/parsec-third', `The ${FILTER_TERM} milestone review for acme-example.`, {
+          type: 'note', sourceId: 'third', trustTier: 'operator_curated', frontmatter: { status: 'active', cycle: 2024 },
+        });
+        await seedPage(e, 'notes/parsec-private-other', `The ${FILTER_TERM} milestone review for acme-example.`, {
+          type: 'note', sourceId: 'other', trustTier: 'operator_curated', frontmatter: { status: 'active', cycle: 2024, visibility: 'private' },
+        });
+        installCliRouting(() => ({ source: 'default' }));
+        try {
+          const staleCursor = Buffer.from(JSON.stringify({ v: 99, s: 0.5, p: 1, n: 1, f: 'stale' })).toString('base64url');
+          const fedBase = { engine: e, remote: false, sourceId: 'default', localFederatedSourceIds: ['default', 'other'], emitMeta: () => {} };
+          const fedCtx = fedBase as never;
+          const memberCtx = { ...fedBase, accessIdentity: ['member:alice-example'], applyRemoteReadPolicy: true } as never;
+
+          // Member preview: private page hidden, cursor refusal omits runnable fix with --as prose.
+          const previewRows = await withCallerAccess(
+            { identity: ['member:alice-example'], hidePrivate: true, applyRemoteReadPolicy: true, privateReadableSources: [] },
+            () => searchOp.handler(memberCtx, { query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' } }) as Promise<Array<{ slug: string }>>,
+          );
+          expect(previewRows.some(r => r.slug === 'notes/parsec-private-other')).toBe(false);
+          let memberErr: unknown;
+          try {
+            await withCallerAccess(
+              { identity: ['member:alice-example'], hidePrivate: true, applyRemoteReadPolicy: true, privateReadableSources: [] },
+              () => searchOp.handler(memberCtx, { query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' }, cursor: staleCursor }),
+            );
+          } catch (err) { memberErr = err; }
+          const memberEnv = JSON.parse(renderCliError(memberErr, { json: true, command: 'search', tty: false }).stdout!) as { code: string; suggestion: string; fix?: unknown };
+          expect(memberEnv.code).toBe('invalid_params');
+          expect(memberEnv.fix).toBeUndefined();
+          expect(memberEnv.suggestion).toContain('--as member');
+
+          // Normal local federated control: runnable retry stays present, preserves [default, other], excludes third.
+          let fedErr: unknown;
+          try {
+            await searchOp.handler(fedCtx, { query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' }, cursor: staleCursor });
+          } catch (err) { fedErr = err; }
+          const fedEnv = JSON.parse(renderCliError(fedErr, { json: true, command: 'search', tty: false }).stdout!) as { fix?: { argv?: string[] } };
+          expect(fedEnv.fix?.argv).toBeDefined();
+          const parsedFed = parseOpArgs(searchOp as never, fedEnv.fix!.argv!.slice(2));
+          const fedRetryRows = await searchOp.handler(fedCtx, parsedFed) as Array<{ source_id?: string }>;
+          expect(new Set(fedRetryRows.map(r => r.source_id))).toEqual(new Set(['default', 'other']));
+          expect(fedRetryRows.some(r => r.source_id === 'third')).toBe(false);
+
+          // Remote multi-source HTTP control: runnable retry stays present, excludes ungranted third.
+          const remoteRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(e, 'search', { query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' }, cursor: staleCursor }, fullOpts));
+          expect(remoteRes.isError).toBe(true);
+          const remoteBody = JSON.parse(remoteRes.content[0]!.text) as { fix?: { argv?: string[] } };
+          expect(remoteBody.fix?.argv).toBeDefined();
+          const remoteRetry = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(e, 'search', parseOpArgs(searchOp as never, remoteBody.fix!.argv!.slice(2)), fullOpts));
+          expect(remoteRetry.isError).toBeUndefined();
+          const remoteRows = JSON.parse(remoteRetry.content[0]!.text) as Array<{ source_id?: string }>;
+          expect(new Set(remoteRows.map(r => r.source_id))).toEqual(new Set(['default', 'other']));
+          expect(remoteRows.some(r => r.source_id === 'third')).toBe(false);
+        } finally {
+          __resetCliRoutingForTests();
+          await e.executeRaw(`DELETE FROM pages WHERE slug = 'notes/parsec-private-other'`);
+          await e.executeRaw(`DELETE FROM pages WHERE source_id = 'third'`);
+          await e.executeRaw(`DELETE FROM sources WHERE id = 'third'`);
+        }
+      } finally {
+        await cleanupFilteredKeywordCorpus(e);
+      }
+    });
   });
 }
 
@@ -134,5 +267,23 @@ if (backends.length === 2) {
   test('both engines enumerate the same pages in the same order', async () => {
     const [a, b] = await Promise.all(backends.map(k => walkKeyword(arms[k]!.engine, { query: TERM, limit: 6 })));
     expect(b.slugs).toEqual(a.slugs);
+  });
+
+  test('both engines enumerate the same filtered pages in the same order at limit 1 (GST-6558)', async () => {
+    await Promise.all(backends.map(k => seedFilteredKeywordCorpus(arms[k]!.engine)));
+    try {
+      const fullOpts = federatedMcpOpts({ surface: 'full' });
+      const [a, b] = await Promise.all(backends.map(k =>
+        withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => walkKeywordMcp(
+          arms[k]!.engine,
+          { query: FILTER_TERM, where: { status: 'active' }, source_ids: ['other', 'default'], min_trust: 'agent_written', limit: 1 },
+          () => fullOpts,
+        ))));
+      expect(b.keys).toEqual(a.keys);
+      expect(b.totals).toEqual(a.totals);
+      expect(a.keys.length).toBe(5);
+    } finally {
+      await Promise.all(backends.map(k => cleanupFilteredKeywordCorpus(arms[k]!.engine)));
+    }
   });
 }

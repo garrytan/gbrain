@@ -50,9 +50,11 @@ import { copyArtifacts, CopyError, type CopyItem, type CopyOutcome } from './cop
 import { parseSkillFrontmatter } from '../skill-frontmatter.ts';
 import { unifiedDiff } from './diff-text.ts';
 import { parseUnifiedDiff, applyHunks } from './apply-hunks.ts';
+import { replaceUnchangedFile, type ReplaceUnchangedResult } from './replace-unchanged.ts';
 import {
   loadBridgeState,
   saveBridgeState,
+  withBridgeStateLock,
   recordBridgeWrites,
   removeBridgeSlugs,
   findBridgeEntry,
@@ -96,6 +98,9 @@ export class BridgeError extends Error {
     this.name = 'BridgeError';
   }
 }
+
+/** Holds every version `--apply-clean-hunks` replaced in a harness install. */
+const REPLACED_DIR = '.gbrain-replaced';
 
 export function sha256Hex(content: string | Buffer): string {
   return createHash('sha256').update(content).digest('hex');
@@ -304,11 +309,11 @@ export function renderSkillStub(sourceContent: string, slug: string): string {
     `To use this skill: call the gbrain MCP tool \`get_skill\` with\n` +
     `\`{"name": "${slug}"}\`, read the returned instructions, and follow them\n` +
     `exactly.\n\n` +
-    `If \`get_skill\` is not in your tool list, the gbrain MCP server's surface is\n` +
-    `too narrow for skill serving — ask the operator to run \`gbrain serve\` with\n` +
-    `surface \`full\` (HTTP clients may try the \`request_tools\` tool; stdio\n` +
-    `servers cannot persist a wider surface, and no client can exceed the\n` +
-    `operator's ceiling). Local CLI fallback that always works:\n` +
+    `If \`get_skill\` is not in your tool list, call \`request_tools\` with\n` +
+    `\`{"pack": "skills"}\` to load the opt-in skills pack for this stdio session,\n` +
+    `or ask the operator to run \`gbrain serve\` with surface \`full\` (HTTP\n` +
+    `clients may persist \`surface: "full"\` via \`request_tools\`; no client can\n` +
+    `exceed the operator's ceiling). Local CLI fallback that always works:\n` +
     `\`gbrain skill ${slug}\`.\n`;
   return `${fmMatch[0]}\n\n${body}`;
 }
@@ -384,6 +389,7 @@ export interface ApplyHarnessBridgeOptions {
   gbrainVersion: string;
   dryRun?: boolean;
   statePath?: string;
+  lockTimeoutMs?: number;
   nowIso: string;
 }
 
@@ -443,9 +449,9 @@ function recordLedger(
     mode: plan.mode,
     files: fileMap,
   }));
-  const state = loadBridgeState({ statePath: opts.statePath });
+  const current = loadBridgeState({ statePath: opts.statePath });
   const next = recordBridgeWrites(
-    state,
+    current,
     {
       harness: opts.harness,
       dest: plan.destDir,
@@ -461,10 +467,10 @@ function recordLedger(
 }
 
 /**
- * Execute a plan: confinement gate → copy (refuse-overwrite) → bridge-state
- * upsert with install-time sha256 per written file. All fs failures wrap as
- * typed BridgeError('write_failed') with the offending path; a mid-run
- * failure still records ownership of everything that landed before it.
+ * Execute a plan: bridge-state lock → confinement gate → copy (refuse-overwrite)
+ * → bridge-state upsert with install-time sha256 per written file. All fs
+ * failures wrap as typed BridgeError('write_failed') with the offending path;
+ * a mid-run failure still records ownership of everything that landed before it.
  */
 export function applyHarnessBridge(plan: BridgePlan, opts: ApplyHarnessBridgeOptions): BridgeApplyResult {
   const dryRun = opts.dryRun ?? false;
@@ -473,85 +479,88 @@ export function applyHarnessBridge(plan: BridgePlan, opts: ApplyHarnessBridgeOpt
     for (const item of plan.items) assertLegacySkillFilesystemWrite(item.target);
     if (opts.statePath) assertLegacySkillFilesystemWrite(opts.statePath);
   }
-  // Create destDir BEFORE the confinement gate so the realpath branch always
-  // runs on the apply path (a not-yet-existing dest would otherwise get the
-  // lexical check only — a symlinked ancestor could slip past it).
-  if (!dryRun) {
+  const run = (): BridgeApplyResult => {
+    // Create destDir BEFORE the confinement gate so the realpath branch always
+    // runs on the apply path (a not-yet-existing dest would otherwise get the
+    // lexical check only — a symlinked ancestor could slip past it).
+    if (!dryRun) {
+      try {
+        mkdirSync(plan.destDir, { recursive: true });
+      } catch (err) {
+        throw new BridgeError(
+          `cannot create the install destination ${plan.destDir}: ${(err as Error).message}`,
+          'write_failed',
+          plan.destDir,
+        );
+      }
+    }
+    assertTargetsConfined(plan.destDir, plan.items.map(i => i.target));
+
+    const copyItems: CopyItem[] = plan.items.map(i => ({
+      source: i.source,
+      target: i.target,
+      ...(i.content != null ? { content: i.content } : {}),
+    }));
+
+    let copyResult;
     try {
-      mkdirSync(plan.destDir, { recursive: true });
+      copyResult = copyArtifacts(copyItems, { dryRun, computeSha256: true });
     } catch (err) {
+      if (err instanceof CopyError) {
+        // Mid-run write failure: bank ownership of files 1..k−1 before
+        // surfacing the error, so remove/reference still know about them.
+        if (err.code === 'write_failed' && err.partial && !dryRun) {
+          try {
+            recordLedger(err.partial, plan.items, plan, opts);
+          } catch {
+            // Ledger write also failing must not mask the original error.
+          }
+        }
+        throw err;
+      }
       throw new BridgeError(
-        `cannot create the install destination ${plan.destDir}: ${(err as Error).message}`,
+        `write failed under ${plan.destDir}: ${(err as Error).message}`,
         'write_failed',
         plan.destDir,
       );
     }
-  }
-  assertTargetsConfined(plan.destDir, plan.items.map(i => i.target));
 
-  const copyItems: CopyItem[] = plan.items.map(i => ({
-    source: i.source,
-    target: i.target,
-    ...(i.content != null ? { content: i.content } : {}),
-  }));
-
-  let copyResult;
-  try {
-    copyResult = copyArtifacts(copyItems, { dryRun, computeSha256: true });
-  } catch (err) {
-    if (err instanceof CopyError) {
-      // Mid-run write failure: bank ownership of files 1..k−1 before
-      // surfacing the error, so remove/reference still know about them.
-      if (err.code === 'write_failed' && err.partial && !dryRun) {
-        try {
-          recordLedger(err.partial, plan.items, plan, opts);
-        } catch {
-          // Ledger write also failing must not mask the original error.
-        }
-      }
-      throw err;
+    // copyArtifacts returns one result per item, in order — the ledger below
+    // zips by index, so a drift here would mis-attribute ownership hashes.
+    if (copyResult.files.length !== plan.items.length) {
+      throw new BridgeError(
+        `copy result count (${copyResult.files.length}) diverged from the plan (${plan.items.length}) — refusing to record ownership`,
+        'write_failed',
+        plan.destDir,
+      );
     }
-    throw new BridgeError(
-      `write failed under ${plan.destDir}: ${(err as Error).message}`,
-      'write_failed',
-      plan.destDir,
-    );
-  }
 
-  // copyArtifacts returns one result per item, in order — the ledger below
-  // zips by index, so a drift here would mis-attribute ownership hashes.
-  if (copyResult.files.length !== plan.items.length) {
-    throw new BridgeError(
-      `copy result count (${copyResult.files.length}) diverged from the plan (${plan.items.length}) — refusing to record ownership`,
-      'write_failed',
-      plan.destDir,
-    );
-  }
+    const files: BridgeFileResult[] = copyResult.files.map((f, i) => ({
+      target: f.target,
+      relTarget: plan.items[i].relTarget,
+      slug: plan.items[i].slug,
+      sharedDep: plan.items[i].sharedDep,
+      outcome: f.outcome,
+    }));
 
-  const files: BridgeFileResult[] = copyResult.files.map((f, i) => ({
-    target: f.target,
-    relTarget: plan.items[i].relTarget,
-    slug: plan.items[i].slug,
-    sharedDep: plan.items[i].sharedDep,
-    outcome: f.outcome,
-  }));
+    // Written-only ownership: hash exactly what landed (computed by the copy
+    // from the same buffer it wrote — no second read, no rehash window).
+    if (!dryRun) recordLedger(copyResult.files, plan.items, plan, opts);
 
-  // Written-only ownership: hash exactly what landed (computed by the copy
-  // from the same buffer it wrote — no second read, no rehash window).
-  if (!dryRun) recordLedger(copyResult.files, plan.items, plan, opts);
-
-  return {
-    dryRun,
-    destDir: plan.destDir,
-    mode: plan.mode,
-    files,
-    summary: {
-      wroteNew: files.filter(f => f.outcome === 'wrote_new').length,
-      skippedExisting: files.filter(f => f.outcome === 'skipped_existing').length,
-      pairedSourcesSkipped: plan.pairedSourcesSkipped,
-      modeConflicts: plan.modeConflicts,
-    },
+    return {
+      dryRun,
+      destDir: plan.destDir,
+      mode: plan.mode,
+      files,
+      summary: {
+        wroteNew: files.filter(f => f.outcome === 'wrote_new').length,
+        skippedExisting: files.filter(f => f.outcome === 'skipped_existing').length,
+        pairedSourcesSkipped: plan.pairedSourcesSkipped,
+        modeConflicts: plan.modeConflicts,
+      },
+    };
   };
+  return dryRun ? run() : withBridgeStateLock({ statePath: opts.statePath, timeoutMs: opts.lockTimeoutMs }, run);
 }
 
 /**
@@ -571,6 +580,8 @@ export type HarnessRefDiffersKind = 'local_edit' | 'upstream_drift' | 'unknown';
 export interface HarnessRefFile {
   target: string;
   relTarget: string;
+  /** The bundle file this target was compared with. */
+  source: string;
   slug: string | null;
   sharedDep: boolean;
   status: HarnessRefStatus;
@@ -642,7 +653,7 @@ export function runHarnessReference(opts: HarnessReferenceOptions): HarnessRefRe
     const stateMode: BridgeMode = slug ? slugMode(slug) : 'full';
 
     if (!existsSync(target)) {
-      files.push({ target, relTarget: rel, slug, sharedDep: entry.sharedDep, status: 'missing', mode: stateMode });
+      files.push({ target, relTarget: rel, source: entry.source, slug, sharedDep: entry.sharedDep, status: 'missing', mode: stateMode });
       continue;
     }
 
@@ -652,7 +663,7 @@ export function runHarnessReference(opts: HarnessReferenceOptions): HarnessRefRe
     const expected = fileMode === 'stub' && isSkillMd && slug ? renderSkillStub(sourceContent, slug) : sourceContent;
 
     if (actual === expected) {
-      files.push({ target, relTarget: rel, slug, sharedDep: entry.sharedDep, status: 'identical', mode: fileMode });
+      files.push({ target, relTarget: rel, source: entry.source, slug, sharedDep: entry.sharedDep, status: 'identical', mode: fileMode });
       continue;
     }
     const installedHash = stateEntry?.written[slug ?? SHARED_DEP_LEDGER_KEY]?.files[rel];
@@ -664,6 +675,7 @@ export function runHarnessReference(opts: HarnessReferenceOptions): HarnessRefRe
     files.push({
       target,
       relTarget: rel,
+      source: entry.source,
       slug,
       sharedDep: entry.sharedDep,
       status: 'differs',
@@ -691,7 +703,7 @@ export interface HarnessRefApplyFile {
   relTarget: string;
   status:
     | 'applied'
-    | 'partial'
+    | 'conflict'
     | 'refused_stub'
     | 'refused_local_edit'
     | 'refused_unknown'
@@ -700,6 +712,8 @@ export interface HarnessRefApplyFile {
   hunksApplied: number;
   hunksConflicted: number;
   conflicts: string[];
+  /** Where the replaced version is kept. */
+  previousVersion?: string;
 }
 
 export interface HarnessRefApplyResult {
@@ -725,168 +739,196 @@ export interface HarnessRefApplyResult {
  *     this bridge, pre-existing files the install skipped, or state-loss:
  *     the diff is computed from the live file, so every hunk would "apply
  *     cleanly" and rewrite content the bridge never owned.
- * After a fully-clean apply the ledger hash is refreshed to the new content,
+ * An eligible file becomes gbrain's version whole, or stays as it was when a
+ * hunk conflicts (#12344). The version it replaced stays in REPLACED_DIR.
+ * After an apply the ledger hash is refreshed to the new content,
  * so the NEXT upstream change still classifies as drift, not local_edit.
  */
 export function runHarnessReferenceApply(
-  opts: HarnessReferenceOptions & { dryRun?: boolean },
+  opts: HarnessReferenceOptions & { dryRun?: boolean; lockTimeoutMs?: number },
 ): HarnessRefApplyResult {
   const dryRun = opts.dryRun ?? false;
-  const ref = runHarnessReference(opts);
-  const files: HarnessRefApplyFile[] = [];
-  let totalApplied = 0;
-  let totalConflicted = 0;
-  let refusedStub = 0;
-  let refusedLocalEdit = 0;
-  let refusedUnknown = 0;
-  const ledgerRefresh: Array<{ slugKey: string; relTarget: string; sha256: string; mode: BridgeMode }> = [];
+  if (!dryRun && opts.statePath) assertLegacySkillFilesystemWrite(opts.statePath);
+  const run = (): HarnessRefApplyResult => {
+    const ref = runHarnessReference(opts);
+    const files: HarnessRefApplyFile[] = [];
+    let totalApplied = 0;
+    let totalConflicted = 0;
+    let refusedStub = 0;
+    let refusedLocalEdit = 0;
+    let refusedUnknown = 0;
+    const ledgerRefresh: Array<{ slugKey: string; relTarget: string; sha256: string; mode: BridgeMode }> = [];
 
-  // Same real-filesystem write gate as the install path — an installed file
-  // (or parent) later swapped for a symlink must not redirect the write.
-  const writeTargets = ref.files.filter(f => f.status === 'differs').map(f => f.target);
-  if (writeTargets.length > 0) assertTargetsConfined(opts.destDir, writeTargets);
-  if (!dryRun) {
-    for (const target of writeTargets) assertLegacySkillFilesystemWrite(target);
-    if (opts.statePath) assertLegacySkillFilesystemWrite(opts.statePath);
-  }
+    // Same real-filesystem write gate as the install path — an installed file
+    // (or parent) later swapped for a symlink must not redirect the write.
+    const writeTargets = ref.files.filter(f => f.status === 'differs').map(f => f.target);
+    if (writeTargets.length > 0) assertTargetsConfined(opts.destDir, writeTargets);
+    if (!dryRun) {
+      for (const target of writeTargets) assertLegacySkillFilesystemWrite(target);
+    }
 
-  for (const f of ref.files) {
-    if (f.status === 'identical' || f.status === 'missing') {
-      files.push({
-        target: f.target,
-        relTarget: f.relTarget,
-        status: f.status,
-        hunksApplied: 0,
-        hunksConflicted: 0,
-        conflicts: [],
-      });
-      continue;
-    }
-    if (f.mode === 'stub') {
-      refusedStub++;
-      files.push({
-        target: f.target,
-        relTarget: f.relTarget,
-        status: 'refused_stub',
-        hunksApplied: 0,
-        hunksConflicted: 0,
-        conflicts: [
-          'stub-mode file: stubs are never merged — remove the skill (gbrain skillpack remove with the harness and skill flags), then re-run the scaffold to regenerate it',
-        ],
-      });
-      continue;
-    }
-    if (f.differsKind === 'local_edit') {
-      refusedLocalEdit++;
-      files.push({
-        target: f.target,
-        relTarget: f.relTarget,
-        status: 'refused_local_edit',
-        hunksApplied: 0,
-        hunksConflicted: 0,
-        conflicts: ['local edit (file no longer matches the install-time hash): your change wins — patch by hand if you want the upstream version'],
-      });
-      continue;
-    }
-    if (f.differsKind !== 'upstream_drift') {
-      // 'unknown' — no install-time hash: a shared file predating the hash
-      // ledger, a pre-existing file the install skipped (never ours), or a
-      // lost state file. Rewriting would violate written-only ownership.
-      refusedUnknown++;
-      files.push({
-        target: f.target,
-        relTarget: f.relTarget,
-        status: 'refused_unknown',
-        hunksApplied: 0,
-        hunksConflicted: 0,
-        conflicts: [
-          'unknown provenance (no install-time hash in the ledger): the bridge cannot prove this file is its own unedited write — patch by hand, or remove and re-scaffold the skill',
-        ],
-      });
-      continue;
-    }
-    const actual = readTargetFile(f.target);
-    const diffText = f.unifiedDiff ?? '';
-    const parsed = parseUnifiedDiff(diffText);
-    const res = applyHunks(actual, parsed);
-    if (!dryRun && res.applied > 0) {
-      assertLegacySkillFilesystemWrite(f.target);
-      try {
-        writeFileSync(f.target, res.text);
-      } catch (err) {
-        throw new BridgeError(
-          `write failed for ${f.target}: ${(err as Error).message}`,
-          'write_failed',
-          f.target,
-        );
+    const installed = findBridgeEntry(loadBridgeState({ statePath: opts.statePath }), { harness: opts.harness, dest: opts.destDir });
+    for (const f of ref.files) {
+      if (f.status === 'identical' || f.status === 'missing') {
+        files.push({
+          target: f.target,
+          relTarget: f.relTarget,
+          status: f.status,
+          hunksApplied: 0,
+          hunksConflicted: 0,
+          conflicts: [],
+        });
+        continue;
       }
-      if (res.conflicted === 0) {
+      if (f.mode === 'stub') {
+        refusedStub++;
+        files.push({
+          target: f.target,
+          relTarget: f.relTarget,
+          status: 'refused_stub',
+          hunksApplied: 0,
+          hunksConflicted: 0,
+          conflicts: [
+            'stub-mode file: stubs are never merged — remove the skill (gbrain skillpack remove with the harness and skill flags), then re-run the scaffold to regenerate it',
+          ],
+        });
+        continue;
+      }
+      // Someone may have saved the file since it was compared: only bytes the
+      // bridge wrote itself may be replaced.
+      const actual = f.differsKind === 'upstream_drift' ? readTargetFile(f.target) : null;
+      const editedSince = actual !== null && sha256Hex(actual) !== installed?.written[f.slug ?? SHARED_DEP_LEDGER_KEY]?.files[f.relTarget];
+      if (f.differsKind === 'local_edit' || editedSince) {
+        refusedLocalEdit++;
+        files.push({
+          target: f.target,
+          relTarget: f.relTarget,
+          status: 'refused_local_edit',
+          hunksApplied: 0,
+          hunksConflicted: 0,
+          conflicts: ['local edit (file no longer matches the install-time hash): your change wins — patch by hand if you want the upstream version'],
+        });
+        continue;
+      }
+      if (actual === null) {
+        // 'unknown' — no install-time hash: a shared file predating the hash
+        // ledger, a pre-existing file the install skipped (never ours), or a
+        // lost state file. Rewriting would violate written-only ownership.
+        refusedUnknown++;
+        files.push({
+          target: f.target,
+          relTarget: f.relTarget,
+          status: 'refused_unknown',
+          hunksApplied: 0,
+          hunksConflicted: 0,
+          conflicts: [
+            'unknown provenance (no install-time hash in the ledger): the bridge cannot prove this file is its own unedited write — patch by hand, or remove and re-scaffold the skill',
+          ],
+        });
+        continue;
+      }
+      const diffText = f.unifiedDiff ?? '';
+      const parsed = parseUnifiedDiff(diffText);
+      const res = applyHunks(actual, parsed);
+      const landed = res.conflicted === 0;
+      let previousVersion: string | null = null;
+      if (!dryRun && landed) {
+        const upstream = readFileSync(f.source, 'utf-8');
+        assertLegacySkillFilesystemWrite(f.target);
+        const keepAs = confinedSkillChildWrite(opts.destDir, `${REPLACED_DIR}/${f.relTarget.replaceAll('/', '__')}`);
+        let write: ReplaceUnchangedResult;
+        try {
+          write = replaceUnchangedFile(f.target, actual, upstream, keepAs);
+        } catch (err) {
+          throw new BridgeError(
+            `write failed for ${f.target}: ${(err as Error).message}`,
+            'write_failed',
+            f.target,
+          );
+        }
+        if (!write.replaced) {
+          refusedLocalEdit++;
+          files.push({
+            target: f.target,
+            relTarget: f.relTarget,
+            status: 'refused_local_edit',
+            hunksApplied: 0,
+            hunksConflicted: 0,
+            conflicts: ['the file was saved while the update ran, and the newest version was kept'
+              + (write.keptCopy ? `; the version before it is in ${write.keptCopy}` : '')],
+          });
+          continue;
+        }
+        previousVersion = write.keptCopy;
         ledgerRefresh.push({
           slugKey: f.slug ?? SHARED_DEP_LEDGER_KEY,
           relTarget: f.relTarget,
-          sha256: sha256Hex(res.text),
+          sha256: sha256Hex(upstream),
           mode: f.mode,
         });
       }
+      const hunksApplied = landed ? res.applied : 0;
+      totalApplied += hunksApplied;
+      totalConflicted += res.conflicted;
+      files.push({
+        target: f.target,
+        relTarget: f.relTarget,
+        status: landed ? 'applied' : 'conflict',
+        hunksApplied,
+        hunksConflicted: res.conflicted,
+        conflicts: res.outcomes.filter(o => o.status !== 'applied').map(o => `hunk ${o.hunk}: ${o.status}`),
+        ...(previousVersion ? { previousVersion } : {}),
+      });
     }
-    totalApplied += res.applied;
-    totalConflicted += res.conflicted;
-    files.push({
-      target: f.target,
-      relTarget: f.relTarget,
-      status: res.conflicted > 0 ? 'partial' : 'applied',
-      hunksApplied: res.applied,
-      hunksConflicted: res.conflicted,
-      conflicts: res.outcomes.filter(o => o.status !== 'applied').map(o => `hunk ${o.hunk}: ${o.status}`),
-    });
-  }
 
-  // Refresh the ledger for fully-clean applies — without this, the applied
-  // file no longer matches the install-time hash and the NEXT upstream
-  // change would misclassify as local_edit forever.
-  if (!dryRun && ledgerRefresh.length > 0) {
-    const state = loadBridgeState({ statePath: opts.statePath });
-    const entry = findBridgeEntry(state, { harness: opts.harness, dest: opts.destDir });
-    if (entry) {
-      const perSlug = new Map<string, Record<string, string>>();
-      for (const r of ledgerRefresh) {
-        const bySlug = perSlug.get(r.slugKey) ?? {};
-        bySlug[r.relTarget] = r.sha256;
-        perSlug.set(r.slugKey, bySlug);
+    // Refresh the ledger for applied files — without this, the applied
+    // file no longer matches the install-time hash and the NEXT upstream
+    // change would misclassify as local_edit forever.
+    if (!dryRun && ledgerRefresh.length > 0) {
+      const state = loadBridgeState({ statePath: opts.statePath });
+      const entry = findBridgeEntry(state, { harness: opts.harness, dest: opts.destDir });
+      if (entry) {
+        const perSlug = new Map<string, Record<string, string>>();
+        for (const r of ledgerRefresh) {
+          const bySlug = perSlug.get(r.slugKey) ?? {};
+          bySlug[r.relTarget] = r.sha256;
+          perSlug.set(r.slugKey, bySlug);
+        }
+        const writes: BridgeWriteRecord[] = [...perSlug.entries()].map(([slug, fileMap]) => ({
+          slug,
+          mode: entry.written[slug]?.mode ?? 'full',
+          files: fileMap,
+        }));
+        const next = recordBridgeWrites(
+          state,
+          {
+            harness: opts.harness,
+            dest: opts.destDir,
+            scope: entry.scope,
+            persona: entry.last_persona,
+            mode: entry.last_mode,
+            gbrainVersion: entry.gbrain_version,
+            nowIso: new Date().toISOString(),
+          },
+          writes,
+        );
+        saveBridgeState(next, { statePath: opts.statePath });
       }
-      const writes: BridgeWriteRecord[] = [...perSlug.entries()].map(([slug, fileMap]) => ({
-        slug,
-        mode: entry.written[slug]?.mode ?? 'full',
-        files: fileMap,
-      }));
-      const next = recordBridgeWrites(
-        state,
-        {
-          harness: opts.harness,
-          dest: opts.destDir,
-          scope: entry.scope,
-          persona: entry.last_persona,
-          mode: entry.last_mode,
-          gbrainVersion: entry.gbrain_version,
-          nowIso: new Date().toISOString(),
-        },
-        writes,
-      );
-      saveBridgeState(next, { statePath: opts.statePath });
     }
-  }
 
-  return {
-    dryRun,
-    files,
-    summary: {
-      totalHunksApplied: totalApplied,
-      totalHunksConflicted: totalConflicted,
-      refusedStub,
-      refusedLocalEdit,
-      refusedUnknown,
-    },
+    return {
+      dryRun,
+      files,
+      summary: {
+        totalHunksApplied: totalApplied,
+        totalHunksConflicted: totalConflicted,
+        refusedStub,
+        refusedLocalEdit,
+        refusedUnknown,
+      },
+    };
   };
+  return dryRun ? run() : withBridgeStateLock({ statePath: opts.statePath, timeoutMs: opts.lockTimeoutMs }, run);
 }
 
 export interface BridgeRemoveResult {
@@ -912,6 +954,7 @@ export function removeHarnessBridge(opts: {
   slugs: readonly string[] | null;
   dryRun?: boolean;
   statePath?: string;
+  lockTimeoutMs?: number;
   nowIso: string;
 }): BridgeRemoveResult {
   const dryRun = opts.dryRun ?? false;
@@ -919,104 +962,120 @@ export function removeHarnessBridge(opts: {
     assertLegacySkillFilesystemWrite(opts.destDir);
     if (opts.statePath) assertLegacySkillFilesystemWrite(opts.statePath);
   }
-  const state = loadBridgeState({ statePath: opts.statePath });
-  const entry = findBridgeEntry(state, { harness: opts.harness, dest: opts.destDir });
-  // The shared-dep ledger key never enumerates as a removable slug: shared
-  // files belong to every installed skill at once, so removing one slug (or
-  // even all of them) leaves the conventions in place.
-  const owned = ownedBridgeSlugs(entry);
-  const requested = opts.slugs === null ? owned : [...opts.slugs].filter(s => s !== SHARED_DEP_LEDGER_KEY);
-  const notOwned = requested.filter(s => !owned.includes(s));
-  const toRemove = requested.filter(s => owned.includes(s));
-  if (!dryRun) for (const slug of toRemove) for (const rel of Object.keys(entry!.written[slug].files)) {
-    try { confinedSkillChildWrite(opts.destDir, rel); } catch (error) {
-      if ((error as { code?: string }).code === 'target_escape') throw new BridgeError((error as Error).message, 'target_escape', rel);
-      throw error;
+  const run = (): BridgeRemoveResult => {
+    const state = loadBridgeState({ statePath: opts.statePath });
+    const entry = findBridgeEntry(state, { harness: opts.harness, dest: opts.destDir });
+    // The shared-dep ledger key never enumerates as a removable slug: shared
+    // files belong to every installed skill at once, so removing one slug (or
+    // even all of them) leaves the conventions in place.
+    const owned = ownedBridgeSlugs(entry);
+    const requested = opts.slugs === null ? owned : [...opts.slugs].filter(s => s !== SHARED_DEP_LEDGER_KEY);
+    const notOwned = requested.filter(s => !owned.includes(s));
+    const toRemove = requested.filter(s => owned.includes(s));
+    if (!dryRun) for (const slug of toRemove) for (const rel of Object.keys(entry!.written[slug].files)) {
+      try { confinedSkillChildWrite(opts.destDir, rel); } catch (error) {
+        if ((error as { code?: string }).code === 'target_escape') throw new BridgeError((error as Error).message, 'target_escape', rel);
+        throw error;
+      }
     }
-  }
 
-  const removedFiles: string[] = [];
-  const keptEdited: string[] = [];
-  const prunedDirs = new Set<string>();
-  // Confinement on the way out too — the ledger is machine-owned but a
-  // hand-edited relpath must not escape the dest. Same real-filesystem
-  // discipline as the install gate: lexical containment AND a realpath
-  // prefix check on the deepest existing ancestor (a symlinked component
-  // recorded into the ledger must not redirect the delete outside dest).
-  assertTargetsConfined(
-    opts.destDir,
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
-    toRemove.flatMap(slug => Object.keys(entry!.written[slug].files).map(rel => join(opts.destDir, rel))),
-  );
-  for (const slug of toRemove) {
-    const rec = entry!.written[slug];
-    for (const [rel, installedHash] of Object.entries(rec.files)) {
-      // Same rel set assertTargetsConfined just vetted above.
+    const removedFiles: string[] = [];
+    const keptEdited: string[] = [];
+    const prunedDirs = new Set<string>();
+    // Confinement on the way out too — the ledger is machine-owned but a
+    // hand-edited relpath must not escape the dest. Same real-filesystem
+    // discipline as the install gate: lexical containment AND a realpath
+    // prefix check on the deepest existing ancestor (a symlinked component
+    // recorded into the ledger must not redirect the delete outside dest).
+    assertTargetsConfined(
+      opts.destDir,
       // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
-      const abs = join(opts.destDir, rel);
-      if (!existsSync(abs)) continue;
-      // "Never your own files" includes files that BECAME yours: a
-      // bridge-written file the user has since edited no longer matches its
-      // install-time hash — keep it (it leaves the ledger either way and is
-      // henceforth user-owned).
-      try {
-        if (sha256Hex(readFileSync(abs)) !== installedHash) {
+      toRemove.flatMap(slug => Object.keys(entry!.written[slug].files).map(rel => join(opts.destDir, rel))),
+    );
+    for (const slug of toRemove) {
+      const rec = entry!.written[slug];
+      for (const [rel, installedHash] of Object.entries(rec.files)) {
+        // Same rel set assertTargetsConfined just vetted above.
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
+        const abs = join(opts.destDir, rel);
+        if (!existsSync(abs)) continue;
+        // "Never your own files" includes files that BECAME yours: a
+        // bridge-written file the user has since edited no longer matches its
+        // install-time hash — keep it (it leaves the ledger either way and is
+        // henceforth user-owned).
+        try {
+          if (sha256Hex(readFileSync(abs)) !== installedHash) {
+            keptEdited.push(abs);
+            continue;
+          }
+        } catch {
           keptEdited.push(abs);
           continue;
         }
-      } catch {
-        keptEdited.push(abs);
-        continue;
+        if (!dryRun) {
+          assertLegacySkillFilesystemWrite(abs);
+          try {
+            rmSync(abs);
+          } catch (err) {
+            throw new BridgeError(
+              `remove failed for ${abs}: ${(err as Error).message}`,
+              'write_failed',
+              abs,
+            );
+          }
+        }
+        removedFiles.push(abs);
+        prunedDirs.add(dirname(abs));
       }
-      if (!dryRun) {
-        assertLegacySkillFilesystemWrite(abs);
+    }
+
+    // Prune emptied dirs (bottom-up, then walk each pruned dir's parents up to
+    // dest — removing a slug's only child dir can empty the slug dir itself).
+    const pruned: string[] = [];
+    if (!dryRun) {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
+      const destReal = resolve(opts.destDir);
+      const candidates = [...prunedDirs].sort((a, b) => b.length - a.length);
+      for (let dir of candidates) {
+        while (dir !== destReal && dir.startsWith(destReal + sep)) {
+          assertLegacySkillFilesystemWrite(dir);
+          try {
+            if (!existsSync(dir) || readdirSync(dir).length > 0) break;
+            rmdirSync(dir);
+            pruned.push(dir);
+          } catch {
+            break; // best-effort prune
+          }
+          dir = dirname(dir);
+        }
+      }
+    }
+
+    if (!dryRun && entry && (opts.slugs === null || toRemove.length > 0)) {
+      let next = toRemove.length > 0
+        ? removeBridgeSlugs(state, { harness: opts.harness, dest: opts.destDir, nowIso: opts.nowIso }, toRemove)
+        : state;
+      const remaining = findBridgeEntry(next, { harness: opts.harness, dest: opts.destDir });
+      if (remaining && ownedBridgeSlugs(remaining).length === 0) {
         try {
-          rmSync(abs);
-        } catch (err) {
-          throw new BridgeError(
-            `remove failed for ${abs}: ${(err as Error).message}`,
-            'write_failed',
-            abs,
+          lstatSync(opts.destDir);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          next = removeBridgeSlugs(
+            next,
+            { harness: opts.harness, dest: opts.destDir, nowIso: opts.nowIso },
+            [SHARED_DEP_LEDGER_KEY],
           );
         }
       }
-      removedFiles.push(abs);
-      prunedDirs.add(dirname(abs));
-    }
-  }
-
-  // Prune emptied dirs (bottom-up, then walk each pruned dir's parents up to
-  // dest — removing a slug's only child dir can empty the slug dir itself).
-  const pruned: string[] = [];
-  if (!dryRun) {
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
-    const destReal = resolve(opts.destDir);
-    const candidates = [...prunedDirs].sort((a, b) => b.length - a.length);
-    for (let dir of candidates) {
-      while (dir !== destReal && dir.startsWith(destReal + sep)) {
-        assertLegacySkillFilesystemWrite(dir);
-        try {
-          if (!existsSync(dir) || readdirSync(dir).length > 0) break;
-          rmdirSync(dir);
-          pruned.push(dir);
-        } catch {
-          break; // best-effort prune
-        }
-        dir = dirname(dir);
+      if (toRemove.length > 0 || !findBridgeEntry(next, { harness: opts.harness, dest: opts.destDir })) {
+        saveBridgeState(next, { statePath: opts.statePath });
       }
     }
-  }
 
-  if (!dryRun && toRemove.length > 0) {
-    const next = removeBridgeSlugs(
-      state,
-      { harness: opts.harness, dest: opts.destDir, nowIso: opts.nowIso },
-      toRemove,
-    );
-    saveBridgeState(next, { statePath: opts.statePath });
-  }
-
-  return { dryRun, removedFiles, keptEdited, prunedDirs: pruned, notOwned };
+    return { dryRun, removedFiles, keptEdited, prunedDirs: pruned, notOwned };
+  };
+  return dryRun ? run() : withBridgeStateLock({ statePath: opts.statePath, timeoutMs: opts.lockTimeoutMs }, run);
 }
 
 /** Guard against a caller passing a symlink AS the dest dir itself. */

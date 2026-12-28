@@ -29,7 +29,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { sha256, stableJson } from '../persistence/digest.ts';
 
-type Exec = Pick<BrainEngine, 'executeRaw'>;
+type Exec = Pick<BrainEngine, 'executeRaw' | 'replaceOpCheckpointAtVersion'>;
 
 export const FENCE_REPAIR_ATTEMPT_OP = 'fence-repair-attempt';
 /** One paid attempt plus at most one corrective re-ask. */
@@ -128,10 +128,8 @@ export function attemptStore(engine: Exec, opts: { now?: () => Date; leaseMs?: n
       ? await engine.executeRaw(
         'INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at) VALUES ($1, $2, $3::text::jsonb, now()) ON CONFLICT (op, fingerprint) DO NOTHING RETURNING 1',
         [FENCE_REPAIR_ATTEMPT_OP, fingerprint, value])
-      : await engine.executeRaw(
-        "UPDATE op_checkpoints SET completed_keys = $3::text::jsonb, updated_at = now() WHERE op = $1 AND fingerprint = $2 AND (completed_keys->0->>'v')::int = $4 RETURNING 1",
-        [FENCE_REPAIR_ATTEMPT_OP, fingerprint, value, expected]);
-    return rows.length === 1;
+      : await engine.replaceOpCheckpointAtVersion(FENCE_REPAIR_ATTEMPT_OP, fingerprint, [record], expected);
+    return typeof rows === 'boolean' ? rows : rows.length === 1;
   };
 
   const stamp = (at: Date) => ({ at: at.toISOString(), lease_until: new Date(at.getTime() + leaseMs).toISOString() });

@@ -18,17 +18,23 @@
  */
 
 import { normalizeSlug } from '../core/utils.ts';
+import { isWriteTargetContained, isHostAbsolutePath, msysToNativePath } from '../core/path-confine.ts';
+import { resolveSourceLocalFilePath } from '../core/markdown.ts';
+import { scannerSlugRootMode } from '../core/write-through.ts';
+import { readOnlyCheckout } from '../core/persistence/mirror-read-only.ts';
+import { withNormalizedSlugParams } from '../core/ops/slug-params.ts';
 import { storedWriteSlug } from '../core/persistence/legacy-slug-put.ts';
 import { resolve as resolvePath } from 'node:path';
 import { existsSync } from 'node:fs';
 import type { BrainEngine } from '../core/engine.ts';
-import type { OperationError } from '../core/ops/contract.ts';
+import type { Page } from '../core/types.ts';
+import type { Operation, OperationContext, OperationError } from '../core/ops/contract.ts';
 import { usageError } from '../cli/cli-error.ts';
 import {
   TakesWriteError,
 } from '../core/takes-write.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
-import { resolveOwnerHolder } from '../core/owner-holder.ts';
+import { DEFAULT_OWNER_HOLDER, resolveOwnerHolder, resolveOwnerHolders } from '../core/owner-holder.ts';
 import { embedStaleTakes } from '../core/embed-takes.ts';
 import { assertBrainEmbeddingEnabled } from '../core/embedding-dim-check.ts';
 import { loadConfig } from '../core/config.ts';
@@ -84,13 +90,40 @@ async function resolveTakesSourceId(engine: BrainEngine): Promise<string> {
   return resolveSourceId(engine, null);
 }
 
+/**
+ * The stored slug of the page a typed name reads, chosen as `takes_list` (and `get_page`) choose it: the name as typed, then
+ * its lowercase, then its normal form, a live page before a deleted one, and where none of those holds a page the one other
+ * stored spelling that normalizes to the same slug. It reads every source, as `takes list` does. A name already in normal form
+ * is returned as it is. Two pages stored under spellings of one slug, with neither typed, are refused and named on stderr.
+ */
+async function readSlug(engine: BrainEngine, typed: string): Promise<string> {
+  let chosen = normalizeSlug(typed);
+  const pick = withNormalizedSlugParams(
+    { name: 'takes_list', mutating: false } as Operation,
+    async (_ctx, params) => { chosen = String(params.page_slug); return null; },
+  );
+  const ctx = {
+    engine, config: loadConfig() ?? { engine: engine.kind },
+    logger: { info: console.error, warn: console.error, error: console.error }, dryRun: false, remote: false,
+  } as OperationContext;
+  try {
+    await pick(ctx, { page_slug: typed });
+  } catch (err) {
+    const e = err as { message?: string; suggestion?: string; detail?: string };
+    if (e.detail !== 'ambiguous_slug') throw err;
+    console.error(`${e.message}${e.suggestion ? ` ${e.suggestion}` : ''}`);
+    process.exit(1);
+  }
+  return chosen;
+}
+
 // --- Subcommands ---
 
 async function cmdList(engine: BrainEngine, args: string[]): Promise<void> {
   // #2079: slug is optional. `gbrain takes list` (no slug) lists ALL active
   // takes — CLI parity with the takes_list operation. A leading flag is not
   // a slug.
-  const slug = args[0] && !args[0].startsWith('-') ? normalizeSlug(args[0]) : undefined;
+  const typed = args[0] && !args[0].startsWith('-') ? args[0] : undefined;
   // #7271: there is no status filter here; an ignored --status read as a filtered list.
   if (args.includes('--status')) {
     console.error('takes list has no --status filter: it lists active takes, and --expired lists superseded ones. Proposed takes wait in the proposal queue: gbrain takes propose --json');
@@ -130,6 +163,8 @@ async function cmdList(engine: BrainEngine, args: string[]): Promise<void> {
     process.exit(1);
   }
 
+  // The page stored under the name as typed (capitals, decomposed accents) is the page asked for; see readSlug.
+  const slug = typed === undefined ? undefined : await readSlug(engine, typed);
   const takes = await engine.listTakes({
     page_slug: slug,
     holder,
@@ -138,6 +173,7 @@ async function cmdList(engine: BrainEngine, args: string[]): Promise<void> {
     sortBy: sort,
     limit,
     offset,
+    eligibility: {},
   });
 
   if (json) {
@@ -145,7 +181,7 @@ async function cmdList(engine: BrainEngine, args: string[]): Promise<void> {
     return;
   }
 
-  const scope = slug ?? 'this brain';
+  const scope = typed ?? 'this brain';
   if (takes.length === 0) {
     console.log(`No takes on ${scope}.`);
     return;
@@ -176,22 +212,16 @@ async function cmdSearch(engine: BrainEngine, args: string[]): Promise<void> {
     const { validateEmbeddingCreds } = await import('../core/embed-preflight.ts');
     validateEmbeddingCreds();
     const queryEmbedding = await embedQueryWithPrefix(engine, query);
-    hits = await engine.searchTakesVector(queryEmbedding, { limit });
+    hits = await engine.searchTakesVector(queryEmbedding, { limit, eligibility: {} });
   } else {
-    hits = await engine.searchTakes(query, { limit });
+    hits = await engine.searchTakes(query, { limit, eligibility: {} });
   }
   if (json) {
     console.log(JSON.stringify(hits, null, 2));
     return;
   }
-  if (hits.length === 0) {
-    console.log(`No ${semantic ? 'semantic ' : ''}takes match "${query}".`);
-    return;
-  }
-  for (const h of hits) {
-    const score = Number(h.score).toFixed(2);
-    console.log(`${h.page_slug}#${h.row_num} [${h.kind} • ${h.holder} • w=${Number(h.weight).toFixed(2)} • s=${score}]\n  ${h.claim}\n`);
-  }
+  const { formatTakesSearchHits } = await import('./takes-format.ts');
+  console.log(formatTakesSearchHits(hits, query, { semantic }));
 }
 
 async function cmdEmbed(engine: BrainEngine, args: string[]): Promise<void> {
@@ -238,8 +268,11 @@ async function cmdEmbed(engine: BrainEngine, args: string[]): Promise<void> {
  */
 async function cmdScorecard(engine: BrainEngine, args: string[]): Promise<void> {
   const json = flagPresent(args, '--json');
-  const holder = args[0] && !args[0].startsWith('--') ? args[0] : flagValue(args, '--holder');
+  const rawHolder = args[0] && !args[0].startsWith('--')
+    ? args[0]
+    : (flagValue(args, '--holder') ?? flagValue(args, '--who'));
   const domainPrefix = flagValue(args, '--domain');
+  const sourceId = flagValue(args, '--source-id');
   const since = flagValue(args, '--since');
   const until = flagValue(args, '--until');
   const groupBy = flagValue(args, '--group-by');
@@ -250,20 +283,35 @@ async function cmdScorecard(engine: BrainEngine, args: string[]): Promise<void> 
   if (minN !== undefined && !(Number.isSafeInteger(minN) && minN >= 1)) fail('--min-n requires a positive integer, e.g. --min-n 10.');
   const { PARTIAL_RATE_WARNING_THRESHOLD } = await import('../core/takes-resolution.ts');
 
+  let holder = rawHolder;
+  let holderAllowList: string[] | undefined;
+  if (rawHolder === DEFAULT_OWNER_HOLDER) {
+    const resolvedOwner = await resolveOwnerHolders(engine, { override: rawHolder, remote: false });
+    holder = resolvedOwner.canonical;
+    if (resolvedOwner.holders.length > 1) holderAllowList = resolvedOwner.holders;
+  }
+
   const card = await engine.getScorecard(
-    { holder, domainPrefix, since, until },
-    /* allowList */ undefined, // CLI is local + trusted; MCP path threads allowList from the caller
+    { holder: holderAllowList ? undefined : holder, domainPrefix, since, until, sourceId },
+    holderAllowList, // CLI is local + trusted; allowList aggregates owner aliases when rawHolder === 'self'
   );
 
   // W7: per-holder or per-source rows from the private forecast journal.
   let printGroups = () => {};
   if (groupBy) {
-    const { readForecastJournal, scorecardGroups, SCORECARD_DEFAULT_MIN_N } = await import('../core/forecast-journal.ts');
-    const sourceId = flagValue(args, '--source-id');
-    const query = { ...(sourceId ? { sourceId } : {}), ...(holder ? { holder } : {}), ...(domainPrefix ? { about: domainPrefix } : {}),
-      ...(since ? { since } : {}), ...(until ? { until } : {}) };
-    const groups = await scorecardGroups(engine, { ...query, groupBy: groupBy as 'holder' | 'source', ...(minN !== undefined ? { minN } : {}) });
-    const journal = (await readForecastJournal(engine, { ...query, limit: 0 })).totals;
+    const { readScorecardGroups, SCORECARD_DEFAULT_MIN_N } = await import('../core/forecast-journal.ts');
+    const query = {
+      ...(sourceId ? { sourceId } : {}),
+      ...(holderAllowList ? { holders: holderAllowList } : holder ? { holder } : {}),
+      ...(domainPrefix ? { about: domainPrefix } : {}),
+      ...(since ? { since } : {}),
+      ...(until ? { until } : {}),
+    };
+    const { groups, totals: journal } = await readScorecardGroups(engine, {
+      ...query,
+      groupBy: groupBy as 'holder' | 'source',
+      ...(minN !== undefined ? { minN } : {}),
+    });
     if (json) {
       console.log(JSON.stringify({ ...card, groups, journal }, null, 2));
       return;
@@ -291,7 +339,11 @@ async function cmdScorecard(engine: BrainEngine, args: string[]): Promise<void> 
   // depends on this output rendering when resolved=0 but unresolvable_count>0.
   const unresolvableCount = card.unresolvable_count ?? 0;
   if (card.resolved === 0 && unresolvableCount === 0) {
-    console.log(`No resolved bets yet${holder ? ` for ${holder}` : ''}.`);
+    if (card.total_bets > 0) {
+      console.log(`No resolved bets yet${holder ? ` for ${holder}` : ''} (${card.total_bets} unresolved bet(s) remain).`);
+    } else {
+      console.log(`No resolved bets yet${holder ? ` for ${holder}` : ''}.`);
+    }
     printGroups();
     return;
   }
@@ -390,6 +442,8 @@ async function cmdGrades(engine: BrainEngine, args: string[]): Promise<void> {
   );
   const grades = rows.map(r => ({
     ...r,
+    take_id: Number(r.take_id),
+    row_num: Number(r.row_num),
     confidence: Number(r.confidence),
     graded_at: r.graded_at instanceof Date ? r.graded_at.toISOString() : String(r.graded_at),
     judge_measured: gradeJudgeMeasured(r.judge_model_id, r.prompt_version),
@@ -417,7 +471,9 @@ async function cmdGrades(engine: BrainEngine, args: string[]): Promise<void> {
  */
 async function cmdCalibration(engine: BrainEngine, args: string[]): Promise<void> {
   const json = flagPresent(args, '--json');
-  const holder = args[0] && !args[0].startsWith('--') ? args[0] : flagValue(args, '--holder');
+  const rawHolder = args[0] && !args[0].startsWith('--')
+    ? args[0]
+    : (flagValue(args, '--holder') ?? flagValue(args, '--who'));
   const bucketSizeStr = flagValue(args, '--bucket-size');
   const bucketSize = bucketSizeStr === undefined ? 0.1 : parseFloat(bucketSizeStr);
   if (!Number.isFinite(bucketSize) || bucketSize <= 0 || bucketSize > 1) {
@@ -425,9 +481,17 @@ async function cmdCalibration(engine: BrainEngine, args: string[]): Promise<void
     process.exit(1);
   }
 
+  let holder = rawHolder;
+  let holderAllowList: string[] | undefined;
+  if (rawHolder === DEFAULT_OWNER_HOLDER) {
+    const resolvedOwner = await resolveOwnerHolders(engine, { override: rawHolder, remote: false });
+    holder = resolvedOwner.canonical;
+    if (resolvedOwner.holders.length > 1) holderAllowList = resolvedOwner.holders;
+  }
+
   const buckets = await engine.getCalibrationCurve(
-    { holder, bucketSize },
-    /* allowList */ undefined,
+    { holder: holderAllowList ? undefined : holder, bucketSize },
+    holderAllowList,
   );
 
   if (json) {
@@ -623,14 +687,14 @@ Subcommands:
                                           Pages propose_takes held after repeated extractor failures
   takes propose --retry-failed [--slug <slug>] [--source <id>] [--json]
                                           Release held pages so the next propose_takes run re-extracts them
-  takes scorecard [<holder>] [--domain <prefix>] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]
+  takes scorecard [<holder>] [--who h] [--domain <prefix>] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]
                                           Aggregate calibration scorecard (v0.30.0)
                   [--group-by holder|source] [--min-n N] [--source-id <id>]
                                           Per-holder or per-source rows from the forecast journal (W7, private)
-  takes journal [--holder h] [--about <slug-prefix>] [--state resolved|overdue|open|undated]
+  takes journal [--holder h | --who h] [--about <slug-prefix>] [--state resolved|overdue|open|undated]
                 [--since YYYY-MM] [--until YYYY-MM] [--limit N] [--source-id <id>] [--json]
                                           Every prediction with its time, horizon, state and resolution (W7, private)
-  takes calibration [<holder>] [--bucket-size 0.1] [--json]
+  takes calibration [<holder>] [--who h] [--bucket-size 0.1] [--json]
                                           Calibration curve binned by stated weight (v0.30.0)
   takes horizon scan [--apply] [--source-id <id>] [--json]
                                           Preview (or write) each take's stated deadline (W7, private)
@@ -841,6 +905,41 @@ export function parseTakesBeforeCursor(rest: readonly string[]): { updatedAt: st
 }
 
 /**
+ * The Markdown file `takes revisit` opens for the page stored as `slug`. A page that records a file (`pages.source_path`, a
+ * `.md` or `.mdx` path) opens that file, placed under its source's root the way sync and `gbrain repair` place it: the source's
+ * own checkout, else the configured brain repo (`.sources/<id>` for a source other than `default`); a name-only path from an
+ * older import is looked for under the slug's folder. A page that records none opens `<repo>/<slug>.md`. Either path must stay
+ * inside that root, symlinks followed; one that does not is refused, never opened and never created. A page in a read-only
+ * checkout (a mirror, or a clone gbrain pulls) is refused too, since the revisit marker would change a file gbrain never writes.
+ */
+type RevisitTarget = { ok: true; filePath: string } | { ok: false; why: 'outside_root' } | { ok: false; why: 'read_only'; sourceId: string; reason: string };
+
+async function revisitFile(engine: BrainEngine, repoPath: string, slug: string): Promise<RevisitTarget> {
+  const { join } = await import('node:path');
+  const { existsSync, statSync } = await import('node:fs');
+  // The page in the `default` source first, then any source; a live page before a deleted one.
+  let row: Page | null = null;
+  for (const includeDeleted of [false, true]) {
+    row = await engine.getPage(slug, { sourceId: 'default', includeDeleted }) ?? await engine.getPage(slug, { includeDeleted });
+    if (row) break;
+  }
+  if (row) {
+    const reason = await readOnlyCheckout(engine, row.source_id);
+    if (reason) return { ok: false, why: 'read_only', sourceId: row.source_id, reason };
+  }
+  const recorded = row?.source_path?.trim();
+  if (!row || !recorded) {
+    const filePath = join(repoPath, `${slug}.md`);
+    return isWriteTargetContained(filePath, repoPath) ? { ok: true, filePath } : { ok: false, why: 'outside_root' };
+  }
+  const local = (await engine.getSource(row.source_id))?.local_path;
+  const sourceRoot = local ? msysToNativePath(local) : row.source_id === 'default' ? repoPath : join(repoPath, '.sources', row.source_id);
+  const usable = !local || isHostAbsolutePath(sourceRoot) && existsSync(sourceRoot) && statSync(sourceRoot).isDirectory();
+  const filePath = usable ? resolveSourceLocalFilePath(sourceRoot, recorded, slug, await scannerSlugRootMode(engine, row.source_id, sourceRoot)) : null;
+  return filePath && isWriteTargetContained(filePath, sourceRoot) ? { ok: true, filePath } : { ok: false, why: 'outside_root' };
+}
+
+/**
  * v0.36.1.0 (TD4 / D30) — `gbrain takes revisit <slug>` opens $EDITOR on
  * the source page so the user can write a follow-up immediately. The
  * action the admin SPA's "revisit now" link triggers (via a small
@@ -849,9 +948,9 @@ export function parseTakesBeforeCursor(rest: readonly string[]): { updatedAt: st
  * Inserts a `<!-- gbrain:revisit -->` cursor marker at the bottom of the
  * page body so the editor opens with intent visible.
  */
-async function cmdRevisit(_engine: BrainEngine, rest: string[]): Promise<void> {
-  const slug = rest[0] === undefined ? rest[0] : normalizeSlug(rest[0]);
-  if (!slug) {
+async function cmdRevisit(engine: BrainEngine, rest: string[]): Promise<void> {
+  const typed = rest[0];
+  if (!typed) {
     process.stderr.write('Usage: gbrain takes revisit <slug>\n');
     process.exit(1);
   }
@@ -865,7 +964,16 @@ async function cmdRevisit(_engine: BrainEngine, rest: string[]): Promise<void> {
     process.stderr.write('No brain repo configured. Run `gbrain config set sync.repo_path /path/to/brain`.\n');
     process.exit(1);
   }
-  const filePath = join(repoPath, `${slug}.md`);
+  // The page the typed name selects (see readSlug) owns the file: its recorded file when it has one, else `<slug>.md`.
+  const slug = await readSlug(engine, typed);
+  const target = await revisitFile(engine, repoPath, slug);
+  if (!target.ok) {
+    process.stderr.write(target.why === 'read_only'
+      ? `Refusing to open ${typed}: its source ${target.sourceId} is a read-only checkout (${target.reason}), and the revisit marker would change a file gbrain does not write. Open the file in your editor directly.\n`
+      : `Refusing to open the file recorded for ${typed}: it is not a Markdown file inside the source root.\n`);
+    process.exit(1);
+  }
+  const filePath = target.filePath;
   if (!existsSync(filePath)) {
     process.stderr.write(`Page not found: ${filePath}\n`);
     process.exit(1);
@@ -948,7 +1056,7 @@ async function cmdHorizon(engine: BrainEngine, args: string[]): Promise<void> {
  * so a thin client refuses it.
  */
 async function cmdJournal(engine: BrainEngine, args: string[]): Promise<void> {
-  const usage = 'Usage: gbrain takes journal [--holder h] [--about <slug-prefix>] [--state resolved|overdue|open|undated]\n' +
+  const usage = 'Usage: gbrain takes journal [--holder h | --who h] [--about <slug-prefix>] [--state resolved|overdue|open|undated]\n' +
     '       [--since YYYY-MM] [--until YYYY-MM] [--limit N] [--source-id <id>] [--json]';
   const fail = (message: string): never => { process.stderr.write(`${message}\n`); process.exit(1); };
   const { readForecastJournal } = await import('../core/forecast-journal.ts');
@@ -958,8 +1066,18 @@ async function cmdJournal(engine: BrainEngine, args: string[]): Promise<void> {
   const limit = limitRaw === undefined ? undefined : Number(limitRaw);
   if (limit !== undefined && !(Number.isSafeInteger(limit) && limit >= 1)) fail(`--limit requires a positive integer, e.g. --limit 50.\n${usage}`);
   const value = (flag: string) => flagValue(args, flag);
+  const rawHolder = value('--holder') ?? value('--who');
+  let holderFilter: { holder?: string; holders?: string[] } = {};
+  if (rawHolder === DEFAULT_OWNER_HOLDER) {
+    const resolvedOwner = await resolveOwnerHolders(engine, { override: rawHolder, remote: false });
+    holderFilter = resolvedOwner.holders.length > 1
+      ? { holders: resolvedOwner.holders }
+      : { holder: resolvedOwner.canonical };
+  } else if (rawHolder) {
+    holderFilter = { holder: rawHolder };
+  }
   const journal = await readForecastJournal(engine, {
-    ...(value('--source-id') ? { sourceId: value('--source-id') } : {}), ...(value('--holder') ? { holder: value('--holder') } : {}),
+    ...(value('--source-id') ? { sourceId: value('--source-id') } : {}), ...holderFilter,
     ...(value('--about') ? { about: value('--about') } : {}), ...(value('--since') ? { since: value('--since') } : {}),
     ...(value('--until') ? { until: value('--until') } : {}), ...(state ? { state: state as 'resolved' } : {}), ...(limit ? { limit } : {}),
   });

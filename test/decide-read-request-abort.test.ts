@@ -76,14 +76,16 @@ const MOVED_CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   readSourceState: (e) => e.readSourceState('default'),
   readSourceStateShareLock: (e) => e.readSourceState('default', { lock: 'share' }),
   readAdmissionSource: (e) => e.readAdmissionSource('default'),
+  hasSharedSkillPack: (e) => e.hasSharedSkillPack('default', '00000000-0000-0000-0000-000000000000'),
   sharedSkillPackTablePresent: (e) => e.sharedSkillPackTablePresent(),
   listSharedSkillPackRoots: (e) => e.listSharedSkillPackRoots('host'),
   getWorktreeBinding: (e) => e.getWorktreeBinding('default', null),
   hasExtractedEvents: (e) => e.hasExtractedEvents('default', 1),
   listActiveAccessMembers: (e) => e.listActiveAccessMembers(),
   hasLabelledOnlyMember: (e) => e.hasLabelledOnlyMember(),
+  hasNonOwnerAccessHolder: (e) => e.hasNonOwnerAccessHolder('owner-a'),
   listAccessTokens: (e) => e.listAccessTokens(),
-  notifierCoverageRecorded: (e) => e.notifierCoverageRecorded(),
+  hasNotifierCoverage: (e) => e.hasNotifierCoverage(),
   readOpCheckpointKeys: (e) => e.readOpCheckpointKeys('op', 'fingerprint'),
   readHealthMemoClock: (e) => e.readHealthMemoClock(),
   listSynopsisSourceIds: (e) => e.listSynopsisSourceIds(),
@@ -108,6 +110,7 @@ const MOVED_CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   closeOpenLoop: (e) => e.closeOpenLoop('default', 1, 'done', 'test'),
   listOpenLoops: (e) => e.listOpenLoops(),
   readEntityOpenLoops: (e) => e.readEntityOpenLoops('people/a', 'default', 10),
+  countOpenLoopsByCounterpartyEmail: (e) => e.countOpenLoopsByCounterpartyEmail('default', ['a@example.com'], 'unanswered_inbound'),
 };
 
 test('every moved member that routes through the abort check has a case', () => {

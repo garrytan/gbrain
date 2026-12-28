@@ -54,10 +54,13 @@ describe('stdioVisibleTools (B1)', () => {
     expect(names).not.toContain('advisor');
   });
 
-  test('both gates on: full surfaced set returned unchanged', async () => {
-    const engine = engineWithGates({ 'mcp.publish_skills': 'true', 'mcp.publish_advisor': 'true', 'mcp.publish_memory_settings': 'true', 'mcp.publish_wakeshift': 'true' });
+  test('both gates on: full surfaced set returned without OAuth-only agent ops', async () => {
+    const engine = engineWithGates({ 'mcp.publish_skills': 'true', 'mcp.publish_advisor': 'true', 'mcp.publish_memory_settings': 'true', 'mcp.publish_wakeshift': 'true', 'mcp.publish_episodes': 'true' });
     const visible = await stdioVisibleTools(engine, operations);
-    expect(visible.map(op => op.name)).toEqual(operations.filter(op => !op.requiredScopes?.length && !op.cliOnly && op.publishGateKey !== 'mcp.publish_wakeshift').map(op => op.name));
+    expect(visible.map(op => op.name)).toEqual(operations.filter(op => !op.requiredScopes?.length && !op.cliOnly && op.scope !== 'agent' && op.publishGateKey !== 'mcp.publish_wakeshift' && op.publishGateKey !== 'mcp.publish_episodes').map(op => op.name));
+    expect(visible.map(op => op.name)).not.toContain('episode_query');
+    expect(visible.map(op => op.name)).not.toContain('submit_agent');
+    expect(visible.map(op => op.name)).not.toContain('get_agent_job');
     for (const op of operations.filter(op => op.requiredScopes?.length)) expect(visible).not.toContain(op);
   });
 
@@ -72,7 +75,7 @@ describe('stdioVisibleTools (B1)', () => {
   });
 
   test('surfaced set without gated ops passes through untouched (no gate read needed)', async () => {
-    const ungated = operations.filter(op => !op.publishGateKey && !op.requiredScopes?.length && !op.cliOnly);
+    const ungated = operations.filter(op => !op.publishGateKey && !op.requiredScopes?.length && !op.cliOnly && op.scope !== 'agent');
     let reads = 0;
     const engine = {
       getConfig: async () => { reads += 1; return null; },

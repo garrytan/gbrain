@@ -33,7 +33,7 @@
  * for a recommended merge or an undecidable pair, a paragraph for a person.
  */
 import type { BrainEngine } from '../engine.ts';
-import { shellQuote, type Action } from '../agent-output.ts';
+import { cliRenderContext, renderAction, shellQuote, type Action, type RenderContext } from '../agent-output.ts';
 import type { ContentRefusal } from '../import-screen.ts';
 import { RECOVERY_VERSION, type InvalidFrontmatterReason } from '../markdown.ts';
 import { TAG_MAX_BYTES } from '../tag-limit.ts';
@@ -126,7 +126,7 @@ export type GitHoldReason = InvalidFrontmatterReason | 'rename_source_changed' |
   | 'symlink_in_repo' | 'symlink_outside_root' | 'symlink_dangling' | 'symlink_loop' | 'permission_denied' | 'not_regular_file' | 'skip_worktree' | 'deleted_locally'
   | 'not_utf8' | 'control_character' | 'never_committed' | 'ignored' | 'origin_unknown' | 'storage_invalid';
 /** GBRA-130: why a `page_identity_changed` hold's path has no page sync may write (A-17, B-3, B-4). */
-export type PageIdentityHoldReason = 'several_tombstones' | 'spelling' | 'identity_differs';
+export type PageIdentityHoldReason = 'several_tombstones' | 'spelling' | 'identity_differs' | 'tombstone_access_rule';
 /** #6712 PR 4b: the sides a `file_drift` Decision can be about, and the states of a deleted side (design v3.2 §4). */
 export const FILE_DRIFT_SIDES = ['both', 'unknown', 'deleted'] as const;
 export type FileDriftSide = typeof FILE_DRIFT_SIDES[number];
@@ -151,6 +151,8 @@ export interface GitHoldMeta {
   working?: boolean;
   /** The held file is a rename destination: the page it moves when the hold clears. */
   rename_from?: SyncRename;
+  /** #13015: the held file undoes a rename from this live page; keep that page live until this hold clears, without moving its id. */
+  undone_from?: SyncRename;
   /** #6194 `concurrent_write`: the database-only request that wrote the page during the import, and the revision it wrote. */
   competing_request_id?: string;
   competing_operation?: string;
@@ -326,7 +328,7 @@ export function gitHoldFingerprint(sourceId: string, incarnation: string, path: 
 export const summaryFingerprint = (sourceId: string, incarnation: string) => `${sourceId}:${incarnation}`;
 
 /** Locks the source's summary row (creating it), so hold writes of one source serialize. */
-async function lockSummary(tx: Exec, sourceId: string, incarnation: string): Promise<number> {
+export async function lockSummary(tx: Exec, sourceId: string, incarnation: string): Promise<number> {
   const [row] = await tx.executeRaw<{ count: number | string }>(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
       VALUES($1,$2,jsonb_build_array(jsonb_build_object('source_id',$3::text,'incarnation',$4::text,'count',0,'stale',0)))
     ON CONFLICT(op,fingerprint) DO UPDATE SET updated_at=now()
@@ -489,21 +491,6 @@ export async function clearDeletionHold(tx: Exec, input: { sourceId: string; inc
   const hold = await readRow(tx, input.sourceId, input.incarnation, input.path);
   if (!hold || hold.code !== 'file_drift' || fileDriftSide(hold.meta) !== 'deleted') return false;
   return clearGitHold(tx, { ...input, observedAt: hold.observed_at });
-}
-
-/** GBRA-133: a deleted-side `file_drift` or a `concurrent_write` hold whose file is gone from the level and the disk (sync-pass.ts `deletionCandidates`). */
-export interface DeletionCandidate { path: string; page_id: number | null; slug: string | null }
-
-/**
- * GBRA-133: the candidates whose page is no longer live (no live page has its id or its slug), so both sides of the held
- * deletion agree and the stamp releases the hold. One statement; none without candidates.
- */
-export async function settledDeletionHolds(tx: Exec, sourceId: string, candidates: readonly DeletionCandidate[] | undefined): Promise<string[]> {
-  if (!candidates?.length) return [];
-  const live = await tx.executeRaw<{ id: string; slug: string }>('SELECT id::text AS id, slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (id = ANY($2::bigint[]) OR slug = ANY($3::text[]))',
-    [sourceId, candidates.flatMap(c => c.page_id === null ? [] : [c.page_id]), candidates.flatMap(c => c.slug === null ? [] : [c.slug])]);
-  const ids = new Set(live.map(row => row.id)), slugs = new Set(live.map(row => row.slug));
-  return candidates.filter(c => (c.page_id === null || !ids.has(String(c.page_id))) && (c.slug === null || !slugs.has(c.slug))).map(c => c.path);
 }
 
 /** GST-2568: the fingerprints of a source's holds; a managed pass reads them before it runs to count the holds it released (`releasedHoldCount`). */
@@ -1014,6 +1001,11 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
         user_message: `${record.path} has a frontmatter tag longer than the ${TAG_MAX_BYTES} bytes a tag can be, so sync holds it and the rest of source ${source} keeps syncing. Shorten that tag or split it into shorter tags, commit, then run gbrain sync --source ${source} --no-pull.`,
         why: 'Tags are stored in an index whose entries have a fixed size limit; no frontmatter repair shortens a tag, and the hold re-screens when the file changes.',
         verify: { argv: ['gbrain', 'sources', 'status', source, '--json'] } };
+    case 'slug_too_long':
+      return { argv: ['gbrain', 'sources', 'status', source, '--json'], consent: [], actor: 'user', requires_exclusive: false, docs: gitHoldDocs(record.code),
+        user_message: `${record.path} would be stored under a page slug over 255 characters, which no later write, delete or repair could name, so sync holds it and the rest of source ${source} keeps syncing. Move it to a shorter path (or give it a shorter slug: line), commit, then run gbrain sync --source ${source} --no-pull.`,
+        why: 'A page slug is at most 255 characters; no repair shortens a path, and the hold re-screens when the file changes. A page an older sync already stored under such a slug can be removed with gbrain delete.',
+        verify: { argv: ['gbrain', 'sources', 'status', source, '--json'] } };
     case 'visibility_noncanonical':
       return { argv: ['gbrain', 'sources', 'status', source, '--json'], consent: [], actor: 'user', requires_exclusive: false, docs: gitHoldDocs(record.code),
         user_message: `${record.path} asks for visibility: private in a spelling page privacy does not read (another case, a block scalar, a list, a flow mapping or a merge key), so sync holds it instead of storing a world-readable page, and the rest of source ${source} keeps syncing. Write visibility: private on its own frontmatter line (lowercase key and value), commit, then run gbrain sync --source ${source} --no-pull.`,
@@ -1057,6 +1049,9 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
         : record.meta.reason === 'spelling'
         ? `${record.path} and ${paths.length ? paths.join(', ') : 'another file'} differ only by letter case or separator, which another platform treats as one file, so sync held them rather than guess which is the page's; the rest of the source keeps syncing. `
           + `Keep one spelling, rename or remove the others and commit, then run gbrain sync --source ${source} --no-pull.`
+        : record.meta.reason === 'tombstone_access_rule'
+        ? `Deleted page ${JSON.stringify(slugs[0] ?? record.slug ?? '')} is protected by an exact page access rule or pending access coverage that cannot move onto a purge-style slug, so sync held ${record.path} and kept its renamed source page alive rather than weakening that access restriction; the rest of the source keeps syncing. `
+          + `Remove that deleted page's exact page access rule or pending access coverage, or rename ${record.path} to a different path and commit, then run gbrain sync --source ${source} --no-pull.`
         : `${record.path} maps to page ${JSON.stringify(slugs[0] ?? record.slug ?? '')}, whose file is gone, but its frontmatter id ${JSON.stringify(ids?.file ?? '')} differs from the page's id ${JSON.stringify(ids?.page ?? '')}, so it is a different document and sync held it rather than give it that page's facts, links and history; the rest of the source keeps syncing. `
           + `Give the file the page's id if it is the same document, or rename it so its slug differs, commit, then run gbrain sync --source ${source} --no-pull.`;
       return { argv: verify.argv, consent: [], actor: 'user', requires_exclusive: false, docs: gitHoldDocs(record.code, record.meta.reason), user_message,
@@ -1422,31 +1417,32 @@ export function recoveredReport(sourceId: string, recovered: { count: number; sa
     why: `${recovered.count} file(s)${prefix ? ` under ${prefix}/` : ''} imported only after quoting unquoted frontmatter values: whatever writes them emits YAML other tools refuse. Fix the generator to quote values (or write through put_page); the preview shows the on-disk quoting fix.` } };
 }
 
-/** #6188: the cursor's running total of files whose fences Tier 1 rewrote (classes and top directories only). */
-export interface FencesTally { count: number; by_class: Record<string, number>; sample_paths: string[]; dirs: Record<string, number> }
+/** #6188: the cursor's running total of files whose fences Tier 1 rewrote; GST-4061 `database_only`: rewrites sync wrote to no file. */
+export interface FencesTally { count: number; by_class: Record<string, number>; sample_paths: string[]; dirs: Record<string, number>; database_only?: number }
 
-/** Folds one normalized file into the cursor's running total. */
-export function addFencesNormalized(previous: FencesTally | undefined, path: string, fixes: ReadonlyArray<{ class: string }>): FencesTally {
+/** Folds one normalized file into the cursor's running total; `databaseOnly` when sync wrote the rewrite to no file. */
+export function addFencesNormalized(previous: FencesTally | undefined, path: string, fixes: ReadonlyArray<{ class: string }>, databaseOnly = false): FencesTally {
   const byClass = { ...(previous?.by_class ?? {}) };
   for (const fix of fixes) byClass[fix.class] = (byClass[fix.class] ?? 0) + 1;
-  const dir = path.includes('/') ? `${path.split('/')[0]}/` : './';
+  const dir = path.includes('/') ? `${path.split('/')[0]}/` : './', stayed = (previous?.database_only ?? 0) + (databaseOnly ? 1 : 0);
   return { count: (previous?.count ?? 0) + 1, by_class: byClass, sample_paths: [...(previous?.sample_paths ?? []), path].slice(0, 5),
-    dirs: { ...(previous?.dirs ?? {}), [dir]: (previous?.dirs?.[dir] ?? 0) + 1 } };
+    dirs: { ...(previous?.dirs ?? {}), [dir]: (previous?.dirs?.[dir] ?? 0) + 1 }, ...(stayed ? { database_only: stayed } : {}) };
 }
 
 /**
- * The sync result's `fences_normalized` (D12): files rewritten and committed,
- * fixes per class, writers by top directory (a file has no receipt principal),
+ * The sync result's `fences_normalized` (D12): files rewritten (GST-4061: `database_only` ones sync wrote to no file
+ * are never called committed), fixes per class, writers by top directory (a file has no receipt principal),
  * and for trusted local callers sample paths and their common directory.
  */
 export function fencesNormalizedReport(sourceId: string, tally: FencesTally | undefined, remote: boolean): FencesNormalized | undefined {
   if (!tally?.count) return undefined;
   const prefix = commonPathPrefix(tally.sample_paths);
   const writers = Object.entries(tally.dirs).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([writer, count]) => ({ writer, count }));
-  return { count: tally.count, by_class: tally.by_class as FencesNormalized['by_class'], writers,
+  const stayed = tally.database_only ?? 0, where = stayed === 0 ? 'and committed' : stayed === tally.count ? 'in the brain only (sync writes no file back to this checkout, so the files keep the malformed fence)' : `(${tally.count - stayed} committed, ${stayed} in the brain only because sync writes no file back to their checkout)`;
+  return { count: tally.count, by_class: tally.by_class as FencesNormalized['by_class'], writers, ...(stayed ? { database_only: stayed } : {}),
     ...(remote ? {} : { sample_paths: tally.sample_paths, common_prefix: prefix }),
     fix: { argv: ['gbrain', 'sources', 'status', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
-      why: `${tally.count} file(s)${!remote && prefix ? ` under ${prefix}/` : ''} had a malformed facts or takes fence that sync rewrote losslessly and committed (claims and existing row numbers unchanged); whatever writes them emits fences gbrain has to repair. ${STRUCTURED_WRITE_ADVICE} Re-read a normalized page before editing it.` } };
+      why: `${tally.count} file(s)${!remote && prefix ? ` under ${prefix}/` : ''} had a malformed facts or takes fence that sync rewrote losslessly ${where}, with claims and existing row numbers unchanged; whatever writes them emits fences gbrain has to repair. ${STRUCTURED_WRITE_ADVICE} Re-read a normalized page before editing it.` } };
 }
 
 /**
@@ -1501,9 +1497,15 @@ export async function buildHoldReport(engine: Exec, input: { sourceId: string; i
 }
 
 /** The hold fields as the sync JSON envelopes carry them (snake_case already). */
-export function syncHoldJsonFields(result: object): Record<string, unknown> {
+export function syncHoldJsonFields(result: object, ctx?: RenderContext): Record<string, unknown> {
   const fields = result as Record<string, unknown>;
   return Object.fromEntries(['held', 'held_count', 'held_needs_human', 'carried', 'skipped', 'holds_outstanding', 'holds_released', 'holds_escalated', 'holds_truncated', 'holds_pending_screen', 'holds_fix',
-    'converted_from_failed', 'recovered_frontmatter', 'fences_normalized', 'fence_issues', 'dry_run', 'would_hold', 'would_hold_count', 'would_normalize', 'would_normalize_count', 'screen_skipped', 'breaker', 'slug_lines_removed']
-    .filter(key => fields[key] !== undefined).map(key => [key, fields[key]]));
+    'converted_from_failed', 'recovered_frontmatter', 'fences_normalized', 'fence_issues', 'dry_run', 'would_hold', 'would_hold_count', 'would_normalize', 'would_normalize_count', 'screen_skipped', 'breaker', 'slug_lines_removed', 'deletes_withheld']
+    .filter(key => fields[key] !== undefined).map(key => {
+      if (key === 'deletes_withheld' && fields[key] && typeof fields[key] === 'object') {
+        const w = fields[key] as { fix?: Action & { next?: string } };
+        if (w.fix && !('next' in w.fix)) return [key, { ...w, fix: renderAction(w.fix, ctx ?? cliRenderContext()) }];
+      }
+      return [key, fields[key]];
+    }));
 }

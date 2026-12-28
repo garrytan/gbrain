@@ -54,12 +54,14 @@ function ctxFor(engine: BrainEngine | null, args: string[]): DoctorContext {
  * The engine with executeRaw delayed for statements matching `slow›, and statements matching `count› counted.
  * `settled()` resolves once every delayed statement has finished, so none outlives its test.
  */
-function instrumented(engine: BrainEngine, opts: { slow?: { match: RegExp; ms: number }; count?: RegExp } = {}): BrainEngine & { counted: number; settled: () => Promise<void> } {
+function instrumented(engine: BrainEngine, opts: { slow?: { match: RegExp; ms: number }; count?: RegExp; countMember?: string } = {}): BrainEngine & { counted: number; settled: () => Promise<void> } {
   const state = { counted: 0, delayed: new Set<Promise<unknown>>() };
   return new Proxy(engine, {
     get(target, key) {
       if (key === 'counted') return state.counted;
       if (key === 'settled') return async () => { await Promise.allSettled([...state.delayed]); };
+      // The forecast's topology read is one statement inside the typed readCapacityForecastInputs member now; the member's calls are counted.
+      if (opts.countMember && key === opts.countMember) return (...args: unknown[]) => { state.counted++; return (target as unknown as Record<string, (...a: unknown[]) => unknown>)[key](...args); };
       if (key === 'executeRaw') {
         return (sql: string, params?: unknown[], o?: unknown) => {
           if (opts.count?.test(sql)) state.counted++;
@@ -220,6 +222,26 @@ for (const kind of testBackends()) {
       expect(byName(checks, 'persistence_capacity')?.details?.health).not.toBe('unknown');
     }, 30_000);
 
+    test('#14435: an ordinary entry before the connection lane is bounded by the per-entry budget, not only by the pre-lane reserve', async () => {
+      // Held back until the runner gives up on it, so the cutoff never depends on machine speed.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const heldBack: DoctorEntry = {
+        name: 'held_back_example', emits: ['held_back_example'],
+        run: async () => { await held; return [{ name: 'held_back_example', status: 'ok', message: 'ok' }]; },
+      };
+      try {
+        await withEntryBudget(300, async () => {
+          const checks = await runDoctorRegistry(ctxFor(engine, ['--json', '--scope=brain', '--budget-ms', '8000']), [heldBack, connectionGateEntry, persistenceCapacityEntry]);
+          const check = byName(checks, 'held_back_example')!;
+          expect(check.details, JSON.stringify(check)).toMatchObject({ health: 'unknown', reason: 'budget', limit: 'entry', budget_ms: 300 });
+          expect(check.elapsed_ms!).toBeLessThan(2_000);
+        });
+      } finally {
+        release();
+      }
+    }, 30_000);
+
     test('--only X --budget-ms N gives X the whole N; the budget fix names a larger --budget-ms and running it completes the check', async () => {
       const slow = instrumented(engine, { slow: { match: /FROM persistence_counters/, ms: 600 } });
       await withEntryBudget(200, async () => {
@@ -255,6 +277,7 @@ for (const kind of testBackends()) {
           expect(fm.details, JSON.stringify(fm)).toMatchObject({ partial: true, exact: false, health: 'unknown', reason: 'bound', bound: 'time' });
           expect(fm.message).toMatch(/partial|NOT SCANNED/i);
           expect(fm.message).toContain('fm-example: NOT SCANNED');
+          expect(fm.message).toContain('PARTIAL SCAN');
           expect(Date.now() - started).toBeLessThan(600 + 400);
         });
       } finally {
@@ -332,7 +355,7 @@ for (const kind of testBackends()) {
     }, 30_000);
 
     test('Postgres: entry A out of time mid-forecast never makes entry B report a counter-only ok, and the run forecasts once', async () => {
-      const counting = instrumented(engine, { count: /FROM persistence_topology_changes/ });
+      const counting = instrumented(engine, { count: /FROM persistence_topology_changes/, countMember: 'readCapacityForecastInputs' });
       const lock = await lockTable(databaseUrl, 'persistence_requests', 1_500);
       try {
         const a = { ...persistenceCapacityEntry, name: 'capacity_a' };

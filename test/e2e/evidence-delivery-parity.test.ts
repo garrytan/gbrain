@@ -26,6 +26,7 @@
  * think's prompt) still match the frozen bytes, and query/recall report the
  * vector path as on.
  */
+import { withConfig } from '../helpers/long-page-fixture.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -44,9 +45,10 @@ import { emptyHome, withEnv } from '../helpers/with-env.ts';
 
 /** GST-687: the fixture pages carry no owner tier, so a remote reader gets each one's evidence fenced as a quote of its slug. */
 function asRead(remote: boolean, row: SearchResult, text: string): string {
-  if (!remote) return text;
+  const hdr = '[observed unknown]\n';
+  if (!remote) return hdr + text;
   expect((row as SearchResult & { quoted?: string }).quoted).toBe('transcript');
-  return fenceTranscriptText(text, row.slug);
+  return hdr + fenceTranscriptText(text, row.slug);
 }
 
 const FIXTURE = join(import.meta.dir, '../fixtures/goldens/evidence-delivery/off-path.json');
@@ -105,6 +107,7 @@ describe('evidence delivery parity', () => {
       const want = JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, string>;
       await engine.setConfig('search.return_unit', 'chunk');
       await engine.setConfig('think.return_unit', 'chunk');
+      await engine.setConfig('search.evidence_date_header', 'false');
       try {
         const got = await keyless(() => captureOffPath(engine));
         for (const key of Object.keys(want)) expect(`${key}: ${got[key]}`).toBe(`${key}: ${withCostWave(key, want[key])}`);
@@ -124,11 +127,11 @@ describe('evidence delivery parity', () => {
           }
         }
       } finally {
-        await engine.executeRaw(`DELETE FROM config WHERE key IN ('search.return_unit', 'think.return_unit')`);
+        await engine.executeRaw(`DELETE FROM config WHERE key IN ('search.return_unit', 'think.return_unit', 'search.evidence_date_header')`);
       }
     }, 120_000);
 
-    test(`the implied auto default matches assemble_evidence auto for the same hits (${backend})`, async () => {
+    test(`auto with search.long_page_unit off matches assemble_evidence auto for the same hits (${backend})`, () => withConfig(engines[backend]!, { 'search.long_page_unit': 'off' }, async () => {
       const engine = engines[backend]!;
       let expanded = 0;
       for (const remote of [false, true]) {
@@ -150,7 +153,7 @@ describe('evidence delivery parity', () => {
         }
       }
       expect(expanded).toBeGreaterThan(0);
-    }, 120_000);
+    }), 120_000);
 
     test(`an explicit budget delivers the same capped, dated evidence live and from frozen hits, every packing (${backend})`, async () => {
       const engine = engines[backend]!;

@@ -38,13 +38,18 @@ for s in "$@"; do
   fi
 done
 
+WEIGHTS_DIR="${GBRAIN_SHARD_WEIGHTS_DIR:-}"
+if [ -z "$WEIGHTS_DIR" ] && [ -d "$GBRAIN_SHARD_PACK_DIR/weights" ]; then
+  WEIGHTS_DIR="$GBRAIN_SHARD_PACK_DIR/weights"
+fi
+
 for s in "$@"; do
   dir="$GBRAIN_SHARD_PACK_DIR/$s"
   mkdir -p "$dir"
   rm -f "$dir/exit"
   (
     rc=0
-    COVERAGE_DIR="$dir/coverage" GBRAIN_TEST_RECEIPT_DIR="$dir/receipts" \
+    COVERAGE_DIR="$dir/coverage" GBRAIN_TEST_RECEIPT_DIR="$dir/receipts" GBRAIN_SHARD_WEIGHTS_DIR="$WEIGHTS_DIR" \
       bun scripts/capture-test-log.ts --job "test ($s)" --out "$dir/unit.log" -- \
       bash scripts/test-shard.sh "$s" "$total" > "$dir/console.txt" 2>&1 || rc=$?
     echo "$rc" > "$dir/exit"

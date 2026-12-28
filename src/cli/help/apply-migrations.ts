@@ -21,7 +21,6 @@ export const help: CliHelpSpec = {
     { name: '--force-schema', type: 'boolean', desc: 'Reset schema-version drift and re-run the schema migrations.' },
     { name: '--force', type: 'boolean', desc: 'Alias of --force-all: --force-orchestrator plus --force-schema.' },
     { name: '--force-all', type: 'boolean', desc: 'Both --force-orchestrator and --force-schema.' },
-    { name: '--skip-verify', type: 'boolean', desc: 'Bypass post-condition verify hooks on non-idempotent migrations.' },
     { name: '--require-db', type: 'boolean', desc: 'Exit 1 when the database is unreachable instead of running the filesystem-only plan.' },
     { name: '--host-dir', type: 'string', desc: 'Include this directory in the host-file walk (default $HOME/.claude and $HOME/.openclaw).' },
     { name: '--no-autopilot-install', type: 'boolean', desc: 'Skip the Phase F autopilot install (also GBRAIN_NO_AUTOPILOT_INSTALL=1).' },

@@ -52,14 +52,15 @@ export type DomainScorecards = Record<string, DomainScorecard>;
  */
 export async function aggregateDomainScorecards(
   engine: BrainEngine,
-  holder: string,
+  holder: string | readonly string[],
   domains: CalibrationDomain[],
   sourceId: string,
 ): Promise<DomainScorecards> {
+  const holders = Array.isArray(holder) ? [...holder] : [holder as string];
   const out: DomainScorecards = {};
   for (const domain of domains) {
     try {
-      const scorecard = await aggregateOneDomain(engine, holder, domain, sourceId);
+      const scorecard = await aggregateOneDomain(engine, holders, domain, sourceId);
       out[domain.name] = scorecard;
     } catch (err) {
       out[domain.name] = {
@@ -77,19 +78,19 @@ export async function aggregateDomainScorecards(
 
 async function aggregateOneDomain(
   engine: BrainEngine,
-  holder: string,
+  holders: string[],
   domain: CalibrationDomain,
   sourceId: string,
 ): Promise<DomainScorecard> {
   switch (domain.aggregator) {
     case 'scalar_brier':
-      return aggregateScalarBrier(engine, holder, domain, sourceId);
+      return aggregateScalarBrier(engine, holders, domain, sourceId);
     case 'weighted_brier':
-      return aggregateWeightedBrier(engine, holder, domain, sourceId);
+      return aggregateWeightedBrier(engine, holders, domain, sourceId);
     case 'count_based':
-      return aggregateCountBased(engine, holder, domain, sourceId);
+      return aggregateCountBased(engine, holders, domain, sourceId);
     case 'cluster_summary':
-      return aggregateClusterSummary(engine, holder, domain, sourceId);
+      return aggregateClusterSummary(engine, holders[0] ?? 'self', domain, sourceId);
   }
 }
 
@@ -100,10 +101,12 @@ async function aggregateOneDomain(
  */
 async function aggregateScalarBrier(
   engine: BrainEngine,
-  holder: string,
+  holders: string[],
   domain: CalibrationDomain,
   sourceId: string,
 ): Promise<DomainScorecard> {
+  const holderPredicate = holders.length > 1 ? 't.holder = ANY($2::text[])' : 't.holder = $2';
+  const holderParam = holders.length > 1 ? holders : holders[0];
   const rows = await engine.executeRaw<{
     n: number;
     brier: number | null;
@@ -118,12 +121,12 @@ async function aggregateScalarBrier(
      JOIN take_domain_assignments a ON a.take_id = t.id
      JOIN pages p ON p.id = t.page_id
      WHERE a.domain = $1
-       AND t.holder = $2
+       AND ${holderPredicate}
        AND t.active = TRUE
        AND t.resolved_outcome IS NOT NULL
        AND p.type = ANY($3::text[])
        AND p.source_id = $4`,
-    [domain.name, holder, domain.page_types, sourceId],
+    [domain.name, holderParam, domain.page_types, sourceId],
   );
   const row = rows[0] ?? { n: 0, brier: null, accuracy: null };
   return {
@@ -143,10 +146,12 @@ async function aggregateScalarBrier(
  */
 async function aggregateWeightedBrier(
   engine: BrainEngine,
-  holder: string,
+  holders: string[],
   domain: CalibrationDomain,
   sourceId: string,
 ): Promise<DomainScorecard> {
+  const holderPredicate = holders.length > 1 ? 't.holder = ANY($2::text[])' : 't.holder = $2';
+  const holderParam = holders.length > 1 ? holders : holders[0];
   const rows = await engine.executeRaw<{
     n: number;
     brier: number | null;
@@ -161,7 +166,7 @@ async function aggregateWeightedBrier(
        JOIN take_domain_assignments a ON a.take_id = t.id
        JOIN pages p ON p.id = t.page_id
        WHERE a.domain = $1
-         AND t.holder = $2
+         AND ${holderPredicate}
          AND t.active = TRUE
          AND t.resolved_outcome IS NOT NULL
          AND p.type = ANY($3::text[])
@@ -172,7 +177,7 @@ async function aggregateWeightedBrier(
        (SUM(sq_err * conviction) / NULLIF(SUM(conviction), 0))::real AS brier,
        (SUM(CASE WHEN hit THEN 1 ELSE 0 END)::real / NULLIF(COUNT(*), 0))::real AS accuracy
      FROM scored`,
-    [domain.name, holder, domain.page_types, sourceId],
+    [domain.name, holderParam, domain.page_types, sourceId],
   );
   const row = rows[0] ?? { n: 0, brier: null, accuracy: null };
   return {
@@ -191,10 +196,12 @@ async function aggregateWeightedBrier(
  */
 async function aggregateCountBased(
   engine: BrainEngine,
-  holder: string,
+  holders: string[],
   domain: CalibrationDomain,
   sourceId: string,
 ): Promise<DomainScorecard> {
+  const holderPredicate = holders.length > 1 ? 't.holder = ANY($2::text[])' : 't.holder = $2';
+  const holderParam = holders.length > 1 ? holders : holders[0];
   const rows = await engine.executeRaw<{ n: number; accuracy: number | null }>(
     `SELECT
        COUNT(*)::int AS n,
@@ -204,12 +211,12 @@ async function aggregateCountBased(
      JOIN take_domain_assignments a ON a.take_id = t.id
      JOIN pages p ON p.id = t.page_id
      WHERE a.domain = $1
-       AND t.holder = $2
+       AND ${holderPredicate}
        AND t.active = TRUE
        AND t.resolved_outcome IS NOT NULL
        AND p.type = ANY($3::text[])
        AND p.source_id = $4`,
-    [domain.name, holder, domain.page_types, sourceId],
+    [domain.name, holderParam, domain.page_types, sourceId],
   );
   const row = rows[0] ?? { n: 0, accuracy: null };
   return {

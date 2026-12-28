@@ -1,71 +1,86 @@
-# Research records
+# GBrain research beliefs and experiment log
 
-Everything we try in gbrain gets a page here, whatever the outcome: experiments,
-evals, pilots, quick looks and trial features. Read the matching page before you
-repeat an approach. These are historical evidence, not promises about current
-GBrain behavior. Eval results with their own preregistration also live in
-[gbrain-evals](https://github.com/garrytan/gbrain-evals/tree/main/docs/benchmarks);
-a page here links them instead of copying them.
+- **We keep a public, append-only record of what we have measured, what failed, and what remains an open hypothesis.** Read relevant entries here before starting retrieval, evaluation, or storage-architecture work so we do not repeat dead ends or confuse an unmeasured design bet with a shipped guarantee.
+- **Measured beliefs stay separate from hypotheses.** Every measured claim cites a public commit, pull request, or [garrytan/gbrain-evals](https://github.com/garrytan/gbrain-evals/tree/main/docs/benchmarks) report; anything without a public measurement is explicitly labeled as a **hypothesis / proposed test**, never as a shipped feature.
+- **No bureaucratic entry is required for routine engineering work.** Only add or supersede an entry for material discoveries, evaluation outcomes, negative or null results, architectural hypotheses, or belief reversals alongside the related PR.
 
-| Date | What we tried | Outcome |
-|---|---|---|
-| 2026-11-21 | [Rust engine parity test audit](rust-test-audit.md) | Research only; no code changed. The parity tests caught 23 of 29 reachable injected bugs. Recommends gating pushes to the Rust trunk on checks that already exist, failing a positive case on a refused or empty answer, and letting a case declare its expected value. |
-| 2026-11-20 | [Retrieval playbooks: a search recipe served on the turn](2026-11-20-retrieval-playbooks.md) | Cut candidate; nothing built. On 14 list-or-count questions the recipe got 9 right against plain's 6, one short of the +4 bar. gbrain's served "call context_pack at session start" line fixed GPT-6.2 Sol's first call whatever the recipe said. |
-| 2026-11-20 | [Finding duplicate people and companies: head-to-head](2026-11-20-entity-dedupe-head-to-head.md) | The automatic tier stays empty for people: it joined 36 of 488 different-person pairs (7.38%) on hard cases, 0 of 188 companies. Tuned Splink beat the proposed tier (+8.26 recall, −7.54 false-merge points), so a native version of that method is planned. |
-| 2026-11-20 | [A "no evidence found" line from memory](2026-11-20-no-evidence-line.md) | No build. Even a perfect line cut made-up answers on BEAM-500K by 2.0 points (−0.5 to 5.1) against a 13-point bar; particle-1 made up more answers with it. |
-| 2026-11-19 | [Reading several pages in one call](2026-11-19-multi-page-read.md) | Closed unmerged ([#9798](https://github.com/garrytan/gbrain/pull/9798)). Agents read more pages per cell, so tool text went up 13.8%, then 3.4% after a fair-share budget fix. |
-| 2026-11-17 | [Trunk Dynamic CI test skipping](2026-11-17-trunk-test-skipping.md) | Don't enforce; stays in learning mode. Enforcement would have skipped 10 of 52 gated failures, one a security-regressions failure. |
-| 2026-11-16 | [Multi-user prior art for the Rust engine](rust-engine/multi-user-prior-art.md) | Research only; no code changed. Recommends optimistic, serializable transactions in the FoundationDB style over a proven embedded store (redb leads the bake-off), deterministic simulation from the start, and a replacement without PGLite-style whole-brain locking for each Postgres lock and queue pattern gbrain uses today. Avoid the Rust Postgres rewrite as a dependency. |
-| 2026-11-15 | [Keyless any-word fill](2026-11-15-keyless-any-word-fill.md) | Shipped ([#9414](https://github.com/garrytan/gbrain/pull/9414)) after a first build was closed in review. Keyless LongMemEval S recall_all@10 80.64% → 91.06%, 0 questions worse. |
-| 2026-11-15 | [Per-turn context and OpenClaw's prompt cache](2026-11-15-openclaw-prompt-cache.md) | Shelved. Current OpenClaw already pins the system prompt; the fix cut cache writes 34% against a 70% bar. |
-| 2026-11-14 | [Skill resolver no-skill gate](2026-11-14-skill-resolver-no-skill-gate.md) | Shipped at 0.6 ([#9356](https://github.com/garrytan/gbrain/pull/9356)). No-skill suggestions 61/61 → 7/61 on a 351-skill set; still 93/112 at 750 skills, open. |
-| 2026-11-11 | [search_exact on the starter tool surface](2026-11-11-search-exact-starter-probe.md) | No change. Cat 40 list-or-count 9/84 → 17/84 (p = 0.057) while Opus cost per episode rose from $1.45 to $3.37. |
-| 2026-11-10 | [Reranker on or off for memory questions](2026-11-10-reranker-on-off.md) | Keep the reranker. 9 questions better with it, 7 without (p = 0.80); underpowered. |
-| 2026-11-08 | [Refresh write barrier](2026-11-08-refresh-write-barrier.md) | Passed; flag recommended on, still opt-in. 0 lost writes in 2,000 trials; gpt-6.1-sol strict success 4 → 60 of 60. |
-| 2026-09-29 | [PGLite managed-persistence write throughput](pglite-persistence-throughput-2026-09-29.md) | Shipped. PGLite soak 8.9 → 31.7 writes/s in matched 1,000-write runs on `standard-30`; the 10,000-write gate soak drops from 1,417 s to 277–308 s; Postgres 11.2 → 13.5 writes/s; all crash boundaries and full gates pass. |
-| 2026-09-24 | [T-Mem validation for GBrain](t-mem-2026-09-24/postmortem.md) | Feature [#5374](https://github.com/garrytan/gbrain/pull/5374) is mothballed, not merged. Preserve the research and evaluator separately: no completed custom feature-on score; a released-code pilot found a small descriptive-trigger retrieval signal but no demonstrated answer-quality gain. |
+## Current beliefs and active hypotheses
 
-Older recorded experiments, including answer-evidence packets and the
-October external-ideas waves, are listed in
-[eval-bench.md](../eval-bench.md#recorded-experiments-including-negative-results).
+| Date | Entry | Status | Summary |
+|---|---|---|---|
+| 2026-12-28 | [The right page is not enough: show the lines that answer](2026-12-28-show-the-lines-that-answer.md) | **Measured belief** | On 293 questions over long chats the delivered text held the answer in 238 `recall` answers instead of 176, in half the characters, once rows showed the paragraphs that match the question ([#14745](https://github.com/garrytan/gbrain/pull/14745)). Replaces section delivery as the default; a group of short pages that got worse in `recall` was fixed by also searching the subject's other names (23, then 67 of 103), and no agent benchmark has measured it yet |
+| 2026-12-23 | [Opt-in feature usefulness review (17 features kept off) and the live-trial rule](2026-12-23-opt-in-feature-review-and-trial-rule.md) | **Measured belief + negative / null findings** | Records 17 opt-in toggles kept off across three groups (4 caused harm in tests, 7 tested without clear benefit, 6 never properly measured); notes that 6 search toggles wait for one isolated fair retest each while staying on the `rust-next/` "do not port" list until one passes and the owner agrees (11 stay off without a retest); and sets the live-trial rule requiring an owner, end date, and server-recorded measure before starting. |
+| 2026-12-19 | [Can one agent help another catch a bug before it edits code?](2026-12-19-discovery-exchange.md) | **Hypothesis / proposed test (not shipped)** | Tests whether offering one verified, access-checked observation from another task helps an agent choose a stronger first test than ordinary GBrain search or a fixed checklist without causing unnecessary edits. Anchored to [ad1ff75](https://github.com/garrytan/gbrain/tree/ad1ff753cfa9a01ced4e161ab9632b4cc759d2b2); keeps proactive suggestions off the release plan until paired held-out results clear the falsification bar. |
+| 2026-12-18 | [Can a single Rust process keep memory searchable while it changes?](2026-12-18-single-host-rust-memory.md) | **Active architectural hypothesis (not shipped)** | Evaluates whether one SSD-backed Rust process (`rust-next/`) can sustain 1M pages and 100 active agents while keeping PostgreSQL and PGLite supported. Anchored to [#12087](https://github.com/garrytan/gbrain/pull/12087) (`501927be95`), separates public code and ledger checks from unpublished exploratory synthetic probes, documents the planned matched PostgreSQL 16 + `pgvector` comparator, and sets falsification targets without reopening the shelved PostgreSQL accelerator. |
+| 2026-12-15 | [What does "every" mean?](2026-12-15-what-does-every-mean.md) | **Hypothesis / proposed test (not shipped)** | Ranked retrieval finds candidates; an exact count requires a defined authorized snapshot, stable identity, complete coverage, four-valued evidence, and per-item proof. Unknown is not zero. Maps what merged [#6271](https://github.com/garrytan/gbrain/pull/6271), [#6738](https://github.com/garrytan/gbrain/pull/6738), and [#7230](https://github.com/garrytan/gbrain/pull/7230) solved vs what remains open. |
+| 2026-12-15 | [Finding the right document can still yield a wrong answer](2026-12-15-finding-right-doc-wrong-answer.md) | **Measured belief + negative findings** | Delivering matching sections of long governing documents (>=20k chars) recovered +9.58 to +10.0 pp on conflicting-source tasks and shipped on by default in [#10505](https://github.com/garrytan/gbrain/pull/10505). Preserves the failed October `F5` generalization on independent prose and separates external self-reported numbers from matched current baselines. |
+| 2026-12-15 | [Agent-native Rust design: recover guarantees from Postgres before choosing mechanisms](2026-12-15-agent-native-rust-design.md) | **Superseded (2026-12-17) — see [Rust engine roadmap](../architecture/rust-roadmap.md)** | Historical two-direction review preserved intact beneath a 2026-12-17 status banner: the PostgreSQL Rust accelerator (Direction A) was permanently shelved after native PostgreSQL 16 + `pgvector` and SQL lexical tuning won on complexity vs end-to-end benefit; standalone [`rust-next/`](../../rust-next/README.md) (Direction B) is the active Rust track while PostgreSQL and PGLite remain supported. |
 
-## Adding a page
+## Related documentation
 
-Add a page when a try reaches a decision (shipped, kept, cut, shelved, no build),
-and add its row above, newest first: the date it was decided, the page link
-phrased as what we tried, and the outcome with its headline number. Name the
-file `YYYY-MM-DD-<short-name>.md`. Use generic placeholders for people and
-companies (`alice-example`, `acme-example`), and link pull requests, runs or
-reports as sources; an internal tracker code can follow as a secondary note,
-never as the only source. A number you couldn't check against its source is
-written as "reported by", not as fact.
+- **Current verified wins and honest losses:** [docs/proof.md](../proof.md) and [docs/eval-bench.md](../eval-bench.md).
+- **Full benchmark reports and preregistrations:** [garrytan/gbrain-evals](https://github.com/garrytan/gbrain-evals/tree/main/docs/benchmarks) — link reports there instead of duplicating result tables here.
+- **Earlier internal experiment archive (Nov 2026 and prior):** [internal/docs/research/README.md](../../internal/docs/research/README.md).
+
+## Operating rules
+
+1. **Keep original evidence when beliefs change.** Do not erase or overwrite a failed or superseded belief. Add a new dated file that names what it supersedes and why.
+2. **Preserve negative findings alongside successes.** Record ordinary-search sufficiency, inconclusive runs, failed transfer to independent prose or new schemas, and superseded architectural assumptions.
+3. **Link public `garrytan/gbrain-evals` reports rather than duplicating results.** Summarize the key numbers with uncertainty bounds and link the primary report and commit/PR.
+4. **One file per experiment (`YYYY-MM-DD-<short-slug>.md`).** Separate files avoid merge contention across concurrent PRs; update the index table above only when current beliefs or active hypotheses change. Because dated entries are append-only, place `<!-- repo-paths: historical -->` above a section naming retired `scripts/` or `test/` paths and `<!-- gbrain-cli: historical -->` on or above a code fence or inline snippet naming retired CLI commands so CI doc guards stay green without rewriting history.
+5. **Never require entries for routine work.** Bug fixes, refactors, and ordinary maintenance ship without a research entry unless they uncover a material empirical or architectural finding.
+6. **Public-safety and source discipline.** Cite verified public sources (commits, PRs, public eval reports) for every measured claim. Label unmeasured designs as hypotheses or proposed tests. Use generic synthetic placeholders (`alice-example`, `acme-example`) and never commit private data, personal or private agent names, internal tracker IDs, or sealed evaluation material.
+
+## Entry template
+
+Create `docs/research/YYYY-MM-DD-<short-slug>.md` with the sections below:
 
 ```markdown
-# <What we tried> (<outcome>, <date>)
+# <Short, concrete title>
 
-- **We learned that ...** One to three plain takeaways, what works first.
+> **Status:** <Measured belief | Hypothesis / proposed test (not a shipped feature) | Active architectural hypothesis | Negative / null finding | Superseded by YYYY-MM-DD-...> · **Date:** YYYY-MM-DD
+
+- **We learned / Current hypothesis:** 2–3 plain sentences leading with the takeaway, stating failures or unmeasured scope plainly, and naming what to do.
 
 ## Question
-What we wanted to know, and why it mattered.
 
-## What was tried
-Build version or commit, method, models, and the bars set before the run.
+What specific question this investigates and why it matters for GBrain users or agents.
 
-## Results
-The numbers, each with its source (run, pull request, report).
+## Prior belief and confidence
 
-## Decision and why
-Shipped, kept, cut, shelved or no build, and the reason.
+What we believed before testing (or currently believe) and how confident we are.
 
-## Cost
-Model use and paid runs, or "not recorded" with where it lives.
+## What would disprove it
 
-## What would reopen it
-The evidence or change that would make this worth trying again.
+Concrete evidence or outcome that would falsify the hypothesis or overturn the prior belief.
+
+## Tested revision, method, and strongest baseline
+
+- **Tested revision:** Release version and commit SHA (or `Not yet tested — design hypothesis anchored to <version>`).
+- **Strongest baseline:** The strongest existing GBrain path, plain-file agent, SQL/zero-LLM baseline, or simpler alternative compared against.
+- **Method and controls:** Corpus, ablations, holdout/transfer checks, and negative controls.
+
+## Observed result
+
+Measured numbers with confidence intervals, sample sizes, and public cost where measured, linking the primary report — or explicitly `Not yet measured — hypothesis / proposed test`.
+
+## Limitations
+
+Scope bounds, counterevidence, negative findings (ordinary-search sufficiency, inconclusive cells, failed transfer), and what this does not prove.
+
+## Resulting product decision
+
+Shipped, kept, reverted, not built, or held as an unshipped hypothesis — and the current belief going forward.
+
+## Evidence that would reverse that decision
+
+The exact measured outcome or failing test that would flip the product decision.
+
+## Reproducer
+
+Public PR/commit links, benchmark report URLs, commands, or proposed test contract needed to verify or rerun the check.
+
+## Supersedes and next test
+
+Which prior entry (if any) this supersedes, and the single sharpest next test.
 ```
-
-## Living research maps
-
-| Research | What it is |
-|---|---|
-| [Rust rewrite research maps](rust-engine/README.md) | Maps of what TypeScript gbrain and gbrain-evals do today (storage engine, agent contract, jobs, tests, evals), pinned to one commit. The plan of record is [docs/designs/RUST_ENGINE.md](../designs/RUST_ENGINE.md) (PR #9593); the draft [PLAN.md](../plans/PLAN.md) is kept as research. |

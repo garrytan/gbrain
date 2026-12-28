@@ -21,19 +21,33 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { createHash } from 'crypto';
 
-import { gbrainPath, loadConfig } from '../core/config.ts';
-import { configureGateway, getChatModel, isAvailable } from '../core/ai/gateway.ts';
+import { configPath, gbrainPath, loadConfig } from '../core/config.ts';
+import { configureGateway, discoverBeforeOpenAICall, getChatFallbackChain, getChatModel, isAvailable } from '../core/ai/gateway.ts';
+import { getGatewayModelSource } from '../core/ai/gateway-model-sources.ts';
+import { latestOpenAIFrontierAstra } from '../core/ai/openai-latest.ts';
+import { getRecipe } from '../core/ai/recipes/index.ts';
+import { chatKeyStopped, PROVIDER_TIER_DEFAULTS } from '../core/model-config.ts';
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 import { runWithLimit } from '../core/worker-pool.ts';
 import { resolveCycleDefault, cycleDefaultSuffix } from '../core/eval/cycle-default.ts';
 import {
+  CROSS_MODAL_OPENAI_FRONTIER_MODEL,
+  crossModalCapFloorMicros,
   DEFAULT_DIMENSIONS,
   DEFAULT_SLOTS,
+  ESTIMATED_INPUT_TOKENS,
   estimateCost,
+  estimateCrossModalPromptTokens,
+  estimateSlotCallMicros,
+  priceCrossModalCallMicros,
   runEval,
+  unpricedCrossModalCapMessage,
 } from '../core/cross-modal-eval/runner.ts';
+import { priceFor, type PricingOverrides } from '../core/budget/reservation-cost.ts';
+import type { CrossModalPricingOverridesResult } from '../core/cycle/nightly-probe-routes.ts';
 import type {
   ProgressEvent,
+  RunEvalOpts,
   RunEvalResult,
   SlotConfig,
 } from '../core/cross-modal-eval/runner.ts';
@@ -59,7 +73,7 @@ REQUIRED (batch mode, v0.40.1.0 Track D / T3):
                            are filtered out. Mutually exclusive with --task.
 
 BATCH FLAGS:
-  --limit N                Slice the first N rows (default 10).
+  --limit N                Slice the first N rows (default up to 10, capped to fit --max-usd when --limit and --yes are omitted).
   --concurrent N           Semaphore cap; max N questions in-flight at once
                            (default 3, ceiling = 3 questions x 3 model slots =
                            9 parallel API calls). Per D6.
@@ -79,9 +93,9 @@ FLAGS:
                            dimensions (goal, depth, sourcing, specificity, useful).
   --cycles N               1-3. Default: 3 in TTY, 1 in non-TTY (T11). Each
                            cycle is 3 model calls; verdict aggregates over them.
-  --slot-a-model <id>      Override default 'openai:gpt-5.2'.
-  --slot-b-model <id>      Override default 'anthropic:claude-opus-4-7'.
-  --slot-c-model <id>      Override default 'deepseek:deepseek-v4-pro'.
+  --slot-a-model <id>      Override default '${DEFAULT_SLOTS[0]!.model}'.
+  --slot-b-model <id>      Override default '${DEFAULT_SLOTS[1]!.model}'.
+  --slot-c-model <id>      Override default '${DEFAULT_SLOTS[2]!.model}'.
   --receipt-dir <path>     Default: gbrainPath('eval-receipts').
   --max-tokens N           Output token budget per call. Default: 4000.
   --json                   Emit final aggregate as JSON to stdout (progress to stderr).
@@ -311,21 +325,129 @@ export function substituteUnavailableDefaultSlots(
   log: (line: string) => void = line => { process.stderr.write(line); },
 ): SlotConfig[] {
   let fallback: string | null = null;
+  let fallbackChain: string[] = [];
   try {
     const configured = getChatModel();
     if (isAvailable('chat', configured)) fallback = configured;
+    fallbackChain = getChatFallbackChain().filter(m => isAvailable('chat', m));
   } catch {
     /* gateway unconfigured — leave the defaults in place */
   }
   if (!fallback) return slots;
+
+  const providerFamily = (modelId: string): string | null => {
+    const p = splitProviderModelId(modelId).provider;
+    return p === 'claude-cli' ? 'anthropic' : p;
+  };
+  const canonicalModelKey = (modelId: string): string => {
+    const { provider, model } = splitProviderModelId(modelId);
+    const resolvedModel = (provider ? getRecipe(provider)?.aliases?.[model] : undefined) ?? model;
+    const fam = providerFamily(modelId);
+    return fam ? `${fam}:${resolvedModel}` : resolvedModel;
+  };
+
+  const usedModelKeys = new Set<string>();
+  const usedProviders = new Set<string>();
+  for (const s of slots) {
+    if (explicit[s.id] || isAvailable('chat', s.model)) {
+      usedModelKeys.add(canonicalModelKey(s.model));
+      const p = providerFamily(s.model);
+      if (p) usedProviders.add(p);
+    }
+  }
+
+  const providerDeepDefaults: string[] = [];
+  const providerReasoningDefaults: string[] = [];
+  const availableFamilies = new Set<string>();
+  for (const s of slots) {
+    if (isAvailable('chat', s.model)) {
+      const fam = providerFamily(s.model);
+      if (fam) availableFamilies.add(fam);
+    }
+  }
+  const discoveredOpenAIFrontier = latestOpenAIFrontierAstra();
+  for (const entry of PROVIDER_TIER_DEFAULTS) {
+    const deep = entry.provider === 'openai'
+      ? (discoveredOpenAIFrontier === null ? entry.tiers('deep') : (discoveredOpenAIFrontier ?? CROSS_MODAL_OPENAI_FRONTIER_MODEL))
+      : entry.tiers('deep');
+    if (isAvailable('chat', deep)) {
+      providerDeepDefaults.push(deep);
+      const fam = providerFamily(deep);
+      if (fam) availableFamilies.add(fam);
+    }
+    const reasoning = entry.tiers('reasoning');
+    if (isAvailable('chat', reasoning)) providerReasoningDefaults.push(reasoning);
+  }
+  const hasMultiKeyedProviders = availableFamilies.size >= 2;
+  const chatIsImplicitTierDefault = getGatewayModelSource('chat', fallback)?.source === 'tier_default';
+
+  const pickSubstitute = (): { model: string; viaConfigured: boolean } => {
+    // 1. Prefer an available model from a provider family not yet on the panel
+    //    so multi-provider installs (e.g. OpenAI + Anthropic) keep distinct
+    //    judges instead of duplicating the configured chat model across slots.
+    //    When the gateway chat model is an implicit tier_default (not a user
+    //    pin), prefer the provider's frontier substitute before falling back to
+    //    the implicit chat default so unpinned multi-provider installs (e.g.
+    //    Google + OpenAI + DeepSeek) select Astra over Sol.
+    const unrepresentedCandidates =
+      hasMultiKeyedProviders && chatIsImplicitTierDefault
+        ? [...fallbackChain, ...providerDeepDefaults, fallback!]
+        : [fallback!, ...fallbackChain, ...providerDeepDefaults];
+    for (const candidate of unrepresentedCandidates) {
+      const p = providerFamily(candidate);
+      if (p && !usedProviders.has(p) && !usedModelKeys.has(canonicalModelKey(candidate))) {
+        return { model: candidate, viaConfigured: candidate === fallback };
+      }
+    }
+    // 2. Next, prefer a configured/fallback model (and secondary tier when
+    //    multiple provider families are keyed, e.g. Google + Anthropic) whose
+    //    canonical model is not yet assigned to another slot.
+    const distinctCandidates = hasMultiKeyedProviders
+      ? [fallback!, ...fallbackChain, ...providerDeepDefaults, ...providerReasoningDefaults]
+      : [fallback!, ...fallbackChain];
+    for (const candidate of distinctCandidates) {
+      if (!usedModelKeys.has(canonicalModelKey(candidate))) {
+        return { model: candidate, viaConfigured: candidate === fallback };
+      }
+    }
+    // 3. Single-provider last resort: use the configured chat model (#4636).
+    return { model: fallback!, viaConfigured: true };
+  };
+
   return slots.map(s => {
-    if (explicit[s.id] || isAvailable('chat', s.model)) return s;
+    if (explicit[s.id] || isAvailable('chat', s.model) || chatKeyStopped(s.model)) return s;
+    const chosen = pickSubstitute();
+    usedModelKeys.add(canonicalModelKey(chosen.model));
+    const chosenProvider = providerFamily(chosen.model);
+    if (chosenProvider) usedProviders.add(chosenProvider);
+    const desc = chosen.viaConfigured
+      ? `the configured chat model ${chosen.model}`
+      : `available provider model ${chosen.model}`;
     log(
       `[eval cross-modal] slot ${s.id} default ${s.model} has no usable provider here; ` +
-      `using the configured chat model ${fallback} instead (#4636).\n`,
+      `using ${desc} instead (#4636).\n`,
     );
-    return { ...s, model: fallback as string };
+    return { ...s, model: chosen.model };
   });
+}
+
+async function resolveAvailableDefaultSlots(
+  slots: SlotConfig[],
+  explicit: Record<string, string | undefined>,
+  log?: (line: string) => void,
+): Promise<SlotConfig[]> {
+  const pending: string[] = [];
+  const firstPass = substituteUnavailableDefaultSlots(slots, explicit, line => { pending.push(line); });
+  const autoOpenAI = firstPass.find(
+    (s, i) => !explicit[s.id] && slots[i]?.model !== s.model && splitProviderModelId(s.model).provider === 'openai',
+  );
+  if (autoOpenAI) {
+    await discoverBeforeOpenAICall(autoOpenAI.model);
+    return substituteUnavailableDefaultSlots(slots, explicit, log);
+  }
+  const emit = log ?? (line => { process.stderr.write(line); });
+  for (const line of pending) emit(line);
+  return firstPass;
 }
 
 /**
@@ -336,6 +458,9 @@ export function substituteUnavailableDefaultSlots(
  */
 export interface RunCrossModalOpts {
   runEval?: typeof runEval;
+  pricingOverrides?: PricingOverrides;
+  pricingOverridesLoader?: () => Promise<PricingOverrides | CrossModalPricingOverridesResult | undefined>;
+  configPath?: string;
   /**
    * #5872: the caller already configured the gateway from its brain (the
    * nightly probe inside the autopilot daemon). Skip configureGatewayForCli(),
@@ -367,6 +492,60 @@ export function resolveSlotModels(flags: SlotFlags, pins: SlotPins): SlotConfig[
 }
 
 /** The pins to consult: none when every slot is flagged, and a throwing reader counts as no pins. */
+function isOverridesResult(value: unknown): value is CrossModalPricingOverridesResult {
+  if (!value || typeof value !== 'object' || !('status' in value)) return false;
+  const s = (value as { status?: unknown }).status;
+  return s === 'loaded' || s === 'absent' || s === 'unreadable';
+}
+
+function isConfigFileUnreadable(cfgPath: string): boolean {
+  try {
+    const parsed = JSON.parse(readFileSync(cfgPath, 'utf-8'));
+    return typeof parsed !== 'object' || parsed === null || Array.isArray(parsed);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code !== 'ENOENT';
+  }
+}
+
+async function resolvePricingOverrides(opts: RunCrossModalOpts): Promise<CrossModalPricingOverridesResult> {
+  if (opts.pricingOverrides !== undefined) return { status: 'loaded', overrides: opts.pricingOverrides };
+  if (!opts.pricingOverridesLoader) return { status: 'absent' };
+  try {
+    const res = await opts.pricingOverridesLoader();
+    if (res === undefined) return { status: 'absent' };
+    if (isOverridesResult(res)) {
+      if (res.status === 'absent' && res.noBrain && isConfigFileUnreadable(opts.configPath ?? configPath())) {
+        return { status: 'unreadable', reason: 'brain config file could not be read or parsed' };
+      }
+      return res;
+    }
+    return { status: 'loaded', overrides: res };
+  } catch (err) {
+    const msg = (err instanceof Error ? err.message : String(err)).replace(/:\/\/[^/\s@]+@/g, '://***@');
+    return { status: 'unreadable', reason: msg.replace(/\s+/g, ' ').trim().slice(0, 180) || 'unknown read error' };
+  }
+}
+
+async function resolveBatchPricingOverrides(
+  opts: RunCrossModalOpts,
+  maxUsd: number,
+  yes: boolean,
+): Promise<{ ok: true; overrides: PricingOverrides | undefined } | { ok: false }> {
+  const res = await resolvePricingOverrides(opts);
+  if (res.status !== 'unreadable') return { ok: true, overrides: res.status === 'loaded' ? res.overrides : undefined };
+  if (!yes) {
+    process.stderr.write(
+      `Error: cannot verify saved pricing.overrides (${res.reason}), so the $${maxUsd.toFixed(2)} cost cap ` +
+      `can't be safely enforced without risking undercounting a higher configured rate. ` +
+      `Unlock or repair the brain database and inspect overrides with: gbrain pricing list ` +
+      `(or gbrain config get pricing.overrides) — then retry, or pass --yes to bypass cap enforcement.\n`,
+    );
+    return { ok: false };
+  }
+  process.stderr.write(`[eval cross-modal batch] warning: could not read pricing.overrides (${res.reason}); cost estimate may be incomplete.\n`);
+  return { ok: true, overrides: undefined };
+}
+
 async function readSlotPins(flags: SlotFlags, read: RunCrossModalOpts['slotConfig']): Promise<SlotPins> {
   if (!read || (flags.slotAModel && flags.slotBModel && flags.slotCModel)) return {};
   try {
@@ -446,12 +625,18 @@ export async function runEvalCrossModal(args: string[], opts: RunCrossModalOpts 
   }
   // #4636: swap unusable frontier defaults for the configured chat model
   // (before the cost estimate so the banner prices what actually runs).
-  slots = substituteUnavailableDefaultSlots(slots, {
+  slots = await resolveAvailableDefaultSlots(slots, {
     A: parsed.slotAModel ?? pins.A, B: parsed.slotBModel ?? pins.B, C: parsed.slotCModel ?? pins.C,
   });
 
   // Cost estimate (T11=B).
-  const cost = estimateCost(slots, cycles, maxTokens);
+  const inputTokens = Math.max(ESTIMATED_INPUT_TOKENS, estimateCrossModalPromptTokens(parsed.task, dimensions, outputContent));
+  const overridesRes = await resolvePricingOverrides(opts);
+  if (overridesRes.status === 'unreadable') {
+    process.stderr.write(`[eval cross-modal] warning: could not read pricing.overrides (${overridesRes.reason}); cost estimate may be incomplete.\n`);
+  }
+  const pricingOverrides = overridesRes.status === 'loaded' ? overridesRes.overrides : undefined;
+  const cost = estimateCost(slots, cycles, maxTokens, inputTokens, pricingOverrides);
   process.stderr.write(
     `[eval cross-modal] estimated cost: ~$${cost.perCycleUSD.toFixed(2)}/cycle, ` +
       `~$${cost.perRunMaxUSD.toFixed(2)} max for ${cycles} cycle(s)${cycleDefaultSuffix(cycleDef)}.\n`,
@@ -757,9 +942,72 @@ function readBatchRows(path: string): BatchReadResult {
   return { rows, upstream_errors, malformed_count };
 }
 
+function quoteBatchRow(
+  row: BatchRow, dimensions: string[], slots: SlotConfig[], cycles: number, maxTokens: number, overrides?: PricingOverrides,
+) {
+  const task = row.answer
+    ? `${row.question}\n\nExpected answer (gold label from the benchmark dataset): ${row.answer}`
+    : row.question;
+  const inputTokens = Math.max(ESTIMATED_INPUT_TOKENS, estimateCrossModalPromptTokens(task, dimensions, row.hypothesis));
+  const cost = estimateCost(slots, cycles, maxTokens, inputTokens, overrides);
+  const effectiveCycles = Math.min(3, Math.max(1, Math.floor(cycles)));
+  const calls = slots.map(slot => estimateSlotCallMicros(slot, maxTokens, inputTokens, overrides));
+  const exactMicros = calls.reduce<number>((sum, call) => sum + (call ?? 0) * effectiveCycles, 0);
+  const enforcedMicros = Math.max(Math.round(cost.perRunMaxUSD * 1e6), exactMicros);
+  return { task, inputTokens, exactMicros, enforcedMicros, unpriced: calls.includes(null), notes: cost.notes };
+}
+
+type BatchQuote = ReturnType<typeof quoteBatchRow>;
+type BatchHooks = Pick<RunEvalOpts, 'canDispatch' | 'canRetry' | 'onCallSettled'>;
+
+/**
+ * Gate batch correction retries against the remaining --max-usd headroom when
+ * --yes was not passed so a malformed slot retry cannot push spend above cap.
+ * Uses unrounded integer microdollars for both baseline and retries and denies
+ * retries when the retrying slot or any baseline slot is unpriced.
+ */
+function makeBatchBudgetGate(
+  maxMicros: number, quotes: BatchQuote[], maxTokens: number, overrides?: PricingOverrides,
+): (rowInputTokens: number) => BatchHooks {
+  const baselineMicros = quotes.reduce((total, q) => total + q.exactMicros, 0);
+  const unpriced = quotes.some(q => q.unpriced);
+  let remainingMicros = Math.max(0, maxMicros - baselineMicros);
+  return rowInputTokens => ({
+    canDispatch(slot, context) {
+      if (unpriced || remainingMicros < 0) return false;
+      if (context.inputTokens <= rowInputTokens) return true;
+      const needed = estimateSlotCallMicros(slot, maxTokens, context.inputTokens, overrides);
+      const base = estimateSlotCallMicros(slot, maxTokens, rowInputTokens, overrides);
+      if (needed === null || base === null) return false;
+      const delta = Math.max(0, needed - base);
+      if (delta > remainingMicros) return false;
+      remainingMicros -= delta;
+      return true;
+    },
+    canRetry(slot, context) {
+      if (unpriced) return false;
+      const micros = estimateSlotCallMicros(slot, maxTokens, context?.correctionInputTokens ?? rowInputTokens, overrides);
+      if (micros === null || micros > remainingMicros) return false;
+      remainingMicros -= micros;
+      return true;
+    },
+    onCallSettled({ slot, usage, reservedInputTokens, unknownUsage, unbilled, error }) {
+      const reserved = estimateSlotCallMicros(slot, maxTokens, reservedInputTokens, overrides);
+      if (reserved === null) return;
+      const settled = error !== undefined
+        ? crossModalCapFloorMicros(slot, maxTokens, reservedInputTokens, usage, overrides, error)
+        : unknownUsage
+          ? (unbilled ? 0 : crossModalCapFloorMicros(slot, maxTokens, reservedInputTokens, usage, overrides))
+          : priceCrossModalCallMicros(slot.model, usage, overrides);
+      if (settled !== null && settled > reserved) remainingMicros -= settled - reserved;
+    },
+  });
+}
+
 async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promise<number> {
   // Defaults specific to batch mode.
-  const limit = parsed.limit ?? 10;
+  const DEFAULT_BATCH_LIMIT = 10;
+  const limit = parsed.limit ?? DEFAULT_BATCH_LIMIT;
   const concurrent = parsed.concurrent ?? 3;
   const cycles = parsed.cycles ?? 1; // default 1 in batch to bound cost
   const dimensions = parsed.dimensions ?? DEFAULT_DIMENSIONS;
@@ -778,9 +1026,15 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
     );
     return 1;
   }
+  if (cycles < 1 || cycles > 3) {
+    process.stderr.write(
+      `Error: --cycles must be between 1 and 3 (got ${cycles}).\n`,
+    );
+    return 1;
+  }
 
-  // Read + slice rows BEFORE configuring the gateway so a malformed batch
-  // file fails fast without spending any setup time.
+  // Read rows BEFORE configuring the gateway so a malformed batch file
+  // fails fast without spending any setup time.
   let rows: BatchRow[];
   let upstreamErrors: UpstreamErrorRow[];
   let malformedCount: number;
@@ -800,7 +1054,6 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
     process.stderr.write(`Error: --batch file has zero usable rows\n`);
     return 1;
   }
-  if (limit < rows.length) rows = rows.slice(0, limit);
 
   // Configure gateway (same path as single-task mode). When runEval is
   // injected (test mode), skip the gateway availability gate — the injected
@@ -819,23 +1072,52 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
       return 1;
     }
     // #4636: swap unusable frontier defaults for the configured chat model.
-    slots = substituteUnavailableDefaultSlots(slots, {
+    slots = await resolveAvailableDefaultSlots(slots, {
       A: parsed.slotAModel ?? pins.A, B: parsed.slotBModel ?? pins.B, C: parsed.slotCModel ?? pins.C,
     });
   }
 
-  // Pre-flight cost estimate. Refuse if over --max-usd without --yes.
-  const perQuestion = estimateCost(slots, cycles, maxTokens);
-  const estTotal = perQuestion.perRunMaxUSD * rows.length;
+  const batchOverrides = await resolveBatchPricingOverrides(opts, maxUsd, parsed.yes);
+  if (!batchOverrides.ok) return 1;
+  const pricingOverrides = batchOverrides.overrides;
+  if (!parsed.yes) {
+    const missing = slots.find(slot => priceFor(slot.model, 'chat', pricingOverrides) === null);
+    if (missing) {
+      process.stderr.write(`Error: ${unpricedCrossModalCapMessage(missing.model, maxUsd)}\n`);
+      return 1;
+    }
+  }
+
+  // Pre-flight cost estimate. When --limit and --yes are both omitted, fit the
+  // implicit batch size under --max-usd (keeping the $5 default guard intact,
+  // while explicit --limit and --yes runs such as the nightly probe keep 10).
+  const maxMicros = Math.floor(maxUsd * 1e6 + 1e-6);
+  const quotes: BatchQuote[] = [];
+  let enforcedTotalMicros = 0;
+  for (const row of rows.slice(0, limit)) {
+    const quote = quoteBatchRow(row, dimensions, slots, cycles, maxTokens, pricingOverrides);
+    if (parsed.limit === undefined && !parsed.yes && quotes.length && enforcedTotalMicros + quote.enforcedMicros > maxMicros) {
+      process.stderr.write(
+        `[eval cross-modal batch] capping implicit --limit from ${limit} to ${quotes.length} to fit --max-usd $${maxUsd.toFixed(2)} ` +
+        `(pass --limit ${limit} --yes or raise --max-usd to score all ${Math.min(limit, rows.length)}).\n`,
+      );
+      break;
+    }
+    enforcedTotalMicros += quote.enforcedMicros;
+    quotes.push(quote);
+  }
+  rows = rows.slice(0, quotes.length);
+
+  const estTotal = Math.round(enforcedTotalMicros) / 1e6;
   process.stderr.write(
     `[eval cross-modal batch] estimated cost: ~$${estTotal.toFixed(2)} ` +
     `for ${rows.length} questions x ${cycles} cycle(s) x 3 slots ` +
-    `(per-question ~$${perQuestion.perRunMaxUSD.toFixed(2)}, concurrent=${concurrent})\n`,
+    `(per-question ~$${(estTotal / Math.max(1, rows.length)).toFixed(2)}, concurrent=${concurrent})\n`,
   );
-  for (const note of perQuestion.notes) {
+  for (const note of quotes[0]?.notes ?? []) {
     process.stderr.write(`[eval cross-modal batch] note: ${note}\n`);
   }
-  if (estTotal > maxUsd && !parsed.yes) {
+  if (enforcedTotalMicros > maxMicros && !parsed.yes) {
     process.stderr.write(
       `Error: estimated cost $${estTotal.toFixed(2)} exceeds --max-usd $${maxUsd.toFixed(2)}; ` +
       `pass --yes to proceed or lower --limit / --cycles.\n`,
@@ -847,6 +1129,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   // end of the batch (per D10 — keeps ~/.gbrain/eval-receipts/ clean).
   const batchTempDir = mkdtempSync(join(tmpdir(), 'gbrain-batch-receipts-'));
   const runEvalFn = opts.runEval ?? runEval;
+  const gate = parsed.yes ? undefined : makeBatchBudgetGate(maxMicros, quotes, maxTokens, pricingOverrides);
 
   try {
     const results = await runWithLimit({
@@ -857,9 +1140,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
         return await runEvalFn({
           // With a gold answer the judges can actually verify correctness;
           // without one they see only {question, hypothesis} and cannot.
-          task: row.answer
-            ? `${row.question}\n\nExpected answer (gold label from the benchmark dataset): ${row.answer}`
-            : row.question,
+          task: quotes[idx]!.task,
           output: row.hypothesis,
           slug: row.question_id,
           dimensions,
@@ -867,6 +1148,8 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
           cycles,
           receiptDir: batchTempDir,
           maxTokens,
+          ...(!parsed.yes ? { maxRetries: 0 } : {}),
+          ...gate?.(quotes[idx]!.inputTokens),
         });
       },
     });

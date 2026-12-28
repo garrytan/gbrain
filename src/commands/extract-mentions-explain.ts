@@ -22,7 +22,7 @@ import { aliasOptsOf } from '../core/mentions/pass.ts';
 import { readIdentitySiblings } from '../core/mentions/siblings.ts';
 import { MENTION_EXTRACTOR_VERSION } from '../core/mentions/pass.ts';
 
-export type ExplainReason = 'ambiguous_first_word' | 'below_min_length' | 'generic_token' | 'alias_collision' | 'case_mismatch'
+export type ExplainReason = 'ambiguous_first_word' | 'below_min_length' | 'generic_token' | 'common_word' | 'alias_collision' | 'case_mismatch'
   | 'type_not_linkable' | 'linking_disabled' | 'pending' | 'ignored_by_page' | 'ignored_by_config' | 'excluded_by_config' | 'denied_by_config' | 'not_a_known_name';
 
 export interface MentionExplanation {
@@ -44,21 +44,22 @@ export interface MentionExplanation {
 }
 
 const DROP_REASON: Record<DroppedName['reason'], ExplainReason> = {
-  below_min_length: 'below_min_length', generic_token: 'generic_token', alias_collision: 'alias_collision',
+  below_min_length: 'below_min_length', generic_token: 'generic_token', common_word: 'common_word', alias_collision: 'alias_collision',
   ambiguous_first_word: 'ambiguous_first_word', ignored: 'ignored_by_config', excluded_slug: 'excluded_by_config', title_wins: 'alias_collision',
 };
 
 const MESSAGES: Record<ExplainReason, string> = {
   ambiguous_first_word: 'This single word is the first word of a longer entity name in this source, so it never links alone; write the full name.',
   below_min_length: 'Names shorter than 4 characters never link (too many false matches), except a 2-3 character code the entity page declares for itself ("Also called JOF", "Account code: JOF"); write the full name or declare the code on the entity\'s own page.',
-  generic_token: 'This is a generic word (role, document or placeholder), so it never links as a single-word name.',
+  generic_token: 'This is a generic word (role, document or placeholder), so it never links as a single-word name; opt in with `gbrain config set mentions.allow <word>` or link it explicitly.',
+  common_word: 'This is a common English word, stopword, number, or punctuation-only title, so it never auto-links as a single-word name; opt in with `gbrain config set mentions.allow <word>` or link it with [[wikilinks]].',
   alias_collision: 'Another page in this source claims the same name (or it is another page\'s exact title), so the alias is dropped as ambiguous.',
   case_mismatch: 'This alias is case-sensitive (a single-word declared code) and the text uses a different case.',
   type_not_linkable: 'This page type is not a linkable entity type; add it with `gbrain config set mentions.entity_types +<type>`.',
   linking_disabled: 'Mention linking is off (auto_link or mentions.auto_link is false).',
   pending: 'The page changed or was never scanned since the last mention pass.',
   ignored_by_page: 'The page lists this name in its frontmatter `mention_ignore`.',
-  ignored_by_config: 'The name is on an ignore list (`mentions.ignore` or the built-in ambiguous-brand list).',
+  ignored_by_config: 'The name is on an ignore list (`mentions.ignore` or the built-in ambiguous-brand list); built-in brands can be opted in with `gbrain config set mentions.allow <name>`.',
   excluded_by_config: 'The page is listed in `mentions.exclude_slugs`, so none of its names link.',
   denied_by_config: 'The name is on `mentions.alias_deny` or the page\'s frontmatter `alias_deny`, so it is never derived as an alias.',
   not_a_known_name: 'No linkable entity page has this title, title subject or alias in this source.',

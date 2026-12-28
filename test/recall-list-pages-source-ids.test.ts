@@ -134,10 +134,10 @@ for (const kind of testBackends()) {
     }
 
     describe('through dispatch on the starter surface', () => {
-      const call = (name: string, args: Record<string, unknown>) => dispatchToolCall(engine, name, args, {
+      const call = (name: string, args: Record<string, unknown>, extra: { includeMeta?: boolean } = {}) => dispatchToolCall(engine, name, args, {
         remote: true, transport: 'http', sourceId: 'source-a', auth: GRANTED_ABC as never, surface: 'starter',
         allowedOps: allowedOpNames(operations as never, 'starter'), config: { engine: kind, embedding_disabled: true } as never,
-        metaHook: getBrainHotMemoryMeta,
+        metaHook: getBrainHotMemoryMeta, ...extra,
       } as never) as Promise<{ isError?: boolean; content: Array<{ text: string }>; _meta?: Record<string, unknown> }>;
 
       test('the hidden source_ids param still narrows recall and list_pages', async () => {
@@ -151,10 +151,10 @@ for (const kind of testBackends()) {
 
       test('a call that names sources gets no ambient-source hot memory', async () => {
         __resetHotMemoryCacheForTests();
-        const control = await call('list_pages', {});
+        const control = await call('list_pages', {}, { includeMeta: true });
         expect(JSON.stringify(control._meta?.brain_hot_memory ?? null)).toContain('alpha team');
-        for (const [name, args] of [['list_pages', { source_ids: ['source-b'] }], ['search', { query: 'zephyrblatt', source_ids: ['source-b'] }], ['list_pages', { source_id: 'source-b' }]] as const) {
-          const out = await call(name, args);
+        for (const [name, args] of [['list_pages', { source_ids: ['source-b'] }], ['search', { query: 'zephyrblatt', source_ids: ['source-b'], include_meta: true }], ['list_pages', { source_id: 'source-b' }]] as const) {
+          const out = await call(name, args, { includeMeta: true });
           expect(out.isError ?? false).toBe(false);
           expect(out._meta?.brain_hot_memory).toBeUndefined();
           expect(JSON.stringify(out)).not.toContain('alpha team');

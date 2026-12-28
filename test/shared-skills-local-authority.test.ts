@@ -45,8 +45,9 @@ test('resident stdio reads honor verified identity, original ceilings, and live 
           for (const auth of [
             { ...remote.auth!, allowedOperations: [] }, { ...remote.auth!, scopes: [] },
             { ...remote.auth!, clientId: 'unverified-identity' }, { ...remote.auth!, grantProjectionDegraded: true },
-            { ...remote.auth!, fenceProjectionDegraded: true }, { ...remote.auth!, effectiveSurface: 'verbs' as const },
+            { ...remote.auth!, fenceProjectionDegraded: true }, { ...remote.auth!, effectiveSurface: 'verbs' as const }, { ...remote.auth!, effectiveSurface: 'core' as const },
           ]) await expect(authorizeSkillRead({ ...remote, auth }, 'list_skills')).rejects.toMatchObject({ code: 'permission_denied' });
+          await expect(authorizeSkillRead({ ...ctx, remote: true, auth: { token: '', clientId: 'direct-core', scopes: ['read'], effectiveSurface: 'core' } }, 'list_skills')).rejects.toMatchObject({ code: 'permission_denied' });
           await expect(authorizeSkillRead(remote, 'get_skill')).rejects.toMatchObject({ code: 'permission_denied' });
           await engine.executeRaw('UPDATE persistence_local_writers SET grant_ceiling=$1::text::jsonb WHERE id=$2::uuid',
             [JSON.stringify({ ...grant, sourceIds: ['unapproved'] }), registration.id]);

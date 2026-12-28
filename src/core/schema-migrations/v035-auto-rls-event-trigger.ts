@@ -43,6 +43,8 @@ export const v035: Migration = {
   //     on master-owned objects). When absent AND uncreatable, the
   //     insufficient_privilege handler raises ONE actionable message instead
   //     of the raw permission error; anything else still fails loud.
+  //   - Without a PostgREST role (see v24) a role that may not create the
+  //     trigger, or has no BYPASSRLS, goes on with a warning (#13986).
   //
   // BREAKING CHANGE: the backfill is a one-time override of intentionally
   // RLS-off public tables that don't carry the GBRAIN:RLS_EXEMPT comment.
@@ -58,7 +60,10 @@ export const v035: Migration = {
         -- #3603: create-if-absent for BOTH objects (see the posture comment
         -- above) so a master-user pre-create converges on managed Postgres.
         DO $v35$
+        DECLARE
+          has_data_api BOOLEAN;
         BEGIN
+          SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'authenticator', 'service_role')) INTO has_data_api;
           IF NOT EXISTS (
             SELECT 1 FROM pg_proc p
             JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -95,7 +100,11 @@ export const v035: Migration = {
                   EXECUTE FUNCTION auto_enable_rls()
               $trg$;
             EXCEPTION WHEN insufficient_privilege THEN
-              RAISE EXCEPTION 'v35 auto_rls_event_trigger: role % may not CREATE EVENT TRIGGER (superuser-only; on managed Postgres only the master user can — rds_superuser is not enough). Pre-create the auto_enable_rls() function and the auto_rls_on_create_table event trigger as that user (SQL in src/core/migrate.ts v35), then re-run: this migration passes create-if-absent and retries automatically on the next initSchema call.', current_user;
+              IF NOT has_data_api THEN
+                RAISE WARNING 'v35: role % may not create an event trigger and this server has no Data API role, so new tables get no automatic row-level security', current_user;
+                RETURN;
+              END IF;
+              RAISE EXCEPTION 'v35 auto_rls_event_trigger: role % may not CREATE EVENT TRIGGER (superuser-only; on managed Postgres only the master user can — rds_superuser is not enough). Pre-create the auto_enable_rls() function and the auto_rls_on_create_table event trigger as that user (SQL in docs/guides/rls-and-you.md), then re-run: this migration passes create-if-absent and retries automatically on the next initSchema call.', current_user;
             END;
           END IF;
         END $v35$;
@@ -107,9 +116,15 @@ export const v035: Migration = {
         DO $$
         DECLARE
           has_bypass BOOLEAN;
+          has_data_api BOOLEAN;
           r record;
         BEGIN
           SELECT EXISTS (SELECT 1 FROM pg_roles pr WHERE pg_has_role(current_user, pr.oid, 'USAGE') AND (pr.rolbypassrls OR pr.rolsuper)) INTO has_bypass; -- #1385: superuser + inherited-role BYPASSRLS, not just the role's own rolbypassrls
+          SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'authenticator', 'service_role')) INTO has_data_api;
+          IF NOT has_bypass AND NOT has_data_api THEN
+            RAISE WARNING 'v35: this server has no Data API role, so row-level security stays off for role %', current_user;
+            RETURN;
+          END IF;
           IF NOT has_bypass THEN
             -- Same posture as v24: raise to abort the migration so the runner
             -- leaves config.version unbumped and retries on the next call.
