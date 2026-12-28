@@ -103,6 +103,13 @@ Per-call params on `search`, `query`, `recall`:
   `gbrain config set search.return_budget_max_remote 200000` and asserts that
   `delivery.budget_clamped` is absent; trusted local CLI calls are never
   clamped.
+  An agent's call over MCP starts lower, because its client shows only so much
+  of an answer ([how big an answer gets](mcp/README.md#how-big-an-answer-gets)):
+  when neither the call nor the brain names a budget, whole sessions and long
+  pages get about 3,400 tokens (4,800 with `return_unit: "auto"`), and passages
+  ranked below the first of them take none of that. A budget you name is kept, and what
+  is over the answer's size comes as the next part. gbrain's own CLI and
+  `mcp.result_rows: full` hosts keep the budgets above.
 - An explicit budget under `auto` (`return_unit: "auto"`, or `auto` from config
   on `search`) is a hard cap, packed by `search.auto_packing` (see
   [Explicit budgets](#explicit-budgets-the-cap)); it must be at least 32 tokens.

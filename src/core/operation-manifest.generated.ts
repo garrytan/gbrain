@@ -1763,6 +1763,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "number",
         "description": "Rows to skip."
       },
+      "cursor": {
+        "type": "string",
+        "description": "From the \"Next part\" line.",
+        "fullSurfaceOnly": true
+      },
       "types": {
         "type": "array",
         "items": {
@@ -8174,6 +8179,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "external_untrusted"
         ],
         "description": "Lowest trust tier to return (the connection floor still applies).",
+        "fullSurfaceOnly": true
+      },
+      "cursor": {
+        "type": "string",
+        "description": "From the \"Next part\" line.",
         "fullSurfaceOnly": true
       },
       "max_chars": {

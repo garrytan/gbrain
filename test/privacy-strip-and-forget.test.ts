@@ -203,9 +203,18 @@ ${FACTS_FENCE_END}
         slug: 'people/alice-timeline-leak',
         include_content: true,
       }) as { timeline?: string; content?: string };
-      expect(remote.timeline).toContain('PUBLIC_TIMELINE_FACT');
-      expect(remote.timeline).not.toContain('PRIVATE_TIMELINE_FACT');
+      expect(remote.content).toContain('PUBLIC_TIMELINE_FACT');
       expect(remote.content).not.toContain('PRIVATE_TIMELINE_FACT');
+      expect(JSON.stringify(remote)).not.toContain('PRIVATE_TIMELINE_FACT');
+
+      // A remote host with mcp.result_rows full gets the timeline beside content.
+      const full = await getPageOp.handler(makeCtx({ remote: true, resultRows: 'full' }), {
+        slug: 'people/alice-timeline-leak',
+        include_content: true,
+      }) as { timeline?: string; content?: string };
+      expect(full.timeline).toContain('PUBLIC_TIMELINE_FACT');
+      expect(full.timeline).not.toContain('PRIVATE_TIMELINE_FACT');
+      expect(full.content).not.toContain('PRIVATE_TIMELINE_FACT');
 
       // Control: a trusted local caller still sees everything, unstripped.
       const local = await getPageOp.handler(makeCtx({ remote: false }), {
