@@ -139,10 +139,8 @@ async function computeStep4PageSha256(
   if (includeContent && typeof (projected as { content?: unknown }).content === 'string') {
     return computeExcerptSha256((projected as { content: string }).content);
   }
-  if (typeof (projected as { compiled_truth?: unknown }).compiled_truth === 'string') {
-    return computeExcerptSha256((projected as { compiled_truth: string }).compiled_truth);
-  }
-  return undefined;
+  const { compiled_truth: body } = projected as { compiled_truth?: string };
+  return typeof body === 'string' ? computeExcerptSha256(body) : undefined;
 }
 
 /**
