@@ -1128,7 +1128,7 @@ async function retainedVisibility(engine: BrainEngine): Promise<(fact: FrozenExt
 /**
  * #7602: admit the refused requests' retained facts as `followUp` with `withdrawn: 'skip'` at each entity page's current revision. A request whose
  * page was deleted or replaced since admission is left out and keeps its refusal; null when none is left. One admitted before its page
- * existed (the page for facts about nobody) follows the page another extraction has made since. Each refused request must still be authorized
+ * existed (the page for facts about nobody) follows the page another extraction has made since, unless its facts are about that page. Each refused request must still be authorized
  * under its stored authority and its page under the current writer grant; the retained intent is otherwise kept as
  * admitted. No extraction runs again.
  */
@@ -1140,8 +1140,8 @@ async function readmitMovedFacts(engine: BrainEngine, followUp: ManagedFactsSess
     await authorizeStoredRequest(engine, row);
     await authorizeWrite(engine, followUp.authority, 'extract_facts', row.slug);
     const page = await engine.readPageSnapshot(row.slug, { sourceId });
-    if (row.page_id !== null && page?.page.id !== row.page_id) continue;
     const { expected_revision: _movedRevision, facts, ...kept } = row.intent as ManagedFactIntent;
+    if (row.page_id !== null ? page?.page.id !== row.page_id : page && facts!.some(fact => fact.entity_slug === row.slug)) continue;
     entities.push({ slug: row.slug, pageId: page?.page.id ?? null, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip', at_current_revision: true,
       ...(page ? { expected_revision: page.revision } : {}), facts: facts!.map(narrowed) } });
   }
