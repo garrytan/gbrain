@@ -1253,7 +1253,7 @@ src/core/takes-quality-eval/runner.ts	execute_raw	1
 src/core/takes-quality-eval/trend.ts	execute_raw	1
 src/core/takes-write.ts	execute_raw	5
 src/core/think/index.ts	execute_raw	2
-src/core/think/persist-take.ts	execute_raw	1
+src/core/think/persist-take.ts	execute_raw	2	which takes an answer read are held by the same person, so a new take may restate them
 src/core/timeline-dedup-repair.ts	execute_raw	11
 src/core/timeline-extract.ts	execute_raw	11
 src/core/timeline-write-through.ts	execute_raw	1

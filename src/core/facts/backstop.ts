@@ -1250,19 +1250,7 @@ async function runPipelineBodyInner(
     visibility: 'private' | 'world';
   };
   const survived: SurvivedFact[] = [];
-  const { tightenToStoredPage } = await import('./visibility.ts');
-  const pageVisibility = new Map<string, 'private' | 'world'>();
-  /** The run's visibility, private for a fact filed on a page that is itself private. */
-  const visibilityOn = async (slug: string | null): Promise<'private' | 'world'> => {
-    if (slug === null || visibility === 'private') return visibility;
-    let known = pageVisibility.get(slug);
-    if (known === undefined) {
-      const page = await ctx.engine.readPageSnapshot(slug, { sourceId: ctx.sourceId, includeDeleted: true });
-      pageVisibility.set(slug, known = page ? await tightenToStoredPage(ctx.engine, ctx.sourceId, visibility, page.page) : visibility);
-    }
-    return known;
-  };
-
+  const visibilityOn = (await import('./visibility.ts')).visibilityByPage(ctx.engine, ctx.sourceId, visibility);
   for (const f of facts) {
     if (abortSignal?.aborted) break;
 

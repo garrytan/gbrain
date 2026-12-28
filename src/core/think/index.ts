@@ -43,7 +43,7 @@ import { evidenceTitlesEnabled } from '../search/evidence-date.ts';
 import { startThinkDecide, thinkAbstainResult, type ThinkAbstention } from './decide.ts';
 import { classifyIntent } from './intent.ts';
 import { declareDerivation, deriveTrust, type TaintRef } from '../trust/taint.ts';
-import { namesHiddenLink, quotesHiddenRows, readsHiddenInput } from '../trust/hidden-inputs.ts';
+import { answerReadsHidden, namesHiddenLink, quotesHiddenRows } from '../trust/hidden-inputs.ts';
 import { savedPageLabels } from '../trust/page-write.ts';
 import { withGuestAnswer, type GuestStamp } from '../guests/marker.ts';
 import { paidCallsAreOff } from '../paid-calls-off.ts';
@@ -1186,13 +1186,6 @@ export function stripGapsSection(answer: string): string {
 function synthesisSlug(question: string, today: string): string {
   const slugSafe = question.toLowerCase().replace(/[^a-z0-9\s]+/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'untitled';
   return `synthesis/${slugSafe}-${today}`;
-}
-
-/** True when the prompt of this answer held text that other readers of `sourceId` don't get, so what is saved from it must not be open to them. */
-export async function answerReadsHidden(engine: BrainEngine, result: Pick<ThinkResult, 'taint_refs' | 'room_extra' | 'quotes_hidden'>, sourceId: string): Promise<boolean> {
-  const extra = result.room_extra ?? [];
-  return result.quotes_hidden === true || extra.some(ref => ref.table === 'calibration')
-    || readsHiddenInput(engine, [...result.taint_refs ?? [], ...extra.flatMap(ref => ref.table === 'pages' ? [ref] : [])], sourceId);
 }
 
 /**
