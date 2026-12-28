@@ -12,7 +12,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ANSWER } from './answer.ts';
 import { amountsIn, brandWords, canonicalSnapshot, cardFlaw, codeLength, findTotal, SEAL_KEY_INFO, type CardForBrowser, type CurrencyForm, type PurchaseSnapshot, type SealedCard, type Total, type TotalNote } from './shared.ts';
-import { confirmation, forOwner, isAnswer, isOrder, isRefusal, isTrouble, lineKey, owes, verdict, type Confirmation } from './shop-says.ts';
+import { forOwner, isAnswer, isOrder, isRefusal, isTrouble, lineKey, owes, quoted, verdict } from './shop-says.ts';
 
 interface Locator { click(o?: object): Promise<unknown> }
 interface Frame { evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<Awaited<T>>; locator(selector: string): Locator }
@@ -437,7 +437,7 @@ const hear = (lines: string[], run: Run): void => {
  *
  * Only the tab in which GBrain paid is looked at. The checkout's address in a new tab can show the page of an earlier order.
  */
-async function orderShown(input: LookInput, run: Run): Promise<Confirmation | null> {
+async function orderShown(input: LookInput, run: Run): Promise<string[] | null> {
   const { page } = run;
   if (input.buttons.next && !run.finished) return null;
   const read = () => quietly(() => page.evaluate(() => `${location.href}\n${document.body.innerText.replace(/\d/g, '')}`, null)); // a countdown may go on
@@ -449,14 +449,8 @@ async function orderShown(input: LookInput, run: Run): Promise<Confirmation | nu
     before = now;
   }
   const seen = await quietly(() => look(page, input, input.snapshot.amount_minor, newTag()));
-  return confirmation(seen?.origin === input.snapshot.shop ? newLines(seen, run) : []);
+  return seen?.origin === input.snapshot.shop ? newLines(seen, run) : [];
 }
-
-/** The shop's sentence and its order number, as far as they can't hold the card. Without the card, as in a later look, no long number gets out. */
-const confirmed = ({ says, order_number }: Confirmation, number = '', cvc = ''): { shop_says?: string; order_number?: string } => {
-  const clean = (text: string | null): string | null => text && !/\d(?:[\s-]{0,3}\d){11,}/.test(text.normalize('NFKC')) ? forOwner([text], number, cvc) : null, sentence = clean(says), order = clean(order_number);
-  return { ...(sentence ? { shop_says: sentence.slice(0, 200) } : {}), ...(order ? { order_number: order } : {}) };
-};
 
 /** Loads the checkout again, compares shop and total with what the owner approved, fills, clicks once and empties the fields. */
 async function pay(input: PayInput): Promise<Record<string, unknown>> {
@@ -570,7 +564,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   for (; Date.now() - started < input.wait_ms && Date.now() - began < 88_000; await sleep(1000)) {
     end = await outcome(page, input, run);
     const order = end === 'order' ? await orderShown(input, run) : null;
-    if (order) return { code: 'confirmed', ...confirmed(order, number, cvc) };
+    if (order) return { code: 'confirmed', ...quoted(order, number, cvc) };
     if ((end === 'other_window' || end === 'elsewhere') && Date.now() - started > 4000) { if (run.refused) break; return { code: 'bank' }; }
   }
   // The tab stays for the owner to look at, but not with the card in it.
@@ -584,7 +578,7 @@ async function lookAgain(input: LookInput): Promise<Record<string, unknown>> {
   const run = runs.get(input.snapshot.id);
   if (!run) return { code: 'unknown' };
   const order = await orderShown(input, run);
-  if (order) return { code: 'confirmed', ...confirmed(order) };
+  if (order) return { code: 'confirmed', ...quoted(order, null, null) };
   const now = await outcome(run.page, input, run);
   return run.refused ? { code: 'unknown', refused: true } : { code: now === 'other_window' || now === 'elsewhere' ? 'bank' : 'unknown' };
 }
