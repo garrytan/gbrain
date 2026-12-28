@@ -171,7 +171,7 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
   const changes: Array<[string, string, string]> = [
     ['a page is private now', `UPDATE pages SET frontmatter = '{"visibility": "private"}' WHERE slug = 'companies/acme-example'`, "UPDATE pages SET frontmatter = '{}' WHERE slug = 'companies/acme-example'"],
     ['a fact is private now', "UPDATE facts SET visibility = 'private' WHERE fact = 'Somebody sails'", "UPDATE facts SET visibility = 'world' WHERE fact = 'Somebody sails'"],
-    ['a source is private now', `UPDATE sources SET config = '{"private_to": "bob"}' WHERE id = 'old'`, `UPDATE sources SET config = '{"federated": true}' WHERE id = 'old'`],
+    ['a source is private now', `UPDATE sources SET config = '{"private_to": "bob"}' WHERE id = 'desk'`, `UPDATE sources SET config = '{"federated": true}' WHERE id = 'desk'`],
     ['a version is private now', `UPDATE page_versions SET frontmatter = '{"visibility": "private"}' WHERE change_reason = 'moved'`, "UPDATE page_versions SET frontmatter = '{}' WHERE change_reason = 'moved'"],
     ['a page waits to be made again, so it is private now', "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) SELECT 'pages', id::text, 'default', 'input_purged' FROM pages WHERE slug = 'companies/acme-example'", "DELETE FROM needs_rederive WHERE derived_id = (SELECT id::text FROM pages WHERE slug = 'companies/acme-example') AND derived_table = 'pages'"],
     ['what came from outside is shown now, and was as good as private', "UPDATE config SET value = 'label' WHERE key = 'trust.read_policy'", "UPDATE config SET value = 'filter' WHERE key = 'trust.read_policy'"],
@@ -209,7 +209,7 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
     const mine = join(home, 'moved');
     const to = join(mine, 'copy');
     const PRIVATE = ['lighthouse', 'submarine', 'quietly', 'payroll', 'windmill', 'marzipan', 'zeppelin', 'harpoon'];
-    const SHARED = ['default', 'alone', 'old', 'desk'];
+    const SOURCES = ['default', 'alone', 'old', 'desk', 'work', 'hers', 'ledger', 'shelf', 'bench', 'till'];
     const get = (slug: string, ...more: string[]) => gbrain(mine, ['get', slug, ...more]);
     const committed = (source: string, slug: string) => () => git(to, source, 'show', `HEAD:${slug}.md`);
     beforeAll(async () => {
@@ -221,13 +221,15 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
 
     test('each open page is a file in Git, and no private word is', async () => {
       expect(existsSync(join(to, 'copying'))).toBe(false);
-      for (const source of SHARED) {
+      for (const source of SOURCES) {
         const all = inGit(to, source);
         for (const word of PRIVATE) expect({ source, word, there: all.includes(word) }).toEqual({ source, word, there: false });
         expect(git(to, source, 'remote')).toBe('');
       }
       expect(git(to, 'default', 'show', 'HEAD:people/taker.md')).toContain('| 1 | The bridge will hold | bet | world |');
       expect(git(to, 'work', 'show', 'HEAD:notes/plan.md')).toContain('The plan in work is about zebras.');
+      // Postgres shows nobody else anything of the first, and the only page of the other is private.
+      for (const source of ['ledger', 'till']) expect({ source, there: git(to, source, 'ls-tree', '-r', '--name-only', 'HEAD').includes('notes/') }).toEqual({ source, there: false });
       const names = git(to, 'default', 'ls-tree', '-r', '--name-only', 'HEAD').split('\n');
       for (const [slug, there] of [['people/alice-example', true], ['many/1', true], ['many/9', false], ['meetings/secret', false], ['notes/labelled', false], ['notes/remade', false], ['notes/deleted', false], ['notes/broken', false]] as const) expect({ slug, there: names.includes(`${slug}.md`) }).toEqual({ slug, there });
     }, 60_000);
@@ -294,11 +296,41 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       await Promise.all([alice.end(), bob.end()]);
     }, 120_000);
 
+    test('what becomes private after the copy is for the brain\'s owner alone, in a source that others read too, and in no commit', async () => {
+      const as = (who: string, slug: string, source: string) => get(slug, '--source', source, '--as', who);
+      expect((await as('bob', 'notes/plan', 'work')).out).toContain('The plan in work is about zebras.');
+      const put = (slug: string, source: string, text: string, ...more: string[]) => gbrain(mine, ['put', slug, '--source', source, '--json', ...more], text);
+      const alarm = await put('notes/alarm', 'desk', '---\nvisibility: private\n---\n\nThe alarm is a kazoo.\n');
+      expect([alarm.code, JSON.parse(alarm.out)]).toMatchObject([0, { visibility: 'private', persistence: { git_state: 'private' } }]);
+      const bench = await get('notes/plan', '--source', 'bench');
+      expect((await put('notes/plan', 'bench', '---\nvisibility: private\n---\n\nThe bench is by the kazoo.\n', '--expected-revision', revision(bench))).code).toBe(0);
+      // Postgres shows nobody but the owner anything of this source.
+      const book = await put('notes/book', 'ledger', 'A kazoo was paid for.\n');
+      expect([book.code, JSON.parse(book.out)]).toMatchObject([0, { visibility: 'private', persistence: { git_state: 'private' } }]);
+      expect((await put('notes/other', 'ledger', '---\nvisibility: world\n---\n\nA kazoo for all.\n')).err).toContain('visibility_not_applied');
+      const fact = ['remember', 'The ledger has a kazoo in it', '--provenance', 'chat', '--source', 'ledger'];
+      expect((await gbrain(mine, fact)).code).toBe(0);
+      expect((await gbrain(mine, [...fact, '--visibility', 'world'])).err).toContain('visibility_not_applied');
+      const bob = await agent(mine, 'bob', 'desk');
+      for (const [slug, source] of [['notes/alarm', 'desk'], ['notes/plan', 'bench'], ['notes/book', 'ledger'], ['notes/plan', 'old']] as const) {
+        expect({ slug, source, err: (await as('bob', slug, source)).err }).toEqual({ slug, source, err: expect.stringContaining('page_not_found') });
+        expect((await bob.call('get_page', { slug, source_id: source })).refused).toBe('page_not_found');
+        expect((await as('alice', slug, source)).code).toBe(0);
+      }
+      expect([await finds('kazoo', 'bob', mine), JSON.stringify(await bob.call('query', { query: 'kazoo' })).includes('notes/')]).toEqual([[], false]);
+      expect((await bob.call('put_page', { slug: 'notes/his', source_id: 'desk', content: '---\nvisibility: private\n---\n\nHis.\n' })).refused).toBe('visibility_not_applied');
+      await bob.end();
+      expect((await finds('kazoo', 'alice', mine)).slice(0, 3)).toEqual(['bench/notes/plan', 'desk/notes/alarm', expect.stringMatching(/^ledger\//)]);
+    }, 120_000);
+
     test('a page without a file is never written over, and a deleted one\'s name is free', async () => {
-      for (const slug of ['notes/exact', 'notes/broken']) {
+      for (const slug of ['notes/exact', 'notes/broken', 'people/müller', 'calendar:event-1']) {
         const said = [await get(slug), await gbrain(mine, ['put', slug], 'Over it.\n')];
         expect(said.map(s => [s.code === 0, s.err.includes('engine_capability_missing')])).toEqual([[false, true], [false, true]]);
       }
+      const about = await gbrain(mine, ['remember', 'Müller rows', '--entity', 'people/müller', '--provenance', 'chat', '--source', 'default']);
+      expect([(await gbrain(mine, ['delete', 'people/müller'])).err, about.err]).toEqual([expect.stringContaining('engine_capability_missing'), expect.stringContaining('engine_capability_missing')]);
+      expect((await get('people/muller')).out).toContain('This is people/muller, who keeps a gondola.');
       expect((await get('notes/deleted')).code).not.toBe(0);
       expect((await gbrain(mine, ['put', 'notes/deleted'], 'A fjord now.\n')).code).toBe(0);
       expect(await finds('fjord', 'bob', mine)).toEqual(['default/notes/deleted']);
@@ -314,12 +346,12 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       const found = JSON.parse((await run('compare', to, ['--json'])).out) as Record<'private_marks' | 'differences', { count: number; first: Array<{ what: string; name: string; how: unknown }> }>;
             const { count, first } = found.differences;
       expect(first.length).toBe(count);
-      const changed = /^(default\/(people\/(alice-example|taker)|companies\/acme-example|meetings\/secret|notes\/(linked|deleted))|desk\/notes\/plan)(\.md)?( #\d+)?$/;
+      const changed = /^(default\/(people\/(alice-example|taker)|companies\/acme-example|meetings\/secret|notes\/(linked|deleted))|(desk|bench)\/notes\/plan)(\.md)?( #\d+)?$/;
       expect(first.filter(d => !changed.test(d.name) && d.how !== 'extra')).toEqual([]);
       // The commits have the older text of those pages too, and no other.
       expect(found.private_marks.first.filter(d => !changed.test(d.name) && d.what !== 'repository')).toEqual([]);
       expect(first.filter(d => ['fact', 'take', 'entry', 'link'].includes(d.what) && d.how !== 'extra')).toEqual([]);
-      for (const source of SHARED) for (const word of [...PRIVATE, 'walrus']) expect({ source, word, there: inGit(to, source).includes(word) }).toEqual({ source, word, there: false });
+      for (const source of SOURCES) for (const word of [...PRIVATE, 'walrus', 'kazoo']) expect({ source, word, there: inGit(to, source).includes(word) }).toEqual({ source, word, there: false });
     }, 120_000);
 
     test('a page goes to another source with all that came with it, and to somebody\'s own and back without opening any of it', async () => {

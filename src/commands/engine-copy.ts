@@ -176,7 +176,6 @@ function report(counted: Record<string, number>, seen: Survey, sent: Sent, found
   if (sent.hidden_pages || sent.hidden_facts) out(`${sent.hidden_pages} pages and ${sent.hidden_facts} facts that Postgres shows nobody, not even the owner, such as one made from something purged since: they are kept, and no search in the copy finds them.`);
   if (sent.hidden_entries || sent.hidden_takes) out(`${sent.hidden_entries} timeline entries and ${sent.hidden_takes} takes that Postgres shows only the owner or nobody, such as one from a private page or one that somebody holds, are kept beside their page for the owner.`);
   if (sent.hidden_passages) out(`${sent.hidden_passages} passages that search in Postgres shows only in part, only to the owner or to nobody: what it hides is kept beside the page for the owner, and no search in the copy finds it.`);
-  if (sent.closed_sources) out(`${sent.closed_sources} sources of somebody else than the brain's owner, private or with something in them that Postgres shows only the owner: in the copy only the brain's owner reads them.`);
   if (sent.missing_version_texts) out(`${sent.missing_version_texts} older versions have no text in Postgres any more, so they have none here.`);
   if (sent.zero_embeddings) out(`${sent.zero_embeddings} embeddings are all zeros, which finds nothing, and were left out.`);
   for (const [what, there] of Object.entries(seen.notes)) if (there) out(`${there} ${what}.`);

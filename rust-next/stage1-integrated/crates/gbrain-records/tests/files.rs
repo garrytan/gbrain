@@ -199,13 +199,16 @@ fn open(dir: &Path, git: &Git, o: &Options) -> Result<Engine> {
     Engine::with(dir, o)
 }
 fn brain(name: &str) -> (Dir, Engine, Git) {
+    brain_on(name, &Arc::default())
+}
+fn brain_on(name: &str, io: &Arc<Io>) -> (Dir, Engine, Git) {
     let dir = Dir::new(name);
     let mut git = Git::default();
     git.commit(&[
         ("a.md", Some("text a")),
         ("b.md", Some("text b\n- likes tea")),
     ]);
-    let e = open(&dir.at("brain"), &git, &options(&Arc::default())).unwrap();
+    let e = open(&dir.at("brain"), &git, &options(io)).unwrap();
     for id in ["bob", "owner"] {
         e.commit(&common::member(id), None).unwrap();
     }
@@ -489,6 +492,63 @@ fn a_commit_from_outside_waits_for_the_save_to_be_merged() {
         ("both".into(), 0)
     );
     same_again(&dir, &e, &git, "merged");
+}
+
+/// Each save here takes the place of the one before, so one always waits, and a copy without any has lost it.
+#[test]
+fn a_copy_made_while_somebody_saves_has_every_confirmed_save() {
+    let (dir, e, _git) = brain("copy-while-saving");
+    save(&e, &saving("s0", &[("a.md", Some("text 0"))])).unwrap();
+    let (e, copy) = (&e, &dir.at("copy"));
+    let is_done = &std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|t| {
+        t.spawn(move || {
+            for n in 1.. {
+                let mut s = saving(&format!("s{n}"), &[("a.md", Some(&format!("text {n}")))]);
+                s.save.settles = vec![format!("s{}", n - 1)];
+                save(e, &s).unwrap();
+                if is_done.load(Relaxed) {
+                    return;
+                }
+            }
+        });
+        let lost = (0..500).filter(|_| {
+            e.copy_beside(copy).unwrap();
+            let all = std::fs::read(copy).unwrap();
+            let all: Value = serde_json::from_slice(&all[..all.len() - 64]).unwrap();
+            all["waiting"].as_object().unwrap().is_empty()
+        });
+        let lost = lost.count();
+        is_done.store(true, Relaxed);
+        assert_eq!(lost, 0, "copies without the save that was confirmed");
+    });
+}
+
+/// Only a restart, which reads the log, knows whether the last save is there.
+#[test]
+fn an_engine_that_stopped_after_a_disk_error_makes_no_copy() {
+    let mut stopped = 0;
+    for step in 0.. {
+        let io = Arc::new(Io::default());
+        let (dir, e, _git) = brain_on("copy-after-failure", &io);
+        save(&e, &saving("s0", &[("a.md", Some("text 0"))])).unwrap();
+        let mut s = saving("s1", &[("a.md", Some(&"text 1 ".repeat(10_000)))]);
+        s.save.settles = vec!["s0".into()];
+        io.fail_after.store(step, Relaxed);
+        let done = save(&e, &s);
+        io.fail_after.store(i64::MAX, Relaxed);
+        if done.is_ok() {
+            break;
+        }
+        stopped += 1;
+        assert!(e.copy_beside(&dir.at("copy")).is_err(), "step {step}");
+        assert!(!dir.at("copy").exists());
+        drop(e);
+        let e = open(&dir.at("brain"), &Git::default(), &options(&Arc::default())).unwrap();
+        e.copy_beside(&dir.at("copy")).unwrap();
+        assert!(std::fs::read_to_string(dir.at("copy")).unwrap().contains("text "), "step {step}");
+    }
+    assert!(stopped > 1, "{stopped}");
 }
 
 /// Git still has its older text, for everybody. Only the queue and what is beside the store know that it's private now.

@@ -22,7 +22,7 @@ import { writerStamp } from './writer-versions.ts';
 import { intentCarriesContent, intentCarriesPurgedContent, PURGE_PRESENCE_COLUMNS } from './purged-intent.ts';
 import { hostname } from 'node:os';
 import { claimOwner, claimOwnerKind, claimPhaseStamp, startClaimPhase } from './claim-phase.ts';
-import { CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, RESIDENT_CONSUMER_KINDS } from './consumer-heartbeat.ts';
+import { CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, noteWorktreeWork, RESIDENT_CONSUMER_KINDS } from './consumer-heartbeat.ts';
 import { classifyHolderLiveness, syncLockId } from '../db-lock.ts';
 import { publicFailureDetail } from './publication-failure.ts';
 import { ownerWidened } from '../search/private-visibility.ts';
@@ -38,7 +38,8 @@ import { hydratePurgeOutcome } from '../engine-sql/derived-purge-filter.ts';
 import { hasUncoveredDerivedAuthoritySql, UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL } from '../engine-sql/derived-authority-guard.ts';
 import { CAPACITY_VERIFY } from './capacity-verify.ts';
 import { readManagedMode } from './managed-mode.ts';
-import { hostIdFor } from './identity.ts';
+import { existingHostIdFor, hostIdFor } from './identity.ts';
+import { physicalRootDirectoryChangedError, writesElsewhere } from './physical-root-record.ts';
 import { MANAGED_SYNC_PASS_OP } from './sync-pass-row.ts';
 import { BACKOFF_ELAPSED, transientDatabaseFailure } from './transient-retry.ts';
 import { publicationDeadlinePassed } from './publication-deadline.ts';
@@ -620,6 +621,9 @@ export async function chargePreparationAttempt(engine: SqlEngine, row: WriteRequ
  */
 interface AdmissionRefreshRow { id: string; state: string; source_ids: string[]; outcome?: Record<string, unknown> | null }
 
+/** `WorktreeBinding.adoption` of worktree `id`, and whether a checkout of host `host` was ever taken over by name (`hostHasAdoption`). */
+const ADOPTION = (id: string) => `(SELECT value FROM config WHERE key='checkout_adoption.'||${id}::text)`;
+const HOST_ADOPTED = (host: string) => `EXISTS (SELECT 1 FROM config c JOIN persistence_worktrees a ON c.key='checkout_adoption.'||a.id::text WHERE a.owner_host_id=${host}::uuid)`;
 /**
  * Share-locks the worktree, then checks its refresh fence and the source
  * binding (#6007: both read in one statement after the lock; the fence is
@@ -635,9 +639,13 @@ async function assertWorktreeAdmission(tx: BrainEngine, input: WriteAdmission, r
       (SELECT row_to_json(f) FROM (SELECT id,state,source_ids,CASE WHEN outcome ? 'holder' THEN jsonb_build_object('holder',outcome->'holder') ELSE '{}'::jsonb END AS outcome FROM persistence_worktree_refreshes
         WHERE worktree_id=$3::uuid AND state IN ${ACTIVE_REFRESH_STATES_SQL} LIMIT 1${barrier ? ' FOR NO KEY UPDATE' : ''}) f) AS refresh,
       EXISTS (SELECT 1 FROM persistence_source_bindings WHERE source_id=$1
-        AND source_incarnation=$2::uuid AND worktree_id=$3::uuid AND topology_generation=$4) AS bound`,
-    [input.sourceId, input.sourceIncarnation, input.worktreeId, input.topologyGeneration]),
-  ]) as [Array<{ state: string; owner_epoch: string; owner_host_id: string | null }>, Array<{ refresh: AdmissionRefreshRow | string | null; bound: boolean }>];
+        AND source_incarnation=$2::uuid AND worktree_id=$3::uuid AND topology_generation=$4) AS bound,
+      (SELECT local_path FROM persistence_host_bindings WHERE worktree_id=$3::uuid AND host_id=$5::uuid) AS local_path,${ADOPTION('$3')} AS adoption,${HOST_ADOPTED('$5')} AS shared`,
+    [input.sourceId, input.sourceIncarnation, input.worktreeId, input.topologyGeneration, existingHostIdFor(tx)]),
+  ]) as [Array<{ state: string; owner_epoch: string; owner_host_id: string | null }>, Array<{ refresh: AdmissionRefreshRow | string | null; bound: boolean; local_path: string | null; adoption: string | null; shared: boolean }>];
+  // A write this host's own computer would never publish is refused here; one accepted before still answers its own request id.
+  if (worktree && state && input.worktreeId && worktree.owner_host_id !== null && worktree.owner_host_id === existingHostIdFor(tx) && writesElsewhere({ ...state, worktree_id: input.worktreeId, owner_epoch: worktree.owner_epoch }, state.shared && tx.kind === 'postgres')
+    && !(replayable && input.requestId && await getWriteRequest(tx, input.principal, input.requestId))) throw physicalRootDirectoryChangedError(input.sourceId);
   const refresh = typeof state?.refresh === 'string' ? JSON.parse(state.refresh) as AdmissionRefreshRow : state?.refresh ?? null;
   const deferTo = refresh ? await assertWorktreeNotRefreshing(tx, input, refresh, worktree?.owner_host_id ?? null, replayable, barrier) : null;
   // #6741 C: a background producer never takes a permanent request id against a worktree in recovery (a draining owner still replays).
@@ -870,22 +878,27 @@ export async function claimNextWrite(engine: BrainEngine, hostId: string, leaseM
   laneRoots: string[] = [], syncSeen: Record<string, string> = {}): Promise<(WriteRequest & { passed_sync?: boolean; seen_sequence?: string | null }) | null> {
   const first = `(${foregroundPrioritySql()}) AND NOT (COALESCE(r.worktree_id::text,'db:'||r.source_incarnation::text)=ANY($3::text[]))`;
   const holderOnly = !RESIDENT_CONSUMER_KINDS.includes(claimOwnerKind());
-  return engine.transactionDirect(async tx => {
+  type Head = WriteRequest & { root: string | null; root_epoch: string; root_adoption: string | null; root_shared: boolean };
+  const claim = await engine.transactionDirect(async tx => {
     // The protocol declaration and the FIFO head read are sent together.
     const [, [row]] = await pipelined(tx, [
       () => declarePersistenceProtocol(tx),
-      () => tx.executeRaw<WriteRequest>(`WITH waiting AS MATERIALIZED (SELECT f.worktree_id, max(f.sequence) AS last
-        FROM (${FOREGROUND_WAITING_ON('$5::text', "($6::text::jsonb->>f.worktree_id::text)::bigint")}) f GROUP BY f.worktree_id)
+      () => tx.executeRaw<Head>(`WITH waiting AS MATERIALIZED (SELECT f.worktree_id, max(f.sequence) AS last
+        FROM (${FOREGROUND_WAITING_ON('$5::text', "($6::text::jsonb->>f.worktree_id::text)::bigint")}) f GROUP BY f.worktree_id), head AS MATERIALIZED (
       SELECT r.* FROM persistence_requests r
       LEFT JOIN persistence_worktrees w ON w.id=r.worktree_id
       WHERE ${claimableWriteSql(`(${first})`, '$4::text[]')}
         -- On a root whose lane groups run in this process only a foreground write is claimed (beside them).
         AND NOT (r.worktree_id::text=ANY($4::text[]) AND (${SYNC_KIND('r')} OR NOT (${first})))
         AND NOT (${SYNC_KIND('r')} AND ${first} AND EXISTS (SELECT 1 FROM waiting g WHERE g.worktree_id=r.worktree_id AND g.last>r.sequence))
-      ORDER BY ${holderOnly ? `${LEASE_HELD}, ` : ''}${CLAIM_ORDER(`(${first})`)} LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,
+      ORDER BY ${holderOnly ? `${LEASE_HELD}, ` : ''}${CLAIM_ORDER(`(${first})`)} LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
+      SELECT h.*,(SELECT local_path FROM persistence_host_bindings WHERE worktree_id=h.worktree_id AND host_id=$1::uuid) AS root,
+        (SELECT owner_epoch::text FROM persistence_worktrees WHERE id=h.worktree_id) AS root_epoch,${ADOPTION('h.worktree_id')} AS root_adoption,${HOST_ADOPTED('$1')} AS root_shared FROM head h`,
       [hostId, excludeRoots, fifoRoots, laneRoots, consumerIdentity().nonce, JSON.stringify(syncSeen), ...(holderOnly ? [syncLockId(''), process.pid, hostname()] : [])]),
-    ]) as [unknown, WriteRequest[]];
+    ]) as [unknown, Head[]];
     if (!row) return null;
+    // #7671: another computer with this host id holds the folder, so the write is left to its writer.
+    if (row.worktree_id && writesElsewhere({ worktree_id: row.worktree_id, local_path: row.root, owner_epoch: row.root_epoch, adoption: row.root_adoption }, row.root_shared && engine.kind === 'postgres')) return row.worktree_id;
     if (holderOnly && String(row.intent?.kind ?? '').startsWith('managed_sync_')) {
       const [lease] = await tx.executeRaw<{ holder_pid: number; holder_host: string | null }>(`SELECT holder_pid, holder_host FROM gbrain_cycle_locks
         WHERE id=$1::text AND ttl_expires_at>now() AND NOT (holder_pid=$2::integer AND holder_host IS NOT DISTINCT FROM $3::text)`, [syncLockId(row.source_id), process.pid, hostname()]);
@@ -903,6 +916,9 @@ export async function claimNextWrite(engine: BrainEngine, hostId: string, leaseM
     [row.id, token, leaseMs, claimPhaseStamp(startClaimPhase(), token)]);
     return claimed ? { ...claimed, previous_claim_phase: row.claim_phase } : null;
   }, { pipelineFirst: isPersistenceDeclaration });
+  if (typeof claim !== 'string') { if (claim?.worktree_id) noteWorktreeWork(engine, claim.worktree_id, true); return claim; }
+  noteWorktreeWork(engine, claim, false);
+  return claimNextWrite(engine, hostId, leaseMs, [...excludeRoots, claim], fifoRoots, laneRoots, syncSeen);
 }
 /**
  * #5984 lanes: claims the head of the next admitted group of lane run `run` in

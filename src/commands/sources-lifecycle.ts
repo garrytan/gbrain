@@ -21,7 +21,8 @@ export const SOURCE_LIFECYCLE_HELP = `Managed source administration:
   gbrain sources restore <id> [--no-federate]
   gbrain sources remove <id> --confirm-destructive
   gbrain sources purge <archived-id> --confirm-destructive
-  gbrain sources set-path <id> <verified-directory>
+  gbrain sources set-path <id> [<directory>]   (after a copy, restore or move: this folder holds the source's files;
+                                               without a directory, the recorded one)
   gbrain sources set-path <id> --clear   (connector sources, or any relative local_path: clear it)
   gbrain sources reclone <id>   (deletes the old checkout with files Git ignores, such as .env; refuses while other work exists only there)
 

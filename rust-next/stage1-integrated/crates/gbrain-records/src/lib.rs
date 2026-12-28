@@ -27,3 +27,5 @@ mod saved;
 pub mod store;
 pub mod trust;
 pub mod withdrawals;
+
+pub use log::FILES as LOGS;

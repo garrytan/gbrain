@@ -153,6 +153,15 @@ function listed(row: RawRow, self: ConsumerProcessIdentity): ListedConsumer {
     self: row.pid === self.pid && row.nonce === self.nonce };
 }
 
+const leftWorktrees = new WeakMap<object, Set<string>>();
+/** #7671: records whether this process does worktree `id`'s queued work or leaves it to a computer with the same host id. */
+export function noteWorktreeWork(engine: object, id: string, mine: boolean): void {
+  const left = leftWorktrees.get(engine);
+  if (mine) left?.delete(id); else leftWorktrees.set(engine, (left ?? new Set()).add(id));
+}
+/** Whether this process leaves queued work to another computer, so no process of this host may wait for it (`restart_required` in its row). */
+export const leavesWorktreeWork = (engine: object): boolean => (leftWorktrees.get(engine)?.size ?? 0) > 0;
+
 /** Every consumer row of `hostId`, oldest first, with liveness on the database clock. Empty on PGLite. */
 export async function listHostConsumers(engine: SqlEngine & Partial<Pick<BrainEngine, 'kind'>>, hostId: string, opts: { signal?: AbortSignal } = {}): Promise<ListedConsumer[]> {
   if (engine.kind === 'pglite') return [];
@@ -264,7 +273,7 @@ export function startConsumerHeartbeat(engine: DirectEngine, hostId: string, opt
     try {
       const status = opts.report();
       const mode = typeof opts.mode === 'function' ? opts.mode() : opts.mode;
-      await bounded(execute(RENEW_SQL, [hostId, self.pid, self.nonce, self.pid_ns, opts.kind, mode, status.restart_required, status.root_barrier_age_ms,
+      await bounded(execute(RENEW_SQL, [hostId, self.pid, self.nonce, self.pid_ns, opts.kind, mode, status.restart_required || leavesWorktreeWork(engine), status.root_barrier_age_ms,
         status.pool ? JSON.stringify(status.pool) : null, paths.host_json_path, paths.persistence_home,
         paths.minted_under ? JSON.stringify(paths.minted_under) : null, VERSION, CONSUMER_PURGE_MS, self.boot_id ?? null, self.start ?? null], cancel.signal), cancel, deadlineMs);
       streak = 0;

@@ -36,13 +36,14 @@ With that home, `gbrain query`, `get`, `put`, `edit`, `delete`, `restore`, `reme
 
 - **Every page is a Markdown file** in the copy's own Git repositories, one for each source, in the folder's `files`. They push nowhere, and their history begins with the copy: the older versions
   that Postgres had are kept in the copy, for the owner to see that nothing is missing, and not in Git.
-- **A private page stays out of Git,** as on every brain of this engine: its file is in the folder, and no commit has it. A source that belongs to one person is the exception. It has a repository of its own, with all its pages.
+- **A private page stays out of Git,** as on every brain of this engine: its file is in the folder, and no commit has it. That is so in every source, also in one that belongs to one person, and it's so for what you mark private later.
 - **An open page's file has only what everybody who reads the page may see.** A private fact, or a take that somebody holds, is kept beside the page. `get` tells the owner when there is something.
   Such a fact can't be forgotten in the copy, and an open page's text never shows it.
 - **Changing a page keeps its facts, takes, links and timeline entries** as they came from Postgres, unless the change is to one of them. A link in a line you change is read again, and this
   engine may then call it a plain mention where Postgres knew more, such as `works_at`. The changed page gets new passages, which need new embeddings from the model in the
   config. Until it has them, words alone find it.
-- **A page that has no file can be found, but not opened or changed.** The end of the copy counts them and says why: a name that can't be a file's name, fields that can't be written as they are, or a broken facts or takes table in an open page.
+- **A page that has no file can be found, but not opened or changed.** The end of the copy counts them and says why: a name that can't be a file's name (`people/müller`, `calendar:event-1`), fields that can't be written as they are, or a broken facts or takes table in an open page.
+- **To back up a copy, back up its whole folder,** not only `files`. The engine can't make `records.redb` again from the repositories, because they don't have everything that came from Postgres, and `gbrain-engine backup` refuses a copy for the same reason.
 - **A page that was deleted in Postgres** can't be restored in the copy. Its name is free there.
 - **`gbrain pages move` takes along all that came with a page:** its facts, takes, links, entries and older versions, also those that no file has. If the page was in one person's private source,
   its older versions and the facts beside it stay private from then on, with `--open` too.
@@ -65,8 +66,8 @@ Some things are different in the copy, and the end counts them where there are a
 - What Postgres shows nobody, not even the owner, no search in the copy finds either: a page or fact that waits to be made again because something it was made from was purged,
   a fact that was forgotten or comes from a deleted or quarantined page, a passage of an older text, and what came from outside if `trust.read_policy` is `filter`. The rows are kept
   whole. Such a page counts as deleted in the copy, with all that is saved about it, and such a fact doesn't say which one took its place.
-- A source that belongs to somebody other than the brain's owner, and is private or has anything in it that Postgres doesn't show him, is only for the brain's owner in the copy. In the new engine a source's
-  own person reads what is private there. In Postgres he doesn't.
+- Whoever a source is shared with reads what is open in it, as in Postgres. What is private there is for the brain's owner alone, whether it came with the copy or was saved later.
+- A source that isn't federated, is private or is archived is only for the brain's owner in the copy. In one that is `owner_only`, every page and fact is marked private, also those saved there later, so none of it is in a commit.
 - A passage that search in Postgres shows others only in part, or not at all, is searched without the hidden part. The whole text is kept beside its page for the owner,
   and the page is still found by its title.
 - Why a version was replaced isn't shown in the copy if the version after it is private or gone. It is kept beside the version for the owner.

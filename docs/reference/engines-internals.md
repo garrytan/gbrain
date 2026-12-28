@@ -1274,6 +1274,11 @@ behind them, have today's names and answers. They take fewer options, and refuse
   `undone` or `superseded`. What others commit is read within seconds. The database can be deleted: the next start makes it again from the repositories and the small file beside it.
 - **A crash, a power cut or a full disk loses nothing that was confirmed.** When the disk is full, a save is refused and says so, reading goes on, and no model is paid for embeddings that couldn't be kept. Once there is room, the engine starts
   itself again and saves as before; ask again with the same `request_id`. If it was stopped meanwhile, it starts again only when there is room.
+- **A backup is one small file.** `gbrain-engine backup <dir> --to <file>`, also while the brain is in use, writes everything that the repositories don't have: private pages, saves that wait for Git, who is in, and what was purged. Private
+  pages can be read in it, so keep it as you would keep them. It takes the place of an older backup of the same brain and of no other file. On another machine, clone the repositories, list them in a `sources.json`, and
+  `gbrain-engine restore <dir> --from <file> --columns <as in create> --sources sources.json` makes the brain again. Four things don't come back: commits that were never pushed or copied, if their machine is lost; what happened to private pages after the backup,
+  so a page that was marked private since then is open again if Git has its older text; the embeddings, which `gbrain embed` makes and pays for again unless you copied the folder `search` from the stopped brain into the new folder before `restore`;
+  and the names of deleted pages. Don't back up by copying `not-in-git`: the newest saves can be only in the log beside it.
 - **An older program leaves a newer brain alone.** If a newer version of GBrain wrote the brain's folder, an older one says so, changes nothing and doesn't open it.
 - **Pushing is up to you.** Commits stay on this machine unless the source's `push` in `sources.json` is `"usual"` (the repository's own remote) or `{"to": "name"}`. Until then every answer about a committed save says
   that it's only on this machine, and why if a push fails. `gbrain-engine status <dir>` says it for each source, with what waits for a person and which of the repository's hooks don't run for these commits.
@@ -1289,6 +1294,8 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **Who saves where.** The command line on the brain's machine saves anywhere; `--source`, GBRAIN_SOURCE or `.gbrain-source` names the usual source. A member saves to the source of his key and to those that belong to him.
   `gbrain serve` over stdio saves to the source that `--save-to` names. If it names no member, it can save to every source that belongs to nobody, and nothing private. GBRAIN_SOURCE doesn't do it here, because `serve` answers from every source.
   A source needs a line for `load` before anybody but the command line can use it: `{"change": {"PutSource": {"id": "team"}}}`, with `"owners": ["alice"]` if it's a member's own.
+  With `"readers": ["bob"]` it's shared: they read and save what is open there, nobody else does, and what is private there is for the brain's owner alone. A source that Postgres binds to a member is one in a copy.
+  With `"all_private": true` whatever is saved there gets the private mark, and nothing takes it off.
 - **Private pages.** `visibility: private` between the `---` lines keeps a page to the owner of its source. A person or his agent sets it. A later save without the line keeps it, and only `visibility: world` lifts it.
   Whoever doesn't own the source can't save anything private there, because he couldn't read it himself. A private page stays on this machine and in no commit, unless its source is for private pages (`"private_to": "alice"`,
   or `"owner"` for the brain's owner). Everything in such a source is private and is committed in its own repository. If the page was open before, its older text stays in Git's history, and the notice `still_in_git` says so.

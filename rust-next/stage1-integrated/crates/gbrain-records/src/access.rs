@@ -143,9 +143,20 @@ impl Access {
             members => members,
         }
     }
-    /// Whether it belongs to no member.
+    /// Whether it belongs to no member and is shared with none.
     pub fn is_everybodys(&self, source: &str) -> bool {
-        self.bound_to(source).is_empty()
+        self.bound_to(source).is_empty() && self.readers_of(source).is_empty()
+    }
+    /// Those it is shared with. They read and write what isn't private there.
+    pub fn readers_of(&self, source: &str) -> &[String] {
+        match self.source(source) {
+            Some(s) if s.private_to.is_empty() => &s.readers,
+            _ => &[],
+        }
+    }
+    /// Whether everything that is saved there has to be marked private.
+    pub fn is_all_private(&self, source: &str) -> bool {
+        self.source(source).is_some_and(|s| s.all_private)
     }
     pub fn is_archived(&self, source: &str) -> bool {
         self.source(source).is_some_and(|s| s.archived)
@@ -165,8 +176,10 @@ impl Access {
             && (self.is_owner(p)
                 || !owner_only
                     && (named == Some(true)
-                        || self.bound_to(source).is_empty()
-                        || self.owns(p, source)))
+                        || self.is_everybodys(source)
+                        || self.owns(p, source)
+                        || (p.member.as_ref())
+                            .is_some_and(|id| self.readers_of(source).contains(id))))
     }
     fn is_owner(&self, p: &Person) -> bool {
         p.member.as_ref() == Some(&self.settings.owner)
