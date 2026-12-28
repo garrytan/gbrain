@@ -137,7 +137,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
     WHERE f.id = m.id`, [JSON.stringify(moves)]);
   // #14735: a fact saved before its page existed is the fact a new row states; it takes the row instead of a second copy.
-  const adopted = await adoptStatedFacts(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)));
+  const adopted = await adoptStatedFacts(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), above);
   for (const rowNum of adopted) occupied.add(rowNum);
   if (adopted.size) rows = rows.filter(r => !adopted.has(r.row_num));
   const gated: Array<{ row: T; decision: GatedRowDecision }> = [];

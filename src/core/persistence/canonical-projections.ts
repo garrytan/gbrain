@@ -699,7 +699,7 @@ async function refuseQuotedFenceLoss(tx: BrainEngine, pageId: number, quoted: { 
   return example && strayFence;
 }
 
-/** Whether a code fence of the stored page has no partner, so readers take the tables around it for the opposite of what the page shows. */
+/** Whether a code fence of the stored page has no partner, or closed another block than its own (fence-scan.ts `mispaired`), which makes a quoted table live. */
 async function hasStrayCodeFence(engine: BrainEngine, page: PageSnapshot['page']): Promise<boolean> {
   let open: string | null = null;
   let rest = '';
@@ -708,7 +708,12 @@ async function hasStrayCodeFence(engine: BrainEngine, page: PageSnapshot['page']
     rest = lines.pop()!;
     for (const line of lines) {
       if (line === '\0' && open) return true;
-      open = line === '\0' ? null : stepCodeFence(line, open).open;
+      const next = line === '\0' ? null : stepCodeFence(line, open).open;
+      if (open && next) {
+        const inner = stepCodeFence(line, null).open;
+        if (inner && inner[0] === open[0] && inner.length >= open.length) return true;
+      }
+      open = next;
     }
   }
   return stepCodeFence(rest, open).open !== null;
