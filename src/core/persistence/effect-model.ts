@@ -110,6 +110,9 @@ export interface EffectRecovery {
   revision: string;
   staging?: import('./staging.ts').RecoveryStaging;
 }
+/** At most this many skipped scan targets are recorded on one effect. */
+export const SKIPPED_TARGET_LIMIT = 100;
+
 export interface PersistenceEffect {
   id: string | number;
   request_id: string;
@@ -119,6 +122,8 @@ export interface PersistenceEffect {
   source_incarnation: string;
   worktree_id: string | null;
   data: { version?: 2; targets?: WithdrawalTarget[]; slug?: string; page_id?: number; relative_path?: string; expected_hash?: string | null; after_slug?: string; source_id?: string; source_scan?: boolean; visibility?: 'private' | 'world'; embedding_attempt_base?: number; embedding_retry_base?: number;
+    /** #13031: a multi-page Git target written by a version that changes facts tables line by line (unimported-file.ts). */
+    facts_in_place?: boolean;
     /** Wave B: the occurrences a segmented write added; its embedding effect embeds only their chunk rows. */
     occurrence_ids?: number[];
     /** #7122: an append's `links` effect mines only these appended truth bytes and never removes an edge. */
@@ -131,6 +136,11 @@ export interface PersistenceEffect {
     commit_trailer?: string;
     /** G2 (git-door.ts): the file was committed with its publication (a strict source); the effect only pushes. */
     push_only?: boolean;
+    /** #12022: page A's deleted canonical file committed ahead of walking rewritten derived target pages B. */
+    deleted_target?: { relative_path: string; slug?: string; expected_hash?: string | null; head_pin?: GitHeadPin; push_only?: boolean };
+    deleted_target_done?: boolean;
+    /** #12022: text-free hashes of non-tombstoned derived fence rows stripped from target pages B so withdrawal-mirror matches clean pre-scrub files (inline and segmented, including mixed tombstoned + multi-input). */
+    stripped_rows?: Record<string, Array<{ row_num: number; claim_sha256: string; visibility: string }>>;
     /** #10357: coordinated multi-file Git target for a shared-skill bundle publication. */
     skill_bundle?: boolean;
     bundle_files?: Array<{ relative_path: string; expected_hash: string | null }>;

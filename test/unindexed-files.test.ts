@@ -20,8 +20,11 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { discoverManagedSync, loadSyncEligibility, resolveManagedSyncContext } from '../src/core/persistence/sync-discovery.ts';
-import { readGitHoldRetryPaths, readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
-import { findUnindexedFiles, readUnindexedFiles, refreshUnindexedFiles } from '../src/core/persistence/unindexed-files.ts';
+import { readGitHoldRetryPaths, readGitSourceHolds, requestGitHoldRetry, writeGitHold } from '../src/core/persistence/sync-holds.ts';
+import { originMarkerFingerprint } from '../src/core/persistence/sync-markers.ts';
+import { SYNC_ORIGIN_DELETED_OP } from '../src/core/persistence/sync-pass-row.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { findUnindexedFiles, judgeUnindexedFiles, readUnindexedFiles, refreshUnindexedFiles } from '../src/core/persistence/unindexed-files.ts';
 import { gitFollowUpSync, retryUnindexed, runRetryHeld } from '../src/commands/sources-retry-held.ts';
 import { unindexedFilesEntry } from '../src/commands/doctor/checks/unindexed-files.ts';
 import { runUnindexedFilesPhase } from '../src/core/cycle/unindexed-files.ts';
@@ -425,5 +428,244 @@ test('#9546/#8886: never-synced broken .git directory or missing root stays on t
       await engine.executeRaw('DELETE FROM sources WHERE id IN ($1,$2)', [brokenId, missingId]);
     });
   }
+}), 240_000);
+test('#12197: sync-origin-deleted legacy and purge markers are classified as deleted_page and never scheduled, while changed or unproven legacy markers still schedule and import', () => each(async engine => {
+  const s = await source(engine, {
+    'notes/live.md': note('Live'),
+    'notes/legacy-del.md': note('Legacy Deleted'),
+    'notes/purged.md': note('Purged'),
+    'notes/legacy-edited.md': note('Legacy Edited'),
+    'notes/legacy-no-proof.md': note('Legacy No Proof'),
+  });
+  await s.sync();
+  await s.legacy({ 'notes/truly-unindexed.md': note('Truly Unindexed') });
+  const inc = await incarnationOf(engine, s.id);
+  const blobOid = (path: string) => git(s.repo, 'rev-parse', 'HEAD:' + path);
+  await unmanaged(engine, async () => {
+    await engine.executeRaw("DELETE FROM pages WHERE source_id=$1 AND slug IN ('notes/legacy-del','notes/purged','notes/legacy-edited','notes/legacy-no-proof')", [s.id]);
+    const writeMarker = (origin: string, value: Record<string, unknown>) => engine.executeRaw(
+      'INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now()) ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()',
+      [SYNC_ORIGIN_DELETED_OP, originMarkerFingerprint(s.id, inc, origin), JSON.stringify({ source_id: s.id, incarnation: inc, at: new Date().toISOString(), ...value })]);
+    await writeMarker('notes/legacy-del.md', { kind: 'legacy', blob_oids: [blobOid('notes/legacy-del.md')], deletion: 'req-legacy-1' });
+    await writeMarker('notes/purged.md', { kind: 'deleted', blob_oids: [blobOid('notes/purged.md')], page_id: 99, slug: 'notes/purged' });
+    await writeMarker('notes/legacy-edited.md', { kind: 'legacy', blob_oids: ['0000000000000000000000000000000000000000'], deletion: 'req-legacy-2' });
+    await writeMarker('notes/legacy-no-proof.md', { kind: 'legacy', blob_oids: [blobOid('notes/legacy-no-proof.md')], deletion: null });
+  });
+
+  const scan = await findUnindexedFiles(engine, s.id);
+  expect(scan).toMatchObject({ complete: true, unindexed: 5, slug_taken: 0, deleted_page: 2, scheduled: 0 });
+  const byPath = new Map(scan.files.map(file => [file.path, file]));
+  expect(byPath.get('notes/legacy-del.md')?.deleted_page).toBe(true);
+  expect(byPath.get('notes/purged.md')?.deleted_page).toBe(true);
+  expect(byPath.get('notes/legacy-edited.md')?.deleted_page).toBe(false);
+  expect(byPath.get('notes/legacy-no-proof.md')?.deleted_page).toBe(false);
+  expect(byPath.get('notes/truly-unindexed.md')?.deleted_page).toBe(false);
+
+  const receipt = await retryUnindexed(engine, s.id);
+  expect(receipt.scheduled).toBe(3);
+  expect(receipt.unindexed).toMatchObject({ unindexed: 5, deleted_page: 2 });
+  expect(receipt.items.map(item => item.key).sort()).toEqual(['notes/legacy-edited.md', 'notes/legacy-no-proof.md', 'notes/truly-unindexed.md']);
+  expect((await readGitHoldRetryPaths(engine, s.id, inc)).sort()).toEqual(['notes/legacy-edited.md', 'notes/legacy-no-proof.md', 'notes/truly-unindexed.md']);
+
+  await s.sync();
+  expect((await engine.getPage('notes/legacy-edited', { sourceId: s.id }))?.title).toBe('Legacy Edited');
+  expect((await engine.getPage('notes/legacy-no-proof', { sourceId: s.id }))?.title).toBe('Legacy No Proof');
+  expect((await engine.getPage('notes/truly-unindexed', { sourceId: s.id }))?.title).toBe('Truly Unindexed');
+  expect(await engine.getPage('notes/legacy-del', { sourceId: s.id })).toBeNull();
+  expect(await engine.getPage('notes/purged', { sourceId: s.id })).toBeNull();
+  expect(await readGitHoldRetryPaths(engine, s.id, inc)).toEqual([]);
+
+  const check = await s.doctor();
+  expect(check).toMatchObject({ status: 'ok', severity: 'info', details: { sources: [{ source_id: s.id, state: 'ok', deleted_page: 2, still_unindexed: 0, waiting: 0 }] } });
+  expect(check.message).toContain('2 committed file(s) cannot be imported as they are');
+
+  const again = await retryUnindexed(engine, s.id);
+  expect(again).toMatchObject({ scheduled: 0, items: [], unindexed: { unindexed: 2, deleted_page: 2 } });
+  expect(again.fix).toBeUndefined();
+  expect(again.next_action).not.toContain('scheduled for a re-screen');
+}), 240_000);
+
+test('#12197: unheld sync-hold-retry holds legacy spelling twins naming the live twin and imports unproven retries while never silently resurrecting proven legacy or purged deletions', () => each(async engine => {
+  const s = await source(engine, {
+    'notes/live.md': note('Live'),
+    'notes/unproven-clean.md': note('Unproven Clean'),
+    'notes/unproven-bad.md': STRAY_SLUG,
+    'notes/proven-del.md': note('Proven Deleted'),
+    'notes/purged.md': note('Purged'),
+    'notes/casetwin.md': note('Case Twin Lower'),
+  });
+  await s.sync();
+  await s.legacy({ 'notes/CaseTwin.md': note('Case Twin Upper') });
+  const inc = await incarnationOf(engine, s.id);
+  const blobOid = (path: string) => git(s.repo, 'rev-parse', 'HEAD:' + path);
+  await unmanaged(engine, async () => {
+    await engine.executeRaw("DELETE FROM pages WHERE source_id=$1 AND slug IN ('notes/unproven-clean','notes/unproven-bad','notes/proven-del','notes/purged')", [s.id]);
+    await engine.executeRaw("DELETE FROM op_checkpoints WHERE op='sync-hold' AND fingerprint LIKE $1", [s.id + ':' + inc + ':%']);
+    const writeMarker = (origin: string, value: Record<string, unknown>) => engine.executeRaw(
+      'INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now()) ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()',
+      [SYNC_ORIGIN_DELETED_OP, originMarkerFingerprint(s.id, inc, origin), JSON.stringify({ source_id: s.id, incarnation: inc, at: new Date().toISOString(), ...value })]);
+    await writeMarker('notes/unproven-clean.md', { kind: 'legacy', blob_oids: [blobOid('notes/unproven-clean.md')], deletion: null });
+    await writeMarker('notes/unproven-bad.md', { kind: 'legacy', blob_oids: [blobOid('notes/unproven-bad.md')], deletion: null });
+    await writeMarker('notes/proven-del.md', { kind: 'legacy', blob_oids: [blobOid('notes/proven-del.md')], deletion: 'req-proven-del' });
+    await writeMarker('notes/purged.md', { kind: 'deleted', blob_oids: [blobOid('notes/purged.md')], page_id: 101, slug: 'notes/purged' });
+  });
+
+  await requestGitHoldRetry(engine, s.id, inc, ['notes/unproven-clean.md', 'notes/unproven-bad.md', 'notes/proven-del.md', 'notes/CaseTwin.md', 'notes/purged.md']);
+  await s.sync();
+
+  expect((await engine.getPage('notes/unproven-clean', { sourceId: s.id }))?.title).toBe('Unproven Clean');
+  expect(await engine.getPage('notes/proven-del', { sourceId: s.id })).toBeNull();
+  const [provenMarker] = await engine.executeRaw('SELECT 1 FROM op_checkpoints WHERE op=$1 AND fingerprint=$2',
+    [SYNC_ORIGIN_DELETED_OP, originMarkerFingerprint(s.id, inc, 'notes/proven-del.md')]);
+  expect(provenMarker).toBeDefined();
+  const holds = await s.holds();
+  const heldByPath = new Map(holds.map(hold => [hold.path, hold]));
+  expect(heldByPath.get('notes/unproven-bad.md')?.code).toBe('frontmatter_slug_conflict');
+  expect(heldByPath.get('notes/CaseTwin.md')?.code).toBe('page_identity_changed');
+  expect(heldByPath.get('notes/CaseTwin.md')?.meta.identity_paths).toContain('notes/casetwin.md');
+  expect(await engine.getPage('notes/purged', { sourceId: s.id })).toBeNull();
+  expect(heldByPath.has('notes/purged.md')).toBe(false);
+  expect(heldByPath.has('notes/proven-del.md')).toBe(false);
+  expect(await readGitHoldRetryPaths(engine, s.id, inc)).toEqual([]);
+}), 240_000);
+
+test('#12197: purged marker with reused slug is not double-counted in blocked, blocked markers never starve later schedulable files, and maintenance reports deleted_page', () => each(async engine => {
+  const s = await source(engine, {
+    'notes/a-purged.md': note('Purged Reused'),
+    'notes/b-purged.md': note('Purged B'),
+    'notes/c-purged.md': note('Purged C'),
+    'notes/live.md': note('Live'),
+  });
+  await s.sync();
+  await s.legacy({ 'notes/z-missing.md': note('Z Missing') });
+  const inc = await incarnationOf(engine, s.id);
+  const blobOid = (path: string) => git(s.repo, 'rev-parse', 'HEAD:' + path);
+  await unmanaged(engine, async () => {
+    await engine.executeRaw("DELETE FROM pages WHERE source_id=$1 AND slug IN ('notes/a-purged','notes/b-purged','notes/c-purged')", [s.id]);
+    // Reuse purged slug with a live database-only page (source_path NULL)
+    await engine.putPage('notes/a-purged', { type: 'note', title: 'Reused DB Only', compiled_truth: 'DB only replacement.' }, { sourceId: s.id });
+    const writeMarker = (origin: string, pageId: number, slug: string) => engine.executeRaw(
+      'INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now()) ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()',
+      [SYNC_ORIGIN_DELETED_OP, originMarkerFingerprint(s.id, inc, origin), JSON.stringify({ source_id: s.id, incarnation: inc, kind: 'deleted', blob_oids: [blobOid(origin)], page_id: pageId, slug, at: new Date().toISOString() })]);
+    await writeMarker('notes/a-purged.md', 301, 'notes/a-purged');
+    await writeMarker('notes/b-purged.md', 302, 'notes/b-purged');
+    await writeMarker('notes/c-purged.md', 303, 'notes/c-purged');
+  });
+
+  // 3 blocked deleted_page files sort before notes/z-missing.md, with keep=2: blocked entries must not starve z-missing.md,
+  // and notes/a-purged.md must count once as deleted_page (not also slug_taken).
+  const noSchedule = await refreshUnindexedFiles(engine, s.id, { schedule: false, keep: 2 });
+  expect(noSchedule.scan).toMatchObject({ complete: true, unindexed: 4, deleted_page: 3, slug_taken: 0 });
+  expect(noSchedule.scan.files.filter(f => !f.slug_taken && !f.deleted_page).map(f => f.path)).toEqual(['notes/z-missing.md']);
+  expect((await judgeUnindexedFiles(engine, [{ id: s.id, incarnation: inc }]))[0]).toMatchObject({ state: 'unindexed', unscheduled: 1, blocked: 3, record: { deleted_page: 3, slug_taken: 0 } });
+
+  const scheduled = await refreshUnindexedFiles(engine, s.id, { keep: 2 });
+  expect(scheduled.scheduled).toEqual(['notes/z-missing.md']);
+  expect((await judgeUnindexedFiles(engine, [{ id: s.id, incarnation: inc }]))[0]).toMatchObject({ state: 'scheduled', unscheduled: 0, blocked: 3, record: { deleted_page: 3, slug_taken: 0 } });
+
+  const phase = await withEnv(env, () => runUnindexedFilesPhase(engine, { dryRun: true }));
+  const phaseSources = (phase.details?.sources as Array<{ source_id: string; deleted_page: number }> | undefined) ?? [];
+  expect(phaseSources.find(entry => entry.source_id === s.id)?.deleted_page).toBe(3);
+  expect(Number(phase.details?.deleted_page)).toBeGreaterThanOrEqual(3);
+  expect(phase.summary).toContain('are deleted pages');
+}), 240_000);
+
+test('#12197: held retried legacy-marked file keeps its hold and marker; unbatched collision and concurrent round-2 retries handle sync-hold-retry safely', () => each(async engine => {
+  const s = await source(engine, {
+    'notes/live.md': note('Live'),
+    'notes/held-legacy.md': note('Held Legacy'),
+    'notes/concurrent-b.md': note('Concurrent B'),
+  });
+  await s.sync();
+  await s.legacy({ 'notes/import-a.md': note('Import A'), 'notes/live-.md': note('Path Slug Collision') });
+  const inc = await incarnationOf(engine, s.id);
+  const blobOid = (path: string) => git(s.repo, 'rev-parse', 'HEAD:' + path);
+  await unmanaged(engine, async () => {
+    await engine.executeRaw("DELETE FROM pages WHERE source_id=$1 AND slug IN ('notes/held-legacy','notes/concurrent-b')", [s.id]);
+    const writeMarker = (origin: string, value: Record<string, unknown>) => engine.executeRaw(
+      'INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now()) ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()',
+      [SYNC_ORIGIN_DELETED_OP, originMarkerFingerprint(s.id, inc, origin), JSON.stringify({ source_id: s.id, incarnation: inc, at: new Date().toISOString(), ...value })]);
+    await writeMarker('notes/held-legacy.md', { kind: 'legacy', blob_oids: [blobOid('notes/held-legacy.md')], deletion: 'req-held-legacy' });
+    await writeGitHold(engine, { source_id: s.id, incarnation: inc, path: 'notes/held-legacy.md', source_path: 'notes/held-legacy.md', slug: 'notes/held-legacy', page_id: null,
+      code: 'frontmatter_slug_conflict', message: 'held at level', upstream_version: null, observed_at: new Date().toISOString(), run_id: 'seed', mode: 'managed',
+      meta: { blob_oid: blobOid('notes/held-legacy.md'), recovery_version: 1 } });
+    // Hold concurrent-b at level with a valid file so only an explicit retry re-screens and imports it.
+    await writeGitHold(engine, { source_id: s.id, incarnation: inc, path: 'notes/concurrent-b.md', source_path: 'notes/concurrent-b.md', slug: 'notes/concurrent-b', page_id: null,
+      code: 'frontmatter_slug_conflict', message: 'held before concurrent retry', upstream_version: null, observed_at: new Date().toISOString(), run_id: 'seed', mode: 'managed',
+      meta: { blob_oid: blobOid('notes/concurrent-b.md'), recovery_version: 1 } });
+  });
+
+  // Schedule held-legacy (held + proven legacy marker), notes/live-.md (unbatched path-slug collision with notes/live.md), and import-a (imports in round 1).
+  // When round 2 starts, schedule notes/concurrent-b.md concurrently: round 1's settled paths must NOT suppress it.
+  await requestGitHoldRetry(engine, s.id, inc, ['notes/held-legacy.md', 'notes/live-.md', 'notes/import-a.md']);
+  let triggeredRound2 = false;
+  let retryBeforeRound2: string[] | undefined;
+  let syncRes: Awaited<ReturnType<typeof s.sync>>;
+  installFaultHook(async (point, detail) => {
+    if (point === 'sync:round_start' && detail.sourceId === s.id && detail.round === 2 && !triggeredRound2) {
+      triggeredRound2 = true;
+      retryBeforeRound2 = await readGitHoldRetryPaths(engine, s.id, inc);
+      await requestGitHoldRetry(engine, s.id, inc, ['notes/concurrent-b.md']);
+    }
+  });
+  try { syncRes = await s.sync(); } finally { installFaultHook(undefined); }
+
+  expect(triggeredRound2).toBe(true);
+  // All pinned retries (held-legacy, notes/live-.md unbatched collision, import-a) were consumed before round 2 / before stamp
+  expect(retryBeforeRound2).toEqual([]);
+  // held-legacy kept its hold and marker and never resurrected
+  expect(await engine.getPage('notes/held-legacy', { sourceId: s.id })).toBeNull();
+  const [heldLegacyMarker] = await engine.executeRaw('SELECT 1 FROM op_checkpoints WHERE op=$1 AND fingerprint=$2',
+    [SYNC_ORIGIN_DELETED_OP, originMarkerFingerprint(s.id, inc, 'notes/held-legacy.md')]);
+  expect(heldLegacyMarker).toBeDefined();
+  const holdsAfter = await s.holds();
+  expect(holdsAfter.some(h => h.path === 'notes/held-legacy.md')).toBe(true);
+  // notes/live-.md settled via unbatched path-slug collision (slugCollisions, no hold written, live page intact)
+  expect(syncRes!.slugCollisions).toEqual([{ slug: 'notes/live', kept: 'notes/live.md', skipped: ['notes/live-.md'] }]);
+  expect(holdsAfter.some(h => h.path === 'notes/live-.md')).toBe(false);
+  expect((await engine.getPage('notes/live', { sourceId: s.id }))?.title).toBe('Live');
+  // concurrent-b scheduled at round 2 start was NOT suppressed by round 1's consumed set and imported cleanly;
+  // all pinned retries (held-legacy, notes/live-.md unbatched collision, import-a) cleared immediately.
+  expect((await engine.getPage('notes/concurrent-b', { sourceId: s.id }))?.title).toBe('Concurrent B');
+  expect(await readGitHoldRetryPaths(engine, s.id, inc)).toEqual(['notes/concurrent-b.md']);
+  await s.sync();
+  expect(await readGitHoldRetryPaths(engine, s.id, inc)).toEqual([]);
+}), 240_000);
+
+test('#12197: subdirectory source-root source scopes deleted lookups by origin/slug and checks blob OID on purged markers', () => each(async engine => {
+  const s = await source(engine, {
+    'brain/notes/live.md': note('Live'),
+    'brain/notes/origin-del.md': note('Origin Del'),
+    'brain/notes/purged-edited.md': note('Purged Edited'),
+    'brain/brain/notes/nested.md': note('Nested'),
+  }, { subdir: 'brain', mode: 'source-root' });
+  await s.sync();
+  await s.legacy({ 'brain/notes/nested.md': note('Outer Unindexed') });
+  const inc = await incarnationOf(engine, s.id);
+  const blobOid = (path: string) => git(s.repo, 'rev-parse', 'HEAD:' + path);
+  await unmanaged(engine, async () => {
+    // Soft-delete brain/brain/notes/nested.md (origin='brain/notes/nested.md', slug='brain/notes/nested'):
+    // must NOT falsely match unrelated brain/notes/nested.md (root='notes/nested.md', legacy='brain/notes/nested.md', slug='notes/nested').
+    await engine.executeRaw("UPDATE pages SET deleted_at=now() WHERE source_id=$1 AND slug='brain/notes/nested'", [s.id]);
+    await engine.executeRaw("DELETE FROM pages WHERE source_id=$1 AND slug IN ('notes/origin-del','notes/purged-edited')", [s.id]);
+    const writeMarker = (origin: string, value: Record<string, unknown>) => engine.executeRaw(
+      'INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now()) ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()',
+      [SYNC_ORIGIN_DELETED_OP, originMarkerFingerprint(s.id, inc, origin), JSON.stringify({ source_id: s.id, incarnation: inc, at: new Date().toISOString(), ...value })]);
+    await writeMarker('notes/origin-del.md', { kind: 'legacy', blob_oids: [blobOid('brain/notes/origin-del.md')], deletion: 'req-sub-1' });
+    // Purged marker whose blob no longer matches the committed file: must stay schedulable so sync writes purged_differs hold
+    await writeMarker('notes/purged-edited.md', { kind: 'deleted', blob_oids: ['0000000000000000000000000000000000000000'], page_id: 202, slug: 'notes/purged-edited' });
+    // Marker on nested brain/notes/nested.md must NOT leak onto outer notes/nested.md
+    await writeMarker('brain/notes/nested.md', { kind: 'deleted', blob_oids: [blobOid('brain/notes/nested.md')], page_id: 203, slug: 'brain/notes/nested' });
+  });
+  const scan = await findUnindexedFiles(engine, s.id);
+  const byPath = new Map(scan.files.map(file => [file.path, file]));
+  expect(byPath.get('notes/origin-del.md')?.deleted_page).toBe(true);
+  expect(byPath.get('brain/notes/nested.md')?.deleted_page).toBe(true);
+  expect(byPath.get('notes/nested.md')?.deleted_page).toBe(false);
+  expect(byPath.get('notes/purged-edited.md')?.deleted_page).toBe(false);
+  expect(scan).toMatchObject({ complete: true, unindexed: 4, deleted_page: 2, slug_taken: 0 });
+  const receipt = await retryUnindexed(engine, s.id);
+  expect(receipt.scheduled).toBe(2);
+  expect(receipt.items.map(i => i.key).sort()).toEqual(['notes/nested.md', 'notes/purged-edited.md']);
 }), 240_000);
 

@@ -17,7 +17,7 @@ import { describe, test as testRaw, expect, beforeAll, afterAll, beforeEach, aft
 function test(name: string, fn: () => void | Promise<unknown>): void {
   testRaw(name, fn, 30000);
 }
-import { mkdtempSync, rmSync, readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync } from 'fs';
+import { mkdtempSync, rmSync, readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync, statSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { createServer, Server } from 'http';
@@ -32,6 +32,7 @@ let tmp: string;
 let discoveryStatus = 200;
 let tokenStatus = 200;
 let mcpStatus = 200;
+let lastTokenSecret = '';
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -42,15 +43,20 @@ beforeAll(async () => {
       return;
     }
     if (req.url === '/token') {
-      res.statusCode = tokenStatus;
-      res.setHeader('Content-Type', 'application/json');
-      if (tokenStatus === 429) res.setHeader('Retry-After', '900');
-      res.end(JSON.stringify({
-        access_token: 'token-' + Date.now(),
-        token_type: 'bearer',
-        expires_in: 3600,
-        scope: 'read write admin',
-      }));
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        lastTokenSecret = new URLSearchParams(body).get('client_secret') ?? '';
+        res.statusCode = tokenStatus;
+        res.setHeader('Content-Type', 'application/json');
+        if (tokenStatus === 429) res.setHeader('Retry-After', '900');
+        res.end(JSON.stringify({
+          access_token: 'token-' + Date.now(),
+          token_type: 'bearer',
+          expires_in: 3600,
+          scope: 'read write admin',
+        }));
+      });
       return;
     }
     if (req.url === '/mcp') {
@@ -77,6 +83,7 @@ beforeEach(() => {
   discoveryStatus = 200;
   tokenStatus = 200;
   mcpStatus = 200;
+  lastTokenSecret = '';
 });
 
 afterEach(() => {
@@ -404,5 +411,140 @@ describe('gbrain init re-run guard', () => {
     const cfg = JSON.parse(readFileSync(configPath(), 'utf-8'));
     expect(cfg.remote_mcp.oauth_client_id).toBe('new-cid');
     expect(cfg.remote_mcp.mcp_url).toBe(`http://127.0.0.1:${port}/mcp`);
+  });
+});
+
+describe('gbrain init --mcp-only — non-argv secret contract & help/docs guidance (#11538)', () => {
+  test('init --help documents GBRAIN_REMOTE_* env vars, avoids argv secret in EXAMPLES, and notes persistence limits', async () => {
+    const r = await run(['init', '--help']);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain('GBRAIN_REMOTE_ISSUER_URL');
+    expect(r.stdout).toContain('GBRAIN_REMOTE_MCP_URL');
+    expect(r.stdout).toContain('GBRAIN_REMOTE_CLIENT_ID');
+    expect(r.stdout).toContain('GBRAIN_REMOTE_CLIENT_SECRET');
+    expect(r.stdout).toContain('~/.gbrain/.env');
+    expect(r.stdout).toContain('config.json');
+    expect(r.stdout).toContain('docs/architecture/topologies.md');
+    const examples = r.stdout.slice(r.stdout.indexOf('EXAMPLES'), r.stdout.indexOf('NOTES'));
+    expect(examples).toContain('gbrain init --mcp-only --issuer-url');
+    expect(examples).not.toContain('--oauth-client-secret');
+  });
+
+  const envKv = (key: string, value: string) => `${key}=${value}`;
+
+  test('~/.gbrain/.env supplies GBRAIN_REMOTE_CLIENT_SECRET to init and later doctor without argv or shell env', async () => {
+    mkdirSync(join(tmp, '.gbrain'), { recursive: true, mode: 0o700 });
+    const envFile = join(tmp, '.gbrain', '.env');
+    const fixtureValue = 'fixture-dotenv-value';
+    writeFileSync(envFile, `${envKv('GBRAIN_REMOTE_CLIENT_SECRET', fixtureValue)}\n`, { mode: 0o600 });
+
+    const r = await run([
+      'init', '--mcp-only', '--json',
+      '--issuer-url', `http://127.0.0.1:${port}`,
+      '--mcp-url', `http://127.0.0.1:${port}/mcp`,
+      '--oauth-client-id', 'example-client',
+    ]);
+    expect(r.exitCode).toBe(0);
+    expect(lastTokenSecret).toBe(fixtureValue);
+    const parsed = JSON.parse(r.stdout.trim().split('\n').pop()!);
+    expect(parsed.oauth_secret_in_config).toBe(false);
+
+    const cfg = JSON.parse(readFileSync(configPath(), 'utf-8'));
+    expect(cfg.remote_mcp.oauth_client_secret).toBeUndefined();
+    if (process.platform !== 'win32') {
+      expect(statSync(configPath()).mode & 0o777).toBe(0o600);
+    }
+
+    lastTokenSecret = '';
+    const doc = await run(['doctor', '--json'], { GBRAIN_DOCTOR_SKIP_SCOPE_PROBE: '1' });
+    expect(doc.exitCode).toBe(0);
+    expect(lastTokenSecret).toBe(fixtureValue);
+    const docJson = JSON.parse(doc.stdout.trim().split('\n').pop()!);
+    const credCheck = docJson.checks.find((c: { name: string }) => c.name === 'oauth_credentials');
+    expect(credCheck?.status).toBe('ok');
+    expect(credCheck?.message).toContain('secret_source=env');
+  });
+
+  test('all four GBRAIN_REMOTE_* vars in ~/.gbrain/.env work with bare init --mcp-only', async () => {
+    mkdirSync(join(tmp, '.gbrain'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(tmp, '.gbrain', '.env'), [
+      envKv('GBRAIN_REMOTE_ISSUER_URL', `http://127.0.0.1:${port}`),
+      envKv('GBRAIN_REMOTE_MCP_URL', `http://127.0.0.1:${port}/mcp`),
+      envKv('GBRAIN_REMOTE_CLIENT_ID', 'example-client-all-env'),
+      envKv('GBRAIN_REMOTE_CLIENT_SECRET', 'fixture-all-env-value'),
+    ].join('\n') + '\n', { mode: 0o600 });
+
+    const r = await run(['init', '--mcp-only', '--json']);
+    expect(r.exitCode).toBe(0);
+    const cfg = JSON.parse(readFileSync(configPath(), 'utf-8'));
+    expect(cfg.remote_mcp).toEqual({
+      issuer_url: `http://127.0.0.1:${port}`,
+      mcp_url: `http://127.0.0.1:${port}/mcp`,
+      oauth_client_id: 'example-client-all-env',
+    });
+  });
+
+  test('one-shot shell GBRAIN_REMOTE_CLIENT_SECRET is not persisted to config.json or ~/.gbrain/.env, and matching flag is not persisted either', async () => {
+    const fixtureValue = 'fixture-matching-value';
+    const r = await run([
+      'init', '--mcp-only', '--json',
+      '--issuer-url', `http://127.0.0.1:${port}`,
+      '--mcp-url', `http://127.0.0.1:${port}/mcp`,
+      '--oauth-client-id', 'example-client',
+      '--oauth-client-secret', fixtureValue,
+    ], { GBRAIN_REMOTE_CLIENT_SECRET: fixtureValue });
+    expect(r.exitCode).toBe(0);
+    expect(existsSync(join(tmp, '.gbrain', '.env'))).toBe(false);
+    const cfg = JSON.parse(readFileSync(configPath(), 'utf-8'));
+    expect(cfg.remote_mcp.oauth_client_secret).toBeUndefined();
+
+    const docMissing = await run(['doctor', '--json'], { GBRAIN_DOCTOR_SKIP_SCOPE_PROBE: '1' });
+    expect(docMissing.exitCode).toBe(1);
+    const missingJson = JSON.parse(docMissing.stdout.trim().split('\n').pop()!);
+    const credCheck = missingJson.checks.find((c: { name: string }) => c.name === 'oauth_credentials');
+    expect(credCheck?.message).toContain('No client_secret available');
+
+    const docWithEnv = await run(['doctor', '--json'], {
+      GBRAIN_DOCTOR_SKIP_SCOPE_PROBE: '1',
+      GBRAIN_REMOTE_CLIENT_SECRET: fixtureValue,
+    });
+    expect(docWithEnv.exitCode).toBe(0);
+  });
+
+  test('export-prefixed lines in ~/.gbrain/.env are ignored and shell env overrides ~/.gbrain/.env over config.json', async () => {
+    mkdirSync(join(tmp, '.gbrain'), { recursive: true, mode: 0o700 });
+    const envFile = join(tmp, '.gbrain', '.env');
+    writeFileSync(envFile, `export ${envKv('GBRAIN_REMOTE_CLIENT_SECRET', 'fixture-exported')}\n`, { mode: 0o600 });
+    const ignored = await run([
+      'init', '--mcp-only', '--json',
+      '--issuer-url', `http://127.0.0.1:${port}`,
+      '--mcp-url', `http://127.0.0.1:${port}/mcp`,
+      '--oauth-client-id', 'example-client',
+    ]);
+    expect(ignored.exitCode).toBe(2);
+    expect(JSON.parse(ignored.stdout.trim().split('\n').pop()!).reason).toBe('missing_client_secret');
+
+    rmSync(envFile);
+    const flagInit = await run([
+      'init', '--mcp-only', '--json',
+      '--issuer-url', `http://127.0.0.1:${port}`,
+      '--mcp-url', `http://127.0.0.1:${port}/mcp`,
+      '--oauth-client-id', 'example-client',
+      '--oauth-client-secret', 'fixture-config',
+    ]);
+    expect(flagInit.exitCode).toBe(0);
+
+    writeFileSync(envFile, `${envKv('GBRAIN_REMOTE_CLIENT_SECRET', 'fixture-dotenv')}\n`, { mode: 0o600 });
+    const dotDoc = await run(['doctor', '--json'], { GBRAIN_DOCTOR_SKIP_SCOPE_PROBE: '1' });
+    expect(dotDoc.exitCode).toBe(0);
+    expect(lastTokenSecret).toBe('fixture-dotenv');
+
+    const shellFixture = 'fixture-shell';
+    const shellDoc = await run(['doctor', '--json'], {
+      GBRAIN_DOCTOR_SKIP_SCOPE_PROBE: '1',
+      GBRAIN_REMOTE_CLIENT_SECRET: shellFixture,
+    });
+    expect(shellDoc.exitCode).toBe(0);
+    expect(lastTokenSecret).toBe(shellFixture);
   });
 });

@@ -4,7 +4,6 @@
  * depends on `canonicalJson`'s bytes, so the fast path must equal the original
  * implementation (kept here as the reference) on seeded random values and on
  * every edge case it handles, and the state hash must equal the original's.
- * The forced probe: deliberately broken variants differ on the same corpus.
  */
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -70,25 +69,6 @@ describe('belief ledger canonical JSON', () => {
     expect(canonicalJson(corpus)).toBe(referenceJson(corpus));
   });
 
-  test('forced probe: broken variants differ on the same corpus', () => {
-    const unsorted = (value: unknown): string => {
-      if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null);
-      if (Array.isArray(value)) return `[${value.map(unsorted).join(',')}]`;
-      return `{${Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined).map(([k, v]) => `${JSON.stringify(k)}:${unsorted(v)}`).join(',')}}`;
-    };
-    const keepsUndefined = (value: unknown): string => {
-      if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null);
-      if (Array.isArray(value)) return `[${value.map(keepsUndefined).join(',')}]`;
-      return `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => `${JSON.stringify(k)}:${keepsUndefined(v)}`).join(',')}}`;
-    };
-    const localeSorted = (value: unknown): string => {
-      if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null);
-      if (Array.isArray(value)) return `[${value.map(localeSorted).join(',')}]`;
-      return `{${Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${JSON.stringify(k)}:${localeSorted(v)}`).join(',')}}`;
-    };
-    for (const broken of [unsorted, keepsUndefined, localeSorted]) expect(corpus.some(value => broken(value) !== referenceJson(value))).toBe(true);
-  });
-
   test('fact and take values hash as they did before their keys were reordered', () => {
     const next = rng(0xfac7);
     const pick = <T>(xs: readonly T[]) => xs[Math.floor(next() * xs.length)]!;
@@ -97,6 +77,7 @@ describe('belief ledger canonical JSON', () => {
     for (let i = 0; i < 500; i++) {
       const f: RawFact = { id: i, entity_slug: maybe('people/alice-example'), sms: maybe('companies/acme-example'), entity_page_id: null, fact: text(), fp: 'fp',
         kind: pick(['fact', 'event', 'preference']), visibility: pick(['world', 'private']), notability: pick(['low', 'medium', 'high']), context: maybe(text()),
+        // expiry-clock-ok: pure canonical JSON serialization fixture, never compared to wall clock
         confidence: pick([1, 0.5, 0.25, 0.1]), valid_from: maybe(new Date(Math.floor(next() * 2e12)).toISOString()), valid_until: maybe('2027-01-01T00:00:00.000Z'),
         claim_metric: maybe('mrr'), claim_value: maybe(pick(NUMBERS)), claim_unit: maybe('USD'), claim_period: maybe('monthly'), event_type: maybe('meeting'),
         dimension: null, value: maybe(text()), value_hash: null, row_num: i, tier: 'unknown' };

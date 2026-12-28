@@ -14,6 +14,8 @@ import { writeCliError } from '../cli/cli-error.ts';
 import { invalidChannelMessage, resolveReleaseChannel, type ChannelResolution } from '../core/self-upgrade.ts';
 import { rawPackageUrlForSpec } from '../core/bun-floor.ts';
 import { parseChannelArg, resolveStableRelease, stableFailureAction, stableFailureFix, stableFailureMessage, type StableFailure } from '../core/stable-channel.ts';
+import { detectRuntimeInstallMethod } from '../core/macos-removable-volume.ts';
+import { checkUpgradeMacOsRemovableVolumeRisk } from './macos-removable-volume-host.ts';
 
 export type StableTarget = { version: string; commit: string };
 type Resolved = Extract<ChannelResolution, { ok: true }>;
@@ -56,11 +58,13 @@ function refuse(plan: Extract<Plan, { kind: 'invalid' | 'stable_failure' }>, old
 /**
  * The release `--channel` (default: env, config, stable) selects: null on alpha, the stable release to install, or
  * 'stop' after reporting an invalid channel, an unusable stable channel (non-zero, typed code) or nothing to install.
+ * `unfinished`: an earlier upgrade of this clone still has to be finished, so nothing newer to install is 'finish' (#13327).
  */
-export async function channelTarget(args: readonly string[], oldVersion: string, json: boolean): Promise<StableTarget | null | 'stop'> {
+export async function channelTarget(args: readonly string[], oldVersion: string, json: boolean, unfinished = false): Promise<StableTarget | null | 'stop' | 'finish'> {
   const plan = await planChannelUpgrade(args, oldVersion);
   if (plan.kind === 'invalid' || plan.kind === 'stable_failure') { refuse(plan, oldVersion, json); return 'stop'; }
   if (plan.kind === 'alpha') return null;
+  if (unfinished && (plan.kind === 'stable_current' || plan.kind === 'stable_ahead')) return 'finish';
   if (plan.kind === 'stable_current') { console.log(`Already on the stable channel's release: gbrain ${oldVersion}.`); return 'stop'; }
   if (plan.kind === 'stable_ahead') {
     console.log(`gbrain ${oldVersion} is newer than the stable channel's release (${plan.version}); the stable channel never downgrades. Nothing was changed.`);
@@ -73,22 +77,28 @@ export async function channelTarget(args: readonly string[], oldVersion: string,
 }
 
 /** `gbrain upgrade --dry-run` (without --restart-only): the effective channel, where it came from and what would install. */
-export async function runUpgradeDryRun(args: readonly string[], json: boolean): Promise<boolean> {
+export async function runUpgradeDryRun(args: readonly string[], json: boolean, unfinishedFrom?: string): Promise<boolean> {
   if (!args.includes('--dry-run')) return false;
   const plan = await planChannelUpgrade(args);
   if (plan.kind === 'invalid' || plan.kind === 'stable_failure') { refuse(plan, VERSION, json); return true; }
   const target = plan.kind === 'stable_install' ? plan.target.version : plan.kind === 'alpha' ? null : plan.version;
-  const action = plan.kind === 'alpha' ? 'install_method_update' : plan.kind === 'stable_install' ? (plan.withdrawn ? 'install_withdrawn_replacement' : 'install') : 'none';
+  const action = plan.kind === 'alpha' ? 'install_method_update' : plan.kind === 'stable_install' ? (plan.withdrawn ? 'install_withdrawn_replacement' : 'install') : unfinishedFrom ? 'finish_clone_upgrade' : 'none';
+  const removableVolumeRisk = await checkUpgradeMacOsRemovableVolumeRisk(detectRuntimeInstallMethod()).catch(() => null);
   if (json) {
-    await writeJsonDocument(JSON.stringify({ dry_run: true, channel: plan.resolution.channel, channel_source: plan.resolution.source, current_version: VERSION, target_version: target, action }, null, 2));
+    await writeJsonDocument(JSON.stringify({
+      dry_run: true, channel: plan.resolution.channel, channel_source: plan.resolution.source, current_version: VERSION, target_version: target, action,
+      ...(removableVolumeRisk ? { warnings: [removableVolumeRisk.message] } : {}),
+    }, null, 2));
     return true;
   }
   console.log(`Channel: ${plan.resolution.channel} (from ${sourceLabel(plan.resolution)})`);
   console.log(plan.kind === 'alpha'
     ? 'Would update through the install method to the newest published release.'
     : plan.kind === 'stable_install' ? `Would install gbrain ${target}${plan.withdrawn ? `, replacing the withdrawn ${VERSION}` : ''}.`
+    : unfinishedFrom ? `Would finish the upgrade of this clone from gbrain ${unfinishedFrom}, which did not get to its end.`
     : plan.kind === 'stable_current' ? `Already on the stable release, gbrain ${VERSION}.`
     : `gbrain ${VERSION} is ahead of stable (${target}); nothing would change.`);
+  if (removableVolumeRisk) console.warn(`Warning: ${removableVolumeRisk.message}`);
   console.log('Dry run: nothing was changed.');
   return true;
 }

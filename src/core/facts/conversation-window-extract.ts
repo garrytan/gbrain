@@ -25,7 +25,7 @@ import { AGENT_NOISE_SCRUBBER_RULES_VERSION, type AgentNoiseScrubberMode } from 
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { extractFactsFromTurnWithOutcome, type ExtractInput, type ExtractedFact } from './extract.ts';
 import { keptQuiet } from './keep-quiet.ts';
-import { isFactPurged, isFactWithdrawn } from './withdrawal.ts';
+import { isFactWithdrawn } from './withdrawal.ts';
 import { tagSlots } from './slot-tagging.ts';
 import { tightenToStoredPage, type FactVisibility } from './visibility.ts';
 
@@ -180,8 +180,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
       ownerBound.add(i);
     }
     const from = preGuardSlug;
-    if (from && from !== next.entity_slug && (await isFactPurged(run.engine, run.sourceId, visibility, row.fact, from)
-      || await isFactWithdrawn(run.engine, run.sourceId, visibility, row.fact, from))) continue;
+    if (from && from !== next.entity_slug && await isFactWithdrawn(run.engine, run.sourceId, null, row.fact, from)) continue;
     // If an owner-fallback candidate (generic self-ref or raw-null on a sole-human window) stayed unbound (e.g.
     // facts.entity_inference is off), still honor owner-scoped withdrawal/purge tombstones so a forgotten owner claim
     // never resurrects as an active unparented row.
@@ -282,6 +281,11 @@ export function regularPageVersionToken(page: Page): string {
 
 export function outcomeSession(source: string, slug: string, versionToken: string): string {
   return `${source}:${slug}:${versionToken}`;
+}
+
+/** Whether an outcome row's session names this page version. A rename keeps the session's old slug, so only `source_markdown_slug` says whose row it is. */
+export function outcomeSessionCovers(session: string | null, source: string, versionToken: string): boolean {
+  return !!session && session.startsWith(`${source}:`) && session.endsWith(`:${versionToken}`);
 }
 
 type OutcomeRow = NewFact & { row_num: number; source_markdown_slug: string };

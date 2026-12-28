@@ -16,6 +16,8 @@ mutating: true
 when_to_use: "Use when the user asks: \"create a skill\", \"new skill\", \"improve this skill\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Skill Creator
 
 ## Contract

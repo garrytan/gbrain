@@ -244,6 +244,22 @@ function evidenceHash(a: readonly AssertionRow[], t: readonly TransitionRow[]): 
   return createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 32);
 }
 
+/** The evidence a question about two relationships was judged on: their two evidence hashes, in either order. */
+export function edgePairHash(a: string, b: string): string {
+  return createHash('sha256').update([a, b].sort().join(':')).digest('hex').slice(0, 32);
+}
+
+/** Refresh link_relationships for every temporal edge touching any of `pageIds`. */
+export async function refreshRelationshipsForPages(exec: RawExec, pageIds: readonly number[]): Promise<void> {
+  const maybeConfig = exec as Partial<Pick<BrainEngine, 'getConfig' | 'listConfigKeys'>>;
+  if (typeof maybeConfig.getConfig === 'function' && typeof maybeConfig.listConfigKeys === 'function') {
+    const { primeRelationSemantics } = await import('./link-semantics-pack.ts');
+    await primeRelationSemantics(maybeConfig);
+  }
+  const keys = await relationshipKeysForPages(exec, pageIds);
+  if (keys.length) await refreshRelationships(exec, keys);
+}
+
 /** Relationship keys with any evidence touching these pages (as endpoint or origin). */
 export async function relationshipKeysForPages(exec: RawExec, pageIds: readonly number[]): Promise<RelationshipKey[]> {
   const ids = [...new Set(pageIds.map(Number).filter(Number.isSafeInteger))];
@@ -302,9 +318,8 @@ export async function staleRelationshipKeys(exec: RawExec, limit = 500): Promise
 
 
 /**
- * Extract-phase sweep: relationships whose state is missing, older than their
- * newest evidence, or orphaned converge here, bounded per cycle. Zero LLM.
- * Returns details for the phase result; Rust throws a typed maintenance refusal before any work.
+ * Extract-phase sweep: relationships whose state is missing, older than their newest evidence, or
+ * orphaned converge here, bounded per cycle. Zero LLM. Returns details for the phase result.
  */
 export async function sweepStaleRelationships(engine: BrainEngine, limit = 2000): Promise<Record<string, unknown>> {
   sqlEngineKind(engine.kind, 'sweepStaleRelationships (periodic repair of stale relationship state is unavailable)');

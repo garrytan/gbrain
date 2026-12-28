@@ -21,18 +21,26 @@ import { verbError } from '../ops/contract.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { planFactWithdrawal, recordFactWithdrawal } from '../facts/withdrawal.ts';
+import { planFactWithdrawal, recordFactWithdrawal, withdrawnLabels, withdrawsOtherFacts } from '../facts/withdrawal.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
-import { ownerReadPolicyFragment, readPolicyFragment, remoteProvenanceFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { projectionEligibleSql, WITHDRAWALS_READABLE_SQL, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { callerAccessRecord, currentCallerAccess, ownerReadPolicyFragment, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 import { folderAccessForAll, memberIdentityFor } from '../access/caller.ts';
+import { ACCESS_ID_RE } from '../access/principals.ts';
 import { remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
+import { compareTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
+import { assertNoSavedRuleReached } from '../policy/saved-rules.ts';
 import { materializedPage } from './segmented-apply.ts';
 import { prepareFileTarget, snapshotLedger, unreadPageFile } from './page-prepare.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { withTrustKeep } from './context.ts';
-import { MEMBER_PAGE_PREFIX, onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { callerMember, factOriginReadsToMemberSql, factWithdrawalSubjectSql, withdrawalReachedFactSql, heldEntityRuledSql, MEMBER_PAGE_PREFIX, memberEntityAllowedSql, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
+import { validQualifiedRuleId } from '../access/folder-rules.ts';
+import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql } from '../facts/provenance-slug-sql.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
-import { storedOwnerSpeaksForItself } from './page-visibility.ts';
+import { storedMemberCallerAccess, storedOwnerSpeaksForItself } from './page-visibility.ts';
 import type { CompanionPage, PageMutationFile, PreparedMutation } from './coordinator.ts';
 import type { WriteAuthority, WriteRequest } from './model.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
@@ -51,15 +59,18 @@ interface ForgetTarget { id: number; entity_slug: string | null; trust_tier?: st
  */
 export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId: string, fact: ForgetTarget, remote: boolean, excludePrivate: boolean): Promise<void> {
   const id = fact.id;
+  if (excludePrivate && schemaVersionSeen(tx) === undefined) await recordSchemaVersionIfKnown(tx);
+  const runScoped = <T>(fn: () => Promise<T>) => (excludePrivate ? withEngineScope(tx, fn) : fn());
   const unbacked = fact.entity_slug !== null && (await tx.executeRaw<{ unbacked: boolean }>(
     `SELECT ${unbackedEntitySql('u')} AS unbacked FROM facts u WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId]))[0]?.unbacked === true;
+  const labels = await withdrawnLabels(tx, id, sourceId, { worldOnly: remote });
   if (fact.entity_slug === null || unbacked) {
-    const linked = await tx.executeRaw<{ id: number; entity_slug: string }>(`SELECT l.id,l.entity_slug FROM facts u
-      JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.entity_slug IS NOT NULL AND l.entity_slug IS DISTINCT FROM u.entity_slug AND l.id<>u.id
+    const linked = await runScoped(() => tx.executeRaw<{ id: number; entity_slug: string }>(`SELECT l.id,l.entity_slug FROM facts u
+      JOIN facts l ON l.source_id=u.source_id AND l.visibility=ANY($4::text[]) AND l.entity_slug IS NOT NULL AND l.entity_slug IS DISTINCT FROM u.entity_slug AND l.id<>u.id
         AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
         AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
-      WHERE u.id=$1 AND u.source_id=$2 AND ($3::boolean=false OR l.visibility='world')${excludePrivate ? ` AND ${remoteProvenanceFloorSql('l')}` : ''}
-      ORDER BY l.id LIMIT 5`, [id, sourceId, remote]);
+      WHERE u.id=$1 AND u.source_id=$2 AND ${projectionEligibleSql('facts', 'l', undefined)} AND ($3::boolean=false OR l.visibility='world')${excludePrivate ? ` AND ${remoteProvenanceFloorSql('l')} AND ${remoteEntityFloorSql('l', true)}` : ''}
+      ORDER BY l.id LIMIT 5`, [id, sourceId, remote, labels]));
     if (linked.length) {
       const named = linked.map(row => `#${row.id} (${row.entity_slug})`).join(', ');
       throw verbError('invalid_params',
@@ -67,17 +78,51 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
         `Keep the linked ${linked.length === 1 ? 'fact' : 'facts'}: the copy without an entity needs no cleanup (remember the claim with entity and replaces: "${id}" retires it). To withdraw the claim everywhere, forget ${linked.map(row => `#${row.id}`).join(', ')} first, then #${id}.`);
     }
   }
-  if (!excludePrivate) return;
-  const hidden = await tx.executeRaw(`SELECT 1 FROM facts u
-    JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.id<>u.id
-      AND (u.entity_slug IS NULL OR ${unbackedEntitySql('u')} OR l.entity_slug=u.entity_slug)
-      AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
+  if (!excludePrivate && !remote) return;
+  const hidden = await runScoped(() => {
+    const visibleCopy = excludePrivate
+      ? `(${projectionEligibleSql('facts', 'l', undefined)} AND ${remoteProvenanceFloorSql('l')} AND ${remoteEntityFloorSql('l', true)})`
+      : `(${projectionEligibleSql('facts', 'l', undefined)})`;
+    return tx.executeRaw(`SELECT 1 FROM facts u
+    CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject) q
+    JOIN facts l ON l.source_id=u.source_id AND l.visibility=ANY($3::text[]) AND l.id<>u.id AND l.expired_at IS NULL
+      AND (((u.entity_slug IS NULL OR ${unbackedEntitySql('u')} OR l.entity_slug=u.entity_slug) AND (l.valid_until IS NULL OR l.valid_until > now()))
+        OR ${withdrawalReachedFactSql('q', 'l')})
       AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
-    WHERE u.id=$1 AND u.source_id=$2 AND NOT (${remoteProvenanceFloorSql('l')}) LIMIT 1`, [id, sourceId]);
-  if (!hidden.length) return;
-  throw verbError('invalid_params',
-    `claim_linked: the same claim as fact #${id} is active elsewhere in this brain. Forgetting #${id} would withdraw it there too, so nothing was forgotten.`,
-    'Keep the fact. To withdraw the claim everywhere, ask the user to forget it on the brain host.');
+    WHERE u.id=$1 AND u.source_id=$2 AND (NOT ${WITHDRAWALS_READABLE_SQL} OR (${withdrawnFactHiddenSql('l')} AND NOT ${visibleCopy})) LIMIT 1`, [id, sourceId, labels]);
+  });
+  if (hidden.length) throw claimActiveElsewhere(id);
+}
+
+const claimActiveElsewhere = (id: number) => verbError('invalid_params',
+  `claim_linked: the same claim as fact #${id} is active elsewhere in this brain. Forgetting #${id} would withdraw it there too, so nothing was forgotten.`,
+  'Keep the fact. To withdraw the claim everywhere, ask the user to forget it on the brain host.');
+
+/** The same refusal for a member's forget on its own page: every copy that withdrawal would end must be one the member reads there. */
+export async function refuseMemberForgetReachingOtherCopies(tx: BrainEngine, sourceId: string, id: number, excludePrivate: boolean, ownPage: string, storedAuthority?: WriteAuthority): Promise<void> {
+  const reached = await tx.executeRaw<{ id: number }>(`SELECT l.id FROM facts u
+    CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject) q
+    JOIN facts l ON l.source_id=u.source_id AND l.visibility=ANY($3::text[]) AND l.id<>u.id AND l.expired_at IS NULL
+      AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact) AND ${withdrawalReachedFactSql('q', 'l')}
+    WHERE u.id=$1 AND u.source_id=$2 AND (NOT ${WITHDRAWALS_READABLE_SQL} OR ${withdrawnFactHiddenSql('l')})`, [id, sourceId, await withdrawnLabels(tx, id, sourceId, { worldOnly: true })]);
+  for (const copy of reached) {
+    if (!await readForgetTarget(tx, Number(copy.id), sourceId, true, excludePrivate, false, ownPage, true, storedAuthority)) throw claimActiveElsewhere(id);
+  }
+}
+
+/**
+ * The tier of the most trusted active fact the withdrawal of `id` would end besides itself (expireFactsByWithdrawal's
+ * reach), when a remote caller may not end it; null otherwise. Asked after the refusals above, so every copy
+ * counted here is one the caller reads.
+ */
+export async function moreTrustedCopyTier(tx: BrainEngine, sourceId: string, id: number, worldOnly: boolean): Promise<TrustTier | null> {
+  const copies = await tx.executeRaw<{ trust_tier: string }>(`SELECT DISTINCT facts.trust_tier FROM facts u
+    CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject) q
+    JOIN facts ON facts.source_id=u.source_id AND facts.visibility=ANY($3::text[]) AND facts.id<>u.id AND facts.expired_at IS NULL
+      AND gbrain_fact_fingerprint(facts.fact)=gbrain_fact_fingerprint(u.fact)
+      AND ${withdrawalReachedFactSql('q', 'facts')}
+    WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId, await withdrawnLabels(tx, id, sourceId, { worldOnly })]);
+  return copies.map(c => storedTrustTier(c.trust_tier)).filter(t => supersessionGuarded('agent_written', t)).sort(compareTrust).at(-1) ?? null;
 }
 
 /** The owner's member identity and the folder rules it satisfies, as ownerReachesFact judges them. */
@@ -90,6 +135,17 @@ export async function storedOwnerReader(engine: BrainEngine, authority: WriteAut
 }
 
 /**
+ * A withdrawal ends every active fact with the claim's fingerprint, which ignores case and punctuation. An undo is about
+ * one learned fact, so it is refused while another active fact would end with it. It names none of them: the reader may not see them.
+ */
+export async function refuseUndoReachingOtherFacts(tx: BrainEngine, sourceId: string, id: number): Promise<void> {
+  if (!await withdrawsOtherFacts(tx, id, sourceId)) return;
+  throw verbError('invalid_params',
+    `claim_duplicate: other active facts read the same as fact #${id} once capitals and punctuation are ignored. Undoing it would remove them too and stop them from being saved again. Nothing was forgotten.`,
+    `Ask the user whether all of them should go. If so, call forget with id ${id}.`);
+}
+
+/**
  * GST-2346 D1: whether fact id is one the brain owner's own credential withdraws besides the facts every remote caller
  * reads and the facts on its member page: a fact on no member or scope page whose source page and entity page (each
  * where one exists) the owner both reads under GST-2490's owner read rule and may write as a member (readers that name
@@ -97,9 +153,20 @@ export async function storedOwnerReader(engine: BrainEngine, authority: WriteAut
  * page whose readers leave the owner out stays with the brain host; the owner opt-in to read such pages never widens this.
  */
 export async function ownerReachesFact(engine: BrainEngine, id: number, sourceId: string, owner: OwnerReader): Promise<boolean> {
-  const page = `(${ownerReadPolicyFragment('pp', owner.identity, owner.satisfied)} AND ${readPolicyFragment('pp', owner.identity, true, owner.satisfied)})`;
-  return (await engine.executeRaw(`SELECT 1 FROM facts WHERE id=$1 AND source_id=$2 AND NOT ${onOwnedMemoryPageSql('facts')}
-    AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id=facts.source_id AND pp.slug IN (facts.source_markdown_slug, facts.entity_slug) AND NOT ${page})`, [id, sourceId])).length > 0;
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  return withEngineScope(engine, async () => {
+    const ownerPage = (alias: string) => `(${ownerReadPolicyFragment(alias, owner.identity, owner.satisfied)} AND ${readPolicyFragment(alias, owner.identity, true, owner.satisfied)})`;
+    const validSatisfied = owner.satisfied.length && owner.satisfied.every(validQualifiedRuleId) ? [...new Set(owner.satisfied)].sort() : [];
+    const satisfiedArr = validSatisfied.length
+      ? `ARRAY[${validSatisfied.map(r => `'${r}'`).join(',')}]::text[]`
+      : 'ARRAY[]::text[]';
+    const ownMember = owner.identity.find(p => p.startsWith('member:'))?.slice('member:'.length);
+    const ownMemberSlug = ownMember && /^[a-z0-9._-]+$/i.test(ownMember) ? `${MEMBER_PAGE_PREFIX}${ownMember}` : null;
+    return (await engine.executeRaw(`SELECT 1 FROM facts WHERE id=$1 AND source_id=$2 AND NOT ${onOwnedMemoryPageSql('facts')}
+      AND ${factProvenancePagesAllowedSql('facts', ownerPage('pp'))}
+      AND (${memberEntityAllowedSql('facts', ownerPage)}${heldEntityRuledSql('facts', satisfiedArr)})
+      ${factProvenanceOriginRuledSql('facts', { satisfiedArraySql: satisfiedArr, ownMemberSlug, lineage: true })}`, [id, sourceId])).length > 0;
+  });
 }
 
 /**
@@ -107,12 +174,45 @@ export async function ownerReachesFact(engine: BrainEngine, id: number, sourceId
  * visible. GST-359 D: a member's forget (`ownPage`, its member page) reads only the private facts on that page while
  * the page names the member among its readers; the coordinator checks the page's visibility to the stored writer.
  */
-export async function readForgetTarget(engine: BrainEngine, id: number, sourceId: string, remote: boolean, excludePrivate: boolean, lock = false, ownPage: string | null = null) {
-  const [fact] = await engine.executeRaw<ForgetTarget & { source_markdown_slug: string | null; row_num: number | null; expired_at: Date | null }>(`SELECT id,entity_slug,source_markdown_slug,row_num,expired_at,trust_tier FROM facts
-    WHERE id=$1 AND source_id=$2 AND ${ownPage ? `visibility='private' AND source_markdown_slug=$3 AND EXISTS (SELECT 1 FROM pages member_page
-      WHERE member_page.source_id=facts.source_id AND member_page.slug=$3 AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY[$4::text])`
-    : `($3::boolean=false OR visibility='world')${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}`}${lock ? ' FOR UPDATE' : ''}`,
+export async function readForgetTarget(engine: BrainEngine, id: number, sourceId: string, remote: boolean, excludePrivate: boolean, lock = false, ownPage: string | null = null, requireEligible = remote || excludePrivate, storedAuthority?: WriteAuthority) {
+  if ((ownPage || excludePrivate) && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const run = () => engine.executeRaw<ForgetTarget & { source_markdown_slug: string | null; row_num: number | null; expired_at: Date | null }>(`SELECT id,entity_slug,source_markdown_slug,row_num,expired_at,trust_tier FROM facts
+    WHERE id=$1 AND source_id=$2 AND ${ownPage ? `visibility='private' AND source_markdown_slug=$3 AND ${projectionEligibleSql('facts', 'facts', undefined)} AND EXISTS (SELECT 1 FROM pages member_page
+      WHERE member_page.source_id=facts.source_id AND member_page.slug=$3 AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY[$4::text]
+        AND ${privatePagesFilterForCaller('member_page')}
+        AND ${factOriginReadsToMemberSql('facts', 'member_page')})`
+    : `($3::boolean=false OR visibility='world')${requireEligible ? ` AND ${projectionEligibleSql('facts', 'facts', undefined, { allowSoftDeleted: true })}` : ''}${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${remoteEntityFloorSql('facts', true)}` : ''}`}${lock ? ' FOR UPDATE' : ''}`,
   ownPage ? [id, sourceId, ownPage, `member:${ownPage.slice(MEMBER_PAGE_PREFIX.length)}`] : [id, sourceId, remote]);
+  if (ownPage) {
+    const memberId = ownPage.startsWith(MEMBER_PAGE_PREFIX) ? ownPage.slice(MEMBER_PAGE_PREFIX.length) : '';
+    if (!ACCESS_ID_RE.test(memberId)) return null;
+    if (storedAuthority) {
+      const access = await storedMemberCallerAccess(engine, storedAuthority, excludePrivate);
+      const [fact] = await withCallerAccess(access, () => withEngineScope(engine, run));
+      return fact ?? null;
+    }
+    if (callerAccessRecord() !== null) {
+      const access = currentCallerAccess();
+      const [fact] = access.restricted
+        ? await withEngineScope(engine, run)
+        : await withCallerAccess({ ...access, restricted: true }, () => withEngineScope(engine, run));
+      return fact ?? null;
+    }
+    const { folderCoverage } = await folderAccessForAll(engine, [[]]);
+    const [fact] = await withCallerAccess({
+      identity: [`member:${memberId}`],
+      audienceIdentities: [],
+      satisfiedRuleIds: [],
+      folderCoverage,
+      owner: false,
+      hidePrivate: excludePrivate,
+      privateReadableSources: [],
+      restricted: true,
+      labelledOnly: false,
+    }, () => withEngineScope(engine, run));
+    return fact ?? null;
+  }
+  const [fact] = excludePrivate ? await withEngineScope(engine, run) : await run();
   return fact ?? null;
 }
 
@@ -140,13 +240,13 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   const missing = () => verbError(row.operation === 'forget' ? 'not_found' : 'fact_not_found',
     `No fact with id "${rawId}".`, 'Ids come from remember/recall. Recall the entity first to find the right fact.');
   if (!Number.isSafeInteger(id) || id <= 0) throw missing();
-  const fact = await readForgetTarget(engine, id, sourceId, worldOnly, excludePrivate, false, ownPage);
+  const fact = await readForgetTarget(engine, id, sourceId, worldOnly, excludePrivate, false, ownPage, remote, row.authority);
   if (!fact) throw missing();
   const plan = await planFactWithdrawal(engine, id, sourceId, worldOnly, ownPage ? undefined : excludePrivate, ownPage);
   if (!plan) throw missing();
   // The files are struck with this timestamp, and the ledger row records it, so the file and the read overlay agree.
   const withdrawnAt = new Date().toISOString();
-  const withdrawal: PageWithdrawal = { visibility: plan.visibility, fact_hash: plan.fact_hash, withdrawn_at: withdrawnAt };
+  const withdrawals: PageWithdrawal[] = plan.labels.map(visibility => ({ visibility, fact_hash: plan.fact_hash, withdrawn_at: withdrawnAt }));
   const struck = new Set(plan.affected.map(page => page.slug));
   const strike = async (slug: string, snapshot: PageSnapshot | null): Promise<PageMutationFile | undefined> => {
     if (!snapshot || snapshot.page.deleted_at || !row.worktree_id || !struck.has(slug) || (plan.subject !== '*' && plan.subject !== slug)) return undefined;
@@ -154,15 +254,15 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
     if (isSegmentedPage(snapshot.page)) {
       // A segmented page's file is streamed from its segments under the ledger plus this withdrawal (export's overlay),
       // never rendered as one string, so a page of any size can be struck.
-      const struckFile = await unreadPageFile(engine, snapshot, undefined, { ...snapshotLedger(snapshot), withdrawals: [...snapshot.withdrawals, withdrawal] });
+      const struckFile = await unreadPageFile(engine, snapshot, undefined, { ...snapshotLedger(snapshot), withdrawals: [...snapshot.withdrawals, ...withdrawals] });
       if (struckFile.hash === (await unreadPageFile(engine, snapshot)).hash) return undefined;
       const file = await prepareFileTarget(engine, target, snapshot, struckFile, undefined, { allowMissing: true, remote, multiPageTargets });
       return file && file.content !== null && existsSync(file.path) ? file : undefined;
     }
     const page = await materializedPage(engine, snapshot.page);
     const query = <T,>(sql: string, params?: unknown[]) => engine.executeRaw<T & Record<string, unknown>>(sql, params) as Promise<T[]>;
-    const bodies = await overlayCanonicalBodies(query, page.compiled_truth, page.timeline ?? '', [...snapshot.withdrawals, withdrawal],
-      { sourceId, marker: snapshot.globalPurges });
+    const bodies = await overlayCanonicalBodies(query, page.compiled_truth, page.timeline ?? '', [...snapshot.withdrawals, ...withdrawals],
+      { sourceId, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals });
     if (bodies.compiled_truth === page.compiled_truth && bodies.timeline === (page.timeline ?? '')) return undefined;
     const file = await prepareFileTarget(engine, target, snapshot, serializePageToMarkdown({ ...page, ...bodies }, snapshot.tags), undefined, { allowMissing: true, remote, multiPageTargets });
     // A removal (a strict page turning private, git-declared.ts) is that transition's own write, never a withdrawal's.
@@ -184,18 +284,26 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
     signal?.throwIfAborted();
     const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
     const companionFile = await strike(slug, snapshot);
+    const lockOnly = !struck.has(slug) || (plan.subject !== '*' && plan.subject !== slug);
     companions.push({ slug, pageId: snapshot?.page.id ?? null, observedRevision: snapshot?.revision ?? null,
+      ...(lockOnly ? { lockOnly: true } : {}),
       ...(companionFile ? { file: companionFile } : {}), apply: async () => undefined });
   }
   let pages: string[] = [];
-  const prepared: PreparedMutation = { observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
+  // For an undo, the source lock keeps a fact saved meanwhile out until the withdrawal commits, so `validate` sees every fact it ends.
+  const undo = p.only_copy === true;
+  const prepared: PreparedMutation = { ...(undo ? { sourceExclusive: true } : {}), observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
     validate: async tx => {
       // Under the publication's locks: the fact is still visible, no more trusted than a remote caller, and reaches no other copy.
-      const current = await readForgetTarget(tx, id, sourceId, worldOnly, excludePrivate, true, ownPage);
+      const current = await readForgetTarget(tx, id, sourceId, worldOnly, excludePrivate, true, ownPage, remote, row.authority);
       if (!current || (ownerReach && !(await storedOwnerSpeaksForItself(tx, row.authority)
         && await ownerReachesFact(tx, id, sourceId, await storedOwnerReader(tx, row.authority))))) throw missing();
       if (remote && supersessionGuarded('agent_written', current.trust_tier)) throw remoteForgetRaced(id);
-      if (!ownPage) await refuseForgetReachingOtherCopies(tx, sourceId, current, worldOnly, copiesHidden);
+      if (ownPage) await refuseMemberForgetReachingOtherCopies(tx, sourceId, id, excludePrivate, ownPage, row.authority);
+      else await refuseForgetReachingOtherCopies(tx, sourceId, current, worldOnly, copiesHidden);
+      if (remote && await moreTrustedCopyTier(tx, sourceId, id, worldOnly)) throw remoteForgetRaced(id);
+      if (!remote) await assertNoSavedRuleReached(tx, id);
+      if (undo) await refuseUndoReachingOtherFacts(tx, sourceId, id);
       await held?.validate?.(tx);
     },
     apply: async (tx, preimage) => {
@@ -237,6 +345,8 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       for (let start = 0; start < pages.length; start += 100) {
         await rebuildPendingPageProjections(committed, 100, { pages: { sourceId, slugs: pages.slice(start, start + 100) } }).catch(() => undefined);
       }
+      const { syncWithdrawalFiles } = await import('../facts/withdrawal-files.ts');
+      await syncWithdrawalFiles(committed, sourceId, null, { write: true });
     } };
   return prepared;
 }

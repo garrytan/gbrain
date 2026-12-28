@@ -76,6 +76,10 @@ echo "[run-slow-tests] running ${#slow_files[@]} slow files (CI runs these as pa
 # tests are explicit by-name — generous per-test budget is correct.
 receipt_begin primary all "" "" "" "${slow_files[@]}"
 rc=0
-bun test --timeout=120000 ${RECEIPT_ARGS[@]+"${RECEIPT_ARGS[@]}"} "${slow_files[@]}" || rc=$?
+if [ -n "${TEST_RECEIPT_DIR:-}" ]; then
+  GBRAIN_TEST_PERF_RECEIPT_DIR="$TEST_RECEIPT_DIR" bun test --timeout=120000 ${RECEIPT_ARGS[@]+"${RECEIPT_ARGS[@]}"} "${slow_files[@]}" || rc=$?
+else
+  bun test --timeout=120000 ${RECEIPT_ARGS[@]+"${RECEIPT_ARGS[@]}"} "${slow_files[@]}" || rc=$?
+fi
 receipt_end "$rc"
 exit "$rc"

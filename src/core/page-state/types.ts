@@ -76,6 +76,8 @@ export interface PageSnapshot {
   withdrawals: PageWithdrawal[];
   /** Subject-'*' purges, listed in `withdrawals` only when the stored text names them. Absent when the source has none under the read's filter. */
   globalPurges?: GlobalPurgeMarker;
+  /** Subject-'*' withdrawals, listed in `withdrawals` only when the stored text names them. Absent when the source has none under the read's filter. */
+  globalWithdrawals?: GlobalPurgeMarker;
   /** A segmented page's body generation at `revision` (readPageSnapshot): what a read that follows this snapshot pins. */
   bodyGeneration?: number;
 }
@@ -106,7 +108,7 @@ export class PageRevisionConflictError extends Error {
   }
 }
 
-export type ProjectionConflictField = 'text_projection_revision' | 'chunk_digest' | 'indexing_context';
+export type ProjectionConflictField = 'text_projection_revision' | 'chunk_digest' | 'indexing_context' | 'fence_overlay';
 
 /** Canonical state can stay unchanged while another worker replaces its projection. */
 export class PageProjectionConflictError extends PageRevisionConflictError {

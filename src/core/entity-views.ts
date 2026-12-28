@@ -209,7 +209,7 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
        ORDER BY t.date DESC, t.id DESC LIMIT ${headingRowLimit}
      )
      SELECT * FROM direct_rows UNION ALL SELECT * FROM heading_rows`,
-    [e.source_id, e.slug, pattern, o.after ?? null, o.before ?? null, headingPattern, sqlFence]);
+    [e.source_id, e.slug, pattern, o.after ?? null, o.before ?? null, headingPattern, sqlFence], o.excludePrivate ? { jitOff: true } : undefined);
   const factRowLimit = o.pageAllowed && !sqlFence ? VIEWS_MAX_FACTS : limit + 1;
   const facts = await engine.executeRaw<{ id: string | number; fact: string; source_markdown_slug: string | null; origin_slug: string | null; event_ts: unknown; superseded: boolean; ended: boolean }>(
     `SELECT f.id, f.fact, f.source_markdown_slug,
@@ -218,7 +218,7 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
      FROM facts f WHERE f.source_id = $1 AND f.entity_slug = $2 AND (f.expired_at IS NULL OR (${timelineSupersededFactSql(o, '$5::text[]')})) AND f.valid_from IS NOT NULL
        AND ($5::text[] IS NULL OR f.source_markdown_slug IS NULL OR f.source_markdown_slug LIKE ANY($5::text[]))
        AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
-       AND ($3::date IS NULL OR f.valid_from >= $3::date) AND ($4::date IS NULL OR f.valid_from < ($4::date + 1))
+       AND ($3::date IS NULL OR f.valid_from >= ($3::date::timestamp AT TIME ZONE 'UTC')) AND ($4::date IS NULL OR f.valid_from < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
      ORDER BY f.valid_from DESC, f.id DESC LIMIT ${factRowLimit}`, [e.source_id, e.slug, o.after ?? null, o.before ?? null, sqlFence], o.excludePrivate ? { jitOff: true } : undefined);
   const visibleFacts = facts.filter(f => factAllowed({ source_markdown_slug: f.origin_slug }, o));
   const allowedTimeline = timeline.filter(t => !o.pageAllowed || o.pageAllowed(t.slug));

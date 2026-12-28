@@ -7,11 +7,13 @@
  * subprocess brain across it() boundaries and seed its database directly.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli } from '../helpers/cli-spawn.ts';
 import { IDENTITY, expectGolden } from '../helpers/golden.ts';
+import { ENDING_SLOTS, ENDING_SLOTS_DATE } from '../../src/core/ai/decide/slots.ts';
+import { DECIDE_SLOTS } from '../../src/core/ai/decide/types.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 
 let home: string;
@@ -54,6 +56,7 @@ describe('gbrain decide CLI', () => {
     const noProvider = await cli(['decide', 'enable', 'evidence', '--yes']);
     expect(noProvider.exitCode).toBe(1);
     expect(noProvider.stderr).toContain('no_provider');
+    expect(noProvider.stderr).toContain('evidence: deprecated, will be removed on or after 2027-01-12');
     const noKey = await cli(['decide', 'enable', 'rerank', '--yes']);
     expect(noKey.exitCode).toBe(1);
     expect(noKey.stderr).toContain('no_key');
@@ -68,10 +71,29 @@ describe('gbrain decide CLI', () => {
     const ok = await cli(['config', 'set', 'decide.slots.evidence.mode', 'on']);
     expect(ok.exitCode).toBe(0);
     expect(ok.stdout).toContain('evidence: requested: on / effective: off / cause: no_provider');
+    const warning = '[decide] evidence: deprecated, will be removed on or after 2027-01-12. Nothing in GBrain replaces it. Turn it off now: gbrain decide disable evidence';
+    expect(ok.stderr).toContain(warning);
+    const triage = await cli(['config', 'set', 'decide.slots.triage.mode', 'on']);
+    expect(triage.stderr).not.toContain('deprecated');
+    const status = await cli(['decide', 'status']);
+    expect(status.stderr.split('\n').filter((l) => l.startsWith('[decide]'))).toEqual([warning]);
+    const quiet = await cli(['config', 'set', 'decide.slots.evidence.mode', 'off']);
+    expect(quiet.stderr).not.toContain('deprecated');
     const off = await cli(['decide', 'disable', '--all']);
     expect(off.exitCode).toBe(0);
     expect(off.stdout).toContain('Every slot is off');
   }, 120_000);
+
+  test('each slot that goes away has a deprecation record with the date it warns about, and no other slot does', () => {
+    const dir = join(import.meta.dir, '..', '..', 'deprecations.d');
+    const announced = DECIDE_SLOTS.filter((slot) => existsSync(join(dir, `system_one_slot_${slot}.md`)));
+    expect([...ENDING_SLOTS].sort()).toEqual([...announced].sort());
+    for (const slot of announced) {
+      const record = readFileSync(join(dir, `system_one_slot_${slot}.md`), 'utf8');
+      expect(record).toContain(`name: decide.slots.${slot}.*`);
+      expect(record).toContain(`remove_after: ${ENDING_SLOTS_DATE}`);
+    }
+  });
 
   test('sweep and proposals on an all-off brain change nothing', async () => {
     const sweep = await cli(['decide', 'sweep', '--slot', 'conflict']);

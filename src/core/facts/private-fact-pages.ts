@@ -1,26 +1,19 @@
 /**
  * The pages a private fact is judged on, shared by `gbrain repair open-facts` (repair/open-facts.ts, which opens such a
  * fact) and the GBRA-575 private-facts grant (access/member-facts.ts factVisibilitySql, which lets one credential read
- * it): its holding page, its provenance page and its entity page. A fact stays private when any of them is a member page,
- * derivation-private in any row with the slug (deleted or not), missing or quarantined, and a fact with no page to
- * check (unpagedFactSql) never opens through the grant. Pure SQL text, no imports beyond
+ * it): its holding page, its provenance page, the pages it was derived from (`derivation_inputs`) and its entity page. A
+ * fact stays private when any of them is a member page, derivation-private in any row with the slug (deleted or not),
+ * missing (the entity page may be) or quarantined, and a fact with no page to check (unpagedFactSql) never opens through the grant. Pure SQL text, no imports beyond
  * the predicates it reuses, so both sides load it without a cycle.
  */
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
+import type { BrainEngine } from '../engine.ts';
+import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { derivationPrivateSql } from '../search/private-visibility.ts';
+import { ACCESS_TABLES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPageJoinSql, factDerivationInputPagesExistSql, factProvenanceSlugSql, PAGES_READABLE_SQL, RENAME_TABLES_READABLE_SQL } from './provenance-slug-sql.ts';
 
-/**
- * The page a fact says it came from (not the page holding it): the page-write
- * session (`put_page:<slug>`, `sync:<slug>`), else the slug a page-write or
- * extract_facts lane records first in `context`.
- */
-export function factProvenanceSlugSql(f: string): string {
-  return `regexp_replace(COALESCE(
-    CASE WHEN ${f}.source_session ~ '^(put_page|sync):' THEN regexp_replace(${f}.source_session, '^(put_page|sync):', '') END,
-    CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts')
-      THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END), '\\.md$', '')`;
-}
+export { factProvenanceSlugSql };
 
 /** The transcript lanes: conversation extraction, capture hooks, the corpus sweep, transcripts and connectors. */
 const transcriptLanesSql = (f: string) => `(${f}.source LIKE 'cli:extract-conversation-facts%' OR ${f}.source IN ('hook:writeback', 'hook:compact', 'sweep:corpus')
@@ -41,16 +34,64 @@ const anyPrivatePage = (f: string, slug: string, alias: string) =>
 const livePage = (f: string, slug: string, alias: string, extra = 'true') =>
   `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${alias}.deleted_at IS NULL AND ${extra})`;
 
+/**
+ * A page fact `f` came from is not there to be checked: its provenance slug has no live page, or a recorded input page has
+ * no row. A private fact then stays private through the grant and `repair open-facts`.
+ */
+export function factOriginGoneSql(f: string): string {
+  const prov = `(${factProvenanceSlugSql(f)})`;
+  return `(${prov} IS NOT NULL AND NOT ${livePage(f, prov, 'op')}) OR ${factInputGoneSql(f)}`;
+}
+
+/** This login sees every recorded input, checked once per statement; an input page it cannot see reads as gone below. */
+const INPUTS_READ_COMPLETE_SQL = `(SELECT ${ownerOnlyReadsCompleteExpr("'public.derivation_inputs'::pg_catalog.regclass", "'r'")})`;
+
+/**
+ * An input page recorded for fact `f` has no row, or only the one it keeps after giving its slug to another page
+ * (`purgedSlug`), which no longer carries every rule it had; or this login cannot tell. Every page that goes records itself on the
+ * facts it judged (gone-page-readers.ts), so a private fact this holds for stays private when its fence row is read again.
+ */
+export function factInputGoneSql(f: string): string {
+  return `(NOT ${INPUTS_READ_COMPLETE_SQL} OR (${factDerivationInputPagesExistSql('odm_any')}
+    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'odm', 'odmp', { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id))))`;
+}
+
+/**
+ * Private fact `f` was ended after a page it came from went. Its row in a page's text can still say `world`, so what holds
+ * that row from other readers while the fact is active holds it afterwards too. `states` says that the row states this fact;
+ * it comes first, so the inputs of a page's other ended facts are never read.
+ */
+export const endedWithoutInputSql = (f: string, states: string): string =>
+  `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`;
+
+/** The input a fact on a member's own page records for page id `id` (text), when that page went and the member could not read it. No page has such a key. */
+export const closedInputKeySql = (id: string): string => `('~closed:' || ${id})`;
+/** Fact `f` came from a page its member could not read, which is gone now (`closedInputKeySql`). */
+export const cameFromClosedPageSql = (f: string): string => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
+    WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`;
+
+/**
+ * Whether a page that one of the private facts matching `where` (of `f`) came from is gone. That fact may have been `world` before, its row in
+ * a page's text may still say so, and so may a copy of it, so what takes its claim back covers both labels.
+ */
+export async function privateFactLostInput(engine: Pick<BrainEngine, 'executeRaw'>, where: string, params: unknown[]): Promise<boolean> {
+  const [schema] = await engine.executeRaw<{ present: boolean }>("SELECT pg_catalog.to_regclass('public.derivation_inputs') IS NOT NULL AS present");
+  return schema?.present === true && (await engine.executeRaw(`SELECT 1 FROM facts f WHERE f.visibility = 'private' AND ${where} AND ${factInputGoneSql('f')} LIMIT 1`, params)).length > 0;
+}
+
 /** The page reasons fact `f` stays private, in the order the open-facts preview reports them: [reason, condition]. */
 export function factPageReasons(f: string): Array<[string, string]> {
   const prov = `(${factProvenanceSlugSql(f)})`;
   const holding = `${f}.source_markdown_slug`;
+  const diPrivate = `(NOT ${PAGES_READABLE_SQL} OR NOT ${ACCESS_TABLES_READABLE_SQL} OR (SELECT gbrain_access_state_unreadable()) OR NOT ${DERIVATION_INPUTS_READABLE_SQL} OR (${factDerivationInputPagesExistSql('odi_any')} AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'odi', 'odip')} AND (${derivationPrivateSql('odip')} OR left(odip.slug, ${MEMBER_PAGE_PREFIX.length}) = '${MEMBER_PAGE_PREFIX}' OR odip.deleted_at IS NOT NULL OR NOT ${quarantineFilterFragment('odip')}))))`;
+  const rnTargetBad = (targetSlug: string) => `(orn.id IS NULL OR left(${targetSlug}, ${MEMBER_PAGE_PREFIX.length}) = '${MEMBER_PAGE_PREFIX}' OR ${derivationPrivateSql('orn')} OR left(orn.slug, ${MEMBER_PAGE_PREFIX.length}) = '${MEMBER_PAGE_PREFIX}' OR orn.deleted_at IS NOT NULL OR NOT ${quarantineFilterFragment('orn')})`;
+  const rnPrivate = `(NOT ${RENAME_TABLES_READABLE_SQL} OR (${prov} IS NOT NULL AND (EXISTS (SELECT 1 FROM slug_aliases oprna LEFT JOIN pages orn ON orn.source_id = oprna.source_id AND orn.slug = oprna.canonical_slug WHERE EXISTS (SELECT 1 FROM slug_aliases oprna_any LIMIT 1) AND oprna.source_id = ${f}.source_id AND oprna.alias_slug = ${prov} AND ${rnTargetBad('oprna.canonical_slug')}) OR EXISTS (SELECT 1 FROM slug_rename_history oprnh LEFT JOIN pages orn ON orn.source_id = oprnh.source_id AND orn.slug = oprnh.new_slug WHERE EXISTS (SELECT 1 FROM slug_rename_history oprnh_any LIMIT 1) AND oprnh.source_id = ${f}.source_id AND oprnh.old_slug = ${prov} AND ${rnTargetBad('oprnh.new_slug')}))))`;
   return [
     ['holding_page_private', `${holding} IS NOT NULL AND ${anyPrivatePage(f, holding, 'oh')}`],
     ['holding_page_missing', `${holding} IS NOT NULL AND NOT ${livePage(f, holding, 'oh')}`],
     ['holding_page_quarantined', `${holding} IS NOT NULL AND ${livePage(f, holding, 'oh', `NOT ${quarantineFilterFragment('oh')}`)}`],
-    ['provenance_private', `${prov} IS NOT NULL AND ${anyPrivatePage(f, prov, 'op')}`],
-    ['provenance_unresolved', `${prov} IS NOT NULL AND NOT ${livePage(f, prov, 'op')}`],
+    ['provenance_private', `(${prov} IS NOT NULL AND ${anyPrivatePage(f, prov, 'op')}) OR ${diPrivate} OR ${rnPrivate}`],
+    ['provenance_unresolved', factOriginGoneSql(f)],
     ['provenance_quarantined', `${prov} IS NOT NULL AND ${livePage(f, prov, 'op', `NOT ${quarantineFilterFragment('op')}`)}`],
     ['entity_page_private', `${f}.entity_slug IS NOT NULL AND ${anyPrivatePage(f, `${f}.entity_slug`, 'oe')}`],
   ];

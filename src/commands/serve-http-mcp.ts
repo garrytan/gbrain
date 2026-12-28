@@ -11,12 +11,14 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { DEFAULT_MAX_REQUEST_BODY_SIZE } from '@modelcontextprotocol/sdk/server/requestBody.js';
 import { ListToolsRequestSchema, CallToolRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema, McpError, ErrorCode, type CallToolRequest } from '@modelcontextprotocol/sdk/types.js';
+import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { opAllowedForBoundClient } from '../core/operations.ts';
 import { authTransport } from '../core/ops/contract.ts';
 import type { AuthInfo, Operation } from '../core/operations.ts';
-import { disabledOpsForPublishGates } from '../mcp/publish-gates.ts';
-import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from '../mcp/instructions.ts';
+import { disabledOpsForPublishGates, EPISODE_QUERY_OP_NAME } from '../mcp/publish-gates.ts';
+import { episodeRemoteRefusalError } from '../core/ops/episodes.ts';
+import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions, WORK_ONLY_INSTRUCTIONS } from '../mcp/instructions.ts';
 import { httpInstructionTools } from '../mcp/initialize-context.ts';
 import { installCapabilitiesResource, mcpAdministrationGuidance } from '../mcp/capabilities.ts';
 import { createSkillResources } from '../mcp/skill-resources.ts';
@@ -25,12 +27,13 @@ import { ambientOptsFrom, writebackCaller, type WritebackConfig } from '../core/
 import { resolveAgentWriteback } from '../core/facts/writeback-settings.ts';
 import { OWNER_MEMBER_KEY } from '../core/search/private-visibility.ts';
 import { credentialHolders } from '../core/access/owner.ts';
-import { hasScope, operationScopesAllowed } from '../core/scope.ts';
+import { hasScope, isWorkOnly, operationScopesAllowed } from '../core/scope.ts';
 import { summarizeMcpParams, dispatchToolCall, requestLogStatusForResult, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn, acceptedPendingReceipt, unknownToolEnvelope, errorResult, dispatchRenderContext, grantBlockedNotices, admitNotices, audienceRefusal, type ToolResult } from '../mcp/dispatch.ts';
 import { toAgentError } from '../core/agent-output.ts';
 import { STATUS_TOOL_NAME, statusModeOf, statusToolResult } from '../mcp/status-mode.ts';
+import { continuityWorkerRefusal } from '../mcp/continuity-guard.ts';
 import { publishGatesFromDisabled } from '../core/ops/callable.ts';
-import { scopeDeniedError } from '../core/ops/op-fix.ts';
+import { scopeDeniedError, workScopeRefusal } from '../core/ops/op-fix.ts';
 import { resolveStrictParamsMode } from '../mcp/validate-params.ts';
 import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, isLegacyBridgeCatalogClient, resolveResultRowsMode, resultRowsForRequest, type ResultRowsMode } from '../mcp/result-rows.ts';
 import { buildVisibleToolDefs } from '../mcp/tool-defs.ts';
@@ -59,7 +62,8 @@ const actorResourceRefusal = () => new McpError(ErrorCode.InvalidRequest,
   { code: 'actor_not_attested', reason: 'op_not_attested' });
 import { serializeError } from '../core/errors.ts';
 import { VERSION } from '../version.ts';
-import { executeRawJsonb } from '../core/sql-query.ts';
+import { safeHexEqual } from '../core/timing-safe.ts';
+import { writeRequestLog } from '../mcp/request-log.ts';
 import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withBearerScopeHint } from './serve-http-oauth.ts';
 import { mcpForegroundMiddleware } from '../core/foreground-activity.ts';
@@ -168,12 +172,33 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
   const ipLimit = rateLimitStep('GBRAIN_HTTP_RATE_LIMIT_IP', limiters.ip, req => req.ip ?? req.socket.remoteAddress ?? 'unknown', 'Too many requests');
   const tokenLimit = rateLimitStep('GBRAIN_HTTP_RATE_LIMIT_TOKEN', limiters.token,
     req => createHash('sha256').update(((req as any).auth as AuthInfo).token).digest('hex'), 'Too many requests for this token');
+  const mcpVerifier = ctx.relayAdminTokenHash
+    ? {
+        async verifyAccessToken(token: string) {
+          if (safeHexEqual(createHash('sha256').update(token, 'utf8').digest('hex'), ctx.relayAdminTokenHash!)) {
+            throw new InvalidTokenError('Admin token is not valid on /mcp');
+          }
+          return resourceVerifier.verifyAccessToken(token);
+        },
+      }
+    : resourceVerifier;
   const oauthBearer = withBearerScopeHint(
-    requireBearerAuth({ verifier: resourceVerifier, resourceMetadataUrl }), ['read', 'write'],
+    requireBearerAuth({ verifier: mcpVerifier, resourceMetadataUrl }), ['read', 'write'],
   );
   const scopedPreAuth = ctx.scopedGrants
-    ? createScopedHttpPreAuthMiddleware({ grantStore: ctx.scopedGrants, budget: ctx.scopedGrants.budget, auditSink: ctx.relayAudit })
-    : (_req: Request, _res: Response, next: NextFunction) => next();
+    ? createScopedHttpPreAuthMiddleware({ grantStore: ctx.scopedGrants, budget: ctx.scopedGrants.budget, auditSink: ctx.relayAudit, disallowedTokenSha256: ctx.relayAdminTokenHash })
+    : (req: Request, res: Response, next: NextFunction) => {
+        if (ctx.relayAdminTokenHash && typeof req.headers.authorization === 'string') {
+          const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization.trim());
+          if (m?.[1] && safeHexEqual(createHash('sha256').update(m[1], 'utf8').digest('hex'), ctx.relayAdminTokenHash)) {
+            res.setHeader('Cache-Control', 'no-store');
+            const err = sanitizedScopeError('UNAUTHORIZED');
+            res.status(err.http_status).json(err);
+            return;
+          }
+        }
+        next();
+      };
   const bearerOrScoped = (req: Request, res: Response, next: NextFunction) =>
     (req as unknown as { scopedGrantContext?: ScopedGrantContext }).scopedGrantContext ? next() : oauthBearer(req, res, next);
   app.post('/mcp', ipLimit, scopedPreAuth, bearerOrScoped, mcpForegroundMiddleware, tokenLimit, (req: Request, res: Response) => withEngineScope(engine, () => withRequestConfigSnapshot(engine, () => handleMcpPost(req, res))));
@@ -285,22 +310,25 @@ function createMcpRequestServer(
       () => extra.sendNotification({ method: 'notifications/tools/list_changed' })));
     return scopedServer;
   }
+  const workOnly = isWorkOnly(authInfo);
   const server = new Server(
     { name: 'gbrain', version: VERSION, description: MCP_SERVER_DESCRIPTION },
     {
       // listChanged: request_tools sends tools/list_changed on its own response stream after a persisted surface change.
       capabilities: { tools: { listChanged: true }, resources: {} },
       // #4748: contract (+ opt-in writeback section) + deployment identity.
-      instructions: resolveMcpInstructions(config, process.env, { writeback: writebackOpts }),
+      instructions: workOnly ? WORK_ONLY_INSTRUCTIONS : resolveMcpInstructions(config, process.env, { writeback: writebackOpts }),
     },
   );
   // F1: the contract for THIS token's callable set + readiness tail, resolved at initialize.
-  installInstructionsResolver(server, async () => resolveMcpInstructions(config, process.env, {
+  if (!workOnly) installInstructionsResolver(server, async () => resolveMcpInstructions(config, process.env, {
     writeback: writebackOpts,
     tools: await httpInstructionTools(engine, config, { ops: mcpOperations, surface, surfaceCeiling, auth: authInfo, allowedOps: surfaceAllowedOps, cache: ctx.readinessCache, advertise: ctx.advertise ?? null }),
     ...await readInstructionContent(engine),
   }));
-  installCapabilitiesResource(server, async () => {
+  if (workOnly) {
+    for (const schema of [ListResourcesRequestSchema, ReadResourceRequestSchema] as const) server.setRequestHandler(schema, async () => { throw new McpError(ErrorCode.InvalidRequest, WORK_ONLY_INSTRUCTIONS); });
+  } else installCapabilitiesResource(server, async () => {
     const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
     return { transport: authTransport(authInfo), client_id: authInfo.clientId,
       ...await resolveAuthCapabilities(authInfo, engine, config, { surfaceCeiling, allowedOps: surfaceAllowedOps, attest }), administration: mcpAdministrationGuidance(mcpResourceUrl.toString()) };
@@ -309,7 +337,7 @@ function createMcpRequestServer(
     const { noGrantFederatedScope } = await import('../core/source-resolver.ts');
     return { remote: true, transport: 'http', sourceId, auth: authInfo, config,
       localFederatedSourceIds: await noGrantFederatedScope(engine, authInfo.hasSourceGrant, sourceId),
-      allowedOps: surfaceAllowedOps, surface, surfaceCeiling };
+      allowedOps: surfaceAllowedOps, surface, surfaceCeiling, onBehalfOf: { header: state.onBehalfOfHeader } };
   }));
   // GST-359 C1: resources are never read as an attested person, so a request naming one reads none.
   if (state.actorHeader != null) server.setRequestHandler(ReadResourceRequestSchema, async () => { throw actorResourceRefusal(); });
@@ -355,7 +383,7 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
     const timeoutMs = resolveScopedCap(grant.read_timeout_ms, SCOPED_READ_TIMEOUT_MS, SCOPED_READ_TIMEOUT_MS);
     const outcome = await runScopedWithTimeout(async () => {
       const [gDisabled, spMode] = await Promise.all([
-        disabledOpsForPublishGates(engine, config),
+        disabledOpsForPublishGates(engine, config, { transport: 'http', checkCaller: true }),
         resolveStrictParamsMode(engine, config),
       ]);
       const scopedVisible = mcpOperations.filter((op) => !gDisabled.has(op.name));
@@ -386,20 +414,13 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
     recordScopedAuditEvent(state.scopedGrant, 'tools/list', 'allow', 'OK', undefined, startTime);
     return { tools: outcome.value };
   }
+  const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
   const [gateDisabled, strictParamsMode, advertised] = await Promise.all([
-    disabledOpsForPublishGates(engine, config),
+    disabledOpsForPublishGates(engine, config, { transport: 'http', auth: authInfo, attest }),
     resolveStrictParamsMode(engine, config),
     clientAdvertisedSurface(authInfo, engine, config, ctx.advertise ?? null),
   ]);
-  // FOV-4: `agent` deliberately implies only itself, which would strand
-  // agent-only tokens with ZERO discovery — ops flagged `agentCallable`
-  // (request_tools) are visible to (and callable by, below) agent scope
-  // in addition to their declared scope.
-  // Agent contract v1 (A2): the one callability predicate (isCallable) plus
-  // the bound-client op fence.
   const publishGates = publishGatesFromDisabled(mcpOperations, gateDisabled);
-  // GST-359 C1: under a valid x-qm-actor header from an attest credential, only the operations it may run as the person.
-  const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
   const visibleOps = filterCallableOperations(mcpOperations, {
     transport: 'http',
     surface,
@@ -428,15 +449,13 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
   // params carry the listed-tool count so per-token-class list sizes are
   // queryable (`params->>'tool_count'`) without new telemetry plumbing.
   const latency = Date.now() - startTime;
-  try {
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, params)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
-      [authInfo.clientId, agentName, 'tools/list', latency, 'success'],
-      [{ tool_count: tools.length }],
-    );
-  } catch { /* best effort */ }
+  await writeRequestLog(
+    engine,
+    `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, params)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+    [authInfo.clientId, agentName, 'tools/list', latency, 'success'],
+    [{ tool_count: tools.length }],
+  );
   broadcastEvent({
     agent: agentName,
     operation: 'tools/list',
@@ -463,9 +482,13 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
       scopedGrant: state.scopedGrant,
     });
   }
+  const workRefusal = workScopeRefusal(name, authInfo);
+  if (workRefusal) return qmMemoryToolResult(name, errorResult(workRefusal, { remote: true, transport: 'http', auth: authInfo }, { op: name }), state.actorHeader != null);
   // A server that recovered from status-only mode answers clients still holding the status tool list (never listed).
   const statusMode = name === STATUS_TOOL_NAME ? statusModeOf(engine) : null;
   if (statusMode && hasScope(authInfo.scopes, 'read')) return statusToolResult(statusMode, 'http');
+  const continuityRefusal = continuityWorkerRefusal(name, true, request.params.arguments as Record<string, unknown> | undefined);
+  if (continuityRefusal) return qmMemoryToolResult(name, continuityRefusal, state.actorHeader != null);
   const op = mcpOperations.find(o => o.name === name);
   if (!op) {
     return qmMemoryToolResult(name, await rejectUnknownMcpOperation(ctx, state, name, requestMetaSessionId(request.params)), state.actorHeader != null);
@@ -484,6 +507,10 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
   // denial first would tell the operator to widen the grant for nothing.
   const scopeSatisfied = op.cliOnly !== undefined || operationScopesAllowed(authInfo.scopes, op);
   if (!scopeSatisfied) {
+    if (name === EPISODE_QUERY_OP_NAME) {
+      const refusal = await episodeRemoteRefusalError(engine, ctx.config, { remote: true, transport: 'http' });
+      return qmMemoryToolResult(name, errorResult(refusal, { remote: true, transport: 'http', auth: authInfo }, { op: name }), state.actorHeader != null);
+    }
     return qmMemoryToolResult(name, await rejectInsufficientMcpScope(ctx, state, name, requiredScope, requestMetaSessionId(request.params)), state.actorHeader != null);
   }
 
@@ -615,15 +642,13 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
     // real object, not a JSON-encoded string.
     const latency = Date.now() - startTime;
     const errorPayload = serializeError(e);
-    try {
-      await executeRawJsonb(
-        engine,
-        `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-        [authInfo.clientId, agentName, name, latency, 'error', errorPayload.message],
-        [logParamsObj],
-      );
-    } catch { /* best effort */ }
+    await writeRequestLog(
+      engine,
+      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+      [authInfo.clientId, agentName, name, latency, 'error', errorPayload.message],
+      [logParamsObj],
+    );
     broadcastEvent({
       agent: agentName,
       operation: name,
@@ -648,15 +673,13 @@ async function rejectUnknownMcpOperation(ctx: ServeHttpContext, state: McpReques
   // misbehaving agents need to see the full attempt log, not just
   // valid-op success/error.
   const latency = Date.now() - startTime;
-  try {
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-      [authInfo.clientId, agentName, name, latency, 'error', `unknown_operation: ${name}`],
-      [null],
-    );
-  } catch { /* best effort */ }
+  await writeRequestLog(
+    engine,
+    `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+    [authInfo.clientId, agentName, name, latency, 'error', `unknown_operation: ${name}`],
+    [null],
+  );
   broadcastEvent({
     agent: agentName,
     operation: name,
@@ -691,15 +714,13 @@ async function rejectInsufficientMcpScope(
   // list, or list/call drifted). status='denied_after_list' makes the
   // honest-catalog metric a one-line count that trends to zero.
   const latency = Date.now() - startTime;
-  try {
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-      [authInfo.clientId, agentName, name, latency, 'denied_after_list', `insufficient_scope: requires '${requiredScope}'`],
-      [null],
-    );
-  } catch { /* best effort */ }
+  await writeRequestLog(
+    engine,
+    `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+    [authInfo.clientId, agentName, name, latency, 'denied_after_list', `insufficient_scope: requires '${requiredScope}'`],
+    [null],
+  );
   broadcastEvent({
     agent: agentName,
     operation: name,
@@ -747,15 +768,13 @@ async function recordMcpToolResult(
     const errStatus = requestLogStatusForResult(toolResult);
     // #5249: the opaque request id lets admin stats count pending writes that later fail.
     const pending = errStatus === 'accepted_pending' ? acceptedPendingReceipt(toolResult) : null;
-    try {
-      await executeRawJsonb(
-        engine,
-        `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-        [authInfo.clientId, agentName, name, latency, errStatus, errMsg],
-        [pending ? { ...(logParamsObj && typeof logParamsObj === 'object' ? logParamsObj : {}), write_request_id: pending.request_id } : logParamsObj],
-      );
-    } catch { /* best effort */ }
+    await writeRequestLog(
+      engine,
+      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+      [authInfo.clientId, agentName, name, latency, errStatus, errMsg],
+      [pending ? { ...(logParamsObj && typeof logParamsObj === 'object' ? logParamsObj : {}), write_request_id: pending.request_id } : logParamsObj],
+    );
     broadcastEvent({
       agent: agentName,
       operation: name,
@@ -774,15 +793,13 @@ async function recordMcpToolResult(
   // the reject-flip decision is evidence-based (count per client via the
   // status column). Warn CONTENTS (the raw unknown keys) are never logged.
   const successStatus = requestLogStatusForResult(toolResult);
-  try {
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, params)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
-      [authInfo.clientId, agentName, name, latency, successStatus],
-      [successStatus === 'accepted_pending' ? { ...(logParamsObj && typeof logParamsObj === 'object' ? logParamsObj : {}), write_request_id: acceptedPendingReceipt(toolResult)?.request_id } : logParamsObj],
-    );
-  } catch { /* best effort */ }
+  await writeRequestLog(
+    engine,
+    `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, params)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+    [authInfo.clientId, agentName, name, latency, successStatus],
+    [successStatus === 'accepted_pending' ? { ...(logParamsObj && typeof logParamsObj === 'object' ? logParamsObj : {}), write_request_id: acceptedPendingReceipt(toolResult)?.request_id } : logParamsObj],
+  );
   broadcastEvent({
     agent: agentName,
     operation: name,

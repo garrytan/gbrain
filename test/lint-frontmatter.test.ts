@@ -50,10 +50,17 @@ describe('lintContent: frontmatter validation rules (B2)', () => {
     expect(fmIssues).toEqual([]);
   });
 
-  test('fixable flag set correctly for fixable codes', () => {
-    const md = `${fence}\ntype: concept\ntitle: "Phil "Nick" Last"\n${fence}\n\nbody`;
-    const issues = lintContent(md, 'pages/test.md');
-    const nq = issues.find(i => i.rule === 'frontmatter-nested-quotes');
-    expect(nq?.fixable).toBe(true);
+  test('frontmatter issues are not marked lint-fixable (fixContent does not repair frontmatter)', () => {
+    const cases: Array<[string, string]> = [
+      ['frontmatter-nested-quotes', `${fence}\ntype: concept\ntitle: "Alice "Al" Example"\n${fence}\n\nbody`],
+      ['frontmatter-missing-close', `${fence}\ntype: concept\ntitle: ok\n# Heading\n\nbody`],
+      ['frontmatter-null-bytes', `${fence}\ntype: concept\ntitle: ok\n${fence}\n\nbody\x00`],
+    ];
+    for (const [rule, md] of cases) {
+      const issues = lintContent(md, 'pages/test.md');
+      const found = issues.find(i => i.rule === rule);
+      expect(found).toBeDefined();
+      expect(found!.fixable).toBe(false);
+    }
   });
 });

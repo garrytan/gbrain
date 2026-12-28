@@ -116,7 +116,7 @@ test('heldFactTarget reaches heldTargetPageLive with the master argument vector'
 });
 test('moveRuledSharedHeld reaches heldMoveDue with the master argument vector and moves nothing when not due', async () => {
   const typed: unknown[][] = [];
-  const engine = { kind: 'pglite', getConfig: async () => undefined, heldMoveDue: async (...args: unknown[]) => { typed.push(args); return false; } } as never;
+  const engine = { kind: 'pglite', getConfig: async () => undefined, executeRaw: async () => [], heldMoveDue: async (...args: unknown[]) => { typed.push(args); return false; } } as never;
   expect(await heldMove.moveRuledSharedHeld(engine, 'synthetic-source')).toBeNull();
   expect(typed).toEqual([['synthetic-source']]);
 });
@@ -142,6 +142,7 @@ test('expireSuperseded reaches linkSupersededFact with the master argument vecto
     readTransactionSettings: async () => ['', '', '', '', ''],
     applyTransactionSettings: async () => {},
     // the expiry's RETURNING row: the stored valid_until and the expired_at token
+    // expiry-clock-ok: mocked SQL RETURNING row, never compared to wall clock
     executeRaw: async (sql: string) => (sql.includes('UPDATE facts SET valid_until') ? [{ id: '5', valid_until: '2026-12-14T00:00:00.000Z', token: '2026-12-14T00:00:00.000000' }] : []),
     linkSupersededFact: (async (...args: unknown[]) => { typed.push(args); }) as never,
   };
@@ -160,10 +161,11 @@ test('recordFactWithdrawal reaches expireFactsByWithdrawal with the master argum
       readTransactionSettings: async () => ['', '', '', '', ''],
       applyTransactionSettings: async () => {},
       executeRaw: async (text: string) => {
+        if (text.startsWith('SELECT l.id, l.visibility FROM facts u')) return [{ id: 1, visibility: row.visibility }];
         if (!silence(text)) throw new Error(`unexpected raw read: ${text.slice(0, 60)}`);
         if (text.includes('AS fact_hash')) return [row];
         if (text.includes('FOR UPDATE')) return [row];
-        if (text.includes('FROM fact_withdrawals')) return [{ '?column?': 1 }];
+        if (text.includes('FROM fact_withdrawals')) return [{ visibility: row.visibility }];
         return [];
       },
       expireFactsByWithdrawal: async (...args: unknown[]) => { typed.push(args); return []; },

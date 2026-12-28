@@ -13,7 +13,9 @@
  * - any other error propagates: the file fails and the checkpoint stays.
  */
 import type { BrainEngine } from '../../core/engine.ts';
-import { moveSlugBindings } from '../../core/page-state/rename-alias.ts';
+import { moveSlugBindings, purgedSlug } from '../../core/page-state/rename-alias.ts';
+import { keepFactReadersWithoutPages } from '../../core/facts/gone-page-readers.ts';
+import { setAsideContextFacts } from '../../core/persistence/context-facts.ts';
 import { withTrustKeep } from '../../core/persistence/context.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import { randomUUID } from 'node:crypto';
@@ -30,10 +32,7 @@ export function isUniqueViolation(error: unknown): boolean {
   return typeof error === 'object' && error !== null && String((error as { code?: unknown }).code) === UNIQUE_VIOLATION && !classifyOriginUniqueViolation(error);
 }
 
-/** The purge-style slug a merged tombstone keeps; `~` is outside the slug grammar, so no file or write can claim it. */
-export function purgedSlug(slug: string, pageId: number): string {
-  return `${slug}~purged-${pageId}`;
-}
+export { purgedSlug };
 
 export async function renamePageOntoSlug(engine: BrainEngine, input: { sourceId: string; oldSlug: string; newSlug: string; to: string }): Promise<RenameOutcome> {
   const { sourceId, oldSlug, newSlug, to } = input;
@@ -58,21 +57,24 @@ export async function renamePageOntoSlug(engine: BrainEngine, input: { sourceId:
     if (!destination) throw error;
     if (!destination.tombstone) return 'live_destination';
     const tombstoneId = Number(destination.id);
-    const nothingToMove = Symbol('nothing to move');
+    const nothingToMove = Symbol('nothing to move'), liveDestination = Symbol('live destination');
     try {
       return await recorded(await maintenanceTransaction(engine, async tx => {
         await tx.lockPageKeys([{ sourceId, slug: oldSlug }, { sourceId, slug: newSlug }]);
+        await keepFactReadersWithoutPages(tx, { ids: [tombstoneId], retiredKey: `${sourceId}:${purgedSlug(newSlug, tombstoneId)}` }); // a fact may name the slug only in its own columns, where the next page to hold it would answer
         // origin-guard-ok: rekeys a tombstone only (deleted_at IS NOT NULL), which claims no origin
         // #10003: the re-key authors no text, so the tombstone keeps its stored trust tier.
         const rekeyed = await withTrustKeep(tx, ['pages'], () => tx.executeRaw<{ id: number }>(
           'UPDATE pages SET slug = $1 WHERE id = $2 AND source_id = $3 AND deleted_at IS NOT NULL RETURNING id', [purgedSlug(newSlug, tombstoneId), tombstoneId, sourceId]));
-        if (!rekeyed.length) return 'live_destination' as const;
+        if (!rekeyed.length) throw liveDestination; // restored since the read above: its facts stay as they were
+        await setAsideContextFacts(tx, sourceId, newSlug, purgedSlug(newSlug, tombstoneId));
         await moveSlugBindings(tx, sourceId, newSlug, purgedSlug(newSlug, tombstoneId));
         if (await move(tx) === 0) throw nothingToMove;
         return 'renamed' as const;
       }));
     } catch (merge) {
       if (merge === nothingToMove) return 'noop';
+      if (merge === liveDestination) return 'live_destination';
       throw merge;
     }
   }

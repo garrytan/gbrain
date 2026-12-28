@@ -145,8 +145,9 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
     const matchedRows = rawMatched.slice(0, CANDIDATE_CAP)
       .filter(r => frontmatterEmails(r).some(e => wanted.has(e)));
     pages = matchedRows.map(r => ({ slug: r.slug, source_id: r.source_id }));
+    const excludedConnectorRows = matchedRows.length === 1 ? [] : matchedRows.filter(r => connectorSources.has(r.source_id));
     let own = matchedRows.length === 1 ? matchedRows : matchedRows.filter(r => !connectorSources.has(r.source_id));
-    if (!truncated && own.length > 1) own = filterDeclaredCopyPages(own);
+    if (!truncated && own.length > 1) own = filterDeclaredCopyPages(own, excludedConnectorRows);
     if (!truncated && own.length === 1) entity = { slug: own[0]!.slug, source_id: own[0]!.source_id, basis: 'identifier_page' };
   }
   return { member, identifiers, entity, pages, conflicts, skipped_sources: skipped, ...(degraded ? { degraded } : {}) };
@@ -181,7 +182,7 @@ function parseIdentityLinks(raw: unknown): Array<{ entity_id: string; canonical:
   return out;
 }
 
-function filterDeclaredCopyPages(candidates: ExactIdentityRow[]): ExactIdentityRow[] {
+function filterDeclaredCopyPages(candidates: ExactIdentityRow[], excludedConnectorRows: readonly ExactIdentityRow[] = []): ExactIdentityRow[] {
   const key = (p: { source_id: string; slug: string }) => `${p.source_id}:${p.slug}`;
   const candidateKeys = new Set(candidates.map(key));
   const targets = new Map<string, Set<string>>(candidates.map(c => [key(c), new Set<string>()]));
@@ -219,8 +220,15 @@ function filterDeclaredCopyPages(candidates: ExactIdentityRow[]): ExactIdentityR
       byEntity.set(l.entity_id, list);
     }
   }
-  for (const members of byEntity.values()) {
+  const excludedConnectorCanonicalEntities = new Set<string>();
+  for (const row of excludedConnectorRows) {
+    for (const l of parseIdentityLinks(row.identity_links)) {
+      if (l.canonical) excludedConnectorCanonicalEntities.add(l.entity_id);
+    }
+  }
+  for (const [entityId, members] of byEntity) {
     const canonicalKeys = members.filter(m => m.canonical).map(m => m.key);
+    if (canonicalKeys.length === 0 && excludedConnectorCanonicalEntities.has(entityId)) continue;
     for (const m of members) {
       if (m.canonical) continue;
       if (canonicalKeys.length === 0) { unresolvedCopy.add(m.key); continue; }

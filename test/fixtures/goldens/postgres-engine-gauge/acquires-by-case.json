@@ -17,9 +17,7 @@
     "addTakesBatch#default": {
       "raw": 1
     },
-    "addTimelineEntriesBatch#default": {
-      "raw": 1
-    },
+    "addTimelineEntriesBatch#default": {},
     "addTimelineEntry#default": {},
     "batchLoadEmotionalInputs#default": {},
     "batchLoadEmotionalInputs#slugs": {},
@@ -52,7 +50,9 @@
     "countStalePagesForExtraction#default": {},
     "countStalePagesForExtraction#versionTs+sourceId": {},
     "countStaleTakes#default": {},
-    "countUnconsolidatedFacts#default": {},
+    "countUnconsolidatedFacts#default": {
+      "tx": 1
+    },
     "createVersion#default": {
       "raw": 5,
       "tx": 1
@@ -153,7 +153,9 @@
     "getEdgesByChunk#out": {},
     "getEmbeddingsByChunkIds#column": {},
     "getEmbeddingsByChunkIds#default": {},
-    "getFactsHealth#default": {},
+    "getFactsHealth#default": {
+      "tx": 1
+    },
     "getFile#default": {},
     "getLastSeen#asof+sourceId": {},
     "getLastSeen#default": {},
@@ -188,12 +190,18 @@
     "getTags#sourceIds": {},
     "getTakeEmbeddings#default": {},
     "getTimeline#default": {},
-    "getTimeline#excludePrivate": {},
+    "getTimeline#excludePrivate": {
+      "tx": 1
+    },
     "getTimeline#sourceId": {},
     "getTimeline#sourceIds+after+before": {},
     "getTimelineForDate#default": {},
-    "getTimelineForDate#excludePrivate": {},
-    "getTimelineForDate#sourceIds+excludePrivate": {},
+    "getTimelineForDate#excludePrivate": {
+      "tx": 1
+    },
+    "getTimelineForDate#sourceIds+excludePrivate": {
+      "tx": 1
+    },
     "getTimelineForDate#week+sourceId": {},
     "getVersions#default": {},
     "getVersions#excludePrivate": {},
@@ -495,7 +503,7 @@
     "traversePathsDetailed#out+sourceId+linkType": {},
     "updatePageContextualRetrievalState#default": {},
     "updateSlug#moved": {
-      "raw": 19,
+      "raw": 26,
       "tx": 1
     },
     "updateSlug#noop": {

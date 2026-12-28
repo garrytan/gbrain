@@ -59,22 +59,22 @@ async function sessionEnd(): Promise<void> {
   })).toBe(0);
 }
 
-describe('E-N1: session-end GC keeps un-ingested corpus files up to 3x retention', () => {
-  test('an old extracted file is removed; an old un-extracted file survives; one past 3x retention is removed', async () => {
+describe('E-N1: session-end GC keeps un-ingested corpus files', () => {
+  test('an old extracted file is removed; an un-extracted file survives, however old it is (#13603)', async () => {
     const extracted = aged('old-done.txt', 40, true);
     const waiting = aged('old-waiting.txt', 40, false);
-    const ceiling = aged('ancient-waiting.txt', 95, false);
+    const ancient = aged('ancient-waiting.txt', 400, false);
     const fresh = aged('fresh-waiting.txt', 2, false);
     await sessionEnd();
     expect(existsSync(join(corpus(), 'sourced', 'sess-new.src-_unresolved.txt'))).toBe(true); // #6268: the spool
     expect(existsSync(extracted)).toBe(false);
     expect(existsSync(waiting)).toBe(true);
     expect(existsSync(fresh)).toBe(true);
-    expect(existsSync(ceiling)).toBe(false);
+    expect(existsSync(ancient)).toBe(true);
   });
 });
 
-describe('E-N1: doctor memory_writeback names the un-extracted backlog before it is deleted', () => {
+describe('E-N1: doctor memory_writeback names the un-extracted backlog', () => {
   let engine: PGLiteEngine;
   beforeAll(async () => {
     engine = new PGLiteEngine();
@@ -85,7 +85,7 @@ describe('E-N1: doctor memory_writeback names the un-extracted backlog before it
     await engine.disconnect();
   });
 
-  test('files past retention without a sidecar warn with counts, age, the deletion day and the extract command', async () => {
+  test('files past retention without a sidecar warn with counts, age, the folder and the extract command', async () => {
     await engine.setConfig('memory.auto_writeback', 'salient');
     mkdirSync(join(tmp, '.gbrain'), { recursive: true });
     writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', memory: { auto_writeback: 'salient' } }) + '\n');
@@ -95,9 +95,14 @@ describe('E-N1: doctor memory_writeback names the un-extracted backlog before it
     const check = await buildMemoryWritebackCheck(engine);
     expect(check.status).toBe('warn');
     expect(check.message).toContain('1 of 2 captured session file(s) are older than the 30-day corpus retention');
-    expect(check.message).toContain('deleted at 90d');
+    expect(check.message).toContain(`they stay in ${corpus()} until they are read`);
     expect(check.message).toContain('gbrain sweep --once');
-    expect(check.details?.corpus_backlog).toMatchObject({ pending: 2, past_retention: 1, oldest_pending_days: 40, deleted_after_days: 90 });
+    expect(check.details?.corpus_backlog).toMatchObject({ pending: 2, past_retention: 1, oldest_pending_days: 40 });
+    await engine.setConfig('facts.extraction_enabled', 'false');
+    const off = await buildMemoryWritebackCheck(engine);
+    await engine.unsetConfig('facts.extraction_enabled');
+    expect(off.message).toContain('Fact extraction is off, so nothing reads them');
+    expect(off.message).not.toContain('gbrain sweep --once');
   });
 
   test('a backlog inside retention is reported in details and stays ok', async () => {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../api';
 
 interface LogEntry {
@@ -13,20 +13,67 @@ interface LogEntry {
   created_at: string;
 }
 
+interface RequestLogData {
+  rows: LogEntry[];
+  total: number;
+  page: number;
+  pages: number;
+  retention_days?: number | null;
+  pruned_before?: string | null;
+}
+
+const EMPTY_DATA: RequestLogData = { rows: [], total: 0, page: 1, pages: 1 };
+
 export function RequestLogPage() {
-  const [data, setData] = useState<{ rows: LogEntry[]; total: number; page: number; pages: number; retention_days?: number | null; pruned_before?: string | null }>({
-    rows: [], total: 0, page: 1, pages: 1,
-  });
+  const [data, setData] = useState<RequestLogData>(EMPTY_DATA);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [agentFilter, setAgentFilter] = useState('all');
+  const [knownAgents, setKnownAgents] = useState<Map<string, string>>(() => new Map());
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState<{ key: string; message: string } | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const requestSeqRef = useRef(0);
 
-  useEffect(() => { loadPage(page); }, [page, agentFilter]);
+  const currentKey = `${page}:${agentFilter}`;
 
-  const loadPage = (p: number) => {
+  useEffect(() => {
+    const seq = ++requestSeqRef.current;
+    const controller = new AbortController();
     const qs = agentFilter !== 'all' ? `&agent=${encodeURIComponent(agentFilter)}` : '';
-    api.requests(p, qs).then(setData).catch(() => {});
-  };
+
+    setLoadError(null);
+    setExpandedRow(null);
+
+    api.requests(page, qs, { signal: controller.signal })
+      .then((next: RequestLogData) => {
+        if (seq !== requestSeqRef.current || controller.signal.aborted) return;
+        setData(next);
+        setLoadedKey(currentKey);
+        setKnownAgents(prev => {
+          let changed = false;
+          const merged = new Map(prev);
+          for (const row of next.rows) {
+            if (!row.token_name) continue;
+            const label = row.agent_name || row.token_name;
+            if (merged.get(row.token_name) !== label) {
+              merged.set(row.token_name, label);
+              changed = true;
+            }
+          }
+          return changed ? merged : prev;
+        });
+      })
+      .catch((cause: unknown) => {
+        if (seq !== requestSeqRef.current || controller.signal.aborted) return;
+        const message = cause instanceof Error && cause.message ? cause.message : 'Failed to load request log.';
+        setLoadError({ key: currentKey, message });
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [page, agentFilter, retryNonce, currentKey]);
 
   const timeAgo = (ts: string) => {
     const diff = Date.now() - new Date(ts).getTime();
@@ -35,8 +82,6 @@ export function RequestLogPage() {
     if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
     return new Date(ts).toLocaleDateString();
   };
-
-
 
   const formatParams = (params: Record<string, unknown> | null) => {
     if (!params) return null;
@@ -50,9 +95,13 @@ export function RequestLogPage() {
     return parts.join(' ');
   };
 
-  // Collect unique agents for filter (use name for display, token_name for value)
-  const agentMap = new Map<string, string>();
-  data.rows.forEach(r => { if (r.token_name) agentMap.set(r.token_name, r.agent_name || r.token_name); });
+  const agentOptions = new Map(knownAgents);
+  if (agentFilter !== 'all' && !agentOptions.has(agentFilter)) {
+    agentOptions.set(agentFilter, agentFilter);
+  }
+
+  const hasCurrentData = loadedKey === currentKey;
+  const activeError = loadError?.key === currentKey ? loadError.message : null;
 
   return (
     <>
@@ -61,11 +110,20 @@ export function RequestLogPage() {
         <select value={agentFilter} onChange={e => { setAgentFilter(e.target.value); setPage(1); }}
           style={{ background: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--border)', borderRadius: 6, padding: '4px 8px', fontSize: 13 }}>
           <option value="all">All agents</option>
-          {[...agentMap.entries()].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          {[...agentOptions.entries()].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
       </div>
 
-      {data.rows.length === 0 ? (
+      {activeError ? (
+        <div role="alert" style={{ padding: 24, border: '1px solid var(--error, #ff6b6b)', borderRadius: 8, background: 'var(--bg-secondary)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16 }}>
+          <span style={{ color: 'var(--error, #ff6b6b)' }}>Could not load request log: {activeError}</span>
+          <button type="button" className="btn btn-secondary" onClick={() => setRetryNonce(n => n + 1)}>Retry</button>
+        </div>
+      ) : !hasCurrentData ? (
+        <div role="status" style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
+          Loading requests…
+        </div>
+      ) : data.rows.length === 0 ? (
         <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
           No requests yet.
         </div>

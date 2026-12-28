@@ -684,6 +684,8 @@ export interface ProjectionPart {
   /** Projected text (text and pem parts), or the raw region text (facts parts). */
   text: string;
   region?: StoredRegion;
+  /** A pem part's stored text without the regions inside it. */
+  key?: string;
 }
 
 /**
@@ -724,15 +726,17 @@ export function segmentProjectionParts(raw: string, regions: readonly StoredRegi
     if (r.kind === 'pem') {
       let newlines = 0;
       let k = from;
+      let key = '';
       for (let j = i + 1; j < sorted.length && sorted[j]!.start < r.end; j++) {
         segmenterWork.entries++;
         const inner = sorted[j]!;
         newlines += countNewlines(raw, k, charAt.get(inner.start)!);
+        key += raw.slice(k, Math.max(k, charAt.get(inner.start)!));
         k = Math.max(k, charAt.get(inner.end)!);
       }
       newlines += countNewlines(raw, k, to);
       const token = !(r.start === 0 && r.open_start !== undefined && r.open_start < byteStart);
-      parts.push({ kind: 'pem', start: r.start, end: r.end, text: (token ? PRIVATE_KEY_PROJECTION_TOKEN : '') + '\n'.repeat(newlines), region: r });
+      parts.push({ kind: 'pem', start: r.start, end: r.end, text: (token ? PRIVATE_KEY_PROJECTION_TOKEN : '') + '\n'.repeat(newlines), region: r, key: key + raw.slice(k, Math.max(k, to)) });
     } else {
       parts.push({ kind: r.kind === 'facts' ? 'facts' : 'removed', start: r.start, end: r.end, text: r.kind === 'facts' ? raw.slice(from, to) : '', region: r });
     }

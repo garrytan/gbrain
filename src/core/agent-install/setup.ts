@@ -1,4 +1,5 @@
 /** One resumable, non-root local setup path. It never creates a personal identity or server. */
+import { BUN_START_FLAGS } from '../bun-start-flags.ts';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -18,6 +19,7 @@ import {
 import { bunSpawn, bunSpawnSync } from '../spawn.ts';
 import { MINIMUM_BUN_VERSION, bunVersionMeets } from '../runtime-version.ts';
 import { INSTALL_RAW_BASE } from '../install-ref.ts';
+import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 
 const SETUP_HELPER_URL = `${INSTALL_RAW_BASE}/scripts/setup-in-agent.sh`;
 
@@ -48,7 +50,7 @@ export interface AgentSetupResult {
 
 async function cli(root: string, artifact: InstallArtifact, args: string[]): Promise<void> {
   const commandArgs = args.includes('--migrate-only') || args[0] === 'apply-migrations' ? [...args, '--json'] : args;
-  const child = bunSpawn([join(root, artifact.directory, 'bun'), '--no-env-file', join(root, artifact.cli), '--brain', 'host', ...commandArgs], {
+  const child = bunSpawn([join(root, artifact.directory, 'bun'), ...BUN_START_FLAGS, join(root, artifact.cli), '--brain', 'host', ...commandArgs], {
     cwd: root, env: { ...isolatedAgentEnv(root), DATABASE_URL: '', GBRAIN_DATABASE_URL: '', ...(args[0] === 'init' ? { GBRAIN_IN_AGENT_SETUP: '1' } : {}) },
     stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
   });
@@ -116,7 +118,7 @@ function installArtifact(root: string, options: AgentSetupOptions, identity: Ret
 function artifactUsable(root: string, artifact: InstallArtifact): boolean {
   try {
     if (!existsSync(confinedPath(root, artifact.cli)) || sha256(readFileSync(confinedPath(root, `${artifact.directory}/bun`))) !== artifact.bun_sha256) return false;
-    const probe = bunSpawnSync([join(root, artifact.directory, 'bun'), '--no-env-file', join(root, artifact.cli), '--version'], {
+    const probe = bunSpawnSync([join(root, artifact.directory, 'bun'), ...BUN_START_FLAGS, join(root, artifact.cli), '--version'], {
       cwd: root, env: { ...isolatedAgentEnv(root), DATABASE_URL: '', GBRAIN_DATABASE_URL: '' }, stdout: 'pipe', stderr: 'pipe', timeout: 15_000,
     });
     return probe.exitCode === 0;
@@ -290,7 +292,7 @@ export async function setupInAgent(options: AgentSetupOptions): Promise<AgentSet
     let sharedSkills: LocalSharedSkillsResult;
     try {
       await engine.connect({ engine: 'pglite', database_path: receipt.database_path });
-      if (!receipt.adopted) await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = $2 AND local_path IS NULL`, [join(root, 'memory'), receipt.source_id]);
+      if (!receipt.adopted) await engine.executeRaw(`UPDATE sources SET local_path = $1, config = ${SOURCE_CONFIG_OBJECT_SQL} - ARRAY['managed_clone', 'url_clone']::text[] WHERE id = $2 AND local_path IS NULL`, [join(root, 'memory'), receipt.source_id]);
       const sources = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = $1 AND COALESCE(archived, FALSE) = FALSE', [receipt.source_id]);
       if (!sources.length) throw new AgentInstallError('source_missing', 'Configured source is missing or archived; repair source routing before setup.');
       receipt.schema_version = Number(await engine.getConfig('version'));

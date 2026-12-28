@@ -22,6 +22,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { OperationError, verbError } from '../ops/contract.ts';
 import { assertExplicitSourceLive, federatedSearchScope, parseSourceIdParam } from '../ops/context.ts';
 import { ALL_SOURCES } from '../source-id.ts';
+import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 
 export interface EntitySources {
   /** Sources probed per name: home first, then the rest sorted by id. */
@@ -71,7 +72,8 @@ export async function entitySources(ctx: OperationContext, p: { source_id?: unkn
   const scope = federatedSearchScope(ctx, undefined);
   let readable = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : [ctx.sourceId ?? 'default']);
   if (ctx.remote === false && readable.length === 1 && readable[0] === ALL_SOURCES) {
-    readable = (await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(r => r.id);
+    const hidden = new Set(appliesRemoteReadPolicy(ctx.remote) ? (currentCallerAccess().hiddenSources ?? []) : []);
+    readable = (await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(r => r.id).filter(id => !hidden.has(id));
   }
   const binding = ctx.auth?.allowedSources === undefined ? ctx.explicitReadBinding : undefined;
   if (binding && readable.length === 1 && readable[0] === binding.sourceId) readable = binding.sourceIds;

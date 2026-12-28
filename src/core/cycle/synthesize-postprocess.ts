@@ -9,15 +9,23 @@ import { ItemRun } from '../item-failure.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { publicationHold } from '../persistence/accepted-pending.ts';
 import { isWriteCapacityWait, outstandingCapacityOf } from '../persistence/admission-retry.ts';
+import { STDIO_MEMBER_KEY } from '../access/caller.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { authorizeStoredRequest } from '../persistence/authority.ts';
+import { readHonorAliases, withoutCallerAccess } from '../search/private-visibility.ts';
 import { digest } from '../persistence/digest.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
+import { CANONICAL_FILE_MISSING } from '../persistence/publication-failure.ts';
 import type { PhaseResult } from '../cycle.ts';
 import type { DiscoveredTranscript } from './transcript-discovery.ts';
 import { transcriptDerivation } from './dream-taint.ts';
+import type { HeldChild } from '../engine-sql/held-synthesis.ts';
+import { PRIVATE_MARK, privateTranscripts, writtenPrivate } from './dream-visibility.ts';
 import { declareDerivation, readDerivationDeclaration } from '../trust/taint.ts';
 import { addGroundingCounts, addVerifyStats, type ChildVerification } from './synthesize-child-verify.ts';
 import { storedPageTier } from '../trust/page-write.ts';
@@ -25,18 +33,19 @@ import { emptyQuoteVerifyStats, groundSource, isDreamOwnedPage, resolveVerifyPri
 import { attributionChecksEnabled } from './attribution-checks.ts';
 import { resolveGroundingDecide, type GroundingDecide } from './grounding-decide.ts';
 import { resolveCycleDate } from './cycle-date.ts';
-import { DEFERRED_READ_LABEL, isPostprocessReadTimeout, pendingOutputsFor, readPostprocessDeferrals, recordPostprocessPass,
+import { carryForPostprocess, DEFERRED_READ_LABEL, isPostprocessReadTimeout, pendingOutputsFor, readPostprocessDeferrals, recordPostprocessPass,
   type DeferredRead, type PendingOutput, type PostprocessDeferral } from './synthesize-postprocess-deferral.ts';
 
 interface OutputRef { slug: string; source_id: string; raw_source?: string; seat?: string; first_write_at?: Date; }
 /** `verification` (GBRA-60): the child verified and stamped the page it wrote (synthesize-child-verify.ts). */
 export interface RetainedOutput { job_id: number | bigint; job_key: string; input_slug: string; request: WriteRequest; verification?: ChildVerification }
 /**
- * An output postprocessing leaves alone for good and reports once (GBRA-130 A-4): a later non-maintenance write
+ * An output postprocessing leaves alone for good and reports once (GBRA-130 A-4, #12095): a later non-maintenance write
  * moved its page (#6360, revision_conflict), its postprocess request ended without committing (the request's
- * error_code), or its retained request or carried provenance cannot be finished (recovery_required).
+ * error_code), its retained request or carried provenance cannot be finished (recovery_required), or pre-admission
+ * maintenance checks refused it because its canonical file is missing or drifted (source_changed).
  */
-export interface PostprocessConflict { slug: string; source_id: string; request_id: string; code: string; message: string; fix: Action; }
+export interface PostprocessConflict { slug: string; source_id: string; request_id: string; code: string; detail?: string; message: string; fix: Action; }
 
 export const POSTPROCESS_CONFLICTS_KEY = 'dream.synthesize.postprocess_conflicts';
 
@@ -147,9 +156,112 @@ async function laterRequests(engine: BrainEngine, output: WriteRequest): Promise
 
 const localMaintenance = (r: WriteRequest) => r.operation === 'submit_job' && r.intent?.kind === 'managed_maintenance_page' && r.authority?.remote === false;
 
+async function hasLiveStdioMemberBinding(engine: BrainEngine): Promise<boolean> {
+  const raw = (await engine.getConfig(STDIO_MEMBER_KEY))?.trim();
+  return Boolean(raw);
+}
+
+async function withVisibilityEngineScope<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> {
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  await readHonorAliases(engine, { onError: 'fail_closed' });
+  return withoutCallerAccess(() => withEngineScope(engine, fn));
+}
+
+export async function isWorldVisibleOutput(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  try {
+    return await withVisibilityEngineScope(engine, () => engine.readPageWorldVisible(sourceId, slug));
+  // silent-read-ok: world-visibility check fails closed to non-public so restricted pages never leak into shared dream summaries
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return false;
+  }
+}
+
+export async function isNonPublicOutput(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  return !(await isWorldVisibleOutput(engine, sourceId, slug));
+}
+
 const writerStatusFix = (sourceId: string, why: string): Action => readFix(why, { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'] });
 const receiptFix = (requestId: string): Action => readFix(`Reads postprocess request ${requestId}'s durable receipt: its state, recorded error and retained intent, read-only.`,
   { argv: ['gbrain', 'write-request', '--', requestId] });
+
+const PREADMISSION_SOURCE_CHANGED_DETAILS: ReadonlySet<string> = new Set([
+  CANONICAL_FILE_MISSING,
+  'file_database_drift',
+]);
+
+const deterministicUuid = (value: unknown): string => {
+  const key = digest(value);
+  return `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-a${key.slice(17, 20)}-${key.slice(20, 32)}`;
+};
+
+function isPreAdmissionSourceChangedConflict(error: unknown): error is OperationError & { detail: string } {
+  return error instanceof OperationError
+    && error.code === 'source_changed'
+    && error.writeRequest == null
+    && typeof error.detail === 'string'
+    && PREADMISSION_SOURCE_CHANGED_DETAILS.has(error.detail);
+}
+
+function unmatchedOutputConflict(ref: OutputRef, output: RetainedOutput | undefined, sourceIncarnation: string): PostprocessConflict {
+  const outputRequestId = output ? String(output.request.request_id) : undefined;
+  const requestId = outputRequestId ?? deterministicUuid({
+    kind: 'synthesis-postprocess-unmatched-v1',
+    source: sourceIncarnation,
+    slug: ref.slug,
+    raw_source: ref.raw_source ?? null,
+    first_write_at: ref.first_write_at?.toISOString() ?? null,
+  });
+  return {
+    slug: ref.slug,
+    source_id: ref.source_id,
+    request_id: requestId,
+    code: 'recovery_required',
+    message: `Synthesis output ${ref.slug} in source ${ref.source_id} has no retained transcript or committed put_page revision${outputRequestId ? ` (child request ${outputRequestId})` : ''}, so postprocessing left it alone and did not verify or stamp it. Inspect the writer status before running synthesis again; do not republish the page by hand. This output is not retried.`,
+    fix: writerStatusFix(ref.source_id, `Shows source ${ref.source_id}'s committed and pending maintenance requests, read-only.`),
+  };
+}
+
+function preAdmissionSourceChangedConflict(ref: OutputRef, requestId: string, error: OperationError & { detail: string }): PostprocessConflict {
+  const reason = error.detail === CANONICAL_FILE_MISSING
+    ? `its canonical file is missing (${CANONICAL_FILE_MISSING})`
+    : `its canonical file differs from the database copy (${error.detail})`;
+  return {
+    slug: ref.slug,
+    source_id: ref.source_id,
+    request_id: requestId,
+    code: 'source_changed',
+    detail: error.detail,
+    message: `Postprocess write for page ${ref.slug} in source ${ref.source_id} was refused before admission because ${reason}, so postprocessing left it alone and did not verify or stamp it. Reconcile the file and database copy; this output is not retried until reconciled.`,
+    fix: error.fix ?? readFix(`Previews how page ${ref.slug} reconciles with its canonical file; read-only.`,
+      { argv: ['gbrain', 'sources', 'reconcile', ref.source_id, ref.slug, '--brain', 'host', '--preview', '--json'] }),
+  };
+}
+
+/**
+ * #8110: a postprocess receipt found on the page that an earlier local CLI writer registration of this brain made
+ * (`gbrain auth local-writer register cli --replace` revoked it). It settles under this local writer's live grant,
+ * checked as a stored request; a remote principal's row never qualifies.
+ */
+const isLocalLineage = (row: WriteRequest, authority: MaintenanceAuthority) => localMaintenance(row) && row.principal_kind === 'local_cli'
+  && authority.writer.principal.kind === 'local_cli' && !authority.writer.remote && row.principal_id !== authority.writer.principal.id;
+
+const isLocalDreamChild = (row: WriteRequest, authority: MaintenanceAuthority): boolean => {
+  const a = row.authority;
+  return authority.writer.principal.kind === 'local_cli'
+    && !authority.writer.remote
+    && row.operation === 'put_page'
+    && row.principal_kind === 'local_stdio'
+    && a?.principal?.kind === 'local_stdio'
+    && a.principal.id === row.principal_id
+    && a.remote === true
+    && !a.delegated
+    && a.restrictedNamespace === true
+    && a.autoLinkTrusted === true
+    && Array.isArray(a.delegatedPrefixes) && a.delegatedPrefixes.length > 0
+    && a.actingFor === undefined
+    && a.stdioMember === undefined;
+};
 
 /** The slug submitPageMutation journals for a client slug: it lowercases it (page-mutations.ts). */
 export const journaledPageSlug = (slug: string): string => normalizeSlug(slug);
@@ -224,14 +336,26 @@ export async function loadCommittedOutputsOrDefer(engine: BrainEngine, authority
   } catch (error) {
     if (!isPostprocessReadTimeout(error, ctx.signal)) throw error;
     const byPath = new Map(ctx.transcripts.map(t => [t.filePath, t]));
-    const pending = calls.flatMap(c => {
-      const transcript = byPath.get(ctx.jobRawSource.get(Number(c.job_id)) ?? '');
-      return transcript ? [{ request_id: c.requestId, slug: c.slug, input_slug: c.input_slug, revision: c.revision, job_key: c.job_key,
-        raw_source: transcript.filePath, transcript_hash: transcript.contentHash, ...(transcript.seat ? { seat: transcript.seat } : {}),
-        ...(c.started_at ? { first_write_at: c.started_at } : {}) }] : [];
-    });
+    const pending = pendingCalls(calls, jobId => byPath.get(ctx.jobRawSource.get(jobId) ?? ''));
     return { outputs: [], deferred: { read: 'committed_outputs', elapsed_ms: Date.now() - started, pending } };
   }
+}
+
+const pendingCalls = (calls: RetainedCall[], transcriptOf: (jobId: number) => { filePath: string; contentHash: string; seat?: string } | undefined): PendingOutput[] => calls.flatMap(c => {
+  const transcript = transcriptOf(Number(c.job_id));
+  return transcript ? [{ request_id: c.requestId, slug: c.slug, input_slug: c.input_slug, revision: c.revision, job_key: c.job_key,
+    raw_source: transcript.filePath, transcript_hash: transcript.contentHash, ...(transcript.seat ? { seat: transcript.seat } : {}),
+    ...(c.started_at ? { first_write_at: c.started_at } : {}) }] : [];
+});
+
+/**
+ * #13989: the pages of children a later run finished are postprocessed against the transcript they were synthesized from,
+ * whether or not that run discovers it again (it may have grown). A page its child already verified and stamped needs none.
+ */
+export async function carryFinishedChildren(engine: BrainEngine, authority: MaintenanceAuthority, children: HeldChild[]): Promise<void> {
+  const byId = new Map(children.flatMap(c => c.raw_source && c.transcript_hash ? [[c.id, { filePath: c.raw_source, contentHash: c.transcript_hash, ...(c.seat ? { seat: c.seat } : {}) }] as const] : []));
+  const calls = (await retainedPutPageCalls(engine, [...byId.keys()])).filter(c => !c.verification);
+  await carryForPostprocess(engine, authority.writer.sourceId, authority.writer.sourceIncarnation, pendingCalls(calls, id => byId.get(id)));
 }
 
 /** A transcript as postprocessing reads it: the discovered one, or a carried output's file read again (#6757). */
@@ -264,11 +388,14 @@ export async function postprocessManagedSynthesis(
     /** The child outputs slug discovery already loaded (loadCommittedOutputsOrDefer). */
     committedOutputs?: CommittedOutputs;
     /** #5575 I2: files under it are third-party speech; their outputs publish external_untrusted. */
-    meetingTranscriptsDir?: string | null },
+    meetingTranscriptsDir?: string | null;
+    /** Transcripts whose outputs were submitted private; one marked private since is added here. */
+    privatePaths?: ReadonlySet<string> },
 ) {
   const stats = emptyQuoteVerifyStats();
   const writtenRefs: OutputRef[] = [];
   const finalizedRefs: OutputRef[] = [];
+  const summaryExcludedSlugs = new Set<string>();
   const conflicts: PostprocessConflict[] = [];
   let pending = 0;
   const { sourceId, sourceIncarnation } = authority.writer;
@@ -278,9 +405,9 @@ export async function postprocessManagedSynthesis(
   let deferred: CommittedOutputs['deferred'];
   if (opts.committedOutputs?.deferred) {
     const deferral = await recordPostprocessPass(engine, sourceId, sourceIncarnation, { settled, deferred: opts.committedOutputs.deferred });
-    return { writtenRefs, finalizedRefs, stats, pending: deferral?.outputs ?? 0, conflicts, deferral };
+    return { writtenRefs, finalizedRefs, summaryExcludedSlugs, stats, pending: deferral?.outputs ?? 0, conflicts, deferral };
   }
-  if (!refs.length && !carried.length) return { writtenRefs, finalizedRefs, stats, pending, conflicts, deferral: null };
+  if (!refs.length && !carried.length) return { writtenRefs, finalizedRefs, summaryExcludedSlugs, stats, pending, conflicts, deferral: null };
   const reported = await readReportedConflicts(engine);
   const supersession = opts.quoteVerify ? await attributionChecksEnabled(engine) : false; // #5425 [UC4], default off
   const outputs = opts.committedOutputs?.outputs ?? await loadCommittedSynthesisOutputs(engine, authority, childIds);
@@ -317,6 +444,7 @@ export async function postprocessManagedSynthesis(
         ...(p.first_write_at ? { first_write_at: new Date(p.first_write_at) } : {}) }, output, path: p.raw_source, transcript, hash: p.transcript_hash });
     }
   }
+  const privatePaths = new Set([...opts.privatePaths ?? [], ...await privateTranscripts(engine, items.flatMap(i => i.transcript ? [i.transcript] : []), { missing: 'private' })]);
   // #6757: a statement timeout on this request's own read defers it and every output after it.
   let readsFrom = 0;
   const readPrior = async (index: number, requestId: string): Promise<WriteRequest | null | undefined> => {
@@ -328,13 +456,7 @@ export async function postprocessManagedSynthesis(
       return undefined;
     }
   };
-  /**
-   * #8110: a postprocess receipt found on the page that an earlier local CLI writer registration of this brain made
-   * (`gbrain auth local-writer register cli --replace` revoked it). It settles under this local writer's live grant,
-   * checked as a stored request; a remote principal's row never qualifies.
-   */
-  const localLineage = (row: WriteRequest) => localMaintenance(row) && row.principal_kind === 'local_cli'
-    && authority.writer.principal.kind === 'local_cli' && !authority.writer.remote && row.principal_id !== authority.writer.principal.id;
+
   let grounded: GroundedSource | undefined;
   const run = new ItemRun('synthesize.postprocess');
   let itemError: unknown;
@@ -346,18 +468,22 @@ export async function postprocessManagedSynthesis(
     }
     const revision = output?.request.outcome?.revision;
     if (!output || !transcript || typeof revision !== 'string') {
-      throw opError('recovery_required', 'The synthesis output has no retained transcript and committed revision.',
-        `Synthesis output ${ref.slug} in source ${ref.source_id} has no retained transcript or committed put_page revision${output ? ` (child request ${output.request.request_id})` : ''}, so it cannot be verified. Inspect the writer status before running synthesis again; do not republish the page by hand.`,
-        { fix: writerStatusFix(ref.source_id, `Shows source ${ref.source_id}'s committed and pending maintenance requests, read-only.`) });
+      if (output && typeof revision === 'string' && carried.some(p => p.request_id === String(output.request.request_id))) {
+        pending++;
+        return;
+      }
+      if (output && typeof revision !== 'string') settled.push(String(output.request.request_id));
+      const conflict = unmatchedOutputConflict(ref, output, authority.writer.sourceIncarnation);
+      if (!reported.has(conflict.request_id)) conflicts.push(conflict);
+      return;
     }
     const outputRequestId = String(output.request.request_id);
     const finalizedRef = { ...ref, raw_source: path };
     // #6360: a postprocess adopted onto a maintenance-only drift binds its base revision too.
-    const postprocessId = (base: string) => {
-      const key = digest({ kind: 'synthesis-postprocess-v1', source: authority.writer.sourceIncarnation,
-        slug: ref.slug, job: output.job_key, output: output.request.id, revision, transcript: hash, ...(base === revision ? {} : { base }) });
-      return `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-a${key.slice(17, 20)}-${key.slice(20, 32)}`;
-    };
+    const postprocessId = (base: string) => deterministicUuid({
+      kind: 'synthesis-postprocess-v1', source: authority.writer.sourceIncarnation,
+      slug: ref.slug, job: output.job_key, output: output.request.id, revision, transcript: hash, ...(base === revision ? {} : { base }),
+    });
     let base = revision;
     let requestId = postprocessId(base);
     let prior = await readPrior(index, requestId);
@@ -385,9 +511,15 @@ export async function postprocessManagedSynthesis(
         }
       }
     }
+    const recordFinalized = async (restricted: boolean) => {
+      finalizedRefs.push(finalizedRef);
+      if (restricted || await isNonPublicOutput(engine, ref.source_id, ref.slug)) {
+        summaryExcludedSlugs.add(ref.slug);
+      }
+    };
     if (prior) {
-      await authorizeStoredRequest(engine, localLineage(prior) ? { ...prior, authority: authority.writer } : prior);
-      if (prior.state === 'committed') { settled.push(outputRequestId); finalizedRefs.push(finalizedRef); return; }
+      await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, isLocalLineage(prior, authority) ? { ...prior, authority: authority.writer } : prior));
+      if (prior.state === 'committed') { settled.push(outputRequestId); await recordFinalized(false); return; }
       if (['conflict', 'failed', 'cancelled'].includes(prior.state)) {
         settled.push(outputRequestId);
         const code = prior.error_code ?? prior.state;
@@ -397,15 +529,24 @@ export async function postprocessManagedSynthesis(
         return;
       }
     }
-    try { await authorizeStoredRequest(engine, output.request); } catch (error) {
-      // #8110: the child's writer registration was revoked (a host move replaces it) or no longer grants the page; that
-      // stays true on every pass, so the output is left alone and reported once instead of failing the phase each pass.
-      if (!(error instanceof OperationError && error.code === 'permission_denied')) throw error;
-      settled.push(outputRequestId);
-      if (!reported.has(outputRequestId)) conflicts.push({ slug: ref.slug, source_id: ref.source_id, request_id: outputRequestId, code: 'permission_denied',
-        message: `Synthesis child request ${outputRequestId} that wrote page ${ref.slug} in source ${ref.source_id} is no longer authorized (${error.message}), so postprocessing left the page alone and did not verify or stamp it. Review the page; this output is not retried.`,
-        fix: readFix('Lists this brain\'s local writer registrations, their trust lanes and grants, read-only.', { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'] }) });
-      return;
+    let restrictedOutput = false;
+    // A page the child itself saved private is closed to a member connection because of this step, not because someone else closed it.
+    try { await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, output.request)); } catch (error) {
+      if (error instanceof OperationError && error.code === 'page_not_found'
+        && isLocalDreamChild(output.request, authority) && (privatePaths.has(transcript.filePath) || writtenPrivate(output.request) || !await hasLiveStdioMemberBinding(engine))) {
+        await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, output.request, false, { pageVisibility: false }));
+        await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, { ...output.request, operation: 'submit_job', authority: authority.writer }));
+        restrictedOutput = true;
+      } else {
+        // #8110: the child's writer registration was revoked (a host move replaces it) or no longer grants the page; that
+        // stays true on every pass, so the output is left alone and reported once instead of failing the phase each pass.
+        if (!(error instanceof OperationError && error.code === 'permission_denied')) throw error;
+        settled.push(outputRequestId);
+        if (!reported.has(outputRequestId)) conflicts.push({ slug: ref.slug, source_id: ref.source_id, request_id: outputRequestId, code: 'permission_denied',
+          message: `Synthesis child request ${outputRequestId} that wrote page ${ref.slug} in source ${ref.source_id} is no longer authorized (${error.message}), so postprocessing left the page alone and did not verify or stamp it. Review the page; this output is not retried.`,
+          fix: readFix('Lists this brain\'s local writer registrations, their trust lanes and grants, read-only.', { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'] }) });
+        return;
+      }
     }
     let content: string, unchanged = false;
     if (prior) {
@@ -426,6 +567,7 @@ export async function postprocessManagedSynthesis(
       const child = output.verification?.transcript_hash === hash && snapshot.revision === revision ? output.verification : undefined;
       let page = !child && isDreamOwnedPage(snapshot.page, since) ? { ...snapshot.page, frontmatter: { ...snapshot.page.frontmatter, dream_generated: true,
         dream_cycle_date: firstDate, dream_created_cycle_date: firstDate, raw_source: path, ...(transcript.seat ? { seat: transcript.seat } : {}) } } : snapshot.page;
+      if (privatePaths.has(transcript.filePath)) page = { ...page, frontmatter: { ...page.frontmatter, ...PRIVATE_MARK } };
       if (opts.quoteVerify) {
         const prior = child?.quote_verify ? 'child' : since ? await resolveVerifyPrior(engine, snapshot.page, ref.source_id, since) : null;
         if (prior === 'child') {
@@ -455,7 +597,7 @@ export async function postprocessManagedSynthesis(
     if (unchanged && derivation && !derivation.inputs.length && await storedPageTier(engine, ref.source_id, ref.slug) === derivation.tier) {
       settled.push(outputRequestId);
       writtenRefs.push(finalizedRef);
-      finalizedRefs.push(finalizedRef);
+      await recordFinalized(restrictedOutput);
       return;
     }
     const precheck = validateSynthesisPreCommit({
@@ -483,6 +625,11 @@ export async function postprocessManagedSynthesis(
     try {
       await publishMaintenancePage(engine, authority, ref.slug, content, { requestId, expectedRevision: base, derivation });
     } catch (error) {
+      if (isPreAdmissionSourceChangedConflict(error)) {
+        settled.push(outputRequestId);
+        if (!reported.has(requestId)) conflicts.push(preAdmissionSourceChangedConflict(ref, requestId, error));
+        return;
+      }
       deferPublishOrThrow(error, `${ref.slug} (request ${requestId})`);
       // #6757: carried too, so the same request finishes even after the transcript grows or the child's rows are pruned.
       carry.push(...pendingOf(items[index]!));
@@ -491,7 +638,7 @@ export async function postprocessManagedSynthesis(
     }
     settled.push(outputRequestId);
     writtenRefs.push(finalizedRef);
-    finalizedRefs.push(finalizedRef);
+    await recordFinalized(restrictedOutput);
     await new Promise(resolve => setTimeout(resolve, 0));
   };
   for (const [index, item] of items.entries()) {
@@ -509,7 +656,7 @@ export async function postprocessManagedSynthesis(
   if (conflicts.length) await rememberConflicts(engine, reported, conflicts);
   const deferral = await recordPostprocessPass(engine, sourceId, sourceIncarnation, { settled, carry, deferred });
   if (itemError) throw itemError;
-  return { writtenRefs, finalizedRefs, stats, pending, conflicts, deferral };
+  return { writtenRefs, finalizedRefs, summaryExcludedSlugs, stats, pending, conflicts, deferral };
 }
 
 async function readReportedConflicts(engine: BrainEngine): Promise<Map<string, string>> {
@@ -534,14 +681,14 @@ async function rememberConflicts(engine: BrainEngine, reported: Map<string, stri
 export function withPostprocessConflicts(conflicts: PostprocessConflict[], result: PhaseResult): PhaseResult {
   if (!conflicts.length) return result;
   return { ...result, status: result.status === 'fail' ? 'fail' : 'warn',
-    summary: `${result.summary}; ${conflicts.length} output page(s) left alone, not verified or stamped: ${conflicts.map(c => `${c.slug} (${c.code})`).join(', ')}`,
+    summary: `${result.summary}; ${conflicts.length} output page(s) left alone, not verified or stamped: ${conflicts.map(c => `${c.slug} (${c.detail ? `${c.code}/${c.detail}` : c.code})`).join(', ')}`,
     details: { ...result.details, postprocess_conflicts: conflicts } };
 }
 
 /**
  * A publish that is still pending after its wait (#5854) or whose admission
- * gave up on database contention without recording anything (#6051) is
- * deferred, never failed: the next cycle derives the same request id. So is
+ * gave up on database contention without recording anything (#6051), or that a
+ * checkout refresh refused (#13989), is deferred, never failed: the next cycle derives the same request id. So is
  * an unadmitted publish refused by a known positive outstanding-request cap
  * (`queue_capacity` with outstanding/limit counts, a principal or brain scope
  * and no write receipt): it waits for other writes to settle. A zero cap,
@@ -557,6 +704,7 @@ export function deferPublishOrThrow(error: unknown, what: string): void {
   }
   const deferral = publicationHold(error);
   if (!deferral) throw error;
+  if (deferral === 'refresh') process.stderr.write(`[dream] synthesize: ${what} deferred to the next cycle: ${(error as Error).message}\n`);
   if (deferral === 'contention') {
     process.stderr.write(`[dream] synthesize: ${what} deferred, write admission blocked by database contention; the next cycle admits it\n`);
   }
@@ -583,12 +731,12 @@ export function withPublishPending(pending: number, result: PhaseResult, deferra
 /**
  * #6757: a pass that returned before postprocessing (nothing new to synthesize) still finishes the outputs an earlier
  * pass deferred; a pass that postprocessed already did. Runs after the phase body, on a real (not dry) run that did
- * not fail or skip, only when this source has pending outputs no postprocess attempted since `startedAt`.
+ * not fail, skip or stop at a checkout refresh, only when this source has pending outputs no postprocess attempted since `startedAt`.
  */
 export async function finishDeferredPostprocess(engine: BrainEngine,
   opts: { dryRun: boolean; sourceId?: string; brainDir: string | null; deadlineAtMs?: number | null; signal?: AbortSignal; date?: string; cycleDate?: string; now?: () => Date },
   startedAt: number, result: PhaseResult, loadConfig: (engine: BrainEngine) => Promise<{ quoteVerify: boolean; meetingTranscriptsDir: string | null }>): Promise<PhaseResult> {
-  if (opts.dryRun || result.status === 'fail' || result.status === 'skipped') return result;
+  if (opts.dryRun || result.status === 'fail' || result.status === 'skipped' || result.details?.reason === 'worktree_refreshing') return result;
   const sourceId = opts.sourceId ?? 'default';
   const entry = (await readPostprocessDeferrals(engine))[sourceId];
   if (!entry?.pending?.length || Date.parse(entry.last_attempt_at) >= startedAt) return result;

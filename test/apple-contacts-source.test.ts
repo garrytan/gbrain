@@ -37,6 +37,8 @@ import { managedSourceAddInput } from '../src/core/persistence/managed-sources.t
 import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
 import { isOwnerOnlySourceConfig } from '../src/core/access/owner-only.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { unpurgePage } from '../src/core/persistence/page-purge.ts';
 
 const ALICE: StubContact = {
   given_name: 'Alice', family_name: 'Example', organization: 'Acme Example', job_title: 'Engineer',
@@ -598,6 +600,28 @@ describe('identity and person-page facts (repo-less brain)', () => {
     await engine.executeRaw("DELETE FROM facts WHERE source_id='default' AND source='owner-note' AND entity_slug IS NULL");
   });
 
+  test('a new contact with the name of a deleted one gets a page of its own, and the sync names the hidden page once', async () => {
+    await deletePeople();
+    const s = freshStub();
+    s.upsert('c-alice', ALICE);
+    for (let i = 1; i <= 4; i++) s.upsert('c' + i, contact(i));
+    const { id, cfg } = await contactsSource(s);
+    const lines: string[] = [];
+    const sync = (opts = {}) => run(id, cfg, opts, { log: (line: string) => lines.push(line) });
+    await sync();
+    const first = (await live(id)).find(page => page.id === 'c-alice')!.slug;
+    s.remove('c-alice');
+    await sync();
+    s.upsert('c-other', ALICE);
+    await sync();
+    await sync({ full: true });
+    const pages = await contactPages(id);
+    expect(pages.find(page => page.slug === first)).toMatchObject({ id: 'c-alice', deleted: true });
+    expect(pages.find(page => page.id === 'c-other')).toMatchObject({ deleted: false });
+    expect(lines.join('\n')).toContain(`${first} is the hidden page of an earlier contact who had this name`);
+    expect(lines.filter(line => line.includes(`gbrain get ${first} --source-id ${id} --include-deleted`))).toHaveLength(1);
+  });
+
   test('an owner copy that differs only in case and spacing also counts as known and stays active', async () => {
     await deletePeople();
     await personPage('people/alice-example', { email: 'alice@example.invalid' });
@@ -785,4 +809,23 @@ describe('removing the source (repo-less brain)', () => {
     expect(await ourFacts(id)).toEqual([]);
     expect(await registered()).toBe(0);
   });
+});
+
+test('a contact whose page its owner purged stays gone when it changes or is renamed, until the owner lets it back in', async () => {
+  const s = freshStub();
+  for (let i = 1; i <= 2; i++) s.upsert(`c${i}`, contact(i));
+  const { id, cfg } = await contactsSource(s);
+  await run(id, cfg);
+  const [first, other] = await live(id);
+  const revision = (await engine.readPageSnapshot(first!.slug, { sourceId: id }))!.revision;
+  await withEnv({ GBRAIN_HOME: home }, () => submitPageMutation(ownerCtx(id), { operation: 'delete_page', params: { slug: first!.slug, purge: true, expected_revision: revision } }));
+  for (const changed of [{ organization: 'Widget Co' }, { given_name: 'Renamed' }]) {
+    s.upsert(first!.id, { ...contact(1), ...changed });
+    await run(id, cfg);
+    expect((await live(id)).map(p => p.slug)).toEqual([other!.slug]);
+  }
+  await withEnv({ GBRAIN_HOME: home }, () => unpurgePage(ownerCtx(id), { slug: first!.slug, source_id: id }));
+  s.upsert(first!.id, { ...contact(1), organization: 'Acme Example' });
+  await run(id, cfg);
+  expect((await live(id)).map(p => p.id).sort()).toEqual([first!.id, other!.id].sort());
 });

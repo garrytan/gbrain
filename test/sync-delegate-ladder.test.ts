@@ -23,9 +23,11 @@ import {
   WIRE_BOOL_FLAGS,
   deriveDelegatedTimeoutSeconds,
   maybeDelegateSyncToServe,
+  maybeTriggerThroughServe,
   parseDelegatedSyncArgs,
   serveBuildSkewError,
 } from '../src/commands/sync-delegate.ts';
+import { maybeDelegateSweepToServe } from '../src/commands/sweep-delegate.ts';
 import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
 import { getCliOptions, setCliOptions } from '../src/core/cli-options.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
@@ -242,18 +244,21 @@ describe('maybeDelegateSyncToServe brain + source gates (F3)', () => {
     }
   });
 
-  test('brain resolver throw + live serve → the ladder CONTINUES as if host (fail open to old behavior)', async () => {
-    // REALITY pin: the catch does NOT return false — it falls through to the
-    // holder probe, so under a live serve the resolver throw still yields the
-    // handled no-socket refusal (true), exactly the pre-mounts behavior.
+  test('brain resolver throw + live serve → fails closed (returns false so connectEngine refuses instead of delegating to host, #12588)', async () => {
     const savedExitCode = process.exitCode;
     _resetCliExitVerdictForTests();
     const cap = captureConsoleError();
     try {
       const dir = dirWithLiveServeLock();
-      expect(await withBrainOption('Not-A-Valid-Id!', () => maybeDelegateSyncToServe(dir, []))).toBe(true);
+      expect(await withBrainOption('Not-A-Valid-Id!', () => maybeDelegateSyncToServe(dir, []))).toBe(false);
+      expect(await withBrainOption('Not-A-Valid-Id!', () => maybeDelegateSweepToServe(dir, ['--once']))).toBe(false);
+      expect(await withBrainOption('Not-A-Valid-Id!', () => maybeTriggerThroughServe({ engine: 'pglite', database_path: dir }, ['--source', 'demo']))).toBe(false);
+      expect(await withBrainOption('team-mount', () => maybeTriggerThroughServe({ engine: 'pglite', database_path: dir }, ['--source', 'demo']))).toBe(false);
+      expect(cap.lines.join('\n')).toBe('');
+      expect(currentExitCode()).toBe(0);
+      // Host brain advances past resolveBrainId guard and reaches the live-serve IPC check (polite refusal when no socket)
+      expect(await withBrainOption('host', () => maybeTriggerThroughServe({ engine: 'pglite', database_path: dir }, ['--source', 'demo']))).toBe(true);
       expect(cap.lines.join('\n')).toContain('exposes no sync IPC');
-      expect(currentExitCode()).toBe(1);
     } finally {
       cap.restore();
       _resetCliExitVerdictForTests();

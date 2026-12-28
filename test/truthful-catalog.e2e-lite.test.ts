@@ -174,6 +174,7 @@ async function setGates(on: boolean): Promise<void> {
   await engine.setConfig('mcp.publish_advisor', on ? 'true' : 'false');
   await engine.setConfig('mcp.publish_memory_settings', on ? 'true' : 'false');
   await engine.setConfig('mcp.publish_wakeshift', on ? 'true' : 'false');
+  await engine.setConfig('mcp.publish_episodes', on ? 'true' : 'false');
 }
 
 interface Cell {
@@ -218,6 +219,7 @@ function expectedVisibleSet(cell: Cell): Set<string> {
     if (cell.bound && !opAllowedForBoundClient({ boundSlugPrefixes: [BOUND_PREFIX] }, op)) continue;
     if (op.publishGateKey && !cell.gatesOn) continue;            // WP1 honest catalog
     if (op.publishGateKey === 'mcp.publish_wakeshift') continue; // host file plane plus key only; a DB row never lists it
+    if (op.name === 'episode_query') continue;
     out.add(op.name);
   }
   return out;
@@ -232,8 +234,8 @@ function expectedVisibleSet(cell: Cell): Set<string> {
  */
 async function oauthToolsList(cell: Cell): Promise<Set<string>> {
   const mcpOperations = filterOpsForSurface(operations.filter(op => !op.localOnly), cell.surface);
-  const gateDisabled = await disabledOpsForPublishGates(engine, null);
   const auth = cellAuth(cell);
+  const gateDisabled = await disabledOpsForPublishGates(engine, null, { auth, transport: 'http' });
   const visible = mcpOperations.filter(op =>
     !op.cliOnly
     && operationScopesAllowed(auth.scopes, op)
@@ -553,6 +555,7 @@ describe('E5 truthful catalog — OAuth-path cells (serve-http seams over dispat
     }
     // …and agent-lane ops are NOT (admin does not imply agent, v0.38 D13).
     expect(listed.has('submit_agent')).toBe(false);
+    expect(listed.has('episode_query')).toBe(false);
     // Suspended code reads are localOnly and never advertised or callable on OAuth HTTP.
     for (const codeOp of ['code_callers', 'code_callees', 'code_def', 'code_refs', 'code_blast', 'code_flow']) {
       expect(listed.has(codeOp)).toBe(false);

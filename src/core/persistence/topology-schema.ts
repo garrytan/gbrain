@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS persistence_topology_changes (
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE(principal_id,request_id)
 );
-ALTER TABLE persistence_topology_changes ADD COLUMN IF NOT EXISTS intent_bytes bigint NOT NULL DEFAULT 0 CHECK(intent_bytes>=0);
+DO $do$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'persistence_topology_changes'::regclass AND attname = 'intent_bytes' AND NOT attisdropped) THEN
+    ALTER TABLE persistence_topology_changes ADD COLUMN IF NOT EXISTS intent_bytes bigint NOT NULL DEFAULT 0 CHECK(intent_bytes>=0);
+  END IF;
+END $do$;
 CREATE INDEX IF NOT EXISTS persistence_topology_recovering ON persistence_topology_changes(created_at) WHERE state='recovering';
 `;

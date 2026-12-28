@@ -30,6 +30,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
+import { FACT_LIST_COLUMNS } from '../engine-sql/facts.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { addDays } from '../temporal-grammar.ts';
@@ -37,22 +38,25 @@ import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-
 import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
 import { privateProvenanceFilterUnderPolicy } from './private-visibility.ts';
-import { factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { factVisibilityCandidateSql, factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { FACT_WORD_RE, NAME_BREAK_RE } from '../word-pattern.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
+import { namedKeys } from '../entities/name-key.ts';
 import { namedEntity } from './entity-anchor.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { projectionEligibleSql, trustFloorSql } from '../eligibility/sql.ts';
+import { pipelined } from '../page-state/transactions.ts';
 import { escapeLikePattern } from '../cjk.ts';
+import { requestSignal } from '../request-signal.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
 import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';
 import { withVectorSettings } from './vector-settings.ts';
-import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
+import { hnswIterativeScanFor, type HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 import { RETRACTION } from './retraction-cues.ts';
 import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '../facts/slots.ts';
 
 const STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their',
   'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next', 'use', 'uses', 'tell']);
-const WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'-]+/gu;
 /** Words that frame a question's time or tense, never its subject: they count toward neither side of the term share. */
 const DATE_TOKEN = /^\d{4}(-\d{2}(-\d{2})?)?$/;
 const AUXILIARIES = new Set(['had', 'been', 'being', 'having', 'will', 'would', 'could', 'might', 'must', 'shall']);
@@ -62,7 +66,7 @@ const neutralWord = (w: string) => DATE_TOKEN.test(w) || AUXILIARIES.has(w);
 export const MAX_QUERY_TERMS = 12;
 /** The content terms such a question is searched on: its last ones, where a provider puts the turn after its preamble. */
 const SEARCH_TERMS = 24;
-const contentTerms = (query: string) => [...new Set(query.toLowerCase().match(WORD_RE) ?? [])].filter(t => t.length >= 3 && !STOPWORDS.has(t));
+const contentTerms = (query: string) => [...new Set(query.toLowerCase().match(FACT_WORD_RE) ?? [])].filter(t => t.length >= 3 && !STOPWORDS.has(t));
 
 /** The question's content terms: distinct words of 3+ characters, stopwords dropped, at most 12. */
 export function queryTerms(query: string): string[] {
@@ -73,7 +77,7 @@ export function queryTerms(query: string): string[] {
 export const literalQuestion = (query: string) => !contentTerms(query).some(t => !neutralWord(t));
 /** Such a question's terms as written: its distinct words, stopwords dropped, at most 12 (recall's `literalFallback`). */
 export function literalTerms(query: string): string[] {
-  return [...new Set(query.toLowerCase().match(WORD_RE) ?? [])].filter(t => !STOPWORDS.has(t)).slice(0, MAX_QUERY_TERMS);
+  return [...new Set(query.toLowerCase().match(FACT_WORD_RE) ?? [])].filter(t => !STOPWORDS.has(t)).slice(0, MAX_QUERY_TERMS);
 }
 
 export const DATED_BONUS = 0.1;
@@ -208,6 +212,52 @@ export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS 
   AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')}))`;
 
+/**
+ * Provenance-page cutoff predicate for a fact alias `f` or `sup`:
+ * - Facts filed on a page (`source_markdown_slug` set, non-ontology or conversation slot): the page must be live and dated <= cutoff.
+ * - Ontology observations (`dimension` set, non-conversation slot) with `source_markdown_slug`: survive page purge,
+ *   but are excluded when their provenance page exists and is dated after cutoff.
+ * - Page-extraction rows without `source_markdown_slug`: the context-head page must be live and dated <= cutoff.
+ */
+function factProvenanceCutoffSql(alias: string, cutoffParam: string, op: '<=' | '<', gtOp: '>' | '>='): string {
+  const convSlotSql = CONVERSATION_SLOT_SQL.replace('COALESCE(source,', `COALESCE(${alias}.source,`);
+  const extractionSources = PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ');
+  return `(${alias}.source_markdown_slug IS NULL
+    OR ((${alias}.dimension IS NOT NULL AND NOT ${convSlotSql})
+      AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = ${alias}.source_id AND hp.slug = ${alias}.source_markdown_slug AND COALESCE(hp.effective_date, hp.updated_at, hp.created_at) ${gtOp} ${cutoffParam}))
+    OR ((${alias}.dimension IS NULL OR ${convSlotSql})
+      AND EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = ${alias}.source_id AND hp.slug = ${alias}.source_markdown_slug AND hp.deleted_at IS NULL AND COALESCE(hp.effective_date, hp.updated_at, hp.created_at) ${op} ${cutoffParam})))
+  AND (${alias}.source_markdown_slug IS NOT NULL OR ${alias}.source NOT IN (${extractionSources})
+    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = ${alias}.source_id AND hp.slug = ${contextHeadSql(alias)} AND hp.deleted_at IS NULL AND COALESCE(hp.effective_date, hp.updated_at, hp.created_at) ${op} ${cutoffParam}))`;
+}
+
+/**
+ * Point-in-time active-fact predicate under `--until` / `beforeDate`:
+ * admits a fact that existed at cutoff (including its provenance page) and was either still unexpired or expired
+ * strictly by a post-cutoff supersession (never by withdrawal, gone-page purge, fence deletion, or repair expiry
+ * where superseded_by IS NULL), ignores retrospective post-cutoff superseders, enforces the withdrawal ledger and
+ * live source-page existence/cutoff, and compares valid_until against LEAST(now(), cutoff).
+ */
+export function cutoffFactLifecycleSql(
+  cutoffParam: string,
+  opts: { inclusive?: boolean; includeValidUntil?: boolean } = {},
+): string {
+  const op = opts.inclusive ? '<=' : '<';
+  const gtOp = opts.inclusive ? '>' : '>=';
+  const supActiveAtCutoff = `COALESCE(sup.valid_from, sup.created_at) ${op} ${cutoffParam} AND ${factProvenanceCutoffSql('sup', cutoffParam, op, gtOp)}`;
+  // Match supersession-stamped valid_until across microsecond, JS-Date millisecond (expireSuperseded), and whole-second fence (formatFenceDate) truncation,
+  // as well as JS-vs-SQL clock skew when valid_until was stamped at supersession time (f.expired_at).
+  const supersededStampSql = `((sup.valid_from IS NOT NULL AND f.valid_until <= sup.valid_from AND date_trunc('second', f.valid_until) = date_trunc('second', sup.valid_from)) OR (f.valid_until <= f.expired_at + INTERVAL '5 seconds' AND f.expired_at - f.valid_until <= INTERVAL '5 seconds'))`;
+  const validUntilSql = opts.includeValidUntil
+    ? ` AND (f.valid_until IS NULL OR f.valid_until ${gtOp} LEAST(now(), ${cutoffParam}) OR (f.superseded_by IS NOT NULL AND EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND ${supersededStampSql} AND NOT (${supActiveAtCutoff}))))`
+    : '';
+  return `COALESCE(f.valid_from, f.created_at) ${op} ${cutoffParam}
+  AND (f.expired_at IS NULL OR (f.superseded_by IS NOT NULL AND f.expired_at ${gtOp} ${cutoffParam}))
+  AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND ${supActiveAtCutoff}))
+  AND ${notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), keyMatch: 'equal' })}
+  AND ${factProvenanceCutoffSql('f', cutoffParam, op, gtOp)}${validUntilSql}`;
+}
+
 const COLS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash';
 
 /** The facts embedding column's type and declared dimensions, or null when there is none. */
@@ -221,13 +271,23 @@ async function factsEmbeddingColumn(engine: BrainEngine): Promise<{ type: string
 /**
  * The pool's WHERE clause and its bound params ($1.. in order): the caller's
  * read policy plus the filters. Arms append their own params after these.
+ *
+ * `where` is the row filters and `policy` (correlated probes) together; `own`
+ * is the row filters plus what `policy` implies on the fact's own columns. #13172: Postgres estimates that the policy keeps almost no fact,
+ * so an arm that orders and cuts under `where` checks it on every fact in the
+ * source. The ranked arms order under `own` in an inner select and apply the
+ * whole `policy` outside it (`admitted`), best row first, until their LIMIT is
+ * met. As a CASE the policy counts as keeping half the facts, so the planner
+ * prices the inner select for LIMIT; a NULL policy still keeps a fact out.
  */
-function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefined): { where: string; params: unknown[] } {
+function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefined): { where: string; own: string; admitted: string; params: unknown[] } {
   const params: unknown[] = [scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'], [...AUDIT_ROW_SOURCES]];
   const bind = (v: unknown) => { params.push(v); return `$${params.length}`; };
   const clauses = [
     filters?.includeExpired ? 'f.source_id = ANY($1::text[])' : 'f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL',
     filters?.includeExpired ? 'f.source != ALL($2::text[])' : '(f.valid_until IS NULL OR f.valid_until > now()) AND f.source != ALL($2::text[])',
+  ];
+  const policy = [
     ...(scope.worldOnly ? [factVisibilitySql('f', ['world'])] : []),
     ...(scope.excludePrivate ? [privateProvenanceFilterUnderPolicy('f')] : []),
     projectionEligibleSql('facts', 'f', { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }),
@@ -238,7 +298,11 @@ function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefine
   if (filters?.sessionId) clauses.push(`f.source_session = ${bind(filters.sessionId)}`);
   if (filters?.since) clauses.push(...(filters.includeUndated ? [] : ['f.valid_from IS NOT NULL']), `COALESCE(f.valid_from, f.created_at) >= ${bind(filters.since.toISOString())}::text::timestamptz`);
   if (filters?.grep?.trim()) clauses.push(`f.fact ILIKE ${bind(`%${escapeLikePattern(filters.grep.trim())}%`)} ESCAPE '\\'`);
-  return { where: clauses.join(' AND '), params };
+  const implied = [
+    ...(scope.worldOnly ? [factVisibilityCandidateSql('f', ['world'])] : []),
+    ...(scope.minTrust ? [trustFloorSql('f', scope.minTrust)] : []),
+  ];
+  return { where: [...clauses, ...policy].join(' AND '), own: [...clauses, ...implied].join(' AND '), admitted: `CASE WHEN ${policy.join(' AND ')} THEN TRUE ELSE FALSE END`, params };
 }
 
 /** The comparable-embedding predicate: same model, current text hash, same dimensions (`dims` null when the column declares the query's). */
@@ -252,8 +316,12 @@ const comparable = (model: string, dims: string | null) =>
  */
 function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[], jitOff = false): Promise<T[]> {
   return engine.transaction(async tx => {
-    await tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan');
-    return tx.executeRaw<T>(sql, params, jitOff ? { jitOff: true } : undefined);
+    // #12456: sent together, in order on the transaction's connection, so the setting costs no round trip of its own.
+    const [, rows] = await pipelined(tx, [
+      () => tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan'),
+      () => tx.executeRaw<T>(sql, params, jitOff ? { jitOff: true } : undefined),
+    ]);
+    return rows as T[];
   });
 }
 
@@ -272,6 +340,9 @@ function heldTerms(searched: string[], candidates: FactCandidate[]): string[] {
   return held.length ? held.sort((a, b) => a.i - b.i).map(r => searched[r.i]!) : searched.slice(0, MAX_QUERY_TERMS);
 }
 
+/** Nearest facts the cosine arm's index walk may read past the policy: pgvector's scan bound, and the inner LIMIT that keeps the planner on the vector index. */
+const NEAREST_SCAN_ROWS = 20_000;
+
 /**
  * The bounded candidate pool for `question`. Throws on a database error
  * (callers choose fail-open or `unavailable`).
@@ -281,7 +352,7 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
   const literal = opts.literalFallback === true && literalQuestion(question);
   const all = literal ? literalTerms(question) : contentTerms(question);
   const searched = opts.distinctiveTerms && all.length > MAX_QUERY_TERMS ? all.slice(-SEARCH_TERMS) : all.slice(0, MAX_QUERY_TERMS);
-  const { where, params } = poolPredicate(scope, opts.filters);
+  const { where, own, admitted, params } = poolPredicate(scope, opts.filters);
   const column = queryEmbedding?.length ? await factsEmbeddingColumn(engine) : null;
   const cosine = !!column && (column.dims <= 0 || column.dims === queryEmbedding!.length);
   const armParams = (extra: unknown[]) => [...params, ...extra];
@@ -307,23 +378,41 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     const tsq = `NULLIF(replace(plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})::text, ' & ', ' | '), '')::tsquery`;
     // A fact holding every searched word is pooled ahead of any partial match, however many partial matches rank higher.
     return customPlan<Row>(engine,
-      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${where} AND ${doc} @@ ${tsq}
-       ORDER BY (${doc} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})) DESC, ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${p.length + 2}`,
+      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM (
+         SELECT f.*, ${doc} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1}) AS arm_all, ts_rank_cd(${doc}, ${tsq}) AS arm_rank, COALESCE(f.valid_from, f.created_at) AS arm_at
+           FROM facts f WHERE ${own} AND ${doc} @@ ${tsq} ORDER BY arm_all DESC, arm_rank DESC, arm_at DESC, f.id DESC OFFSET 0) f
+        WHERE ${admitted} ORDER BY f.arm_all DESC, f.arm_rank DESC, f.arm_at DESC, f.id DESC LIMIT $${p.length + 2}`,
       [...p, searched.join(' '), opts.depth.keyword], Boolean(scope.excludePrivate || opts.filters?.includeExpired));
   };
   const nearest = async (): Promise<Row[]> => {
     if (!vec) return [];
     const p = armParams(simParams);
-    const sql = `SELECT ${COLS}, ${simSql} FROM facts f WHERE ${where} AND f.embedding IS NOT NULL AND f.embedding_model = $${n + 2}${column!.dims > 0 ? '' : ` AND vector_dims(f.embedding) = $${n + 3}`}
-       ORDER BY f.embedding <=> $${n + 1}${vec.cast} LIMIT $${p.length + 1}`;
+    const embedded = `f.embedding IS NOT NULL AND f.embedding_model = $${n + 2}${column!.dims > 0 ? '' : ` AND vector_dims(f.embedding) = $${n + 3}`}`;
     const bound = [...p, opts.depth.cosine];
-    if (!opts.hnswIterativeScan) return engine.executeRaw<Row>(sql, bound, { jitOff: true });
+    const whole = `SELECT ${COLS}, ${simSql} FROM facts f WHERE ${where} AND ${embedded}
+       ORDER BY f.embedding <=> $${n + 1}${vec.cast} LIMIT $${p.length + 1}`;
+    const mode = opts.hnswIterativeScan ?? (scope.worldOnly || scope.excludePrivate ? hnswIterativeScanFor(engine) : undefined);
+    if (!mode) return engine.executeRaw<Row>(whole, bound, { jitOff: true });
+    const nearestFirst = `SELECT ${COLS}, ${simSql} FROM (
+         SELECT f.*, f.embedding <=> $${n + 1}${vec.cast} AS arm_distance FROM facts f WHERE ${own} AND ${embedded} ORDER BY arm_distance LIMIT ${NEAREST_SCAN_ROWS}) f
+        WHERE ${admitted} ORDER BY f.arm_distance LIMIT $${p.length + 1}`;
     return engine.transaction(async tx => {
-      const iterative = opts.hnswIterativeScan !== 'off'
-        && supportsHnswIterativeScan((await tx.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
-      return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, opts.depth.cosine, 20_000,
-        () => tx.executeRaw<Row>(sql, bound, { jitOff: true }), undefined, opts.hnswIterativeScan);
-    });
+      // A cached generic plan cannot see the source arrays and leaves the vector index (see customPlan).
+      const [vector] = await tx.executeRaw<{ extversion: string | null }>(`SELECT set_config('plan_cache_mode', 'force_custom_plan', true), (${VECTOR_EXTENSION_VERSION_SQL}) AS extversion`);
+      const iterative = mode !== 'off' && supportsHnswIterativeScan(vector?.extversion ?? undefined);
+      // Inside a transaction a statement takes no request signal by itself; without it an abandoned read keeps running on the server.
+      const read = (sql: string) => tx.executeRaw<Row>(sql, bound, { jitOff: true, signal: requestSignal() });
+      return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, opts.depth.cosine, NEAREST_SCAN_ROWS, async () => {
+        // Without the iterative scan the index hands over ef_search facts and stops, so the policy stays in the scan. A walk
+        // that ends short may have stopped at its bound among facts the caller may not read; the whole statement decides then.
+        // The vector index holds no expired fact, so a read that includes them has no walk to try.
+        if (iterative && !opts.filters?.includeExpired) {
+          const rows = await read(nearestFirst);
+          if (rows.length >= opts.depth.cosine) return rows;
+        }
+        return read(whole);
+      }, undefined, mode);
+    }, { readOnly: true });
   };
   const entityFacts = async (): Promise<Row[]> => {
     let named = opts.resolvedEntity;
@@ -371,8 +460,21 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
  * provenance or trust narrowed after the pool read is not returned. Throws on a database error.
  */
 export async function readPooledFacts<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]): Promise<T[]> {
+  return readPoolRows<T>(engine, scope, filters, n => `f.id = ANY($${n + 1}::bigint[])`, [[...ids]]);
+}
+
+/** Fact rows in the pool that also match `rest`, whose own params follow the pool's `n`. */
+function readPoolRows<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, rest: (n: number) => string, restParams: unknown[], columns = 'f.*'): Promise<T[]> {
   const { where, params } = poolPredicate(scope, filters);
-  return engine.executeRaw<T>(`SELECT f.* FROM facts f WHERE ${where} AND f.id = ANY($${params.length + 1}::bigint[])`, [...params, [...ids]]);
+  return engine.executeRaw<T>(`SELECT ${columns} FROM facts f WHERE ${where} AND ${rest(params.length)}`, [...params, ...restParams]);
+}
+
+/** `entities`' facts (no embeddings) newer than `after`, newest first, under exactly the pool's read policy and filters (#13260, facts/newer-value.ts). */
+export function readNewerEntityFacts<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined,
+  entities: ReadonlyArray<{ source_id: string; entity_slug: string }>, after: Date, limit: number): Promise<T[]> {
+  return readPoolRows<T>(engine, scope, { ...filters, entities: entities.map(e => ({ sourceId: e.source_id, slug: e.entity_slug })) },
+    n => `f.entity_slug = ANY($${n + 1}::text[]) AND COALESCE(f.valid_from, f.created_at) > $${n + 2}::text::timestamptz
+     ORDER BY COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${n + 3}`, [[...new Set(entities.map(e => e.entity_slug))], after.toISOString(), limit], `${FACT_LIST_COLUMNS}, dimension`);
 }
 
 /**
@@ -408,8 +510,8 @@ export async function readSlotRows(
   engine: BrainEngine,
   scope: FactPoolScope,
   slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>,
-  opts?: { includeScoped?: boolean },
-): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
+  opts?: { includeScoped?: boolean; beforeDate?: string; beforeDateInclusive?: boolean },
+): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_us?: string | null }>> {
   if (!slots.length) return [];
   const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
   const scopedSlots = slots.filter(s => allowedSources.has(s.source_id));
@@ -428,7 +530,7 @@ export async function readSlotRows(
        )`
     : `f.dimension = ANY($${n + 6}::text[])
          AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))`;
-  const args = [
+  const args: unknown[] = [
     ...params,
     scopedSlots.map(s => s.source_id),
     scopedSlots.map(s => s.entity_slug),
@@ -437,15 +539,24 @@ export async function readSlotRows(
     uniqSlugs,
     includeScoped ? [...SCOPED_SLOT_BASES] : uniqDims,
   ];
-  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'>>(
+  let lifecycleSql = 'AND f.expired_at IS NULL AND f.superseded_by IS NULL';
+  let cutoffSelectSql = '';
+  if (opts?.beforeDate) {
+    args.push(opts.beforeDate);
+    const p = `$${args.length}::text::timestamptz`;
+    lifecycleSql = `AND ${cutoffFactLifecycleSql(p, { inclusive: opts.beforeDateInclusive })}`;
+    cutoffSelectSql = `, ROUND(EXTRACT(EPOCH FROM ${p}) * 1000000)::bigint::text AS cutoff_us`;
+  }
+  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_us?: string | null }>(
     `WITH cand AS MATERIALIZED (
        SELECT f.* FROM facts f
        WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
+         ${lifecycleSql}
+         AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
          AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])
          AND ${matchSql}
      )
-     SELECT ${COLS} FROM cand f
+     SELECT ${COLS}${cutoffSelectSql} FROM cand f
      WHERE ${where}
      ORDER BY f.valid_from, f.id`,
     args);
@@ -467,7 +578,7 @@ export async function readUnslottedTransitionRows(
   engine: BrainEngine,
   scope: FactPoolScope,
   entities: ReadonlyArray<{ source_id: string; entity_slug: string }>,
-  opts: { minValidFrom?: Date | string | null; limit?: number } = {},
+  opts: { minValidFrom?: Date | string | null; limit?: number; beforeDate?: string; beforeDateInclusive?: boolean } = {},
 ): Promise<UnslottedTransitionRow[]> {
   if (!entities.length) return [];
   const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
@@ -487,13 +598,20 @@ export async function readUnslottedTransitionRows(
       floorSql = ` AND f.valid_from > $${sqlParams.length}::timestamptz`;
     }
   }
+  let lifecycleSql = 'AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL';
+  if (opts.beforeDate) {
+    sqlParams.push(opts.beforeDate);
+    const p = `$${sqlParams.length}::text::timestamptz`;
+    lifecycleSql = `AND ${cutoffFactLifecycleSql(p, { inclusive: opts.beforeDateInclusive, includeValidUntil: true })}`;
+  }
   const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));
   sqlParams.push(limit);
   const rows = await engine.executeRaw<UnslottedTransitionRow>(
     `WITH cand AS MATERIALIZED (
        SELECT f.* FROM facts f
        WHERE f.source_id = ANY($${n + 3}::text[]) AND f.entity_slug = ANY($${n + 4}::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
+         ${lifecycleSql}
+         AND f.dimension IS NULL AND f.valid_from IS NOT NULL
          AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])
          AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
          AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))
@@ -730,13 +848,17 @@ const MAX_KEY_SCAN_WORDS = 64;
 const MAX_KEY_MATCHES = 8;
 
 function keyCandidates(query: string): string[] {
-  const words = query.split(/[^\p{L}\p{N}]+/u).filter(Boolean).slice(-MAX_KEY_SCAN_WORDS);
+  const words = query.split(NAME_BREAK_RE).filter(Boolean).slice(-MAX_KEY_SCAN_WORDS);
   const keys = new Set<string>();
   for (let i = 0; i < words.length; i++) {
     for (let n = 2; n <= MAX_KEY_WORDS && i + n <= words.length; n++) {
       const key = fallbackSlugify(words.slice(i, i + n).join(' ')) ?? '';
       if (key.includes('-')) keys.add(key);
     }
+  }
+  const spoken = query.split(/\s+/).map(word => word.replace(/^[("'`\[]+|[)"'`\]?!.,;:]+$/g, '')).filter(Boolean).slice(-MAX_KEY_SCAN_WORDS);
+  for (let i = 0; i < spoken.length; i++) {
+    for (let n = 1; n <= MAX_KEY_WORDS && i + n <= spoken.length; n++) for (const key of namedKeys(spoken.slice(i, i + n).join(' '))) keys.add(key);
   }
   return [...keys];
 }
@@ -794,7 +916,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
   const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());
   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));
   const terms = (slug: string, text: string) => {
-    const name = new Set(slug.toLowerCase().split(/[^\p{L}\p{N}]+/u));
+    const name = new Set(slug.toLowerCase().split(NAME_BREAK_RE));
     return new Set(contentTerms(text).flatMap(w => w.replace(/'s$/, '').split('-')).filter(w => w.length >= 3 && !STOPWORDS.has(w) && !neutralWord(w) && !name.has(w)));
   };
   for (const f of keyed) {
@@ -833,7 +955,7 @@ export interface ScoredFact {
 
 const wordsOf = (c: FactCandidate) => {
   const slug = c.entity_slug ?? '';
-  return new Set(`${c.fact} ${slug} ${slug.replace(/-/g, ' ')}`.toLowerCase().match(WORD_RE) ?? []);
+  return new Set(`${c.fact} ${slug} ${slug.replace(/-/g, ' ')}`.toLowerCase().match(FACT_WORD_RE) ?? []);
 };
 
 export const isDatedFact = (f: Pick<FactCandidate, 'valid_from' | 'created_at'>) =>

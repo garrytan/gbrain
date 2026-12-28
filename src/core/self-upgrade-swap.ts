@@ -25,7 +25,7 @@
  */
 
 import { unlinkSync } from 'node:fs';
-import { gbrainPath, loadConfig, saveConfig } from './config.ts';
+import { gbrainPath, loadConfigFileOnly, saveConfig } from './config.ts';
 import { logSelfUpgrade } from './audit/self-upgrade-audit.ts';
 import { BUN_FLOOR_EXIT_CODE, BUN_FLOOR_FIX } from './bun-floor.ts';
 import { clearUpdateCache, readSwapReceipt, SWAP_RECEIPT_ENV } from './self-upgrade.ts';
@@ -53,7 +53,7 @@ function probeInstalledVersion(): string | null {
 }
 
 function holdWithoutKnownBad(running: string, latestVersion: string, reason: string, errorText?: string): AutopilotSwapResult {
-  const fresh = loadConfig();
+  const fresh = loadConfigFileOnly();
   if (fresh) {
     fresh.self_upgrade = { ...(fresh.self_upgrade ?? {}), last_check_ts: Date.now() };
     delete fresh.self_upgrade.attempting_version;
@@ -77,7 +77,7 @@ export function settleAutopilotSwap(running: string, latestVersion: string, swap
   const held = swapError !== null && (swapError as { status?: number }).status === BUN_FLOOR_EXIT_CODE;
   if (held) {
     logSelfUpgrade({ channel: 'autopilot', action: 'unsupported_runtime', current: running, latest: latestVersion, outcome: 'skipped', reason: `gbrain upgrade refused the swap: the Bun floor of ${latestVersion} is not met or unreadable. ${BUN_FLOOR_FIX}` });
-    const fresh = loadConfig();
+    const fresh = loadConfigFileOnly();
     if (fresh?.self_upgrade?.attempting_version) {
       delete fresh.self_upgrade.attempting_version;
       saveConfig(fresh);
@@ -94,7 +94,7 @@ export function settleAutopilotSwap(running: string, latestVersion: string, swap
 
   if (swapError !== null) {
     const bad = installed ?? latestVersion;
-    const fresh = loadConfig();
+    const fresh = loadConfigFileOnly();
     if (fresh) {
       const failed = new Set(fresh.self_upgrade?.failed_versions ?? []);
       failed.add(bad);
@@ -113,7 +113,7 @@ export function settleAutopilotSwap(running: string, latestVersion: string, swap
     return holdWithoutKnownBad(running, latestVersion, 'the swap exited 0 but no newer installed version could be confirmed');
   }
   if (installed !== latestVersion) {
-    const fresh = loadConfig();
+    const fresh = loadConfigFileOnly();
     if (fresh) {
       fresh.self_upgrade = { ...(fresh.self_upgrade ?? {}), attempting_version: installed };
       saveConfig(fresh);

@@ -62,6 +62,11 @@ export async function runTrustAdministration(engine: BrainEngine, operation: Tru
         ...(typeof f.source === 'string' ? { sourceId: f.source } : {}),
         ...(typeof f.kind === 'string' ? { kind: parseTrustReviewKind(f.kind) } : {}),
         ...(typeof f.since === 'string' ? { since: new Date(f.since) } : {}),
+        ...(f.expandTranscripts === true ? { expandTranscripts: true } : {}),
+        ...(f.all === true ? { all: true } : {}),
+        ...(typeof f.limit === 'number' ? { limit: f.limit } : {}),
+        ...(typeof f.offset === 'number' ? { offset: f.offset } : {}),
+        ...(f.includeAcknowledged === true ? { includeAcknowledged: true } : {}),
       }) };
     }
     if (params.view === 'explain' && typeof params.query === 'string') {

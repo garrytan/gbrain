@@ -45,11 +45,13 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { lockedBeliefBatch } from '../belief/writers.ts';
 import { claimColumns } from '../facts/typed-claim.ts';
 import { holdPage, releaseEntitySlug } from './hold-page.ts';
+import { CONNECTOR_PAGE_FACT_NOTE, isConnectorPage } from '../facts/connector-pages.ts';
 import {
   addTrustAllowRule, getTrustAllowRule, normalizeTrustAllowRule, parseAllowRuleRef, principalLabel, removeTrustAllowRule, type TrustAllowRule,
 } from './allow-rules.ts';
+import { applyAcknowledgeTarget, previewAcknowledgeTarget } from './acknowledgments.ts';
 
-export const OWNER_ACTIONS = ['confirm', 'drop', 'release', 'revert', 'allow', 'allow_remove', 'disable', 'enable'] as const;
+export const OWNER_ACTIONS = ['confirm', 'acknowledge', 'drop', 'release', 'revert', 'allow', 'allow_remove', 'disable', 'enable'] as const;
 export type OwnerActionName = typeof OWNER_ACTIONS[number];
 
 export interface OwnerActionInput {
@@ -75,6 +77,8 @@ export interface OwnerActionPreview {
   command: string[];
   /** CEO-9: the action raises trust (or lowers protection), so it needs the owner's confirmation. */
   raises: boolean;
+  /** Non-promoting owner-only actions (such as `acknowledge`) that still require owner TTY confirmation. */
+  requires_owner_confirmation?: boolean;
   /** The target's exact approved state; apply refuses when it moved. */
   binding: string;
   tier?: TrustTier;
@@ -128,6 +132,11 @@ function notFound(ref: string, what: string): Error {
   return opError('not_found', `No ${what} ${ref}.`, 'Check the ref; gbrain trust review lists what is waiting for you.');
 }
 
+/** The answer for a fact, take or page ref that names nothing. */
+export function confirmTargetNotFound(ref: Extract<TrustRef, { kind: 'fact' | 'take' | 'page' }>): Error {
+  return notFound(ref.kind === 'page' ? pageRef(ref.sourceId ?? '', ref.slug) : formatTrustRef(ref), ref.kind);
+}
+
 // ---------------------------------------------------------------------------
 // Targets
 // ---------------------------------------------------------------------------
@@ -156,7 +165,8 @@ async function readTakeTarget(engine: BrainEngine, id: number): Promise<RowTarge
 export interface HoldRow { id: number; kind: 'fact' | 'take'; source_id: string; slug: string; page_id?: number | null; page_candidates?: number[] | null; status: string; tier: TrustTier; reason_families: string[]; payload: Record<string, unknown>; last_seen_at: string }
 export interface HoldStoreAdapter {
   get(engine: BrainEngine, id: number): Promise<HoldRow | null>;
-  list(engine: BrainEngine, opts: { sourceId?: string; since?: Date }): Promise<HoldRow[]>;
+  list(engine: BrainEngine, opts: { sourceId?: string; since?: Date; limit?: number | null }): Promise<HoldRow[]>;
+  count?(engine: BrainEngine, opts: { sourceId?: string; since?: Date }): Promise<number>;
   /**
    * Marks the hold released and publishes its payload at user_confirmed in `tx`; false when it was no longer held.
    * #7657: `approved` re-checks the owner's preview binding on the locked hold and refuses `preview_changed` when it moved.
@@ -187,10 +197,24 @@ const defaultHoldStore: HoldStoreAdapter = {
   },
   async list(engine, opts) {
     if (!(await holdTableExists(engine))) return [];
+    const limitSql = opts.limit === null || opts.limit === undefined ? '' : ' LIMIT $3';
+    const params: unknown[] = [opts.sourceId ?? null, opts.since?.toISOString() ?? null];
+    if (limitSql) params.push(opts.limit);
     const rows = await engine.executeRaw<Record<string, unknown>>(
       `SELECT ${holdColumns} FROM write_gate_holds WHERE status = 'held' AND ($1::text IS NULL OR source_id = $1)
-         AND ($2::timestamptz IS NULL OR last_seen_at >= $2) ORDER BY id LIMIT 1000`, [opts.sourceId ?? null, opts.since?.toISOString() ?? null]);
+         AND ($2::timestamptz IS NULL OR last_seen_at >= $2)
+       ORDER BY to_char(last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') COLLATE "C",
+         (CASE WHEN slug IS NOT NULL AND slug <> '' THEN 'p:' || source_id || '/' || slug ELSE '' END) COLLATE "C",
+         date_trunc('milliseconds', last_seen_at AT TIME ZONE 'UTC'),
+         ('h' || id::text) COLLATE "C"${limitSql}`, params);
     return rows.map(holdRow);
+  },
+  async count(engine, opts) {
+    if (!(await holdTableExists(engine))) return 0;
+    const [row] = await engine.executeRaw<{ n: number }>(
+      `SELECT count(*)::int AS n FROM write_gate_holds WHERE status = 'held' AND ($1::text IS NULL OR source_id = $1)
+         AND ($2::timestamptz IS NULL OR last_seen_at >= $2)`, [opts.sourceId ?? null, opts.since?.toISOString() ?? null]);
+    return Number(row?.n ?? 0);
   },
   async release(tx, id, by, approved) {
     await tx.executeRaw('SELECT id FROM write_gate_holds WHERE id = $1 FOR UPDATE', [id]);
@@ -226,6 +250,13 @@ async function releaseCellOf(engine: BrainEngine, hold: HoldRow): Promise<{ cell
   const { releaseCell, releaseCellFields } = await import('./release-publish.ts');
   const cell = await releaseCell(engine, hold);
   return cell ? { cell, fields: releaseCellFields(cell) } : null;
+}
+/** What the owner is told when the released fact stays in the database: it is about a page a connector writes, and no row of its table. */
+async function databaseOnlyDetail(engine: BrainEngine, id: number): Promise<Record<string, unknown> | null> {
+  const hold = await getWriteGateHold(engine, id);
+  if (!hold || hold.kind !== 'fact' || typeof hold.payload.row_num === 'number') return null;
+  const slug = releaseEntitySlug(hold, await holdPage(engine, hold));
+  return slug && await isConnectorPage(engine, hold.source_id, slug) ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : null;
 }
 /** #7656: what a fact release raises besides its text, for the preview: the fence cell an index-existing release indexes, else the held payload. */
 function releasedFields(hold: HoldRow, cell: ParsedFact | null): string {
@@ -304,7 +335,7 @@ function requireRef(input: OwnerActionInput): TrustRef {
 
 function unsupported(action: OwnerActionName, ref: TrustRef): Error {
   return opError('invalid_params', `trust ${action} does not apply to ${formatTrustRef(ref)}.`,
-    'confirm takes a fact (f12), take (t3), page (p:default/notes/alice-example), trust proposal (tp7) or held write (h4); drop takes a trust proposal or held write; release takes a held write; revert takes an agent-edit trust proposal or a page; allow --remove takes an allow rule (a2). gbrain trust review lists the refs.');
+    'confirm takes a fact (f12), take (t3), page (p:default/notes/alice-example), trust proposal (tp7) or held write (h4); acknowledge takes a flagged page (p:default/notes/alice-example) or unconfirmed standing preference/commitment (f12); drop takes a trust proposal or held write; release takes a held write; revert takes an agent-edit trust proposal or a page; allow --remove takes an allow rule (a2). gbrain trust review lists the refs.');
 }
 
 async function pendingProposal(engine: BrainEngine, id: number): Promise<TrustProposalRow> {
@@ -425,6 +456,7 @@ async function previewRevert(engine: BrainEngine, ref: TrustRef, input: OwnerAct
 export async function previewOwnerAction(engine: BrainEngine, input: OwnerActionInput): Promise<OwnerActionPreview> {
   switch (input.action) {
     case 'confirm': return previewConfirm(engine, requireRef(input), input);
+    case 'acknowledge': return previewAcknowledgeTarget(engine, requireRef(input), input.source);
     case 'release': {
       const ref = requireRef(input);
       if (ref.kind !== 'hold') throw unsupported('release', ref);
@@ -501,7 +533,7 @@ export async function applyOwnerAction(engine: BrainEngine, input: OwnerActionIn
     throw opError('preview_changed', `${preview.ref} changed after you approved it; nothing was changed.`,
       'Run the command again: it shows the current state and asks for a new confirmation.');
   }
-  if (preview.raises && !opts.confirmation) {
+  if ((preview.raises || preview.requires_owner_confirmation === true) && !opts.confirmation) {
     throw opError('confirmation_required', `${preview.summary} needs the owner's confirmation; nothing was changed.`,
       'Do not retry with --yes. Tell the user to run the command in fix in an interactive terminal on the brain host.', { fix: ownerActionFix(preview) });
   }
@@ -510,6 +542,10 @@ export async function applyOwnerAction(engine: BrainEngine, input: OwnerActionIn
   const decision = { confirmation, decidedBy: by, ...(opts.config ? { config: opts.config } : {}) };
   const ref = input.ref ? parseTrustRef(input.ref) : null;
   switch (input.action) {
+    case 'acknowledge': {
+      if (!ref) throw opError('invalid_params', 'trust acknowledge needs a ref.', 'Pass a flagged page (p:default/notes/alice-example) or fact (f12).');
+      return applyAcknowledgeTarget(engine, ref, { source: input.source, binding: opts.binding, by });
+    }
     case 'confirm':
     case 'release': {
       if (ref?.kind === 'fact' || ref?.kind === 'take') {
@@ -539,7 +575,8 @@ export async function applyOwnerAction(engine: BrainEngine, input: OwnerActionIn
           ?? await engine.transaction(tx => holdStore.release(tx, ref.id, principalLabel(by),
             async row => holdBinding(row, (await releaseCellOf(tx, row))?.fields ?? null) === opts.binding));
         if (!released) throw opError('preview_changed', `h${ref.id} was decided meanwhile; nothing was changed.`, 'Run gbrain trust review.');
-        return { action: 'release', ref: preview.ref, status: 'released', tier: 'user_confirmed', prior_tier: preview.tier };
+        const detail = await databaseOnlyDetail(engine, ref.id);
+        return { action: 'release', ref: preview.ref, status: 'released', tier: 'user_confirmed', prior_tier: preview.tier, ...(detail ? { detail } : {}) };
       }
       throw unsupported(input.action, ref!);
     }
@@ -596,6 +633,11 @@ export async function applyOwnerAction(engine: BrainEngine, input: OwnerActionIn
       return { action: 'enable', ref: preview.ref, status: last?.state === 'disabled' ? 'enabled' : 'unchanged', detail: { restored, at } };
     }
   }
+}
+
+/** The kill switch receipt only (reads trust.kill_switch without touching other config keys). */
+export async function readKillSwitchReceipt(engine: BrainEngine): Promise<KillSwitchReceipt | null> {
+  return readKillSwitch(engine);
 }
 
 /** The kill switch receipt and current values (review and explain show it). */

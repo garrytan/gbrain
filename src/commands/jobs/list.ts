@@ -1,5 +1,7 @@
 /** `gbrain jobs list` (dispatched by runJobs in src/commands/jobs.ts). */
-import { formatJob, hasFlag, parseFlag, rehydrateJobDates, type JobsCommandContext } from './shared.ts';
+import { formatJob, hasFlag, MAX_TIMER_MS, parseFlag, parseStrictPositiveInt, rehydrateJobDates, type JobsCommandContext } from './shared.ts';
+import { exitCliError } from '../../cli/cli-error.ts';
+import { flagValueError } from '../../cli/flag-values.ts';
 import type { MinionJob, MinionJobStatus } from '../../core/minions/types.ts';
 import { isThinClient, loadConfig } from '../../core/config.ts';
 import { callRemoteTool, unpackToolResult } from '../../core/mcp-client.ts';
@@ -11,7 +13,16 @@ export async function runJobsList({ args, queue, engine }: JobsCommandContext): 
   const status = parseFlag(args, '--status') as MinionJobStatus | undefined;
   const queueName = parseFlag(args, '--queue');
   const name = parseFlag(args, '--name');
-  const limit = parseInt(parseFlag(args, '--limit') ?? '20', 10);
+  const json = hasFlag(args, '--json');
+  let limit = 20;
+  if (args.includes('--limit')) {
+    const rawLimit = parseFlag(args, '--limit');
+    const parsedLimit = parseStrictPositiveInt(rawLimit);
+    if (parsedLimit === null || parsedLimit > MAX_TIMER_MS) {
+      exitCliError(flagValueError('--limit', rawLimit, 'a positive integer', 20), 'jobs', { json });
+    }
+    limit = parsedLimit;
+  }
   const finishedSince = parseFlag(args, '--finished-since');
   if (finishedSince !== undefined) return listFinishedSince(engine, finishedSince, { queue: queueName, name, limit }, hasFlag(args, '--json'));
 

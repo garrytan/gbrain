@@ -29,6 +29,7 @@ import { costMatrixSentence, OPENAI_COST_MATRIX_MODELS } from '../core/search/mo
 import type { McpSurface } from '../mcp/surface.ts';
 import { awaitingAnswer } from '../core/telemetry/client.ts';
 import { telemetryEndpoint } from '../core/telemetry/endpoint.ts';
+import { usageCountsState } from './usage-counts.ts';
 import { missingHarnessFirstRunLead } from './setup-harness-binary.ts';
 
 export interface InitFirstRunInputs {
@@ -322,7 +323,7 @@ export async function firstRunBundle(engine: BrainEngine, searchMode: { mode: Se
   return buildInitFirstRunNotices({
     searchMode, config: loadConfig(), writeback: await writebackAskApplies(engine), skillsScaffold: initSkillsScaffold(), surface, upkeep: { embedding },
     ...(archiveState ? { archive: { state: archiveState, embedding } } : {}),
-    telemetry: awaitingAnswer() && telemetryEndpoint() !== null,
+    telemetry: awaitingAnswer() && telemetryEndpoint() !== null && !usageCountsState(),
   });
 }
 

@@ -3,6 +3,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
+import type { GenerationKey } from '../generations/contract.ts';
 import { atomRetryInputKey, managedAtomSession, publishManagedAtoms, readAtomOrigin, resumeManagedAtoms, type AtomIntent, type ManagedAtomRetirement } from './atom-maintenance.ts';
 import { isWriteReceipt, type WriteReceipt } from './types.ts';
 import { anyAbortSignal } from '../abort-signals.ts';
@@ -94,6 +95,9 @@ export async function retryManagedAtomBatch(engine: BrainEngine, sourceId: strin
       const saved = retry.rows.filter(row => row.intent?.kind === 'managed_atom_page');
       const deleted = retry.rows.filter(row => row.intent?.kind === 'managed_atom_delete');
       if (saved.length || deleted.length) {
+        const batchGenerationKey = retry.rows
+          .map(row => { const intent = row.intent as AtomIntent | undefined; return intent?.generationKey ?? intent?.retainedGenerationKey; })
+          .find((k): k is GenerationKey => Boolean(k));
         const atoms: Parameters<typeof publishManagedAtoms>[3] = [];
         for (const row of saved) {
           const p = row.intent as AtomIntent;
@@ -112,7 +116,10 @@ export async function retryManagedAtomBatch(engine: BrainEngine, sourceId: strin
           if (typeof p.content !== 'string') throw opError('storage_error', 'The retained atom publication content is unavailable.',
             `The receipt of atom page ${row.slug} (request ${row.request_id}) no longer holds its content (the retained payload expired), so the retry cannot republish it; nothing was published. Read the batch's receipt, then run a fresh atom drain for source ${sourceId}.`,
             { fix: receiptFix(requestId) });
-          atoms.push({ slug: row.slug, content: p.content, links: p.links ?? [], expectedTarget: { pageId, revision } });
+          const atomGenerationKey = p.generationKey ?? batchGenerationKey;
+          atoms.push({ slug: row.slug, content: p.content, links: p.links ?? [], expectedTarget: { pageId, revision },
+            ...(typeof p.requested_visibility === 'string' ? { requestedVisibility: p.requested_visibility } : {}),
+            ...(atomGenerationKey ? { generationKey: atomGenerationKey } : {}) });
         }
         const retirements: ManagedAtomRetirement[] = [];
         for (const row of deleted) {

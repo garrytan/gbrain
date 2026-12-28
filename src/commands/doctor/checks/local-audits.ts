@@ -11,7 +11,8 @@ import { applyExtractAtomsNoPricing, readExtractAtomsNoPricing } from '../../../
 import { applyFactsReconcileBacklog, readFactsReconcileBacklog } from '../../../core/facts/reconcile-watermark.ts';
 import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
 import { dirname, join } from 'path';
-import { gbrainPath } from '../../../core/config.ts';
+import { configDir, gbrainPath } from '../../../core/config.ts';
+import { shellQuote } from '../../../core/shell-quote.ts';
 import { multiSourceDriftCheck, multiSourceDriftNotVerified } from '../schema-pack-checks.ts';
 import { checkPriority } from '../priority.ts';
 import { computeConversationFormatCoverageCheck } from './conversation-coverage.ts';
@@ -485,7 +486,7 @@ async function runHomeDirInWorktree(ctx: DoctorContext): Promise<Check[]> {
       typeof durableEngine === 'string' ? durableEngine : undefined,
       gbrainPath(),
       SIZE_WALK_MAX_ENTRIES,
-      manifest ? { inFlight: !TERMINAL_MANIFEST_STATES.has(manifest.state), retainedPath: `${manifest.dataDir}.graduated-${manifest.runId}` } : null,
+      manifest ? { inFlight: !TERMINAL_MANIFEST_STATES.has(manifest.state), ...(manifest.state === 'graduated' ? { retainedPath: `${manifest.dataDir}.graduated-${manifest.runId}` } : {}) } : null,
     );
     if (leftovers.status !== 'skip') {
       const copy = leftovers.retained?.[0];
@@ -494,15 +495,19 @@ async function runHomeDirInWorktree(ctx: DoctorContext): Promise<Check[]> {
         name: 'pglite_leftovers',
         status: leftovers.status,
         message: leftovers.message,
-        // #7145: the legacy copier's old store gets the same consent-gated delete as a graduation copy, after a size preview.
-        ...(!copy && store ? {
-          details: { leftovers: leftovers.leftovers, preview: ['du', '-sh', store.path] },
+        // #12630: offer rm -rf ONLY on positive migration proof (fresh legacy receipt or graduation tombstone); bare ungraduated stores fail closed.
+        ...(!copy && store && leftovers.migration_proven === true ? {
+          details: { leftovers: leftovers.leftovers, migration_proven: true, preview: ['du', '-sh', store.path] },
           fix: {
             argv: ['rm', '-rf', store.path], consent: ['destructive'], actor: 'agent', requires_exclusive: false,
             verify: { argv: ['gbrain', 'doctor', '--only', 'pglite_leftovers', '--json'] }, docs: 'docs/guides/move-to-postgres.md#after-the-move',
-            why: `${store.path} is the PGLite store the engine migration left behind; the brain reads Postgres (config.json engine), so nothing uses it. Preview its size with du -sh ${store.path}; deleting it frees that disk and cannot be undone.`,
-            user_message: `Your brain moved to Postgres, but the old local PGLite copy is still at ${store.path}. Once you have a recent Postgres backup, should I delete it? It cannot be undone.`,
+            why: `${store.path} carries a verified legacy migration receipt from moving this brain to Postgres; nothing reads it. Preview its size with du -sh ${shellQuote(store.path)}; deleting it frees that disk and cannot be undone.`,
+            user_message: `Your brain moved to Postgres (verified by its legacy migration receipt), and the old local PGLite copy is still at ${store.path}. Once you have a recent Postgres backup, should I delete it? It cannot be undone.`,
           },
+        } : {}),
+        ...(!copy && store && leftovers.migration_proven !== true ? {
+          details: { leftovers: leftovers.leftovers, migration_proven: false, preview: ['du', '-sh', store.path] },
+          fix_unavailable_reason: 'operator_judgement' as const,
         } : {}),
         ...(copy ? {
           details: { retained: leftovers.retained },
@@ -521,12 +526,22 @@ async function runHomeDirInWorktree(ctx: DoctorContext): Promise<Check[]> {
   }
   // GBRA-108: cron lines (and scripts they run) that call gbrain without GBRAIN_HOME (doctor/checks/cron-gbrain-home.ts).
   // No environment gate: a container can run cron too; without a crontab the check emits nothing.
+  let crontab: string | null = null;
   try {
     const { cronGbrainHomeCheck } = await import('./cron-gbrain-home.ts');
-    const cron = cronGbrainHomeCheck(await localProbe(entryDeadlineAt, 'crontab', ['-l']), process.env.GBRAIN_HOME || undefined);
+    crontab = await localProbe(entryDeadlineAt, 'crontab', ['-l']);
+    const cron = cronGbrainHomeCheck(crontab, process.env.GBRAIN_HOME || undefined);
     if (cron) checks.push(cron);
   } catch {
     // Best-effort: an unreadable crontab never blocks doctor.
+  }
+  // Names in a folder's .env that gbrain does not take, here and where cron starts it (doctor/checks/folder-env-names.ts).
+  try {
+    const { folderEnvNamesCheck } = await import('./folder-env-names.ts');
+    const names = folderEnvNamesCheck({ cwd: process.cwd(), configDir: configDir(), crontab });
+    if (names) checks.push(names);
+  } catch {
+    // Best-effort: an unreadable folder or an invalid GBRAIN_HOME never blocks doctor.
   }
   // Engine graduation state (filesystem only; src/commands/doctor/checks/engine-graduation.ts).
   try {
@@ -541,7 +556,7 @@ async function runHomeDirInWorktree(ctx: DoctorContext): Promise<Check[]> {
 
 export const homeDirInWorktreeEntry: DoctorEntry = {
   name: 'home_dir_in_worktree',
-  emits: ['home_dir_in_worktree', 'npm_squat', 'pglite_leftovers', 'cron_gbrain_home', 'graduation_interrupted'],
+  emits: ['home_dir_in_worktree', 'npm_squat', 'pglite_leftovers', 'cron_gbrain_home', 'folder_env_names', 'graduation_interrupted'],
   run: runHomeDirInWorktree,
 };
 

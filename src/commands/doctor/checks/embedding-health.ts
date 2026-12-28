@@ -7,11 +7,13 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
-import { hnswIndexExpected, hnswMaxDimsForType } from '../../../core/vector-index.ts';
+import { hnswIndexExpected, hnswMaxDimsForType, parseHalfvecChunkIndexDef } from '../../../core/vector-index.ts';
+import { isFullCorpusHalfvecWhere } from '../../../core/search/vector-halfvec-index.ts';
 import { checkEmbeddingEnvOverride, checkEmbeddingMigrationState } from './search-eval.ts';
 import type { GBrainConfig } from '../../../core/config.ts';
 import { DEFAULT_EMBEDDING_MODEL } from '../../../core/ai/defaults.ts';
 import { providerKeyShadows, providerKeySource } from '../../../core/ai/provider-env.ts';
+import { savedKeyReason, savedKeyStatuses } from '../../../core/ai/saved-provider-keys.ts';
 import { credentialEnvName, keyShadowWarning } from '../../../core/ai/key-warnings.ts';
 import { getRecipe } from '../../../core/ai/recipes/index.ts';
 import type { Check } from '../../doctor.ts';
@@ -24,14 +26,13 @@ import { providerDeclineRecord } from '../../../core/setup/local-receipts.ts';
 import { providerConsentFix } from './provider-consent.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 
-/** The opt-in live probe: one ~9-token embedding request, so `paid` + `egress` (runs verbatim once approved). */
-export function embeddingProbeFix(model: string, free = false): Action {
+/** The opt-in live probe: one ~9-token embedding request. Asking for it is the approval, so it carries no consent. */
+export function embeddingProbeFix(model: string): Action {
   return {
-    argv: ['gbrain', 'doctor', '--only', 'embedding_provider', '--probe', ...(free ? [] : ['--yes']), '--json', ...brainRoutingArgs()],
-    consent: free ? [] : ['paid', 'egress'],
+    argv: ['gbrain', 'doctor', '--only', 'embedding_provider', '--probe', '--json', ...brainRoutingArgs()],
+    consent: [],
     actor: 'agent',
-    why: `Plain doctor never calls the provider. The probe sends one short embedding request to ${model} to confirm the key, model and dimensions work; it costs a fraction of a cent.`,
-    user_message: `To confirm your embedding provider works, gbrain can send it one tiny test request (${model}, well under a cent). OK to run it?`,
+    why: `Plain doctor never calls the provider. The probe sends one short embedding request (a fixed test string, no brain content) to ${model} to confirm the key, model and dimensions work; it costs a fraction of a cent.`,
     verify: doctorVerify('embedding_provider'),
     requires_exclusive: false,
   };
@@ -70,8 +71,8 @@ async function runEmbeddingProvider(ctx: DoctorContext): Promise<Check[]> {
     // The bug-reporter's `rm -rf ~/.gbrain` recovery is never the right answer.
     let surfacedUnconfiguredDrift = false;
     try {
-      const { loadConfig } = await import('../../../core/config.ts');
-      const cfg = loadConfig();
+      const { tryLoadConfig } = await import('../../../cli/safe-config.ts');
+      const cfg = tryLoadConfig();
       const fileEmbeddingSet = !!cfg?.embedding_model;
       const deferredSetup = cfg?.embedding_disabled === true;
       if (!fileEmbeddingSet && !deferredSetup) {
@@ -145,8 +146,8 @@ async function runEmbeddingProvider(ctx: DoctorContext): Promise<Check[]> {
         checks.push({
           name: 'embedding_provider',
           status: 'ok',
-          message: `${configuredModel} configured (${configuredDims} dims, credentials present, DB column aligned); not probed: a live probe sends one tiny paid embedding request to the provider and runs only when authorized.`,
-          fix: embeddingProbeFix(configuredModel, await embeddingProviderIsFree(configuredModel)),
+          message: `${configuredModel} configured (${configuredDims} dims, credentials present, DB column aligned); not probed: a live probe sends one tiny embedding request to the provider and runs only when asked for (--probe).`,
+          fix: embeddingProbeFix(configuredModel),
           details,
         });
       }
@@ -311,9 +312,9 @@ async function runEmbeddingColumnRegistry(ctx: DoctorContext): Promise<Check[]> 
   try {
     const { getEmbeddingColumnRegistry, resolveEmbeddingColumn, quoteIdentifier } =
       await import('../../../core/search/embedding-column.ts');
-    const { loadConfig: _loadConfig } = await import('../../../core/config.ts');
-    const fileCfg = _loadConfig();
-    const mergedCfg = fileCfg ? await (await import('../../../core/config.ts')).loadConfigWithEngine(engine, fileCfg).catch(() => fileCfg) : null;
+    const { tryLoadConfig: _tryLoadConfig } = await import('../../../cli/safe-config.ts');
+    const fileCfg = _tryLoadConfig();
+    const mergedCfg = await (await import('../../../core/config.ts')).loadConfigWithEngine(engine, fileCfg).catch(() => fileCfg);
     if (!mergedCfg) {
       checks.push({
         name: 'embedding_column_registry',
@@ -348,13 +349,26 @@ async function runEmbeddingColumnRegistry(ctx: DoctorContext): Promise<Check[]> 
       // works without an HNSW index, just slow.
       const haveIndex = new Map<string, boolean>();
       if (engine.kind === 'postgres') {
-        const indexRows = await engine.executeRaw<{ indexdef: string }>(
-          `SELECT indexdef FROM pg_indexes
-            WHERE tablename = 'content_chunks'
-              AND schemaname = 'public'`,
+        const indexRows = await engine.executeRaw<{ indexdef: string; valid?: boolean }>(
+          `SELECT pg_get_indexdef(i.indexrelid) AS indexdef, i.indisvalid AS valid
+             FROM pg_index i
+             JOIN pg_class c ON c.oid = i.indrelid
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relname = 'content_chunks'
+              AND n.nspname = 'public'`,
         );
+        const embFmt = actualByName.get('embedding');
+        const embDims = embFmt ? parseInt(embFmt.match(/^(?:vector|halfvec)\((\d+)\)/i)?.[1] ?? '', 10) : NaN;
         for (const col of declaredColumns) {
-          const found = indexRows.some(r => /USING\s+hnsw/i.test(r.indexdef) && r.indexdef.includes(`(${col} `));
+          const found = indexRows.some(r => {
+            if (r.valid === false || !/USING\s+hnsw/i.test(r.indexdef)) return false;
+            if (r.indexdef.includes(`(${col} `)) return true;
+            if (col === 'embedding') {
+              const hv = parseHalfvecChunkIndexDef(r.indexdef);
+              return !!hv && isFullCorpusHalfvecWhere(hv.whereClause) && (!Number.isFinite(embDims) || hv.dims === embDims);
+            }
+            return false;
+          });
           haveIndex.set(col, found);
         }
       }
@@ -506,6 +520,7 @@ export function embeddingKeySource(fileCfg: GBrainConfig | null, env: Record<str
   const inEffect = !source ? `The embedding model ${model} reads no API key.`
     : source.kind === 'env' ? `The embedding key in effect is ${source.variable} from this environment.`
       : source.kind === 'config' ? `The embedding key in effect is ${source.config_key} in ${file}.`
+      : source.kind === 'saved' ? `The embedding key in effect is the saved one (${source.credential_id}).`
         : `No embedding key is set here (${source.variable}${source.config_key ? ` or ${source.config_key}` : ''}).`;
   const details = { shadows: shadows.map(shadow => ({ ...shadow, in_effect: 'env' as const })),
     embedding_model: model, embedding_key: source ? { kind: source.kind, variable: source.variable, config_key: source.config_key ?? null } : null, docs: KEY_SOURCE_DOCS };
@@ -517,12 +532,24 @@ export function embeddingKeySource(fileCfg: GBrainConfig | null, env: Record<str
   };
 }
 
+/** Names each saved provider key GBrain spends with and how to stop it, and warns about one that is saved but not used. */
+function withSavedKeys(check: Pick<Check, 'status' | 'message' | 'details'>): typeof check {
+  const saved = savedKeyStatuses().filter(s => s.state !== 'none');
+  if (!saved.length) return check;
+  const lines = saved.map(s => s.state === 'usable'
+    ? `The saved ${s.name} key (${s.id}) is on, background jobs included, unless ${s.env} or config.json supplies one; stop it with \`gbrain creds use ${s.provider} off\`.`
+    : savedKeyReason(s));
+  const unused = saved.some(s => s.state === 'waiting' || s.state === 'expired' || s.state === 'unreadable');
+  return { ...check, status: unused && check.status === 'ok' ? 'warn' : check.status, message: `${check.message} ${lines.join(' ')}`,
+    details: { ...check.details, saved_keys: saved.map(s => ({ credential_id: s.id, state: s.state })) } };
+}
+
 async function runEmbeddingKeySource(_ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   const { configPath, loadConfigFileOnly } = await import('../../../core/config.ts');
   let file = 'config.json';
   try { file = configPath(); } catch { /* invalid GBRAIN_HOME: doctor reports it elsewhere */ }
-  checks.push({ name: 'embedding_key_source', ...embeddingKeySource(loadConfigFileOnly(), process.env, file) });
+  checks.push({ name: 'embedding_key_source', ...withSavedKeys(embeddingKeySource(loadConfigFileOnly(), process.env, file)) });
   return checks;
 }
 

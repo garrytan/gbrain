@@ -2,7 +2,7 @@
  * OAuth credentials. No model providers or production brain are opened. */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, statSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, statSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -27,7 +27,8 @@ suite('client capability grants — Postgres and admin HTTP', () => {
     assertSafeE2eDatabaseUrl(databaseUrl!);
     engine = new PostgresEngine(); await engine.connect({ database_url: databaseUrl!, poolSize: 8 }); await engine.initSchema();
     home = mkdtempSync(join(tmpdir(), 'gbrain-grant-http-'));
-    writeFileSync(join(home, 'config.json'), JSON.stringify({ engine: 'postgres', database_url: databaseUrl, embedding: { disabled: true } }), { mode: 0o600 });
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: databaseUrl, embedding: { disabled: true } }), { mode: 0o600 });
     const env = keylessBrainEnv(process.env, home, { DATABASE_URL: databaseUrl, GBRAIN_DATABASE_URL: databaseUrl, GBRAIN_ADMIN_BOOTSTRAP_TOKEN: adminToken,
       GBRAIN_REMOTE_CLIENT_SECRET: undefined, GBRAIN_REMOTE_TOKEN: undefined, GBRAIN_BRAIN_ID: undefined, GBRAIN_MCP_URL: undefined });
     server = spawn('bun', ['--no-env-file', 'run', resolve('src/cli.ts'), 'serve', '--http', '--bind', '127.0.0.1', '--port', String(port), '--public-url', base], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'] });

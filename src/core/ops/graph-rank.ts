@@ -12,10 +12,11 @@
  */
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam } from './op-fix.ts';
-import { assertSourceInCallerScope, linkReadScopeOpts, resolveRequestedScope, sourceScopeOpts } from './context.ts';
+import { assertSourceInCallerScope, linkReadScopeOpts, localFederatedScope, resolveRequestedScope } from './context.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { NON_RANKING_LINK_TYPES } from '../link-ranking-policy.ts';
 import { rankEntitiesStatement, type RankDirection, type RankEntityRow } from '../engine-sql/graph-rank.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import type { EntityTypeFilter } from '../schema-pack/entity-types.ts';
 
 export const RANK_ENTITIES_DEFAULT_LIMIT = 20;
@@ -88,7 +89,7 @@ function rankScope(ctx: OperationContext, named: string | undefined): string[] |
   else if (named !== undefined) {
     assertSourceInCallerScope(ctx, named);
     scope = { sourceId: named };
-  } else scope = sourceScopeOpts(ctx);
+  } else scope = localFederatedScope(ctx);
   scope = linkReadScopeOpts(ctx, scope);
   if (scope.sourceIds?.length) return [...new Set(scope.sourceIds)].sort();
   return scope.sourceId ? [scope.sourceId] : undefined;
@@ -106,7 +107,7 @@ function parseFolded(value: unknown): Array<{ slug: string; reason: string }> {
 async function readCoverage(ctx: OperationContext, sourceIds: string[] | undefined, includeMentions: boolean, excludePrivate: boolean): Promise<Coverage> {
   const targets: Array<string | undefined> = sourceIds ?? [undefined];
   if (targets.length > COVERAGE_SOURCE_CAP) return { state: 'unread', reason: 'too_many_sources' };
-  if (ctx.remote !== false) return readRemoteCoverage(ctx, sourceIds, includeMentions, excludePrivate);
+  if (appliesRemoteReadPolicy(ctx.remote)) return readRemoteCoverage(ctx, sourceIds, includeMentions, excludePrivate);
   const { readExtractionLag } = await import('../extraction-lag.ts');
   const sum = { total: 0, actionable: 0, attendance_blocked: 0, held: 0, mention_due: null as number | null };
   try {
@@ -137,7 +138,7 @@ async function readRemoteCoverage(ctx: OperationContext, sourceIds: string[] | u
     for (const sourceId of ids) {
       const mentionTypes = policy?.enabled ? linkableTypesFor(await loadSourcePack(ctx.engine, sourceId), policy) : undefined;
       const { text, params } = rankCoverageStatement({ sourceId, excludePrivate, versionTs, ...(mentionTypes ? { mentionTypes } : {}) });
-      const [row] = await ctx.engine.executeRaw<{ link_behind: boolean; mention_due: boolean }>(text, params, { timeoutMs: 10_000 });
+      const [row] = await ctx.engine.executeRaw<{ link_behind: boolean; mention_due: boolean }>(text, params, { timeoutMs: 10_000, jitOff: true });
       if (row?.link_behind || row?.mention_due) return { state: 'behind' };
     }
   } catch {
@@ -158,7 +159,7 @@ async function attachDuplicates(ctx: OperationContext, rows: RankedEntity[], fil
     const duplicates = await readPossibleDuplicates(ctx.engine, row.source_id, { slug: row.slug, title: row.title, type: row.type, frontmatter: null }, {
       selectColumns: 'slug, title, type, frontmatter',
       entityTypes: new Set(typesFor(filter, row.source_id)),
-      omitQuarantined: ctx.remote !== false,
+      omitQuarantined: appliesRemoteReadPolicy(ctx.remote),
       privatePredicate: excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '',
       retirementPrivacy: excludePrivate ? 'caller' : 'none',
     });
@@ -202,11 +203,11 @@ const rank_entities: Operation = {
       includeMentions: params.includeMentions,
       limit: params.limit,
       foldedCap: RANK_ENTITIES_FOLDED_CAP,
-      ...(ctx.remote !== false ? { remote: { excludePrivate } } : {}),
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { remote: { excludePrivate } } : {}),
     });
     let raw: RankEntityRow[];
     try {
-      raw = await ctx.engine.executeRaw<RankEntityRow>(text, values, { timeoutMs: RANK_ENTITIES_STATEMENT_MS });
+      raw = await ctx.engine.executeRaw<RankEntityRow>(text, values, { timeoutMs: RANK_ENTITIES_STATEMENT_MS, jitOff: true });
     } catch (e) {
       const { isStatementTimeoutError } = await import('../retry-matcher.ts');
       if (!isStatementTimeoutError(e)) throw e;

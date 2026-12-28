@@ -1,0 +1,5 @@
+---
+kind: breaking
+exception: data-loss
+---
+gbrain jobs subcommands and gbrain agent logs now require strict whole-integer arguments and fail closed instead of acting on leading digits or silently ignoring unsupported flags. gbrain jobs delete, cancel, retry, get, wait, and gbrain agent logs now reject UUIDs, comma lists, decimals, trailing text, scientific or hex literals, and extra job IDs before reading or modifying rows. gbrain jobs prune now refuses unsupported filter flags (--status, --queue, --name), non-day --older-than units (such as 1y, 6m, 2w, 12h), --older-than=value forms, repeated --older-than flags, and positional arguments with invalid_params (exit 2). gbrain jobs watch --refresh-ms now requires an integer >= 100 ms; gbrain jobs list --limit requires a positive integer; gbrain jobs supervisor start requires positive integers for --concurrency and --max-crashes; and --health-interval, --max-rss, and --max-waiting reject trailing unit suffixes or non-digit characters. Update any script that passed trailing suffixes, multiple job IDs, or ignored prune filters.

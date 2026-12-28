@@ -249,6 +249,7 @@ export interface StagedTurnTail {
   provisionalRunRebind: boolean;
   assembleCount: number;
   expectedMode: EphemeralDeliveryMode;
+  boundedMemory?: unknown;
   createdAtMs: number;
 }
 
@@ -642,6 +643,7 @@ export class TurnTailCoordinator {
     pendingOneShotNotices?: string[];
     withdrawalVersion: number;
     expectedMode: EphemeralDeliveryMode;
+    boundedMemory?: unknown;
   }): void {
     const keys = sessionLookupKeys(params);
     if (!keys) return;
@@ -709,6 +711,7 @@ export class TurnTailCoordinator {
           return sessionDeg ? strictestMode(existing.expectedMode, sessionDeg) : existing.expectedMode;
         })()
         : params.expectedMode,
+      ...(params.boundedMemory !== undefined ? { boundedMemory: params.boundedMemory } : {}),
       createdAtMs: isSameTurn && existing ? existing.createdAtMs : Date.now(),
     };
     if (this.order.length >= COORDINATOR_SESSION_CAP) {

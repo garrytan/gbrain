@@ -28,6 +28,7 @@ import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
+import { isCodexGuardianIncluded } from '../transcripts/codex.ts';
 import { parseFile } from '../transcripts/archive-readers.ts';
 import { configuredSource, type ArchiveRunOpts, type ArchiveRunResult } from '../transcripts/archive.ts';
 import { localDay } from '../transcripts/archive-day.ts';
@@ -156,14 +157,15 @@ export async function previewHistory(engine: BrainEngine, opts: { stage: History
   const now = opts.now ?? new Date();
   const days = opts.stage === 'latest' ? HISTORY_MAX_DAYS : clampDays(opts.days ?? HISTORY_MAX_DAYS);
   const { sourceId, from, to } = await windowDays(engine, days, now);
-  const found = discover(historyRoots(opts), from, opts.deadlineAtMs ?? Date.now() + SETUP_HISTORY_BUDGET_MS);
+  const includeGuardian = await isCodexGuardianIncluded(engine);
+  const found = discover(historyRoots(opts), from, opts.deadlineAtMs ?? Date.now() + SETUP_HISTORY_BUDGET_MS, { includeGuardian });
   const chosen = opts.stage === 'latest' ? found.admitted.slice(0, 1) : found.admitted;
   const files = chosen.map(f => ({ harness: f.harness, path: f.path }));
   let latest: HistoryPreview['latest'];
   const newest = found.admitted[0];
   if (newest) {
     let project: string | undefined;
-    for await (const s of parseFile(newest.path, newest.harness)) { if (s.meta.cwd) project = basename(s.meta.cwd); break; }
+    for await (const s of parseFile(newest.path, newest.harness, includeGuardian ? { includeGuardian: true } : undefined)) { if (s.meta.cwd) project = basename(s.meta.cwd); break; }
     latest = { harness: newest.harness, day: localDay(new Date(newest.mtimeMs).toISOString(), 'UTC'), ...(project ? { project } : {}) };
   }
   return {

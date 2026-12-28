@@ -73,7 +73,7 @@ test('free pass, then the paid fix: preview names its target and writes nothing;
   const before = unlinkedFactsVerdict(await unlinkedFactsStats(engine, ['default']));
   const fix = before.fix!;
   expect(before.details).toMatchObject({ conversation: { fix: 'reextract', slugs: [MEETING] } });
-  expect(fix).toMatchObject({ consent: ['paid', 'egress'], ask_user: true, inputs: [{ name: 'N' }] });
+  expect(fix).toMatchObject({ consent: ['paid'], ask_user: true, inputs: [{ name: 'N' }] });
   expect(renderAction(fix as never, cliRenderContext()).next).toBe('ask_user');
 
   const untouched = await facts();

@@ -34,11 +34,11 @@ import type { BrainEngine } from '../engine.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
 import { LOOPS_EXTRACT_ENQUEUE_CEILING, LOOPS_EXTRACT_JOB, LOOPS_EXTRACT_WINDOW_DAYS, isLoopsExtractionEnabled, loopExtractionEligibility } from './loops-extract.ts';
-import { openDueGraceHold, type ThreadLoopVerdict } from './loop-detect.ts';
-import { NO_EXCLUSION, type LoopsExclusionPolicy } from './loops-exclusion.ts';
+import { invalidateSuppressionCache, openDueGraceHold, type ThreadLoopVerdict } from './loop-detect.ts';
+import { NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { muteRecheckThreads } from '../loops/loops-store.ts';
 import { loopsSpendGate } from './loops-spend.ts';
-import type { GmailThreadData, GoogleSourceState, LoopGraceHold } from './types.ts';
+import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData, type GoogleSourceState, type LoopGraceHold } from './types.ts';
 import { isUsageLimit } from './sweep-shared.ts';
 
 export const GRACE_HOLDS_CAP = 2_000;
@@ -119,7 +119,9 @@ export async function seedLoopRechecks(engine: BrainEngine, sourceId: string, st
     holds[r.thread_id] = { due_ms: now, slug: r.page_slug, rev: null, spec: null };
     return n + 1;
   }, 0);
-  const rechecks = seed(await muteRecheckThreads(engine, sourceId));
+  const recheckRows = await muteRecheckThreads(engine, sourceId);
+  const rechecks = seed(recheckRows);
+  if (recheckRows.length > 0) invalidateSuppressionCache(engine);
   let backfill = 0;
   if (!state.loop_automated_backfill_done) {
     backfill = seed(await engine.executeRaw<{ thread_id: string; page_slug: string | null }>(
@@ -198,7 +200,9 @@ export async function settleDueGraceHolds(ctx: {
 async function pageRevision(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null | undefined> {
   const page = await engine.getPage(slug, { sourceId });
   if (!page) return undefined;
-  const id = (page.frontmatter as Record<string, unknown> | undefined)?.message_id;
+  const fm = page.frontmatter as Record<string, unknown> | undefined;
+  if (hasExcludedGmailPageLabel(pageLabelIds(fm))) return undefined;
+  const id = fm?.message_id;
   return typeof id === 'string' ? id : null;
 }
 
@@ -216,24 +220,40 @@ async function outcomesKey(engine: BrainEngine, sourceId: string): Promise<strin
   return row ? connectorStateKey(sourceId, row.incarnation) : null;
 }
 
+/** The outcome of an eligible revision that was not read yet. */
+export const LOOPS_UNREAD = 'unread';
+
 /**
- * Records one page revision's extraction outcome in one statement (no race
- * with the sync lease holder), pruning entries older than the extraction
- * window so the row stays bounded.
+ * Records page revisions' extraction outcomes in one statement (no race with
+ * the sync lease holder), pruning entries older than the extraction window so
+ * the row stays bounded. A job never replaces a newer revision's entry. What a
+ * sweep saw replaces no answer and no mute, unless the thread got newer
+ * mail; a label that changed does replace what an older label decided.
  */
-export async function recordLoopsExtractOutcome(engine: BrainEngine, sourceId: string, slug: string,
-  entry: { rev: number; outcome: string; catchup: boolean }): Promise<void> {
+async function recordOutcomes(engine: BrainEngine, sourceId: string, entries: Record<string, Omit<LoopsExtractOutcome, 'at'>>, fromSweep: boolean): Promise<void> {
   const key = await outcomesKey(engine, sourceId);
   if (!key) return;
-  const value = JSON.stringify({ ...entry, at: new Date().toISOString() });
+  const at = new Date().toISOString();
+  const value = JSON.stringify(Object.fromEntries(Object.entries(entries).map(([slug, entry]) => [slug, { ...entry, at }])));
   await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
-      VALUES($1,$2,jsonb_build_array(jsonb_build_object('version',1,'outcomes',jsonb_build_object($3::text,$4::text::jsonb))))
+      VALUES($1,$2,jsonb_build_array(jsonb_build_object('version',1,'outcomes',$3::text::jsonb)))
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array(jsonb_build_object('version',1,'outcomes',
       COALESCE((SELECT jsonb_object_agg(e.key,e.value) FROM jsonb_each(op_checkpoints.completed_keys->0->'outcomes') e
-        WHERE e.key<>$3::text AND (e.value->>'at')::timestamptz > now() - ($5::text || ' days')::interval),'{}'::jsonb)
-      || jsonb_build_object($3::text,$4::text::jsonb))), updated_at=now()`,
-  [LOOPS_OUTCOMES_OP, key, slug, value, String(LOOPS_EXTRACT_WINDOW_DAYS + 1)]);
+        WHERE (e.value->>'at')::timestamptz > now() - ($4::text || ' days')::interval),'{}'::jsonb)
+      || COALESCE((SELECT jsonb_object_agg(n.key,CASE WHEN e.key IS NULL OR (e.value->>'rev')::numeric < (n.value->>'rev')::numeric
+            OR CASE WHEN $5::boolean THEN e.value->>'outcome' NOT IN ('extracted','skipped:suppressed')
+              ELSE (e.value->>'rev')::numeric = (n.value->>'rev')::numeric END
+            THEN n.value ELSE e.value END)
+        FROM jsonb_each($3::text::jsonb) n LEFT JOIN jsonb_each(op_checkpoints.completed_keys->0->'outcomes') e ON e.key=n.key),'{}'::jsonb))), updated_at=now()`,
+  [LOOPS_OUTCOMES_OP, key, value, String(LOOPS_EXTRACT_WINDOW_DAYS + 1), fromSweep]);
 }
+
+export const recordLoopsExtractOutcome = (engine: BrainEngine, sourceId: string, slug: string, entry: { rev: number; outcome: string; catchup: boolean }): Promise<void> =>
+  recordOutcomes(engine, sourceId, { [slug]: entry }, false);
+
+/** What a sweep decided about the threads it landed: `unread`, or `skipped:ineligible_<reason>`. */
+export const recordSweepVerdicts = (engine: BrainEngine, sourceId: string, verdicts: Map<string, { rev: number; outcome: string }>): Promise<void> =>
+  recordOutcomes(engine, sourceId, Object.fromEntries([...verdicts].map(([slug, v]) => [slug, { ...v, catchup: false }])), true);
 
 export async function readLoopsExtractOutcomes(engine: BrainEngine, sourceId: string): Promise<Record<string, LoopsExtractOutcome>> {
   const key = await outcomesKey(engine, sourceId);
@@ -302,8 +322,10 @@ export async function runLoopsCatchup(ctx: {
   if (!spend.ok) return skip(spend.reason, spend.message);
 
   const cu = ctx.state.loops_catchup ??= { version: 1, floor_ms: now - LOOPS_EXTRACT_WINDOW_DAYS * DAY_MS, retried: [], done: false };
-  const pages = await ctx.engine.executeRaw<{ slug: string; thread_id: string; date: string }>(
-    `SELECT slug, frontmatter->>'thread_id' AS thread_id, frontmatter->>'date' AS date FROM pages
+  const pages = await ctx.engine.executeRaw<{ slug: string; thread_id: string; date: string; labels: unknown; message_ids: unknown }>(
+    `SELECT slug, frontmatter->>'thread_id' AS thread_id, frontmatter->>'date' AS date,
+            frontmatter->'labels' AS labels, frontmatter->'message_ids' AS message_ids
+      FROM pages
       WHERE source_id=$1 AND type='email' AND deleted_at IS NULL AND frontmatter->>'thread_id' IS NOT NULL AND frontmatter->>'date' >= $2
         AND COALESCE(frontmatter->>'extract_atoms', '') <> 'false'
       ORDER BY frontmatter->>'date' DESC`, [ctx.sourceId, new Date(cu.floor_ms).toISOString()]);
@@ -362,6 +384,29 @@ export async function runLoopsCatchup(ctx: {
       continue;
     }
     if (!thread) { await settle(c.slug, c.rev, 'skipped:thread_not_found'); continue; }
+    const visibleMessages = thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds));
+    const staleLabels = hasExcludedGmailPageLabel(pageLabelIds({ labels: c.labels }));
+    const storedMsgIds = Array.isArray(c.message_ids) ? c.message_ids.filter((id): id is string => typeof id === 'string') : [];
+    const visibleMsgIds = new Set(visibleMessages.map((m) => m.id));
+    const staleMsgIds = storedMsgIds.length > 0
+      && !thread.messages.some((m) => m.omitted)
+      && (visibleMessages.length > 0 || (thread.excludedMessageCount ?? 0) > 0)
+      && storedMsgIds.some((id) => !visibleMsgIds.has(id));
+    if (staleLabels || staleMsgIds) {
+      if (visibleMessages.length > 0 && hasExcludedGmailPageLabel(visibleMessages.flatMap((m) => m.labelIds))) {
+        await settle(c.slug, c.rev, 'skipped:excluded_gmail_label');
+        continue;
+      }
+      const holds = ctx.state.loop_grace_holds ??= {};
+      const existing = holds[c.thread_id];
+      if (!existing || existing.spec !== null || existing.rev !== null || existing.due_ms > now) {
+        holds[c.thread_id] = { due_ms: now, slug: c.slug, rev: null, spec: null };
+        pruneGraceHolds(holds, ctx.log);
+      }
+      ctx.log(`[google] loops catch-up: ${c.slug} stored page is stale (excluded Gmail labels or deleted messages); queued re-render for next sweep`);
+      unsettled++;
+      continue;
+    }
     const verdict = loopExtractionEligibility(thread, ctx.myAddresses, exclusion);
     if (!verdict.eligible) { await settle(c.slug, c.rev, `skipped:ineligible_${verdict.reason}`); continue; }
     await enqueue(c, key);

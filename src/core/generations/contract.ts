@@ -37,6 +37,8 @@ export interface GenerationAdapter<C = unknown> {
   modelProduced: boolean;
   /** The result is a ranked cut: every item carries a distinct `order`, and a tie (or a missing rank) holds the result (`tie`). */
   strictOrder?: boolean;
+  /** It only ever changes its items in place and never retires one, so what a period can bring back is what it overwrote. */
+  replacesOnly?: boolean;
   /** A canonical fence kind (generations/fence.ts): it publishes through `publishFenceGeneration` and restores by transplanting the fence. */
   fence?: 'facts' | 'takes';
   /**
@@ -50,6 +52,11 @@ export interface GenerationAdapter<C = unknown> {
    * them where they are and never writes one; a managed plan keeps them without members and only retires (managed-retire.ts).
    */
   publishesInPlace?: boolean;
+  /**
+   * #13265: an operator release retires or overwrites only items that still say what the ledger recorded. Every other live
+   * item, one the ledger never recorded included, stays as it is and is named in the outcome. Page kinds a person may edit.
+   */
+  releaseKeepsEdited?: boolean;
   /** Page keys locked before the ledger row, in slug order with the input guard (D7). */
   lockKeys(key: GenerationKey, itemKeys: readonly string[]): Array<{ sourceId: string; slug: string }>;
   /** The input as stored now, or null when it is gone. `context` carries an input the database does not hold (a transcript). */
@@ -58,8 +65,12 @@ export interface GenerationAdapter<C = unknown> {
   readItems(engine: BrainEngine, key: GenerationKey, itemKeys: readonly string[], context?: C): Promise<Map<string, ItemRow>>;
   /** Of these unrecorded owned rows, the keys whose retained producer evidence shows them unedited at their identity. */
   legacyEvidence(engine: BrainEngine, key: GenerationKey, rows: readonly ItemRow[]): Promise<Set<string>>;
+  /** Optionally validates and preserves proposed items against stored rows before planning and hashing. */
+  prepareItems?(db: BrainEngine, key: GenerationKey, items: readonly ProposedItem[], context?: C,
+    opts?: { managed?: boolean; liveLocator?: string | null; liveItemKeys?: ReadonlySet<string>; releaseHeld?: boolean }): Promise<readonly ProposedItem[]>;
   /** Writes new and changed items inside the activation transaction. */
-  publishItems(tx: BrainEngine, key: GenerationKey, items: readonly ProposedItem[], context: C | undefined): Promise<void>;
+  publishItems(tx: BrainEngine, key: GenerationKey, items: readonly ProposedItem[], context: C | undefined,
+    opts?: { liveLocator?: string | null; liveItemKeys?: ReadonlySet<string>; rawItems?: ReadonlyMap<string, ProposedItem>; releaseHeld?: boolean }): Promise<void>;
   /** Marks the generation's items complete (an atom's `source_hash` flip); skipped for a partial generation. */
   completeItems?(tx: BrainEngine, key: GenerationKey, itemKeys: readonly string[], context: C | undefined): Promise<void>;
   /** Versions, soft-deletes and stamps items the new generation no longer has. */

@@ -18,12 +18,14 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | Workflow | Condition | Class | Covered by |
 | --- | --- | --- | --- |
 | `test.yml` | `security-regressions` Bun matrix | Parity: every supported Bun version on every OS, every event, except the macOS cell ([below](#macos-runners)) | — |
-| `test.yml` | `security-regressions` macos-26 cell: left out of pull requests, of a full-ci dispatch whose changes `scripts/ci-macos-scope.sh` does not select, and of a master push that reuses a run whose macOS jobs passed | Named exception ([below](#macos-runners)) | A full-ci dispatch the scope selects (or the `macos-validation` label forces), every master push that runs in full, the merge queue and the nightly Test schedule |
+| `test.yml` | `security-regressions` macos-26 cell: only on the nightly, or on a dispatch for a release, with the `macos` input or for a pull request labelled `macos-validation` | Named exception ([below](#macos-runners)) | The nightly Test schedule |
 | `test.yml` | `changes` native scope (`smoke`/`primary`/`full`) | Named exception | Every push to master and the nightly Test schedule (`full`) |
 | `test.yml` | `gitleaks` commit range by event | Parity: each event scans the range it introduces | — |
 | `test.yml` | `dependency-audit` blocking scope | Named exception with a rule ([below](#dependency-audit-rule)) | Every push to master and the nightly Test schedule (always blocking) |
 | `test.yml` | `export-scale` pages, 10,001 vs 100,001 | Named exception | Every push to master and the nightly Test schedule |
 | `test.yml`, `stress.yml` | `stress-changed-tests` file set | Named exception: PR-only gate; succeeds with "not a PR event" elsewhere | Push and nightly runs run every file; the nightly race hunt repeats the Postgres arms |
+| `test.yml`, `stress.yml` | `stress-changed-tests` iterations: 1 on a pull request, 10 on a merge group and a stress dispatch | Named exception | `ready-check.yml` runs the 10 once, when the change is ready to land |
+| `ready-check.yml` | READY check: changed test files 10 times and the 60 test minutes most related to the change once, on the head merged into current master ([docs](../scripts/stress/README.md#ready-check)); dispatch only, not a required check | Named exception | Itself; the full-ci dispatch, every push to master and the nightly Test schedule run every file |
 | `test.yml` | `race-hunt` | Named exception: schedule and dispatch only, outside `test-status` | Itself (nightly Test schedule) |
 | `e2e.yml` | `order-hunt` | Named exception: schedule and `order_hunt` dispatch only, outside `e2e-status` | Itself (nightly E2E schedule) |
 | `test.yml` | `native_only`, `race_hunt`, `stress_*` dispatch inputs; concurrency suffixes | Parity: manual modes and run grouping, never applied to PR, push or schedule events | — |
@@ -36,11 +38,10 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `persistence-validation.yml` | `convergence` selected on pull requests by `scripts/ci-convergence-scope.sh` (test.yml `changes`; never by `package.json` alone) | Named exception | Every merge-queue run and every push to master; the nightly cell runs in `convergence-nightly.yml` |
 | `openclaw-skill-resolver-bench.yml` | The skill-resolver plugin's labelled-set bench in a real OpenClaw gateway (`scripts/bench/openclaw-skill-resolver-real.ts`), idle and loaded: dispatch only (run by hand after a resolver change), reports numbers and gates nothing | Named exception | Itself (a manual dispatch) |
 | `convergence-nightly.yml` | The convergence gate's nightly cell (2,000 pages, 50 ms, 20 kills, run-id seed): schedule and dispatch only, outside `test-status`; the PR cell (200 pages, 10 ms, 6 kills, seed 6650) runs in `persistence-validation.yml` | Named exception | Itself (nightly Convergence schedule) |
-| `engine-pregate-nightly.yml` | Report-only check that PGLite, Postgres and Rust each work from a fresh `gbrain init` (import smoke test, the memory-verb conformance checks over the CLI and MCP, 48 LongMemEval-S questions against `scripts/engine-pregate-baseline.json`): schedule and dispatch, plus pull requests that change the workflow, `scripts/engine-pregate.ts`, `scripts/engine-pregate-issue.ts` or the baseline; outside `test-status`, and it fails only when the Rust addon is missing, this run did not build it, or the Rust engine did not get a working brain: its import smoke test did not write and read back a page, or retrieval scored no question, gave no usable score or stopped early (`Rust engine: FAIL` in the report; a Rust pass needs no error, no degraded arm and every arm scored on every question; the known `persistence_journal` import refusal on master is named as expected, still fails, and is reported as expected only when nothing else in the Rust run failed; nightly-watch does not watch this workflow; its own `issue` job runs `scripts/engine-pregate-issue.ts` after a red scheduled run, which updates the standing `Nightly known-red: Engine pre-gate nightly` issue only when the report proves the known refusal is the only failure (PGLite and Postgres with no verb-suite error and every search arm present, scored on every question and not degraded) and opens a new issue for anything else, a missing or unreadable report included). It also publishes a non-blocking fresh-init diagnostic artifact: separate CLI and MCP brains attempt PGLite and Rust initialization, then a keyless fixture attempts import, search, query, get, remember and recall; MCP import uses `put_pages`. The report records a Rust init refusal rather than changing an engine, gate or threshold. Each engine's questions share a 15-minute budget, every gbrain call ends by one run deadline and each snapshot restore is killed past its 180 s limit, so the report lands inside the 90-minute step | Named exception | Itself (nightly Engine pre-gate schedule) |
 | `persistence-validation.yml` | `SOAK_OPERATIONS` 2,500 vs 10,000 | Named exception | Every push to master and the nightly Test schedule |
 | `persistence-validation.yml` | Crash robot `--robot-scope=pr` (Postgres lease-bound seams skipped, 820 s PGLite and 620 s Postgres ceilings) vs `full` (1200 s PGLite, 880 s Postgres; [ceilings](#crash-robot-ceilings)); the nightly adds that day's exploration seeds | Named exception | The full-ci dispatch, every push to master (same fixed list, so it may reuse that run) and the nightly Test schedule |
-| `native-locks.yml` | `inputs.scope` (OpenClaw, musl, Windows probes, cross-target cells) | Named exception | Every push to master and the nightly Test schedule (`full`) |
-| `native-locks.yml` | darwin-arm64 and darwin-x64 cells and the darwin-x64 heartbeat finalize: never on a pull request, and on a full-ci dispatch only when `scripts/ci-macos-scope.sh` selects the change | Named exception ([below](#macos-runners)) | A full-ci dispatch the scope selects (or the `macos-validation` label forces), every push to master, the merge queue and the nightly Test schedule |
+| `native-locks.yml` | `inputs.scope` (OpenClaw, musl, cross-target cells); the Windows console probe on the nightly only; `win32-arm64` and the Windows ACL probe left out of a full-ci dispatch with `windows: skip` | Named exception | Every push to master and the nightly Test schedule (`full`) |
+| `native-locks.yml` | darwin-arm64 and darwin-x64 cells and the darwin-x64 heartbeat finalize: on the same runs as the macos-26 cell above; their failure counts only on the nightly | Named exception ([below](#macos-runners)) | The nightly Test schedule |
 | `e2e.yml` | Doc-only merge-queue entry selects no E2E file | Named exception | Every push to master (whole corpus) and the nightly E2E schedule |
 | `e2e.yml` | Full-corpus coverage lanes and their `e2e-status` checks | Named exception | Nightly E2E schedule (or a `full_corpus` dispatch) |
 | `e2e.yml` | `openclaw-skill-resolver` (keyless, real OpenClaw gateway, one cell per OpenClaw version) | Named exception | Nightly E2E schedule (or a `full_corpus` dispatch); `scripts/require-executed-tests.ts` fails an all-skip run |
@@ -48,22 +49,22 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `heavy-tests.yml` | Label-gated jobs on pull requests | Named exception | Nightly Heavy Tests schedule |
 | `heavy-tests.yml` | `grok-door` (label or input only) | Recorded decision: no scheduled run until the `XAI_API_KEY` secret exists | None yet, by decision |
 | `heavy-tests.yml` | `opencode-door-canary` | Named exception: schedule-only, non-gating canary | Itself |
-| `macos-validation.yml` | Label-gated on pull requests; on a dispatch, both macOS jobs run only when the `macos` input is set or `scripts/ci-macos-scope.sh` selects the open pull request's diff (a skipped `macOS 26 validation` prints `GSTACK_SKIP` for the `macos-validation.yml/macos-26` pregate profile) | Named exception | Nightly macOS validation schedule |
+| `macos-validation.yml` | Both macOS jobs: nightly, on a dispatch, and on pull requests labelled `macos-validation`; never on a push. `scripts/release-gate.ts` publishes only with a green run on the release's code | Named exception ([below](#macos-runners)) | Nightly macOS validation schedule |
 | `apple-helper.yml` | Pull requests and master pushes that touch `apple/**` or the workflow; not a required check | Named exception: the Swift helper is inert files to every other workflow | Every push to master that touches those paths |
-| `rust-addon-required.yml` | Every pull request to master and every push to master, with no path filter; not run by the merge queue or a schedule ([below](#rust-addon-required)) | Parity: pull requests and pushes to master run the same files | — |
-| `rust-master-preserved.yml` | Every pull request to master, with no path filter; selects matching Rust branches, explicit Rust paths and engine wiring. Addon selection covers `src/commands/rust-*` or direct literal imports of `src/core/rust-engine/addon-loader.ts` in candidate or current-master blobs, resolving each side's committed tsconfig paths and normalizing `.ts`, `.js`, extensionless and `/index` forms. Comments between `import`/`from` and the literal path remain a named text-selector limit. Other files, including transitive-only importers, remain a named limit unless another selector matches ([details](TESTING.md#rust-master-preservation)) | Advisory PR-only repository-state check: compares the committed head tree with current master; unselected PRs report success without inspection | No push, merge-queue, schedule or dispatch trigger |
-| `rust-master-preserved-base.yml` | Every pull_request_target to master, with no path filter; same bounded branch/path/direct-import routing as the advisory workflow | Authoritative base-owned YAML and checker; candidate objects are data only ([details](TESTING.md#rust-master-preservation)) | No push, merge-queue, schedule or dispatch trigger |
+| `fix-wave-gate.yml` | Every pull_request_target to master, with no path filter: the outside-contribution decision and the CHANGELOG.md deletion guard, both in `contributor-gate` ([description edits](#description-edits)). | Authoritative base-owned YAML and scripts; candidate objects are data only | No push, merge-queue, schedule or dispatch trigger |
 | `scale-tier.yml` | Path- or label-gated 10k on pull requests | Named exception | Nightly Scale tier schedule (10k-50k) |
 | `upgrade-matrix.yml` | Pull requests run N-1 and N-50, keyless repo-less cells only, against the head; the full matrix (N-1, N-10, N-50, 30 days, stable × both engines × keys × brain shapes) is schedule and dispatch only, and those refuse any ref but master ([docs](ci-upgrade-matrix.md)) | Named exception | Nightly Upgrade matrix schedule |
 | `semgrep.yml` | PR diff scan vs full-tree scan | Named exception | Weekly Semgrep schedule |
 | `osv-scanner.yml` | Pull requests scan only on a manifest change | Named exception | Weekly OSV schedule; `dependency-audit` on every PR |
 | `nightly-watch.yml` | `workflow_run` event guard | Not a test scope: it files issues from qualifying scheduled and push-to-master runs | — |
-| `fix-wave-gate.yml`, `fix-wave-closeout.yml` | Pull-request action and merge state | Not a test scope: merge-process automation | — |
-| `vorflux-notify.yml` | Capy and maintainer comments and reviews, merge or close, and failed full runs on `rust-engine` pull requests from this repository at once; a schedule at :05 and :35 sends everything else on them as one digest | Not a test scope: notifies the Rust engine agent | — |
-| `harness-check.yml` | `pull_request` only; a missing `HARNESS_EVALS_READ_TOKEN` skips the job (succeeds with a notice); a fork head is refused | Named exception: advisory, non-required check ([below](#harness-check)) | None: pushes to master and schedules do not run it; the pin bump runs its steps by hand on master |
+| `fix-wave-closeout.yml` | Merge state | Not a test scope: merge-process automation | — |
+| `rust-addon-required.yml` | Every pull request to master and every push to master, with no path filter. One job that reports the required check the `master` ruleset still names; it tests nothing | Parity: pull requests and pushes to master run the same file | — |
+| `vorflux-notify.yml` | Capy and maintainer comments and reviews, merge or close, and failed full runs on `rust-engine` pull requests from this repository at once; a schedule at :05 and :35 sends everything else on them as one digest | Not a test scope: notifies the agent that owns those pull requests | — |
+| `readme-quickstart.yml` | `pull_request` path-scoped to `README.md`, `src/**`, `skills/**`, `templates/**`, `patches/**`, package/Bun/TS config, and quickstart CI scripts/workflow; `push` to `master` and `workflow_dispatch` run unconditionally | Named exception: skips non-runtime docs/test/Rust/changelog/unrelated-workflow PRs | Every push to master and `workflow_dispatch` |
+| `harness-check.yml` | `pull_request` only (no workflow-level `paths`/`paths-ignore` because `keyless` is a required check on `master`); same-repo PRs only via job-level `if` (fork heads skip cleanly instead of failing red); a missing `HARNESS_EVALS_READ_TOKEN` skips the job, and an in-job fail-open `scope` step skips the heavy Docker/harness build quickly on non-runtime PRs (docs/Rust/`rust-next`/internal/changelog/test/root-markdown) while still reporting a passing `keyless` check | Named exception: required PR check with in-job non-runtime skip ([below](#harness-check)) | None: pushes to master and schedules do not run it; the pin bump runs its steps by hand on master |
 | `full-ci.yml` | `full-ci` label, non-draft same-repository head (`ready_for_review` included); refuses failed cheap-tier heads, skips duplicate active/passed full dispatches, and removes the label once both workflows are dispatched or covered | Not a test scope: dispatches the full profile on the head | — |
-| `test.yml`, `scale-tier.yml` | `dynamic-ci` filter (Trunk Dynamic CI) on pull requests; its gated jobs run unless the verdict is exactly `'false'` | Named exception ([below](#trunk-dynamic-ci)): pull requests only, Learning mode skips nothing | The full-ci dispatch, every push to master, the merge queue and the nightly schedules, which never run the filter |
-| `test.yml`, `e2e.yml`, `persistence-validation.yml`, `stress.yml`, `rust-addon-required.yml` | Shard-weight cache jobs/steps (`prepare-pg-arms-weights` off pull requests; `save-shard-weights`, `save-pg-arms-weights`, `stress.yml` `result` on `master` pushes and schedules; `rust-addon-required` weights cache save on `master` pushes only) | Named exception: pull requests restore read-only (and skip pg-arms); `master` pushes (and nightly schedules where scheduled) save updated rolling weights | Every non-reused push to master (and nightly schedules for scheduled workflows) |
+| `test.yml`, `tla-spec.yml`, `persistence-validation.yml` | `dynamic-ci` filter (Trunk Dynamic CI) on pull requests; its gated jobs run unless the verdict is exactly `'false'` | Named exception ([below](#trunk-dynamic-ci)): pull requests only | The full-ci dispatch, every push to master, the merge queue and the nightly schedules, which never run the filter |
+| `test.yml`, `e2e.yml`, `persistence-validation.yml`, `stress.yml` | Shard-weight cache jobs/steps (`prepare-pg-arms-weights` off pull requests; `save-shard-weights`, `save-pg-arms-weights`, `stress.yml` `result` on `master` pushes and schedules) | Named exception: pull requests restore read-only (and skip pg-arms); `master` pushes (and nightly schedules where scheduled) save updated rolling weights | Every non-reused push to master (and nightly schedules for scheduled workflows) |
 
 ## Full CI on pull requests
 
@@ -105,71 +106,106 @@ produce either one. Each uploads `full-suite-tree` / `e2e-full-suite-tree`,
 a `tree.json` recording the tested tree (`scripts/ci-full-suite-tree.sh`).
 Pushes to master, the merge queue and schedules always run the full profile.
 
+## Description edits
+
+A pull request's title or description edit starts no full run and restarts no
+check. GitHub counts a required check only from its workflow's newest run: a run
+that skips the job blocks the pull request, even when an earlier run passed. So
+no workflow with a required check, `contributor-gate` included, starts on an
+edit or a label (`test/scripts/ci-text-edit-events.test.ts`). After a pull
+request moves to `master` from another base branch, push (or close and reopen
+it) to start them. `contributor-gate` alone runs for every base branch, so its
+result is there before such a move. It reads the pull request's labels when it
+runs, so re-run it after adding or removing `allow-large-doc-deletion`.
+
 ## macOS runners
 
-GitHub's macOS runners are scarce. In busy hours of 2026-11-16 to 11-17 a
-macOS job waited a median of 4 to 9 minutes for one (90th percentile 14 to 35
-minutes), while the tests themselves took 1.5 to 4.3 minutes. So a
-pull request's cheap tier starts no macOS job: `security-regressions` runs its
-Linux and Windows cells, and `native-locks` runs every target except
-darwin-arm64 and darwin-x64. The one exception is the path-gated `Apple helper`
-workflow (`apple-helper.yml`), which runs a macos-26 job only when files under
-`apple/` change and is not a required check. A master push that reuses a passed full run of
-its exact tree ([below](#master-push-reuse)) also leaves out the macOS cells
-when the reused run's three macOS jobs passed on that tree; when any of them
-did not, the push runs just those cells (`native-locks` with `darwin: only`).
+Every macOS job runs once a night on `master`, not before a merge. GitHub gives
+this account about five macOS machines, and full runs waited for them: on
+2026-11-29 a run's three macOS jobs waited 63 to 69 minutes for a machine and
+then ran for 1.5 to 4.5, while every Linux job had finished by minute 18. A bug
+that only shows on macOS can therefore reach `master` and show up a day later.
 
-The full-ci dispatch runs the macOS cells only for changes that can break on
-macOS. On the 2026-11-29 full run its three macOS jobs waited 63 to 69 minutes
-for a runner and then ran for 1.5 to 4.5, while every Linux job had finished by
-minute 18, so the macOS queue alone set the run's wall time. Test's `macos-scope`
-job reads the dispatched branch's one open pull request, checks that its head
-is the dispatched commit and its base is master, and passes its changed files to
-`scripts/ci-macos-scope.sh`, which answers `run` when
+| macOS jobs | Nightly (UTC) |
+|---|---|
+| `test.yml`: the macos-26 `security-regressions` cell and the darwin `native-locks` cells | 07:23, with the Test schedule |
+| `rust-engine.yml`: `Addon and Bun smoke / darwin-arm64` | 07:17 |
+| `macos-validation.yml`: `macOS 26 validation` and `macOS 26 typecheck` | 09:41 |
+
+A red nightly opens a `nightly-red` issue
+([RELEASING.md](RELEASING.md#nightly-red-issues)). It gets an owner that
+morning, who fixes the cause or reverts the change. A frozen machine gets one
+re-run of its job.
+
+Pull requests, pushes to `master`, the merge queue and merge trains neither
+start these jobs nor wait for them. Before a merge they run only when somebody
+asks:
+
+- **Label:** `macos-validation` on a pull request, for a change to macOS-only
+  code. It runs `macos-validation.yml` on the pull request, and the Rust cell
+  when the change starts `rust-engine.yml` (add the label before the push, or
+  re-run the workflow). A full run of the pull request, or of a
+  `gbrain-train/*` branch that adds it, runs the Test cells: Test's
+  `macos-scope` job reads the label.
+- **By hand:** `gh workflow run macos-validation.yml --ref <branch>`, and
+  `-f macos=true` on a dispatch of `test.yml` or `rust-engine.yml`.
+- **A release:** a dispatch on a `release/*` branch runs them all.
+  `scripts/release-gate.ts` publishes only when both jobs of
+  `macos-validation.yml` passed on the release's code
+  ([RELEASING.md](RELEASING.md#release-ci-gate)).
+
+gstack's pregate asks for no macOS result: no run profile in
+`.gstack/pregate.json` names a macOS job, and `local` lets the tests of
+`macos-validation.yml/macos-26` run on Linux.
+
+Two path-gated workflows still start a macOS job on a pull request, and neither
+is a required check: `apple-helper.yml` (files under `apple/`) and
+`rust-next.yml` (files under `rust-next/`).
+
+### win32-arm64 on a dispatch
+
+`win32-arm64` and the Windows ACL probe run on a full-ci dispatch only when the
+change can alter platform behavior. Test's `macos-scope` job (named for what it
+used to decide) reads the dispatched branch's one open pull request, checks that
+its head is the dispatched commit and its base is master, and passes its changed
+files to `scripts/ci-macos-scope.sh`, which answers `run` when
 `scripts/ci-native-scope.sh` selects the primary native profile, when a file
 is an install, platform, process, signal, socket, durability, TLS, proxy,
-security or macOS-workflow path (the `MACOS_PATHS` pattern), a file the macOS
-cells' tests name (imports, mocked modules, spawned helpers), a
-`test/helpers/` file those suites or their preloads reach, `bunfig.toml`, or when the list is empty. A
-renamed file is judged by its old path as well as its new one. Anything
-`macos-scope` cannot read (no open pull request or more than one, a head that is
-not the dispatched commit, a pull request onto another base such as a stacked
-PR or `rust-engine/main`, a head that moved while the list was read, 3,000 or
-more changed files, a failed API call) runs them.
+security or workflow path (the `MACOS_PATHS` pattern), a file the native and
+security cells' tests name (imports, mocked modules, spawned helpers), a
+`test/helpers/` file those suites or their preloads reach, `bunfig.toml`, or
+when the list is empty. A renamed file is judged by its old path as well as its
+new one. On a `gbrain-train/*` branch without a pull request, only the pull
+requests its name says it adds are judged
+(`gbrain-train/u<place>-<pull request>...-<tree>`): the ones in front have runs
+of their own. If one of them can't be read, or its head isn't in the commit, the
+job diffs `master...$GITHUB_SHA` through the GitHub compare API.
 
-To force the macOS cells on a full run, add the `macos-validation` label to
-the pull request before full-ci (full-ci then passes the dispatch input
-`macos: true`), or dispatch with `gh workflow run test.yml --ref <branch> -f
-macos=true`. The darwin `native-locks` cells are part of the
-`native-locks.yml/native` profile in `.gstack/pregate.json`, listed under
-`skippable` with `dispatch: true` (gstack 1.105.3.0 or newer): when `changes`
-leaves them out of a dispatch it prints `GSTACK_SKIP native-locks / <target> /
-Bun <version>` for each, and `gstack-pregate clear` counts that skip only when
-`changes` passed and the workflows and every file `changes` reads match master.
-So before it skips, `changes` fetches master, compares those files and runs
-the cells when any of them differs, whether the branch is behind master or
-the pull request edits one (a doc the job names, say).
-A darwin cell that ran and failed, or a skip without the line, still refuses.
-When a change needs a macOS result before landing, use the label or the
-dispatch input. A
-master push that runs in full, the merge queue and the nightly Test schedule
-always run every macOS cell, so a macOS break the scope did not foresee shows
-up on the landing push or the next nightly run.
-`test/scripts/macos-runner-events.test.ts` evaluates both workflows'
+Anything it can't read runs the cell: any other branch without a pull request,
+more than one open pull request, a head that isn't the dispatched commit, a pull
+request onto another base such as a stacked one, a head that moved while the
+list was read, 3,000 or more changed files (300 in a compare), or a failed API
+call. Every release runs it, because it changes `package.json`.
+
+The cell is listed under `skippable` with `dispatch: true` in the
+`native-locks.yml/native` profile (gstack 1.105.3.0 or newer): when
+`macos-scope` leaves it out it prints `GSTACK_SKIP native-locks / win32-arm64 /
+Bun <version>`, and `gstack-pregate clear` counts that only when `macos-scope`
+passed and the workflows and every file it reads match master. So before it
+skips, the job fetches master, compares those files and runs the cell when one
+differs. `test/scripts/macos-runner-events.test.ts` evaluates both workflows'
 conditions for each event and runs the scope step against a stub `gh`.
 
 ## Advisory native cells
 
-Three `native-locks.yml` cells run on every full event and report their own
-result, but a failure in them fails neither `native-locks` nor `test-status`
-and `full-suite` (job-level `continue-on-error`): the darwin-arm64 and
-darwin-x64 cells, whose runners wedge or wait a long time for a slot, and the
-OpenClaw context-engine startup cell, which flaps (#6143, GST-3494). A red
-advisory cell still shows on the run, so read it before landing a change to
-native, lock or OpenClaw code. Every other native cell still gates. For /ship's
-pregate the darwin cells are not advisory: the `native-locks.yml/native` profile
-refuses a darwin cell that ran and failed (a darwin-x64 wedge gets its one
-rerun) and accepts one only when it passed or `changes` skipped it.
+The OpenClaw context-engine startup cell of `native-locks.yml`, which flaps
+(#6143, GST-3494), reports its own result, but its failure fails neither
+`native-locks` nor `test-status` and `full-suite` (job-level
+`continue-on-error`). The same holds for darwin-arm64 and darwin-x64, whose
+machines freeze or wait a long time for a slot, when a release, the label or an
+input starts them. On the nightly the two darwin cells count, so a failure opens
+an issue. A red advisory cell still shows on the run: read it before landing a
+change to native, lock or OpenClaw code. Every other native cell always gates.
 `test/scripts/macos-runner-events.test.ts` checks which cells are advisory.
 
 ## Unit suite gate
@@ -265,12 +301,46 @@ those heads is read, and the newest one decides, as in the
 push runs in full; a cancelled run, or one that skipped its full job, is passed
 over for the next older one. Anything else, an API error or a
 partial, cancelled or diagnostic run included, leaves reuse unset, so the push
-runs in full. A reusing push skips every full lane, the macOS `security-regressions` cell and both aggregates, records the
+runs in full. A reusing push skips every full lane and both aggregates, records the
 reused run in its summary, and runs the `reused-full-suite` job with the
 `reuse.json` artifact. The release gate (`scripts/release-gate.ts`) accepts a
 reusing push only with a readable `reuse.json` naming the same workflow, the
 push head and a valid source run. It prints the reused run per workflow and
 writes `test_reused_run_id` / `e2e_reused_run_id`. Schedules never reuse.
+
+## Release notes only
+
+A pull request that changes nothing but `changelog.d/*.md` may land without the
+full-ci dispatch. `bun scripts/release-notes-only.ts --head <sha>` decides, at
+landing time:
+
+- It merges the head into current master in memory and lists every path that
+  would differ from master, so the whole change counts and not the last push.
+  Every path must be a plain-file fragment. A different file, a rename out of
+  the folder, a symlink, `changelog.d/README.md`, a conflict or a git error
+  prints `FULL_SUITES` (exit 3).
+- `behavior-changes.d/` is not a release note: its text is generated into
+  `src/core/behavior-changes.generated.ts` and ships.
+- The head's tree must equal the merged tree, so its checks read what lands.
+- That master must still be master on GitHub, so a checkout that has not fetched
+  lately approves nothing (exit 4).
+- Every check the master ruleset names, `cheap-tier (full suite not run)` and
+  every enumeration and census shard must have succeeded on the head. A
+  skipped, running, failed or missing one prints `NOTES_ONLY_NOT_READY`
+  (exit 4). Those are the checks that read fragments: `verify` builds the
+  notice table from them, and the census tests resolve each `gbrain` command
+  they name.
+
+The dependency check runs once more right before the merge, in blocking mode
+(`scripts/ci-dependency-audit.sh`). A new advisory needs no code change to
+appear, and `dependency-audit` only warns on a pull request that changes no
+dependency manifest ([rule](#dependency-audit-rule)).
+
+Nothing is dispatched and nothing is skipped, so there is no green run for
+tests that did not execute and [master-push reuse](#master-push-reuse) has
+nothing to mistake for a full run. The landing's push to master runs the full
+suites on the new tree, and the release gate still needs that run.
+`test/scripts/release-notes-only.test.ts` covers both directions.
 
 ## Remote-gate reuse
 
@@ -416,7 +486,8 @@ To check a lane before /ship does, at the pushed head:
 
 `dependency-audit` blocks on pushes, schedules, manual runs and pull requests
 or merge-queue entries that change a dependency manifest or carry the
-`dependency-audit` label; on other pull requests a new upstream advisory is a
+`dependency-audit` label, and on every `release/*` pull request, where the job
+also runs the OSV scan; on other pull requests a new upstream advisory is a
 warning, so one published advisory cannot turn every open PR red at once.
 The red it produces lands on master instead, and is handled like any other:
 a push-to-master red opens the Test `master-red` issue, a scheduled red the
@@ -431,6 +502,13 @@ entry after its `ignoreUntil` date, and `scripts/ci-dependency-audit.sh` passes
 each id to the admin `bun audit` until that date, then reports
 `audit_ignore_expired`, which blocks like an advisory. No ignore entries are
 currently active (GHSA-fc5q-39xc-vjpf was withdrawn upstream on 2026-11-18).
+
+## Downloaded history
+
+`fetch-depth: 0` downloads every branch with every old file, which took about
+two minutes in December 2026. The Semgrep check starts from a one-commit checkout
+and fetches only its own branch's commits, without file contents
+(`--filter=blob:none`); git downloads the few files the scan compares.
 
 ## Crash robot ceilings
 
@@ -532,43 +610,9 @@ the same profile and costs the same per run; the merge queue is inert, so it
 adds nothing today. If the added median PR wall time exceeds 15 minutes over
 a week, the agent on release duty records it on the CI health issue.
 
-## Rust addon required
-
-`.github/workflows/rust-addon-required.yml` runs on every pull request to master and every push to master on 4-vCPU
-Ubicloud runners: `rust-addon-prepare` (40-minute limit) restores or builds the Linux x64 addon once and uploads it
-as a run-scoped artifact with its SHA-256 alongside the frozen shard-weight table, `rust-addon-shard` fans the lane
-list across four parallel LPT-balanced shards (25-minute limit each) that verify both digests before running tests,
-and the required `rust-addon-required` aggregator (`ubicloud-standard-2-ubuntu-2404`, co-located on Ubicloud's
-cache backend so `rust-addon-prepare` hits saved addon and shard-weight caches) verifies a pairwise-disjoint 100%
-union across all four shards before saving the addon cache (and updated shard weights on master pushes). Unlike
-`rust-engine.yml` it has no path filter, so a head that does not touch the Rust engine still proves the addon builds
-and loads. It takes the Linux x64 addon `rust-engine.yml` saved for the same `rust/` tree, else the one it saved
-itself, else it builds with `bun run rust:build`. Then it runs, one Bun process per file, the files that load the
-addon and that no other workflow runs (the list is in the workflow's test step; the PostgreSQL files run against
-each shard's service container),
-every `test/engine-parity/*.test.ts` file with the Rust arm (`GBRAIN_TEST_RUST_ARM=1`), and the Rust arm of four
-parity files outside that directory that the unit suite runs without it. A build first deletes any addon the
-restored build directory holds, so only that build's output passes. A missing addon fails the job. Each file's
-Bun process writes a JUnit report, and `scripts/ci-rust-addon-lane-verdict.ts` passes the file only when the
-process exits 0 and its own report shows the file finished with no failure and at least one test run, so a summary
-printed by a nested Bun process never counts. Every count in the report must match the test results under it, so a
-counter with no result behind it, or a test outside the file, fails. An addon file must also show its addon tests
-ran: no test skipped and at least the file's test count run, or, for the two files that skip tests by engine kind,
-a run of both named addon tests on each engine and in each Postgres pool block, or, for `whoami-shared-owner-change`,
-a test run in its Rust block. `rust-engine-shadow`, where only one of 107 tests needs the addon, also names that test.
-A change that removes a test from an addon file lowers that count in the workflow. A parity file must prove its Rust arm ran: the harness's `[rust arm] <file>:` line with at
-least one case, or, for the four files outside the directory, a test run in the describe block that exists only on
-the Rust arm. `coverage.test.ts` opens no engine and needs no such proof. It is outside `cheap-tier` and `test-status`; the
-repository owner marks it required in branch protection. A new pull request head cancels the run for the old one;
-every push to master keeps its own run.
-
-Measured by hand on 2026-12-03 against master at `0dd1ac2958` on an 8-core machine: the test step's 79 files
-(16 lanes and 63 parity files) took 151 seconds with a 4-process pool, and a cold addon build took 3 minutes
-25 seconds. The four parity files added later took under 8 seconds each. In CI a head with an addon cache hit took 4 to 5 minutes; expect about 12 to 15 minutes on a cold build.
-
 ## Harness check
 
-`.github/workflows/harness-check.yml` runs on every pull request to master from a branch of this repository, on `ubuntu-latest` with a 45-minute limit. It is not a required check. After refusing fork heads and non-cone sparse-checking out `scripts/ci-bun-install.ts` and `scripts/ci-bounded-run.ts`, it fetches only the commit `HARNESS_EVALS_PIN` names from [harness-evals](https://github.com/garrytan/harness-evals) (a depth-1 fetch; a full clone took about two minutes) (`331dbc3f03`, harness-evals v0.0.136, `public-main` on 2026-12-14), restores or caches only the two allowlisted public upstream Docker base images (`oven/bun:*` and `debian:*`) under an exact image-ref hash key (zero prefix fallback, zero private `harness-evals` files, and zero cached PGLite brains), and builds the gbrain sidecar image for the pull request's head commit with harness-evals' `scripts/build-gbrain-image.sh --target keyword-keyless` (gbrain at that commit run from source, only the four keyless PGLite brains `dev`, `heldout`, `dev-company` and `dev-member` over the messy-company-v1 corpus plus the install bundle from `gbrain skillpack scaffold`, `compile-context` and `gbrain setup`, intentionally omitting five unused brain build stages (`heldout-company`, `heldout-member`, `dev-member-acl` `--access rules`, `dev-labelled`, and `dev-company-labelled` `--labels readers`, whose build coverage stays on full `--target keyword` recall/paid runs and gbrain's own access-rules/labels test suites) behind fail-closed missing-brain guards; no key anywhere), and runs the keyless rungs of `scripts/gbrain-check.ts` against that image with `--no-build`: the fake harness through harness-evals' real runner and its world's gbrain tap, one trial on the starter surface, one on the verbs surface, one with the gbrain-docs bundle mounted, one on the company brain under scope `sources` with two members, plus a direct probe of the company brain that calls search, query, recall and list_pages for each member under that member's `source_ids` (15 members, 479 calls, 2,615 rows over 28 sources, 36 assertions passed, 0 failed, 1 pin diff, 0 cross-scope in live CI run 49411033545 at this pin). It gates on cross-scope isolation and guard integrity: the job fails when the count of pages or rows returned outside a member's grant is not zero, when a missing-brain guard error fires under `--target keyword-keyless`, when the scoped probe or scoped trial did not run, or when no `check.json` was written (the image did not build or the check did not finish); every other failed assertion of gbrain-check (a tool count off harness-evals' pin, a missing search tool or verb, a retrieval that misses the known dev page, an install bundle or view digest, the Hermes context, the installer's brain-first block or per-turn hook files) is a `::warning::` in the job log and a line in the job summary, so a pull request that changes the tool list or the install output is told and not blocked. The only secret it reads is `HARNESS_EVALS_READ_TOKEN`, a fine-grained token with Contents: read on the private harness-evals repository; it reads no model key and runs no paid trial (the metering proxy runs with placeholder keys the fake harness never uses). When the secret is not set, the job's first step writes a `::notice::` and a "skipped" job summary naming the missing secret, every later step is skipped, and the job succeeds. A pull request from a fork is refused before that check: the image build fetches the commit from this repository, where a fork's commit does not exist. The artifact `harness-check-keyless` holds `summary.md`, `keyless/check.json` (every assertion and the evidence behind it, including `evidence.scoped` the gate reads) and `trials.jsonl`; never a trial's state or a token file.
+`.github/workflows/harness-check.yml` runs on same-repo pull requests to master (skipping fork heads cleanly via job-level `if`, while retaining the in-step fork refusal as defense-in-depth), on a 2-core Ubicloud machine ([runner capacity](TESTING.md#ci-runner-capacity)) with a 45-minute limit. Because `keyless` is a required status check in the `master` branch ruleset, `on.pull_request` carries no `paths` or `paths-ignore` filter (which would deadlock non-runtime PRs waiting forever for a check that never triggers); instead, an in-job fail-open `scope` step checks the PR's changed files via the GitHub API and skips the heavy Docker/harness build cleanly when every changed file (including rename origins) matches non-runtime paths (`docs/**`, `rust/**`, `rust-next/**`, `internal/**`, `changelog.d/**`, `behavior-changes.d/**`, `test/**`, `tests/**`, `spec/**`, `benchmarks/**`, `recipes/**`, root `*.md`, `llms.txt`, `llms-full.txt`), failing open to the full build on any API error, truncation, concurrent head/base change, non-master base ref, or non-PR event. After the gate step and non-cone sparse-checking out `scripts/ci-bun-install.ts` and `scripts/ci-bounded-run.ts`, it fetches only the commit `HARNESS_EVALS_PIN` names from [harness-evals](https://github.com/garrytan/harness-evals) (a depth-1 fetch; a full clone took about two minutes) (`331dbc3f03`, harness-evals v0.0.136, `public-main` on 2026-12-14), restores or caches only the two allowlisted public upstream Docker base images (`oven/bun:*` and `debian:*`) under an exact image-ref hash key (zero prefix fallback, zero private `harness-evals` files, and zero cached PGLite brains), and builds the gbrain sidecar image for the pull request's head commit with harness-evals' `scripts/build-gbrain-image.sh --target keyword-keyless` (gbrain at that commit run from source, only the four keyless PGLite brains `dev`, `heldout`, `dev-company` and `dev-member` over the messy-company-v1 corpus plus the install bundle from `gbrain skillpack scaffold`, `compile-context` and `gbrain setup`, intentionally omitting five unused brain build stages (`heldout-company`, `heldout-member`, `dev-member-acl` `--access rules`, `dev-labelled`, and `dev-company-labelled` `--labels readers`, whose build coverage stays on full `--target keyword` recall/paid runs and gbrain's own access-rules/labels test suites) behind fail-closed missing-brain guards; no key anywhere), and runs the keyless rungs of `scripts/gbrain-check.ts` against that image with `--no-build`: the fake harness through harness-evals' real runner and its world's gbrain tap, one trial on the starter surface, one on the verbs surface, one with the gbrain-docs bundle mounted, one on the company brain under scope `sources` with two members, plus a direct probe of the company brain that calls search, query, recall and list_pages for each member under that member's `source_ids` (15 members, 479 calls, 2,615 rows over 28 sources, 36 assertions passed, 0 failed, 1 pin diff, 0 cross-scope in live CI run 49411033545 at this pin). It gates on cross-scope isolation and guard integrity: the job fails when the count of pages or rows returned outside a member's grant is not zero, when a missing-brain guard error fires under `--target keyword-keyless`, when the scoped probe or scoped trial did not run, or when no `check.json` was written (the image did not build or the check did not finish); every other failed assertion of gbrain-check (a tool count off harness-evals' pin, a missing search tool or verb, a retrieval that misses the known dev page, an install bundle or view digest, the Hermes context, the installer's brain-first block or per-turn hook files) is a `::warning::` in the job log and a line in the job summary, so a pull request that changes the tool list or the install output is told and not blocked. The only secret it reads is `HARNESS_EVALS_READ_TOKEN`, a fine-grained token with Contents: read on the private harness-evals repository; it reads no model key and runs no paid trial (the metering proxy runs with placeholder keys the fake harness never uses). When the secret is not set, the job's first step writes a `::notice::` and a "skipped" job summary naming the missing secret, every later step is skipped, and the job succeeds. A pull request from a fork skips cleanly before the job starts via the job-level `if` (while the in-step fork refusal remains as defense-in-depth): the image build fetches the commit from this repository, where a fork's commit does not exist. The artifact `harness-check-keyless` holds `summary.md`, `keyless/check.json` (every assertion and the evidence behind it, including `evidence.scoped` the gate reads) and `trials.jsonl`; never a trial's state or a token file.
 
 Measured by hand on 2026-10-26 against master at `b06ac32b` (0.60.465.0) on a 2-core, 7 GB Linux machine (Docker 29.9.2, bun 1.4.4): image build 359 s, check 59 s (30 assertions passed, 0 failed, 0 pin diffs, cross-scope pages 0), 457 s end to end. A CI runner is not measured yet. The pin moved to v0.0.59 on 2026-10-31: v0.0.9 failed to build its image against master once `gbrain setup hermes --instructions-only` began writing the shell-hooks allowlist lock; v0.0.59 against the train R head (`32f1748a`) built and passed (37 assertions, 0 failed, 0 pin diffs, cross-scope pages 0, check 62 s).
 
@@ -576,11 +620,11 @@ Measured by hand on 2026-10-26 against master at `b06ac32b` (0.60.465.0) on a 2-
 
 ## Trunk Dynamic CI
 
-Trunk Dynamic CI (private beta; [docs](https://docs.trunk.io/ci/dynamic-ci)) decides per pull-request push which jobs still need to run, from this repository's own CI history. A `dynamic-ci` job in `test.yml`, `scale-tier.yml`, `tla-spec.yml` and the reusable `persistence-validation.yml` runs `trunk-io/dynamic-ci` (pinned to v1, v0.1.13) with the `TRUNK_API_TOKEN` repository secret and writes one output per gated job. The step has `continue-on-error: true` and a 3-minute step timeout inside the job's 5, so a failed or hung Trunk call leaves the outputs empty and the check green instead of red on the head (a lost runner still fails the job).
+Trunk Dynamic CI (private beta; [docs](https://docs.trunk.io/ci/dynamic-ci)) decides per pull-request push which jobs still need to run, from this repository's own CI history. A `dynamic-ci` job in `test.yml`, `tla-spec.yml` and the reusable `persistence-validation.yml` runs `trunk-io/dynamic-ci` (pinned to v1, v0.1.13) with the `TRUNK_API_TOKEN` repository secret and writes one output per gated job. The step has `continue-on-error: true` and a 3-minute step timeout inside the job's 5, so a failed or hung Trunk call leaves the outputs empty and the check green instead of red on the head (a lost runner still fails the job).
 
-- **Gated jobs.** `test.yml`: `security-regressions` (including the Windows and macOS cells), `native-locks`, `stress-changed-tests` and the pull-request-only `enumeration-census-tests` ([above](#enumeration-and-census-tests)). `test.yml`'s `dynamic-ci` job depends on `changes` (sequencing `dynamic-ci` and its gated jobs after `changes` on pull requests) and omits `native-locks` from `job-keys` whenever `changes.outputs.native-scope == 'smoke'` (when `changes` already skips `native-locks` on the pull request), so Trunk is not asked about `native-locks` when `changes` skips it; `native-locks` keeps its output and `!= 'false'` gate so its own `changes` condition decides smoke pull requests, while `native-scope != 'smoke'` passes `native-locks` to Trunk unchanged and the other three gated `test.yml` keys remain unconditionally in `job-keys`. `persistence-validation.yml`: `crash-robot` and `convergence`, each on its own verdict, so the crash robot's flakes never decide whether convergence runs; `test.yml` calls it ungated and passes `TRUNK_API_TOKEN` in, and its five full-profile lanes, which never run on a pull request, are not asked about. `scale-tier.yml`: `scale`. `tla-spec.yml`: `tla` (`tla-nightly` is not gated; master pushes and the nightly run still run `tla`). The `test.yml` jobs were chosen from the seven days before 2026-11-04 as the pull-request jobs that take minutes and nearly always pass; `tla` because a replay of pull requests from 11-06 to 11-16 found it nearly always passing where Trunk would have skipped it. `harness-check.yml`'s `keyless` stays ungated: it runs only on pull requests and no push, schedule or full-ci dispatch runs it, so under enforcement a `false` verdict would remove the only run of the cross-scope check for that head. `changes`, `gitleaks`, `dependency-audit`, `verify`, `typecheck`, `semgrep`, the scale `plan` and the aggregates are not gated.
+- **Gated jobs.** `test.yml`: `security-regressions` (including the Windows and macOS cells), `native-locks`, `stress-changed-tests` and the pull-request-only `enumeration-census-tests` ([above](#enumeration-and-census-tests)). `test.yml`'s `dynamic-ci` job depends on `changes` (sequencing `dynamic-ci` and its gated jobs after `changes` on pull requests) and omits `native-locks` from `job-keys` whenever `changes.outputs.native-scope == 'smoke'` (when `changes` already skips `native-locks` on the pull request), so Trunk is not asked about `native-locks` when `changes` skips it; `native-locks` keeps its output and `!= 'false'` gate so its own `changes` condition decides smoke pull requests, while `native-scope != 'smoke'` passes `native-locks` to Trunk unchanged and the other three gated `test.yml` keys remain unconditionally in `job-keys`. `persistence-validation.yml`: `crash-robot` and `convergence`, each on its own verdict, so the crash robot's flakes never decide whether convergence runs; `test.yml` calls it ungated and passes `TRUNK_API_TOKEN` in, and its five full-profile lanes, which never run on a pull request, are not asked about. `tla-spec.yml`: `tla` (`tla-nightly` is not gated; master pushes and the nightly run still run `tla`). The `test.yml` jobs were chosen from the seven days before 2026-11-04 as the pull-request jobs that take minutes and nearly always pass; `tla` because a replay of pull requests from 11-06 to 11-16 found it nearly always passing where Trunk would have skipped it. `harness-check.yml`'s `keyless` stays ungated: it runs only on pull requests and no push, schedule or full-ci dispatch runs it, so under enforcement a `false` verdict would remove the only run of the cross-scope check for that head. `changes`, `gitleaks`, `dependency-audit`, `verify`, `typecheck`, `semgrep`, `scale-tier.yml` and the aggregates are not gated.
 - **Form.** A gated job lists `dynamic-ci` in `needs` and its `if` is `!cancelled() && needs.dynamic-ci.outputs.<job key> != 'false'`, or starts with that and ` &&`, followed by `needs.<other>.result == 'success'` for every other job it needs and then its original condition. `!cancelled()` keeps a skipped or failed filter from skipping the job, `!= 'false'` makes an empty output (no token, a Trunk outage, no verdict yet) run it, and the `result == 'success'` checks keep what the implicit `success()` did before.
 - **Events.** The filter's `if` is `github.event_name == 'pull_request'`. On a push, merge-queue entry, schedule or dispatch (the full-ci run) it is skipped, every output is empty, and every gated job runs exactly as before (`enumeration-census-tests` runs only on pull requests anyway), so `full-suite`, `e2e-full-suite` and the ci-reuse evidence are unchanged. Inside the reusable `persistence-validation.yml`, `github.event_name` is the caller's, so the same holds there. `e2e.yml` has no pull-request trigger and no filter.
 - **Token.** A pull request from a fork gets no repository secrets, so its filter has no token: v0.1.13 (since v0.1.12) says so in the log and sets every output to `true`, and every gated job runs. That is the "Input required and not supplied: token" fail-open the 2026-11-17 replay counted on red pull-request runs (v0.1.7 left the outputs empty); every sampled one came from a fork. On a non-2xx API response, v0.1.13 also appends Trunk's error message to the fail-open reason and documents that `token` takes a Trunk API key with the `Generate Dynamic CI plans` permission. A reusable workflow gets no secret its caller does not pass, so each caller of `persistence-validation.yml` passes `TRUNK_API_TOKEN` and grants `pull-requests: read`; without them the filter would fail open on every run and Trunk would never learn. A failed job inside a called workflow fails the whole call, so that filter job also carries job-level `continue-on-error: true`: a lost runner or a job timeout there leaves the cheap tier green, as it does for `test.yml`'s filter.
-- **Modes.** A repository starts in Learning mode: Trunk records a verdict for every gated job and skips nothing. Enforcement is the Mode dropdown in the repository's row on the Dynamic CI settings page in the Trunk web app (app.trunk.io), not this file; Learning mode can also enforce only for listed engineers or labels (the Allow list column). Under enforcement `cheap-tier` accepts a gated lane that skipped only when its verdict was exactly `'false'` and `changes` succeeded (`scripts/ci-cheap-tier.sh`). Before enforcing, weigh three gaps. `stress-changed-tests` repeats changed tests only on pull requests (no full run repeats them), so a skip there removes that check for the push. A `'false'` verdict also skips `scale` on a pull request that carries the `scale-tier` label, since Trunk does not read labels. And Trunk learns false skips from its own merge queue; gbrain's backstop is the full-ci dispatch, which skips the filter, so a gated lane that a pull request skipped and full-ci then failed never reaches Trunk as a false skip. Pin a job to run on the Configuration tab when a gap matters.
+- **Modes.** A repository starts in Learning mode: Trunk records a verdict for every gated job and skips nothing. Enforcement is the Mode dropdown in the repository's row on the Dynamic CI settings page in the Trunk web app (app.trunk.io), not this file; Learning mode can also enforce only for listed engineers or labels (the Allow list column). Under enforcement `cheap-tier` accepts a gated lane that skipped only when its verdict was exactly `'false'` and `changes` succeeded (`scripts/ci-cheap-tier.sh`). Before enforcing, weigh two gaps. `stress-changed-tests` repeats changed tests only on pull requests (no full run repeats them), so a skip there removes that check for the push. (`scale-tier.yml` no longer carries a `dynamic-ci` filter because `scale` was pinned to always run in Trunk, making the filter a no-op on every PR.) And Trunk learns false skips from its own merge queue; gbrain's backstop is the full-ci dispatch, which skips the filter, so a gated lane that a pull request skipped and full-ci then failed never reaches Trunk as a false skip. Pin a job to run on the Configuration tab when a gap matters.
 - **Guard.** `scripts/check-dynamic-ci.ts` (in `bun run verify`) fails when a filter job can run on another event, sits in a workflow with neither a pull-request trigger nor `workflow_call`, is not SHA-pinned, lacks `continue-on-error: true` or a step timeout below the job's, has an empty or duplicate `job-keys` entry, exports outputs that differ from its static `job-keys` or from the branch union of a conditional `${{ <cond> && '<keys>' || '<keys>' }}` `job-keys`, or uses a conditional `job-keys` with unbalanced quotes or parentheses, a top-level `||` before `&&`, an empty branch, or a `needs.<dep>` / `needs.<dep>.outputs.<name>` reference missing from the filter's `needs` or `<dep>`'s `outputs`; when a gated job's `if` lacks the form above or has a top-level `||` after it; when a merge or release aggregate is gated; and when a filter job in a reusable workflow lacks job-level `continue-on-error: true`, the workflow does not declare an optional `TRUNK_API_TOKEN` secret, or a caller does not pass it or explicitly grant `pull-requests: read`.

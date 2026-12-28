@@ -142,16 +142,23 @@ export async function pageSnapshotBatchCarriesSourceWideOnce(engine: BrainEngine
   };
   const { snapshots, covered } = await readPageSnapshotsBatch(counted, refs);
   expect(covered).toBe(refs.length);
-  expect(shipped.reduce((a, b) => a + b, 0)).toBeLessThan(2 * (SOURCE_WIDE_COUNT + 1));
+  // Subject-'*' withdrawals ride as a compact count/latest marker and resolve only matching fence hashes:
+  // zero unrelated '*' rows are shipped in the batch statement.
+  expect(shipped.reduce((a, b) => a + b, 0)).toBeLessThan(10);
   for (const ref of refs) expect(snapshots.get(pageSnapshotKey(ref.sourceId, ref.slug)) ?? null).toEqual(await engine.readPageSnapshot(ref.slug, { sourceId: ref.sourceId }));
   const erin = snapshots.get(pageSnapshotKey(SOURCE_WIDE, 'people/erin-example'))!;
-  expect(erin.withdrawals).toHaveLength(SOURCE_WIDE_COUNT + 2);
+  expect(erin.globalWithdrawals?.count).toBe(SOURCE_WIDE_COUNT + 1);
+  expect(erin.withdrawals).toHaveLength(2);
   const shipsWeekly = erin.withdrawals.filter(w => w.fact_hash === claimHash('ships weekly'));
   expect(shipsWeekly.map(w => [w.visibility, new Date(w.withdrawn_at).toISOString()])).toEqual([
     ['private', '2026-04-01T00:00:00.000Z'], ['world', '2026-02-01T00:00:00.000Z']]);
   expect(erin.page.compiled_truth).toContain('~~Ships  Weekly~~');
-  expect(snapshots.get(pageSnapshotKey(SOURCE_WIDE, 'people/frank-example'))!.withdrawals).toHaveLength(SOURCE_WIDE_COUNT + 2);
-  expect(snapshots.get(pageSnapshotKey(SOURCE_WIDE, 'notes/wide-plain-example'))!.withdrawals).toHaveLength(SOURCE_WIDE_COUNT + 1);
+  const frank = snapshots.get(pageSnapshotKey(SOURCE_WIDE, 'people/frank-example'))!;
+  expect(frank.globalWithdrawals?.count).toBe(SOURCE_WIDE_COUNT + 1);
+  expect(frank.withdrawals).toHaveLength(2);
+  const widePlain = snapshots.get(pageSnapshotKey(SOURCE_WIDE, 'notes/wide-plain-example'))!;
+  expect(widePlain.globalWithdrawals?.count).toBe(SOURCE_WIDE_COUNT + 1);
+  expect(widePlain.withdrawals).toHaveLength(1);
   expect(snapshots.get(pageSnapshotKey('default', 'people/alice-example'))!.withdrawals).toHaveLength(1);
 }
 

@@ -1,4 +1,7 @@
 /** `sync --all --missing-path`: classify sources whose checkout is absent here. */
+import { existsSync } from 'node:fs';
+import { isMacOsRemovableVolumePath } from '../../core/macos-removable-volume.ts';
+import { probeHostDirectoryReadAccess } from '../macos-removable-volume-host.ts';
 
 /** Mode for `sync --all --missing-path`: what to do when a source's
  * local_path does not exist on this machine. */
@@ -35,6 +38,19 @@ export function parseMissingPathMode(args: string[]): MissingPathMode {
     `present on this machine as skipped instead of failed, or \`--missing-path ` +
     `fail\` (the default) to keep them loud.`,
   );
+}
+
+/**
+ * Check whether a source path is present on this host without silently treating
+ * a macOS removable-volume TCC permission failure (EPERM/EACCES) as absent.
+ */
+export function isLocalPathPresentOrTccBlocked(targetPath: string): boolean {
+  if (isMacOsRemovableVolumePath(targetPath)) {
+    const probed = probeHostDirectoryReadAccess(targetPath);
+    if (!probed.ok && probed.kind === 'permission_denied' && probed.tcc) return true;
+    return probed.ok;
+  }
+  return existsSync(targetPath);
 }
 
 /**

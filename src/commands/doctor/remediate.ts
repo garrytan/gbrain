@@ -26,6 +26,7 @@
  * step to run, or a resume is refused.
  */
 import type { BrainEngine } from '../../core/engine.ts';
+import { SPEND_HOOK_ENDED } from '../../core/spend-hook/setting.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
 import { clearHealthMemo } from '../../core/health-memo.ts';
 import type { RemediationPlan, RemediationResult } from '../../core/remediation/types.ts';
@@ -48,8 +49,8 @@ plus one combined command. Read-only.
 --remediate runs job steps; with --include-repairs it also runs the repair
 steps (the user's agreement; local brain host only). Without it, repair steps
 are listed as skipped. It asks before any work (and before schema migrations):
-  --yes              Authorizes the paid job steps. Without --max-usd the run is
-                     capped at the estimate x1.5 (floor $0.25; $5 with no estimate).
+  --yes              Authorizes the paid job steps. Without --max-usd
+                     nothing stops the run at an amount.
   --expect <hash>    With --include-repairs, --yes must name the plan the user
                      approved (plan_hash from --remediation-plan or the refusal);
                      a changed plan re-asks.
@@ -61,7 +62,10 @@ are listed as skipped. It asks before any work (and before schema migrations):
                      command. --resume without --max-usd reuses the recorded cap.
   --target-score <n> Governs job steps only; included repair steps always run to
                      completion.
-  --no-embed         Repair steps re-seal or stamp text only (no paid embeddings).
+  --no-embed         Repair steps skip their own inline embedding. Repairs that
+                     republish pages (timeline, visibility and the other effect
+                     kinds) still re-embed what they publish, and the plan
+                     marks them paid.
   --json             Findings classified cleared, pending, consent_required,
                      operator_required and unsupported.
 
@@ -160,7 +164,16 @@ export async function pendingMigrationsNotice(engine: BrainEngine): Promise<Noti
   const { resolveBrainId } = await import('../../core/brain-resolver.ts');
   const { getCliOptions } = await import('../../core/cli-options.ts');
   try { if (resolveBrainId(getCliOptions().brain) !== 'host') return null; } catch { return null; }
-  if (!(await hasPendingMigrations(engine))) return null;
+  const { rethrowCapabilityRefusal } = await import('../../core/engine-capability-refusal.ts');
+  let pending = false;
+  try {
+    pending = await hasPendingMigrations(engine);
+  // silent-read-ok: probe-only doctor remediation plan skips the pending-migrations notice on transient config-read errors
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return null;
+  }
+  if (!pending) return null;
   const current = await engine.getConfig('version').catch(() => null);
   return {
     code: 'migrations_pending', kind: 'safety',
@@ -323,7 +336,7 @@ export function classifyWaveFindings(before: WaveFinding[], after: WaveFinding[]
   const findings: RemediationFinding[] = [];
   for (const now of after) {
     const was = before.find(b => b.spec.id === now.spec.id);
-    const kind = waveRepairKind(now.spec);
+    const kind = waveRepairKind(now.spec, now.state === 'ok' && was && was.state !== 'ok' ? was.check : now.check);
     if (now.state === 'ok') {
       if (was && was.state !== 'ok') findings.push({ check_id: now.spec.id, class: 'cleared', message: now.check.message, ...(kind ? { repair_kind: kind } : {}) });
       continue;
@@ -332,7 +345,7 @@ export function classifyWaveFindings(before: WaveFinding[], after: WaveFinding[]
     if (now.state === 'unknown') { findings.push({ ...base, class: 'pending', instruction: 'The check could not run; rerun gbrain doctor on the brain host.' }); continue; }
     if (now.check.details?.partial === true) {
       findings.push({ ...base, class: 'pending', ...(kind ? { repair_kind: kind } : {}),
-        instruction: `The scan stopped at its deadline, so the finding is incomplete; raise ${now.spec.id === 'fence_integrity' ? 'GBRAIN_DOCTOR_FENCE_TIMEOUT_MS' : 'GBRAIN_DOCTOR_FM_TIMEOUT_MS'} and rerun gbrain doctor --only ${now.spec.id} on the brain host.` });
+        instruction: `The scan stopped at its deadline, so the finding is incomplete; raise ${now.spec.id === 'fence_integrity' ? 'GBRAIN_DOCTOR_FENCE_TIMEOUT_MS' : 'GBRAIN_DOCTOR_FM_TIMEOUT_MS'} and rerun gbrain doctor --only ${now.spec.id} --budget-ms 0 on the brain host.` });
       continue;
     }
     if (now.spec.resolution === 'operator') { findings.push({ ...base, class: 'operator_required', instruction: now.spec.instruction }); continue; }
@@ -371,9 +384,9 @@ export async function runRemediate(engine: BrainEngine, args: string[], complete
   if (args.includes('--help') || args.includes('-h')) { console.log(REMEDIATE_HELP); return; }
   const targetScore = parseIntFlag(args, '--target-score') ?? 90;
   const maxJobs = parseIntFlag(args, '--max-jobs') ?? Infinity;
-  // --max-cost is an alias for --max-usd; both feed the pre-flight refusal
+  // --max-cost and --max-cost-usd are aliases for --max-usd; all feed the pre-flight refusal
   // and, via withBudgetTracker, the mid-run BudgetExhausted hard stop.
-  const maxUsdRaw = parseFloatFlag(args, '--max-usd') ?? parseFloatFlag(args, '--max-cost');
+  const maxUsdRaw = parseFloatFlag(args, '--max-usd') ?? parseFloatFlag(args, '--max-cost') ?? parseFloatFlag(args, '--max-cost-usd');
   let maxUsd = maxUsdRaw === null ? undefined : maxUsdRaw;
   const dryRun = args.includes('--dry-run');
   const skipConfirm = args.includes('--yes');
@@ -417,7 +430,7 @@ export async function runRemediate(engine: BrainEngine, args: string[], complete
   const before = dryRun ? [] : await runWaveChecks(engine);
 
   const result = await runRemediation(engine,
-    { targetScore, maxJobs, maxUsd, capSource, dryRun, resume: resumeMode, resumePlanHash, inlineJobs: true, repairs: { include: includeRepairs, remote: false, noEmbed } },
+    { targetScore, maxJobs, maxUsd, capSource, dryRun, resume: resumeMode, resumePlanHash, inlineJobs: true, showSpend: true, repairs: { include: includeRepairs, remote: false, noEmbed } },
     {
       onTargetUnreachable: (target, ceiling) => {
         console.error(`[remediate] target ${target} unreachable; max autonomous = ${ceiling}/100. `
@@ -433,13 +446,13 @@ export async function runRemediate(engine: BrainEngine, args: string[], complete
         + `(recorded in the checkpoint unless --max-usd was given); $${spent.toFixed(4)} already spent.`),
       onResumeLoaded: (planHash, completed, remaining) => console.error(`[remediate --resume] resuming plan_hash=${planHash}: ${completed} step(s) completed, ${remaining} remaining.`),
       onRepairStepEnd: (step, r) => log(`  repair ${step.kind}: ${r.status}${r.applied ? `, applied ${r.applied}` : ''}${r.message ? ` — ${r.message}` : ''}`),
-      onBudgetExhausted: (_planHash, snapshot) => console.error(`\n[remediate] Budget exhausted (${snapshot.reason}): spent $${snapshot.spent.toFixed(4)} `
+      onBudgetExhausted: (_planHash, snapshot) => console.error(snapshot.reason === 'hook' ? `\n[remediate] ${SPEND_HOOK_ENDED}` : `\n[remediate] Budget exhausted (${snapshot.reason}): spent $${snapshot.spent.toFixed(4)} `
         + `of the cumulative cap $${snapshot.cap.toFixed(2)}. Checkpoint saved (cap, consent and remaining steps).`),
     });
 
   if (!dryRun) clearHealthMemo(engine);
 
-  if (result.budget_exhausted && capSource !== 'user') {
+  if (result.budget_exhausted && result.budget_exhausted.reason !== 'hook' && capSource !== 'user') {
     const cap = result.budget?.max_usd ?? result.budget_exhausted.cap;
     const e = derivedCapExhaustedError({ command: 'doctor --remediate', capUsd: cap, spentUsd: result.budget_exhausted.spent,
       checkpoint: `plan_hash ${result.budget_exhausted.plan_hash}`,

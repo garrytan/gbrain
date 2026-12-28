@@ -24,7 +24,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { DUPLICATE_KINDS, entityPagesOf, findTypedDuplicateGroups, type DuplicateEvidence, type DuplicateGroup, type DuplicateKind, type DuplicateResult, type EntityKind, type EntityPage } from '../core/entities/duplicates.ts';
 import { autoLinkCompanies } from '../core/entities/company-auto-link.ts';
-import { canonicalOf, decidedSets, decisionId, fillDecisionEvidence, forgetDecisions, identityHome, reconcileDecisions, recordDecisions, unpublishableMembers, type DecisionInput, type RecordResult } from '../core/entities/identity-decisions.ts';
+import { apartNow, canonicalOf, decidedSets, decisionId, fillDecisionEvidence, forgetDecisions, identityHome, membersNow, reconcileDecisions, recordDecisions, unpublishableMembers, type DecisionInput, type RecordResult } from '../core/entities/identity-decisions.ts';
 import type { IdentityDecisionsRead, IdentityMemberRef } from '../core/engine-sql/identity-decisions.ts';
 import { identityIdsForPages, isEntityId, listEntityIdentities, validateEntityId } from '../core/entity-identity.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
@@ -172,6 +172,18 @@ async function readDecisions(engine: BrainEngine): Promise<IdentityDecisionsRead
 export async function scan(engine: BrainEngine, opts: { kind?: DuplicateKind; sourceId?: string } = {}): Promise<Scan> {
   const read = await readDecisions(engine);
   const { result, kindOf, pages } = await findTypedDuplicateGroups(engine, { ...opts, decided: decidedSets(read) });
+  const inIdentity = await settledIdentitiesOf(engine, result.groups);
+  const settled = (g: DuplicateGroup) => {
+    if (g.kind !== 'cross_source' || sharesSource(g) || g.class === 'conflict' || g.members.length === 0) return false;
+    const ids = g.members.map(m => inIdentity.get(memberText(m)));
+    return ids.every(id => id !== undefined && id === ids[0]);
+  };
+  if (result.groups.some(settled)) {
+    result.groups = result.groups.filter(g => !settled(g));
+    for (const k of DUPLICATE_KINDS) result.counts.by_kind[k] = 0;
+    for (const c of Object.keys(result.counts.by_class)) result.counts.by_class[c as keyof typeof result.counts.by_class] = 0;
+    for (const g of result.groups) { result.counts.by_kind[g.kind]++; result.counts.by_class[g.class]++; }
+  }
   return { result, read, kindOf, pages };
 }
 
@@ -263,6 +275,16 @@ export function previewHash(groups: DuplicateGroup[]): string {
 /** The identity group each member sits in; a group the company sweep made is left out, since a confirm takes it over. */
 async function identitiesOf(engine: BrainEngine, groups: DuplicateGroup[]): Promise<Map<string, string>> {
   const ids = await identityIdsForPages(engine, groups.flatMap(g => g.members.map(m => ({ sourceId: m.source_id, slug: m.slug }))));
+  return new Map([...ids].filter(([, id]) => !id.startsWith('dedupe-auto/')));
+}
+
+/** Like identitiesOf, without the links a contacts source made by itself: those stay in the preview so the owner can reject a wrong one. */
+async function settledIdentitiesOf(engine: BrainEngine, groups: DuplicateGroup[]): Promise<Map<string, string>> {
+  const ids = await identityIdsForPages(
+    engine,
+    groups.flatMap(g => g.members.map(m => ({ sourceId: m.source_id, slug: m.slug }))),
+    { excludeEstablishedBy: CONTACT_LINK_ORIGINS },
+  );
   return new Map([...ids].filter(([, id]) => !id.startsWith('dedupe-auto/')));
 }
 
@@ -403,9 +425,9 @@ async function runConfirm(engine: BrainEngine, args: string[]): Promise<void> {
     }
     if (f.join && chosen.length) {
       const joined = [...(await listEntityIdentities(engine, { entityId: f.join })).map(m => memberText(m)), ...chosen.flatMap(g => g.members.map(memberText))];
-      const rejected = read.decisions.find(d => d.verdict === 'different' && d.members.filter(m => joined.includes(memberText(m))).length > 1);
+      const rejected = read.decisions.find(d => d.verdict === 'different' && !d.overruled && membersNow(d).filter(m => joined.includes(memberText(m))).length > 1);
       if (rejected) {
-        const pair = rejected.members.filter(m => joined.includes(memberText(m))).slice(0, 2).map(memberText);
+        const pair = membersNow(rejected).filter(m => joined.includes(memberText(m))).slice(0, 2).map(memberText);
         throw notConfirmable(chosen[0]!, 'rejected_pair', `with --join ${f.join} would put ${pair.join(' and ')} in one identity, but they are recorded as different people or companies (decision ${rejected.decision_id})`);
       }
       entityFor = () => f.join!;
@@ -414,16 +436,22 @@ async function runConfirm(engine: BrainEngine, args: string[]): Promise<void> {
   if (!chosen.length) { if (f.json) console.log(JSON.stringify({ confirmed: [] })); else console.log('Nothing to confirm.'); return; }
   const decisions: DecisionInput[] = [];
   for (const g of chosen) {
-    decisions.push({ verdict: 'same', members: g.members, group_id: g.id, entity_id: entityFor(g), canonical: await canonicalOf(engine, g.members, home?.sourceId ?? null), decided_by: DECIDED_BY });
+    decisions.push({ verdict: 'same', members: g.members, group_id: g.id, entity_id: entityFor(g), canonical: await canonicalOf(engine, g.members, home?.sourceId ?? 'default'), decided_by: DECIDED_BY });
   }
   const r = await recordDecisions(engine, decisions, `dedupe: confirm ${decisions.length} duplicate group(s) as one person or company`);
   const pending = (await engine.listIdentityDecisions()).pending;
+  const effectiveCanonical = new Map<string, IdentityMemberRef>();
+  for (const entityId of new Set(decisions.map(d => d.entity_id).filter((id): id is string => !!id))) {
+    const current = (await listEntityIdentities(engine, { entityId })).find(m => m.canonical);
+    if (current) effectiveCanonical.set(entityId, { source_id: current.source_id, slug: current.slug });
+  }
+  const canonicalFor = (d: DecisionInput): IdentityMemberRef => (d.entity_id ? effectiveCanonical.get(d.entity_id) : undefined) ?? d.canonical!;
   if (f.json) {
-    console.log(JSON.stringify({ confirmed: decisions.map(d => ({ group_id: d.group_id, entity_id: d.entity_id, canonical: d.canonical, members: d.members })), store: r.store,
+    console.log(JSON.stringify({ confirmed: decisions.map(d => ({ group_id: d.group_id, entity_id: d.entity_id, canonical: canonicalFor(d), members: d.members })), store: r.store,
       ...(r.receipt ? { commit: r.receipt.commit, outcome: r.receipt.outcome, ...(r.receipt.note ? { note: r.receipt.note } : {}) } : {}), pending }, null, 2));
     return;
   }
-  for (const d of decisions) console.log(`Confirmed ${d.group_id} as one: ${d.members.map(memberText).join(', ')} (identity ${d.entity_id}, canonical ${memberText(d.canonical!)}).`);
+  for (const d of decisions) console.log(`Confirmed ${d.group_id} as one: ${d.members.map(memberText).join(', ')} (identity ${d.entity_id}, canonical ${memberText(canonicalFor(d))}).`);
   console.log(storedText(r));
   if (pending.length) console.log(`${pending.length} member page(s) are not linked yet (page missing or in another group); gbrain doctor lists them.`);
 }
@@ -433,7 +461,7 @@ async function runReject(engine: BrainEngine, args: string[]): Promise<void> {
   if (!f) return;
   if (!f.ids.length) { console.error(`gbrain dedupe reject: name at least one group id.\n\n${HELP}`); setCliExitVerdict(2); return; }
   const { result, read } = await scan(engine);
-  const same = read.decisions.filter(d => d.verdict === 'same');
+  const same = read.decisions.filter(d => d.verdict === 'same' && !d.overruled);
   const decisions: DecisionInput[] = [];
   const collapsed = new Map((await listCollapses(engine)).map(c => [c.collapse, c]));
   const uncollapse = [...new Set(f.ids)].filter(id => collapsed.has(id)).map(id => collapsed.get(id)!);
@@ -448,9 +476,9 @@ async function runReject(engine: BrainEngine, args: string[]): Promise<void> {
     const person = linked.find(m => m.canonical) ?? linked.find(m => !contacts.includes(m));
     const auto = (linked.some(m => m.established_by === 'dedupe:auto') ? linked.filter(m => m.established_by === 'dedupe:auto')
       : contacts.length && person ? [person, ...contacts] : []).map(m => ({ source_id: m.source_id, slug: m.slug }));
-    const members = confirmed.length ? confirmed.map(d => ({ members: d.members, group_id: d.group_id ?? id,
+    const members = confirmed.length ? confirmed.map(d => ({ members: apartNow(d), group_id: d.group_id ?? id,
       decided_by: d.decided_by.startsWith(AUTO_DECIDED_BY) ? `${CORRECTS_PREFIX}${d.decided_by}` : DECIDED_BY }))
-      : [result.groups.find(g => g.id === id)?.members ?? read.decisions.find(d => d.group_id === id)?.members ?? (auto.length > 1 ? auto : undefined)]
+      : [result.groups.find(g => g.id === id)?.members ?? read.decisions.filter(d => d.group_id === id).map(apartNow)[0] ?? (auto.length > 1 ? auto : undefined)]
         .filter((m): m is IdentityMemberRef[] => !!m).map(m => ({ members: m, group_id: id, decided_by: DECIDED_BY }));
     if (!members.length) throw unknownGroup(id);
     for (const m of members) decisions.push({ verdict: 'different', members: m.members, group_id: m.group_id, entity_id: null, canonical: null, decided_by: m.decided_by });
@@ -461,9 +489,9 @@ async function runReject(engine: BrainEngine, args: string[]): Promise<void> {
   const undone = new Set(decisions.map(d => decisionId(d.members)));
   for (const d of decisions) {
     const keys = new Set(d.members.map(memberText));
-    const other = same.find(s => !undone.has(s.decision_id) && s.members.some(m => keys.has(memberText(m))));
+    const other = same.find(s => !undone.has(decisionId(apartNow(s))) && membersNow(s).some(m => keys.has(memberText(m))));
     if (!other) continue;
-    const member = other.members.find(m => keys.has(memberText(m)))!;
+    const member = membersNow(other).find(m => keys.has(memberText(m)))!;
     const both = [...new Set([...f.ids, other.entity_id!])];
     throw opError('identity_member_in_other_group',
       `gbrain dedupe reject: ${memberText(member)} of ${d.group_id} is in the group you confirmed as one person (${other.entity_id}); nothing was written.`,
@@ -629,7 +657,7 @@ async function runUndo(engine: BrainEngine, args: string[]): Promise<void> {
   if (await identityLinksOn(engine)) {
     const google = new Set((await engine.listAllSources()).filter(s => parseSourceConfig(s.config).kind === 'google').map(s => s.id));
     const bySource = new Map<string, string[]>();
-    for (const m of before.flatMap(d => d.members)) if (google.has(m.source_id)) bySource.set(m.source_id, [...bySource.get(m.source_id) ?? [], m.slug]);
+    for (const m of before.flatMap(membersNow)) if (google.has(m.source_id)) bySource.set(m.source_id, [...bySource.get(m.source_id) ?? [], m.slug]);
     for (const [sourceId, slugs] of bySource) await linkGoogleContacts(engine, sourceId, { apply: true, slugs });
   }
   if (f.json) {
@@ -719,8 +747,8 @@ async function runClasses(engine: BrainEngine, cmd: 'classes' | 'sample', args: 
     const live = autoClass === 'C7'
       ? (await collapsesSince(engine, from)).map(c => ({ decision: c.collapse, members: [{ source_id: c.source_id, slug: c.retired }, { source_id: c.source_id, slug: c.canonical }],
         decided_at: c.at, reject: `gbrain dedupe reject ${c.collapse}` }))
-      : autoLinksSince(read, from, autoClass).map(d => ({ decision: d.decision_id, members: d.members, entity_id: d.entity_id, decided_at: d.decided_at, reject: `gbrain dedupe reject ${d.entity_id}` }));
-    const corrected = correctionsSince(read, from, autoClass).map(d => ({ decision: d.decision_id, members: d.members, decided_at: d.decided_at, corrected: true as const }));
+      : autoLinksSince(read, from, autoClass).map(d => ({ decision: d.decision_id, members: membersNow(d), entity_id: d.entity_id, decided_at: d.decided_at, reject: `gbrain dedupe reject ${d.entity_id}` }));
+    const corrected = correctionsSince(read, from, autoClass).map(d => ({ decision: d.decision_id, members: membersNow(d), decided_at: d.decided_at, corrected: true as const }));
     const recent = [...live, ...corrected].sort((a, b) => (a.decision < b.decision ? -1 : a.decision > b.decision ? 1 : 0));
     const links = seededPick(recent, n ?? 20, seed);
     if (json) { console.log(JSON.stringify({ class: autoClass, since_hours: since / 3_600_000, n: n ?? 20, seed, total: recent.length, corrected: corrected.length, links }, null, 2)); return; }

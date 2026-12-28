@@ -1,6 +1,7 @@
 import { normalizeAlias, normalizeAliasList } from './search/alias-normalize.ts';
 import { buildBasenameIndex, queryBasenameIndex, normalizeBasename, FRONTMATTER_LINK_MAP, type LinkExtractionPack } from './link-extraction.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
+import { normalizeSlug } from './utils.ts';
 import { opError } from './ops/contract.ts';
 
 export interface SourceLocalReferencePage {
@@ -50,6 +51,11 @@ export function buildSourceLocalReferenceIndex(pages: readonly SourceLocalRefere
       if (!value || value.includes(':') || /[\\\x00-\x1f\x7f]/.test(value) || value.split('/').some(part => part === '..' || part === '.')) return [];
       const direct = exactMatches(value);
       if (direct.length) return direct;
+      const nfc = normalizeSlug(value.replace(/\.md$/i, ''));
+      if (nfc !== value) {
+        const nfcDirect = exactMatches(nfc);
+        if (nfcDirect.length) return nfcDirect;
+      }
       if (value.includes('/')) return exactMatches(slugifyPath(value));
       const rootMatches = [...new Set([slugifyPath(value), normalizeBasename(value)])].flatMap(exactMatches);
       return rootMatches.length ? rootMatches : namedMatches(value, dirHint);

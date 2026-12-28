@@ -1,0 +1,52 @@
+{
+  "schema_version": "engineering-report-job/v1",
+  "manifest": {
+    "release_order": 1,
+    "producer_stream": "ci-junit-main",
+    "producer": "junit",
+    "scope": {
+      "source_id": "build",
+      "tenant": "lab",
+      "project": "demo",
+      "room": "dev"
+    },
+    "run_id": "r-junit-1",
+    "parent_run_id": null,
+    "session_id": "s-junit-1",
+    "worker_id": "w-ci-1",
+    "attempt": 1,
+    "variant": "pglite-v1",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "before_commit": "0000000000000000000000000000000000000000",
+    "predecessor_event_id": null,
+    "pipeline": "serial-ci-v1",
+    "occurred_at": "2026-01-02T00:00:00Z",
+    "pr_number": 101,
+    "artifact_ref": "art-build-1",
+    "artifact_hash": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "test_map": {
+    "cache suite > keeps pinned entries": "cache-keeps-pinned",
+    "cache suite > evicts expired entries": "cache-evicts-expired"
+  },
+  "recipe": {
+    "experiment_id": "exp-cache-1",
+    "objective": "reduce-p95-latency",
+    "hypothesis": "lru-eviction-cuts-tail",
+    "alternative": "fifo-baseline",
+    "setup": "pglite-in-memory",
+    "control": "baseline-v1",
+    "variable": "eviction-window",
+    "measurement": 142.5,
+    "unit": "ms",
+    "threshold": {
+      "op": "lte",
+      "value": 100,
+      "unit": "ms"
+    },
+    "outcome": "discarded",
+    "reason": "latency-regression",
+    "applicability": "single-node-pglite",
+    "valid_until": "2026-02-01T00:00:00Z"
+  }
+}

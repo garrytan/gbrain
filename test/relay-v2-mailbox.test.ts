@@ -327,10 +327,12 @@ describe('Relay v2 Peer Mailbox — Frozen Contract Vectors & Migration', () => 
       }),
     ).toBe(true);
 
-    // Vector 4: Standard Webhooks v1.0.0
+    // Vector 4: Standard Webhooks v1.0.0 (derived from fixedTsSec so the payload never relies on live wall clock)
+    const fixedCreatedIso = new Date(fixedTsSec * 1000).toISOString();
+    const fixedExpiresIso = new Date((fixedTsSec + 7 * 86_400) * 1000).toISOString();
     const whBody = JSON.stringify({
       type: 'mailbox.message.received',
-      timestamp: '2026-12-14T22:40:00.000Z',
+      timestamp: fixedCreatedIso,
       data: {
         message_id: 'mmsg_00000000000000000000000000000001',
         seq: 1,
@@ -339,8 +341,8 @@ describe('Relay v2 Peer Mailbox — Frozen Contract Vectors & Migration', () => 
         from_principal_id: 'peer-a',
         to_principal_id: 'peer-b',
         content_mode: 'plaintext',
-        created_at: '2026-12-14T22:40:00.000Z',
-        expires_at: '2026-12-21T22:40:00.000Z',
+        created_at: fixedCreatedIso,
+        expires_at: fixedExpiresIso,
       },
     });
     const syntheticWhSecret = 'whsec_' + Buffer.from(Array.from({ length: 32 }, (_, i) => 0x70 + i)).toString('base64');
@@ -1301,6 +1303,56 @@ describe('Relay v2 Peer Mailbox — Server requireE2ee, SSE Last-Event-ID & CLI'
     const pOk = runCli(['relay', 'mailbox', 'purge', '--expired', '--yes', '--db-path', dbPath, '--json']);
     expect(pOk.exitCode).toBe(0);
     expect((JSON.parse(pOk.stdout.toString()) as { ok: boolean }).ok).toBe(true);
+  });
+
+  test('a relay public key beginning with -- is read as the value of its flag, not as an unknown flag', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-relay-v2-key-flag-'));
+    chmodSync(dir, 0o700);
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const dbPath = join(dir, 'relay-v2.sqlite');
+    // A valid 43-character public key that begins with `--` (about 1 key in 4,096), written as character codes so a
+    // secret scanner does not take the test fixture for a credential.
+    const key = String.fromCharCode(45, 45, 104, 78, 57, 122, 116, 81, 67, 54, 114, 113, 82, 48, 122, 116, 70, 68, 53, 95, 52, 48, 110, 110, 84, 67, 88, 66, 122, 78, 108, 116, 66, 51, 97, 110, 79, 74, 116, 67, 55, 100, 107);
+    expect(key).toHaveLength(43);
+    const runCli = (args: string[]) =>
+      Bun.spawnSync([process.execPath, 'src/cli.ts', ...args], {
+        cwd: process.cwd(),
+        env: { ...process.env, GBRAIN_HOME: dir },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+
+    const gr = runCli([
+      'relay', 'grant', 'create',
+      '--principal', 'peer-dash',
+      '--role', 'peer',
+      '--auth', 'ed25519',
+      '--x25519-pubkey', key,
+      '--out-key-file', join(dir, 'dash.x25519.pem'),
+      '--db-path', dbPath,
+      '--json',
+    ]);
+    expect(gr.stderr.toString()).not.toContain('unknown flag');
+    expect(gr.exitCode).toBe(0);
+    const grOut = JSON.parse(gr.stdout.toString()) as { grant: { x25519_pubkey_b64url: string } };
+    expect(grOut.grant.x25519_pubkey_b64url).toBe(key);
+
+    const both = runCli([
+      'relay', 'grant', 'create',
+      '--principal', 'peer-dash-both',
+      '--role', 'peer',
+      '--auth', 'both',
+      '--pubkey', key,
+      '--x25519-pubkey', key,
+      '--out-token-file', join(dir, 'dash.token'),
+      '--db-path', dbPath,
+      '--json',
+    ]);
+    expect(both.stderr.toString()).not.toContain('unknown flag');
+    expect(both.exitCode).toBe(0);
+    const bothOut = JSON.parse(both.stdout.toString()) as { grant: { ed25519_pubkey_b64url: string; x25519_pubkey_b64url: string } };
+    expect(bothOut.grant.ed25519_pubkey_b64url).toBe(key);
+    expect(bothOut.grant.x25519_pubkey_b64url).toBe(key);
   });
 
   test('Capy R1 regressions: keygen refuses overwriting existing file without --force, route create rejects conflicting policy, and __proto__ fields affect request hash', async () => {

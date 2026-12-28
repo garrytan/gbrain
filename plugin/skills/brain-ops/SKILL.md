@@ -28,6 +28,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"any brain read/write/lookup/citation\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Brain Operations — The Ambient Context Layer
 
 Recall relevant context before responding. Save explicit requests with
@@ -113,7 +115,10 @@ fact, withdrawn afterward.
 
 **`<REDACTED:pattern>`** in a result means the brain withheld a credential-shaped
 value; the page is unchanged and `gbrain recall` on the brain host shows it.
-Say which kind was withheld; never retry to recover it or guess it.
+Say which kind was withheld; never retry to recover it or guess it. Saving text
+back with the placeholder where the read showed it keeps the stored value;
+leaving it out deletes the value. If GBrain refuses because it can't tell which
+one is meant, make a smaller edit that leaves the placeholder out.
 
 **Tight-budget page questions:**
 `gbrain recall --query '<q>' --budget-tokens 75 --budget-policy query_first --json`

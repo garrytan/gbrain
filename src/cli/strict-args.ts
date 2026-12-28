@@ -49,6 +49,13 @@ export const STRICT_SUBCOMMANDS: Readonly<Record<string, StrictSpec>> = {
       '--source-id': 'The purge is brain-wide: it removes soft-deleted pages from every source, and per-source purge is not supported.',
     },
   },
+  'pages kept': {
+    flags: ['--json', '--yes'],
+    values: { '--source': null, '--to': null },
+    separateValues: true,
+    maxPositionals: Infinity,
+    fix: { argv: ['pages', 'kept', '--json'], why: 'Lists the kept copies of deleted pages; changes nothing.' },
+  },
   'cache clear': { flags: ['--yes', '-y'], values: { '--source': null }, separateValues: true, maxPositionals: 0, fix: CACHE_FIX },
   'cache prune': { maxPositionals: 0, fix: CACHE_FIX },
   'schema use': { maxPositionals: 1, fix: SCHEMA_FIX },
@@ -95,6 +102,20 @@ export const STRICT_SUBCOMMANDS: Readonly<Record<string, StrictSpec>> = {
  * running the real apply. The harness lane (`--harness`) has its own parser.
  */
 export const STRICT_SELF_HELP_SUBCOMMANDS: Readonly<Record<string, StrictSpec>> = {
+  'jobs prune': {
+    flags: ['--dry-run', '--allow-bulk-purge', '--json', '--yes'],
+    values: {
+      '--older-than': { re: /^0*[1-9]\d{0,4}d?$/, shape: 'a whole number of days (30 or 30d)' },
+    },
+    separateValues: true,
+    maxPositionals: 0,
+    fix: { argv: ['jobs', 'prune', '--dry-run'], why: 'Reports how many completed, dead and cancelled jobs would be pruned; deletes nothing.' },
+    refusedWhy: {
+      '--status': 'The prune selects by age alone: it deletes completed, dead and cancelled jobs, and cannot be narrowed to one status.',
+      '--queue': 'The prune runs across every queue and cannot be narrowed to one queue.',
+      '--name': 'The prune runs across every job name and cannot be narrowed to one job name.',
+    },
+  },
   'skillpack reference': {
     flags: ['--all', '--apply-clean-hunks', '--dry-run', '--json', '--update-untouched', '--no-diff', '--accept-historical', '--fail-on-skipped'],
     values: { '--workspace': null, '--since': null },

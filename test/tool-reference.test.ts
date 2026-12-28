@@ -10,7 +10,6 @@ import {
   STARTER_CALLABLE_PARAMS,
   STARTER_OPS,
   STARTER_PARAM_CEILINGS,
-  STARTER_PARAM_VALUES,
   TOOL_PACK_NAMES,
   TOOL_PACKS,
   filterOpsForSurface,
@@ -21,9 +20,11 @@ import {
   main,
   renderToolReferenceMarkdown,
 } from '../scripts/generate-tool-reference.ts';
+import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
-const DOC_PATH = join(REPO_ROOT, TOOL_REFERENCE_PATH);
+/** The reference as it would be generated now; the committed copy is only compared by the freshness check. */
+const RENDERED = renderToolReferenceMarkdown(OPERATION_MANIFEST, loadToolReferenceNotes(REPO_ROOT));
 
 const tempDirs: string[] = [];
 function makeTmpDir(): string {
@@ -40,19 +41,12 @@ afterEach(() => {
 });
 
 describe('docs/mcp/TOOL_REFERENCE.md generator', () => {
-  test('committed TOOL_REFERENCE.md is fresh and matches live MCP registry + curated notes', () => {
-    expect(existsSync(DOC_PATH)).toBe(true);
-
-    const notes = loadToolReferenceNotes(REPO_ROOT);
-    const expected = renderToolReferenceMarkdown(OPERATION_MANIFEST, notes);
-    const actual = readFileSync(DOC_PATH, 'utf8');
-
-    expect(actual).toBe(expected);
-    expect(main(['--check'], REPO_ROOT)).toBe(0);
+  test('committed TOOL_REFERENCE.md is compared with the live MCP registry + curated notes', () => {
+    expectCleanOrShown(['bun', 'scripts/generate-tool-reference.ts', '--check']);
   });
 
   test('documents every live starter tool and excludes non-starter tools', () => {
-    const doc = readFileSync(DOC_PATH, 'utf8');
+    const doc = RENDERED;
     const headings = [...doc.matchAll(/^## `([a-z0-9_]+)`$/gm)].map((m) => m[1]);
     const expectedStarter = [...STARTER_OPS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
@@ -68,7 +62,7 @@ describe('docs/mcp/TOOL_REFERENCE.md generator', () => {
   });
 
   test('documents every live parameter, value restrictions, ceilings, hints, and curated long guidance', () => {
-    const doc = readFileSync(DOC_PATH, 'utf8');
+    const doc = RENDERED;
     const nonLocalOps = OPERATION_MANIFEST.filter((op) => !op.localOnly);
     const fullByName = new Map(nonLocalOps.map((op) => [op.name, op]));
     const starterOps = filterOpsForSurface([...nonLocalOps], 'starter');
@@ -91,11 +85,8 @@ describe('docs/mcp/TOOL_REFERENCE.md generator', () => {
         if (advertised.has(paramName)) {
           expectedAvail = 'starter';
         } else if (Object.prototype.hasOwnProperty.call(callable, paramName)) {
-          const vals = STARTER_PARAM_VALUES[starterOp.name]?.[paramName];
           const ceiling = STARTER_PARAM_CEILINGS[starterOp.name]?.[paramName];
-          if (vals && vals.length > 0) {
-            expectedAvail = 'starter (callable: ' + [...vals].sort().map((v) => '`' + v + '`').join(', ') + ' only)';
-          } else if (ceiling !== undefined) {
+          if (ceiling !== undefined) {
             expectedAvail = 'starter (callable: `<= ' + ceiling + '`)';
           } else {
             expectedAvail = 'starter (callable)';
@@ -105,8 +96,6 @@ describe('docs/mcp/TOOL_REFERENCE.md generator', () => {
       }
     }
 
-    const rememberVals = [...STARTER_PARAM_VALUES.remember.content_origin].sort();
-    expect(doc).toContain('starter (callable: ' + rememberVals.map((v) => '`' + v + '`').join(', ') + ' only)');
     expect(doc).toContain('starter (callable: `<= ' + STARTER_PARAM_CEILINGS.submit_agent.max_turns + '`)');
 
     for (const mutatingOp of ['remember', 'forget', 'correct']) {

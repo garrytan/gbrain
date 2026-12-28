@@ -17,7 +17,6 @@ import { ENGINE_ROOT } from '../src/core/engine-root.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { openRustEngine } from '../src/core/rust-engine.ts';
 import { deadlineBoundEngine, withStatementDeadline } from '../src/core/statement-deadline.ts';
 import {
   HONOR_ALIASES_KEY, REMOTE_PRIVATE_PAGES_KEY, __aliasPolicyEngineCountForTests, __resetPrivateVisibilityCacheForTests,
@@ -237,19 +236,11 @@ describe('per-engine alias and privacy policy', () => {
     }
   }, 120_000);
 
-  test('multi-engine fail-closed: strict file-backed PGLiteEngine and RustEngine stay fail-closed beside live relaxed sibling across transparent reconnect()', async () => {
+  test('multi-engine fail-closed: a strict file-backed PGLiteEngine stays fail-closed beside live relaxed sibling across transparent reconnect()', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-weakref-reconnect-'));
     const pglitePath = join(dir, 'strict-pglite');
-    const rustPath = join(dir, 'strict-rust');
     const relaxed = await createEngine({ engine: 'pglite' }) as PGLiteEngine;
     const strictPglite = await createEngine({ engine: 'pglite' }) as PGLiteEngine;
-
-    class FakeBrain { isOpen = false; async open() { this.isOpen = true; } async close() { this.isOpen = false; } }
-    class FakePool { async shutdown() {} }
-    const strictRust = openRustEngine({
-      addon: { target: 'linux-x64-glibc', engine_abi: 1, Pool: FakePool, Brain: FakeBrain } as never,
-      databasePath: rustPath,
-    });
 
     try {
       await relaxed.connect({ engine: 'pglite' } as never);
@@ -260,7 +251,7 @@ describe('per-engine alias and privacy policy', () => {
       expect(withLocalScope(() => isPrivacyPrivatePage(aliased))).toBe(false);
       expect(withLocalScope(() => currentCallerAccess().hidePrivate)).toBe(false);
 
-      // 1. Strict file-backed PGLiteEngine reconnect() without re-running remotePrivacyRelaxed (Pass-3 CRITICAL #2).
+      // Strict file-backed PGLiteEngine reconnect() without re-running remotePrivacyRelaxed (Pass-3 CRITICAL #2).
       await strictPglite.connect({ engine: 'pglite', database_path: pglitePath } as never);
       await strictPglite.initSchema();
       expect(await remotePrivacyRelaxed(strictPglite)).toBe(false);
@@ -273,41 +264,10 @@ describe('per-engine alias and privacy policy', () => {
       expect(withLocalScope(() => currentCallerAccess().hidePrivate)).toBe(true);
       expect(withLocalScope(() => privatePagesFilterFragment('p'))).toContain('confidentiality');
 
-      // 2. Strict RustEngine[ENGINE_ROOT] parity & transparent reconnect() beside live relaxed sibling.
-      __resetPrivateVisibilityCacheForTests();
-      expect(await remotePrivacyRelaxed(relaxed)).toBe(true);
-      await strictRust.connect({ engine: 'rust', database_path: rustPath } as never);
-      // Register through a short-lived forwarding proxy, verify engineKey canonicalization to strictRust,
-      // then let the proxy GC while strictRust stays live so removing RustEngine[ENGINE_ROOT] fails immediately.
-      const registerViaRustProxy = async (): Promise<WeakRef<object>> => {
-        const strictRustView = new Proxy(strictRust, {
-          get(target, prop, receiver) {
-            if (prop === 'getConfig') return async () => null;
-            const v = Reflect.get(target, prop, receiver);
-            return typeof v === 'function' ? v.bind(target) : v;
-          },
-        }) as BrainEngine;
-        expect((strictRustView as unknown as { [ENGINE_ROOT]?: object })[ENGINE_ROOT]).toBe(strictRust);
-        expect(await remotePrivacyRelaxed(strictRustView)).toBe(false);
-        return new WeakRef(strictRustView);
-      };
-      const rustViewRef = await registerViaRustProxy();
-      await waitFor(
-        () => { Bun.gc(true); return rustViewRef.deref() === undefined; },
-        { timeoutMs: 10_000, intervalMs: 50, label: 'forwarding RustEngine proxy collected while root stays live' },
-      );
-      expect(withLocalScope(() => isPrivacyPrivatePage(aliased))).toBe(true);
-      expect(withLocalScope(() => currentCallerAccess().hidePrivate)).toBe(true);
-
-      await strictRust.reconnect();
-      expect(withLocalScope(() => isPrivacyPrivatePage(aliased))).toBe(true);
-      expect(withLocalScope(() => currentCallerAccess().hidePrivate)).toBe(true);
-      expect(withLocalScope(() => privatePagesFilterFragment('p'))).toContain('confidentiality');
     } finally {
       await Promise.all([
         relaxed.disconnect().catch(() => {}),
         strictPglite.disconnect().catch(() => {}),
-        strictRust.disconnect().catch(() => {}),
       ]);
       rmSync(dir, { recursive: true, force: true });
     }

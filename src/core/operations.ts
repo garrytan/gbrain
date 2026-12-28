@@ -55,7 +55,7 @@ export {
 // `operations` array below at the clusters' original positions (order is
 // contractual — docs/TOOL_CATALOG.md is generated from it).
 
-import { pagesOperations } from './ops/pages.ts';
+import { pagesCoreOperations, pagesLifecycleOperations } from './ops/pages.ts'; import { listPagesOperations } from './ops/list-pages.ts';
 import { persistenceOperations } from './ops/persistence.ts';
 import { searchOperations } from './ops/search.ts';
 import { searchExactOperations } from './ops/search-exact.ts';
@@ -79,7 +79,7 @@ export { MANAGED_LINK_SOURCES } from './ops/links.ts';
 // `operations` array below at the clusters' original positions (order is
 // contractual — docs/TOOL_CATALOG.md is generated from it).
 
-import { adminOperations } from './ops/admin.ts';
+import { statsOperations } from './ops/stats.ts'; import { adminOperations } from './ops/admin.ts';
 import { attributionOperations } from './ops/attribution.ts';
 import { skillsCatalogOperations } from './ops/skills-catalog.ts';
 import { brainMembershipOperations } from './ops/brain-membership.ts';
@@ -109,6 +109,7 @@ import { salienceOperations } from './ops/salience.ts';
 
 import { volunteer_context, find_experts, find_contradictions, find_trajectory } from './ops/insights.ts';
 import { transcriptsOperations } from './ops/transcripts.ts';
+import { episodesOperations } from './ops/episodes.ts';
 import { connectorsOperations } from './ops/connectors.ts';
 import { sourcesOperations } from './ops/sources.ts';
 import { factsOperations } from './ops/facts.ts';
@@ -119,11 +120,11 @@ import { embeddingMigrationOperations } from './ops/embedding-migration.ts';
 import { imageOperations } from './ops/image.ts';
 import { schemaPacksOperations } from './ops/schema-packs.ts';
 import { skilloptOperations } from './ops/skillopt.ts';
+import { libraryOperations } from './ops/libraries.ts';
 import { loopsOperations } from './ops/loops.ts';
 import { householdOperations } from './ops/household.ts';
 import { learnedOperations } from './ops/learned.ts';
-import { onboardingOperations } from './ops/onboarding.ts';
-import { proposeOperations } from './ops/propose.ts';
+import { onboardingOperations } from './ops/onboarding.ts'; import { proposeOperations } from './ops/propose.ts'; import { continuityOperations } from './ops/continuity.ts';
 import { questionsOperations } from './ops/questions.ts';
 import { chronicleOperations } from './ops/chronicle.ts';
 import { extractionOperations } from './ops/extraction.ts';
@@ -141,6 +142,7 @@ import { wakeshiftOperations } from './ops/wakeshift.ts';
 import { findPagesOperations } from './ops/find-pages.ts';
 import { storageManifestOperations } from './ops/storage-manifest.ts';
 import { secretsOperations } from './ops/secrets.ts';
+import { paymentsOperations } from './ops/payments.ts';
 import { claimsOperations } from './ops/claims.ts';
 import { correctOperations } from './ops/correct.ts';
 import { policyOperations } from './ops/policy.ts';
@@ -162,7 +164,7 @@ export const operations: Operation[] = [
   ...verbOperations,
   // Page CRUD (get_page, put_page, delete_page, list_pages + the v0.26.5
   // destructive-guard ops restore_page, purge_deleted_pages) — ops/pages.ts
-  ...pagesOperations, ...findPagesOperations, ...pageEditOperations, ...pageAppendOperations, ...pageBatchOperations, ...pageUploadOperations,
+  ...pagesCoreOperations, ...listPagesOperations, ...pagesLifecycleOperations, ...findPagesOperations, ...pageEditOperations, ...pageAppendOperations, ...pageBatchOperations, ...pageUploadOperations,
   ...persistenceOperations,
   // Search (search, query) — ops/search.ts; search_exact — ops/search-exact.ts
   ...searchOperations, ...searchExactOperations,
@@ -179,7 +181,7 @@ export const operations: Operation[] = [
   ...viewsOperations,
   // Admin (get_stats, get_health, run_doctor, get_versions, revert_version
   // + get_brain_identity) — ops/admin.ts; get_write_attribution — ops/attribution.ts; confirm_memory — ops/trust.ts
-  ...adminOperations, ...attributionOperations, ...trustOperations,
+  ...statsOperations, ...adminOperations, ...attributionOperations, ...trustOperations,
   // PR1: skill catalog over MCP (list_skills, get_skill, list_brain_skillpack,
   // advisor) + v0.41.19.0 get_status_snapshot — ops/skills-catalog.ts
   ...skillsCatalogOperations,
@@ -195,7 +197,7 @@ export const operations: Operation[] = [
   // Usage accounting (get_usage, #4218) — ops/usage.ts
   ...usageOperations,
   // Files (file_list, file_upload, file_url) — ops/files.ts
-  ...filesOperations, ...storageManifestOperations, ...secretsOperations, ...claimsOperations, ...correctOperations, ...policyOperations, ...ledgerOperations,
+  ...filesOperations, ...storageManifestOperations, ...secretsOperations, ...paymentsOperations, ...claimsOperations, ...correctOperations, ...policyOperations, ...ledgerOperations,
   // Jobs (Minions: submit_job, get_job, list_jobs, cancel_job, retry_job,
   // get_job_progress, pause_job, resume_job, replay_job, send_job_message)
   // + v0.38 Slice 3 agent lane (submit_agent, get_agent_job) — ops/jobs.ts; Wakeshift watches (watch_job, watch_write_request, watch_cron, list_watches, unwatch, accept_wakeshift_terms) — ops/wakeshift.ts
@@ -215,7 +217,7 @@ export const operations: Operation[] = [
   ...requestToolsOperations,
   // v0.29: Salience + anomalies (get_recent_salience, find_anomalies —
   // ops/salience.ts) + recent transcripts (ops/transcripts.ts)
-  ...salienceOperations, ...transcriptsOperations, ...connectorsOperations,
+  ...salienceOperations, ...transcriptsOperations, ...episodesOperations, ...connectorsOperations,
   // v0.42.x (#2390): Life Chronicle timeline reads + ontology +
   // volunteer_chronicle/backfill — ops/chronicle.ts
   ...chronicleOperations,
@@ -247,10 +249,10 @@ export const operations: Operation[] = [
   // ops/schema-packs.ts
   ...schemaPacksOperations,
   // v0.41.18.0 run_onboard + v0.41.20.0 run_skillopt — ops/skillopt.ts
-  ...skilloptOperations,
+  ...skilloptOperations, ...libraryOperations,
   // v0.47: open-loop engine (who is waiting on you) — ops/loops.ts
   ...loopsOperations, ...householdOperations, ...questionsOperations, ...noticesOperations, ...learnedOperations, // + agent contract v1 A6 mute_notice — ops/notices.ts; nightly learning — ops/learned.ts
-  ...onboardingOperations, ...proposeOperations, // onboarding PR 2: first-session suggestion status and stop — ops/onboarding.ts; lane 5 O2 job proposals — ops/propose.ts
+  ...onboardingOperations, ...proposeOperations, ...continuityOperations, // onboarding PR 2, O2 job proposals, HARNESS-287038 continuity
 ];
 
 // Area taxonomy + output redaction: one finalize step shared with the CLI's

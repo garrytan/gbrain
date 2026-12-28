@@ -16,22 +16,14 @@ import { collapseTypes, groupPageCounts, parseStatsBy, type StatsByResult, type 
 import type { UntrustedReadPolicy } from '../page-find.ts';
 import { loadActivePackBestEffort } from '../schema-pack/best-effort.ts';
 import { resolveDateBoundary } from '../search/date-bounds.ts';
-import type { OperationContext, ParamDef } from './contract.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
+import type { OperationContext } from './contract.ts';
 import { readPolicyOpts } from './context.ts';
 import { invalidParam } from './op-fix.ts';
-
-export const STATS_BY_PARAMS: Record<string, ParamDef> = {
-  by: { type: 'string', description: "Group page counts: 'source', 'type' or 'source,type'." },
-  since: { type: 'string', description: 'Effective date on/after: YYYY-MM-DD or 7d/2w/1y.' },
-  collapse_aliases: { type: 'boolean', description: 'Merge near-duplicate type names; lists each group\'s member types.' },
-};
+import { STATS_BY_PARAMS, wantsStatsBy } from './stats.ts';
+export { STATS_BY_PARAMS, wantsStatsBy };
 
 const blank = (value: unknown): boolean => value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
-
-/** Grouped mode runs when the caller passed any of the grouping params. */
-export function wantsStatsBy(p: Record<string, unknown>): boolean {
-  return !blank(p.by) || !blank(p.since) || p.collapse_aliases === true;
-}
 
 export async function statsBy(
   ctx: OperationContext,
@@ -62,7 +54,7 @@ export async function statsBy(
 
 /** The read policy page counts apply: none for a trusted local caller, else the caller's `readPolicyOpts` policy. */
 async function countReadPolicy(ctx: OperationContext, scope: { sourceId?: string; sourceIds?: string[] }): Promise<UntrustedReadPolicy | undefined> {
-  const policy = ctx.remote === false && !ctx.applyRemoteReadPolicy ? undefined : await readPolicyOpts(ctx, scope);
+  const policy = !appliesRemoteReadPolicy(ctx.remote) ? undefined : await readPolicyOpts(ctx, scope);
   return policy && { excludePrivate: policy.excludePrivate, minTrust: policy.minTrust, suppressFlagged: policy.suppressFlagged };
 }
 

@@ -27,7 +27,7 @@ import { join } from 'node:path';
 import { dump } from 'js-yaml';
 import type { BrainEngine } from '../core/engine.ts';
 import type { IdentityMemberRef } from '../core/engine-sql/identity-decisions.ts';
-import { decidedSets, decisionId, identityHome, memberKey, recordDecisions, storeMismatch, unpublishableMembers, type DecisionInput, type RecordResult } from '../core/entities/identity-decisions.ts';
+import { decidedSets, decisionId, freeEntityId, identityHome, memberKey, recordDecisions, storeMismatch, unpublishableMembers, type DecisionInput, type RecordResult } from '../core/entities/identity-decisions.ts';
 import { listEntityIdentities } from '../core/entity-identity.ts';
 import { exactPersonMatches, mirrorSets } from '../core/apple-contacts/identity-match.ts';
 import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../core/phone-key.ts';
@@ -35,6 +35,7 @@ import { slugifyEntity } from '../core/enrichment-service.ts';
 import { importFromFile } from '../core/import-file.ts';
 import { DEFAULT_SOURCE_ID } from '../core/sync-failure-ledger.ts';
 import { contactPages, GOOGLE_CONTACTS_LINK_ORIGIN, identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage } from '../core/google/contact-identity.ts';
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 export const CONTACT_ACTIONS = ['link', 'new', 'reject', 'ignore', 'skip'] as const;
 export type ContactAction = typeof CONTACT_ACTIONS[number];
@@ -69,7 +70,7 @@ const parseRef = (v: unknown): IdentityMemberRef | null => {
   const m = typeof v === 'string' ? /^([^:\s]+):(\S.*)$/.exec(v.trim()) : null;
   return m ? { source_id: m[1]!, slug: m[2]! } : null;
 };
-const entityFor = (m: IdentityMemberRef) => `person-${createHash('sha256').update(memberKey(m)).digest('hex').slice(0, 16)}`;
+const entityFor = (engine: BrainEngine, m: IdentityMemberRef, people: IdentityMemberRef[]) => freeEntityId(engine, `person-${createHash('sha256').update(memberKey(m)).digest('hex').slice(0, 16)}`, people);
 
 interface Planned { line: DecideLine; decisions: DecisionInput[]; contact: IdentityMemberRef; newPage?: { ref: IdentityMemberRef; title: string }; unlinkFirst: boolean }
 
@@ -78,7 +79,7 @@ export async function decideContacts(engine: BrainEngine, sourceId: string, choi
   const entries = choices.map(c => (c && typeof c === 'object' ? c as Record<string, unknown> : {}));
   const slugs = [...new Set(entries.map(e => e.contact_slug).filter((s): s is string => typeof s === 'string'))];
   const contacts = new Map((slugs.length ? await contactPages(engine, sourceId, slugs) : []).map(c => [c.slug, c]));
-  const apart = decidedSets(await engine.listIdentityDecisions()).apart;
+  const { apart, idOf } = decidedSets(await engine.listIdentityDecisions());
   const home = await identityHome(engine);
   const countryCode = parsePhoneCountryCode(await engine.getConfig(PHONE_COUNTRY_CODE_CONFIG_KEY));
   const taken = new Set<string>();
@@ -99,7 +100,7 @@ export async function decideContacts(engine: BrainEngine, sourceId: string, choi
     const contact = { source_id: sourceId, slug: row.slug };
     const key = memberKey(contact);
     const ignored = apart.find(set => set.length === 1 && memberKey(set[0]!) === key);
-    if (ignored && line.action !== 'ignore') { refuse('contact_ignored', `${line.contact_slug} is marked as not a person; undo that first: gbrain dedupe undo ${decisionId(ignored)}`); continue; }
+    if (ignored && line.action !== 'ignore') { refuse('contact_ignored', `${line.contact_slug} is marked as not a person; undo that first: gbrain dedupe undo ${idOf.get(ignored)}`); continue; }
     const current = (await listEntityIdentities(engine, { slug: row.slug, slugSourceId: sourceId })).find(m => m.slug === row.slug && m.source_id === sourceId) ?? null;
     const otherGroup = current && current.established_by !== GOOGLE_CONTACTS_LINK_ORIGIN ? current.entity_id : null;
     const p: Planned = { line, decisions: [], contact, unlinkFirst: false };
@@ -140,13 +141,13 @@ export async function decideContacts(engine: BrainEngine, sourceId: string, choi
         if (page.type !== 'person') { refuse('not_a_person_page', `${text(cand)} is a ${page.type} page, not a person page.`); continue; }
         people = setOf(cand);
         const apartSet = apart.find(set => set.some(m => memberKey(m) === key) && set.some(m => people.some(x => memberKey(x) === memberKey(m))));
-        if (apartSet) { refuse('rejected_pair', `${line.contact_slug} and ${text(cand)} are recorded as different people; undo that first: gbrain dedupe undo ${decisionId(apartSet)}`); continue; }
+        if (apartSet) { refuse('rejected_pair', `${line.contact_slug} and ${text(cand)} are recorded as different people; undo that first: gbrain dedupe undo ${idOf.get(apartSet)}`); continue; }
         person = people[0]!;
         let held: string | undefined;
         for (const m of [cand, ...people]) {
           held ??= (await listEntityIdentities(engine, { slug: m.slug, slugSourceId: m.source_id })).find(x => x.slug === m.slug && x.source_id === m.source_id)?.entity_id;
         }
-        entityId = held ?? entityFor(person);
+        entityId = held ?? await entityFor(engine, person, people);
       } else {
         if (!row.title?.trim()) { refuse('no_title', `${line.contact_slug} has no name to give a new person page.`); continue; }
         const named = slugifyEntity(row.title, 'person');
@@ -158,7 +159,7 @@ export async function decideContacts(engine: BrainEngine, sourceId: string, choi
         person = { source_id: DEFAULT_SOURCE_ID, slug };
         people = [person];
         p.newPage = { ref: person, title: row.title.trim() };
-        entityId = entityFor(person);
+        entityId = await entityFor(engine, person, people);
         line.page = text(person);
       }
       if (otherGroup && otherGroup !== entityId) { refuse('contact_in_other_group', `${line.contact_slug} is in identity group ${otherGroup}, which another writer made; remove it from that group first.`); continue; }
@@ -188,7 +189,7 @@ export async function decideContacts(engine: BrainEngine, sourceId: string, choi
   for (const p of planned) {
     if (p.newPage && !home) {
       try { await putPersonPage(engine, p.newPage.ref, p.newPage.title); } catch (err) {
-        Object.assign(p.line, { status: 'refused', decisions: [], undo: undefined, reason: 'page_write_failed', message: err instanceof Error ? err.message : String(err) });
+        Object.assign(p.line, { status: 'refused', decisions: [], undo: undefined, reason: 'page_write_failed', message: redactedErrorMessage(err) });
         continue;
       }
     }

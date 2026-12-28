@@ -72,8 +72,10 @@ PATH and the Bun the running process uses:
 
 - **bun-link clone:** `git fetch`, then `package.json` at the fetched upstream
   commit; the swap fast-forwards to exactly that commit
-  (`git merge --ff-only <sha>`), so a floor raised upstream after the check is
-  not installed unchecked.
+  (`git merge --ff-only --no-overwrite-ignore <sha>`), so a floor raised
+  upstream after the check is not installed unchecked. A file of yours that
+  Git does not track and the new version also holds stops the upgrade; it is
+  named and kept.
 - **global package (`bun`):** `package.json` at the ref the
   install's `github:` spec names (the default branch when unpinned) on
   raw.githubusercontent.com.
@@ -109,6 +111,20 @@ start, the upgrade exits non-zero and prints recovery: `bun upgrade`, then
 `git ls-remote --exit-code --tags https://github.com/garrytan/gbrain refs/tags/v<previous> && bun remove -g gbrain && bun add -g --backend=copyfile github:garrytan/gbrain#v<previous>` (package; every global reinstall copies files, because OpenClaw refuses a hardlinked plugin manifest; an in-place tag swap fails or silently corrupts the global lock on current Bun, #5034). Nothing is
 rolled back automatically, and the autopilot channel records that version as
 failed.
+
+On a bun-link clone, Git moves the source first and `bun install` then fetches
+the release's packages. If `bun install` fails, the upgrade exits 1, doesn't run
+the migrations, and prints the command that finishes it:
+`cd <clone> && bun install && gbrain upgrade`. Until an upgrade of that clone gets
+to its end, every `gbrain upgrade` takes the whole way again with its own options
+(`--stop-mcp`, `--swap-only`), also when the clone already is at the stable
+release, and `gbrain doctor` keeps naming the unfinished upgrade. An invalid or
+unusable channel still changes nothing.
+
+If the migrations fail, the summary says `Migrations: failed` with the command to
+run, and `gbrain upgrade` and `gbrain post-upgrade` exit non-zero. The new version
+stays installed. Migrations another gbrain process is already running aren't a
+failure.
 
 Tag- or commit-pinned package installs (`github:garrytan/gbrain#v<x>`, `#<sha>`)
 stay pinned through `bun update`, so `gbrain upgrade` replaces them itself when a
@@ -338,7 +354,9 @@ process this brain runs on the host, or refuses before it installs anything:
    harness started refuses the upgrade with `restart_refused` (exit 3), naming
    the exact step for each process; nothing is installed. For MCP servers the
    fix asks the user, then reruns with `--stop-mcp`: the upgrade stops them
-   (each pid only while `ps` still shows the same MCP server) and
+   (each pid only while `ps` still shows the same MCP server; on a local PGLite
+   brain, a server that is known to serve it stops before the migrations, which
+   cannot run while a server holds the brain) and
    each harness starts the new build when gbrain is reconnected (Claude Code:
    `/mcp`, then reconnect; other harnesses: a new session).
 2. **After the swap and migrations** the new build runs
@@ -398,6 +416,71 @@ another brain on the same OS user (its wrapper is under another
 `GBRAIN_HOME`), independently launched jobs workers, the jobs supervisor and MCP servers. For those,
 doctor's `runtime_build_skew` fails while two builds run, and `gbrain upgrade --restart-only` is its fix.
 Use that command to hand off an external worker declared with `self_upgrade.worker_launcher external`.
+
+<a id="macos-launchagent-removable-volumes"></a>
+### macOS LaunchAgent with sources on a removable volume (`/Volumes/...`)
+
+Running `gbrain serve --http` under a macOS user LaunchAgent while one or more
+sources live on an external SSD or other removable volume (`/Volumes/<name>/...`)
+has one macOS-specific privacy interaction to account for during upgrades:
+
+- **Why stock standalone binary upgrades reset Removable Volumes TCC:** the
+  official `gbrain-darwin-arm64` standalone executable is compiled with
+  `bun build --compile` and currently carries Bun's **ad-hoc Mach-O signature**
+  rather than an Apple Developer ID signature with a stable designated
+  requirement. Because macOS binds `Removable Volumes` TCC grants for ad-hoc
+  executables to the binary's `cdhash`, replacing `gbrain-darwin-arm64` in place
+  changes its `cdhash` and revokes prior Removable Volumes access. Background
+  sync, watch, and import under the LaunchAgent then receive `EPERM` or
+  `EACCES` until the new binary is authorized again. *(Apple Developer ID
+  signing and notarization for release binaries are evaluated separately.)*
+- **Recommended setup today to avoid per-release TCC churn (Bun package install):**
+  install GBrain on the stable channel through Bun instead of the standalone
+  compiled binary:
+  ```bash
+  bun install -g github:garrytan/gbrain#stable
+  ```
+  When `gbrain upgrade --channel stable` runs on a Bun package install, it
+  verifies `stable-record/stable.json` and the release tag commit and replaces
+  only the JavaScript/TypeScript package files — the underlying `bun`
+  executable stays unchanged across GBrain releases (it only changes when you
+  explicitly run `bun upgrade`), so your macOS Removable Volumes grant does
+  not churn on every GBrain release.
+- **Built-in LaunchAgent vs declared external launcher across `gbrain upgrade`:**
+  - **Built-in LaunchAgent (`com.gbrain.serve`):** installed by
+    `gbrain mcp expose`. `gbrain upgrade` restarts it directly with
+    `launchctl kickstart -k gui/<uid>/com.gbrain.serve` and verifies the new
+    build came up.
+  - **Declared external LaunchAgent:** if you supervise `gbrain serve --http`
+    with your own LaunchAgent plist, declare it once so `gbrain upgrade` does
+    not stop with `restart_refused`:
+    ```bash
+    gbrain config set self_upgrade.serve_launcher external
+    gbrain upgrade --restart-only --dry-run --json   # read-only preflight check
+    ```
+    During an upgrade, GBrain stops the running `serve` via SIGTERM, waits for
+    your LaunchAgent (`KeepAlive: true`) to respawn it on the new build, and
+    verifies the restarted build and warm CLI socket. You can also split the
+    swap and restart into `gbrain upgrade --no-restart` followed by
+    `gbrain upgrade --restart-only`.
+  - When `gbrain upgrade` (including `--dry-run` and `--restart-only --dry-run`)
+    or `gbrain doctor` detects a macOS LaunchAgent serving sources under
+    `/Volumes/<name>/...` on a standalone binary, it prints an explicit warning
+    before and after the swap so `cdhash` invalidation is never silent.
+- **Diagnosing and re-establishing scoped Removable Volumes access:**
+  GBrain never silently treats a removable-volume `EPERM`/`EACCES` as an empty
+  folder or drops pages: background watch, sync, import, and `gbrain doctor`
+  surface the exact path, errno, and remediation steps. After replacing a
+  standalone binary, re-authorize the upgraded executable strictly for
+  **Removable Volumes** in **System Settings -> Privacy & Security -> Files &
+  Folders** (do **not** grant broad **Full Disk Access** when scoped Removable
+  Volumes authorization suffices), then verify:
+  ```bash
+  gbrain doctor --only default_source_local_path --json
+  gbrain doctor --only commit_notifier --json
+  gbrain sources writer movement
+  ```
+  Full symptom runbook: [macOS removable volume blocked by TCC](troubleshooting.md#macos-removable-volume-tcc).
 
 <a id="restart-and-verify"></a>
 ### Restart and verify: a deploy ends with data movement

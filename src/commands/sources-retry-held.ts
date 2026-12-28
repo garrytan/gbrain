@@ -46,7 +46,7 @@ export interface RetryHeldReceipt {
   /** Git sources with held files: the one next step (the sync that re-screens them, or the scheduling command after a dry run). */
   fix?: Action;
   /** `--unindexed`: what the detector pass covered and found (counts only). */
-  unindexed?: { complete: boolean; target: string | null; scanned: number; unindexed: number; slug_taken: number; already_scheduled: number; by_code: Record<string, number>; metafile_skipped: number };
+  unindexed?: { complete: boolean; target: string | null; scanned: number; unindexed: number; slug_taken: number; deleted_page: number; already_scheduled: number; by_code: Record<string, number>; metafile_skipped: number };
 }
 
 interface Scheduled { items: Array<{ key: string; code: string; reason?: string; fingerprint?: string; already: boolean }>; sync: string[]; fenceAuto?: FenceAutoRepair }
@@ -163,10 +163,12 @@ export async function retryUnindexed(engine: BrainEngine, sourceId: string, opts
   else ({ scan, scheduled } = await refreshUnindexedFiles(engine, sourceId, { deadlineAt }));
   const sync = await gitFollowUpSync(engine, sourceId, []);
   const again = ['gbrain', 'sources', 'retry-held', sourceId, '--unindexed'];
-  const count = scan.files.length;
+  const schedulable = scan.files.filter(file => !file.slug_taken && !file.deleted_page);
+  const count = schedulable.length, blocked = scan.slug_taken + scan.deleted_page, unscheduled = Math.max(0, scan.unindexed - blocked - count);
   const partial = scan.complete ? '' : ` The scan stopped at its time budget after ${scan.scanned} file(s); run ${again.join(' ')} again to continue.`;
   const waiting = count + scan.scheduled;
-  const next = !count ? (scan.complete ? `No unindexed files for ${sourceId}.` : `No unindexed files found so far in ${sourceId}.`)
+  const blockedSummary = blocked ? ` (${blocked} cannot be imported as they are; run ${UNINDEXED_VERIFY.argv.join(' ')} for details)` : '';
+  const next = !count ? (unscheduled ? `${unscheduled} unindexed file(s) remain unscheduled for ${sourceId}; run: ${again.join(' ')}.` : blocked ? `No schedulable unindexed files for ${sourceId}${blockedSummary}.` : scan.complete ? `No unindexed files for ${sourceId}.` : `No unindexed files found so far in ${sourceId}.`)
       + (scan.scheduled ? ` ${scan.scheduled} file(s) already wait for a re-screen; run: ${sync.join(' ')}.` : '') + partial
     : dryRun ? `${count} unindexed file(s) would be scheduled for a re-screen; run: ${again.join(' ')}.${partial}`
       : `${count} unindexed file(s) scheduled for a re-screen; none has run yet. Run it now with: ${sync.join(' ')}, then verify with: ${UNINDEXED_VERIFY.argv.join(' ')}. `
@@ -176,11 +178,11 @@ export async function retryUnindexed(engine: BrainEngine, sourceId: string, opts
     : !dryRun && waiting
       ? { argv: sync, consent: [], actor: 'agent', requires_exclusive: false, verify: UNINDEXED_VERIFY,
         why: `The sync re-screens the ${waiting} scheduled file(s): each one that passes imports and each one that refuses is recorded as a hold.` }
-      : !scan.complete ? { argv: again, consent: [], actor: 'agent', requires_exclusive: false, verify: UNINDEXED_VERIFY, why: `Continues the scan of ${sourceId} where this pass stopped.` }
+      : (!scan.complete || unscheduled > 0) ? { argv: again, consent: [], actor: 'agent', requires_exclusive: false, verify: UNINDEXED_VERIFY, why: unscheduled > 0 ? `Schedules the remaining ${unscheduled} unindexed file(s) of ${sourceId}.` : `Continues the scan of ${sourceId} where this pass stopped.` }
         : undefined;
   return receiptOf({ source_id: sourceId, kind: 'git', dry_run: dryRun, scheduled: scheduled.length, ...(fix ? { fix } : {}),
-    unindexed: { complete: scan.complete, target: scan.target, scanned: scan.scanned, unindexed: scan.unindexed, slug_taken: scan.slug_taken, already_scheduled: scan.scheduled, by_code: scan.by_code, metafile_skipped: scan.metafile_skipped } },
-  scan.files.map(file => ({ key: file.path, code: file.code, reason: 'unindexed', action: dryRun ? 'would_retry' as const : 'retry_scheduled' as const })), next,
+    unindexed: { complete: scan.complete, target: scan.target, scanned: scan.scanned, unindexed: scan.unindexed, slug_taken: scan.slug_taken, deleted_page: scan.deleted_page, already_scheduled: scan.scheduled, by_code: scan.by_code, metafile_skipped: scan.metafile_skipped } },
+  schedulable.map(file => ({ key: file.path, code: file.code, reason: 'unindexed', action: dryRun ? 'would_retry' as const : 'retry_scheduled' as const })), next,
   dryRun ? 'Run the same command without --dry-run to schedule it.' : `Re-screened on the next ${sync.join(' ')}.`);
 }
 

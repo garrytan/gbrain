@@ -54,6 +54,24 @@ export function throwIfAborted(signal?: AbortSignal | null, label?: string): voi
 }
 
 /**
+ * Rethrow a signal's own abort reason (preserving the worker's Error instance
+ * when present) so Minion handlers unwind with the exact abort cause instead
+ * of completing half-done work.
+ */
+export function rethrowIfAborted(
+  signal?: AbortSignal | null,
+  fallbackMessage = 'aborted',
+): void {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof Error) throw signal.reason;
+  const reason =
+    typeof signal.reason === 'string' && signal.reason.length > 0
+      ? signal.reason
+      : fallbackMessage;
+  throw new AbortError(reason);
+}
+
+/**
  * Compose an external abort signal with an internal one (e.g. a wall-clock
  * budget timer) so a single combined signal fires when EITHER does. Returns
  * the internal signal unchanged when there's no external signal, so callers

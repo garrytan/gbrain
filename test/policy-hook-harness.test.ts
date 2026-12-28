@@ -11,8 +11,10 @@ import { join } from 'node:path';
 import { inspectPolicyHook, POLICY_HOOK_MARKER, prefilterScript, removePolicyHook, syncPolicyHook, type PolicyHookPaths } from '../src/core/setup/policy-hook.ts';
 import { readCodexTomlTable, removeCodexTomlTable } from '../src/core/bootstrap/codex-toml.ts';
 import { codexHookTrustHash } from '../src/core/bootstrap/codex-hooks.ts';
-import { renderHookOutput, timeoutAnswer } from '../src/core/policy/hook.ts';
-import { openclawSkillLoaderJs } from '../src/core/setup/openclaw-skill-plugin-code.ts';
+import { renderHookOutput, timeoutAnswer, toolCallOf } from '../src/core/policy/hook.ts';
+import { resolveHookOwnerRoom } from '../src/core/policy/draft-only-narrow.ts';
+import { OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION, openclawSkillLoaderJs } from '../src/core/setup/openclaw-skill-plugin-code.ts';
+import { describeOpenclawSkill, type OpenclawSkillView } from '../src/commands/doctor/checks/skill-resolver-openclaw.ts';
 
 const roots: string[] = [];
 afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
@@ -247,5 +249,306 @@ describe.skipIf(!NODE)('OpenClaw before_tool_call', () => {
     const quiet = drive(off, '{"gbrain_policy":1,"decision":"deny"}', [['before', exec('gbrain delete x --purge')]]);
     expect(quiet.out).toEqual([null]);
     expect(quiet.log).toEqual([]);
+  });
+
+  test('policyGuard forwards raw factual host signals to canonical classifySessionOwnerScope fail-closed', () => {
+    const resolvePayload = (raw: Record<string, unknown>) => {
+      expect(raw.owner_brain_allowed).toBeUndefined();
+      const tc = toolCallOf('openclaw', raw);
+      expect(tc).not.toBeNull();
+      return resolveHookOwnerRoom({
+        kind: 'policy_hook',
+        protocol: 2,
+        secret: '',
+        phase: 'pre',
+        harness: 'openclaw',
+        tool: tc!.tool,
+        input: tc!.input,
+        ...(tc!.session_scope ? { session_scope: tc!.session_scope } : {}),
+      });
+    };
+
+    const runPluginScenario = (opts: {
+      stateContent?: string | null;
+      registerArg: string;
+      calls: string[];
+      extraEnv?: Record<string, string>;
+    }): Array<Record<string, unknown>> => {
+      const r = root();
+      const home = join(r, 'gbrain');
+      const plugin = join(r, 'plugin');
+      mkdirSync(plugin, { recursive: true });
+      mkdirSync(join(home, 'logs'), { recursive: true });
+      publish(r, 'mcp__*__send_*\t\n');
+      if (opts.stateContent !== undefined && opts.stateContent !== null) {
+        writeFileSync(join(home, 'state.json'), opts.stateContent);
+      }
+      const bin = join(r, 'fake-gbrain');
+      const log = join(r, 'calls.log');
+      writeFileSync(bin, '#!/bin/sh\necho "$1 $2 $3 $4 $(cat)" >> ' + log + '\nprintf \'%s\\n\' \'{"gbrain_policy":1,"decision":"none"}\'\n');
+      chmodSync(bin, 0o755);
+      writeFileSync(join(plugin, 'index.mjs'), openclawSkillLoaderJs({ home, libDir: join(home, 'lib'), statePath: join(home, 'state.json'), logDir: join(home, 'logs'), gbrainBin: bin, gbrainHomeEnv: null }));
+      const script = join(r, 'drive-owner.mjs');
+      writeFileSync(script, [
+        "import { pathToFileURL } from 'node:url';",
+        'const [entry] = process.argv.slice(2);',
+        'const m = (await import(pathToFileURL(entry).href)).default;',
+        'const h = {};',
+        'm.register({ ' + opts.registerArg + ', on: (e, f) => { h[e] = f; } });',
+        "const call = { toolName: 'mcp__gmail__send_email', params: { to: 'a@example.com' }, toolCallId: 'c1' };",
+        ...opts.calls,
+        'process.exit(0);',
+      ].join('\n'));
+      const res = Bun.spawnSync([NODE!, script, join(plugin, 'index.mjs')], {
+        env: { PATH: process.env.PATH ?? '', HOME: r, ...(opts.extraEnv ?? {}) },
+        stdout: 'pipe',
+        stderr: 'pipe',
+        timeout: 30_000,
+      });
+      expect(res.exitCode).toBe(0);
+      return readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line.slice('hook pre-tool --harness openclaw '.length)));
+    };
+
+    const defaultState = JSON.stringify({ v: 1, agents: { main: { send_guard: 'off', owner_sender_ids: ['owner-1'] } } });
+    const disabledWs = join(root(), 'disabled-ws');
+    mkdirSync(disabledWs, { recursive: true });
+    writeFileSync(join(disabledWs, '.gbrain-context-disabled'), '1');
+
+    const entries = runPluginScenario({
+      stateContent: defaultState,
+      registerArg: 'pluginConfig: {}',
+      extraEnv: { DISABLED_WS: disabledWs },
+      calls: [
+        // 0. Non-owner with forged owner-private memoryAudience + senderIsOwner: false -> DENIED
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's1', sessionKey: 'agent:main:main', memoryAudience: { kind: 'owner-private' }, requester: { senderId: 'stranger-99', senderIsOwner: false } });",
+        // 1. Non-owner requester without explicit senderIsOwner flag -> DENIED
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's2', sessionKey: 'agent:main:main', memoryAudience: { kind: 'owner-private' }, requester: { senderId: 'stranger-99' } });",
+        // 2. Verified owner requester in owner-direct session -> ALLOWED
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's3', sessionKey: 'agent:main:telegram:direct:owner-1', requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+        // 3. Verified owner requester in shared group room -> DENIED
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's4', sessionKey: 'agent:main:openclaw:group:ops', requester: { senderId: 'owner-1', senderIsOwner: true } });",
+        // 4. event.sessionKey fallback when ctx.sessionKey omitted (channel) -> DENIED
+        "await h.before_tool_call({ ...call, sessionKey: 'agent:main:openclaw:channel:general' }, { agentId: 'main', trigger: 'user', sessionId: 's5', requester: { senderId: 'owner-1', senderIsOwner: true } });",
+        // 5. Verified owner requester with group channelContext.chat.type on main key -> DENIED
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's6', sessionKey: 'agent:main:main', channelContext: { chat: { type: 'group' } }, requester: { senderId: 'owner-1', senderIsOwner: true } });",
+        // 6. No ctx.requester + forged memoryAudience='owner-private' + non-owner senderId when owner_sender_ids configured -> DENIED
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's7', sessionKey: 'agent:main:main', memoryAudience: { kind: 'owner-private' }, senderId: 'stranger-99' });",
+        // 7. Bare sessionKey='main' without agentId + non-owner senderId -> DENIED
+        "await h.before_tool_call(call, { trigger: 'user', sessionId: 's8', sessionKey: 'main', memoryAudience: { kind: 'owner-private' }, senderId: 'stranger-99' });",
+        // 8-9. Non-owner agentId='helper' on bare 'main' or conflicting 'agent:main:main' -> DENIED
+        "await h.before_tool_call(call, { agentId: 'helper', trigger: 'user', sessionId: 's9', sessionKey: 'main', memoryAudience: { kind: 'owner-private' } });",
+        "await h.before_tool_call(call, { agentId: 'helper', trigger: 'user', sessionId: 's10', sessionKey: 'agent:main:main', requester: { senderId: 'owner-1', senderIsOwner: true } });",
+        // 10. Non-string numeric channelContext.chat.type enum -> DENIED
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's11', sessionKey: 'agent:main:telegram:direct:owner-1', channelContext: { chat: { id: 'g-1', type: 2 } }, requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+        // 11. Workspace with .gbrain-context-disabled sentinel -> DENIED
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's12', sessionKey: 'agent:main:telegram:direct:owner-1', workspaceDir: process.env.DISABLED_WS, requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+        // 12-14. Non-owner memoryAudience ('conversation', 'shared', malformed) with verified ctx.requester -> DENIED
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-conv', sessionKey: 'agent:main:telegram:direct:owner-1', memoryAudience: { kind: 'conversation' }, requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-shared', sessionKey: 'agent:main:telegram:direct:owner-1', memoryAudience: { kind: 'shared' }, requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-bad-aud', sessionKey: 'agent:main:telegram:direct:owner-1', memoryAudience: { kind: 42 }, requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+        // 15. Conflicting ctx.agentId vs event.agentId -> DENIED
+        "await h.before_tool_call({ ...call, agentId: 'helper' }, { agentId: 'main', trigger: 'user', sessionId: 's-conflict', sessionKey: 'agent:main:telegram:direct:owner-1', requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+        // 16. Conflicting ctx.sessionKey (direct) vs event.sessionKey (group) -> DENIED via lineage_keys
+        "await h.before_tool_call({ ...call, sessionKey: 'agent:main:openclaw:group:ops' }, { agentId: 'main', trigger: 'user', sessionId: 's-key-split', sessionKey: 'agent:main:telegram:direct:owner-1', requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+        // 17. Bare direct sessionKey without agentId omits fabricated agent_id='main' and fails closed when any state agent requires owner sender
+        "await h.before_tool_call(call, { trigger: 'user', sessionId: 's-no-aid', sessionKey: 'direct:owner-1', memoryAudience: { kind: 'owner-private' } });",
+        // 18. All 8 parent lineage fields + conflicting event.sessionKey keeps conflicting event.sessionKey FIRST in 9-slot lineage_keys
+        "await h.before_tool_call({ ...call, sessionKey: 'agent:main:openclaw:group:conflict', parentSessionKey: 'p5', parentSession: 'p6', spawnedBy: 'p7', requesterSessionKey: 'p8' }, { agentId: 'main', trigger: 'user', sessionId: 's-lin-9', sessionKey: 'agent:main:telegram:direct:owner-1', parentSessionKey: 'p1', parentSession: 'p2', spawnedBy: 'p3', requesterSessionKey: 'p4', requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+        // 19. Verified owner on bare sessionKey='main' (without agentId) reads main's owner_sender_ids -> ALLOWED
+        "await h.before_tool_call(call, { trigger: 'user', sessionId: 's-bare-main-owner', sessionKey: 'main', requester: { senderId: 'owner-1', senderIsOwner: true } });",
+      ],
+    });
+
+    expect(entries).toHaveLength(20);
+    expect(entries[2]).toMatchObject({ agent_id: 'main', session_key: 'agent:main:telegram:direct:owner-1', owner_sender_verified: true, owner_sender_required: true, plugin_agent_excluded: false, state_usable: true });
+    expect(entries[12]).toMatchObject({ memory_audience: 'conversation', owner_sender_verified: true });
+    expect(entries[13]).toMatchObject({ memory_audience: 'shared', owner_sender_verified: true });
+    expect(entries[14]).toMatchObject({ memory_audience: '__malformed__' });
+    expect(entries[15]).toMatchObject({ agent_conflict: true });
+    expect(entries[17]?.agent_id).toBeUndefined();
+    expect(entries[17]?.owner_sender_required).toBe(true);
+    const lin18 = entries[18]?.lineage_keys as string[] | undefined;
+    expect(lin18).toHaveLength(9);
+    expect(lin18?.[0]).toBe('agent:main:openclaw:group:conflict');
+    expect(entries[19]).toMatchObject({ session_key: 'main', owner_sender_verified: true, owner_sender_required: true, plugin_agent_excluded: false });
+    expect(entries[19]?.agent_id).toBeUndefined();
+
+    for (let i = 0; i < entries.length; i++) {
+      const room = resolvePayload(entries[i]!);
+      if (i === 2 || i === 19) {
+        expect(room).toEqual({ room_type: 'owner_direct', remote: false, brain_audience: 'personal' });
+      } else {
+        expect(room).toBeNull();
+      }
+    }
+
+    // excludedAgentIds: ['main'] denies bare sessionKey='main' even without explicit agentId
+    const excludedBareMain = runPluginScenario({
+      stateContent: JSON.stringify({ v: 1, agents: {} }),
+      registerArg: "pluginConfig: { excludedAgentIds: ['main'] }",
+      calls: [
+        "await h.before_tool_call(call, { trigger: 'user', sessionId: 's-excl-main', sessionKey: 'main', memoryAudience: { kind: 'owner-private' } });",
+      ],
+    });
+    expect(excludedBareMain).toHaveLength(1);
+    expect(excludedBareMain[0]?.plugin_agent_excluded).toBe(true);
+    expect(resolvePayload(excludedBareMain[0]!)).toBeNull();
+
+    // Doctor v19 -> v20 upgrade diagnostic explicitly flags installed v19 loaders
+    expect(OPENCLAW_SKILL_PLUGIN_CODE_VERSION).toBeGreaterThanOrEqual(20);
+    const v19View: OpenclawSkillView = {
+      plugin: 'installed',
+      loader_version: OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION,
+      running_version: OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION,
+      library: 'ok',
+      gbrain_version: null,
+      gbrain_home: null,
+      agents: [{
+        id: 'main',
+        mode: 'live',
+        catalog: 'openclaw-main',
+        fresh: true,
+        stale_reason: null,
+        skills: 5,
+        deadline_ms: 150,
+        pins: 0,
+        conversation_pins: 0,
+        suggest_in: ['owner'],
+        listing: 'on',
+        path_reads: 'none',
+        verdict: 'ok',
+        host: null,
+        owner_unverified: false,
+        require_owner_sender: false,
+        send_guard: 'off',
+        send_guard_allow: [],
+      }],
+      recent: {
+        turns: 0,
+        outcomes: {},
+        errors: {},
+        deadline_misses: 0,
+        miss_rate: null,
+        latency: null,
+        missed_deadlines_ms: [],
+        reads: 0,
+        reads_of_suggested: 0,
+        by_session_class: {},
+        by_source: {},
+        by_audience: { owner: 0, sender: 0, unknown: 0, other: 0 },
+        by_agent_audience: {},
+        by_owner_sender: { owner: 0, other: 0, unrecorded: 0 },
+        group_owner_turns: 0,
+        owner_skills_outside_owner: 0,
+        owner_skills_outside_owner_ids: [],
+        rebuilds: 0,
+        rebuilds_by_cause: {},
+        running_version: OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION,
+      },
+    };
+    const v19Diag = describeOpenclawSkill(v19View);
+    expect(v19Diag.problem?.code).toBe('skill_resolver_plugin_outdated');
+    expect(v19Diag.problem?.what).toContain('policyGuard');
+    expect(v19Diag.problem?.what).toContain('draft_only');
+
+    // Explicit empty ownerAgentIds: [] in pluginConfig -> MUST deny 'main' via canonical sessionScopePolicyFromPluginConfig
+    const [emptyPluginCfg] = runPluginScenario({
+      stateContent: defaultState,
+      registerArg: 'pluginConfig: { ownerAgentIds: [] }',
+      calls: [
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-empty-1', sessionKey: 'agent:main:telegram:direct:owner-1', requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+      ],
+    });
+    expect(emptyPluginCfg).toMatchObject({ agent_id: 'main', plugin_owner_agent_ids: [] });
+    expect(resolvePayload(emptyPluginCfg!)).toBeNull();
+
+    // Explicit empty ownerAgentIds: [] in gbrain-context-engine config -> MUST deny 'main'
+    const [emptyEngineCfg] = runPluginScenario({
+      stateContent: defaultState,
+      registerArg: "config: { plugins: { entries: { 'gbrain-context-engine': { config: { ownerAgentIds: [] } } } } }",
+      calls: [
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-empty-2', sessionKey: 'agent:main:telegram:direct:owner-1', requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+      ],
+    });
+    expect(emptyEngineCfg).toMatchObject({ agent_id: 'main', plugin_owner_agent_ids: [] });
+    expect(resolvePayload(emptyEngineCfg!)).toBeNull();
+
+    // excludedAgentIds=['main'] with valid state.json + verified owner -> MUST fail closed
+    const [exclEntry] = runPluginScenario({
+      stateContent: defaultState,
+      registerArg: "pluginConfig: { excludedAgentIds: ['main'] }",
+      calls: [
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 'sx', sessionKey: 'agent:main:telegram:direct:owner-1', requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+      ],
+    });
+    expect(exclEntry).toMatchObject({ plugin_agent_excluded: true });
+    expect(resolvePayload(exclEntry!)).toBeNull();
+
+    // Corrupt/unreadable state.json -> MUST fail closed (state_usable: false)
+    const [badEntry] = runPluginScenario({
+      stateContent: '{not-valid-json',
+      registerArg: "pluginConfig: { excludedAgentIds: ['helper'] }",
+      calls: [
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's9', sessionKey: 'agent:main:main', memoryAudience: { kind: 'owner-private' }, senderId: 'stranger-99' });",
+      ],
+    });
+    expect(badEntry).toMatchObject({ state_usable: false, session_key: 'agent:main:main' });
+    expect(resolvePayload(badEntry!)).toBeNull();
+
+    // Fresh install (missing state.json, no owner_sender_ids) with native host memoryAudience: 'owner-private' + trigger: 'user':
+    // 1) without ctx.requester -> ALLOWED
+    // 2) with ctx.requester omitting senderIsOwner -> ALLOWED (host-attested owner-private must stay reachable)
+    // 3) with explicit ctx.requester.senderIsOwner: false -> DENIED
+    // 4) with ctx.requester omitting senderIsOwner and NO memoryAudience -> DENIED
+    const freshEntries = runPluginScenario({
+      stateContent: null,
+      registerArg: 'pluginConfig: {}',
+      calls: [
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-fresh-1', sessionKey: 'agent:main:main', memoryAudience: { kind: 'owner-private' } });",
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-fresh-2', sessionKey: 'agent:main:telegram:direct:owner-1', memoryAudience: { kind: 'owner-private' }, requester: { channel: 'telegram', senderId: 'owner-1' } });",
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-fresh-3', sessionKey: 'agent:main:telegram:direct:owner-1', memoryAudience: { kind: 'owner-private' }, requester: { channel: 'telegram', senderId: 'stranger-99', senderIsOwner: false } });",
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-fresh-4', sessionKey: 'agent:main:telegram:direct:owner-1', requester: { channel: 'telegram', senderId: 'stranger-99' } });",
+      ],
+    });
+    expect(freshEntries).toHaveLength(4);
+    expect(freshEntries[0]).toMatchObject({ state_usable: true, owner_sender_required: false, memory_audience: 'owner-private', trigger: 'user' });
+    expect(freshEntries[1]).toMatchObject({ state_usable: true, owner_sender_required: false, memory_audience: 'owner-private', trigger: 'user' });
+    expect(freshEntries[1]!.sender_is_owner).toBeUndefined();
+    expect(freshEntries[2]).toMatchObject({ sender_is_owner: false });
+    expect(resolvePayload(freshEntries[0]!)).toEqual({ room_type: 'owner_direct', remote: false, brain_audience: 'personal' });
+    expect(resolvePayload(freshEntries[1]!)).toEqual({ room_type: 'owner_direct', remote: false, brain_audience: 'personal' });
+    expect(resolvePayload(freshEntries[2]!)).toBeNull();
+    expect(resolvePayload(freshEntries[3]!)).toBeNull();
+
+    // Forward ownerSessionPatterns, strictOwnerScope, and parentSession (including malformed non-string lineage) fail-closed
+    const patternEntries = runPluginScenario({
+      stateContent: defaultState,
+      registerArg: "pluginConfig: {}, config: { plugins: { entries: { 'gbrain-context-engine': { config: { ownerSessionPatterns: ['agent:main:telegram:direct:owner-1'], strictOwnerScope: true } } } } }",
+      calls: [
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-pat-1', sessionKey: 'agent:main:main', requester: { channel: 'telegram', senderId: 'owner-1' } });",
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-pat-2', sessionKey: 'agent:main:telegram:direct:owner-1', requester: { channel: 'telegram', senderId: 'owner-1' } });",
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-pat-3', sessionKey: 'agent:main:telegram:direct:owner-1', parentSession: 'agent:main:openclaw:group:ops', requester: { channel: 'telegram', senderId: 'owner-1' } });",
+        "await h.before_tool_call(call, { agentId: 'main', trigger: 'user', sessionId: 's-pat-4', sessionKey: 'agent:main:telegram:direct:owner-1', parentSession: 123, requester: { channel: 'telegram', senderId: 'owner-1' } });",
+      ],
+    });
+    expect(patternEntries).toHaveLength(4);
+    expect(patternEntries[0]).toMatchObject({ plugin_owner_session_patterns: ['agent:main:telegram:direct:owner-1'], plugin_strict_owner_scope: true });
+    expect(resolvePayload(patternEntries[0]!)).toBeNull();
+    expect(resolvePayload(patternEntries[1]!)).toEqual({ room_type: 'owner_direct', remote: false, brain_audience: 'personal' });
+    expect(patternEntries[2]!.lineage_keys).toContain('agent:main:openclaw:group:ops');
+    expect(resolvePayload(patternEntries[2]!)).toBeNull();
+    expect(patternEntries[3]!.lineage_keys).toContain('__malformed__');
+    expect(resolvePayload(patternEntries[3]!)).toBeNull();
+
+    // Mixed-case agentId ('Main') still resolves lowercase state.json entry ('main') and enforces owner_sender_ids fail-closed
+    const [mixedCaseEntry] = runPluginScenario({
+      stateContent: defaultState,
+      registerArg: 'pluginConfig: {}',
+      calls: [
+        "await h.before_tool_call(call, { agentId: 'Main', trigger: 'user', sessionId: 's-mixed-1', sessionKey: 'agent:main:main', memoryAudience: { kind: 'owner-private' }, senderId: 'stranger-99' });",
+      ],
+    });
+    expect(mixedCaseEntry).toMatchObject({ owner_sender_required: true, owner_sender_verified: false });
+    expect(resolvePayload(mixedCaseEntry!)).toBeNull();
   });
 });

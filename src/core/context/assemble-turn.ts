@@ -4,11 +4,25 @@
  * TurnMemory memoization, and pre-folding dynamic-tail token budget accounting.
  */
 
-import { loadConfigFileOnly } from '../config.ts';
-import { estimateMessageTokens, type OpenClawCoreParts } from './openclaw-core.ts';
-import type { ReflexBuildResult } from './reflex.ts';
+import { isConfigTruthy, isEnvDisabled, loadConfigFileOnly } from '../config.ts';
+import { coreTrustOf, estimateMessageTokens, type OpenClawCoreParts } from './openclaw-core.ts';
+import { shownPageKey, type ReflexBuildResult } from './reflex.ts';
 import { formatEphemeralTurnTail } from './model-request-tail.ts';
-import { PROACTIVE_CONTEXT_VERIFICATION_CUE } from './turn-context-envelope.ts';
+import {
+  dropRewritten, forgetAll, historyDigests, keptTokens, killPending, killThinking, placeKept, promptDigest, standing, takeOut,
+  type KeptParts, type KeptSession, type KeptTurnStore, type PartName, type ShownPage,
+} from './kept-turns.ts';
+import { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import {
+  BOUNDED_MEMORY_FLAG_ENV,
+  BOUNDED_MEMORY_SCHEMA_VERSION,
+  makeOpaqueUnknownResponse,
+  readMemoryMomentEnvRaw,
+  renderEnvelopeSafeBoundedMemoryTextBlock,
+  resolveBudgets,
+  type BoundedMemoryResponseV1,
+} from '../memory-moment/contract-envelope.ts';
 import { classifySessionOwnerScope, readScopeContextFromRecords, type SessionScopePolicy } from './session-scope.ts';
 import { currentWithdrawalVersion } from './withdrawal-version.ts';
 import {
@@ -36,6 +50,7 @@ export interface MemoizedTurnBundle {
   estimatedTailTokens: number;
   oneShotNotices: string[];
   partitionKey: string;
+  boundedMemory?: BoundedMemoryResponseV1;
 }
 
 export interface CheckpointState {
@@ -70,19 +85,299 @@ export interface AssembleTurnParams {
   buildLiveContextBlock: () => string;
   getCheckpointState: (sid: string) => Promise<CheckpointState>;
   buildMemoryAddition: () => string | undefined;
-  buildReflex: (effectiveMessages: AssembleAgentMessage[]) => Promise<ReflexBuildResult>;
-  buildCoreParts: (messages: AssembleAgentMessage[], tokenBudget?: number) => Promise<OpenClawCoreParts>;
+  buildReflex: (effectiveMessages: AssembleAgentMessage[], shownSlugs?: readonly string[]) => Promise<ReflexBuildResult>;
+  buildCoreParts: (messages: AssembleAgentMessage[], tokenBudget?: number, recheckAtRisk?: boolean) => Promise<OpenClawCoreParts>;
+  keptTurns?: KeptTurnStore;
+  /** The host sends the returned messages to Claude: each turn's context then stays in its place (kept-turns.ts). */
+  keepTurns?: boolean;
+  pagesStillShown?: (pages: readonly ShownPage[]) => Promise<Map<string, ShownPage> | null>;
+  warn?: (message: string) => void;
   readBackupNote: () => string | null;
   foldMessages: (messages: AssembleAgentMessage[], tokenBudget?: number) => AssembleAgentMessage[];
+  /** Removes text of reference libraries this host can no longer read; runs before anything else sees the messages. */
+  removeLostLibraryText?: (sessionId: string | null, lists: AssembleAgentMessage[][]) => Promise<AssembleAgentMessage[][]>;
+  boundedMemory?: {
+    enabled?: boolean;
+    project?: string | null;
+    buildBoundedMemory?: (ctx?: { project?: string | null }) => Promise<BoundedMemoryResponseV1 | null>;
+  };
 }
 
 export interface AssembleTurnResult {
   messages: AssembleAgentMessage[];
   estimatedTokens: number;
   systemPromptAddition?: string;
+  bounded_memory?: BoundedMemoryResponseV1;
 }
 
 
+
+export function resolveContextEngineBoundedMemory(
+  configured: AssembleTurnParams['boundedMemory'],
+): AssembleTurnParams['boundedMemory'] {
+  const raw = readMemoryMomentEnvRaw(BOUNDED_MEMORY_FLAG_ENV);
+  const envExplicit =
+    typeof raw === 'string' && raw.trim() !== ''
+      ? (!isEnvDisabled(raw) && isConfigTruthy(raw))
+      : null;
+  if (envExplicit === false) return { enabled: false };
+  if (configured) {
+    if (configured.enabled === undefined && envExplicit === true) {
+      return { ...configured, enabled: true };
+    }
+    return configured;
+  }
+  if (envExplicit !== true) return undefined;
+  return { enabled: true };
+}
+
+function makeDegradedAssembleBoundedMemory(
+  stage: string = 'assemble_turn_bounded_memory',
+  code: 'store_unavailable' | 'deadline_exceeded' = 'store_unavailable',
+): BoundedMemoryResponseV1 {
+  const baseBudgets = resolveBudgets('assemble_turn');
+  return {
+    schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
+    surface: 'assemble_turn',
+    outcome: 'degraded_empty',
+    provenance_envelope: TURN_CONTEXT_ENVELOPE,
+    silence_reason: null,
+    access: {
+      outcome: 'authorized',
+      visibility_ceiling: 'world',
+      fail_closed: true,
+      world_only_push_preserved: true,
+    },
+    coverage: {
+      status: 'degraded',
+      empty_means_never_told: false,
+      failures: [
+        {
+          code,
+          stage,
+          reason: 'provider_error',
+          observable: true,
+          affects_completeness: true,
+        },
+      ],
+      freshness_as_of: new Date().toISOString(),
+    },
+    budgets: {
+      ...baseBudgets,
+      used_added_tokens: 0,
+      used_optional_associations: 0,
+      timed_out_optional_work: false,
+    },
+    items: [],
+    text_block: '',
+  };
+}
+
+function makeDefaultAssembleBoundedMemory(signals: {
+  coreFailed: boolean;
+  reflexDegraded: boolean;
+  reflexHasText: boolean;
+}): BoundedMemoryResponseV1 {
+  const failures: BoundedMemoryResponseV1['coverage']['failures'] = [];
+  if (signals.coreFailed) {
+    failures.push({
+      code: 'store_unavailable',
+      stage: 'assemble_turn_core',
+      reason: 'provider_error',
+      observable: true,
+      affects_completeness: true,
+    });
+  }
+  if (signals.reflexDegraded) {
+    failures.push({
+      code: 'store_unavailable',
+      stage: 'assemble_turn_reflex',
+      reason: 'provider_error',
+      observable: true,
+      affects_completeness: true,
+    });
+  }
+
+  const baseBudgets = resolveBudgets('assemble_turn');
+  const degraded = failures.length > 0;
+  return {
+    schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
+    surface: 'assemble_turn',
+    outcome: degraded ? 'degraded_empty' : 'silent',
+    provenance_envelope: TURN_CONTEXT_ENVELOPE,
+    silence_reason: degraded ? null : 'no_authorized_candidates',
+    access: {
+      outcome: 'authorized',
+      visibility_ceiling: 'world',
+      fail_closed: true,
+      world_only_push_preserved: true,
+    },
+    coverage: {
+      status: degraded ? 'degraded' : 'complete',
+      empty_means_never_told: false,
+      failures,
+      freshness_as_of: new Date().toISOString(),
+    },
+    budgets: {
+      ...baseBudgets,
+      used_added_tokens: 0,
+      used_optional_associations: 0,
+      timed_out_optional_work: false,
+    },
+    items: [],
+    text_block: '',
+  };
+}
+
+async function enforceWorldOnlyAssembleBoundedMemory(
+  res: BoundedMemoryResponseV1,
+  project?: string | null,
+): Promise<{ response: BoundedMemoryResponseV1; strippedPrivate: boolean }> {
+  if (res.outcome === 'opaque_unknown') {
+    return { response: makeOpaqueUnknownResponse({ surface: 'assemble_turn' }), strippedPrivate: false };
+  }
+  const ceilingViolated =
+    res.access.visibility_ceiling !== 'world' || res.access.world_only_push_preserved === false;
+  const rawItems = Array.isArray(res.items) ? res.items : [];
+  const { sanitizeBoundedMemoryItem } = await import('../memory-moment/contract.ts');
+  const worldItems: BoundedMemoryResponseV1['items'] = [];
+  let droppedItem = false;
+  for (const item of rawItems) {
+    const clean = sanitizeBoundedMemoryItem(item, {
+      visibilityCeiling: 'world',
+      includeQuarantined: false,
+      project,
+    });
+    if (clean) worldItems.push(clean);
+    else droppedItem = true;
+  }
+  const stripped = droppedItem || ceilingViolated;
+  const safeReceiptHook = res.receipt_hook
+    ? {
+        ephemeral: res.receipt_hook.ephemeral,
+        stage: 'selected' as const,
+        ...(res.receipt_hook.turn_receipt_id !== undefined ? { turn_receipt_id: res.receipt_hook.turn_receipt_id } : {}),
+        selected_item_ids: res.outcome === 'items' ? worldItems.map((item) => item.id) : [],
+        authorized_candidate_count: res.outcome === 'items' ? worldItems.length : 0,
+      }
+    : undefined;
+  const worldAccess = {
+    outcome: 'authorized' as const,
+    visibility_ceiling: 'world' as const,
+    fail_closed: true as const,
+    world_only_push_preserved: true as const,
+  };
+  if (res.outcome !== 'items') {
+    return {
+      strippedPrivate: stripped || rawItems.length > 0 || Boolean(res.text_block),
+      response: {
+        ...res,
+        surface: 'assemble_turn',
+        access: worldAccess,
+        budgets: {
+          ...res.budgets,
+          used_added_tokens: 0,
+          used_optional_associations: 0,
+        },
+        items: [],
+        text_block: '',
+        ...(safeReceiptHook ? { receipt_hook: safeReceiptHook } : {}),
+      },
+    };
+  }
+  if (worldItems.length === 0) {
+    const hasFailures = Array.isArray(res.coverage?.failures) && res.coverage.failures.length > 0;
+    return {
+      strippedPrivate: stripped,
+      response: {
+        schema_version: res.schema_version,
+        surface: 'assemble_turn',
+        outcome: hasFailures ? 'degraded_empty' : 'silent',
+        provenance_envelope: res.provenance_envelope,
+        silence_reason: hasFailures ? null : 'no_authorized_candidates',
+        access: worldAccess,
+        coverage: hasFailures ? { ...res.coverage, status: 'degraded' } : res.coverage,
+        budgets: {
+          ...res.budgets,
+          used_added_tokens: 0,
+          used_optional_associations: 0,
+        },
+        items: [],
+        text_block: '',
+        ...(safeReceiptHook ? { receipt_hook: safeReceiptHook } : {}),
+      },
+    };
+  }
+  const safeTextBlock = renderEnvelopeSafeBoundedMemoryTextBlock(worldItems);
+  const usedOptional = worldItems.filter((item) => item.selection_signals?.is_optional_association === true).length;
+  return {
+    strippedPrivate: stripped,
+    response: {
+      schema_version: res.schema_version,
+      surface: 'assemble_turn',
+      outcome: 'items',
+      provenance_envelope: res.provenance_envelope,
+      silence_reason: null,
+      access: worldAccess,
+      coverage: res.coverage,
+      budgets: {
+        ...res.budgets,
+        used_added_tokens: Math.ceil(safeTextBlock.length / 4),
+        used_optional_associations: usedOptional,
+      },
+      items: worldItems,
+      text_block: safeTextBlock,
+      ...(safeReceiptHook ? { receipt_hook: safeReceiptHook } : {}),
+    },
+  };
+}
+
+function isWorldSafeBoundedMemoryText(
+  bm: BoundedMemoryResponseV1 | null,
+): bm is BoundedMemoryResponseV1 & { text_block: string } {
+  if (!bm || bm.outcome !== 'items' || bm.items.length === 0 || typeof bm.text_block !== 'string' || !bm.text_block) {
+    return false;
+  }
+  if (bm.access.outcome !== 'authorized') return false;
+  if (bm.access.visibility_ceiling !== 'world' || !bm.access.world_only_push_preserved) return false;
+  return bm.items.every((item) => item.scope.visibility === 'world');
+}
+
+function isBoundedMemoryCacheable(bm: BoundedMemoryResponseV1 | null): boolean {
+  if (!bm) return true;
+  if (bm.outcome === 'opaque_unknown') return false;
+  if (bm.access.visibility_ceiling !== 'world' || bm.access.world_only_push_preserved === false) return false;
+  if (bm.items.some((item) => item.scope.visibility !== 'world')) return false;
+  if (bm.coverage.status === 'complete') return true;
+  return (
+    bm.coverage.status === 'partial' &&
+    bm.coverage.failures.length > 0 &&
+    bm.coverage.failures.every((f) => f.code === 'budget_trimmed')
+  );
+}
+
+async function resolveAssembleBoundedMemory(
+  opts: AssembleTurnParams['boundedMemory'],
+  signals: { coreFailed: boolean; reflexDegraded: boolean; reflexHasText: boolean },
+): Promise<{ response: BoundedMemoryResponseV1 | null; failed: boolean }> {
+  if (opts?.enabled !== true) {
+    return { response: null, failed: false };
+  }
+  if (!opts.buildBoundedMemory) {
+    const res = makeDefaultAssembleBoundedMemory(signals);
+    return { response: res, failed: res.outcome === 'degraded_empty' };
+  }
+  try {
+    const normalizedProject = typeof opts.project === 'string' && opts.project.trim() ? opts.project.trim() : null;
+    const raw = await opts.buildBoundedMemory({ project: normalizedProject });
+    if (!raw) return { response: null, failed: false };
+    const { response, strippedPrivate } = await enforceWorldOnlyAssembleBoundedMemory(raw, normalizedProject);
+    return { response, failed: strippedPrivate };
+  } catch (err) { // silent-read-ok: assemble_turn surfaces bounded_memory failure as observable degraded_empty
+    rethrowCapabilityRefusal(err);
+    return { response: makeDegradedAssembleBoundedMemory(), failed: true };
+  }
+}
 
 function resolveCurrentPromptText(params: AssembleTurnParams): string | null {
   if (typeof params.currentPrompt === 'string' && params.currentPrompt.trim()) {
@@ -165,11 +460,13 @@ function buildPreBuildPartition(
     coreIdentity: knownCoreId,
     config: fileConfig,
   });
+  const bmProjTag = typeof params.boundedMemory?.project === 'string' && params.boundedMemory.project.trim() ? `:p=${encodeURIComponent(params.boundedMemory.project.trim())}` : '';
+  const bmFlagTag = params.boundedMemory?.enabled === true ? `:bm1${bmProjTag}` : ':bm0';
   const partition: TurnMemoryPartition = {
     brainId: brainPartition.brainId,
     sourceIncarnation: brainPartition.sourceIncarnation,
     readerScope: `owner:${scope.sessionClass}:${scope.agentId ?? 'default'}`,
-    surface: deliveryMode === 'model_request' ? 'openclaw-model-request' : 'openclaw-prompt-build',
+    surface: (deliveryMode === 'model_request' ? 'openclaw-model-request' : 'openclaw-prompt-build') + bmFlagTag,
     sessionId: sessionPartitionId,
     withdrawalVersion,
   };
@@ -234,6 +531,9 @@ async function assembleTailEphemeral(
       messages: assembledMessages,
       estimatedTokens: estimateMessageTokens(assembledMessages),
       ...(preserved.frozenPrefix ? { systemPromptAddition: preserved.frozenPrefix } : {}),
+      ...(params.boundedMemory?.enabled === true && preserved.boundedMemory
+        ? { bounded_memory: preserved.boundedMemory as BoundedMemoryResponseV1 }
+        : {}),
     };
   }
 
@@ -250,6 +550,12 @@ async function assembleTailEphemeral(
       const contextBlock = params.buildLiveContextBlock();
       const coreParts = await params.buildCoreParts(params.messages, params.tokenBudget);
       const reflexRes = await params.buildReflex(params.effectiveMessages);
+      const bmResolved = await resolveAssembleBoundedMemory(params.boundedMemory, {
+        coreFailed: coreParts.failed,
+        reflexDegraded: Boolean(reflexRes.degraded),
+        reflexHasText: Boolean(reflexRes.text?.trim()),
+      });
+      const boundedMemory = bmResolved.response;
       const backupNote = params.readBackupNote();
 
       const finalBrainPartition = coreParts.identity
@@ -291,6 +597,7 @@ async function assembleTailEphemeral(
       const dynamicParts: string[] = [contextBlock, ...mergedOneShotNotices];
       if (checkpointState.block && !checkpointState.settled) dynamicParts.push(checkpointState.block);
       if (reflexRes.text) dynamicParts.push(reflexRes.text);
+      if (isWorldSafeBoundedMemoryText(boundedMemory)) dynamicParts.push(boundedMemory.text_block);
       if (
         Boolean(reflexRes.text?.trim()) &&
         !dynamicParts.some((part) => part.includes(PROACTIVE_CONTEXT_VERIFICATION_CUE))
@@ -301,14 +608,18 @@ async function assembleTailEphemeral(
       const dynamicTail = dynamicParts.join('\n\n');
       const estimatedTailTokens = estimateWrappedTailTokens(dynamicTail);
       const coreIdChanged = Boolean(coreParts.identity && knownCoreId && coreParts.identity !== knownCoreId);
-      recordCoreIdentity(params.lastCoreIdentityBySession, sessionPartitionId, coreParts.identity);
+      if (boundedMemory?.outcome !== 'opaque_unknown') {
+        recordCoreIdentity(params.lastCoreIdentityBySession, sessionPartitionId, coreParts.identity);
+      }
 
       const cacheable =
         !params.hasHostResolver &&
         !coreParts.failed &&
         !reflexRes.degraded &&
         !checkpointState.pending &&
-        !coreIdChanged;
+        !coreIdChanged &&
+        !bmResolved.failed &&
+        isBoundedMemoryCacheable(boundedMemory);
 
       return {
         value: {
@@ -318,12 +629,23 @@ async function assembleTailEphemeral(
           estimatedTailTokens,
           oneShotNotices: mergedOneShotNotices,
           partitionKey,
+          ...(boundedMemory ? { boundedMemory } : {}),
         },
         cacheable,
         resolvedPartition,
       };
     },
   });
+
+  if (bundle.boundedMemory?.outcome === 'opaque_unknown') {
+    coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    const opaqueMessages = params.foldMessages(params.messages, params.tokenBudget);
+    return {
+      messages: opaqueMessages,
+      estimatedTokens: estimateMessageTokens(opaqueMessages),
+      bounded_memory: makeOpaqueUnknownResponse({ surface: 'assemble_turn' }),
+    };
+  }
 
   const foldingBudget =
     params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - bundle.estimatedTailTokens) : undefined;
@@ -366,15 +688,155 @@ async function assembleTailEphemeral(
     pendingOneShotNotices: bundle.oneShotNotices,
     withdrawalVersion,
     expectedMode: deliveryMode,
+    ...(bundle.boundedMemory ? { boundedMemory: bundle.boundedMemory } : {}),
   });
   return {
     messages: assembledMessages,
     estimatedTokens: estimateMessageTokens(assembledMessages),
     ...(frozenPrefix ? { systemPromptAddition: frozenPrefix } : {}),
+    ...(bundle.boundedMemory ? { bounded_memory: bundle.boundedMemory } : {}),
   };
 }
 
-export async function assembleTurn(params: AssembleTurnParams): Promise<AssembleTurnResult> {
+/** After this many additions the newest core memory moves into the system prompt again, so copies don't pile up. */
+const MAX_CORE_UPDATES = 3;
+
+/** By session id alone, so a chat that comes back under another session key is still the same chat. */
+const keptSessionKey = (p: AssembleTurnParams) => `${p.workspaceDir}\0${p.sessionId || p.sessionKey || ''}`;
+
+/** True when every line of the old core memory is still in the new one; the size in its heading may change. */
+function onlyAdds(before: string, after: string): boolean {
+  const now = new Set(after.split('\n'));
+  return before.split('\n').every((line) => now.has(line) || /\/[\d,]+ chars$/.test(line));
+}
+
+/**
+ * Put the current core memory where the model will read it. Additions go into the chat and leave
+ * earlier text alone. When something went away (an edit, a page made private or withdrawn), the
+ * new version replaces every older one, together with the thinking that may repeat it.
+ */
+function settleCore(session: KeptSession, core: OpenClawCoreParts, digests: readonly string[]): string | undefined {
+  const updates = session.turns.filter((t) => t.parts.core).length;
+  const newest = standing(session, 'core') ?? session.core?.text;
+  const sameTrust = core.identity !== null && coreTrustOf(core.identity) === coreTrustOf(session.core?.identity);
+  if (session.core && core.coreText === newest && (sameTrust || updates === 0)) {
+    session.core.identity = core.identity;
+    return undefined;
+  }
+  const adds = session.core !== null && sameTrust && onlyAdds(newest ?? '', core.coreText);
+  if (adds && !session.running && session.turns.length > 0 && updates < MAX_CORE_UPDATES) return core.coreText;
+  for (const t of session.turns) delete t.parts.core;
+  if (session.core && !adds) killThinking(session, 0, digests);
+  session.core = { text: core.coreText, identity: core.identity };
+  return undefined;
+}
+
+/**
+ * Check the brain text of earlier turns against what gbrain would show now. Text it would
+ * no longer show is taken out for good; text it could not check is left out of this turn.
+ * Returns the slugs whose pointers still stand before `at`, where a new question goes.
+ */
+function confirmKept(session: KeptSession, core: OpenClawCoreParts, shown: Map<string, ShownPage> | null, digests: readonly string[], at: number): { slugs: string[]; removed: number } {
+  const unconfirmed = new Set<PartName>(core.failed ? ['core', 'atRisk'] : []);
+  if (shown === null) unconfirmed.add('reflex');
+  const slugs: string[] = [];
+  let removed = 0;
+  const remove = (turn: KeptSession['turns'][number], name: PartName) => { takeOut(session, turn, name, digests); removed++; };
+  for (const turn of session.turns) {
+    const sameTrust = turn.identity !== null && coreTrustOf(turn.identity) === coreTrustOf(core.identity);
+    if (turn.parts.atRisk && !core.failed && turn.parts.atRisk !== core.atRisk) remove(turn, 'atRisk');
+    if (!turn.parts.reflex || shown === null) continue;
+    const now = turn.pages.map((p) => shown.get(shownPageKey(p)));
+    const edited = turn.pages.map((p, i) => now[i]?.synopsis !== p.synopsis);
+    if (turn.pages.some((p, i) => !now[i] || now[i]!.trust_tier !== p.trust_tier)) remove(turn, 'reflex');
+    // An edit leaves the older pointer standing as history. When trust also changed, the edit may be a withdrawal.
+    else if (edited.includes(true) && core.failed) unconfirmed.add('reflex');
+    else if (edited.includes(true) && !sameTrust) remove(turn, 'reflex');
+    else if (turn.at < at) slugs.push(...turn.pages.filter((_, i) => !edited[i]).map((p) => p.slug));
+  }
+  session.unconfirmed = [...unconfirmed];
+  return { slugs, removed };
+}
+
+/**
+ * Claude on OpenClaw's embedded runner: this turn's context becomes its own message in front of
+ * the question and stays there, so no later request changes what earlier thinking was based on.
+ */
+async function assembleKept(params: AssembleTurnParams, handedBack: boolean, attempt = 0): Promise<AssembleTurnResult> {
+  const store = params.keptTurns!;
+  const session = store.get(keptSessionKey(params));
+  params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+  const version = currentWithdrawalVersion();
+  const history = params.messages;
+  const digests = historyDigests(history);
+  const inBand = Boolean(params.includesCurrentPrompt) || (!params.hasCurrentPrompt && history[history.length - 1]?.role === 'user');
+  const at = inBand ? history.length - 1 : history.length;
+  const prompt = promptDigest(resolveCurrentPromptText(params));
+  const last = session.turns[session.turns.length - 1];
+  // Only a question that is being answered hands back what gbrain added; anything else comes from the clean transcript and is checked.
+  const running = handedBack && (!(params.hasCurrentPrompt || inBand)
+    || (last?.prompt === prompt && (last.at === at || history[history.length - 1]?.role === 'toolResult')));
+  session.running = running;
+  dropRewritten(session, digests);
+  if (!running) killPending(session, digests);
+
+  if (!running || !session.core || session.withdrawalVersion !== version) {
+    const [core, shown] = await Promise.all([
+      params.buildCoreParts(history, params.tokenBudget, session.turns.some((t) => t.parts.atRisk)),
+      params.pagesStillShown?.(session.turns.flatMap((t) => t.pages)) ?? null,
+    ]);
+    const { slugs, removed } = confirmKept(session, core, shown, digests, at);
+    if (!running) session.turns = session.turns.filter((t) => t.at < at);
+    // A running turn is checked again only after a withdrawal here, so nothing unconfirmed of its own is sent either.
+    if (running && last) for (const name of session.unconfirmed) if (last.parts[name]) takeOut(session, last, name, digests);
+    if (removed) params.warn?.(`[gbrain] took ${removed} earlier context block(s) out of a running chat because the brain no longer shows them; Claude loses its thinking from there on once.`);
+    const coreUpdate = core.failed ? undefined : settleCore(session, core, digests);
+    const memoryAddition = params.buildMemoryAddition();
+    session.systemText = [core.failed ? '' : session.core?.text, memoryAddition].filter(Boolean).join('\n\n');
+
+    if (!running) {
+      const checkpoint = params.checkpointSid ? (await params.getCheckpointState(params.checkpointSid).catch(() => null))?.block : null; // silent-read-ok: a checkpoint is optional; the older text of this chat still stands
+      const liveContext = params.buildLiveContextBlock();
+      const reflex = await params.buildReflex(params.effectiveMessages, slugs);
+      const atRisk = core.atRisk && core.dynamicNotices.includes(core.atRisk) ? core.atRisk : undefined;
+      const backupNote = params.readBackupNote();
+      const notices = [...core.dynamicNotices.filter((n) => n !== atRisk), ...(backupNote ? [backupNote] : [])];
+      const parts: KeptParts = {
+        ...(liveContext !== standing(session, 'liveContext') ? { liveContext } : {}),
+        ...(coreUpdate ? { core: coreUpdate } : {}),
+        ...(notices.length ? { notices } : {}),
+        ...(atRisk ? { atRisk } : {}),
+        ...(checkpoint && checkpoint !== standing(session, 'checkpoint') ? { checkpoint } : {}),
+        ...(reflex.text?.trim() ? { reflex: `${reflex.text}\n\n${PROACTIVE_CONTEXT_VERIFICATION_CUE}` } : {}),
+      };
+      session.turns.push({
+        at, before: digests[at]!, prompt, createdAt: Date.now(), parts, pages: parts.reflex ? reflex.pages ?? [] : [], identity: core.identity,
+      });
+    }
+    session.withdrawalVersion = version;
+  }
+
+  // A withdrawal or purge that landed meanwhile: check everything again once, then send no brain text at all.
+  const raced = currentWithdrawalVersion() !== version;
+  if (raced && attempt < 1) return assembleKept(params, handedBack, attempt + 1);
+  if (raced) forgetAll(session, digests);
+  const budget = params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - keptTokens(session)) : undefined;
+  const messages = placeKept(store, session, params.foldMessages(history, budget));
+  return {
+    messages,
+    estimatedTokens: estimateMessageTokens(messages),
+    ...(session.systemText ? { systemPromptAddition: session.systemText } : {}),
+  };
+}
+
+export async function assembleTurn(input: AssembleTurnParams): Promise<AssembleTurnResult> {
+  let params = input;
+  if (params.keptTurns) params = { ...params, messages: params.keptTurns.strip(params.messages), effectiveMessages: params.keptTurns.strip(params.effectiveMessages) };
+  const handedBack = params.messages !== input.messages;
+  if (params.removeLostLibraryText) {
+    const [messages, effectiveMessages] = await params.removeLostLibraryText(params.checkpointSid, [params.messages, params.effectiveMessages]);
+    params = { ...params, messages: messages!, effectiveMessages: effectiveMessages! };
+  }
   const factoryRec = params.defaultAgentId ? { agentId: params.defaultAgentId } : undefined;
   const effectiveSessionKey =
     (typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : undefined)
@@ -402,21 +864,30 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
   }
 
   if (!scope.ownerBrainAllowed) {
+    if (params.keptTurns) params = { ...params, messages: params.keptTurns.revoke(keptSessionKey(params), params.messages) };
     params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    const opaqueField =
+      params.boundedMemory?.enabled === true
+        ? { bounded_memory: makeOpaqueUnknownResponse({ surface: 'assemble_turn' }) }
+        : {};
     if (scope.reason === 'agent_excluded') {
       return {
         messages: params.messages,
         estimatedTokens: estimateMessageTokens(params.messages),
+        ...opaqueField,
       };
     }
     const assembledMessages = params.foldMessages(params.messages, params.tokenBudget);
     return {
       messages: assembledMessages,
       estimatedTokens: estimateMessageTokens(assembledMessages),
+      ...opaqueField,
     };
   }
 
   const mode: PromptCacheMode = resolvePromptCacheMode({ pluginMode: params.promptCacheMode });
+  // Bounded memory cannot be checked again later, so chats that use it keep the older delivery.
+  if (mode === 'tail_ephemeral' && params.keptTurns && params.keepTurns && params.boundedMemory?.enabled !== true) return assembleKept(params, handedBack);
   if (mode === 'tail_ephemeral' && params.tailCoordinator) {
     const explicitTurnId = extractExplicitTurnId({
       turnId: params.turnId,
@@ -495,11 +966,25 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
     const reflexRes = await params.buildReflex(params.effectiveMessages);
     const assembledMessages = params.foldMessages(params.messages, params.tokenBudget);
     const coreParts = await params.buildCoreParts(assembledMessages, params.tokenBudget);
+    const bmResolved = await resolveAssembleBoundedMemory(params.boundedMemory, {
+      coreFailed: coreParts.failed,
+      reflexDegraded: Boolean(reflexRes.degraded),
+      reflexHasText: Boolean(reflexRes.text?.trim()),
+    });
+    const boundedMemory = bmResolved.response;
     if (currentWithdrawalVersion() !== wdVer) {
       if (attempt < 1) return buildLegacy(attempt + 1);
       return {
         messages: assembledMessages,
         estimatedTokens: estimateMessageTokens(assembledMessages),
+      };
+    }
+    if (boundedMemory?.outcome === 'opaque_unknown') {
+      params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+      return {
+        messages: assembledMessages,
+        estimatedTokens: estimateMessageTokens(assembledMessages),
+        bounded_memory: makeOpaqueUnknownResponse({ surface: 'assemble_turn' }),
       };
     }
     const parts = [
@@ -510,6 +995,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
     if (checkpointState.block) parts.push(checkpointState.block);
     if (memoryAddition) parts.push(memoryAddition);
     if (reflexRes.text) parts.push(reflexRes.text);
+    if (isWorldSafeBoundedMemoryText(boundedMemory)) parts.push(boundedMemory.text_block);
     const backupNote = params.readBackupNote();
     if (backupNote) parts.push(backupNote);
 
@@ -517,6 +1003,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
       messages: assembledMessages,
       estimatedTokens: estimateMessageTokens(assembledMessages),
       systemPromptAddition: parts.join('\n\n'),
+      ...(boundedMemory ? { bounded_memory: boundedMemory } : {}),
     };
   };
   return buildLegacy(0);

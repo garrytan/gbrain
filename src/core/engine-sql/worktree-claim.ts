@@ -1,11 +1,8 @@
 /**
- * The unmanaged writer claim's store work (`claimWorktreeBinding` over `BrainEngine.worktreeClaimStore`, Rust engine lane 9, option A):
- * one transaction that locks the brain row, then hands the claim (persistence/ownership.ts `claimWorktree`) a store for
- * the source lock, the writer-admin checks, the binding reads and the three binding inserts. The reads are the claim's
- * statements; the inserts name every column with the column defaults the claim relied on, so PGLite and Postgres keep
- * the same rows. What the rows mean (which claim is a transfer, which
- * root overlaps, the physical-root files) stays with the claim. A Rust brain hands it the same store over its own
- * binding records (src/core/rust-engine/store-members/worktree-claim.ts).
+ * The unmanaged writer claim's store work: one transaction that locks the brain row, then hands the claim (persistence/ownership.ts
+ * `claimWorktree`) a store for the source lock, the writer-admin checks, the binding reads and the three binding inserts. The reads
+ * are the claim's statements; the inserts name every column with the column defaults the claim relied on, so PGLite and Postgres keep
+ * the same rows. What the rows mean (which claim is a transfer, which root overlaps, the physical-root files) stays with the claim.
  */
 import type { BrainEngine } from '../engine.ts';
 import { assertWriterAdminState } from '../persistence/admin-intent.ts';

@@ -51,8 +51,6 @@ const TRANSCRIPT_SLUG_PREFIXES: readonly string[] = [
 
 /**
  * Whether a page may author canonical person --attended--> origin links.
- * Keep in exact parity with is_attendance_origin_page in
- * rust/crates/gbrain-store/src/link_queries.rs.
  */
 export function isAttendanceOriginPage(page: {
   type: string;
@@ -334,7 +332,7 @@ function hasMalformedBrackets(text: string): boolean {
 }
 
 const LINK_SPAN_RE = /\[\[[^\[\]\n]+\]\]|\[[^\[\]\n]+\]\([^\s()\n]+\)/g;
-const INLINE_ATTENDEE_LABEL_RE = /^(?:(?:Attendees|Participants|Present|Speakers):|\*\*(?:Attendees|Participants|Present|Speakers):\*\*|\*\*(?:Attendees|Participants|Present|Speakers)\*\*:)[ \t]*(.*)$/i;
+const INLINE_ATTENDEE_LABEL_RE = /^(?:(?:Attendees|Participants|Present|Speakers):|\*\*(?:Attendees|Participants|Present|Speakers):\*\*|\*\*(?:Attendees|Participants|Present|Speakers)\*\*:)[ \t]*(.*)\r?$/i;
 const SECTION_ATTENDEE_HEADING_RE = /^(#{2,3})[ \t]+(?:Attendees|Participants|Present|Speakers)[ \t]*\r?$/i;
 const TRANSCRIPT_HEADING_RE = /^(#{2,3})[ \t]+(?:(?:Call|Meeting|Recording)\s+)?(?:Transcript|Dialogue|Conversation)[ \t]*\r?$/i;
 

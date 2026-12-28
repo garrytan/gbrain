@@ -54,9 +54,11 @@ const EXTRA_FLAGS: Record<string, string[]> = {
   embed: ['--pace', '--pace-max-concurrency'],
   // sync shares the same pace surface via env/config plus CLI passthrough.
   sync: ['--pace', '--pace-max-concurrency'],
+  // reindex-search-vector ran only with --yes once; it asks nothing now, and scripts that pass it keep working.
+  'reindex-search-vector': ['--yes'],
   // Deferred persistence routing reaches runForget in recall.ts two levels deep;
   // `forget --purge` hands off from there to src/commands/forget-purge.ts.
-  forget: ['--reason', '--request-id', '--purge', '--dry-run', '--yes', '--match', '--status', '--vacuum', '--all-subjects'],
+  forget: ['--reason', '--request-id', '--purge', '--dry-run', '--yes', '--expected-revision', '--match', '--status', '--vacuum', '--all-subjects'],
   // sources add reads the meetings and slack options as bare names in src/commands/sources-lifecycle-args.ts (its valued set).
   sources: ['--provider', '--transcript', '--lookback-days', '--sync-interval-min', '--record', '--visibility', '--channels', '--timezone', '--max-requests', '--skip'],
   // transcripts archive setup-import (setup's history import) parses its flags in src/commands/transcripts-archive-setup-import.ts (two levels deep).
@@ -81,6 +83,8 @@ const DELEGATED_MODULES: Record<string, string[]> = {
   // post-upgrade shares upgrade.ts and never takes it. A plain `upgrade --dry-run`
   // is the channel preview, parsed by runUpgradeDryRun in upgrade-channel.ts.
   upgrade: ['src/commands/upgrade-restart.ts', 'src/commands/upgrade-channel.ts'],
+  // `transcripts audit-unwritten` parses its own flags in transcripts-audit-unwritten.ts (Stage-1 pre-connect).
+  transcripts: ['src/commands/transcripts-audit-unwritten.ts'],
 };
 
 /**
@@ -103,11 +107,11 @@ const DELEGATED_MODULES: Record<string, string[]> = {
  * `gbrain serve --watch` pass validation. grants/shared-exposure.ts (GST-363)
  * names other commands' flags (auth rescope, mcp grant, doctor) in warning
  * text that setup, mcp, connect, skillpack and auth print. shadow/replay-spawn.ts builds the replay child's argv
- * (`--no-env-file` is a Bun runtime flag for that child, not a flag `engine` parses).
+ * and bun-start-flags.ts every other child's: Bun's runtime flags, not flags a command parses.
  * upgrade-binary-hints.ts prints scripts/install.sh recovery commands (`--no-init`,
  * `--prefix`, `--version`) for another executable, not flags parsed by upgrade or post-upgrade.
  */
-const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts', 'upgrade-binary-hints.ts'];
+const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts', 'bun-start-flags.ts', 'upgrade-binary-hints.ts', 'transcripts-audit-unwritten.ts'];
 
 function isExcludedModule(p: string): boolean {
   // Basename comparison is path-separator agnostic: on Windows p ends in
@@ -230,7 +234,7 @@ function facadeExpansion(p: string): string[] {
     // ordinary deps, so globbing it would widen jobs' surface.
     const peeledHandlers = [
       'autopilot-cycle.ts', 'autopilot-global-maintenance.ts', 'backlinks.ts', 'chronicle-extract.ts',
-      'cycle-phase.ts', 'embed-catch-up.ts', 'embed.ts', 'enrich.ts', 'extract-atoms-drain.ts',
+      'cycle-phase.ts', 'embed-catch-up.ts', 'embed.ts', 'extract-atoms-drain.ts',
       'extract-conversation-facts.ts', 'extract-ner.ts', 'extract-takes-from-pages.ts',
       'extract-timeline-from-meetings.ts', 'extract.ts', 'facts-absorb.ts', 'import.ts',
       'integrity-auto.ts', 'integrity.ts', 'job-pull.ts', 'lint-fix.ts', 'lint.ts', 'loops-extract.ts',
@@ -435,7 +439,7 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
   // standalone literal (`includes('--dry-run')`, `has('--dry-run')`,
   // `=== '--dry-run'`). Prose bleed embeds the flag inside a longer string, so
   // it never has quotes on both sides of the bare flag.
-  const SAFETY_FLAGS = new Set(['--dry-run', '--allow-noncanonical-root']);
+  const SAFETY_FLAGS = new Set(['--dry-run', '--allow-noncanonical-root', '--retry-paused']);
   // Reindex scope/mode flags can bleed through upgrade's imported modules even
   // though upgrade does not forward them. Require direct consumption on the
   // affected dispatch surfaces so callers never get silently ignored selectors.
@@ -447,6 +451,11 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
     'bundled-skill': ['--skill-loading', '--skills-index-only', '--install'],
     // propose's job hints name other commands' flags (skillify scaffold's --description); propose never reads it.
     propose: ['--description'],
+    // the messages about a purge record name `gbrain forget --purge --match`; these commands print them and never read it.
+    ...Object.fromEntries(['backup', 'doctor', 'migrate'].map(command => [command, ['--match']])),
+    // decide prints commands for other brains and for remember; it reads none of these itself, and an ignored source
+    // selector would sweep every source, or let its value be taken for a proposal id.
+    decide: ['--source-id', '--sources', '--all-sources', '--visibility'],
   };
   const consumes = (text: string, flag: string): boolean =>
     new RegExp(`['"\`]${flag}['"\`]`).test(text);

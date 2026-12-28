@@ -93,6 +93,7 @@ describe('readGHomeResolvedFile fail-closed safety', () => {
             decision: 'yes',
             resolved_at: '2026-12-07T20:00:00.000Z',
             decision_synced: false,
+            // expiry-clock-ok: pure resolved.json schema parser fixture, never compared to wall clock
             undoable_until: '2026-12-07T20:10:00.000Z',
           },
         },
@@ -627,7 +628,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
     }, t0 + 1000);
     expect(m1.kind === 'created' && m2.kind === 'created').toBe(true);
 
-    // 1. Adapter throwing on item 1 fails item 1 cleanly and still processes item 2
+    // 1. Adapter throwing on item 1 leaves item 1 leased for a retry (#13791) and still processes item 2
     const throwingAdapter = {
       id: 'openclaw',
       version: '1.0.0',
@@ -642,7 +643,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
     const tick1 = await listener1.runOnce(t0 + 2000);
     expect(tick1.failed).toBe(1);
     expect(tick1.answered).toBe(1);
-    expect(store.getMessageForChild('leo', (m1 as { output: { message_id: string } }).output.message_id, t0 + 2000)?.status).toBe('failed');
+    expect(store.getMessageForChild('leo', (m1 as { output: { message_id: string } }).output.message_id, t0 + 2000)?.status).toBe('dispatched');
     expect(store.getMessageForChild('leo', (m2 as { output: { message_id: string } }).output.message_id, t0 + 2000)?.status).toBe('answered');
 
     // 2. When transport.progress() returns false (stale lease), listener skips upsertReconcilerState

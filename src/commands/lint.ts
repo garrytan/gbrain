@@ -19,7 +19,7 @@ import { readSourceFileSync, writeSourceFileSync, hasSourceFilesystemLock, withS
  */
 
 import { readdirSync, statSync, lstatSync, existsSync, realpathSync } from 'fs';
-import { join, relative, dirname, resolve, sep } from 'path';
+import { join, relative, dirname, resolve, sep, isAbsolute } from 'path';
 import { isAborted } from '../core/abort-check.ts';
 import { parseMarkdown, type ParseValidationCode } from '../core/markdown.ts';
 import { parseDateLoose } from '../core/effective-date.ts';
@@ -29,7 +29,7 @@ import {
   DEFAULT_BYTES_WARN,
 } from '../core/content-sanity.ts';
 import { loadOperatorLiterals } from '../core/content-sanity-literals.ts';
-import { loadConfig, loadConfigWithEngine, gbrainPath } from '../core/config.ts';
+import { loadConfig, loadConfigWithEngine, gbrainPath, isThinClient } from '../core/config.ts';
 import { isDurabilityHardened, commitWriteThroughFile } from '../core/brain-repo-durability.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadActivePack } from '../core/schema-pack/load-active.ts';
@@ -41,7 +41,12 @@ import { isSyncable, isSyncStrategy, matchesAnyGlob, pathToSlug, readMetafilePag
 import { diskMetafileHeads, metafilePagePredicate } from '../core/sync-metafile-pages.ts';
 import { isReservedSkillBundlePath } from '../core/skill-reserved-paths.ts';
 import { relativeEscapesRoot } from '../core/path-confine.ts';
+import { gitLsFilesWithStderr } from '../core/git-visible-files.ts';
+import { createSymlinkAncestorGuard, gitIgnoresDir } from './import-reserved-paths.ts';
 import { getWorktreeBinding } from '../core/persistence/ownership.ts';
+import { readOnlyCheckout } from '../core/persistence/mirror-read-only.ts';
+import { isInsideManagedClonesDir } from '../core/url-clone.ts';
+import { isConnectorSourceKind } from '../core/persistence/connector-identity.ts';
 import { syncExcludePatterns } from '../core/persistence/sync-discovery.ts';
 import { isManagedBrain } from '../core/cycle/phase-table.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../core/persistence/prepared-maintenance.ts';
@@ -54,6 +59,7 @@ import { readFix } from '../core/ops/op-fix.ts';
 import { ERROR_CATALOGUE } from '../core/error-catalogue.ts';
 import { cliRenderContext, docsUrl, renderAction, toAgentError, type RenderedAction } from '../core/agent-output.ts';
 import type { ParseOpts } from '../core/markdown.ts';
+import { LEADING_FRONTMATTER, findWrappingMarkdownFence, collapseBlankLinesOutsideFences } from './lint-fences.ts';
 
 export interface LintIssue {
   file: string;
@@ -83,40 +89,45 @@ const FRONTMATTER_RULE_NAMES: Record<ParseValidationCode, string> = {
   EMPTY_FRONTMATTER: 'frontmatter-empty',
 };
 
-/** Codes whose lint findings are fixable by `gbrain frontmatter validate --fix`. */
-const FRONTMATTER_FIXABLE: ReadonlySet<ParseValidationCode> = new Set<ParseValidationCode>([
-  'MISSING_CLOSE',
-  'NULL_BYTES',
-  'NESTED_QUOTES',
-]);
-
 // ── LLM artifact patterns ──────────────────────────────────────────
 
 // Anchored to the start of the page body (no `g`/`m` flags): an LLM prepends
 // a preamble to its output, so a line further down that merely begins
 // "Sure! Here is..." (a quoted reply, a transcript turn) is real content.
+// #13987: a match is always a whole line that only announces the page below it,
+// followed by a blank line or a heading, and what follows "for" is plain words.
+// "Sure! Here are the door codes: front 4512." is the note's own text, and a
+// match that ended at the first period left "5 million" of "1.5 million". What
+// a line means stays a guess, so unattended runs never remove one.
 const LLM_PREAMBLES = [
-  /^Of course\.?\s*Here is (?:a |the )?(?:detailed |comprehensive |updated )?(?:brain )?page[^.\n]*\.?\s*\n*/i,
-  /^Certainly\.?\s*Here is[^.\n]*\.?\s*\n*/i,
-  /^Here is (?:a |the )?(?:detailed |comprehensive |updated )?(?:brain )?page[^.\n]*\.?\s*\n*/i,
-  /^I've (?:created|updated|written|prepared) (?:a |the )?(?:detailed |comprehensive )?(?:brain )?page[^.\n]*\.?\s*\n*/i,
-  /^Sure(?:!|,)?\s*Here (?:is|are)[^.\n]*\.?\s*\n*/i,
-  /^Absolutely\.?\s*Here[^.\n]*\.?\s*\n*/i,
+  /^(?:(?:Of course|Certainly|Sure|Absolutely)[.!,]?[ \t]*)?Here is (?:a |the )?(?:detailed |comprehensive |updated )?(?:brain )?page(?: for(?: \p{L}[\p{L}\p{M}]*(?:['’-]\p{L}[\p{L}\p{M}]*)*){1,3})?[.:!]?[ \t]*\r?\n(?:[ \t]*\r?\n)*/iu,
+  /^I've (?:created|updated|written|prepared) (?:a |the )?(?:detailed |comprehensive )?brain page(?: for(?: \p{L}[\p{L}\p{M}]*(?:['’-]\p{L}[\p{L}\p{M}]*)*){1,3})?[.:!]?[ \t]*\r?\n(?:[ \t]*\r?\n)*/iu,
 ];
 
-const LEADING_FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
-const LEADING_MARKDOWN_FENCE = /^```(?:markdown|md)[ \t]*\r?\n/;
+
 
 /**
  * The leading LLM preamble run (stacked preamble lines) at a body start: the
  * top of the file, right after a leading frontmatter block, or right after a
- * whole-page ```markdown wrapper, leading blank lines skipped. Returns the
- * [start, end) span to remove, or null. Detection and repair both use it.
+ * verified whole-page Markdown wrapper fence (and any frontmatter inside it),
+ * leading blank lines skipped. Returns the [start, end) span to remove, or null
+ * when no words stand below it. Detection and repair both use it; repair looks
+ * after unwrapping and never `insideWrapper`, where a fence is the note's own.
  */
-function findLeadingPreamble(content: string): { start: number; end: number } | null {
-  const skipBlank = (i: number) => i + (/^\s*/.exec(content.slice(i))?.[0].length ?? 0);
-  const anchors = [0, LEADING_FRONTMATTER.exec(content)?.[0].length, LEADING_MARKDOWN_FENCE.exec(content)?.[0].length]
-    .filter((a): a is number => a !== undefined).map(skipBlank);
+function findLeadingPreamble(content: string, insideWrapper = true): { start: number; end: number } | null {
+  const skipBlankLines = (i: number) => i + (/^(?:[ \t]*\r?\n)*/.exec(content.slice(i))?.[0].length ?? 0);
+  const wrapper = insideWrapper ? findWrappingMarkdownFence(content) : null;
+  const rawAnchors: number[] = [0];
+  const topStart = skipBlankLines(0);
+  const topFm = LEADING_FRONTMATTER.exec(content.slice(topStart));
+  if (topFm) rawAnchors.push(topStart + topFm[0].length);
+  if (wrapper) {
+    rawAnchors.push(wrapper.innerStart);
+    const afterWrap = skipBlankLines(wrapper.innerStart);
+    const innerFm = LEADING_FRONTMATTER.exec(content.slice(afterWrap));
+    if (innerFm) rawAnchors.push(afterWrap + innerFm[0].length);
+  }
+  const anchors = [...new Set(rawAnchors.map(skipBlankLines))];
   for (const start of anchors) {
     let end = start;
     for (let guard = 0; guard < 16; guard++) {
@@ -124,7 +135,9 @@ function findLeadingPreamble(content: string): { start: number; end: number } | 
       if (!hit) break;
       end += hit[0].length;
     }
-    if (end > start) return { start, end };
+    const below = content.slice(end, wrapper?.innerEnd).replace(/^ {0,3}(?:`{3,}|~{3,}).*$/gm, '');
+    const complete = /\n[ \t]*\r?\n$/.test(content.slice(start, end)) || /^#{1,6}[ \t]/.test(content.slice(end));
+    if (end > start && complete && /[\p{L}\p{N}]/u.test(below)) return { start, end };
   }
   return null;
 }
@@ -185,7 +198,9 @@ export function lintContent(content: string, filePath: string, opts: LintContent
       line: err.line ?? 1,
       rule: FRONTMATTER_RULE_NAMES[err.code],
       message: err.message,
-      fixable: FRONTMATTER_FIXABLE.has(err.code),
+      // Frontmatter issues are repaired by `gbrain repair frontmatter` /
+      // `gbrain frontmatter validate --fix`, never by `fixContent`.
+      fixable: false,
     });
   }
 
@@ -204,20 +219,19 @@ export function lintContent(content: string, filePath: string, opts: LintContent
   if (preamble) {
     issues.push({
       file: filePath, line: content.slice(0, preamble.start).split('\n').length, rule: 'llm-preamble',
-      message: 'LLM preamble artifact detected (e.g., "Of course! Here is...")',
+      message: `LLM preamble artifact detected: "${content.slice(preamble.start, preamble.end).trim().replace(/\s*\r?\n\s*/g, ' ')}"`,
       fixable: true,
     });
   }
 
-  // Rule: Wrapping code fences (```markdown ... ```)
-  // Detector intentionally has NO /m flag so ^/$ match start/end of the whole
-  // file, not inner lines. Keeps detector in sync with fixContent() below,
-  // which also has no /m flag. Without this, lint reports "fixable" false
-  // positives on any page that simply contains a ```markdown code block, but
-  // fixContent can never strip them (its regex only matches whole-file wrappers).
-  if (content.match(/^```(?:markdown|md)\s*\n/) && content.match(/\n```\s*$/)) {
+  // Rule: Whole-document wrapping Markdown code fences (```markdown, ````md,
+  // ~~~markdown, etc.). Shares findWrappingMarkdownFence with fixContent so
+  // detection and repair agree on CommonMark nesting and never fire across two
+  // separate code blocks.
+  const wrapper = findWrappingMarkdownFence(content);
+  if (wrapper) {
     issues.push({
-      file: filePath, line: 1, rule: 'code-fence-wrap',
+      file: filePath, line: wrapper.openLine, rule: 'code-fence-wrap',
       message: 'Page wrapped in ```markdown code fences (LLM artifact)',
       fixable: true,
     });
@@ -429,23 +443,76 @@ export function promoteCreatedFromCapture(content: string): string {
   return content.slice(0, insertAt) + `\ncreated: ${src[1].trim()}` + content.slice(insertAt);
 }
 
-/** Auto-fix fixable issues */
-export function fixContent(content: string): string {
-  let fixed = content;
-
-  // Fix LLM preambles: only the leading run at a body start.
-  const preamble = findLeadingPreamble(fixed);
-  if (preamble) fixed = fixed.slice(0, preamble.start) + fixed.slice(preamble.end);
-
-  // Fix wrapping code fences
-  fixed = fixed.replace(/^```(?:markdown|md)\s*\n/, '');
-  fixed = fixed.replace(/\n```\s*$/, '');
-
-  // Clean up excessive blank lines left by fixes
-  fixed = fixed.replace(/\n{3,}/g, '\n\n');
-
-  return fixed.trim() + '\n';
+interface AppliedContentFixes {
+  content: string;
+  strippedPreamble: boolean;
+  unwrappedFence: boolean;
 }
+
+/** `unattended` (#13987) keeps the preamble: no run removes a person's sentence by itself. */
+function applyContentFixes(content: string, unattended = false): AppliedContentFixes {
+  let fixed = content;
+  let strippedPreamble = false;
+  let unwrappedFence = false;
+
+  const leadingWrapper = findWrappingMarkdownFence(fixed);
+  if (leadingWrapper) {
+    fixed = fixed.slice(leadingWrapper.innerStart, leadingWrapper.innerEnd);
+    unwrappedFence = true;
+  }
+
+  const preamble = unattended ? null : findLeadingPreamble(fixed, false);
+  if (preamble) {
+    fixed = fixed.slice(0, preamble.start) + fixed.slice(preamble.end);
+    strippedPreamble = true;
+  }
+
+  // Handle a preamble immediately preceding a whole-document Markdown wrapper.
+  if (!unwrappedFence) {
+    const trailingWrapper = findWrappingMarkdownFence(fixed);
+    if (trailingWrapper) {
+      fixed = fixed.slice(trailingWrapper.innerStart, trailingWrapper.innerEnd);
+      unwrappedFence = true;
+      const innerPreamble = unattended ? null : findLeadingPreamble(fixed, false);
+      if (innerPreamble) {
+        fixed = fixed.slice(0, innerPreamble.start) + fixed.slice(innerPreamble.end);
+        strippedPreamble = true;
+      }
+    }
+  }
+
+  if (!strippedPreamble && !unwrappedFence) {
+    return { content, strippedPreamble: false, unwrappedFence: false };
+  }
+
+  fixed = fixed.replace(/^(?:[ \t]*\r?\n)+/, '');
+  const collapsed = collapseBlankLinesOutsideFences(fixed);
+  fixed = collapsed.text;
+  if (!collapsed.endsInFence) {
+    const eol = content.includes('\r\n') ? '\r\n' : '\n';
+    let end = fixed.length;
+    while (end > 0) {
+      let i = end;
+      while (i > 0 && (fixed[i - 1] === ' ' || fixed[i - 1] === '\t')) i--;
+      if (i > 0 && fixed[i - 1] === '\n') {
+        end = i > 1 && fixed[i - 2] === '\r' ? i - 2 : i - 1;
+        continue;
+      }
+      break;
+    }
+    fixed = fixed.slice(0, end);
+    if (fixed.length > 0 && !fixed.endsWith('\n')) fixed += eol;
+  }
+
+  return { content: fixed, strippedPreamble, unwrappedFence };
+}
+
+/** Auto-fix fixable issues (leading LLM preambles and whole-document Markdown wrapper fences). */
+export function fixContent(content: string, unattended = false): string {
+  return applyContentFixes(content, unattended).content;
+}
+
+type ReadOnlyCheckout = Awaited<ReturnType<typeof readOnlyCheckout>>;
 
 /**
  * Resolve effective content-sanity opts for lint (D1: file/env first,
@@ -461,13 +528,17 @@ export function fixContent(content: string): string {
  * once per lint invocation so multi-file lint runs amortize the read.
  */
 async function resolveLintContentSanity(
-  sharedEngine?: BrainEngine,
-): Promise<{ contentSanity: LintContentOpts['contentSanity']; typePack: LintTypePack | null }> {
+  sharedEngine: BrainEngine | undefined,
+  dir: string,
+): Promise<{ contentSanity: LintContentOpts['contentSanity']; typePack: LintTypePack | null; readOnly: ReadOnlyCheckout | 'unread' }> {
   const base = loadConfig();
   let cs = base?.content_sanity;
   // #5626: the active pack resolves from the same engine (DB-plane
   // schema_pack, tier 4) when one is reachable, else from file/env config.
   let typePack: LintTypePack | null | undefined;
+  let readOnly: ReadOnlyCheckout | 'unread' = null;
+  let unread = false;
+  let asked = false;
   const packFromEngine = async (engine: BrainEngine) => {
     typePack = (await loadActivePackForLocalEngine(engine))?.manifest ?? null;
   };
@@ -488,35 +559,47 @@ async function resolveLintContentSanity(
       // best-effort; fall through to file/env values.
     }
     await packFromEngine(sharedEngine);
-  } else {
+  } else if (!isThinClient(base) && (base?.database_url || base?.database_path)) {
     // Standalone path (CLI `gbrain lint`, which is CLI_ONLY and shares no
-    // engine): only attempt when the file/env config suggests an engine is
-    // configured. Avoids spinning up a fresh PGLite just to read 4 config
-    // keys in a CI lint run that has no brain at all. Safe to create +
-    // disconnect here because nothing else shares this process's singleton.
-    const hasEngineConfig = !!(base?.database_url || base?.database_path);
-    if (hasEngineConfig) {
-      try {
+    // engine): only attempt when the file/env config suggests a local host
+    // engine is configured and present (missingBrainRefusal + guardMissingBrainAtLock
+    // ensure a missing/unmounted PGLite directory is never initialized as an empty cluster).
+    asked = true;
+    try {
+      const { missingBrainRefusal, guardMissingBrainAtLock } = await import('./doctor/missing-brain.ts');
+      if (!missingBrainRefusal('host')) {
         const { createEngine } = await import('../core/engine-factory.ts');
-        const engine = await createEngine({
-          engine: base!.engine,
-          database_url: base!.database_url,
-          database_path: base!.database_path,
-        });
+        const at = { engine: base!.engine, database_url: base!.database_url, database_path: base!.database_path };
+        const engine = await createEngine(at);
+        const releaseGuard = guardMissingBrainAtLock('host');
         try {
-          await engine.connect({});
+          const held = engine as unknown as { connectWithHeldLock?(config: typeof at, lock: unknown): Promise<void> };
+          if (at.database_path && held.connectWithHeldLock) {
+            // One gbrain at a time holds a PGLite brain; lint does not wait out a running one.
+            const { acquireLock, releaseLock } = await import('../core/pglite-lock.ts');
+            const lock = await acquireLock(at.database_path, { timeoutMs: 1000 });
+            try { await held.connectWithHeldLock(at, lock); } catch (e) { await releaseLock(lock); throw e; }
+          } else await engine.connect(at);
           const lifted = await loadConfigWithEngine(engine, base);
           cs = lifted?.content_sanity ?? cs;
           await packFromEngine(engine);
+          const source = await findRegisteredSourceRoot(engine, dir, undefined, await isManagedBrain(engine));
+          readOnly = source ? await readOnlyCheckout(engine, source.id) : null;
         } finally {
+          releaseGuard();
           await engine.disconnect().catch(() => { /* best-effort cleanup */ });
         }
-      } catch {
-        // Engine unreachable or failed mid-probe — fall through to
-        // file/env values. Lint should never block on engine state.
       }
+      else unread = true;
+    } catch {
+      // Engine unreachable, missing, or failed mid-probe — fall through to
+      // file/env values. Lint should never block on engine state.
+      unread = true;
     }
   }
+
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- makes the lint target absolute for a containment check only; nothing is opened from it
+  if (unread || !sharedEngine && !asked) readOnly = isInsideManagedClonesDir(resolve(dir)) ? 'url_clone' : unread ? 'unread' : null;
 
   // Operator literals: always attempt to load (cheap FS read; missing
   // file is the common case and returns []). Skip when kill-switch
@@ -537,6 +620,7 @@ async function resolveLintContentSanity(
   return {
     contentSanity: { ...cs, operator_literals },
     typePack,
+    readOnly,
   };
 }
 
@@ -549,18 +633,97 @@ async function resolveLintContentSanity(
  */
 const DEFAULT_LINT_EXCLUDE_DIRS = new Set(['node_modules']);
 
-/** Collect markdown files from a directory */
-function collectPages(dir: string, extraExcludes: string[] = []): string[] {
+function isNestedGitBoundary(dir: string): boolean {
+  try {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- literal '.git' probe inside the scanned lint directory to skip nested repos and submodules; read-only lstatSync
+    const st = lstatSync(join(dir, '.git'));
+    return st.isFile() || st.isDirectory();
+  } catch {
+    // silent-read-ok: absent .git simply means this directory is not a submodule or nested repo
+    return false;
+  }
+}
+
+function prefixCrossesGitBoundary(root: string, prefix: string): boolean {
+  if (!prefix) return false;
+  let current = root;
+  for (const seg of prefix.split('/')) {
+    if (!seg) continue;
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- seg comes from normalized relative path segments inside root validated against traversal above; only probes lstatSync('.git')
+    current = join(current, seg);
+    if (isNestedGitBoundary(current)) return true;
+  }
+  return false;
+}
+
+function createGitBoundaryAncestorGuard(root: string): (relDir: string) => boolean {
+  const memo = new Map<string, boolean>([['.', false], ['', false]]);
+  const check = (relDir: string): boolean => {
+    const normalized = relDir.replace(/\\/g, '/');
+    const cached = memo.get(normalized);
+    if (cached !== undefined) return cached;
+    const parent = dirname(normalized);
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalized is a relative directory from git ls-files under root after dot/underscore/symlink ancestor filtering; only probes lstatSync('.git')
+    const fullDir = join(root, normalized);
+    const blocked = (parent !== normalized && parent !== '.' && check(parent)) || isNestedGitBoundary(fullDir);
+    memo.set(normalized, blocked);
+    return blocked;
+  };
+  return check;
+}
+
+/** Return lstat metadata for an entry, returning null only when it disappeared mid-scan. */
+function lstatIfPresent(fullPath: string): ReturnType<typeof lstatSync> | null {
+  try {
+    return lstatSync(fullPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+/** Collect markdown files from a directory, honoring .gitignore and skipping Git submodules and symlinks. */
+function collectPages(dir: string, extraExcludes: string[] = [], opts: { allowIgnoredDirFallback?: boolean } = {}): string[] {
   const extra = new Set(extraExcludes);
+  const listing = gitLsFilesWithStderr(dir, ['--cached', '--others', '--exclude-standard', '-z']);
+  if (listing !== null && !(listing.stdout === '' && opts.allowIgnoredDirFallback !== false && !isNestedGitBoundary(dir) && gitIgnoresDir(dir))) {
+    const pages: string[] = [];
+    const seen = new Set<string>();
+    const throughSymlink = createSymlinkAncestorGuard(dir);
+    const insideSubmodule = createGitBoundaryAncestorGuard(dir);
+    for (const rel of listing.stdout.split('\0')) {
+      if (!rel || seen.has(rel)) continue;
+      seen.add(rel);
+      const normalized = rel.replace(/\\/g, '/');
+      if (!normalized.endsWith('.md')) continue;
+      const segments = normalized.split('/');
+      if (segments.some(seg => seg.startsWith('.') || seg.startsWith('_'))) continue;
+      const dirSegments = segments.slice(0, -1);
+      if (dirSegments.some(seg => DEFAULT_LINT_EXCLUDE_DIRS.has(seg) || extra.has(seg))) continue;
+      if (extra.has(segments[segments.length - 1]!)) continue;
+      const relDir = dirname(rel);
+      if (throughSymlink(relDir) || insideSubmodule(relDir)) continue;
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- rel comes from git ls-files -z inside dir after symlink-ancestor and submodule-boundary filtering and is verified regular non-symlink via lstatIfPresent
+      const full = join(dir, rel);
+      const st = lstatIfPresent(full);
+      if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+      pages.push(full);
+    }
+    return pages.sort();
+  }
+
   const pages: string[] = [];
   function walk(d: string) {
     for (const entry of readdirSync(d)) {
       if (entry.startsWith('.') || entry.startsWith('_')) continue;
       const full = join(d, entry);
-      if (lstatSync(full).isDirectory()) {
-        if (DEFAULT_LINT_EXCLUDE_DIRS.has(entry) || extra.has(entry)) continue;
+      const st = lstatIfPresent(full);
+      if (!st || st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        if (DEFAULT_LINT_EXCLUDE_DIRS.has(entry) || extra.has(entry) || isNestedGitBoundary(full)) continue;
         walk(full);
-      } else if (entry.endsWith('.md')) {
+      } else if (st.isFile() && entry.endsWith('.md')) {
         if (extra.has(entry)) continue;
         pages.push(full);
       }
@@ -594,6 +757,14 @@ export interface LintOpts {
    * the managed filesystem guard refuses. Defaults to 'default'.
    */
   sourceId?: string;
+  /**
+   * #13987: nobody asked for this run's fixes (the cycle's lint phase, the
+   * `lint`/`lint-fix` jobs). It reports an `llm-preamble` line and leaves it,
+   * and writes the name of each note it changes to stderr.
+   */
+  unattended?: boolean;
+  /** Fired right after a note was changed, so a run that fails later can still name it. */
+  onPageChanged?: (relPath: string) => void;
   /**
    * #1972: cooperative-abort signal. lint's per-page work is synchronous, so
    * without a periodic yield the event loop can't deliver an abort and a
@@ -642,6 +813,8 @@ export interface LintResult {
   /** #5180: where fixes went — the worktree (legacy), the persistence
    *  coordinator (managed brain), or nowhere (report-only / dry-run). */
   write_path: 'filesystem' | 'coordinator' | 'none';
+  /** #13794: fixes were asked for, but the target lies in a checkout gbrain never writes, so this run only reported. */
+  read_only?: NonNullable<ReadOnlyCheckout>;
   /** Fixes not applied this run: a managed brain could not publish them (#5180:
    *  no indexed page, or the page changed mid-scan; `managed-write-pending`),
    *  or the file refused the write (`fix-not-writable`). Each is a non-fixable
@@ -649,6 +822,11 @@ export interface LintResult {
   fix_pending: number;
   /** The first MAX_PENDING_ISSUES of those issues with their code, reason and fix. */
   pending_issues: LintIssue[];
+  /** #13987: every note this run changed. */
+  changed_pages: string[];
+  /** #13987: the first MAX_PENDING_ISSUES notes whose `llm-preamble` line an unattended run left as written, and how many there are. */
+  first_lines_left: string[];
+  first_lines_left_total: number;
 }
 
 const MAX_PENDING_ISSUES = 50;
@@ -668,6 +846,15 @@ function removedDuringScanIssue(file: string, target: string): LintIssue {
     fix: renderAction({ argv: ['gbrain', 'lint', target], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Lists the tree again and lints the files present now.' }, cliRenderContext()),
     docs: docsUrl(ERROR_CATALOGUE.file_removed_during_scan.docs) };
+}
+
+/** Whether the file still holds exactly the bytes the scan read, so writing a fix drops nobody's newer text. */
+function stillAsScanned(page: string, scanned: string): boolean {
+  try { return readSourceFileSync(page).equals(Buffer.from(scanned)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return false;
+  }
 }
 
 const UNWRITABLE_CODES: ReadonlySet<string> = new Set(['EACCES', 'EPERM', 'EROFS']);
@@ -722,9 +909,84 @@ function changedWhileLinting(sourceId: string, slug: string): OperationError {
  * and its fix), or the page changed between scan and admission. Any other
  * failure propagates and fails the run.
  */
+function resolveManagedPathInsideRoot(
+  managedRoot: string,
+  targetPath: string,
+): { effectiveRoot: string; alignedPath: string; relPath: string } | null {
+  let realRoot: string;
+  try {
+    realRoot = realpathSync.native(managedRoot);
+  } catch {
+    // silent-read-ok: unreachable managed root cannot be verified as symlink-free
+    return null;
+  }
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizing caller-provided target path for ancestor walk against realRoot
+  const absTarget = resolve(targetPath);
+  let anchor: string | null = null;
+  let cur = absTarget;
+  for (;;) {
+    try {
+      if (realpathSync.native(cur) === realRoot) {
+        // Reject if any strict ancestor of cur resolves inside or equal to realRoot:
+        // catches single-hop interior loops even through outer root aliases (e.g. macOS
+        // /var -> /private/var or linkA -> root) and multi-hop loops (root/up/brain),
+        // while preserving genuine external root aliases whose ancestors lie outside realRoot.
+        let anc = dirname(cur);
+        while (anc !== cur) {
+          try {
+            if (!relativeEscapesRoot(relative(realRoot, realpathSync.native(anc)))) return null;
+          } catch {
+            // silent-read-ok: unreachable ancestor fails closed on interior symlink loop check
+            return null;
+          }
+          const next = dirname(anc);
+          if (next === anc) break;
+          anc = next;
+        }
+        anchor = cur;
+        break;
+      }
+    } catch {
+      // silent-read-ok: missing leaf (e.g. ENOENT during scan) walks up to its existing parent
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  if (!anchor) return null;
+  const relPath = relative(anchor, absTarget);
+  if (relativeEscapesRoot(relPath)) return null;
+  if (relPath !== '' && lstatIfPresent(absTarget)?.isSymbolicLink()) return null;
+  const relDir = dirname(relPath);
+  if (relDir !== '.' && relDir !== '' && createSymlinkAncestorGuard(anchor)(relDir)) return null;
+  // Also verify raw targetPath resolves identically via OS realpath so lexical `symlink/..`
+  // collapse in resolve(targetPath) cannot silently alias another directory or file.
+  try {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath/relDir were already confined with relativeEscapesRoot and symlink-checked above; comparing against realpathSync.native(targetPath) rejects symlink/.. divergence
+    const expectedReal = relPath ? join(realRoot, relPath) : realRoot;
+    if (lstatIfPresent(targetPath)) {
+      if (realpathSync.native(targetPath) !== expectedReal) return null;
+    } else {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relDir was already confined with relativeEscapesRoot; comparing parent realpath for ENOENT-during-scan leaf
+      const expectedParent = relDir === '.' || relDir === '' ? realRoot : join(realRoot, relDir);
+      if (realpathSync.native(dirname(targetPath)) !== expectedParent) return null;
+    }
+  } catch {
+    // silent-read-ok: unreachable targetPath or parent fails closed on realpath confinement check
+    return null;
+  }
+  return { effectiveRoot: anchor, alignedPath: absTarget, relPath };
+}
+
 async function publishLintFix(engine: BrainEngine, authority: MaintenanceAuthority, root: string, page: string,
-  activePack: ParseOpts['activePack']): Promise<LintIssue | 'published' | null> {
-  const relPath = relative(root, page);
+  activePack: ParseOpts['activePack'], unattended = false): Promise<LintIssue | 'published' | null> {
+  const resolved = resolveManagedPathInsideRoot(root, page);
+  if (!resolved || !resolved.relPath) {
+    const fallbackRel = relative(root, page);
+    return pendingIssue(fallbackRel, '', 'outside_source', null,
+      `fix not applied: ${page} is outside source ${authority.writer.sourceId} or traverses a symbolic link (a managed brain only rewrites regular files inside the source root)`);
+  }
+  const { effectiveRoot, alignedPath: alignedPage, relPath } = resolved;
   const slug = pathToSlug(relPath);
   const sourceId = authority.writer.sourceId;
   const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
@@ -733,12 +995,16 @@ async function publishLintFix(engine: BrainEngine, authority: MaintenanceAuthori
       `fix not applied: ${slug} is not an indexed page of source ${sourceId} (a managed brain only rewrites indexed pages)`);
   }
   const scanned = existsSync(page) ? readSourceFileSync(page, 'utf-8') : null;
-  const fixed = scanned === null ? null : fixContent(scanned);
+  const fixed = scanned === null ? null : fixContent(scanned, unattended);
   if (scanned === null ? !authority.binding : fixed === scanned) return null;
-  const importPath = async () => scannerSourcePath(root, page, await scannerSlugRootMode(engine, sourceId, root));
-  if (authority.binding && (scanned === null || !await fileMatchesSnapshot(engine, slug, scanned, snapshot, importPath, activePack))) {
+  const importPath = async () => scannerSourcePath(effectiveRoot, alignedPage, await scannerSlugRootMode(engine, sourceId, effectiveRoot));
+  if (scanned === null ? !!authority.binding : !await fileMatchesSnapshot(engine, slug, scanned, snapshot, importPath, activePack)) {
     const current = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
     if (current?.revision !== snapshot.revision) return pendingIssue(relPath, slug, 'revision_changed', changedWhileLinting(sourceId, slug));
+    if (!authority.binding) {
+      return pendingIssue(relPath, slug, 'file_database_drift', null,
+        `fix not applied: ${relPath} does not match the database revision of ${slug} (sync.write_through=false refuses overwriting a diverged database page from disk)`);
+    }
     try {
       await prepareFileTarget(engine, { source_id: sourceId, worktree_id: authority.binding.worktree_id, slug }, snapshot, fixed, undefined, { activePack });
     } catch (e) {
@@ -761,27 +1027,100 @@ async function publishLintFix(engine: BrainEngine, authority: MaintenanceAuthori
   }
 }
 
+interface RegisteredSourceRoot {
+  id: string;
+  root: string;
+  prefix: string;
+  strategy: unknown;
+}
+
+function parseSourceConfigRecord(raw: unknown): Record<string, unknown> {
+  if (typeof raw === 'string') {
+    try { return JSON.parse(raw) as Record<string, unknown>; } catch { return {}; }
+  }
+  return raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+}
+
 /**
- * #10442: the source whose root on this host holds `target` (the named source first, else the deepest root), with the
- * target's path below that root and the source's sync strategy; null when no root holds it. A source's root is its
- * active worktree binding on this host (the checkout managed sync reads, even when `sources.local_path` is unset or
- * names another host's path), else its registered local path.
+ * #10442 / #13005: the registered source whose root on this host holds `target`
+ * (the named source first, else the deepest root), with the target's path below
+ * that root and the source's sync strategy; null when no root holds it. Applies
+ * equally to managed brains (active worktree binding, else `sources.local_path`)
+ * and classic brains (`sources.local_path`, else legacy `sync.repo_path` for
+ * `default`).
  */
-async function managedSourceRoot(engine: BrainEngine, target: string, sourceId: string | undefined)
-  : Promise<{ root: string; prefix: string; strategy: unknown } | null> {
-  const real = realpathSync.native(target);
-  const held = (await Promise.all((await engine.listAllSources()).map(async source => {
-    const binding = await getWorktreeBinding(engine, source.id);
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- this host's own worktree binding row; containment is checked below with relativeEscapesRoot
-    const path = binding?.state === 'active' && binding.local_path ? resolve(binding.local_path, binding.relative_path ?? '') : source.local_path;
-    if (!path) return [];
+async function findRegisteredSourceRoot(
+  engine: BrainEngine,
+  target: string,
+  sourceId: string | undefined,
+  managed: boolean,
+): Promise<RegisteredSourceRoot | null> {
+  if (typeof engine.listAllSources !== 'function') return null;
+  let real: string;
+  // silent-read-ok: target existence is checked by caller; fall back cleanly if realpath fails
+  try { real = realpathSync.native(target); } catch { return null; }
+
+  const sources = await engine.listAllSources();
+  const rawLegacyRepoPath = typeof engine.getConfig === 'function'
+    ? await engine.getConfig('sync.repo_path')
+    : null;
+  const legacyRepoPath = typeof rawLegacyRepoPath === 'string' && isAbsolute(rawLegacyRepoPath)
+    ? rawLegacyRepoPath
+    : null;
+  const candidates: Array<{ id: string; path: string; strategy: unknown; explicit: boolean }> = [];
+  let hasDefaultSource = false;
+
+  for (const source of sources) {
+    if (source.id === 'default') hasDefaultSource = true;
+    const sourceConfig = parseSourceConfigRecord(source.config);
+    let path: string | null = null;
+    let explicit = false;
+    if (managed) {
+      const binding = await getWorktreeBinding(engine, source.id);
+      if (binding?.state === 'active' && binding.local_path && isAbsolute(binding.local_path)) {
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- this host's own worktree binding row; containment is checked below with relativeEscapesRoot
+        path = resolve(binding.local_path, binding.relative_path ?? '');
+        explicit = true;
+      }
+    }
+    if (!path && isConnectorSourceKind(sourceConfig.kind)) {
+      continue;
+    }
+    if (!path && typeof source.local_path === 'string' && isAbsolute(source.local_path)) {
+      path = source.local_path;
+      explicit = true;
+    }
+    if (!path && source.id === 'default' && legacyRepoPath) {
+      path = legacyRepoPath;
+    }
+    if (!path) continue;
+    candidates.push({ id: source.id, path, strategy: sourceConfig.strategy, explicit });
+  }
+
+  if (!hasDefaultSource && legacyRepoPath) {
+    candidates.push({ id: 'default', path: legacyRepoPath, strategy: undefined, explicit: false });
+  }
+
+  const held: Array<RegisteredSourceRoot & { explicit: boolean }> = [];
+  for (const candidate of candidates) {
     let root: string;
     // silent-read-ok: a root missing on this disk holds no file this walk read
-    try { root = realpathSync.native(path); } catch { return []; }
+    try { root = realpathSync.native(candidate.path); } catch { continue; }
     const prefix = relative(root, real);
-    return relativeEscapesRoot(prefix) ? [] : [{ id: source.id, root, prefix: prefix.split(sep).join('/'), strategy: source.config?.strategy }];
-  }))).flat();
-  return held.find(source => source.id === sourceId) ?? held.sort((a, b) => b.root.length - a.root.length)[0] ?? null;
+    if (!relativeEscapesRoot(prefix)) {
+      held.push({
+        id: candidate.id,
+        root,
+        prefix: prefix.split(sep).join('/'),
+        strategy: candidate.strategy,
+        explicit: candidate.explicit,
+      });
+    }
+  }
+
+  return held.find(source => source.id === sourceId)
+    ?? held.sort((a, b) => (b.root.length - a.root.length) || (Number(b.explicit) - Number(a.explicit)))[0]
+    ?? null;
 }
 
 /**
@@ -808,20 +1147,34 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   }
 
   const isSingleFile = statSync(opts.target).isFile();
-  let pages = isSingleFile ? [opts.target] : collectPages(opts.target, opts.exclude ?? []);
-  const owner = managed && !isSingleFile ? await managedSourceRoot(opts.engine!, opts.target, opts.sourceId) : null;
-  if (owner) {
-    // #10442: a managed source's directory lint covers the files its sync imports, by the managed discovery rules
-    // (sync.exclude, the source's strategy with its metafile and pruned-path rules, reserved skillpack paths), judged
-    // by each file's path below the source root; scaffolding and skill bundles are not pages there. A single-file
-    // target, or a directory outside every registered source, still lints every file it names.
-    const exclude = await syncExcludePatterns(opts.engine!);
-    const metafilePage = metafilePagePredicate(await readMetafilePagesMode(opts.engine!), diskMetafileHeads(owner.root));
+  const owner = opts.engine
+    ? await findRegisteredSourceRoot(opts.engine, isSingleFile ? dirname(opts.target) : opts.target, opts.sourceId, managed)
+    : null;
+  let pages: string[];
+  if (isSingleFile) {
+    pages = [opts.target];
+  } else if (owner) {
+    // #10442 / #13005: a registered source's directory lint (classic or managed)
+    // covers only the files its sync imports (sync.exclude, source strategy with
+    // metafile and pruned-path rules, reserved skillpack paths), judged by each
+    // file's path below the source root. A single-file target, or a directory
+    // outside every registered source, still lints every file it names.
     const strategy = isSyncStrategy(owner.strategy) ? owner.strategy : 'markdown';
-    pages = pages.filter(file => {
-      const path = [owner.prefix, relative(opts.target, file).split(sep).join('/')].filter(Boolean).join('/');
-      return !isReservedSkillBundlePath(path) && !matchesAnyGlob(path, exclude) && isSyncable(path, { strategy, metafilePage });
-    });
+    if (strategy === 'code' || prefixCrossesGitBoundary(owner.root, owner.prefix)) {
+      pages = [];
+    } else {
+      const collected = collectPages(opts.target, opts.exclude ?? [], {
+        allowIgnoredDirFallback: owner.prefix === '' || (!isNestedGitBoundary(owner.root) && gitIgnoresDir(owner.root)),
+      });
+      const exclude = await syncExcludePatterns(opts.engine!);
+      const metafilePage = metafilePagePredicate(await readMetafilePagesMode(opts.engine!), diskMetafileHeads(owner.root));
+      pages = collected.filter(file => {
+        const path = [owner.prefix, relative(opts.target, file).split(sep).join('/')].filter(Boolean).join('/');
+        return !isReservedSkillBundlePath(path) && !matchesAnyGlob(path, exclude) && isSyncable(path, { strategy, metafilePage });
+      });
+    }
+  } else {
+    pages = collectPages(opts.target, opts.exclude ?? [], { allowIgnoredDirFallback: true });
   }
   opts.onPagesCollected?.(pages.length);
 
@@ -830,7 +1183,7 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   // (opts.contentSanity + opts.typePack) to bypass the engine probe.
   const runtime = opts.contentSanity !== undefined && opts.typePack !== undefined
     ? null
-    : await resolveLintContentSanity(opts.engine);
+    : await resolveLintContentSanity(opts.engine, isSingleFile ? dirname(opts.target) : opts.target);
   const lintOpts: LintContentOpts = {
     contentSanity: opts.contentSanity ?? runtime?.contentSanity,
     typePack: opts.typePack !== undefined ? opts.typePack : runtime?.typePack ?? null,
@@ -847,7 +1200,12 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   // line even though the later push landed) — a single end-of-run
   // multi-path commit would need a new helper.
   const repoProbe = isSingleFile ? dirname(opts.target) : opts.target;
-  const applyFixes = !!opts.fix && !opts.dryRun;
+  // #13794: gbrain pulls a read-only checkout with `git pull --ff-only`, which refuses over a changed file, so lint only
+  // reports there. The command itself has no engine and learns it with its config.
+  const known = !opts.fix ? null : owner ? await readOnlyCheckout(opts.engine!, owner.id) : runtime?.readOnly ?? null;
+  const readOnly = known === 'unread' ? null : known;
+  const applyFixes = !!opts.fix && !opts.dryRun && !readOnly;
+  if (applyFixes && known === 'unread') process.stderr.write('[gbrain] The brain could not be read (another gbrain may hold it, or it is missing), so lint could not check whether gbrain only pulls into this checkout. If it does, undo these fixes before the next pull.\n');
   // #5180: on a managed brain the coordinator commits what it publishes, so
   // the durability commit stays on the legacy path only.
   const commitFixes = applyFixes && !managed && isDurabilityHardened(repoProbe);
@@ -855,12 +1213,43 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   // run like the synthesize/patterns phases. Throws `owner_unavailable` when
   // the managed source has no active canonical owner, which the cycle reports
   // as the phase's failure instead of a per-page filesystem refusal.
+  const effectiveSourceId = opts.sourceId ?? owner?.id ?? 'default';
+  if (applyFixes && managed && opts.sourceId && owner && owner.id !== opts.sourceId) {
+    throw opError(
+      'source_changed',
+      `The lint target belongs to source '${owner.id}', not '${opts.sourceId}'.`,
+      `Target '${opts.target}' is inside registered source '${owner.id}' rather than '${opts.sourceId}', so managed lint refused to write across sources.`,
+      { fix: readFix('Lists registered sources and their local paths.', { argv: ['gbrain', 'sources', 'list', '--json'] }) },
+    );
+  }
+  const matchingOwner = owner && owner.id === effectiveSourceId ? owner : null;
   const maintenance: MaintenanceAuthority | null = applyFixes && managed
-    ? await maintenancePreflight(opts.engine!, opts.sourceId ?? 'default', isSingleFile ? undefined : opts.target)
+    ? await maintenancePreflight(opts.engine!, effectiveSourceId, isSingleFile ? undefined : (matchingOwner?.root ?? opts.target), { requireOwner: true })
     : null;
-  // #5180: a single-file target on a managed brain derives its slug from the owned worktree root.
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- local_path/relative_path are the operator's own worktree binding rows (persistence_host_bindings / persistence_source_bindings) that maintenancePreflight just validated with assertPhysicalRoot; the join reproduces the binding root the coordinator itself uses (prepared-maintenance.ts) and only feeds relative() for slug derivation — no filesystem operation
-  const managedRoot = !isSingleFile ? opts.target : maintenance?.binding?.local_path ? join(maintenance.binding.local_path, maintenance.binding.relative_path) : dirname(opts.target);
+  if (applyFixes && managed && !matchingOwner) {
+    throw opError(
+      'source_changed',
+      `The lint target is outside registered source '${effectiveSourceId}'.`,
+      `Target '${opts.target}' is not inside a registered local root for source '${effectiveSourceId}', so managed lint refused to write to it.`,
+      { fix: readFix('Lists registered sources and their local paths.', { argv: ['gbrain', 'sources', 'list', '--json'] }) },
+    );
+  }
+  // #5180 / #13005: derive managed slugs from the matching registered source root
+  // so subdir targets and nested single-file targets (including write_through=false
+  // where maintenance.binding is null) never truncate their slug or cross sources.
+  const bindingRoot = maintenance?.binding?.local_path
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- local_path/relative_path are the operator's own worktree binding rows (persistence_host_bindings / persistence_source_bindings) that maintenancePreflight just validated with assertPhysicalRoot; the join reproduces the binding root the coordinator itself uses (prepared-maintenance.ts) and only feeds relative() for slug derivation — no filesystem operation
+    ? join(maintenance.binding.local_path, maintenance.binding.relative_path)
+    : undefined;
+  const managedRoot = matchingOwner?.root ?? bindingRoot ?? (isSingleFile ? dirname(opts.target) : opts.target);
+  if (applyFixes && managed && !resolveManagedPathInsideRoot(managedRoot, opts.target)) {
+    throw opError(
+      'source_changed',
+      `The lint target '${opts.target}' is outside or traverses a symbolic link inside source '${effectiveSourceId}'.`,
+      `Managed lint refuses to publish fixes from a target outside source '${effectiveSourceId}' or through a symbolic link ('${opts.target}') so external or aliased files cannot overwrite indexed pages.`,
+      { fix: readFix('Lists registered sources and their local paths.', { argv: ['gbrain', 'sources', 'list', '--json'] }) },
+    );
+  }
 
   let totalIssues = 0;
   let totalFixable = 0;
@@ -868,8 +1257,16 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   let pagesWithIssues = 0;
   let fixPending = 0;
   const pendingIssues: LintIssue[] = [];
+  const changedPages: string[] = [];
+  const firstLinesLeft: string[] = [];
+  let firstLinesLeftTotal = 0;
+  const pageChanged = (relPath: string) => {
+    changedPages.push(relPath);
+    opts.onPageChanged?.(relPath);
+    if (opts.unattended) process.stderr.write(`[lint] changed ${relPath}\n`);
+  };
   // The coordinator parses files with the source's active pack; the divergence check must too.
-  const activePack = maintenance?.binding
+  const activePack = maintenance
     ? (await loadActivePackForEngine(opts.engine!, { remote: false, sourceId: maintenance.writer.sourceId }).catch(() => null))?.manifest
     : undefined;
 
@@ -891,7 +1288,8 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       // #5180: a managed --fix run asks the coordinator, which reports the page's missing canonical file as pending.
-      const pending = maintenance ? await publishLintFix(opts.engine!, maintenance, managedRoot, page, activePack) : null;
+      const pending = maintenance ? await publishLintFix(opts.engine!, maintenance, managedRoot, page, activePack, opts.unattended) : null;
+      if (pending === 'published') pageChanged(relPath);
       const issue = pending && pending !== 'published' ? pending : removedDuringScanIssue(relPath, opts.target);
       opts.onPageScanned?.();
       pagesWithIssues++;
@@ -910,18 +1308,27 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     totalIssues += issues.length;
     totalFixable += issues.filter(i => i.fixable).length;
 
+    if (opts.unattended && opts.fix && issues.some(i => i.rule === 'llm-preamble')) {
+      firstLinesLeftTotal++;
+      if (firstLinesLeft.length < MAX_PENDING_ISSUES) firstLinesLeft.push(relPath);
+    }
+
     let fixCount = 0;
-    if (opts.fix && issues.some(i => i.fixable)) {
-      const fixed = fixContent(content);
-      if (fixed !== content) {
-        const fixable = issues.filter(i => i.fixable).length;
+    if (opts.fix && !readOnly && issues.some(i => i.fixable)) {
+      const { content: fixed, strippedPreamble, unwrappedFence } = applyContentFixes(content, opts.unattended);
+      const fixable = issues.filter(i => i.fixable && (
+        (i.rule === 'llm-preamble' && strippedPreamble) ||
+        (i.rule === 'code-fence-wrap' && unwrappedFence)
+      )).length;
+      if (fixed !== content && fixable > 0) {
         if (!applyFixes) {
           fixCount = fixable;
         } else if (maintenance) {
           // #5180: managed brain — the coordinator rewrites the page (DB row
           // and worktree file together) or says why the repair must wait.
-          const outcome = await publishLintFix(opts.engine!, maintenance, managedRoot, page, activePack);
+          const outcome = await publishLintFix(opts.engine!, maintenance, managedRoot, page, activePack, opts.unattended);
           if (outcome === 'published') {
+            pageChanged(relPath);
             fixCount = fixable;
           } else if (outcome) {
             issues.push(outcome);
@@ -931,13 +1338,17 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
           }
         } else {
           assertSourceFilesystemActive();
-          const unwritable = writeLintFixOrRefusal(page, relPath, fixed);
-          if (unwritable) {
+          const current = stillAsScanned(page, content);
+          const unwritable = current ? writeLintFixOrRefusal(page, relPath, fixed) : null;
+          if (!current) {
+            // Saved again, removed or not UTF-8: the fix was worked out from other bytes. The issue stays for the next run.
+          } else if (unwritable) {
             issues.push(unwritable);
             totalIssues++;
             fixPending++;
             if (pendingIssues.length < MAX_PENDING_ISSUES) pendingIssues.push(unwritable);
           } else {
+            pageChanged(relPath);
             if (commitFixes) commitWriteThroughFile(repoProbe, page, relative(repoProbe, page).replace(/\.md$/u, ''));
             fixCount = fixable;
           }
@@ -955,10 +1366,14 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     total_fixable: totalFixable,
     total_fixed: totalFixed,
     dryRun: !!opts.dryRun,
-    applied_fix: !!opts.fix,
+    applied_fix: !!opts.fix && !readOnly,
     write_path: !applyFixes ? 'none' : maintenance ? 'coordinator' : 'filesystem',
+    ...(readOnly ? { read_only: readOnly } : {}),
     fix_pending: fixPending,
     pending_issues: pendingIssues,
+    changed_pages: changedPages,
+    first_lines_left: firstLinesLeft,
+    first_lines_left_total: firstLinesLeftTotal,
   };
 }
 
@@ -1030,7 +1445,9 @@ export async function runLint(args: string[]) {
 
   progress.finish();
   console.log(`\n${result.pages_scanned} pages scanned. ${result.total_issues} issue(s) in ${result.pages_with_issues} page(s).`);
-  if (doFix) {
+  if (result.read_only) {
+    console.log(`Nothing was fixed: gbrain only pulls into this checkout (${result.read_only}), and a changed file would block the next pull. Fix the page upstream.`);
+  } else if (doFix) {
     console.log(`${dryRun ? '(dry run) ' : ''}${result.total_fixed} auto-fixed.`);
   } else if (result.total_fixable > 0) {
     // #3958: only advertise --fix when at least one finding is actually

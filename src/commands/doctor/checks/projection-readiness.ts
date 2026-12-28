@@ -56,7 +56,7 @@ function projectionFix(backlog: Required<ProjectionBacklog>, opts: { remote?: bo
   }
   if (!backlog.reimport) return {};
   if (!isMultimodalEnabled()) return { blocked: 'GBRAIN_EMBEDDING_MULTIMODAL' };
-  return { fix: { argv: ['gbrain', 'embed', '--stale', '--images', '--max-usd', '<USD>'], preview_argv: IMAGES_PREVIEW, consent: ['paid', 'egress'], actor, ask_user: true,
+  return { fix: { argv: ['gbrain', 'embed', '--stale', '--images', '--max-usd', '<USD>'], preview_argv: IMAGES_PREVIEW, consent: ['paid'], actor, ask_user: true,
     requires_exclusive: false, inputs: [{ name: 'USD', how: 'a dollar cap the user approves after reading the dry run' }],
     user_message: `${backlog.reimport} image page(s) can be sealed only by a fresh import (OCR and one multimodal embedding per image, paid)${backlog.ocr_required
       ? `; ${backlog.ocr_required} of them need OCR enabled (GBRAIN_EMBEDDING_IMAGE_OCR=true) and a successful fresh OCR pass` : ''}. The dry run counts them; may I run the paid sweep with a cap you choose?`,
@@ -160,10 +160,14 @@ export function residentProjectionReadiness(pid: number | undefined, status: Per
   };
 }
 
+function residentApplies(ctx: DoctorContext): boolean {
+  return !ctx.engine && !ctx.fastMode;
+}
+
 async function runProjectionResident(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
-  if (ctx.engine || ctx.fastMode) return checks;
-  const { loadConfig } = await import('../../../core/config.ts');
+  if (!residentApplies(ctx)) return checks;
+  const { tryLoadConfig } = await import('../../../cli/safe-config.ts');
   const { getCliOptions } = await import('../../../core/cli-options.ts');
   const { resolveBrainId } = await import('../../../core/brain-resolver.ts');
   const { loadMounts } = await import('../../../core/brain-registry.ts');
@@ -175,10 +179,11 @@ async function runProjectionResident(ctx: DoctorContext): Promise<Check[]> {
   let brainId: string;
   try {
     brainId = resolveBrainId(getCliOptions().brain, process.cwd());
-    config = persistenceConfigForBrain(loadConfig(), brainId, brainId === 'host' ? [] : loadMounts());
+    config = persistenceConfigForBrain(tryLoadConfig(), brainId, brainId === 'host' ? [] : loadMounts());
   } catch { return checks; }
-  if (config?.engine !== 'pglite' || !config.database_path || config.database_url) return checks;
-  const holder = inspectLockHolder(config.database_path);
+  const { inspectPgliteDatabasePath } = await import('../../../core/pglite-path-inspect.ts');
+  if (config?.engine !== 'pglite' || typeof config.database_path !== 'string' || config.database_url || inspectPgliteDatabasePath(config.database_path) !== null) return checks;
+  const holder = inspectLockHolder(config.database_path.trim());
   if (!holder.held) return checks;
   const socketPath = persistenceSocketPathForConfig(config);
   let status: PersistenceProjectionStatus | null = null;
@@ -198,5 +203,6 @@ async function runProjectionResident(ctx: DoctorContext): Promise<Check[]> {
 export const projectionResidentEntry: DoctorEntry = {
   name: 'text_projection_readiness',
   emits: ['text_projection_readiness'],
+  appliesTo: residentApplies,
   run: runProjectionResident,
 };

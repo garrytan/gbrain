@@ -1,9 +1,7 @@
 /**
- * decide storage: receipts, the spend ledger, calibrations and internal state,
- * read and written through the BrainEngine decide-store members (SQL once in
- * engine-sql/decide-store.ts, a record store on the Rust engine), so a brain that
- * is not SQL serves them too. This file keeps the buffering, the caches and the
- * share maths; it holds no SQL.
+ * decide storage: receipts, the spend ledger, calibrations and internal state, read and written
+ * through the BrainEngine decide-store members, so a brain that is not SQL serves them too. This
+ * file keeps the buffering, the caches and the share maths; it holds no SQL.
  *
  * Receipts and spend rows are buffered per process and flushed
  * fire-and-forget off the hot path (threshold or 5 s unref'd timer). The
@@ -16,6 +14,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
 import type { DecideCalibration } from '../../engine-sql/decide-store.ts';
 import { engineKey } from '../../engine-key.ts';
+import { isReadOnlyEngine } from '../../read-only-state.ts';
 import { registerBackgroundWorkDrainer, type BackgroundWorkDrainMode } from '../../background-work.ts';
 import { isValidOutcome } from './outcomes.ts';
 import type { DecideLane, DecideSlot, QuestionKind } from './types.ts';
@@ -131,10 +130,12 @@ export function recordReceipts(engine: BrainEngine, rows: readonly ReceiptRow[])
   for (const r of rows) {
     if (!isValidOutcome(r.slot, r.outcome)) throw new Error(`decide: outcome '${r.outcome}' is not in the canonical vocabulary for ${r.slot}`);
   }
+  if (isReadOnlyEngine(engine)) return;
   receipts.push(engine, rows);
 }
 
 export function recordSpend(engine: BrainEngine, row: SpendRow): void {
+  if (isReadOnlyEngine(engine)) return;
   spend.push(engine, [row]);
   bumpSpendCache(engine, row);
 }
@@ -193,6 +194,9 @@ export function receiptSalt(engine: BrainEngine): Promise<string> {
   let cached = saltCache.get(engine);
   if (!cached) {
     cached = (async () => {
+      if (isReadOnlyEngine(engine)) {
+        return (await engine.readDecideState(SALT_KEY)) ?? randomBytes(32).toString('hex');
+      }
       const value = await engine.ensureDecideState(SALT_KEY, randomBytes(32).toString('hex'));
       if (!value) throw new Error('decide: receipt salt unavailable');
       return value;

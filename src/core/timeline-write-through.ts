@@ -267,10 +267,12 @@ export function spliceTimelineIntoFileText(fileText: string, date: string, block
     }
     insertAt = anchor + 1;
   } else {
-    const descending = bullets.length >= 2 && bullets[0].date > bullets[bullets.length - 1].date;
+    // #11787: default short/same-date timelines to newest-first per schema; keep ascending only when explicitly oldest-first.
+    const ascending = bullets.length >= 2 && bullets[0].date < bullets[bullets.length - 1].date;
+    const descending = !ascending;
     let before = -1;
     for (const b of bullets) {
-      if (descending ? b.date < date : b.date > date) {
+      if (descending ? b.date <= date : b.date > date) {
         before = b.index;
         break;
       }

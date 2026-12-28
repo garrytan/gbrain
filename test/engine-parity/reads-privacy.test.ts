@@ -21,14 +21,13 @@
  *  - Seam: none for the cases (typed methods only). Page ids are engine-dependent, so every case maps them back to slugs.
  *    One further test reads the Rust arm's own engine, because a parity case counts a refusal as a pass.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
-import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
 import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
-import { basisEmbedding, createSource, parityArms, resetArm, sorted, type EngineMethod, type ParityBackend } from './harness.ts';
+import { basisEmbedding, createSource, parityArms, sorted, type EngineMethod, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 import { whoCanRead } from '../../src/commands/access.ts';
@@ -125,7 +124,7 @@ async function seedBrain(engine: BrainEngine, backend: ParityBackend): Promise<S
   await seedPage(engine, { slug: 'notes/hub', input: { type: 'note', title: 'Hub', compiled_truth: 'hub', timeline: '' } });
   for (const key of SUPERSEDED) {
     const [source] = key.split(':');
-    await seedPage(engine, { slug: supersederSlug(key), input: { type: 'note', title: supersederSlug(key), compiled_truth: 'newer', timeline: '' } }, { sourceId: source! });
+    await seedPage(engine, { slug: supersederSlug(key), input: { type: 'note', title: supersederSlug(key), compiled_truth: 'newer', timeline: '' }, chunks: [chunk(0, 'newer')] }, { sourceId: source! });
   }
   // Links name the page by the slug it holds while they are written, so the renamed pages are linked before the rename.
   for (const p of MAIN) {
@@ -201,6 +200,12 @@ const READERS: Reader[] = [
       const name = nameOf(s);
       return sorted([...found].map(([id, by]) => `${name(id)}<${by}`));
     } },
+  { member: 'supersedingPageEdges', universe: SUPERSEDED,
+    run: async (e, s, o) => {
+      const found = await e.supersedingPageEdges(SUPERSEDED.map((k) => s.ids.get(k)!), o as never);
+      const name = nameOf(s);
+      return sorted(found.map((row) => `${name(row.to_page_id)}<${row.by_slug}`));
+    } },
   { member: 'resolveAliases', universe: MAIN_KEYS,
     run: async (e, _s, o) => {
       const found = await e.resolveAliases(MAIN.map((p) => aliasOf(p.slug)), o as never);
@@ -246,11 +251,11 @@ const READERS: Reader[] = [
 
 /** The expected view for the pages of the member's universe that the served policy leaves visible. */
 function visibleView(r: Reader): string[] {
-  if (r.member === 'supersedingPageSlugs') return sorted(['default:notes/open<sup/open', 'other:notes/other<sup/other']);
+  if (r.member === 'supersedingPageSlugs' || r.member === 'supersedingPageEdges') return sorted(['default:notes/open<sup/open', 'other:notes/other<sup/other']);
   return sorted(r.universe.filter((k) => !HIDDEN.includes(k)));
 }
 function allView(r: Reader): string[] {
-  if (r.member === 'supersedingPageSlugs') return sorted(SUPERSEDED.map((k) => `${k}<${supersederSlug(k)}`));
+  if (r.member === 'supersedingPageSlugs' || r.member === 'supersedingPageEdges') return sorted(SUPERSEDED.map((k) => `${k}<${supersederSlug(k)}`));
   return sorted(r.universe);
 }
 const reader = (member: EngineMethod): Reader => READERS.find((r) => r.member === member)!;
@@ -285,7 +290,7 @@ const openedCase = (r: Reader) => async (engine: BrainEngine, backend: ParityBac
   await engine.updateSourceConfig('vault', { owner_only: false });
   const view = await inBrainScope(backend, () => r.run(engine, seeded, { excludePrivate: true }));
   const rules = ['default:notes/private', 'default:notes/alias', 'default:notes/readers', 'other:notes/other-private', 'default:notes/private-moved'];
-  const expected = r.member === 'supersedingPageSlugs'
+  const expected = r.member === 'supersedingPageSlugs' || r.member === 'supersedingPageEdges'
     ? sorted(['default:notes/open<sup/open', 'other:notes/other<sup/other', 'vault:notes/vault<sup/vault'])
     : sorted(r.universe.filter((k) => !rules.includes(k)));
   expect(view).toEqual(expected);
@@ -328,6 +333,10 @@ describe('private pages, owner-only pages and other sources across the reads and
   parityTest('supersedingPageSlugs: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['supersedingPageSlugs'] }, servedCase(reader('supersedingPageSlugs')));
   parityTest('supersedingPageSlugs: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['supersedingPageSlugs'] }, closedCase(reader('supersedingPageSlugs')));
   parityTest('supersedingPageSlugs: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['supersedingPageSlugs'] }, openedCase(reader('supersedingPageSlugs')));
+  parityTest('supersedingPageEdges: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['supersedingPageEdges'] }, plainCase(reader('supersedingPageEdges')));
+  parityTest('supersedingPageEdges: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['supersedingPageEdges'] }, servedCase(reader('supersedingPageEdges')));
+  parityTest('supersedingPageEdges: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['supersedingPageEdges'] }, closedCase(reader('supersedingPageEdges')));
+  parityTest('supersedingPageEdges: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['supersedingPageEdges'] }, openedCase(reader('supersedingPageEdges')));
   parityTest('resolveAliases: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['resolveAliases'] }, plainCase(reader('resolveAliases')));
   parityTest('resolveAliases: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['resolveAliases'] }, servedCase(reader('resolveAliases')));
   parityTest('resolveAliases: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['resolveAliases'] }, closedCase(reader('resolveAliases')));
@@ -383,6 +392,7 @@ describe('private pages, owner-only pages and other sources across the reads and
   parityTest('getBacklinkCounts: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getBacklinkCounts', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('getBacklinkCounts')));
   parityTest('getAdjacencyBoosts: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getAdjacencyBoosts', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('getAdjacencyBoosts')));
   parityTest('supersedingPageSlugs: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['supersedingPageSlugs', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('supersedingPageSlugs')));
+  parityTest('supersedingPageEdges: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['supersedingPageEdges', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('supersedingPageEdges')));
   parityTest('resolveAliases: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['resolveAliases', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('resolveAliases')));
   parityTest('aliasCanonicalRefs: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['aliasCanonicalRefs', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('aliasCanonicalRefs')));
   parityTest('getSalienceScores: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getSalienceScores', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('getSalienceScores')));
@@ -513,39 +523,3 @@ describe('who-can-read and the open-page count on a brain that has, or once had,
   );
 });
 
-describe('the Rust arm serves each member and returns exactly the pages PGLite leaves visible', () => {
-  // A parity case counts a typed refusal as a pass, so this test reads the Rust arm's own engine: each member must answer
-  // (not refuse) with the view PGLite gave above, in a served brain and outside a scope.
-  test('every member answers under excludePrivate with the served view and the closed view', async () => {
-    const rust = arms().find((arm) => arm.backend === 'rust');
-    if (!rust) return;
-    await resetArm(rust);
-    const engine = rust.engine;
-    const seeded = await seedBrain(engine, 'rust');
-    for (const r of READERS) {
-      const served = await inBrainScope('rust', () => r.run(engine, seeded, { excludePrivate: true }))
-        .catch((e: unknown) => ({ refused: namedRefusalOf(e) ?? (e as Error).message }));
-      // This brain holds an owner-only source, so the lineage form of getTimeline needs the timeline-row lineage the store
-      // does not keep: the member refuses under its own name rather than serve a row the SQL would hide.
-      const expected = r.member === 'getTimeline' ? { refused: 'owner_only_lineage' } : visibleView(r);
-      expect({ member: r.member, served }).toEqual({ member: r.member, served: expected });
-      const closed = await r.run(engine, seeded, { excludePrivate: true });
-      expect({ member: r.member, closed }).toEqual({ member: r.member, closed: [] });
-    }
-  });
-
-  // The members whose SQL reads a page policy but that the store does not serve under excludePrivate refuse it, naming the option.
-  test('the members the store does not serve under excludePrivate refuse it', async () => {
-    const rust = arms().find((arm) => arm.backend === 'rust');
-    if (!rust) return;
-    const engine = rust.engine;
-    const calls: Array<[string, () => Promise<unknown>]> = [
-      ['getTags', () => engine.getTags('notes/open', { excludePrivate: true })],
-    ];
-    for (const [member, call] of calls) {
-      const error = await (async () => call())().then(() => null, (e: unknown) => e as { code?: string; message?: string });
-      expect({ member, code: error?.code, message: error?.message })
-        .toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining('excludePrivate') });
-    }
-  });
-});

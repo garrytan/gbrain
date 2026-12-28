@@ -36,6 +36,8 @@ gbrain doctor                         # inspect diagnostics and expected empty-b
 
 Scaffolding creates editable skill files in your agent repo; it does not prove the harness loaded them, nor does it schedule entity capture, recurring jobs, or paid enrichment. Pull upstream improvements later with `gbrain skillpack reference <name>` or `gbrain skillpack reference --all --update-untouched` (`--dry-run` previews); strip legacy `skillpack install` fences once with `gbrain skillpack migrate-fence`.
 
+**GBrain doesn't install [gskills](https://github.com/garrytan/gskills)**, a separate set of agent skills for jobs like PDFs, slides and QR codes. To add them, follow the [gskills quickstart](https://github.com/garrytan/gskills#quickstart); GBrain works without them.
+
 To upgrade later, use the [memory-only upgrade path](#memory-only-upgrades) unless services and provider work were deliberately configured (non-TTY runs skip interactive prompts, not all side effects).
 
 ## Memory-only upgrades
@@ -99,12 +101,12 @@ gbrain setup claude-code   # Claude Code
 gbrain setup codex         # Codex
 ```
 
-The agent spawns `gbrain serve` behind gbrain's launcher (`<gbrain config dir>/hook-launcher/gbrain-hook`) so the session directory's `bunfig.toml` and `.env` never load (`--no-hooks` skips hooks). `gbrain setup claude-code` registers `--surface starter --advertise verbs` (35-tool starter surface plus opt-in `household`, `action-policy`, and `skills` packs via `request_tools`, advertising the 7 memory verbs plus `correct` and `request_tools`); `gbrain setup codex` registers `--surface core` (25 pure memory tools, <5K tokens) because Codex does not reload its tool list. Pass `--surface full` ([tool catalog](TOOL_CATALOG.md)) or `--surface verbs` (7 memory verbs; [MEMORY_VERBS v1](protocol/MEMORY_VERBS_v1.md)). See [MCP tool reference](mcp/TOOL_REFERENCE.md), [CLI reference](CLI_REFERENCE.md), and **[Give your coding agent a memory](tutorials/connect-coding-agent.md)**.
+The agent spawns `gbrain serve` behind gbrain's launcher (`<gbrain config dir>/hook-launcher/gbrain-hook`) so the session directory's `bunfig.toml` and `.env` never load (`--no-hooks` skips hooks). `gbrain setup claude-code` registers `--surface starter --advertise verbs` (37-tool starter surface plus opt-in `household`, `action-policy`, and `skills` packs via `request_tools`, advertising the 7 memory verbs plus `get_page`, `correct` and `request_tools`); `gbrain setup codex` registers `--surface core` (25 pure memory tools, <5K tokens) because Codex does not reload its tool list. Pass `--surface full` ([tool catalog](TOOL_CATALOG.md)) or `--surface verbs` (7 memory verbs; [MEMORY_VERBS v1](protocol/MEMORY_VERBS_v1.md)). See [MCP tool reference](mcp/TOOL_REFERENCE.md), [CLI reference](CLI_REFERENCE.md), and **[Give your coding agent a memory](tutorials/connect-coding-agent.md)**.
 
 ## 3. MCP server (any MCP client)
 
 ```bash
-gbrain serve --surface starter    # stdio MCP (35-tool starter; core = 25 tools, full = every op)
+gbrain serve --surface starter    # stdio MCP (37-tool starter; core = 25 tools, full = every op)
 gbrain serve --http               # HTTP MCP with OAuth 2.1 + admin dashboard
 gbrain mcp expose                 # publish serve --http on your Tailscale tailnet (HTTPS + user service)
 ```
@@ -124,13 +126,22 @@ Per-client guides in [`docs/mcp/`](mcp/): [Claude Code](mcp/CLAUDE_CODE.md), [Co
 
 ## Thin-client mode
 
-Connect to someone else's brain without running a local engine (see [`docs/architecture/topologies.md`](architecture/topologies.md)):
+Connect to someone else's brain without running a local engine (see [`docs/architecture/topologies.md`](architecture/topologies.md#storing-the-oauth-secret)):
 
 ```bash
-gbrain init --mcp-only            # configures remote MCP, skips local DB
-# requires: --issuer-url --mcp-url --oauth-client-id --oauth-client-secret
-# (or GBRAIN_REMOTE_ISSUER_URL / GBRAIN_REMOTE_MCP_URL / ... env vars)
+# Put GBRAIN_REMOTE_CLIENT_SECRET=<client_secret> in chmod 600 ~/.gbrain/.env
+# (plain KEY=VALUE, no `export` prefix) or your service/harness environment so
+# the secret stays out of command-line arguments and shell history, then run:
+gbrain init --mcp-only \
+  --issuer-url https://brain-host.example:3001 \
+  --mcp-url https://brain-host.example:3001/mcp \
+  --oauth-client-id <client_id>
+# Accepts flags --issuer-url / --mcp-url / --oauth-client-id / --oauth-client-secret
+# or env vars GBRAIN_REMOTE_ISSUER_URL / GBRAIN_REMOTE_MCP_URL /
+# GBRAIN_REMOTE_CLIENT_ID / GBRAIN_REMOTE_CLIENT_SECRET.
 ```
+
+`init --mcp-only` does not save a matching `GBRAIN_REMOTE_CLIENT_SECRET` to `~/.gbrain/config.json` and does not write `~/.gbrain/.env`, so keep the variable in `chmod 600 ~/.gbrain/.env` (or `$GBRAIN_HOME/.gbrain/.env`) or in each later process's environment.
 
 ## Verifying the install
 
@@ -151,5 +162,5 @@ This crash (often after a macOS upgrade) is **not** a macOS/WASM incompatibility
 
 1. **Auto-repair (default):** run any gbrain command — gbrain resets the WAL in place (preserving data and backup), then run `gbrain doctor`.
 2. **Manual repair:** `gbrain pglite-repair --dry-run`, then `gbrain pglite-repair --yes`.
-3. **Rebuild:** `gbrain reinit-pglite`.
+3. **Restore or start over:** restore an archive from `gbrain backup create` if you have one. Otherwise `gbrain reinit-pglite` moves the damaged brain aside, starts an empty one and prints how to add your note folders again.
 4. **Switch engines:** Supabase or native Homebrew Postgres + pgvector.

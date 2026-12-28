@@ -7,6 +7,7 @@
  */
 import { OperationError } from '../ops/contract.ts';
 import { ConnectorHttpError, ConnectorResponseTooLargeError, type ConnectorFetch } from '../connectors/client.ts';
+import { directFetch } from './direct-fetch.ts';
 import type { IMessageMessage, IMessageThread } from '../imessage/types.ts';
 
 /** Chats listed per run, most recent first (the helper's own maximum). */
@@ -14,7 +15,7 @@ export const IMESSAGE_THREADS_LIMIT = 200;
 const MESSAGES_PAGE = 500;
 /** Cursor pages one chat may walk in a run before the run stops partial. */
 const MAX_PAGES = 200;
-const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+export const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30_000;
 
 /** A helper response missing a field it must carry: the chat is held, never published partially. */
@@ -76,7 +77,7 @@ export interface IMessageHelper {
 }
 
 export function imessageHelper(opts: IMessageHelperOpts): IMessageHelper {
-  const fetchImpl = opts.fetchImpl ?? (fetch as unknown as ConnectorFetch);
+  const fetchImpl = opts.fetchImpl ?? directFetch;
   const base = `http://127.0.0.1:${opts.port}`;
   async function get(path: string, params: Record<string, string>, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const url = `${base}${path}?${new URLSearchParams(params).toString()}`;

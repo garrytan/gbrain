@@ -20,11 +20,13 @@ import type { GBrainConfig } from '../config.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import { linkStreamSlugs, redactExpiredPageJournal } from './page-purge.ts';
+import { keepPages } from './kept-pages.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { pendingRequestId } from '../cycle/dream-write-deferral.ts';
 import { OWED_PURGE_OP } from './derived-origin-hold.ts';
+import { claimContextFacts, closeFactsOfClosedPages } from './context-facts.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { PRIVACY_ALIASES, privacyPartSql, privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { preservedConceptSections } from '../cycle/concept-sections.ts';
@@ -56,13 +58,14 @@ const DERIVED_LINK_SOURCES = ['markdown', 'frontmatter', 'mentions', 'wikilink-r
 export const REBUILD_STORES: Readonly<Record<string, 'stated' | 'derived'>> = {
   facts: 'stated', takes: 'stated', timeline_entries: 'stated', page_aliases: 'stated', slug_aliases: 'stated', tags: 'stated',
   files: 'stated', raw_data: 'stated', secret_store: 'stated', secret_store_occurrence: 'stated', core_edit_notices: 'stated', write_gate_holds: 'stated', write_gate_receipts: 'stated', links: 'stated', labels: 'stated',
-  pages: 'derived', page_versions: 'derived', content_chunks: 'derived', query_cache: 'derived', take_proposals: 'derived', open_loops: 'derived',
+  pages: 'derived', page_versions: 'derived', content_chunks: 'derived', chunk_fts: 'derived', query_cache: 'derived', take_proposals: 'derived', open_loops: 'derived',
   slug_rename_history: 'derived', trust_proposals: 'derived', decide_proposals: 'derived', decide_review_queue: 'derived',
   decide_review_proposals: 'derived', persistence_requests: 'derived', persistence_effects: 'derived', derived_generations: 'derived',
   derived_generation_items: 'derived', retrieval_event_pages: 'derived', retrieval_event_links: 'derived', retrieval_feedback: 'derived',
   retrieval_weights: 'derived', 'eval_candidates.retrieved_slugs': 'derived', mention_gazetteer_entries: 'derived',
   context_volunteer_events: 'derived', op_checkpoints: 'derived', belief_events: 'derived',
   page_body_manifest: 'derived', page_body_stagings: 'derived', page_segment_texts: 'derived', model_batch_items: 'derived',
+  kept_pages: 'derived', kept_page_rows: 'derived',
 };
 
 /**
@@ -230,6 +233,9 @@ async function purgeHeldConcept(tx: BrainEngine, sourceId: string, slug: string,
   if ((await parkUncarriedInPurge(tx, [rebuild.page_id])).length) {
     return { parked: 'A page written since depends on the concept for its privacy, so the concept is parked until the next purge labels it and the rebuild wrote nothing.' };
   }
+  await claimContextFacts(tx, sourceId, [slug]);
+  await keepPages(tx, [rebuild.page_id]);
+  await closeFactsOfClosedPages(tx, [rebuild.page_id]);
   const purged = await tx.purgeDeletedPages(0, { onlyIds: [rebuild.page_id] });
   if (purged.count !== 1 || !access) return 'The tombstone is held by another purge rule, so the rebuild wrote nothing and it stays held.';
   await redactExpiredPageJournal(tx, sourceId, [slug]);

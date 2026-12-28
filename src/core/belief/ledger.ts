@@ -29,7 +29,7 @@ export type BeliefNote =
   | { kind: 'held'; holdKind: string; fingerprint: string; holdId: number; slug: string; tier: string; valueHash: string }
   | { kind: 'withdrawn'; factIds: number[] }
   | { kind: 'superseded'; oldId: number; newId: number | null }
-  | { kind: 'purged'; table: 'facts' | 'takes' | 'pages'; ids: number[]; request: string; derivedWalk?: 'truncated' }
+  | { kind: 'purged'; table: 'facts' | 'takes' | 'pages'; ids: number[]; request: string; derivedWalk?: 'truncated'; markPurged?: boolean }
   | { kind: 'derived_hidden'; table: 'pages'; ids: number[] }
   | { kind: 'transferred'; fromSlug: string; table: 'facts' | 'takes' | 'links'; ids: number[] }
   /** A tier change another writer caused (derived propagation): the batch's own `trust.retiered` for the row carries this cause. */
@@ -263,13 +263,13 @@ function subjectDrafts(d: DiffContext, slug: string, before: Subject[], after: S
   const { batch, writerTier } = d;
   const withdrawn = new Set(batch.notes.flatMap(n => n.kind === 'withdrawn' ? n.factIds : []));
   const superseded = new Map(batch.notes.flatMap(n => n.kind === 'superseded' ? [[n.oldId, n.newId] as const] : []));
-  const purged = new Map(batch.notes.flatMap(n => n.kind === 'purged' ? n.ids.map(id => [`${n.table}:${id}`, n.request] as const) : []));
+  const purged = new Map(batch.notes.flatMap(n => n.kind === 'purged' ? n.ids.map(id => [`${n.table}:${id}`, { request: n.request, markPurged: n.markPurged === true }] as const) : []));
   const out: BeliefEventDraft[] = [];
   const preMap = new Map(before.map(s => [`${s.kind}\u0000${s.key}`, s]));
   const postMap = new Map(after.map(s => [`${s.kind}\u0000${s.key}`, s]));
   const preFactIds = new Set(batch.pre.facts.map(f => f.id));
   const preTakeIds = new Set(batch.pre.takes.filter(t => t.active).map(t => t.id));
-  const draft = (s: Subject, eventType: string, value: Record<string, unknown> | null, prior: Subject | null, extra: Record<string, unknown> = {}) => {
+  const draft = (s: Subject, eventType: string, value: Record<string, unknown> | null, prior: Subject | null, extra: Record<string, unknown> = {}, markPurged = false) => {
     const link = s.kind === 'link' || s.kind === 'link_transition';
     const stillMarked = value !== null && s.needsRederive === true
       && (prior !== null || s.rowIds.some(id => s.kind === 'fact' ? preFactIds.has(id) : s.kind === 'take' ? preTakeIds.has(id) : false));
@@ -277,6 +277,7 @@ function subjectDrafts(d: DiffContext, slug: string, before: Subject[], after: S
       subjectKind: s.kind, subjectKey: s.key, eventType, trustTier: link ? writerTier : s.tier, writerTier: link ? null : writerTier,
       tierBasis: link ? 'writer' : 'row', visibility: s.visibility, value, priorHash: prior?.vhash ?? null, stateHash: d.streamHash(slug),
       claimFp: s.claimFp, validFrom: s.validFrom, validUntil: s.validUntil,
+      ...(markPurged ? { purged: true } : {}),
       cause: d.cause({ ...(s.rowNum != null ? { row: s.rowNum } : {}), label: s.label, ...(stillMarked ? { needs_rederive: true } : {}), ...extra }) });
   };
   const transferOf = (s: Subject) => s.rowIds.map(id => d.transfers.get(`${s.kind}:${id}`)).find(t => t && t.from.key !== s.key);
@@ -306,12 +307,12 @@ function subjectDrafts(d: DiffContext, slug: string, before: Subject[], after: S
   }
   for (const r of removed) {
     if (adoptedSources.has(r)) continue;
-    const purgeRequest = r.rowIds.map(id => purged.get(`${r.kind === 'take' ? 'takes' : 'facts'}:${id}`)).find(Boolean);
+    const purgeInfo = r.rowIds.map(id => purged.get(`${r.kind === 'take' ? 'takes' : 'facts'}:${id}`)).find(Boolean);
     const supersededBy = r.kind === 'fact' ? r.rowIds.map(id => superseded.get(id)).find(v => v !== undefined) : undefined;
-    const type = purgeRequest ? `${r.kind}.purged` : r.kind === 'fact' && r.rowIds.some(id => withdrawn.has(id)) ? 'fact.withdrawn'
+    const type = purgeInfo ? `${r.kind}.purged` : r.kind === 'fact' && r.rowIds.some(id => withdrawn.has(id)) ? 'fact.withdrawn'
       : supersededBy !== undefined ? 'fact.superseded' : retractType(r.kind);
     const successorKey = supersededBy != null ? d.postSubjects.find(s => s.kind === 'fact' && s.rowIds.includes(supersededBy))?.key : replacedBy.get(r)?.key;
-    draft(r, type, null, r, { ...(successorKey ? { replaced_by: successorKey } : {}), ...(purgeRequest ? { purge_request: purgeRequest } : {}) });
+    draft(r, type, null, r, { ...(successorKey ? { replaced_by: successorKey } : {}), ...(purgeInfo ? { purge_request: purgeInfo.request } : {}) }, purgeInfo?.markPurged === true);
   }
   for (const s of fresh) {
     if (transferred.has(s)) continue;

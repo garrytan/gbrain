@@ -32,12 +32,13 @@ export const OFF_PATH_PAGES: Array<{ slug: string; body: string; timeline?: stri
 ];
 
 /**
- * Per-call stage timings (`retrieval.timings`) are additive and differ on every call; they are pinned in
- * test/search/stage-timings-ops.test.ts, and the off path compares the rest.
+ * Per-call stage timings (`retrieval.timings`) and request-outcome telemetry (`retrieval.outcome`) are additive
+ * and carry wall-clock durations that differ on every call; they are pinned in test/search/stage-timings-ops.test.ts
+ * and test/search/outcome-telemetry.test.ts, and the off path compares the rest.
  */
 function withoutTimings(value: unknown): unknown {
-  if (value === null || typeof value !== 'object' || !('timings' in value)) return value;
-  const { timings: _timings, ...rest } = value as Record<string, unknown>;
+  if (value === null || typeof value !== 'object' || (!('timings' in value) && !('outcome' in value))) return value;
+  const { timings: _timings, outcome: _outcome, ...rest } = value as Record<string, unknown>;
   return rest;
 }
 

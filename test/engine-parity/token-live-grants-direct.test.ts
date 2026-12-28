@@ -1,14 +1,12 @@
 /** Contract: token liveness and grant reads exclude revoked rows; read-shared revision writes preserve exact identity. */
 import {expect} from 'bun:test';
 import type {BrainEngine} from '../../src/core/engine.ts';
-import type {RustEngine} from '../../src/core/rust-engine.ts';
 import {parityArms} from './harness.ts';
 import {testBackends} from '../helpers/test-backends.ts';
 const {parityTest}=parityArms(testBackends());
 const id='11111111-1111-4111-8111-111111111111';
 async function seed(engine:BrainEngine,backend:string,revoked:boolean){
- if(backend==='rust')return String((await(engine as RustEngine).openStore('accessTokenLive').brain.insertAccessToken({id,name:'fixture',token_hash:'fixture-hash',private_pages:'none',permissions:{takes_holders:['world']},revoked_at:revoked?'2020-01-01T00:00:00Z':null}) as {id:string}).id);
- else await engine.executeRaw('INSERT INTO access_tokens(id,name,token_hash,revoked_at) VALUES($1::uuid,$2,$3,$4)',[id,'fixture','fixture-hash',revoked?'2020-01-01T00:00:00Z':null]);
+ await engine.executeRaw('INSERT INTO access_tokens(id,name,token_hash,revoked_at) VALUES($1::uuid,$2,$3,$4)',[id,'fixture','fixture-hash',revoked?'2020-01-01T00:00:00Z':null]);
  return id;
 }
 parityTest('live token grants return selected fields and exact read-shared revisions',{methods:['accessTokenLive','readActiveAccessTokenGrant','setAccessTokenReadSharedRevision']},async(engine,backend)=>{

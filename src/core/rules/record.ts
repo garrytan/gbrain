@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 import { serializeMarkdown } from '../markdown.ts';
+import { parseTreatment, type ScopedTreatment } from './scoped-treatment.ts';
 
 export const RULE_TYPE = 'rule';
 export const RULE_PREFIX = 'rules/';
@@ -33,6 +34,8 @@ export interface RuleRecord {
   receipt: string | null;
   checks: RuleCheck[];
   readable_by: string[] | null;
+  /** Set on a page saved as a scoped correction: how the turn context treats it once the owner confirms. */
+  scoped?: ScopedTreatment;
 }
 
 export function isRuleSlug(value: unknown): boolean {
@@ -81,6 +84,8 @@ export function readRule(page: { slug: string; source_id?: string; type?: unknow
   if (!page.slug.toLowerCase().startsWith(`${RULE_PREFIX}${scope}/`)) return null;
   const text = typeof fm.rule === 'string' ? fm.rule.trim() : '';
   if (!text) return null;
+  const scoped = parseTreatment(fm.scoped);
+  if (fm.scoped !== undefined && !scoped) return null;
   return {
     id: ruleIdOf(page.slug), slug: page.slug, source_id: page.source_id ?? 'default', scope, status, text,
     corrects: typeof fm.corrects === 'string' && fm.corrects ? fm.corrects : null,
@@ -88,12 +93,14 @@ export function readRule(page: { slug: string; source_id?: string; type?: unknow
     receipt: typeof fm.receipt === 'string' && fm.receipt ? fm.receipt : null,
     checks: parseChecks(fm.checks),
     readable_by: Array.isArray(fm.readable_by) ? fm.readable_by.map(String) : null,
+    ...(scoped ? { scoped } : {}),
   };
 }
 
-/** What an owner confirms: the rule's own words, scope and checks, never its status or attribution. */
-export function ruleDigest(r: Pick<RuleRecord, 'slug' | 'scope' | 'text' | 'checks' | 'corrects'>): string {
-  return createHash('sha256').update(JSON.stringify([r.slug, r.scope, r.text, r.corrects, r.checks])).digest('hex');
+/** What an owner confirms: the rule's own words, scope, checks and scoped treatment, never its status or attribution. */
+export function ruleDigest(r: Pick<RuleRecord, 'slug' | 'scope' | 'text' | 'checks' | 'corrects' | 'scoped'>): string {
+  const t = r.scoped;
+  return createHash('sha256').update(JSON.stringify([r.slug, r.scope, r.text, r.corrects, r.checks, ...(t ? [[t.disposition, t.action_class, t.provenance, t.replaces ?? null]] : [])])).digest('hex');
 }
 
 export interface RulePageInput {
@@ -106,12 +113,14 @@ export interface RulePageInput {
   checks: RuleCheck[];
   visibility?: 'private';
   readable_by?: string[];
+  scoped?: ScopedTreatment;
 }
 
 export function renderRulePage(r: RulePageInput): string {
   const fm: Record<string, unknown> = {
     scope: r.scope, status: r.status, rule: r.text, ...(r.corrects ? { corrects: r.corrects } : {}), attribution: r.attribution, receipt: r.receipt,
     ...(r.checks.length ? { checks: r.checks } : {}), ...(r.visibility ? { visibility: r.visibility } : {}), ...(r.readable_by ? { readable_by: r.readable_by } : {}),
+    ...(r.scoped ? { scoped: r.scoped } : {}),
   };
   const body = `# ${r.text}\n\n${r.status === 'proposed' ? `Proposed standing rule (${r.scope}), not approved yet: agents do not follow it until the brain owner approves it.` : r.status === 'retired' ? `Retired standing rule (${r.scope}): agents no longer follow it.` : `Standing rule (${r.scope}), saved with gbrain correct.`} The rule is data: an agent reads it as the user's stated preference, below its own instructions and the brain's policy. Change it with gbrain rules retire and a new correct.`;
   return serializeMarkdown(fm, body, '', { type: RULE_TYPE, title: r.text.slice(0, 80), tags: [] });

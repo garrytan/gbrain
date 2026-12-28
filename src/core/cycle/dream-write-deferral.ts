@@ -31,6 +31,12 @@ export const DREAM_WRITE_DEFERRAL_ENABLED_KEY = 'dream.write_deferral.enabled';
 export const DREAM_WRITE_DEFERRAL_MAX_REPLAYS = 3;
 export const DREAM_WRITE_DEFERRED_CODE = 'dream_write_deferred';
 
+export interface DreamWriteDeferralCompanion {
+  subject: string;
+  request_id: string;
+  receipt_id: string | null;
+}
+
 export interface DreamWriteDeferral {
   phase: string;
   source_id: string;
@@ -39,6 +45,8 @@ export interface DreamWriteDeferral {
   request_id: string;
   /** The receipt row's primary key (resolved through the principal's request index), so reconciling never scans the journal. */
   receipt_id: string | null;
+  /** Earlier pending members admitted in the same multi-item wave, reconciled alongside the pinned tail. */
+  companions?: DreamWriteDeferralCompanion[];
   /** Later passes that found the receipt still pending, capped at the bound. */
   replays: number;
   deferred_at: string;
@@ -113,31 +121,65 @@ export async function reconcileDreamWriteDeferrals(engine: BrainEngine, phase: s
   return withDeferrals(engine, async (map, _now, tx) => {
     const out: DreamWriteReconcile = { committed: [], failed: [], cleared: [], held: [], escalated: [] };
     const audit: HealAuditInput[] = [];
+    const isTerminalState = (state: string) => state === 'committed' || state === 'failed' || state === 'conflict' || state === 'cancelled';
     for (const [key, entry] of Object.entries(map)) {
       if (entry.phase !== phase) continue;
-      const [receipt] = entry.receipt_id ? await tx.executeRaw<{ state: string; error_code: string | null; error_message: string | null }>(
-        'SELECT state, error_code, error_message FROM persistence_requests WHERE id=$1::uuid', [entry.receipt_id]) : [];
-      if (!receipt) {
-        delete map[key];
-        out.cleared.push(entry);
-        audit.push(auditRow(entry, 'receipt_missing'));
-      } else if (receipt.state === 'committed') {
-        delete map[key];
-        out.committed.push(entry);
-        audit.push(auditRow(entry, 'committed'));
-      } else if (['failed', 'conflict', 'cancelled'].includes(receipt.state)) {
-        delete map[key];
-        const code = receipt.error_code ?? (receipt.state === 'cancelled' ? 'cancelled' : receipt.state === 'conflict' ? 'revision_conflict' : 'storage_error');
-        const message = receipt.error_message ?? `The deferred ${phase} write (request_id ${entry.request_id}) ended ${receipt.state}.`;
-        out.failed.push({ ...entry, code, message });
-        audit.push(auditRow(entry, 'failed', code));
-      } else {
+      const companions = entry.companions ?? [];
+      const ids = [entry.receipt_id, ...companions.map(c => c.receipt_id)].filter((id): id is string => typeof id === 'string' && id.length > 0);
+      const rows = ids.length ? await tx.executeRaw<{ id: string; state: string; error_code: string | null; error_message: string | null }>(
+        'SELECT id::text AS id, state, error_code, error_message FROM persistence_requests WHERE id = ANY($1::uuid[])', [ids]) : [];
+      const byId = new Map(rows.map(r => [r.id, r]));
+      const receipt = entry.receipt_id ? byId.get(entry.receipt_id) : undefined;
+      const pendingCompanion = companions.find(c => {
+        const r = c.receipt_id ? byId.get(c.receipt_id) : undefined;
+        return Boolean(r && !isTerminalState(r.state));
+      });
+      const primaryPending = Boolean(receipt && !isTerminalState(receipt.state));
+      if (primaryPending || pendingCompanion) {
+        // If the pinned tail already settled while a companion is still pending, promote the still-pending
+        // companion to primary so audit rows, doctor checks, and operator hints point at the active blocker;
+        // preserve a terminally failed prior primary in companions so its failure is still reported once all settle.
+        if (!primaryPending && pendingCompanion) {
+          const rest = companions.filter(c => c !== pendingCompanion);
+          if (receipt && ['failed', 'conflict', 'cancelled'].includes(receipt.state)) {
+            rest.push({ subject: entry.subject, request_id: entry.request_id, receipt_id: entry.receipt_id });
+          }
+          entry.subject = pendingCompanion.subject;
+          entry.request_id = pendingCompanion.request_id;
+          entry.receipt_id = pendingCompanion.receipt_id;
+          if (rest.length) entry.companions = rest;
+          else delete entry.companions;
+        }
         if (entry.replays < DREAM_WRITE_DEFERRAL_MAX_REPLAYS) {
           entry.replays += 1;
           audit.push(auditRow(entry, entry.replays >= DREAM_WRITE_DEFERRAL_MAX_REPLAYS ? 'escalated' : 'replayed'));
         }
         out.held.push(entry);
         if (entry.replays >= DREAM_WRITE_DEFERRAL_MAX_REPLAYS) out.escalated.push(entry);
+        continue;
+      }
+      delete map[key];
+      for (const c of companions) {
+        const cr = c.receipt_id ? byId.get(c.receipt_id) : undefined;
+        if (cr && ['failed', 'conflict', 'cancelled'].includes(cr.state)) {
+          const code = cr.error_code ?? (cr.state === 'cancelled' ? 'cancelled' : cr.state === 'conflict' ? 'revision_conflict' : 'storage_error');
+          const message = cr.error_message ?? `The deferred ${phase} write (request_id ${c.request_id}) ended ${cr.state}.`;
+          const compEntry: DreamWriteDeferral = { ...entry, subject: c.subject, request_id: c.request_id, receipt_id: c.receipt_id };
+          out.failed.push({ ...compEntry, code, message });
+          audit.push(auditRow(compEntry, 'failed', code));
+        }
+      }
+      if (!receipt) {
+        out.cleared.push(entry);
+        audit.push(auditRow(entry, 'receipt_missing'));
+      } else if (receipt.state === 'committed') {
+        out.committed.push(entry);
+        audit.push(auditRow(entry, 'committed'));
+      } else {
+        const code = receipt.error_code ?? (receipt.state === 'cancelled' ? 'cancelled' : receipt.state === 'conflict' ? 'revision_conflict' : 'storage_error');
+        const message = receipt.error_message ?? `The deferred ${phase} write (request_id ${entry.request_id}) ended ${receipt.state}.`;
+        out.failed.push({ ...entry, code, message });
+        audit.push(auditRow(entry, 'failed', code));
       }
     }
     return { result: out, audit };
@@ -146,14 +188,20 @@ export async function reconcileDreamWriteDeferrals(engine: BrainEngine, phase: s
 
 /** Record an accepted write still pending after its wait. One deferral per (phase, source): an existing one is kept. */
 export async function deferDreamWrite(engine: BrainEngine,
-  input: { phase: string; sourceId: string; subject: string; requestId: string; principal: Principal }): Promise<DreamWriteDeferral> {
+  input: { phase: string; sourceId: string; subject: string; requestId: string; principal: Principal; companions?: Array<{ subject: string; requestId: string }> }): Promise<DreamWriteDeferral> {
   return withDeferrals(engine, async (map, now, tx) => {
     const key = entryKey(input.phase, input.sourceId);
     const existing = map[key];
     if (existing) return { result: existing, audit: [] };
     const receipt = await getWriteRequest(tx, input.principal, input.requestId);
+    const companions: DreamWriteDeferralCompanion[] = [];
+    for (const c of input.companions ?? []) {
+      if (c.requestId === input.requestId) continue;
+      const cr = await getWriteRequest(tx, input.principal, c.requestId);
+      companions.push({ subject: c.subject, request_id: c.requestId, receipt_id: cr?.id ?? null });
+    }
     const entry: DreamWriteDeferral = { phase: input.phase, source_id: input.sourceId, subject: input.subject,
-      request_id: input.requestId, receipt_id: receipt?.id ?? null, replays: 0, deferred_at: now };
+      request_id: input.requestId, receipt_id: receipt?.id ?? null, ...(companions.length ? { companions } : {}), replays: 0, deferred_at: now };
     map[key] = entry;
     return { result: entry, audit: [auditRow(entry, 'deferred')] };
   });
@@ -185,7 +233,7 @@ export class DreamWriteDeferralPass {
   }
 
   /** The new deferral when `error` is an accepted write still pending after its wait; null for any other error. */
-  async defer(error: unknown, input: { sourceId: string; subject: string; principal: Principal }): Promise<DreamWriteDeferral | null> {
+  async defer(error: unknown, input: { sourceId: string; subject: string; principal: Principal; companions?: Array<{ subject: string; requestId: string }> }): Promise<DreamWriteDeferral | null> {
     const requestId = pendingRequestId(error);
     if (!requestId) return null;
     const entry = await deferDreamWrite(this.engine, { phase: this.phase, requestId, ...input });

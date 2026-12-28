@@ -537,7 +537,7 @@ for (const kind of testBackends()) {
       const doctor = await checkDerivedOriginParked(engine);
       expect(doctor.message).toContain(command);
       expect((doctor.details as { origins: Array<{ slug: string; finish_argv?: string[] }> }).origins.find(o => o.slug === origin)?.finish_argv)
-        .toEqual(['gbrain', 'delete', origin, '--purge', '--source-id', SRC]);
+        .toEqual(['gbrain', 'delete', origin, '--purge', '--source-id', SRC, '--dry-run']);
       expect(await tombstones()).toEqual([]);
       const second = randomUUID();
       const done = JSON.parse((await localCall('delete_page', { slug: origin, purge: true, request_id: second, expected_revision: await revision(origin) })).text);

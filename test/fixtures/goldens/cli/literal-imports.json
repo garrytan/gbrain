@@ -81,8 +81,8 @@
         "./commands/embed.ts",
         "./core/held-embedding.ts"
       ],
-      "enrich": [
-        "./commands/enrich.ts"
+      "episodes": [
+        "./commands/episodes.ts"
       ],
       "eval": [
         "./commands/eval-takes-quality.ts",
@@ -122,6 +122,9 @@
         "./commands/identity.ts",
         "./core/cli-options.ts"
       ],
+      "imessage-attachment": [
+        "./commands/imessage-attachment.ts"
+      ],
       "import": [
         "./commands/import.ts",
         "./core/agent-output.ts",
@@ -133,6 +136,9 @@
       ],
       "ledger": [
         "./commands/ledger.ts"
+      ],
+      "library": [
+        "./commands/library.ts"
       ],
       "loops": [
         "./commands/loops.ts",

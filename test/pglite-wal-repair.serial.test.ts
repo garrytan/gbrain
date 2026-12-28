@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { readRepairSidecar, recordRepairAttempt } from '../src/core/pglite-repair.ts';
 import type { EngineConfig } from '../src/core/types.ts';
 import { surfaceFileSource } from './helpers/source-surface.ts';
 
@@ -185,6 +186,31 @@ describe('WAL auto-repair — real-brain regression (#223/#1670/#2575)', () => {
     expect(message).toContain('ErrnoError (errno 20)');
     expect(backupDirs(real).length).toBe(0);
     expect(backupDirs(link).length).toBe(0);
+  }, COLD_START_TIMEOUT);
+
+  test('pglite_wal_repair: false (an open nobody asked for) resets no damaged log and deletes no older backup', async () => {
+    const dir = await buildRealBrain();
+    const unasked = { ...engineConfig(dir), pglite_wal_repair: false };
+    const backups = [1, 2, 3, 4, 5].map(n => `${dir}.wal-repair-backup-${1000 + n}`);
+    for (const b of backups) mkdirSync(join(b, 'pg_wal'), { recursive: true });
+    recordRepairAttempt(dir, 'failed', backups[4]!);
+
+    const healthy = new PGLiteEngine();
+    await healthy.connect(unasked);
+    await healthy.disconnect();
+    expect(readRepairSidecar(dir).episodeStartedAt).toBeNull();
+    expect(backupDirs(dir).length).toBe(5);
+
+    corruptAllSegments(dir, 'truncate');
+    const segments = walSegments(dir);
+    await expect(new PGLiteEngine().connect(unasked)).rejects.toThrow('PGLite failed to initialize');
+    expect(walSegments(dir)).toEqual(segments);
+    for (const s of segments) expect(readFileSync(join(dir, 'pg_wal', s)).length).toBe(1024);
+    expect(backupDirs(dir).length).toBe(5);
+
+    const engine = await withEnv({ GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS: '0' }, () => connectExpectingRepair(dir));
+    expect((await engine.db.query<{ id: number }>('SELECT id FROM repair_probe')).rows).toEqual([{ id: 42 }]);
+    await engine.disconnect();
   }, COLD_START_TIMEOUT);
 
   test('gate shape: the seam only runs for wasm-abort + persistent dataDir (structural pin)', () => {

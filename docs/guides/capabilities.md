@@ -19,7 +19,7 @@ List available configs: `psql -c "SELECT cfgname FROM pg_ts_config"`. Both the *
 ```bash
 export GBRAIN_FTS_LANGUAGE=portuguese
 gbrain reindex-search-vector --dry-run    # preview row counts
-gbrain reindex-search-vector --yes        # recreate triggers + backfill
+gbrain reindex-search-vector              # recreate triggers + backfill
 ```
 
 The command is idempotent (re-running with the same language is a no-op for vector content) and uses the same recreate-and-backfill primitives as the migration. For accent-insensitive Portuguese (`pt_br`), see [docs/guides/multi-language-fts.md](multi-language-fts.md) for the `unaccent` + portuguese stemmer recipe. **Say to your agent:** *"Set my brain's search language to Portuguese and reindex."*

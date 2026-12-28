@@ -275,7 +275,7 @@ API or bypass its guard.
 Run this Bash block under the owner's account, working directory and environment,
 including its `GBRAIN_HOME`, brain selection and `GBRAIN_JOB_CHILD_CLI` if set.
 Edit the absolute launcher and owner-status array first. For a checkout, use
-`actual_cli=(/absolute/path/to/bun /absolute/path/to/gbrain/src/cli.ts)`.
+`actual_cli=(/absolute/path/to/bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null /absolute/path/to/gbrain/src/cli.ts)`.
 Use the CLI itself, not the service start wrapper: a wrapper may ignore the
 diagnostic arguments and start processing instead.
 For autopilot, replace the status array with

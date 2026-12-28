@@ -10,10 +10,6 @@ const candidate = (query: string, source: string): EvalCandidateInput => ({
   vector_enabled: true, expansion_applied: false, latency_ms: 42, remote: false, job_id: null, subagent_id: null,
   embedding_column: 'embedding',
 });
-async function refusal(run: () => Promise<unknown>): Promise<never> {
-  try { await run(); } catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
-  throw new Error('expected engine_capability_missing');
-}
 parityTest('feedback scrubs count every populated retrieval store, rewrite matching candidates, and retain other-source rows', {
   methods: ['deletePurgedFeedbackRows', 'insertRetrievalEvents', 'applyRetrievalRatings', 'logEvalCandidate', 'listEvalCandidates', 'putPage', 'addLink'],
 }, async (engine, backend) => {
@@ -48,16 +44,12 @@ parityTest('feedback scrubs count every populated retrieval store, rewrite match
 });
 parityTest('name store scrubs report their real empty state and query-cache clears refuse when no native store exists', {
   methods: ['deletePurgedNameStoreRows', 'clearQueryCache'],
-}, async (engine, backend) => {
+}, async (engine) => {
   const names = await engine.deletePurgedNameStoreRows('default', ['notes/doomed']);
   expect(names).toEqual({ context_volunteer_events: 0, mention_gazetteer_entries: 0 });
   expect(await engine.deletePurgedNameStoreRows('missing', ['notes/doomed'])).toEqual(names);
   expect(await engine.deletePurgedNameStoreRows('default', [])).toEqual(names);
-  if (backend === 'rust') {
-    return refusal(() => engine.clearQueryCache('default'));
-  } else {
-    expect(await engine.clearQueryCache('default')).toBe(0);
-    expect(await engine.clearQueryCache()).toBe(0);
-  }
+  expect(await engine.clearQueryCache('default')).toBe(0);
+  expect(await engine.clearQueryCache()).toBe(0);
   return names;
 });

@@ -394,6 +394,13 @@ function assertFenceRoundTrips(parsed: ParseResult): void {
       "Reconcile the page's takes fence before mutating — it contains rows this version can't safely round-trip. Preview its repair with `gbrain repair fences` (read-only; it names the exact edit when gbrain will not repair it), fix the malformed fence rows by hand, or re-extract via `gbrain takes extract --from-pages --include-covered`.",
     );
   }
+  if (parsed.rewriteWarnings?.length) {
+    throw new TakesWriteError(
+      'fence_unparsed',
+      `The page's takes fence has content this version can't safely round-trip: ${parsed.rewriteWarnings[0]}`,
+      "Edit the page's takes fence by hand before mutating — re-rendering would drop unpreserved content (`gbrain repair fences` does not rewrite custom columns, notes, or resolution cells). Use the canonical columns (# | claim | kind | who | weight | since | source, plus optional resolved | quality | evidence | value | unit | by), move prose or notes outside the fence markers, escape literal pipes as \\|, use canonical quality values (correct | incorrect | partial | unresolvable), and write plain numbers in value cells.",
+    );
+  }
 }
 
 /**
@@ -401,8 +408,13 @@ function assertFenceRoundTrips(parsed: ParseResult): void {
  * stay, and `reserve` adds new ones (W9F item 4: `takes remove`).
  */
 function replaceFence(body: string, rows: ParsedTake[], reserve: readonly number[] = []): string {
-  const newFence = renderTakesFence(rows, [...parseTakesFence(body).reservedRowNums, ...reserve]);
+  const parsed = parseTakesFence(body);
+  assertFenceRoundTrips(parsed);
   const { beginIdx, endIdx } = locateOutsideCode(body, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
+  if (beginIdx === -1 || endIdx === -1) {
+    throw new TakesWriteError('fence_unparsed', 'Takes fence markers are missing in body.');
+  }
+  const newFence = renderTakesFence(rows, [...parsed.reservedRowNums, ...reserve]);
   return body.slice(0, beginIdx) + newFence + body.slice(endIdx + TAKES_FENCE_END.length);
 }
 

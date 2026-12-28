@@ -26,6 +26,15 @@ import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusa
 import { isForeignAbsolutePath, isHostAbsolutePath } from '../../../core/path-confine.ts';
 import { persistenceEnabledForHealth } from '../../../core/persistence/ownership.ts';
 import { otherSourceOwning } from '../../../core/write-through.ts';
+import {
+  formatRemovableVolumeTccMessage,
+  isMacOsVolumeCheckActive,
+  MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS,
+  removableVolumeTccAction,
+  type MacOsVolumeProbeOpts,
+} from '../../../core/macos-removable-volume.ts';
+import { collectConfiguredLocalPaths, findHostRemovableVolumeTccFailures } from '../../macos-removable-volume-host.ts';
+import { agentFix } from '../check-fix.ts';
 
 type PathRow = { id: string; local_path: string };
 
@@ -51,7 +60,38 @@ function siblingNote(relative: PathRow[], pathless: string[]): string {
   return parts.join(' ');
 }
 
-export async function defaultSourceLocalPathCheck(engine: BrainEngine): Promise<Check | null> {
+export async function defaultSourceLocalPathCheck(
+  engine: BrainEngine,
+  opts?: { macOsVolumeProbe?: MacOsVolumeProbeOpts },
+): Promise<Check | null> {
+  const shouldProbeMacOs = opts?.macOsVolumeProbe?.platform
+    ? opts.macOsVolumeProbe.platform === 'darwin'
+    : isMacOsVolumeCheckActive();
+  const tccFailures = shouldProbeMacOs
+    ? findHostRemovableVolumeTccFailures(await collectConfiguredLocalPaths(engine), opts?.macOsVolumeProbe)
+    : [];
+  if (tccFailures.length > 0) {
+    const messages = tccFailures.map(({ sourceId, failure }) =>
+      formatRemovableVolumeTccMessage(failure, { sourceId, operation: 'source access' }),
+    );
+    return {
+      name: 'default_source_local_path',
+      status: 'fail',
+      message: messages.join(' '),
+      details: {
+        removable_volume_tcc: tccFailures.map(({ sourceId, failure }) => ({
+          ...(sourceId ? { source_id: sourceId } : {}),
+          path: failure.path,
+          volume: failure.volumeName,
+          errno: failure.errno,
+          code: failure.code,
+          reason: failure.reason,
+          subreason: failure.subreason,
+        })),
+      },
+      fix: removableVolumeTccAction({ docs: MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS, verifyCheck: 'default_source_local_path' }),
+    };
+  }
   const [defaultSource] = await engine.executeRaw<{ local_path: string | null }>(
     `SELECT local_path FROM sources WHERE id = 'default'`,
   );

@@ -76,8 +76,7 @@ function isPureOversizeWarnEvent(ev: ContentSanityAuditEvent): boolean {
 function needsPreparationConfigView(kind: BrainEngine['kind']): boolean {
   switch (kind) {
     case 'postgres': return true;
-    case 'pglite':
-    case 'rust': return false;
+    case 'pglite': return false;
     default: {
       const unreachable: never = kind;
       return unreachable;
@@ -637,11 +636,11 @@ async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
         sourceMessages.push(`${src.source_id}: ${src.total} (${codes})`);
       }
       const repairHint = 'Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, '
-        + 'such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix applies the same safe fixes';
+        + 'such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix shows the same fixes and writes them with --yes';
       const sourcesWithIssues = report.per_source.filter(src => src.total > 0).map(src => src.source_id);
       const missingHint = missing.length ? `Restore the missing directory, or point the source at its checkout with gbrain sources set-path <id> <path>. ` : '';
       const fixHint = missingHint + (report.partial
-        ? `Raise GBRAIN_DOCTOR_FM_TIMEOUT_MS or run \`gbrain frontmatter validate <source-path>\` directly. ${repairHint}`
+        ? `Raise GBRAIN_DOCTOR_FM_TIMEOUT_MS and run gbrain doctor --only frontmatter_integrity --budget-ms 0 (doctor's own deadline can stop the walk first; an explicit --budget-ms with --only lifts it), or run \`gbrain frontmatter validate <source-path>\` directly. ${repairHint}`
         : repairHint);
       checks.push({
         name: 'frontmatter_integrity',

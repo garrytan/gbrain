@@ -9,7 +9,7 @@
 import type { Check } from '../../doctor.ts';
 import { checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
-import { loadConfig } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { readSessionLane, SESSION_LANE_LIMIT_ENV, SESSION_LANE_WARN_RATIO } from '../../../core/session-lane.ts';
 
 const DOCS = 'docs/ENGINES.md#pool-sizing';
@@ -23,7 +23,7 @@ async function runSessionLaneBudget(ctx: DoctorContext): Promise<Check[]> {
     return checks;
   }
   try {
-    const census = await readSessionLane(engine, [loadConfig()?.database_url ?? '', process.env.GBRAIN_DIRECT_DATABASE_URL ?? ''], process.env);
+    const census = await readSessionLane(engine, [tryLoadConfig()?.database_url ?? '', process.env.GBRAIN_DIRECT_DATABASE_URL ?? ''], process.env);
     const kinds = Object.entries(census.by_kind).sort((a, b) => b[1] - a[1]).map(([kind, n]) => `${kind} ${n}`).join(', ') || 'none';
     const counts = `${census.gbrain} named by gbrain processes (${kinds})${census.pooler ? `, ${census.pooler} held by the pooler` : ''}${census.other ? `, ${census.other} by other clients` : ''}`;
     const details = { ...census, warn_ratio: SESSION_LANE_WARN_RATIO, docs: DOCS };

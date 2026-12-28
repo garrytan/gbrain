@@ -18,6 +18,23 @@ const base: PreflightOpts = {
   optimizerModel: HAIKU, targetModel: HAIKU, judgeModel: HAIKU, maxCostUsd: 100,
 };
 
+describe('what is left of the ceiling over all skills (--all)', () => {
+  const opts: PreflightOpts = { ...base, optimizerModel: OPUS5, reflectMaxTokens: 1024, maxCostUsd: 0.05 };
+  test('a skill without a limit of its own starts though the estimate is above the ceiling', () => {
+    expect(preflight(opts).abort_code).toBe('cost_cap_exceeded');
+    expect(preflight({ ...opts, brainWideCeiling: 'stop' })).toMatchObject({ proceed: true, estimate: { exceeds_cap: true } });
+  });
+
+  test('a refusal names the limit that has to be raised', () => {
+    const total = preflight({ ...opts, brainWideCeiling: 'refuse' });
+    expect(total.abort_reason).toContain('left of --brain-wide-max-cost-usd');
+    expect(total.abort_reason).not.toContain('--max-usd');
+    for (const brainWideCeiling of ['stop', 'refuse'] as const) {
+      expect(preflight({ ...opts, reflectMaxTokens: 32000, brainWideCeiling }).abort_reason).toContain('raise --brain-wide-max-cost-usd');
+    }
+  });
+});
+
 describe('impossible single-call reservation', () => {
   test('thinking optimizer at the default reflect cap cannot fit a $0.50 cap: aborts naming role + control', () => {
     const r = preflight({ ...base, optimizerModel: OPUS5, maxCostUsd: 0.5 });

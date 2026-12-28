@@ -50,6 +50,7 @@
  */
 
 import type { BrainEngine } from './engine.ts';
+import { isReadOnlyEngine } from './read-only-state.ts';
 import { isMissingSchemaObject } from './utils.ts';
 import { deferUntilResponse, registerBackgroundWorkDrainer } from './background-work.ts';
 import { engineKey } from './engine-key.ts';
@@ -197,6 +198,7 @@ export { BUMP_LAST_RETRIEVED_SQL } from './engine-sql/pages.ts';
 export function bumpLastRetrievedAt(engine: BrainEngine, pageIds: number[]): void {
   if (pageIds.length === 0) return;
   noteReturnedPages(pageIds);
+  if (isReadOnlyEngine(engine)) return;
   deferUntilResponse(() => startBump(engine, pageIds));
 }
 

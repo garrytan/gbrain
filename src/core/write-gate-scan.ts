@@ -93,9 +93,9 @@ const PAGE_SIGNAL = (pg: string, src: string) => `CASE
 /** Request-level signal (CEO-17) on persistence_requests alias `pr`. */
 const REQUEST_SIGNAL = (pr: string) => `CASE
   WHEN ${pr}.id IS NULL THEN NULL
-  WHEN ${pr}.intent->>'kind' LIKE 'connector_%' OR ${pr}.intent->>'kind' LIKE 'managed_connector_%' THEN 'external_untrusted'
+  WHEN ${pr}.operation <> 'capture' AND (${pr}.intent->>'kind' LIKE 'connector_%' OR ${pr}.intent->>'kind' LIKE 'managed_connector_%') THEN 'external_untrusted'
   WHEN ${pr}.authority->>'remote' = 'true' THEN 'agent_written'
-  WHEN ${pr}.intent->>'kind' LIKE 'managed_sync_%' OR ${pr}.intent->>'kind' IN ('managed_file_import','managed_file_repair','canonical_reconcile','managed_grandfather') THEN 'operator_curated'
+  WHEN ${pr}.operation <> 'capture' AND (${pr}.intent->>'kind' LIKE 'managed_sync_%' OR ${pr}.intent->>'kind' IN ('managed_file_import','managed_file_repair','canonical_reconcile','managed_grandfather')) THEN 'operator_curated'
   WHEN ${pr}.operation IN ('put_page','capture','edit_page','append_page','remember','takes_add','takes_update','takes_supersede','add_timeline_entry','add_link','remove_link','extract_facts','restore_page','revert_version') THEN 'agent_written'
   END`;
 
@@ -130,12 +130,14 @@ interface TableSpec<R extends ScanRow> {
 const SPECS: { [T in WriteGateScanTable]: TableSpec<ScanRow & Record<string, unknown>> } = {
   pages: {
     sql: (scoped, caps) => `SELECT p.id::text AS id, p.source_id, p.title, p.compiled_truth, p.timeline, p.frontmatter,
+        COALESCE((SELECT array_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id = p.id), ARRAY[]::text[]) AS tags,
         ${PAGE_SIGNAL('p', 's')} AS page_signal, ${requestSql(caps.pageRequest)} AS request_signal
       FROM pages p LEFT JOIN sources s ON s.id = p.source_id ${requestJoin(caps.pageRequest, 'p', 'revision_write_request_id')}
       WHERE p.deleted_at IS NULL AND p.id > $1::bigint ${scoped ? 'AND p.source_id = $3' : ''} ORDER BY p.id LIMIT $2`,
     assess: (r, tier, cfg) => assessPageForGate({
       title: r.title as string | null, compiled_truth: String(r.compiled_truth ?? ''), timeline: r.timeline as string | null,
       frontmatter: (typeof r.frontmatter === 'string' ? JSON.parse(r.frontmatter) : r.frontmatter) as Record<string, unknown> | null,
+      tags: Array.isArray(r.tags) ? r.tags.filter((t): t is string => typeof t === 'string') : [],
     }, { tier }, cfg),
   },
   facts: {

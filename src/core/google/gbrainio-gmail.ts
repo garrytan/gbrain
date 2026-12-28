@@ -10,7 +10,7 @@
  *
  * gbrain.io answers carry no Gmail label ids, no header list and no history
  * id. The reader rebuilds what the renderer and the loop detector read:
- *  - SENT and DRAFT from each message's 'state';
+ *  - SENT from each message's 'state' (unsent draft, trash and spam messages are excluded);
  *  - bulk mail from gbrain.io's own 'automated' (strong or weak) flag;
  *  - CATEGORY_PROMOTIONS, CATEGORY_SOCIAL, CATEGORY_FORUMS, STARRED and
  *    IMPORTANT by one extra listing per tag over the range a window listing
@@ -24,11 +24,12 @@ import { promisify } from 'node:util';
 
 import { CredentialError } from '../creds/errors.ts';
 import { execFile } from '../spawn.ts';
-import { truncateUtf8 } from '../text-safe.ts';
 import { GoogleCursorExpiredError, type GmailListOptions } from './google-clients.ts';
-import { trimQuotedReply } from './google-render.ts';
+import { fitThreadBodies, trimQuotedReply } from './google-render.ts';
 import {
   bareAddress,
+  isExcludedGmailMessage,
+  isUnsentGmailDraft,
   splitAddressList,
   type GmailAttachmentInspection,
   type GmailAttachmentReceipt,
@@ -44,7 +45,6 @@ const PAGE_LIMIT = 25;
 const COMMAND_TIMEOUT_MS = 120_000;
 /** A tag listing that would need more pages than this is treated as cut short. */
 const TAG_MAX_PAGES = 400;
-const BODY_CAP = 8_000;
 
 /** Each tag listing, and the label it stands for on the messages it lists. */
 export const GBRAINIO_TAG_QUERIES: ReadonlyArray<{ query: string; label: string }> = [
@@ -273,37 +273,56 @@ export class GbrainioGmailReader {
     throw new CredentialError('gbrainio_unsupported', ' (gbrain.io has no change feed)');
   }
 
-  async getThread(threadId: string, account: string, opts: { signal?: AbortSignal; bodyCapChars?: number } = {}): Promise<GmailThreadData> {
+  async getThread(threadId: string, account: string, opts: { signal?: AbortSignal } = {}): Promise<GmailThreadData> {
     if (!GMAIL_ID.test(threadId)) throw new CredentialError('gbrainio_command_failed', ' (malformed thread id)');
     const answer = await this.call(['thread', 'show', threadId], opts.signal);
     if (str(answer.thread_id) && str(answer.thread_id) !== threadId) {
       throw new CredentialError('gbrainio_command_failed', ' (the answer named another thread)');
     }
-    const cap = opts.bodyCapChars ?? BODY_CAP;
-    const raw = Array.isArray(answer.messages) ? answer.messages : [];
-    const messages: GmailMessageMeta[] = raw.map((m, index) => {
+    if (!Array.isArray(answer.messages)) {
+      throw new CredentialError('gbrainio_command_failed', ' (thread answer is missing a messages array)');
+    }
+    const raw = answer.messages;
+    const messages: GmailMessageMeta[] = [];
+    let excludedMessageCount = 0;
+    let earliestNonDraftMs = Infinity;
+    let earliestNonDraftSubject = '';
+    for (const m of raw) {
       const row = (m ?? {}) as Record<string, unknown>;
       this.requireAccount(row.account ?? answer.account);
       const id = str(row.id);
       if (!GMAIL_ID.test(id)) throw new CredentialError('gbrainio_command_failed', ' (a thread answer carried a malformed message id)');
       const known = this.tags.get(id);
-      const state = str(row.state) || known?.state || '';
+      const state = (str(row.state) || known?.state || '').trim().toLowerCase();
       const automated = automatedFlag(row.automated) ?? known?.automated ?? null;
-      const labelIds = [...(known?.labels ?? [])];
-      if (state === 'sent') labelIds.push('SENT');
-      if (state === 'draft') labelIds.push('DRAFT');
+      const labelSet = new Set<string>(known?.labels ?? []);
+      if (state === 'sent') labelSet.add('SENT');
+      if (state === 'draft') labelSet.add('DRAFT');
+      if (state === 'trash' || state === 'trashed') labelSet.add('TRASH');
+      if (state === 'spam') labelSet.add('SPAM');
+      for (const field of [row.labelIds, row.label_ids, row.labels]) {
+        if (!Array.isArray(field)) continue;
+        for (const rawLabel of field) {
+          if (typeof rawLabel !== 'string') continue;
+          const upper = rawLabel.trim().toUpperCase();
+          if (upper === 'SENT' || upper === 'DRAFT' || upper === 'TRASH' || upper === 'SPAM') labelSet.add(upper);
+        }
+      }
+      const labelIds = [...labelSet];
       const internalDateMs = Date.parse(str(row.received_at) || str(row.date)) || 0;
+      if (!isUnsentGmailDraft(labelIds) && internalDateMs < earliestNonDraftMs) {
+        earliestNonDraftMs = internalDateMs;
+        earliestNonDraftSubject = str(row.subject);
+      }
+      if (isExcludedGmailMessage(labelIds)) { excludedMessageCount++; continue; }
       const fromRaw = str(row.from);
-      const rawBody = str(row.body);
-      let bodyText = trimQuotedReply(truncateUtf8(rawBody, cap * 4));
-      const bodyTruncated = rawBody.length > cap * 4 || bodyText.length > cap;
-      if (bodyText.length > cap) bodyText = truncateUtf8(bodyText, cap) + '\n[truncated]';
+      let bodyText = trimQuotedReply(str(row.body));
       const omitted = row.omitted === true;
       if (omitted && !bodyText) bodyText = '_message omitted by gbrain.io (conversation cut to fit)_';
       const attachments = Array.isArray(row.attachments) ? (row.attachments as Array<Record<string, unknown>>) : null;
       const calendar = str(row.body_mime_type).toLowerCase().startsWith('text/calendar')
         || (attachments ?? []).some((a) => str(a.mime_type ?? a.mimeType).toLowerCase().startsWith('text/calendar'));
-      return {
+      messages.push({
         id,
         threadId,
         from: fromRaw,
@@ -320,13 +339,22 @@ export class GbrainioGmailReader {
         replyTo: splitAddressList(str(row.reply_to)),
         calendarMethod: calendar ? '' : null,
         bodyText,
-        ...(bodyTruncated ? { bodyTruncated: true } : {}),
         ...(omitted ? { omitted: true } : {}),
-        attachmentInspection: inspectAttachments(attachments, account, id, index),
-      };
-    });
+        attachmentInspection: inspectAttachments(attachments, account, id, messages.length),
+      });
+    }
+    fitThreadBodies(messages);
     messages.sort((a, b) => a.internalDateMs - b.internalDateMs);
-    return { threadId, account, messages };
+    const pathAnchor = excludedMessageCount > 0 && messages.length > 0 && Number.isFinite(earliestNonDraftMs)
+      ? { internalDateMs: earliestNonDraftMs, subject: earliestNonDraftSubject }
+      : undefined;
+    return {
+      threadId,
+      account,
+      messages,
+      ...(excludedMessageCount > 0 ? { excludedMessageCount } : {}),
+      ...(pathAnchor ? { pathAnchor } : {}),
+    };
   }
 
   /** Whether gbrain.io named this message automated in a listing this run. */

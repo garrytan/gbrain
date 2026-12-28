@@ -211,13 +211,22 @@ const sup=new ChildWorkerSupervisor({cliPath:process.execPath,args:[${JSON.strin
 if (sup.isTiniDetected) process.exit(3);
 void sup.run();
 setInterval(()=>{},1000);`);
+    const readProcIdentity = (pid: number): { state: string; start: string } | null => {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+        const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+        if (fields.length < 20) return null;
+        return { state: fields[0]!, start: fields[19]! };
+      } catch { return null; }
+    };
+    let workerStart: string | null = null;
     const alive = (pid: number) => {
       try { process.kill(pid, 0); } catch { return false; }
       if (process.platform !== 'linux') return true;
-      try {
-        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-        return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
-      } catch { return false; }
+      const proc = readProcIdentity(pid);
+      if (!proc) return false;
+      if (workerStart !== null && proc.start !== workerStart) return false;
+      return proc.state !== 'Z' && proc.state !== 'X';
     };
     const owner = spawn(process.execPath, [ownerScript], {
       cwd: root, detached: true, stdio: 'ignore', env: { ...process.env, PATH: '', TMPDIR: root },
@@ -229,13 +238,14 @@ setInterval(()=>{},1000);`);
       expect(owner.exitCode).toBeNull();
       workerPid = Number(readFileSync(workerPidFile, 'utf8'));
       expect(workerPid).toBeGreaterThan(0);
+      if (process.platform === 'linux') workerStart = readProcIdentity(workerPid)?.start ?? null;
       expect(killProcessGroup(owner.pid!, 'SIGKILL')).toBe(true);
       const reaped = Date.now() + 5_000;
       while (alive(workerPid) && Date.now() < reaped) await Bun.sleep(20);
       expect(alive(workerPid)).toBe(false);
     } finally {
       killProcessGroup(owner.pid!, 'SIGKILL');
-      if (workerPid) {
+      if (workerPid && alive(workerPid)) {
         killProcessGroup(workerPid, 'SIGKILL');
         try { process.kill(workerPid, 'SIGKILL'); } catch {}
       }
@@ -442,6 +452,7 @@ ${kind === 'supervisor'
         await stop();
         launch();
         await until(() => readOwnerProcessingStatus(kind, key)?.processing_ready === true);
+        await until(() => existsSync(join(root, 'handlers')) && readFileSync(join(root, 'handlers'), 'utf8').includes('\n'));
         expect(readFileSync(join(root, 'handlers'), 'utf8').trim()).toBe('completed');
         await stop();
         expect(owner!.exitCode).toBe(0);
