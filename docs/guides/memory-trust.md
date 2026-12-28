@@ -101,6 +101,8 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   A line no commit ever had also stays when you delete it: the next nightly run
   writes it back to the file. Confirm it in the review, or commit the
   file with the line first and then delete it.
+  If a listed line is back in its file, drop the item: confirming it forgets
+  the line and strikes it in the file.
 - **A restated private fact stays private.** When a remote `remember`, or
   a `## Facts` row of a page write, repeats the exact claim of a
   private fact that a more trusted writer saved about the same entity (on

@@ -91,6 +91,8 @@ export async function readFileEdit(engine: BrainEngine, input: FileEditInput): P
     const step = (by: 'removed' | 'own', before: string | null, after: string | null, time: number) => {
       const text = after ? texts.get(after)! : input.content, now = after ? linesOf(after) : readLines(text, input);
       const had = after || !before ? linesOf(before) : linesBeforeCut(text, texts.get(before)!, input);
+      // An uncommitted file with none of the page's rows of a kind may not have got to them yet: a commit tells.
+      if (!after) for (const kind of ['facts', 'takes', 'timeline'] as const) if (!now[kind].size) had[kind].clear();
       addChange(edit, by, had, now, linesOf(before));
       if (by === 'own') addLines(stated, now, linesOf(before)); else if (after) addLines(put, now, linesOf(before));
       if (by === 'removed' && published && time > published.at) addLines(late, had, now);

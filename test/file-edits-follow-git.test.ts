@@ -900,3 +900,19 @@ onEach('a file cut off after the end of a code block keeps its lines, though the
   await b.sync({ workingTree: true });
   expect(await b.rows()).toEqual(ALL);
 });
+
+for (const confirmed of [false, true]) onEach(`a file cut off before its tables keeps their rows, though a line above them also ends the note (${confirmed ? 'confirmed' : 'ordinary'} lines)`, async b => {
+  b.edit(text => `${text}\nTBD\n`);
+  await b.sync();
+  if (confirmed) await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+    for (const table of ['facts', 'takes', 'timeline_entries']) await withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw(`UPDATE ${table} SET trust_tier='user_confirmed'`));
+  }, TEST_WRITE_ATTRIBUTION));
+  const tiers = () => b.engine.executeRaw('SELECT fact, trust_tier FROM facts WHERE expired_at IS NULL ORDER BY id'), before = await tiers();
+  const whole = aboutAlice(b.read()).replace('## Facts', 'TBD\n\n## Facts');
+  for (const text of [whole.split('## Facts')[0]!, whole]) {
+    writeFileSync(join(b.root, PATH), text);
+    await b.sync({ workingTree: true });
+    expect(await b.rows()).toEqual(ALL);
+    expect(await tiers()).toEqual(before);
+  }
+});
