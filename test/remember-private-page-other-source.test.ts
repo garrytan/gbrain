@@ -75,7 +75,7 @@ for (const backend of testBackends()) describe(`[${backend}] a fact about somebo
     } finally { await disposePersistenceConsumer(engine); await close(); }
   };
 
-  test('is saved private with the reason, unless the caller says otherwise', () => plain(async (_engine, ctx) => {
+  test('is saved private with the reason, unless the caller says otherwise', () => plain(async (engine, ctx) => {
     const alice = await save(ctx, 'Alice Example sold her boat.', ALICE);
     expect(alice.stored).toBe('private');
     expect(alice.reply.visibility).toBe('private');
@@ -86,6 +86,9 @@ for (const backend of testBackends()) describe(`[${backend}] a fact about somebo
     expect(await save(ctx, 'Alice Example gives a talk in May.', ALICE, { visibility: 'world' })).toMatchObject({ stored: 'world', why: [] });
     for (const [fact, entity] of [['Bob Example plays tennis.', BOB], ['Dana Example plays golf.', DANA], ['Erin Example plays piano.', ERIN]] as const)
       expect(await save(ctx, fact, entity)).toMatchObject({ stored: 'world', why: [] });
+    // An archived source is read by nobody, so its pages decide nothing.
+    await engine.executeRaw("UPDATE sources SET archived=true WHERE id='mine'");
+    expect(await save(ctx, 'Carol Example sings.', CAROL)).toMatchObject({ stored: 'world', why: [] });
   }), 240_000);
 
   test('says nothing about the page to a caller who cannot read it', () => plain(async engine => {

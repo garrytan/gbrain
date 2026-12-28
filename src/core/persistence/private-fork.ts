@@ -51,7 +51,7 @@ export async function privatePageElsewhere(ctx: OperationContext, target: string
   const named = await ctx.engine.executeRaw<{ id: string; config: unknown; slug: string }>(`SELECT s.id, s.config, p.slug FROM sources s
       CROSS JOIN LATERAL (SELECT unnest(${names}) AS slug UNION SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = s.id AND a.alias_slug = ANY(${names})) n
       JOIN pages p ON p.source_id = s.id AND p.slug = n.slug AND p.deleted_at IS NULL
-    WHERE s.id <> $1 ORDER BY s.id, p.slug`, [target, entity]);
+    WHERE s.id <> $1 AND s.archived IS NOT TRUE ORDER BY s.id, p.slug`, [target, entity]);
   const reader = named.length ? await resolveAdvisoryReadContext(ctx, currentCallerAccess()) : null;
   return reader && firstReadablePrivatePage(ctx, reader, named.map(({ slug, ...source }) => ({ source, slug })));
 }
