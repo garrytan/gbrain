@@ -19,8 +19,8 @@ import type { BrainEngine } from '../engine.ts';
 import { LIBRARY_REPLY_WITHHELD, withheldText } from '../libraries/session-mark.ts';
 import { archiveMessageId, namedLines } from './archive-message-id.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
-import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
-import { aboveNext, loginAddresses } from '../address-logins.ts';
+import { IMPERATIVE_RES, OVERLAP_MESSAGES, loginsKnown, scanOnlyTurns, setLoginsKnown, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
+import { aboveNext, isAddressShape, loginAddresses } from '../address-logins.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
 import { LABEL_MARK, labelBefore, maskedBefore, pageTurns, readOwnText, readSavedParts, shownBefore, USER_MARK, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
 import { isRelayedMessageText } from './claude-code-jsonl.ts';
@@ -322,7 +322,7 @@ function keepMarks(saved: readonly SavedTurn[], messages: readonly TranscriptMes
   return { messages: out, masked };
 }
 
-/** Whether gbrain recorded what it redacted in a turn (known-secrets.ts); `login` asks for a login with the shape of an address. */
+/** Whether gbrain recorded what it redacted in a turn (known-secrets.ts); `login` asks whether it also knows which logins the turn gave away. */
 type Explains = (label: string, strippedText: string, login?: boolean) => boolean;
 
 /** The saved turns with a redaction mark that `explains` (known-secrets.ts) does not know, the blocks of one message together too. */
@@ -665,8 +665,9 @@ export function shownUntil(turns: readonly SavedTurn[], at: number, text: string
  * of an earlier version, which masked every address, or in a brain that was built again. Which of the addresses it was can't
  * be told then.
  */
-function hasLostLogin(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], dated: boolean, shortened: boolean, explains: Explains): boolean {
-  if (![...unexplainedTurns(saved, (label, text) => explains(label, text, true))].some(i => saved[i]!.text.includes(USER_MARK))) return false;
+export function hasLostLogin(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], dated: boolean, shortened: boolean, explains: Explains, above = ''): boolean {
+  const open = unexplainedTurns(saved, (label, text) => explains(label, text, true));
+  if (![...open].some(i => saved[i]!.text.includes(USER_MARK))) return false;
   if (shortened) return true;
   const file = messages.map(m => ({ label: speakerLabel(m), minute: m.timestamp && dated ? minuteOf(m.timestamp) : undefined, key: stripped(shownBefore(pageText(m.text))), text: shownBefore(pageText(m.text)), long: longerThanAPart(m.text) }));
   const keys = saved.map(turn => stripped(shownBefore(turn.text)));
@@ -700,16 +701,19 @@ function hasLostLogin(saved: readonly SavedTurn[], messages: readonly Transcript
   }
   const said = (text: string, before = '') => loginAddresses(text.replaceAll(USER_MARK, 'x@example.invalid'), before).length > 0;
   return saved.some(({ text }, i) => {
+    // Known, and by itself: no message of the file reads the same now.
+    if (!open.has(i) && !byKey.has(keys[i]!)) return false;
     const itself = said(text);
-    if (gone[i] && (itself || [...text.matchAll(MARK_RE)].some(mark => mark[0] !== USER_MARK))) return true;
+    // A key with a vendor's own format is no login with the shape of an address.
+    if (gone[i] && (itself || [...text.matchAll(MARK_RE)].some(mark => namedByContext(mark[1]!)))) return true;
     // `pw:` in one message and the password alone in the next.
-    return !itself && (gone[i] || gone[i - 1] === true) && said(text, aboveNext(saved[i - 1]?.text ?? ''));
+    return !itself && (gone[i] || gone[i - 1] === true) && said(text, aboveNext(saved[i - 1]?.text ?? above));
   });
 }
-/** Every address and name as the earlier version showed it, but for those the page shows as they are. */
-function asBefore(redacted: RedactedSession, saved: readonly SavedTurn[]): RedactedSession {
+/** Every address as the earlier version showed it, but for those the pages show as they are. */
+export function asBefore(redacted: RedactedSession, saved: readonly SavedTurn[]): RedactedSession {
   const shown = new Set(saved.flatMap(turn => maskedBefore(turn.text).flatMap(piece => (piece.was ? [piece.text] : []))));
-  const masked = (text: string) => maskedBefore(text).map(piece => (shown.has(piece.text) ? piece.text : piece.was ?? piece.text)).join('');
+  const masked = (text: string) => maskedBefore(text).map(piece => (piece.was && isAddressShape(piece.text) && !shown.has(piece.text) ? piece.was : piece.text)).join('');
   const { meta, messages } = redacted.session;
   return { ...redacted, session: {
     meta: { ...meta, ...(meta.title ? { title: masked(meta.title) } : {}), ...(meta.raw ? { raw: Object.fromEntries(Object.entries(meta.raw).map(([key, value]) => [key, typeof value === 'string' ? masked(value) : value])) } : {}) },
@@ -722,13 +726,14 @@ function asBefore(redacted: RedactedSession, saved: readonly SavedTurn[]): Redac
  * them, so the page is rendered from the file alone, as before. `only` are the message indexes of the page when the
  * session has more than one (the archive's days). `known` tells whether a message is on the page for certain (the
  * archive's ledger), `explains` whether gbrain recorded a redacted turn (known-secrets.ts), `shortened` whether the chat
- * no longer holds a message of another page.
+ * no longer holds a message of another page, `elsewhere` the turns of other pages that hide a login the chat lost.
  */
 export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, plain: RedactedSession, redactPlain: (session: ParsedSession) => RedactedSession,
-  { only, known, explains = () => false, shortened = false }: { only?: readonly number[]; known?: (message: TranscriptMessage) => boolean; explains?: Explains; shortened?: boolean } = {}): KeptSession | null {
+  { only, known, explains = () => false, shortened = false, elsewhere = [] }: { only?: readonly number[]; known?: (message: TranscriptMessage) => boolean; explains?: Explains; shortened?: boolean; elsewhere?: readonly SavedTurn[] } = {}): KeptSession | null {
   const dated = fileHasTimes(session);
-  const lost = hasLostLogin(relabelRelayed(saved.turns, session.messages), plain.session.messages, dated, shortened, explains);
-  const [redacted, redact] = lost ? [asBefore(plain, saved.turns), (one: ParsedSession) => asBefore(redactPlain(one), saved.turns)] : [plain, redactPlain];
+  const lost = elsewhere.length > 0 || hasLostLogin(relabelRelayed(saved.turns, session.messages), plain.session.messages, dated, shortened, explains, plain.session.messages[(only?.[0] ?? 0) - 1]?.text);
+  const pages = [...saved.turns, ...elsewhere];
+  const [redacted, redact] = lost ? [asBefore(plain, pages), (one: ParsedSession) => asBefore(redactPlain(one), pages)] : [plain, redactPlain];
   const pick = (r: RedactedSession, from = 0) => (only ?? r.session.messages.slice(from).map((_, i) => i)).map(i => r.session.messages[from + i]!);
   // As the renderer dates them: a message without a time carries the one before it.
   const timesOf = (messages: readonly TranscriptMessage[]) => {
@@ -760,6 +765,7 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, plain:
   ];
   const joined: ParsedSession = { meta: session.meta, messages: [...lead, ...session.messages] };
   setScanOnlyTurns(joined, scanOnlyTurns(session) ?? new Map());
+  setLoginsKnown(joined, loginsKnown(session));
   const all = redact(joined);
   const redactedTurns = turns.map((turn, i): SavedTurn => {
     const label = speakerLabel(all.session.messages[i]!);
