@@ -82,6 +82,13 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   await run("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'input_purged')", [String(remade)]);
   const changed = await page('default', 'notes/changed', 'Nothing to see here.');
   await chunk(changed, 0, 'There was an orchard here.', vector(dims, 17));
+  const diary = await page('default', 'notes/diary', 'Nothing in it.', '{"visibility": "private"}');
+  await chunk(diary, 0, 'A word taken out: sextant.', vector(dims, 21));
+  // What came from outside, in a brain that is set to read none of it.
+  await run("INSERT INTO config (key, value) VALUES ('trust.read_policy', 'filter')");
+  const outside = await page('default', 'notes/outside', 'The marzipan is in the shed.');
+  await chunk(outside, 0, 'The marzipan is in the shed.', vector(dims, 23));
+  await run("UPDATE pages SET trust_tier = 'external_untrusted' WHERE id = $1", [outside]);
   await run('INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation, occurrence_id) VALUES ($1, 0, $2, $3, 3, 0)', [long, 'The first half.', 'compiled_truth']);
   await run('INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation, occurrence_id) VALUES ($1, 1, $2, $3, 1, 9)', [long, 'An older half.', 'compiled_truth']);
 
@@ -110,6 +117,10 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   const ended = await fact('nobody/yet', 'Somebody owned a kite', 'world', 'people/alice-example');
   await run('UPDATE facts SET expired_at = now() WHERE id = $1', [ended]);
   const again = await fact('nobody/yet', 'Somebody sank', 'world', 'people/alice-example');
+  const before = await fact('nobody/yet', 'Somebody swam', 'world', 'people/alice-example');
+  await run('UPDATE facts SET superseded_by = $1, expired_at = now() WHERE id = $2', [again, before]);
+  const mailed = await fact('nobody/yet', 'Somebody mailed a harpoon', 'world', 'people/alice-example');
+  await run("UPDATE facts SET trust_tier = 'external_untrusted' WHERE id = $1", [mailed]);
   await run("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('facts', $1, 'default', 'input_purged')", [String(again)]);
 
   await run("INSERT INTO tags (page_id, tag) VALUES ($1, 'friend')", [alice]);
@@ -133,6 +144,6 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
     await run(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) SELECT a.id, b.id, 'mentions', left(a.compiled_truth, 40), 'markdown' FROM pages a JOIN pages b ON b.id = a.id + 1 WHERE a.slug LIKE 'many/%' AND b.slug LIKE 'many/%'`);
     await run(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type) SELECT id, compiled_truth || ' Before.', '', frontmatter, title, type FROM pages WHERE slug LIKE 'many/%'`);
   }
-  await run('UPDATE pages SET text_projection_revision = knowledge_revision WHERE id <> $1', [changed]);
+  await run('UPDATE pages SET text_projection_revision = knowledge_revision WHERE id NOT IN ($1, $2)', [changed, diary]);
   return ids;
 }

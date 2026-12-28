@@ -30,14 +30,15 @@ async function run(command: 'copy' | 'compare', to: string, args: string[] = [],
   const code = await runEngineCopy(command, ['--to', to, ...args], { open, bin, out: l => out.push(l), err: l => err.push(l) });
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
-/** What `who` finds in the copy, by words alone. */
-async function finds(words: string, who: string): Promise<string[]> {
+/** All that `who` gets from the copy, by words alone. */
+async function answer(words: string, who: string, ...flags: string[]): Promise<string> {
   const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_RUST_NEXT_BIN: _c, GBRAIN_SOURCE: _d, ...rest } = process.env as Record<string, string>;
-  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'query', words, '--json', '--as', who], { env: { ...rest, GBRAIN_HOME: home, GBRAIN_SEARCH_ARMS: 'keyword' }, stdout: 'pipe', stderr: 'pipe' });
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'query', words, '--as', who, ...flags], { env: { ...rest, GBRAIN_HOME: home, GBRAIN_SEARCH_ARMS: 'keyword' }, stdout: 'pipe', stderr: 'pipe' });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   if (code !== 0) throw new Error(err);
-  return (JSON.parse(out) as Array<{ slug: string; citation: { source: string } }>).map(r => `${r.citation.source}/${r.slug}`).sort();
+  return flags.length ? out : `${out}${err}`;
 }
+const finds = async (words: string, who: string): Promise<string[]> => (JSON.parse(await answer(words, who, '--json')) as Array<{ slug: string; citation: { source: string } }>).map(r => `${r.citation.source}/${r.slug}`).sort();
 
 describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
   beforeAll(async () => {
@@ -96,8 +97,11 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
     for (const words of ['lighthouse', 'submarine', 'quietly']) expect({ words, found: await finds(words, 'bob') }).toEqual({ words, found: [] });
     // Postgres shows Bob no private page in his own source either.
     for (const words of ['payroll', 'leave']) expect({ words, found: await finds(words, 'bob') }).toEqual({ words, found: [] });
-    // Nor what waits to be made again, nor passages of an older text.
-    for (const words of ['windmill', 'orchard']) expect({ words, found: await finds(words, 'bob') }).toEqual({ words, found: [] });
+    // What Postgres shows nobody, the owner doesn't find either: what waits to be made again, passages of an older text, what came from outside.
+    for (const who of ['alice', 'bob']) for (const words of ['windmill', 'orchard', 'sextant', 'marzipan']) expect({ who, words, found: await finds(words, who) }).toEqual({ who, words, found: [] });
+    const shown = await answer('Alice works', 'alice');
+    expect(shown).toContain('Alice works at Widget');
+    for (const word of ['zeppelin', 'sank', 'swam', 'harpoon', 'kite']) expect(shown).not.toContain(word);
     expect(await finds('payroll', 'alice')).toEqual(['work/notes/salary']);
     expect(await finds('harbour cranes', 'bob')).toContain('default/companies/acme-example');
   }, 120_000);
@@ -113,6 +117,7 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
     ['a source is private now', `UPDATE sources SET config = '{"private_to": "bob"}' WHERE id = 'old'`, `UPDATE sources SET config = '{"federated": true}' WHERE id = 'old'`],
     ['a version is private now', `UPDATE page_versions SET frontmatter = '{"visibility": "private"}' WHERE change_reason = 'moved'`, "UPDATE page_versions SET frontmatter = '{}' WHERE change_reason = 'moved'"],
     ['a page waits to be made again, so it is private now', "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) SELECT 'pages', id::text, 'default', 'input_purged' FROM pages WHERE slug = 'companies/acme-example'", "DELETE FROM needs_rederive WHERE derived_id = (SELECT id::text FROM pages WHERE slug = 'companies/acme-example') AND derived_table = 'pages'"],
+    ['what came from outside is shown now, and was as good as private', "UPDATE config SET value = 'label' WHERE key = 'trust.read_policy'", "UPDATE config SET value = 'filter' WHERE key = 'trust.read_policy'"],
     ['a version whose timeline is empty now', "UPDATE page_versions SET timeline = '' WHERE change_reason = 'moved'", "UPDATE page_versions SET timeline = NULL WHERE change_reason = 'moved'"],
     ['a word in a page', "UPDATE pages SET compiled_truth = replace(compiled_truth, 'Note 77.', 'Note 78.') WHERE slug = 'many/77'", "UPDATE pages SET compiled_truth = replace(compiled_truth, 'Note 78.', 'Note 77.') WHERE slug = 'many/77'"],
     ['a take', 'UPDATE takes SET weight = 0.36 WHERE row_num = 2', 'UPDATE takes SET weight = 0.35 WHERE row_num = 2'],

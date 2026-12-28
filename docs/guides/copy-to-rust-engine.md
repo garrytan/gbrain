@@ -43,8 +43,9 @@ stays beside its page, fact or source as the row it was, for the brain's owner o
 Some things are different in the copy, and the end counts them where there are any. None of them shows anybody more than Postgres does:
 
 - Embeddings are stored in half precision, as the engine always does. The comparison allows for that rounding and nothing more.
-- A page or fact that waits to be made again, because something it was made from was purged, is hidden from everybody in Postgres,
-  and so is a fact that was forgotten. In the copy the brain's owner still reads them.
+- What Postgres shows nobody, not even the owner, no search in the copy finds either: a page or fact that waits to be made again because something it was made from was purged,
+  a fact that was forgotten or comes from a deleted or quarantined page, a passage of an older text, and what came from outside if `trust.read_policy` is `filter`. The rows are kept
+  whole. Such a page counts as deleted in the copy, and such a fact doesn't say which one took its place.
 - A source that belongs to somebody other than the brain's owner, and is private or has anything in it that Postgres doesn't show him, is only for the brain's owner in the copy. In the new engine a source's
   own person reads what is private there. In Postgres he doesn't.
 - A passage that search in Postgres shows others only in part, or not at all, is searched without the hidden part. The whole text is kept beside its page for the owner,

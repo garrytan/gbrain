@@ -13,7 +13,8 @@ import { ownerOnlySourceSql } from '../access/owner-only.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { noteSchemaVersion } from '../migrate-pending.ts';
 import { opError } from '../ops/contract.ts';
-import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
+import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
+import { pageEligibleSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { isSourceFederated } from '../sources-load.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
@@ -60,8 +61,11 @@ const time = (column: string) => `COALESCE(to_char(${column} AT TIME ZONE 'UTC',
 const day = (column: string) => `CASE WHEN ${column} = date_trunc('day', ${column}) THEN to_char(${column}, 'YYYY-MM-DD') ELSE ${time(column)} END`;
 /** Whether everybody who may read its source reads this page. One whose text was made from something purged since is shown to nobody until it's made again. */
 const openPage = (p: string) => `(${privatePagesFilterFragment(p)} AND ${rederiveHiddenSql('pages', p)})`;
+/** Whether Postgres shows this to anybody at all, the owner included. The brain's own setting may hide what came from outside. */
+const pageShown = (policy: ReadEligibility) => `(${rederiveHiddenSql('pages', 'p')} AND ${pageEligibleSql('p', policy)})`;
 /** One that has ended is shown only if something took its place, and never if its claim was withdrawn. */
-const openFact = () => `(f.visibility = 'world' AND ${privateFactFilterForCaller('f')} AND ${projectionEligibleSql('facts', 'f', undefined)} AND (f.expired_at IS NULL OR (${ENDED_FACT_SQL})))`;
+const factShown = (policy: ReadEligibility) => `(${projectionEligibleSql('facts', 'f', policy)} AND (f.expired_at IS NULL OR (${ENDED_FACT_SQL})))`;
+const openFact = (policy: ReadEligibility) => `(f.visibility = 'world' AND ${privateFactFilterForCaller('f')} AND ${factShown(policy)})`;
 const openVersion = () => `(${privateSnapshotFilterFragment('v')} AND ${readersAllowedSql('v', [], 'snapshot')} AND NOT COALESCE(v.frontmatter ? 'pinned_question', false))`;
 /** Whether a page or version may have rows in its text that only the owner reads (`openText` finds out). In doubt it has. */
 const mayHideText = (t: string) => `(${t}.body_storage = 'segmented' OR concat(${t}.compiled_truth, ${t}.timeline) LIKE '%gbrain:%')`;
@@ -172,8 +176,8 @@ export async function countAgain(tx: Reader): Promise<Record<string, number>> {
 }
 
 /** What was sent, and the few rows that went into `kept` because the other side would have shown them to somebody. */
-export interface Sent { private_pages: number; private_versions: number; private_facts: number; hidden_entries: number; hidden_takes: number; zero_embeddings: number; hidden_passages: number; closed_sources: number; missing_version_texts: number }
-export const nothingSent = (): Sent => ({ private_pages: 0, private_versions: 0, private_facts: 0, hidden_entries: 0, hidden_takes: 0, zero_embeddings: 0, hidden_passages: 0, closed_sources: 0, missing_version_texts: 0 });
+export interface Sent { private_pages: number; private_versions: number; private_facts: number; hidden_pages: number; hidden_facts: number; hidden_entries: number; hidden_takes: number; zero_embeddings: number; hidden_passages: number; closed_sources: number; missing_version_texts: number }
+export const nothingSent = (): Sent => ({ private_pages: 0, private_versions: 0, private_facts: 0, hidden_pages: 0, hidden_facts: 0, hidden_entries: 0, hidden_takes: 0, zero_embeddings: 0, hidden_passages: 0, closed_sources: 0, missing_version_texts: 0 });
 
 /** All lines after the first. `after` is the number of the last page or fact the other side has already. */
 export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: Sent): AsyncGenerator<string> {
@@ -181,7 +185,8 @@ export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: 
   const [owner] = await tx.executeRaw<{ value: string }>("SELECT value FROM config WHERE key = 'access.owner_member'");
   if (owner?.value) yield line({ settings: { owner: owner.value } });
   const closed = new Set<string>();
-  for await (const source of sources(tx, seen, s(owner?.value), sent)) {
+  const policy = await resolveReadEligibility({ engine: tx });
+  for await (const source of sources(tx, seen, s(owner?.value), policy, sent)) {
     if (source.private_to || source.owner_only) closed.add(s(source.id));
     yield line({ source });
   }
@@ -193,9 +198,9 @@ export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: 
     const ids = await nextPages(tx, last);
     if (ids.length === 0) break;
     last = ids.at(-1)!;
-    for (const page of await pages(tx, seen, ids, closed, sent)) yield line({ page });
+    for (const page of await pages(tx, seen, ids, closed, policy, sent)) yield line({ page });
   }
-  yield* facts(tx, seen, Math.max(0, after - seen.factsAfter), closed, sent);
+  yield* facts(tx, seen, Math.max(0, after - seen.factsAfter), closed, policy, sent);
   for (const p of await tx.executeRaw<Raw>('SELECT DISTINCT source_id AS source, content_hash FROM page_purges WHERE content_hash IS NOT NULL ORDER BY 1, 2')) yield line({ purged: p });
   for (const w of await tx.executeRaw<Raw>(`SELECT source_id AS source, subject, fact_hash AS fingerprint FROM fact_withdrawals
     UNION SELECT source_id, subject, fact_hash FROM fact_purges ORDER BY 1, 2, 3`)) yield line({ withdrawn: { source: s(w.source), subject: s(w.subject), fingerprint: s(w.fingerprint) } });
@@ -203,11 +208,11 @@ export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: 
 }
 
 /** The rows of `table` as text whose page or row isn't there any more, by the source they are kept beside. */
-async function* sources(tx: Reader, seen: Survey, owner: string, sent: Sent): AsyncGenerator<Raw> {
+async function* sources(tx: Reader, seen: Survey, owner: string, policy: ReadEligibility, sent: Sent): AsyncGenerator<Raw> {
   const all = await tx.executeRaw<Raw>(`SELECT x.id, x.archived, x.config, to_jsonb(x)::text AS row, ${ownerOnlySourceSql('x.id')} AS owners_alone,
     (EXISTS (SELECT 1 FROM pages p WHERE p.source_id = x.id AND (NOT ${openPage('p')} OR ${mayHideText('p')}))
       OR EXISTS (SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.source_id = x.id AND (NOT ${openVersion()} OR ${mayHideText('v')}))
-      OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = x.id AND NOT ${openFact()})) AS has_private,
+      OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = x.id AND NOT ${openFact(policy)})) AS has_private,
     ARRAY(SELECT member_id FROM access_member_sources m WHERE m.source_id = x.id ORDER BY 1) AS owners FROM sources x ORDER BY x.id`);
   const beside = new Map<string, Record<string, string[]>>();
   const keep = (table: string, source: unknown, row: unknown) => {
@@ -285,10 +290,11 @@ async function openText(tx: Reader, page: Raw, truth: string, timeline: string):
   return open[0] === truth && open[1] === timeline ? null : open;
 }
 
-async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySet<string>, sent: Sent): Promise<Raw[]> {
+async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySet<string>, policy: ReadEligibility, sent: Sent): Promise<Raw[]> {
   const read = (sql: string) => tx.executeRaw<Raw>(sql, [ids]);
+  // The other side has one word for a page nobody finds: deleted. When it really was, if it was, is in `kept`.
   const rows = await read(`SELECT p.id, p.source_id, p.slug, p.type, p.title, p.compiled_truth, p.timeline, p.frontmatter::text AS frontmatter, p.content_hash, p.knowledge_revision::text AS revision,
-      p.trust_tier, ${time('p.deleted_at')} AS deleted_at, p.body_storage, p.body_generation, p.body_bytes, NOT ${openPage('p')} AS private,
+      p.trust_tier, ${time(`COALESCE(p.deleted_at, CASE WHEN NOT ${pageShown(policy)} THEN p.updated_at END)`)} AS deleted_at, NOT ${pageShown(policy)} AS hidden, p.body_storage, p.body_generation, p.body_bytes, NOT ${openPage('p')} AS private,
       (to_jsonb(p) - ARRAY['compiled_truth', 'timeline', 'search_vector'])::text AS row FROM pages p WHERE p.id = ANY($1::int[]) ORDER BY p.id`);
   const isOpen = new Map(rows.map(p => [n(p.id), p.private !== true && !closed.has(s(p.source_id))]));
   const inPieces = rows.filter(p => p.body_storage === 'segmented');
@@ -305,7 +311,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     SELECT id, slug, true AS moved FROM was WHERE NOT EXISTS (SELECT 1 FROM pages o WHERE (o.source_id, o.slug) = (was.source_id, was.slug))
     UNION SELECT p.id, a.alias_slug, false FROM pages p JOIN slug_aliases a ON (a.source_id, a.canonical_slug) = (p.source_id, p.slug) WHERE p.id = ANY($1::int[])
     UNION SELECT p.id, a.alias_norm, false FROM pages p JOIN page_aliases a ON (a.source_id, a.slug) = (p.source_id, p.slug) WHERE p.id = ANY($1::int[]) ORDER BY 1, 3, 2`), 'id');
-  const chunks = group(await read(`SELECT cc.page_id, cc.chunk_text, cc.chunk_source, ${safeChunksFilter('p')} AND ${servedTextProjectionFilter('p')} AS sealed, p.slug, p.source_id, (to_jsonb(cc) - ARRAY['chunk_text', 'search_vector', 'embedding_image', 'embedding_multimodal', '${seen.column.name}'])::text AS row,
+  const chunks = group(await read(`SELECT cc.page_id, cc.chunk_text, cc.chunk_source, ${safeChunksFilter('p')} AS sealed, ${servedTextProjectionFilter('p')} AS served, p.slug, p.source_id, (to_jsonb(cc) - ARRAY['chunk_text', 'search_vector', 'embedding_image', 'embedding_multimodal', '${seen.column.name}'])::text AS row,
       CASE WHEN cc.model IS NULL OR lower(regexp_replace(cc.model, '^.*[:/]', '')) = lower(regexp_replace('${seen.column.model.replaceAll("'", "''")}', '^.*[:/]', ''))
         THEN encode(vector_send(cc.${quoted(seen.column.name)}::vector), 'hex') END AS embedding
     FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE cc.page_id = ANY($1::int[]) AND ${chunkGenerationFilter('p', 'cc')} ORDER BY cc.page_id, cc.chunk_index, cc.id`), 'page_id');
@@ -316,9 +322,9 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       p.source_id AS from_source_id, p.slug AS from_slug, o.source_id AS to_source_id, o.slug AS to_slug, to_jsonb(l)::text AS row
     FROM links l JOIN pages p ON p.id = l.from_page_id JOIN pages o ON o.id = l.to_page_id WHERE l.from_page_id = ANY($1::int[]) ORDER BY l.from_page_id, l.id`), 'from_page_id');
   const entries = group(await read(`SELECT t.id, t.page_id, t.date::text AS date, t.source, t.summary, t.detail, t.event_page_id, ${time('t.created_at')} AS created_at, to_jsonb(t)::text AS row,
-      (${privateTimelineEventFilterFragment('t')}${ownerOnlyTimelineAllowedSql('t')} AND ${projectionEligibleSql('timeline_entries', 't', undefined)}) AS open FROM timeline_entries t WHERE t.page_id = ANY($1::int[]) ORDER BY t.page_id, t.id`), 'page_id');
+      (${privateTimelineEventFilterFragment('t')}${ownerOnlyTimelineAllowedSql('t')} AND ${projectionEligibleSql('timeline_entries', 't', policy)}) AS open, (${projectionEligibleSql('timeline_entries', 't', policy)}) AS shown FROM timeline_entries t WHERE t.page_id = ANY($1::int[]) ORDER BY t.page_id, t.id`), 'page_id');
   const takes = group(await read(`SELECT t.id, t.page_id, t.claim, t.kind, t.holder, t.weight, t.active, ${time('t.created_at')} AS created_at, t.since_date, t.until_date, (to_jsonb(t) - 'embedding')::text AS row,
-      (SELECT r.id FROM takes r WHERE (r.page_id, r.row_num) = (t.page_id, t.superseded_by)) AS replaced_by, (t.holder = 'world'${ownerOnlyTakeAllowedSql('t')} AND ${projectionEligibleSql('takes', 't', undefined)}) AS open FROM takes t WHERE t.page_id = ANY($1::int[]) ORDER BY t.page_id, t.id`), 'page_id');
+      (SELECT r.id FROM takes r WHERE (r.page_id, r.row_num) = (t.page_id, t.superseded_by)) AS replaced_by, (t.holder = 'world'${ownerOnlyTakeAllowedSql('t')} AND ${projectionEligibleSql('takes', 't', policy)}) AS open, (${projectionEligibleSql('takes', 't', policy)}) AS shown FROM takes t WHERE t.page_id = ANY($1::int[]) ORDER BY t.page_id, t.id`), 'page_id');
   const beside = new Map(ids.map(id => [id, {} as Record<string, string[]>]));
   const keep = (page: unknown, table: string, row: unknown) => { const its = beside.get(n(page)); if (its) (its[table] ??= []).push(s(row)); };
   for (const [table, on] of Object.entries(KEPT_WITH_PAGE)) {
@@ -335,12 +341,14 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
   for (const p of rows) {
     const id = n(p.id);
     const everybody = isOpen.get(id) === true;
-    if (p.private) sent.private_pages++;
+    if (p.hidden) sent.hidden_pages++; else if (p.private) sent.private_pages++;
     const [truth, timeline] = [s(p.compiled_truth), s(p.timeline)];
-    const passages = (chunks.get(id) ?? []).map((c): Raw & { shown: string } => ({ ...c, shown: s(c.chunk_text) }));
+    const passages = (chunks.get(id) ?? []).map((c): Raw & { shown: string } => ({ ...c, shown: c.served === true ? s(c.chunk_text) : '' }));
+    // Search in Postgres shows nobody a passage of an older text.
+    sent.hidden_passages += passages.filter(c => c.served !== true).length;
     if (everybody) {
-      // Search in Postgres leaves out of a passage what this reader may not see, and shows none of an older text or that was cut before private rows were taken out first.
-      const left = new Map((await dropHeldFenceRows(tx, passages.filter(c => c.sealed === true).map(c => ({ slug: s(c.slug), source_id: s(c.source_id), chunk_text: c.shown, of: c })))).map(c => [c.of, s(c.chunk_text)]));
+      // It leaves out of a passage what this reader may not see, and shows none that was cut before private rows were taken out first.
+      const left = new Map((await dropHeldFenceRows(tx, passages.filter(c => c.sealed === true && c.served === true).map(c => ({ slug: s(c.slug), source_id: s(c.source_id), chunk_text: c.shown, of: c })))).map(c => [c.of, s(c.chunk_text)]));
       for (const c of passages) {
         const shown = left.get(c) ?? '';
         if (shown === c.shown) continue;
@@ -377,9 +385,9 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       }
       edges = shown;
     }
-    // The other side hides an entry only with its page. What Postgres shows nobody else, such as one from a private meeting or somebody's own take, stays beside an open page, where only the owner sees it.
+    // The other side hides an entry only with its page. What Postgres shows nobody else, such as one from a private meeting or somebody's own take, stays beside an open page, where only the owner sees it. So does what it shows nobody at all.
     const mayGo = (table: string, row: Raw) => {
-      if (!everybody || row.open === true) return true;
+      if (row.shown === true && (!everybody || row.open === true)) return true;
       if (table === 'takes') sent.hidden_takes++; else sent.hidden_entries++;
       keep(id, table, row.row);
       return false;
@@ -403,9 +411,12 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
 }
 
 /** Facts and pages share their numbers on the other side, so the first fact comes after the last page. */
-async function* facts(tx: Reader, seen: Survey, after: number, closed: ReadonlySet<string>, sent: Sent): AsyncGenerator<string> {
+async function* facts(tx: Reader, seen: Survey, after: number, closed: ReadonlySet<string>, policy: ReadEligibility, sent: Sent): AsyncGenerator<string> {
   if (!seen.rows.has('facts')) return;
-  const ids = (await tx.executeRaw<{ id: string }>('SELECT id::text AS id FROM facts ORDER BY facts.id')).map(f => f.id);
+  const all = await tx.executeRaw<{ id: string; shown: boolean }>(`SELECT f.id::text AS id, ${factShown(policy)} AS shown FROM facts f ORDER BY f.id`);
+  const ids = all.map(f => f.id);
+  // The other side shows a fact's text only together with the one that took its place. So one that Postgres shows nobody names none here, and none names it.
+  const hidden = new Set(all.filter(f => f.shown !== true).map(f => f.id));
   const numbers = new Map(ids.map((id, i) => [id, seen.factsAfter + i + 1]));
   for (let at = after; at < ids.length; at += FACTS_AT_ONCE) {
     const batch = ids.slice(at, at + FACTS_AT_ONCE);
@@ -421,12 +432,13 @@ async function* facts(tx: Reader, seen: Survey, after: number, closed: ReadonlyS
     for (const f of await tx.executeRaw<Raw>(`SELECT f.id::text AS id, f.source_id, f.entity_slug, f.source_markdown_slug, f.fact, f.kind, f.visibility, f.confidence, f.trust_tier, f.row_num,
         ${day('f.valid_from')} AS valid_from, ${day('f.valid_until')} AS valid_until, f.superseded_by::text AS superseded_by, ${time('f.created_at')} AS created_at, ${time('f.expired_at')} AS expired_at,
         (SELECT p.id FROM pages p WHERE (p.source_id, p.slug) = (f.source_id, f.source_markdown_slug)) AS page, (SELECT p.id FROM pages p WHERE (p.source_id, p.slug) = (f.source_id, f.entity_slug)) AS about,
-        ${openFact()} AS open, (to_jsonb(f) - 'embedding')::text AS row FROM facts f WHERE f.id = ANY($1::bigint[]) ORDER BY f.id`, [batch])) {
+        ${openFact(policy)} AS open, (to_jsonb(f) - 'embedding')::text AS row FROM facts f WHERE f.id = ANY($1::bigint[]) ORDER BY f.id`, [batch])) {
       const open = f.open === true;
-      if (!open) sent.private_facts++;
+      const alone = hidden.has(s(f.id)) || hidden.has(s(f.superseded_by));
+      if (hidden.has(s(f.id))) sent.hidden_facts++; else if (!open) sent.private_facts++;
       yield `${JSON.stringify({ fact: { id: numbers.get(s(f.id)), open: open && !closed.has(s(f.source_id)), fact: { ...filled({
         source: f.source_id, page: n(f.page), about: n(f.about), subject: f.entity_slug, on: f.source_markdown_slug, text: f.fact, kind: f.kind, visibility: open ? 'world' : 'private', trust: f.trust_tier,
-        valid_from: f.valid_from, valid_until: f.valid_until, superseded_by: numbers.get(s(f.superseded_by)) ?? 0, created_at: f.created_at, expired_at: f.expired_at, in_file: f.row_num != null,
+        valid_from: f.valid_from, valid_until: f.valid_until, superseded_by: alone ? 0 : numbers.get(s(f.superseded_by)) ?? 0, created_at: f.created_at, expired_at: f.expired_at, in_file: f.row_num != null,
       }), confidence: n(f.confidence), kept: kept(f.row, beside.get(s(f.id))) } } })}\n`;
     }
   }
