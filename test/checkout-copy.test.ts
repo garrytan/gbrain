@@ -137,6 +137,13 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     expect(readJson(join(f.root, PHYSICAL_ROOT_MARKER)).inode).toBe(inode(f.root));
   }, { git: true }), 60_000);
 
+  test('a copy made before the first sync: that sync imports its pages', () => fixture(async f => {
+    await replaceFolder(f);
+    expect(await performManagedSync(engine, { sourceId: f.source, noPull: true, noEmbed: true, noExtract: true })).toMatchObject({ status: 'first_sync', added: 1 });
+    expect(readJson(join(f.root, PHYSICAL_ROOT_MARKER)).inode).toBe(inode(f.root));
+    await expectSaved(f, 'notes/after');
+  }, { git: true }), 60_000);
+
   test('a renamed folder: the next save goes to its new place and nothing appears at the old one', () => fixture(async f => {
     await expectSaved(f, 'notes/before');
     const moved = join(f.home, 'renamed'), worktree = (await getWorktreeBinding(engine, f.source))!.worktree_id;
