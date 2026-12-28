@@ -36,6 +36,8 @@ gbrain-engine finish <dir>       returns once all of them are indexed, and fails
 gbrain-engine stop <dir>       returns once it has stopped
 gbrain-engine copy <dir>       makes a brain from the lines on its input, or goes on with one that was begun
 gbrain-engine compare <dir>       says in what the brain differs from the lines on its input
+gbrain-engine backup <dir> --to <file>       all that the repositories don't have, also while the brain is served
+gbrain-engine restore <dir> --from <file> --columns <json> --sources <file>       makes the brain again from a backup and the repositories
 gbrain-engine version";
 const LINE_MOST: u64 = 64 << 20;
 const SOCKET: &str = "engine.sock";
@@ -116,6 +118,9 @@ enum Request {
         most: usize,
         #[serde(default)]
         skip: HashSet<Which>,
+    },
+    Backup {
+        to: PathBuf,
     },
     /// How many there are.
     Left {
@@ -205,6 +210,18 @@ fn run(args: &[String]) -> Result<()> {
                 Error::Io(_) | Error::Storage(_) if says_full(room(dir)) => Error::Refused(format!("disk_full: {FULL}")),
                 e => e,
             })?;
+        }
+        (Some("backup"), Some(dir)) => {
+            let to = std::path::absolute(need("--to")?)?;
+            println!("{}", with(Path::new(dir), |ask| ask(&json!({ "op": "backup", "to": to })))?);
+        }
+        (Some("restore"), Some(dir)) => {
+            let (columns, places) = (serde_json::from_str(need("--columns")?)?, serde_json::from_slice::<Vec<Place>>(&std::fs::read(need("--sources")?)?)?);
+            let brain = Brain::restored(Path::new(dir), &columns, &places, Path::new(need("--from")?))?;
+            brain.flush()?;
+            // Private pages and saves of such a source are here, and the rest of it isn't.
+            let elsewhere: Vec<_> = brain.records.engine().store.newest().access.sources.iter().map(|s| s.id.clone()).filter(|id| places.iter().all(|p| p.source != *id)).collect();
+            println!("{}", json!({ "restored": dir, "sources_without_a_repository": elsewhere, "status": brain.status()? }));
         }
         (Some("stop"), Some(dir)) => {
             let stopped = if let Ok(running) = UnixStream::connect(Path::new(dir).join(SOCKET)) {
@@ -594,6 +611,10 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
             Some(passages) => json!({ "passages": passages }),
             None => json!({ "busy": true }),
         },
+        Request::Backup { to } => {
+            brain.back_up(&to)?;
+            json!({ "backed_up": to, "bytes": std::fs::metadata(&to)?.len() })
+        }
         Request::Left { column } => json!({ "left": brain.left(&column)? }),
         Request::Embedded { column, made } => json!({ "taken": brain.embedded(&column, &made)? }),
         Request::Finish => json!({ "finished": brain.finish()? }),

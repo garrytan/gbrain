@@ -2,9 +2,11 @@
 //! embeddings live only in the index, and a crash can lose those of the last saves. Search then says that it isn't complete.
 
 use crate::lookup::{Lookup, never_embedded};
-use crate::records::{Now, Records};
+use crate::records::{Now, Records, put_back};
 use crate::{Search, TITLE};
+use gbrain_records::LOGS;
 use gbrain_records::access::Caller;
+use gbrain_records::beside::NAME as NOT_IN_GIT;
 use gbrain_records::rows::{Change, Chunk, Page};
 use gbrain_records::store::{Error, Result};
 use gbrain_save::commands::{Key, answer};
@@ -109,19 +111,34 @@ impl Brain {
     /// Starts a new brain, in a folder only its owner can open. An index has to be opened with all of its columns, so a brain
     /// keeps the ones it is started with.
     pub fn create(dir: &Path, columns: &Columns) -> Result<Self> {
-        Self::make(dir, columns, None)
+        Self::make(dir, columns, None, None)
     }
 
     /// The same, for a brain whose pages are the files in these repositories.
     pub fn following(dir: &Path, columns: &Columns, places: &[Place]) -> Result<Self> {
-        Self::make(dir, columns, Some(places))
+        Self::make(dir, columns, Some(places), None)
     }
 
-    fn make(dir: &Path, columns: &Columns, places: Option<&[Place]>) -> Result<Self> {
+    /// The brain that this backup is of, from the same repositories, which may lie elsewhere now. Its embeddings are only in its `search` folder: if that
+    /// was put here first, they are used, and otherwise they have to be made again.
+    pub fn restored(dir: &Path, columns: &Columns, places: &[Place], backup: &Path) -> Result<Self> {
+        Self::make(dir, columns, Some(places), Some(backup))
+    }
+
+    /// Writes all that the repositories don't have into one file: private pages, saves that wait for Git, who is in, and what was purged.
+    pub fn back_up(&self, to: &Path) -> Result<()> {
+        self.records.engine().copy_beside(to)
+    }
+
+    fn make(dir: &Path, columns: &Columns, places: Option<&[Place]>, backup: Option<&Path>) -> Result<Self> {
         if dir.join(COLUMNS).exists() || dir.join(RECORDS).exists() {
             return Err(Error::Refused(
                 format!("brain_exists: there is a brain in this folder. If {COLUMNS} is missing, put it back as it was"),
             ));
+        }
+        // What is undone below is only what is written here.
+        if let Some(name) = [SOURCES, NOT_IN_GIT, LOGS[0], LOGS[1]].iter().find(|f| backup.is_some() && dir.join(f).exists()) {
+            return Err(Error::Refused(format!("a_brain_is_there: {name} is in this folder. Restore into an empty one")));
         }
         std::fs::create_dir_all(dir)?;
         std::fs::set_permissions(dir, Permissions::from_mode(0o700))?;
@@ -134,12 +151,20 @@ impl Brain {
         if let Some(places) = places {
             keep(SOURCES, serde_json::to_vec_pretty(places)?)?;
         }
+        if let Some(backup) = backup {
+            put_back(backup, dir).inspect_err(|_| {
+                let _ = std::fs::remove_file(dir.join(SOURCES));
+            })?;
+        }
         // Last, because with this there is a brain.
         keep(COLUMNS, serde_json::to_vec(columns)?)?;
         Self::open(dir).inspect_err(|_| {
             // Nothing is made yet if a repository isn't as the list says.
             if !dir.join(RECORDS).exists() {
-                let _ = [COLUMNS, SOURCES].map(|f| std::fs::remove_file(dir.join(f)));
+                let restored = backup.map_or(&[][..], |_| &[NOT_IN_GIT, LOGS[0], LOGS[1]]);
+                for f in [COLUMNS, SOURCES].iter().chain(restored) {
+                    let _ = std::fs::remove_file(dir.join(f));
+                }
             }
         })
     }

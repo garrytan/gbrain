@@ -64,13 +64,13 @@ impl Rebuild {
             }
             (Some(_), _) => {
                 return refuse(format!(
-                    "log_missing: {} has a brain without its log, and the last saves may be only there. Put saves-a and saves-b back, or go on without them by restoring {NAME} into an empty folder",
+                    "log_missing: {} has a brain without its log, and the last saves may be only there. Put saves-a and saves-b back, or go on without them: `gbrain-engine restore` makes the brain in an empty folder from the repositories and this {NAME}, or a newer backup",
                     dir.display()
                 ));
             }
             (None, _) => {
                 return refuse(format!(
-                    "{NAME}_missing: {} has a brain's log without it. Put it back, or restore a copy into an empty folder",
+                    "{NAME}_missing: {} has a brain's log without it. Put it back, or make the brain in an empty folder from a backup with `gbrain-engine restore`",
                     dir.display()
                 ));
             }
