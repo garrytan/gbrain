@@ -17029,7 +17029,7 @@ function unbornHead(root) {
   const probe = hardenedGitSync(root, ["rev-parse", "--verify", "--quiet", "HEAD"], { timeoutMs: 30000, maxBytes: 4096, stderr: true });
   return !probe.ok && probe.reason === "exit" && probe.status === 1 && !(probe.stderr ?? "").trim();
 }
-var HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV, lazyFetchOff = true, noLazyFetchEnv = () => lazyFetchOff ? NO_LAZY_FETCH_ENV : { ...NO_LAZY_FETCH_ENV, GIT_NO_LAZY_FETCH: undefined }, OPERATOR_CONFIG_TTL_MS = 30000, operatorConfig = null, OPERATOR_CONFIG_ARGS, operatorConfigOptions = () => ({ cwd: "/", timeout: 1e4, maxBuffer: 1024 * 1024, killSignal: "SIGKILL" }), operatorConfigKey = () => ["HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "PATH"].map((name) => process.env[name] ?? "").join("\x00"), freshOperatorConfig = (key) => operatorConfig?.key === key && Date.now() - operatorConfig.at < OPERATOR_CONFIG_TTL_MS ? operatorConfig.values : null, REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS, LOG_SHAPES, ALLOWED_OPTIONS, REQUIRED_OPTIONS, PATH_LIMITS;
+var HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV, lazyFetchOff = true, noLazyFetchEnv = () => lazyFetchOff ? NO_LAZY_FETCH_ENV : { ...NO_LAZY_FETCH_ENV, GIT_NO_LAZY_FETCH: undefined }, OPERATOR_CONFIG_TTL_MS = 30000, operatorConfig = null, OPERATOR_CONFIG_ARGS, operatorConfigOptions = () => ({ cwd: "/", timeout: 1e4, maxBuffer: 1024 * 1024, killSignal: "SIGKILL" }), operatorConfigKey = () => ["HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "PATH"].map((name) => process.env[name] ?? "").join("\x00"), freshOperatorConfig = (key) => operatorConfig?.key === key && Date.now() - operatorConfig.at < OPERATOR_CONFIG_TTL_MS ? operatorConfig.values : null, REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS, HISTORY_LOG_MESSAGE_OPTIONS, LOG_SHAPES, ALLOWED_OPTIONS, REQUIRED_OPTIONS, PATH_LIMITS;
 var init_hardened_git = __esm(() => {
   init_spawn();
   init_git_env();
@@ -17084,7 +17084,8 @@ var init_hardened_git = __esm(() => {
     "--no-show-signature",
     "--format=%x1e%H%x1f%ct"
   ];
-  LOG_SHAPES = [REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS, [...HISTORY_LOG_OPTIONS, "--stdin"]];
+  HISTORY_LOG_MESSAGE_OPTIONS = [...HISTORY_LOG_OPTIONS.slice(0, -1), "--format=%x1e%H%x1f%P%x1f%B"];
+  LOG_SHAPES = [REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS, HISTORY_LOG_MESSAGE_OPTIONS, [...HISTORY_LOG_OPTIONS, "--stdin"]];
   ALLOWED_OPTIONS = new Map([
     ["rev-parse", new Set(["--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--verify", "--quiet", "--show-object-format"])],
     ["ls-files", new Set(["-s", "--stage", "--eol", "-z", "--cached", "--others", "--exclude-standard"])],
