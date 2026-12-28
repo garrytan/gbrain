@@ -2,7 +2,7 @@
 
 use gbrain_query::brain::Brain;
 use gbrain_records::access::Caller;
-use gbrain_records::rows::Take;
+use gbrain_records::rows::{Link, Take};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -787,4 +787,63 @@ fn a_row_that_is_edited_while_its_twin_goes_is_still_itself() {
             .replace(&both, &take_row(2, 0.7))
     });
     assert_eq!(ids(&b), (vec![13], vec![(seven.into(), 0.7)]));
+}
+
+#[test]
+fn what_is_written_next_to_a_copied_row_is_there_and_stays_when_that_goes() {
+    let (first, second) = (
+        row(1, "It rains", "world"),
+        row(2, "It rains", "world").replace("chat", "mail"),
+    );
+    let file = format!(
+        "The plan.\n\n{HEAD}{first}{FOOT}{}",
+        takes(&take_row(1, 0.9))
+    );
+    let more = json!({ "takes": [take(6, 1, true, 0.9)],
+        "links": [[4, { "to_slug": "companies/acme-example", "kind": "works_at", "source": "manual", "context": "Advisor", "kept": { "postgres": "{\"id\": 4}" } }]] });
+    let facts = vec![on_plan(12, 1, "It rains", "world")];
+    let dir = folder("next");
+    let (_, why, ok) = run("copy", &dir.0, &with_tables(&file, &file, facts, more));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let theirs = take_row(2, 0.9).replace("chat", "mail");
+    let links = "\n\n## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n| companies/acme-example | works_at | manual | 2026-01-01 | 2026-06-01 | Rejoined |\n<!--- gbrain:links:end -->";
+    changes(&b, |t| {
+        t.replace(&first, &format!("{first}{second}"))
+            .replace(&take_row(1, 0.9), &format!("{}{theirs}", take_row(1, 0.9)))
+            .replace(
+                "<!--- gbrain:takes:end -->",
+                &format!("<!--- gbrain:takes:end -->{links}"),
+            )
+    });
+    let now = b.records.store().snapshot().unwrap();
+    let there = now.unchecked().children::<Link>(3).unwrap();
+    let there: Vec<_> = there.iter().map(|l| (&*l.1.context, &*l.1.start)).collect();
+    assert_eq!(there, [("Advisor", ""), ("Rejoined", "2026-01-01")]);
+    changes(&b, |t| t.replace(&first, "").replace(&take_row(1, 0.9), ""));
+    let now = b.records.store().snapshot().unwrap();
+    let left = now.unchecked().facts_of(3).unwrap();
+    assert_eq!(left.len(), 1);
+    let fact = now.read_fact(&Caller::local(), left[0]).unwrap().unwrap();
+    assert_eq!(fact.kept["source"], "mail");
+    let left = now.unchecked().children::<Take>(3).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].1.kept["source"], "mail");
+}
+
+#[test]
+fn a_copy_of_an_older_release_says_that_it_needs_a_new_one() {
+    let dir = copied("older");
+    // Those had no files.
+    std::fs::remove_file(dir.0.join("sources.json")).unwrap();
+    let b = Brain::open(&dir.0).unwrap();
+    for name in ["get_page", "put_page", "remember"] {
+        let key = serde_json::from_value(json!({})).unwrap();
+        let ask = json!({ "slug": "people/alice-example", "content": "x", "fact": "x" });
+        let said = b.command(Caller::local(), key, name, &ask).unwrap();
+        assert_eq!(
+            said["refused"]["code"], "engine_capability_missing",
+            "{name}"
+        );
+    }
 }

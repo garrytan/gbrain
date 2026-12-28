@@ -42,7 +42,8 @@ With that home, `gbrain query`, `get`, `put`, `edit`, `delete`, `restore`, `reme
 - **Changing a page keeps its facts, takes, links and timeline entries** as they came from Postgres, unless the change is to one of them. A link in a line you change is read again, and this
   engine may then call it a plain mention where Postgres knew more, such as `works_at`. The changed page gets new passages, which need new embeddings from the model in the
   config. Until it has them, words alone find it.
-- **A page that has no file can be found, but not opened or changed.** The end of the copy counts them and says why: a name that can't be a file's name, fields that can't be written as they are, or a broken facts or takes table in an open page.
+- **A page that has no file can be found, but not opened or changed.** The end of the copy counts them and says why: a name that can't be a file's name (`people/müller`, `calendar:event-1`), fields that can't be written as they are, or a broken facts or takes table in an open page.
+- **To back up a copy, back up its whole folder,** not only `files`. The engine can't make `records.redb` again from the repositories, because they don't have everything that came from Postgres.
 - **A page that was deleted in Postgres** can't be restored in the copy. Its name is free there.
 - **`gbrain pages move` is refused** in a copy.
 

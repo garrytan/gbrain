@@ -484,6 +484,13 @@ impl Brain {
     /// Answers a command with which somebody reads or saves a page or a fact. What it has saved is found from then on.
     pub fn command(&self, caller: Caller, key: Key, name: &str, params: &Value) -> Result<Value> {
         let Records::Followed(brain) = &self.records else {
+            if self.is_copy {
+                return Ok(json!({ "refused": {
+                    "code": "engine_capability_missing",
+                    "message": "This copy was made by an older release and has no files of its pages, so it can only be searched. Nothing was opened or changed.",
+                    "suggestion": "Make a new copy in an empty folder: gbrain engine copy --to <folder>",
+                } }));
+            }
             return Err(Error::Refused("no_sources: this brain has no repositories, so its pages can't be read or saved by name".into()));
         };
         if self.is_copy && name == "move_page" {

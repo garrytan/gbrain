@@ -76,7 +76,7 @@ impl Ask<'_> {
                 "Pass lines: { \"from\": 1, \"count\": 200 }.",
             );
         }
-        let name = crate::commands::normal(name)?;
+        let name = self.name(name)?;
         let Some(page) = self.find(&name)? else {
             return if self.p.include_deleted {
                 self.get_deleted(&name)

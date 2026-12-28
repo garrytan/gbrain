@@ -162,7 +162,8 @@ on_page!(
     // The two don't call each kind the same.
     FOUND.contains(&&*a.source) && (a.to, &a.to_slug) == (b.to, &b.to_slug),
     |_, _| None,
-    |a, b| a.is(b) && a.past == b.past,
+    // What somebody wrote into the table of links is always there.
+    |a, b| a.is(b) && a.past == b.past && FOUND.contains(&&*b.source),
     |c| (c.to, c.to_slug, c.origin) = (0, String::new(), 0)
 );
 on_page!(
@@ -171,7 +172,7 @@ on_page!(
     |a, b| a.date == b.date && words(&a.summary) == words(&b.summary),
     a.is(b),
     |_, _| None,
-    |a, b| a.is(b) && a.detail == b.detail,
+    |a, b| a.is(b) && (&a.detail, &a.source) == (&b.detail, &b.source),
     |c| c.event_page = 0
 );
 on_page!(
@@ -207,24 +208,25 @@ pub(crate) fn with_copied<T: OnPage + Clone>(
     if copied.is_empty() && stay.is_empty() {
         return Ok((had, wanted));
     }
-    // Which copied rows each is: first that with its number, then what the file still says as it did, then what has its words. Another number is another row.
+    // Which copied rows each is: first what the file still says as it did, then what it says of the same in other words. Another number is another row.
     let prints = wanted.iter().map(|w| print(&w.bare()));
     let prints = prints.collect::<Result<Vec<_>>>()?;
     let mut is_now: Vec<Vec<T>> = wanted.iter().map(|_| Vec::new()).collect();
     let mut goes_on = vec![false; wanted.len()];
-    for step in 0..3 {
+    for says_as_before in [true, false] {
         for (i, w) in wanted.iter().enumerate() {
             copied.retain_mut(|(_, h)| {
-                let still = still_says(h.kept_of(), &prints[i]) && h.is_from(w);
-                let is = (is_now[i].is_empty() || T::SHARE && still)
-                    && match step {
-                        0 => h.is(w) && h.same_number(w) == Some(true),
-                        1 => still,
-                        _ => h.is(w) && h.same_number(w).is_none(),
-                    };
+                let is = if says_as_before {
+                    (T::SHARE || is_now[i].is_empty())
+                        && still_says(h.kept_of(), &prints[i])
+                        && h.is_from(w)
+                } else {
+                    is_now[i].is_empty() && h.is(w)
+                };
+                let is = is && h.same_number(w).unwrap_or(true);
                 if is {
                     is_now[i].push(h.clone());
-                    goes_on[i] = !still;
+                    goes_on[i] = !says_as_before;
                 }
                 !is
             });

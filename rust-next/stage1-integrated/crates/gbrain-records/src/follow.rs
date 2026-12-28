@@ -568,29 +568,20 @@ impl Writer<'_> {
                 self.only_here()?;
                 hides = true;
             }
-            // First that with its number, then what the file still says as it did. A copied row with another number is another, and one that isn't in the file
-            // stays beside it, or it would go with this one.
+            // A copied row is the one with its number. What isn't in the file stays beside it, or it would go with this one.
             let number = row_num(&fact.kept);
-            let mut same: Option<(u8, u64)> = None;
+            let mut same = None;
             for (id, (said, f)) in &had {
                 let is_copied = is_copied(&f.kept);
-                if *said != words || is_copied && !f.in_file || !self.r.subject_of(f)?.is(&subject)
-                {
-                    continue;
-                }
-                let its = row_num(&f.kept).filter(|_| is_copied);
-                let is_said = its.is_some_and(|n| {
-                    let mut others = facts.iter().filter(|(g, _)| row_num(&g.kept) == Some(n));
-                    others.any(|(g, _)| exactly(&g.text) == words)
-                });
-                let order = match its {
-                    Some(_) if its == number => 0,
-                    _ if is_said => continue,
-                    _ if still_says(&f.kept, &print) => 1,
-                    Some(_) => continue,
-                    None => 2,
+                let is_another = match row_num(&f.kept).filter(|_| is_copied) {
+                    _ if is_copied && !f.in_file => true,
+                    Some(n) => Some(n) != number,
+                    None => false,
                 };
-                same = Some(same.map_or((order, *id), |s| s.min((order, *id))));
+                if !is_another && *said == words && self.r.subject_of(f)?.is(&subject) {
+                    let order = (!is_copied || !still_says(&f.kept, &print), *id);
+                    same = Some(same.map_or(order, |s: (bool, u64)| s.min(order)));
+                }
             }
             let same = same.map(|s| s.1);
             let found = same.and_then(|id| Some((id, had.remove(&id)?.1)));

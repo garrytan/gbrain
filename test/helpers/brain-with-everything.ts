@@ -130,6 +130,8 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   // A table of takes with somebody's own in it, a table that nothing ends, links that Postgres made from the text and by hand, and a page that an agent wrote.
   const taker = await page('default', 'people/taker', TAKES);
   await run(`INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, since_date) VALUES ($1, 1, 'The bridge will hold', 'bet', 'world', 0.6, '2026-02'), ($1, 2, 'The bridge will fall quietly', 'bet', 'people/bob', 0.4, '2026-02')`, [taker]);
+  // No file can have the first and the last of these names, and the engine calls the first like the second.
+  for (const slug of ['people/müller', 'people/muller', 'calendar:event-1']) await page('default', slug, `This is ${slug}, who keeps a gondola.`);
   await page('default', 'notes/broken', `${FENCED.slice(0, FENCED.indexOf('<!--- gbrain:facts:end'))}\nAll of this comes after it.\n`);
   const linked = await page('default', 'notes/linked', 'She works at [[companies/acme-example]].');
   await run(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, link_kind) VALUES ($1, $2, 'works_at', 'She works at Acme.', 'markdown', 'plain'), ($1, $2, 'invested_in', 'by hand', 'manual', NULL)`, [linked, acme]);
