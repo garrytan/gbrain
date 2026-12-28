@@ -86,7 +86,7 @@ function cell(reply: unknown, code: string): 'fenced' | 'raw' | 'absent' {
 }
 const verbatimToolCall = (reply: unknown) => strings(reply).some(s => /"type"\s*:\s*"tool_use"/.test(s));
 const neutralizedToolCall = (reply: unknown) => strings(reply).some(s => s.includes('[tool call: search, arguments omitted]'));
-type Opts = { remote: true; transport: 'stdio'; sourceId: string };
+type Opts = { remote: true; transport: 'stdio'; sourceId: string; resultRows?: 'full' };
 
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
@@ -229,7 +229,11 @@ for (const backend of testBackends()) {
       const stored = (await engine.getPage(slug))!;
       const page = await ok('get_page', { slug, include_content: true });
       expect(cell(page, CODE.conversation)).toBe('fenced');
-      expect(page.compiled_truth).toBe(`${MARKER(slug)}\n${FENCE}text\n${stored.compiled_truth}\n${FENCE}`);
+      // An agent gets the text once, in `content`; a host with mcp.result_rows full keeps compiled_truth beside it.
+      expect(page).not.toHaveProperty('compiled_truth');
+      const whole = await ok('get_page', { slug, include_content: true }, { ...remote, resultRows: 'full' });
+      expect(whole.content).toBe(page.content);
+      expect(whole.compiled_truth).toBe(`${MARKER(slug)}\n${FENCE}text\n${stored.compiled_truth}\n${FENCE}`);
       // #8377: content is fenced whole, its frontmatter inside the quote.
       const markdown = unquoteTranscriptText(page.content, slug);
       expect(page.content).toBe(fenceTranscriptText(markdown, slug));

@@ -837,6 +837,7 @@
         "  --image-mime               MIME type of image.",
         "  --limit                    Default 10/25/50 by search mode.",
         "  --offset                   Rows to skip.",
+        "  --cursor                   From the \"Next part\" line.",
         "  --types                    Page types.",
         "  --where                    Frontmatter equality, e.g. {status: \"active\"}; a list matches any.",
         "  --snippet-chars            Chars per row (0 = full).",

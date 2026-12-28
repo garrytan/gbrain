@@ -116,9 +116,9 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
       const rows = await engine.executeRaw<{ id: number; origin: string; pending: boolean }>(`SELECT id::int AS id, write_origin->>'content_origin' AS origin,
         EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status='pending' AND f.id IN (tp.target_id, tp.related_id)) AS pending FROM facts f WHERE entity_slug=$1 AND expired_at IS NULL`, [slug]);
       expect(rows).toEqual([{ id: Number(said.id), origin: 'user_said', pending: false }]);
-      const { compiled_truth } = await call('get_page', { slug, include_content: true });
+      const { content } = await call('get_page', { slug, include_content: true });
       for (const id of [old.id, guess.id]) expect(id).toBeDefined();
-      expect(String(compiled_truth).split('\n').filter(line => line.includes('~~Example renews'))).toHaveLength(2);
+      expect(String(content).split('\n').filter(line => line.includes('~~Example renews'))).toHaveLength(2);
     }
   }, 60_000);
 

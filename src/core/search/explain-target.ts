@@ -5,8 +5,8 @@
  * and records, at each pipeline stage, whether the target page was present
  * and at what rank: every retrieval arm instance, the keyword arm before and
  * after relaxed-row demotion, fusion, dedup, rerank, return sizing (autocut,
- * adaptive return, identity tiers, relational evidence slot), the limit slice
- * and the token budget. `diagnoseTrace` turns those observations into one
+ * adaptive return, identity tiers, relational evidence slot), the limit slice,
+ * the token budget and the remote page cap. `diagnoseTrace` turns those observations into one
  * state — retrieved / dropped / reinjected / not_retrieved / not_recorded —
  * naming the first stage that lost the page. It never claims a cause it did
  * not observe: boost stages only re-order (they are reported through
@@ -75,6 +75,7 @@ const LOSS_STAGES: ReadonlyArray<{ stage: string; code: string; why: string }> =
   { stage: 'return_pool', code: 'target_dropped_return_sizing', why: 'Return sizing cut the page: autocut found a relevance cliff above it, or adaptive return sizing trimmed the tail.' },
   { stage: 'limit_slice', code: 'target_beyond_limit', why: 'The page ranked below the requested result limit (or before the offset).' },
   { stage: 'token_budget', code: 'target_dropped_token_budget', why: 'The token budget filled before the page was reached.' },
+  { stage: 'page_cap', code: 'target_dropped_page_cap', why: 'The operator\'s page cap (search.remote_page_cap) left the page out: a remote call without `limit` keeps the pages that match the whole query and fills up to the cap with the best of the others.' },
 ];
 
 export type TargetState = 'retrieved' | 'dropped' | 'reinjected' | 'not_retrieved' | 'not_recorded';
@@ -194,10 +195,29 @@ export function diagnoseTrace(
     if (loss.code === 'target_dropped_token_budget') {
       return { ...base, fix: retryAction(retry.tool, { ...retry.arguments, token_budget: 12000 }, 'Repeat the same search with a larger evidence token budget, or read the page directly with get_page.') };
     }
+    if (loss.code === 'target_dropped_page_cap') {
+      return { ...base, fix: retryAction(retry.tool, { ...retry.arguments, limit: Math.min(100, (lastSeen?.rank ?? 0) + 5) }, 'Repeat the same search with a limit: the page cap applies only to calls without one.') };
+    }
     return { ...base, fix: getPage };
   }
   return { target, state: 'not_recorded', code: 'target_not_recorded', arms, stages, last_seen: lastSeen,
     why: 'The page reached the pipeline but the stage that removed it was not observed (evidence delivery or an output filter after the traced stages).', fix: getPage };
+}
+
+/**
+ * The search returned the target, but an answer fitted to the agent's client holds only the rows `from` to `to`
+ * (0-based, `to` excluded) of `rows`: a target outside them did not reach the reader. `callAt` gives the arguments
+ * that start at a row.
+ */
+export function targetInPart(d: ExplainTargetDiagnosis | undefined, rows: ReadonlyArray<{ slug?: unknown; source_id?: unknown }>, from: number, to: number,
+  tool: 'search' | 'query', callAt: (row: number) => Record<string, unknown>): ExplainTargetDiagnosis | undefined {
+  if (!d?.rank || (d.state !== 'retrieved' && d.state !== 'reinjected')) return d;
+  const { slug, source_id } = rows[d.rank - 1] ?? {};
+  const at = rows.flatMap((r, i) => (r.slug === slug && r.source_id === source_id ? [i] : []));
+  if (at.length === 0 || at.some(i => i >= from && i < to)) return d;
+  const why = `The page is result #${at[0]! + 1}, and this part of the answer holds results ${from + 1}-${to}.`;
+  return { ...d, state: 'dropped', code: 'target_in_other_part', lost_at: 'answer_size', last_rank: at[0]! + 1, rank: undefined, why,
+    fix: retryAction(tool, callAt(at[0]!), 'The same search, from this page on.') };
 }
 
 /** One readable copy of the target page. */

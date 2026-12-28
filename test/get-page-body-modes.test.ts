@@ -112,6 +112,26 @@ describe('mode resolution', () => {
     expect(typeof r.compiled_truth).toBe('string');
   });
 
+  // An agent paid for the same text two or three times: compiled_truth, timeline, and both again in content.
+  test('an agent reading with include_content gets the text once, in content; other callers keep every field', async () => {
+    await put('notes/twice', 'The plan for widget-co, told once.', '- **2026-03-01** | Kickoff with widget-co.');
+    const r = await get(ctx(), { slug: 'notes/twice', include_content: true });
+    expect(r.content).toContain('told once.');
+    expect(r.content).toContain('Kickoff with widget-co.');
+    expect('compiled_truth' in r || 'timeline' in r).toBe(false);
+    expect(r).toMatchObject({ slug: 'notes/twice', title: 'notes/twice', type: 'note', chars: r.content.length });
+    expect(JSON.stringify(r).split('told once.')).toHaveLength(2);
+    const { content: _c, chars: _n, ...rest } = r;
+    for (const c of [local(), ctx({ thinClient: true, transport: 'http' }), ctx({ resultRows: 'full' })]) {
+      const whole = await get(c, { slug: 'notes/twice', include_content: true });
+      expect(whole.compiled_truth).toContain('told once.');
+      expect(whole.timeline).toContain('Kickoff');
+      expect(whole.content).toBe(r.content);
+      for (const key of Object.keys(rest)) expect(Object.keys(whole)).toContain(key);
+    }
+    expect((await get(ctx(), { slug: 'notes/twice' })).compiled_truth).toContain('told once.');
+  });
+
   test('body none returns revision, size and chunk counts without text', async () => {
     const r = await get(ctx(), { slug: 'logs/mid', body: 'none' });
     expect(typeof r.revision).toBe('string');

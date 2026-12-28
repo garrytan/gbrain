@@ -35,6 +35,8 @@ import { CONVERSATION_PAGE, DECIDING, LONG_SLUG, MEDIUM_SLUG, mcpCall, opCall, s
 const GOLDEN = join(import.meta.dir, 'fixtures/goldens/evidence-delivery/long-page-on-path.json');
 const KEY = 'search.long_page_unit';
 const MIN_KEY = 'search.long_page_min_chars';
+/** Which text delivery picks, with no limit on how big an answer gets (test/mcp-answer-fit.test.ts covers the limit). */
+const ANY_SIZE = { 'mcp.answer_bytes': '0' };
 let engine: PGLiteEngine;
 
 beforeAll(async () => {
@@ -120,7 +122,7 @@ describe('on path (serialized lean MCP output)', () => {
   });
 
   test('search.long_page_min_chars moves the line: at 5,000 the medium page is widened too', async () => {
-    const on = await withConfig(engine, { [KEY]: 'section', [MIN_KEY]: '5000' }, () => mcpCall(engine, 'search', { query: 'renewal fee' }));
+    const on = await withConfig(engine, { ...ANY_SIZE, [KEY]: 'section', [MIN_KEY]: '5000' }, () => mcpCall(engine, 'search', { query: 'renewal fee' }));
     expect(on.rows.find(r => r.slug === MEDIUM_SLUG)!.delivered).toEqual({ unit: 'section', reason: 'long_page' });
     expect(on.rows.find(r => r.slug === 'notes/short-example')!.delivered).toBeUndefined();
   });
@@ -128,7 +130,7 @@ describe('on path (serialized lean MCP output)', () => {
   for (const unit of ['window', 'section', 'page'] as const) {
     test(`${unit}: the long row carries delivered {unit, reason}; short rows are their off-path bytes`, async () => {
       const off = await offCall('search', { query: 'renewal fee' });
-      const on = await withConfig(engine, { [KEY]: unit }, () => mcpCall(engine, 'search', { query: 'renewal fee' }));
+      const on = await withConfig(engine, { ...ANY_SIZE, [KEY]: unit }, () => mcpCall(engine, 'search', { query: 'renewal fee' }));
       const row = long(on.rows);
       expect(row.delivered).toEqual({ unit, reason: 'long_page' });
       expect(String(row.chunk_text).length).toBeGreaterThan(String(long(off.rows).chunk_text).length);
@@ -155,7 +157,7 @@ describe('on path (serialized lean MCP output)', () => {
   test('frozen on-path golden', async () => {
     const got: Record<string, string> = {};
     for (const unit of ['window', 'section', 'page'] as const) {
-      got[`mcp-search:${unit}`] = (await withConfig(engine, { [KEY]: unit }, () => mcpCall(engine, 'search', { query: 'renewal fee' }))).bytes;
+      got[`mcp-search:${unit}`] = (await withConfig(engine, { ...ANY_SIZE, [KEY]: unit }, () => mcpCall(engine, 'search', { query: 'renewal fee' }))).bytes;
     }
     if (process.env.GBRAIN_TEST_UPDATE_GOLDENS === '1') {
       mkdirSync(dirname(GOLDEN), { recursive: true });

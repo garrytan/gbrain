@@ -65,6 +65,8 @@ export const DEFAULT_RETURN_BUDGET = 6000;
 export const DEFAULT_CONVERSATION_BUDGET = 24000;
 export const DEFAULT_REMOTE_BUDGET_MAX = 32000;
 export const EVIDENCE_BLOCK_CHAR_CAP = 60_000;
+/** About what a row's other fields (slug, title, ids, dates) take in a fitted answer. */
+const ROW_FIELDS_TOKENS = 80;
 export const EVIDENCE_OMISSION = '\n\n[…]\n\n';
 export const EVIDENCE_FETCH_TIMEOUT_MS = 5000;
 /** First server release that understands `return_unit` (thin-client skew warning). */
@@ -143,6 +145,10 @@ export interface EvidencePlan {
   budgetExplicit: boolean;
   /** search.auto_packing (or the library override), resolved once; allocation never rereads config. */
   packing: AutoPacking;
+  /** The most UTF-8 bytes one block grows to, when the caller's client shows less than EVIDENCE_BLOCK_CHAR_CAP. */
+  blockBytes?: number;
+  /** The tokens the whole answer holds, when it is fitted to the caller's client. */
+  answerTokens?: number;
   budgetClamped?: { requested: number; max: number };
   /** `search.evidence_date_header` is on: each block starts with its date header line. */
   dateHeader?: true;
@@ -226,6 +232,8 @@ export interface ResolvePlanInput {
    * keeps its meaning.
    */
   legacyBudget?: boolean;
+  /** What the caller's client shows of one answer (`fittedBudget`, answer-size.ts): the `auto` defaults when neither the call nor the brain names a budget, and the most one block may take. */
+  fitted?: { conversation: number; asked: number; answer: number; blockBytes: number };
   /** Library-only per-call packing (gbrain-evals); wins over search.auto_packing. Never an MCP param. */
   autoPacking?: unknown;
 }
@@ -273,7 +281,8 @@ export async function resolveEvidencePlan(engine: BrainEngine, input: ResolvePla
     const w = await configNumber(engine, RETURN_WINDOW_CONFIG_KEY);
     if (w !== null) window = Math.min(MAX_WINDOW, Math.max(1, Math.floor(w)));
   }
-  const fallbackBudget = unit === 'auto' ? DEFAULT_CONVERSATION_BUDGET : DEFAULT_RETURN_BUDGET;
+  const fallbackBudget = unit !== 'auto' ? DEFAULT_RETURN_BUDGET
+    : input.fitted ? (explicit === 'auto' ? input.fitted.asked : input.fitted.conversation) : DEFAULT_CONVERSATION_BUDGET;
   let budget = typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
     ? Math.floor(input.budget)
     : Math.floor((await configNumber(engine, unit === 'auto' ? RETURN_BUDGET_CONVERSATION_KEY : RETURN_BUDGET_DEFAULT_KEY)) ?? fallbackBudget);
@@ -297,6 +306,7 @@ export async function resolveEvidencePlan(engine: BrainEngine, input: ResolvePla
     explicitUnit: explicit !== undefined,
     budgetExplicit,
     packing,
+    ...(input.fitted ? { blockBytes: input.fitted.blockBytes, answerTokens: input.fitted.answer } : {}),
     ...(budgetClamped ? { budgetClamped } : {}),
     ...(dateHeader ? { dateHeader: true as const } : {}),
     ...(dateHeader && await evidenceTitlesEnabled(engine) ? { titleHeader: true as const } : {}),
@@ -668,9 +678,11 @@ interface Block {
   reason?: AutoReason;
   /** The cap cut this block: its text ends with EVIDENCE_CUT_MARKER. */
   capMarker?: boolean;
+  /** Set from the plan's `blockBytes`. */
+  byteCap?: number;
 }
 
-type PlannedBlock = Omit<Block, 'titleTok' | 'title' | 'rank' | 'reason' | 'capMarker' | 'header' | 'headerTok'>;
+type PlannedBlock = Omit<Block, 'titleTok' | 'title' | 'rank' | 'reason' | 'capMarker' | 'byteCap' | 'header' | 'headerTok'>;
 
 /**
  * The hit's text as it appears in the page: a fenced_code chunk carries the
@@ -938,16 +950,17 @@ function cutToFit(b: Block, remaining: number, titleMax: number, tokenizer: 'cl1
 
 /** Grow a kept block in enrichment order until the next piece does not fit; returns what is left. */
 function enrichBlock(b: Block, remaining: number, tokenizer: 'cl100k' | 'heuristic', omitTok: number): number {
-  let chars = [...b.selected].reduce((n, i) => n + b.doc.pieces[i].text.length, 0);
+  const size = (text: string) => (b.byteCap ? Buffer.byteLength(text, 'utf8') : text.length);
+  let used = [...b.selected].reduce((n, i) => n + size(b.doc.pieces[i].text), 0);
   for (const i of enrichmentOrder(b)) {
     if (b.selected.has(i)) continue;
     const adj = adjacent(b, i);
     const cost = tok(b, i, tokenizer) + (adj ? 0 : omitTok);
-    const len = b.doc.pieces[i].text.length + (adj ? 0 : EVIDENCE_OMISSION.length);
-    if (cost > remaining || chars + len > EVIDENCE_BLOCK_CHAR_CAP) break;
+    const len = size(b.doc.pieces[i].text) + (adj ? 0 : EVIDENCE_OMISSION.length);
+    if (cost > remaining || used + len > (b.byteCap ?? EVIDENCE_BLOCK_CHAR_CAP)) break;
     b.selected.add(i);
     remaining -= cost;
-    chars += len;
+    used += len;
   }
   return remaining;
 }
@@ -1010,16 +1023,19 @@ function allocate(blocks: Block[], budget: number, tokenizer: 'cl100k' | 'heuris
 interface ChunkItem { rank: number; hit: SearchResult; reason: AutoReason; title: string; text: string; cut: boolean; header: string }
 
 /** A selection as emit writes it: the pieces plus one omission line per gap. */
-function selectionCost(b: Block, sel: Set<number>, tokenizer: 'cl100k' | 'heuristic', omitTok: number): { tokens: number; chars: number } {
+function selectionCost(b: Block, sel: Set<number>, tokenizer: 'cl100k' | 'heuristic', omitTok: number): { tokens: number; chars: number; size: number } {
   const order = [...sel].sort((x, y) => x - y);
   let tokens = 0;
   let chars = 0;
+  let bytes = 0;
   order.forEach((i, k) => {
     const gap = k > 0 && !(order[k - 1] === i - 1 && b.doc.pieces[i - 1].run === b.doc.pieces[i].run);
     tokens += tok(b, i, tokenizer) + (gap ? omitTok : 0);
-    chars += b.doc.pieces[i].text.length + (gap ? EVIDENCE_OMISSION.length : 0);
+    const omission = gap ? EVIDENCE_OMISSION.length : 0;
+    chars += b.doc.pieces[i].text.length + omission;
+    bytes += Buffer.byteLength(b.doc.pieces[i].text, 'utf8') + omission;
   });
-  return { tokens, chars };
+  return { tokens, chars, size: b.byteCap ? bytes : chars };
 }
 
 /**
@@ -1114,7 +1130,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
       for (const i of enrichmentOrder(b)) {
         if (!window.has(i)) continue;
         target.add(i);
-        if (selectionCost(b, target, tokenizer, omitTok).chars > EVIDENCE_BLOCK_CHAR_CAP) { target.delete(i); break; }
+        if (selectionCost(b, target, tokenizer, omitTok).size > (b.byteCap ?? EVIDENCE_BLOCK_CHAR_CAP)) { target.delete(i); break; }
       }
       const sel = selectionCost(b, target, tokenizer, omitTok);
       const cost = b.titleTok + b.headerTok + sel.tokens - (b === lead ? floorOf(b, tokenizer).tokens : 0);
@@ -1335,7 +1351,7 @@ export async function deliverEvidence(
     if (b.fallbackReason) fallbacks.add(b.fallbackReason);
     const title = b.hit.title ?? '';
     const header = headerFor(b.hit);
-    planned.push({ ...b, title, titleTok: countEvidenceTokens(title, tokenizer), header, headerTok: countEvidenceTokens(header, tokenizer), rank: g.rank, ...(g.reason ? { reason: g.reason } : {}) });
+    planned.push({ ...b, title, titleTok: countEvidenceTokens(title, tokenizer), header, headerTok: countEvidenceTokens(header, tokenizer), rank: g.rank, ...(g.reason ? { reason: g.reason } : {}), ...(plan.blockBytes ? { byteCap: plan.blockBytes } : {}) });
   }
 
   const capped = capEngaged(plan);
@@ -1347,9 +1363,16 @@ export async function deliverEvidence(
       passthrough.map(p => chunkItem(p, headerFor(p.hit))), plan, tokenizer, dropped));
   } else {
     // Unchanged chunks are paid for first; conversations share the rest, and one
-    // whose matching span no longer fits keeps its ranked chunks instead.
-    const reserved = passthrough.reduce((n, p) => n + countEvidenceTokens(headerFor(p.hit) + (p.hit.chunk_text ?? ''), tokenizer) + countEvidenceTokens(p.hit.title ?? '', tokenizer), 0);
-    const shared = Math.max(0, plan.budgetTokens - reserved);
+    // whose matching span no longer fits keeps its ranked chunks instead. A fitted
+    // default answer is cut by rank afterwards (src/mcp/answer-fit.ts), so there only
+    // the passages ranked above the first whole chat or long page count: it gets the
+    // room the answer has left at its rank, and what ranks lower takes none of it.
+    const costOf = (p: { hit: SearchResult }) => countEvidenceTokens(headerFor(p.hit) + (p.hit.chunk_text ?? ''), tokenizer) + countEvidenceTokens(p.hit.title ?? '', tokenizer);
+    const answerRoom = plan.budgetExplicit ? undefined : plan.answerTokens;
+    const first = Math.min(...planned.map(b => b.rank));
+    const shared = Math.max(0, answerRoom === undefined
+      ? plan.budgetTokens - passthrough.reduce((n, p) => n + costOf(p), 0)
+      : Math.min(plan.budgetTokens, answerRoom - passthrough.reduce((n, p) => n + (p.rank < first ? costOf(p) + ROW_FIELDS_TOKENS : 0), 0)));
     let candidates = planned;
     if (plan.rankCut) {
       const omitTok = pieceTokens(EVIDENCE_OMISSION, tokenizer);
