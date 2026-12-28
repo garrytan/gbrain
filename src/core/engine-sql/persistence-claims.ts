@@ -9,6 +9,7 @@
  */
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { QueryOpts, SqlExecutor } from './executor.ts';
+import { passesInterruptedWriteSql, waitsForPassingWriteSql } from './interrupted-write.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
 /** `PERSISTENCE_PROTOCOL_PREDICATE` (protocol.ts): declares protocol 2 for the statement; always true. */
@@ -38,6 +39,7 @@ export function foregroundPriorityText(priority: boolean | null | undefined): st
  */
 export function claimableWriteFragment(priority: boolean | null | undefined, hostId: string, excludeRoots: string[], laneRoots?: string[]): SqlFragment {
   const p = trustedSql(PRIORITY_SQL[priorityKey(priority)]);
+  const passes = trustedSql(passesInterruptedWriteSql('earlier', 'r')), waits = trustedSql(waitsForPassingWriteSql('r'));
   const lanes = laneRoots === undefined ? sqlFragment`'{}'::text[]` : sqlFragment`${laneRoots}::text[]`;
   return sqlFragment`(r.state='queued' OR (r.state='deferred' AND (r.deferred_refresh_id IS NOT NULL OR r.deferred_import_from IS NOT NULL)
         AND (r.deferred_refresh_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktree_refreshes released
@@ -59,7 +61,8 @@ export function claimableWriteFragment(priority: boolean | null | undefined, hos
   AND (earlier.state='queued' OR (earlier.state='running' AND earlier.intent ? 'lane'
     AND earlier.worktree_id::text=ANY(${lanes})))
   AND earlier.recovery IS NULL AND COALESCE(earlier.intent->>'kind','') LIKE 'managed_sync_%' AND NOT (earlier.source_id=r.source_id AND (earlier.slug=r.slug
-  OR earlier.page_id=r.page_id OR earlier.intent->'renameFrom'->>'slug'=r.slug))))
+  OR earlier.page_id=r.page_id OR earlier.intent->'renameFrom'->>'slug'=r.slug)))
+        AND NOT ${passes})
       AND NOT EXISTS (SELECT 1 FROM persistence_requests earlier
         WHERE r.worktree_id IS NULL AND earlier.worktree_id IS NULL AND earlier.source_incarnation=r.source_incarnation
         AND earlier.sequence<r.sequence
@@ -67,7 +70,8 @@ export function claimableWriteFragment(priority: boolean | null | undefined, hos
   AND (earlier.state='queued' OR (earlier.state='running' AND earlier.intent ? 'lane'
     AND earlier.worktree_id::text=ANY(${lanes})))
   AND earlier.recovery IS NULL AND COALESCE(earlier.intent->>'kind','') LIKE 'managed_sync_%' AND NOT (earlier.source_id=r.source_id AND (earlier.slug=r.slug
-  OR earlier.page_id=r.page_id OR earlier.intent->'renameFrom'->>'slug'=r.slug))))
+  OR earlier.page_id=r.page_id OR earlier.intent->'renameFrom'->>'slug'=r.slug)))
+        AND NOT ${passes})
       AND NOT EXISTS (SELECT 1 FROM persistence_requests earlier
         WHERE r.worktree_id IS NOT NULL AND earlier.worktree_id=r.worktree_id AND earlier.sequence<r.sequence AND (earlier.state='deferred' AND (earlier.deferred_refresh_id IS NOT NULL OR earlier.deferred_import_from IS NOT NULL)
         AND (earlier.deferred_refresh_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktree_refreshes released
@@ -75,7 +79,8 @@ export function claimableWriteFragment(priority: boolean | null | undefined, hos
         AND (earlier.deferred_import_from IS NULL OR EXISTS (SELECT 1 FROM sources imported
           WHERE imported.id=earlier.source_id AND COALESCE(imported.last_commit,'')<>earlier.deferred_import_from))))
       AND NOT ((${p}) AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' AND EXISTS (SELECT 1 FROM persistence_requests ahead
-        WHERE ahead.worktree_id=r.worktree_id AND ahead.sequence>r.sequence AND ahead.state IN ('running','recovering') AND NOT COALESCE(ahead.intent->>'kind','') LIKE 'managed_sync_%'))`;
+        WHERE ahead.worktree_id=r.worktree_id AND ahead.sequence>r.sequence AND ahead.state IN ('running','recovering') AND NOT COALESCE(ahead.intent->>'kind','') LIKE 'managed_sync_%'))
+      AND NOT ${waits}`;
 }
 
 /** `hasClaimableWrite`: whether `claimNextWrite` would find a row now. */
@@ -178,7 +183,7 @@ export async function releaseUnpublishedClaim(exec: { executeRaw(sql: string, pa
 // ---------------------------------------------------------------------------------------------------------------------
 // The FIFO head read (persistence/journal.ts claimNextWrite).
 
-/** The FIFO head statement's text between the places the claim-first condition goes (see `claimHeadText`). */
+/** The FIFO head statement's text between the places the claim-first condition and the interrupted-write rule go (see `claimHeadText`). */
 const CLAIM_HEAD = [
 `WITH waiting AS MATERIALIZED (SELECT f.worktree_id, max(f.sequence) AS last
         FROM (SELECT f.worktree_id, f.sequence FROM persistence_requests f
@@ -226,7 +231,9 @@ const CLAIM_HEAD = [
   AND (earlier.state='queued' OR (earlier.state='running' AND earlier.intent ? 'lane'
     AND earlier.worktree_id::text=ANY($4::text[])))
   AND earlier.recovery IS NULL AND COALESCE(earlier.intent->>'kind','') LIKE 'managed_sync_%' AND NOT (earlier.source_id=r.source_id AND (earlier.slug=r.slug
-  OR earlier.page_id=r.page_id OR earlier.intent->'renameFrom'->>'slug'=r.slug))))
+  OR earlier.page_id=r.page_id OR earlier.intent->'renameFrom'->>'slug'=r.slug)))
+        AND NOT `,
+`)
       AND NOT EXISTS (SELECT 1 FROM persistence_requests earlier
         WHERE r.worktree_id IS NULL AND earlier.worktree_id IS NULL AND earlier.source_incarnation=r.source_incarnation
         AND earlier.sequence<r.sequence
@@ -235,7 +242,9 @@ const CLAIM_HEAD = [
   AND (earlier.state='queued' OR (earlier.state='running' AND earlier.intent ? 'lane'
     AND earlier.worktree_id::text=ANY($4::text[])))
   AND earlier.recovery IS NULL AND COALESCE(earlier.intent->>'kind','') LIKE 'managed_sync_%' AND NOT (earlier.source_id=r.source_id AND (earlier.slug=r.slug
-  OR earlier.page_id=r.page_id OR earlier.intent->'renameFrom'->>'slug'=r.slug))))
+  OR earlier.page_id=r.page_id OR earlier.intent->'renameFrom'->>'slug'=r.slug)))
+        AND NOT `,
+`)
       AND NOT EXISTS (SELECT 1 FROM persistence_requests earlier
         WHERE r.worktree_id IS NOT NULL AND earlier.worktree_id=r.worktree_id AND earlier.sequence<r.sequence AND (earlier.state='deferred' AND (earlier.deferred_refresh_id IS NOT NULL OR earlier.deferred_import_from IS NOT NULL)
         AND (earlier.deferred_refresh_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktree_refreshes released
@@ -245,6 +254,8 @@ const CLAIM_HEAD = [
       AND NOT ((((`,
 `) AND NOT (COALESCE(r.worktree_id::text,'db:'||r.source_incarnation::text)=ANY($3::text[])))) AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' AND EXISTS (SELECT 1 FROM persistence_requests ahead
         WHERE ahead.worktree_id=r.worktree_id AND ahead.sequence>r.sequence AND ahead.state IN ('running','recovering') AND NOT COALESCE(ahead.intent->>'kind','') LIKE 'managed_sync_%'))
+      AND NOT `,
+`
         -- On a root whose lane groups run in this process only a foreground write is claimed (beside them).
         AND NOT (r.worktree_id::text=ANY($4::text[]) AND (COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' OR NOT ((`,
 `) AND NOT (COALESCE(r.worktree_id::text,'db:'||r.source_incarnation::text)=ANY($3::text[])))))
@@ -296,7 +307,8 @@ export interface ClaimHeadSpec {
 export function claimHeadText(priority: boolean | null | undefined, leaseHolder: boolean): string {
   const p = PRIORITY_SQL[priorityKey(priority)];
   const lease = leaseHolder ? CLAIM_HEAD_LEASE_HELD : '';
-  return `${CLAIM_HEAD[0]}${p}${CLAIM_HEAD[1]}${p}${CLAIM_HEAD[2]}${p}${CLAIM_HEAD[3]}${p}${CLAIM_HEAD[4]}${p}${CLAIM_HEAD[5]}${lease}${CLAIM_HEAD[6]}${p}${CLAIM_HEAD[7]}`;
+  const passes = passesInterruptedWriteSql('earlier', 'r'), waits = waitsForPassingWriteSql('r');
+  return `${CLAIM_HEAD[0]}${p}${CLAIM_HEAD[1]}${passes}${CLAIM_HEAD[2]}${p}${CLAIM_HEAD[3]}${passes}${CLAIM_HEAD[4]}${p}${CLAIM_HEAD[5]}${waits}${CLAIM_HEAD[6]}${p}${CLAIM_HEAD[7]}${p}${CLAIM_HEAD[8]}${lease}${CLAIM_HEAD[9]}${p}${CLAIM_HEAD[10]}`;
 }
 
 /** The FIFO head read's text and parameters for one spec (plan tests run EXPLAIN on exactly this). */
