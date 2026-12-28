@@ -47,8 +47,8 @@ impl Writer<'_> {
             let counts = f.expired_at.is_empty() && f.superseded_by == 0;
             facts.push((fact, counts && !self.r.is_withdrawn(&f)?, f));
         }
-        let whose = self.access.private_to(&old.source);
-        let closes = whose.is_some() && whose != self.access.private_to(to.source);
+        let whose = self.access.read_by_one(&old.source);
+        let closes = whose.is_some() && whose != self.access.read_by_one(to.source);
         self.leaves_its_names(id, old, true)?;
         self.leaves_facts_about(id)?;
         self.put_saved(id, None)?;

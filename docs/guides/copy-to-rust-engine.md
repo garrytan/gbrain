@@ -45,9 +45,8 @@ With that home, `gbrain query`, `get`, `put`, `edit`, `delete`, `restore`, `reme
 - **A page that has no file can be found, but not opened or changed.** The end of the copy counts them and says why: a name that can't be a file's name (`people/müller`, `calendar:event-1`), fields that can't be written as they are, or a broken facts or takes table in an open page.
 - **To back up a copy, back up its whole folder,** not only `files`. The engine can't make `records.redb` again from the repositories, because they don't have everything that came from Postgres, and `gbrain-engine backup` refuses a copy for the same reason.
 - **A page that was deleted in Postgres** can't be restored in the copy. Its name is free there.
-- **`gbrain pages move` takes along all that came with a page:** its facts, takes, links, entries and older versions, also those that no file has. If the page was in one person's private source,
-  its older versions and the facts beside it stay private from then on, with `--open` too.
-  As on Postgres, whoever may read what is private in the new source may then read what is private on the page.
+- **`gbrain pages move` takes along all that came with a page:** its facts, takes, links, entries and older versions, also those that no file has. If only the brain's owner could read
+  the source it leaves, because the source isn't federated or is somebody's private one, the page is marked private unless you add `--open`. Its older versions and the facts beside it stay private with `--open` too.
 
 ## What it can't bring over
 

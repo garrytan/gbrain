@@ -169,6 +169,7 @@ fn a_source_that_is_all_the_owners_gives_no_page_and_takes_none() {
     b.set(&Change::PutSource(Source {
         id: "bob".into(),
         owner_only: true,
+        all_private: true,
         ..Source::default()
     }));
     let now = json!({ "expected_revision": b.revision("bob", "notes/plan"), "request_id": "r1" });
@@ -180,14 +181,42 @@ fn a_source_that_is_all_the_owners_gives_no_page_and_takes_none() {
     }
     assert_eq!(b.text("bob", "notes/plan").as_deref(), Some(PLAN));
     assert_eq!(b.text("team", "notes/plan"), None);
-    // One that is for one person alone is a private source, whatever else it says.
-    b.set(&Change::PutSource(Source {
-        id: "bob".into(),
-        owner_only: true,
-        private_to: "bob".into(),
-        ..Source::default()
-    }));
-    assert_eq!(moved(&b, "bob", "team", false, "r2")["marks_private"], true);
+}
+
+/// Nobody else reads a source that is private or only the brain owner's, so nothing in it has to say that it's private.
+#[test]
+fn what_only_one_person_read_is_marked_private_when_it_goes_where_others_read() {
+    for private_to in ["", "owner"] {
+        let b = Test::new("moving-closed");
+        b.write("bob", "notes/plan", PLAN);
+        b.set(&Change::PutSource(Source {
+            id: "bob".into(),
+            owner_only: true,
+            private_to: private_to.into(),
+            ..Source::default()
+        }));
+        b.set(&Change::PutSource(Source {
+            id: "alice".into(),
+            owner_only: true,
+            ..Source::default()
+        }));
+        // The same person reads both.
+        assert_eq!(
+            moved(&b, "bob", "alice", false, "r1")["marks_private"],
+            false
+        );
+        assert_eq!(b.text("alice", "notes/plan").as_deref(), Some(PLAN));
+        assert_eq!(
+            moved(&b, "alice", "team", false, "r2")["marks_private"],
+            true
+        );
+        assert_eq!(b.text("team", "notes/plan").as_deref(), Some(PRIVATE));
+        let carol = member("carol", "team");
+        assert_eq!(
+            b.code(&carol, "get_page", json!({ "slug": "notes/plan" })),
+            "page_not_found"
+        );
+    }
 }
 
 #[test]

@@ -199,6 +199,12 @@ impl Access {
             _ => Some(who),
         }
     }
+    /// The one person who reads this source, whether it's private or for the brain's owner only. Nothing in it needs a mark to be closed to others.
+    pub fn read_by_one(&self, source: &str) -> Option<&String> {
+        let owner_only = self.source(source).is_some_and(|s| s.owner_only);
+        self.private_to(source)
+            .or(owner_only.then_some(&self.settings.owner))
+    }
     /// Whether it's for one person alone.
     pub(crate) fn is_private(&self, source: &str) -> bool {
         self.private_to(source).is_some()

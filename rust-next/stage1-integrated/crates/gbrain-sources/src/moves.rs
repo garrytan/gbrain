@@ -204,7 +204,10 @@ impl Inner {
         let of_one = self.for_private();
         // The mark may have been taken out of its file by hand. Only its row says so then, and where it goes nobody would know.
         let has_lost_it = !is_marked && page.is_some_and(|p| p.1.is_private());
-        let leaves = of_one.contains(&m.from) && !of_one.contains(&m.to);
+        let access = self.engine.store.newest().access.clone();
+        let whose = access.read_by_one(&m.from);
+        let leaves =
+            whose.is_some() && whose != access.read_by_one(&m.to) && !of_one.contains(&m.to);
         if m.opens && is_marked {
             return refuse(format!("still_marked: {} says it's private", m.path));
         }

@@ -548,13 +548,11 @@ impl Ask<'_> {
             let access = self.access();
             self.may_write(&access, from)?;
             self.may_write(&access, to)?;
-            let mut both = access.sources.iter().filter(|s| s.id == from || s.id == to);
-            if let Some(s) = both.find(|s| s.owner_only && s.private_to.is_empty()) {
+            if let Some(s) = [from, to].into_iter().find(|s| access.is_all_private(s)) {
                 return refuse(
                     "invalid_params",
                     format!(
-                        "Everything in source {} is for the brain's owner alone (owner_only), so its pages don't move.",
-                        s.id
+                        "Everything in source {s} is for the brain's owner alone (owner_only), so its pages don't move."
                     ),
                     "Save what others may read as a page of the other source. Nothing was moved.",
                 );

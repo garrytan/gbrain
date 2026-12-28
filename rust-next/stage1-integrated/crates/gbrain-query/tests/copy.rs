@@ -923,6 +923,7 @@ fn brain_with(from: &str) -> Vec<Value> {
         json!({ "source": { "id": "s" } }),
         json!({ "source": { "id": "t" } }),
         json!({ "source": { "id": "ours", "private_to": "alice" } }),
+        json!({ "source": { "id": "hers", "owner_only": true } }),
         json!({ "member": { "id": "alice", "email": "alice@example.com" } }),
         json!({ "member": { "id": "bob" } }),
         one,
@@ -1015,8 +1016,11 @@ fn a_page_of_a_copy_goes_to_another_source_with_all_that_came_with_it() {
     for (from, to, open) in [
         ("s", "t", false),
         ("s", "ours", false),
+        ("s", "hers", false),
         ("ours", "s", true),
         ("ours", "s", false),
+        ("hers", "s", true),
+        ("hers", "s", false),
     ] {
         let what = format!("{from}-{to}-{open}");
         let dir = folder(&format!("move-{what}"));
@@ -1037,7 +1041,7 @@ fn a_page_of_a_copy_goes_to_another_source_with_all_that_came_with_it() {
         for again in [false, true] {
             let b = Brain::open(&dir.0).unwrap();
             let mut want = before.clone();
-            if from == "ours" {
+            if from != "s" {
                 // What only Alice could read stays hers, unless the file says it.
                 want["versions"][1][1]["frontmatter"]["visibility"] = "private".into();
                 for f in want["facts"].as_array_mut().unwrap() {
@@ -1068,7 +1072,7 @@ fn a_page_of_a_copy_goes_to_another_source_with_all_that_came_with_it() {
                 "s-t-false" => {
                     json!({ "page": true, "versions": ["Zoe, once."], "facts": ["She plays the tuba", "She lived in Oslo", "She lives in Bergen"] })
                 }
-                "ours-s-true" => {
+                "ours-s-true" | "hers-s-true" => {
                     json!({ "page": true, "versions": [], "facts": ["She plays the tuba"] })
                 }
                 _ => json!({ "page": false, "versions": [], "facts": [] }),
@@ -1079,7 +1083,7 @@ fn a_page_of_a_copy_goes_to_another_source_with_all_that_came_with_it() {
         // And back again.
         let b = Brain::open(&dir.0).unwrap();
         let mut now_versions = all_of_it(&b, to)["versions"].as_array().unwrap()[..2].to_vec();
-        if to == "ours" {
+        if ["ours", "hers"].contains(&to) {
             now_versions[1][1]["frontmatter"]["visibility"] = "private".into();
         }
         moves(&b, to, from, false);
@@ -1110,11 +1114,16 @@ fn a_page_of_a_copy_goes_to_another_source_with_all_that_came_with_it() {
 /// One that only Alice could read is no version that everybody reads once she opens the page.
 #[test]
 fn what_a_page_said_in_a_private_source_stays_private_when_it_is_opened_later() {
-    let dir = folder("move-opened");
-    let (_, why, ok) = run("copy", &dir.0, &brain_with("ours"));
+    for from in ["ours", "hers"] {
+        stays_private_when_opened_later(from);
+    }
+}
+fn stays_private_when_opened_later(from: &str) {
+    let dir = folder(&format!("move-opened-{from}"));
+    let (_, why, ok) = run("copy", &dir.0, &brain_with(from));
     assert!(ok, "{why}");
     let b = Brain::open(&dir.0).unwrap();
-    moves(&b, "ours", "s", false);
+    moves(&b, from, "s", false);
     let ask = |name: &str, more: Value| {
         let mut ask = json!({ "slug": MOVED, "source_id": "s" });
         ask.as_object_mut()

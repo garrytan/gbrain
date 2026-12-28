@@ -532,7 +532,7 @@ impl Writer<'_> {
             let left = page.is_none_or(|p| p.1 != old.page);
             let was = left && self.r.saved(old.page)?.is_some_and(|s| s.private);
             let left = old.source != f.source;
-            let was = was || left && self.access.private_to(&old.source).is_some();
+            let was = was || left && self.access.read_by_one(&old.source).is_some();
             if was || old.is_private() {
                 f.visibility = "private".into();
             }
