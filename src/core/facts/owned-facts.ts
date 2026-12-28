@@ -9,6 +9,7 @@ import { privatePagesFilterFragment, withoutCallerAccess } from '../search/priva
 import { isOwnerHeld, ownerHeldSql } from '../trust/tier.ts';
 import type { DerivedRow } from './derivation-inputs.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, readFromPageAloneSql } from './gone-page-facts.ts';
+import { keepFactsPrivate } from './gone-page-readers.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from './audit-sources.ts';
 
 export interface PurgedPageRef { id: number; source_id: string; slug: string }
@@ -96,19 +97,23 @@ const allowWrites = (tx: BrainEngine, sourceIds: readonly string[]) => tx.execut
 /**
  * keepOwnedFacts when a restore replays the purge. The backup can be older than the page's access rules or the fact's own
  * visibility, so a public fact stays only when the purge recorded that it kept it public. A private one also stays when
- * the record names neither it nor its claim.
+ * the record names neither it nor its claim. `shared`: the ones that stay public.
+ * When the purge found the page not open to everyone, it may have made the fact private itself, so such a public one stays and becomes private here too.
  */
 export async function keepOwnedFactsInReplay(tx: BrainEngine, page: PurgedPageRef, rows: readonly DerivedRow[],
-  purge: { kept?: readonly KeptFactRecord[]; facts: ReadonlyArray<{ fact_hash: string; subject: string }> }): Promise<{ rows: DerivedRow[]; kept: number }> {
+  purge: { kept?: readonly KeptFactRecord[]; facts: ReadonlyArray<{ fact_hash: string; subject: string }>; closed?: true }): Promise<{ rows: DerivedRow[]; kept: number; shared: number[] }> {
   const found = await keepOwnedFacts(tx, page, rows, { open: true });
-  if (!found.kept.length) return { rows: found.rows, kept: 0 };
+  if (!found.kept.length) return { rows: found.rows, kept: 0, shared: [] };
   const named = new Map((purge.kept ?? []).map(k => [Number(k.id), k]));
   const facts = await tx.executeRaw<{ id: number; visibility: string; fact_hash: string; entity_slug: string | null; source_markdown_slug: string | null }>(`SELECT id,visibility,gbrain_fact_fingerprint(fact) AS fact_hash,entity_slug,source_markdown_slug
     FROM facts WHERE id=ANY($1::bigint[]) ORDER BY id`, [found.kept]);
+  const madePrivate = facts.filter(f => { const record = named.get(Number(f.id)); return f.visibility === 'world' && record?.fact_hash === f.fact_hash && record.private; }).map(f => Number(f.id));
+  const wide = new Set(purge.closed ? await keepFactsPrivate(tx, page.id, madePrivate) : madePrivate);
   const gone = facts.filter(f => {
     const record = named.get(Number(f.id));
-    if (record?.fact_hash === f.fact_hash) return f.visibility === 'world' && record.private;
+    if (record?.fact_hash === f.fact_hash) return wide.has(Number(f.id));
     return f.visibility === 'world' || purge.facts.some(p => p.fact_hash === f.fact_hash && ['*', f.entity_slug, f.source_markdown_slug].includes(p.subject));
   }).map(f => String(Number(f.id)));
-  return { rows: [...found.rows, ...gone.map(id => rows.find(r => r.table === 'facts' && r.id === id) ?? { table: 'facts' as const, id, depth: 1 })], kept: facts.length - gone.length };
+  return { rows: [...found.rows, ...gone.map(id => rows.find(r => r.table === 'facts' && r.id === id) ?? { table: 'facts' as const, id, depth: 1 })], kept: facts.length - gone.length,
+    shared: purge.closed ? [] : facts.filter(f => f.visibility === 'world' && !gone.includes(String(Number(f.id)))).map(f => Number(f.id)) };
 }

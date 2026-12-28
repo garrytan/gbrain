@@ -18,10 +18,12 @@ import { softDeleteSyncPages } from '../src/core/company-brain/profile.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
+import { readForgetTarget } from '../src/core/persistence/forget-prepare.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { listKeptPages, readKeptRows } from '../src/core/persistence/kept-pages.ts';
 import { restoreKeptPage } from '../src/core/persistence/kept-restore.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { openCopyableBrain, type CopyableBrain } from './helpers/copyable-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -115,6 +117,46 @@ for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres
     expect(left.map(copy => copy.slug).sort()).toEqual([LIST, PLAN]);
     expect(left.find(copy => copy.slug === PLAN)!.rows.timeline_entries!.map(entry => entry.summary)).toEqual(['The new plan was made']);
     expect(left.find(copy => copy.slug === LIST)!.rows.links!.map(link => link.context)).toEqual(['See the new plan']);
+  });
+
+  for (const later of [false, true]) it(`a page purge replayed after a restore leaves a fact saved about the page with the readers it had${later ? ', also when the page became private after the backup' : ''}`, async (brain, replay) => {
+    await call(brain.engine, 'remember', { fact: CLAIM, entity: PERSON, provenance: 'a call', visibility: 'world', request_id: randomUUID() });
+    const hide = () => put(brain.engine, PERSON, 'A neighbour.', 'Alice Example', 'visibility: private\n');
+    if (later) await put(brain.engine, PERSON, 'A neighbour.', 'Alice Example');
+    else await hide();
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    if (later) await hide();
+    await purgePage(brain.engine, PERSON);
+    await replay(restored, archivedAt);
+    for (const engine of [brain.engine, restored]) {
+      expect(await engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1', [PERSON])).toEqual([]);
+      expect(await engine.executeRaw('SELECT visibility, expired_at IS NULL AS live FROM facts WHERE fact = $1', [CLAIM])).toEqual([{ visibility: 'private', live: true }]);
+    }
+  });
+
+  for (const from of ['the page', 'a fact on the page'] as const) it(`a page purge replayed after a restore keeps a confirmed fact on a member's page that came from ${from} with the readers the purge left it`, async (brain, replay) => {
+    const own = 'memory/members/alice-example', named = (reader: string) => `readable_by: ['member:${reader}']\n`;
+    for (const id of ['alice-example', 'charlie-example']) await brain.engine.executeRaw('INSERT INTO access_members (id) VALUES ($1) ON CONFLICT DO NOTHING', [id]);
+    await put(brain.engine, PLAN, 'The plan.');
+    await put(brain.engine, own, 'Notes.', own, named('alice-example'));
+    const plan = await pageId(brain.engine, PLAN);
+    const insert = async (page: string, fact: string) => Number((await brain.engine.executeRaw<{ id: number }>( // gbrain-allow-direct-insert: a fact on a member's page
+      "INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ('default', $1, $1, $2, 'mcp:remember', 'world') RETURNING id", [page, fact]))[0]!.id);
+    const fact = await insert(own, CLAIM), input = from === 'the page' ? ['pages', plan] : ['facts', await insert(PLAN, 'The plan has a vault')];
+    expect(await setRowTier(brain.engine, { table: 'facts', id: fact, sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' })).toBe(true);
+    await brain.engine.executeRaw("INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, $2, $3, 'default')", [String(fact), input[0], String(input[1])]);
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await put(brain.engine, PLAN, 'The plan.', PLAN, named('charlie-example'));
+    await brain.engine.executeRaw("UPDATE facts SET visibility = 'private' WHERE id = $1", [fact]);
+    await purgePage(brain.engine, PLAN);
+    await replay(restored, archivedAt);
+    for (const engine of [brain.engine, restored]) {
+      expect(await engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1', [PLAN])).toEqual([]);
+      expect(await engine.executeRaw('SELECT visibility, expired_at IS NULL AS live FROM facts WHERE id = $1', [fact])).toEqual([{ visibility: 'private', live: true }]);
+    }
+    if (from === 'the page') expect(await readForgetTarget(brain.engine, fact, 'default', true, true, false, own)).toBeNull();
+    expect(await readForgetTarget(restored, fact, 'default', true, true, false, own)).toBeNull();
+    expect(await readForgetTarget(restored, fact, 'default', false, false)).not.toBeNull();
   });
 
   it('a page purge replayed after a restore keeps the copy of another page that was given the name since', async (brain, replay) => {

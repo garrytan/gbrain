@@ -38,8 +38,11 @@ import { readConfigWithPrefix } from '../engine-sql/config.ts';
 import { listFactPages, listFactsWithoutPage, listPagesById, listPagesOfFacts } from '../engine-sql/closed-sources.ts';
 import type { MarkedPurge } from './closed-sources.ts';
 import { sourcePageFolder } from '../page-folder.ts';
+import { isHoldingSlug } from '../facts-fence.ts';
+import { MEMBER_PAGE_PREFIX, SCOPE_PAGE_SLUG } from '../access/principals.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import { describePlaces, recordPurgedFacts, searchPurgePlaces, type PurgePlace } from '../facts/purge-places.ts';
+import { privateFactLostInput } from '../facts/private-fact-pages.ts';
 import { recordFactWithdrawal } from '../facts/withdrawal.ts';
 import { PURGE_UNPROVEN_EXIT_CODE } from '../exit-codes.ts';
 import { readDerivedPurgeClaims, readReferencedPageDerivationInputs, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
@@ -322,6 +325,9 @@ interface ReplayedFact {
   /** What says the same under another name, for a purge recorded under another identity of the source. */
   named: Required<Pick<ReplayDetail, 'named_facts' | 'named_takes'>>;
 }
+/** Whether a purge writes its tombstone for page `slug` too, when a purged fact about something else sits there (`ownPageSubjectSql`). */
+const holdsFactsAboutOthers = (slug: string | null): boolean => isHoldingSlug(slug) || slug === SCOPE_PAGE_SLUG || !!slug?.startsWith(MEMBER_PAGE_PREFIX);
+
 /**
  * A fact is the purged one when the purge recorded its id, it says the same and it was made when that one was. Any other row that says the same of the
  * same person or thing may be someone else's by now, so it is hidden and named, never deleted. The person is found by the page the purge
@@ -355,8 +361,15 @@ async function readReplayedFact(tx: BrainEngine, intent: ReplayedIntent): Promis
   const add = (fact_hash: string, visibility: string, subject: string) => {
     if (!others.some(o => o.visibility === visibility && (subject === '*' || o.entity_slug === subject || o.slug === subject))) tombstones.set(`${fact_hash} ${visibility} ${subject}`, { fact_hash, visibility, subject });
   };
+  // A private fact that lost a page it came from may have been `world` when its line was written, and the line may still say so. An ordinary page keeps that line, as the purge left it.
+  const keepsLine = new Set<string>();
+  for (const o of others) if (o.visibility === 'private' && await privateFactLostInput(tx, 'f.id = $1::bigint', [o.id])) for (const name of [o.entity_slug, o.slug]) if (name !== null && !holdsFactsAboutOthers(name)) keepsLine.add(name);
   for (const f of intent.facts) {
-    for (const r of own) for (const subject of [r.entity_slug ?? '*', r.slug]) if (subject !== null) add(f.fact_hash, r.visibility, subject);
+    // A purge under both labels took the row under both, whichever one the restored row has: about what it is about, and on a page only when that page holds facts about others.
+    const labels = new Set(intent.facts.filter(other => other.fact_hash === f.fact_hash).map(other => other.visibility)), both = labels.size > 1;
+    for (const r of own) for (const subject of [r.entity_slug ?? '*', (both ? holdsFactsAboutOthers(r.slug) : !keepsLine.has(r.slug ?? '')) ? r.slug : null]) {
+      if (subject !== null) for (const label of both ? labels : [r.visibility]) add(f.fact_hash, label, subject);
+    }
     const page = pageNames.get(f);
     if (page) add(f.fact_hash, f.visibility, page);
     // Someone else may have the name the fact had when it was purged.
@@ -579,6 +592,7 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
   let inputs: DerivationRef[] = [];
   let inputsTruncated = false;
   let removeRows = async () => {}, unclearIds: number[] = [];
+  let sharedFacts: readonly number[] = [];
   if (onPage) {
     const restored = onPage.page;
     restoredPage = restored;
@@ -606,10 +620,10 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
           derivedFactIds: pageReplayDerivedFactIds,
           derivedTombstonedClaims: pageReplayDerivedClaims,
           derivedTombstonedHashes: pageReplayDerivedHashes,
-          census: async () => run.census.get(intent.request) ?? { targets: [], complete: !pageReplayNeedles.length }, timelineCap: Number.MAX_SAFE_INTEGER, present: run.present, keepCopy: true });
+          census: async () => run.census.get(intent.request) ?? { targets: [], complete: !pageReplayNeedles.length }, timelineCap: Number.MAX_SAFE_INTEGER, present: run.present, keepCopy: true, sharedFacts, closed: intent.closed });
         if (!swept.complete) throw replayIncomplete(intent);
         if (run.present.has('config')) await takeOffReplayed(tx, src, { facts: factIds, takes: takeIds, pages: [restored.id] });
-        await deletePurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, claims: pageReplaySegmentClaims, origin: restored, present: run.present });
+        await deletePurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, claims: pageReplaySegmentClaims, origin: restored, present: run.present, sharedFacts });
       };
     }
   } else if (fact) {
@@ -777,6 +791,7 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
   const walked = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
   const own = intent.scope === 'page' && restoredPage ? await keepOwnedFactsInReplay(tx, { id: restoredPage.id, source_id: src, slug: restoredPage.slug }, walked, intent) : null;
   const derivedRows = own ? own.rows : walked;
+  sharedFacts = own?.shared ?? [];
   const targets = ledger && derivedRows.length ? await derivedBeliefTargets(tx, src, derivedRows, { allSources: true }) : [];
   const replayHideReason = intent.scope === 'page' ? 'explicit page purge (restore replay)' : 'restore replay';
   await hideDerivedRows(tx, derivedRows, { sourceId: src, requestId: intent.request, reason: replayHideReason });
@@ -1178,7 +1193,7 @@ export async function readRestorePurgeReplay(engine: Pick<BrainEngine, 'executeR
  * grouped by request, each with its committed line. The database is complete by construction, so `purged_at` bounds nothing.
  */
 export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'executeRaw'>): Promise<PurgeMirrorLine[]> {
-  interface Recorded { request: string; source_id: string; at: string; request_id: string | null; purge: { fact_ids?: number[]; take_ids?: number[]; page_id?: number; created?: CreatedTimes; subject?: string } | null }
+  interface Recorded { request: string; source_id: string; at: string; request_id: string | null; purge: { fact_ids?: number[]; take_ids?: number[]; page_id?: number; created?: CreatedTimes; subject?: string; closed?: true } | null }
   const facts = await preRestore.executeRaw<Recorded & { visibility: string; subject: string; fact_hash: string; has_surviving: boolean }>(`SELECT
       fp.request_id::text AS request, fp.source_id, fp.visibility, fp.subject, fp.fact_hash, fp.purged_at::text AS at,
       (SELECT r.outcome->'purge' FROM persistence_requests r WHERE r.id = fp.request_id) AS purge,
@@ -1229,11 +1244,12 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
   // Read as it was stored: today's page of that name may be another one.
   const read = (purge: Recorded['purge'] | string) => typeof purge === 'string' ? JSON.parse(purge) as Recorded['purge'] : purge;
   for (const p of pages) {
-    const i = intentFor(p.request, p.source_id, p.at), { page_id, created } = read(p.purge) ?? {};
+    const i = intentFor(p.request, p.source_id, p.at), { page_id, created, closed } = read(p.purge) ?? {};
     i.scope = 'page'; i.slug = p.slug; i.request_id = p.request_id ?? i.request_id; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash];
     if (kept) i.kept = kept;
     if (page_id !== undefined) i.page_id = page_id;
     if (created) i.created = created;
+    if (closed) i.closed = true;
   }
   for (const f of facts) {
     const i = intentFor(f.request, f.source_id, f.at), purge = i.scope === 'fact' ? read(f.purge) : null;

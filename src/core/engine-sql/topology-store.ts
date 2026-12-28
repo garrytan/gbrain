@@ -11,6 +11,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import type { TopologyChange } from './persistence-claims.ts';
+import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
 import { removedSourceRescrubStatement, sourceIncarnationDeleteStatement } from './sources.ts';
 import { sqlContentReceiptStore, type ContentReceiptStore } from './writer-admin.ts';
 import { scrubCapturedPages, scrubCapturedSource } from '../persistence/capture-scrub.ts';
@@ -234,7 +235,8 @@ const RETIRE_STATE_EXPIRED_SQL = `SELECT incarnation,archived,archived = true AN
   AND archive_expires_at > '1970-01-02'::timestamptz AND archive_expires_at <= now() AS due FROM sources WHERE id=$1`;
 const RETIRE_STATE_SQL = 'SELECT incarnation,archived,true AS due FROM sources WHERE id=$1';
 const OAUTH_CLIENT_OF_SQL = 'SELECT client_id FROM oauth_clients WHERE source_id=$1 LIMIT 1';
-const DELETE_PAGE_BATCH_SQL = 'DELETE FROM pages WHERE id IN (SELECT id FROM pages WHERE source_id=$1 LIMIT $2) RETURNING id';
+const PAGE_BATCH_SQL = 'SELECT id FROM pages WHERE source_id=$1 LIMIT $2';
+const DELETE_PAGE_BATCH_SQL = 'DELETE FROM pages WHERE source_id=$1 AND id = ANY($2::bigint[]) RETURNING id';
 const EXPIRED_ARCHIVE_ROW_SQL = `SELECT id FROM sources WHERE id=$1 AND archived = true AND archived_at > '1970-01-02'::timestamptz
   AND archive_expires_at > '1970-01-02'::timestamptz AND archive_expires_at <= now()`;
 const UPDATE_SOURCE_ROOT_SQL = 'UPDATE sources SET local_path=$2,name=COALESCE($3,name),config=$4::text::jsonb WHERE id=$1';
@@ -361,7 +363,9 @@ export function sqlTopologyStore(exec: RawSql): TopologyStore {
     retireState: (sourceId, expiredOnly) => first(expiredOnly ? RETIRE_STATE_EXPIRED_SQL : RETIRE_STATE_SQL, [sourceId]),
     oauthClientOf: async sourceId => (await first<{ client_id: string }>(OAUTH_CLIENT_OF_SQL, [sourceId]))?.client_id ?? null,
     deletePageBatch: async (sourceId, limit) => {
-      const rows = await exec.executeRaw<{ id: number | string }>(DELETE_PAGE_BATCH_SQL, [sourceId, limit]);
+      const ids = (await exec.executeRaw<{ id: number | string }>(PAGE_BATCH_SQL, [sourceId, limit])).map(row => Number(row.id));
+      await keepFactReadersWithoutPages(exec, { ids }); // the source's own facts too: a removal that stops here leaves them
+      const rows = await exec.executeRaw<{ id: number | string }>(DELETE_PAGE_BATCH_SQL, [sourceId, ids]);
       // The batch's Postgres write-capture images hold the deleted pages' bodies (shadow write capture); a no-op with no capture.
       await scrubCapturedPages(exec, sourceId, [], rows.map(row => Number(row.id)));
       return rows.length;
@@ -376,6 +380,8 @@ export function sqlTopologyStore(exec: RawSql): TopologyStore {
     setBindingRelativePath: (sourceId, relativePath) => run(SET_BINDING_RELATIVE_PATH_SQL, [sourceId, relativePath]),
     countSourcePages: async sourceId => Number((await first<{ count: string }>(COUNT_SOURCE_PAGES_SQL, [sourceId]))!.count),
     async deleteSourceIncarnation(sourceId, incarnation) {
+      if (!(await exec.executeRaw('SELECT 1 FROM sources WHERE id = $1 AND incarnation = $2::uuid FOR UPDATE', [sourceId, incarnation])).length) return;
+      await keepFactReadersWithoutPages(exec, { leaving: sourceId });
       const gone = sourceIncarnationDeleteStatement(sourceId, incarnation);
       await exec.executeRaw(gone.text, gone.params);
     },

@@ -64,7 +64,8 @@ export async function factPreimages(db: BrainEngine, sourceId: string, ids: read
  * page held, or whose claim the incoming fence states, retires (fence-evidence.ts); a row the fence never held is `kept`
  * active, since no fence edit withdrew it. #8194: a row `gbrain repair open-facts` opens in place (persistence/context.ts
  * openedFactRowSql) is neither retired nor kept: fence-guard moves it to world with its id.
- * Held: the caller expires nothing.
+ * Held: the caller expires nothing. The rows are locked here, so what the caller asks next (fence-guard.ts) sees a delete of
+ * a page they came from that committed while this waited.
  */
 export async function projectFactFenceGeneration(tx: BrainEngine, input: { sourceId: string; slug: string; read: FenceRead; incoming: string;
   rows: ReadonlyArray<{ row_num: number; fact: string; visibility?: string | null }>; writer: string; prior?: ReadonlySet<string> | null }):
@@ -76,7 +77,8 @@ export async function projectFactFenceGeneration(tx: BrainEngine, input: { sourc
         AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS n(row_num integer,fact text,visibility text)
           WHERE n.row_num=f.row_num AND n.fact=f.fact AND n.visibility=f.visibility)
         AND NOT ${openedFactRowSql('f', '$3')}
-      ORDER BY f.row_num, f.id`, [input.sourceId, input.slug, input.incoming])).map(row => row.preimage);
+      ORDER BY f.id FOR UPDATE`, [input.sourceId, input.slug, input.incoming])).map(row => row.preimage)
+    .sort((a, b) => Number(a.row_num) - Number(b.row_num) || Number(a.id) - Number(b.id));
   const extractor = (row: FactPreimage) => (row.source ?? '').startsWith('cli:extract-conversation-facts');
   const { held } = await factsFenceHeld(tx, { sourceId: input.sourceId, slug: input.slug, rows: candidates.filter(row => !extractor(row)), prior: input.prior });
   const claims = new Set(input.rows.map(row => row.fact));

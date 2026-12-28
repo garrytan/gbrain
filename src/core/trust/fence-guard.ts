@@ -17,7 +17,8 @@
  *   trusted non-world fact of the page at any row number, is inserted at that
  *   row's visibility and its proposal carries the widening, which only the
  *   owner's accept applies (GST-2511); until then later writes of the same
- *   fence keep that contested row narrower.
+ *   fence keep that contested row narrower. A private row that came from a
+ *   page no longer there to be checked is kept private the same way.
  * - Operator open (#8194): only inside `gbrain repair open-facts`
  *   (persistence/context.ts withOpenFacts), a named private row whose cell is
  *   now world at the same row number and claim is guarded at any tier and
@@ -33,6 +34,7 @@
  *   (trust/held-removals.ts).
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
+import { factInputGoneSql } from '../facts/private-fact-pages.ts';
 import { currentWriteTrust, openedFactRowSql } from '../persistence/context.ts';
 import type { WriteGateConfig } from '../write-gate.ts';
 import { decideFactWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../write-gate-store.ts';
@@ -48,6 +50,16 @@ import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pendin
 
 type FenceFact = NewFact & { row_num: number };
 const WRITER_RANK = trustRankSql(`COALESCE(NULLIF(current_setting('gbrain.write_trust_tier', true), ''), 'unknown')`);
+
+/** Fact `f` keeps its narrower visibility though its fence row says `world`: an unanswered widening proposal holds it, or a page it came from is no longer there to be checked. */
+const heldWideningSql = (f: string) => `${f}.visibility <> 'world' AND (EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.action IN ('supersede_fact', 'confirm') AND tp.related_table = 'facts'
+      AND tp.related_id = ${f}.id AND tp.status IN ('pending', 'rejected', 'undone') AND tp.before_state->'visibility' IS NOT NULL) OR ${factInputGoneSql(f)})`;
+
+/** The facts among `ids` that `heldWideningSql` holds. */
+export async function heldWidenings(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: readonly number[]): Promise<Set<number>> {
+  if (!ids.length) return new Set();
+  return new Set((await db.executeRaw<{ id: number }>(`SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.id = ANY($2::bigint[]) AND ${heldWideningSql('f')}`, [sourceId, [...ids]])).map(r => Number(r.id)));
+}
 
 export interface FenceGuard<T extends FenceFact> {
   /** The fence rows to insert (held and rejected rows removed, moved rows removed). */
@@ -68,8 +80,8 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // GST-2511: a contested row a widening proposal stored narrower (pending, rejected or undone) is held at its visibility
   // while the fence still asks for world at its position. GST-2891: whatever the writer's tier: re-deriving the unchanged
   // row (a sync after an unrelated edit, a re-put) is not the owner's accept, which alone applies the widening.
-  const held = `f.visibility <> 'world' AND EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.action IN ('supersede_fact', 'confirm') AND tp.related_table = 'facts'
-      AND tp.related_id = f.id AND tp.status IN ('pending', 'rejected', 'undone') AND tp.before_state->'visibility' IS NOT NULL)
+  // So is a private row that came from a page no longer there to be checked (factInputGoneSql).
+  const held = `${heldWideningSql('f')}
     AND EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS w(row_num integer, fact text, visibility text)
       WHERE w.row_num = f.row_num AND w.fact = f.fact AND w.visibility = 'world')`;
   // #8194: a row `gbrain repair open-facts` opens (withOpenFacts: only private to world, same row number and claim) is guarded at

@@ -19,6 +19,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { gbrainPath } from '../src/core/config.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import {
   assessDestructiveImpact,
   checkDestructiveConfirmation,
@@ -33,6 +34,9 @@ import {
   SOFT_DELETE_TTL_HOURS,
   type DestructiveImpact,
 } from '../src/core/destructive-guard.ts';
+
+/** A stub engine whose transaction runs on the stub itself. */
+const withTransaction = (stub: object) => Object.assign(stub, { transaction: (fn: (tx: unknown) => unknown) => fn(stub) }) as never;
 
 // Tier 3 opt-out — these tests need the cold-init schema path so the v33
 // migration columns exist on the brain under test. Unset for this file's
@@ -479,24 +483,37 @@ describe('soft-delete + restore lifecycle (column-based v0.26.5)', () => {
     // The sweep reads candidates, then deletes one row at a time. Reproduce a
     // stamp flip landing in between: the moment the first DELETE arrives, both
     // rows' stamps degrade to the refusal set — the DELETE itself must refuse.
+    // The delete runs in a transaction, which would lock the flip out: it is
+    // undone when its first DELETE arrives and runs again after the flip.
     const orig = engine.executeRaw.bind(engine);
+    const origTransaction = engine.transaction.bind(engine);
+    const early = new Error('the flip lands first');
     let flipped = false;
-    engine.executeRaw = (async (sql: string, params?: unknown[]) => {
-      if (!flipped && typeof sql === 'string' && sql.includes('DELETE FROM sources')) {
-        flipped = true;
-        await orig(
-          `UPDATE sources SET archive_expires_at = '1970-01-01T00:00:00Z' WHERE id = $1`,
-          [flipExpiryId],
-        );
-        await orig(`UPDATE sources SET archived_at = NULL WHERE id = $1`, [flipArchId]);
-      }
-      return orig(sql, params);
-    }) as typeof engine.executeRaw;
+    engine.transaction = (async <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => {
+      const reached = Symbol('first delete');
+      const run = () => origTransaction(async tx => {
+        const txRaw = tx.executeRaw.bind(tx);
+        tx.executeRaw = (async (sql: string, params?: unknown[]) => {
+          if (!flipped && sql.includes('DELETE FROM sources')) throw early;
+          return txRaw(sql, params);
+        }) as typeof tx.executeRaw;
+        return fn(tx);
+      });
+      const first = await run().catch(error => { if (error !== early) throw error; return reached; });
+      if (first !== reached) return first as T;
+      flipped = true;
+      await orig(
+        `UPDATE sources SET archive_expires_at = '1970-01-01T00:00:00Z' WHERE id = $1`,
+        [flipExpiryId],
+      );
+      await orig(`UPDATE sources SET archived_at = NULL WHERE id = $1`, [flipArchId]);
+      return run();
+    }) as typeof engine.transaction;
     let purged: string[] = [];
     try {
       ({ purged } = await purgeExpiredSources(engine));
     } finally {
-      engine.executeRaw = orig;
+      engine.transaction = origTransaction;
     }
     expect(flipped).toBe(true);
     expect(purged).not.toContain(flipExpiryId);
@@ -559,7 +576,7 @@ describe('soft-delete + restore lifecycle (column-based v0.26.5)', () => {
 
   // GBRA-130 A-50: a non-FK error is never read as FK-blocked. One source's own failure (57014) is blocked with its
   // classified code and the manual purge, and the sweep continues; a run-scoped error (lost connection) still re-raises.
-  const nonFkStub = (code: string, message: string) => ({
+  const nonFkStub = (code: string, message: string) => withTransaction({
     async executeRaw(sql: string): Promise<Array<{ id: string }>> {
       if (sql.includes('archive_expires_at IS NULL')) return []; // #5452 unverified-archive listing: none here
       if (sql.includes('FROM persistence_brain')) return [{ enabled: false } as never]; // #6482: one well-formed unmanaged row
@@ -567,7 +584,7 @@ describe('soft-delete + restore lifecycle (column-based v0.26.5)', () => {
       throw Object.assign(new Error(message), { code }); // NOT the FK class
     },
     readManagedModeRows: async () => [{ enabled: false }], // the typed guard read: the same unmanaged row
-  }) as never;
+  });
 
   test('gbrain#4115 — a NON-FK error re-raises instead of reading as blocked (review gap G8)', async () => {
     await expect(purgeExpiredSources(nonFkStub('08006', 'Connection terminated unexpectedly'))).rejects.toThrow('Connection terminated');
@@ -579,7 +596,7 @@ describe('soft-delete + restore lifecycle (column-based v0.26.5)', () => {
   });
 
   test('gbrain#4115 — a source restored between SELECT and DELETE is neither purged nor blocked (review gap G8)', async () => {
-    const stub = {
+    const stub = withTransaction({
       async executeRaw(sql: string): Promise<Array<{ id: string }>> {
         if (sql.includes('archive_expires_at IS NULL')) return []; // #5452 unverified-archive listing: none here
         if (sql.includes('FROM persistence_brain')) return [{ enabled: false } as never]; // #6482: one well-formed unmanaged row
@@ -587,7 +604,7 @@ describe('soft-delete + restore lifecycle (column-based v0.26.5)', () => {
         return []; // per-id DELETE re-checks the expiry predicate → 0 rows
       },
       readManagedModeRows: async () => [{ enabled: false }], // the typed guard read: the same unmanaged row
-    } as never;
+    });
     const { purged, blocked } = await purgeExpiredSources(stub);
     expect(purged).toEqual([]);
     expect(blocked).toEqual([]);
@@ -887,7 +904,7 @@ describe('formatters (display helpers)', () => {
 
 describe('purgeExpiredSources — clone cleanup containment', () => {
   function purgeStubFor(id: string, localPath: string) {
-    return {
+    return withTransaction({
       executeRaw: async (sql: string) => {
         if (sql.includes('FROM persistence_brain')) return [{ enabled: false }]; // #6482: one well-formed unmanaged row
         if (sql.trimStart().startsWith('SELECT')) {
@@ -896,7 +913,7 @@ describe('purgeExpiredSources — clone cleanup containment', () => {
         return [{ id }];
       },
       readManagedModeRows: async () => [{ enabled: false }], // the typed guard read: the same unmanaged row
-    } as never;
+    });
   }
 
   test('a corrupt row whose local_path IS the clone root never deletes sibling mirrors; the pinned shape still cleans up', async () => {
