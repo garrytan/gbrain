@@ -270,6 +270,8 @@ export function recallDeliveredField(delivered: unknown, fullMeta: boolean): Rec
     fallback_reason?: unknown;
     reason?: unknown;
   };
+  // The passages come from the whole page, so the ranked chunk is no locator for them; the row names the page.
+  if (d.reason === 'matching_passages' && d.truncated !== true) return undefined;
   const out: Record<string, unknown> = { ...(leanDeliveredField(d) ?? {}) };
   if (Array.isArray(d.chunk_ids) && d.chunk_ids.length > 0) out.chunk_ids = d.chunk_ids;
   if (Array.isArray(d.match_spans) && d.match_spans.length > 0) out.match_spans = d.match_spans;

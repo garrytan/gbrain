@@ -53,6 +53,8 @@ beforeAll(async () => {
   __setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({ embeddings: values.map(embed), values, usage: { tokens: 1 } })) as never);
   await engine.initSchema();
   await engine.setConfig('search.track_retrieval', 'false');
+  // Long rows, so that an answer has something to cut; the default rows are short (question-passages.test.ts).
+  await engine.setConfig('search.long_page_unit', 'section');
   await asOwner(engine, async tx => {
     const page = (slug: string, title: string, type: string, body: string) =>
       importFromContent(tx, slug, serializeMarkdown({}, body, '', { type, title, tags: [] }), { forceRechunk: true });
