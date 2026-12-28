@@ -808,7 +808,7 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
 
     for (const [what, first, later] of [
       ['a question about a password', ORDINARY[1]!, 'Please write to alice@acme-example.test today.'],
-      ['two passwords, one as long as the address', 'password: hunter2lettuce1\nsecret: other1234567890', 'Please write to alice@acme.test today.'],
+      ['two passwords, one as long as the address', 'password: hunter2lettuce1\npassword: hunter2lettuce2', 'Please write to alice@acme.test today.'],
     ] as const) test(`an address stays when the version before this one saved a chat without a login, and the chat lost ${what}`, async () => {
       await save(8, [['user', day(8, 0), first], NAMED[1]!]);
       // That version left the empty list out.
