@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
-import { isAbsolute, join } from 'path';
+import { basename, dirname, isAbsolute, join } from 'path';
 import { homedir } from 'os';
 import { GBrainError, type EngineConfig, type EmbeddingColumnConfig } from './types.ts';
 import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db-merge.ts';
@@ -735,6 +735,23 @@ export function envShadowDetected(dir: string = process.cwd()): boolean {
   return url !== '' && effectiveEnvDatabaseUrl(dir) === undefined;
 }
 
+/**
+ * The database beside the config file, when the recorded absolute `database_path` is gone and this directory is the one it
+ * lay in, now at another path: `persistence/host.json` was made at that old place. A path on another disk never matches.
+ */
+function databaseBesideConfig(config: GBrainConfig): string | undefined {
+  const recorded = config.database_path;
+  if (typeof recorded !== 'string' || !isAbsolute(recorded) || basename(dirname(recorded)) !== basename(getConfigDir()) || existsSync(recorded)) return undefined;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- basename of the path in the user's own config, below GBrain's own directory
+  const beside = join(getConfigDir(), basename(recorded));
+  if (!existsSync(beside)) return undefined;
+  try {
+    const made = JSON.parse(readFileSync(join(getConfigDir(), 'persistence', 'host.json'), 'utf8'))?.minted_under;
+    const home = made?.gbrain_home?.trim() || made?.home;
+    return typeof home === 'string' && join(home, basename(getConfigDir())) === dirname(recorded) ? beside : undefined;
+  } catch { return undefined; } // silent-read-ok: without a readable host identity nothing shows that this directory moved
+}
+
 export function loadConfig(): GBrainConfig | null {
   // #3893 (reimplemented from @y2688): fill process.env from the
   // operator-owned ~/.gbrain/.env BEFORE the env-over-file merge below, so
@@ -764,10 +781,15 @@ export function loadConfig(): GBrainConfig | null {
     ? 'postgres'
     : fileConfig?.engine || (fileConfig?.database_path ? 'pglite' : 'postgres');
 
+  // A brain whose whole directory was copied to another path (a new computer, another user name) still names its old database
+  // path; opening that would create an empty brain there and save into it. The database beside this config is the one it means.
+  const movedDatabase = fileConfig ? databaseBesideConfig(fileConfig) : undefined;
+
   // Merge: env vars override config file. READ only — never mutate process.env.
   const merged = {
     ...fileConfig,
     engine: inferredEngine,
+    ...(movedDatabase ? { database_path: movedDatabase } : {}),
     ...(dbUrl ? { database_url: dbUrl } : {}),
     ...(dbUrl ? { database_path: undefined } : {}),
     ...(process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {}),

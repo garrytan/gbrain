@@ -190,6 +190,10 @@ function unexpectedRecoveryBytes(message: string, row: WriteRequest, when: strin
     { fix: ownerStatusFix(row.source_id) });
 }
 /** Creates the file's parent directories, confined to its source root. */
+/** The checkout moved after the files were prepared (checkout-copy.ts followed it): the write is prepared again for the new place. */
+export function preparedElsewhere(files: ReadonlyArray<{ root: string }>, binding: Pick<WorktreeBinding, 'local_path'>): boolean {
+  return files.some(file => !isWriteTargetContained(file.root, binding.local_path!));
+}
 function prepareParent(file: Pick<PageMutationFile, 'path' | 'root' | 'publishMode'>): void {
   if (!isWriteTargetContained(file.path, file.root)) throw opError('storage_error', 'Canonical file target escapes its source root.',
     `The file path resolves outside its source's canonical root (a symlinked directory or a moved checkout), so the file was not written. ${confinementCheck}`,
@@ -650,8 +654,8 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         WHERE worktree_id=$1::uuid AND id<>$2::uuid AND recovery IS NOT NULL
         UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL LIMIT 1`,
       [row.worktree_id, row.id]);
-      if (blocked.length) {
-        await releaseUnpublishedClaim(engine, row, 'recovery_required');
+      if (blocked.length || preparedElsewhere(files, binding)) {
+        await releaseUnpublishedClaim(engine, row, blocked.length ? 'recovery_required' : 'writer_busy');
         return (await getWriteRequestById(engine, row.id))!;
       }
     }
