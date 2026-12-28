@@ -742,6 +742,7 @@ export function envShadowDetected(dir: string = process.cwd()): boolean {
 function databaseBesideConfig(config: GBrainConfig): string | undefined {
   const recorded = config.database_path;
   if (typeof recorded !== 'string' || !isAbsolute(recorded) || basename(dirname(recorded)) !== basename(getConfigDir()) || existsSync(recorded)) return undefined;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- basename of the path in the user's own config, below GBrain's own directory
   const beside = join(getConfigDir(), basename(recorded));
   if (!existsSync(beside)) return undefined;
   try {
