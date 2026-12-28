@@ -28,6 +28,7 @@ import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { prepareManagedFactsSession, publishManagedFacts } from '../src/core/persistence/facts-maintenance.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { PERSISTENCE_PROTOCOL_PREDICATE } from '../src/core/persistence/protocol.ts';
@@ -38,6 +39,7 @@ import { durableGitRepo } from './helpers/git-publication.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { waitFor } from './helpers/wait-for.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const ALICE = 'people/alice-example', ACME = 'companies/acme-example', NOTE = 'chats/planning', NOBODY = 'memory/unattributed';
 const CLAIM_ALICE = 'Alice-example owns the synthetic onboarding checklist.';
@@ -171,6 +173,23 @@ for (const backend of testBackends()) describe(`[${backend}] facts whose save fa
     await outcome(run());
     expect(await saved(engine)).toEqual([CLAIM_ALICE]);
     expect(readFileSync(join(root, `${ACME}.md`), 'utf8')).toBe('Something else entirely, not read by any sync.\n');
+  }), 180_000);
+
+  test('a note whose other page has a facts table nobody can read: the page whose save failed still gets its own', () => brain(async world => {
+    const { engine, ctx, root } = world;
+    await put(ctx, ALICE, 'person');
+    await put(ctx, ACME, 'company');
+    const asked = await model(engine, () => [{ fact: CLAIM_ALICE, entity: ALICE }, { fact: CLAIM_ACME, entity: ACME }]);
+    const table = `${TEXT}\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim |\n|---|---|\n| x | broken |\n<!--- gbrain:facts:end -->\n`;
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw('UPDATE pages SET compiled_truth=replace(compiled_truth, $1, $2) WHERE slug=$3', [TEXT, table, ACME]), TEST_WRITE_ATTRIBUTION));
+    const file = join(root, `${ACME}.md`);
+    writeFileSync(file, readFileSync(file, 'utf8').replace(TEXT, table));
+    const run = await noteJob(world);
+    await whileFailing(engine, ALICE, () => outcome(run()));
+    expect([await receipts(engine, ALICE), await receipts(engine, ACME)]).toEqual([['storage_error'], ['invalid_params']]);
+    await outcome(run());
+    expect(await saved(engine)).toEqual([CLAIM_ALICE]);
+    expect(asked).toHaveLength(1);
   }), 180_000);
 
   test('a save that failed on its second try, after another note had taken the page first, is made again too', () => brain(async world => {
