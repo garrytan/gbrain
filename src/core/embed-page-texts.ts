@@ -1,4 +1,4 @@
-import { AITransientError } from './ai/errors.ts';
+import { AITransientError, isProviderCreditRefusal } from './ai/errors.ts';
 import type { PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { isEmbeddingWidthError } from './ai/embedding-answer-faults.ts';
 import { isEmbeddingZeroNormError } from './ai/embedding-guard.ts';
@@ -21,11 +21,11 @@ export interface PageTextVectors {
 
 /**
  * Whether sending each text alone can save its siblings. Not for a rate limit or an outage (the texts are not the
- * problem, and one call per text would only hit the provider harder), a rejected key, or a wrong vector width (#12110:
- * every text gets the same width).
+ * problem, and one call per text would only hit the provider harder), a rejected key, an account out of credit (every
+ * text gets the same refusal), or a wrong vector width (#12110: every text gets the same width).
  */
 function isolatesPerText(e: unknown): boolean {
-  if (isEmbeddingZeroNormError(e) || isEmbeddingWidthError(e)) return false;
+  if (isEmbeddingZeroNormError(e) || isEmbeddingWidthError(e) || isProviderCreditRefusal(e)) return false;
   if (!isSingleInputOverLengthError(e) && (isEmbedRetriableError(e) || isTransientNetworkEmbedError(e) || e instanceof AITransientError)) return false;
   const status = statusFromCause(e);
   return status !== 401 && status !== 403;

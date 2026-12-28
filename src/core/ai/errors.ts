@@ -315,6 +315,23 @@ function billingErrorBody(responseBody: unknown): boolean {
     return false;
   }
 }
+/**
+ * The provider refused the request because the account cannot pay for it: HTTP 402, or a response body whose error
+ * type or code is one of BILLING_ERROR_CODES (OpenAI answers an exhausted quota with HTTP 429 `insufficient_quota`).
+ * Waiting does not refill an account, so a caller that retries a rate limit must not retry this. Read from the status
+ * and the parsed body only, never from the message: providers also word a per-minute rate limit as an exceeded quota,
+ * and that one clears by waiting.
+ */
+export function isProviderCreditRefusal(err: unknown): boolean {
+  try {
+    for (const layer of wrappedErrorLayers(err)) {
+      if (numericStatusOf(layer) === 402 || billingErrorBody(layer.responseBody)) return true;
+    }
+  } catch {
+    // A throwing getter on a wrapped error ends the walk: what cannot be read is not a credit refusal.
+  }
+  return false;
+}
 const AUTH_MESSAGE_RE =
   /authentication_error|permission_error|invalid (?:x-)?api[-_ ]?key|api key (?:is )?(?:invalid|expired|missing)|unauthorized|failed to authenticate|oauth session expired/i;
 export const RATE_MESSAGE_RE = /rate[-_ ]?limit(?:ed|_error)?\b|too many requests/i;
