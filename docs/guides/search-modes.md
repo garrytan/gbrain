@@ -180,10 +180,9 @@ Several of the knobs deserve a sentence:
   `--until` cutoffs are enforced before computing or emitting any edge or
   annotation, and hitting the hop or node cap fails closed with
   `supersede_chain_truncated` (`bounds_exceeded`). Leaving it `false` preserves
-  baseline single-hop supersession downranking. **Say to your agent:** *"Enable
-  multi-hop supersession promotion for search"* (no skill backs this; your agent
-  runs `gbrain config set search.supersession_promote true`, and
-  `gbrain config set search.supersession_promote false` restores the default).
+  baseline single-hop supersession downranking. It will be removed on or after
+  19 January 2027; if you switched it on, clear it with
+  `gbrain config unset search.supersession_promote`.
 - **`keyword_arm_confidence_floor`** (config key
   `search.keyword_arm_confidence_floor`; off in every bundle) down-weights the
   keyword and title arms in the fusion when the keyword arm's top-vs-second
