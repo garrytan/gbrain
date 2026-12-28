@@ -42,7 +42,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { derivationPrivateSql, effectiveVisibility, folderRestrictedSql, privacyAliasSql, privateSnapshotFilterFragment, strictestVisibility, type Visibility } from '../search/private-visibility.ts';
-import { strikeFenceRow } from '../facts/forget.ts';
+import { setFactRowVisibility } from '../facts/fence-in-place.ts';
 import { factProvenanceSlugSql } from '../facts/private-fact-pages.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
@@ -312,7 +312,7 @@ async function applyFactItem(ctx: Parameters<RepairHandler['apply']>[0], item: R
   const snapshot = fact.source_markdown_slug ? await ctx.engine.readPageSnapshot(fact.source_markdown_slug, { sourceId: item.source_id }) : null;
   if (!snapshot) return false;
   if (isSegmentedPage(snapshot.page)) return leftWorld(fact, 'its page is stored in segments, which this repair does not rewrite');
-  const body = strikeFenceRow(snapshot.page.compiled_truth ?? '', fact.row_num, row => ({ ...row, visibility: 'private' }));
+  const body = setFactRowVisibility(snapshot.page.compiled_truth ?? '', fact.row_num, () => 'private', { slug: snapshot.page.slug });
   if (body === null) return leftWorld(fact, 'its row was not found in the page\'s facts fence');
   const held = await labelWrite(ctx, item, snapshot, serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags), { set: {}, remove: [] });
   if (held) return held;

@@ -10,7 +10,7 @@ import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import type { BrainEngine } from '../engine.ts';
 import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
-import { derivationPrivateSql } from '../search/private-visibility.ts';
+import { derivationPrivateSql, privacyPartSql } from '../search/private-visibility.ts';
 import { ACCESS_TABLES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPageJoinSql, factDerivationInputPagesExistSql, factProvenanceSlugSql, PAGES_READABLE_SQL, RENAME_TABLES_READABLE_SQL } from './provenance-slug-sql.ts';
 
 export { factProvenanceSlugSql };
@@ -63,6 +63,14 @@ export function factInputGoneSql(f: string): string {
  */
 export const endedWithoutInputSql = (f: string, states: string): string =>
   `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`;
+
+/**
+ * Fact `f` has no row on any page because a page it came from is private (deleted or not), in a source that keeps private pages
+ * out of Git (facts-prepare.ts). Once that page is purged, only the input it left on the fact says so, and the fact is private.
+ */
+export const keptOutOfGitSql = (f: string): string => `(${f}.row_num IS NULL AND EXISTS (SELECT 1 FROM sources kept_s WHERE kept_s.id = ${f}.source_id
+    AND COALESCE(kept_s.config->>'canonical', '') = 'git' AND btrim(COALESCE(kept_s.config->>'private_to', '')) = '')
+  AND ((${f}.visibility = 'private' AND (${factInputGoneSql(f)})) OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'kept_di', 'kept_p')} AND NOT ${privacyPartSql('kept_p')})))`;
 
 /** The input a fact on a member's own page records for page id `id` (text), when that page went and the member could not read it. No page has such a key. */
 export const closedInputKeySql = (id: string): string => `('~closed:' || ${id})`;

@@ -20,7 +20,7 @@
  * `preview_changed`. Every write locks the holding, provenance and entity pages FOR SHARE and rechecks each fact under
  * its row lock, so a page flipped private meanwhile keeps its fact private. Database-only rows change in place (a managed
  * brain: the OPEN_FACTS_INTENT maintenance request; otherwise a maintenance transaction). A fenced row is opened by the
- * label-only door with its cell set to world (strikeFenceRow): on a managed brain the publication names the rows
+ * label-only door with its cell set to world (setFactRowVisibility): on a managed brain the publication names the rows
  * (`open_facts`) and its projection runs under withOpenFacts, so fence-guard moves each row to world in place with its id
  * and tier; elsewhere the page import does not re-project the fence, so the row is opened in place in the same
  * transaction, before a file in the source's checkout is written, and a row the locked recheck keeps private rolls the
@@ -34,7 +34,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { strikeFenceRow } from '../facts/forget.ts';
+import { setFactRowVisibility } from '../facts/fence-in-place.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { factOnMemberPageSql, factPageReasons, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
@@ -468,9 +468,8 @@ async function applyFence(ctx: OperationContext, item: OpenItem): Promise<Repair
   const struck: FactRef[] = [];
   for (const fact of group.facts) {
     for (const key of ['compiled_truth', 'timeline'] as const) {
-      let hit = false;
-      const next = strikeFenceRow(sections[key] ?? snapshot.page[key] ?? '', fact.row_num!, row => row.claim === fact.fact && row.visibility === from ? (hit = true, { ...row, visibility: to }) : row);
-      if (next === null || !hit) continue;
+      const next = setFactRowVisibility(sections[key] ?? snapshot.page[key] ?? '', fact.row_num!, row => row.claim === fact.fact && row.visibility === from ? to : null, { slug: group.slug });
+      if (next === null) continue;
       sections[key] = next;
       struck.push(fact);
       break;
