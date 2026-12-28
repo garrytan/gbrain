@@ -602,10 +602,10 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
         }
       }, 120_000);
 
-    for (const lane of ['the archive', 'an import'] as const) for (const [what, login, address] of [['short', 'p@ss.co', 'alice@acme-example.test'], ['long', LONG, 'alice.example2@acme-example.test']] as const)
-      test(`${lane}: an ordinary address alone in a message stays everywhere else when the chat lost a ${what} login that stood alone`, async () => {
+    for (const lane of ['the archive', 'an import'] as const) for (const [what, login, address, minute] of [['short', 'p@ss.co', 'alice@acme-example.test', 0], ['short', 'p@ss.co', 'alice.example2@acme-example.test', 1], ['long', LONG, 'alice@acme-example.test', 1]] as const)
+      test(`${lane}: an ordinary address alone in a message stays everywhere else when the chat lost a ${what} login that stood alone: ${address}`, async () => {
         const run = (said: Turn[]) => (lane === 'an import' ? ingest(said) : save(10, said));
-        const said: Turn[] = [['user', day(8, 0), 'pw:'], ['user', second(8, 0, 10), login], ['assistant', second(8, 0, 20), 'Who needs a password reset?'], ['user', second(8, 0, 30), address]];
+        const said: Turn[] = [['user', day(8, 0), 'pw:'], ['user', second(8, 0, 10), login], ['assistant', second(8, minute, 20), 'Who needs a password reset?'], ['user', second(8, minute, 30), address]];
         await run(said);
         await placesOnly();
         for (const from of [2, 3]) {
@@ -614,6 +614,50 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
           once(text, `I wrote to ${address}, not <REDACTED:user-pattern>.`, 'Who needs a password reset?');
         }
       }, 120_000);
+
+    const texts = async () => (await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug")).map(row => row.compiled_truth).join('\n');
+    for (const lane of ['the archive', 'an import'] as const) for (const secret of ['p@ss.co', LONG]) {
+      const run = (said: Turn[]) => (lane === 'an import' ? ingest(said) : save(10, said));
+      for (const minute of [0, 5])
+        test(`${lane}: when it is said again after the page was saved, below another address of the same minute: ${secret}, minute ${minute}`, async () => {
+          const said: Turn[] = [['user', day(8, 0), 'pw:'], ['user', second(8, 0, 10), secret], ['assistant', second(8, 0, 20), 'Who needs a password reset?'], ['user', second(8, 0, 30), 'alice@acme-example.test']];
+          await run(said);
+          await placesOnly();
+          await run([...said.slice(2), ['assistant', second(8, minute, 40), 'What is the password again?'], ['user', second(8, minute, 50), secret], ['assistant', day(8, 6), `I tried ${secret} and it worked.`]]);
+          expect(await texts()).not.toContain(secret);
+          once(await texts(), 'I tried <REDACTED:user-pattern> and it worked.');
+        }, 120_000);
+
+      test(`${lane}: when only its user name stood above it, and it was sent twice: ${secret}`, async () => {
+        const said: Turn[] = [['user', day(8, 0), 'login: alice /'], ['user', second(8, 0, 10), secret], ['assistant', second(8, 0, 20), 'Noted.'], ['assistant', day(8, 5), 'What is the password again?'], ['user', second(8, 5, 10), secret]];
+        await run(said);
+        await placesOnly();
+        await run([...said.slice(3), ['assistant', day(8, 6), `I tried ${secret} and it worked.`]]);
+        expect(await texts()).not.toContain(secret);
+        once(await texts(), 'I tried <REDACTED:user-pattern> and it worked.');
+      }, 120_000);
+    }
+
+    for (const [secret, address] of [['p@ss.co', 'alice@acme-example.test'], [LONG, 'alice.example2@acme-example.test'], [LONG, 'alice@acme-example.test']] as const)
+      test(`when it was sent twice, and the chat also lost ${address} from a day that was never archived: ${secret}`, async () => {
+        const run = (said: Turn[]) => local(() => runTranscriptArchive(engine, {
+          mode: 'backfill', from: '2026-12-08', to: '2026-12-08', now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+          readers: [staticReader('codex', [conversation('codex', 'thread-said-again', said)])],
+        }));
+        const said: Turn[] = [['assistant', day(1, 0), 'Who needs a password reset?'], ['user', second(1, 0, 10), address], ['user', day(8, 0), 'pw:'], ['user', second(8, 0, 10), secret], ['assistant', second(8, 0, 20), 'Noted.'], ['assistant', day(8, 5), 'What is the password again?'], ['user', second(8, 5, 10), secret]];
+        await run(said);
+        await placesOnly();
+        await run([...said.slice(5), ['assistant', day(8, 6), `I tried ${secret} and it worked.`]]);
+        expect(await texts()).not.toContain(secret);
+        once(await texts(), 'I tried <REDACTED:user-pattern> and it worked.');
+      }, 120_000);
+
+    test('and an ordinary address in a message that grew stays everywhere else', async () => {
+      const start = `alice@acme-example.test\npassword: ${'secret'}${'123456'}@ex.co`;
+      await ingest([['assistant', at(0), 'Who needs a password reset?'], ['user', at(0), start]]);
+      await ingest([['user', at(0), `${start}m`], ['assistant', at(1), 'I wrote to alice@acme-example.test.']]);
+      once(await texts(), 'I wrote to alice@acme-example.test.');
+    }, 120_000);
 
     test('when the chat grew it to its full length and lost the message that named it', async () => {
       await ingest([['user', at(0), 'pw:'], ['assistant', at(1), LONG.slice(0, -4)]]);
