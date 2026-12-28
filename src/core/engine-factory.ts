@@ -2,7 +2,6 @@ import type { BrainEngine } from './engine.ts';
 import type { EngineConfig } from './types.ts';
 import { registerChatUsageSink, makeEngineChatUsageSink } from './ai/chat-usage.ts';
 import { constructEngine } from './engine-construct.ts';
-import { registerShadowSibling, shadowHomeUsed, shadowSiblingOf, shadowStateFor } from '../shadow/state.ts';
 
 /**
  * Create an engine instance based on config.
@@ -10,6 +9,11 @@ import { registerShadowSibling, shadowHomeUsed, shadowSiblingOf, shadowStateFor 
  */
 export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
   const engine = await constructEngine(config);
+
+  // A purge also removes the page writes an older release recorded for shadow mode, which hold the page's text.
+  const { deleteRecordings, recordingsOf } = await import('../commands/shadow-home.ts');
+  const recordings = recordingsOf(config);
+  if (recordings) (await import('./belief/purge-record.ts')).onPurgeIntent(() => deleteRecordings(config), recordings);
 
   // #4218: route gateway.chat() usage accounting into this engine's
   // chat_usage_log. Every production engine flows through this factory, so
@@ -30,25 +34,5 @@ export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
     await origDisconnect();
   };
 
-  // Rust engine shadow mode (docs/ENGINES.md "Rust engine shadow mode"): off unless `gbrain engine shadow start`
-  // turned it on for this brain. Off costs one existsSync.
-  const shadow = shadowStateFor(config);
-  let out: BrainEngine = engine;
-  if (shadow) {
-    const { attachShadow } = await import('../shadow/attach.ts');
-    out = attachShadow(engine, shadow.dir, shadow.state);
-  }
-  // Shadow replay capture (docs/guides/shadow-replay.md): off unless `gbrain engine shadow capture on --yes`.
-  // A home that never used shadow mode has no shadow root and loads no capture module (one existsSync, as above).
-  const cs = shadowHomeUsed() ? await import('../shadow/capture-state.ts') : null;
-  const capture = cs?.captureStateFor(config);
-  if (capture) {
-    const { attachCapture } = await import('../shadow/capture.ts');
-    const sibling = shadowSiblingOf(out);
-    out = attachCapture(out, capture.cap);
-    if (sibling) registerShadowSibling(out, sibling); // a bulk import's workers are shadowed through the capture view too (not captured: capture records the primary's calls)
-  }
-  const purgeWatch = cs?.capturePurgeWatchFor(config);
-  if (purgeWatch) (await import('../shadow/capture.ts')).watchPurges(purgeWatch);
-  return out;
+  return engine;
 }

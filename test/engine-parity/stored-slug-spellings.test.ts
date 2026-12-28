@@ -3,7 +3,7 @@
  * engine-sql/slug-spellings.ts; called from `chooseSpelling` in src/core/ops/slug-params.ts), called directly.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: on PGLite, Postgres (DATABASE_URL) and the Rust engine (GBRAIN_TEST_RUST_ARM=1), the scan answers the
+ *  - Contract: on PGLite and Postgres (DATABASE_URL), the scan answers the
  *    same distinct stored slugs whose spelling key (letters and digits of the slug's normal form) is the key asked for,
  *    in byte order, after the slug given; it counts soft-deleted pages, and its scope is the source list when given (an
  *    empty list matches nothing), else the one source, else every source.

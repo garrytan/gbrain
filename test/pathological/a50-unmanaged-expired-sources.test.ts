@@ -49,8 +49,9 @@ const sourceIds = async (engine: BrainEngine, ids: string[]) =>
 /** The engine whose first source DELETE throws `error`. */
 function failingFirstSourceDelete(engine: BrainEngine, error: unknown): BrainEngine {
   let thrown = false;
-  return new Proxy(engine, {
+  const failing = (inner: BrainEngine): BrainEngine => new Proxy(inner, {
     get(target, prop) {
+      if (prop === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>) => target.transaction(tx => fn(failing(tx)));
       if (prop === 'executeRaw') return (sql: string, params?: unknown[]) => {
         if (!thrown && sql.includes('DELETE FROM sources')) { thrown = true; return Promise.reject(error); }
         return target.executeRaw(sql, params);
@@ -59,6 +60,7 @@ function failingFirstSourceDelete(engine: BrainEngine, error: unknown): BrainEng
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
+  return failing(engine);
 }
 
 for (const { backend, databaseUrl } of pathologicalArms()) {

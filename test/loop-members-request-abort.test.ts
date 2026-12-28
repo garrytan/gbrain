@@ -10,8 +10,7 @@
  * Seam: real engines. The engine's loop member is wrapped to count calls, so "zero calls" means no statement was sent, and
  * the loop rows are read back afterwards. A control call under a live signal shows the wrapper does count.
  *
- * Engines: PGLite always; Postgres too when DATABASE_URL is set (listed in test/postgres-unit-arms.txt); the Rust engine
- * with GBRAIN_TEST_RUST_ARM=1.
+ * Engines: PGLite always; Postgres too when DATABASE_URL is set (listed in test/postgres-unit-arms.txt).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -21,7 +20,6 @@ import { withRequestSignal } from '../src/core/request-signal.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { createSource } from './engine-parity/harness.ts';
-import { openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
 
 const T1 = '2026-01-01T00:00:00.000Z';
 
@@ -119,18 +117,3 @@ for (const kind of testBackends()) {
   });
 }
 
-describe.skipIf(!rustArmRequested())('rust', () => {
-  let rust: BrainEngine;
-  let dir: string;
-  beforeAll(async () => {
-    const opened = await openRustBrain();
-    rust = opened.engine as unknown as BrainEngine;
-    dir = opened.dir;
-    await createSource(rust, 'rust', 'abortsrc');
-  }, 120_000);
-  afterAll(async () => {
-    await rust.disconnect();
-    removeBrainDir(dir);
-  });
-  defineCases('rust', () => rust, () => 'abortsrc');
-});

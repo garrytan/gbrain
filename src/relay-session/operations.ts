@@ -628,6 +628,17 @@ async function replayExistingSessionStart(
   }, freshReplay.session_id);
 }
 
+/**
+ * The `workspace` options nothing downstream reads. A worker runs the harness in the root of the registered checkout on
+ * the branch it has; only an in-process driver is handed a branch and a folder, and no target makes a worktree.
+ */
+function unappliedWorkspaceOptions(workspace: Record<string, unknown>, inProcessDriver: boolean): string[] {
+  const applied = inProcessDriver ? ['repo_handle', 'branch', 'rel_subdir', 'relative_subdir'] : ['repo_handle'];
+  return Object.entries(workspace)
+    .filter(([name, value]) => !applied.includes(name) && value !== undefined && value !== null && value !== false && !(typeof value === 'string' && !value.trim()))
+    .map(([name]) => name);
+}
+
 async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2ToolCallResult> {
   const { store, grant, args } = opts;
   const nowMs = (opts.now ?? Date.now)();
@@ -789,6 +800,15 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
   );
   if (!advertisesDriver) {
     return errResult(400, 'target_capability_unsupported', 'Target does not advertise driver ' + driverId);
+  }
+  const unapplied = unappliedWorkspaceOptions(wsObj, opts.driverBridges?.has(target.target_id) === true);
+  if (unapplied.length > 0) {
+    return errResult(
+      400,
+      'target_capability_unsupported',
+      `Target ${target.target_id} cannot apply workspace ${unapplied.join(', ')}; no session was started. ` +
+        'On that machine, register the folder or worktree you want with `gbrain relay worker repo add <handle> <path>`, then pass only that repo_handle.',
+    );
   }
 
   const created = store.createSession({

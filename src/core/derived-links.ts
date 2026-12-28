@@ -362,7 +362,7 @@ async function publishDerivedLinks(tx: BrainEngine, origin: DerivedLinkOrigin, p
     () => opts.lineGrammar ? Promise.resolve(opts.lineGrammar.effectiveRanges) : effectiveRangesEnabled(tx),
   ]) as [unknown, Awaited<ReturnType<typeof relationshipKeysForOrigin>>, unknown[], unknown[], unknown[], Existing[], boolean];
   const withTemporal = async (result: { created: number; removed: number }) => {
-    await applyTemporalEvidence(tx, snapshot.page, rows, temporalKeysBefore, { inlineRanges, body: opts.temporalBody });
+    await applyTemporalEvidence(tx, snapshot.page, rows, temporalKeysBefore, { inlineRanges, includeFrontmatter: opts.includeFrontmatter, body: opts.temporalBody });
     return result;
   };
   if (ambiguous.length) throw new DerivedLinkRepairRequiredError();

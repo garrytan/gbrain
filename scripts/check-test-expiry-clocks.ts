@@ -13,6 +13,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
+import { shownLine } from './lib/check-shown.ts';
 
 const ROOT = process.env.GBRAIN_GUARD_ROOT ?? join(import.meta.dir, '..');
 const EXPIRY_FIELDS = new Set(['expiresAt', 'expires_at', 'undoable_until', 'valid_until']);
@@ -293,6 +294,7 @@ if (import.meta.main) {
     }
     console.error('Fix: derive expiry from Date.now() + offset or an injected fixed clock (e.g. now: () => new Date(...)),');
     console.error('     or annotate genuinely clock-independent static fixtures with `// expiry-clock-ok: <reason>`.');
+    console.error(shownLine('derive the date from Date.now() or an injected clock, then bun run check:test-expiry-clocks'));
     process.exit(1);
   }
 }

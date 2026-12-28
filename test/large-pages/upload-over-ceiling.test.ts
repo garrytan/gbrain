@@ -230,6 +230,17 @@ for (const kind of testBackends()) {
       }
     }, 900_000);
 
+    test('a remote replace over 24 MiB keeps a line a person typed in the facts table: it refuses upload_protected_content', async () => {
+      await setConfig('write_gate.agent_mode', 'off');
+      const slug = 'notes/typed-line-facts';
+      await importFromContent(engine, slug, `---\ntitle: Typed line\ntype: note\n---\n\n# Typed line\n\n## Facts\n\n${FACTS_FENCE_BEGIN}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Acme Example is in Example City. | fact | 1.0 | world | high | 2026-01-01 |  | s |  |\nA line of my own\n${FACTS_FENCE_END}\n`, { sourceId: 'default', noEmbed: true });
+      const before = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+      expect(before!.page.compiled_truth).toContain('A line of my own');
+      const refused = await commitRefusal({ upload_id: await staged(conversation(25 * MiB, 'typed-line'), slug, { mode: 'replace', expected_revision: before!.revision }) });
+      expect(refused.code).toBe('upload_protected_content');
+      expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.compiled_truth).toContain('A line of my own');
+    }, 600_000);
+
     test('a remote replace over 24 MiB of a holding page whose world facts row is stored private refuses upload_protected_content (#11003)', async () => {
       await setConfig('write_gate.agent_mode', 'off');
       const slug = 'memory/unattributed';

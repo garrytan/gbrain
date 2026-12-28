@@ -36,6 +36,7 @@ const engines: BrainEngine[] = [];
 let closePostgres: (() => Promise<void>) | undefined;
 
 const fence = (rows: string[]) => `<!--- gbrain:facts:begin -->
+
 | # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
 |---|-------|------|------------|------------|------------|------------|-------------|--------|---------|
 ${rows.join('\n')}
@@ -114,7 +115,7 @@ describe('forget on segmented pages', () => {
       expect(page.body_storage).toBe('segmented');
       const prior = (await reconstructedPage(engine, 'notes/commute')).body.compiled_truth;
       const [fact] = await coordinated(engine, tx => tx.executeRaw<{ id: number }>(`INSERT INTO facts(source_id,fact,entity_slug,visibility,source,source_markdown_slug,row_num)
-        VALUES ('default','Walks to work',NULL,'world','test','notes/commute',2) RETURNING id`));
+        VALUES ('default','Walks to work',NULL,'world','chat','notes/commute',2) RETURNING id`));
       const result = await withCoordinatedWrite(engine, ['default'], () => forgetFactInFence(engine, Number(fact!.id), { supersededBy: { rowNum: 3 } }), TEST_WRITE_ATTRIBUTION);
       expect(result.path).toBe('legacy_db');
       expect((await segmentedPageRow(engine, 'notes/commute')).body_generation).toBe(page.body_generation + 1);
@@ -123,6 +124,22 @@ describe('forget on segmented pages', () => {
       expect(struck).toBeDefined();
       expect(stored.compiled_truth).toBe(prior.replace(row(2, 'Walks to work'), struck!));
       expect((await segmentedPageRow(engine, 'notes/commute')).content_hash).toBe(hash);
+    }
+  }), 300_000);
+
+  test('a private fact whose source page is gone is struck in its segment, where its row reads world', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const engine of engines) {
+      await importFromContent(engine, 'notes/errands', body('Errands'), { noEmbed: true, sourceId: 'default' });
+      expect((await segmentedPageRow(engine, 'notes/errands')).body_storage).toBe('segmented');
+      const prior = (await reconstructedPage(engine, 'notes/errands')).body.compiled_truth;
+      const [fact] = await coordinated(engine, tx => tx.executeRaw<{ id: number }>(`INSERT INTO facts(source_id,fact,entity_slug,visibility,source,source_markdown_slug,row_num)
+        VALUES ('default','Walks to work',NULL,'private','chat','notes/errands',2) RETURNING id`));
+      await engine.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,source_id,input_table,input_id) VALUES ('facts',$1,'default','pages','987654321')`, [String(fact!.id)]);
+      expect((await coordinated(engine, tx => recordFactWithdrawal(tx, Number(fact!.id), 'default'))).pages.map(p => p.slug)).toContain('notes/errands');
+      const { body: stored } = await reconstructedPage(engine, 'notes/errands');
+      const struck = stored.compiled_truth.match(/\| 2 \| ~~Walks to work~~ \|.*\| forgotten: memory withdrawn \|/)?.[0];
+      expect(struck).toBeDefined();
+      expect(stored.compiled_truth).toBe(prior.replace(row(2, 'Walks to work'), struck!));
     }
   }), 300_000);
 
@@ -190,7 +207,7 @@ ${rows.join('\n')}
         timelineOnly: `# Twins\n\n${pad('One')}No fence in the truth.\n\n<!-- timeline -->\n\n${pad('Two')}${fence([row(1, 'Gamma timeline claim')])}\n`,
       };
     };
-    const cases = [{ name: 'both', rowNum: 1 }, { name: 'both', rowNum: 3 }, { name: 'timelineOnly', rowNum: 1 }] as const;
+    const cases = [{ name: 'both', rowNum: 1, claim: 'Alpha twin claim' }, { name: 'both', rowNum: 3, claim: 'Beta third claim' }, { name: 'timelineOnly', rowNum: 1, claim: 'Gamma timeline claim' }] as const;
     const blocks = (text: string) => text.match(/<!--- gbrain:facts:begin -->[\s\S]*?<!--- gbrain:facts:end -->/g) ?? [];
     for (const engine of engines) {
       for (const [n, c] of cases.entries()) {
@@ -202,7 +219,7 @@ ${rows.join('\n')}
             await importFromContent(engine, slug, `---\ntitle: Twins\ntype: note\n---\n\n${fences(big)[c.name]}`, { noEmbed: true, sourceId: 'default' });
             expect((await segmentedPageRow(engine, slug)).body_storage).toBe(big ? 'segmented' : 'inline');
             const [fact] = await coordinated(engine, tx => tx.executeRaw<{ id: number }>(`INSERT INTO facts(source_id,fact,entity_slug,visibility,source,source_markdown_slug,row_num)
-              VALUES ('default','Twin row claim',NULL,'world','test',$1,$2) RETURNING id`, [slug, c.rowNum]));
+              VALUES ('default',$3,NULL,'world','chat',$1,$2) RETURNING id`, [slug, c.rowNum, c.claim]));
             await withCoordinatedWrite(engine, ['default'], () => forgetFactInFence(engine, Number(fact!.id), { supersededBy: { rowNum: 9 } }), TEST_WRITE_ATTRIBUTION);
             const body = big ? (await reconstructedPage(engine, slug)).body : (await engine.getPage(slug, { sourceId: 'default' }))!;
             results.push([...blocks(body.compiled_truth ?? ''), '<timeline>', ...blocks(body.timeline ?? '')]);

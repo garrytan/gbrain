@@ -35,8 +35,17 @@ SCAN_ROOT="${GBRAIN_GUARD_ROOT:-src/}"
 # check-system-of-record scans scripts/ comments too: the prose-bleed class.)
 PATTERN='withRetry\(.*engine\.(addLinksBatch|addTimelineEntriesBatch|upsertChunks)'
 
+# grep and rg exit 1 for "no match" and 2 or more when they could not read something.
+scan() {
+  local rc=0
+  "$@" || rc=$?
+  [ "$rc" -le 1 ] || { echo "ERROR: $1 could not scan the tree (exit $rc)" >&2; return "$rc"; }
+}
+
 # Single-line scan (covers ~95% of real cases).
-if grep -rEn "$PATTERN" "$SCAN_ROOT" --include='*.ts' 2>/dev/null; then
+HITS=$(scan grep -rEn "$PATTERN" "$SCAN_ROOT" --include='*.ts') || exit 2
+if [ -n "$HITS" ]; then
+  echo "$HITS"
   echo
   echo "ERROR: Found withRetry(...engine.{addLinksBatch|addTimelineEntriesBatch|upsertChunks})"
   echo "       pattern in src/."
@@ -52,6 +61,7 @@ if grep -rEn "$PATTERN" "$SCAN_ROOT" --include='*.ts' 2>/dev/null; then
   echo "       Audit JSONL records the retries silently at "
   echo "       ~/.gbrain/audit/batch-retry-YYYY-Www.jsonl; check"
   echo "       \`gbrain doctor\` for the batch_retry_health surface."
+  echo "GBRAIN_CHECK_SHOWN: delete the outer withRetry wrap, then bun run check:no-double-retry"
   exit 1
 fi
 
@@ -65,15 +75,16 @@ fi
 # moment src/ outgrows one xargs batch (xargs exits 123, overriding grep's
 # verdict) — a silently missed violation, the same permanently-green class
 # this guard was just cured of.
-MULTILINE_MATCHES=$(find "$SCAN_ROOT" -name '*.ts' -type f -print0 2>/dev/null | xargs -0 perl -0777 -ne '
+MULTILINE_MATCHES=$(find "$SCAN_ROOT" -name '*.ts' -type f -print0 | xargs -0 perl -0777 -ne '
   if (/withRetry\([^\n]*\n(?:[^\n]*\n){0,2}?[^\n]*engine\.(?:addLinksBatch|addTimelineEntriesBatch|upsertChunks)/) {
     print "$ARGV: multi-line withRetry wrap around an engine batch call\n";
   }
-' 2>/dev/null || true)
+') || { echo "ERROR: could not scan $SCAN_ROOT for multi-line wraps" >&2; exit 2; }
 if [ -n "$MULTILINE_MATCHES" ]; then
   echo "$MULTILINE_MATCHES"
   echo
   echo "ERROR: Multi-line withRetry(...engine.batch...) wrap found in $SCAN_ROOT. See above."
+  echo "GBRAIN_CHECK_SHOWN: delete the outer withRetry wrap, then bun run check:no-double-retry"
   exit 1
 fi
 

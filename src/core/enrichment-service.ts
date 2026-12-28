@@ -26,6 +26,7 @@ import { portableSegment, RESERVED_DEVICE_NAME, segmentByteBudget, truncateUtf8 
 // engine.putPage, so fresh entity pages land in the retrieval surface
 // (content_chunks + embeddings) — the #2163 concept-page precedent.
 import { importFromContent } from './import-file.ts';
+import { pageMovedOn } from './page-rewrite.ts';
 import { serializeMarkdown } from './markdown.ts';
 import { isAvailable } from './ai/gateway.ts';
 // #4222: shared generic-token reject list — same list gates the by-mention
@@ -351,31 +352,41 @@ async function planEntity(
       return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, stub: { frontmatter, content, type, title }, entry: null, inline: false,
         result: { slug, action: 'created', ...(!trusted ? { quarantined: true } : {}), tier, backlinkCreated: false, timelineAdded: false,
           mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
-    } else try {
+    }
+    action = 'created';
+    try {
       // #3994: canonical import pipeline so the stub is chunked (+ embedded
       // when a provider is configured) and reachable by the recall arms.
       const md = serializeMarkdown(frontmatter, content, '', { type, title, tags: [] });
+      // The stub may only land where no live page is; a page someone saved since the lookup above stays.
+      const gone = await engine.getPage(slug, { sourceId, includeDeleted: true });
       await importFromContent(engine, slug, md, {
+        expectedBaseRevision: gone?.deleted_at ? gone.knowledge_revision ?? undefined : null,
         noEmbed: !isAvailable('embedding'), writeGate: derivedGateInput(derivation.trust),
         ...(opts?.sourceId ? { sourceId: opts.sourceId } : {}),
       });
       await lowerDerivedPage(engine, derivation, sourceId, slug);
     } catch (e) {
-      // Fail-open fallback: a pipeline error (parse edge case, size guard)
-      // must never regress the batch — the pre-#3994 direct write still
-      // produces a page (unchunked, but present + reviewable). Warn loudly:
-      // silence here would hide that the stub is invisible to vector recall
-      // until the next `gbrain embed --stale` / re-import sweep.
-      process.stderr.write(
-        `[enrich] import pipeline failed for stub ${slug} (${e instanceof Error ? e.message : String(e)}); ` +
-        'falling back to a direct unchunked write — the page exists but is not chunked/embedded until re-imported.\n',
-      );
-      await derivedMaintenanceTransaction(engine, derivation, async tx => {
-        const page = await tx.putPage(slug, { title, type, compiled_truth: content, timeline: '', frontmatter }, scope);
-        return { result: page, rows: [{ table: 'pages', id: page.id, sourceId }] };
-      });
+      if (pageMovedOn(e)) action = 'updated';
+      else {
+        // Fail-open fallback: a pipeline error (parse edge case, size guard)
+        // must never regress the batch — the pre-#3994 direct write still
+        // produces a page (unchunked, but present + reviewable). Warn loudly:
+        // silence here would hide that the stub is invisible to vector recall
+        // until the next `gbrain embed --stale` / re-import sweep.
+        process.stderr.write(
+          `[enrich] import pipeline failed for stub ${slug} (${e instanceof Error ? e.message : String(e)}); ` +
+          'falling back to a direct unchunked write — the page exists but is not chunked/embedded until re-imported.\n',
+        );
+        await derivedMaintenanceTransaction(engine, derivation, async tx => {
+          await tx.lockPageKeys([{ sourceId, slug }]);
+          const live = await tx.getPage(slug, { sourceId });
+          if (live) return { result: live, rows: [] };
+          const page = await tx.putPage(slug, { title, type, compiled_truth: content, timeline: '', frontmatter }, scope);
+          return { result: page, rows: [{ table: 'pages', id: page.id, sourceId }] };
+        });
+      }
     }
-    action = 'created';
   }
   if (managed) return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, stub: null, entry: null, inline: false,
     result: { slug, action, tier, backlinkCreated: false, timelineAdded: false, mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);

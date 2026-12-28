@@ -114,6 +114,91 @@ describe('gbrain recall --today', () => {
     expect(captured).toContain('window-day-fact');
     expect(captured).toContain('# Hot memory — 2026-01-05\n');
   });
+
+  // #11792: a day-only date is stored as UTC midnight of that day, which west of UTC falls before local midnight.
+  test('west of UTC, a fact dated today shows while last evening and yesterday stay out (#11792)', async () => {
+    const timeZone = 'America/Los_Angeles';
+    const localDay = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const dayStart = new Date(`${localDay}T00:00:00Z`);
+    const add = (fact: string, valid_from: Date) => engine.insertFact(
+      { fact, kind: 'event', entity_slug: 'render-test-west', source: 'test', valid_from },
+      { source_id: 'default' },
+    );
+    await add('west-dated-today', dayStart);
+    await add('west-last-evening', new Date(dayStart.getTime() + 60_000));
+    await add('west-dated-yesterday', new Date(dayStart.getTime() - 86_400_000));
+
+    await withEnv({ TZ: timeZone }, () => runRecall(engine, ['--today']));
+    process.stdout.write = origWrite;
+
+    expect(captured).toContain(`# Hot memory — ${localDay}\n`);
+    expect(captured).toContain('west-dated-today');
+    expect(captured).not.toContain('west-last-evening');
+    expect(captured).not.toContain('west-dated-yesterday');
+  });
+
+  test('west of UTC, --today --limit N does not evict today day-only facts behind yesterday evening facts, and explicit --since is not widened (#11792)', async () => {
+    const timeZone = 'America/Los_Angeles';
+    const src = 'limit-west-src';
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING", [src]);
+    const localDay = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const dayStart = new Date(`${localDay}T00:00:00Z`);
+    const add = (fact: string, valid_from: Date, entity = 'limit-west') => engine.insertFact(
+      { fact, kind: 'event', entity_slug: entity, source: 'test', valid_from },
+      { source_id: src },
+    );
+    await add('limit-west-today-dayonly', dayStart);
+    for (let i = 1; i <= 5; i++) {
+      await add(`limit-west-evening-${i}`, new Date(dayStart.getTime() + i * 60_000));
+    }
+    // 1 yesterday-evening entity hit + 1 today timed text hit to verify entity-text fallback fires after today filtering
+    await add('evening-entity-only', new Date(dayStart.getTime() + 120_000), 'west-fallback-target');
+    await add('west-fallback-target timed today text hit', new Date(dayStart.getTime() + 12 * 3_600_000), 'other-entity');
+
+    // --today --limit 2 must still return today's day-only fact despite 5 newer-in-UTC yesterday-evening facts
+    await withEnv({ TZ: timeZone }, () => runRecall(engine, ['--today', '--source', src, '--limit', '2', '--json']));
+    process.stdout.write = origWrite;
+    const limOut = JSON.parse(captured.trim()) as { facts: Array<{ fact: string }>; total: number };
+    expect(limOut.facts.some(f => f.fact === 'limit-west-today-dayonly')).toBe(true);
+    expect(limOut.facts.some(f => f.fact.startsWith('limit-west-evening-'))).toBe(false);
+
+    // Explicit --since overrides --today without widening back to UTC midnight
+    captured = '';
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      captured += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString();
+      return true;
+    }) as typeof process.stdout.write;
+    const explicitSince = new Date(dayStart.getTime() + 11 * 3_600_000).toISOString();
+    await withEnv({ TZ: timeZone }, () => runRecall(engine, ['--today', '--source', src, '--since', explicitSince, '--json']));
+    process.stdout.write = origWrite;
+    const expOut = JSON.parse(captured.trim()) as { facts: Array<{ fact: string }> };
+    expect(expOut.facts.some(f => f.fact === 'limit-west-today-dayonly')).toBe(false);
+    expect(expOut.facts.some(f => f.fact.includes('timed today text hit'))).toBe(true);
+
+    // Positional entity with only a yesterday-evening fact falls back to today's text match
+    captured = '';
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      captured += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString();
+      return true;
+    }) as typeof process.stdout.write;
+    await withEnv({ TZ: timeZone }, () => runRecall(engine, ['--today', '--source', src, 'west-fallback-target', '--json']));
+    process.stdout.write = origWrite;
+    const fbOut = JSON.parse(captured.trim()) as { facts: Array<{ fact: string }> };
+    expect(fbOut.facts.some(f => f.fact.includes('timed today text hit'))).toBe(true);
+    expect(fbOut.facts.some(f => f.fact === 'evening-entity-only')).toBe(false);
+
+    // Verb form (--today --query) also includes today's day-only fact and excludes yesterday evening
+    captured = '';
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      captured += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString();
+      return true;
+    }) as typeof process.stdout.write;
+    await withEnv({ TZ: timeZone }, () => runRecall(engine, ['--today', '--source', src, '--query', 'limit-west-today-dayonly', '--json']));
+    process.stdout.write = origWrite;
+    const verbOut = JSON.parse(captured.trim()) as { facts: Array<{ fact: string }> };
+    expect(verbOut.facts.some(f => f.fact === 'limit-west-today-dayonly')).toBe(true);
+    expect(verbOut.facts.some(f => f.fact.startsWith('limit-west-evening-'))).toBe(false);
+  });
 });
 
 describe('gbrain recall --json', () => {

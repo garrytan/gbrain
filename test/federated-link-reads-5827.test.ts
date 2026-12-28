@@ -238,4 +238,18 @@ describe('#5827 trusted local link reads', () => {
       'people/alice-example(wiki)',
     ]);
   });
+
+  test('identity union under local unqualified federated scope adds federated co-members only', async () => {
+    await seedAliceIdentity(engine);
+    try {
+      const links = await runOp('get_links', localCtx(), { slug: 'people/alice-example' });
+      expect(edgeKeys(links)).toEqual([
+        'people/al-example(wiki)->topics/gadget-co(wiki)',
+        'people/alice-example(business)->companies/acme-example(business)',
+        'people/alice-example(wiki)->topics/widget-co(wiki)',
+      ]);
+    } finally {
+      await engine.setConfig(ENTITY_IDENTITY_UNION_CONFIG_KEY, 'false');
+    }
+  });
 });

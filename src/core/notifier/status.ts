@@ -11,11 +11,12 @@ import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
 import { hostIdFor } from '../persistence/identity.ts';
 import { MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS, removableVolumeTccAction } from '../macos-removable-volume.ts';
-import { missingTable, type DetectionMode, type NotifierState } from './store.ts';
+import { missingTable, readNotifierSources, type DetectionMode, type NotifierSourceRow, type NotifierState } from './store.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { residentNotifier } from './resident.ts';
 import { parseOnCommit } from '../commit-notifier.ts';
 import { SYNC_ON_COMMIT_KEY } from '../sync-config-keys.ts';
-import { HOLDER_STALL_MS, holderStalled, publicDrainHolder, readLiveDrainLease, type DrainHolder } from '../persistence/sync-lease.ts';
+import { HOLDER_STALL_MS, holderStalled, publicDrainHolder, readLiveDrainLease, readSourceManagedProgress, type DrainHolder, type DrainHolderProgress } from '../persistence/sync-lease.ts';
 import type { NotifierStatusRow } from '../engine-sql/notifier.ts';
 
 type Exec = Pick<BrainEngine, 'readNotifierStatusRows' | 'kind'>;
@@ -133,11 +134,38 @@ export async function readNotifierBlock(engine: BrainEngine, sourceId: string, o
   if (!row) return null;
   const remote = opts.remote === true;
   const live = ownerLive(engine, row);
-  const stalled = row.reason === 'notifier_stalled' || row.state === 'operator_blocked';
   const resident = live ? { kind: row.owner_kind ?? 'unknown', pid: remote ? null : row.owner_pid === null ? null : Number(row.owner_pid), host_id: remote ? null : row.owner_host_id, live } : null;
-  // #7614: a holder that stopped renewing the drain lease (killed) syncs nothing, so it does not stand in for the resident.
-  const lease = live ? null : await readLiveDrainLease(engine, sourceId).catch(() => null);
+  // #7614 / GBRA-1871: also inspect a live drain lease while state='running' so healthy long-running jobs stay non-stalled while wedged holders surface honestly.
+  const lease = (!live || row.state === 'running') ? await readLiveDrainLease(engine, sourceId).catch(() => null) : null;
   const holder = lease?.holder ?? null;
+  let runningStalled = false;
+  if (live && row.state === 'running') {
+    if (holder) {
+      runningStalled = holder.kind !== 'unknown' && holderStalled(holder, lease?.db_now);
+    } else {
+      let prog: NotifierSourceRow | undefined;
+      let managedProg: DrainHolderProgress | null = null;
+      try {
+        [prog] = await readNotifierSources(engine, [sourceId]);
+      } catch (err) { // silent-read-ok: auxiliary running-stall progress read; non-capability errors fall back to non-stalled
+        rethrowCapabilityRefusal(err);
+      }
+      try {
+        managedProg = await readSourceManagedProgress(engine, sourceId);
+      } catch (err) { // silent-read-ok: auxiliary managed progress read; non-capability errors leave managedProg null
+        rethrowCapabilityRefusal(err);
+      }
+      if (prog) {
+        const dbNow = prog.db_now ? Date.parse(prog.db_now) : Date.now();
+        const lastProg = prog.last_progress_at ? Date.parse(prog.last_progress_at) : 0;
+        const firstDue = prog.first_due_at ? Date.parse(prog.first_due_at) : 0;
+        const managedAt = managedProg?.last_progress_at ? Date.parse(managedProg.last_progress_at) : 0;
+        const floor = Math.max(lastProg, firstDue, managedAt);
+        runningStalled = floor > 0 && Number.isFinite(dbNow) && dbNow - floor >= HOLDER_STALL_MS;
+      }
+    }
+  }
+  const stalled = row.reason === 'notifier_stalled' || row.state === 'operator_blocked' || runningStalled;
   // #7243: the resident the row last recorded (the one its trace rows name), whose notifier lease is no longer live.
   const recorded = !live && row.owner_kind ? { kind: row.owner_kind, pid: remote || row.owner_pid == null ? null : Number(row.owner_pid), host_id: remote ? null : row.owner_host_id,
     seen_at: iso(row.owner_seen_at), lease_expired_at: iso(row.lease_expires_at) } : null;
@@ -153,6 +181,9 @@ export async function readNotifierBlock(engine: BrainEngine, sourceId: string, o
       + 'a foreground sync follows it and takes over when its lease lapses.') : null)
     : row.state === 'operator_blocked' && row.reason === 'macos_removable_volume_tcc'
       ? removableVolumeTccAction({ docs: MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS, verifyCheck: 'commit_notifier' })
+      : runningStalled ? syncNowFix(sourceId, holder
+        ? `The ${holder.kind} process holding this source's drain lease has made no commit or cursor save for ${HOLDER_STALL_MS / 60_000} min or more; a foreground sync follows it and takes over when its lease lapses.`
+        : `The notifier has been in state running with no durable progress for ${HOLDER_STALL_MS / 60_000} min or more; a foreground sync checks and resumes it${!remote && row.trace_path ? `, and the trace is ${row.trace_path}` : ''}.`)
       : stalled ? syncNowFix(sourceId, `The notifier made no progress after ${Number(row.attempts ?? 0)} attempts (${row.last_error_code ?? row.reason ?? 'blocked'}); a foreground sync shows the error`
         + `${!remote && row.trace_path ? `, and the trace is ${row.trace_path}` : ''}.`) : null;
   return {

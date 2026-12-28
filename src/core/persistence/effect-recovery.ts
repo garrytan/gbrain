@@ -260,11 +260,10 @@ export async function recoverEffectPublication(engine: BrainEngine, effect: Pers
     // A streamed record's verified publication stage holds the bytes a forward publication renames into place.
     const cleanup = () => withFilesystemPublication([record.root], async () => cleanupRecoveryStaging(record));
     if (!streamed || !forward) await cleanup();
-    if (actual !== record.beforeHash && actual !== record.afterHash) {
-      throw opError('unexpected_file_bytes', 'Physical mirror recovery found unexpected bytes; the root remains blocked.',
-        `The file of page ${record.slug} in source ${current.source_id} holds bytes that match neither its pre-withdrawal nor its mirrored version, so recovery did not overwrite it and the root stays blocked. Inspect the owner and ask the user which version to keep; do not delete the file to unblock it.`,
-        { fix: effectStatusFix(current) });
-    }
+    const unexpected = () => opError('unexpected_file_bytes', 'Physical mirror recovery found unexpected bytes; the root remains blocked.',
+      `The file of page ${record.slug} in source ${current.source_id} holds bytes that match neither its pre-withdrawal nor its mirrored version, so recovery did not overwrite it and the root stays blocked. Inspect the owner and ask the user which version to keep; do not delete the file to unblock it.`,
+      { fix: effectStatusFix(current) });
+    if (actual !== record.beforeHash && actual !== record.afterHash) throw unexpected();
     await tx.lockPageKeys([{ sourceId: current.source_id, slug: record.slug }]);
     const snapshot = await tx.readPageSnapshot(record.slug, { sourceId: current.source_id, includeDeleted: true });
     // A newer withdrawal may have committed independently of this root. Do
@@ -279,8 +278,10 @@ export async function recoverEffectPublication(engine: BrainEngine, effect: Pers
     if (forward) {
       await hooks.boundary?.('before_mirror_file');
       await withFilesystemPublication([record.root], async () => {
-        if (streamed) publishStreamedStage(record);
-        else publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(record.after!, 'base64') }, record.staging?.publication?.path);
+        // Again right before the rename: someone may have saved the file since it was compared.
+        const assertUnedited = () => { if (persistenceFileHash(record.path) !== record.beforeHash) throw unexpected(); };
+        if (streamed) publishStreamedStage(record, assertUnedited);
+        else publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(record.after!, 'base64') }, record.staging?.publication?.path, assertUnedited);
         if (record.mode !== null && existsSync(record.path)) chmodSync(record.path, record.mode);
       });
       await hooks.boundary?.('after_mirror_file');

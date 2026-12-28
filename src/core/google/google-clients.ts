@@ -33,14 +33,12 @@ import {
   isExcludedGmailMessage,
   isUnsentGmailDraft,
   splitAddressList,
-  type GoogleService,
   type CalendarEventData,
   type ContactData,
   type GmailMessageMeta,
   type GmailThreadData,
 } from './types.ts';
-import { htmlToText, trimQuotedReply } from './google-render.ts';
-import { truncateUtf8 } from '../text-safe.ts';
+import { fitThreadBodies, messageBody, type BodyPiece } from './google-render.ts';
 import { GMAIL_MIME_LIMITS, gmailPartHeader, inspectGmailAttachments, walkGmailMime, type GmailMimePart } from './attachment-receipts.ts';
 import { calendarBaseUrl, gmailBaseUrl, peopleBaseUrl } from './base-url.ts';
 
@@ -116,7 +114,7 @@ interface GoogleErrorBody {
   };
 }
 
-type ApiHint = 'gmail' | 'calendar-json' | 'people';
+export type ApiHint = 'gmail' | 'calendar-json' | 'people' | 'drive';
 
 /** Shared request core with auth, refresh-retry, and rate-limit handling. */
 export class GoogleApiClient {
@@ -275,7 +273,9 @@ export class GoogleApiClient {
   }
 }
 
-const SERVICE_FOR_HINT: Record<ApiHint, GoogleService> = { gmail: 'gmail', 'calendar-json': 'calendar', people: 'contacts' };
+const API_FOR_HINT: Record<ApiHint, { api: string; title: string }> = {
+  gmail: GOOGLE_SERVICE_API.gmail, 'calendar-json': GOOGLE_SERVICE_API.calendar, people: GOOGLE_SERVICE_API.contacts, drive: { api: 'drive.googleapis.com', title: 'Google Drive API' },
+};
 
 /** Only a Google Cloud console link is relayed from an error body; anything else falls back to the derived link. */
 function consoleUrl(value: unknown): string | null {
@@ -309,7 +309,7 @@ function googleApiDisabledError(body: GoogleErrorBody, apiHint: ApiHint, clientI
   const messageUrl = consoleUrl(body.error?.message?.match(/https:\/\/\S+/)?.[0]?.replace(/[.,;)]+$/, ''));
   const consumer = text('consumer')?.replace(/^projects\//, '') ?? text('containerInfo');
   const project = consumer ?? body.error?.message?.match(/in project (\d+)/)?.[1] ?? (clientId ? projectNumberFromClientId(clientId) : null);
-  const fallback = GOOGLE_SERVICE_API[SERVICE_FOR_HINT[apiHint]];
+  const fallback = API_FOR_HINT[apiHint];
   return new GoogleApiDisabledError(text('service') ?? fallback.api, text('serviceTitle') ?? fallback.title, project,
     consoleUrl(metadata.activationUrl) ?? helpUrl ?? messageUrl ?? apiEnableLink(apiHint, clientId));
 }
@@ -410,31 +410,39 @@ function decodeB64Url(data: string): string {
   }
 }
 
-/** MIME walk: prefer text/plain, fall back to text/html (caller strips). */
-export function extractBody(part: RawGmailPart | undefined): { text: string; isHtml: boolean } {
-  if (!part) return { text: '', isHtml: false };
-  let html: string | null = null;
-  const attachmentPaths: string[] = [];
-  for (const { part: p, path } of walkGmailMime(part).parts) {
-    if (attachmentPaths.some(parent => path.startsWith(`${parent}.`))) continue;
-    if (p.filename || p.mimeType === 'message/rfc822' || /^attachment\b/i.test(partHeader(p, 'Content-Disposition'))) {
-      attachmentPaths.push(path);
-      continue;
-    }
-    if (p.mimeType === 'text/plain' && p.body?.data) {
-      const plain = decodeB64Url(p.body.data);
-      // A text/plain part that is itself an HTML document is markup: flag it so
-      // the caller strips it instead of storing raw tags and CSS as the body.
-      return { text: plain, isHtml: /^\s*(<!doctype\s|<html[\s>]|<head[\s>])/i.test(plain) };
-    }
-    if (p.mimeType === 'text/html' && p.body?.data && html === null) {
-      html = decodeB64Url(p.body.data);
-    }
+/** A text part's own body. Blank ones carry nothing, so they never win over a sibling that does. */
+function bodyPiece(p: GmailMimePart): BodyPiece[] {
+  if ((p.mimeType !== 'text/plain' && p.mimeType !== 'text/html') || !p.body?.data) return [];
+  const text = decodeB64Url(p.body.data);
+  if (!text.trim()) return [];
+  // A text/plain part that is itself an HTML document is markup: flag it so
+  // the caller strips it instead of storing raw tags and CSS as the body.
+  return [{ text, isHtml: p.mimeType === 'text/html' || /^\s*(<!doctype\s|<html[\s>]|<head[\s>])/i.test(text) }];
+}
+
+/**
+ * A message's own text, attachments and attached messages left out. Text split
+ * around inline attachments arrives as several parts, all kept in order
+ * (#13077); the children of a multipart/alternative are versions of one text,
+ * so one is taken, plain over HTML. HTML is returned raw for `messageBody`.
+ */
+export function extractBody(part: RawGmailPart | undefined): BodyPiece[] {
+  if (!part) return [];
+  const below = new Map<string, BodyPiece[][]>();
+  let pieces: BodyPiece[] = [];
+  // Children come after their parent in the walk, so reversed they are resolved first and the root last.
+  for (const { part: p, path } of walkGmailMime(part).parts.toReversed()) {
+    const children = below.get(path) ?? [];
+    const attached = p.filename || (typeof p.mimeType === 'string' && p.mimeType.startsWith('message/')) || /^attachment\b/i.test(partHeader(p, 'Content-Disposition'));
+    if (attached) pieces = [];
+    else if (p.mimeType === 'multipart/alternative') pieces = children.find((c) => c.length > 0 && !c.some((x) => x.isHtml)) ?? children.find((c) => c.length > 0) ?? [];
+    else pieces = [...bodyPiece(p), ...children.flat()];
+    const parent = path.slice(0, Math.max(0, path.lastIndexOf('.')));
+    below.set(parent, [pieces, ...(below.get(parent) ?? [])]);
   }
-  if (html !== null) return { text: html, isHtml: true };
+  if (pieces.length > 0) return pieces;
   // Single-part messages sometimes carry data at the top level with no mimeType match.
-  if (!part.mimeType && !part.filename && part.body?.data) return { text: decodeB64Url(part.body.data), isHtml: false };
-  return { text: '', isHtml: false };
+  return !part.mimeType && !part.filename && part.body?.data ? [{ text: decodeB64Url(part.body.data), isHtml: false }] : [];
 }
 
 /**
@@ -565,7 +573,7 @@ export class GmailClient extends GoogleApiClient {
   async getThread(
     threadId: string,
     account: string,
-    opts: { signal?: AbortSignal; bodyCapChars?: number; metadataOnly?: boolean } = {},
+    opts: { signal?: AbortSignal; metadataOnly?: boolean } = {},
   ): Promise<GmailThreadData> {
     let fields = '';
     if (opts.metadataOnly) {
@@ -580,7 +588,6 @@ export class GmailClient extends GoogleApiClient {
       'gmail',
       opts.metadataOnly ? { ...opts, maxResponseBytes: 2 * 1024 * 1024 } : opts,
     );
-    const cap = opts.bodyCapChars ?? 8_000;
     if (opts.metadataOnly && (typeof raw.id !== 'string' || !raw.id || !Array.isArray(raw.messages) || !raw.messages.length ||
       raw.messages.some(m => !m || typeof m.id !== 'string' || !/^[A-Za-z0-9]{1,128}$/.test(m.id)) ||
       new Set(raw.messages.map(m => m.id)).size !== raw.messages.length)) {
@@ -610,15 +617,7 @@ export class GmailClient extends GoogleApiClient {
     const messages: GmailMessageMeta[] = rawMessages.map((m, index) => {
       const messageId = typeof m.id === 'string' && m.id ? m.id : `missing:${threadId}:${index}`;
       const fromRaw = header(m, 'From');
-      const { text: rawText, isHtml } = opts.metadataOnly ? { text: '', isHtml: false } : extractBody(m.payload);
-      // Pre-truncate before conversion: only the first `cap` output chars
-      // survive, so a multi-hundred-KB marketing email must not pay ~15
-      // full-body regex passes in htmlToText inside the per-thread hot loop.
-      const text = truncateUtf8(rawText, cap * 16);
-      let bodyText = isHtml ? htmlToText(text) : text;
-      bodyText = trimQuotedReply(bodyText);
-      const bodyTruncated = rawText.length > cap * 16 || bodyText.length > cap;
-      if (bodyText.length > cap) bodyText = truncateUtf8(bodyText, cap) + '\n[truncated]';
+      const bodyText = opts.metadataOnly ? '' : messageBody(extractBody(m.payload));
       const internalDateMs = Number(m.internalDate ?? 0);
       const attachmentInspection = inspectGmailAttachments(m.payload, account, messageId, receiptBudget);
       receiptBudget -= Buffer.byteLength(JSON.stringify(attachmentInspection));
@@ -640,10 +639,10 @@ export class GmailClient extends GoogleApiClient {
         replyTo: splitAddressList(header(m, 'Reply-To')),
         calendarMethod: extractCalendarMethod(m.payload),
         bodyText,
-        ...(bodyTruncated ? { bodyTruncated: true } : {}),
         attachmentInspection,
       };
     });
+    fitThreadBodies(messages);
     messages.sort((a, b) => a.internalDateMs - b.internalDateMs);
     return {
       threadId: normalizedThreadId,

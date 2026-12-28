@@ -7,7 +7,6 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { createSource } from './harness.ts';
-import { RustEngine } from '../../src/core/rust-engine.ts';
 
 type Backend = Parameters<typeof createSource>[1];
 
@@ -23,19 +22,16 @@ export async function seedSource(engine: BrainEngine, backend: Backend, id: stri
 /** A worktree row owned by `owner` (null: unowned) in `state`; returns its id. */
 export async function seedWorktree(engine: BrainEngine, owner: string | null = null, state: 'active' | 'draining' | 'recovering' = 'active'): Promise<string> {
   const id = randomUUID();
-  if (engine instanceof RustEngine) { await engine.openStore('worktree test fixture').brain.insertWorktree({ id, ownerHostId: owner, state }); return id; }
   await withStore(engine, store => store.insertWorktree({ id, ownerHostId: owner, state }));
   return id;
 }
 
 /** Binds the source incarnation to the worktree at `relativePath`. */
 export async function seedSourceBinding(engine: BrainEngine, sourceId: string, incarnation: string, worktreeId: string, relativePath = ''): Promise<void> {
-  if (engine instanceof RustEngine) { await engine.openStore('source binding test fixture').brain.insertSourceBinding({ sourceId, incarnation, worktreeId, relativePath }); return; }
   await withStore(engine, store => store.insertSourceBinding({ sourceId, incarnation, worktreeId, relativePath }));
 }
 
 /** Binds the worktree to `hostId` at `localPath`, with its coordination file beside it (`<path>.lock`). */
 export async function seedHostBinding(engine: BrainEngine, worktreeId: string, hostId: string, localPath: string): Promise<void> {
-  if (engine instanceof RustEngine) { await engine.openStore('host binding test fixture').brain.insertHostBinding({ worktreeId, hostId, localPath, coordinationPath: `${localPath}.lock` }); return; }
   await withStore(engine, store => store.insertHostBinding({ worktreeId, hostId, localPath, coordinationPath: `${localPath}.lock` }));
 }

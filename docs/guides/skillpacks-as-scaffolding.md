@@ -75,8 +75,9 @@ gbrain skillpack reference book-mirror
 `reference --all` sweeps the whole bundle (one-line-per-skill summary).
 
 `reference <name> --apply-clean-hunks` is the auto-apply path. It
-parses the diff between gbrain's bundle and your local copy, applies
-every hunk whose pre-change context matches uniquely. **It is a
+diffs your local copy against gbrain's bundle and brings each file fully
+to gbrain's version (`applied_clean`). If any hunk matches in more than one
+place, that file isn't changed at all (`conflict`). **It is a
 destructive two-way apply**: it compares only your copy and gbrain's
 current bundle, so it cannot tell "gbrain changed X" from "you changed
 X," and applied hunks align everything to gbrain. Preview with
@@ -209,10 +210,16 @@ into gbrain so other clients can scaffold it. Default behavior:
 
 - Symlinks in the host skill dir are rejected (canonical-path
   confinement).
-- Privacy linter scans the harvested files against
+- Privacy linter scans the host files in a private temp folder, before
+  anything is written to gbrain, against
   `~/.gbrain/harvest-private-patterns.txt` plus built-in defaults
   (canonical private fork name, common email regex, Slack channel pattern). Any
-  match → rollback (delete the harvested files) and exit non-zero.
+  match → nothing is copied and it exits non-zero.
+- Files gbrain already has are never replaced or deleted, `--overwrite-local`
+  included. They are scanned too when `scaffold` does not hand them out yet.
+- A write that fails part-way (a full disk) leaves the files copied so far, all
+  of them scanned. A file saved in gbrain while harvest scans is kept and stops
+  the run. In both cases rerun with `--overwrite-local`.
 - `openclaw.plugin.json` updated with the new slug, sorted. Harvest must preserve
   the top-level OpenClaw-native plugin fields (`id`, `configSchema`, `contracts`)
   because OpenClaw validates those before it can install the package.
@@ -334,7 +341,8 @@ gbrain skillpack remove --harness claude-code --skill query
 - **Never overwrites**: existing files are skipped and counted; the diff
   lens (`reference --harness`) splits `differs` into **local_edit** (your
   change — keep it) vs **upstream_drift** (gbrain moved —
-  `--apply-clean-hunks` aligns), using the install-time hash ledger at
+  `--apply-clean-hunks` aligns, and keeps every version it replaced in
+  `.gbrain-replaced/` in the same skills folder, which you can delete), using the install-time hash ledger at
   `~/.gbrain/skillpack-bridge-state.json`. A shared file with no
   install-time hash in the ledger reports **unknown** provenance and is
   never auto-applied — patch by hand, or remove and re-scaffold.

@@ -6,9 +6,7 @@
  *     don't show up).
  *   - bumpHotMemoryCache(source_id, session_id) drops only the matching
  *     entries; other (source_id, session_id) tuples stay cached.
- *   - cache key isolates across distinct allow-lists (already covered by
- *     facts-context-injection.serial.test.ts; pinned here from a different
- *     angle — the in-process cache directly).
+ *   - cache key isolates across distinct allow-lists.
  */
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
@@ -143,21 +141,6 @@ describe('meta-hook cache', () => {
     expect(await getBrainHotMemoryMeta('forget_fact', ctx())).toBeUndefined();
   });
 
-  test('different allow-lists produce distinct cache entries', async () => {
-    await engine.insertFact(
-      { fact: 'alpha fact for cache', kind: 'fact', entity_slug: 'allow-cache', visibility: 'world', source: 'test' },
-      { source_id: 'default' },
-    );
-    const ctxNoList = ctx();
-    const ctxWithList = ctx({ takesHoldersAllowList: ['world', 'self'] });
-    const r1 = await getBrainHotMemoryMeta('get_stats', ctxNoList);
-    const r2 = await getBrainHotMemoryMeta('get_stats', ctxWithList);
-    // Both compute their own entries — neither should error, both have
-    // the same world-visible fact in this hermetic case.
-    expect(r1?.brain_hot_memory).toBeDefined();
-    expect(r2?.brain_hot_memory).toBeDefined();
-  });
-
   test('[] (explicit deny-all) and undefined allow-lists do NOT share a cache entry (#2529)', async () => {
     // Isolated source so topK saturation from other tests can't mask the
     // count difference this test keys on.
@@ -185,6 +168,15 @@ describe('meta-hook cache', () => {
     const emptyList = await getBrainHotMemoryMeta('get_stats', ctx({ sourceId: src, takesHoldersAllowList: [] }));
     const emptyCount = (emptyList?.brain_hot_memory as { facts: unknown[] } | undefined)?.facts.length ?? 0;
     expect(emptyCount).toBeGreaterThan(unsetCount);
+    // Two different non-empty lists do not share an entry either.
+    const world = await getBrainHotMemoryMeta('get_stats', ctx({ sourceId: src, takesHoldersAllowList: ['world'] }));
+    const worldCount = (world?.brain_hot_memory as { facts: unknown[] }).facts.length;
+    await engine.insertFact(
+      { fact: 'deny-key fact after the world list warmed', kind: 'fact', entity_slug: 'deny-key', visibility: 'world', source: 'test' },
+      { source_id: src },
+    );
+    const worldAndSelf = await getBrainHotMemoryMeta('get_stats', ctx({ sourceId: src, takesHoldersAllowList: ['world', 'self'] }));
+    expect((worldAndSelf?.brain_hot_memory as { facts: unknown[] }).facts.length).toBeGreaterThan(worldCount);
   });
 });
 

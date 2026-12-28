@@ -310,6 +310,38 @@ for (const backend of testBackends()) describe(`[${backend}] the folder-rule hol
     expect(await factRows(engine, claim)).toMatchObject([{ entity_slug: entity, source_markdown_slug: 'clients/acme-example/memory/unattributed' }]);
   }), 300_000);
 
+  test.skipIf(backend !== 'postgres')('on the sync path a due held move gives up at its budget while every pooled connection waits on the pages lock', () => strict(async ({ engine, ctx }) => {
+    const entity = 'clients/acme-example/brief';
+    const claim = 'The acme-example brief carries a starved clause.';
+    expect(await remember(ctx, claim, entity)).toMatchObject({ page: HOLD });
+    policySeams.afterInstall = () => { throw new Error('interrupted'); };
+    await expect(rules(engine, [rule('clients', 'clients/acme-example/', ['alice-example'])])).rejects.toThrow('interrupted');
+    policySeams.afterInstall = undefined;
+    __resetPrivateVisibilityCacheForTests();
+    const budget = 1_000;
+    await engine.setConfig('persistence.sync_preparation_ms', String(budget));
+    resetSyncPreparationBudget();
+    const [{ db }] = await engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
+    const url = new URL(databaseUrl!); url.pathname = `/${db}`;
+    const holder = postgres(url.toString(), { max: 1, prepare: false, onnotice: () => {} });
+    const hold = await holder.reserve();
+    try {
+      await hold.unsafe('BEGIN');
+      await hold.unsafe('LOCK TABLE pages IN ACCESS EXCLUSIVE MODE');
+      // Every pooled connection busy on the lock the holder keeps, so the budget's own row waits behind them.
+      const busy = Array.from({ length: 24 }, () => engine.executeRaw('SELECT count(*) FROM pages', [], { timeoutMs: 8_000 }).catch(() => null));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const started = performance.now();
+      const error = await caught(moveRuledSharedHeld(engine, 'default'));
+      expect(error?.code).toBe('preparation_deadline');
+      expect(performance.now() - started).toBeLessThan(budget + 3_000);
+      await hold.unsafe('COMMIT');
+      await Promise.all(busy);
+    } finally { hold.release(); await holder.end(); resetSyncPreparationBudget(); }
+    expect(await moveRuledSharedHeld(engine, 'default')).toMatchObject({ rehomed: 1, unmovable: [], write_errors: 0 });
+    expect(await factRows(engine, claim)).toMatchObject([{ entity_slug: entity, source_markdown_slug: 'clients/acme-example/memory/unattributed' }]);
+  }), 300_000);
+
   test.skipIf(backend !== 'postgres')('on the sync path a bare-name held row\'s resolution ends at the plan\'s deadline while another session locks page_aliases; once the lock drops the move completes', () => strict(async ({ engine, ctx }) => {
     const entity = 'clients/acme-example/brief';
     const claim = 'The acme-example brief carries an alias-locked clause.';

@@ -62,6 +62,37 @@ describe('remember: a folder-less entity names exactly one page (#7248)', () => 
     expect(page).toContain('Alice Example runs on Sundays');
   });
 
+  test('a page file name (.md and .mdx) names its page in remember and recall (#12452)', async () => {
+    expect(await remember({ fact: 'Alice Example keeps bees', entity: 'people/alice-example.md' })).toMatchObject({ status: 'inserted', entity_slug: 'people/alice-example' });
+    expect(await remember({ fact: 'Alice Example sails on weekends', entity: 'alice-example.md' })).toMatchObject({ status: 'inserted', entity_slug: 'people/alice-example' });
+    expect(await remember({ fact: 'Alice Example brews espresso', entity: 'people/alice-example.mdx' })).toMatchObject({ status: 'inserted', entity_slug: 'people/alice-example' });
+    expect(await remember({ fact: 'Alice Example hikes ridges', entity: 'alice-example.MDX' })).toMatchObject({ status: 'inserted', entity_slug: 'people/alice-example' });
+    expect(await remember({ fact: 'Dana Example rides a tandem', entity: 'people/dana-example.md' })).toMatchObject({ status: 'inserted', entity_slug: 'people/dana-example' });
+    expect(await remember({ fact: 'Dana Example repairs bikes', entity: 'people/dana-example.mdx' })).toMatchObject({ status: 'inserted', entity_slug: 'people/dana-example' });
+    const recalledMd = await operationsByName.recall!.handler(context(), { entity: 'people/alice-example.md' }) as { facts: Array<{ fact: string }> };
+    expect(recalledMd.facts.map(f => f.fact)).toEqual(expect.arrayContaining(['Alice Example keeps bees', 'Alice Example sails on weekends', 'Alice Example brews espresso', 'Alice Example hikes ridges']));
+    const recalledMdx = await operationsByName.recall!.handler(context(), { entity: 'people/alice-example.mdx' }) as { facts: Array<{ fact: string }> };
+    expect(recalledMdx.facts.map(f => f.fact)).toEqual(expect.arrayContaining(['Alice Example keeps bees', 'Alice Example brews espresso']));
+  });
+
+  test('a one-word explicit entity resolves to its unique basename, while ambiguous one-word basenames refuse (#12451)', async () => {
+    await putEntity('companies/zenith', 'Zenith', 'company');
+    await putEntity('companies/quill', 'Quill', 'company');
+    await putEntity('projects/quill-launch', 'Quill Launch', 'project');
+    await putEntity('concepts/tidepool', 'Tidepool', 'concept');
+    expect(await remember({ fact: 'Zenith makes bicycles', entity: 'Zenith' })).toMatchObject({ status: 'inserted', entity_slug: 'companies/zenith' });
+    expect(await remember({ fact: 'Zenith opened a store', entity: 'zenith' })).toMatchObject({ status: 'inserted', entity_slug: 'companies/zenith' });
+    expect(await remember({ fact: 'Quill hired a CFO', entity: 'Quill' })).toMatchObject({ status: 'inserted', entity_slug: 'companies/quill' });
+    expect(await remember({ fact: 'Tidepool needs a diagram', entity: 'Tidepool' })).toMatchObject({ status: 'inserted', entity_slug: 'concepts/tidepool' });
+
+    await putEntity('people/robin', 'Robin', 'person');
+    await putEntity('companies/robin', 'Robin', 'company');
+    const e = await refusal({ fact: 'Robin closed the round', entity: 'Robin' });
+    expect(e.reason).toBe('entity_ambiguous');
+    expect(e.detail).toBe('candidates: companies/robin, people/robin');
+    expect(await factRows('Robin closed the round')).toEqual([]);
+  });
+
   test('a basename two pages share is refused with both, and nothing is saved', async () => {
     const e = await refusal({ fact: 'Alex Example closed the round', entity: 'alex-example' });
     expect(e.code).toBe('invalid_params');

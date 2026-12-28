@@ -7,6 +7,7 @@ import { existsSync, realpathSync } from 'fs';
 import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
+import { classifyPreservedSourcePath } from './classic-file-holds.ts';
 import { slugifyPath } from './sync.ts';
 
 export interface ImportIdentityInput {
@@ -52,10 +53,11 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
   try {
     dup = await engine.findDuplicatePage(input.sourceId, { hash: input.hash, frontmatterId: input.frontmatterId, excludeSlug: input.slug });
   } catch (err) {
-    throw new Error(
+    throw Object.assign(new Error(
       `[import] dedup pre-check failed for ${input.sourcePath ?? input.slug}: ` +
-      `${(err as Error).message}. Re-run import after DB recovery.`
-    );
+      `${(err as Error).message}. Re-run import after DB recovery.`,
+      { cause: err }
+    ), { code: (err as { code?: unknown } | null)?.code });
   }
   if (!dup) return { kind: 'none' };
   const dupPage = await engine.getPage(dup.slug, { sourceId: input.sourceId });
@@ -81,7 +83,8 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
  *     through another relative path (overlapping import roots converge).
  *   - Its origin is gone: this file must live under that same root. Differing
  *     content also needs continuity (the same file name or the same title), so
- *     a new note that reuses a deleted note's template id stays its own page.
+ *     a new note that reuses a deleted note's template id stays its own page,
+ *     and an origin that is gone, not hidden by a sparse checkout or a symlink (#12406).
  */
 async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page, dupSourcePath: string,
   sourceRoot: string, sourcePath: string, sameContent: boolean, title: string): Promise<boolean> {
@@ -90,7 +93,8 @@ async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page,
   if (!origin || !incoming) return false;
   if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming);
   if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return false;
-  return sameContent || basename(dupSourcePath) === basename(sourcePath) || dup.title === title;
+  if (sameContent) return true;
+  return (basename(dupSourcePath) === basename(sourcePath) || dup.title === title) && !classifyPreservedSourcePath(origin.root, dupSourcePath);
 }
 
 /**

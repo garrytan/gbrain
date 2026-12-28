@@ -9,7 +9,7 @@
 import { inertText } from '../core/agent-output.ts';
 import { opError, opOwnsSource, type OperationError, type OperationMeta, type ParamDef } from '../core/ops/contract.ts';
 import { usageError } from './cli-error.ts';
-import { isBooleanLiteral } from '../core/op-flag-tokens.ts';
+import { isBooleanLiteral, parseJsonStringArray } from '../core/op-flag-tokens.ts';
 
 /** Coerce one raw CLI token for `op.params[key]`; `positional` labels a positional slot instead of a flag. */
 export function opParamValue(op: OperationMeta, key: string, def: ParamDef | undefined, raw: string, positional = false): unknown {
@@ -79,6 +79,33 @@ export function unexpectedPositionalError(
   );
 }
 
+/**
+ * Handles an extra token once all declared positional slots are filled.
+ * Accepts trailing `--json` (`--json`, `--json=true|false`, `--json true|false`)
+ * strictly after at least one post-`--` positional filled a declared slot;
+ * every other token fails closed with `unexpectedPositionalError`.
+ */
+export function parseTrailingPostDashJsonOrThrow(
+  op: OperationMeta,
+  args: readonly string[],
+  index: number,
+  params: Map<string, unknown>,
+  positional: readonly string[],
+  postDashPositionals: number,
+): number {
+  const arg = args[index]!;
+  if (postDashPositionals > 0 && (arg === '--json' || arg.startsWith('--json='))) {
+    if (arg === '--json') {
+      const hasLiteral = isBooleanLiteral(args[index + 1]);
+      params.set('json', hasLiteral ? args[index + 1] === 'true' : true);
+      return hasLiteral ? index + 1 : index;
+    }
+    params.set('json', opBooleanValue(op, 'json', arg.slice(7)));
+    return index;
+  }
+  throw unexpectedPositionalError(op, arg, positional);
+}
+
 export function opFlagValue(op: OperationMeta, key: string, def: ParamDef | undefined, raw: string, prev: unknown): unknown {
   if (raw === '' && (key === 'source_id' || (key === 'source' && !opOwnsSource(op)))) {
     throw missingOpFlagValue(op, key, `--${key.replace(/_/g, '-')}`);
@@ -88,6 +115,15 @@ export function opFlagValue(op: OperationMeta, key: string, def: ParamDef | unde
       'get_backlinks: --type must not be blank (use --type untyped for untyped pages, or omit --type for all types).',
       'Pass a page type after --type (e.g. `gbrain backlinks notes/example --type person` or `--type untyped`), or omit `--type`.',
     );
+  }
+  if (op.name === 'find_pages' && key === 'types' && def) {
+    const parsed = opStructuredValue(key, def, raw);
+    if (Array.isArray(parsed) && parsed.length === 0) {
+      throw usageError(
+        'find_pages: an explicit --types selector must include a non-empty page type.',
+        'Pass --types with a page type (e.g. `gbrain find acme --types person` or `--types \'["person"]\'`), or omit `--types` for all types.',
+      );
+    }
   }
   if (op.name === 'put_pages' && key === 'pages' && Buffer.byteLength(raw, 'utf8') > CLI_PUT_PAGES_ARG_MAX_BYTES) {
     throw opError('request_too_large', `CLI --pages argument exceeds ${CLI_PUT_PAGES_ARG_MAX_BYTES} bytes (Linux MAX_ARG_STRLEN safety cap).`,
@@ -120,20 +156,10 @@ export function opStructuredValue(key: string, def: ParamDef, value: unknown): u
     return out;
   }
   const text = def.cliKeyValue && Array.isArray(value) ? value[0] : value;
-  if (def.anyOf?.some(b => b.type === 'array' && b.items?.type === 'string') && typeof text === 'string' && text.trimStart().startsWith('[')) {
-    let parsed: unknown;
-    let isJson = false;
-    try { parsed = JSON.parse(text); isJson = true; } catch {
-      if (/^\s*\[\s*["']/.test(text) || text.trim() === '[') {
-        throw usageError(`${flag} requires a comma-separated string or a JSON array of strings.`, `Pass ${flag} a,b or ${flag} '["a","b"]'.`);
-      }
-    }
-    if (isJson) {
-      if (!Array.isArray(parsed) || !parsed.every(v => typeof v === 'string')) {
-        throw usageError(`${flag} requires a comma-separated string or a JSON array of strings.`, `Pass ${flag} a,b or ${flag} '["a","b"]'.`);
-      }
-      return parsed;
-    }
+  if (def.anyOf?.some(b => b.type === 'array' && b.items?.type === 'string') && typeof text === 'string') {
+    const list = parseJsonStringArray(text);
+    if (list === 'malformed') throw usageError(`${flag} requires a comma-separated string or a JSON array of strings.`, `Pass ${flag} a,b or ${flag} '["a","b"]'.`);
+    if (list) return list;
   }
   if ((def.type !== 'object' && def.type !== 'array') || typeof text !== 'string') return value;
   const range = def.cliRange && /^\s*(\d+)(?:\s*-\s*(\d+))?\s*$/.exec(text);

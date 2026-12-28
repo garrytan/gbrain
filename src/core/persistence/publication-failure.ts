@@ -144,9 +144,80 @@ export function readTrustLoweringDetail(detail: unknown): { stored_tier: TrustTi
   if (d.origin !== TRUST_LOWERING_REFUSED_ORIGIN || !isTrustTier(d.stored_tier) || !isTrustTier(d.writer_tier)) return undefined;
   return { stored_tier: d.stored_tier, writer_tier: d.writer_tier };
 }
-export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | SharedFileAudienceDetail | TrustLoweringRefusalDetail }
-
+/** #13006: bounded failure detail for timeline_rows_would_be_removed (dates, count, optional revision UUID; zero user content). */
+export const TIMELINE_OMISSION_REFUSAL_ORIGIN = 'timeline_rows_would_be_removed' as const;
+export interface TimelineOmissionRefusalDetail {
+  origin: typeof TIMELINE_OMISSION_REFUSAL_ORIGIN;
+  count: number;
+  earliest: string;
+  latest: string;
+  expected_revision?: string;
+  stage?: PublicationStage;
+  attempt?: { consumer_version: string; consumer_host_id: string | null };
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Validate a stored persistence_requests.error_detail as a TimelineOmissionRefusalDetail. */
+export function readTimelineOmissionDetail(detail: unknown): { count: number; earliest: string; latest: string; expected_revision?: string } | undefined {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
+  const d = detail as { origin?: unknown; count?: unknown; earliest?: unknown; latest?: unknown; expected_revision?: unknown };
+  if (d.origin !== TIMELINE_OMISSION_REFUSAL_ORIGIN) return undefined;
+  if (typeof d.count !== 'number' || !Number.isSafeInteger(d.count) || d.count < 1) return undefined;
+  if (typeof d.earliest !== 'string' || !ISO_DAY.test(d.earliest)) return undefined;
+  if (typeof d.latest !== 'string' || !ISO_DAY.test(d.latest)) return undefined;
+  const expectedRevision = typeof d.expected_revision === 'string' && UUID.test(d.expected_revision) ? d.expected_revision.toLowerCase() : undefined;
+  return { count: d.count, earliest: d.earliest, latest: d.latest, ...(expectedRevision ? { expected_revision: expectedRevision } : {}) };
+}
+/** Bounded failure detail for large-page shrink / force-without-revision refusals (numeric byte counts only; zero user content). */
+export const LARGE_PAGE_REFUSAL_ORIGIN = 'large_page_refusal' as const;
+export interface LargePageRefusalDetail {
+  origin: typeof LARGE_PAGE_REFUSAL_ORIGIN;
+  stored_bytes: number;
+  inline_body_bytes: number;
+  content_bytes?: number;
+  min_bytes?: number;
+  stage?: PublicationStage;
+  attempt?: { consumer_version: string; consumer_host_id: string | null };
+}
+const nonNegInt = (v: unknown): number | undefined => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+const posInt = (v: unknown): number | undefined => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 ? v : undefined;
+/** Extract bounded LargePageRefusalDetail from a page_shrink_refused or large-page revision_required OperationError. */
+export function largePageFailureDetail(error: Pick<OperationError, 'code' | 'detail'>): LargePageRefusalDetail | undefined {
+  if ((error.code !== 'page_shrink_refused' && error.code !== 'revision_required') || typeof error.detail !== 'string') return undefined;
+  let raw: Record<string, unknown> | null;
+  try { raw = JSON.parse(error.detail) as Record<string, unknown> | null; } catch { return undefined; }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const stored = nonNegInt(raw.stored_bytes);
+  const threshold = posInt(raw.inline_body_bytes);
+  if (stored === undefined || threshold === undefined) return undefined;
+  const contentBytes = nonNegInt(raw.content_bytes);
+  const minBytes = nonNegInt(raw.min_bytes);
+  return {
+    origin: LARGE_PAGE_REFUSAL_ORIGIN,
+    stored_bytes: stored,
+    inline_body_bytes: threshold,
+    ...(contentBytes !== undefined ? { content_bytes: contentBytes } : {}),
+    ...(minBytes !== undefined ? { min_bytes: minBytes } : {}),
+  };
+}
+/** Validate a stored persistence_requests.error_detail as a LargePageRefusalDetail. */
+export function readLargePageRefusalDetail(detail: unknown): { stored_bytes: number; inline_body_bytes: number; content_bytes?: number; min_bytes?: number } | undefined {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
+  const d = detail as Record<string, unknown>;
+  if (d.origin !== LARGE_PAGE_REFUSAL_ORIGIN) return undefined;
+  const stored = nonNegInt(d.stored_bytes);
+  const threshold = posInt(d.inline_body_bytes);
+  if (stored === undefined || threshold === undefined) return undefined;
+  const contentBytes = nonNegInt(d.content_bytes);
+  const minBytes = nonNegInt(d.min_bytes);
+  return {
+    stored_bytes: stored,
+    inline_body_bytes: threshold,
+    ...(contentBytes !== undefined ? { content_bytes: contentBytes } : {}),
+    ...(minBytes !== undefined ? { min_bytes: minBytes } : {}),
+  };
+}
+export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | SharedFileAudienceDetail | TrustLoweringRefusalDetail | TimelineOmissionRefusalDetail | LargePageRefusalDetail }
 const STAGING_STATES: readonly unknown[] = ['open', 'sealed', 'prepared', 'committed', 'aborted', 'expired'];
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 

@@ -69,6 +69,25 @@ describe('facts about an entity with identity siblings', () => {
     }
   });
 
+  test('the card reads facts only under the keys that hold an active one, and loses none of them', async () => {
+    await put('companies/kite-co', 'company', 'Kite Co', 'A company.');
+    await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, valid_from, expired_at) VALUES
+      ('default', 'kite-co', 'Kite Co pays in euros.', 'fact', 'world', 'team update', now() - interval '2 days', NULL),
+      ('default', 'kite-co.md', 'Kite Co renews in March.', 'fact', 'world', 'team update', now() - interval '1 day', NULL),
+      ('default', 'companies/kite-co', 'Expired: Kite Co is on trial.', 'fact', 'world', 'team update', now() - interval '3 days', now())`);
+    const read = engine.listFactsByEntity.bind(engine);
+    const keys: string[] = [];
+    engine.listFactsByEntity = ((sourceId, slug, opts) => { keys.push(slug); return read(sourceId, slug, opts); }) as typeof read;
+    try {
+      const card = (await call('entity', { name: 'companies/kite-co' })).json.card;
+      expect(keys.sort()).toEqual(['kite-co', 'kite-co.md']);
+      expect(card.active_fact_count).toBe(2);
+      expect(card.recent_facts.map((f: { fact: string }) => f.fact)).toEqual(['Kite Co renews in March.', 'Kite Co pays in euros.']);
+    } finally {
+      engine.listFactsByEntity = read;
+    }
+  });
+
   test('remember without an entity infers the sibling group the text names (no NO_ENTITY, nothing to re-save)', async () => {
     await siblings();
     const r = await call('remember', { fact: 'Widget Co renewal invoices go to the procurement lead from now on.', provenance: 'team decision' });

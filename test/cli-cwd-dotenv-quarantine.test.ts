@@ -11,6 +11,7 @@
  * cwd. The quarantine warning on stderr only appears when Bun really loaded
  * the file, so it doubles as the harness self-check.
  */
+import { BUN_START_FLAGS } from '../src/core/bun-start-flags.ts';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -717,7 +718,7 @@ describe('a cwd .env cannot reach the programs gbrain spawns (sanitized re-run)'
     });
     const r = await runCli([process.execPath, '--smol', entry, '--preflight'], dir, hermeticEnv(dir));
     expect(r.exitCode).toBe(7);
-    expect(r.stdout).toContain('EXECARGV=["--smol"]');
+    expect(r.stdout).toContain(`EXECARGV=${JSON.stringify(['--smol', ...BUN_START_FLAGS])}`);
   });
 
   // E5-2 (review cycle 5): execArgv was copied verbatim, so a RELATIVE runtime
@@ -749,9 +750,9 @@ describe('a cwd .env cannot reach the programs gbrain spawns (sanitized re-run)'
       expect(r.stderr).not.toContain('preload not found');
       expect(r.exitCode).toBe(7);
       expect(loadCount(pre.loads)).toBe(2);
-      // The re-run's execArgv carries the ABSOLUTE spelling, other flags untouched, order preserved.
+      // The re-run's execArgv carries the ABSOLUTE spelling, other flags untouched, order preserved, then gbrain's own start flags.
       const expected = argv(pre.rel).map((a) => a.replace(pre.rel, realpathSync(pre.abs)));
-      expect(r.stdout).toContain(`EXECARGV=${JSON.stringify(expected)}`);
+      expect(r.stdout).toContain(`EXECARGV=${JSON.stringify([...expected, ...BUN_START_FLAGS])}`);
     });
   }
 
@@ -761,7 +762,7 @@ describe('a cwd .env cannot reach the programs gbrain spawns (sanitized re-run)'
     const r = await runCli([process.execPath, '--preload', pre.abs, entry, '--preflight'], dir, hermeticEnv(dir));
     expect(r.exitCode).toBe(7);
     expect(loadCount(pre.loads)).toBe(2);
-    expect(r.stdout).toContain(`EXECARGV=${JSON.stringify(['--preload', pre.abs])}`);
+    expect(r.stdout).toContain(`EXECARGV=${JSON.stringify(['--preload', pre.abs, ...BUN_START_FLAGS])}`);
   });
 
   // A3-4 (red team): a relative `TMPDIR=t` in the .env would make mkdtemp return

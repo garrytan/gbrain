@@ -52,7 +52,7 @@ async function prepareTestAppend(engine: BrainEngine, row: Parameters<typeof pre
   const fact = { fact: i.fact, kind: (i.kind ?? 'fact') as 'fact', visibility: i.visibility ?? 'world', entity_slug: row.slug, source: 'test',
     valid_from: new Date(i.valid_from), valid_until: null, confidence: 1, embedding: null, embedding_model: null };
   const input: FenceFactAppendInput = i.row_num !== undefined ? { fact, pendingTier: 'user_confirmed', mode: 'index-existing', rowNum: i.row_num }
-    : { fact, pendingTier: 'user_confirmed', ...(i.supersede !== undefined ? { supersede: { rowNum: i.supersede, validUntil: new Date(i.valid_from) } } : {}) };
+    : { fact, pendingTier: 'user_confirmed', ...(i.supersede !== undefined ? { supersede: [{ rowNum: i.supersede, validUntil: new Date(i.valid_from) }] } : {}) };
   const fence = await prepareFenceFactAppend(engine, row, config, snapshot, input, signal);
   return { observedRevision: snapshot.revision, file: fence.prepared?.file, ...(fence.prepared?.exclusiveSources ? { exclusiveSources: fence.prepared.exclusiveSources } : {}),
     validate: async (tx: BrainEngine) => { await fence.prepared?.validate?.(tx); },

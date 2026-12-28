@@ -30,7 +30,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { spawn, spawnSync } from '../core/spawn.ts';
 import {
   assertWorktreeRootOutsideRelayDir,
@@ -144,6 +144,10 @@ export interface HandoffWorktreeOwnerMarker {
   native_session_id: string | null;
   activation_receipt_id: string | null;
   transcript_summary?: string | null;
+  /** True when staging created `worktree_dir`, so undoing the stage may delete it. */
+  created_worktree?: boolean;
+  /** The activation this staged handoff would replace. */
+  previous?: HandoffWorktreeOwnerMarker | null;
   updated_at: string;
 }
 
@@ -307,7 +311,7 @@ export function isBinaryBuffer(buf: Buffer): boolean {
 
 export function scanHandoffTextNoRewrite(text: string, sanitizeOpts: RelayV2SanitizeOpts): boolean {
   if (!text) return true;
-  const res = relayV2Sanitize(text, { ...sanitizeOpts, detectOnly: true });
+  const res = relayV2Sanitize(text, { ...sanitizeOpts, detectOnly: true, blockLikelyKeys: true });
   return res.ok;
 }
 
@@ -695,6 +699,91 @@ export function readWorktreeOwnerMarker(
   }
 }
 
+/**
+ * The session's worktree a marker names, under the root this worker uses now, or null when the marker names another
+ * folder. Only the folder's name is taken from the marker: a moved or copied relay home must not lead to the old path.
+ */
+export function markedWorktreePath(
+  marker: HandoffWorktreeOwnerMarker,
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const name = basename(marker.worktree_dir);
+  if (name !== marker.session_id && !name.startsWith(marker.session_id + '.epoch-')) return null;
+  return join(resolveHandoffWorktreeDir(marker.session_id, env).worktreeRoot, name);
+}
+
+/**
+ * Where a session works on this machine at `epoch`. A session starts at epoch 1 in the registered checkout and only a
+ * handoff raises the epoch, so a later epoch without its activation record, or whose folder is gone, is `missing`: the
+ * caller refuses instead of falling back to the user's own checkout.
+ */
+export function resolveSessionWorktree(
+  sessionId: string,
+  epoch: number,
+  env: Record<string, string | undefined> = process.env,
+): { state: 'registered' | 'missing' } | { state: 'found'; dir: string } {
+  if (!(epoch > 1)) return { state: 'registered' };
+  if (!SESSION_ID_SAFE_RE.test(sessionId)) return { state: 'missing' };
+  const marker = readWorktreeOwnerMarker(sessionId, env);
+  const active = [marker, marker?.previous].find((m) => m?.state === 'activated' && m.to_epoch === epoch);
+  if (!active) return { state: 'missing' };
+  // A transcript_only handoff works in the registered checkout; older versions recorded that checkout's path here.
+  const dir = markedWorktreePath(active, env);
+  if (!dir) return { state: 'registered' };
+  return lstatOrNull(dir)?.isDirectory() ? { state: 'found', dir: realpathSync(dir) } : { state: 'missing' };
+}
+
+/**
+ * Creates the folder a handoff is staged into: `<session_id>`, or `<session_id>.epoch-<n>` beside it when an earlier
+ * visit left something there. That may hold work no handoff carried, so it is never moved, judged or deleted.
+ */
+export function createStagingWorktreeDir(
+  sessionId: string,
+  toEpoch: number,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const { worktreeDir } = resolveHandoffWorktreeDir(sessionId, env);
+  let dir = worktreeDir;
+  for (let n = 1; lstatOrNull(dir); n++) dir = worktreeDir + '.epoch-' + Number(toEpoch) + (n === 1 ? '' : '-' + n);
+  mkdirSync(dir, { mode: 0o700 });
+  return dir;
+}
+
+/** Records a handoff being staged and keeps the activation it would replace, which `releaseStagedHandoff` puts back. */
+export function writeStagingMarker(
+  marker: Omit<HandoffWorktreeOwnerMarker, 'state' | 'native_session_id' | 'activation_receipt_id' | 'updated_at' | 'previous'>,
+  env: Record<string, string | undefined> = process.env,
+): void {
+  const existing = readWorktreeOwnerMarker(marker.session_id, env);
+  const previous = existing?.state === 'activated' ? { ...existing, previous: null } : existing?.previous ?? null;
+  writeWorktreeOwnerMarker(
+    { ...marker, state: 'staging', native_session_id: null, activation_receipt_id: null, previous, updated_at: new Date().toISOString() },
+    env,
+  );
+}
+
+/** True while this handoff is the one being staged for the session. */
+export function ownsStaging(sessionId: string, handoffId: string, env: Record<string, string | undefined> = process.env): boolean {
+  const marker = readWorktreeOwnerMarker(sessionId, env);
+  return marker?.state === 'staging' && marker.handoff_id === handoffId;
+}
+
+/** Undoes a stage that will not be activated: removes only the folder it created and puts the earlier activation back. */
+export function releaseStagedHandoff(sessionId: string, handoffId: string, env: Record<string, string | undefined> = process.env): boolean {
+  const marker = readWorktreeOwnerMarker(sessionId, env);
+  if (!marker || marker.state !== 'staging' || marker.handoff_id !== handoffId) return false;
+  const created = marker.created_worktree === true ? markedWorktreePath(marker, env) : null;
+  if (created) {
+    try { rmSync(created, { recursive: true, force: true }); } catch { /* silent-read-ok: what is left stays beside the next stage's folder */ }
+  }
+  if (marker.previous) {
+    writeWorktreeOwnerMarker(marker.previous, env);
+  } else {
+    try { unlinkSync(resolveHandoffWorktreeDir(sessionId, env).ownerMarkerPath); } catch { /* silent-read-ok: already gone */ }
+  }
+  return true;
+}
+
 export function writeWorktreeOwnerMarker(
   marker: HandoffWorktreeOwnerMarker,
   env: Record<string, string | undefined> = process.env,
@@ -727,6 +816,7 @@ export function markWorktreeActivated(
     native_session_id: params.nativeSessionId,
     activation_receipt_id: params.activationReceiptId,
     transcript_summary: null,
+    previous: null,
     updated_at: new Date().toISOString(),
   };
   writeWorktreeOwnerMarker(next, params.env);
@@ -1198,10 +1288,8 @@ export async function deleteHandoffRemoteRefAsync(params: {
 export function abortHandoffWorkspace(params: {
   sessionId: string;
   handoffId: string;
-  forceIfStopConfirmed?: boolean;
   env?: Record<string, string | undefined>;
 }): { removed: boolean; skippedReason?: string } {
-  const { worktreeDir, ownerMarkerPath } = resolveHandoffWorktreeDir(params.sessionId, params.env);
   const marker = readWorktreeOwnerMarker(params.sessionId, params.env);
   if (!marker) {
     return { removed: false, skippedReason: 'no_owner_marker' };
@@ -1209,12 +1297,8 @@ export function abortHandoffWorkspace(params: {
   if (marker.handoff_id !== params.handoffId) {
     return { removed: false, skippedReason: 'owned_by_different_handoff' };
   }
-  if (marker.state === 'activated' && !params.forceIfStopConfirmed) {
+  if (!releaseStagedHandoff(params.sessionId, params.handoffId, params.env)) {
     return { removed: false, skippedReason: 'activated_without_stop_confirmation' };
   }
-  if (marker.worktree_dir === worktreeDir) {
-    try { rmSync(worktreeDir, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
-  }
-  try { unlinkSync(ownerMarkerPath); } catch { /* silent-read-ok */ }
   return { removed: true };
 }

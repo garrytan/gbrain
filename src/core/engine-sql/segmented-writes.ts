@@ -17,7 +17,7 @@ export interface SegmentedRechunkPageRow {
   corpus_generation: string | null; knowledge_revision: string; sealed: boolean; updated_us: string; deleted_at: string | null;
   content_hash: string; body_bytes: number | string; truth_bytes: number | string; body_lines: number | string; segment_count: number;
   segmenter_version: number; truth_lead: string | null; timeline_lead: string | null;
-  /** GST-4056: the author the page's text is attributed to, while it is still the text that author wrote (absent from the Rust store, which keeps no authorship). */
+  /** GST-4056: the author the page's text is attributed to, while it is still the text that author wrote. */
   content_author?: string | null;
 }
 
@@ -103,6 +103,14 @@ export async function listSegmentChunkRows(tx: Raw, pageId: number, occurrenceId
       WHERE cc.page_id = ${pageId} AND cc.occurrence_id = ${occurrenceId} AND ${trustedSql(currentTextProjectionFilter('p'))} AND ${trustedSql(chunkGenerationFilter('p', 'cc'))}
       ORDER BY cc.chunk_index`);
   return tx.executeRaw<SegmentChunkRowRow>(text, params);
+}
+
+/** The text of the live chunks of a segmented page at `chunkIndexes`, in text order. */
+export async function readSegmentChunkTexts(tx: Raw, pageId: number, chunkIndexes: readonly number[]): Promise<Array<{ chunk_text: string }>> {
+  const { text, params } = renderFragment(sqlFragment`SELECT cc.chunk_text FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+      WHERE cc.page_id = ${pageId} AND cc.chunk_index = ANY(${[...chunkIndexes]}::int[]) AND ${trustedSql(currentTextProjectionFilter('p'))} AND ${trustedSql(chunkGenerationFilter('p', 'cc'))}
+      ORDER BY cc.chunk_index`);
+  return tx.executeRaw<{ chunk_text: string }>(text, params);
 }
 
 export async function setMaterializingRevision(tx: Raw, revision: string): Promise<void> {

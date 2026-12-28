@@ -7,7 +7,7 @@
  *    is dropped (GST-3347): the page completes with the facts of every other window and half, the declined span is listed
  *    in declined_windows and counted in windows_declined, and the page is not failed. Only a page where nothing read stays
  *    unfinished, and --force tries a dropped window again. A managed brain publishes the same facts.
- * 2. Any other window failure still fails the page with nothing published.
+ * 2. Any other window failure fails the page and keeps the facts of the windows before it; the page is not marked complete (#11579).
  * 3. A page with no parseable speaker turns is listed in unparsed_pages with its cause.
  * 4. A transcript whose first answer lists bold labels is extracted instead of skipped as unparsed.
  * Fails when: one declined window drops the page's other facts or fails the page, a page where nothing read ends as
@@ -157,12 +157,12 @@ describe('GST-3251 conversation fact extraction', () => {
     expect(calls).toHaveLength(3);
   });
 
-  test('any other window failure still fails the page and publishes nothing', async () => {
+  test('any other window failure fails the page, keeps the facts before it and does not mark the page complete', async () => {
     await put('conversations/planning', THREE_WINDOWS);
     const run = await extract('conversations/planning', stub('provider_error'));
     expect(run.pages_failed).toBe(1);
     expect(run.declined_windows).toEqual([]);
-    expect((await facts('conversations/planning')).claims).toEqual([]);
+    expect(await facts('conversations/planning')).toEqual({ claims: ['The team discussed topic-alpha'], terminal: false });
   });
 
   test('a page with no speaker turns is listed in unparsed_pages with its cause', async () => {

@@ -109,6 +109,13 @@ const NUMERIC_DATE_RE = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/;
 const DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i;
 const MONTH_DAY_YEAR_RE = /^(?:[a-z]+,?\s+)?([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/i;
 const DAY_MONTH_YEAR_RE = /^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,9})\.?,?\s+(\d{4})$/i;
+// #11601: loose calendar-only forms parsed directly into UTC calendar dates so host timezone and DST spring-forward midnights never shift them.
+const LOOSE_DAY_MONTH_YEAR_RE = /^(?:[a-z]+,?\s+)?(\d{1,2})(?:st|nd|rd|th)?[\s-]+([a-z]{3,9})\.?,?[\s-]+(\d{4})$/i;
+const LOOSE_MONTH_DAY_YEAR_RE = /^(?:[a-z]+,?\s+)?([a-z]{3,9})\.?[\s-]+(\d{1,2})(?:st|nd|rd|th)?,?[\s-]+(\d{4})$/i;
+const LOOSE_YEAR_MONTH_DAY_RE = /^(\d{4})[\s-]+([a-z]{3,9})\.?[\s-]+(\d{1,2})(?:st|nd|rd|th)?$/i;
+const LOOSE_MDY_NUMERIC_RE = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/;
+const LOOSE_YEAR_MONTH_RE = /^(\d{4})-(\d{2})$/;
+const LOOSE_MONTH_YEAR_RE = /^([a-z]{3,9})\.?,?\s+(\d{4})$/i;
 /** Chat-export style "1:56 pm on 8 May, 2023": the clock time is dropped and the date parsed. */
 const TIME_ON_PREFIX_RE = /^\d{1,2}:\d{2}\s*(?:am|pm)?\s+on\s+/i;
 
@@ -203,13 +210,29 @@ export function parseDateLoose(value: unknown, timeZone?: string): Date | null {
       return new Date(wall.getTime() - sign * (zh * 60 + zm) * 60_000);
     }
     const dated = trimmed.replace(TIME_ON_PREFIX_RE, '');
-    const mdy = MONTH_DAY_YEAR_RE.exec(dated);
+    const mdy = MONTH_DAY_YEAR_RE.exec(dated) ?? LOOSE_MONTH_DAY_YEAR_RE.exec(dated);
     if (mdy && MONTHS[mdy[1].toLowerCase()]) return utcCalendarDate(+mdy[3], MONTHS[mdy[1].toLowerCase()], +mdy[2]);
-    const dmy = DAY_MONTH_YEAR_RE.exec(dated);
+    const dmy = DAY_MONTH_YEAR_RE.exec(dated) ?? LOOSE_DAY_MONTH_YEAR_RE.exec(dated);
     if (dmy && MONTHS[dmy[2].toLowerCase()]) return utcCalendarDate(+dmy[3], MONTHS[dmy[2].toLowerCase()], +dmy[1]);
+    const ymdWord = LOOSE_YEAR_MONTH_DAY_RE.exec(dated);
+    if (ymdWord && MONTHS[ymdWord[2].toLowerCase()]) return utcCalendarDate(+ymdWord[1], MONTHS[ymdWord[2].toLowerCase()], +ymdWord[3]);
+    const mdyNum = LOOSE_MDY_NUMERIC_RE.exec(dated);
+    if (mdyNum) return utcCalendarDate(+mdyNum[3], +mdyNum[1], +mdyNum[2]);
+    const ym = LOOSE_YEAR_MONTH_RE.exec(dated);
+    if (ym) return utcCalendarDate(+ym[1], +ym[2], 1);
+    const my = LOOSE_MONTH_YEAR_RE.exec(dated);
+    if (my && MONTHS[my[1].toLowerCase()]) return utcCalendarDate(+my[2], MONTHS[my[1].toLowerCase()], 1);
     const ms = Date.parse(trimmed);
     if (!Number.isFinite(ms)) return null;
-    return new Date(ms);
+    const parsed = new Date(ms);
+    // Fallback for any other calendar-only string without time/zone: keep local calendar day (including DST spring-forward 01:00 midnights).
+    if (!/:|\b(?:am|pm|gmt|utc)\b|[+-]\d{2}:?\d{2}\s*$/i.test(trimmed)
+      && !(/\s[a-z]{2,5}\s*$/i.test(trimmed) && !/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s*$/i.test(trimmed))
+      && !/^\d{4}$/.test(trimmed)
+      && parsed.getMinutes() === 0 && parsed.getSeconds() === 0 && parsed.getMilliseconds() === 0 && parsed.getHours() <= 1) {
+      return utcCalendarDate(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
+    }
+    return parsed;
   }
   if (typeof value === 'number') {
     // Plausibility: numbers are usually ms since epoch but YAML can yield

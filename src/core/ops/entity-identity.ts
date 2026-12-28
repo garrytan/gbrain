@@ -21,7 +21,7 @@
  */
 
 import type { Operation } from './contract.ts';
-import { localFederatedScope, sourceScopeOpts, readPolicyOpts } from './context.ts';
+import { localFederatedScope, parseSourceIdParam, sourceScopeOpts, readPolicyOpts } from './context.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import {
   linkEntityIdentity,
@@ -61,8 +61,15 @@ function identityReadScope(ctx: Parameters<Operation['handler']>[0]): string[] |
   return scope.sourceId ? [scope.sourceId] : [];
 }
 
-function resolveWriteSourceId(ctx: Parameters<Operation['handler']>[0], p: Record<string, unknown>): string {
-  const sourceId = (p.source_id as string | undefined) ?? ctx.sourceId ?? 'default';
+function resolveWriteSourceId(
+  ctx: Parameters<Operation['handler']>[0],
+  p: Record<string, unknown>,
+  opts?: { opName?: string; rejectNull?: boolean },
+): string {
+  const parsed = opts?.rejectNull
+    ? parseSourceIdParam(p.source_id, opts.opName ?? 'entity_identity_unlink', { rejectNull: true })
+    : (p.source_id as string | undefined);
+  const sourceId = parsed ?? ctx.sourceId ?? 'default';
   validateSourceId(sourceId);
   return sourceId;
 }
@@ -112,14 +119,14 @@ const entity_identity_unlink: Operation = {
   params: {
     entity_id: { type: 'string', required: true, description: 'Identity handle the member currently belongs to.' },
     slug: { type: 'string', required: true, description: 'Slug of the member page to unlink.' },
-    source_id: { type: 'string', description: "Source the member page lives in. Defaults to the routed source ('default')." },
+    source_id: { type: 'string', strictOptional: true, description: "Source the member page lives in. Defaults to the routed source ('default')." },
   },
   mutating: true,
   scope: 'write',
   localOnly: true,
   cliHints: { name: 'entity-identity-unlink', positional: ['entity_id', 'slug'] },
   handler: async (ctx, p) => {
-    const sourceId = resolveWriteSourceId(ctx, p);
+    const sourceId = resolveWriteSourceId(ctx, p, { opName: 'entity_identity_unlink', rejectNull: true });
     if (ctx.dryRun) {
       return { dry_run: true, action: 'entity_identity_unlink', entity_id: p.entity_id, slug: p.slug, source_id: sourceId };
     }

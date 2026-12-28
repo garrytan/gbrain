@@ -51,7 +51,8 @@ jobs:
   # Event parity: docs/ci-event-parity.md#classification (harness-check.yml): same-repo pull requests only (fork heads skip cleanly instead of failing red; in-step gate remains defense-in-depth), a missing token skips.
   keyless:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain' && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - name: Refuse a fork head; skip without HARNESS_EVALS_READ_TOKEN
@@ -88,7 +89,7 @@ jobs:
           # Non-runtime paths formerly under workflow-level paths-ignore (removed because keyless
           # is a required check on master). Keep root-only `[^/]+\.md$` so nested Markdown under
           # `skills/` or `templates/` still runs the full keyless harness check.
-          ignore_re='^(docs/|rust/|rust-next/|internal/|changelog\.d/|behavior-changes\.d/|test/|tests/|spec/|benchmarks/|recipes/|[^/]+\.md$|llms\.txt$|llms-full\.txt$)'
+          ignore_re='^(docs/|rust-next/|internal/|changelog\.d/|behavior-changes\.d/|test/|tests/|spec/|benchmarks/|recipes/|[^/]+\.md$|llms\.txt$|llms-full\.txt$)'
           run=true
           skip_count=0
           reason="non-pull_request event (${EVENT:-unset}); failing open"
@@ -128,7 +129,7 @@ jobs:
           echo "harness-check scope: run=$run ($reason)"
           echo "run=$run" >> "$GITHUB_OUTPUT"
           if [ "$run" = false ]; then
-            echo "::notice::harness-check skipped: $reason (docs/rust/internal/changelog/test/markdown only)"
+            echo "::notice::harness-check skipped: $reason (docs/rust-next/internal/changelog/test/markdown only)"
             {
               echo "## harness-check: skipped (non-runtime paths only)"
               echo

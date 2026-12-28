@@ -6,7 +6,7 @@
 
 > **Status:** Active architectural hypothesis — **NOT proven parity or a replacement mandate** · **Date:** 2026-12-15
 
-- **PostgreSQL and PGLite remain GBrain's authoritative engines today.** The optional Rust engine ([rust/README.md](../../rust/README.md)) is experimental and off by default, and there is **no mandate to use Rust** wherever a simpler PostgreSQL/PGLite, TypeScript/Bun, or zero-LLM baseline matches it.
+- **PostgreSQL and PGLite remain GBrain's authoritative engines today.** The optional Rust engine ([rust/README.md](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/rust/README.md)) is experimental and off by default, and there is **no mandate to use Rust** wherever a simpler PostgreSQL/PGLite, TypeScript/Bun, or zero-LLM baseline matches it.
 - **Recover guarantees before choosing mechanisms.** Rather than mirroring PostgreSQL table-by-table or port-for-port, study why PostgreSQL provides each correctness, privacy, durability, or recovery guarantee, distill the agent-level invariant GBrain actually needs, and express the smallest idiomatic Rust abstraction that preserves it — backed by a failing-without-it test.
 - **Parity tests can pass while silently producing wrong or empty answers.** Every evaluation must enforce positive controls, verified engine invocation, deterministic byte-order tie-breaking across locales, pre-match Unicode alias normalization, atomic batch checkpoints, and integrated merged-tree parity separate from unit-only store tests.
 
@@ -26,7 +26,7 @@ When exploring native Rust components for agent memory, how should GBrain choose
 
 ## Tested revision, method, and strongest baseline
 
-- **Tested revision:** Architectural hypothesis anchored to `v0.60.851.0` and existing public repo design/audit documents ([rust/README.md](../../rust/README.md), [docs/designs/RUST_STORE_CRATE_BOUNDARIES.md](../designs/RUST_STORE_CRATE_BOUNDARIES.md), [internal/docs/research/rust-test-audit.md](../../internal/docs/research/rust-test-audit.md), [internal/docs/research/RUST_BEYOND_ENGINE.md](../../internal/docs/research/RUST_BEYOND_ENGINE.md), [internal/docs/research/rust-engine/multi-user-prior-art.md](../../internal/docs/research/rust-engine/multi-user-prior-art.md)).
+- **Tested revision:** Architectural hypothesis anchored to `v0.60.851.0` and existing public repo design/audit documents ([rust/README.md](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/rust/README.md), [docs/designs/RUST_STORE_CRATE_BOUNDARIES.md](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/docs/designs/RUST_STORE_CRATE_BOUNDARIES.md), [internal/docs/research/rust-test-audit.md](../../internal/docs/research/rust-test-audit.md), [internal/docs/research/RUST_BEYOND_ENGINE.md](../../internal/docs/research/RUST_BEYOND_ENGINE.md), [internal/docs/research/rust-engine/multi-user-prior-art.md](../../internal/docs/research/rust-engine/multi-user-prior-art.md)).
 - **Strongest baseline:** Authoritative PostgreSQL + pgvector and local PGLite engines executing equivalent TypeScript/Bun code in `src/core/`, plus ordinary keyword/hybrid search controls where simpler queries already suffice.
 - **Method — Two clean-room Rust directions under architectural review (neither committed):**
   - **Direction A (rebuildable narrow accelerator):** A narrow, rebuildable Rust retrieval/index accelerator layered over authoritative PostgreSQL/PGLite with zero SQL rewrites and clean fallback to the authoritative engine.
@@ -60,7 +60,7 @@ When exploring native Rust components for agent memory, how should GBrain choose
 The six invariants below combine publicly audited parity defects with proposed test contracts that every future storage or cross-record prototype must pass before claiming parity:
 
 1. **Empty answers can fake parity — assert positive controls and actual engine calls (verified failure class in [rust-test-audit.md](../../internal/docs/research/rust-test-audit.md), Issue 4):** Two engines both returning `[]` or short-circuiting on a refusal look "equal." Every positive read test must seed qualifying fixtures, assert specific non-empty expected records, and prove the target engine implementation actually executed (never an unimplemented stub or silent empty fallback).
-2. **Deterministic timestamp tie ordering across locales (verified byte-order test pattern in [rust/crates/gbrain-store/tests/withdrawal_discovery.rs](../../rust/crates/gbrain-store/tests/withdrawal_discovery.rs) + proposed timestamp-tie invariant):** Linguistic collations such as ICU `en_US` ignore or reorder punctuation (e.g., `_` vs alphanumeric characters) relative to raw byte order. Tie-breaking on equal timestamps or secondary sort keys must specify and test deterministic byte/codepoint ordering across host locales.
+2. **Deterministic timestamp tie ordering across locales (verified byte-order test pattern in [rust/crates/gbrain-store/tests/withdrawal_discovery.rs](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/rust/crates/gbrain-store/tests/withdrawal_discovery.rs) + proposed timestamp-tie invariant):** Linguistic collations such as ICU `en_US` ignore or reorder punctuation (e.g., `_` vs alphanumeric characters) relative to raw byte order. Tie-breaking on equal timestamps or secondary sort keys must specify and test deterministic byte/codepoint ordering across host locales.
 3. **Unicode alias normalization before matching (shared normalizer in [src/core/search/alias-normalize.ts](../../src/core/search/alias-normalize.ts) + proposed pre-match invariant):** Normalize entity aliases and query strings with one shared Unicode NFKC + case-fold + whitespace-collapse pipeline *before* alias discovery, indexing, and join matching so full-width, composed/decomposed, or accented names never silently diverge between write and read paths.
 4. **Interrupted enumeration must never checkpoint partial coverage (proposed test invariant):** Simulate an interrupted multi-batch enumeration (for example, a 101-mention page crossing a batch boundary where an intermediate batch fails and a later retry succeeds) and assert that no partial coverage watermark or `complete: true` flag is persisted until the full enumeration commits cleanly.
 5. **Integrated merged-tree parity over unit-only store tests (verified gap in [rust-test-audit.md](../../internal/docs/research/rust-test-audit.md) + proposed release gate):** Green unit tests inside `rust/crates/gbrain-store` do **not** prove integrated parity across N-API codecs, TypeScript wrappers, ACL/source confinement, CLI/MCP output shaping, or real PostgreSQL/PGLite fixtures. Keep isolated store tests strictly separate from integrated merged-tree parity evidence.
@@ -69,7 +69,7 @@ The six invariants below combine publicly audited parity defects with proposed t
 ## Limitations
 
 - **Hypothesis and invariants, not a benchmarked implementation:** Neither Direction A nor Direction B has an integrated cross-record evaluation yet.
-- **Current Rust engine scope:** Per [rust/README.md](../../rust/README.md) and [docs/designs/RUST_STORE_CRATE_BOUNDARIES.md](../designs/RUST_STORE_CRATE_BOUNDARIES.md), the optional Rust engine remains experimental, off by default, refuses unimplemented `BrainEngine` members with `engine_capability_missing`, and `gbrain-store` is still one crate awaiting its post-landing boundary split.
+- **Current Rust engine scope:** Per [rust/README.md](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/rust/README.md) and [docs/designs/RUST_STORE_CRATE_BOUNDARIES.md](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/docs/designs/RUST_STORE_CRATE_BOUNDARIES.md), the optional Rust engine remains experimental, off by default, refuses unimplemented `BrainEngine` members with `engine_capability_missing`, and `gbrain-store` is still one crate awaiting its post-landing boundary split.
 - **Several invariants are proposed contracts:** Interrupted 101-mention partial-batch recovery, full locale-matrix timestamp tie tests, and the three-part Rust vs TS/Bun vs ordinary-tool comparison matrix are proposed test requirements rather than currently passing CI suites.
 
 ## Resulting product decision
@@ -84,14 +84,14 @@ The six invariants below combine publicly audited parity defects with proposed t
 
 ## Reproducer
 
-- **Current experimental Rust addon & smoke checks:** [rust/README.md](../../rust/README.md) (`bun run rust:build` and `bun rust/smoke/run.ts`).
+- **Current experimental Rust addon & smoke checks:** [rust/README.md](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/rust/README.md) (`bun run rust:build` and `bun rust/smoke/run.ts`).
 - **Referenced public audits and live code contracts:**
   - [internal/docs/research/rust-test-audit.md](../../internal/docs/research/rust-test-audit.md)
   - [internal/docs/research/RUST_BEYOND_ENGINE.md](../../internal/docs/research/RUST_BEYOND_ENGINE.md)
   - [internal/docs/research/rust-engine/multi-user-prior-art.md](../../internal/docs/research/rust-engine/multi-user-prior-art.md)
-  - [docs/designs/RUST_STORE_CRATE_BOUNDARIES.md](../designs/RUST_STORE_CRATE_BOUNDARIES.md)
+  - [docs/designs/RUST_STORE_CRATE_BOUNDARIES.md](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/docs/designs/RUST_STORE_CRATE_BOUNDARIES.md)
   - [src/core/search/alias-normalize.ts](../../src/core/search/alias-normalize.ts)
-  - [rust/crates/gbrain-store/tests/withdrawal_discovery.rs](../../rust/crates/gbrain-store/tests/withdrawal_discovery.rs)
+  - [rust/crates/gbrain-store/tests/withdrawal_discovery.rs](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/rust/crates/gbrain-store/tests/withdrawal_discovery.rs)
 
 ## Supersedes and next test
 

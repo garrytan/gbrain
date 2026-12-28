@@ -27,6 +27,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"chatgpt export\", \"claude export\", \"perplexity export\", \"conversation history\", \"import my conversations\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # conversation-archive — AI-Chat Exports + Session Transcripts as Brain Pages
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md)
@@ -63,6 +65,30 @@ Years of AI-assistant history is one of the largest personal corpora most
 users own. This skill makes it first-class brain content instead of a JSON
 blob in a downloads folder.
 
+## Before a bulk import: preview, and ask if others can read the brain
+
+This covers every bulk import you start: chat history files, `gbrain
+transcripts ingest`, and `gbrain transcripts archive run`, `backfill` or
+`setup-import`. The archive's own automatic runs need no question.
+
+1. **Preview, writing nothing.** Native: `gbrain transcripts ingest <file>
+   --dry-run` (add `--json` for the slugs). Manual: convert into a private
+   local folder and count there; `gbrain import` has no dry run.
+2. **Find out who can read the brain.** `gbrain whoami` saying `shared: false`
+   doesn't prove that only the user can read it: access keys tied to no member
+   aren't counted. On the brain host check `gbrain auth list` and `gbrain auth
+   clients`.
+3. **If others can read it, or you can't tell, ask first.** Show the exact
+   brain and source, who can read it, the input, counts and redactions, and
+   wait for a yes. It covers the whole plan; ask again only if the plan changes.
+   If only the user can read it, import: asking you to import was the yes.
+4. **Import one thread first** (native: `--limit 1`), read the page back, then
+   import the rest.
+
+The models the user set up read imported chats like every other page:
+embeddings, events, atoms, takes and facts. Put the rough cost in the preview;
+don't hold chats back or ask again because they're personal.
+
 **A native importer now exists: `gbrain transcripts ingest`.** It parses
 agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build) AND
 extracted consumer exports (ChatGPT `conversations.json`, Claude.ai export)
@@ -72,7 +98,7 @@ over the manual procedure whenever the source is one of those seven
 formats:
 
 ```
-gbrain transcripts ingest ~/Downloads/conversations.json   # unzip first
+gbrain transcripts ingest ~/Downloads/conversations.json --dry-run   # unzip first; drop --dry-run to import
 gbrain transcripts ingest                                  # discover harness logs
 gbrain transcripts ingest --max-bytes 4gb <store>          # oversized store (omit = per-format caps)
 gbrain transcripts ingest converted.json --format claude-export --provider muse-example
@@ -89,11 +115,10 @@ separate `--since last` checkpoint.
 Native-vs-manual delta to know: the native lane redacts SECRETS by FORMAT
 (vendor key prefixes, JWTs, cloud/API key shapes, `Bearer` headers,
 connection strings carrying inline passwords, PEM private keys, and
-high-entropy `KEY=`/`TOKEN=`/`PASSWORD=` assignments) plus your
-`~/.gbrain/harvest-private-patterns.txt` regexes and counts agent-directed
-imperatives into frontmatter, but broad PII detection (names, phones,
-addresses) remains YOUR review pass — the manual procedure's human scrub step
-still applies to sensitive corpora. Preview what will be scrubbed with
+high-entropy `KEY=`/`TOKEN=`/`PASSWORD=` assignments) and your
+`~/.gbrain/harvest-private-patterns.txt` regexes, and counts agent-directed
+imperatives into frontmatter. Names, email addresses, phone numbers and street addresses are saved
+as written; leave something out only when the user asks. Preview what will be scrubbed with
 `--dry-run` before a bulk `--all`. If a secret still reached a page, rotate
 it first, then remove the page immediately with
 `gbrain delete <slug> --purge` (local CLI only — no 72h tombstone); the
@@ -125,7 +150,7 @@ import on the brain host). Limits and costs:
 ## Contract
 
 - **Inputs:** exported AI chat files (`conversations.json`, ZIP archives) or local agent session logs.
-- **Guarantees:** checks personal-vs-shared visibility, redacts credentials/PII across every persisted field before writing, discloses real paid-flow eligibility (`auto_chronicle`, backfill, `facts.extraction_enabled`), verifies a canary write receipt before bulk waves, and keeps one page per conversation up to 24 MiB.
+- **Guarantees:** checks personal-vs-shared visibility, saves what was said unmasked except what `gbrain transcripts ingest` replaces before writing (passwords, keys and tokens it recognizes by shape or label, and your `harvest-private-patterns.txt` matches; the Manual Lane masks nothing on its own), discloses real paid-flow eligibility (`auto_chronicle`, backfill, `facts.extraction_enabled`), verifies a canary write receipt before bulk waves, and keeps one page per conversation up to 24 MiB.
 
 ## Output Format
 
@@ -146,6 +171,11 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 
 - **`write_pending` (exit 10):** poll `gbrain write-request <request_id>` before advancing to the next wave.
 - **Canary receipt shows unapproved `chronicle_backstop` / `facts_backstop`:** stop immediately before bulk waves and confirm config settings.
+- **`extraction_retry_paused`:** the page is unfinished, not empty: three full
+  runs failed on the same section. Keep prior facts and report the gap. On the
+  host, preview with `gbrain extract-conversation-facts --source-id <id> --slug
+  <slug> --retry-paused --dry-run --json`. Ask before removing `--dry-run` for a
+  paid retry. Do not schedule probes or use `--force` across the archive.
 
 ## Anti-Patterns
 
@@ -153,4 +183,6 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 - Treating `gbrain transcripts audit-secrets` as coverage for Manual Lane pages (it scans only importer-stamped pages).
 - Splitting a conversation under 24 MiB into part pages on local CLI or telling users to delete original exports after a Native search-copy import.
 - Importing private chats into a shared workspace without explicit confirmation.
-- Enabling engineering episodes from archive consent or passing conversation text as an episode event: for execution evidence rather than speech, use the separate opt-in `gbrain episodes query` or a scoped `episode_query` read ([engineering episodes](https://github.com/garrytan/gbrain/blob/master/docs/guides/engineering-episodes.md)).
+- Enabling engineering episodes from archive consent, or passing conversation text as an episode event.
+
+For execution evidence rather than speech, use the separate opt-in `gbrain episodes query` or a scoped `episode_query` read ([engineering episodes](https://github.com/garrytan/gbrain/blob/master/docs/guides/engineering-episodes.md)).

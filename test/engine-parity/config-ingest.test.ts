@@ -4,8 +4,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: config reads/writes, brain stats/health counters and the
  *    ingest log return the same observable result on every engine arm
- *    (PGLite always; Postgres with DATABASE_URL; a Rust arm later through
- *    test/engine-parity/harness.ts).
+ *    (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine that drifts on config upsert/unset/prefix-listing
  *    (LIKE escaping), on counter arithmetic in getStats/getHealth, or on
  *    ingest-log scoping — the surfaces `gbrain stats`, `doctor` and every
@@ -18,7 +17,7 @@
  *    cases compare only keys under a prefix the scenario owns.
  */
 import { describe, expect } from 'bun:test';
-import { basisEmbedding, createSource, parityArms, pick, sorted } from './harness.ts';
+import { basisEmbedding, comparableStats, createSource, parityArms, pick, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -139,7 +138,7 @@ describe('engine parity: stats + ingest log', () => {
   parityTest(
     'getStats counts pages, chunks, embeddings, links, tags and timeline entries',
     { methods: ['putPage', 'upsertChunks', 'addLink', 'addTag', 'addTimelineEntry', 'getStats'] },
-    async (engine) => {
+    async (engine, backend) => {
       const empty = await engine.getStats();
       await engine.putPage('people/stats-alice', { type: 'person', title: 'Alice', compiled_truth: 'Alice at acme.', timeline: '' });
       await engine.putPage('companies/stats-acme', { type: 'company', title: 'Acme', compiled_truth: 'Acme makes widgets.', timeline: '' });
@@ -165,7 +164,7 @@ describe('engine parity: stats + ingest log', () => {
       expect(stats.tag_count).toBe(2); // distinct tags
       expect(stats.timeline_entry_count).toBe(1);
       expect(stats.pages_by_type).toEqual({ person: 1, company: 1, note: 1 });
-      return { empty, stats };
+      return { empty: comparableStats(empty), stats: comparableStats(stats) };
     },
   );
 
@@ -195,7 +194,10 @@ describe('engine parity: stats + ingest log', () => {
       expect(healthOther.page_count).toBe(2);
       const healthKeys = ['page_count', 'embed_coverage', 'missing_embeddings', 'orphan_pages', 'dead_links', 'entity_page_count'] as const;
       return {
-        whole, def, other, both,
+        whole: comparableStats(whole),
+        def: comparableStats(def),
+        other: comparableStats(other),
+        both: comparableStats(both),
         healthDefault: pick(healthDefault, healthKeys),
         healthOther: pick(healthOther, healthKeys),
       };

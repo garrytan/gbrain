@@ -128,7 +128,7 @@ export async function segmentedGateWriters(engine: Pick<BrainEngine, 'readSegmen
 
 /** Every writer the gate read in the last `days`, passing or not, grouped as `segmentedGateWriters` groups them. */
 export async function segmentedGateEvidence(engine: Pick<BrainEngine, 'readSegmentedGateEvidence'>, days: number): Promise<SegmentedGateWriter[]> {
-  // An engine without raw SQL (Rust, D18) has no request journal or ingest log for an older writer to have left rows in.
+  // An engine without raw SQL has no request journal or ingest log for an older writer to have left rows in.
   if (lacksRawSql(engine)) return [];
   return (await engine.readSegmentedGateEvidence(days)).map(row => labelled(row));
 }

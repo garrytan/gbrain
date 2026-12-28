@@ -3,23 +3,18 @@
  *
  * Each scenario uses the engine's typed link producers and then observes a
  * changed relationship, scoped page, or twin state. No raw SQL fixture bypasses
- * the SQL oracle or the Rust store adapter.
+ * the engine.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
 import type { BrainEngine, LinkBatchInput } from '../../src/core/engine.ts';
 import type { RelationshipStateRow } from '../../src/core/link-relationships.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
-import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
-import { openRustEngine } from '../../src/core/rust-engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { parityArms, resetArm } from './harness.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
-import { markComparisonOnlyEngine, seedInto } from '../helpers/shadow-seed-fixture.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { loadRustArmAddon, rustArmRequested } from './rust-arm.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
 
@@ -104,9 +99,9 @@ describe('Part 6a links capability proof', () => {
       const probe = await arm.engine.probePageTypes([['missing']], { sourceId: 'default', excludePrivate: true });
       expect(probe.present).toEqual([false]);
       expect(probe.available).toEqual(expect.arrayContaining(['alpha', 'zebra']));
-      if (arm.backend !== 'rust') sqlAvailable.push(probe.available!);
+      sqlAvailable.push(probe.available!);
     }
-    expect(sqlAvailable).toHaveLength(arms().filter(arm => arm.backend !== 'rust').length);
+    expect(sqlAvailable).toHaveLength(arms().length);
   });
 
   parityTest(
@@ -244,9 +239,9 @@ describe('Part 6a links capability proof', () => {
   );
 });
 
-/** The store lacks the global owner-only mark's derived-page metadata, so it must refuse instead of leaking a probe, size or status. */
+/** A global owner-only mark hides a derived page from every probe, size and status read. */
 for (const backend of testBackends()) describe(`Part 6a lineage closure [${backend}]`, () => {
-  type Seed = { dir: string; primary: BrainEngine; rust?: BrainEngine; close: () => Promise<void>; id: number };
+  type Seed = { primary: BrainEngine; close: () => Promise<void>; id: number };
   const seeds = new Map<string, Seed>();
   const slug = 'links/derived-diagnostic';
   const reads: Array<[string, (engine: BrainEngine, id: number) => Promise<unknown>, unknown]> = [
@@ -257,7 +252,6 @@ for (const backend of testBackends()) describe(`Part 6a lineage closure [${backe
 
   beforeAll(async () => {
     for (const mark of ['unguarded', 'row_security']) {
-      const dir = mkdtempSync('/var/tmp/part6-lineage-');
       let primary: BrainEngine;
       let close: () => Promise<void>;
       if (backend === 'postgres') {
@@ -278,43 +272,26 @@ for (const backend of testBackends()) describe(`Part 6a lineage closure [${backe
         expect(await reads[1]![1](primary, page.id)).toEqual([{ id: page.id, chars: 23, bytes: 23 }]);
         expect(await reads[2]![1](primary, page.id)).toEqual([{ source_id: 'default', slug, status: 'secret' }]);
       });
-      // The global closure hides a row only when it has derived lineage. The seed deliberately omits this metadata, so
-      // the Rust adapter must inspect the copied global mark and refuse before its otherwise-unaware native readers run.
+      // The global closure hides a row only when it has derived lineage.
       await primary.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
         VALUES ('pages', $1, 'pages', '99999', 'default')`, [String(page.id)]);
       await primary.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', $1)`, [mark]);
       await primary.executeRaw('SELECT gbrain_owner_only_hold()');
-      let rust: BrainEngine | undefined;
-      if (rustArmRequested()) {
-        const addon = await loadRustArmAddon();
-        const { storePath } = await seedInto(primary, addon, dir, backend);
-        rust = openRustEngine({ addon, databasePath: storePath });
-        await rust.connect({ engine: 'pglite', database_path: storePath } as never);
-        markComparisonOnlyEngine(rust);
-      }
-      seeds.set(mark, { dir, primary, rust, close, id: page.id });
+      seeds.set(mark, { primary, close, id: page.id });
     }
   }, 180_000);
 
   afterAll(async () => {
     for (const seed of seeds.values()) {
-      await seed.rust?.disconnect();
       await seed.close();
-      rmSync(seed.dir, { recursive: true, force: true });
     }
   });
 
   for (const mark of ['unguarded', 'row_security']) {
-    for (const [member, read, hidden] of reads) test(`${member} hides the marked SQL row and Rust refuses (${mark})`, async () => {
+    for (const [member, read, hidden] of reads) test(`${member} hides the marked row (${mark})`, async () => {
       const seed = seeds.get(mark)!;
       await withEngineScope(seed.primary, async () => {
         expect(await read(seed.primary, seed.id)).toEqual(hidden);
-        if (seed.rust) {
-          const error = await read(seed.rust, seed.id).then(() => null, (caught: unknown) => caught);
-          expect(error).toMatchObject({ code: 'engine_capability_missing' });
-          expect(namedRefusalOf(error)).toBe('owner_only_closed');
-          expect((error as { detail: string }).detail).toContain(`member=${member} (`);
-        }
       });
     });
   }

@@ -240,6 +240,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'purge_parked_pages',
   // GST-2689: origins kept from the purge because a page derived from them could not be labelled private (doctor/checks/purge-parks.ts).
   'derived_origin_parked',
+  // #13375: claimed folders gbrain sync still refuses while managed writing is off (doctor/checks/claimed-folder-sync.ts).
+  'claimed_folder_sync',
   // #9469: recent purges this process's purge mirror lacks, so a restore could not replay them (doctor/checks/purge-mirror.ts).
   'purge_mirror',
   // Wave B PR 4: fact purge sweeps of stored derivation results still pending or stalled (doctor/checks/derivation-purge-sweeps.ts).
@@ -256,6 +258,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'source_routing_health',
   'stale_mentions',
   // GST-1943: storage shelf cards that fail the card schema, interim records not adopted, a hosted shelf directory gone.
+  // GBLIB-289767: attached read-only external reference libraries (doctor/checks/libraries.ts).
+  'libraries',
   'storage_manifest',
   'stub_guard_24h',
   // Fact supersession threshold calibrated for the active embedding model (facts/supersession-threshold.ts).
@@ -442,9 +446,16 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'google_api_access',
   'google_oauth',
   'home_dir_in_worktree',
+  // Encrypted credentials on this machine: local owner only, never recorded (doctor/checks/custody.ts).
+  'custody',
   'mount_path_boundary',
+  'spend_hook',
+  // #13791: child safety alerts and requests the relay never got to the parent (doctor/checks/relay-parent-cards.ts).
+  'relay_parent_cards',
   // GBRA-108: cron commands that run gbrain without GBRAIN_HOME (doctor/checks/cron-gbrain-home.ts).
   'cron_gbrain_home',
+  // Names in a folder's .env that gbrain does not take (doctor/checks/folder-env-names.ts).
+  'folder_env_names',
   'index_audit',
   'npm_squat',
   'oauth_client_scope_health',
@@ -495,8 +506,6 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'pglite_data_dir',
   // #6573: a local IPC socket path over the platform's AF_UNIX budget (doctor/checks/local-ipc.ts).
   'ipc_socket_path',
-  // Rust engine shadow mode's addon loads (doctor/checks/rust-engine-addon.ts); not_applicable unless shadow mode is on.
-  'rust_engine_addon',
   // db-availability loop: engine-fit + repair-recurrence signals.
   'pglite_scale',
   'db_repair_recurrence',
@@ -549,6 +558,8 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'guard_ledger_checks',
   // GST-3032: the owner-only delete triggers that mark rows derived from a removed owner-only origin (v322).
   'owner_only_marks_triggers',
+  // What the retired Rust engine's shadow mode left in a Postgres brain or on this machine (doctor/checks/shadow-leftovers.ts).
+  'shadow_leftovers',
   // A Postgres brain whose server_encoding is not UTF8 (doctor/checks/database-encoding.ts).
   'database_encoding',
   'rls_event_trigger',

@@ -19,11 +19,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { BUN_START_FLAGS } from '../bun-start-flags.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { EngineConfig } from '../types.ts';
 import { configDir, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts';
 import { noBrainError } from '../engine-connect.ts';
 import { liveServeOwner } from '../exclusive-fix.ts';
+import { getFtsLanguage } from '../fts-language.ts';
+import { pinBrainFtsLanguage } from '../fts-language-stamp.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { acquireKernelLockOnly, inspectLockHolder, PgliteBusyError, peekLock, releaseLock, type LockHandle } from '../pglite-lock.ts';
 import { localHostId } from './identity.ts';
@@ -54,6 +57,7 @@ import {
 } from './graduation-schema.ts';
 import { assertRelationSet, copyOrder, fkClosure, GRADUATION_INVENTORY } from './graduation-inventory.ts';
 import { CHUNK_FTS_SEED_CONFIG_KEYS } from '../search/chunk-fts-config.ts';
+import { VECTOR_HALFVEC_SEED_CONFIG_KEYS } from '../search/vector-halfvec-index.ts';
 import { kickoffPostGraduationChunkFtsBuild, resetChunkFtsStateForGraduation } from '../postgres-engine/chunk-fts-builder.ts';
 import { digestTable } from './graduation-digest.ts';
 import { verifyGraduation } from './graduation-verify.ts';
@@ -132,12 +136,10 @@ export function defaultGraduationDeps(): GraduationDeps {
     async openSource(dataDir, opts) {
       const engine = await this.newSourceEngine();
       await engine.connect({ engine: 'pglite', database_path: dataDir });
-      if (opts.migrate) {
-        try {
-          const { hasPendingMigrations } = await import('../migrate.ts');
-          if (await hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
-        } catch (error) { await engine.disconnect(); throw error; }
-      }
+      try {
+        await pinBrainFtsLanguage(engine); // the copy carries the source's keyword vectors, so the target's triggers and indexes use their language
+        if (opts.migrate && await (await import('../migrate.ts')).hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
+      } catch (error) { await engine.disconnect(); throw error; }
       return engine;
     },
     async newSourceEngine() {
@@ -155,6 +157,7 @@ export function defaultGraduationDeps(): GraduationDeps {
       const model = layout.config.embedding_model;
       const sized = target as BrainEngine & { initSchema(opts?: { embedding?: { dimensions: number; model: string } }): Promise<void> };
       await sized.initSchema(dimensions && model ? { embedding: { dimensions, model } } : {});
+      await target.ensureFactsKeywordIndex(getFtsLanguage()); // an initialized target keeps the facts index of its own language
     },
     claimAutopilotPause: () => withStdoutOnStderr(() => quiesceAutopilot()),
     async runTargetDoctor(runId, mainUrl, sourcePersistenceEnabled) { return spawnTargetDoctor(runId, mainUrl, sourcePersistenceEnabled); },
@@ -188,7 +191,7 @@ async function withStdoutOnStderr<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 function spawnTargetDoctor(runId: string, mainUrl: string, sourcePersistenceEnabled: boolean): { failing: readonly string[]; exempted: readonly string[] } {
-  const script = process.argv[1] && /\.(ts|js|mjs)$/.test(process.argv[1]) ? [process.argv[1]] : [];
+  const script = process.argv[1] && /\.(ts|js|mjs)$/.test(process.argv[1]) ? [...BUN_START_FLAGS, process.argv[1]] : [];
   const child = spawnSync(process.execPath, [...script, 'doctor', '--no-migrate', '--json', '--scope=brain'], {
     env: { ...process.env, GBRAIN_DATABASE_URL: mainUrl, GBRAIN_GRADUATION_RUN: runId,
       GBRAIN_GRADUATION_SOURCE_PERSISTENCE: sourcePersistenceEnabled ? 'enabled' : 'disabled' },
@@ -426,7 +429,7 @@ function probeTargetEmpty(probe: TargetProbe): boolean { return probe.empty; }
 /** initSchema writes these config keys (plus the copier's deferred-index marker); any other key is user data. */
 // The trust migrations seed two bookkeeping keys on an empty brain (v226 backfill completion, v227 scan baseline).
 const SEED_CONFIG_KEYS = new Set(['chunk_strategy', 'embedding_dimensions', 'embedding_model', 'engine', 'version', 'graduation.deferred_indexes',
-  'schema.replay_fingerprint', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY, ...CHUNK_FTS_SEED_CONFIG_KEYS]);
+  'schema.replay_fingerprint', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY, ...CHUNK_FTS_SEED_CONFIG_KEYS, ...VECTOR_HALFVEC_SEED_CONFIG_KEYS]);
 async function userConfigKeys(main: BrainEngine): Promise<string[]> {
   const rows = await main.executeRaw<{ key: string }>('SELECT key FROM config ORDER BY key COLLATE "C"');
   return rows.map(r => r.key).filter(key => !SEED_CONFIG_KEYS.has(key));

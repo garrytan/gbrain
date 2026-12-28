@@ -21,7 +21,8 @@
  * `created_paths`, and `registrations` are preserved (attach after a local
  * bootstrap must not launder away uninstall's ownership record). A receipt for
  * a DIFFERENT workspace is replaced — the receipt file is machine-scoped,
- * last-attach-wins (v1 is single-workspace-per-machine).
+ * last-attach-wins (v1 is single-workspace-per-machine). A workspace that was
+ * renamed or moved is the SAME one: its record is kept under the new path (#14045).
  */
 
 import { mkdirSync } from 'node:fs';
@@ -30,12 +31,15 @@ import { configDir } from '../config.ts';
 import { realpathOrResolve } from '../path-confine.ts';
 import {
   guardReceiptOverwrite,
+  ownsGitCheckout,
   readManifest,
   readReceipt,
+  workspaceMovedTo,
   writeReceipt,
   type AgentManifest,
   type InstallReceipt,
 } from './format.ts';
+import { movedWorkspaceOrigin } from './moved-workspace.ts';
 import { gitOriginUrl } from './status.ts';
 import { type RepoReceipt } from './repo.ts';
 import { BootstrapError } from './lock.ts';
@@ -62,6 +66,8 @@ export interface AttachWorkspaceResult {
   /** Ordered todo-list for the dispatcher. Attach only validated + wrote the
    * receipt; every step here is still TO BE RUN. */
   steps: AttachStep[];
+  /** The folder the receipt named before, when this workspace was renamed or moved. */
+  movedFrom?: string;
 }
 
 export function attachWorkspace(workspaceDir: string, opts: AttachWorkspaceOptions = {}): AttachWorkspaceResult {
@@ -99,7 +105,15 @@ export function attachWorkspace(workspaceDir: string, opts: AttachWorkspaceOptio
     console.error(`WARNING: the install receipt was unreadable; backed it up to ${guard.brokenBackupPath} and wrote a fresh one.`);
   }
   const existing = readReceipt(gbrainHomeDir);
-  const sameWorkspace = existing !== null && realpathOrResolve(existing.workspace_dir) === resolvedWs;
+  const samePath = existing !== null && realpathOrResolve(existing.workspace_dir) === resolvedWs;
+  const originUrl = gitOriginUrl(resolvedWs);
+  const moved = existing?.repo_url && !samePath && workspaceMovedTo(existing, resolvedWs) ? movedWorkspaceOrigin(existing.repo_url, ownsGitCheckout(resolvedWs) ? originUrl : null) : 'other';
+  if (moved === 'none') {
+    throw new BootstrapError('MOVED_WORKSPACE_NO_ORIGIN', `this is the agent workspace that was in ${existing!.workspace_dir}, but ${resolvedWs} has no Git remote "origin", so its notes could not be pushed. `
+      + 'Bring back its .git folder, or add its private repository with `git remote add origin <url>`, then run `gbrain bootstrap attach` again. Nothing was changed.');
+  }
+  const movedFrom = moved === 'same' ? existing!.workspace_dir : undefined;
+  const sameWorkspace = existing !== null && (samePath || movedFrom !== undefined);
 
   // Record repo_url from the adopted origin so the no-daemon push gate
   // (repoPhaseComplete) recognizes the repo phase as done on this machine —
@@ -110,7 +124,6 @@ export function attachWorkspace(workspaceDir: string, opts: AttachWorkspaceOptio
   // unverifiable origin. Preserve an existing repo_url on a same-workspace
   // re-attach; else adopt the current github origin.
   const existingRepoUrl = sameWorkspace ? (existing as RepoReceipt).repo_url : undefined;
-  const originUrl = gitOriginUrl(resolvedWs);
   // Record the origin as repo_url whenever one exists — github or self-hosted.
   // repoPhaseComplete binds by owner/name for github and by exact URL otherwise;
   // either way workspacePush still runs the visibility ladder at push time, so a
@@ -140,7 +153,9 @@ export function attachWorkspace(workspaceDir: string, opts: AttachWorkspaceOptio
   const steps: AttachStep[] = [
     {
       kind: 'register_source',
-      description: `register ${resolvedWs}/brain as gbrain source '${manifest.source_id}' (gbrain sources add)`,
+      description: movedFrom
+        ? `point gbrain source '${manifest.source_id}' at ${resolvedWs}/brain (gbrain sources set-path; if it was never registered: gbrain sources add ${manifest.source_id} --path ${resolvedWs}/brain)`
+        : `register ${resolvedWs}/brain as gbrain source '${manifest.source_id}' (gbrain sources add)`,
     },
     {
       kind: 'hooks_repair',
@@ -156,5 +171,5 @@ export function attachWorkspace(workspaceDir: string, opts: AttachWorkspaceOptio
     },
   ];
 
-  return { manifest, receipt, steps };
+  return { manifest, receipt, steps, ...(movedFrom ? { movedFrom } : {}) };
 }

@@ -98,6 +98,10 @@ describe('claude-cli recipe registration', () => {
     // #6675: the CLI serves Haiku 5.5 (the anthropic recipe lists it), so both lists carry it.
     expect(recipe!.touchpoints.chat!.models).toContain('claude-haiku-5-5');
     expect(recipe!.touchpoints.expansion!.models).toContain('claude-haiku-5-5');
+    for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+      expect(recipe!.touchpoints.chat!.models).toContain(model);
+      expect(recipe!.touchpoints.expansion!.models).toContain(model);
+    }
     expect(recipe!.touchpoints.embedding).toBeUndefined();
     // Expansion IS declared. Without it `isAvailable('expansion')` is false
     // for every claude-cli model, so expandQuery() returns [query] before any

@@ -18,6 +18,7 @@ import {
   insertTaskRow,
   invalidateStaleTaskIntents,
   markIntentExpiredAtClaim,
+  markIntentInvalidatedAtClaim,
   selectIntentByIdForUpdate,
   selectIntentByOpForUpdate,
   selectIntentByOwnerOpForUpdate,
@@ -60,6 +61,7 @@ import {
   assertOwnerCaller,
   assertValidId,
   computeEffectSlot,
+  computeLegacyJsonEffectSlot,
   computePayloadSha256,
   type ActionIntent,
   type ActionIntentState,
@@ -637,6 +639,7 @@ export async function proposeAction(
     throw new ContinuityError('INVALID_REQUEST', 'payload must be a JSON object.', { taskId });
   }
   const slot = computeEffectSlot(input.channel, input.audience, input.intent_kind);
+  const legacyEffectSlot = computeLegacyJsonEffectSlot(slot.channel, slot.canonicalAudience, slot.intentKind);
   const payloadSha = computePayloadSha256(input.payload);
   const nowIso = (opts.now ?? (() => new Date()))().toISOString();
 
@@ -672,7 +675,8 @@ export async function proposeAction(
           { taskId },
         );
       }
-      if (existing.state === 'proposed' && existing.payload_sha256 === payloadSha && existing.effect_slot === slot.effectSlot) {
+      const slotMatches = existing.effect_slot === slot.effectSlot || existing.effect_slot === legacyEffectSlot;
+      if (existing.state === 'proposed' && existing.payload_sha256 === payloadSha && slotMatches) {
         return { intent: existing, idempotent_replay: true, task };
       }
       throw new ContinuityError(
@@ -684,11 +688,15 @@ export async function proposeAction(
 
     await expireElapsedApprovedIntentsOnLease(tx, ownerId, taskId, nowIso);
     const occupied = await selectOccupiedEffectSlot(tx, ownerId, taskId, slot.effectSlot);
-    if (occupied.length > 0) {
+    const occupiedLegacy = occupied.length === 0 && legacyEffectSlot !== slot.effectSlot
+      ? await selectOccupiedEffectSlot(tx, ownerId, taskId, legacyEffectSlot)
+      : [];
+    const conflict = occupied[0] ?? occupiedLegacy[0];
+    if (conflict) {
       throw new ContinuityError(
         'EFFECT_SLOT_OCCUPIED',
-        `Effect slot "${slot.effectSlot}" is already occupied by intent "${occupied[0]!.intent_id}" (${occupied[0]!.state}) (NC-6).`,
-        { taskId, intentId: occupied[0]!.intent_id, effectSlot: slot.effectSlot },
+        `Effect slot "${slot.effectSlot}" is already occupied by intent "${conflict.intent_id}" (${conflict.state}) (NC-6).`,
+        { taskId, intentId: conflict.intent_id, effectSlot: slot.effectSlot },
       );
     }
 
@@ -743,6 +751,7 @@ export interface ApproveActionInput {
   approved_by: string;
   approval_signature_ref?: string | null;
   ttl_ms?: number;
+  approval_expires_at?: string | null;
   signed_mail_v1?: boolean;
   expected_correction_seq?: number;
   expected_lease_epoch?: number;
@@ -760,14 +769,33 @@ export async function approveAction(
   const approvedBy = (input.approved_by ?? '').trim();
   if (!approvedBy) throw new ContinuityError('INVALID_REQUEST', 'approved_by is required.', { taskId });
 
-  const requestedTtl = input.ttl_ms ?? DEFAULT_APPROVAL_TTL_MS;
   const maxTtl = input.signed_mail_v1 ? SIGNED_MAIL_V1_MAX_TTL_MS : MAX_APPROVAL_TTL_MS;
+  const hasExplicitTtl = input.ttl_ms !== undefined && input.ttl_ms !== null;
+  const requestedTtl = hasExplicitTtl ? input.ttl_ms! : DEFAULT_APPROVAL_TTL_MS;
   if (!Number.isFinite(requestedTtl) || requestedTtl <= 0 || requestedTtl > maxTtl) {
     throw new ContinuityError('INVALID_REQUEST', `ttl_ms must be between 1 and ${maxTtl} ms.`, { taskId });
   }
   const nowDate = (opts.now ?? (() => new Date()))();
   const nowIso = nowDate.toISOString();
-  const expiresIso = new Date(nowDate.getTime() + requestedTtl).toISOString();
+  let expiresAtMs = nowDate.getTime() + requestedTtl;
+  if (input.approval_expires_at !== undefined && input.approval_expires_at !== null) {
+    const isoRe = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+    if (typeof input.approval_expires_at !== 'string' || !isoRe.test(input.approval_expires_at.trim())) {
+      throw new ContinuityError('INVALID_REQUEST', 'approval_expires_at must be a valid ISO-8601 timestamp with timezone.', { taskId });
+    }
+    const parsedExp = Date.parse(input.approval_expires_at);
+    if (!Number.isFinite(parsedExp)) {
+      throw new ContinuityError('INVALID_REQUEST', 'approval_expires_at must be a valid ISO-8601 timestamp.', { taskId });
+    }
+    if (parsedExp <= nowDate.getTime()) {
+      throw new ContinuityError('APPROVAL_EXPIRED', 'approval_expires_at is already in the past (CF-7).', { taskId });
+    }
+    if (parsedExp - nowDate.getTime() > maxTtl) {
+      throw new ContinuityError('INVALID_REQUEST', `approval_expires_at exceeds max TTL (${maxTtl} ms).`, { taskId });
+    }
+    expiresAtMs = hasExplicitTtl ? Math.min(expiresAtMs, parsedExp) : parsedExp;
+  }
+  const expiresIso = new Date(expiresAtMs).toISOString();
 
   try {
     const out = await engine.transaction(async (tx) => {
@@ -826,6 +854,22 @@ export async function approveAction(
       });
 
       await expireElapsedApprovedIntentsOnLease(tx, ownerId, taskId, nowIso);
+      const legacySlot = computeLegacyJsonEffectSlot(intent.channel, intent.audience, intent.intent_kind);
+      const altSlots = new Set<string>([legacySlot]);
+      if (!intent.audience.some((entry) => entry.includes(','))) {
+        altSlots.add(computeEffectSlot(intent.channel, intent.audience, intent.intent_kind).effectSlot);
+      }
+      altSlots.delete(intent.effect_slot);
+      for (const altSlot of altSlots) {
+        const altOccupied = await selectOccupiedEffectSlot(tx, ownerId, taskId, altSlot);
+        if (altOccupied.length > 0 && altOccupied[0]!.intent_id !== intent.intent_id) {
+          throw new ContinuityError(
+            'EFFECT_SLOT_OCCUPIED',
+            `Effect slot "${intent.effect_slot}" is already occupied by intent "${altOccupied[0]!.intent_id}" (${altOccupied[0]!.state}) (NC-6).`,
+            { taskId, intentId: altOccupied[0]!.intent_id, effectSlot: intent.effect_slot },
+          );
+        }
+      }
       const policy = await evaluateContinuityPolicyInTx(tx, {
         sourceId: task.source_id,
         remote: false,
@@ -901,6 +945,7 @@ export async function claimActionExecute(
 
   let expiredIntentId: string | null = null;
   let expiredEffectSlot: string | null = null;
+  let invalidatedClaimError: ContinuityError | null = null;
 
   const expiredHolder: { task?: ContinuityTask; envelope?: ContinuityTurn1EnvelopeV1 } = {};
   const out = await engine.transaction(async (tx) => {
@@ -1003,7 +1048,33 @@ export async function claimActionExecute(
       return null;
     }
 
-    await verifyClaimInvariantsInTx(tx, task, intent, input, errCtx);
+    try {
+      await verifyClaimInvariantsInTx(tx, task, intent, input, errCtx);
+    } catch (err) {
+      if (
+        err instanceof ContinuityError &&
+        (err.code === 'STALE_RULE_DIGEST' ||
+          err.code === 'STALE_CORRECTION_SEQ' ||
+          err.code === 'WRONG_AUDIENCE_BLOCKED' ||
+          err.code === 'STALE_FACT_CONTENT')
+      ) {
+        await markIntentInvalidatedAtClaim(
+          tx,
+          ownerId,
+          taskId,
+          intent.intent_id,
+          err.code,
+          err.message,
+          readClock().toISOString(),
+        );
+        const { corrections, intents } = await loadTaskChildren(tx, ownerId, taskId);
+        expiredHolder.task = task;
+        expiredHolder.envelope = buildContinuityTurn1Envelope(task, corrections, intents);
+        invalidatedClaimError = err;
+        return null;
+      }
+      throw err;
+    }
 
     const claimNow = readClock();
     if (intent.approval_expires_at && new Date(intent.approval_expires_at).getTime() <= claimNow.getTime()) {
@@ -1042,6 +1113,12 @@ export async function claimActionExecute(
     };
   });
 
+  if (invalidatedClaimError) {
+    if (expiredHolder.task && expiredHolder.envelope) {
+      notifyTurn1Snapshot(ctx.onTurn1Envelope, expiredHolder.task, expiredHolder.envelope);
+    }
+    throw invalidatedClaimError;
+  }
   if (expiredIntentId) {
     if (expiredHolder.task && expiredHolder.envelope) {
       notifyTurn1Snapshot(ctx.onTurn1Envelope, expiredHolder.task, expiredHolder.envelope);
@@ -1098,21 +1175,30 @@ export async function confirmAction(
     });
     const errCtx = { taskId, intentId: intent.intent_id, effectSlot: intent.effect_slot };
 
+    if (intent.state !== 'claiming' && intent.state !== 'uncertain_reconciling') {
+      throw new ContinuityError(
+        'INVALID_INTENT_STATE',
+        `Cannot confirm intent in state "${intent.state}" (expected claiming or uncertain_reconciling).`,
+        errCtx,
+      );
+    }
+
+    if (input.expected_lease_epoch !== undefined && task.lease_epoch !== input.expected_lease_epoch) {
+      throw new ContinuityError(
+        'LEASE_EPOCH_MISMATCH',
+        `Confirmation expected lease_epoch ${input.expected_lease_epoch}, current task lease_epoch is ${task.lease_epoch} (NC-6).`,
+        errCtx,
+      );
+    }
+    if (input.expected_claim_attempt !== undefined && intent.claim_attempt !== input.expected_claim_attempt) {
+      throw new ContinuityError(
+        'LEASE_EPOCH_MISMATCH',
+        `Confirmation expected claim_attempt ${input.expected_claim_attempt}, current claim_attempt is ${intent.claim_attempt} (NC-6).`,
+        errCtx,
+      );
+    }
+
     if (intent.state === 'claiming') {
-      if (input.expected_lease_epoch !== undefined && task.lease_epoch !== input.expected_lease_epoch) {
-        throw new ContinuityError(
-          'LEASE_EPOCH_MISMATCH',
-          `Confirmation expected lease_epoch ${input.expected_lease_epoch}, current task lease_epoch is ${task.lease_epoch} (NC-6).`,
-          errCtx,
-        );
-      }
-      if (input.expected_claim_attempt !== undefined && intent.claim_attempt !== input.expected_claim_attempt) {
-        throw new ContinuityError(
-          'LEASE_EPOCH_MISMATCH',
-          `Confirmation expected claim_attempt ${input.expected_claim_attempt}, current claim_attempt is ${intent.claim_attempt} (NC-6).`,
-          errCtx,
-        );
-      }
       if (typeof input.claim_token === 'string' && input.claim_token.trim()) {
         const expectedToken = buildClaimHandle(intent.intent_id, intent.claim_attempt);
         if (input.claim_token.trim() !== expectedToken) {
@@ -1123,7 +1209,7 @@ export async function confirmAction(
           );
         }
       }
-    } else if (intent.state === 'uncertain_reconciling') {
+    } else {
       if (input.outcome === 'uncertain_reconciling') {
         throw new ContinuityError(
           'UNCERTAIN_RECONCILING',
@@ -1131,13 +1217,15 @@ export async function confirmAction(
           errCtx,
         );
       }
-    } else {
-      throw new ContinuityError(
-        'INVALID_INTENT_STATE',
-        `Cannot confirm intent in state "${intent.state}" (expected claiming or uncertain_reconciling).`,
-        errCtx,
-      );
+      if (typeof input.claim_token === 'string' && input.claim_token.trim()) {
+        throw new ContinuityError(
+          'LEASE_EPOCH_MISMATCH',
+          'Stale claiming claim_token cannot settle an uncertain_reconciling intent; reconcile with current lease_epoch after read-only probe (NC-6).',
+          errCtx,
+        );
+      }
     }
+
 
     const receiptObj: Record<string, unknown> | null = input.provider_receipt || input.reconciliation_probe
       ? {

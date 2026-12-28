@@ -151,7 +151,7 @@ export async function runExtractStatus(
   const sourceId = sourceIdIdx >= 0 && sourceIdIdx + 1 < args.length ? args[sourceIdIdx + 1] : undefined;
   const kind = kindIdx >= 0 && kindIdx + 1 < args.length ? args[kindIdx + 1] : undefined;
 
-  const conds: string[] = ['day >= CURRENT_DATE - 7'];
+  const conds: string[] = ["day >= (now() AT TIME ZONE 'UTC')::date - 7"];
   const params: unknown[] = [];
   let pIdx = 1;
   if (sourceId) {

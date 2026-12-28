@@ -45,3 +45,8 @@ export function anyAbortSignal(signals: AbortSignal[]): { signal: AbortSignal; d
     dispose: () => { for (const fn of cleanups) { try { fn(); } catch { /* best effort */ } } },
   };
 }
+
+/** Abort reason for "the process that owns this work is stopping", as opposed to a cancellation, a timeout or a lost lock. */
+export class OwnerShutdown extends Error {
+  override name = 'OwnerShutdown';
+}
