@@ -23,7 +23,7 @@ import type { BodyRegion } from '../page-body/types.ts';
 import { createHash } from 'node:crypto';
 import { materializedMarker, materializedMarkerHash, timelineKey, timelineKeyHash } from '../timeline-marker.ts';
 import { OperationError } from '../ops/contract.ts';
-import { protectedRegions, stepCodeFence } from '../fence-scan.ts';
+import { markdownFenceTrusted, protectedRegions, stepCodeFence } from '../fence-scan.ts';
 import { FENCE_ROWS_MAX, fenceOperationError, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import type { FenceSection } from '../fence-repair/types.ts';
 import { MEETING_SOURCE_PREFIX } from '../search/meeting-timeline-access.ts';
@@ -674,7 +674,7 @@ export function compileCanonicalProjections(page: ParsedPage, slug: string, sour
  * Facts everyone may read are the exception (GST-7254): a code fence with no partner makes a quoted example live and
  * stores its rows, and the write that closes the block takes them back. They expire with their before-state recorded, and
  * the page keeps their text. Returns whether every stored row of the page is in such an example and no fence is live.
- * #13053: that takes a page that had such a code fence (`strayFence`). On any other page the write put its real table into
+ * #13053: that takes a page that had such a code fence and no table of its own before it (`strayFence`). On any other page the write put its real table into
  * a code block: the page then has no fence, so its rows are held for the user (`fence_absent`) and none expires.
  */
 async function refuseQuotedFenceLoss(tx: BrainEngine, pageId: number, quoted: { facts: Map<string, FenceSection>; takes: Map<string, FenceSection> },
@@ -719,6 +719,21 @@ async function hasStrayCodeFence(engine: BrainEngine, page: PageSnapshot['page']
   return stepCodeFence(rest, open).open !== null;
 }
 
+/**
+ * Whether the stored page's facts table is its own, not an example a code fence without a partner made live: it stood outside
+ * code in the newest earlier version that has one and whose code blocks all close. A version kept in segments is not read; its
+ * table counts as the page's own, so its rows are held and none expires.
+ */
+async function hadOwnFactsTable(engine: BrainEngine, page: PageSnapshot['page']): Promise<boolean> {
+  for (const version of await engine.getVersions(page.slug, { sourceId: page.source_id, limit: 50 })) {
+    if (version.body_storage === 'segmented') return true;
+    const body = { compiled_truth: version.compiled_truth ?? '', timeline: version.timeline ?? '' };
+    const fields = Object.values(body);
+    if (fields.some(text => text.includes(FACTS_FENCE_BEGIN)) && fields.every(markdownFenceTrusted)) return readFenceBlocks(body, 'facts').state === 'parsed';
+  }
+  return false;
+}
+
 /** A new fence row's number already names a different stored take: typed `invalid_fence`, wire `take_row_collision` (E4). */
 function takeCollision(rows: number[], sections: Map<number, FenceSection>, slug: string, sourceId: string): OperationError {
   return fenceOperationError({ reason: 'stored_row_collision', fence: 'takes', section: sections.get(rows[0]!) ?? 'body', rows: rows.slice(0, FENCE_ROWS_MAX), columns: [], line: null },
@@ -742,7 +757,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   const projectFences = !isQuarantined(page.frontmatter);
   // GBRA-161 PR 2: the incoming body's fences decide the fact and take generations; an absent one retires nothing.
   const fenceReads = { facts: readFenceBlocks(page, 'facts'), takes: readFenceBlocks(page, 'takes') };
-  const strayFence = !!prior && !!quoted?.facts.size && await hasStrayCodeFence(engine, prior.page);
+  const strayFence = !!prior && !!quoted?.facts.size && await hasStrayCodeFence(engine, prior.page) && !await hadOwnFactsTable(engine, prior.page);
   // G5: the links fence projects its own edges; a body with no fence (or one that does not parse) leaves them as they are.
   const fenceLinks = projectFences && !bodyUnread(page) ? await linksFenceProjectionRows(engine, sourceId, page) : null;
   const priorFence = fenceLinks && prior && !bodyUnread(prior.page) ? readPageLinksFence(prior.page) : null;

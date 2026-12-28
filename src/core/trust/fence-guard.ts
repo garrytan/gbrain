@@ -104,9 +104,11 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   await expire();
   // A fence with no rows and nothing guarded has nothing to place or gate (#6007: no reads on a fence-free publish).
   if (!input.rows.length && !guarded.length) return { rows: [], async finish() { return []; } };
-  const occupied = new Set((await tx.executeRaw<{ row_num: number }>(
-    'SELECT row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL AND expired_at IS NULL', [sourceId, slug]))
-    .map(r => Number(r.row_num)));
+  // One row more, with no number, when a fact of this page has no row yet: only then is there one to adopt (#14735).
+  const taken = await tx.executeRaw<{ row_num: number | null }>(
+    `SELECT row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL AND expired_at IS NULL
+      UNION ALL SELECT NULL::integer WHERE EXISTS (SELECT 1 FROM facts WHERE source_id = $1 AND entity_slug = $2 AND source_markdown_slug IS NULL AND row_num IS NULL AND expired_at IS NULL)`, [sourceId, slug]);
+  const occupied = new Set(taken.flatMap(r => r.row_num == null ? [] : [Number(r.row_num)]));
   let rows = input.rows;
   const contested: typeof guarded = [];
   const moves: Array<{ id: number; row_num: number; visibility: string }> = [];
@@ -137,7 +139,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
     WHERE f.id = m.id`, [JSON.stringify(moves)]);
   // #14735: a fact saved before its page existed is the fact a new row states; it takes the row instead of a second copy.
-  const adopted = await adoptStatedFacts(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), above);
+  const adopted = taken.some(r => r.row_num == null) ? await adoptStatedFacts(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), above) : new Set<number>();
   for (const rowNum of adopted) occupied.add(rowNum);
   if (adopted.size) rows = rows.filter(r => !adopted.has(r.row_num));
   const gated: Array<{ row: T; decision: GatedRowDecision }> = [];

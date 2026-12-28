@@ -70,6 +70,29 @@ for (const backend of testBackends()) describe(`[${backend}]`, () => {
     expect(await engine.executeRaw(`SELECT held_reason FROM derived_generations WHERE owner_key=$1 AND state='held'`, [`page:${ALICE}`])).toEqual([]);
   }), 120_000);
 
+  for (const who of ['an agent', 'the owner']) test(`a code block ${who} leaves open above the facts and closes below them in a later save keeps the facts, and doctor asks`, () => brain(async ({ ctx, engine }) => {
+    const writer = who === 'an agent' ? { ...ctx, remote: true } as OperationContext : ctx;
+    await call(ctx, 'put_page', { slug: ALICE, content: `---\ntype: person\ntitle: Alice Example\n---\n\n${INTRO}\n` });
+    for (const fact of FACTS) await call(ctx, 'remember', { fact, entity: ALICE, provenance: 'chat', visibility: 'world' });
+    for (const [from, to] of [[INTRO, `${INTRO}\n\n${T}\ngate open 4512`], ['<!--- gbrain:facts:end -->', `<!--- gbrain:facts:end -->\n\nMore below.\n${T}`]] as const) {
+      const page = await call(writer, 'get_page', { slug: ALICE, include_content: true });
+      expect(await call(writer, 'put_page', { slug: ALICE, content: String(page.content).replace(from, to), expected_revision: page.revision })).toMatchObject({ state: 'committed' });
+      expect(await recalled(ctx, ALICE)).toEqual(FACTS);
+    }
+    expect(await engine.executeRaw(`SELECT held_reason FROM derived_generations WHERE owner_key=$1 AND state='held'`, [`page:${ALICE}`])).toEqual([{ held_reason: 'fence_absent' }]);
+  }), 120_000);
+
+  test('an example that a lost closing line made live ends when its block is closed again', () => brain(async (b) => {
+    const example = note(row(1, MARCH)).replace('## Facts', `${T}\n## Facts`), closed = `${example}${T}\n\nThe end.\n`;
+    const save = async (content: string) => call(b.ctx, 'put_page', { slug: NOTE, content, ...(await b.engine.readPageSnapshot(NOTE, { sourceId: 'default' }) ? { expected_revision: await revisionOf(b.engine, NOTE) } : {}) });
+    await save(closed);
+    expect(await active(b)).toEqual([]);
+    await save(`${example}\nThe end.\n`);
+    expect((await active(b)).map(f => f.fact)).toEqual([MARCH]);
+    await save(closed);
+    expect(await active(b)).toEqual([]);
+  }), 120_000);
+
   describe('a fact saved before its page existed', () => {
     const remember = async (b: ManagedBrain, params: Record<string, unknown> = {}) => String((await call(b.ctx, 'remember', { fact: MARCH, entity: NOTE, provenance: SOURCE, visibility: 'world', ...params })).id);
     const put = async (b: ManagedBrain, content: string, ctx = b.ctx) => call(ctx, 'put_page', { slug: NOTE, content, ...(await b.engine.readPageSnapshot(NOTE, { sourceId: 'default' }) ? { expected_revision: await revisionOf(b.engine, NOTE) } : {}) });
