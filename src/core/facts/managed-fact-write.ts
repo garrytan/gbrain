@@ -38,6 +38,8 @@ export async function publishManagedEntityFacts(engine: BrainEngine, sourceId: s
       facts: group.map(f => [f.fact, f.kind, f.source, f.notability, f.confidence ?? 1, f.validFrom?.toISOString() ?? null,
         f.validUntil?.toISOString() ?? null, f.sessionId, f.context ?? null, ...(f.originalSubject ? [f.originalSubject] : [])]) }, group[0].sessionId);
     const session = (await prepareManagedFactsSession(ctx, { turnText: '' }, options.derivation))!;
+    // #14145: nobody saves writeSingleFact's fact again when another write takes the page first.
+    session.entityMoveRetry = options.requestedAt !== undefined;
     let result = await resumeManagedFacts(engine, session);
     if (!result) {
       const signature = await resolveManagedFactsEmbedding(engine, session.config);
