@@ -163,10 +163,11 @@ for (const backend of testBackends()) {
         "SELECT id, row_num FROM facts WHERE source_markdown_slug='people/carol-example' AND expired_at IS NULL ORDER BY row_num")).map(r => ({ id: Number(r.id), row: Number(r.row_num) }));
       expect(carol.map(r => r.row)).toEqual([1, 2]);
       // G4: an older database-only legacy copy of a fenced claim is retired onto the fence row, never kept over it.
-      const dana = await fact('Dana Example plays chess.', 'people/dana-example', '2020-01-01');
+      // It is added after the page, which would otherwise take the saved fact as its own row (#14735).
       await call('put_page', { slug: 'people/dana-example', content: fencePage('Dana Example', 'Dana Example plays chess.').replace(/\n\| 2 \|[^\n]*/, '') });
       const [danaFenced] = (await engine.executeRaw<{ id: number }>(
         "SELECT id FROM facts WHERE source_markdown_slug='people/dana-example' AND row_num=1 AND expired_at IS NULL")).map(r => Number(r.id));
+      const dana = await fact('Dana Example plays chess.', 'people/dana-example', '2020-01-01');
       // A fenced copy on another page cannot name the kept row, so it is kept.
       await call('put_page', { slug: 'people/erin-example', content: fencePage('Erin Example', 'Dana Example plays chess.').replace(/\n\| 2 \|[^\n]*/, '') });
 
@@ -174,7 +175,7 @@ for (const backend of testBackends()) {
       expect(preview.residuals.fence_kept_elsewhere).toBe(1);
       expect(preview.listing.some((l: { class: string; item: string }) => l.class === 'fence_kept_elsewhere' && l.item.endsWith(`fact#${danaFenced}`))).toBe(true);
       await repair(['--include-cross-entity', '--apply', '--expect', preview.preview_hash, '--yes']);
-      expect(await state([dana, danaFenced!])).toEqual([{ id: dana, active: false, superseded_by: danaFenced }, { id: danaFenced, active: true, superseded_by: null }]);
+      expect(await state([dana, danaFenced!])).toEqual([{ id: danaFenced, active: true, superseded_by: null }, { id: dana, active: false, superseded_by: danaFenced }]);
 
       expect(await state(carol.map(r => r.id))).toEqual([{ id: carol[0]!.id, active: true, superseded_by: null }, { id: carol[1]!.id, active: false, superseded_by: carol[0]!.id }]);
       const page = await call('get_page', { slug: 'people/carol-example', include_content: true });

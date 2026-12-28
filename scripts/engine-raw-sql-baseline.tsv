@@ -488,6 +488,7 @@ src/core/extract/rollup-writer.ts	execute_raw	3
 src/core/extraction-lag.ts	execute_raw	2
 src/core/extraction-watermark.ts	execute_raw	5
 src/core/facts/absorb-log.ts	execute_raw	1
+src/core/facts/adopt-stated-facts.ts	execute_raw	2	#14735: the facts saved before their page existed and the update that gives them their row, beside the guarded moves in trust/fence-guard.ts
 src/core/facts/bulk-days.ts	execute_raw	1
 src/core/facts/capture-dedup.ts	execute_raw	4
 src/core/facts/claim-conflicts.ts	execute_raw	3

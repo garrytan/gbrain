@@ -26,7 +26,8 @@
  *   widening keeps the rules above.
  * - Row gate (ENG-1): every new fence row is gated like other fact writers at
  *   the writer's tier; a held row is not inserted (the hold keeps it), a
- *   flagged row records its receipt after insert.
+ *   flagged row records its receipt after insert. A row that states a fact
+ *   saved before the page existed is that fact (#14735), not a new row.
  * - Held removals (W1 #6783 §12 (a)): the same rule for a page's takes and
  *   timeline rows. A row more trusted than the writer is never deleted,
  *   replaced or deactivated by it; it stays as it is and a `forget` proposal
@@ -34,6 +35,7 @@
  *   (trust/held-removals.ts).
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
+import { adoptStatedFacts } from '../facts/adopt-stated-facts.ts';
 import { factInputGoneSql } from '../facts/private-fact-pages.ts';
 import { currentWriteTrust, openedFactRowSql } from '../persistence/context.ts';
 import type { WriteGateConfig } from '../write-gate.ts';
@@ -134,6 +136,10 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // #6574: every guarded row moves in one statement; each starts detached (row_num NULL), so no move collides with another.
   if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
     WHERE f.id = m.id`, [JSON.stringify(moves)]);
+  // #14735: a fact saved before its page existed is the fact a new row states; it takes the row instead of a second copy.
+  const adopted = await adoptStatedFacts(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)));
+  for (const rowNum of adopted) occupied.add(rowNum);
+  if (adopted.size) rows = rows.filter(r => !adopted.has(r.row_num));
   const gated: Array<{ row: T; decision: GatedRowDecision }> = [];
   const inserted: T[] = [];
   // Only new rows are gated; owner-tier writers (tool_observed and above) never are, so they read no gate config.

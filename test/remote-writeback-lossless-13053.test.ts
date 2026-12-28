@@ -744,8 +744,8 @@ for (const backend of testBackends()) {
             const after = await stored(slug);
             expect(`${after.truth}\n${after.timeline}`).toContain('const a = 1;');
             if (slug.endsWith('open-live-put-page-in-the-body-small')) {
-              // The caller's own text puts the public facts table into the code block: it is an example until a save ends the block above it.
-              expect({ facts: after.facts, takes: after.takes, claims: liveClaims(after).flat() }).toEqual({ facts: [], takes: before.takes, claims: ['Real take', 'Real take'] });
+              // The caller's own text puts the public facts table into the code block: its facts are held, none ends.
+              expect({ facts: after.facts, takes: after.takes, claims: liveClaims(after).flat() }).toEqual({ facts: before.facts, takes: before.takes, claims: ['Real take', 'Real take'] });
               await succeed('put_page', { slug, content: original, expected_revision: await revision(slug), wait_ms: 25_000 });
               expect({ facts: (await stored(slug)).facts, takes: (await stored(slug)).takes }).toEqual({ facts: before.facts, takes: before.takes });
               continue;
