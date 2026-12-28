@@ -27,6 +27,8 @@ export interface PurgeMirrorIntent {
   copies?: string[]; cut?: string[];
   /** #13276: the facts a person confirmed that a page purge kept. Absent from a purge older than that. */
   kept?: KeptFactRecord[];
+  /** The purged page was not open to everyone. */
+  closed?: true;
 }
 /** `taken_back`: the owner took the finished purge back with `gbrain pages unpurge`. An earlier version reads that line as another `committed` one. */
 export type PurgeMirrorLine = PurgeMirrorIntent | { kind: 'committed'; request: string; recorded_at: string; taken_back?: true };

@@ -140,6 +140,9 @@ export function maskedBefore(text: string): Array<{ text: string; was?: string }
 }
 /** A text as a page of then shows it. */
 export const shownBefore = (text: string) => maskedBefore(text).map(piece => piece.was ?? piece.text).join('');
+/** A speaker's label as a page of then shows it: `speakerLabel` takes the colon out of the mark. */
+export const LABEL_MARK = USER_MARK.replace(':', ' ');
+export const labelBefore = (label: string) => maskedBefore(label).map(piece => (piece.was ? LABEL_MARK : piece.text)).join('');
 
 /** Where a turn stands; a message without a time of its own can stand anywhere. */
 const place = (turn: SavedTurn) => `${turn.label}\u0000${turn.timestamp}`;
@@ -163,14 +166,17 @@ export async function readOwnText(engine: BrainEngine, sourceId: string, baseSlu
  * neither of them knows (a page of an older version whose chat was shortened since) stays whole.
  */
 function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = []): number[] {
-  const masked = part.edited && part.turns.some(turn => turn.text.includes(USER_MARK) || turn.label.includes(USER_MARK));
-  const said = Map.groupBy(masked ? [...now, ...now.map(turn => ({ ...turn, label: shownBefore(turn.label), text: shownBefore(turn.text) }))] : now, place);
+  const masked = part.edited && part.turns.some(turn => turn.text.includes(USER_MARK) || turn.label.includes(LABEL_MARK));
+  const said = Map.groupBy(masked ? [...now, ...now.map(turn => ({ ...turn, label: labelBefore(turn.label), text: shownBefore(turn.text) }))] : now, place);
   return part.turns.map((turn, i) => {
     const { text } = turn;
     if (!part.edited) return text.length;
+    // A page that hides a login shows the other addresses beside it.
+    const shown = new Set(masked ? maskedBefore(text).filter(piece => piece.was).map(piece => piece.text) : []);
+    const beside = (one: string) => (masked ? maskedBefore(one).map(piece => (shown.has(piece.text) ? piece.text : piece.was ?? piece.text)).join('') : one);
     const ends = (length: number) => length > 0 && (length === text.length || text[length] === '\n');
     const lengths = [
-      ...[...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? last : [])].map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
+      ...[...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? last : [])].flatMap(one => [one, beside(one)]).map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
       ...(own[hashOf(place(turn))] ?? []).map(one => one.split('.')).filter(([length, hash]) => ends(Number(length)) && hashOf(text.slice(0, Number(length))) === hash).map(([length]) => Number(length)),
     ];
     return Math.max(0, ...lengths.filter(ends)) || text.length;
