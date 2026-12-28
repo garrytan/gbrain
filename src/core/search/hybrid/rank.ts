@@ -50,7 +50,6 @@ import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-timeout-cache.ts';
 import { hasCJK } from '../../cjk.ts';
 import { isDatetimeInputError } from '../../utils.ts';
-import { RERANK_POOL_TAIL_CAP_RATIO } from '../supersession-chain.ts';
 import { paidModelBlocked } from '../../paid-calls-off.ts';
 
 /** RRF over every role-tagged arm, cosine rescore, then the post-fusion boosts. */
@@ -158,7 +157,6 @@ export async function fuseArms(
   const knobs = {
     expansionVariantBudget: resolvedMode.expansion_variant_budget,
     keywordArmConfidenceFloor: resolvedMode.keyword_arm_confidence_floor,
-    supersessionPromote: resolvedMode.supersession_promote,
   };
   const relationalQuery = isRelationalQuery(query, resolvedMode.relational_planner);
 
@@ -356,7 +354,7 @@ export async function collapsePool(req: HybridRequest, rows: SearchResult[]): Pr
   if (!req.resolvedMode.collapse) return rows;
   req.collapseFacts ??= new Map();
   return collapseResults(req.engine, rows, {
-    ...req.aliasHopOpts,
+    ...req.identityTierOpts,
     facts: req.collapseFacts,
     prefetched: req.collapsePrefetch,
     onDecision: (d) => {
@@ -370,20 +368,16 @@ export async function collapsePool(req: HybridRequest, rows: SearchResult[]): Pr
 /** Record canonicals matched by an exact full-query alias so both thin-contact prior passes preserve them. */
 export function recordFullQueryAliasHits(req: HybridRequest, lookup: AliasHopLookup | null): void {
   if (!lookup) return;
-  const refs = aliasHopCanonicals(lookup, req.aliasHopOpts);
+  const refs = aliasHopCanonicals(lookup, req.identityTierOpts);
   if (refs.length === 0) return;
   req.fullQueryAliasKeys ??= new Set();
   for (const ref of refs) req.fullQueryAliasKeys.add(`${ref.source_id}:${ref.slug}`);
 }
 
-/** Record hygiene callbacks (verified non-stubs and full-query exact alias hits) per search request. */
+/** Record full-query exact alias hits per search request. */
 export function aliasHopOptsWithHygiene(req: HybridRequest) {
   return {
-    ...req.aliasHopOpts,
-    onVerifiedNonStub: (pageId: number) => {
-      req.verifiedNonStubPageIds ??= new Set();
-      req.verifiedNonStubPageIds.add(pageId);
-    },
+    ...req.identityTierOpts,
     onFullQueryAliasHit: (sourceId: string, slug: string) => {
       req.fullQueryAliasKeys ??= new Set();
       req.fullQueryAliasKeys.add(`${sourceId}:${slug}`);
@@ -394,7 +388,6 @@ export function aliasHopOptsWithHygiene(req: HybridRequest) {
 function rankPriorsCtx(req: HybridRequest) {
   return {
     facts: req.collapseFacts,
-    verifiedNonStubPageIds: req.verifiedNonStubPageIds,
     fullQueryAliasKeys: req.fullQueryAliasKeys,
     type: req.opts?.type,
     types: req.opts?.types,
@@ -712,57 +705,17 @@ export function assembleRerankPool(
     return { pool: deduped, newlyAdmittedRare: [], rerankHeadCount: 0 };
   }
 
-  // Keep any egress-denied promoted canonical rows out of the reranker head.
-  const deniedPromoted: SearchResult[] = [];
-  const baseList: SearchResult[] = [];
-  for (const r of deduped) {
-    if (r.supersession_promoted_from && !allowEgress(r)) deniedPromoted.push(r);
-    else baseList.push(r);
-  }
-
-  const headSlice = baseList.slice(0, topNIn);
-  const headKeys = new Set(headSlice.map(pageKeyOf));
-  const tailSlice = baseList.slice(topNIn);
-  const tailByPageKey = new Map<string, SearchResult>();
+  const headSlice = deduped.slice(0, topNIn);
   const tailByRowKey = new Map<string, SearchResult>();
-  for (const r of tailSlice) {
-    const pk = pageKeyOf(r);
-    if (!tailByPageKey.has(pk)) tailByPageKey.set(pk, r);
-    tailByRowKey.set(rowIdentityKey(r), r);
-  }
+  for (const r of deduped.slice(topNIn)) tailByRowKey.set(rowIdentityKey(r), r);
 
-  // Co-retain superseded anchor pages P displaced into the tail when their promoted canonical T sits in head.
-  const maxSharedTailDisplace = Math.floor(topNIn * RERANK_POOL_TAIL_CAP_RATIO);
-  const freeAfterPrimary = Math.max(0, topNIn - baseList.length);
-  const promotedCountInHead = headSlice.filter((r) => Boolean(r.supersession_promoted_from)).length;
-  const sharedDisplaceCap = promotedCountInHead > 0
-    ? Math.max(0, maxSharedTailDisplace - promotedCountInHead)
-    : maxSharedTailDisplace;
-  const coRetainedAnchors: SearchResult[] = [];
-  const coRetainedKeys = new Set<string>();
-  const anchorBudget = freeAfterPrimary + sharedDisplaceCap;
-  for (const r of headSlice) {
-    if (coRetainedAnchors.length >= anchorBudget) break;
-    if (!r.supersession_promoted_from) continue;
-    const anchorKey = `${r.source_id ?? 'default'}:${r.supersession_promoted_from}`;
-    if (headKeys.has(anchorKey) || coRetainedKeys.has(anchorKey)) continue;
-    const anchorInTail = tailByPageKey.get(anchorKey);
-    if (!anchorInTail || !allowEgress(anchorInTail)) continue;
-    coRetainedKeys.add(anchorKey);
-    coRetainedAnchors.push(anchorInTail);
-  }
-
-  if (effectiveSiblings.length === 0 && relaxedPool.length === 0 && coRetainedAnchors.length === 0 && deniedPromoted.length === 0) {
+  if (effectiveSiblings.length === 0 && relaxedPool.length === 0) {
     return { pool: deduped, newlyAdmittedRare: [], rerankHeadCount: topNIn };
   }
 
   const seenSessions = capSessions ? new Set(headSlice.map(sessionKeyOf)) : null;
-  const remainingSharedDisplace = Math.max(0, sharedDisplaceCap - coRetainedAnchors.length);
-  const maxRareDisplace = promotedCountInHead > 0 || coRetainedAnchors.length > 0
-    ? Math.min(RARE_LEX_MAX_CANDIDATES, Math.floor(topNIn / 4), remainingSharedDisplace)
-    : Math.min(RARE_LEX_MAX_CANDIDATES, Math.floor(topNIn / 4));
-  const freeAfterAnchors = Math.max(0, topNIn - baseList.length - coRetainedAnchors.length);
-  const rareBudget = Math.min(RARE_LEX_MAX_CANDIDATES, freeAfterAnchors + maxRareDisplace);
+  const freeSlots = Math.max(0, topNIn - deduped.length);
+  const rareBudget = Math.min(RARE_LEX_MAX_CANDIDATES, freeSlots + Math.min(RARE_LEX_MAX_CANDIDATES, Math.floor(topNIn / 4)));
   const sessionSafeRelaxed = seenSessions
     ? relaxedPool.filter((r) => {
         const sk = sessionKeyOf(r);
@@ -773,7 +726,7 @@ export function assembleRerankPool(
     : relaxedPool;
   const rawRare = selectRareLexRerankCandidates({
     relaxedCandidates: sessionSafeRelaxed,
-    existingPageKeys: new Set([...headKeys, ...coRetainedKeys]),
+    existingPageKeys: new Set(headSlice.map(pageKeyOf)),
     maxCandidates: rareBudget,
   });
   const rareRows: SearchResult[] = [];
@@ -786,81 +739,39 @@ export function assembleRerankPool(
     if (!existing) newlyAdmittedRare.push(candidate);
   }
 
-  const freeAfterRare = Math.max(0, topNIn - baseList.length - coRetainedAnchors.length - rareRows.length);
-  const remainingDisplaceAfterRare = Math.max(0, remainingSharedDisplace - Math.max(0, rareRows.length - freeAfterAnchors));
-  const baseSiblingDisplace = Math.min(
+  const freeAfterRare = Math.max(0, topNIn - deduped.length - rareRows.length);
+  const siblingDisplaceCap = Math.min(
     CONVERSATION_SIBLING_MAX_DISPLACE,
-    Math.floor(Math.max(0, topNIn - coRetainedAnchors.length - rareRows.length) / 5),
+    Math.floor(Math.max(0, topNIn - rareRows.length) / 5),
   );
-  const siblingDisplaceCap = promotedCountInHead > 0 || coRetainedAnchors.length > 0
-    ? Math.min(baseSiblingDisplace, remainingDisplaceAfterRare)
-    : baseSiblingDisplace;
-  const siblingBudget = Math.max(freeAfterRare, siblingDisplaceCap);
-  const targetSiblings = Math.min(effectiveSiblings.length, siblingBudget);
+  const targetSiblings = Math.min(effectiveSiblings.length, Math.max(freeAfterRare, siblingDisplaceCap));
 
-  if (coRetainedAnchors.length === 0 && rareRows.length === 0 && targetSiblings === 0 && deniedPromoted.length === 0) {
+  if (rareRows.length === 0 && targetSiblings === 0) {
     return { pool: deduped, newlyAdmittedRare: [], rerankHeadCount: topNIn };
   }
 
-  const selectPrimaries = (count: number): SearchResult[] => {
-    if (count >= headSlice.length) return headSlice.slice();
-    let toDrop = headSlice.length - count;
-    const dropped = new Set<number>();
-    for (let i = headSlice.length - 1; i >= 0 && toDrop > 0; i--) {
-      if (!headSlice[i]!.supersession_promoted_from) {
-        dropped.add(i);
-        toDrop--;
-      }
-    }
-    for (let i = headSlice.length - 1; i >= 0 && toDrop > 0; i--) {
-      if (!dropped.has(i)) {
-        dropped.add(i);
-        toDrop--;
-      }
-    }
-    return headSlice.filter((_, i) => !dropped.has(i));
-  };
-
-  const extrasCount = coRetainedAnchors.length + rareRows.length + targetSiblings;
-  const keptPrimaryCount = Math.min(baseList.length, Math.max(0, topNIn - extrasCount));
-  const keptPrimaries = selectPrimaries(keptPrimaryCount);
+  const keptPrimaryCount = Math.min(deduped.length, Math.max(0, topNIn - rareRows.length - targetSiblings));
+  const keptPrimaries = headSlice.slice(0, keptPrimaryCount);
   const keptPrimaryKeys = new Set(keptPrimaries.map(pageKeyOf));
-  const remainingForSiblings = Math.max(0, topNIn - keptPrimaries.length - coRetainedAnchors.length - rareRows.length);
+  const remainingForSiblings = Math.max(0, topNIn - keptPrimaries.length - rareRows.length);
   const admittedSiblings = effectiveSiblings
     .filter((s) => keptPrimaryKeys.has(pageKeyOf(s)))
     .slice(0, remainingForSiblings);
   const extraPrimaries = Math.min(
-    baseList.length - keptPrimaryCount,
-    Math.max(0, topNIn - keptPrimaries.length - coRetainedAnchors.length - admittedSiblings.length - rareRows.length),
+    deduped.length - keptPrimaryCount,
+    Math.max(0, topNIn - keptPrimaries.length - admittedSiblings.length - rareRows.length),
   );
-  const finalPrimaries = extraPrimaries > 0
-    ? selectPrimaries(keptPrimaryCount + extraPrimaries)
-    : keptPrimaries;
-  const survivingPromotedAncestors = new Set<string>();
-  for (const r of finalPrimaries) {
-    if (r.supersession_promoted_from) {
-      survivingPromotedAncestors.add(`${r.source_id ?? 'default'}:${r.supersession_promoted_from}`);
-    }
-  }
-  const survivingAnchors = coRetainedAnchors.filter((a) => survivingPromotedAncestors.has(pageKeyOf(a)));
 
-  const head = [...finalPrimaries, ...survivingAnchors, ...admittedSiblings, ...rareRows];
+  const head = [...headSlice.slice(0, keptPrimaryCount + extraPrimaries), ...admittedSiblings, ...rareRows];
   const headRowKeys = new Set(head.map(rowIdentityKey));
-  const extraPageKeys = new Set([...survivingAnchors, ...rareRows].map(pageKeyOf));
+  const rarePageKeys = new Set(rareRows.map(pageKeyOf));
   const headSessionKeys = capSessions ? new Set(head.map(sessionKeyOf)) : null;
-  const tail = [
-    ...baseList.filter((r) =>
-      !headRowKeys.has(rowIdentityKey(r)) &&
-      !extraPageKeys.has(pageKeyOf(r)) &&
-      (!headSessionKeys || !headSessionKeys.has(sessionKeyOf(r))),
-    ),
-    ...deniedPromoted,
-  ];
-  return {
-    pool: [...head, ...tail],
-    newlyAdmittedRare,
-    rerankHeadCount: deniedPromoted.length > 0 ? head.length : topNIn,
-  };
+  const tail = deduped.filter((r) =>
+    !headRowKeys.has(rowIdentityKey(r)) &&
+    !rarePageKeys.has(pageKeyOf(r)) &&
+    (!headSessionKeys || !headSessionKeys.has(sessionKeyOf(r))),
+  );
+  return { pool: [...head, ...tail], newlyAdmittedRare, rerankHeadCount: topNIn };
 }
 
 /**
@@ -1062,7 +973,7 @@ export async function sizeReturnPool(
     identityLookups: IdentityLookups;
   },
 ) {
-  const { engine, query, opts, resolvedMode, cfgForColumn, limit, offset, suggestions, aliasHopOpts } = req;
+  const { engine, query, opts, resolvedMode, cfgForColumn, limit, offset, suggestions } = req;
   // T3 — free-text alias hop. Applied AFTER rerank so a query that is a page's
   // declared chosen name reliably surfaces that page regardless of how the
   // reranker scored body chunks. Fail-open on pre-v110 brains.
@@ -1153,7 +1064,7 @@ export async function sizeReturnPool(
       // be dropped whenever autocut cuts on the scored set (Codex P1).
       // #1663: same guarantee for structural exact-lookup tier hits (slug /
       // exact-title identity matches also arrive post-rerank, unscored).
-      (x) => x.alias_hit === true || x.qualified_alias_hit === true || x.exact_lookup !== undefined || x.relational_pinned === true,
+      (x) => x.alias_hit === true || x.exact_lookup !== undefined || x.relational_pinned === true,
     );
     returnPool = r.kept;
     autocutDecision = r.decision;

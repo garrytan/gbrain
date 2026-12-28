@@ -1142,11 +1142,6 @@ export interface SearchResult {
   superseded_by?: string;
   /** Multiplier applied by the supersession stage (<1.0; absent = unchanged). */
   supersede_penalty?: number;
-  supersession_fork?: true; // multi-hop supersession fork (>=2 active terminal leaves)
-  supersession_promoted_from?: string; // superseded ancestor slug from which this canonical page was promoted (GST-6937)
-  supersession_tag?: string; // conditional [ACTIVE, supersedes ...] marker stamped ONLY on true resolved supersedes edges (XMEMORY-283180)
-  supersession_ancestor_title?: string; // transient ancestor title for A2 reranker/S3 header (stripped from lean wire rows)
-  supersession_ancestor_lead?: string; // transient ancestor lead snippet for A2 reranker/S3 header (stripped from lean wire rows)
   /**
    * T2 (retrieval-maxpool incident) — multiplier applied by applyTitleBoost
    * (1.0 = unchanged; default ~1.25x). Fires when the normalized query is a
@@ -1165,8 +1160,6 @@ export interface SearchResult {
    * decision keys off (T4).
    */
   alias_hit?: boolean;
-  /** Opt-in qualified alias hop (`search.qualified_aliases`) led this page; autocut and the remote page cap keep it, evidence ignores it. */
-  qualified_alias_hit?: boolean;
   /**
    * #3783 — set when this result was surfaced by a LEXICAL arm (chunk-grain
    * keyword FTS or the page-grain title arm). Stamped pre-fusion by
@@ -1185,12 +1178,6 @@ export interface SearchResult {
    * title_match_boost so the frozen EVIDENCE_ENUM is untouched.
    */
   exact_lookup?: 'slug' | 'title' | 'identifier';
-  /**
-   * Set when `search.entity_anchoring` moved or added this row for an
-   * entity-scoped current-state query (search/entity-anchor.ts): the named
-   * entity's page, or a page that links to it or names it (newest first).
-   */
-  entity_anchored?: 'entity' | 'linked';
   /** Set on a saved-fact row the `search.query_facts_arm` arm added (search/facts-arm.ts); page_id is 0. `observed`: when it was said; `observed_unavailable`: that read failed; `contested_unavailable`: the facts block's contested lookup failed; `history_unavailable`: its slot-history read failed. */
   fact_row?: { id: number; valid_from: string | null; valid_until: string | null; source?: string; from_quoted_page?: true; observed?: string; observed_unavailable?: true; contested_unavailable?: true; history_unavailable?: true };
   /** Fact rows only, and what callers see of them: never a page (no slug or id); follow with `follow_up`, read `page_slug` when the entity page exists. */
@@ -1352,8 +1339,6 @@ export interface SearchOpts extends PageReadPolicy {
    * entity-only search reuses the parameter.
    */
   types?: PageType[];
-  /** Rollback kill switch propagated from `search.supersession_promote` (GST-6937). */
-  supersessionPromote?: boolean;
   /** #7159: frontmatter equality, pushed into every SQL leg (search/frontmatter-where.ts). */
   where?: import('./search/frontmatter-where.ts').FrontmatterWhere;
   exclude_slugs?: string[];

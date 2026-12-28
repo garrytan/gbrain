@@ -430,8 +430,6 @@ export interface ModeBundle {
    * bundle. Override: `search.rank_priors` (boolean).
    */
   rank_priors: boolean;
-  /** Qualified alias hop (alias-hop.ts): a 3-6 token sub-phrase of the query that is one readable page's alias leads. Off in every bundle (opt-in). Override: `search.qualified_aliases` (boolean). */
-  qualified_aliases: boolean;
   /**
    * Ranker wave (Phase E2, Cat 13) — arm-confidence-weighted fusion of the
    * LEXICAL arms (arm-confidence.ts). When the keyword arm's scale-free
@@ -475,8 +473,6 @@ export interface ModeBundle {
    * HybridSearchOpts.metadataBoostGate → `search.metadata_boost_gate` config → bundle. knobsHash part `mbg=`.
    */
   metadata_boost_gate: MetadataBoostGate;
-  /** GST-6937/XMEMORY-283180: opt-in Arm 3 supersession promotion, veto-guarded echo collapse & keyless relaxed-title split (default false). Override: `search.supersession_promote` or `GBRAIN_SEARCH_SUPERSESSION_PROMOTE`. */
-  supersession_promote: boolean;
 }
 
 /**
@@ -544,7 +540,6 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     diverse_pool_depth: 0,
     collapse: true,
     rank_priors: true,
-    qualified_aliases: false,
     autocut_jump: 0.2,
     autocut_min_top: 0.35,
     autocut_min_keep: 1,
@@ -552,7 +547,6 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     keyword_arm_confidence_floor: null,
     // Phase E3 — metadata boost gate `lexical` (flipped on the Cat 13 held-out receipt); `always` restores the pre-wave pipeline.
     metadata_boost_gate: 'lexical',
-    supersession_promote: false,
   }),
   balanced: Object.freeze({
     cache_enabled: true,
@@ -618,7 +612,6 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     diverse_pool_depth: 0,
     collapse: true,
     rank_priors: true,
-    qualified_aliases: false,
     autocut_jump: 0.2,
     autocut_min_top: 0.35,
     autocut_min_keep: 1,
@@ -626,7 +619,6 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     keyword_arm_confidence_floor: null,
     // Phase E3 — metadata boost gate `lexical` (flipped on the Cat 13 held-out receipt); `always` restores the pre-wave pipeline.
     metadata_boost_gate: 'lexical',
-    supersession_promote: false,
   }),
   tokenmax: Object.freeze({
     cache_enabled: true,
@@ -692,7 +684,6 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     diverse_pool_depth: 0,
     collapse: true,
     rank_priors: true,
-    qualified_aliases: false,
     autocut_jump: 0.2,
     autocut_min_top: 0.35,
     autocut_min_keep: 1,
@@ -700,7 +691,6 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     keyword_arm_confidence_floor: null,
     // Phase E3 — metadata boost gate `lexical` (flipped on the Cat 13 held-out receipt); `always` restores the pre-wave pipeline.
     metadata_boost_gate: 'lexical',
-    supersession_promote: false,
   }),
 });
 
@@ -769,7 +759,6 @@ export interface SearchKeyOverrides {
   diverse_pool_depth?: number;
   collapse?: boolean;
   rank_priors?: boolean;
-  qualified_aliases?: boolean;
   // Ranker wave (Phase E2) — keyword-arm confidence floor override (null = off; (0, 1]).
   keyword_arm_confidence_floor?: number | null;
   // Ranker wave (Phase E3) — metadata boost gate override (`always` | `lexical`).
@@ -777,7 +766,6 @@ export interface SearchKeyOverrides {
   autocut_jump?: number;
   autocut_min_top?: number;
   autocut_min_keep?: number;
-  supersession_promote?: boolean;
 }
 
 /**
@@ -845,13 +833,11 @@ export interface SearchPerCallOpts {
   diverse_pool_depth?: number;
   collapse?: boolean;
   rank_priors?: boolean;
-  qualified_aliases?: boolean;
   // Ranker wave (Phase E2) — keyword-arm confidence floor per-call override (null = off; (0, 1]).
   keyword_arm_confidence_floor?: number | null;
   // Ranker wave (Phase E3) — metadata boost gate per-call override (`always` | `lexical`).
   metadata_boost_gate?: MetadataBoostGate;
   /** GST-6937 rollback kill switch per-call override. */
-  supersession_promote?: boolean;
 }
 
 /**
@@ -960,10 +946,8 @@ export function resolveSearchMode(input: ResolveSearchModeInput): ResolvedSearch
     diverse_pool_depth: pick('diverse_pool_depth'),
     collapse: pick('collapse'),
     rank_priors: pick('rank_priors'),
-    qualified_aliases: pick('qualified_aliases'),
     keyword_arm_confidence_floor: pick('keyword_arm_confidence_floor'),
     metadata_boost_gate: pick('metadata_boost_gate'),
-    supersession_promote: pc.supersession_promote ?? readSupersessionPromoteEnv() ?? ov.supersession_promote ?? bundle.supersession_promote,
     resolved_mode,
     mode_valid: valid,
   };
@@ -994,7 +978,6 @@ export function attributeKnob<K extends keyof ModeBundle>(
   if (pc[knob] !== undefined) {
     return { knob, value: resolved[knob], source: 'per-call', source_detail: 'SearchOpts' };
   }
-  if (knob === 'supersession_promote' && readSupersessionPromoteEnv() !== undefined) return { knob, value: resolved[knob], source: 'override', source_detail: 'env: GBRAIN_SEARCH_SUPERSESSION_PROMOTE' };
   if (ov[knob] !== undefined) {
     return { knob, value: resolved[knob], source: 'override', source_detail: `config: ${KNOB_CONFIG_KEY[knob]}` };
   }
@@ -1323,9 +1306,7 @@ export function knobsHash(
     // Collapse and rank priors (append-only, emitted only when turned off).
     ...(knobs.collapse === false ? ['col=0'] : []),
     ...(knobs.rank_priors === false ? ['rpr=0'] : []),
-    ...(knobs.qualified_aliases === true ? ['qa=1'] : []),
     ...(knobs.subquery_fusion === 'max_rrf' ? ['sqf=max_rrf', `sqvw=${knobs.expansion_variant_budget == null ? '1.000' : knobs.expansion_variant_budget.toFixed(3)}`] : []),
-    `sp=${knobs.supersession_promote === true ? 1 : 0}`,
   ];
   // #5691 (append-only, no version bump): only a non-empty query prefix adds
   // a part, so every row written without one keeps its key.
@@ -1589,8 +1570,6 @@ export function loadOverridesFromConfig(
   if (col !== undefined) out.collapse = col;
   const rpr = parseBoolKnob(get('search.rank_priors'));
   if (rpr !== undefined) out.rank_priors = rpr;
-  const qa = parseBoolKnob(get('search.qualified_aliases'));
-  if (qa !== undefined) out.qualified_aliases = qa;
   // Ranker wave (Phase E2) — keyword-arm confidence floor: the literal
   // `off`/`null` pins the knob off (null); a number in (0, 1] is the floor;
   // anything else falls through to the bundle. ONE range contract with the
@@ -1610,8 +1589,6 @@ export function loadOverridesFromConfig(
     const g = normalizeMetadataBoostGate(mbg);
     if (g !== undefined) out.metadata_boost_gate = g;
   }
-  const sp = parseBoolKnob(get('search.supersession_promote'));
-  if (sp !== undefined) out.supersession_promote = sp;
 
   return out;
 }
@@ -1670,10 +1647,8 @@ export const KNOB_CONFIG_KEY: Readonly<Record<keyof ModeBundle, string>> = Objec
   diverse_pool_depth: 'search.diverse_pool_depth',
   collapse: 'search.collapse',
   rank_priors: 'search.rank_priors',
-  qualified_aliases: 'search.qualified_aliases',
   keyword_arm_confidence_floor: 'search.keyword_arm_confidence_floor',
   metadata_boost_gate: 'search.metadata_boost_gate',
-  supersession_promote: 'search.supersession_promote',
 });
 
 /** The full list of config keys this module reads. Used by `gbrain search modes --reset`. */
@@ -1744,7 +1719,6 @@ export async function loadSearchModeConfig(
   };
 }
 
-const readSupersessionPromoteEnv = (): boolean | undefined => parseBoolKnob(process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE);
 export function parseBoolKnob(v: string | undefined): boolean | undefined {
   if (v === undefined) return undefined;
   const l = v.trim().toLowerCase();

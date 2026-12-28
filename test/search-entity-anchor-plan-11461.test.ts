@@ -18,11 +18,10 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { applyEntityAnchoring, ENTITY_ANCHORING_KEY, namedEntity } from '../src/core/search/entity-anchor.ts';
+import { namedEntity } from '../src/core/search/entity-anchor.ts';
 import { pageReadFilter } from '../src/core/search/read-policy-sql.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
-import { dispatchToolCall } from '../src/mcp/dispatch.ts';
-import type { PageReadScope, SearchResult } from '../src/core/types.ts';
+import type { PageReadScope } from '../src/core/types.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { page, putPage } from './helpers/pinned-questions-fixture.ts';
@@ -293,30 +292,5 @@ for (const backend of testBackends()) describe(`namedEntity read-policy plan #11
     expect((await namedEntity(engine, 'What is private-example doing now?', { sourceIds: SOURCES, excludePrivate: false }))?.slug).toBe('companies/private-example');
     expect(await namedEntity(engine, 'What is acme-example doing now?', { sourceId: SOURCES[1] })).toBeNull();
     expect((await namedEntity(engine, 'What is acme-example doing now?', { sourceId: SOURCES[0] }))?.slug).toBe('companies/acme-example');
-
-    const anchored = await applyEntityAnchoring(engine, 'Where does acme-example build widgets now?', [] as SearchResult[], { sourceIds: SOURCES, excludePrivate: false });
-    expect(anchored.entity).toBe(`${SOURCES[0]}:companies/acme-example`);
-    expect(anchored.results.slice(0, 3).map(r => [r.slug, r.entity_anchored])).toEqual([
-      ['companies/acme-example', 'entity'],
-      ['notes/acme-update-private', 'linked'],
-      ['notes/acme-update-public', 'linked'],
-    ]);
-
-    await engine.setConfig(ENTITY_ANCHORING_KEY, 'true');
-    try {
-      const auth = { token: 't', clientId: 'anchor-plan-probe', scopes: ['read'], sourceId: SOURCES[0]!, allowedSources: SOURCES };
-      const res = await dispatchToolCall(
-        engine,
-        'query',
-        { query: 'Where does acme-example build widgets now?', limit: 6, expand: false },
-        { remote: true, transport: 'stdio', sourceId: SOURCES[0]!, auth, config: { engine: engine.kind } as never, logger: { info() {}, warn() {}, error() {} } },
-      );
-      const text = res.content.map(c => (c as { text?: string }).text ?? '').join('\n');
-      expect(text).not.toContain('HiddenTown');
-      expect(text).not.toContain('acme-update-private');
-      expect(text).toContain('acme-example');
-    } finally {
-      await engine.setConfig(ENTITY_ANCHORING_KEY, 'false');
-    }
   });
 });

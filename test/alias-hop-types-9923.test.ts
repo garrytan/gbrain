@@ -7,7 +7,7 @@
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
-import { applyAliasHop, hybridSearch } from '../src/core/search/hybrid.ts';
+import { hybridSearch } from '../src/core/search/hybrid.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import type { PageType } from '../src/core/types.ts';
 
@@ -37,12 +37,4 @@ describe('alias hop honours the type filter (#9923)', () => {
     expect((await slugs({ types: ['person'] as PageType[] }))[0]).toBe('people/alice-example');
     expect(await slugs({})).toEqual(['people/alice-example', 'companies/acme-example']);
   }, 60_000);
-
-  test('applyAliasHop: the qualified hop is gated too', async () => {
-    await engine.setPageAliases('people/alice-example', 'default', ['quokkafoo widget lead']);
-    const out = await applyAliasHop(engine, [], 'quokkafoo widget lead summary', { sourceId: 'default', qualified: true, types: ['company'] });
-    expect(out).toEqual([]);
-    const allowed = await applyAliasHop(engine, [], 'quokkafoo widget lead summary', { sourceId: 'default', qualified: true, types: ['person'] });
-    expect(allowed.map((r) => r.slug)).toEqual(['people/alice-example']);
-  });
 });

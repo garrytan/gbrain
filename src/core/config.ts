@@ -1453,13 +1453,11 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.relational_chain_slots',
   'search.collapse', // result-time collapse of twins, redirect stubs and document copies (mode.ts reads; boolean)
   'search.rank_priors', // rank priors after the reranker (mode.ts reads; boolean)
-  'search.qualified_aliases', // qualified alias hop (mode.ts reads; boolean)
   'search.diverse_pool_depth', // session-diverse pool before the reranker (mode.ts reads; `off` | 0..100; 0 = off)
   // Ranker wave (Phase E2): keyword-arm confidence floor — weak keyword arm fuses at half weight (mode.ts reads; `off` | (0, 1]).
   'search.keyword_arm_confidence_floor',
   // Ranker wave (Phase E3): metadata boost gate — `lexical` skips post-fusion metadata boosts when the vector arm was the only voter (mode.ts reads; `always` | `lexical`).
   'search.metadata_boost_gate',
-  'search.supersession_promote', // GST-6937/XMEMORY-283180 opt-in toggle (default false; env GBRAIN_SEARCH_SUPERSESSION_PROMOTE) for Arm 3 supersession promotion, echo collapse & relaxed-title split
   'search.crag_escalation',
   'search.crag_think',
   // Evidence delivery (search/evidence-delivery.ts): default unit (auto),
@@ -1474,7 +1472,6 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.evidence_date_header', // C1: one-line date header per delivered block (default on; explicit false/off/0/no opts out; search/evidence-date.ts)
   'search.evidence_titles', 'search.query_budget_unit', // GBRA-205, default off: titles on page date headers and think <page> tags (search/evidence-date.ts); query token_budget as the delivery hard cap, chunk | auto (search/evidence-packing.ts)
   'search.evidence_tail_trim', // GBRA-156: protected top-3 tail trim of auto conversation blocks (default off; search/evidence-tail-trim.ts)
-  'search.entity_anchoring', // entity-anchored retrieval for entity-scoped current-state query/search (default off; search/entity-anchor.ts)
   'search.query_facts_arm', // query adds matching active facts as rows in spare capacity (default on; search/facts-arm.ts)
   'search.saved_facts_supersede', // search saved_facts: a newer fact with a correction cue goes ahead of the fact it corrects, labelled corrected_by (default on; search/saved-facts-match.ts)
   'search.temporal_fact_reserve', // temporal-cue queries reserve up to 15% of the token budget for question-ranked dated facts (default off; search/facts-arm.ts)
@@ -1707,6 +1704,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // WP3 — unknown tool-call argument posture ('warn' default | 'reject').
   // Read dual-plane by src/mcp/validate-params.ts (DB > file > 'warn').
   'mcp.strict_params',
+  'mcp.answer_bytes', // how large a search/query/recall answer to an agent gets (default 24000, 0 = never cut); src/core/search/answer-size.ts
   'mcp.result_rows', // C1 row shape, read dual-plane by src/mcp/result-rows.ts
   'mcp.allow_session_widen', // stdio request_tools session widening (default on), read dual-plane by src/mcp/surface.ts
   'entity.name_variants', // #7160 entity card name-variant arm and possible_duplicates (default on; verbs/entity-variants.ts)

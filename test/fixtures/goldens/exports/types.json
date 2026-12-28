@@ -8642,6 +8642,7 @@
           "parsedPage?: ParsedPage | undefined",
           "privateRowsKept?: { count: number; renumbered: number; } | undefined",
           "projection?: \"pending\" | undefined",
+          "purgedRows?: PurgedRows | undefined",
           "quarantined?: boolean | undefined",
           "refusal?: ContentRefusal | undefined",
           "request_id?: string | undefined",
@@ -12602,6 +12603,8 @@
       {
         "kind": "interface",
         "members": [
+          "answerTokens?: number | undefined",
+          "blockBytes?: number | undefined",
           "budgetClamped?: { requested: number; max: number; } | undefined",
           "budgetExplicit: boolean",
           "budgetTokens: number",
@@ -12782,6 +12785,7 @@
           "autoPacking?: unknown",
           "budget: unknown",
           "configKey?: string | undefined",
+          "fitted?: { conversation: number; asked: number; answer: number; blockBytes: number; } | undefined",
           "legacyBudget?: boolean | undefined",
           "op: string",
           "remote: boolean | undefined",

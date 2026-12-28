@@ -232,11 +232,6 @@ export function buildPostFusionOpts(req: HybridRequest): PostFusionOpts {
     // The raw query drives the matcher; default factor when the knob is unset.
     query,
     titleBoost: resolvedMode.title_boost,
-    supersessionPromote: resolvedMode.supersession_promote,
-    supersessionOffset: req.offset,
-    supersessionSearchOpts: req.searchOpts,
-    supersessionOperators: req.operators,
-    supersessionTrace: opts?.explainTarget,
   };
   return postFusionOpts;
 }

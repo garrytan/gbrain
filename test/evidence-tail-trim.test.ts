@@ -650,7 +650,7 @@ describe('evidence tail trim', () => {
     expect(keylessCasual.meta).toEqual({ dropped: 5, kept_by_query_terms: 0 });
 
     // 3. Relative head-max cosine rejection (0.48 <= 0.55 < 0.72 * 0.85), cross-sentence non-update drop,
-    //    supersession_promoted_from linking, and comma-separated numeric payload stability.
+    //    and comma-separated numeric payload stability.
     const relCos = trimEvidenceTail([
       mk('chat/rc-1', 0.90, '**user:** Refund window is 30 days.', { cosine: 0.85 }),
       mk('chat/rc-2', 0.55, '**user:** Standup notes.'),
@@ -666,14 +666,6 @@ describe('evidence tail trim', () => {
       mk('chat/cs-4', 0.22, '**user:** Earlier we chatted about Acme. Someone closed the kitchen window.'),
     ], 'Where does Acme run production?');
     expect(slugs(crossSent.results)).toEqual(['chat/cs-1', 'chat/cs-2', 'chat/cs-3']);
-
-    const promoted = trimEvidenceTail([
-      mk('chat/pr-canon', 0.90, '**user:** Current roadmap.', { supersession_promoted_from: 'chat/pr-anc' }),
-      mk('chat/pr-2', 0.55, '**user:** Standup notes.'),
-      mk('chat/pr-3', 0.50, '**user:** Onboarding notes.'),
-      mk('chat/pr-anc', 0.20, '**user:** Legacy paraphrased note.'),
-    ], 'What is the current roadmap?');
-    expect(slugs(promoted.results)).toEqual(['chat/pr-canon', 'chat/pr-2', 'chat/pr-3', 'chat/pr-anc']);
 
     const csvPayload = '**user:** actually ' + '1,2,3,4,5,6,7,8,9,0,'.repeat(780) + '. 10 minutes.';
     const csvOut = trimEvidenceTail([

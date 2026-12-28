@@ -5,7 +5,6 @@
  * a documentation-honesty bug, not a refactor.
  */
 import { describe, expect, test } from 'bun:test';
-import { withEnv } from './helpers/with-env.ts';
 import {
   MODE_BUNDLES,
   SEARCH_MODES,
@@ -98,12 +97,10 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       diverse_pool_depth: 0,
       collapse: true,
       rank_priors: true,
-      qualified_aliases: false,
       // ranker wave (Phase E2) — keyword-arm confidence floor OFF in every bundle until the Cat 13 receipt.
       keyword_arm_confidence_floor: null,
       // ranker wave (Phase E3) — metadata boost gate `lexical` in every bundle since the Cat 13 held-out receipt (`always` = pre-wave pipeline).
       metadata_boost_gate: 'lexical',
-      supersession_promote: false,
     });
   });
 
@@ -152,12 +149,10 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       diverse_pool_depth: 0,
       collapse: true,
       rank_priors: true,
-      qualified_aliases: false,
       // ranker wave (Phase E2) — keyword-arm confidence floor OFF in every bundle until the Cat 13 receipt.
       keyword_arm_confidence_floor: null,
       // ranker wave (Phase E3) — metadata boost gate `lexical` in every bundle since the Cat 13 held-out receipt (`always` = pre-wave pipeline).
       metadata_boost_gate: 'lexical',
-      supersession_promote: false,
     });
   });
 
@@ -205,28 +200,10 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       diverse_pool_depth: 0,
       collapse: true,
       rank_priors: true,
-      qualified_aliases: false,
       // ranker wave (Phase E2) — keyword-arm confidence floor OFF in every bundle until the Cat 13 receipt.
       keyword_arm_confidence_floor: null,
       // ranker wave (Phase E3) — metadata boost gate `lexical` in every bundle since the Cat 13 held-out receipt (`always` = pre-wave pipeline).
       metadata_boost_gate: 'lexical',
-      supersession_promote: false,
-    });
-  });
-
-  test('supersession_promote defaults to false and honors perCall > GBRAIN_SEARCH_SUPERSESSION_PROMOTE > config > default', () => {
-    withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: undefined }, () => {
-      for (const m of SEARCH_MODES) {
-        expect(resolveSearchMode({ mode: m }).supersession_promote).toBe(false);
-      }
-      expect(resolveSearchMode({ mode: 'balanced', overrides: { supersession_promote: true } }).supersession_promote).toBe(true);
-    });
-    withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: '1' }, () => {
-      expect(resolveSearchMode({ mode: 'balanced', overrides: { supersession_promote: false } }).supersession_promote).toBe(true);
-    });
-    withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: '0' }, () => {
-      expect(resolveSearchMode({ mode: 'balanced', overrides: { supersession_promote: true } }).supersession_promote).toBe(false);
-      expect(resolveSearchMode({ mode: 'balanced', overrides: { supersession_promote: false }, perCall: { supersession_promote: true } }).supersession_promote).toBe(true);
     });
   });
 
@@ -1164,28 +1141,5 @@ describe('multi-hop planner knobs (relational_planner, relational_orient_onehop)
     expect(explicitOn).toBe(dflt);
     expect(offSlots).toBe(off);
     expect(new Set([dflt, off, onSlots, orient]).size).toBe(4);
-  });
-});
-
-describe('qualified_aliases mode knob', () => {
-  test('off in every bundle', () => {
-    for (const m of ['conservative', 'balanced', 'tokenmax'] as const) {
-      expect(MODE_BUNDLES[m].qualified_aliases).toBe(false);
-    }
-  });
-
-  test('config parses into the overrides; a bad value is ignored', () => {
-    expect(loadOverridesFromConfig({ 'search.qualified_aliases': 'true' }).qualified_aliases).toBe(true);
-    expect(loadOverridesFromConfig({ 'search.qualified_aliases': 'false' }).qualified_aliases).toBe(false);
-    expect(loadOverridesFromConfig({ 'search.qualified_aliases': 'maybe' }).qualified_aliases).toBeUndefined();
-    expect(resolveSearchMode({ mode: 'balanced', overrides: { qualified_aliases: true } }).qualified_aliases).toBe(true);
-  });
-
-  test('knobsHash: off keeps every existing key; on segregates the cache', () => {
-    const dflt = knobsHash(resolveSearchMode({ mode: 'balanced' }));
-    const explicitOff = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { qualified_aliases: false } }));
-    const qa = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { qualified_aliases: true } }));
-    expect(explicitOff).toBe(dflt);
-    expect(qa).not.toBe(dflt);
   });
 });

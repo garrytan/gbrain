@@ -61,7 +61,7 @@ export interface IdentityLookups {
  */
 export async function readIdentityLookups(req: HybridRequest, exactLookupOpts: ExactLookupOpts): Promise<IdentityLookups> {
   const [alias, exactHits] = await Promise.all([
-    lookupAliasHop(req.engine, req.query, req.aliasHopOpts),
+    lookupAliasHop(req.engine, req.query, req.identityTierOpts),
     structuralExactLookup(req.engine, req.query, exactLookupOpts).catch((err: unknown) => {
       rethrowCapabilityRefusal(err);
       return [] as SearchResult[];
@@ -99,13 +99,13 @@ export async function prepareRerankGate(
   if (egressDenied) return { meta: { ...base, eligible: false, ineligible_reason: 'egress_denied' } };
   if (deduped.length === 0) return { meta: { ...base, eligible: false, ineligible_reason: 'no_candidates' } };
 
-  const { query, aliasHopOpts, resolvedMode } = req;
+  const { query, identityTierOpts, resolvedMode } = req;
   const { alias, exactHits } = await lookups;
   let grade = gradePreRerank({
     candidates: deduped,
     query,
     exactLookupHits: exactHits,
-    aliasCanonicals: alias ? aliasHopCanonicals(alias, aliasHopOpts) : [],
+    aliasCanonicals: alias ? aliasHopCanonicals(alias, identityTierOpts) : [],
     multimodal,
     cosineFloor: resolvedMode.evidence_cosine_floor,
     minGap: resolvedMode.reranker_gate_min_gap,

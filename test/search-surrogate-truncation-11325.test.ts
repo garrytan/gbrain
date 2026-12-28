@@ -70,9 +70,7 @@ describe('UTF-16 surrogate-pair safe search truncation (#11325)', () => {
       [],
       {
         qNorm: 'alice',
-        fullQuery: true,
         aliasMap: new Map([['alice', [{ slug: 'people/alice-example', source_id: 'default' }]]]),
-        qualified: [],
       },
       { sourceId: 'default' },
     );

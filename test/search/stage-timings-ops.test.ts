@@ -101,7 +101,7 @@ describe('timings ride every search and query response', () => {
     expect(rows.length).toBeGreaterThan(0);
     expect(meta.vector_enabled).toBe(true);
     const t = expectTimings(timings);
-    for (const stage of ['setup', 'lexical', 'relational', 'embed', 'vector', 'fuse', 'post_fusion', 'rerank', 'alias_fanout', 'anchoring', 'response']) {
+    for (const stage of ['setup', 'lexical', 'relational', 'embed', 'vector', 'fuse', 'post_fusion', 'rerank', 'alias_fanout', 'response']) {
       expect(t.stages_ms).toHaveProperty(stage);
     }
     expect(Object.keys(t.overlapped_ms ?? {}).sort()).toEqual(['embed', 'keyword_arm', 'keyword_count', 'meta_embedding_held', 'meta_entity_facts', 'meta_filter_hint',

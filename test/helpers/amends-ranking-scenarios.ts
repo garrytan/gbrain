@@ -20,7 +20,7 @@ import { hybridSearch, _resetSupersedeProbeForTests, SUPERSEDE_PENALTY } from '.
 import { buildRelationalArm } from '../../src/core/search/relational-recall.ts';
 import { CHAIN_LINK_TYPES, runRelationalChain } from '../../src/core/search/relational-chain.ts';
 import { applyGeneratedDemotion } from '../../src/core/search/provenance-demotion.ts';
-import { applyEntityAnchoring } from '../../src/core/search/entity-anchor.ts';
+import { entityAnchoredPages } from '../../src/core/search/entity-anchor.ts';
 import { findPrefixCandidates } from '../../src/core/entities/resolve.ts';
 import { operations, type OperationContext } from '../../src/core/operations.ts';
 import { buildEntityCard } from '../../src/core/verbs/entity-card.ts';
@@ -228,8 +228,7 @@ export const INVARIANCE_ROWS: InvarianceRow[] = [
     threshold: 'a page that links to the entity is anchored',
     setup: e => seed(e, [{ slug: 'companies/acme-example', title: 'Acme Example', type: 'company', body: 'A customer.' },
       contract('contracts/msa-example', 'MSA Example', MSA_TEXT)]),
-    observe: async e => (await applyEntityAnchoring(e, 'what is the latest on Acme Example', [], { sourceId: 'default' }))
-      .results.map(r => ({ slug: r.slug, score: r.score, entity_anchored: r.entity_anchored })),
+    observe: async e => (await entityAnchoredPages(e, 'default', 'companies/acme-example')).pages.map(r => ({ slug: r.slug })),
     edges: [['contracts/msa-example', 'companies/acme-example']],
     crossed: (b: Array<{ slug: string }>, a: Array<{ slug: string }>) => !b.some(r => r.slug === 'contracts/msa-example') && a.some(r => r.slug === 'contracts/msa-example'),
   },

@@ -1,33 +1,21 @@
 /**
- * Entity-anchored retrieval. Keyword and vector ranking treat every note that
- * shares a question's words alike, so once notes about an entity accumulate
- * the newest one can fall outside the window. Anchoring reads pages by their
- * relation to one entity instead: the entity page first, then pages that
- * link to it or name it as a word, newest first.
- *
- * Shared by pinned-question refresh (`retrieveEvidence`, owner reads) and the
- * `query` / `search` ops (`applyEntityAnchoring`, behind
- * `search.entity_anchoring`, default off). Detection is deterministic: a
- * current-state cue in the query and exactly one entity page whose title the
- * query mentions. No model call.
- *
- * Read safety: candidate selection reads page ids only; every row this module
- * returns to a search caller comes from `getChunkWindows`, which re-authorizes
- * each page under the caller's read scope (source, deleted, projection,
- * archived source, quarantine, private pages, safe chunks). A page that fails
- * is absent.
+ * Pages by their relation to one entity. Keyword and vector ranking treat
+ * every note that shares a question's words alike, so once notes about an
+ * entity accumulate the newest one can fall outside the window. Pinned-question
+ * refresh (`retrieveEvidence`, owner reads) reads the entity page and the pages
+ * that link to it or name it as a word, newest first; `namedEntity` and
+ * `asksForCurrentState` tell other stages which entity a query names and
+ * whether it asks about now. No model call.
  */
 import type { BrainEngine } from '../engine.ts';
-import type { PageReadScope, SearchResult } from '../types.ts';
+import type { PageReadScope } from '../types.ts';
 import { PINNED_QUESTION_MARKER } from '../questions/identity.ts';
 import { isFactEntityPage } from '../entities/resolve.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { containsTokenRun, isTitleMentionedInQuery, tokenizeTitle } from './title-match.ts';
-import { enforceTokenBudget } from './token-budget.ts';
 
-export const ENTITY_ANCHORING_KEY = 'search.entity_anchoring';
 /** Anchored pages read per entity (the entity page is extra). */
 export const MAX_ANCHORED = 10;
 
@@ -148,89 +136,4 @@ export async function namedEntity(engine: BrainEngine, query: string, scope: Pag
   const matches = rows.filter(r => isFactEntityPage(r.slug, r.type) && isTitleMentionedInQuery(query, r.title));
   const outer = matches.filter(m => !matches.some(o => o !== m && o.title.length > m.title.length && containsTokenRun(tokenizeTitle(o.title), tokenizeTitle(m.title))));
   return outer.length === 1 ? { ...outer[0]!, id: Number(outer[0]!.id) } : null;
-}
-
-export interface EntityAnchorOpts extends PageReadScope {
-  /** Search token budget the caller asked for; the anchored set is re-packed to it. */
-  tokenBudget?: number;
-}
-
-export interface EntityAnchorResult { results: SearchResult[]; entity: string | null; anchored: number }
-
-/**
- * Entity-anchored ordering for an entity-scoped current-state query: the
- * entity page, then pages that link to it or name it, newest first, ahead of
- * the organic rows. A page already in the organic set keeps its row (moved
- * up, other chunks of it dropped); a missing page is read through
- * `getChunkWindows` under the caller's scope. Anchored rows take at most half
- * of the row count, the row count never grows, and the token budget is
- * re-applied. Not entity-scoped, nothing readable, or any error: the organic
- * results unchanged.
- */
-export async function applyEntityAnchoring(engine: BrainEngine, query: string, results: SearchResult[], opts: EntityAnchorOpts): Promise<EntityAnchorResult> {
-  const unchanged = { results, entity: null, anchored: 0 };
-  if (!asksForCurrentState(query)) return unchanged;
-  try {
-    const entity = await namedEntity(engine, query, opts);
-    if (!entity) return unchanged;
-    const { pages } = await entityAnchoredPages(engine, entity.source_id, entity.slug);
-    const rowCount = results.length > 0 ? results.length : MAX_ANCHORED;
-    const slots = Math.max(1, Math.ceil(rowCount / 2));
-    const ordered = [{ id: entity.id, slug: entity.slug }, ...pages];
-    const windows = await engine.getChunkWindows(
-      ordered.map((p, i) => ({ page_id: p.id, from_index: 0, to_index: 0, priority: i })),
-      { sourceId: entity.source_id, excludePrivate: opts.excludePrivate, requireSafeChunks: opts.requireSafeChunks, chunkSources: ['compiled_truth'], maxRows: ordered.length });
-    const byId = new Map(windows.map(w => [w.page_id, w]));
-    const titles = new Map((await engine.executeRaw<{ id: number; title: string }>(
-      'SELECT id, title FROM pages WHERE id = ANY($1::int[])', [ordered.map(p => p.id)])).map(r => [Number(r.id), r.title]));
-    const anchored: SearchResult[] = [];
-    for (const p of ordered) {
-      if (anchored.length >= slots) break;
-      const organic = results.find(r => r.page_id === p.id);
-      const window = byId.get(p.id);
-      if (!window) continue;
-      if (organic) { anchored.push({ ...organic, entity_anchored: p.id === entity.id ? 'entity' : 'linked' }); continue; }
-      const chunk = window.chunks[0];
-      if (!chunk) continue;
-      anchored.push({
-        page_id: p.id, slug: window.slug, title: titles.get(p.id) ?? window.slug, type: window.type as SearchResult['type'], source_id: window.source_id,
-        chunk_text: chunk.chunk_text, chunk_index: chunk.chunk_index, chunk_id: chunk.id, chunk_source: chunk.chunk_source as SearchResult['chunk_source'],
-        score: 0, stale: false, entity_anchored: p.id === entity.id ? 'entity' : 'linked',
-      } as SearchResult);
-    }
-    if (anchored.length === 0) return unchanged;
-    const anchoredIds = new Set(anchored.map(r => r.page_id));
-    const top = results.reduce((m, r) => (Number.isFinite(r.score) && r.score > m ? r.score : m), 0) || 1;
-    anchored.forEach((r, i) => { r.score = top + (anchored.length - i) * 1e-6; r.base_score ??= r.score; });
-    const merged = [...anchored, ...results.filter(r => !anchoredIds.has(r.page_id))].slice(0, rowCount);
-    const budgeted = opts.tokenBudget ? enforceTokenBudget(merged, opts.tokenBudget).results : merged;
-    return { results: budgeted, entity: `${entity.source_id}:${entity.slug}`, anchored: budgeted.filter(r => r.entity_anchored).length };
-  } catch {
-    return unchanged;
-  }
-}
-
-/**
- * The `query` / `search` op seam: plain queries only (no offset, type, date,
- * language or symbol filter), and only with `search.entity_anchoring` on. The
- * op's `token_budget` is re-applied unless an evidence plan owns the budget.
- */
-export async function anchorOpResults(engine: BrainEngine, p: Record<string, unknown>, query: string, results: SearchResult[],
-  scope: PageReadScope & { filtered: boolean; evidencePlan: boolean }): Promise<SearchResult[]> {
-  const hasBound = (v: unknown) => typeof v === 'string' ? v.trim() !== '' : Boolean(v);
-  if (p.offset || scope.filtered || hasBound(p.since) || hasBound(p.until) || p.lang || p.symbol_kind || p.near_symbol || !await entityAnchoringEnabled(engine)) return results;
-  const tokenBudget = !scope.evidencePlan && typeof p.token_budget === 'number' ? p.token_budget : undefined;
-  return (await applyEntityAnchoring(engine, query, results, {
-    sourceId: scope.sourceId, sourceIds: scope.sourceIds, excludePrivate: scope.excludePrivate, requireSafeChunks: scope.requireSafeChunks, tokenBudget,
-  })).results;
-}
-
-/** `search.entity_anchoring` is on ('true' | 'on' | '1' | 'yes'); off by default and on any read error. */
-export async function entityAnchoringEnabled(engine: { getConfig(key: string): Promise<string | null> }): Promise<boolean> {
-  try {
-    const raw = (await engine.getConfig(ENTITY_ANCHORING_KEY))?.trim().toLowerCase();
-    return raw === 'true' || raw === 'on' || raw === '1' || raw === 'yes';
-  } catch {
-    return false;
-  }
 }

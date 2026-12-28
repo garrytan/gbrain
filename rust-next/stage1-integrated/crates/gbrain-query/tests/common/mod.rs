@@ -146,6 +146,7 @@ impl Brain {
                 .map(|c| Chunk {
                     text: (*c).into(),
                     source: "compiled_truth".into(),
+                    ..Chunk::default()
                 })
                 .collect(),
             links: vec![],

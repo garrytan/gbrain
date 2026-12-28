@@ -55,8 +55,6 @@ export const ARCHIVE_HITS_PER_DAY = 2;
 export interface RankPriorsContext {
   /** Per-page collapse facts (bodyChars, lead, target) when available from the search pipeline. */
   facts?: ReadonlyMap<number, StubPageFact>;
-  /** Page ids already verified as substantive (e.g. via timeline/chunks during alias hop) so short leads are not re-demoted. */
-  verifiedNonStubPageIds?: ReadonlySet<number>;
   /** `${source_id}:${slug}` keys matched by an exact full-query declared alias (exempt from thin-contact demotion). */
   fullQueryAliasKeys?: ReadonlySet<string>;
   /** Caller type filter (`--type`) — suppresses thin-contact demotion when explicitly `person`. */
@@ -157,7 +155,6 @@ export function rankPriors(rows: SearchResult[], query: string, ctx?: RankPriors
   const skipThinContact = isPersonOnlyTypeFilter(ctx) || isContactOrIdentifierQuery(query);
   const isThinContact = rows.map(r => {
     if (skipThinContact) return false;
-    if (ctx?.verifiedNonStubPageIds?.has(r.page_id)) return false;
     if (ctx?.fullQueryAliasKeys?.has(fullQueryAliasKey(r))) return false;
     if (r.exact_lookup === 'slug' || (slugLookup && r.slug.toLowerCase() === queryLower)) return false;
     return isThinContactStubRow(r, ctx?.facts?.get(r.page_id)) && isTopicalQueryForPersonRow(query, r, true);
@@ -265,7 +262,6 @@ export function postCollapseStubPriorForRow(
   const skipThinContact = precomputed ? precomputed.skipThinContact : (isPersonOnlyTypeFilter(ctx) || isContactOrIdentifierQuery(query));
   if (
     !skipThinContact
-    && !ctx?.verifiedNonStubPageIds?.has(r.page_id)
     && !ctx?.fullQueryAliasKeys?.has(fullQueryAliasKey(r))
     && isThinContactStubRow(r, fact)
     && isTopicalQueryForPersonRow(query, r, true)
@@ -296,7 +292,7 @@ export function applyPostCollapseStubPriors(
     if (p === 1) return false;
     const r = input[i];
     if (r.rank_prior == null || r.rank_prior > p) return true;
-    if (r.alias_hit || r.qualified_alias_hit || r.exact_lookup === 'title') {
+    if (r.alias_hit || r.exact_lookup === 'title') {
       return stubPrior.slice(i + 1).some(later => later === 1);
     }
     return false;
@@ -321,7 +317,7 @@ export function applyPostCollapseStubPriors(
       out[i] = { ...r, rank_prior: effectivePrior, rank_score: finalRankScore };
     } else {
       const baseScore = Number.isFinite(r.score) ? r.score : topSubstantive;
-      const alreadyApplied = r.rank_prior != null && r.rank_prior <= p && !(r.alias_hit || r.qualified_alias_hit || r.exact_lookup === 'title');
+      const alreadyApplied = r.rank_prior != null && r.rank_prior <= p && !(r.alias_hit || r.exact_lookup === 'title');
       const nextScore = alreadyApplied ? baseScore : baseScore * effectivePrior;
       out[i] = { ...r, rank_prior: effectivePrior, score: nextScore };
     }
@@ -338,7 +334,7 @@ export function applyPostCollapseStubPriors(
     if (Number.isFinite(score)) return score!;
     // Leading unscored non-penalized rows (alias-hopped / exact-lookup / collapse readTarget injections)
     // sit ahead of the reranked head and must never compare as -Infinity against a demoted stub.
-    if (!item.penalized && (firstRerankedInSeq === -1 || pos < firstRerankedInSeq || item.row.alias_hit || item.row.qualified_alias_hit || item.row.exact_lookup)) {
+    if (!item.penalized && (firstRerankedInSeq === -1 || pos < firstRerankedInSeq || item.row.alias_hit || item.row.exact_lookup)) {
       return Infinity;
     }
     return -Infinity;

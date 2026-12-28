@@ -18,7 +18,7 @@ import { affectsRecall } from '../types.ts';
 import { cutoffTimestampMs, filterRowsByDateBounds, withVectorCutoffGuard } from './date-bounds.ts';
 export { resolveDateBoundary, resolveSearchDateBounds } from './date-bounds.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
-import { applyPreparedSupersession, fetchSupersedingEdgesFromEngine, readSupersessionForPostFusion, resolveSupersessionGraph, usesLegacySupersedingSlugs } from './supersession-chain.ts';
+import { fetchSupersedingEdgesFromEngine, resolveSupersessionGraph } from './supersession-chain.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isTimeoutError, pushDegraded } from './hybrid/degraded.ts';
@@ -532,13 +532,6 @@ export interface PostFusionOpts extends PageReadPolicy {
    * downrank (correctness) still run. Undefined / false → every stage as before.
    */
   skipMetadataBoosts?: boolean;
-  /** GST-6937: rollback switch & context for bounded multi-hop supersession promotion. */
-  supersessionPromote?: boolean;
-  supersessionOffset?: number;
-  supersessionHeldCount?: number;
-  supersessionSearchOpts?: SearchOpts;
-  supersessionOperators?: import('./query-operators.ts').ParsedQueryOperators;
-  supersessionTrace?: import('./explain-target.ts').TargetTrace;
 }
 
 export async function runPostFusionStages(
@@ -590,17 +583,7 @@ export async function runPostFusionStages(
     ? startRead(() => engine.getAdjacencyBoosts(graphSignalPageIds(results), policy))
     : undefined;
   const aliasCanonicals = metadata ? startRead(() => readAliasCanonicals(engine, refs, policy)) : undefined;
-  const supersessionRead = startRead(() =>
-    readSupersessionForPostFusion(engine, results, {
-      policy,
-      promoteEnabled: opts.supersessionPromote,
-      offset: opts.supersessionOffset,
-      heldCount: opts.supersessionHeldCount,
-      query: opts.query,
-      searchOpts: opts.supersessionSearchOpts,
-      hasAnyEdges: hasAnySupersedeEdges,
-    }),
-  );
+  const supersessionRead = startRead(() => readSupersededBy(results, engine, policy));
 
   // Backlink stage (existing behavior, preserved).
   if (backlinkCounts) {
@@ -712,10 +695,7 @@ export async function runPostFusionStages(
   // connection) is not an empty answer: the outdated page would rank first with
   // no flag, so the response says currency was not verified.
   try {
-    await applyPreparedSupersession(engine, results, await supersessionRead, {
-      query: opts.query, searchOpts: opts.supersessionSearchOpts, operators: opts.supersessionOperators,
-      trace: opts.supersessionTrace, degraded, stampUnverified: stampUnverifiedExtractions, penalty: SUPERSEDE_PENALTY,
-    });
+    stampSuperseded(results, await supersessionRead);
   } catch (err) {
     rethrowCapabilityRefusal(err);
     const reason = isTimeoutError(err) ? 'timeout' : 'provider_error';
@@ -827,7 +807,6 @@ async function readSupersededBy(
   try {
     const resolved = await resolveSupersessionGraph({
       results,
-      promoteEnabled: false,
       multiHop: false,
       fetchEdges: async (ids) => (await fetchSupersedingEdgesFromEngine(engine, ids, policy)).edges,
     });
@@ -1117,7 +1096,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   // + pin -> identity tiers + return sizing -> main return. The vector side
   // runs alongside the lexical arms; joinVectorSide merges it in sequential order.
   const req = await timer.stage('setup', () => resolveHybridRequest(engine, query, opts, parsedOps));
-  if ((req.searchOpts.beforeDate || req.searchOpts.afterDate) && (!req.resolvedMode.supersession_promote || lacksRawSql(engine))) req.resolvedMode = { ...req.resolvedMode, relationalRetrieval: false };
+  if (req.searchOpts.beforeDate || req.searchOpts.afterDate) req.resolvedMode = { ...req.resolvedMode, relationalRetrieval: false };
   const { resolvedMode, resolvedCol, cfgForColumn } = req;
   const earlyModality = await timer.stage('setup', () => resolveEarlyModality(req));
 
@@ -1182,7 +1161,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   // aliasing in the postFusionOpts resolver near line ~256.
 
   // Dedup
-  const deduped = await timer.stage('post_fusion', async () => collapsePool(req, capSessionPool(req, dedupResults(fused, { ...dedupOpts, regions: await segmentRegions(req.engine, fused), collapseTemplateEchoes: resolvedMode.supersession_promote }))));
+  const deduped = await timer.stage('post_fusion', async () => collapsePool(req, capSessionPool(req, dedupResults(fused, { ...dedupOpts, regions: await segmentRegions(req.engine, fused) }))));
   opts?.explainTarget?.observe('deduped', deduped);
 
   // Auto-escalate: if detail=low returned 0, retry with high. The inner

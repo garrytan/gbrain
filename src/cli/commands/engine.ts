@@ -24,6 +24,11 @@ export async function run(args: string[]): Promise<void> {
     setCliExitVerdict(refuseRetiredEngineCommand('engine swap', args, { out: console.log, err: console.error }));
     return;
   }
+  if (args[0] === 'copy' || args[0] === 'compare') {
+    const { runEngineCopy } = await import('../../commands/engine-copy.ts');
+    setCliExitVerdict(await runEngineCopy(args[0], args.slice(1)));
+    return;
+  }
   const { runEngineStatus } = await import('../../commands/engine-status.ts');
   const { getCliOptions } = await import('../../core/cli-options.ts');
   const cliBrain = getCliOptions().brain;

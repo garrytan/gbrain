@@ -95,7 +95,6 @@ export async function resolveCacheSearchMode(engine: BrainEngine, opts: HybridSe
       metadata_boost_gate: normalizeMetadataBoostGate(opts?.metadataBoostGate),
       // W3 — rerank gate per-call thread-through (eval A/B; knobsHash `rrg=`).
       reranker_gate: normalizeRerankGate(opts?.rerankGate),
-      supersession_promote: typeof opts?.supersessionPromote === 'boolean' ? opts.supersessionPromote : undefined,
     },
   }), opts?.pageRankCut);
   return { modeInputForCache, resolvedForCache, knobsHash };

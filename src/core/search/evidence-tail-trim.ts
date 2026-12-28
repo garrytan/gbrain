@@ -12,10 +12,9 @@
  *     omitted when 0; never rescues rows flagged `injection_suspected` or
  *     `content_flag.reason === 'instruction_like'`):
  *     - Explicit supersession graph participation (`superseded`,
- *       `superseded_by`, `supersession_promoted_from`, `supersession_fork`,
- *       `supersession_tag`, `supersede_penalty < 1`, or fixed-point linked
+ *       `superseded_by`, `supersede_penalty < 1`, or fixed-point linked
  *       targets from any surviving row in the same source) and authoritative
- *       structural/vector evidence (`alias_hit`, `qualified_alias_hit`,
+ *       structural/vector evidence (`alias_hit`,
  *       `relational_pinned`, `evidence` in
  *       `alias_hit|exact_title_match|high_vector_match`).
  *     - Calibrated neural relevance when present (`rerank_score` for
@@ -387,14 +386,14 @@ function isFlaggedInjection(r: DeliveredSearchResult): boolean {
 }
 
 function hasDirectSupersessionSignal(r: DeliveredSearchResult): boolean {
-  if (r.superseded === true || Boolean(r.superseded_by) || Boolean(r.supersession_promoted_from) || r.supersession_fork === true || Boolean(r.supersession_tag)) {
+  if (r.superseded === true || Boolean(r.superseded_by)) {
     return true;
   }
   return typeof r.supersede_penalty === 'number' && Number.isFinite(r.supersede_penalty) && r.supersede_penalty < 1;
 }
 
 function hasAuthoritativeEvidenceSignal(r: DeliveredSearchResult): boolean {
-  if (r.alias_hit === true || r.qualified_alias_hit === true || r.relational_pinned === true) return true;
+  if (r.alias_hit === true || r.relational_pinned === true) return true;
   return r.evidence === 'alias_hit' || r.evidence === 'exact_title_match' || r.evidence === 'high_vector_match';
 }
 
@@ -459,27 +458,21 @@ function collectLinkedSupersessionSlugs(
   guard: number,
 ): Set<string> {
   const linked = new Set<string>();
-  const withTargets = results.filter(h => Boolean(h.superseded_by || h.supersession_promoted_from));
+  const withTargets = results.filter(h => Boolean(h.superseded_by));
   if (withTargets.length === 0) return linked;
 
   const seedKey = (r: DeliveredSearchResult) => `${r.source_id ?? 'default'}\u0000${r.slug}`;
   const addTargets = (r: DeliveredSearchResult): boolean => {
-    let added = false;
-    const src = r.source_id ?? 'default';
-    if (r.superseded_by) {
-      const k = `${src}\u0000${r.superseded_by}`;
-      if (!linked.has(k)) { linked.add(k); added = true; }
-    }
-    if (r.supersession_promoted_from) {
-      const k = `${src}\u0000${r.supersession_promoted_from}`;
-      if (!linked.has(k)) { linked.add(k); added = true; }
-    }
-    return added;
+    if (!r.superseded_by) return false;
+    const k = `${r.source_id ?? 'default'}\u0000${r.superseded_by}`;
+    if (linked.has(k)) return false;
+    linked.add(k);
+    return true;
   };
 
   for (let i = 0; i < results.length; i++) {
     const h = results[i]!;
-    if (isFlaggedInjection(h) || (!h.superseded_by && !h.supersession_promoted_from)) continue;
+    if (isFlaggedInjection(h) || !h.superseded_by) continue;
     const baseKept = i < TAIL_TRIM_PROTECTED
       || !wholeConversation(h)
       || h.score >= TAIL_TRIM_SCORE_FRACTION * top

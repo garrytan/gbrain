@@ -10,8 +10,8 @@
  *    list or blank string is absent (#5390); a non-empty list whose
  *    intersection with `source_id` is empty searches nothing.
  * 2. Fails when: the param is dropped or unknown (local callers read every
- *    source), any arm (keyword, vector, title, alias fan-out, entity
- *    anchoring, facts arm, saved facts, CRAG re-run, think escalation,
+ *    source), any arm (keyword, vector, title, alias fan-out,
+ *    facts arm, saved facts, CRAG re-run, think escalation,
  *    evidence delivery, keyword paging) reads past the narrowed scope, an
  *    empty intersection falls back to the ambient or full scope, or an empty
  *    list stops behaving like an omitted one.
@@ -236,16 +236,11 @@ for (const kind of testBackends()) {
         }
       });
 
-      test('query: entity anchoring, evidence delivery and the facts arm honor the narrowed scope', async () => {
-        await engine.setConfig('search.entity_anchoring', 'true');
-        try {
-          for (const params of [{}, { return_unit: 'page' }, { return_unit: 'window' }, { detail: 'high' }]) {
-            const out = await run('query', { query: 'zephyrblatt orchard harvest', source_ids: ['source-a'], ...params });
-            expect(slugs(out)).toContain('notes/orchard-alpha');
-            expectNoSourceB(out);
-          }
-        } finally {
-          await engine.setConfig('search.entity_anchoring', 'false');
+      test('query: evidence delivery and the facts arm honor the narrowed scope', async () => {
+        for (const params of [{}, { return_unit: 'page' }, { return_unit: 'window' }, { detail: 'high' }]) {
+          const out = await run('query', { query: 'zephyrblatt orchard harvest', source_ids: ['source-a'], ...params });
+          expect(slugs(out)).toContain('notes/orchard-alpha');
+          expectNoSourceB(out);
         }
       });
 
@@ -346,14 +341,9 @@ for (const kind of testBackends()) {
         }
       }, 60_000);
 
-      test('query: anchoring, evidence delivery and the facts arm cannot reach source-b', async () => {
-        await engine.setConfig('search.entity_anchoring', 'true');
-        try {
-          for (const params of [{}, { return_unit: 'page' }, { return_unit: 'window' }]) {
-            expectNoSourceB(await run('query', { query: 'zephyrblatt orchard harvest', source_ids: ['source-a'], fields: 'full', ...params }, remote));
-          }
-        } finally {
-          await engine.setConfig('search.entity_anchoring', 'false');
+      test('query: evidence delivery and the facts arm cannot reach source-b', async () => {
+        for (const params of [{}, { return_unit: 'page' }, { return_unit: 'window' }]) {
+          expectNoSourceB(await run('query', { query: 'zephyrblatt orchard harvest', source_ids: ['source-a'], fields: 'full', ...params }, remote));
         }
       });
 

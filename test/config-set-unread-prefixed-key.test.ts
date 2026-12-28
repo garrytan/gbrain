@@ -14,7 +14,6 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { KNOWN_CONFIG_KEYS, loadConfigWithEngine } from '../src/core/config.ts';
 import { runConfig } from '../src/commands/config.ts';
-import { searchConfigValueRefusal } from '../src/core/search/config-values.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
 function stubEngine(): { engine: BrainEngine; setCalls: Array<[string, string]>; unsetCalls: string[] } {
@@ -137,29 +136,8 @@ test('every key loadConfigWithEngine reads under search.* or content_sanity.* is
   expect(underPrefix.filter((k) => !KNOWN_CONFIG_KEYS.includes(k))).toEqual([]);
 });
 
-describe('config set: the qualified search switch takes a boolean', () => {
-  for (const key of ['search.qualified_aliases']) {
-    test(`${key} maybe: refused (exit 2, invalid_params), nothing written`, async () => {
-      const { engine, setCalls } = stubEngine();
-      const { errs, exit } = await runConfigCapture(engine, ['set', key, 'maybe']);
-      expect(exit).toBe(2);
-      expect(setCalls).toEqual([]);
-      expect(errs).toContain(`Error [invalid_params]: ${key} must be true or false (got 'maybe'). Nothing was written.`);
-      expect(errs).toContain(`Fix: gbrain config get ${key}`);
-      expect(searchConfigValueRefusal(key, 'maybe')?.example).toBe('true');
-    });
-
-    test(`${key} true is written`, async () => {
-      const { engine, setCalls } = stubEngine();
-      const { exit } = await runConfigCapture(engine, ['set', key, 'true']);
-      expect(exit).toBeNull();
-      expect(setCalls).toEqual([[key, 'true']]);
-    });
-  }
-});
-
 describe('config set: a search option that was removed says so', () => {
-  for (const key of ['search.alias_token_hop', 'search.keyword_phrase', 'search.title_qualified']) {
+  for (const key of ['search.alias_token_hop', 'search.keyword_phrase', 'search.title_qualified', 'search.supersession_promote', 'search.entity_anchoring', 'search.qualified_aliases']) {
     test(`${key} true: named as removed, no other key suggested, nothing written`, async () => {
       const { engine, setCalls } = stubEngine();
       const { errs, exit } = await runConfigCapture(engine, ['set', key, 'true']);

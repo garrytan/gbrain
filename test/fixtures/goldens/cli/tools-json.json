@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 374046,
-    "stdoutSha256": "7cf07f92ed0848eded9658de703a68ee593fd50a1dd1f0c8fb9f4ff4f057624a",
+    "stdoutBytes": 374330,
+    "stdoutSha256": "28e4c3a7cf87835f842bf63250ff0faaaacb3435d7bd41ed6057476c146cbeb1",
     "toolNames": [
       "remember",
       "entity",
@@ -2072,6 +2072,7 @@
           "adaptive_return": "boolean?",
           "autocut": "boolean?",
           "cross_modal": "string?",
+          "cursor": "string?",
           "detail": "string?",
           "embedding_column": "string?",
           "expand": "boolean?",
@@ -2126,6 +2127,10 @@
                 "both",
                 "auto"
               ],
+              "type": "string"
+            },
+            "cursor": {
+              "description": "From the \"Next part\" line.",
               "type": "string"
             },
             "detail": {
@@ -8799,6 +8804,7 @@
         "parameters": {
           "budget_policy": "string?",
           "budget_tokens": "number?",
+          "cursor": "string?",
           "entity": "string?",
           "grep": "string?",
           "include_expired": "boolean?",
@@ -8836,6 +8842,10 @@
             "budget_tokens": {
               "description": "Token budget (facts first).",
               "type": "number"
+            },
+            "cursor": {
+              "description": "From the \"Next part\" line.",
+              "type": "string"
             },
             "entity": {
               "description": "Entity slug.",

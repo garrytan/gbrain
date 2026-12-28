@@ -82,7 +82,6 @@ export interface HybridRequest {
   ctBoost: boolean | number;
   searchOpts: SearchOpts;
   identityTierOpts: IdentityTierOpts;
-  aliasHopOpts: IdentityTierOpts & { qualified: boolean };
   /** WP2/T3 degradation stamp, appended by every stage. */
   degraded: DegradedStageEntry[];
   /** v0.46.15: max-escalations searchVector exhaustion event, accumulated across vector calls. */
@@ -109,8 +108,6 @@ export interface HybridRequest {
   collapse?: import('../collapse.ts').CollapseDecision;
   /** Page facts the collapse stage read, reused by its second pass after the identity tiers. */
   collapseFacts?: Map<number, import('../collapse.ts').PageFacts>;
-  /** Person page ids verified as non-stubs during alias hop so post-collapse priors preserve them. */
-  verifiedNonStubPageIds?: Set<number>;
   /** `${source_id}:${slug}` keys matched by an exact full-query alias (exempt from thin-contact priors). */
   fullQueryAliasKeys?: Set<string>;
   /** GBRA-156: the fused pages' facts, read beside the post-fusion stages (collapse.ts prefetchPageFacts). */
@@ -202,7 +199,6 @@ export async function resolveHybridRequest(
       metadata_boost_gate: normalizeMetadataBoostGate(opts?.metadataBoostGate),
       // W3 — rerank gate per-call thread-through (eval A/B; knobsHash `rrg=`).
       reranker_gate: normalizeRerankGate(opts?.rerankGate),
-      supersession_promote: typeof opts?.supersessionPromote === 'boolean' ? opts.supersessionPromote : undefined,
     },
   }), opts?.pageRankCut);
 
@@ -290,7 +286,6 @@ export async function resolveHybridRequest(
     // Per-brain `search.source_boosts` (read in the mode snapshot) over the
     // defaults; the env override still wins inside resolveBoostMap.
     source_boosts: resolveBoostMap(undefined, modeInput.sourceBoosts),
-    supersessionPromote: resolvedMode.supersession_promote,
     // v0.29.1: since/until take precedence over deprecated afterDate/beforeDate.
     // The engine still consumes the legacy field names; this aliasing keeps
     // PR #618 callers compiling while the new names are the public surface.
@@ -362,10 +357,6 @@ export async function resolveHybridRequest(
     ...(searchOpts.afterDate ? { afterDate: searchOpts.afterDate, afterDateInclusive: searchOpts.afterDateInclusive } : {}),
     ...(searchOpts.beforeDate ? { beforeDate: searchOpts.beforeDate, beforeDateInclusive: searchOpts.beforeDateInclusive } : {}),
   };
-  const aliasHopOpts = {
-    ...identityTierOpts,
-    qualified: resolvedMode.qualified_aliases,
-  };
   // WP2/T3 — degradation stamp accumulated across stages. Emitted on EVERY
   // return path (empty array = clean run) so cache rows always carry the
   // stamp and a served row can prove its cleanliness (ENG-5/cache_prestamp).
@@ -377,7 +368,7 @@ export async function resolveHybridRequest(
   const req: HybridRequest = {
     engine, rawQuery, query, lexicalQuery, operators, opts, modeInput, resolvedMode, cfgForColumn, resolvedCol, limit, offset,
     suggestions, intentWeightingOn, intentWeights, detail, detailResolved, ctBoost,
-    searchOpts, identityTierOpts, aliasHopOpts, degraded,
+    searchOpts, identityTierOpts, degraded,
     vectorPoolUnderfill: undefined,
     expansionApplied: false,
     lastResultsCount: 0,

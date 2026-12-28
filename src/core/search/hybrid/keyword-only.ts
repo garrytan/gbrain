@@ -29,7 +29,6 @@ import { keywordTier, MATCHED_TERM_WEIGHT } from '../cjk-keyword-sql.ts';
 import { clampSearchLimit } from '../../engine.ts';
 import { searchLimitCap } from '../eval-pool-depth.ts';
 import { filterExcludedRows } from '../query-operators.ts';
-import { splitTitleFusionEntries } from '../fusion-lists.ts';
 import { trackSearchArm } from '../outcome-telemetry.ts';
 import { paidCallsAreOff } from '../../paid-calls-off.ts';
 
@@ -98,7 +97,7 @@ async function keylessRowStages(
   if (relationalList.length > 0 || titleResults.length > 0 || temporalList.length > 0) {
     const fk = opts?.rrfK ?? RRF_K;
     const noEmbedLists: FusionListEntry[] = [{ list: keywordResults, k: fk, arm: 'keyword' }];
-    noEmbedLists.push(...splitTitleFusionEntries(titleResults, keywordResults, fk, resolvedMode.supersession_promote));
+    if (titleResults.length > 0) noEmbedLists.push({ list: titleResults, k: fk, arm: 'title' });
     if (relationalList.length > 0) noEmbedLists.push({ list: relationalList, k: fk, arm: 'relational' });
     if (temporalList.length > 0) noEmbedLists.push({ list: temporalList, k: fk, arm: 'temporal_date' });
     noEmbedResults = rrfFusionWeighted(noEmbedLists, ctBoost, opts?.explain === true || trace !== undefined);
@@ -112,33 +111,13 @@ async function keylessRowStages(
     const blockRows = Math.max(PRE_FUSION_POOL_FLOOR, resolvedMode.diverse_pool_depth);
     const block = new Map(tiers ? noEmbedResults.map((r, i) => [r, Math.floor(i / blockRows)]) : []);
     const blockOf = (r: SearchResult) => block.get(r) ?? 0;
-    const anchorTierBySlug = new Map<string, { tier: number; block: number }>();
     if (tiers) {
       pageBlock = new Map();
       for (const [r, b] of block) {
         if (!pageBlock.has(pagesOf(r)[0]!)) pageBlock.set(pagesOf(r)[0]!, b);
-        const slugKey = `${r.source_id ?? 'default'}:${r.slug}`;
-        const t = tiers.get(r);
-        if (t !== undefined && !anchorTierBySlug.has(slugKey)) anchorTierBySlug.set(slugKey, { tier: t, block: b });
       }
     }
-    await runPostFusionStages(engine, noEmbedResults, held.length > 0 ? { ...postFusionOpts, supersessionHeldCount: held.length } : postFusionOpts, req.degraded);
-    if (tiers) {
-      for (const r of noEmbedResults) {
-        if (!r.supersession_promoted_from) continue;
-        const inherited = anchorTierBySlug.get(`${r.source_id ?? 'default'}:${r.supersession_promoted_from}`);
-        if (!inherited) continue;
-        const curTier = tiers.get(r);
-        tiers.set(r, curTier === undefined ? inherited.tier : Math.max(curTier, inherited.tier));
-        const curBlock = block.get(r);
-        block.set(r, curBlock === undefined ? inherited.block : Math.min(curBlock, inherited.block));
-        if (pageBlock) {
-          const pk = pagesOf(r)[0]!;
-          const curPageBlock = pageBlock.get(pk);
-          pageBlock.set(pk, curPageBlock === undefined ? inherited.block : Math.min(curPageBlock, inherited.block));
-        }
-      }
-    }
+    await runPostFusionStages(engine, noEmbedResults, postFusionOpts, req.degraded);
     await applyIdentityBoosts(req, noEmbedResults, generatedRead);
     noEmbedResults.sort((a, b) => blockOf(a) - blockOf(b) || b.score - a.score);
     noEmbedResults = await applyFeedbackStage(engine, noEmbedResults, { reranked: false, ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate } : {}) });
@@ -157,11 +136,11 @@ async function keylessRowStages(
   const pooled = held.length ? [...held, ...noEmbedResults] : noEmbedResults;
   // Dedup, collapse and the priors re-sort by score; a stable sort puts each row back in its block. An identity row (the
   // exact-lookup tier or the alias hop, which find it at any depth) stays ahead of every block.
-  const blockAt = (r: SearchResult) => r.exact_lookup || r.alias_hit || r.qualified_alias_hit ? -1 : pageBlock!.get(pagesOf(r)[0]!) ?? 0;
+  const blockAt = (r: SearchResult) => r.exact_lookup || r.alias_hit ? -1 : pageBlock!.get(pagesOf(r)[0]!) ?? 0;
   const inBlocks = (rows: SearchResult[]) => pageBlock ? rows.sort((a, b) => blockAt(a) - blockAt(b)) : rows;
   const { alias: aliasLookup, exactHits } = await identity;
   recordFullQueryAliasHits(req, aliasLookup);
-  const noEmbedDeduped = inBlocks(prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled), collapseTemplateEchoes: resolvedMode.supersession_promote })))));
+  const noEmbedDeduped = inBlocks(prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled) })))));
   trace?.observe('deduped', noEmbedDeduped);
   const noEmbedPreExact = filterExcludedRows(await applyAliasHopLookup(engine, noEmbedDeduped, aliasLookup, aliasHopOptsWithHygiene(req)), req.operators);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
@@ -177,7 +156,7 @@ async function keylessRowStages(
     const byBlock = new Map<number, SearchResult[]>();
     const demotedIdentity: SearchResult[] = [];
     for (const r of inBlocks(noEmbedCollapsed)) {
-      const isIdentity = !!(r.exact_lookup || r.alias_hit || r.qualified_alias_hit);
+      const isIdentity = !!(r.exact_lookup || r.alias_hit);
       const stubPrior = isIdentity ? postCollapseStubPrior(req, r) : 1;
       if (isIdentity && stubPrior < 1) {
         const effectivePrior = r.rank_prior != null ? Math.min(r.rank_prior, stubPrior) : stubPrior;
@@ -379,7 +358,7 @@ export async function searchVectorFallback(
   postFusionOpts: PostFusionOpts,
   temporalList: SearchResult[] = [],
 ): Promise<SearchResult[]> {
-  const { engine, query, opts, resolvedMode, resolvedCol, limit, offset, suggestions, detailResolved, ctBoost, aliasHopOpts, degraded } = req;
+  const { engine, query, opts, resolvedMode, resolvedCol, limit, offset, suggestions, detailResolved, ctBoost, degraded } = req;
   // Embed/vector failed silently; record that vector did not run.
   // v0.29.1 codex pass-2 #4: this is the third return path. Apply
   // post-fusion stages here too — without it, salience='on' silently
@@ -413,7 +392,6 @@ export async function searchVectorFallback(
       knobs: {
         expansionVariantBudget: resolvedMode.expansion_variant_budget,
         keywordArmConfidenceFloor: resolvedMode.keyword_arm_confidence_floor,
-        supersessionPromote: resolvedMode.supersession_promote,
       },
       applyBoost: ctBoost,
       attribute: opts?.explain === true || trace !== undefined,
@@ -421,7 +399,7 @@ export async function searchVectorFallback(
   } else if (relationalList.length > 0 || titleResults.length > 0 || temporalList.length > 0) {
     const fk = opts?.rrfK ?? RRF_K;
     const fallbackLists: FusionListEntry[] = [{ list: keywordResults, k: fk, arm: 'keyword' }];
-    fallbackLists.push(...splitTitleFusionEntries(titleResults, keywordResults, fk, resolvedMode.supersession_promote));
+    if (titleResults.length > 0) fallbackLists.push({ list: titleResults, k: fk, arm: 'title' });
     if (relationalList.length > 0) fallbackLists.push({ list: relationalList, k: fk, arm: 'relational' });
     if (temporalList.length > 0) fallbackLists.push({ list: temporalList, k: fk, arm: 'temporal_date' });
     fallbackResults = rrfFusionWeighted(fallbackLists, ctBoost, opts?.explain === true || trace !== undefined);
@@ -438,7 +416,7 @@ export async function searchVectorFallback(
   trace?.observe('fused', fallbackResults);
   const { alias: aliasLookup, exactHits } = await identity;
   recordFullQueryAliasHits(req, aliasLookup);
-  const kwDeduped = prioritize(req, await collapsePool(req, dedupResults(fallbackResults, { regions: await segmentRegions(engine, fallbackResults), collapseTemplateEchoes: resolvedMode.supersession_promote })));
+  const kwDeduped = prioritize(req, await collapsePool(req, dedupResults(fallbackResults, { regions: await segmentRegions(engine, fallbackResults) })));
   trace?.observe('deduped', kwDeduped);
   const kwPreExact = filterExcludedRows(await applyAliasHopLookup(engine, kwDeduped, aliasLookup, aliasHopOptsWithHygiene(req)), req.operators);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).

@@ -7573,6 +7573,7 @@ var init_config = __esm(() => {
     "mcp.publish_memory_settings",
     "mcp.publish_episodes",
     "mcp.strict_params",
+    "mcp.answer_bytes",
     "mcp.result_rows",
     "mcp.allow_session_widen",
     "entity.name_variants",

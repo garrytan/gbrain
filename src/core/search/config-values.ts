@@ -30,7 +30,6 @@ export const SEARCH_VALUE_RULES: Readonly<Record<string, SearchValueRule>> = {
   [LONG_PAGE_UNIT_CONFIG_KEY]: { problem: longPageUnitValueProblem, example: 'section' },
   [LONG_PAGE_MIN_CHARS_CONFIG_KEY]: { problem: longPageMinCharsValueProblem, example: String(DEFAULT_LONG_PAGE_MIN_CHARS) },
   [DIVERSE_POOL_DEPTH_KEY]: { problem: diversePoolDepthValueProblem, example: '100' },
-  'search.qualified_aliases': { problem: booleanValueProblem('search.qualified_aliases'), example: 'true' },
   [SUBQUERY_FUSION_KEY]: { problem: subqueryFusionValueProblem, example: 'max_rrf' },
 };
 

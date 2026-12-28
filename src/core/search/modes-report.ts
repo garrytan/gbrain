@@ -70,14 +70,11 @@ export const KNOB_DESCRIPTIONS: Record<keyof ModeBundle, string> = {
   relational_chain_slots: 'When a multi-hop chain fired, up to this many chain rows (answers, then evidence pages) lead page 1 (0..10; 0 = single evidence slot)',
   collapse: 'Result-time collapse: same-slug twins in other sources, redirect stubs and copies of one document fold into the best row (listed in collapsed)',
   rank_priors: 'Rank priors after the reranker: organization over person when no person is named, weak OCR matches, dated over undated rows on when-questions',
-  qualified_aliases: 'Qualified alias hop (opt-in): a 3-6 word phrase inside the query that is the alias of exactly one readable page leads with that page',
   diverse_pool_depth: 'Session-diverse pool before the reranker: each arm fetches at least N candidates, one row per session, the reranker reads at least N (0..100; 0 = off)',
   // Ranker wave (Phase E2) arm-confidence fusion
   keyword_arm_confidence_floor: 'Keyword-arm confidence floor: below this margin ratio the keyword + title lists fuse at half weight (null = off; (0, 1])',
   // Ranker wave (Phase E3) metadata boost gate
   metadata_boost_gate: 'Post-fusion metadata boosts (backlink/salience/recency/graph/alias): always, or lexical = only when a keyword/title/relational row fused',
-  // GST-6937: bounded multi-hop supersession traversal + keyless relaxed-title split
-  supersession_promote: 'Opt-in Arm 3: veto-guarded template echo collapse, pre-ranking supersession promotion, conditional active tags, and keyless relaxed-title split (default: false; env: GBRAIN_SEARCH_SUPERSESSION_PROMOTE)',
 };
 
 /**

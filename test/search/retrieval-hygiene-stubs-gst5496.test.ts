@@ -11,7 +11,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
 import { collapseResults } from '../../src/core/search/collapse.ts';
-import { applyAliasHop } from '../../src/core/search/alias-hop.ts';
 import {
   applyPostCollapseStubPriors,
   applyRankPriors,
@@ -31,7 +30,7 @@ import { scoresFollowRank } from '../../src/core/search/score-contract.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { fnv1a } from '../../src/eval/deterministic-embed.ts';
 import { installFixtureChunks } from '../helpers/page-projection.ts';
-import type { Page, SearchResult } from '../../src/core/types.ts';
+import type { SearchResult } from '../../src/core/types.ts';
 
 const DIM = 1536;
 function hashEmbed(text: string): Float32Array {
@@ -599,7 +598,7 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     expect(fMergedIdx).toBeGreaterThan(fMediaIdx);
   });
 
-  test('contact-seeded person page with substantive timeline chunk is NOT demoted in hybridSearch or skipped by alias hop', async () => {
+  test('contact-seeded person page with substantive timeline chunk is NOT demoted in hybridSearch', async () => {
     const rows = await hybridSearch(engine, 'Erin Example inverter efficiency benchmarks', {
       limit: 10,
       queryEmbedFn: hashEmbed,
@@ -607,101 +606,6 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     const erin = rows.find(r => r.slug === 'people/erin-timeline-example');
     expect(erin).toBeDefined();
     expect(erin?.rank_prior).toBeUndefined();
-
-    // The qualified alias hop does NOT skip Erin (she has a substantive timeline chunk)
-    const hopped = await applyAliasHop(
-      engine,
-      [row('notes/brief-note', 'note', { title: 'Brief Note', chunk_text: 'Short energy note.', score: 0.4 })],
-      'erin timeline benchmarks for inverters',
-      { qualified: true },
-    );
-    expect(hopped[0]?.slug).toBe('people/erin-timeline-example');
-
-    // Full hybridSearch with search.qualified_aliases: Erin is injected via alias hop (only her short contact lead
-    // is emitted on the injected row), and prioritizePostCollapse MUST NOT re-demote her via 0.2 stub penalty.
-    await engine.setConfig('search.qualified_aliases', 'true');
-    const hybridHopped = await hybridSearch(engine, 'erin timeline benchmarks solar manufacturing', {
-      limit: 5,
-      queryEmbedFn: hashEmbed,
-    });
-    const erinHopped = hybridHopped.find(r => r.slug === 'people/erin-timeline-example');
-    expect(erinHopped).toBeDefined();
-    expect(erinHopped?.qualified_alias_hit).toBe(true);
-    expect(erinHopped?.rank_prior).toBeUndefined();
-
-    // requireSafeChunks forwarding: getChunks receives requireSafeChunks from IdentityTierOpts so
-    // unsafe/unsealed timeline chunks cannot influence remote alias-hop visibility.
-    let seenRequireSafeChunks: boolean | undefined;
-    const thinContactPage = await engine.getPage('people/erin-timeline-example', { sourceId: 'default' });
-    const safeStubEngine = {
-      resolveAliases: async () => new Map([['erin safe records', [{ slug: 'people/erin-timeline-example', source_id: 'default' }]]]),
-      getPage: async () => thinContactPage,
-      getChunks: async (_slug: string, opts?: { requireSafeChunks?: boolean }) => {
-        seenRequireSafeChunks = opts?.requireSafeChunks;
-        return opts?.requireSafeChunks ? [] : [{ chunk_source: 'timeline', chunk_text: 'Hidden unsealed timeline chunk.' }];
-      },
-      getPageSnapshot: async () => null,
-      readPageSnapshotsBatch: async () => ({ snapshots: new Map() }),
-      executeRaw: async () => [],
-    } as unknown as PGLiteEngine;
-
-    const remoteHop = await applyAliasHop(
-      safeStubEngine,
-      [row('media/alice-solar-interview', 'media', { title: 'Solar Interview', chunk_text: 'Solar discussion.', score: 0.6 })],
-      'erin safe records solar manufacturing',
-      { qualified: true, excludePrivate: false, requireSafeChunks: true },
-    );
-    expect(seenRequireSafeChunks).toBe(true);
-    expect(remoteHop.map(r => r.slug)).toEqual(['media/alice-solar-interview']);
-  });
-
-  test('qualified alias hop skips absent thin contact stub on topical query and handles segmented person page safely', async () => {
-    const baseResults = [
-      row('media/alice-solar-interview', 'media', {
-        title: 'Alice Example Interview on Solar Manufacturing',
-        chunk_text: 'Full interview on solar manufacturing.',
-        score: 0.55,
-      }),
-    ];
-    // Qualified alias 'alice solar panel' (3 content tokens) points to thin contact stub contacts/alice-example
-    const qualifiedOut = await applyAliasHop(
-      engine,
-      baseResults,
-      'alice solar panel permitting policy interview',
-      { qualified: true },
-    );
-    expect(qualifiedOut.map(r => r.slug)).toEqual(['media/alice-solar-interview']);
-
-    // Segmented person page (body_storage='segmented' + throwing compiled_truth getter) must never throw or be skipped
-    const segmentedPage = {
-      id: 888,
-      slug: 'people/seg-example',
-      title: 'Seg Example',
-      type: 'person',
-      source_id: 'default',
-      body_storage: 'segmented',
-      body_bytes: 120_000,
-      truth_lead: '# Seg Example\n\nLong segmented dossier.',
-      frontmatter: {},
-      get compiled_truth(): string { throw new Error('page_body_segmented: getter must not be touched'); },
-      get timeline(): string { throw new Error('page_body_segmented: getter must not be touched'); },
-    } as unknown as Page;
-
-    const segStubEngine = {
-      resolveAliases: async () => new Map([['seg example dossier', [{ slug: 'people/seg-example', source_id: 'default' }]]]),
-      getPage: async () => segmentedPage,
-      getPageSnapshot: async () => null,
-      readPageSnapshotsBatch: async () => ({ snapshots: new Map() }),
-      executeRaw: async () => [],
-    } as unknown as PGLiteEngine;
-
-    const segOut = await applyAliasHop(
-      segStubEngine,
-      baseResults,
-      'seg example dossier solar manufacturing',
-      { qualified: true },
-    );
-    expect(segOut[0]?.slug).toBe('people/seg-example');
   });
 
   test('guardrails: whois, entity, exact-name, email, phone, explicit --types person, get_page, find_pages, and exact-slug stub lookup stay intact', async () => {

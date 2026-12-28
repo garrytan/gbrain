@@ -7,7 +7,6 @@ import { estimateTokens } from '../chunkers/token-estimate.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { warnOncePerProcess } from '../utils.ts';
 import { formatChunkHeader } from './chunk-header.ts';
-import { formatSupersessionHeader } from './supersession-chain.ts';
 import { parseQueryCalendarDate } from './temporal-date-boost.ts';
 
 /** #4648: the two audited success-shaped pass-through causes. */
@@ -155,10 +154,6 @@ export async function applyReranker(
       if (header && !body.startsWith(header) && !body.startsWith('[observed ')) {
         body = `${header}\n${body}`;
       }
-    }
-    const supHeader = formatSupersessionHeader(r);
-    if (supHeader && !body.startsWith(supHeader)) {
-      body = `${supHeader}\n${body}`;
     }
     return capRerankDoc(body);
   });

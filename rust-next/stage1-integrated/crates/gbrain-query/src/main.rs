@@ -34,6 +34,8 @@ gbrain-engine status <dir>       what is indexed, and how each source is doing w
 gbrain-engine waiting <dir>       how many pages and vectors are saved, indexed and still waiting
 gbrain-engine finish <dir>       returns once all of them are indexed, and fails with their names if any can't be
 gbrain-engine stop <dir>       returns once it has stopped
+gbrain-engine copy <dir>       makes a brain from the lines on its input, or goes on with one that was begun
+gbrain-engine compare <dir>       says in what the brain differs from the lines on its input
 gbrain-engine version";
 const LINE_MOST: u64 = 64 << 20;
 const SOCKET: &str = "engine.sock";
@@ -228,6 +230,20 @@ fn run(args: &[String]) -> Result<()> {
                 Ok(done)
             })?;
             println!("{done}");
+        }
+        (Some("copy"), Some(dir)) => {
+            gbrain_query::copy::copy(
+                Path::new(dir),
+                std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            )?;
+        }
+        (Some("compare"), Some(dir)) => {
+            gbrain_query::copy::compare(
+                Path::new(dir),
+                std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            )?;
         }
         (Some(op @ ("waiting" | "finish" | "status")), Some(dir)) => {
             println!("{}", with(Path::new(dir), |ask| ask(&json!({ "op": op })))?);

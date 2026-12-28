@@ -84,8 +84,7 @@ function hasOrderSensitiveSignals(rows: readonly SearchResult[]): boolean {
     || r.rank_score !== undefined
     || Boolean(r.relational_pinned)
     || Boolean(r.exact_lookup)
-    || Boolean(r.alias_hit)
-    || Boolean(r.qualified_alias_hit),
+    || Boolean(r.alias_hit),
   );
 }
 
