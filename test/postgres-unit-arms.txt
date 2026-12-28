@@ -1286,6 +1286,7 @@ test/restored-page-survives-sync.test.ts
 test/restored-skills-source.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
+test/revert-keeps-later-rows.test.ts
 test/rules-approve-rerun-13264.test.ts
 test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
