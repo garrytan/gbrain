@@ -540,6 +540,12 @@ export function inspectRelocatedPhysicalRoot(recorded: string, target: string, i
     return { reservation, stamp };
   } catch (error) { if (error instanceof OperationError) throw error; throw physicalRootError(); }
 }
+/** Removes `root`'s reservation from `directory`: beside its old place, or carried along by a renamed parent. */
+function removeReservation(directory: string, root: string): void {
+  if (!existsSync(directory)) return;
+  try { unlinkSync(join(directory, `${RESERVATION_PREFIX}${sha256(root)}.json`)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  flushDirectory(directory);
+}
 /**
  * #5914 (P1.3c): moves the ownership records of a verified relocation to the
  * real directory: the reservation is written under the new `sha256(root)`
@@ -556,11 +562,7 @@ export function relocatePhysicalRoot(recorded: string, target: string, records: 
   if (!existing && !createPrivate(physicalRootReservationPath(target), reservation)) throw physicalRootError();
   replacePrivate(join(target, PHYSICAL_ROOT_MARKER), { ...records.stamp, root: target, device: info.dev.toString(), inode: info.ino.toString(), birth: info.birthtimeNs.toString() });
   assertPhysicalRootStamp(target, reservation);
-  for (const directory of new Set([dirname(recorded), dirname(target)])) {
-    if (!existsSync(directory) || recorded === target) continue;
-    try { unlinkSync(join(directory, `${RESERVATION_PREFIX}${sha256(recorded)}.json`)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    flushDirectory(directory);
-  }
+  if (recorded !== target) for (const directory of new Set([dirname(recorded), dirname(target)])) removeReservation(directory, recorded);
   try {
     relocateManagedRootRecords(records.reservation.brainId, recorded, target, records.reservation.worktreeId);
   } catch { /* silent-read-ok: best-effort — refreshManagedFilesystemRoots records target and cleanupRetiredManagedMarkers retries stale unlinks */ }

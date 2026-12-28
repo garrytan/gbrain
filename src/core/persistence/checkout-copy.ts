@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { configDir } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
+import { checkoutBrainId, checkoutMembers, lockIdleOwnership, moveCheckoutBinding, newestCheckoutPages, newestDeletedPages, recordedPageFiles } from '../engine-sql/checkout-copy.ts';
 import { sqlContentReceiptStore } from '../engine-sql/writer-admin.ts';
 import { hardenedGitStream } from '../hardened-git.ts';
 import { rebindContentReceipts } from '../shared-skills/receipt-root.ts';
@@ -35,12 +36,6 @@ const CHECK_BUDGET_MS = 8_000;
 const PATH_BATCH = 5_000;
 const SIBLING_LIMIT = 500;
 
-/** The binding's source rows, live and archived, with their folder below the checkout root. */
-async function checkoutMembers(engine: BrainEngine, worktreeId: string): Promise<Array<{ id: string; relative_path: string; last_commit: string | null }>> {
-  return engine.executeRaw(`SELECT s.id,b.relative_path,s.last_commit FROM persistence_source_bindings b
-    JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation WHERE b.worktree_id=$1::uuid ORDER BY s.id COLLATE "C"`, [worktreeId]);
-}
-
 /**
  * Whether no other computer can be publishing into this brain as this host. A PGLite database lies in one folder and has
  * one owner process, so a copy is a brain of its own. On a shared Postgres `host.json` travels with a copied home, so two
@@ -48,7 +43,7 @@ async function checkoutMembers(engine: BrainEngine, worktreeId: string): Promise
  * another boot, may adopt. A computer without a machine id (a container, macOS) cannot prove that.
  */
 async function onlyThisComputer(engine: BrainEngine, hostId: string): Promise<boolean> {
-  if (engine.kind === 'pglite') return true;
+  if (engine.capabilities.has('single_owner')) return true;
   const machine = readMachineId(), minted = hostIdentityPathsFor(engine).minted_under;
   if (!machine || !minted || minted.machine_id !== machine || minted.hostname !== hostname()) return false;
   const boot = consumerIdentity().boot_id;
@@ -87,8 +82,7 @@ async function firstDisagreement(engine: BrainEngine, worktreeId: string, root: 
   const ids = [...directories.keys()], started = Date.now();
   const missing: Array<{ source_id: string; slug: string }> = [];
   for (let after = '0';;) {
-    const rows = await engine.executeRaw<{ id: string; source_id: string; slug: string; source_path: string }>(`SELECT id::text AS id,source_id,slug,source_path FROM pages
-      WHERE source_id=ANY($1::text[]) AND deleted_at IS NULL AND source_path IS NOT NULL AND id>$2::bigint ORDER BY id LIMIT ${PATH_BATCH}`, [ids, after]);
+    const rows = await recordedPageFiles(engine, ids, after, PATH_BATCH);
     for (const row of rows) if (!existsSync(join(directories.get(row.source_id)!, row.source_path))) missing.push(row);
     if (missing.length > RECENT_PAGES) return `${missing.length} or more page files are missing from it`;
     if (rows.length < PATH_BATCH) break;
@@ -100,11 +94,7 @@ async function firstDisagreement(engine: BrainEngine, worktreeId: string, root: 
     return drift.still_present === false || drift.reason === 'db_only_slug_path' || drift.reason === 'page_missing';
   };
   for (const page of missing) if (!await agrees(page)) return `the file of page ${page.slug} is missing from it`;
-  const written = await engine.executeRaw<{ source_id: string; slug: string }>(`SELECT p.source_id,p.slug FROM pages p JOIN (SELECT source_id,slug,sequence FROM persistence_requests
-    WHERE worktree_id=$1::uuid AND state='committed' ORDER BY sequence DESC LIMIT ${RECENT_PAGES}) r ON r.source_id=p.source_id AND r.slug=p.slug
-    WHERE p.source_id=ANY($2::text[]) AND p.deleted_at IS NULL GROUP BY p.source_id,p.slug ORDER BY max(r.sequence) DESC`, [worktreeId, ids]);
-  const dated = await engine.executeRaw<{ source_id: string; slug: string }>(`SELECT source_id,slug FROM pages
-    WHERE source_id=ANY($1::text[]) AND deleted_at IS NULL ORDER BY updated_at DESC,id DESC LIMIT ${RECENT_PAGES}`, [ids]);
+  const { written, dated } = await newestCheckoutPages(engine, worktreeId, ids, RECENT_PAGES);
   const recent = new Map<string, { source_id: string; slug: string }>();
   for (let index = 0; index < Math.max(written.length, dated.length); index++) for (const page of [written[index], dated[index]]) if (page) recent.set(`${page.source_id}\n${page.slug}`, page);
   let read = 0;
@@ -112,32 +102,11 @@ async function firstDisagreement(engine: BrainEngine, worktreeId: string, root: 
     if (read++ >= RECENT_PAGES_MIN && Date.now() - started > CHECK_BUDGET_MS) break;
     if (!await agrees(page)) return `page ${page.slug} differs from its file`;
   }
-  const deleted = await engine.executeRaw<{ source_id: string; slug: string; path: string }>(`WITH gone AS (
-      (SELECT source_id,slug,COALESCE(source_path,slug||'.md') AS path FROM pages WHERE source_id=ANY($2::text[]) AND deleted_at IS NOT NULL ORDER BY deleted_at DESC,id DESC LIMIT ${RECENT_PAGES})
-      UNION (SELECT source_id,slug,slug||'.md' FROM persistence_requests WHERE worktree_id=$1::uuid AND state='committed' AND operation IN ('delete_page','purge_page') ORDER BY sequence DESC LIMIT ${RECENT_PAGES}))
-    SELECT g.source_id,g.slug,g.path FROM gone g WHERE g.source_id=ANY($2::text[]) AND NOT EXISTS (SELECT 1 FROM pages l WHERE l.source_id=g.source_id AND l.deleted_at IS NULL
-      AND COALESCE(l.source_path,l.slug||'.md')=g.path)`, [worktreeId, ids]);
-  for (const page of deleted) if (existsSync(join(directories.get(page.source_id)!, page.path))) return `the file of deleted page ${page.slug} is back in it`;
+  for (const page of await newestDeletedPages(engine, worktreeId, ids, RECENT_PAGES)) if (existsSync(join(directories.get(page.source_id)!, page.path))) return `the file of deleted page ${page.slug} is back in it`;
   return unmarked && !agreed ? 'nothing in it could be compared with the database' : null;
 }
 
-/** Locks the worktree and its host binding, and refuses while a recovery or a refresh still owns the folder. */
-async function lockIdleOwnership(tx: BrainEngine, binding: WorktreeBinding, hostId: string): Promise<boolean> {
-  await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
-  const [row] = await tx.executeRaw<{ ok: boolean }>(`SELECT w.owner_host_id=$2::uuid AND w.state='active' AND h.local_path=$3 AND h.coordination_path=$4
-      AND NOT EXISTS (SELECT 1 FROM persistence_worktree_refreshes WHERE worktree_id=w.id AND state IN ('draining','fenced','merged','syncing','recovery_required'))
-      AND NOT EXISTS (SELECT 1 FROM persistence_topology_changes WHERE state='recovering' AND w.id=ANY(worktree_ids))
-      AND NOT EXISTS (SELECT 1 FROM persistence_requests WHERE worktree_id=w.id AND recovery IS NOT NULL)
-      AND NOT EXISTS (SELECT 1 FROM persistence_effects WHERE worktree_id=w.id AND recovery IS NOT NULL) AS ok
-    FROM persistence_worktrees w JOIN persistence_host_bindings h ON h.worktree_id=w.id AND h.host_id=$2::uuid WHERE w.id=$1::uuid FOR UPDATE OF w,h`,
-  [binding.worktree_id, hostId, binding.local_path, binding.coordination_path]);
-  return row?.ok === true;
-}
 
-async function brainIdOf(engine: BrainEngine): Promise<string> {
-  const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id::text AS brain_id FROM persistence_brain WHERE singleton=1');
-  return brain?.brain_id ?? '';
-}
 const notice = (adoption: CheckoutAdoption) => process.stderr.write(adoption.from === adoption.to
   ? `[persistence] ${adoption.to} is a new copy of this brain's folder; GBrain keeps using it.\n`
   : `[persistence] this brain's folder moved from ${adoption.from} to ${adoption.to}; GBrain uses the new place.\n`);
@@ -146,7 +115,7 @@ const notice = (adoption: CheckoutAdoption) => process.stderr.write(adoption.fro
 async function inspectCopiedCheckout(engine: BrainEngine, binding: WorktreeBinding, hostId: string): Promise<LivePhysicalRootRebindSnapshot | null> {
   if (!binding.local_path || !binding.coordination_path || binding.owner_host_id !== hostId || binding.state !== 'active') return null;
   try {
-    return inspectLivePhysicalRootForRebind(binding.local_path, { brainId: await brainIdOf(engine), worktreeId: binding.worktree_id, hostId, coordinationPath: binding.coordination_path });
+    return inspectLivePhysicalRootForRebind(binding.local_path, { brainId: await checkoutBrainId(engine), worktreeId: binding.worktree_id, hostId, coordinationPath: binding.coordination_path });
   } catch (error) { if (error instanceof OperationError) return null; throw error; }
 }
 async function restampCopiedCheckout(engine: BrainEngine, binding: WorktreeBinding, hostId: string, snapshot: LivePhysicalRootRebindSnapshot): Promise<boolean> {
@@ -198,7 +167,7 @@ function movedCandidate(path: string, recorded: string, brainId: string, worktre
     const stamp = readPhysicalRootStamp(root), reservation = readPhysicalRootReservation(root);
     return stamp && reservation && stamp.root === root && stamp.token === reservation.token && [stamp, reservation].every(record => record.brainId === brainId && record.worktreeId === worktreeId)
       ? { root, records: { reservation, stamp } } : null;
-  } catch { return null; }
+  } catch { return null; } // silent-read-ok: a folder whose records cannot be read is no candidate, and the write stays refused
 }
 /** `path` below `from`, carried to `to`; null when it lies elsewhere. */
 function carried(path: string, from: string, to: string): string | null {
@@ -218,7 +187,7 @@ function findMovedCheckout(binding: WorktreeBinding, brainId: string, requested?
     if (before && before !== now) for (const path of [carried(recorded, before, now), carried(recorded, dirname(before), dirname(now))]) if (path) paths.add(path);
     try {
       for (const entry of readdirSync(dirname(recorded), { withFileTypes: true }).filter(entry => entry.isDirectory()).slice(0, SIBLING_LIMIT)) paths.add(join(dirname(recorded), entry.name));
-    } catch { /* the parent moved too */ }
+    } catch { /* silent-read-ok: the parent moved too, so nothing lies beside the old place */ }
   }
   const found = new Map<string, MovedCandidate>();
   for (const path of paths) { const candidate = movedCandidate(path, recorded, brainId, binding.worktree_id); if (candidate) found.set(candidate.root, candidate); }
@@ -234,7 +203,7 @@ class FolderDisagrees extends Error {}
 export async function adoptMovedCheckout(engine: BrainEngine, binding: WorktreeBinding, hostId: string, requested?: string): Promise<CheckoutAdoption | null> {
   const recorded = binding.local_path, coordinationPath = binding.coordination_path;
   if (!recorded || !coordinationPath || existsSync(recorded) || binding.owner_host_id !== hostId || binding.state !== 'active') return null;
-  const brainId = await brainIdOf(engine), moved = findMovedCheckout(binding, brainId, requested);
+  const brainId = await checkoutBrainId(engine), moved = findMovedCheckout(binding, brainId, requested);
   if (!moved || requested === undefined && !await onlyThisComputer(engine, hostId)) return null;
   const before = recordedConfigDir(coordinationPath);
   const lockPath = before && !existsSync(dirname(coordinationPath)) ? carried(coordinationPath, before, configDir())! : coordinationPath;
@@ -243,14 +212,11 @@ export async function adoptMovedCheckout(engine: BrainEngine, binding: WorktreeB
   try {
     const adoption = await engine.transaction(async tx => {
       if (existsSync(recorded) || !await lockIdleOwnership(tx, binding, hostId)) return null;
-      await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
-      await tx.executeRaw('UPDATE persistence_host_bindings SET local_path=$3,coordination_path=$4 WHERE worktree_id=$1::uuid AND host_id=$2::uuid',
-        [binding.worktree_id, hostId, moved.root, lockPath]);
-      for (const member of await tx.executeRaw<{ id: string; local_path: string | null }>(`SELECT s.id,s.local_path FROM persistence_source_bindings b
-        JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation WHERE b.worktree_id=$1::uuid ORDER BY s.id COLLATE "C"`, [binding.worktree_id])) {
-        const path = member.local_path && carried(member.local_path, recorded, moved.root);
-        if (path) await tx.executeRaw('UPDATE sources SET local_path=$2 WHERE id=$1', [member.id, path]);
-      }
+      const sources = (await checkoutMembers(tx, binding.worktree_id)).flatMap(({ id, local_path }) => {
+        const path = local_path && carried(local_path, recorded, moved.root);
+        return path ? [{ id, path }] : [];
+      });
+      await moveCheckoutBinding(tx, binding.worktree_id, hostId, moved.root, lockPath, sources);
       await rebindContentReceipts(sqlContentReceiptStore(tx), [binding.worktree_id], hostId);
       const disagreement = await folderDisagreement(tx, binding.worktree_id, moved.root);
       if (disagreement && requested === undefined) throw new FolderDisagrees();
@@ -260,7 +226,7 @@ export async function adoptMovedCheckout(engine: BrainEngine, binding: WorktreeB
     });
     if (adoption && requested === undefined) notice(adoption);
     return adoption;
-  } catch (error) { if (error instanceof FolderDisagrees) return null; throw error; }
+  } catch (error) { if (error instanceof FolderDisagrees) return null; throw error; } // capability-refusal-ok: only the disagreement thrown above ends here; everything else is rethrown
   finally { await lock.release(); }
 }
 
@@ -281,7 +247,7 @@ export async function confirmCopiedCheckout(engine: BrainEngine, sourceId: strin
   if (!binding?.local_path || !binding.coordination_path || join(path, binding.relative_path) !== folder.source) return null;
   if (!existsSync(binding.local_path)) {
     if (!dryRun) return adoptMovedCheckout(engine, binding, hostId!, path);
-    const moved = findMovedCheckout(binding, await brainIdOf(engine), path);
+    const moved = findMovedCheckout(binding, await checkoutBrainId(engine), path);
     return moved && { from: binding.local_path, to: moved.root, disagreement: null };
   }
   if (binding.local_path !== path) return null;
