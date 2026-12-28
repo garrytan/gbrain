@@ -517,6 +517,10 @@ impl Inner {
         let _one = self.checkpointing.lock().unwrap();
         // The log isn't there to make up for it, so no save may be between the store and those that wait.
         let all = self.store.between_saves(|| Beside::of(&self.store, || self.waiting.lock().unwrap().clone()))?;
+        // Then only a restart, which reads the log, knows what was saved.
+        if self.stopped.load(SeqCst) {
+            return Err(Error::Storage("stopped after a disk error".into()));
+        }
         all.write_new(to, &self.store.io)
     }
 

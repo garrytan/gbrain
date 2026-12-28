@@ -199,13 +199,16 @@ fn open(dir: &Path, git: &Git, o: &Options) -> Result<Engine> {
     Engine::with(dir, o)
 }
 fn brain(name: &str) -> (Dir, Engine, Git) {
+    brain_on(name, &Arc::default())
+}
+fn brain_on(name: &str, io: &Arc<Io>) -> (Dir, Engine, Git) {
     let dir = Dir::new(name);
     let mut git = Git::default();
     git.commit(&[
         ("a.md", Some("text a")),
         ("b.md", Some("text b\n- likes tea")),
     ]);
-    let e = open(&dir.at("brain"), &git, &options(&Arc::default())).unwrap();
+    let e = open(&dir.at("brain"), &git, &options(io)).unwrap();
     for id in ["bob", "owner"] {
         e.commit(&common::member(id), None).unwrap();
     }
@@ -519,6 +522,33 @@ fn a_copy_made_while_somebody_saves_has_every_confirmed_save() {
         is_done.store(true, Relaxed);
         assert_eq!(lost, 0, "copies without the save that was confirmed");
     });
+}
+
+/// Only a restart, which reads the log, knows whether the last save is there.
+#[test]
+fn an_engine_that_stopped_after_a_disk_error_makes_no_copy() {
+    let mut stopped = 0;
+    for step in 0.. {
+        let io = Arc::new(Io::default());
+        let (dir, e, _git) = brain_on("copy-after-failure", &io);
+        save(&e, &saving("s0", &[("a.md", Some("text 0"))])).unwrap();
+        let mut s = saving("s1", &[("a.md", Some(&"text 1 ".repeat(10_000)))]);
+        s.save.settles = vec!["s0".into()];
+        io.fail_after.store(step, Relaxed);
+        let done = save(&e, &s);
+        io.fail_after.store(i64::MAX, Relaxed);
+        if done.is_ok() {
+            break;
+        }
+        stopped += 1;
+        assert!(e.copy_beside(&dir.at("copy")).is_err(), "step {step}");
+        assert!(!dir.at("copy").exists());
+        drop(e);
+        let e = open(&dir.at("brain"), &Git::default(), &options(&Arc::default())).unwrap();
+        e.copy_beside(&dir.at("copy")).unwrap();
+        assert!(std::fs::read_to_string(dir.at("copy")).unwrap().contains("text "), "step {step}");
+    }
+    assert!(stopped > 1, "{stopped}");
 }
 
 /// Git still has its older text, for everybody. Only the queue and what is beside the store know that it's private now.
