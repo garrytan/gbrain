@@ -280,7 +280,7 @@ async function preparePages(own: OperationContext, shared: OperationContext, bat
     if (page.reason !== undefined) params.reason = page.reason;
     try {
       // pages-02: a local batch that named no source refuses, page by page, a page that lives only in another source.
-      prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
+      prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params, sentText: {}, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
         batch: { id: batchId, index, size: pages.length, requestId: pageBatchChildRequestId(batchId, index), ...(copies.length ? { repeats: copies } : {}) } });
     } catch (error) {
       if (!(error instanceof OperationError)) throw error;

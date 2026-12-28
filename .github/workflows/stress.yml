@@ -179,8 +179,8 @@ jobs:
     name: ${{ inputs.mode == 'gate' && 'Stress shard' || inputs.mode == 'ready' && 'READY shard' || 'Race hunt shard' }} ${{ matrix.shard }}
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    # One test file runs at a time, so the READY check takes half-size machines; a shard that may build the addon does not.
-    runs-on: ${{ inputs.mode == 'ready' && matrix.addon != true && 'ubicloud-standard-2-ubuntu-2404' || 'ubicloud-standard-4-ubuntu-2404' }}
+    # One test file runs at a time, so the READY check takes half-size machines.
+    runs-on: ${{ inputs.mode == 'ready' && 'ubicloud-standard-2-ubuntu-2404' || 'ubicloud-standard-4-ubuntu-2404' }}
     # Gate shards are planned under 12 minutes (25 when a 12-minute plan would pass
     # GitHub's 256-job matrix limit) and race-hunt shards under 55;
     # the margin covers checkout, install and the snapshot build.
@@ -241,12 +241,6 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
-      - name: Reuse or build addon for addon tests
-        if: matrix.addon == true
-        timeout-minutes: 35
-        env:
-          GBRAIN_TEST_RUST_ADDON_REQUIRED: ${{ contains(matrix.work, 'test/e2e/shadow-en-us-purge-readiness.test.ts') && '1' || '0' }}
-        uses: ./.github/actions/cached-rust-addon
       # Exit 1 means a test failed and the manifest says which; the result job
       # decides. Exit 2 (setup error) or a signal fails the shard, and the
       # result job reports its iterations as missing.
@@ -256,7 +250,6 @@ jobs:
           GBRAIN_STRESS_ADMIN_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
           STRESS_WORK: ${{ matrix.work }}
           GBRAIN_STRESS_SHA: ${{ inputs.merge_head }}
-          GBRAIN_TEST_RUST_ADDON_REQUIRED: ${{ contains(matrix.work, 'test/e2e/shadow-en-us-purge-readiness.test.ts') && '1' || '0' }}
         run: |
           rc=0
           bun run test:stress --postgres --work "$STRESS_WORK" --out "$RUNNER_TEMP/stress" || rc=$?

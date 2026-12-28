@@ -2,6 +2,7 @@ import { topologyTransaction } from './topology-transaction.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -362,7 +363,9 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
           incarnation:source.incarnation,worktrees:bindings.map(binding=>binding.worktree_id),expiredOnly:input.expiredOnly});
         const gone=await withCoordinatedWrite(tx,sources,async()=>{
           deleting=true;
-          const rows=await tx.executeRaw('DELETE FROM pages WHERE id IN (SELECT id FROM pages WHERE source_id=$1 LIMIT $2) RETURNING id',[input.sourceId,limit]);
+          const batch=(await tx.executeRaw<{id:number}>('SELECT id FROM pages WHERE source_id=$1 LIMIT $2',[input.sourceId,limit])).map(row=>Number(row.id));
+          await keepFactReadersWithoutPages(tx,{ids:batch}); // the source's own facts too: a removal that stops here leaves them
+          const rows=await tx.executeRaw('DELETE FROM pages WHERE source_id=$1 AND id=ANY($2::bigint[]) RETURNING id',[input.sourceId,batch]);
           deleting=false;
           await scrubCapturedPages(tx,input.sourceId,[],rows.map(row=>Number(row.id))); // the batch's capture images hold the pages' bodies (shadow write capture)
           return rows;
@@ -475,6 +478,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
           {fix:readFix('Lists OAuth clients with the source each is bound to.',{argv:['gbrain','auth','clients','--json']})});
         const [impact]=await tx.executeRaw<{count:string}>('SELECT count(*)::text AS count FROM pages WHERE source_id=$1',[input.sourceId]);
         pagesDeleted+=Number(impact.count);
+        await keepFactReadersWithoutPages(tx,{leaving:input.sourceId});
         await tx.executeRaw(`WITH gone AS (DELETE FROM sources WHERE id=$1 AND incarnation=$2::uuid RETURNING id),${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')} SELECT 1`,[input.sourceId,incarnation]);
         await tx.executeRaw(`WITH ${removedSourceScrubCtes('true')} SELECT 1`,[input.sourceId]);
         await dropKeptFromSource(tx,input.sourceId);

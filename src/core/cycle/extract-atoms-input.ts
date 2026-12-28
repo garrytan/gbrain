@@ -18,7 +18,6 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { SqlEngine } from '../persistence/model.ts';
-import { truncateUtf8 } from '../text-safe.ts';
 import { extractableCorpusText } from '../context/ambient-recall-strip.ts';
 import { AtomPageStateError, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { EXTRACTION_PIPELINE_VERSION, planExtraction, type ExtractionPlan, type StoredWatermark } from '../extraction-watermark.ts';
@@ -26,6 +25,8 @@ import { PROTECTED_PAIRS, renderFactsRegion, sanitizeRemoteBody } from '../remot
 import { sanitizeText } from '../batch-rows.ts';
 import { stripMaterializedMarkers } from '../timeline-marker.ts';
 import { protectedRegions } from '../fence-scan.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { ATOMS_TRANSCRIPT_READ_OP } from '../op-checkpoint.ts';
 import { createHash } from 'node:crypto';
 
 export const DEFAULT_EXTRACT_MAX_INPUT_CHARS = 50_000;
@@ -59,7 +60,7 @@ export interface ExtractAtomsInput {
   truncated: boolean;
   /** Characters of the text the cap applied to (post paste-strip for a transcript). */
   inputChars: number;
-  /** A page's watermark plan (extraction-watermark.ts), stored once the item's extraction succeeded. */
+  /** The watermark plan (extraction-watermark.ts), stored once the item's extraction succeeded. */
   plan?: ExtractionPlan;
   /** A page's whole model input under this extractor version, stored with a complete scan (GST-4020: an edit that leaves it unchanged reuses the atoms). */
   inputSha256?: string;
@@ -275,8 +276,41 @@ export function extractAtomsInput(item: ExtractAtomsItem, maxInputChars: number,
     return { promptContent: plan.text, truncated: plan.mode !== 'full', inputChars: rawSanitized.length, plan, inputSha256, legacyInputSha256s };
   }
   const text = extractableCorpusText(item.filePath, item.content);
-  const promptContent = truncateUtf8(text, maxInputChars);
-  return { promptContent, truncated: promptContent.length < text.length, inputChars: text.length };
+  const plan = planExtraction(text, watermark, { cap: maxInputChars, pipeline: 'extract_atoms', emptyTail: 'head' });
+  // A session goes on where this read ended, so what it did not get to is read with the next text.
+  if (plan.mode === 'head' && plan.truncated?.reason !== 'no_new_text') plan.next = { bytes: Buffer.byteLength(plan.text), sha256: createHash('sha256').update(plan.text).digest('hex') };
+  return { promptContent: plan.text, truncated: plan.mode !== 'full', inputChars: text.length, plan };
+}
+
+type TranscriptItem = Extract<ExtractAtomsItem, { kind: 'transcript' }>;
+const transcriptReadKey = (sourceId: string, item: TranscriptItem) => createHash('sha256').update(JSON.stringify([sourceId, item.transcriptKey ?? item.filePath])).digest('hex');
+
+/** How far the last extraction read a saved session, which grows at its end like a page. A failed read starts at the head. */
+export async function readTranscriptWatermark(engine: BrainEngine, sourceId: string, item: TranscriptItem): Promise<StoredWatermark | null> {
+  try {
+    const [row] = await engine.executeRaw<{ version: number; bytes: number; sha256: string }>(`SELECT (c.completed_keys->0->>'version')::int AS version,
+        (c.completed_keys->0->>'bytes')::float8 AS bytes, c.completed_keys->0->>'sha256' AS sha256
+      FROM op_checkpoints c JOIN sources s ON s.id=$3 AND s.incarnation::text=c.completed_keys->0->>'incarnation' WHERE c.op=$1 AND c.fingerprint=$2`,
+    [ATOMS_TRANSCRIPT_READ_OP, transcriptReadKey(sourceId, item), sourceId]);
+    return row ? { pipelineVersion: Number(row.version), bytes: Number(row.bytes), sha256: row.sha256 } : null;
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    console.error(`[extract_atoms] could not read how far a saved session was read (reading its head): ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
+/** Fail-soft: without the record the next extraction reads the head again. */
+export async function commitTranscriptPlan(engine: BrainEngine, sourceId: string, item: TranscriptItem, plan: ExtractionPlan): Promise<void> {
+  try {
+    await engine.executeRaw(`INSERT INTO op_checkpoints(op, fingerprint, completed_keys, updated_at)
+      SELECT $1, $2, jsonb_build_array($4::text::jsonb || jsonb_build_object('incarnation', s.incarnation::text)), now() FROM sources s WHERE s.id=$3
+      ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()`,
+    [ATOMS_TRANSCRIPT_READ_OP, transcriptReadKey(sourceId, item), sourceId, JSON.stringify({ version: EXTRACTION_PIPELINE_VERSION.extract_atoms, ...plan.next })]);
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    console.error(`[extract_atoms] could not record how far a saved session was read: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 /** The digest of a page's model input, domain-separated from pre-#10886 unstripped digests. */
@@ -293,15 +327,16 @@ export function legacyAtomInputDigest(body: string): string {
 export function inputTruncatedLine(originLabel: string, input: ExtractAtomsInput, maxInputChars: number): string | null {
   const cut = input.plan?.truncated;
   if (input.plan && !cut) return null;
+  const session = !input.inputSha256;
   if (cut?.kind === 'tail_window') {
-    return `[extract_atoms] ${originLabel}: ${cut.total_chars} chars were appended since the last extraction; the model read ${cut.processed_chars < maxInputChars * 0.9 - 1 ? `${cut.processed_chars} of them, with long messages cut` : `the newest ${cut.processed_chars}`}. `
-      + `Atoms are kept, the item is not marked complete, and doctor's extraction_input_truncated lists it: gbrain config set ${EXTRACT_MAX_INPUT_CHARS_KEY} <n>`;
+    return `[extract_atoms] ${originLabel}: ${cut.total_chars} chars ${session ? 'were not read yet' : 'were appended since the last extraction'}; the model read ${cut.processed_chars < maxInputChars * 0.9 - 1 ? `${cut.processed_chars} of them, with long messages cut` : `the newest ${cut.processed_chars}`}. `
+      + `Atoms are kept, the item is not marked complete${session ? '. To read more at once' : ", and doctor's extraction_input_truncated lists it"}: gbrain config set ${EXTRACT_MAX_INPUT_CHARS_KEY} <n>`;
   }
   // Below the cap only when long messages were clipped and the thread then fit.
   const clipped = input.promptContent.length < maxInputChars - 1;
   const read = clipped ? input.promptContent.length : maxInputChars;
   return `[extract_atoms] ${originLabel}: input truncated to ${read} of ${input.inputChars} chars; the model did not read ${clipped ? 'the rest of its long messages' : 'the tail'}. ` +
-    `Atoms from ${clipped ? 'the text it read' : 'the head'} are kept, the item is not marked complete and is skipped until the cap rises: gbrain config set ${EXTRACT_MAX_INPUT_CHARS_KEY} <n>`;
+    `Atoms from ${clipped ? 'the text it read' : 'the head'} are kept, the item is not marked complete and is skipped until ${session ? 'the session goes on or ' : ''}the cap rises: gbrain config set ${EXTRACT_MAX_INPUT_CHARS_KEY} <n>`;
 }
 
 /**

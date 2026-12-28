@@ -75,13 +75,7 @@ interface SyncableOptions {
   metafilePage?: (path: string) => boolean;
 }
 
-// v0.19.0 shipped a 9-extension allowlist (ts/tsx/js/jsx/mjs/cjs/py/rb/go). The
-// chunker already supports ~35 extensions via detectCodeLanguage but the sync
-// classifier dropped every other language on the floor — Rust/Java/C#/C++/etc.
-// files never reached the chunker on a normal repo sync, making v0.19.0's
-// "165 languages" claim aspirational (codex F1). v0.20.0 Layer 2 (1a) rewrites
-// isCodeFilePath to delegate to detectCodeLanguage so the sync classifier
-// matches the chunker's actual coverage.
+// v0.19.0 shipped a 9-extension allowlist (ts/tsx/js/jsx/mjs/cjs/py/rb/go).
 //
 // Kept as-is for now for `isAllowedByStrategy` fast-path + tests that
 // structurally reference it. Derived from the chunker's language map at
@@ -375,13 +369,13 @@ export function matchesAnyGlob(path: string, patterns?: string[]): boolean {
 }
 
 /**
- * The globs of a stored `sync.exclude` (commas, lines or a JSON list) and a run's `--exclude`, ready to match against a
- * path relative to the source root: a leading `/` or `./` means that root, and a folder (`raw/`) means everything in it (#13603).
+ * The globs of a stored `sync.exclude` (commas, lines or a JSON list, also one with a path added behind it) and a run's
+ * `--exclude`, ready to match against a path relative to the source root: a leading `/` or `./` means that root, and a folder (`raw/`) means everything in it (#13603).
  */
 export function excludeGlobs(stored: string | null | undefined, extra: readonly string[] = []): string[] {
   let listed: unknown;
   try { listed = JSON.parse(stored ?? ''); } catch { /* not a JSON list */ }
-  const patterns = Array.isArray(listed) && listed.every(p => typeof p === 'string') ? listed as string[] : (stored ?? '').split(/[\n,]/);
+  const patterns = Array.isArray(listed) && listed.every(p => typeof p === 'string') ? listed as string[] : (stored ?? '').split(/[\n,]/).map(p => p.replace(/^\s*\[?\s*"/, '').replace(/"\s*\]?\s*$/, ''));
   return [...new Set([...extra, ...patterns].map(p => p.trim().replace(/^(?:\.?\/)+/, '')).filter(Boolean)
     .map(p => (p.endsWith('/') ? `${p}**` : p)))];
 }
@@ -864,14 +858,9 @@ export function pathToSlug(
 /**
  * v0.20.0 Cathedral II Layer 1a (SP-5 fix) — centralized slug dispatcher.
  *
- * Before Cathedral II, `importFromFile` / `importCodeFile` chose between
- * `slugifyPath` and `slugifyCodePath` inline, but the sync delete/rename
- * paths in `performSync` always called `pathToSlug(path)` with the default
- * pageKind='markdown'. For a 9-extension-wide code classifier this was
- * mostly correct (code files were rare), but Layer 1a widens the classifier
- * to ~35 extensions and without this dispatcher, deleting or renaming a
- * Rust/Java/Ruby/etc. file would try to delete the wrong slug (the
- * markdown-style slug) and leave the real code-slug page orphaned forever.
+ * Before Cathedral II, `importFromFile` / `importCodeFile` chose between `slugifyPath` and
+ * `slugifyCodePath` inline, but the sync delete/rename paths in `performSync` always called
+ * `pathToSlug(path)` with the default pageKind='markdown'.
  *
  * Every sync-path caller that used to pick a pageKind manually should now
  * call resolveSlugForPath — it derives the right slug shape from

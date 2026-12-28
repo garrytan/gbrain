@@ -16,8 +16,7 @@ export { assertPhysicalRoot, isPhysicalRootMetadata, readPhysicalRootReservation
 export interface PhysicalRootClaim { hostId: string; worktreeId?: string; coordinationPath?: string; }
 /**
  * The database facts a root claim checks: the brain id, a worktree's owner and state, and its host binding. The
- * default reads them with SQL on `tx`; the unmanaged claim passes its claim store (engine-sql/worktree-claim.ts), so a
- * Rust brain answers them from its binding records.
+ * default reads them with SQL on `tx`.
  */
 export interface PhysicalRootFacts {
   brainId(): Promise<string | null>;

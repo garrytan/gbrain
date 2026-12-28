@@ -34,12 +34,12 @@ src/core/engine-sql/write-guards.ts	readInlinePageRegions	sql	INLINE	pure move; 
 src/core/engine-sql/writer-release.ts	AUDIT_PAGES_SQL	sql	META	pure move; octet_length calculates audit bytes without reading page body text
 src/core/google/own-text.ts	lastRender	field	SEGW	the saved version with the connector's last render; a segmented one is read with materializeSegmentedBody
 src/core/google/own-text.ts	lastRender	sql	SEGW	the saved version with the connector's last render; body_storage and body_generation come along, and a segmented one is read with materializeSegmentedBody
+src/core/google/own-text.ts	renderBelow	sql	META	only hashes of the page and its saved versions, to find the one a revert went back to; a segmented one counts as different from all others
 src/core/google/own-text.ts	ownTextOf	field	SEGW	the stored page a render replaces; a segmented one is read with materializeSegmentedBody
 src/core/google/sweep-shared.ts	importRendered	call:serializePageToMarkdown	INLINE	writes a parsed render with its notes section; refuses a stored segmented page first (assertInlineBody)
 src/core/google/sweep-shared.ts	importRendered	field	INLINE	the body of the parsed render, never a stored page's; refuses a stored segmented page first (assertInlineBody)
 src/core/links-fence-projection.ts	lastReadableLinksFence	field	SEGW	saved versions with a links fence; stops at a segmented version before reading its body
 src/core/persistence/kept-pages.ts	putKeptPageBack	call:contentHash	META	rehashes an inline page put back from a copy; rehashSegments hashes a segmented page again, sixteen segments at a time
-src/core/rust-engine/store-members/timeline-repair-reads.ts	page	field	INLINE	pure move of the SQL arm's inline-only timeline repair page row
 src/cli/enforced-member.ts	checkEnforcedWrite	field	INLINE	the stored page comes from storedPage, which refuses a segmented page (assertInlineBody)
 src/cli/enforced-member.ts	markdownLabels	field	NONE	not a stored page body: the parsed markdown a put or a committed file submits
 src/cli/enforced-member.ts	pageLabels	field	INLINE	reads a page from storedPage (segmented refused by assertInlineBody) or parsed submitted markdown
@@ -611,6 +611,8 @@ src/core/persistence/hidden-text.ts	readUnchanged	field	SEGW	called from keepHid
 src/core/persistence/hidden-text.ts	readViews	call:serializePageToMarkdown	INLINE	inline page only: a segmented page is read through segmentedMarkdownDocument and segmentedReadDocument
 src/core/persistence/hidden-text.ts	readViews	field	INLINE	inline page only: a segmented page is read through segmentedMarkdownDocument and segmentedReadDocument
 src/core/persistence/hidden-text.ts	sectionsOf	field	NONE	splits a parsed read view (parseMarkdown output); no stored page body is read
+src/core/persistence/hidden-text.ts	writerView	call:serializePageToMarkdown	INLINE	inline page only: a segmented page streams through projectionWithKeys or segmentedMarkdownDocument
+src/core/persistence/hidden-text.ts	writerView	field	INLINE	inline page only: a segmented page streams through projectionWithKeys or segmentedMarkdownDocument
 src/core/persistence/import-prepare.ts	prepareManagedImportMutation	call:serializePageToMarkdown	SEGW	
 src/core/ops/kept-copies-hint.ts	missingFromFile	call:serializePageToMarkdown	NONE	renders a deleted page to count the lines a file at its path lacks; a page whose body is not read whole (bodyUnread) returns before this
 src/core/persistence/kept-import-file.ts	fields	field	NONE	not a stored page body: the parsed markdown of the file an import read, and the page prepared from it
@@ -802,12 +804,6 @@ src/core/repair/visibility.ts	planEvents	sql	META
 src/core/repair/visibility.ts	planLineage	sql	META	
 src/core/repair/visibility.ts	visibilityWrite	call:serializePageToMarkdown	SEGW	
 src/core/rules/record.ts	renderRulePage	call:serializeMarkdown	NONE	serializes a new rule page from its own short fields; reads no stored body
-src/core/rust-engine/store-codec.ts	guardNullBody	field	META	reads only whether the Rust store sent compiled_truth/timeline as null (a segmented shell, PGLite pages_body_storage_chk), never the body text; a null body becomes the guarded segmented page of rowToPage
-src/core/rust-engine/store-members/chunks.ts	sealChunks	field	STREAM	mirrors sealPageTextProjection (text-seal.ts): sends sanitizeRemoteBody(timeline) with the seal for the page keyword vector; a segmented page (null timeline from the Rust store) sends none
-src/core/rust-engine/store-members/field-usage.ts	readFieldUsageSamples	field	LEAD	the Rust arm of engine-sql/field-usage.ts readFieldUsageSamples: passes the store's sampled compiled_truth through; a segmented page samples a null body (TODOS.md)
-src/core/rust-engine/store-members/page-body.ts	refreshPageBody	call:refreshPageBody	SEGW	forwards to the Rust store, which refuses a segmented page as the body-storage CHECK does; callers assert first
-src/core/rust-engine/store-members/page-ops.ts	toDomainBankRow	field	INLINE	copies the domain-bank body the Rust store returned; the store keeps every body inline
-src/core/rust-engine/store-members/pages.ts	putPage	call:putPage	INLINE	forwards the caller's page to the Rust store, which keeps every body inline; it reads no stored body
 src/core/schema-migrations/v091-pages-generation-trigger-and-bookmark.ts	v091	sql	NONE	not the page body: historical generation trigger
 src/core/schema-migrations/v123-configurable-fts-language.ts	v123	sql	NONE	not the page body: historical
 src/core/schema-migrations/v124-page-search-vector-drop-compiled-truth.ts	v124	sql	NONE	not the page body: historical search-vector trigger
@@ -894,7 +890,6 @@ src/eval/brainbench/metrics/trust-reads.ts	canaryPersisted	sql	STREAM
 src/eval/chronicle/harness.ts	seedChronicleEvalCorpus	call:putPage	SEGW	
 src/eval/longmemeval/call-plan.ts	planPages	call:prepareMarkdownChunks	INLINE	
 src/eval/longmemeval/call-plan.ts	planPages	field	INLINE	
-src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the primary's Postgres timeline id in the seed binding (restore detection)
 src/core/repair/visibility.ts	readAtomLineageRows	sql	META	pure move from planLineage; length(compiled_truth) only, never returns body text
 src/core/transcripts/saved-page.ts	keepAddedText	field	NONE	the body and timeline parsed from the checkout's day file, not a page row
 src/core/transcripts/saved-page.ts	readSavedParts	field	INLINE	segmented pages read block by block (bodyLines); the string branch runs only for inline pages

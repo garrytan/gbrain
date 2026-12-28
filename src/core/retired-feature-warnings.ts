@@ -217,7 +217,7 @@ export const RETIRED_FEATURE_WARNINGS: readonly RetiredFeatureSpec[] = [
     state: 'removed',
     replacement: 'Your agent fills in thin pages from your notes and keeps every line you wrote; gbrain learned names them.',
     clearCommand: 'gbrain config unset cycle.enrich_thin.enabled',
-    detect: dbExactTrue('cycle.enrich_thin.enabled'),
+    detect: dbTruthy('cycle.enrich_thin.enabled'),
   },
   // Row 21 (GBRA-2123)
   {

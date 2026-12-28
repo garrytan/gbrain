@@ -10,6 +10,7 @@ import { isHostAbsolutePath } from '../path-confine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { OperationError } from '../ops/contract.ts';
 import { admitChangeReason, CHANGE_REASON_OPERATIONS } from './change-reason.ts';
+import { SENT_TEXT_INTENT_KEY, sentTextMark, type SentText } from './secret-placeholders.ts';
 import { screenWriteSecrets, type SecretsRedacted } from './write-secrets.ts';
 import { grantedWriteSource, readsButWritesOnly, writeGrantRefusal } from './write-grant.ts';
 import { VERSION } from '../../version.ts';
@@ -277,6 +278,8 @@ export type PageMutationInput = {
   serverComposed?: true;
   /** #13341: set by document import only; any other write that names the importer as its author loses that name. */
   documentImport?: true;
+  /** Set by the handlers whose page text an agent or a person sent (secret-placeholders.ts). */
+  sentText?: SentText;
   includeDanglingLinks?: true;
 };
 
@@ -585,7 +588,9 @@ export async function preparePageAdmission(ctx: OperationContext,
     /** pages-02: put_page's handler (and put_pages, and commit_page_upload for a new page, when the caller named no source) asks for the unsourced-put fork refusal, applied to a fresh request after the write authority. */
     unsourcedForkGuard?: true;
     /** GST-4024: the page text is rebuilt by the server from the stored page; the operation screened the caller's own text (secrets.on_write). */
-    serverComposed?: true; documentImport?: true }
+    serverComposed?: true; documentImport?: true;
+    /** A local handler's page text is an agent's or a person's own, so a read's placeholders in it keep the stored secrets, as every remote write's do. */
+    sentText?: SentText }
 ): Promise<{ prior: WriteRequest; admission?: undefined; typeWarning?: undefined; slugAdvisory?: undefined; secretsRedacted?: undefined; precheck?: undefined }
   | { prior?: undefined; admission: WriteAdmission; typeWarning: PageTypeWarning | null; slugAdvisory: string | null; secretsRedacted: SecretsRedacted | null; precheck?: { snapshot: PageSnapshot | null; binding: WorktreeBinding | null } }> {
   // Refuse bodies over the page ceiling before the journal reserves intent bytes so they never read as retryable queue_capacity.
@@ -600,6 +605,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   // journaled and every guard below checks the parameters that are. A server-composed resubmit carries stored text the
   // caller never sent, so only what its operation screened is screened.
   const screened = input.serverComposed ? { params: input.params, redacted: null } : screenWriteSecrets(ctx, input.operation, input.params);
+  const sentParams = input.params;
   input = { ...input, params: screened.params };
   let secretsRedacted = screened.redacted;
   const unquotePageText = async (slug: string) => {
@@ -646,7 +652,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     throw new OperationError('invalid_params', 'defer_embedding is reserved for trusted local imports.',
       'Drop defer_embedding and submit the page without it; deferred embedding is reserved for local CLI imports.');
   }
-  const { page_batch: _forged, timeline_section: _section, [GUEST_NOTE_INTENT_KEY]: _guestNote, ...params } = screened.params;
+  const { page_batch: _forged, timeline_section: _section, [GUEST_NOTE_INTENT_KEY]: _guestNote, [SENT_TEXT_INTENT_KEY]: _sentText, ...params } = screened.params;
   const p: Record<string, unknown> = { ...params, ...parseMutationPrecondition(params) };
   if (p.content_origin !== undefined) contentOriginTier(p.content_origin);
   if (p.refuse_lowering !== undefined && typeof p.refuse_lowering !== 'boolean') {
@@ -866,6 +872,9 @@ export async function preparePageAdmission(ctx: OperationContext,
     && !(snapshot && !snapshot.page.source_path && await isMirrorOnlyPage(ctx.engine, sourceId, slug))
     && !publishesDatabaseOnly(join(binding.local_path, binding.relative_path), slug, snapshot)) {
     throw colonSlugWindowsRefusal(slug, sourceId);
+  }
+  if ((input.sentText || secretsRedacted || input.serverComposed) && (staged || [intent.content, intent.text, intent.edits, intent.section].some(value => JSON.stringify(value ?? '').includes('<REDACTED:')))) {
+    intent[SENT_TEXT_INTENT_KEY] = { ...input.sentText, ...(input.serverComposed ? { composed: true } : {}), ...(secretsRedacted ? sentTextMark(sentParams, intent, secretsRedacted.patterns) : {}) } satisfies SentText;
   }
   return { typeWarning, slugAdvisory, secretsRedacted,
     precheck: writeThrough ? { snapshot, binding: binding ?? null } : undefined,

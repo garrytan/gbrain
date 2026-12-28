@@ -6,7 +6,7 @@
  */
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
-import { ownedMemoryPageRowSql, ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
+import { ownedMemoryPageRowSql, ownedMemorySubjectSql, ownPageSubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { factOriginAllowedInSourceSql, factOriginAllowedOnTargetSql, onOwnedMemoryPageSql, readersSourcedFactSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { privateProvenanceFilterFragment, privateProvenanceFilterUnderPolicy, privatePagesFilterFragment, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
@@ -50,9 +50,9 @@ export interface PurgeTargetRow {
 }
 
 /** verifyFactPurge: the rows of the claim's fingerprint the purge's scope leaves, outcome markers apart. */
-export async function countFactFingerprintLeftovers(raw: EngineRawRead, sourceId: string, factHash: string, visibility: string, subject: string): Promise<number> {
+export async function countFactFingerprintLeftovers(raw: EngineRawRead, sourceId: string, factHash: string, visibility: string | undefined, subject: string): Promise<number> {
   const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS n FROM facts WHERE source_id=${sourceId} AND gbrain_fact_fingerprint(fact)=${factHash}
-    AND NOT (visibility=${visibility} AND (${subject}::text='*' OR entity_slug=${subject}::text)) AND NOT ${trustedSql(outcomeMarkerSql('facts'))}`);
+    AND NOT ((${visibility ?? null}::text IS NULL OR visibility=${visibility ?? null}) AND (${subject}::text='*' OR entity_slug=${subject}::text)) AND NOT ${trustedSql(outcomeMarkerSql('facts'))}`);
   const [other] = await raw<{ n: number }>(text, params);
   return Number(other?.n ?? 0);
 }
@@ -895,11 +895,11 @@ export async function lockPurgeSource(raw: EngineRawRead, sourceId: string): Pro
   return source ?? null;
 }
 
-/** submitPurgeFactMutation: Stores a purge tombstone for each holding page that holds one of the facts about an entity with no page of its own, none twice. Writes fact_purges; run it in the purge transaction. */
+/** submitPurgeFactMutation: Stores a purge tombstone for each page that holds one of the facts for another entity (`ownPageSubjectSql`), none twice. Writes fact_purges; run it in the purge transaction. */
 export async function insertHoldingPagePurges(raw: EngineRawRead, sourceId: string, visibility: string, factHash: string, requestId: string, actor: string, reason: string | null, factIds: number[]): Promise<void> {
   const { text } = renderFragment(sqlFragment`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)
         SELECT DISTINCT ${trustedSql(P.p1)}::text,${trustedSql(P.p2)}::text,f.source_markdown_slug,${trustedSql(P.p3)}::text,${trustedSql(P.p4)}::uuid,${trustedSql(P.p5)}::text,${trustedSql(P.p6)}::text FROM facts f
-          WHERE f.id=ANY(${trustedSql(P.p7)}::bigint[]) AND f.source_id=${trustedSql(P.p1)} AND ${trustedSql(holdingSlugSql('f.source_markdown_slug'))} AND f.entity_slug IS NOT NULL ON CONFLICT DO NOTHING`);
+          WHERE f.id=ANY(${trustedSql(P.p7)}::bigint[]) AND f.source_id=${trustedSql(P.p1)} AND ${trustedSql(ownPageSubjectSql('f'))} ON CONFLICT DO NOTHING`);
   await raw(text, [sourceId, visibility, factHash, requestId, actor, reason, factIds]);
 }
 

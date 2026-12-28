@@ -1,6 +1,5 @@
 /**
- * The no-op embedding settle pass: one SQL implementation for both engines (Rust engine persistence, embed-configured
- * lane).
+ * The no-op embedding settle pass: one SQL implementation for both engines.
  *
  * `src/core/persistence/embedding-noop-settle.ts` settles, in bulk, queued page embedding effects whose chunks already
  * carry current vectors. It sent five statements through `executeRaw`: the due probe, the newest effect id, the locked

@@ -96,8 +96,7 @@ of them is an unexpected skip and fails. A `postgres-arm` iteration whose fresh
 database served no transaction fails too (the arm never connected), unless
 its test report records every test as skipped and the file's owning job sets
 its `GBRAIN_TEST_REQUIRE_*` variable, runs it through `run-with-receipt.sh`
-and fails that lane on zero executed tests (the Rust addon that job builds,
-say): that file is not stressed. No other skip rule excuses an arm that never
+and fails that lane on zero executed tests: that file is not stressed. No other skip rule excuses an arm that never
 connected. Each
 iteration has a 15-minute wall cap (`GBRAIN_STRESS_ITERATION_TIMEOUT_MS`).
 Seeds: iteration `n` exports `GBRAIN_TEST_SEED=<base>+n-1`; the base is
@@ -197,7 +196,7 @@ gh workflow run ready-check.yml -f pull_request=<number> -f head=<full commit>
   in the full suite.
 - **A broken master.** A file that fails runs once more on the plain master
   commit. The same test failing there doesn't count against the change. New
-  files and files that need the Rust addon don't run there.
+  files don't run there.
 - **Exemptions** work as in the stress gate.
 
 ## Race hunt
@@ -210,10 +209,12 @@ since the previous night that the gate sampled out. The planner starts with
 slow runners within the 65-minute job timeout. If 10 iterations do not fit,
 the planner rotates spare capacity above the 3-iteration floor by day.
 
-If the floor needs more than 12 shards, the planner queues up to 56 shards
-in at most 5 waves (`max-parallel: 12`). This preserves the 1,980 shard-minute
-floor plus one isolated addon shard (2,016 shard-minutes) without increasing
-concurrency. Listed files take that floor
+If the floor needs more than 12 shards, the planner queues up to 96 shards
+in at most 8 waves (`max-parallel: 12`): 3,456 shard-minutes without
+increasing concurrency. The listed arms take 74 shards at the 3-iteration
+floor without cached weights (about 60 with the nightly's); when the list
+outgrows the cap, the slowest files need speeding up or the cap goes up with
+this same arithmetic. Listed files take that floor
 before helper importers, so a widely imported helper never pushes a listed
 arm out. If any files do not fit, the job fails with "race hunt over budget"
 and lists the unrun files. A red

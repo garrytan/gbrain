@@ -92,10 +92,6 @@ describe('a check that ignores a text edit does not read the text', () => {
       repo: head === good ? { id: 1, full_name: 'garrytan/gbrain', fork: false } : { id: 2, full_name: 'outside-example/gbrain', fork: true },
     }),
     'CHANGELOG.md deletion': head => ({ args: [join(SCRIPTS, 'ci-doc-deletion-guard.ts'), '--base', 'origin/master', '--head', head], repo: { id: 1, full_name: 'garrytan/gbrain', fork: false } }),
-    'Rust master preservation': head => ({
-      args: [join(SCRIPTS, 'check-master-preserved.ts'), '--repo', root, '--head', head, '--no-fetch', '--branch', 'rust-engine/example'],
-      repo: { id: 1, full_name: 'garrytan/gbrain', fork: false },
-    }),
   };
 
   for (const check of Object.keys(RUNS)) {

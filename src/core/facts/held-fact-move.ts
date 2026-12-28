@@ -257,15 +257,19 @@ export function heldMoveIncomplete(held: Pick<HeldFactMoveOutcome, 'segmented_pa
  * readers (a folder rule over the shared page, an exact page rule over a folder's holding page, or a pending narrowing)
  * leave that page at once instead of at the next maintenance cycle (still the fallback after a crash). Null when none is due:
  * every rule covering a held row's entity also covers its holding page (a rule over the holding page alone narrows nothing).
- * A lock another session holds never keeps the sync past its preparation budget (#6318): the due check and the plan share
- * one deadline (planningView), and the move's own page reads each end at the budget. A plan cut off there rejects, a group
- * cut off in its move stays unmovable, and maintenance moves them later.
+ * A lock another session holds never keeps the sync past its preparation budget (#6318): the budget's own row is read
+ * under a bound and the deadline counts from the start of this call, so the due check and the plan share the time the
+ * budget leaves (planningView), and the move's own page reads each end at it. A plan cut off there rejects, a group cut
+ * off in its move stays unmovable, and maintenance moves them later.
  */
 export async function moveRuledSharedHeld(engine: BrainEngine, sourceId: string): Promise<HeldFactMoveOutcome | null> {
-  const budget = await syncPreparationBudgetMs(engine);
-  const planning = planningView(engine, Date.now() + budget);
+  const started = Date.now();
+  const budget = await syncPreparationBudgetMs(engine, started, { required: true }).catch(() => null);
+  const deadlineAt = started + (budget ?? 0);
+  if (budget === null || Date.now() >= deadlineAt) throw new PreparationDeadlineError('held_move_plan', null);
+  const planning = planningView(engine, deadlineAt);
   const due = await planning.heldMoveDue(sourceId);
-  return due ? moveHeldFacts(engine, sourceId, { planning, timeoutMs: budget }) : null;
+  return due ? moveHeldFacts(engine, sourceId, { planning, timeoutMs: Math.max(1, deadlineAt - Date.now()) }) : null;
 }
 
 /**

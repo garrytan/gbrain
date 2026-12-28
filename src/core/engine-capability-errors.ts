@@ -1,8 +1,6 @@
 /**
- * The capability refusal of the optional Rust engine (docs/designs/RUST_ENGINE.md, "Error contract for the Rust
- * engine", decision D2): `engine_capability_missing` means the engine opened but does not implement what the caller
- * asked for. The check runs before any work, so nothing was written. Addon states (missing, mismatched) are not
- * refused here: the addon loader owns them and refuses before an engine exists.
+ * `engine_capability_missing` means the engine opened but does not implement what the caller asked for. The check
+ * runs before any work, so nothing was written.
  *
  * `detail` is caller-safe key=value text: the member, the capability, the outcome and what was written.
  */
@@ -21,27 +19,8 @@ export function capabilityMissing(capability: Capability, member: string, outcom
   const nothingRan = outcome === 'none';
   return opError('engine_capability_missing',
     `This brain's engine does not support ${member} yet (it needs the ${capability} capability)${nothingRan ? ', so nothing ran.' : '.'}`,
-    'Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.',
+    'Run it on a pglite or postgres brain.',
     { reason: capability, detail: `member=${member} capability=${capability} outcome=${outcome} written=${nothingRan ? 'nothing' : outcome}` });
-}
-
-/**
- * The named refusals: why a served member refused this one call, as a bounded code. The shadow child records it beside
- * the capability (shadow/classify.ts), so the swap report counts each by name (evidence.ts `uncomparable_by_reason`).
- */
-export type NamedRefusal = 'suppress_flagged_unseeded' | 'owner_only_lineage' | 'owner_only_closed' | 'withdrawal_overlay'
-  | 'private_grant' | 'folder_rules_unseeded' | 'empty_source_scope';
-const NAMED_REFUSAL = Symbol('gbrain.namedRefusal');
-
-/** Marks `error` with its named refusal, as a hidden symbol key: the error's text, envelope and JSON stay as they are. */
-export function nameRefusal<E extends object>(error: E, refusal: NamedRefusal): E {
-  Object.defineProperty(error, NAMED_REFUSAL, { value: refusal, enumerable: false });
-  return error;
-}
-
-/** The named refusal of `error`, if a member named one. */
-export function namedRefusalOf(error: unknown): NamedRefusal | undefined {
-  return error !== null && typeof error === 'object' ? (error as { [NAMED_REFUSAL]?: NamedRefusal })[NAMED_REFUSAL] : undefined;
 }
 
 /**

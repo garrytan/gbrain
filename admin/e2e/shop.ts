@@ -12,14 +12,18 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 
 const listen = async (server: Server): Promise<string> => {
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  // The tests look for the card's digits in what everyone saw, and an address on port 42421 would look like them.
+  do {
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  } while (/4242|987/.test(String((server.address() as AddressInfo).port)));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 };
 const bodyOf = async (req: IncomingMessage): Promise<string> => { let text = ''; for await (const chunk of req) text += String(chunk); return text; };
 
-export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined' | 'working' | 'working_dots' | 'refused_alone' | 'refused_here' | 'stays';
+export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined' | 'working' | 'working_dots' | 'refused_alone' | 'refused_here' | 'stays' | 'other_page' | 'error_first';
 export class Shop {
-  total = '20.00'; address = '1 Example Street'; /** Card fields as HTML on the shop's own page, instead of the payment company's frame. */ card = ''; frame = 'https://js.stripe.com/v3/card.html'; afterPay: AfterPay = 'order'; /** What stands at the checkout's address after the payment, with `stays`, and at the order's. */ after = ''; done = ''; button = 'Pay now'; extra = '';
+  total = '20.00'; address = '1 Example Street'; /** Card fields as HTML on the shop's own page, instead of the payment company's frame. */ card = ''; frame = 'https://js.stripe.com/v3/card.html'; afterPay: AfterPay = 'order'; /** What stands at the checkout's address after the payment, with `stays`, and at the order's. */ after = ''; done = ''; /** A page of the shop that is no order, such as the cart. With `other_page` the payment leads there, and `leadsAway` lets the checkout's address do so from then on. */ other = ''; leadsAway = false; button = 'Pay now'; extra = '';
   /** Changes the page once the card form was filled, before the button is pressed. */
   changeWhenFilled = '';
   /** The same as soon as the card number is in, before date and code. */
@@ -40,6 +44,8 @@ export class Shop {
     // Loaded again after the order, a checkout leads to it.
     if (path === '/checkout' && this.orders.length > 0 && this.afterPay === 'nothing_but_paid') return void res.writeHead(302, { Location: '/done' }).end();
     if (path === '/checkout' && this.orders.length > 0 && this.afterPay === 'refused_here') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end('<h1>Payment not completed</h1><p>Your card was declined.</p><p>Total $20.00</p>');
+    if (path === '/checkout' && this.presses > 0 && this.leadsAway) return void res.writeHead(302, { Location: '/other' }).end();
+    if (path === '/other') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end(this.other);
     if (path === '/done') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end(this.done || `<title>Thanks</title><h1 role="alert">Thank you for your order</h1><p>1 paper lamp</p><p>Total $${this.total}</p>`);
     if (path === '/bank') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end('<h1>Your bank</h1><p>Type the code we sent you</p>');
     this.loads++;
@@ -58,6 +64,8 @@ export class Shop {
         for(const frame of document.querySelectorAll('iframe'))frame.contentWindow.postMessage('confirm','*')};
       let parts={};addEventListener('message',async e=>{ if(typeof e.data==='string'){if(change[e.data]){eval(change[e.data]);change[e.data]=''}return} if(e.data.part)parts={...parts,...e.data.part}; else parts=e.data; if(!parts.number||!parts.exp||!parts.cvc)return; const paid=parts;parts={};
         if(after==='declined'){document.getElementById('more').textContent='Your card was declined.';return}
+        if(after==='error_first'){document.getElementById('more').textContent='An error occurred. Please try again.';setTimeout(()=>{location.href='/done'},4000);return}
+        if(after==='other_page'){location.href='/other';return}
         await fetch('/order',{method:'POST',body:JSON.stringify(paid)});
         if(after==='order')location.href='/done';
         if(after==='working')document.body.innerHTML='<style>@keyframes turn{to{transform:rotate(1turn)}}</style><h1>One moment</h1><p>Total $20.00</p><i style="display:block;width:40px;height:40px;border:4px dotted;animation:turn 1s linear infinite"></i>';

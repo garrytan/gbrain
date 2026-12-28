@@ -283,10 +283,6 @@
       },
       {
         "category": "ops",
-        "name": "rust_engine_addon"
-      },
-      {
-        "category": "ops",
         "name": "ipc_socket_path"
       },
       {
@@ -532,6 +528,10 @@
       {
         "category": "ops",
         "name": "owner_only_marks_triggers"
+      },
+      {
+        "category": "ops",
+        "name": "shadow_leftovers"
       },
       {
         "category": "ops",

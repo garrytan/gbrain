@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **284 commands**, **823 flags**, **4 `--json` fields**, **612 config keys**, and **1104 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **284 commands**, **823 flags**, **4 `--json` fields**, **612 config keys**, and **1105 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -108,7 +108,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain edit` | `--edits`, `--expected-revision`, `--reason`, `--refuse-lowering`, `--request-id`, `--section`, `--slug`, `--source-id`, `--wait-ms`, `--within` | Small changes: prefer this over put_page. |
 | `gbrain embed` | — | Generate/refresh embeddings |
 | `gbrain embeddings` | — | Subcommands: enable, prewarm. |
-| `gbrain engine` | — | Subcommands: status, swap. |
+| `gbrain engine` | — | Subcommands: status — Which engine + URL source, engine-free |
 | `gbrain entity` | `--include-meta`, `--name`, `--names`, `--prefer-source-id`, `--source-id`, `--variants` | Entity card, zero LLM. |
 | `gbrain entity-identity-link` | `--canonical`, `--confidence`, `--entity-id`, `--slug`, `--source-id` | Link a page into a cross-source entity identity group (v1 manual-only; no auto-matching). |
 | `gbrain entity-identity-list` | `--entity-id`, `--slug` | List cross-source entity identity groups and their member pages. |
@@ -257,7 +257,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain providers` | — | Run `gbrain providers --help`. |
 | `gbrain prune-skill-revisions` | `--source-id` | Prune one bounded batch of expired shared-skill history. |
 | `gbrain publish` | — | Shareable HTML (strips private data, optional AES-256) |
-| `gbrain purchase-status` | `--purchase-id` | Where a purchase you asked for stands: waiting, paid, refused, at the bank, or not sure. |
+| `gbrain purchase-status` | `--purchase-id` | Where a purchase you asked for stands: waiting, confirmed by the shop, refused, at the bank, or not sure. |
 | `gbrain put` | `--allow-empty`, `--allow-shrink`, `--content`, `--content-origin`, `--drop-timeline`, `--expected-revision`, `--force`, `--ingested-via`, `--reason`, `--refuse-lowering`, `--request-id`, `--slug`, `--source-id`, `--source-kind`, `--source-uri`, `--wait-ms` | Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. |
 | `gbrain put-pages` | `--pages`, `--refuse-lowering`, `--request-id`, `--source-id`, `--wait-ms` | Write up to 50 complete Markdown pages (8 MB total) in one call; use instead of put_page for more than 3 pages. |
 | `gbrain put-skill` | `--description`, `--expected-revision`, `--files`, `--name`, `--pack-id`, `--private`, `--request-id`, `--requirements`, `--source-id`, `--source-incarnation`, `--triggers` | Publish a complete file-canonical skill revision with CAS and a durable receipt. |
@@ -526,12 +526,12 @@ All 612 contracted configuration keys grouped by namespace (read/write via `gbra
 
 ## Exit codes
 
-Summary of all 1104 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
+Summary of all 1105 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
 
 | Exit code | Count | Registered codes |
 | ---: | ---: | --- |
 | 0 | 3 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
-| 1 | 998 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +993 more |
+| 1 | 999 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +994 more |
 | 2 | 52 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty`, +47 more |
 | 3 | 28 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `custody_unprotected_loss`, `downgrade_blocked_deferred_writes`, +23 more |
 | 4 | 1 | `push_unconfirmed` |

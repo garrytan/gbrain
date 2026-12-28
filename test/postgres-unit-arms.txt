@@ -134,6 +134,7 @@ test/conversation-facts-soft-expire-10443.test.ts
 test/conversation-owner-guard-gst3216.test.ts
 test/conversation-parser/llm-fallback-long-messages.test.ts
 test/conversation-reextract-facts.test.ts
+test/correction-ends-own-fact-behind-copies-14603.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
 test/cycle-world-fence-rows.test.ts
@@ -382,7 +383,6 @@ test/engine-parity/part7-repair33.test.ts
 test/engine-parity/part7-seeded-embedding-withdrawal.test.ts
 test/engine-parity/people-promotion-receipts.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
-test/engine-parity/persistence-watermark-dates-direct.test.ts
 test/engine-parity/pooled-fact-rows-direct.test.ts
 test/engine-parity/private-only-slugs-direct.test.ts
 test/engine-parity/private-page-reads.test.ts
@@ -493,8 +493,6 @@ test/engine-parity/withdrawal-move-direct.test.ts
 test/engine-parity/worktree-admission-direct.test.ts
 test/engine-parity/writer-release-direct.test.ts
 test/engine-sql-facts-keyset.test.ts
-test/engine-swap-managed-storage.test.ts
-test/engine-swap-refresh-drain.test.ts
 test/enrich-owner-contact.test.ts
 test/entity-company-auto-link.test.ts
 test/entity-dedupe-decisions.test.ts
@@ -507,6 +505,7 @@ test/extract-atoms-concurrent-run-7923.test.ts
 test/extract-atoms-input-truncated-6503.test.ts
 test/extract-atoms-raised-cap-drain-7391.test.ts
 test/extract-atoms-scan-input-gst4020.test.ts
+test/extract-atoms-session-goes-on.test.ts
 test/extract-atoms-withdrawal-rename-gst4061.test.ts
 test/extract-atoms-world-fence-rows.test.ts
 test/extract-endpoint-revision.serial.test.ts
@@ -520,7 +519,7 @@ test/extraction-watermark-atoms.test.ts
 test/facade-member-atomic.test.ts
 test/fact-embedding-oversized-7211.test.ts
 test/fact-fence-adoption-exits.test.ts
-test/fact-fingerprint-corpus.test.ts
+test/fact-page-inputs.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
 test/fact-reads-page-access.test.ts
 test/fact-words-indic-scripts-13236.test.ts
@@ -538,6 +537,7 @@ test/facts-multi-fence-safety-11003.test.ts
 test/facts-name-keys-7207.test.ts
 test/facts-publication-large-fence-6898.test.ts
 test/facts-relink-owner-gst3216.test.ts
+test/facts-saved-about-a-page.test.ts
 test/facts-stranded-recovery-6991.test.ts
 test/facts-subject-infer-10895.test.ts
 test/facts-subject-infer-7405.test.ts
@@ -661,6 +661,7 @@ test/household-replace-blank-selector.test.ts
 test/identity-backfill-gst3216.test.ts
 test/ignored-privacy-labels.test.ts
 test/imessage-owned-folder.test.ts
+test/import-calls-deleted-page.test.ts
 test/import-file-result-callback-gbra130.test.ts
 test/import-frontmatter-key-order-5158.test.ts
 test/import-identity-connection-loss.test.ts
@@ -963,6 +964,9 @@ test/paid-calls-off.test.ts
 test/paid-phases-refresh-13967.test.ts
 test/paid-step-switches.test.ts
 test/parallel-projection-drain-9192.test.ts
+test/part5-refusal-jobs.test.ts
+test/part5-refusal-other.test.ts
+test/part5-rule409-reachable-guards.test.ts
 test/part6-source-lock-invariant.test.ts
 test/pathological/a-36-facts-batch-partial-refusal.test.ts
 test/pathological/a-42-atom-dot-led-slug.test.ts
@@ -1168,6 +1172,7 @@ test/purge-replay-source-identity.test.ts
 test/purge-replay-used-brain.test.ts
 test/purge-root-metafile-7613.test.ts
 test/purge-scrub-followups-9068.test.ts
+test/purge-shadow-recordings.test.ts
 test/purge-slug-stores-9146.test.ts
 test/purge-sync-tombstone-hold-7130.test.ts
 test/purge-taken-back.test.ts
@@ -1360,6 +1365,7 @@ test/stats-health-source-scope.test.ts
 test/status-snapshot-source-scope.test.ts
 test/stdio-member-status.test.ts
 test/stored-page-rewrites-keep-newer-save.test.ts
+test/stored-secrets-kept-on-save-13053.test.ts
 test/strict-background-writers-gst2492.test.ts
 test/strict-fact-paths-gst2692.test.ts
 test/strict-fallback-refusal-gst2635.test.ts

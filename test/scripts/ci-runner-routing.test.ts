@@ -1,25 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { load as loadYaml } from 'js-yaml';
 
-type Step = {
-  id?: string;
-  name?: string;
-  if?: string;
-  uses?: string;
-  'continue-on-error'?: boolean;
-  env?: Record<string, string>;
-  with?: Record<string, string | boolean>;
-  run?: string;
-};
 type Job = {
   'runs-on'?: string;
   strategy?: { matrix: { os?: string[]; target?: string[] } };
-  steps?: Step[];
 };
 const root = join(import.meta.dir, '../..');
 const load = (name: string) => loadYaml(readFileSync(join(root, '.github/workflows', name), 'utf8')) as {
@@ -75,7 +62,7 @@ describe('CI runner routing', () => {
     expect(load('scale-tier.yml').jobs.scale!['runs-on']).toBe(pooled);
     expect(load('production-soak.yml').jobs.soak!['runs-on']).toBe(normal);
     // Push-triggered workflows with cancel-in-progress: true key push runs by github.sha so master pushes never cancel each other.
-    for (const file of ['tla-spec.yml', 'rust-engine.yml', 'actionlint.yml']) {
+    for (const file of ['tla-spec.yml', 'actionlint.yml']) {
       expect(load(file).concurrency).toEqual({
         group: "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
         'cancel-in-progress': true,
@@ -235,163 +222,6 @@ describe('CI runner routing', () => {
     for (const [file, name] of [['upgrade-matrix.yml', 'summary'], ['upgrade-matrix.yml', 'issue'], ['tla-spec.yml', 'dynamic-ci']] as const) {
       expect(load(file).jobs[name]!['runs-on'], `${file}:${name}`).toBe('ubuntu-latest');
     }
-  });
-
-  test('rust-engine.yml routes its Linux jobs to Ubicloud on trusted garrytan/gbrain runs and fails closed to ubuntu-latest on forks', () => {
-    const rustJobs = load('rust-engine.yml').jobs;
-    const ghaNullSafe = (expr: string, ctx: Record<string, unknown>) => {
-      const jsExpr = expr
-        .replace(/^\$\{\{\s*|\s*\}\}$/g, '')
-        .replace(/github\.event\.pull_request\.head\.repo\.full_name/g, '(github.event?.pull_request?.head?.repo?.full_name ?? null)');
-      return runInNewContext(jsExpr, ctx, { timeout: 100 });
-    };
-
-    const trustedContexts = [
-      { label: 'trusted push', github: { repository: 'garrytan/gbrain', event_name: 'push', event: {} } },
-      { label: 'trusted workflow_dispatch', github: { repository: 'garrytan/gbrain', event_name: 'workflow_dispatch', event: {} } },
-      {
-        label: 'trusted same-repo PR',
-        github: {
-          repository: 'garrytan/gbrain',
-          event_name: 'pull_request',
-          event: { pull_request: { head: { repo: { full_name: 'garrytan/gbrain' } } } },
-        },
-      },
-    ];
-    const untrustedContexts = [
-      {
-        label: 'external fork PR',
-        github: {
-          repository: 'garrytan/gbrain',
-          event_name: 'pull_request',
-          event: { pull_request: { head: { repo: { full_name: 'contributor/gbrain' } } } },
-        },
-      },
-      {
-        label: 'deleted fork PR (head.repo null)',
-        github: {
-          repository: 'garrytan/gbrain',
-          event_name: 'pull_request',
-          event: { pull_request: { head: { repo: null } } },
-        },
-      },
-      {
-        label: 'empty fork full_name',
-        github: {
-          repository: 'garrytan/gbrain',
-          event_name: 'pull_request',
-          event: { pull_request: { head: { repo: { full_name: '' } } } },
-        },
-      },
-      { label: 'fork repo push', github: { repository: 'contributor/gbrain', event_name: 'push', event: {} } },
-      { label: 'fork repo workflow_dispatch', github: { repository: 'contributor/gbrain', event_name: 'workflow_dispatch', event: {} } },
-      {
-        label: 'fork repo same-fork PR',
-        github: {
-          repository: 'contributor/gbrain',
-          event_name: 'pull_request',
-          event: { pull_request: { head: { repo: { full_name: 'contributor/gbrain' } } } },
-        },
-      },
-      { label: 'schedule event', github: { repository: 'garrytan/gbrain', event_name: 'schedule', event: {} } },
-      { label: 'pull_request_target event', github: { repository: 'garrytan/gbrain', event_name: 'pull_request_target', event: {} } },
-    ];
-
-    const routed = { checks: pooled, 'shadow-follow': pooled, 'shadow-follow-pg': pooled, scope: small, 'reuse-join': small, 'rust-engine-tree': small, 'linux-addon': single, 'keyword-goldens': small, 'without-rust': small, 'rust-engine-reused': small };
-    // linux-addon falls back to ubuntu-24.04: its dynamically linked .node file must match the glibc of the Ubicloud jobs that load it.
-    const onGitHub = (jobName: string) => jobName === 'linux-addon' ? 'ubuntu-24.04' : 'ubuntu-latest';
-    for (const [jobName, runner] of Object.entries(routed)) {
-      const expr = rustJobs[jobName]!['runs-on']!;
-      expect(expr.startsWith('${{'), jobName).toBe(true);
-      for (const tc of trustedContexts) {
-        expect(ghaNullSafe(expr, { github: tc.github, vars: {} }), `${jobName}: ${tc.label}`).toBe(runner);
-        if (!jobName.startsWith('shadow-')) expect(ghaNullSafe(expr, { github: tc.github, vars: { LINUX_JOBS_ON_GITHUB: 'true' } }), `${jobName}: switched back`).toBe(onGitHub(jobName));
-      }
-      for (const tc of untrustedContexts) {
-        expect(ghaNullSafe(expr, { github: tc.github, vars: {} }), `${jobName}: ${tc.label}`).toBe(onGitHub(jobName));
-      }
-    }
-
-    const addonExpr = rustJobs.addon!['runs-on']!;
-    expect(addonExpr.startsWith('${{'), 'addon').toBe(true);
-    for (const tc of trustedContexts) {
-      expect(
-        ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'linux-x64-glibc' } }),
-        `addon linux: ${tc.label}`,
-      ).toBe(pooled);
-      expect(
-        ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'darwin-arm64' } }),
-        `addon darwin: ${tc.label}`,
-      ).toBe('macos-26');
-    }
-    for (const tc of untrustedContexts) {
-      expect(
-        ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'linux-x64-glibc' } }),
-        `addon linux untrusted: ${tc.label}`,
-      ).toBe('ubuntu-latest');
-      expect(
-        ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'darwin-arm64' } }),
-        `addon darwin: ${tc.label}`,
-      ).toBe('macos-26');
-    }
-
-    // scope emits only target identities (no dead runner field); addon's inline runs-on is the single source of truth.
-    const scopeStep = rustJobs.scope!.steps!.find(s => s.id === 'scope')!;
-    expect(scopeStep.env?.HEAD_REPO).toBeUndefined();
-    const dir = mkdtempSync(join(tmpdir(), 'gbrain-rust-scope-'));
-    try {
-      writeFileSync(join(dir, 'gh'), '#!/usr/bin/env bash\nexit 1\n');
-      chmodSync(join(dir, 'gh'), 0o755);
-      const output = join(dir, 'out');
-      writeFileSync(output, '');
-      const res = spawnSync('bash', ['-c', scopeStep.run!], {
-        cwd: root,
-        encoding: 'utf8',
-        env: {
-          PATH: `${dir}:${process.env.PATH}`,
-          EVENT: 'push',
-          REPO: 'garrytan/gbrain',
-          PR: '1',
-          HEAD_SHA: 'a'.repeat(40),
-          BASE_SHA: 'b'.repeat(40),
-          BASE_REF: 'master',
-          CHANGED_FILES: '1',
-          MACOS: 'false',
-          GITHUB_OUTPUT: output,
-        },
-      });
-      expect(res.status, res.stderr).toBe(0);
-      const targetsLine = readFileSync(output, 'utf8').trim().split('\n').find(l => l.startsWith('targets='))!;
-      expect(JSON.parse(targetsLine.slice('targets='.length))).toEqual([
-        { target: 'linux-x64-glibc' },
-      ]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-
-    // linux-addon stays on pinned ubuntu-24.04 (GitHub Actions cache backend) while trusted addon / linux-x64-glibc
-    // runs on Ubicloud (separate cache backend): linux-addon smoke-tests and saves to GitHub's cache, and addon checks
-    // its own backend with lookup-only before saving so Ubicloud backfills on miss and forks avoid duplicate saves.
-    const linuxAddonSteps = rustJobs['linux-addon']!.steps!;
-    const smokeStep = linuxAddonSteps.find(s => s.id === 'smokecheck');
-    expect(smokeStep?.['continue-on-error']).toBe(true);
-    expect(smokeStep?.if).toContain("steps.addoncache.outputs.cache-hit != 'true'");
-    expect(smokeStep?.run).toContain('bun rust/smoke/run.ts');
-    const saveStep = linuxAddonSteps.find(s => s.uses?.startsWith('actions/cache/save@') && s.with?.key === '${{ steps.addonkey.outputs.value }}');
-    expect(saveStep?.if).toContain("steps.addoncache.outputs.cache-hit != 'true'");
-    expect(saveStep?.if).toContain("steps.smokecheck.outcome == 'success'");
-    expect(saveStep?.with?.path).toBe('rust/target/addon/gbrain_engine.linux-x64-glibc.node');
-
-    const addonSteps = rustJobs.addon!.steps!;
-    const lookupStep = addonSteps.find(s => s.id === 'linuxcachecheck');
-    expect(lookupStep?.uses?.startsWith('actions/cache/restore@')).toBe(true);
-    expect(lookupStep?.if).toBe("matrix.target == 'linux-x64-glibc'");
-    expect(lookupStep?.['continue-on-error']).toBe(true);
-    expect(lookupStep?.with?.key).toBe('${{ needs.linux-addon.outputs.key }}');
-    expect(lookupStep?.with?.['lookup-only']).toBe(true);
-    const addonSaveStep = addonSteps.find(s => s.uses?.startsWith('actions/cache/save@') && s.with?.path === 'rust/target/addon/gbrain_engine.${{ matrix.target }}.node');
-    expect(addonSaveStep?.if).toContain("steps.linuxcachecheck.outputs.cache-hit != 'true'");
-    expect(addonSaveStep?.if).not.toContain('needs.linux-addon.outputs.reused');
   });
 
   test('actionlint recognizes every configured custom label and watches its configuration', () => {

@@ -93,8 +93,7 @@ export interface InventoryEntry {
   kind: 'table' | 'view';
   class: InventoryClass;
   /**
-   * Which engines hold this relation. `rust` is false on every row until the Rust engine stores the relation
-   * (docs/designs/RUST_ENGINE.md); a later PR that adds Rust storage for a relation flips its row.
+   * Which engines hold this relation.
    */
   engines: { pglite: boolean; postgres: boolean; rust: boolean };
   lossKind: LossKind;

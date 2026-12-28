@@ -127,6 +127,22 @@ describe('forget on segmented pages', () => {
     }
   }), 300_000);
 
+  test('a private fact whose source page is gone is struck in its segment, where its row reads world', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const engine of engines) {
+      await importFromContent(engine, 'notes/errands', body('Errands'), { noEmbed: true, sourceId: 'default' });
+      expect((await segmentedPageRow(engine, 'notes/errands')).body_storage).toBe('segmented');
+      const prior = (await reconstructedPage(engine, 'notes/errands')).body.compiled_truth;
+      const [fact] = await coordinated(engine, tx => tx.executeRaw<{ id: number }>(`INSERT INTO facts(source_id,fact,entity_slug,visibility,source,source_markdown_slug,row_num)
+        VALUES ('default','Walks to work',NULL,'private','chat','notes/errands',2) RETURNING id`));
+      await engine.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,source_id,input_table,input_id) VALUES ('facts',$1,'default','pages','987654321')`, [String(fact!.id)]);
+      expect((await coordinated(engine, tx => recordFactWithdrawal(tx, Number(fact!.id), 'default'))).pages.map(p => p.slug)).toContain('notes/errands');
+      const { body: stored } = await reconstructedPage(engine, 'notes/errands');
+      const struck = stored.compiled_truth.match(/\| 2 \| ~~Walks to work~~ \|.*\| forgotten: memory withdrawn \|/)?.[0];
+      expect(struck).toBeDefined();
+      expect(stored.compiled_truth).toBe(prior.replace(row(2, 'Walks to work'), struck!));
+    }
+  }), 300_000);
+
   test('discovery finds a private fence row that only the segment holds (chunks never carry private rows)', async () => withEnv({ GBRAIN_HOME: home }, async () => {
     const secret = 'Keeps a spare key under the mat';
     for (const engine of engines) {

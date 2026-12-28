@@ -41,7 +41,7 @@ const GUIDANCE = [
 ].join('\n');
 
 /** What OpenClaw hands its own stdio MCP servers, plus GBrain's settings. Provider keys and DATABASE_URL stay behind. */
-const BASE_ENV = ['HOME', 'LOGNAME', 'USER', 'SHELL', 'TERM', 'TMPDIR', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS'];
+const BASE_ENV = ['HOME', 'LOGNAME', 'USER', 'SHELL', 'TERM', 'TMPDIR', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS', 'DO_NOT_TRACK'];
 const INSTALLER_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy', 'ALL_PROXY', 'CURL_CA_BUNDLE'];
 
 /**
@@ -49,6 +49,7 @@ const INSTALLER_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'HTTPS_PROXY', 'https_proxy',
  * somebody else's repository, and GBrain settings can name code to run or another database. GBrain itself ignores
  * those from such a file, but it starts in the home folder here and cannot see it. The home folder and OpenClaw's own
  * (where its macOS service starts) are the user's. `--surface` is this plugin's choice.
+ * Usage counts stay off when such a file names them, as in GBrain itself.
  */
 const realFolder = (path) => { try { return realpathSync(path.trim().replace(/^~(?=\/|$)/, homedir())); } catch { return undefined; } };
 const FOLDER_ENV = (() => {
@@ -67,7 +68,10 @@ function environment(names, path) {
 
 const hostPath = () => process.env.PATH || '/usr/bin:/bin';
 /** A GBrain installed with Bun, or linked to a checkout, needs Bun, which a gateway running as a service rarely has on its PATH. */
-const childEnv = (bin) => environment([...BASE_ENV, ...GBRAIN_ENV], [dirname(bin), hostPath(), join(homedir(), '.bun/bin')]);
+const childEnv = (bin) => ({
+  ...environment([...BASE_ENV, ...GBRAIN_ENV], [dirname(bin), hostPath(), join(homedir(), '.bun/bin')]),
+  ...(FOLDER_ENV.has('GBRAIN_TELEMETRY') ? { GBRAIN_TELEMETRY: 'off' } : {}),
+});
 
 function parseJson(text) {
   try { return JSON.parse(text); } catch { return undefined; }
@@ -125,12 +129,13 @@ async function installGbrain(signal, log) {
   }
 }
 
+/** Nobody reads what this init prints, its notice about usage counts included, so it runs with them off. */
 async function createBrainIfMissing(bin, signal, log) {
   const { GBRAIN_HOME, GBRAIN_DATABASE_URL } = childEnv(bin);
   if (GBRAIN_DATABASE_URL || existsSync(join(GBRAIN_HOME || homedir(), '.gbrain/config.json'))) return;
   log.info('[gbrain] Creating a local brain. It needs no API key and stays on this computer.');
   try {
-    await run(bin, ['init', '--pglite', '--no-embedding', '--non-interactive'], { env: childEnv(bin), cwd: homedir(), signal, maxBuffer: MAX_OUTPUT_BYTES });
+    await run(bin, ['init', '--pglite', '--no-embedding', '--non-interactive'], { env: { ...childEnv(bin), GBRAIN_TELEMETRY: 'off' }, cwd: homedir(), signal, maxBuffer: MAX_OUTPUT_BYTES });
   } catch (error) {
     throw new Error(`GBrain could not create a local brain: ${String(error.stderr || error.message).trim().slice(-400)}`);
   }

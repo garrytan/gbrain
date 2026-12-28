@@ -33,7 +33,7 @@ line and nobody picks a version before the release.
    needs `exception: security` or `exception: data-loss` for a fix that
    cannot wait, `exception: revert` for a revert of something that never
    reached stable (the notice text names the reverted pull request,
-   `#<number>`), `exception: owner-approved` for the one row the repository
+   `#<number>`), `exception: owner-approved` for the two rows the repository
    owner approved without notice (`OWNER_APPROVED_ROWS` in
    `scripts/build-behavior-changes.ts`; any other id is refused), or
    `deprecation: <id>` naming the

@@ -5,7 +5,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: every chunk read/write/bookkeeping method returns the same
  *    observable result on every engine arm (PGLite always; Postgres with
- *    DATABASE_URL; a Rust arm later through test/engine-parity/harness.ts).
+ *    DATABASE_URL).
  *  - Regression: an engine that drifts on chunk replacement, the stale-embedding
  *    predicate, the model-swap signature sweeps or the chunkless-page safety net
  *    (what `embed --stale` and `gbrain doctor` read) silently leaves pages

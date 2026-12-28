@@ -50,8 +50,6 @@ import { readDecideConfig } from '../src/core/ai/decide/config.ts';
 import { withEngineScope } from '../src/core/engine-scope.ts';
 import { withCallerAccess, withoutCallerAccess } from '../src/core/search/private-visibility.ts';
 import { findCrossEntityDuplicates } from '../src/core/facts/cross-entity-duplicate.ts';
-import { readReplacementTarget as rustReadReplacementTarget } from '../src/core/rust-engine/store-members/facts-remember.ts';
-import type { StoreBrain } from '../src/core/rust-engine/store.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -2729,33 +2727,6 @@ for (const backend of testBackends()) {
             excludePrivate: true,
           })).rejects.toMatchObject({ canonical: 'forget_requires_owner' });
         });
-
-        // (7) Pass 15: Rust readReplacementTarget preserves remotePolicy.schemaVersion without engine scope
-        let capturedReplacementArgs: Record<string, unknown> | null = null;
-        const mockBrain = {
-          storedSeedId: async () => null,
-          ownerOnlyMarkState: async () => ({ closed: false, rowSecurity: false, held: false, mirrorGap: null }),
-          readReplacementTarget: (args: Record<string, unknown>) => {
-            capturedReplacementArgs = args;
-            return null;
-          },
-        } as unknown as StoreBrain;
-        await withCallerAccess({
-          identity: ['member:alice-example'],
-          hidePrivate: true,
-          restricted: true,
-          remotePolicy: { privacyRelaxed: false, restricted: true, ownerMember: null, ownerReadsRestricted: false, membersReadLineage: false, schemaVersion: 354 },
-        }, async () => {
-          await rustReadReplacementTarget(mockBrain, {
-            targetId: Number(pubCuratedWorld.id),
-            sourceId: 'default',
-            excludePrivate: true,
-            ownPage: 'memory/members/alice-example',
-            lock: false,
-          });
-        });
-        expect((capturedReplacementArgs as { excludePrivate?: { ownerOnly?: string } } | null)?.excludePrivate?.ownerOnly).toBe('lineage');
-        expect((capturedReplacementArgs as { ownPagePolicy?: { ownerOnly?: string } } | null)?.ownPagePolicy?.ownerOnly).toBe('lineage');
 
         // (8) Pass 17: refuseForgetReachingOtherCopies hides private-entity world copy behind opaque refusal (never leaks slug)
         const unlinkedP17 = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {

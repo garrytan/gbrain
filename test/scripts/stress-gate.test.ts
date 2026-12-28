@@ -215,8 +215,8 @@ describe('race hunt plan', () => {
   });
 
   test('a set that does not fit at 3 iterations fails "race hunt over budget" naming the unrun files', () => {
-    const root = armsRepo(20);
-    const plan = planRaceHunt(root, { day: 0 }, weights(Object.fromEntries(list(20).map(f => [f, 40 * 60_000]))));
+    const root = armsRepo(40);
+    const plan = planRaceHunt(root, { day: 0 }, weights(Object.fromEntries(list(40).map(f => [f, 40 * 60_000]))));
     expect(plan.unrun.length).toBeGreaterThan(0);
     const report = buildReport({ plan, planResult: 'success', shardsResult: 'success', manifests: [], exemptions: { exemptions: [], openIssues: [] }, today: '2026-10-05', artifact: '' });
     expect(report.exit).toBe(1);
@@ -228,7 +228,7 @@ describe('race hunt plan', () => {
   // Test run 44479724268: 1,078 importers of changed helpers joined the 837
   // listed arms, the floor filled alphabetically and 193 listed arms never ran.
   test('listed arms take the 3-iteration floor before helper importers that sort ahead of them', () => {
-    const extras = Array.from({ length: 30 }, (_, i) => `test/aa-importer-${String(i).padStart(2, '0')}.test.ts`);
+    const extras = Array.from({ length: 60 }, (_, i) => `test/aa-importer-${String(i).padStart(2, '0')}.test.ts`);
     const files: Record<string, string> = { 'test/postgres-unit-arms.txt': `${list(20).join('\n')}\n` };
     for (const f of [...list(20), ...extras]) files[f] = "for (const b of testBackends()) describe(b, () => { test('x', () => {}); });\n";
     const root = repo(files).root;
@@ -272,11 +272,11 @@ describe('race hunt plan', () => {
     expect(RACE_SHARD_BUDGET_MS).toBeLessThanOrEqual(36 * 60_000);
   });
 
-  test('evicted stress cache with live pg-arms fallback fits the 56-shard floor with zero unrun files and intact 3-iteration items', () => {
+  test('evicted stress cache with live pg-arms fallback fits the 96-shard floor with zero unrun files and intact 3-iteration items', () => {
     const { root, names } = fastArmsDir(1250);
     const arms = Object.fromEntries(names.map((f, i) => [f, 18_000 + (i % 15) * 1_000]));
     const plan = planRaceHunt(root, { day: 0 }, { ...weights(arms), stress: new Map() });
-    expect(RACE_FLOOR_MAX_SHARDS * RACE_SHARD_BUDGET_MS).toBe(2016 * 60_000);
+    expect(RACE_FLOOR_MAX_SHARDS * RACE_SHARD_BUDGET_MS).toBe(3456 * 60_000);
     expect(plan.unrun).toEqual([]);
     expect(plan.files.length).toBe(1250);
     expect(plan.files.every(f => f.iterations === RACE_MIN_ITERATIONS)).toBe(true);
@@ -287,16 +287,25 @@ describe('race hunt plan', () => {
     expect(plan.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
   });
 
-  test('27,500 ms partial pg-arms fallback with an isolated addon keeps all 1,250 listed arms grouped with or without optional E2E importers', () => {
+  test('a nightly floor over 1,250 slower arms queues past 56 shards and still runs every file', () => {
+    // Test schedule run 52074879974 failed "race hunt over budget": the 3-iteration floor needed more than 56 shards.
     const { root, names } = fastArmsDir(1250);
-    const addonFile = 'test/engine-parity/part7-seeded-embedding-withdrawal.test.ts';
-    mkdirSync(join(root, 'test/engine-parity'), { recursive: true });
-    writeFileSync(join(root, addonFile), "for (const b of testBackends()) describe(b, () => { test('x', () => {}); });\n");
-    const listed = [...names.slice(0, 1249), addonFile];
-    writeFileSync(join(root, 'test/postgres-unit-arms.txt'), `${listed.join('\n')}\n`);
-    const extras30 = Array.from({ length: 30 }, (_, i) => `test/e2e/aa-importer-${String(i).padStart(2, '0')}.test.ts`);
+    const arms = Object.fromEntries(names.map((f, i) => [f, 24_000 + (i % 15) * 1_000]));
+    const plan = planRaceHunt(root, { day: 0 }, { ...weights(arms), stress: new Map() });
+    expect(plan.unrun).toEqual([]);
+    expect(plan.files.length).toBe(1250);
+    expect(plan.shards.length).toBeGreaterThan(56);
+    expect(plan.shards.length).toBeLessThanOrEqual(RACE_FLOOR_MAX_SHARDS);
+    // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
+    expect(plan.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
+  });
+
+  test('27,500 ms partial pg-arms fallback keeps all 1,250 listed arms grouped with or without optional E2E importers', () => {
+    const { root, names } = fastArmsDir(1250);
+    const listed = names;
+    const extras1000 = Array.from({ length: 1000 }, (_, i) => `test/e2e/aa-importer-${String(i).padStart(4, '0')}.test.ts`);
     mkdirSync(join(root, 'test/e2e'), { recursive: true });
-    for (const f of extras30) writeFileSync(join(root, f), "test('e2e', () => {});\n");
+    for (const f of extras1000) writeFileSync(join(root, f), "test('e2e', () => {});\n");
     const w: Weights = {
       unit: new Map(), serialSeconds: new Map(),
       e2e: new Map([['test/e2e/seed.test.ts', 27_500]]),
@@ -307,32 +316,32 @@ describe('race hunt plan', () => {
     const listedOnly = planRaceHunt(root, { day: 0 }, w);
     expect(listedOnly.unrun).toEqual([]);
     expect(listedOnly.files.length).toBe(1250);
-    expect(listedOnly.shards.length).toBe(56);
+    expect(listedOnly.shards.length).toBe(55);
     expect(listedOnly.shards.flatMap(s => s.items).every(it => it.count === RACE_MIN_ITERATIONS)).toBe(true);
     // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
     expect(listedOnly.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
 
-    const with12Extras = planRaceHunt(root, { day: 0, extra: extras30.slice(0, 12) }, w);
+    const with12Extras = planRaceHunt(root, { day: 0, extra: extras1000.slice(0, 12) }, w);
     expect(with12Extras.unrun).toEqual([]);
     expect(with12Extras.files.length).toBe(1262);
-    expect(with12Extras.shards.length).toBe(56);
+    expect(with12Extras.shards.length).toBe(55);
     expect(with12Extras.shards.flatMap(s => s.items).every(it => it.count === RACE_MIN_ITERATIONS)).toBe(true);
     // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
     expect(with12Extras.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
 
-    const with30Extras = planRaceHunt(root, { day: 0, extra: extras30 }, w);
-    expect(with30Extras.shards.length).toBeLessThanOrEqual(RACE_FLOOR_MAX_SHARDS);
-    expect(with30Extras.unrun.length).toBeGreaterThan(0);
-    expect(with30Extras.unrun.every(f => extras30.includes(f))).toBe(true);
-    const scheduled = new Set(with30Extras.files.map(f => f.file));
+    const with1000Extras = planRaceHunt(root, { day: 0, extra: extras1000 }, w);
+    expect(with1000Extras.shards.length).toBeLessThanOrEqual(RACE_FLOOR_MAX_SHARDS);
+    expect(with1000Extras.unrun.length).toBeGreaterThan(0);
+    expect(with1000Extras.unrun.every(f => extras1000.includes(f))).toBe(true);
+    const scheduled = new Set(with1000Extras.files.map(f => f.file));
     for (const f of listed) expect(scheduled.has(f)).toBe(true);
-    expect(with30Extras.shards.flatMap(s => s.items).every(it => it.count === RACE_MIN_ITERATIONS)).toBe(true);
+    expect(with1000Extras.shards.flatMap(s => s.items).every(it => it.count === RACE_MIN_ITERATIONS)).toBe(true);
     // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
-    expect(with30Extras.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
+    expect(with1000Extras.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
   });
 
   test('all weight caches empty stays explicitly over budget without dropping files silently', () => {
-    const { root } = fastArmsDir(1250);
+    const { root } = fastArmsDir(2300);
     const plan = planRaceHunt(root, { day: 0 }, { ...weights(), stress: new Map() });
     expect(plan.unrun.length).toBeGreaterThan(0);
     expect(plan.shards.length).toBeLessThanOrEqual(RACE_FLOOR_MAX_SHARDS);

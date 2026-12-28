@@ -96,10 +96,9 @@ export const assertEngineTableNamesFree = (kind: SqlEngineKind, engine: Pick<Bra
  * another application's tables are why, so the command does not write into them. Anything else stays the caller's notice.
  */
 export async function refuseForeignTables(engine: Pick<BrainEngine, 'kind' | 'executeRaw'>): Promise<void> {
-  if (engine.kind === 'rust') return;
   try {
     await assertEngineTableNamesFree(engine.kind, engine);
-  } catch (error) { // capability-refusal-ok: a Rust engine returned above, and the caller prints its own schema notice
+  } catch (error) { // capability-refusal-ok: the caller prints its own schema notice
     if (error instanceof OperationError && error.code === 'foreign_table') throw error;
   }
 }

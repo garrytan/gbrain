@@ -73,7 +73,7 @@ export const MEMBERS_READ_LINEAGE_KEY = 'access.members_read_lineage';
  * question`) are owner-private. They fail closed; every other page keeps the
  * documented default (absent visibility is world).
  */
-function derivedPageSql(pageAlias: string): string {
+export function derivedPageSql(pageAlias: string): string {
   return `(${pageAlias}.type IN ('atom', 'question') OR (${pageAlias}.type = 'concept' AND ${pageAlias}.frontmatter->>'synthesized_by' IS NOT NULL))`;
 }
 
@@ -1396,16 +1396,13 @@ export function servesPolicyFrom(config: Record<string, string | undefined>): Se
 }
 
 /**
- * The remote read policy read fresh, for publication: whether an operator
- * relaxed privacy (the env hatch or the config opt-out, uncached) and whether
- * the brain holds member-access restrictions. Reads through the typed keyed
- * config read (getConfigValues) when the engine has it, so the Rust engine
- * serves it, and through executeRaw otherwise (a bare transaction handle
- * included; readConfigRows). An unreadable config counts as not opted out and
- * restricted (fail closed); the env hatch needs no read. Whom the brain serves
- * is then unknown (servesUnknown, GST-363): the requester-scope gate reads the
- * serves keys once more (readServesPolicy) and refuses an unbound read when that
- * fails too, because a timeout or a dropped pooled connection can fail this one
+ * The remote read policy read fresh, for publication: whether an operator relaxed privacy (the env
+ * hatch or the config opt-out, uncached) and whether the brain holds member-access restrictions.
+ * It reads through the typed keyed config read (getConfigValues) when the engine has it, and
+ * through executeRaw otherwise (a bare transaction handle included; readConfigRows). An unreadable config counts as not opted out and restricted (fail closed); the
+ * env hatch needs no read. Whom the brain serves is then unknown (servesUnknown, GST-363): the
+ * requester-scope gate reads the serves keys once more (readServesPolicy) and refuses an unbound
+ * read when that fails too, because a timeout or a dropped pooled connection can fail this one
  * statement while the next read succeeds.
  */
 export async function readRemotePolicyNow(engine: ConfigReader): Promise<RemotePolicy> {

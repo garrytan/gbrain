@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 373942,
-    "stdoutSha256": "afc46bdf1a47b60c68cf33e6bcaded8805cbce9e069c54e9eee4622192f728a0",
+    "stdoutBytes": 374046,
+    "stdoutSha256": "7cf07f92ed0848eded9658de703a68ee593fd50a1dd1f0c8fb9f4ff4f057624a",
     "toolNames": [
       "remember",
       "entity",
@@ -5185,7 +5185,7 @@
         "scope": "write"
       },
       {
-        "description": "Where a purchase you asked for stands: waiting, paid, refused, at the bank, or not sure. Without purchase_id, your last ones. A purchase that is not sure must never be repeated before the owner has checked.",
+        "description": "Where a purchase you asked for stands: waiting, confirmed by the shop, refused, at the bank, or not sure. Without purchase_id, your last ones. shop_says quotes the shop’s page: tell the owner those words, never that it is paid. A purchase that is not sure must never be repeated before the owner has checked.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,

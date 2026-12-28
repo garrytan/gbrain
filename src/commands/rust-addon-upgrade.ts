@@ -4,12 +4,13 @@
  */
 import { loadConfig } from '../core/config.ts';
 import type { EngineConfig } from '../core/types.ts';
-import { rustEngineRetired } from '../core/retired-rust-engine.ts';
-import { shadowStateFor } from '../shadow/state.ts';
+import { rustEngineRetired, rustEngineRetiredBesideBrain } from '../core/retired-rust-engine.ts';
+import { shadowMarkedOn } from './shadow-home.ts';
 
-/** True when the configured brain runs on the Rust engine or has Rust engine shadow mode on. Reads files only. */
-export function configuredBrainUsesRust(config: EngineConfig | null = loadConfig() as EngineConfig | null): boolean {
-  return !!config && (config.engine === 'rust' || !!shadowStateFor(config));
+/** `engine` when the configured brain names the first Rust engine, `shadow` when a PGLite or Postgres brain was left with its shadow mode on. Reads files only. */
+export function configuredRustUse(config: EngineConfig | null = loadConfig() as EngineConfig | null): 'engine' | 'shadow' | null {
+  if (!config) return null;
+  return config.engine === 'rust' ? 'engine' : shadowMarkedOn(config) ? 'shadow' : null;
 }
 
 /**
@@ -17,15 +18,17 @@ export function configuredBrainUsesRust(config: EngineConfig | null = loadConfig
  * brain gets null. Never throws and changes nothing, so an upgrade never fails over it.
  */
 export function warnRustEngineRetiredAfterUpgrade(
-  usesRust: () => boolean = () => configuredBrainUsesRust(),
+  rustUse: () => ReturnType<typeof configuredRustUse> = () => configuredRustUse(),
   log: (line: string) => void = (line) => console.error(line),
 ): string | null {
+  let use: ReturnType<typeof configuredRustUse>;
   try {
-    if (!usesRust()) return null;
+    use = rustUse();
   } catch {
     return null; // silent-read-ok: no readable config means no Rust brain to warn about
   }
-  const err = rustEngineRetired();
+  if (!use) return null;
+  const err = use === 'engine' ? rustEngineRetired() : rustEngineRetiredBesideBrain();
   const warning = `${err.message} ${err.suggestion}`;
   log(warning);
   return warning;

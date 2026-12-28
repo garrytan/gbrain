@@ -31,7 +31,7 @@ const SEEDED_TABLES = new Set(['config', 'sources', 'persistence_brain', 'shared
  * already holds files is refused here, before init creates or changes anything.
  */
 export async function isNewContentDatabase(engine: Pick<BrainEngine, 'kind' | 'readFreshContentDatabase' | 'executeRaw'>, root?: string): Promise<boolean> {
-  const fresh = await engine.readFreshContentDatabase() || (engine.kind !== 'rust' && await firstSetupNeverFinished(engine));
+  const fresh = await engine.readFreshContentDatabase() || await firstSetupNeverFinished(engine);
   if (fresh && root && existsSync(root)) refuseFilledRoot(resolve(root));
   return fresh;
 }

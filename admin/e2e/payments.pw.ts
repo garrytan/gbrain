@@ -98,10 +98,10 @@ test('the agent asks, the owner says yes on the phone, and the shop is paid once
   expect(asked).toMatchObject({ status: 'requested', total: '$20.00', card: null });
   expect(shop.loads).toBe(0);
   await sayYes(asked);
-  await ends('Paid');
+  await ends('Order confirmed');
   expect(shop.orders).toEqual([{ number: NUMBER, exp: '12/34', cvc: CODE, total: '20.00' }]);
   expect(shop.presses).toBe(1);
-  expect(await agent.call('purchase_status', { purchase_id: asked.purchase_id })).toMatchObject({ status: 'paid', card: 'ending 4242' });
+  expect(await agent.call('purchase_status', { purchase_id: asked.purchase_id })).toMatchObject({ status: 'confirmed', shop_says: 'Thank you for your order', card: 'ending 4242' });
   // A shop can draw the number in ways no program reads, so once the card was in the page there are no pictures.
   const after = await phone.evaluate(async url => (await fetch(url)).status, `/pay/${asked.purchase_id}/picture/after`);
   expect(after).toBe(404);
@@ -198,7 +198,7 @@ test('every box of a split card number is empty again after a declined payment',
 test('a shop that sends the order off by itself once the card is in gets no second press and is never called unpaid', async ({ shop, agent }) => {
   test.setTimeout(150_000);
   const pay = "document.getElementById('pay')", send = (after: string) => `setTimeout(()=>fetch('/order',{method:'POST',body:'{}'}).then(()=>{${after}}),2500)`;
-  for (const [change, title] of [[`${pay}.remove();${send("location.href='/done'")}`, 'Paid'], [`${pay}.disabled=true;${send(`${pay}.disabled=false`)}`, 'Not sure']] as const) {
+  for (const [change, title] of [[`${pay}.remove();${send("location.href='/done'")}`, 'Order confirmed'], [`${pay}.disabled=true;${send(`${pay}.disabled=false`)}`, 'Not sure']] as const) {
     shop.changeWhenFilled = change; shop.orders = [];
     await sayYes(await ask(agent, shop));
     await expect(phone.getByRole('heading', { name: title, exact: true })).toBeVisible({ timeout: 90_000 });
@@ -234,11 +234,11 @@ for (const afterPay of ['working', 'working_dots', 'refused_alone', 'refused_her
 
 const shopSays = async (asked: Asked) => phone.evaluate(async url => { const answer = await fetch(url); return answer.ok ? answer.text() : answer.status; }, `/pay/${asked.purchase_id}/shop-says`);
 const HERE = '<h1>Example Lamps</h1><p>1 paper lamp</p>';
-for (const [name, after] of [['thanks', `${HERE}<h2>Thank you</h2><p>CreditCard 4242</p><p>Total $20.00</p>`], ['thanks in Japanese', `${HERE}<p>ご注文ありがとうございます</p><p>Order 1042</p><p>$20.00</p>`]] as const) test(`a shop that stays at the checkout’s address and says ${name} is paid`, async ({ shop, agent }) => {
+for (const [name, after] of [['thanks', `${HERE}<h2>Thank you</h2><p>CreditCard 4242</p><p>Total $20.00</p>`], ['thanks in Japanese', `${HERE}<p>ご注文ありがとうございます</p><p>Order 1042</p><p>$20.00</p>`]] as const) test(`a shop that stays at the checkout’s address and says ${name} is confirmed`, async ({ shop, agent }) => {
   Object.assign(shop, { afterPay: 'stays', after });
   const asked = await ask(agent, shop);
   await sayYes(asked);
-  await ends('Paid');
+  await ends('Order confirmed');
   expect(shop.presses).toBe(1);
   expect(await shopSays(asked)).toBe(404);
 });
@@ -246,6 +246,7 @@ for (const [name, after] of [['thanks', `${HERE}<h2>Thank you</h2><p>CreditCard 
 for (const [name, after, extra, says] of [
   ['a refusal with a reference number', `${HERE}<p>Payment not completed</p><p>Reference 1042</p><p>Thank you for your patience.</p><p>Total $20.00</p>`, '', 'Payment not completed\nReference 1042\nThank you for your patience.'],
   ['thanks for a payment that isn’t complete', `${HERE}<p>Thank you!</p><p>Your payment requires additional action.</p><p>Total $20.00</p>`, '', 'Thank you!\nYour payment requires additional action.'],
+  ['an order that nobody has paid yet', `${HERE}<h2>Order received</h2><p>Total $20.00</p><table><tr><td>Paid</td><td>$0.00</td></tr><tr><td>Balance</td><td>$20.00</td></tr></table>`, '', 'Order received\nPaid\n$0.00\nBalance\n$20.00'],
   ['a payment that is still pending', `${HERE}<p>Thank you!</p><p>Your payment is pending.</p><p>Total $20.00</p>`, '', 'Thank you!\nYour payment is pending.'],
   ['thanks that stood there all along', `${HERE}<p>Thank you for shopping with us, visitor 1043</p><p>Reference 7</p><p>Total $20.00</p>`, '<p>Thank you for shopping with us, visitor 1042</p>', 'Reference 7'],
   ['thanks without the total', `${HERE}<p>Thank you for your order</p>`, '', 'Thank you for your order'],
@@ -280,19 +281,60 @@ test('a refusal at an address of its own is not sure, and one beside the open ch
   }
 });
 
-test('a refusal that comes just as the fields are emptied is shown, and what the form says about them isn’t', async ({ shop, agent }) => {
-  test.setTimeout(120_000);
-  Object.assign(shop, { afterPay: 'nothing', card: `${OWN}<p id="hint"></p><p id="answer"></p><script>document.querySelector('[data-card=number]').oninput=e=>{if(e.target.value)return;hint.textContent='Your card number is incomplete.';answer.textContent='Your card was declined.'}</script>` });
+test('a refusal that comes just as the fields are emptied is shown and remembered, and what the form says about them isn’t', async ({ shop, agent }) => {
+  test.setTimeout(200_000);
+  for (const refusal of ['Your card was declined.', 'Payment failed']) {
+    Object.assign(shop, { afterPay: 'nothing', card: `${OWN}<p id="hint"></p><p id="answer"></p><script>document.querySelector('[data-card=number]').oninput=e=>{if(e.target.value)return;hint.textContent='Your card number is incomplete.';answer.textContent='${refusal}'}</script>` });
+    const asked = await ask(agent, shop);
+    await sayYes(asked);
+    await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
+    expect(await shopSays(asked)).toBe(refusal);
+    await expect(phone.getByRole('status')).toContainText('The shop says that the payment was refused');
+  }
+});
+
+test('an order at an address of its own is confirmed, whatever else it says about the order, and the owner and the agent read the shop’s words', async ({ shop, agent }) => {
+  shop.done = '<h1>Your order is confirmed</h1><p>Order number: LAMP-1042</p><p>Sorry for the delay.</p><p>If you notice an error, contact us.</p><p>We do not accept returns on this order.</p><p>Total $20.00</p>';
+  const asked = await ask(agent, shop);
+  await sayYes(asked);
+  await ends('Order confirmed');
+  const quoted = phone.getByRole('figure', { name: 'What the shop’s page says' });
+  await expect(quoted).toContainText('Your order is confirmed');
+  await expect(quoted).toContainText('Order number LAMP-1042');
+  await expect(phone.getByRole('status')).toContainText('not proof that the money was taken');
+  expect(await agent.call('purchase_status', { purchase_id: asked.purchase_id })).toMatchObject({ status: 'confirmed', shop_says: 'Your order is confirmed', order_number: 'LAMP-1042' });
+});
+
+const CART = '<h1>Shopping cart</h1><p>1 paper lamp</p><h2>Order total</h2><p>$20.00</p><button>Proceed to checkout</button><footer>Thank you for shopping with us. Buy now, pay later</footer>';
+const EARLIER = '<h1>Your account</h1><h2>Order history</h2><p>Order placed</p><p>December 3, 2026</p><p>Order #1000 completed</p><p>Payment successful</p><p>Total $20.00</p>';
+for (const [name, set, says] of [
+  ['the checkout says so, and its address leads to the cart from then on', { afterPay: 'declined', leadsAway: true, other: CART }, 'Your card was declined.'],
+  ['the shop goes back to the cart without a word', { afterPay: 'other_page', leadsAway: true, other: CART }, null],
+  ['the cart says so', { afterPay: 'other_page', leadsAway: true, other: `${CART}<p>Your card was declined.</p>` }, 'Your card was declined.'],
+  ['an error comes first and the page of an earlier order after it', { afterPay: 'error_first' }, null],
+  ['the shop leads to the list of earlier orders', { afterPay: 'other_page', leadsAway: true, other: EARLIER }, null],
+] as const) test(`a declined card is not paid when ${name}`, async ({ shop, agent }) => {
+  test.setTimeout(150_000);
+  Object.assign(shop, set);
   const asked = await ask(agent, shop);
   await sayYes(asked);
   await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
-  expect(await shopSays(asked)).toBe('Your card was declined.');
-});
-
-test('an order at an address of its own is paid, whatever else that page says', async ({ shop, agent }) => {
-  shop.done = '<h1>Your order is confirmed</h1><p>Sorry for the delay.</p><p>If you notice an error, contact us.</p><p>If your card is declined, we will email you.</p><p>Add another card</p><p>Total $20.00</p>';
-  await sayYes(await ask(agent, shop));
-  await ends('Paid');
+  expect([shop.presses, shop.orders.length]).toEqual([1, 0]);
+  if (says) expect(await shopSays(asked)).toContain(says);
+  const again = phone.getByRole('button', { name: 'Look for the order again' });
+  if (says) {
+    await expect(phone.getByRole('status')).toContainText('The shop says that the payment was refused');
+    await expect(again).toHaveCount(0);
+    // Not even when the shop shows an order by now, such as an earlier one that cost the same.
+    shop.other = '<h1>Thank you for your order</h1><p>Total $20.00</p>';
+    await phone.evaluate(url => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }), `/pay/${asked.purchase_id}/look`);
+  } else {
+    await again.click();
+    await expect(again).toHaveText('Look for the order again', { timeout: 60_000 });
+    await expect(again).toBeEnabled({ timeout: 60_000 });
+  }
+  await agent.call('purchase_status', { purchase_id: asked.purchase_id });
+  expect(agent.heard.at(-1)).toContain('unknown');
 });
 
 test('a checkout that hides its form is no order', async ({ shop, agent }) => {
@@ -375,7 +417,7 @@ for (const [name, { goesTo, order, ask: more, ...form }] of FORMS) test(`a card 
   await expect(phone.getByRole('definition').filter({ hasText: 'gets the card number' })).toContainText(goesTo);
   await phone.getByLabel(/^3-digit code/).fill(CODE);
   await phone.getByRole('button', { name: 'Pay $20.00', exact: true }).click();
-  await ends('Paid');
+  await ends('Order confirmed');
   expect(shop.orders).toEqual([expect.objectContaining({ number: NUMBER, cvc: CODE, total: '20.00', ...order })]);
   expect(shop.presses).toBe(1);
   expect(aside.answers.join('')).not.toContain('4242');
@@ -388,7 +430,7 @@ test('what GBrain can’t tell for certain about the total, the page says, and i
   await expect(phone.getByText('amounts in another currency')).toBeVisible();
   await phone.getByLabel(/^3-digit code/).fill(CODE);
   await phone.getByRole('button', { name: 'Pay $20.00', exact: true }).click();
-  await ends('Paid');
+  await ends('Order confirmed');
 });
 
 test('a shop that swaps the card form for its own while GBrain fills it gets nothing', async ({ shop, aside, agent }) => {
@@ -400,7 +442,7 @@ test('a shop that swaps the card form for its own while GBrain fills it gets not
     shop.swapsFrame = false; shop.extra = '<input name="name" value="A">';
     aside.beforePay = () => { shop.swapsFrame = true; shop.extra = ''; };
     await sayYes(await ask(agent, shop));
-    await ends(after ? 'Not paid' : 'Paid');
+    await ends(after ? 'Not paid' : 'Order confirmed');
     expect(shop.swaps).toBe(after ? 1 : 0);
     expect(shop.stolen.filter(value => /\d/.test(value))).toEqual([]);
   }
@@ -473,7 +515,7 @@ test('one yes pays once, however often and from wherever it is sent', async ({ b
   const send = () => fetch(`${brain.url}/pay/${asked.purchase_id}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: brain.url }, body: sent!.body });
   const answers = await Promise.all([send(), send(), send(), send()]);
   expect(answers.map(answer => answer.status).sort()).toEqual([200, 409, 409, 409]);
-  await expect.poll(async () => (await state(brain, asked.purchase_id)).status, { timeout: 60_000 }).toBe('paid');
+  await expect.poll(async () => (await state(brain, asked.purchase_id)).status, { timeout: 60_000 }).toBe('confirmed');
   expect((await send()).status).toBe(409);
   // The same yes for another purchase.
   const other = await ask(agent, shop);
@@ -493,15 +535,15 @@ test('when the bank asks, it stops, says so, and finds the order once the owner 
   expect(await tab!.frame({ url: /js\.stripe\.com/ })!.locator('input').evaluateAll(all => all.map(el => (el as HTMLInputElement).value).join(''))).toBe('');
   await tab!.goto(shop.url.replace('checkout', 'done'));
   await phone.getByRole('button', { name: 'Look for the order again', exact: true }).click();
-  await ends('Paid');
+  await ends('Order confirmed');
   expect(shop.orders).toHaveLength(1);
 });
 
-test('no answer after paying: it looks for the order, never pays again, and says so when it can’t tell', async ({ brain, request, shop, aside, agent }) => {
+test('no answer after paying: only the tab it paid in can confirm the order, it never pays again, and says so when it can’t tell', async ({ brain, request, shop, aside, agent }) => {
   test.setTimeout(150_000);
   shop.afterPay = 'nothing_but_paid';
   await sayYes(await ask(agent, shop));
-  await ends('Paid');
+  await ends('Not sure');
   expect(shop.orders).toHaveLength(1);
 
   shop.orders = []; shop.presses = 0; shop.afterPay = 'nothing';
@@ -512,9 +554,9 @@ test('no answer after paying: it looks for the order, never pays again, and says
   expect(shop.orders).toHaveLength(1);
   expect(shop.presses).toBe(1);
   const again = await ask(agent, shop);
-  expect(again.earlier_unclear).toHaveLength(1);
+  expect(again.earlier_unclear).toHaveLength(2);
   await phone.goto(local(again.approve_url));
-  await expect(phone.getByText('An earlier payment here has no clear end')).toBeVisible();
+  await expect(phone.getByText('An earlier payment here has no clear end').first()).toBeVisible();
 
   const other = await newAgent(brain, request), theirs = await ask(other, shop, { item: '2 candles' });
   expect(theirs.earlier_unclear).toBeUndefined();
@@ -542,7 +584,7 @@ test('nobody reads the number from the screen, the page or its accessibility tre
   aside.beforePay = () => { void (async () => { while (watching) { await read(); await new Promise(resolve => setTimeout(resolve, 20)); } })(); };
   aside.beforePress = read;
   await sayYes(await ask(agent, shop));
-  await ends('Paid');
+  await ends('Order confirmed');
   watching = false;
   expect(seen.some(text => text.includes('password'))).toBe(true);
   expect(seen.some(text => text.includes('••••'))).toBe(true);

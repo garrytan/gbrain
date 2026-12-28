@@ -1,11 +1,9 @@
 /**
  * Standalone SQLite WAL store for GBrain Agent Relay v2 (relay-v2.sqlite).
  *
- * Uses bun:sqlite prepare()/run() ONLY (zero BrainEngine, zero Postgres, zero
- * PGLite, zero Rust, raw-SQL ratchet = 0). Implements grants, targets, sessions
- * (with max_concurrent_sessions / max_lanes quotas), append-only event WAL with
- * durable compaction-surviving dedupe + rolling_snapshot_json, scoped nonces,
- * and v2 canary receipts.
+ * Uses bun:sqlite prepare()/run() ONLY. Implements grants, targets, sessions (with
+ * max_concurrent_sessions / max_lanes quotas), append-only event WAL with durable
+ * compaction-surviving dedupe + rolling_snapshot_json, scoped nonces, and v2 canary receipts.
  */
 import type { Database } from 'bun:sqlite';
 import { randomUUID } from 'node:crypto';

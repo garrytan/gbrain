@@ -16,16 +16,13 @@ import { readFromPageAloneSql } from '../facts/gone-page-facts.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { withdrawalCoversFactSql } from '../access/member-facts.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { heldByAnother, heldByEarlier, record, RENAMES } from '../facts/rename-records-sql.ts';
 import { withTrustKeep } from './context.ts';
 import { LIMITED_SQL } from './kept-pages.ts';
 
-const RENAMES = `(SELECT source_id, old_slug, new_slug, created_at AS at FROM slug_rename_history
-  UNION ALL SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases a WHERE a.notes = 'rename'
-    AND NOT EXISTS (SELECT 1 FROM slug_rename_history h WHERE h.source_id = a.source_id AND h.old_slug = a.alias_slug AND h.new_slug = a.canonical_slug AND h.created_at >= a.created_at))`;
 const carry = (from: string, to: string) => `UPDATE facts f SET context = ${to} || substr(f.context, length(${from}) + 1),
   source_session = CASE WHEN f.source_session IN ('put_page:' || ${from}, 'sync:' || ${from}) THEN split_part(f.source_session, ':', 1) || ':' || ${to} ELSE f.source_session END`;
 const older = (slug: string) => `EXISTS (SELECT 1 FROM pages c WHERE c.source_id = f.source_id AND c.slug = ${slug} AND c.created_at <= f.created_at)`;
-const record = (which: string) => `EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND ${which})`;
 /** A page came back to `name`, or one that had it was purged. */
 const hadTwice = (name: string) => record(`e.old_slug = ${name} AND e.new_slug = ${name}`);
 const arrived = (name: string) => `e.new_slug = ${name} AND e.old_slug <> ${name}`;
@@ -41,21 +38,9 @@ const claimSql = () => `${carry('r.old_slug', 'COALESCE($3::text, r.new_slug)')}
 
 const CLOSE = "UPDATE facts f SET visibility = 'private'";
 const mayClose = () => `(NOT ${privatePagesFilterFragment('p')} OR ${LIMITED_SQL}) AND f.source_id = p.source_id AND f.visibility <> 'private'`;
-/** Another page left the name `old` after fact `f` was written and before `left`, when page `led` first did, so that other page had it. */
-const heldByEarlier = (old: string, led: string, left: string) => record(`e.old_slug = ${old} AND e.new_slug NOT IN (${old}, ${led}) AND e.at >= f.created_at AND e.at < ${left}`);
-/**
- * Page `p` had left the name before fact `f` was written, and a page that took it since had it then: it was new or came
- * from elsewhere, has the name now or left it later, and is neither back from a deletion nor joined by another page since.
- */
-const HELD_BY_LATER = `r.at <= f.created_at AND EXISTS (SELECT 1 FROM pages q CROSS JOIN LATERAL (SELECT 'infinity'::timestamptz AS at WHERE q.slug = r.old_slug
-    UNION ALL SELECT e.at FROM ${RENAMES} e WHERE e.source_id = q.source_id AND e.old_slug = r.old_slug AND e.new_slug = q.slug AND e.at >= f.created_at) gone
-  WHERE q.source_id = f.source_id AND q.id <> p.id AND q.deleted_at IS NULL
-    AND (q.created_at BETWEEN r.at AND f.created_at OR ${record('e.new_slug = q.slug AND e.old_slug <> r.old_slug AND e.at BETWEEN r.at AND f.created_at')})
-    AND NOT ${record('e.new_slug = q.slug AND e.old_slug NOT IN (r.old_slug, q.slug) AND e.at > f.created_at AND e.at < gone.at')}
-    AND NOT EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = q.id AND v.is_deleted AND v.snapshot_at >= f.created_at))`;
 /** The facts under names that page `p`, now or until now at `named`, had before, unless the records show another page there when they were written. */
 const leftInDoubt = (named: string) => `${CLOSE} FROM pages p, (SELECT source_id, old_slug, new_slug, min(at) AS at FROM ${RENAMES} d GROUP BY source_id, old_slug, new_slug) r
-  WHERE ${mayClose()} AND r.source_id = p.source_id AND r.new_slug = ${named} AND ${fromName()} AND NOT ${heldByEarlier('r.old_slug', 'r.new_slug', 'r.at')} AND NOT (${HELD_BY_LATER})`;
+  WHERE ${mayClose()} AND r.source_id = p.source_id AND r.new_slug = ${named} AND ${fromName()} AND NOT ${heldByAnother('r.old_slug', 'r.new_slug', 'r.at')}`;
 
 type FactTx = Pick<BrainEngine, 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'>;
 const carryFacts = async <T>(tx: FactTx, sql: string, params: unknown[]): Promise<T[]> => {

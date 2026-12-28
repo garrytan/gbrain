@@ -5,7 +5,6 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { BeliefEventInsertRow } from '../../src/core/engine-sql/belief-ledger.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { createSource, parityArms } from './harness.ts';
@@ -23,14 +22,8 @@ function event(incarnation: string, ord: number, over: Partial<BeliefEventInsert
 }
 // Fixture only: the append/source/history adapters stay held at this cut. No production capability changes.
 async function seed(engine: BrainEngine, backend: string, rows: (inc: string) => BeliefEventInsertRow[]) {
-  if (backend === 'rust') {
-    const { brain } = (engine as RustEngine).openStore('listBeliefCarrierEvents');
-    const source = await brain.readLedgerSource('default');
-    await brain.insertBeliefEvents(rows(source.incarnation));
-  } else {
-    const source = (await engine.readLedgerSource('default'))!;
-    await engine.insertBeliefEvents(rows(source.incarnation));
-  }
+  const source = (await engine.readLedgerSource('default'))!;
+ await engine.insertBeliefEvents(rows(source.incarnation));
 }
 parityTest('belief ledger redaction is source filtered and idempotent', {
   methods: ['listBeliefCarrierEvents', 'readBeliefEventValue',
@@ -69,9 +62,7 @@ parityTest('belief carrier field rewrites preserve and rechain predecessor hashe
   expect(rewritten!.redacted_fields).toEqual(['context']);
   const query = { sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 10,
     recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false };
-  const rows = backend === 'rust'
-    ? await (engine as RustEngine).openStore('listBeliefCarrierEvents').brain.readBeliefHistoryRows({ ...query, floor: { honorAliases: false, entityPrivacy: true } }) as Array<{ id: number; value_hash: string | null; prior_hash: string | null }>
-    : await engine.readBeliefHistoryRows(query);
+  const rows = await engine.readBeliefHistoryRows(query);
   expect(rows.find(r => Number(r.id) === Number(second.id))!.prior_hash).toBe('new-hash');
   return { rewritten, chain: rows.map(r => ({ value_hash: r.value_hash, prior_hash: r.prior_hash })) };
 });
