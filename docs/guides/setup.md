@@ -392,7 +392,8 @@ Registering MCP makes the tools available; it does not make agents use them.
 Without a line in the harness's own instructions, sessions rarely call the
 brain. So setup also writes one short marked block (`<!-- gbrain:brain-first:begin -->`
 … `<!-- gbrain:brain-first:end -->`) into the file the harness loads every
-session: before answering any turn, search the brain first, read the best hit,
+session: before answering any turn, search the brain first (a message that needs no
+knowledge, like thanks, needs no search), read the best hit,
 fill gaps with other tools, apply your own access rules (`source_ids` narrows a
 search to what the current requester may see), then finish the task. On a brain
 that serves several people, once this harness's stdio server is bound to a member,

@@ -47,9 +47,9 @@ export const SAVED_FACTS_COLLAPSE_WINDOW = 50;
 export const SAVED_FACT_COLLAPSE_COLUMNS = 'f.source_id, f.visibility, f.created_at, f.attributed_to, gbrain_fact_fingerprint(f.fact) AS fact_fingerprint';
 export type CollapseColumns = { source_id: string; visibility: string; created_at: Date | string; attributed_to: FactAttribution | null; fact_fingerprint: string };
 
-/** A saved fact as the response carries it, without the collapse columns and member ids. */
-export function stripCollapseColumns<T extends CollapseColumns & { collapsed_ids?: number[] }>({ source_id: _s, visibility: _v, created_at: _c, attributed_to: _a, fact_fingerprint: _f, collapsed_ids: _i, ...rest }: T): Omit<T, keyof CollapseColumns | 'collapsed_ids'> {
-  return rest;
+/** A saved fact as the response carries it, without the collapse columns and member ids. A fact with no date of its own says when it was saved. */
+export function stripCollapseColumns<T extends CollapseColumns & { valid_from: string | null; collapsed_ids?: number[] }>({ source_id: _s, visibility: _v, created_at, attributed_to: _a, fact_fingerprint: _f, collapsed_ids: _i, ...rest }: T): Omit<T, keyof CollapseColumns | 'collapsed_ids'> & { saved_at?: string } {
+  return rest.valid_from === null ? { ...rest, saved_at: new Date(created_at).toISOString() } : rest;
 }
 
 async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[], opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier; operators?: ParsedQueryOperators; beforeDate?: string; beforeDateInclusive?: boolean }, limit: number): Promise<Array<EntityFact & CollapseColumns>> {

@@ -37,7 +37,7 @@ import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { probeBlock, spliceBlock, type BlockMarkers } from '../managed-block.ts';
-import { renderBrainFirstTurnRule, writeUnlessChanged, type BrainFirstAccess } from './brain-first.ts';
+import { NO_LOOKUP_LINE, renderBrainFirstTurnRule, writeUnlessChanged, type BrainFirstAccess } from './brain-first.ts';
 import { hasUserHooks, ownCommands, ownEntries, readHermesConfig, removeBlockEntries, setBlockAside, setBlockEntry, type HookBlock } from './hermes-hook-block.ts';
 import { isHookLauncherPath, shellWords } from './hook-launcher.ts';
 import { isSkillResolverCommand, SKILL_RESOLVER_LANE_TOKEN } from './skill-resolver-lane.ts';
@@ -59,15 +59,15 @@ const isGbrainFile = (path: string | undefined): boolean => /^gbrain(?:-(?:darwi
  */
 function shippedRules(text: string): string[] {
   const [, launcher, server] = /^GBrain: before answering this turn, check GBrain first \((?:`(.+) search "<names>"`|[^)]* on the `([^`]+)` MCP server\))/.exec(text) ?? [];
-  const wording = (how: string, find: string, results: string) => `GBrain: before answering this turn, check GBrain first (${how}) for the people, companies, projects, meetings and decisions it touches.${find} ${results} Then answer and finish the task.`;
+  const wording = (how: string, find: string, results: string) => ['', ` ${NO_LOOKUP_LINE}`].map((skip) => `GBrain: before answering this turn, check GBrain first (${how}) for the people, companies, projects, meetings and decisions it touches.${skip}${find} ${results} Then answer and finish the task.`);
   const all = 'Results span every source it holds: use only what the current requester may see.';
-  if (launcher !== undefined) return isGbrainFile(launcher) ? [wording(`\`${launcher} search "<names>"\` or \`${launcher} query "<question>"\``, '', all)] : [];
+  if (launcher !== undefined) return isGbrainFile(launcher) ? wording(`\`${launcher} search "<names>"\` or \`${launcher} query "<question>"\``, '', all) : [];
   if (server === undefined) return [];
   const namespace = server.replace(/[^A-Za-z0-9_]/g, '_');
   const surfaces = [['recall', 'entity', ['recall', 'entity', 'remember']], ['search', 'query', ['search', 'query', 'get_page']], ['search', 'query', ['recall', 'entity', 'search', 'query']]] as const;
   return surfaces.flatMap(([one, two, tools]) => [
     '', ...['mcp_', 'mcp__'].map((lead) => ` Its tools are not listed directly: find them with \`tool_search\` (they register as ${tools.map((t) => `\`${lead}${namespace}${lead.slice(3)}${t}\``).join(', ')}) and call the one it returns.`),
-  ].flatMap((find) => [all, 'This connection reads only what the person asking may read.'].map((results) => wording(`\`${one}\` or \`${two}\` on the \`${server}\` MCP server`, find, results))));
+  ].flatMap((find) => [all, 'This connection reads only what the person asking may read.'].flatMap((results) => wording(`\`${one}\` or \`${two}\` on the \`${server}\` MCP server`, find, results))));
 }
 
 function isValidTurnRuleText(text: unknown): text is string {
