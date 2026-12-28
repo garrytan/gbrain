@@ -15,6 +15,7 @@ import { iso } from './recall.ts';
 const DEPTH_MOST = 10;
 const PAGES_DEFAULT = 50;
 const PAGES_MOST = 500;
+const LINKS_MOST = 5000;
 const TYPES_NAMED = 20;
 
 export interface LinksAnswer { answer: unknown; notices: Notice[]; meta: Record<string, unknown>; /** What a person at the terminal reads beside it. */ lines: string[] }
@@ -53,7 +54,7 @@ async function backlinks(c: Call): Promise<void> {
   // A cursor goes on in the same list, asked for by the same kind of caller.
   const listing = parseLinkListing(ctx, 'get_backlinks', p, { sourceIds: c.caller.only, excludePrivate: !('local' in c.caller) }, isPlace(byPage ? 3 : 8));
   const limit = byPage && p.limit === undefined ? PAGES_DEFAULT : listing.limit;
-  const asked = { slug: text('slug', p.slug), all: status === 'all', by_page: byPage, limit, ...(as_of ? { as_of } : {}), ...(type ? { kind: type } : {}) };
+  const asked = { slug: text('slug', p.slug), all: status === 'all', by_page: byPage, limit: listing.all && !byPage ? LINKS_MOST : limit, ...(as_of ? { as_of } : {}), ...(type ? { kind: type } : {}) };
   let told = await c.tell({ backlinks: { ...asked, ...(listing.afterId ? { after: listing.afterId } : {}) } });
   const rows = told.rows as Link[];
   while (listing.all && told.next) {
