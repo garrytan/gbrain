@@ -100,6 +100,7 @@ import { writeReceipt } from '../extract/receipt-writer.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
 import { pendingLegacyRows } from '../facts/pending-legacy-rows.ts';
+import { waitingFactPages } from '../trust/deleted-lines.ts';
 import { listReusedSlugPages } from '../engine-sql/old-slug-facts.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
 import { factsFenceView } from '../facts-fence.ts';
@@ -1008,8 +1009,10 @@ export async function runExtractFacts(
   // #6946, #7098: so do the database-only rows of a clone gbrain owns or a read-only mirror, which is never fenced.
   const reused = await listReusedSlugPages(engine, [sourceId]);
   const pending = await pendingLegacyRows(engine, sourceId, reused.flatMap(page => page.ids));
-  const legacySlugs = new Set(pending.keys());
-  const gating = await readOnlyCheckout(engine, sourceId) ? [] : [...pending].filter(([slug]) => !unboundRefused.has(slug));
+  // Facts the owner deleted in a page's file and hasn't decided on keep that page out of reconciliation too, without a warning.
+  const waiting = await waitingFactPages(engine, sourceId);
+  const legacySlugs = new Set([...pending.keys(), ...waiting.keys()]);
+  const gating = await readOnlyCheckout(engine, sourceId) ? [] : [...pending].map(([slug, n]) => [slug, n - (waiting.get(slug) ?? 0)] as const).filter(([slug, n]) => n > 0 && !unboundRefused.has(slug));
   const legacyCount = gating.reduce((sum, [, n]) => sum + n, 0);
   result.legacyRowsPending = legacyCount;
   result.legacyPages = gating.map(([slug]) => slug).sort();
