@@ -164,6 +164,7 @@ test/dedupe-collapse.test.ts
 test/dedupe-contact-link-stays-rejectable-13278.test.ts
 test/dedupe-decision-follows-rename-13325.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
+test/deleted-event-timeline-reads.test.ts
 test/deleted-lines-review.test.ts
 test/deleted-pages-stay-as-closed.test.ts
 test/delta-beliefs-link-context-2957.test.ts
@@ -181,6 +182,7 @@ test/doctor-access-reach.test.ts
 test/doctor-attest-read-shared-scope.test.ts
 test/doctor-content-sanity-audit-settled.test.ts
 test/doctor-database-encoding.test.ts
+test/doctor-duplicate-page-advice.test.ts
 test/doctor-facts-absorb-single-pass-12131.test.ts
 test/doctor-facts-no-worker-6991.test.ts
 test/doctor-frontmatter-holds.test.ts
@@ -690,6 +692,7 @@ test/ignored-privacy-labels.test.ts
 test/image-sync-keeps-attachments.test.ts
 test/imessage-owned-folder.test.ts
 test/import-calls-deleted-page.test.ts
+test/import-code-slug-collision-12522.test.ts
 test/import-file-result-callback-gbra130.test.ts
 test/import-frontmatter-key-order-5158.test.ts
 test/import-identity-connection-loss.test.ts
@@ -1294,6 +1297,7 @@ test/remote-save-unreadable-facts.test.ts
 test/remote-writeback-lossless-13053.test.ts
 test/remove-link-strict-optional-13044.test.ts
 test/removed-source-grants.test.ts
+test/removed-text-stays-13300.test.ts
 test/rename-after-night-purge.test.ts
 test/rename-atom-lineage-7462.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
@@ -1328,6 +1332,7 @@ test/repair-purged-page-facts-8859.test.ts
 test/repair-quoted-markers-8059.test.ts
 test/repair-receipt-compaction.test.ts
 test/repair-rename-identity-6729.test.ts
+test/repair-secret-spans-restorable.test.ts
 test/repair-secret-spans.test.ts
 test/repair-slug-spelling-postgres.test.ts
 test/repair-unwithdrawn-facts-8819.test.ts
@@ -1384,6 +1389,7 @@ test/search/temporal-cutoff-isolation.test.ts
 test/secret-store-backup.test.ts
 test/secret-store-purge.test.ts
 test/secret-store.test.ts
+test/secrets-restore-files-13299.test.ts
 test/segmented-export-empty-timeline-sentinel.test.ts
 test/segmented-untiled-hold-gst1209.test.ts
 test/serve-head-watcher-managed.serial.test.ts
@@ -1499,6 +1505,7 @@ test/sync-no-embed-14120.serial.test.ts
 test/sync-off-unattended-gst3337.test.ts
 test/sync-origin-live-wins-6517.test.ts
 test/sync-page-identity-hold-gbra130.test.ts
+test/sync-page-name-taken-12522.test.ts
 test/sync-page-write-failed-gbra130.test.ts
 test/sync-partial-clone-2331.test.ts
 test/sync-pass-abandoned-7355.test.ts
