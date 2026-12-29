@@ -255,7 +255,9 @@ export async function recordLegacyHold(engine: BrainEngine, holds: LegacyHolds, 
   upstreamVersion: string | null; renameFrom?: SyncRename;
 }): Promise<void> {
   const { path, refusal } = input;
-  const renameFrom = input.renameFrom ?? holds.existing.get(path)?.meta.rename_from;
+  const existing = holds.existing.get(path);
+  // #12522: a rename onto a taken name that was undone is over: kept, it would move the page here once its own file goes.
+  const renameFrom = input.renameFrom ?? (existing && nameTaken(existing) && holds.undone.has(path) ? undefined : existing?.meta.rename_from);
   const derived = resolveSlugForPath(path) || null;
   const [page] = renameFrom ? [] : await engine.executeRaw<{ id: number | string; slug: string }>(
     `SELECT id, slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (source_path=$2 OR slug=$3)
@@ -355,7 +357,7 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
     const origin = page && { sourcePath: from, slug: page.slug, pageId: page.id, revision: page.revision };
     const taken = origin && await nameTakenBy(engine, holds.sourceId, root, to, origin.pageId);
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the page's recorded file and Git's own path, joined to the source root only to see whether they exist and to read their hash
-    if (taken && existsSync(join(root, taken.file))) refused.push({ path: to, page: origin, screen: { upstreamVersion: currentVersion(join(root, to)) ?? null, refusal: takenNameRefusal(to, origin, taken) } });
+    if (taken && sourceFileRemains(root, taken.file)) refused.push({ path: to, page: origin, screen: { upstreamVersion: currentVersion(join(root, to)) ?? null, refusal: takenNameRefusal(to, origin, taken) } });
   }
   const pages = refused.length ? await engine.executeRaw<{ id: number | string; slug: string; source_path: string }>(
     'SELECT id, slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path = ANY($2::text[])',
@@ -384,8 +386,7 @@ export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds,
     const origin = record.meta.rename_from;
     // #12522: a page belongs to the file it records while that file exists, unless the notes' ids say it moved.
     if (origin && nameTaken(record)) {
-      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the page's recorded file, joined to the source root only to see whether it exists
-      if (!existsSync(join(root, origin.sourcePath)) || !committedAt(root, origin.sourcePath)) continue;
+      if (!sourceFileRemains(root, origin.sourcePath) || !committedAt(root, origin.sourcePath)) continue;
       const own = (await engine.getPage(origin.slug, { sourceId: holds.sourceId }))?.frontmatter?.id ?? null;
       const [before, now] = isCodeFilePath(path) ? [] : [origin.sourcePath, path].map(at => pageFacts(root, at)?.id ?? null);
       if (own === null || now !== own || before === own) holds.undone.add(path);

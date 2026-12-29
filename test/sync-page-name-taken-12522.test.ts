@@ -591,6 +591,46 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
           expect(await repo.records(old.id)).toEqual(EVERY);
           expect(await repo.holds()).toEqual([]);
         }), 240_000);
+
+        for (const next of ['renamed', 'deleted'] as const) test(`${what}, sync.holds=${mode}: a rename taken back is over, also when the old file is ${next} later`, () => withRepo(what, async repo => {
+          const { files, old } = await waiting(repo);
+          repo.write(files.old, text(what, 'old'));
+          repo.write(files.dest, text(what, 'unrelated'));
+          repo.git('rm', '-q', files.holder);
+          repo.commit('the old file is back, another text at the new name, and that name is free');
+          await repo.sync();
+          if (next === 'renamed') repo.move(files.old, files.free);
+          else repo.git('rm', '-q', files.old);
+          repo.commit(`the old file is ${next}`);
+          await repo.sync();
+          await repo.sync();
+          const [row] = await engine.executeRaw<{ source_path: string; gone: boolean }>('SELECT source_path, deleted_at IS NOT NULL AS gone FROM pages WHERE id = $1', [old.id]);
+          expect(row).toEqual(next === 'renamed' ? { source_path: files.free, gone: false } : { source_path: files.old, gone: true });
+          expect(await repo.records(old.id)).toEqual(EVERY);
+          expect(await repo.body(old.id)).not.toContain('unrelated');
+          await repo.purge();
+          await repo.sync();
+          const page = (await repo.pageOf(files.dest))!;
+          expect(await repo.body(page.id)).toContain('unrelated');
+          expect(await repo.records(page.id)).toEqual(NONE);
+          expect(await repo.holds()).toEqual([]);
+        }), 240_000);
+
+        test(`${what}, sync.holds=${mode}: a rename taken back is seen while the checkout hides the old file`, () => withRepo(what, async repo => {
+          const { files, old } = await waiting(repo);
+          repo.write(files.old, text(what, 'old'));
+          repo.write(files.dest, text(what, 'unrelated'));
+          repo.move(files.holder, files.free);
+          repo.commit('the old file is back, another text at the new name, and that name is free');
+          repo.git('update-index', '--skip-worktree', files.old);
+          rmSync(join(repo.root, files.old));
+          await repo.sync();
+          await repo.sync();
+          expect((await repo.pageOf(files.old))?.id).toBe(old.id);
+          expect(await repo.records(old.id)).toEqual(EVERY);
+          expect(await repo.body(old.id)).not.toContain('unrelated');
+          expect(await repo.body((await repo.pageOf(files.dest))!.id)).toContain('unrelated');
+        }), 240_000);
       }
     }
   });
