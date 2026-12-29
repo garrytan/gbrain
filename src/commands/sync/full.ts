@@ -132,6 +132,8 @@ export async function performFullSync(
   const _fullImportT0 = Date.now();
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
+  if (holds && !company) holds.pageFiles = async () => collectSyncableFiles(syncScopeRoot, { strategy: opts.strategy ?? 'markdown', includeGitignored: opts.includeGitignored, includeHidden: opts.includeHidden, metafilePages })
+    .filter(abs => !opts.exclude?.length || !matchesAnyGlob(relative(syncScopeRoot, abs), opts.exclude)).map(abs => relative(holdRoot, abs));
   await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
   const rules = fullSyncRules(opts, { gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit });
   const followed: FollowedRenames = company ? { renamed: 0, failedFiles: [], unclear: [] } : await followRenames(engine, {

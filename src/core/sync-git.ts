@@ -74,6 +74,14 @@ function normalizeOriginPath(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
+/**
+ * True when a page's recorded origin is the removed file. Another separator spelling is the same file (a row recorded on
+ * Windows) unless `remains` says a file of that very name is still in the source: outside Windows `a\b.ts` and `a/b.ts` are two files (#12522).
+ */
+function isRemovedOrigin(origin: string, removed: string, remains?: (path: string) => boolean): boolean {
+  return origin === removed || (normalizeOriginPath(origin) === normalizeOriginPath(removed) && !remains?.(origin));
+}
+
 /** One-line operator warning for a refused resolution (#3942). */
 export function refusedRemovedPathMessage(r: RefusedSlugResolution): string {
   if (r.claimants) {
@@ -118,6 +126,7 @@ export async function resolveSlugsForRemovedPaths(
   engine: BrainEngine,
   paths: string[],
   sourceId: string | undefined,
+  remains?: (path: string) => boolean,
 ): Promise<RemovedPathSlugResolution> {
   const slugs = new Map<string, string>();
   const refused: RefusedSlugResolution[] = [];
@@ -216,9 +225,7 @@ export async function resolveSlugsForRemovedPaths(
     // live row that records the removed path itself as its origin. Refuse
     // only when every live row positively names a DIFFERENT origin file.
     const anyNullOrigin = origins.some(o => o == null);
-    const anyMatch = origins.some(
-      o => o != null && normalizeOriginPath(o) === normalizeOriginPath(f.path),
-    );
+    const anyMatch = origins.some(o => o != null && isRemovedOrigin(o, f.path, remains));
     if (origins.length > 0 && !anyNullOrigin && !anyMatch) {
       // All origins are non-null mismatches; origins[0] is source_id-ordered,
       // so the reported path is deterministic.
@@ -240,8 +247,9 @@ export async function resolveRemovedPathSlug(
   path: string,
   sourceId: string | undefined,
   warn: (msg: string) => void,
+  remains?: (path: string) => boolean,
 ): Promise<string | undefined> {
-  const res = await resolveSlugsForRemovedPaths(engine, [path], sourceId);
+  const res = await resolveSlugsForRemovedPaths(engine, [path], sourceId, remains);
   for (const r of res.refused) warn(refusedRemovedPathMessage(r));
   return res.slugs.get(path);
 }

@@ -19,7 +19,6 @@ const EXEMPT: Record<string, string> = {
   'src/commands/extract-timeline-db.ts': 're-derives timeline rows from stored page text the page gate already assessed',
   'src/commands/migrate-engine.ts': 'copies rows verbatim between engines; tiers and receipts travel with them',
   'src/commands/migrate-needs-rederive.ts': 'migration helper split from migrate-engine.ts; copies marked takes and event/prefixed timeline rows verbatim between engines with no new content',
-  'src/commands/sync/holds.ts': 'held-file bookkeeping; writes no content',
   'src/core/repair/url-clone-fences.ts': 'restores a gbrain-owned clone file to its HEAD bytes (what a sync imports) and keeps the fence rows the database already holds; it adds no content',
   'src/core/repair/rename-identity.ts': 'owner repair behind preview-bound destructive consent: moves the old page to the new slug (updateSlug), copies fence-row attributes the two pages already store and retires the provisional page; the new file imports through importFile, which passes the owner gate input (import-file.ts)',
   'src/core/repair/slug-spelling.ts': 'owner repair behind preview-bound destructive consent: moves a page stored under an older spelling to its normal slug (updateSlug), re-keys its attachments and copies its purge tombstones to that slug; it writes no content',
