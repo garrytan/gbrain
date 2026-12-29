@@ -67,6 +67,7 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
 };
 
 const VETTED_BUILDERS: Record<string, string> = {
+  embedSkippedByOwnerSql: 'src/core/embed-skip.ts: constant embed_skip predicate over a caller alias; no values',
   factVisibilityCandidateSql: 'src/core/access/member-facts.ts: own-column visibility predicate over a caller alias; the member id (ACCESS_ID_RE) and source ids (isValidSourceId) carry no quote',
   trustFloorSql: 'src/core/eligibility/sql.ts: trust_tier IN list over a caller alias, built from the code-constant TRUST_TIERS; the floor is checked by isTrustTier, which throws on anything else',
   callerAccessAllowedSql: 'src/core/search/private-visibility.ts: mandatory member-access predicate used by privatePagesFilterForCaller; identities and rules follow the same validated and escaped construction',
@@ -144,7 +145,6 @@ const VETTED_BUILDERS: Record<string, string> = {
   isRenamedKeySql: 'src/core/entities/basename-dirs.ts: GST-7207 constant is-a-file-name-or-signed-key predicate over a caller column expression; no values',
   oldKeySql: 'src/core/entities/basename-dirs.ts: GST-7207 constant regexp_replace of a caller column expression to the key its name had before; no values',
   retiredPageSql: 'src/core/entities/resolve.ts: constant retired-page frontmatter predicate over a caller alias; no values',
-  vectorLiteralSql: 'src/core/engine-sql/facts.ts: master\'s inlined vector literal; toPgVectorLiteral output (numbers joined by commas) + a ::vector/::halfvec constant',
   temporalLinkJoinSql: 'src/core/link-validity.ts: constant LEFT JOIN onto link_relationships over a caller alias; scope is one of two literals',
   projectionEligibleSql: 'src/core/eligibility/sql.ts: read-eligibility predicate over a caller alias; splices only closed tier and reason-family vocabularies (no values)',
   pageEligibleSql: 'src/core/eligibility/sql.ts: page trust-floor and activation predicate over a caller alias; closed vocabularies only',

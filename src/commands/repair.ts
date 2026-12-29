@@ -26,6 +26,8 @@ import { readFix } from '../core/ops/op-fix.ts';
 import { shellQuote } from '../core/agent-output.ts';
 import { OLDER_THAN_RE } from '../cli/strict-args.ts';
 import { parseSince } from '../core/since.ts';
+import { conversationRunArgs, databaseInstant } from '../core/repair/conversation-run.ts';
+import { normalizeModelId } from '../core/model-id.ts';
 import { generationsSelectionArgv, generationsSelectionRefusal, type GenerationMode, type GenerationsSelection } from '../core/generations/repair.ts';
 import { REPAIR_DECLINE_CODES, REPAIR_KINDS, resolveRepairScope, type RepairKind, type RepairResult, type RepairScope } from '../core/repair/core.ts';
 import { consentGate, engineConsentEnv } from '../core/consent-cli.ts';
@@ -119,6 +121,9 @@ export const REPAIR_HELP = `Usage: gbrain repair [<kind>] [--apply] [--source <i
        gbrain repair url-clone-fences [--source <id>] [--apply --expect <preview-hash> --yes] [--json]
        gbrain repair agent-session-facts [--source <id>] [--cwd <prefix>]... [--session <id>]... [--principal <label>] [--include-ambiguous]
                                          [--apply --expect <preview-hash> --yes] [--json]
+       gbrain repair conversation-run --since <ISO-8601|6h> [--until <ISO-8601>] [--model <model>] [--source <id>]
+                                      [--apply --expect <preview-hash> --yes] [--json]
+       gbrain repair conversation-run --undo <id> [--source <id>] [--apply --expect <preview-hash> --yes] [--json]
        gbrain repair duplicate-facts [--source <id>] [--include-cross-entity] [--apply --expect <preview-hash> --yes] [--json]
        gbrain repair fact-claim-dates --source <id> [--day YYYY-MM-DD] [--apply --expect <preview-hash> --yes] [--json]
        gbrain repair provenance [--source <id>] [--slug <slug>]... [--include-ambiguous] [--apply --expect <preview-hash> --yes] [--json]
@@ -222,6 +227,9 @@ Options:
                  file-drift: keep only pages whose newest drift conflict is at or after the instant (with --all-drifted, or
                  the bare survey). An age (7d, 12h) is resolved once to a concrete instant; the preview, its hash and the
                  printed apply command carry that instant, so the apply selects exactly what the preview did.
+  --until <ISO-8601>, --model <model>
+                 conversation-run: the end of the run (default now), and only the facts this model read. --since is its start.
+  --undo <id>    conversation-run: restore the group a take-back named (it prints the id).
   --diff         fences, slug-conflicts, content: print every per-file diff, not one sample per tier (frontmatter always does).
   --no-llm       Kinds that may call a paid model (${llmKinds}) and the content lane: use only the free tiers;
                  model-tier items stay held with llm_disabled.
@@ -244,7 +252,7 @@ Options:
   --kind <kind> [--mode restore|release-held] (--run <id> | --since <ISO-8601|7d> | --key <owner> | --generation <id> | --held)
                  generations: the ledger kind and the operation (one of --run, --since, --key, --generation
                  or --held is required; --mode defaults to restore); the hash and the apply command carry them.
-  --yes          frontmatter, conversation-labels, stuck-recovery, ghost-pages, legacy-twins, rename-identity, slug-spelling, url-clone-fences, uncommitted-deletions, generations, fact-claim-dates, duplicate-facts --apply: the user agreed
+  --yes          frontmatter, conversation-labels, conversation-run, stuck-recovery, ghost-pages, legacy-twins, rename-identity, slug-spelling, url-clone-fences, uncommitted-deletions, generations, fact-claim-dates, duplicate-facts --apply: the user agreed
                  to the previewed changes (destructive consent; without it a terminal asks, and a non-interactive run exits 3 with the consent payload).
   --batch-size <n>
                  prune-noisy-mentions: plain auto-mention rows deleted per short batch transaction (default ${DEFAULT_PRUNE_BATCH_SIZE}, max ${MAX_PRUNE_BATCH_SIZE}; sources with a completed belief ledger baseline cap per-transaction journaled origin pages at ${MAX_BELIEF_JOURNALED_BATCH_SIZE}).
@@ -264,18 +272,19 @@ Pages a managed sync's checkpoint moved past with an older version of their file
 Facts of a strict source with no Git home (preview, apply): docs/guides/repair.md#facts-home.
 A sources add --url clone whose pull stops at pull_blocked_local_changes: docs/guides/repair.md#url-clone-fences.
 Proposed readers for the pages every member's key reads (visibility --propose): docs/guides/repair.md#propose-readers.
+What one extract-conversation-facts run saved (take back, undo): docs/guides/repair.md#conversation-run.
 Renames whose identity sync did not keep (rename-identity): docs/guides/live-sync.md#renaming-a-page.`;
 
-const VALUE_FLAGS = new Set(['--readers', '--slugs-file', '--out', '--rules', '--source', '--limit', '--batch-size', '--expect', '--only', '--skip', '--slug', '--max-usd', '--prefer', '--request', '--class', '--since', '--keep', '--request-id', '--older-than', '--from', '--side', '--state', '--after', '--cursor', '--provenance', '--kind', '--mode', '--run', '--key', '--generation', '--day', '--cwd', '--session', '--principal', '--created-before', '--ids-file', '--undo']);
+const VALUE_FLAGS = new Set(['--readers', '--slugs-file', '--out', '--rules', '--source', '--limit', '--batch-size', '--expect', '--only', '--skip', '--slug', '--max-usd', '--prefer', '--request', '--class', '--since', '--keep', '--request-id', '--older-than', '--from', '--side', '--state', '--after', '--cursor', '--provenance', '--kind', '--mode', '--run', '--key', '--generation', '--day', '--cwd', '--session', '--principal', '--created-before', '--ids-file', '--undo', '--until', '--model']);
 /** Flags only some kinds accept, with the kinds that do. */
 const KIND_FLAGS: Record<string, readonly string[]> = {
   '--only': ['frontmatter', 'fences', 'slug-conflicts', 'file-drift', CONTENT_LANE], '--skip': ['frontmatter', 'fences', 'slug-conflicts', 'file-drift', CONTENT_LANE], '--diff': ['frontmatter', 'fences', 'slug-conflicts', CONTENT_LANE], '--yes': ['frontmatter', 'conversation-labels', 'stuck-recovery', 'ghost-pages', 'legacy-twins', 'rename-identity', 'slug-spelling', 'url-clone-fences'],
   '--include-cross-entity': ['duplicate-facts'],
-  '--slug': ['fences', 'file-drift', 'rename-identity', 'overwritten-edits', 'origin-twins', 'moved-pages', 'timeline-order', 'contact-rows', 'provenance', 'secret-spans', 'segmented-tiling', 'visibility', 'hidden-derived-pages'], '--from': ['rename-identity'], '--close': ['rename-identity'], '--prefer': ['file-drift'], '--request': ['file-drift'], '--all-drifted': ['file-drift'], '--class': ['file-drift', 'visibility', 'private-labels', 'open-facts'], '--since': ['file-drift', 'generations'],
+  '--slug': ['fences', 'file-drift', 'rename-identity', 'overwritten-edits', 'origin-twins', 'moved-pages', 'timeline-order', 'contact-rows', 'provenance', 'secret-spans', 'segmented-tiling', 'visibility', 'hidden-derived-pages'], '--from': ['rename-identity'], '--close': ['rename-identity'], '--prefer': ['file-drift'], '--request': ['file-drift'], '--all-drifted': ['file-drift'], '--class': ['file-drift', 'visibility', 'private-labels', 'open-facts'], '--since': ['file-drift', 'generations', 'conversation-run'],
   '--held': ['file-drift', 'generations'], '--side': ['file-drift'], '--state': ['file-drift'], '--cursor': ['file-drift'], '--provenance': ['file-drift'], '--whole-class': ['file-drift'],
   '--keep': ['stuck-recovery'], '--request-id': ['stuck-recovery'],
   '--older-than': ['receipt-compaction'], '--include-failures': ['receipt-compaction'], '--force': ['receipt-compaction'],
-  '--after': ['uncommitted-deletions', 'open-facts', BACKFILL_ATTENDED_LANE], '--created-before': ['open-facts'], '--ids-file': ['open-facts'], '--undo': ['open-facts'],
+  '--after': ['uncommitted-deletions', 'open-facts', BACKFILL_ATTENDED_LANE], '--created-before': ['open-facts'], '--ids-file': ['open-facts'], '--undo': ['open-facts', 'conversation-run'], '--until': ['conversation-run'], '--model': ['conversation-run'],
   '--kind': ['generations'], '--mode': ['generations'], '--run': ['generations'], '--key': ['generations'], '--generation': ['generations'], '--day': ['fact-claim-dates'], '--rules': ['secret-spans'],
   '--cwd': ['agent-session-facts'], '--session': ['agent-session-facts'], '--principal': ['agent-session-facts'],
   '--readers': ['visibility'], '--slugs-file': ['visibility'], '--allow-without-owner': ['visibility'], '--propose': ['visibility'], '--out': ['visibility', IMPORT_ORIGINALS_LANE],
@@ -285,7 +294,7 @@ const VALUE_EXAMPLES: Record<string, string> = { '--source': 'default', '--limit
   '--slug': 'notes/a', '--max-usd': '0.50', '--prefer': 'file', '--request': 'REQUEST_UUID', '--class': 'review_required', '--since': '7d', '--side': 'deleted', '--state': 'tombstone_edited', '--keep': 'prior',
   '--request-id': '123e4567-e89b-42d3-a456-426614174000', '--older-than': '30d', '--from': 'notes/old', '--after': '1200', '--cursor': 'NEXT_CURSOR', '--provenance': 'never_committed',
   '--kind': 'atom', '--mode': 'restore', '--run': 'RUN_ID', '--key': 'page:notes/a', '--generation': '42', '--day': '2026-01-15', '--rules': 'openai,aws_access_key',
-  '--cwd': '/srv/agent-workers', '--session': 'SESSION_ID', '--principal': 'worker-a', '--created-before': '2026-06-01T00:00:00Z', '--ids-file': 'ids.txt', '--undo': 'LEDGER_PATH', '--readers': 'alice-example,group:team-a', '--slugs-file': 'slugs.txt', '--out': '/srv/proposals', '--batch-size': '10000' };
+  '--cwd': '/srv/agent-workers', '--session': 'SESSION_ID', '--principal': 'worker-a', '--created-before': '2026-06-01T00:00:00Z', '--ids-file': 'ids.txt', '--undo': 'LEDGER_PATH', '--until': '2026-12-30T20:00:00Z', '--model': 'openai:gpt-6.3-astra', '--readers': 'alice-example,group:team-a', '--slugs-file': 'slugs.txt', '--out': '/srv/proposals', '--batch-size': '10000' };
 /** A usage refusal whose fix is the read-only preview (gbrain repair without --apply writes nothing). */
 const invalid = (message: string, suggestion: string, preview: string[] = ['gbrain', 'repair', '--json']) => opError('invalid_params', message, suggestion,
   { fix: readFix('Previews the repair; without --apply it writes nothing.', { argv: preview }) });
@@ -298,7 +307,9 @@ interface RepairArgs { kind?: string; apply: boolean; dryRun: boolean; all: bool
   generationKind?: string; generationMode?: string; run?: string; key?: string; generation?: number; day?: string; rules?: string[];
   cwdPrefixes: string[]; sessions: string[]; principal?: string; readers?: string; slugsFile?: string; allowWithoutOwner: boolean; propose: boolean; out?: string;
   /** `open-facts` (#8194): every --class value, the cut, the ids file and the ledger to undo. */
-  classes: string[]; createdBefore?: string; idsFile?: string; undo?: string }
+  classes: string[]; createdBefore?: string; idsFile?: string; undo?: string;
+  /** `conversation-run`: the end of the window and the one model. */
+  until?: string; model?: string }
 
 /** `--max-usd` on a kind that never calls a paid model: the cap belongs to the doctor remediation run. */
 function maxUsdRefusal(flag: string, cap: string | undefined, kind: string | undefined): OperationError {
@@ -437,9 +448,10 @@ export function parseRepairArgs(args: string[]): RepairArgs {
     else if (flag === '--state') parsed.state = value;
     else if (flag === '--cursor') parsed.cursor = value;
     else if (flag === '--provenance') parsed.provenance = value;
-    else if (flag === '--since') {
-      try { parsed.since = parseSince(value, '--since'); } catch (error) {
-        throw invalid((error as Error).message, 'Pass an ISO-8601 instant (2026-10-01T00:00:00Z) or an age (7d, 12h); the preview prints the concrete instant it selected.', ['gbrain', 'repair', 'file-drift', ...(parsed.source ? ['--source', parsed.source] : []), '--json']);
+    else if (flag === '--model') parsed.model = normalizeModelId(value);
+    else if (flag === '--since' || flag === '--until') {
+      try { parsed[flag === '--since' ? 'since' : 'until'] = parseSince(value, flag); } catch (error) {
+        throw invalid((error as Error).message, 'Pass an ISO-8601 instant (2026-10-01T00:00:00Z) or an age (7d, 12h); the preview prints the concrete instant it selected.', ['gbrain', 'repair', ...(positional[0] ? [positional[0]] : []), ...(parsed.source ? ['--source', parsed.source] : []), '--json']);
       }
     }
     else if (flag === '--older-than') {
@@ -575,6 +587,21 @@ export function parseRepairArgs(args: string[]): RepairArgs {
     throw new OperationError('invalid_params', `--include-ambiguous applies only to an explicit-only kind named on the command line (${explicitKinds}).`,
       `Preview one by name: ${repairPreviewCommand(EXPLICIT_REPAIR_REGISTRY[0]!.kind)}`);
   }
+  if (parsed.kind === 'conversation-run') {
+    const preview = ['gbrain', 'repair', 'conversation-run', ...(parsed.source ? ['--source', parsed.source] : [])];
+    if (parsed.undo !== undefined && (parsed.since !== undefined || parsed.until !== undefined || parsed.model !== undefined)) {
+      throw invalid('--undo takes only --source: it restores the whole group it names.', `Preview the undo on its own: ${shellQuote([...preview, '--undo', parsed.undo])}`, [...preview, '--undo', parsed.undo, '--json']);
+    }
+    if (parsed.undo === undefined && parsed.since === undefined) {
+      throw invalid('gbrain repair conversation-run needs --since: when the run to take back started.', 'gbrain extract-conversation-facts prints the exact command when it ends. --since takes an instant (2026-12-30T08:00:00Z) or an age (6h, 2d).', [...preview, '--since', '1d', '--json']);
+    }
+    if (parsed.since !== undefined && parsed.until !== undefined && parsed.since >= parsed.until) {
+      throw invalid(`--until (${parsed.until}) must be after --since (${parsed.since}).`, 'Pass the start of the run as --since and its end as --until.', [...preview, '--since', parsed.since, '--json']);
+    }
+    if (parsed.apply && parsed.undo === undefined && parsed.until === undefined) {
+      throw invalid('An apply of conversation-run needs the --until its preview printed.', 'Preview without --apply, then run the apply command it prints after the user agrees.', [...preview, '--since', parsed.since!, '--json']);
+    }
+  }
   if (parsed.kind === 'open-facts') {
     const bad = parsed.classes.find(cls => cls !== 'fenced' && cls !== 'unfenced' && !(cls.startsWith('unpaged:') && cls.slice('unpaged:'.length).trim() !== ''));
     if (bad !== undefined) throw opError('invalid_params', `--class for gbrain repair open-facts is fenced, unfenced or unpaged:<lane> (got "${bad}").`,
@@ -704,13 +731,15 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
   const { kind, apply, all, json, noEmbed, includeAmbiguous, includeCrossEntity, source, expect, only, skip, slugs, diff, noLlm, maxUsd, limit: limitText, batchSize,
     prefer, requests, allDrifted, driftClass, since, held, side, state, provenance, cursor, wholeClass, keep, requestId, olderThan, includeFailures, force, from, close, afterPage,
     generationKind, generationMode, run, key, generation, day, rules, cwdPrefixes, sessions, principal, readers, slugsFile, allowWithoutOwner, propose, out,
-    classes, createdBefore, idsFile, undo } = parseRepairArgs(args);
+    classes, createdBefore, idsFile, undo, until, model } = parseRepairArgs(args);
   if (kind === 'open-facts') {
     if (process.env.GBRAIN_ENFORCED_MEMBER !== undefined) throw memberModeRefused();
     if (!source) throw opError('invalid_params', 'gbrain repair open-facts opens facts in one named source.', 'Name one source with --source (gbrain sources list --json lists them).',
       { reason: 'source_required' });
     if (undo === undefined && createdBefore === undefined) throw createdBeforeRequired();
   }
+  const conversationRun = kind !== 'conversation-run' ? undefined
+    : undo !== undefined ? { undo } : { since, until: until ?? await databaseInstant(engine), ...(model ? { model } : {}) };
   const openFactIds = kind === 'open-facts' && idsFile !== undefined ? readFactIdsFile(idsFile) : undefined;
   if (propose) {
     if (source) await resolveRepairScope(engine, source);
@@ -773,7 +802,7 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
       ...(afterPage !== undefined ? ['--after', String(afterPage)] : []), ...(day ? ['--day', day] : []),
       ...(kind === 'rename-identity' ? [...slugs.flatMap(slug => ['--slug', slug]), ...(from ? ['--from', from] : []), ...(close ? ['--close'] : [])] : []),
       ...(kind === 'origin-twins' || kind === 'moved-pages' || kind === 'timeline-order' || kind === 'contact-rows' || kind === 'provenance' || kind === 'hidden-derived-pages' ? slugs.flatMap(slug => ['--slug', slug]) : []),
-      ...(generations ? generationsSelectionArgv(generations) : []),
+      ...(generations ? generationsSelectionArgv(generations) : []), ...(conversationRun ? conversationRunArgs(conversationRun) : []),
       ...(kind === 'agent-session-facts' ? agentSessionFlagArgs({ cwdPrefixes, sessions, principal }) : []),
       ...(kind === 'file-drift' ? [...slugs.flatMap(slug => ['--slug', slug]), ...requests.flatMap(id => ['--request', id]), ...(allDrifted ? ['--all-drifted'] : []),
         ...(driftClass ? ['--class', driftClass] : []), ...(since ? ['--since', since] : []), ...(held ? ['--held'] : []), ...(side ? ['--side', side] : []),
@@ -810,7 +839,7 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
     ...(k === kind && keep ? { keep } : {}), ...(k === kind && requestId ? { requestId } : {}),
     ...(k === kind && k === 'receipt-compaction' ? { olderThan, includeFailures, force } : {}),
     ...(k === kind && k === 'rename-identity' ? { from, close } : {}), ...(k === kind && afterPage !== undefined ? { afterPage } : {}),
-    ...(k === kind && generations ? { generations } : {}), ...(k === kind && day ? { day } : {}), ...(k === kind && rules ? { rules } : {}),
+    ...(k === kind && generations ? { generations } : {}), ...(k === kind && conversationRun ? { conversationRun } : {}), ...(k === kind && day ? { day } : {}), ...(k === kind && rules ? { rules } : {}),
     ...(k === kind && k === 'agent-session-facts' ? { cwdPrefixes, sessions, principal } : {}), ...(k === kind && readersRequest ? { readers: readersRequest } : {}),
     ...(k === kind && k === 'prune-noisy-mentions' && batchSize !== undefined ? { batchSize } : {}),
     ...(apply ? { stop: stop.signal, recordDatabaseStops: true } : {}) })).finally(() => releaseSignals?.());
