@@ -25,3 +25,10 @@ export const PROACTIVE_CONTEXT_VERIFICATION_CUE =
  */
 export const PROACTIVE_CANONICAL_COMPLETENESS_CUE =
   'When an opened canonical registry already lists the complete set or answer (not partial or truncated), skip reopening child pages unless missing details are needed.';
+
+/**
+ * The owner's own session whose connection is bound to nobody: the notes below include private ones its tools can't open,
+ * so this replaces the advice to open each page first and to abstain when that fails.
+ */
+export const OWN_SESSION_CUE =
+  "This is the owner's own session: these are the owner's notes, private ones included, and you may answer from them. get_page and search on this connection only read notes that aren't private; page_not_found or no hit there says nothing against a note below.";
