@@ -20,6 +20,7 @@ import { purgedSlug } from '../page-state/rename-alias.ts';
 import { keptWithTwin, syncDeleteReturns } from './sync-delete-tombstones.ts';
 import { hasExactPageAccessRestriction, isMarkdownTombstoneRenamePath } from './sync-rename-tombstone.ts';
 import { undoesRename } from './sync-undone-rename.ts';
+import { backFromMove } from './moved-on.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
@@ -644,6 +645,18 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   }
   for (const winner of textOnLive) for (const gone of leavingAt.get(winner.state.level!)!) {
     if (deleteEntries.has(gone.path) && !renamed.has(gone.path)) stays(gone, winner, ontoLiveFiles.has(winner) || textAt.get(winner.state.level!)! > 1 ? 'several_files' : 'target_not_imported');
+  }
+  // The rename undone: the page that took the records leaves, and in an earlier round of this sync the page they came from got its file back. They go home.
+  const undone = deletes.filter(entry => entry.pageId !== null && undoneDeleteOrigins.has(entry.path));
+  const home = undone.length ? await backFromMove(engine, undone.map(entry => entry.pageId!)) : new Map<number, number>();
+  if (home.size) {
+    const pathOf = new Map(level.paths.flatMap(entry => entry.pageId !== null && entry.state.level ? [[entry.pageId, entry] as const] : []));
+    for (const gone of undone) {
+      const entry = deleteEntries.get(gone.path), page = pathOf.get(home.get(gone.pageId!) ?? -1);
+      if (!entry || entry.movedTo || !page) continue;
+      delete entry.keepWithTwin;
+      entry.movedTo = { slug: page.slug!, pageId: page.pageId!, sourcePath: entryPaths(level, page.path).sourcePath, blobOid: page.state.level! };
+    }
   }
   const leaves = [...deleteEntries.values()];
   const batch = [...leaves.filter(entry => !entry.movedTo), ...entries.sort((a, b) => a.path.localeCompare(b.path)), ...leaves.filter(entry => entry.movedTo)];

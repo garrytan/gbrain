@@ -304,6 +304,34 @@ for (const backend of testBackends()) {
       expect((await purgeDeletedPagesCoordinated(engine, 0, { automatic: true })).slugs).toEqual([GONE]);
     }), 180_000);
 
+    for (const [name, on] of [['with', managed], ['without', (body: (at: { engine: BrainEngine; root: string }) => Promise<void>) => unmanaged((engine, root) => body({ engine, root }))]] as const)
+    test(`a file renamed over another page's file and back: its page has everything again, ${name} managed writes`, () => on(async ({ engine, root }) => {
+      writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.')); commit(root, 'second page');
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      await records(engine, await id(engine, GONE), GONE, STAYS);
+      renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`)); commit(root, 'rename');
+      expect((await sync(engine, root)).status).toBe('synced');
+      renameSync(join(root, `${STAYS}.md`), join(root, `${GONE}.md`)); commit(root, 'and back');
+      const result = await sync(engine, root);
+      expect([result.status, result.held ?? [], result.identityDowngrades ?? []]).toEqual(['synced', [], []]);
+      const [left] = await engine.executeRaw<Row>("SELECT id FROM pages WHERE source_id = 'default' AND deleted_at IS NOT NULL");
+      await allThere(engine, Number(left!.id), GONE);
+    }), 180_000);
+
+    test('another file takes the old name later: it gets nothing when the joined page is deleted', () => managed(async ({ engine, root }) => {
+      writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.')); commit(root, 'second page');
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      await records(engine, await id(engine, GONE), GONE, STAYS);
+      renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`)); commit(root, 'rename');
+      expect((await sync(engine, root)).status).toBe('synced');
+      writeFileSync(join(root, `${GONE}.md`), person('Bob', 'Bob keeps the books of another firm.')); commit(root, 'someone else');
+      expect((await sync(engine, root)).status).toBe('synced');
+      rmSync(join(root, `${STAYS}.md`)); commit(root, 'delete');
+      expect((await sync(engine, root)).status).toBe('synced');
+      expect(await engine.executeRaw("SELECT 1 FROM open_loops WHERE source_id = 'default' AND page_slug = $1", [GONE])).toEqual([]);
+      expect(await engine.executeRaw('SELECT 1 FROM takes WHERE page_id = $1', [await id(engine, GONE)])).toEqual([]);
+    }), 180_000);
+
     test('after a file is renamed over another page, its next edit is imported', () => managed(async ({ engine, root }) => {
       writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.')); commit(root, 'second page');
       expect((await sync(engine, root)).status).toBe('first_sync');

@@ -108,6 +108,16 @@ export async function moveSlugBindings(
 ): Promise<void> {
   if (oldSlug === newSlug) return;
   await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug));
+  // #13241: what else names the page by its slug alone. A purge of a page that takes the old name later would delete it.
+  for (const [table, column, free] of [['open_loops', 'page_slug', ''], ['core_edit_notices', 'slug', ''], ['question_evidence', 'page_slug', ''],
+    ['take_proposals', 'page_slug', `AND NOT EXISTS (SELECT 1 FROM take_proposals o WHERE o.source_id = $1 AND o.page_slug = $3 AND o.content_hash = r.content_hash
+      AND o.prompt_version = r.prompt_version AND md5(o.claim_text) = md5(r.claim_text))`]] as const) {
+    try {
+      await tx.transaction(savepoint => savepoint.executeRaw(`UPDATE ${table} r SET ${column} = $3 WHERE r.source_id = $1 AND r.${column} = $2 ${free}`, [sourceId, oldSlug, newSlug]));
+    } catch (error) {
+      if (!isMissingSchemaObject(error, 'table', table)) throw error;
+    }
+  }
 }
 
 /**

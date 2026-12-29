@@ -74,3 +74,9 @@ export async function readMovedOn(tx: Raw, ids: readonly number[]): Promise<Map<
   return new Map((await tx.executeRaw<{ id: number; to: string }>(`SELECT p.id, o.completed_keys->0->>'to' AS to FROM pages p JOIN op_checkpoints o ON o.op = '${PAGE_MOVED_ON_OP}' AND o.fingerprint = p.id::text WHERE p.id = ANY($1::int[])
     AND o.completed_keys->0->>'source_id' = p.source_id AND (o.completed_keys->0->>'deleted_at')::timestamptz = p.deleted_at`, [[...ids]])).map(row => [Number(row.id), Number(row.to)]));
 }
+
+/** Those of the pages `ids` that took another page's records, with that page, when it is live again. */
+export async function backFromMove(tx: Raw, ids: readonly number[]): Promise<Map<number, number>> {
+  return new Map((await tx.executeRaw<{ id: string; back: number }>(`SELECT o.completed_keys->0->>'to' AS id, p.id AS back FROM op_checkpoints o JOIN pages p ON p.id::text = o.fingerprint AND p.source_id = o.completed_keys->0->>'source_id'
+    WHERE o.op = '${PAGE_MOVED_ON_OP}' AND o.completed_keys->0->>'to' = ANY($1::text[]) AND p.deleted_at IS NULL AND p.id::text <> o.completed_keys->0->>'to' ORDER BY o.updated_at`, [ids.map(String)])).map(row => [Number(row.id), Number(row.back)]));
+}
