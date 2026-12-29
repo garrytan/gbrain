@@ -4,6 +4,9 @@
  * was refused `recovery_required` by every write, repair and shared-skill activation with a generic message and no exit;
  * the documented relocated-root self-transfer refused it too.
  *
+ * A container whose persistent disk is mounted at the checkout itself loses the reservation at every deploy, so the owner's
+ * next write re-creates it by itself (e); (a) is what a caller that cannot ask the database, and every other verb, says.
+ *
  * (a) The refusal names the state (detail `ownership_reservation_missing`) and its fix: the plain self-transfer, which
  *     verifies the stamp against this brain, the worktree this host owns and the live directory, takes the worktree lock
  *     and re-creates the reservation. Writer status, the relocated-root self-transfer, a claim of the same path and
@@ -15,20 +18,24 @@
  *     An archived source's folder is not checked.
  * (d) A checkout that never was a Git repository (a repo-less brain's folder) recovers the same way, also when a source
  *     folder inside it is its own Git repository.
+ * (e) The owner's write re-creates the reservation from the stamp, also on a new device number, and never for a folder that
+ *     another one replaced, while a transfer is prepared, or when Git lost what sync imported last.
  *
  * Synthetic content only. PGLite and, with DATABASE_URL, Postgres.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { acquireWorktree, claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
-import { PHYSICAL_ROOT_MARKER, physicalRootReservationPath } from '../src/core/persistence/physical-root-record.ts';
+import { PHYSICAL_ROOT_MARKER, physicalRootReservationPath, writesElsewhere } from '../src/core/persistence/physical-root-record.ts';
+import { confirmCopiedCheckout } from '../src/core/persistence/checkout-copy.ts';
+import { verifyOwnerRoot } from '../src/core/persistence/owner-verification.ts';
 import { writerOnboardingPreflight } from '../src/core/persistence/onboarding.ts';
 import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
 import { storedCheckoutRefusal, writeFailureDiagnostic } from '../src/core/persistence/verb-errors.ts';
@@ -87,7 +94,7 @@ for (const kind of testBackends()) describe(`#10260 lost ownership reservation (
     rmSync(physicalRootReservationPath(s.root));
 
     // Writes and repairs: the worktree lock every coordinated writer takes.
-    const refusal = await refused(acquireWorktree(s.binding, 0, undefined, engine));
+    const refusal = await refused(acquireWorktree(s.binding));
     expect(refusal).toMatchObject({ code: 'recovery_required', detail: 'ownership_reservation_missing', docs: 'docs/guides/write-refusals.md#ownership_reservation_missing' });
     expect(refusal!.fix).toMatchObject({ actor: 'host_admin', argv: ['gbrain', 'sources', 'writer', 'transfer', 'prepare', s.id, '--self-transfer',
       '--admin-intent', 'writer_transfer_prepare', '--expected-state', '<admin_state>'], preview_argv: ['gbrain', 'sources', 'writer', 'transfer', 'prepare', s.id, '--self-transfer', '--dry-run'] });
@@ -283,10 +290,81 @@ for (const kind of testBackends()) describe(`#10260 lost ownership reservation (
   test('(d) a checkout that never was a Git repository recovers the same way', () => withEnv(env(), async () => {
     const s = await managedSource(false);
     rmSync(physicalRootReservationPath(s.root));
-    expect(await refused(acquireWorktree(s.binding, 0, undefined, engine))).toMatchObject({ code: 'recovery_required', detail: 'ownership_reservation_missing' });
+    expect(await refused(acquireWorktree(s.binding))).toMatchObject({ code: 'recovery_required', detail: 'ownership_reservation_missing' });
     const prepared = await administer('writer_transfer_prepare', { source_id: s.id, self_transfer: true }) as { owner_epoch: string; manifest: { digest: string } };
     await administer('writer_transfer_accept', { source_id: s.id, path: s.root, expected_epoch: prepared.owner_epoch, manifest: prepared.manifest.digest, self_transfer: true });
     expect(existsSync(physicalRootReservationPath(s.root))).toBe(true);
     const lock = await acquireWorktree((await getWorktreeBinding(engine, s.id))!, 0, undefined, engine); expect(lock).not.toBeNull(); await lock?.release();
+  }), 120_000);
+
+  const saveLock = async (s: { id: string }) => { const lock = await acquireWorktree((await getWorktreeBinding(engine, s.id))!, 0, undefined, engine); expect(lock).not.toBeNull(); await lock?.release(); };
+  const record = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
+  /** What a deploy leaves of a disk mounted at the checkout itself: the folder, on another device number, and nothing beside it. */
+  const redeploy = (root: string) => {
+    const path = join(root, PHYSICAL_ROOT_MARKER), stamp = record(path);
+    writeFileSync(path, JSON.stringify({ ...stamp, device: (BigInt(stamp.device) + 1n).toString() }), { mode: 0o600 });
+    rmSync(physicalRootReservationPath(root), { force: true });
+  };
+
+  test('(e) a write after a deploy re-creates the reservation, every time, and background work is not held back', () => withEnv(env(), async () => {
+    const s = await managedSource();
+    await withSyncedCommit(s.id, git(s.root, 'rev-parse', 'HEAD'));
+    const original = record(physicalRootReservationPath(s.root)), stamp = record(join(s.root, PHYSICAL_ROOT_MARKER));
+    for (let deploy = 0; deploy < 2; deploy++) {
+      redeploy(s.root);
+      const binding = (await getWorktreeBinding(engine, s.id))!;
+      expect(verifyOwnerRoot(binding)).toMatchObject({ restampable: true });
+      expect(writesElsewhere(binding, true)).toBe(false);
+      await saveLock(s);
+      expect(record(physicalRootReservationPath(s.root))).toEqual(original);
+      expect(record(join(s.root, PHYSICAL_ROOT_MARKER))).toEqual(stamp);
+      expect(verifyOwnerRoot(binding)).toBeNull();
+    }
+    expect((await getWorktreeBinding(engine, s.id))!.owner_epoch).toBe(s.binding.owner_epoch);
+  }), 120_000);
+
+  test('(e) after set-path the folder that was taken over keeps saving across deploys, and the one it replaced stays refused', () => withEnv(env(), async () => {
+    const s = await managedSource(false), old = `${s.root}-old`;
+    renameSync(s.root, old); cpSync(old, s.root, { recursive: true });
+    const attribution = { actor: 'test', source: 'test' } as never;
+    expect(await confirmCopiedCheckout(engine, s.id, { worktree: s.root, source: s.root }, attribution)).toMatchObject({ to: s.root });
+    const adoption = (await getWorktreeBinding(engine, s.id))!.adoption;
+    expect(adoption).toBeTruthy();
+    redeploy(s.root); await saveLock(s);
+    expect(record(physicalRootReservationPath(s.root)).adoption).toBe(adoption);
+    // The replaced folder at the same path, as another computer with this host's identity has it.
+    const taken = `${s.root}-taken`;
+    renameSync(s.root, taken); renameSync(old, s.root); redeploy(s.root);
+    const binding = (await getWorktreeBinding(engine, s.id))!;
+    expect(writesElsewhere(binding, true)).toBe(true);
+    expect(verifyOwnerRoot(binding)?.restampable).toBeUndefined();
+    expect(await refused(acquireWorktree(binding, 0, undefined, engine))).toMatchObject({ code: 'recovery_required', detail: 'physical_root_directory_changed' });
+    // It is refused again after the next deploy, until its owner names it.
+    redeploy(s.root);
+    expect(await refused(acquireWorktree(binding, 0, undefined, engine))).toMatchObject({ detail: 'physical_root_directory_changed' });
+    redeploy(s.root);
+    expect(await confirmCopiedCheckout(engine, s.id, { worktree: s.root, source: s.root }, attribution)).toMatchObject({ to: s.root });
+    redeploy(s.root); await saveLock(s);
+  }), 120_000);
+
+  test('(e) a write re-creates nothing while Git lost the last import, a transfer is prepared, or another brain is named', () => withEnv(env(), async () => {
+    const s = await managedSource();
+    await withSyncedCommit(s.id, git(s.root, 'rev-parse', 'HEAD'));
+    redeploy(s.root);
+    const refusedWrite = async () => {
+      expect(await refused(acquireWorktree((await getWorktreeBinding(engine, s.id))!, 0, undefined, engine))).toMatchObject({ code: 'recovery_required', detail: 'ownership_reservation_missing' });
+      expect(existsSync(physicalRootReservationPath(s.root))).toBe(false);
+    };
+    renameSync(join(s.root, '.git'), join(directory, `${s.id}-git-aside`));
+    await refusedWrite();
+    renameSync(join(directory, `${s.id}-git-aside`), join(s.root, '.git'));
+    const path = join(s.root, PHYSICAL_ROOT_MARKER), stamp = record(path);
+    writeFileSync(path, JSON.stringify({ ...stamp, brainId: randomUUID() }), { mode: 0o600 });
+    await refusedWrite();
+    writeFileSync(path, JSON.stringify(stamp), { mode: 0o600 });
+    const prepared = await administer('writer_transfer_prepare', { source_id: s.id, self_transfer: true }) as { owner_epoch: string; manifest: { digest: string } };
+    await refusedWrite();
+    await administer('writer_transfer_accept', { source_id: s.id, path: s.root, expected_epoch: prepared.owner_epoch, manifest: prepared.manifest.digest, self_transfer: true });
+    redeploy(s.root); await saveLock(s);
   }), 120_000);
 });

@@ -18,7 +18,7 @@ import { acquireNativeLock, tryAcquireNativeLock, type NativeLockHandle } from '
 import { acquireShared, deferToLease, exclusiveAcquired, foreignWaiterAhead, joinLease, noteWaiting, yieldLease } from './worktree-lease.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots, withFilesystemPublication } from './filesystem-guard.ts';
 import { assertPhysicalRoot, claimPhysicalRoot, preparePhysicalRootTransfer, readPhysicalRootReservation, restampPhysicalRoot } from './physical-root.ts';
-import { assertPhysicalRootReservation, physicalRootDirectoryChangedError, readPhysicalRootStamp, takenOverElsewhere } from './physical-root-record.ts';
+import { assertPhysicalRootReservation, lostReservationStamp, physicalRootDirectoryChangedError, readPhysicalRootStamp, takenOverElsewhere } from './physical-root-record.ts';
 import { checkoutGitMetadata, nativeFilesystemPath } from './root-registry.ts';
 import { assertWriterAdminState } from './admin-intent.ts';
 import { readGraduationRow } from './graduation-schema.ts';
@@ -27,7 +27,7 @@ import { hardenedGitSync } from '../hardened-git.ts';
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { recordClaimOrigin, savesClaimFolders } from './claim-origins.ts';
 import { LockUnavailableError } from '../db-lock.ts';
-import { inspectPhysicalRootRecovery, repairPhysicalRoot, type PhysicalRootRecovery } from './physical-root-recovery.ts';
+import { applyLocalCheckoutRebind, inspectLivePhysicalRootForRebind, inspectPhysicalRootRecovery, repairPhysicalRoot, type PhysicalRootRecovery } from './physical-root-recovery.ts';
 import type { ContentReceiptRebind } from '../shared-skills/receipt-root.ts';
 import type { RawSqlEngine } from './model.ts';
 import { readWedgedPhysicalRootReservation } from './physical-root-record.ts';
@@ -242,6 +242,32 @@ export async function acquireWorktreeShared(binding: WorktreeBinding, engine: Br
 export function joinWorktreeLease(binding: WorktreeBinding): NativeLockHandle | null {
   return binding.local_path && binding.coordination_path ? joinLease(binding.coordination_path) : null;
 }
+/** Another folder was taken over since. The binding may be older than a takeover this process made itself, so a mismatch is read again. */
+async function assertNotReplaced(binding: WorktreeBinding, engine: BrainEngine | undefined): Promise<void> {
+  if (takenOverElsewhere(binding) && (!engine || takenOverElsewhere(await getWorktreeBinding(engine, binding.source_id, hostIdFor(engine)) ?? binding))) throw physicalRootDirectoryChangedError(binding.source_id, binding.local_path!);
+}
+/**
+ * Writes the reservation beside the checkout again when only it is gone: a container whose persistent disk is mounted at
+ * the checkout itself loses the folder around it at every deploy. The caller holds the outside-root native lock. It takes
+ * what the self-transfer asks for: the stamp names this brain, worktree and exact directory (inode and birth time), the
+ * database says that this host owns it here, no transfer is prepared, and Git still holds what sync imported last. The
+ * stamp's `adoption` goes back with it, so a folder that another one replaced stays refused (`takenOverElsewhere`).
+ */
+async function restoreLostReservation(engine: BrainEngine, binding: WorktreeBinding, hostId: string): Promise<boolean> {
+  const root = binding.local_path!, stamp = lostReservationStamp(root, { worktreeId: binding.worktree_id });
+  if (!stamp || stamp.birth === '0') return false;
+  const owned = await writerAdminTransaction(engine, async (store, tx) => {
+    const owner = await store.lockWorktree(binding.worktree_id), bound = await getWorktreeBinding(tx, binding.source_id, hostId);
+    if (owner?.owner_host_id !== hostId || owner.state === 'draining' || bound?.worktree_id !== binding.worktree_id
+      || bound.local_path !== root || bound.coordination_path !== binding.coordination_path || await store.brainId() !== stamp.brainId) return null;
+    return { synced: await store.syncedSources(binding.worktree_id) };
+  });
+  if (!owned || owned.synced.some(source => sourceHistory(root, source.path, source.commit) !== 'held')) return false;
+  try { applyLocalCheckoutRebind(inspectLivePhysicalRootForRebind(root, { brainId: stamp.brainId, worktreeId: binding.worktree_id, hostId, coordinationPath: binding.coordination_path! })); }
+  catch (error) { if (error instanceof OperationError) return false; throw error; }
+  process.stderr.write(`[persistence] the ownership reservation beside ${root} was gone; the folder is the same one, so it was written again.\n`);
+  return true;
+}
 /**
  * `identity: 'reservation'` (#5914) is for a caller that publishes nothing (the
  * pre-activation release): the native lock plus the reservation's worktree id
@@ -259,9 +285,11 @@ async function lockWorktree(binding: WorktreeBinding, waitMs: number, signal: Ab
     catch (error) { await lock.release(); throw error; }
   }
   try {
-    assertPhysicalRoot(binding.local_path, identity);
-    // The binding may be older than a takeover this process made itself, so a mismatch is read again.
-    if (takenOverElsewhere(binding) && (!engine || takenOverElsewhere(await getWorktreeBinding(engine, binding.source_id, hostIdFor(engine)) ?? binding))) throw physicalRootDirectoryChangedError(binding.source_id, binding.local_path);
+    try { assertPhysicalRoot(binding.local_path, identity); }
+    catch (error) {
+      if (!engine || !(error instanceof OperationError) || error.detail !== 'ownership_reservation_missing' || !await restoreLostReservation(engine, binding, hostIdFor(engine))) throw error;
+    }
+    await assertNotReplaced(binding, engine);
     return lock;
   } catch (error) {
     try {
@@ -274,7 +302,7 @@ async function lockWorktree(binding: WorktreeBinding, waitMs: number, signal: Ab
         throw physicalRootDirectoryChangedError(binding.source_id, binding.local_path);
       }
       if (!(error instanceof OperationError) || error.detail !== 'physical_root_device_changed') throw error;
-      if (engine && await restampPhysicalRoot(engine, binding, hostIdFor(engine))) { assertPhysicalRoot(binding.local_path, identity); return lock; }
+      if (engine && await restampPhysicalRoot(engine, binding, hostIdFor(engine))) { assertPhysicalRoot(binding.local_path, identity); await assertNotReplaced(binding, engine); return lock; }
       const why = !engine ? 'this caller cannot verify database ownership'
         : readPhysicalRootStamp(binding.local_path)?.birth === '0' ? 'this filesystem reports no birth time'
           : 'database ownership of this checkout did not verify';
