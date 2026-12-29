@@ -33,13 +33,13 @@ export function referrer(row: unknown): Omit<ReferenceRow, 'date'> & { date: str
 interface Other { slug: string; title: string; source_id: string; share: number | null }
 interface Who { name: string; found: true; slug: string; source_id: string; title: string; type: string | null; aka: string[]; trust_tier: EntityCard['trust_tier']; others: Other[] }
 interface Brief extends Who { lead: string; referenced_by_count: number }
-interface Whole extends Who {
+export interface Whole extends Who {
   summary: string; updated_at: string | null; page_status?: string; last_timeline_date: string | null; active_fact_count: number; backlink_count: number;
   open_threads: EntityCard['open_threads']; edges: EntityCard['edges']; ties: NoteEdge[];
   facts: Array<{ fact_id: string; fact: string; kind: string; valid_from: string | null; entity_slug: string | null }>;
   referenced_by_count: number; referenced_by: Array<{ type: string; total: number; rows: unknown[]; after: string[] | null }>;
 }
-type Miss = { name: string; found: false; others: Other[] };
+export type Miss = { name: string; found: false; others: Other[] };
 
 function groupOf(c: Call, page: Whole, g: Whole['referenced_by'][number]): ReferenceGroupView {
   const rows = g.rows.map(r => { const { source_id: _, ...row } = referrer(r); return row; });
@@ -51,7 +51,7 @@ function groupOf(c: Call, page: Whole, g: Whole['referenced_by'][number]): Refer
   return { canonical_type: g.type, total: g.total, rows, next: { tool: 'get_backlinks', arguments: { ...args, cursor } } };
 }
 
-function cardOf(c: Call, w: Whole): EntityCard {
+export function cardOf(c: Call, w: Whole): EntityCard {
   const { slug, source_id } = w;
   const note = renderNote(w.summary, w.ties);
   return {

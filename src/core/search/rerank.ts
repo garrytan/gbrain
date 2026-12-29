@@ -260,7 +260,7 @@ export async function applyReranker(
   const seen = new Set<number>();
   const reorderedHead: SearchResult[] = [];
   for (const r of ordered) {
-    if (r.index >= 0 && r.index < head.length && !seen.has(r.index)) {
+    if (Number.isInteger(r.index) && r.index >= 0 && r.index < head.length && !seen.has(r.index)) {
       seen.add(r.index);
       const item = head[r.index]!;
       // Stamp the reranker score onto the result so downstream callers

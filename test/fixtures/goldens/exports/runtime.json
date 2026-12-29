@@ -2657,8 +2657,10 @@
         "isEnvDisabled",
         "isThinClient",
         "loadConfig",
+        "loadConfigFileForSave",
         "loadConfigFileOnly",
         "loadConfigWithEngine",
+        "namesDefaultPglitePath",
         "saveConfig",
         "toEngineConfig"
       ],
@@ -3112,16 +3114,21 @@
       "./think": [
         "__thinkAdapter",
         "answerReadsHidden",
+        "askThinkModel",
         "classifyLlmCallFailure",
         "composeExtractiveFallback",
         "composeFromEvidenceCards",
+        "groundAnswer",
+        "inferIntent",
         "looksLikeJsonEnvelope",
         "maxOutputTokensFor",
         "persistSynthesis",
         "renderEvidenceCardsBlock",
         "runThink",
         "salvageThinkEnvelope",
-        "stripGapsSection"
+        "stampCitationSources",
+        "stripGapsSection",
+        "tryBuildGatewayClient"
       ],
       "./transcription": [
         "transcribe"

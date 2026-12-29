@@ -23,6 +23,9 @@ pub struct Passage {
     pub which: Which,
     /// Its source and name, for a message to the owner.
     pub page: String,
+    pub title: String,
+    /// What the passage is, such as `truth`, or `fenced_code` in a copy.
+    pub kind: String,
     pub text: String,
 }
 
@@ -102,7 +105,7 @@ impl Brain {
             for number in self.indexes.take_vectors(column, page, row.text_lsn, &made_from)? {
                 let which = Which { page, text_lsn: row.text_lsn, number };
                 if found.len() < most && !skip.contains(&which) {
-                    found.push(Passage { which, page: format!("{}/{}", row.source, row.slug), text: chunks[number as usize].text.clone() });
+                    found.push(Passage { which, page: format!("{}/{}", row.source, row.slug), title: row.title.clone(), kind: chunks[number as usize].source.clone(), text: chunks[number as usize].text.clone() });
                 }
             }
             Ok(found.len() < most)
