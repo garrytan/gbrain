@@ -118,6 +118,9 @@ async function hostOperatorReceipt(ctx: OperationContext, access: ReceiptAccess,
 
 async function visible(ctx: OperationContext, row: WriteRequest): Promise<boolean> {
   const { ownRequestAccessible } = await import('../persistence/authority.ts');
+  // Members on one machine share its stdio principal, so a write made for one of them is only theirs.
+  const member = row.authority?.stdioMember;
+  if (ctx.remote !== false && member !== undefined && member !== ctx.stdioMember) return false;
   if (!await ownRequestAccessible(ctx, row)) return false;
   try {
     enforceClientSlugFence(ctx, row.slug, 'write_request');

@@ -41,7 +41,7 @@ import { currentWriteTrust, openedFactRowSql } from '../persistence/context.ts';
 import type { WriteGateConfig } from '../write-gate.ts';
 import { decideFactWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../write-gate-store.ts';
 import { gateInput } from './gate-outcomes.ts';
-import { readsFile } from './deleted-lines.ts';
+import { readsFile, waitingFactSql } from './deleted-lines.ts';
 import { insertTrustProposal } from './proposals.ts';
 import { recordContestedFact } from './supersede-handlers.ts';
 import { compareTrust, guessKeepsFactSql, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from './tier.ts';
@@ -107,10 +107,11 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   await expire();
   // A fence with no rows and nothing guarded has nothing to place or gate (#6007: no reads on a fence-free publish).
   if (!input.rows.length && !guarded.length) return { rows: [], async finish() { return []; } };
-  // One row more, with no number, when a fact of this page has no row yet: only then is there one to adopt (#14735).
-  const taken = await tx.executeRaw<{ row_num: number | null }>(
-    `SELECT row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL AND expired_at IS NULL
-      UNION ALL SELECT NULL::integer WHERE EXISTS (SELECT 1 FROM facts WHERE source_id = $1 AND entity_slug = $2 AND source_markdown_slug IS NULL AND row_num IS NULL AND expired_at IS NULL)`, [sourceId, slug]);
+  // One row more, with no number, when a fact of this page has no row yet: only then is there one to adopt (#14735). And one when a fact lost its row: only then can its line be back.
+  const taken = await tx.executeRaw<{ row_num: number | null; lost: boolean }>(
+    `SELECT row_num, false AS lost FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL AND expired_at IS NULL
+      UNION ALL SELECT NULL::integer, true WHERE EXISTS (SELECT 1 FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NULL AND expired_at IS NULL)
+      UNION ALL SELECT NULL::integer, false WHERE EXISTS (SELECT 1 FROM facts WHERE source_id = $1 AND entity_slug = $2 AND source_markdown_slug IS NULL AND row_num IS NULL AND expired_at IS NULL)`, [sourceId, slug]);
   const occupied = new Set(taken.flatMap(r => r.row_num == null ? [] : [Number(r.row_num)]));
   let rows = input.rows;
   const contested: typeof guarded = [];
@@ -141,8 +142,11 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // #6574: every guarded row moves in one statement; each starts detached (row_num NULL), so no move collides with another.
   if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
     WHERE f.id = m.id`, [JSON.stringify(moves)]);
+  const back = taken.some(r => r.lost) ? await rejoinLostRows(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), incoming) : new Set<number>();
+  for (const rowNum of back) occupied.add(rowNum);
+  if (back.size) rows = rows.filter(r => !back.has(r.row_num));
   // #14735: a fact saved before its page existed is the fact a new row states; it takes the row instead of a second copy.
-  const adopted = taken.some(r => r.row_num == null) ? await adoptStatedFacts(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), above) : new Set<number>();
+  const adopted = taken.some(r => r.row_num == null && !r.lost) ? await adoptStatedFacts(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), above) : new Set<number>();
   for (const rowNum of adopted) occupied.add(rowNum);
   if (adopted.size) rows = rows.filter(r => !adopted.has(r.row_num));
   const gated: Array<{ row: T; decision: GatedRowDecision }> = [];
@@ -218,6 +222,29 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
       return refs;
     },
   };
+}
+
+/**
+ * Facts of the page that lost their row and stay saved. One that waits for the owner (trust/deleted-lines.ts) takes the
+ * free row that states it again, with its id and trust, and turns private there when the row is private. A world one whose
+ * claim, in any spelling with its fingerprint, the page states only as private turns private too, so the line's new
+ * visibility holds for the old copy. Returns the rows taken.
+ */
+async function rejoinLostRows(tx: BrainEngine, sourceId: string, slug: string, free: readonly FenceFact[], incoming: string): Promise<Set<number>> {
+  const lost = await tx.executeRaw<{ id: number; fact: string; visibility: string; waits: boolean; narrowed: boolean }>(`SELECT f.id, f.fact, f.visibility, ${waitingFactSql('f')} AS waits,
+      f.visibility = 'world' AND COALESCE((SELECT bool_and(n.visibility = 'private') FROM jsonb_to_recordset($3::text::jsonb) AS n(fact text, visibility text)
+        WHERE n.fact = f.fact OR gbrain_fact_fingerprint(n.fact) = gbrain_fact_fingerprint(f.fact)), false) AS narrowed
+    FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NULL AND f.expired_at IS NULL ORDER BY f.id FOR UPDATE`, [sourceId, slug, incoming]);
+  const taken = new Set<number>();
+  const moves = lost.flatMap(f => {
+    const same = f.waits ? free.filter(r => r.fact === f.fact && !taken.has(r.row_num)) : [];
+    const row = same.find(r => r.visibility === f.visibility) ?? (f.narrowed ? same[0] : undefined);
+    if (row) taken.add(row.row_num);
+    return row || f.narrowed ? [{ id: Number(f.id), row_num: row?.row_num ?? null, visibility: f.narrowed ? 'private' : f.visibility }] : [];
+  });
+  if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
+    WHERE f.id = m.id`, [JSON.stringify(moves)]);
+  return taken;
 }
 
 /** The page's live fence facts more trusted than the writer: the rows its field rewrite could lower. */

@@ -194,6 +194,42 @@ onEach('deleted lines wait, are named, stay out of the file and go with one conf
   expect(await b.kept()).toEqual([]);
 });
 
+const saved = (b: Brain) => b.engine.executeRaw<{ id: number; row_num: number | null; fact: string; visibility: string; trust_tier: string }>('SELECT id::int AS id, row_num, fact, visibility, trust_tier FROM facts WHERE expired_at IS NULL ORDER BY id');
+/** An agent wrote in the note; the owner then deletes the line about tea, syncs, and types it again as `line`. */
+async function deleteAndRetype(b: Brain, line: string): Promise<void> {
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  await b.settle();
+  const whole = b.read(), tea = /^\| 1 \| She likes tea.*$/m;
+  b.edit(without(/^\| 1 \| She likes tea/));
+  await b.sync();
+  expect(await b.kept()).toEqual(['facts']);
+  b.edit(() => whole.replace(tea, line));
+  await b.sync();
+}
+
+for (const visibility of ['world', 'private']) onEach(`a deleted line typed again as ${visibility} is the same fact, not a second one`, async b => {
+  const before = await saved(b);
+  await deleteAndRetype(b, `| 1 | She likes tea | fact | 1.0 | ${visibility} | high | 2026-01-01 |  | me |  |`);
+  const now = [{ ...before[0]!, visibility, trust_tier: expect.anything() }, { ...before[1]!, trust_tier: expect.anything() }];
+  expect(await saved(b)).toEqual(now);
+  await acceptNote(b, SLUG, 0); // the line is in the note again, so its deletion can't be confirmed
+  await b.night();
+  expect(await saved(b)).toEqual(now);
+  expect(b.read().match(/She likes tea/g)).toHaveLength(1);
+});
+
+onEach('a deleted line typed again as private in another spelling leaves no open copy', async b => {
+  await deleteAndRetype(b, '| 1 | she likes tea. | fact | 1.0 | private | high | 2026-01-01 |  | me |  |');
+  expect((await saved(b)).filter(f => /tea/.test(f.fact)).map(f => f.visibility)).toEqual(['private', 'private']);
+  await b.night();
+  expect((await saved(b)).filter(f => /tea/.test(f.fact) && f.visibility !== 'private')).toEqual([]);
+});
+
+onEach('a deleted line typed again both open and private stays open', async b => {
+  await deleteAndRetype(b, '| 1 | She likes tea | fact | 1.0 | world | high | 2026-01-01 |  | me |  |\n| 3 | she likes tea. | fact | 1.0 | private | high | 2026-01-01 |  | me |  |');
+  expect((await saved(b)).filter(f => /tea/.test(f.fact)).map(f => [f.fact, f.visibility])).toEqual([['She likes tea', 'world'], ['she likes tea.', 'private']]);
+});
+
 onEach("one note's confirmation covers neither its other items nor another note", async b => {
   await deleteThree(b);
   const other = 'people/charlie-example', kept = await factId(b, 'She likes tea');

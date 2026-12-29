@@ -32,6 +32,8 @@ import {
 } from '../../core/persistence/sync-holds.ts';
 import { DEFAULT_SOURCE_ID, hasMalformedPathSegment, isCodeFilePath, resolveSlugForPath, sanitizePathForDisplay, slugifyPath } from '../../core/sync.ts';
 import type { SyncActivePack } from './sync-run.ts';
+import { isPrivacyPrivatePage, privateSnapshotFilterFragment } from '../../core/search/private-visibility.ts';
+import { normalizeReaders } from '../../core/access/principals.ts';
 import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, committedAt, committedText, isUnchangedSinceHead, sourceFileRemains, type ClassicFileHold } from '../../core/classic-file-holds.ts';
@@ -62,6 +64,8 @@ export interface LegacyHolds {
   readonly undone: Set<string>;
   /** The source's files by page path, once the run knows its folder and filters. */
   pageFiles?: () => Promise<string[]>;
+  /** The source's live pages without a file that are private or name readers, by page name; read once per run. */
+  limitedPages?: Promise<Map<string, LimitedPage>>;
   /** Files skipped earlier for another file's page name, which this run's deletes and renames may free. */
   readonly waiting: Set<string>;
   /** Pages that held renames still owe a move: page name to the renamed file's old path. */
@@ -81,6 +85,7 @@ export interface LegacyHolds {
   readonly fences: ReturnType<typeof importFenceTally>;
 }
 
+type LimitedPage = { type: string | null; frontmatter: Record<string, unknown> };
 export type HoldScreen = { refusal: ContentRefusal | null; upstreamVersion: string | null };
 
 /** The run's hold state, or null when holds do not apply (company-brain source, no source row). */
@@ -347,7 +352,9 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
     const filePath = fileUnderRoot(root, path);
     if (!filePath) continue;
     const screen = screenLegacyFile(filePath, path, activePack);
-    if (screen.refusal) refused.push({ path, screen: { ...screen, refusal: screen.refusal } });
+    const limited = screen.refusal ? null : await opensLimitedPage(engine, holds, root, path);
+    const refusal: HeldRefusal | null = limited ? { code: 'rename_held', reason: 'page_name_taken', message: limited } : screen.refusal;
+    if (refusal) refused.push({ path, screen: { ...screen, refusal } });
   }
   for (const { from, to } of renames) {
     const slug = refused.some(entry => entry.path === to) ? undefined : (await engine.resolveSlugsByPaths([from], { sourceId: holds.sourceId })).get(from);
@@ -557,6 +564,26 @@ export async function holdRenameDestination(engine: BrainEngine, holds: LegacyHo
   return true;
 }
 
+const readLimitedPages = async (engine: BrainEngine, sourceId: string) => new Map((await engine.executeRaw<LimitedPage & { slug: string }>(
+  `SELECT p.slug, p.type, p.frontmatter FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.source_path IS NULL
+    AND (NOT ${privateSnapshotFilterFragment('p')} OR p.frontmatter ? 'readable_by')`, [sourceId])).map(({ slug, ...page }) => [slug, page]));
+
+/**
+ * What the user reads when `path` has the name of a page that has no file and that fewer people may read than the file says;
+ * null for any other file. Its import would write over that page, and open the facts, links and data saved on it.
+ */
+async function opensLimitedPage(engine: BrainEngine, holds: LegacyHolds, root: string, path: string): Promise<string | null> {
+  const slug = resolveSlugForPath(path);
+  const page = slug ? (await (holds.limitedPages ??= readLimitedPages(engine, holds.sourceId))).get(slug) : undefined;
+  const filePath = page && fileUnderRoot(root, path);
+  if (!page || !filePath) return null;
+  const file = isCodeFilePath(path) || !/\.mdx?$/i.test(path) ? { frontmatter: {} } : parseMarkdown(readImportContent(filePath)?.content ?? '', path);
+  const readers = normalizeReaders(page.frontmatter);
+  const isOpener = (isPrivacyPrivatePage(page) && !isPrivacyPrivatePage(file)) || (readers && !normalizeReaders(file.frontmatter)?.every(reader => readers.includes(reader)));
+  return isOpener ? `${path} gives the page name ${slug}, which a page without a file has, and fewer people may read that page than ${path} says. `
+    + `Sync did not import ${path} and left the page as it is. Rename the file and commit, or give it the page's visibility or readable_by to save it over the page.` : null;
+}
+
 /** What the user reads when a file was renamed onto a page name another file has. */
 const takenNameRefusal = (to: string, from: SyncRename, taken: { slug: string; file: string }) => ({ code: 'rename_held' as const, reason: 'page_name_taken' as const,
   message: `${to} was renamed from ${from.sourcePath}, but page ${taken.slug} belongs to ${taken.file}, which gives the same page name. Sync did not import ${to} and kept page ${from.slug} with everything saved on it. `
@@ -574,9 +601,12 @@ async function nameTakenBy(engine: BrainEngine, sourceId: string, root: string, 
 
 /** #12522: holds a file renamed onto a page name another file has: nothing is written over that page, and the renamed page stays whole. */
 async function holdTakenName(engine: BrainEngine, holds: LegacyHolds, root: string, to: string, renameFrom: SyncRename | undefined, upstreamVersion: string | null): Promise<boolean> {
-  const taken = renameFrom && await nameTakenBy(engine, holds.sourceId, root, to, renameFrom.pageId);
-  if (!taken) return false;
-  await recordLegacyHold(engine, holds, { path: to, upstreamVersion, renameFrom, refusal: takenNameRefusal(to, renameFrom, taken) });
+  if (!renameFrom) return false;
+  const taken = await nameTakenBy(engine, holds.sourceId, root, to, renameFrom.pageId);
+  const limited = taken ? null : await opensLimitedPage(engine, holds, root, to);
+  if (!taken && !limited) return false;
+  await recordLegacyHold(engine, holds, { path: to, upstreamVersion, renameFrom, refusal: taken ? takenNameRefusal(to, renameFrom, taken)
+    : { code: 'rename_held', reason: 'page_name_taken', message: `${limited} Page ${renameFrom.slug}, which ${to} was renamed from, stays too.` } });
   return true;
 }
 
@@ -590,6 +620,12 @@ async function holdTakenName(engine: BrainEngine, holds: LegacyHolds, root: stri
 export async function holdWaitingFile(engine: BrainEngine, holds: LegacyHolds, root: string, path: string): Promise<boolean> {
   const record = holds.existing.get(path);
   const slug = resolveSlugForPath(path);
+  const limited = await opensLimitedPage(engine, holds, root, path);
+  if (limited) {
+    const filePath = fileUnderRoot(root, path)!;
+    await recordLegacyHold(engine, holds, { path, upstreamVersion: currentVersion(filePath) ?? null, refusal: { code: 'rename_held', reason: 'page_name_taken', message: limited } });
+    return true;
+  }
   if (!(holds.waiting.has(path) || holds.leaving.has(slug) || (record && nameTaken(record))) || !stillInSource(root, path)) return false;
   const page = slug ? await engine.getPage(slug, { sourceId: holds.sourceId, includeDeleted: true }) : null;
   const other = page?.source_path;
@@ -646,7 +682,8 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
       await renamePageOntoSlug(engine, { sourceId: holds.sourceId, oldSlug: origin.slug, newSlug: resolveSlugForPath(record.path), to: record.path });
     } catch { /* the walk imports the file as an ordinary add; the old page stays until a full walk proves it gone */ }
   }
-  for (const path of holds.leaving.size ? await holds.pageFiles?.() ?? [] : []) if (!holds.heldPaths.includes(path)) await holdWaitingFile(engine, holds, root, path);
+  const { size } = await (holds.limitedPages ??= readLimitedPages(engine, holds.sourceId));
+  for (const path of holds.leaving.size || size ? await holds.pageFiles?.() ?? [] : []) if (!holds.heldPaths.includes(path)) await holdWaitingFile(engine, holds, root, path);
 }
 
 /**
