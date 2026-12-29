@@ -4,7 +4,7 @@
 //! replaces them, because Git's version counts.
 
 use crate::change::stay_private;
-use crate::facts::{exactly, fingerprint};
+use crate::facts::{Subject, exactly, fingerprint};
 use crate::files::Shown;
 use crate::load::{is_copied, keep_copied, print_of, row_num, still_says};
 use crate::rows::{
@@ -15,6 +15,23 @@ use crate::trust::lower;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Whom the rows with some words are about, and which of them are private.
+#[derive(Default)]
+struct Said(BTreeMap<(String, bool), Vec<Subject>>);
+impl Said {
+    fn add(&mut self, f: &Fact, about: Subject) {
+        let key = (fingerprint(&f.text), f.is_private());
+        self.0.entry(key).or_default().push(about);
+    }
+    fn count(&self, text: &str, about: &Subject, private: bool) -> usize {
+        let all = self.0.get(&(fingerprint(text), private));
+        all.map_or(0, |all| all.iter().filter(|s| s.is(about)).count())
+    }
+    fn has_more(&self, than: &Self, text: &str, about: &Subject, private: bool) -> bool {
+        self.count(text, about, private) > than.count(text, about, private)
+    }
+}
 
 /// What a commit did to one source.
 #[derive(Clone, Debug)]
@@ -91,6 +108,31 @@ pub struct Followed {
 }
 
 impl<T: Tables> Reader<T> {
+    /// The rows of a file.
+    fn said_by(&self, page: &Page, facts: &[(Fact, Option<String>)]) -> Result<Said> {
+        let mut all = Said::default();
+        for (f, about) in facts {
+            let f = Fact {
+                source: page.source.clone(),
+                ..f.clone()
+            };
+            all.add(&f, self.subject_said(&f, about.as_deref())?);
+        }
+        Ok(all)
+    }
+    /// The rows that the page's file had until now.
+    fn said_on(&self, page: u64) -> Result<Said> {
+        let mut all = Said::default();
+        for id in self.facts_of(page)? {
+            if let Some(f) = self.get::<Fact>(id, 0)?
+                && f.page == page
+                && f.in_file
+            {
+                all.add(&f, self.subject_of(&f)?);
+            }
+        }
+        Ok(all)
+    }
     /// What is private on this page and isn't said there for everybody as well.
     pub(crate) fn private_on(&self, id: u64) -> Result<BTreeSet<String>> {
         let all = self.facts_of(id)?.into_iter();
@@ -453,14 +495,14 @@ impl Writer<'_> {
             stay_private(&mut new);
             self.save_page(id, Some(row), &new)?;
         }
-        let private = now.facts.iter().filter(|(f, _)| f.is_private());
-        let private: BTreeSet<String> = private.map(|(f, _)| exactly(&f.text)).collect();
+        let (said, had) = (self.r.said_by(row, &now.facts)?, self.r.said_on(id)?);
         let mut hides = false;
         for fact in self.r.facts_of(id)? {
             if let Some(f) = self.r.get::<Fact>(fact, 0)?
                 && f.page == id
                 && !f.is_private()
-                && private.contains(&exactly(&f.text))
+                // One that is private here already is the one that Git means.
+                && said.has_more(&had, &f.text, &self.r.subject_of(&f)?, true)
             {
                 let new = Fact {
                     visibility: "private".into(),
@@ -572,12 +614,8 @@ impl Writer<'_> {
             }
         }
         let (mut rows, mut replaced, mut hides) = (BTreeMap::new(), Vec::new(), false);
-        let mut closed = false;
-        let private = facts.iter().filter(|f| f.0.is_private());
-        let private: BTreeSet<String> = private.map(|f| fingerprint(&f.0.text)).collect();
-        // Only a private row of this file can have been opened in it, and it isn't one that is still there.
-        let was_row =
-            |f: &Fact| f.page == page && f.in_file && !private.contains(&fingerprint(&f.text));
+        let mut closed = BTreeSet::new();
+        let (said, were) = (self.r.said_by(row, facts)?, self.r.said_on(page)?);
         for (fact, about) in facts {
             let by = fact.superseded_by;
             let print = print_of(fact)?;
@@ -589,9 +627,13 @@ impl Writer<'_> {
                 ..fact.clone()
             };
             let on = Some((&*row.slug, page));
+            let subject = self.r.subject_said(&fact, about.as_deref())?;
+            // A row that the file has no more was changed by hand. One that it still has isn't this one.
+            let [was_open, was_private] =
+                [false, true].map(|p| were.has_more(&said, &fact.text, &subject, p));
+            let was_row = |f: &Fact| was_private && f.page == page && f.in_file;
             let new = self.as_saved(&fact, on, about.as_deref(), &was_row)?;
             let words = exactly(&new.text);
-            let subject = self.r.subject_said(&new, about.as_deref())?;
             if new.is_private() && !fact.is_private() {
                 for k in self.r.private_words(&new.source, &subject, &new.text) {
                     self.note_once(&k, lsn.max(1))?;
@@ -610,19 +652,28 @@ impl Writer<'_> {
                     Some(n) => Some(n) != number,
                     None => false,
                 };
-                // The private row is still there, so this one is somebody else's.
-                let is_another = is_another
-                    || f.is_private()
-                        && !new.is_private()
-                        && private.contains(&fingerprint(&f.text));
+                let changes = f.is_private() != new.is_private();
+                let can = if f.is_private() {
+                    was_private
+                } else {
+                    was_open
+                };
+                let is_another = is_another || changes && !can;
                 if !is_another && self.r.subject_of(f)?.is(&subject) {
-                    let order = (!is_copied || !still_says(&f.kept, &print), *id);
-                    same = Some(same.map_or(order, |s: (bool, u64)| s.min(order)));
+                    let order = (changes, !is_copied || !still_says(&f.kept, &print), *id);
+                    same = Some(same.map_or(order, |s: (bool, bool, u64)| s.min(order)));
                 }
             }
-            let same = same.map(|s| s.1);
+            let same = same.map(|s| s.2);
             let found = same.and_then(|id| Some((id, had.remove(&id)?)));
-            closed |= new.is_private() && found.as_ref().is_none_or(|(_, f)| !f.is_private());
+            // A new private row is no reason to take the words of somebody who says them for everybody out of the older texts.
+            let was_closed = match &found {
+                Some((_, f)) => f.is_private(),
+                None => said.count(&fact.text, &subject, false) > 0,
+            };
+            if new.is_private() && !was_closed {
+                closed.insert(words.clone());
+            }
             let id = match &found {
                 Some((id, _)) => *id,
                 None => match self.save_fact(&new, on, about.as_deref(), &[], lsn) {
@@ -696,9 +747,9 @@ impl Writer<'_> {
         }
         if hides {
             self.hide_kept(page, lsn)?;
-        } else if closed {
-            let private = self.r.private_on(page)?;
-            self.hide_in_versions(page, row, &private)?;
+        }
+        if !closed.is_empty() {
+            self.hide_in_versions(page, row, &closed)?;
         }
         Ok(())
     }

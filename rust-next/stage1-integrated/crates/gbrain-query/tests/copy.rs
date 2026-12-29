@@ -6,6 +6,7 @@ use gbrain_query::records::Records;
 use gbrain_records::access::Caller;
 use gbrain_records::rows::{Change, Fact, Link, Page, Source, Take, TimelineEntry, Version};
 use gbrain_records::store::Way;
+use gbrain_save::memory::fact_id;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -1697,4 +1698,56 @@ fn a_page_of_a_copy_waits_until_an_older_one_of_its_name_has_gone_from_git() {
         brain.round(source).unwrap();
     }
     assert_eq!(all_of_it(&b, "t")["page"], 3);
+}
+
+/// Facts of the other database that are in no file. Somebody can say the same as a private one, and each can be forgotten.
+#[test]
+fn facts_beside_the_files_of_a_copy_are_kept_apart_and_can_be_forgotten() {
+    let dir = folder("beside-forgotten");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with("s"));
+    assert!(ok, "{why}");
+    let who = |id: &str| Caller {
+        member: Some(id.into()),
+        ..Caller::default()
+    };
+    let ask = |b: &Brain, member: &str, name: &str, p: Value| {
+        let key = serde_json::from_value(json!({ "source": "s" })).unwrap();
+        let a = b.command(who(member), key, name, &p).unwrap();
+        a["answer"].clone()
+    };
+    let known = |b: &Brain, member: &str| {
+        let now = b.records.store().snapshot().unwrap();
+        let p = now.unchecked().page_at("s", MOVED).unwrap().unwrap();
+        let all = now.read_facts(&who(member), p, 99).unwrap().items;
+        let all = all.into_iter().filter(|f| f.1.expired_at.is_empty());
+        let mut all: Vec<_> = all.map(|f| (f.1.text, f.1.visibility)).collect();
+        all.sort();
+        all
+    };
+    let is = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+        all.iter().map(|f| (f.0.into(), f.1.into())).collect()
+    };
+    let tuba = ("She plays the tuba", "world");
+    let bergen = ("She lives in Bergen", "world");
+    let leave = |readers| ("She wants to leave", readers);
+    let id = |b: &Brain, n: u64| {
+        let f = (b.records.store().snapshot().unwrap().unchecked()).get::<Fact>(n, 0);
+        fact_id(b.records.store(), n, &f.unwrap().unwrap())
+    };
+    let b = Brain::open(&dir.0).unwrap();
+    let said = json!({ "fact": leave("").0, "entity": MOVED, "provenance": "chat", "share": true, "request_id": "r1" });
+    let a = ask(&b, "bob", "remember", said);
+    assert!(a["id"].is_string(), "{a}");
+    assert_eq!(known(&b, "bob"), is(&[bergen, tuba, leave("world")]));
+    let all = [bergen, tuba, leave("private"), leave("world")];
+    assert_eq!(known(&b, "alice"), is(&all));
+    for (n, left) in [(15, &all[1..]), (13, &[tuba, leave("world")][..])] {
+        let p = json!({ "id": id(&b, n), "request_id": format!("forget {n}") });
+        let a = ask(&b, "alice", "forget", p);
+        assert_eq!(a["expired"], true, "{a}");
+        assert_eq!(known(&b, "alice"), is(left));
+    }
+    drop(b);
+    let b = Brain::open(&dir.0).unwrap();
+    assert_eq!(known(&b, "bob"), is(&[tuba, leave("world")]));
 }

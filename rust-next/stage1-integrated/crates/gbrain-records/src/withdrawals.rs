@@ -40,6 +40,10 @@ impl Withdrawal {
             self.withdrawn_on
         )
     }
+    /// Whether it's of these words.
+    pub fn is_of(&self, claim: &str) -> bool {
+        self.fingerprint == fingerprint(claim)
+    }
 }
 
 impl<T: Tables> Reader<T> {
@@ -74,12 +78,11 @@ impl<T: Tables> Reader<T> {
         let all = self.withdrawn_with(&w.source, &w.visibility, &w.fingerprint)?;
         Ok(all.iter().any(|o| o.subject == w.subject))
     }
-    /// Whether it takes away these words about `subject`, a name in the same source.
-    pub fn withdraws(&self, w: &Withdrawal, subject: &str, claim: &str) -> Result<bool> {
-        let source = &w.source;
-        Ok(w.fingerprint == fingerprint(claim)
+    /// Whether it takes away what this fact says, whoever reads that.
+    pub fn withdraws(&self, w: &Withdrawal, f: &Fact) -> Result<bool> {
+        Ok(w.is_of(&f.text)
             && (w.subject == "*"
-                || (self.subject(source, subject)?).is(&self.subject(source, &w.subject)?)))
+                || (self.subject_of(f)?).is(&self.subject(&w.source, &w.subject)?)))
     }
     /// Those of a source. If one has files of several days, the first one counts.
     fn withdrawals(&self, source: &str) -> Result<Vec<Withdrawal>> {

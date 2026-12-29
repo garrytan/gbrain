@@ -10,6 +10,7 @@ use gbrain_git::{Base, Bytes, File};
 use gbrain_pages::Files;
 use gbrain_pages::text::trim;
 use gbrain_records::files::Pages;
+use gbrain_records::row_num;
 use gbrain_records::rows::{self, Withdrawal};
 use gbrain_records::store::Store;
 use serde_json::{Value, json};
@@ -278,7 +279,7 @@ impl Ask<'_> {
                 "id": null, "status": "inserted", "entity_slug": if about.name.is_empty() { Value::Null } else { about.name.clone().into() }, "page": on,
                 "visibility": self.visibility(&source, is_private || is_apart), "valid_until": if until.is_empty() { Value::Null } else { until.clone().into() }, "protocol_version": PROTOCOL,
             });
-            let said = json!({ "page": on, "claim": claim, "entity": entity });
+            let said = json!({ "page": on, "claim": claim, "entity": entity, "visibility": new.visibility });
             if self.host.store().snapshot()?.unchecked().would_be_withdrawn(&source, if on == PRIVATE { "" } else { &about.name }, readers(&new.visibility, is_apart), claim)? {
                 return refuse(
                     "invalid_params",
@@ -370,15 +371,22 @@ impl Ask<'_> {
             let mut answer = json!({ "id": id, "reason": reason, "expired": true, "page": page.page.slug, "protocol_version": PROTOCOL });
             let is_private = page.is_private();
             // It stays forgotten in every copy of the notes, and in a brain that is made again from them.
-            let about = if fact.subject.is_empty() { "*" } else { &fact.subject };
+            let now = self.host.store().snapshot()?;
+            // Its page can have another name since, and somebody else the old one.
+            let named = now.read_page(&self.who.caller, fact.about)?.map(|p| p.slug);
+            let about = match &named {
+                Some(name) if !fact.subject.is_empty() => name,
+                _ if fact.subject.is_empty() => "*",
+                _ => &fact.subject,
+            };
             let gone = Withdrawal::of(&page.source, readers(&fact.visibility, is_private), about, &fact.text, &time::today(self.who.now));
             let why = format!("{FORGOTTEN} {reason}");
             let text = self.without_all(&page, &gone, &why)?;
-            if fact.expired_at.is_empty() && text == page.file {
+            // A brain that was copied can have facts beside the file. The withdrawal takes those away.
+            if fact.expired_at.is_empty() && fact.in_file && text == page.file {
                 return refuse("not_found", format!("Fact {id} isn't in the facts table of its page any more. Nothing was changed."), "Read the page, and change its text with edit_page if it still says so.");
             }
             answer["revision"] = revision(&self.seen(&page.source, &text)).into();
-            let now = self.host.store().snapshot()?;
             let mut files = Vec::new();
             // With a private page's file in it, all of the save stays where that page is.
             if text != page.file || is_private {
@@ -395,8 +403,7 @@ impl Ask<'_> {
                 }
             }
             // Nobody can say whom it was about, so it's taken for everybody. A page that he can't read is none to him.
-            let has_page = now.read_page(&self.who.caller, fact.about)?.is_some();
-            if !has_page && !fact.subject.contains('/') {
+            if named.is_none() && !fact.subject.contains('/') {
                 answer["notices"] = json!([notice("forgotten_everywhere", &format!("This fact was attached to no page. So the same words are forgotten everywhere in the source {}, also about others.", page.source))]);
             }
             if !now.unchecked().is_withdrawn_in_file(&gone)? {
@@ -452,22 +459,39 @@ impl Ask<'_> {
     /// The page's file with every row marked that this takes away, also those that another fact had replaced before.
     fn without_all(&self, page: &Shown, gone: &Withdrawal, why: &str) -> Result<String> {
         let now = self.host.store().snapshot()?;
-        let slug = &page.page.slug;
-        let mut text = page.file.clone();
-        for f in self.unsaid(&page.source, facts(&page.file))? {
-            let about = match gbrain_pages::slug(&f.entity) {
-                none if none.is_empty() && !gbrain_pages::is_holding(slug) => slug.clone(),
-                about => about,
-            };
-            if readers(&f.visibility, page.is_private()) == gone.visibility
-                && now.unchecked().withdraws(gone, &about, &f.claim)?
+        let now = now.unchecked();
+        let mut taken = Vec::new();
+        for id in now.facts_of(page.number)? {
+            if let Some(f) = now.get::<rows::Fact>(id, 0)?
+                && f.page == page.number
+                && readers(&f.visibility, page.is_private()) == gone.visibility
+                && now.withdraws(gone, &f)?
             {
-                let end = if f.valid_until.is_empty() {
+                taken.push(f);
+            }
+        }
+        // Two rows that say the same can be one fact here.
+        let is_it = |r: &Fact| {
+            let about = gbrain_pages::slug(&r.entity);
+            taken.iter().any(|f| {
+                row_num(&f.kept) == Some(r.row)
+                    || r.visibility == f.visibility
+                        && if about.is_empty() {
+                            f.about == page.number
+                        } else {
+                            f.subject == about
+                        }
+            })
+        };
+        let mut text = page.file.clone();
+        for r in self.unsaid(&page.source, facts(&page.file))? {
+            if gone.is_of(&r.claim) && is_it(&r) {
+                let end = if r.valid_until.is_empty() {
                     &gone.withdrawn_on
                 } else {
-                    &f.valid_until
+                    &r.valid_until
                 };
-                text = struck(&text, f.row, end, why)?;
+                text = struck(&text, r.row, end, why)?;
             }
         }
         Ok(text)
@@ -526,10 +550,11 @@ impl Ask<'_> {
             };
             let about = now.read_page(&self.who.caller, f.about)?.map(|p| p.slug);
             if entity.is_empty() || f.subject == entity || about.as_ref() == Some(&entity) {
-                found = found.max(Some((f.expired_at.is_empty(), id, fact_id(self.host.store(), id, &f))));
+                let is_his = f.visibility == text("visibility");
+                found = found.max(Some((is_his, f.expired_at.is_empty(), id, fact_id(self.host.store(), id, &f))));
             }
         }
-        Ok(found.map(|f| f.2))
+        Ok(found.map(|f| f.3))
     }
 }
 

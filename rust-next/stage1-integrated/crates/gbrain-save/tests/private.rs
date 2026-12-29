@@ -1191,3 +1191,38 @@ fn the_terminal_says_whom_a_private_save_is_for() {
         "{seen}"
     );
 }
+
+/// A private row is opened by hand, and another one with the same words is still there, as history or about somebody else. It stays private.
+#[test]
+fn a_private_row_that_is_opened_by_hand_stays_private_next_to_others_of_its_words() {
+    for (n, other) in ["~~Dan is ill~~", "Dan is ill"].into_iter().enumerate() {
+        let mut b = Test::new(&format!("opened-{n}"));
+        let whom = if n == 0 { "people/dan" } else { "people/eve" };
+        let page = |readers: &str| {
+            let rows = table(&[(1, other, "private"), (2, "Dan is ill", readers)]);
+            let with = |l: &str, whom: &str| format!("{l} {whom} |");
+            let lines = rows.lines().map(|l| match l {
+                l if l.starts_with("| # ") => with(l, "entity"),
+                l if l.starts_with("|--") => format!("{l}---|"),
+                l if l.starts_with("| 1 ") => with(l, whom),
+                l if l.starts_with("| 2 ") => with(l, "people/dan"),
+                l => l.into(),
+            });
+            lines.collect::<Vec<_>>().join("\n") + "\n"
+        };
+        b.write("team", "memory/unattributed", &page("private"));
+        b.write("team", "memory/unattributed", &page("world"));
+        for made_again in [false, true] {
+            if made_again {
+                b.rebuilt();
+            }
+            let now = b.brain().engine().store.snapshot().unwrap();
+            let p = now.unchecked().page_at("team", "memory/unattributed");
+            let p = p.unwrap().unwrap();
+            let bob = member("bob", "team").caller;
+            let seen = now.read_body(&bob, p).unwrap().unwrap().truth;
+            assert!(!seen.contains("Dan is ill"), "{seen}");
+            assert_eq!(now.read_facts(&bob, p, 9).unwrap().items.len(), 0);
+        }
+    }
+}

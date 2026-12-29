@@ -80,7 +80,7 @@ fn unnote(kept: &mut Value) {
     }
 }
 /// The number of a row in the table of its page, as the file or the other database has it.
-pub(crate) fn row_num(kept: &Value) -> Option<u64> {
+pub fn row_num(kept: &Value) -> Option<u64> {
     if let Some(n) = kept.get("row_num") {
         return n.as_u64();
     }

@@ -1649,3 +1649,50 @@ fn a_forgotten_fact_is_gone_from_every_row_that_says_it() {
         gone(&b, &on, word, n);
     }
 }
+
+/// A page got another name, and somebody else has the old one. A fact is forgotten where it is, and nobody else loses his.
+#[test]
+fn a_fact_is_forgotten_only_of_whom_it_is_about() {
+    let mut b = Test::new("other-name");
+    let bob = member("bob", "team");
+    b.write("team", "people/dan", "Dan the elder.\n");
+    let mut asked = 0;
+    let mut say = |b: &Test, on: &str| {
+        asked += 1;
+        let r = format!("r{asked}");
+        let p = json!({ "fact": "Likes tea", "entity": on, "provenance": "chat", "share": true, "request_id": r });
+        b.ok(&bob, "remember", p)["id"].clone()
+    };
+    let old = say(&b, "people/dan");
+    b.commit("team");
+    b.git("team", &["mv", "people/dan.md", "people/daniel.md"]);
+    b.git("team", &["commit", "-q", "-m", "renamed"]);
+    b.commit("team");
+    b.write("team", "people/dan", "Dan the younger.\n");
+    say(&b, "people/dan");
+    let p = json!({ "fact_id": old, "request_id": "forget" });
+    b.ok(&bob, "forget", p);
+    for made_again in [false, true] {
+        if made_again {
+            b.commit("team");
+            b.rebuilt();
+        }
+        let is_struck = |on: &str| b.text("team", on).unwrap().contains("~~Likes tea~~");
+        assert!(is_struck("people/daniel") && !is_struck("people/dan"));
+        let now = b.brain().engine().store.snapshot().unwrap();
+        for (on, n) in [("people/daniel", 0), ("people/dan", 1)] {
+            let p = now.unchecked().page_at("team", on).unwrap().unwrap();
+            let all = now.read_facts(&bob.caller, p, 9).unwrap().items;
+            let all = all.iter().filter(|f| f.1.expired_at.is_empty());
+            assert_eq!(all.count(), n, "{on}");
+        }
+    }
+    assert_eq!(
+        b.code(
+            &bob,
+            "remember",
+            json!({ "fact": "Likes tea", "entity": "people/daniel", "provenance": "chat", "share": true, "request_id": "again" })
+        ),
+        "invalid_params"
+    );
+}
