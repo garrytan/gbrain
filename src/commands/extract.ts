@@ -290,6 +290,8 @@ interface ExtractResult {
   timeline_refused?: number;
   /** #10926: pages skipped by extract-ner because their body is stored in segments (present when non-zero). */
   skipped_segmented?: number;
+  /** #13596: typed links the table refused or a failed write left out; the command exits non-zero. */
+  links_lost?: number;
 }
 
 // --- Shared walker ---
@@ -1288,6 +1290,11 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
           if (r.skipped_segmented) {
             result.skipped_segmented = (result.skipped_segmented ?? 0) + r.skipped_segmented;
             if (!jsonMode) console.log(`Note: skipped ${r.skipped_segmented} segmented page(s) (page_body_segmented).`);
+          }
+          if (r.links_lost) {
+            result.links_lost = r.links_lost;
+            console.error(`${r.links_lost} link(s) not written: ${r.link_error}. Run the same command again once the cause is fixed.`);
+            setCliExitVerdict(1);
           }
           result.links_created += r.created;
           // pages already counted by by-mention if both ran; else count here.

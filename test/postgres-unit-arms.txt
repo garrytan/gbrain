@@ -539,6 +539,7 @@ test/extract-atoms-world-fence-rows.test.ts
 test/extract-endpoint-revision.serial.test.ts
 test/extract-entities-managed.test.ts
 test/extract-facts-fence-failure-health-8758.test.ts
+test/extract-ner-lost-links-13596.test.ts
 test/extract-stale-frontmatter-loop-9295.test.ts
 test/extract-stale-managed-signal-gbra438.test.ts
 test/extract-timeline-from-meetings-managed.test.ts
@@ -611,6 +612,7 @@ test/forget-large-source-13271.test.ts
 test/forget-one-id-9738.test.ts
 test/forgotten-claim-after-speaker-correction-12768.test.ts
 test/forgotten-facts-in-answers.test.ts
+test/forgotten-facts-older-pieces.test.ts
 test/frontmatter-reserved-keys-6454.test.ts
 test/fts-language-stamp.serial.test.ts
 test/full-sync-follows-renames-13399.test.ts
@@ -680,6 +682,7 @@ test/harness-verify-member-credential.test.ts
 test/held-bare-name-move-gst2492.test.ts
 test/held-concept-report-pkey-10541.test.ts
 test/held-fence-readers-gst2492.test.ts
+test/held-files-say-what-differs-14544.test.ts
 test/held-move-plan-gst2497.test.ts
 test/held-pages-not-embed-work-13346.serial.test.ts
 test/held-private-replies-2900.test.ts
@@ -1375,6 +1378,7 @@ test/revert-keeps-later-rows.test.ts
 test/rules-approve-rerun-13264.test.ts
 test/rules-retire-ends-the-saved-fact-13562.test.ts
 test/run-child-engine-scope.test.ts
+test/said-facts-both-stay.test.ts
 test/salience-enrich-parity.test.ts
 test/save-names-purged-rows.test.ts
 test/saved-rule-shared-check.test.ts

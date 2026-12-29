@@ -1177,12 +1177,13 @@ describe('facts and the pages they were derived from', () => {
       const undo = new Error('undo');
       let left: unknown;
       // Making a policy locks each table, so the engine's own background write can meet it: Postgres then ends one of the two.
+      // The grants come last: they write each table's `pg_class` row, which autovacuum also writes while it holds the lock a policy waits for.
       const attempt = () => engine.transaction(async tx => {
         await tx.executeRaw(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
-        for (const grant of ['USAGE ON SCHEMA public', 'ALL ON ALL TABLES IN SCHEMA public', 'EXECUTE ON ALL FUNCTIONS IN SCHEMA public']) await tx.executeRaw(`GRANT ${grant} TO ${role}`);
         for (const { t } of await tx.executeRaw<{ t: string }>("SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' AND rowsecurity")) {
           await tx.executeRaw(`CREATE POLICY ${role}_open ON "${t}" FOR ALL TO ${role} USING (${t === 'facts' ? "source_id <> 'elsewhere'" : 'true'}) WITH CHECK (true)`);
         }
+        for (const grant of ['USAGE ON SCHEMA public', 'ALL ON ALL TABLES IN SCHEMA public', 'EXECUTE ON ALL FUNCTIONS IN SCHEMA public']) await tx.executeRaw(`GRANT ${grant} TO ${role}`);
         await tx.executeRaw(`SET LOCAL ROLE ${role}`);
         expect(await keepFactReadersWithoutPages(tx, { ids: [open] })).toBe(false);
         for (const ids of [[closed], [open, closed]]) await expect(keepFactReadersWithoutPages(tx, { ids })).rejects.toMatchObject({ code: 'facts_left_behind' });

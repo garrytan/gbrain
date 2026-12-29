@@ -35,6 +35,7 @@ import { createQueryBudget, runShadow, sampled, stageDeadlineMs } from '../ai/de
 import { DecideError, type DecideResult, type EvidenceItem } from '../ai/decide/types.ts';
 import { calibrationState, type DecideSlotMeta } from '../search/decide-stage.ts';
 import { formatDecideSummary } from '../search/explain-formatter.ts';
+import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import type { SearchResult } from '../types.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import { TURN_CONTEXT_SERVER_BUDGET_MS } from './resolve-ipc.ts';
@@ -148,7 +149,7 @@ async function fireRetrieval(engine: BrainEngine, p: RecallNeededPrepared, ctx: 
     limit: RECALL_FIRE_LIMIT, expansion: false, sourceId: p.sourceId, excludePrivate: true, requireSafeChunks: true,
     decide: { off: true, keywordOnly: true },
   }));
-  const results = await settleBy(search.catch(() => [] as SearchResult[]), deadlineAt);
+  const results = await settleBy(search.then(rows => dropHeldFenceRows(engine, rows)).catch(() => [] as SearchResult[]), deadlineAt);
   if (results === LATE) return LATE;
   const prior = ctx.priorContextText?.toLowerCase() ?? '';
   const seen = new Set<string>();

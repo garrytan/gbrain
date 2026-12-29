@@ -2,15 +2,12 @@
  * Pure skill-sync helpers shared by G2 (personal follow) and G6 (team share):
  * - Deterministic skill folder -> put_skill file closure mapping
  * - Owner-only audience frontmatter enforcement on materialized followed skills
- * - G8 known-person-names scanning over bounded skill files
- * - Receiving-machine lint, size and secret verification before installing a followed revision
+ * - Receiving-machine lint, path and size verification before installing a followed revision
  *
  * Pure module: no filesystem, environment, network or database reads.
  */
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import type { KnownNameKind, KnownPerson } from '../ops/known-names.ts';
-import { scanText } from '../secret-scan.ts';
 import type { SharedSkillFileInput, SkillFileClass } from '../shared-skills/model.ts';
 import { parseSkillDoc, yamlFields } from './resolver/frontmatter.ts';
 
@@ -24,7 +21,6 @@ const DESC_MAX = 1024;
 const MAX_FILES = 64;
 const MAX_BYTES = 1024 * 1024;
 const MAX_DEPTH = 4;
-const NAME_HITS_CAP = 200;
 
 const SCRIPT_EXTS = new Set(['.sh', '.bash', '.zsh', '.py', '.ts', '.js', '.mjs', '.cjs', '.rb', '.pl', '.ps1', '.bat', '.cmd']);
 const REFERENCE_EXTS = new Set(['.md', '.txt', '.json', '.yaml', '.yml', '.toml', '.csv', '.tsv', '.xml', '.html', '.css', '.sql']);
@@ -191,187 +187,13 @@ export function enforceOwnerAudienceFrontmatter(skillMdText: string): string {
   return '---' + nl! + cleaned.join(nl!) + nl! + '---' + closeTail! + skillMdText.slice(m[0].length);
 }
 
-export interface NameHit {
-  file: string;
-  line: number;
-  slug: string;
-  kind: KnownNameKind;
-}
-
-const WORD_CHAR_RE = /^[\p{L}\p{N}_]$/u;
-const MULTI_SEP_RE = /^[\s_-]$/;
-
-function isWordCharBefore(s: string, idx: number): boolean {
-  if (idx <= 0) return false;
-  let cp = s.codePointAt(idx - 1)!;
-  if (cp >= 0xdc00 && cp <= 0xdfff && idx >= 2) {
-    const hi = s.charCodeAt(idx - 2);
-    if (hi >= 0xd800 && hi <= 0xdbff) cp = s.codePointAt(idx - 2)!;
-  }
-  return WORD_CHAR_RE.test(String.fromCodePoint(cp));
-}
-
-function isWordCharAt(s: string, idx: number): boolean {
-  if (idx >= s.length) return false;
-  return WORD_CHAR_RE.test(String.fromCodePoint(s.codePointAt(idx)!));
-}
-
-function matchesSingleToken(hay: string, needle: string): boolean {
-  let from = 0;
-  while (from <= hay.length - needle.length) {
-    const idx = hay.indexOf(needle, from);
-    if (idx === -1) return false;
-    if (!isWordCharBefore(hay, idx) && !isWordCharAt(hay, idx + needle.length)) return true;
-    from = idx + 1;
-  }
-  return false;
-}
-
-function findMultiTokenMatches(hayLower: string, tokensLower: readonly string[], stopAfterFirst: boolean): number[] {
-  const first = tokensLower[0]!;
-  const out: number[] = [];
-  let from = 0;
-  while (from <= hayLower.length - first.length) {
-    const idx = hayLower.indexOf(first, from);
-    if (idx === -1) break;
-    from = idx + 1;
-    if (isWordCharBefore(hayLower, idx)) continue;
-    let pos = idx + first.length;
-    let matched = true;
-    for (let t = 1; t < tokensLower.length; t++) {
-      const sepStart = pos;
-      while (pos < hayLower.length && MULTI_SEP_RE.test(hayLower[pos]!)) pos++;
-      if (pos === sepStart) { matched = false; break; }
-      const tok = tokensLower[t]!;
-      if (!hayLower.startsWith(tok, pos)) { matched = false; break; }
-      pos += tok.length;
-    }
-    if (matched && !isWordCharAt(hayLower, pos)) {
-      out.push(idx);
-      if (stopAfterFirst) return out;
-      from = pos;
-    }
-  }
-  return out;
-}
-
-type CompiledMatcher =
-  | { slug: string; kind: KnownNameKind; multiToken: false; caseInsensitive: boolean; needle: string }
-  | { slug: string; kind: KnownNameKind; multiToken: true; tokensLower: string[] };
-
-function matchesLine(m: CompiledMatcher, raw: string, lower: string): boolean {
-  if (m.multiToken) return findMultiTokenMatches(lower, m.tokensLower, true).length > 0;
-  return matchesSingleToken(m.caseInsensitive ? lower : raw, m.needle);
-}
-
-function compileNameMatchers(people: readonly KnownPerson[]): CompiledMatcher[] {
-  const out: CompiledMatcher[] = [];
-  const seen = new Set<string>();
-  for (const person of people) {
-    for (const n of person.names) {
-      const text = n.text.normalize('NFKC').trim();
-      if (!text) continue;
-      if (n.kind === 'handle') {
-        const bare = text.startsWith('@') ? text : '@' + text;
-        if (bare.length < 3) continue;
-        const lower = bare.toLowerCase();
-        const key = 'h:' + lower;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({ slug: person.slug, kind: 'handle', multiToken: false, caseInsensitive: true, needle: lower });
-        continue;
-      }
-      if (!n.single_token) {
-        const tokens = text.split(/\s+/).filter(Boolean).map(t => t.toLowerCase());
-        if (tokens.length < 2) continue;
-        const key = 'm:' + tokens.join(' ');
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({ slug: person.slug, kind: n.kind, multiToken: true, tokensLower: tokens });
-        continue;
-      }
-      if (text.length < 3) continue;
-      const caseInsensitive = text.length >= 4;
-      const needle = caseInsensitive ? text.toLowerCase() : text;
-      const key = 's:' + needle;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ slug: person.slug, kind: n.kind, multiToken: false, caseInsensitive, needle });
-    }
-  }
-  return out;
-}
-
-/**
- * Scan every outbound file path and UTF-8 file in a bounded skill inventory
- * against G8 known person names (NFKC-normalized, including line-wrapped
- * multi-word names). Returns file, line (0 for path matches, 1-based for
- * content), matched person slug and match kind (capped at 200).
- */
-export function scanKnownNames(
-  files: readonly BundleFileMeta[],
-  contents: ReadonlyMap<string, Buffer>,
-  people: readonly KnownPerson[],
-): NameHit[] {
-  if (!people.length) return [];
-  const matchers = compileNameMatchers(people);
-  if (!matchers.length) return [];
-  const multiMatchers = matchers.filter((m): m is Extract<CompiledMatcher, { multiToken: true }> => m.multiToken);
-  const hits: NameHit[] = [];
-  const seenHit = new Set<string>();
-  const record = (file: string, line: number, slug: string, kind: KnownNameKind): boolean => {
-    const key = file + ':' + line + ':' + slug;
-    if (seenHit.has(key)) return false;
-    seenHit.add(key);
-    hits.push({ file, line, slug, kind });
-    return hits.length >= NAME_HITS_CAP;
-  };
-  for (const f of files) {
-    const normPath = f.path.normalize('NFKC');
-    const normPathLower = normPath.toLowerCase();
-    for (const m of matchers) {
-      if (matchesLine(m, normPath, normPathLower) && record(f.path, 0, m.slug, m.kind)) return hits;
-    }
-    const buf = contents.get(f.path);
-    if (!buf || !isUtf8(buf) || buf.includes(0)) continue;
-    const rawLines = buf.toString('utf8').split(/\r?\n/);
-    const normLinesLower: string[] = [];
-    const lowerLineStarts: number[] = [];
-    let offset = 0;
-    for (let i = 0; i < rawLines.length; i++) {
-      const line = rawLines[i]!.normalize('NFKC');
-      const lineLower = line.toLowerCase();
-      normLinesLower.push(lineLower);
-      lowerLineStarts.push(offset);
-      offset += lineLower.length + 1;
-      if (!line.trim()) continue;
-      for (const m of matchers) {
-        if (matchesLine(m, line, lineLower) && record(f.path, i + 1, m.slug, m.kind)) return hits;
-      }
-    }
-    if (multiMatchers.length > 0 && normLinesLower.length > 1) {
-      const joinedLower = normLinesLower.join('\n');
-      for (const m of multiMatchers) {
-        for (const idx of findMultiTokenMatches(joinedLower, m.tokensLower, false)) {
-          let lineNum = 1;
-          for (let j = lowerLineStarts.length - 1; j >= 0; j--) {
-            if (lowerLineStarts[j]! <= idx) { lineNum = j + 1; break; }
-          }
-          if (record(f.path, lineNum, m.slug, m.kind)) return hits;
-        }
-      }
-    }
-  }
-  return hits;
-}
-
 export type FollowedValidation =
   | { ok: true; inventory_sha256: string }
-  | { ok: false; reasons: string[]; secrets: Array<{ file: string; line: number; pattern: string }> };
+  | { ok: false; reasons: string[] };
 
 /**
  * Receiving-machine check for a followed skill revision (d18): validates path
- * confinement, size bounds, SKILL.md frontmatter and secrets BEFORE anything
+ * confinement, size bounds and SKILL.md frontmatter BEFORE anything
  * is written to the live followed folder.
  */
 export function isSafeRelativeSkillPath(rel: string): boolean {
@@ -386,7 +208,6 @@ export function validateFollowedBundle(
   opts: { requireOwnerAudience?: boolean } = {},
 ): FollowedValidation {
   const reasons: string[] = [];
-  const secrets: Array<{ file: string; line: number; pattern: string }> = [];
   if (!SKILL_NAME_RE.test(name)) reasons.push(`invalid skill name "${name}"`);
   if (files.size < 1) reasons.push('empty skill bundle');
   if (files.size > MAX_FILES) reasons.push(`bundle has ${files.size} files (limit ${MAX_FILES})`);
@@ -424,10 +245,7 @@ export function validateFollowedBundle(
     invParts.push(rel + '\0' + sha256(buf));
     if (!isUtf8(buf) || buf.includes(0)) {
       reasons.push(`file "${rel}" is binary or not valid UTF-8 text`);
-      continue;
     }
-    const text = buf.toString('utf8');
-    for (const hit of scanText(text)) secrets.push({ file: rel, line: hit.line, pattern: hit.pattern });
   }
   for (const { rel, lower } of validLowerPaths) {
     if (dirPrefixes.has(lower)) {
@@ -466,7 +284,6 @@ export function validateFollowedBundle(
     }
   }
 
-  if (secrets.length > 0) reasons.push(`${secrets.length} secret(s) detected`);
-  if (reasons.length > 0) return { ok: false, reasons, secrets };
+  if (reasons.length > 0) return { ok: false, reasons };
   return { ok: true, inventory_sha256: sha256(invParts.join('\n')) };
 }

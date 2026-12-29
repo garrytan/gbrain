@@ -1,7 +1,7 @@
 /**
  * A fact saved as `inferred` or `tool_output` never ends one the user said, nor one that names no origin: facts saved
- * before agents were shown `content_origin` name none. A save that names no origin may be a guess too, so it ends such a
- * fact only when it names it with `replaces`. Both stay active, marked as disagreeing, and the reply says so.
+ * before agents were shown `content_origin` name none. A save that names no origin may be a guess too, and two things the
+ * user said may both be true, so such a fact ends only when a save names it with `replaces`. Both stay active, and the reply says so.
  * Every way in: `remember` with and without `replaces`, facts taken from a mail page, a page write
  * and the correction label in search. PGLite, and Postgres when DATABASE_URL is set.
  */
@@ -83,8 +83,8 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
     }
   }, 60_000);
 
-  test('what still replaces: the user\'s own correction at once, a save without an origin that names the note, and an agent\'s guess over its own', async () => {
-    for (const [first, later, onlyNamed] of [[{}, 'user_said'], [{ content_origin: 'user_said' }, 'user_said'], [{ content_origin: 'inferred' }, 'user_said'],
+  test('what still replaces: the user\'s own word or a save without an origin that names the note, the user\'s word over a guess, and an agent\'s guess over its own', async () => {
+    for (const [first, later, onlyNamed] of [[{}, 'user_said', true], [{ content_origin: 'user_said' }, 'user_said', true], [{ content_origin: 'inferred' }, 'user_said'],
       [{}, undefined, true], [{ content_origin: 'user_said' }, undefined, true], [{ content_origin: 'inferred' }, undefined], [{ content_origin: 'inferred' }, 'inferred'], [{ content_origin: 'tool_output' }, 'tool_output'], [{ content_origin: 'tool_output' }, 'inferred']] as const) {
       for (const named of onlyNamed ? [true] : [false, true]) {
         const slug = await newPage();
@@ -105,7 +105,7 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
     expect(await active(slug)).toEqual(['Example renews at 60 seats.']);
   }, 60_000);
 
-  test('when the user confirms the value an agent had guessed, it replaces the old note at once and is theirs, with and without replaces', async () => {
+  test('when the user confirms the value an agent had guessed, it is theirs and one copy; the old note ends with replaces, and is named without it', async () => {
     for (const named of [false, true]) {
       const slug = await newPage();
       const old = await remember('Example renews at 52 seats.', slug);
@@ -113,20 +113,24 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
       const said = await remember('Example renews at 46 seats.', slug, { content_origin: 'user_said', ...(named ? { replaces: String(old.id) } : {}) });
       expect({ named, status: said.status, error: said.error }).toEqual({ named, status: 'superseded', error: undefined });
       const rows = await engine.executeRaw<{ id: number; origin: string; pending: boolean }>(`SELECT id::int AS id, write_origin->>'content_origin' AS origin,
-        EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status='pending' AND f.id IN (tp.target_id, tp.related_id)) AS pending FROM facts f WHERE entity_slug=$1 AND expired_at IS NULL`, [slug]);
-      expect(rows).toEqual([{ id: Number(said.id), origin: 'user_said', pending: false }]);
+        EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status='pending' AND f.id IN (tp.target_id, tp.related_id)) AS pending FROM facts f WHERE entity_slug=$1 AND expired_at IS NULL ORDER BY id`, [slug]);
+      expect(rows).toEqual([...(named ? [] : [{ id: Number(old.id), origin: null as never, pending: false }]), { id: Number(said.id), origin: 'user_said', pending: false }]);
+      expect(said.similar_fact_ids).toEqual(named ? undefined : [String(old.id)]);
       const { content } = await call('get_page', { slug, include_content: true });
       for (const id of [old.id, guess.id]) expect(id).toBeDefined();
-      expect(String(content).split('\n').filter(line => line.includes('~~Example renews'))).toHaveLength(2);
+      expect(String(content).split('\n').filter(line => line.includes('~~Example renews'))).toHaveLength(named ? 2 : 1);
     }
   }, 60_000);
 
-  test('confirming one of two guesses ends the other one and the old note', async () => {
+  test('confirming one of two guesses ends the other one, and the old note once it is named', async () => {
     const slug = await newPage();
     const old = await remember('Example renews at 52 seats.', slug);
     for (const seats of [46, 48]) await remember(`Example renews at ${seats} seats.`, slug, { content_origin: 'inferred', replaces: String(old.id) });
     expect(await active(slug)).toHaveLength(3);
-    expect((await remember('Example renews at 46 seats.', slug, { content_origin: 'user_said' })).status).toBe('superseded');
+    const said = await remember('Example renews at 46 seats.', slug, { content_origin: 'user_said' });
+    expect({ status: said.status, similar: said.similar_fact_ids }).toEqual({ status: 'superseded', similar: [String(old.id)] });
+    expect(await active(slug)).toEqual(['Example renews at 52 seats.', 'Example renews at 46 seats.']);
+    expect((await remember('Example renews at 46 seats.', slug, { content_origin: 'user_said', replaces: String(old.id) })).status).toBe('superseded');
     expect(await active(slug)).toEqual(['Example renews at 46 seats.']);
   }, 60_000);
 
@@ -151,15 +155,15 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
 
   test('a fact taken from outside mail ends no fact an agent saved', async () => {
     const slug = await newPage();
-    await remember('Example owes the signed form.', slug, { kind: 'commitment' });
+    const agents = await remember('Example owes the signed form.', slug, { kind: 'commitment' });
     const trust = effectiveWriteTrust({ channel: 'agent_written', derived: true, inputs: [{ table: 'pages', id: 1, tier: 'external_untrusted' }], origin: { channel: 'derive:loops' } });
     const written = await withEnv({ GBRAIN_HOME: home }, () => writeSingleFact(engine, 'default', { fact: 'Example owes the unsigned form.', provenance: 'email thread', kind: 'commitment', entity: slug, visibility: 'world', remote: false,
       derivation: { trust, inputs: [] } } as never));
     expect(written.status).toBe('inserted');
     expect(await active(slug)).toEqual(['Example owes the signed form.', 'Example owes the unsigned form.']);
     const said = await remember('Example owes the unsigned form.', slug, { kind: 'commitment', content_origin: 'user_said' });
-    expect(said.status).toBe('superseded');
-    expect(await active(slug)).toEqual(['Example owes the unsigned form.']);
+    expect({ status: said.status, similar: said.similar_fact_ids }).toEqual({ status: 'superseded', similar: [String(agents.id)] });
+    expect(await active(slug)).toEqual(['Example owes the signed form.', 'Example owes the unsigned form.']);
   }, 60_000);
 
   test('a page write marked inferred keeps the rows it changes or drops; one marked user_said replaces them', async () => {
