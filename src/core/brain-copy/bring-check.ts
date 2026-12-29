@@ -3,8 +3,8 @@
  * so a step that forgot something is found here. What is private there and still open here is closed first. If that fails, it's named.
  */
 import type { BrainEngine } from '../engine.ts';
-import { markPagePrivate } from '../repair/origin-carry.ts';
 import { hashOf, textsOf, type Change, type Difference, type Reading, type There } from './bring-back.ts';
+import { closeFacts, closePages } from './bring-close.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import type { Page } from '../types.ts';
 import { openFacts, pagesNamed, versionsOf, type Survey } from './read-postgres.ts';
@@ -25,7 +25,7 @@ export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: S
   for await (const some of batches(there.pages())) {
     const names = some.map(([, source, slug, deleted, isPrivate]) => ({ source, slug, deleted, isPrivate }));
     const here = new Map((await reading(tx => pagesNamed(tx, names))).map(p => [nameOf(p), p]));
-    const closed: typeof names = [];
+    const closed: Awaited<ReturnType<typeof pagesNamed>> = [];
     for (const page of names) {
       const p = here.get(nameOf(page));
       if (p) matched.add(p.id);
@@ -34,10 +34,9 @@ export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: S
       if (p.deleted && !page.deleted) lost(nameOf(page), 'it is deleted here');
       if (!p.deleted && page.deleted && !p.hidden) lost(nameOf(page), 'it is deleted there');
       if (!page.isPrivate || !p.open) continue;
-      // What went wrong is told below: it's still open then.
-      if (!p.deleted) await markPagePrivate(engine, { id: p.id, source_id: p.source, slug: p.slug }, 'moved-back').catch(() => undefined);
-      closed.push(page);
+      closed.push(p);
     }
+    await closePages(engine, closed.map(p => p.id));
     if (closed.length) for (const p of await reading(tx => pagesNamed(tx, closed))) if (p.open) lost(nameOf(p), 'it is private there and open here');
   }
   for (let after = 0; ;) {
@@ -52,7 +51,7 @@ export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: S
     const ids = some.map(number => number - seen.factsAfter).filter(id => id > 0 && id <= Number(of.facts ?? 0));
     const open = await reading(tx => openFacts(tx, ids));
     if (!open.length) continue;
-    await engine.executeRaw("UPDATE facts SET visibility = 'private' WHERE id = ANY($1::bigint[])", [open]);
+    await closeFacts(engine, reading, open);
     for (const id of await reading(tx => openFacts(tx, open))) lost(`fact ${id}`, 'it is private there and open here');
   }
 

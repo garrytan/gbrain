@@ -33,7 +33,7 @@ It doesn't move yet:
 gbrain engine back
 ```
 
-It saves into the old brain what isn't as it was copied: new and changed pages, those that were moved to another source, deleted, restored or purged, private marks, facts, takes, timeline entries, and the older versions
+First it marks everything private that is private in one of the two brains, so nothing private is open even if it stops halfway. Then it saves into the old brain what isn't as it was copied: new and changed pages, those that were moved to another source, deleted, restored or purged, private marks, facts, takes, timeline entries, and the older versions
 that were made since. A purged page is purged there too. Then it compares, opens the old brain and changes `config.json` back. Pages nobody touched stay exactly as they were. If gbrain was upgraded since the move, it upgrades the old brain first.
 
 It goes back only if everything arrived. Otherwise it names what differs, the Rust engine stays in use, and nothing you saved is lost:
@@ -43,7 +43,7 @@ It goes back only if everything arrived. Otherwise it names what differs, the Ru
 - **Something is missing, or something private would be open.** That always stops it.
 
 `gbrain engine back --discard` opens the old brain without what was saved since. The folder of the Rust engine stays. Use it if that folder is lost.
-If `gbrain engine back` had begun before, the old brain has part of what was saved by then, and purged pages are gone from it. The command says so.
+Once `gbrain engine back` has begun, the old brain has part of what was saved, and purged pages are gone from it. So `--discard` is refused as long as that folder is there: finish the way back instead.
 
 Some things are different afterwards:
 

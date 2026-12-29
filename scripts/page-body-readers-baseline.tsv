@@ -12,10 +12,11 @@
 # lead (boundedBodyPrefixSql), body_bytes or content_hash instead.
 # docs/ci-guards.md#page-body-readers
 src/commands/pages-kept.ts	runPagesKept	field	STREAM	prints a kept copy, whose body is JSON text: a segmented page's from its copied segments, any other page's from its copied row
+src/core/brain-copy/bring-back.ts	addVersion	field	STREAM	a version from the Rust engine's answer, or from readPages, whole both times
+src/core/brain-copy/bring-back.ts	addVersion	sql	STREAM	writes a page_versions row from a text that was read whole; reads no row of pages
 src/core/brain-copy/bring-back.ts	canonical	field	NONE	the parts of a file that parseMarkdown gave back; no row of pages is read
 src/core/brain-copy/bring-back.ts	differs	field	NONE	compares the parsed parts of two files; no row of pages is read
-src/core/brain-copy/bring-back.ts	keepVersions	field	STREAM	a version from the Rust engine's answer, which always has its whole text
-src/core/brain-copy/bring-back.ts	keepVersions	sql	STREAM	writes page_versions rows from the Rust engine's answer, whole; reads only whether one is there
+src/core/brain-copy/bring-back.ts	giveUp	field	STREAM	a deleted page's texts, whole from readPages, before the page goes
 src/core/brain-copy/bring-back.ts	textOf	field	STREAM	the whole text that read-postgres.ts readPages has put together from its segments
 src/core/brain-copy/bring-back.ts	textsOf	field	NONE	a version from the Rust engine's answer, which always has its whole text; no row of pages is read
 src/core/brain-copy/bring-back.ts	wholeFile	call:serializePageToMarkdown	STREAM	a page's file to compare, from the whole text that readPages has put together

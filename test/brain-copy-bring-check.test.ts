@@ -6,8 +6,9 @@
  * 3. Real database: PGLite. test/rust-next-move-engine.test.ts has the whole way back, on Postgres too.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import type { Change, Difference, There } from '../src/core/brain-copy/bring-back.ts';
+import { factsAgainst, type Change, type Difference, type There } from '../src/core/brain-copy/bring-back.ts';
 import { holdAgainst } from '../src/core/brain-copy/bring-check.ts';
+import { closeFirst } from '../src/core/brain-copy/bring-close.ts';
 import { atOneMoment, openFacts, pagesNamed, versionsOf, type Survey } from '../src/core/brain-copy/read-postgres.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { withEngineScope } from '../src/core/engine-scope.ts';
@@ -58,8 +59,9 @@ test('what is private there is closed here, and named if that fails', async () =
     facts.push(PAGES + Number(open!.id));
     return pages.map((p): Named => (['companies/acme-example', 'notes/long'].includes(p[2]) ? [p[0], p[1], p[2], p[3], true] : p));
   });
-  // A page that is stored in pieces can't be marked.
-  expect(found).toEqual([lost('default/notes/long', 'it is private there and open here')]);
+  expect(found).toEqual([]);
+  // One that is stored in pieces too.
+  expect(await reading(tx => pagesNamed(tx, [{ source: 'default', slug: 'notes/long' }]))).toMatchObject([{ open: false }]);
   expect(await reading(tx => pagesNamed(tx, [{ source: 'default', slug: 'companies/acme-example' }]))).toMatchObject([{ open: false }]);
   expect(await reading(tx => openFacts(tx, [Number(open!.id)]))).toEqual([]);
 });
@@ -73,4 +75,30 @@ test('an older text that isn\'t here is named, and one that was private there is
   expect(await hold(pages => pages, [change([[7001, { truth: 'Nobody brought this.', timeline: '' }]], [7001, ...wasOpen])])).toEqual([lost('default/people/alice-example', 'something that it said before is missing')]);
   expect(await hold(pages => pages, [change([], wasOpen.slice(0, 1))])).toEqual([]);
   expect((await reading(tx => versionsOf(tx, alice))).filter(v => v.open).map(v => v.id)).toEqual(wasOpen.slice(0, 1));
+});
+
+test('a fact is held against the one about the same person, and as valid', () => {
+  const there = (subject: string, isPrivate = false, ended = false) => ({ text: 'Works at Acme', subject, private: isPrivate, ended });
+  const here = (subject: string, open = true, ended = false) => ({ id: 1, text: 'Works at  Acme', subject, open, private: !open, ended });
+  const found = (slug: string, a: Array<ReturnType<typeof there>>, b: Array<ReturnType<typeof here>>) => factsAgainst(slug, a, b, false).map(d => [d.fact.subject, d.kind]);
+  const held = 'memory/unattributed';
+  expect(found(held, [there('dana'), there('finn', true)], [here('dana'), here('finn', false)])).toEqual([]);
+  expect(found(held, [there('dana'), there('finn', true)], [here('dana'), here('finn', false, true)])).toEqual([['finn', 'missing']]);
+  expect(found(held, [there('dana'), there('finn', true)], [here('dana'), here('finn')])).toEqual([['finn', 'open']]);
+  // One that ended was open; the one that holds now is private.
+  const both = [there('dana', false, true), there('dana', true)];
+  expect(found(held, both, [here('dana', true, true), here('dana', false)])).toEqual([]);
+  expect(found(held, both, [here('dana')])).toEqual([['dana', 'missing']]);
+  expect(found(held, [there('dana', false, true)], [here('dana')])).toEqual([['dana', 'ended']]);
+  expect(found(held, [there('dana', false, true)], [])).toEqual([['dana', 'missing']]);
+});
+
+test('a page that was made from the first and the last of many private ones is closed before any of them goes', async () => {
+  const add = async (slug: string, fields: Record<string, unknown>) => (await engine.executeRaw<{ id: number }>(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter) VALUES ('default', $1, 'note', $1, 'Something.', '', $2::text::jsonb) RETURNING id`, [slug, JSON.stringify(fields)]))[0]!.id;
+  const origins: Array<{ id: number; source: string; slug: string }> = [];
+  for (let i = 0; i < 1001; i++) origins.push({ id: await add(`many/${i}`, { visibility: 'private' }), source: 'default', slug: `many/${i}` });
+  await add('many/made', { derived_from: ['many/0', 'many/1000'] });
+  await closeFirst(engine, reading, { there: [], replaced: [], leaving: origins });
+  await engine.executeRaw("UPDATE pages SET frontmatter = '{}' WHERE id = ANY($1::int[])", [origins.map(o => o.id)]);
+  expect(await reading(tx => pagesNamed(tx, [{ source: 'default', slug: 'many/made' }]))).toMatchObject([{ open: false }]);
 });

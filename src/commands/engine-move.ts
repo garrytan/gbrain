@@ -4,7 +4,7 @@
  *
  * Every step can be done twice, so a command that was stopped is simply run again.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
@@ -36,7 +36,7 @@ const HELP = [
   '',
   'back brings what was saved on the Rust engine into the old brain: new, changed, moved, deleted and purged pages, private marks and facts. Then it compares, and gbrain uses the old brain again.',
   '--keep-beside goes on if a page says something else afterwards, and writes the text it has on the Rust engine to a file.',
-  '--discard opens the old brain without what was saved on the Rust engine. Its folder stays. If back was begun before, some of that is in the old brain already.',
+  '--discard opens the old brain without what was saved on the Rust engine. Its folder stays. It is refused once back has begun, as long as that folder is there.',
   '',
   'If either is stopped, run it again. The program gbrain-engine is needed: set GBRAIN_RUST_NEXT_BIN, or rust_next_bin in config.json, to its absolute path.',
   'Exit codes: 0 done, 1 not done, and the brain you had is the one in use, 2 usage error.',
@@ -158,7 +158,7 @@ async function talk(bin: string, dir: string): Promise<Talk> {
     const next = async () => { const line = await said.next(); return line.done ? null : JSON.parse(line.value) as Record<string, unknown>; };
     const failed = async () => {
       const code = await exit.catch((e: Error) => { errors = e.message; return null; });
-      return code === IN_USE ? null : opError('config_error', `The brain in ${dir} can't be read: ${reason(errors).message}`, 'Nothing was brought back, and that brain is as it was. Fix the cause and run gbrain engine back again. If the folder is lost, gbrain engine back --discard opens the old brain without what was saved in it.');
+      return code === IN_USE ? null : opError('config_error', `The brain in ${dir} can't be read: ${reason(errors).message}`, 'That brain is as it was. Fix the cause and run gbrain engine back again. If the folder is lost, gbrain engine back --discard opens the old brain without what was saved in it.');
     };
     const first = await next();
     if (!first) {
@@ -202,10 +202,11 @@ async function back(file: Moved, { json, keepBeside, discard }: Options, deps: E
     }
     const dir = closed?.to ?? file.database_path!;
     if (discard) {
-      await openAgain(engine);
       const isMixed = closed?.state === 'returning';
+      if (isMixed && existsSync(dir)) throw opError('config_error', 'gbrain engine back had begun before, so the old brain has part of what was saved on the Rust engine, and pages that were purged there are gone from it.', `Run gbrain engine back again to finish it: ${dir} has everything. If that folder can't be read any more, give it another name first.`);
+      await openAgain(engine);
       return done({ discarded: dir, ...(isMixed ? { partly_brought_back: true } : {}) }, [isMixed
-        ? `This brain is in use again. gbrain engine back had begun before, so it has some of what was saved on the Rust engine, and nobody checked which. All of it is still in ${dir}.`
+        ? 'This brain is in use again. gbrain engine back had begun before, so it has some of what was saved on the Rust engine, and nobody checked which.'
         : `This brain is in use again, without what was saved on the Rust engine. That is still in ${dir}.`]);
     }
     session = await talk(rustNextConfig({ ...file, database_path: dir }).bin, dir);

@@ -5,6 +5,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import type { Difference } from './bring-back.ts';
+import { writeRows } from './bring-close.ts';
 import { sameAccess, type Access } from './read-postgres.ts';
 
 type Raw = Record<string, unknown>;
@@ -22,7 +23,7 @@ export async function bringAccess(engine: BrainEngine, there: Access, now: () =>
     // One that was only added is read by everybody who is in, or by nobody without its name.
     const plain = isNew ? [{ id }, { id, owner_only: true }].findIndex(x => sameAccess(source, x)) : -1;
     const config = plain < 0 ? { owner_only: true } : { federated: plain === 0 };
-    if (isNew) await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $1, $2::text::jsonb) ON CONFLICT DO NOTHING', [id, JSON.stringify(config)]);
+    if (isNew) await writeRows(engine, tx => tx.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $1, $2::text::jsonb) ON CONFLICT DO NOTHING', [id, JSON.stringify(config)]));
     else await engine.executeRaw('UPDATE sources SET config = config || $2::text::jsonb WHERE id = $1', [id, JSON.stringify(config)]);
     if (plain < 0) notes.push({ name: id, how: 'on the Rust engine others read this source than here, so only you read it here now', what: 'note' });
     if (isNew) notes.push({ name: id, how: 'this source was added on the Rust engine, and is here now without a folder of its own', what: 'note' });
