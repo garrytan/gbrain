@@ -276,7 +276,7 @@ impl There {
         }
         let mut beside = BTreeMap::new();
         brain.engine().look(|all| {
-            for (n, w) in all {
+            for (n, w) in all.iter() {
                 for f in &w.saving.save.files {
                     let bytes = f.bytes.as_ref().map_or(String::new(), |b| hash(&b.0));
                     let name = (w.saving.source.clone(), f.path.clone());
