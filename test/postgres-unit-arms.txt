@@ -650,6 +650,7 @@ test/grade-takes-window.test.ts
 test/graduation-copy.test.ts
 test/graduation-digest.test.ts
 test/graduation-drain.test.ts
+test/graduation-force-keeps-copy-14075.test.ts
 test/graduation-inventory.test.ts
 test/graduation-rollback.test.ts
 test/graduation-state.test.ts
