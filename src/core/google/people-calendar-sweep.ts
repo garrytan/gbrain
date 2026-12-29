@@ -31,8 +31,8 @@ import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, Google
 import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEventPage, renderPersonPage } from './google-render.ts';
 import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventData, type ContactData, type GoogleSourceState } from './types.ts';
 import { carryContextFacts } from '../persistence/context-facts.ts';
-import { canHandOver } from '../connectors/fence-carry.ts';
-import { deletePageByRelPath, importRendered, keptApart, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { canHandOver, keptApart } from '../connectors/fence-carry.ts';
+import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { connectorTextSql, isPageOfItem } from '../connectors/owner-labels.ts';
 import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
 import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, type ContactLinkCounts } from './contact-identity.ts';
@@ -309,7 +309,7 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
     },
     moved: async (oldSlug, newSlug) => { if (await canHandOver(deps.engine, deps.sourceId, oldSlug, newSlug)) await recordContactMove(deps.engine, deps.sourceId, oldSlug, newSlug, tx => carryContextFacts(tx, deps.sourceId, oldSlug, newSlug)); },
     remove: async (relPath, movedTo) => {
-      if (movedTo && !await canHandOver(deps.engine, deps.sourceId, slugifyPath(relPath), movedTo)) { deps.log(keptApart(slugifyPath(relPath), movedTo)); return; }
+      if (movedTo && !await canHandOver(deps.engine, deps.sourceId, slugifyPath(relPath), movedTo)) { deps.log(keptApart('google', slugifyPath(relPath), movedTo)); return; }
       await unlinkGoogleContactPage(deps.engine, deps.sourceId, slugifyPath(relPath));
       await deletePageByRelPath(deps, relPath, sweep.summary, movedTo);
     },

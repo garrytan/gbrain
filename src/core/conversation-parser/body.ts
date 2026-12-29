@@ -25,7 +25,7 @@ export class ConversationBodyTooLargeError extends Error {
   }
 }
 
-/** A page's text as the parser reads it. Notes somebody added to a mail page are not the last sender's words (#13306). */
+/** A page's text as the parser reads it. Notes somebody added to a mail, chat or meeting page are not the last speaker's words (#13306). */
 export function readSummaryBody(page: Page): string {
   const compiled = isMailPage(page) ? withoutOwnText(page.compiled_truth ?? '') : page.compiled_truth ?? '';
   const timeline = page.timeline ?? '';
