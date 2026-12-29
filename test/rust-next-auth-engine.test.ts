@@ -8,7 +8,7 @@
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -64,13 +64,14 @@ describe.skipIf(!PROGRAM)('a key for each agent, with the real engine', () => {
 
     const [olga, alice, codex, reader] = [await key('olga-laptop', '--member', 'olga', '--source', 'team'), await key('alice-laptop', '--member', 'alice', '--source', 'team'), await key('codex', '--source', 'team'), await key('watcher', '--member', 'olga', '--scopes', 'read')];
     expect(new Set([olga, alice, codex, reader]).size).toBe(4);
-    const kept = readFileSync(config, 'utf8');
+    const folder = join(home, '.gbrain', 'http-keys');
+    expect(readdirSync(folder).sort()).toEqual(['alice-laptop.json', 'codex.json', 'olga-laptop.json', 'watcher.json']);
+    const kept = [config, ...readdirSync(folder).map(f => join(folder, f))].map(f => readFileSync(f, 'utf8')).join('\n');
     const listed = await gbrain(['auth', 'list', '--json']);
     for (const token of [olga, alice, codex, reader]) { expect(kept).not.toContain(token); expect(listed.all).not.toContain(token); }
-    expect(JSON.parse(kept)).toMatchObject({ engine: 'rust-next', database_path: dir });
     expect(JSON.parse(listed.out).tokens).toEqual([
-      { name: 'olga-laptop', member: 'olga', source: 'team', scopes: ['read', 'write'] }, { name: 'alice-laptop', member: 'alice', source: 'team', scopes: ['read', 'write'] },
-      { name: 'codex', member: null, source: 'team', scopes: ['read', 'write'] }, { name: 'watcher', member: 'olga', source: null, scopes: ['read'] },
+      { name: 'alice-laptop', member: 'alice', source: 'team', scopes: ['read', 'write'] }, { name: 'codex', member: null, source: 'team', scopes: ['read', 'write'] },
+      { name: 'olga-laptop', member: 'olga', source: 'team', scopes: ['read', 'write'] }, { name: 'watcher', member: 'olga', source: null, scopes: ['read'] },
     ]);
 
     server = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', '--http', '--port', String(port)], { env, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
@@ -100,12 +101,22 @@ describe.skipIf(!PROGRAM)('a key for each agent, with the real engine', () => {
     expect((await post(olga, 'whoami', {})).status).toBe(401);
   }, 90_000);
 
+  test('keys made and taken away at the same moment all count', async () => {
+    const names = [1, 2, 3, 4].map(n => `old-${n}`);
+    for (const name of names) await key(name);
+    const done = await Promise.all([...names.map(name => ['revoke', name]), ...names.map((_, i) => ['create', `new-${i + 1}`]), ['create', 'same'], ['create', 'same']].map(args => gbrain(['auth', ...args])));
+    expect(done.map(d => d.code === 0).filter(Boolean)).toHaveLength(9);
+    const left = JSON.parse((await gbrain(['auth', 'list', '--json'])).out).tokens.map((t: { name: string }) => t.name);
+    expect(left).toEqual(['new-1', 'new-2', 'new-3', 'new-4', 'same']);
+    for (const name of left) expect((await gbrain(['auth', 'revoke', name])).code).toBe(0);
+  }, 90_000);
+
   test('a key that can\'t be what was meant is refused', async () => {
     await key('twice');
     const was = readFileSync(config, 'utf8');
     for (const [args, says] of [
       [['create'], 'name'], [['create', 'twice'], 'already'], [['create', 'x', '--member', 'nobody'], 'nobody'], [['create', 'x', '--source', 'nowhere'], 'nowhere'], [['create', 'x', '--scopes', 'admin'], 'admin'],
-      [['create', 'x', '--sources', 'team'], '--sources'], [['revoke', 'nobody'], 'nobody'], [['register-client', 'x'], 'register-client'],
+      [['create', 'x', '--sources', 'team'], '--sources'], [['create', '../x'], 'can\'t be the name'], [['revoke', 'nobody'], 'nobody'], [['revoke', '../config'], 'no key'], [['register-client', 'x'], 'register-client'],
     ] as Array<[string[], string]>) {
       const said = await gbrain(['auth', ...args]);
       expect(said.code, said.all).not.toBe(0);
@@ -116,6 +127,9 @@ describe.skipIf(!PROGRAM)('a key for each agent, with the real engine', () => {
     // Written by hand, and not said whose it is.
     writeFileSync(config, JSON.stringify({ ...JSON.parse(was), http_tokens: [{ sha256: 'a'.repeat(64), name: 'x' }] }));
     expect((await gbrain(['serve', '--http', '--port', String(port + 1)])).err).toContain('whose key');
+    writeFileSync(config, JSON.stringify({ ...JSON.parse(was), http_tokens: [{ sha256: 'a'.repeat(64), name: 'by-hand', member: null }] }));
+    const byHand = await gbrain(['auth', 'revoke', 'by-hand']);
+    expect([byHand.code === 0, byHand.err]).toEqual([false, expect.stringContaining('still opens the brain')]);
     writeFileSync(config, was);
   }, 60_000);
 });
