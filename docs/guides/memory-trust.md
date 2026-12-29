@@ -54,9 +54,10 @@ A guess never replaces what you said. When your agent saves its own conclusion
 note of yours, both stay current and are marked as disagreeing, and the agent
 is told so in the reply. The same goes for a save that doesn't say where it
 came from, unless it names the note it replaces, and for older notes that carry
-no origin, since many of them are your words. Your own correction
-(`user_said`) replaces the old value at once, and ends any guess that stood
-beside it. Two guesses about the same thing replace each other as before.
+no origin, since many of them are your words. Your own word
+(`user_said`) replaces a guess at once. Two things you said that only sound
+alike both stay, since both may be true: the reply names the older one, and your
+agent ends it with `replaces` when you corrected it. Two guesses about the same thing replace each other as before.
 
 Nothing ever becomes "confirmed by you" without you typing a confirmation
 token at a terminal on the brain host. `--yes` never confirms.

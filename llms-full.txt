@@ -207,7 +207,7 @@ gbrain setup claude-code --dry-run --json
 gbrain setup claude-code --json
 ```
 
-Multi-user bots pass `--members <id,...>` (relay key paths, never keys); `--stdio-member <member>` is only for a single-person Claude Code/Codex harness (never a shared bot, because it binds every stdio session to that member's private pages). `--remove` undoes setup ([setup.md](docs/guides/setup.md), [shared-brain-skills.md](docs/guides/shared-brain-skills.md)).
+Multi-user bots pass `--members <id,...>` (relay key paths, never keys); `--stdio-member <member>` is only for a single-person Claude Code/Codex harness (never a shared bot, because it binds every stdio session to that member's private pages). On an existing brain, setup's note about `--as-owner` is the user's to answer: it lets this agent read what they keep private. `--remove` undoes setup ([setup.md](docs/guides/setup.md), [shared-brain-skills.md](docs/guides/shared-brain-skills.md)).
 
 <!-- install-canary:step3-otherwise -->
 **Other harnesses:** `gbrain init --pglite --no-embedding && gbrain doctor --json`. Keep user Markdown outside the install dir ([recommended schema](docs/GBRAIN_RECOMMENDED_SCHEMA.md)). For concurrency, multi-machine sync, or 1000+ pages, run `gbrain init --prefer-postgres [--allow-docker] [--allow-create-db] [--local-postgres] [--json]` (5-rung ladder: `GBRAIN_DATABASE_URL` → Supabase discovery via `SUPABASE_ACCESS_TOKEN`/`SUPABASE_DB_PASSWORD`/`SUPABASE_PROJECT_REF` → local Postgres → `--allow-docker` → PGLite; bare `DATABASE_URL` is adopted only if empty or already gbrain, never cwd `.env` or foreign tables; [ENGINES.md](docs/ENGINES.md), [move-to-postgres.md](docs/guides/move-to-postgres.md)) in the agent host's region.
@@ -2704,7 +2704,7 @@ GBrain had an experimental first Rust engine (`"engine": "rust"`, a native addon
 - **To get a brain made on it out**, follow [Recover an old Rust brain](guides/recover-old-rust-brain.md). The script reads the store or a backup of it without the old release.
 - **If shadow mode was ever on**, your PostgreSQL or PGLite brain is still the real one and keeps working. `gbrain doctor` names what shadow mode left behind; `gbrain engine shadow stop` removes its database triggers and tables, and `gbrain engine shadow stop --delete` also removes its folder on this machine.
 
-The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)). To try it on your own Postgres brain, [copy it](guides/copy-to-rust-engine.md). A copy isn't a move: what you change in it stays in it.
+The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)). To try it on your own Postgres brain, [copy it](guides/copy-to-rust-engine.md). A copy isn't a move: what you change in it stays in it. To go on with the new engine, and return with all you saved, [move the brain](guides/move-to-rust-engine.md).
 
 ## Internals and contributor reference
 

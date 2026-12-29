@@ -12,7 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { operations } from '../src/core/operations.ts';
 import { filterOpsForSurface } from '../src/mcp/surface.ts';
-import { buildMcpInstructions, GBRAIN_MCP_INSTRUCTIONS, installInstructionsResolver } from '../src/mcp/instructions.ts';
+import { buildMcpInstructions, GBRAIN_MCP_INSTRUCTIONS, installInstructionsResolver, PRIVATE_MARK_CLAUSE } from '../src/mcp/instructions.ts';
 import type { ReadinessEntry } from '../src/core/readiness.ts';
 
 const SURFACES = ['verbs', 'starter', 'full'] as const;
@@ -65,7 +65,9 @@ const ENTITY_VIEWS_CLAUSE_BYTES = 120;
  * keeping the governing rule inside the 2,048-char capped-harness read limit.
  */
 const SIMPLE_LOOKUP_STOP_CLAUSE_BYTES = 150;
-const LANE_I_CEILING = Math.floor(PRE_F1_BYTES * 1.15) + WRITING_CLAUSE_BYTES + BATCHING_CLAUSE_BYTES + NAMES_ROW_REFERENCES_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES;
+/** #14184: how to use the one private mark, +499 on every surface that writes; after the governing rule, and whole inside the 4,096 characters Claude Code reads. */
+const PRIVATE_MARK_CLAUSE_BYTES = 500;
+const LANE_I_CEILING = Math.floor(PRE_F1_BYTES * 1.15) + WRITING_CLAUSE_BYTES + BATCHING_CLAUSE_BYTES + NAMES_ROW_REFERENCES_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES + PRIVATE_MARK_CLAUSE_BYTES;
 /** Claude Code reads only the first 2,048 characters of a server's initialize instructions. */
 const HARNESS_READ_LIMIT = 2_048;
 
@@ -88,6 +90,16 @@ describe('F1 generated instructions', () => {
     expect(text).not.toContain('`remember`');
     expect(text).not.toContain('put_page');
     for (const name of namedTools(text)) expect(readOnly.has(name)).toBe(true);
+  });
+
+  test('the private-mark clause: whole inside the 4,096 characters Claude Code reads on every surface that writes, absent on a read-only grant', () => {
+    for (const surface of SURFACES) {
+      const listed = new Set(filterOpsForSurface(operations, surface).map(o => o.name));
+      const at = buildMcpInstructions({ tools: { callable: n => listed.has(n) }, references: { namesRow: true, records: true } }).indexOf(PRIVATE_MARK_CLAUSE);
+      expect({ surface, found: at >= 0, whole: at + PRIVATE_MARK_CLAUSE.length <= 4_096 }).toEqual({ surface, found: true, whole: true });
+    }
+    const readOnly = new Set(operations.filter(o => o.scope === 'read').map(o => o.name));
+    expect(buildMcpInstructions({ tools: { callable: n => readOnly.has(n) } })).not.toContain(PRIVATE_MARK_CLAUSE);
   });
 
   test('volunteer_context is named only where callable', () => {
@@ -121,8 +133,9 @@ describe('F1 generated instructions', () => {
     // GBRA-219: the conversation-switch clause (CONVERSATION_SWITCH_CLAUSE_BYTES), +145 on starter and full; verbs does not serve the tool.
     // GST-4628: +108 on starter and full for the entity views clause; verbs does not serve either tool.
     // GST-6435 (GBEV-267): +142 on starter and full for the Clause 5 simple-lookup stop rule; verbs serves no clause 5.
-    const recorded = { verbs: 2_225, starter: 5_144, full: 5_438 };
-    const maximal = { verbs: 2_256, starter: 5_175, full: 5_469 };
+    // #14184: +499 on every surface for the private-mark clause (PRIVATE_MARK_CLAUSE_BYTES).
+    const recorded = { verbs: 2_724, starter: 5_643, full: 5_937 };
+    const maximal = { verbs: 2_755, starter: 5_674, full: 5_968 };
     for (const surface of SURFACES) {
       const listed = new Set(filterOpsForSurface(operations, surface).map(o => o.name));
       const size = buildMcpInstructions({ tools: { callable: n => listed.has(n) } }).length;
@@ -146,7 +159,7 @@ describe('F1 generated instructions', () => {
     expect(text).toContain('worker missing: 3 jobs');
     expect(text).not.toContain('keyless by choice');
     expect(text).not.toContain('Schema is behind');
-    expect(Buffer.byteLength(text) - PRE_F1_BYTES).toBeLessThanOrEqual(1200 + WRITING_CLAUSE_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES);
+    expect(Buffer.byteLength(text) - PRE_F1_BYTES).toBeLessThanOrEqual(1200 + WRITING_CLAUSE_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES + PRIVATE_MARK_CLAUSE_BYTES);
   });
 
   for (const surface of SURFACES) {

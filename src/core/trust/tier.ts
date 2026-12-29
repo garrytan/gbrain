@@ -165,11 +165,11 @@ export function guessKeepsFact(writerOrigin: unknown, targetWriteOrigin: unknown
   return isGuessOrigin(writerOrigin) && !isGuessOrigin(storedContentOrigin(targetWriteOrigin));
 }
 /**
- * The same for one `remember`, where a save that names no origin may be a guess too. It ends such a fact only when it
- * names it (`replaces`), or repeats a claim that names no origin either (it links or types the copy). `user_said` ends any.
+ * The same for one `remember`: two facts that only sound alike may both be true, so what the user may have said ends only
+ * when the save names it (`replaces`). A save of the same claim takes its place when the user says it, or when neither names an origin.
  */
 export function saveKeepsFact(save: { origin: unknown; named: boolean; sameClaim: boolean }, targetWriteOrigin: unknown): boolean {
-  if (save.origin === 'user_said') return false;
+  if (save.origin === 'user_said') return !save.named && !save.sameClaim && !isGuessOrigin(storedContentOrigin(targetWriteOrigin));
   if (guessKeepsFact(save.origin, targetWriteOrigin)) return true;
   const target = storedContentOrigin(targetWriteOrigin);
   return !isGuessOrigin(save.origin) && !isGuessOrigin(target) && !save.named && !(save.sameClaim && target === null);
