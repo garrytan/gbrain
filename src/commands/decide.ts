@@ -479,8 +479,12 @@ async function enableRecommended(engine: BrainEngine, state: DecideState, args: 
     console.error(`no slot has a recorded win for ${model}; see docs/eval/system-one/`);
     return 1;
   }
-  // One ask covers every winner; the per-slot runs then carry the approval. Winners that all run already need none.
-  const allOn = !flagValue(args, '--provider') && winners.every((slot) => policyFor(state, slot).effective === 'on');
+  // One ask covers every winner; the per-slot runs then carry the approval. Winners that all run already need none, unless a
+  // run would write `allow` over the owner's own `deny` of a data class (rerank writes none: its consent is the reranker selection).
+  const allOn = !flagValue(args, '--provider') && winners.every((slot) => {
+    const policy = policyFor(state, slot);
+    return policy.effective === 'on' && (slot === 'rerank' || providerKind(policy.provider) !== 'typesafe' || SLOT_SPECS[slot].egressClasses.every((c) => state.cfg.consent[c]));
+  });
   if (!allOn && !has(args, '--yes')) {
     const summary = [`Enable ${winners.join(', ')} with ${provider} (the slots with a recorded win; docs/eval/system-one/).`,
       `Data that leaves this machine: the query, candidate and fact text each slot scores, to ${provider.startsWith('typesafe:') ? `TypeSafe${privateLine(state)}` : 'your configured chat provider'}.`];
