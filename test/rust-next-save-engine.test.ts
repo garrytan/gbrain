@@ -518,10 +518,13 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     expect(JSON.stringify(brief)).not.toContain('broke');
     // The owner hears of it, at the terminal too, unless she says no or OpenClaw asks. Nobody else can ask for it.
     const facts = async (who: typeof bob, more: object) => (await who.call('context_pack', { entities: ['Vera Example'], ...more })).entity_facts.length;
-    expect(await Promise.all([facts(olga, {}), facts(olga, { include_private: false }), facts(bob, {}), facts(bob, { include_private: true })])).toEqual([2, 1, 1, 1]);
+    expect([await facts(olga, {}), await facts(olga, { include_private: false }), await facts(bob, {}), await facts(bob, { include_private: true })]).toEqual([2, 1, 1, 1]);
     const typed = async (args: string[], env = {}) => { const { out } = await gbrain(['context-pack', '--entities', 'people/vera-example', '--source', 'team', ...args], '', env); expect(out).toContain('Vera owes a sketch'); return out.includes('broke'); };
     const CLAW = { OPENCLAW_CLI: '1' };
     expect([await typed([]), await typed(['--as', 'bob']), await typed([], CLAW), await typed(['--include-private'], CLAW)]).toEqual([true, false, false, true]);
+    // A session that runs already keeps to it when she turns it off for all briefs.
+    const notes = async (value: string) => { expect((await gbrain(['config', 'set', 'context.private_notes', value])).code).toBe(0); return facts(olga, {}); };
+    expect([await notes('false'), await typed([]), await notes('true')]).toEqual([1, false, 2]);
     const small = await bob.call('context_pack', { entities: ['Vera Example'], budget_tokens: 60 });
     expect(small.budget_used).toBeLessThanOrEqual(60);
     expect(small.dropped_count).toBeGreaterThan(0);
