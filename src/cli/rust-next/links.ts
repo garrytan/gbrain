@@ -28,7 +28,7 @@ const TYPES_NAMED = 20;
 
 export interface LinksAnswer { answer: unknown; notices: Notice[]; meta: Record<string, unknown>; /** What a person at the terminal reads beside it. */ lines: string[] }
 export interface Told { rows: unknown[]; hidden?: number; total?: number; next?: string[]; cut?: boolean; /** Types of the pages that link there, and of all that he can read. */ kinds?: [string[], string[]]; types?: Array<[string, number]>; /** What is new, beside the pages in `rows`. */ facts?: Fact[] }
-export interface Call { config: GBrainConfig; caller: Caller; /** The source that this session is kept to, and the one that is asked first. */ pinned?: string; home?: string; params: Record<string, unknown>; ctx: OperationContext; out: LinksAnswer; tell: (ask: object, as?: Caller) => Promise<Told> }
+export interface Call { config: GBrainConfig; caller: Caller; /** The source that this session is kept to, and the one that is asked first. */ pinned?: string; home?: string; /** What a key over HTTP is called. */ keyName?: string; params: Record<string, unknown>; ctx: OperationContext; out: LinksAnswer; tell: (ask: object, as?: Caller) => Promise<Told> }
 
 /** The last row, as the engine names it. */
 export const isPlace = (names: number) => (i: unknown): i is string[] => Array.isArray(i) && i.length === names && i.every(s => typeof s === 'string');
@@ -179,8 +179,8 @@ const ALL = ['get_backlinks', 'traverse_graph'];
 export type LinksOp = keyof typeof RUNS;
 export const isLinksOp = (name: string): name is LinksOp => name in RUNS;
 
-/** `writes` is the source that this key saves to. `transport` is `cli` for a command on the brain's own machine: it has today's defaults of the local commands. */
-export async function runRustNextLinks(config: GBrainConfig, given: Caller, name: LinksOp, asked: Record<string, unknown>, transport: Transport, pinned?: string, writes?: string): Promise<LinksAnswer> {
+/** `key` has the source that it saves to. `transport` is `cli` for a command on the brain's own machine: it has today's defaults of the local commands. */
+export async function runRustNextLinks(config: GBrainConfig, given: Caller, name: LinksOp, asked: Record<string, unknown>, transport: Transport, pinned?: string, key: Pick<Key, 'name' | 'source'> = {}): Promise<LinksAnswer> {
   const params = known(name, asked, [...PARAMS[name], 'source_id', ...(ALL.includes(name) ? ['all_sources'] : [])]);
   if (params.all_sources !== undefined && typeof params.all_sources !== 'boolean') throw invalid('all_sources must be true or false.', 'Correct all_sources.');
   if (params.all_sources === true && params.source_id !== undefined) throw invalid(`${name}: pass source_id or all_sources, not both.`, 'Drop one of them.');
@@ -196,7 +196,7 @@ export async function runRustNextLinks(config: GBrainConfig, given: Caller, name
     checkKnown(as, reply);
     return reply.told as Told;
   };
-  await RUNS[name]({ config, caller, pinned, home: pinned ?? writes, params, ctx, out, tell });
+  await RUNS[name]({ config, caller, pinned, home: pinned ?? key.source, keyName: key.name, params, ctx, out, tell });
   return out;
 }
 

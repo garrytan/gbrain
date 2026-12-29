@@ -200,7 +200,7 @@ function server(started: GBrainConfig, caller: Caller, key: Key, { transport, he
         return { content: [{ type: 'text' as const, text: JSON.stringify(await runRustNextWhoami(config, caller, key, params.arguments ?? {}, transport)) }] };
       }
       if (isLinksOp(params.name)) {
-        const { answer, notices, meta } = await runRustNextLinks(config, caller, params.name, params.arguments ?? {}, transport, pinned, key.source);
+        const { answer, notices, meta } = await runRustNextLinks(config, caller, params.name, params.arguments ?? {}, transport, pinned, key);
         const result = toolResultWithNotices(answer, notices, { transport, isCallable: name => TOOLS.some(t => t.name === name), preapproved: () => false });
         return { ...result, _meta: { ...result._meta, ...meta } };
       }

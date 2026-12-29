@@ -90,6 +90,14 @@ describe.skipIf(!PROGRAM)('a key for each agent, with the real engine', () => {
     expect(saves.filter(s => s.failed)).toEqual([]);
     expect((await call(reader, 'put_page', { slug: 'no', content: 'no' })).failed).toBe(true);
     expect((await call(alice, 'search', { query: 'zibbleton', match: 'keyword' })).said).toHaveLength(12);
+    // Two keys of one member that give their session the same name each get what is new.
+    const news = async (token: string) => (await call(token, 'delta', { session_id: 'main' })).said.pages.length;
+    expect([await news(olga), await news(reader)]).toEqual([0, 0]);
+    await Bun.sleep(2_500);
+    await call(codex, 'put_page', { slug: 'fresh', content: 'Fresh.' });
+    await Bun.sleep(3_500);
+    const [hers, readers, again] = [await news(olga), await news(reader), await news(reader)];
+    expect([hers > 0, readers === hers, again]).toEqual([true, true, 0]);
     expect((await gbrain(['sync'])).code).toBe(0);
     const log = Bun.spawnSync(['git', 'log', '--format=%an %B', '--', 'note-2-1.md'], { cwd: repo }).stdout.toString();
     expect(log).toContain('codex');
