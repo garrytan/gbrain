@@ -230,9 +230,11 @@ export function upsertLinksFenceRow(body: string, given: LinksFenceRow, aliases:
   const rows = rewritableRows(body);
   const toTarget = (r: LinksFenceRow) => r.to === given.to || (aliases.includes(r.to) && sameLink(r));
   const existing = periodRow(rows, given, toTarget, event);
-  const taken = (source: string) => rows.some(r => r !== existing && r.to === given.to && r.type === given.type && r.source === source);
+  const others = rows.filter(r => r !== existing && toTarget(r) && r.type === given.type);
   let source = existing?.source ?? given.source;
-  for (let n = 2; taken(source); n++) source = `${given.source}-${n}`;
+  if (others.some(r => r.to === given.to && r.source === source)) {
+    for (let n = 2; others.some(r => r.source === source); n++) source = `${given.source}-${n}`;
+  }
   const row = { ...given, source };
   const matches = rows.filter(r => toTarget(r) && r.type === row.type && r.source === row.source);
   const validFrom = row.validFrom ?? existing?.validFrom;

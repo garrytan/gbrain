@@ -121,6 +121,11 @@ describe('which row add_link dates belong to', () => {
     expect(write(again, ACME, 'manual', ...first)).toBe(again);
     const both = upsertLinksFenceRow(once, row(old, 'manual', '2024-01-01')).body;
     expect(parseLinksFence(write(both, ACME, 'manual', undefined, '2025-01-01')).rows).toEqual([row(ACME, 'manual-2', '2024-01-01', '2025-01-01'), kept]);
+    // One period under the new name and one under the old: each keeps its own end, and a third gets a number of its own.
+    const mixed = write(both, ACME, 'manual', ...first);
+    expect(parseLinksFence(write(mixed, ACME, 'manual', undefined, '2025-01-01')).rows).toEqual([row(ACME, 'manual', ...first, 'first stint'), row(ACME, 'manual-2', '2024-01-01', '2025-01-01')]);
+    expect(parseLinksFence(write(both, ACME, 'manual', '2019-01-01', '2020-01-01')).rows.map(r => `${r.to} ${r.source}`)).toEqual([`${ACME} manual`, `${old} manual`, `${old} manual-2`]);
+    expect(parseLinksFence(write(mixed, ACME, 'manual', '2019-01-01', '2020-01-01')).rows.map(r => `${r.to} ${r.source}`)).toEqual([`${ACME} manual`, `${ACME} manual-3`, `${old} manual-2`]);
   });
   test('a second day of an event is a row of its own, also beside a row that only has an end', () => {
     const invest = (body: string, dates: object) => upsertLinksFenceRow(body, { to: ACME, type: 'invested_in', source: 'manual', context: '', ...dates }, [], () => true, true).body;
