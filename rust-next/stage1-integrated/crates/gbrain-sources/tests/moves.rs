@@ -165,8 +165,8 @@ fn a_page_goes_to_a_private_source_and_back() {
         assert_eq!(page(&t, "s"), None);
         assert!(!page(&t, "p").unwrap().1);
         assert_eq!(page(&t, "p").unwrap().2, 2);
-        // In the private source, alice's links go to both. Nobody else learns that there is a page.
-        assert_eq!(linked(&t, "p"), [(1, 1), (0, 0)]);
+        // From her private source it still leads out. A link in the open one leads into none: it would tell who has a page of that name.
+        assert_eq!(linked(&t, "p"), [(0, 1), (0, 0)]);
         assert_eq!(t.file("s", PATH).unwrap().bytes, None);
         assert_eq!(t.file("p", PATH).unwrap().bytes.unwrap(), newer.as_bytes());
         same(&mut t, "p");

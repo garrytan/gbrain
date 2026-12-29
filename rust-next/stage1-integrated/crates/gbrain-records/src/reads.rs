@@ -8,6 +8,7 @@ use crate::facts::names_of_subject;
 use crate::rows::{Body, Chunk, Fact, Kept, Link, Page, Take, TimelineEntry, Version};
 use crate::saved::{Saved, State};
 use crate::store::{Called, ReadTables, Reader, Result, Snapshot};
+use serde::Deserialize;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -50,6 +51,26 @@ pub struct Replaced {
     pub now: Fact,
     /// Since when `now` holds: its own `valid_from`, or else the moment it was saved in place of the one before.
     pub since: String,
+}
+
+/// When a relationship began or ended, in a brain that was copied from Postgres. It's beside the page that the relationship starts at, as it was there.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Turn {
+    #[serde(rename = "to_page_id")]
+    pub to: u64,
+    #[serde(rename = "link_type")]
+    pub link: String,
+    /// `start` or `end`.
+    pub kind: String,
+    #[serde(rename = "occurred_on")]
+    pub on: String,
+    /// `dream` if nobody wrote it down: the day is that of another relationship that can't have been at the same time.
+    pub producer: String,
+    pub created_at: String,
+    /// The page that says so.
+    #[serde(rename = "origin_page_id")]
+    pub origin: Option<u64>,
 }
 
 /// What a fact says about where it is from. Whoever reads all it was made from may know that too.
@@ -131,15 +152,20 @@ impl Look<'_> {
             let source = self.now.saved(from)?.unwrap_or_default().source;
             l.to = self.elsewhere(&source, &l.to_slug)?.unwrap_or(0);
         }
-        let may = self.on(from)? && self.on(l.to)? && (l.origin == 0 || self.page(l.origin)?);
+        let may = self.on(from)? && self.on(l.to)? && (l.origin == 0 || self.on(l.origin)?);
         may.then(|| self.give(l)).transpose()
     }
-    /// The page of this name in another source, for a link that finds none in its own: in a private source of whoever asks, or if the link is in one,
-    /// anywhere he reads. Of two, nobody knows which is meant.
+    /// The page of this name in another source that he reads, for a link in a private source that finds none in its own. Of two, nobody knows which is meant.
+    /// A link in any other source leads to no other: that it's followed would say that its own source has no page of that name, not even one he may not read.
     fn elsewhere(&self, source: &str, slug: &str) -> Result<Option<u64>> {
+        if !self.access.is_private(source) {
+            return Ok(None);
+        }
         let mut found = None;
-        for s in self.near(source) {
-            if let Some(p) = self.now.page_meant(s, slug, false)?
+        for s in &self.access.sources {
+            if s.id != source
+                && self.access.may_read(&self.rights, &s.id, false)
+                && let Some(p) = self.means(&s.id, slug)?
                 && self.on(p)?
                 && found.replace(p).is_some()
             {
@@ -148,25 +174,33 @@ impl Look<'_> {
         }
         Ok(found)
     }
-    /// The other sources whose pages a link in this one can mean, and the other way round.
-    fn near(&self, source: &str) -> impl Iterator<Item = &str> {
-        let is_own = self.access.is_private(source);
-        let others = self.access.sources.iter().filter(move |s| {
-            s.id != source
-                && (is_own || self.access.is_private(&s.id))
-                && self.access.may_read(&self.rights, &s.id, false)
-        });
-        others.map(|s| &*s.id)
+    /// The page that this name means to him: the one that has it, or the newest that had it. One that he may not read changes nothing.
+    fn means(&self, source: &str, slug: &str) -> Result<Option<u64>> {
+        let mut found = None;
+        for (p, how) in self.now.called(source, slug)? {
+            if self.page(p)? {
+                if how == Called::Now {
+                    return Ok(Some(p));
+                }
+                found = found.max(Some(p));
+            }
+        }
+        Ok(found)
     }
-    /// Links to this page from other sources, which say only its name.
+    /// Links to this page from private sources, which say only its name.
     fn links_from_elsewhere(&self, page: u64) -> Result<Vec<(u64, u64)>> {
         let mut all = Vec::new();
         let Some(row) = self.now.get::<Page>(page, 0)? else {
             return Ok(all);
         };
         for slug in std::iter::once(&row.slug).chain(row.other_names.iter().map(|n| &n.slug)) {
-            for source in self.near(&row.source) {
-                all.extend(self.now.links_to_name(source, slug)?);
+            for s in &self.access.sources {
+                if s.id != row.source
+                    && self.access.is_private(&s.id)
+                    && self.access.may_read(&self.rights, &s.id, false)
+                {
+                    all.extend(self.now.links_to_name(&s.id, slug)?);
+                }
             }
         }
         Ok(all)
@@ -477,6 +511,24 @@ impl Snapshot<'_> {
                     && !out.add((from, l), max)
                 {
                     break;
+                }
+            }
+            Ok(out)
+        })
+    }
+    /// When the relationships of this page to others began and ended, if the caller may read the other page and the one that says so.
+    pub fn read_turns(&self, caller: &Caller, page: u64) -> Result<Vec<Turn>> {
+        self.looking(caller, |look| {
+            let mut out = Vec::new();
+            if !look.on(page)? {
+                return Ok(out);
+            }
+            let kept = self.reader.get::<Page>(page, 0)?.unwrap_or_default().kept;
+            let rows = kept["rows"]["link_transitions"].as_array();
+            for row in rows.into_iter().flatten().filter_map(|r| r.as_str()) {
+                let turn: Turn = serde_json::from_str(row)?;
+                if look.on(turn.to)? && turn.origin.map_or(Ok(true), |o| look.on(o))? {
+                    out.push(turn);
                 }
             }
             Ok(out)

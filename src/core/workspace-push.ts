@@ -532,7 +532,7 @@ export async function verifyRemotePrivacy(root: string): Promise<RemotePrivacyVe
 }
 
 export const PUBLIC_CHATS_REASON = 'origin is public and the unpushed commits hold imported chats (.gbrain-owned/), so nothing was pushed. Make the repository private and push again';
-/** Every commit that touches an owned folder, at any depth of the repository. */
+/** Every commit that touches an owned folder, at any depth of the repository. Ask with `--full-history`: with a path, Git otherwise follows only one side of a merge. */
 export const OWNED_FOLDER_PATHSPEC = `:(glob)**/${OWNED_FOLDER_ROOT}/**`;
 
 /** Where `git push origin` sends the commits: every push URL, or the fetch URL when none is set. */
@@ -546,9 +546,10 @@ function pushUrls(root: string, originUrl: string): string[] {
  * pointed at another repository since the last fetch; what Git cannot tell counts as yes.
  */
 function addsChats(root: string, branch: string, url: string): boolean {
-  const count = (range: string) => tryGit(root, ['rev-list', '--count', range, '--', OWNED_FOLDER_PATHSPEC]);
   const tip = tryGit(root, [...pushSsrfFlags(), 'ls-remote', '--heads', '--end-of-options', url, `refs/heads/${branch}`], { timeoutMs: 120_000, auth: true })?.split(/\s/)[0];
-  return !tip || count(`${tip}..HEAD`) !== '0';
+  if (!tip) return true;
+  // `-c` names a merge's files only where it differs from all its parents, so merging a branch older than the chats already there adds none.
+  return tryGit(root, ['log', '--full-history', '-c', '--root', '--name-only', '--format=', '--no-show-signature', '--no-follow', `${tip}..HEAD`, '--', OWNED_FOLDER_PATHSPEC]) !== '';
 }
 
 /** File-plane off switch for the check and the warning: `gbrain config set push.allow_unverified_remote true`.
@@ -1204,7 +1205,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     }
 
     // Imported chats stay out of a public repository. Asked after the pull, so the remote's own commits are known here.
-    const chats = tryGit(root, ['rev-list', '--count', 'HEAD', '--', OWNED_FOLDER_PATHSPEC]) !== '0';
+    const chats = tryGit(root, ['rev-list', '--count', '--full-history', 'HEAD', '--', OWNED_FOLDER_PATHSPEC]) !== '0';
     for (const url of chats ? urls : []) {
       if (!await remoteIsPublic({ originUrl: url, repoDir: root }) || !addsChats(root, branch, url)) continue;
       const reason = PUBLIC_CHATS_REASON;
