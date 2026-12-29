@@ -151,8 +151,9 @@ export async function renderWithOwnText(engine: BrainEngine, connector: Connecto
   const parsed = parseMarkdown(markdown, relPath);
   const text = await carryOwnText(engine, connector, sourceId, slug, existing, parsed, parsed.compiled_truth, leftFor ?? (existing ? [] : await pagesLeftFor(engine, sourceId, parsed.frontmatter, slug)));
   if (text === parsed.compiled_truth) return { markdown, content_author: `${CONNECTOR_AUTHOR_PREFIX}${connector}` };
-  return { markdown: serializePageToMarkdown({ ...existing, ...parsed, compiled_truth: text, type: parsed.typeExplicit || !existing ? parsed.type : existing.type } as Page, parsed.tags),
-    content_author: parsed.timeline?.trim() ? null : `${CONNECTOR_NOTES_AUTHOR_PREFIX}${connector}` };
+  markdown = serializePageToMarkdown({ ...existing, ...parsed, compiled_truth: text, type: parsed.typeExplicit || !existing ? parsed.type : existing.type } as Page, parsed.tags);
+  // Read back: a note can hold a timeline mark of its own.
+  return { markdown, content_author: parseMarkdown(markdown, relPath).timeline?.trim() ? null : `${CONNECTOR_NOTES_AUTHOR_PREFIX}${connector}` };
 }
 
 /** Records that a write the managed gate doesn't stamp was the connector's. */
