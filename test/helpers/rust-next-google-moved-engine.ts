@@ -133,6 +133,7 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     more('aab', 'The second message of Deleted late.');
     more('aad', 'The second message of Deleted dated.');
     changed('aab', 'aad');
+    people.all.push(contact('c4', 'Erin Example', 'erin@example.com'));
     await sync();
     const late = await page(slugs['Deleted late']!);
     expect(['The second message of Deleted late.', 'My note on a deleted page.', 'visibility: private'].map(t => times(late, t))).toEqual([1, 1, 1]);
@@ -146,7 +147,7 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     await sync();
     await ok(['restore', slugs.Restored!, '--source', 'mail']);
     await drop(slugs.New = await slugOf('New'), '--purge');
-    await drop(slugs['Carol Example']!, '--purge');
+    for (const slug of [slugs['Carol Example']!, await slugOf('Erin Example')]) await drop(slug, '--purge');
   }, 180_000);
 
   test('the way back takes along what came from Google meanwhile, and the old engine goes on with it', async () => {
@@ -157,8 +158,8 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     more('ab1', 'Another message of New.');
     more('aac', 'The third message of Restored.');
     changed('aa0', 'aa1', 'aa5', 'ab1', 'aac');
-    // Carol is purged; another one of that name isn't.
-    people.changed = [contact('c2', 'Carol Example', 'carol@example.com'), contact('c9', 'Carol Example', 'another@example.com')];
+    // These two are purged; others of the same name aren't.
+    people.changed = [contact('c2', 'Carol Example', 'carol@example.com'), contact('c4', 'Erin Example', 'erin@example.com'), contact('c8', 'Erin Example', 'another.erin@example.org'), contact('c9', 'Carol Example', 'another.carol@example.org')];
     await ok(['sync', '--source', 'mail', '--no-embed']);
     for (const title of ['Kettle', 'Noted']) {
       const text = await page(slugs[title]!);
@@ -168,7 +169,9 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     const restored = await page(slugs.Restored!);
     expect([times(restored, 'My note on a restored page.'), times(restored, 'The third message of Restored.')]).toEqual([1, 1]);
     expect(times(await ok(['list', '--source', 'mail', '--limit', '50']), '\tNew\n')).toBe(0);
-    const carol = await page(await slugOf('Carol Example'));
-    expect([times(carol, 'another@example.com') > 0, times(carol, 'carol@example.com'), times(carol, 'Carol likes kettles.')], carol).toEqual([true, 0, 0]);
+    for (const name of ['Carol', 'Erin']) {
+      const other = await page(await slugOf(`${name} Example`));
+      expect([times(other, `another.${name.toLowerCase()}@example.org`) > 0, times(other, '@example.com'), times(other, 'Carol likes kettles.')], other).toEqual([true, 0, 0]);
+    }
   }, 180_000);
 });

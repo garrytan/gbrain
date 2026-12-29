@@ -3,7 +3,6 @@
 # "to move" names the step of the one-write-path plan that removes the row; the last step leaves none.
 src/cli/enforced-member.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/cli/rust-next/autopilot.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
-src/cli/rust-next/google.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/commands/autopilot.ts	text_rewrite	1	own state: the systemd unit gbrain generated; a hand-edited one is refused
 src/commands/backlinks.ts	text_rewrite	1	to move: step 6 (notes changed by the nightly cycle and repairs)
 src/commands/bootstrap.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
