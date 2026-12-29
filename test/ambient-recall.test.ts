@@ -596,7 +596,7 @@ describe('hot-memory cache: cross-tier isolation (adversarial P1 regression)', (
   });
 });
 
-describe('visibility (eng 1A / D2=A): world-only default, fail-closed widen', () => {
+describe('visibility: private notes for a trusted local caller, never for a remote one', () => {
   beforeEach(async () => {
     // seed one world + one private fact about the same entity
     const local = ctxFor({ remote: false });
@@ -611,10 +611,11 @@ describe('visibility (eng 1A / D2=A): world-only default, fail-closed widen', ()
     expect(facts).toContain('secret burn rate');
   });
 
-  test('local default (no include_private) is world-only', async () => {
-    const r = await call(contextPack, ctxFor({ remote: false }), { entities: 'acme-example' });
-    const facts = (r.facts as Array<{ fact: string }>).map((f) => f.fact).join(' | ');
-    expect(facts).not.toContain('secret burn rate');
+  test('local default includes private facts; include_private=false leaves them out', async () => {
+    const facts = async (params: Record<string, unknown>) =>
+      ((await call(contextPack, ctxFor({ remote: false }), { entities: 'acme-example', ...params })).facts as Array<{ fact: string }>).map((f) => f.fact).join(' | ');
+    expect(await facts({})).toContain('secret burn rate');
+    expect(await facts({ include_private: false })).not.toContain('secret burn rate');
   });
 
   test('remote caller NEVER widens even with include_private=true (fail-closed)', async () => {
@@ -626,9 +627,10 @@ describe('visibility (eng 1A / D2=A): world-only default, fail-closed widen', ()
   // v0.45.7 gap closure: `delta` mirrors the same fail-closed ladder — the
   // facts arm routes through listFactsSince's visibility filter, not the
   // hot-memory tier, so it needs its own pins.
-  test('delta local default (no include_private) is world-only in facts[] AND text', async () => {
+  test('delta local default includes private facts; include_private=false leaves them out of facts[] AND text', async () => {
     const since = new Date(Date.now() - 5 * 60_000).toISOString();
-    const r = await call(del, ctxFor({ remote: false }), { since });
+    expect((await call(del, ctxFor({ remote: false }), { since })).text as string).toContain('secret burn rate');
+    const r = await call(del, ctxFor({ remote: false }), { since, include_private: false });
     const facts = (r.facts as Array<{ fact: string }>).map((f) => f.fact).join(' | ');
     expect(facts).toContain('raised a seed round');
     expect(facts).not.toContain('secret burn rate');
@@ -650,7 +652,7 @@ describe('visibility (eng 1A / D2=A): world-only default, fail-closed widen', ()
     expect(r.text as string).not.toContain('secret burn rate');
   });
 
-  test('delta page arm widens private pages only for trusted local include_private', async () => {
+  test('delta page arm lists private pages only for a trusted local caller that does not decline', async () => {
     const since = new Date(Date.now() - 5 * 60_000).toISOString();
     await engine.putPage('notes/delta-world-page', {
       title: 'Delta World Page',
@@ -667,11 +669,8 @@ describe('visibility (eng 1A / D2=A): world-only default, fail-closed widen', ()
       timeline: '',
     });
 
-    const worldOnly = await call(del, ctxFor({ remote: false }), { since });
-    const widened = await call(del, ctxFor({ remote: false }), {
-      since,
-      include_private: true,
-    });
+    const worldOnly = await call(del, ctxFor({ remote: false }), { since, include_private: false });
+    const widened = await call(del, ctxFor({ remote: false }), { since });
     const remote = await call(del, ctxFor({ remote: true, clientId: 'c1' }), {
       since,
       include_private: true,

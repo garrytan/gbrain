@@ -773,7 +773,7 @@ const context_pack: Operation = {
     budget_tokens: { type: 'number', description: 'Token cap.' },
     since: { type: 'string', description: 'Open-thread events after this ISO time.', fullSurfaceOnly: true },
     session_id: { type: 'string', description: 'Opaque session id.', fullSurfaceOnly: true },
-    include_private: { type: 'boolean', description: 'Local trusted callers only.', fullSurfaceOnly: true },
+    include_private: { type: 'boolean', description: 'false leaves out private notes; only the brain owner gets them.', fullSurfaceOnly: true },
     min_trust: MIN_TRUST_PARAM,
     include_quarantined: { type: 'boolean', description: 'Admin or memory_confirm: quarantined cards.', fullSurfaceOnly: true },
     counterparty: { type: 'string', description: 'Person or company (name or slug): adds a pulled brief of dated items about them.', fullSurfaceOnly: true },
@@ -786,12 +786,14 @@ const context_pack: Operation = {
     include_rules: { type: 'boolean', description: 'true: add your confirmed standing rules (rules field).', fullSurfaceOnly: true, actsWhenTrue: true },
     at_risk: { type: 'boolean', description: 'true: add what needs you this week at home and on your teams (at_risk field).', fullSurfaceOnly: true, actsWhenTrue: true },
     project: { type: 'string', description: 'Authorized project scope for project-scoped bounded memory items.', fullSurfaceOnly: true },
+    window: { type: 'string', description: "For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is.", fullSurfaceOnly: true },
+    prior_context: { type: 'string', description: 'With window: context already shown, not repeated.', fullSurfaceOnly: true },
   },
   scope: 'read',
   verb: true,
   cliHints: { name: 'context-pack' },
   annotations: { title: 'context_pack (boundary bundle)', readOnlyHint: true },
-  handler: async (ctx, p) => {
+  handler: async (ctx, p) => typeof p.window === 'string' && appliesRemoteReadPolicy(ctx.remote) ? (await import('../context/own-session.ts')).ownerTurn(ctx, p.window, p) : (await import('../context/own-session.ts')).withPackPrivacy(ctx, p.include_private, async (includePrivate, declined, asOwner) => {
     const { assembleContextPack, renderPack, isAfter, PACK_DEFAULT_MAX_ENTITIES, renderCardLine, renderThreadLine, renderFactLine, packHeaderCost,
       renderNewerMentionLines, ENTITY_FACTS_HEADER } = await import('../context/turn-context.ts');
     const { NEWER_MENTIONS_HEADER } = await import('../mentions/newer-mentions.ts');
@@ -818,9 +820,6 @@ const context_pack: Operation = {
     const allRefs = await entityRefs(ctx, p.entity_refs, PACK_DEFAULT_MAX_ENTITIES);
     const refs = allRefs.slice(0, PACK_DEFAULT_MAX_ENTITIES - names.length);
     const entities = [...names, ...refs.map((r) => r.name)];
-    // Fail-closed: private only when EXPLICITLY requested AND the caller is
-    // trusted-local without a remote read policy preview.
-    const includePrivate = p.include_private === true && !appliesRemoteReadPolicy(ctx.remote);
     const budgetTokens =
       typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0
         ? Math.floor(p.budget_tokens)
@@ -834,7 +833,7 @@ const context_pack: Operation = {
     // Wave 5 D5 pull brief: only when the caller names a counterparty (the
     // push switch is not read; nothing changes for a caller that does not
     // pass it). Open loops are trusted-local only; the change arm is
-    // world-only unless a trusted caller widened with include_private.
+    // world-only except for the brain owner.
     const pullBrief = await (await import('../context/pack-brief.ts')).contextPackBrief(ctx, p, { sourceId, includePrivate, eligibility });
     const res = entities.length === 0
       ? { cards: [], facts: [], text: '', pointers: [], factsCount: 0 } as unknown as Awaited<ReturnType<typeof assembleContextPack>>
@@ -903,7 +902,7 @@ const context_pack: Operation = {
     const threadsOf = (c: (typeof cards)[number]) =>
       (c.open_threads ?? []).filter((t) => !since || (t.date !== null && isAfter(t.date, since)));
     let droppedCount: number | undefined;
-    const profilePack = p.profile === true ? await (await import('../profile/read.ts')).contextPackProfile(ctx, walk.sources, budgetTokens === null ? null : budgetTokens - packHeaderCost() - coreTokens - (pullBrief?.text ? estimateTokens(pullBrief.text) : 0), eligibility) : null;
+    const profilePack = p.profile === true ? await (await import('../profile/read.ts')).contextPackProfile(ctx, walk.sources, budgetTokens === null ? null : budgetTokens - packHeaderCost() - coreTokens - (pullBrief?.text ? estimateTokens(pullBrief.text) : 0), eligibility, declined, asOwner) : null;
     let gapLine = res.gapLine;
     if (budgetTokens !== null) {
       // #4761: reserve the envelope + headers, then price each card as its
@@ -1012,13 +1011,14 @@ const context_pack: Operation = {
         ? { budget_tokens: budgetTokens, budget_used: budgetUsed, dropped_count: droppedCount }
         : {}),
       // C4: optional pinned answers (fresh sentences) and the withheld count (src/core/questions/service.ts).
-      ...(await (await import('../questions/service.ts')).pinnedAnswersForPack(ctx, (res.cards ?? []).map((c) => ({ source_id: c.entity.source_id, slug: c.entity.slug })))
+      // An answer can rest on private evidence, so a caller that declined private notes gets none.
+      ...(declined ? null : await (await import('../questions/service.ts')).pinnedAnswersForPack(ctx, (res.cards ?? []).map((c) => ({ source_id: c.entity.source_id, slug: c.entity.slug })))
         .catch(() => null)),
       ...(await (await import('../policy/check.ts')).policyStateForPack(ctx.engine, appliesRemoteReadPolicy(ctx.remote)).catch(() => null)),
       ...(p.include_rules === true ? await (await import('../rules/section.ts')).rulesForPack(ctx, p.source_id).catch(() => ({ rules_error: 'rules_unavailable' })) : {}),
       ...(p.at_risk === true ? { at_risk: await (await import('../household/at-risk.ts')).atRiskForPack(ctx, walk.sources, eligibility, includePrivate) } : {}),
     }, { res, sourceId, allowedSources: walk.sources, refSources: refs.map((r) => r.sourceId), entities, includePrivate, includeQuarantined, eligibility, project: typeof p.project === 'string' && p.project.trim() ? p.project.trim() : undefined, budgetTokens, droppedCount, cards, facts, entityFacts, brief: pullBrief?.view, bufferedNotices: packNotices });
-  },
+  }),
 };
 
 const delta: Operation = {
@@ -1034,7 +1034,7 @@ const delta: Operation = {
     entities: { type: 'string', anyOf: ENTITIES_ANY_OF, description: 'Entities for thread events (array or CSV, max 8).', fullSurfaceOnly: true },
     budget_tokens: { type: 'number', description: 'Token budget; pages pack first.' },
     session_id: { type: 'string', description: 'Session id; keeps a cursor.' },
-    include_private: { type: 'boolean', description: 'Local trusted callers only.', fullSurfaceOnly: true },
+    include_private: { type: 'boolean', description: 'false leaves out private notes; only the brain owner gets them.', fullSurfaceOnly: true },
     min_trust: MIN_TRUST_PARAM,
     beliefs: { type: 'boolean', fullSurfaceOnly: true, description: 'Add `beliefs`: each belief that changed in the window, before and after, with cause and evidence (belief ledger); entities narrows it.' },
   },
@@ -1043,6 +1043,9 @@ const delta: Operation = {
   cliHints: { name: 'delta' },
   annotations: { title: 'delta (what changed since)', readOnlyHint: true },
   handler: async (ctx, p) => {
+    // Read before withPackPrivacy, whose world view drops the person a call speaks for.
+    const clientId = !appliesRemoteReadPolicy(ctx.remote) ? null : callerSessionKey(ctx.remote === false ? `as_preview:${[...currentCallerAccess().identity].sort().join(',') || 'anonymous'}` : ctx.auth?.clientId?.trim() || 'remote');
+    return (await import('../context/own-session.ts')).withPackPrivacy(ctx, p.include_private, async (includePrivate) => {
     const { assembleDeltaContext, renderDelta, PACK_DEFAULT_MAX_ENTITIES, renderPageLine, renderFactLine, renderThreadLine, deltaHeaderCost, TURN_CONTEXT_ENVELOPE } =
       await import('../context/turn-context.ts');
     const { readDeltaSessionState, upsertSessionContextState, gcSessionContextState } = await import('../context/session-state.ts');
@@ -1093,9 +1096,7 @@ const delta: Operation = {
     // anything else (true, undefined via cast bypass) is remote. Remote callers
     // use their auth client id; an auth-LESS or blank-id remote (stdio MCP)
     // gets the shared 'remote' sentinel — never collapsed into 'local'. GST-359: plus the person an attested or audience call serves.
-    const clientId = !appliesRemoteReadPolicy(ctx.remote) ? null : callerSessionKey(ctx.remote === false ? `as_preview:${[...currentCallerAccess().identity].sort().join(',') || 'anonymous'}` : ctx.auth?.clientId?.trim() || 'remote');
-    const includePrivate = p.include_private === true && !appliesRemoteReadPolicy(ctx.remote);
-    const budgetTokens = typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0 ? Math.floor(p.budget_tokens) : null;
+        const budgetTokens = typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0 ? Math.floor(p.budget_tokens) : null;
     const explicitSlug = typeof p.since_slug === 'string' ? p.since_slug : undefined;
     const read = sessionId ? await readDeltaSessionState(ctx.engine, sourceId, clientId, sessionId) : null;
 
@@ -1111,7 +1112,7 @@ const delta: Operation = {
       ...(stateful ? { session_id: sessionId } : { cursor: start ? cur.encodeDeltaCursor(start) : undefined }),
       ...(typeof p.entities === 'string' ? { entities: p.entities } : allEntityNames.length ? { entities: allEntityNames } : {}),
       ...(budgetTokens !== null ? { budget_tokens: budgetTokens } : {}),
-      ...(includePrivate ? { include_private: true } : {}),
+      ...(typeof p.include_private === 'boolean' ? { include_private: p.include_private } : {}),
     };
     const emitIncomplete = (reason: string, consecutive: number) =>
       ctx.emitNotice?.(incompleteNotice(reason, stateful && consecutive >= DELTA_ESCALATE_AFTER, consecutive, retryArgs));
@@ -1338,6 +1339,7 @@ const delta: Operation = {
         : {}),
       ...(diff ? { beliefs: diff.beliefs } : {}),
     };
+    });
   },
 };
 
