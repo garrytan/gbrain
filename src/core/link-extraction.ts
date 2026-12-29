@@ -955,7 +955,8 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   // `see ops/services/pointer-agent` must produce a candidate. Prose noise
   // that happens to look like a path (`on/off`, `com/foo/bar` inside a URL)
   // is dropped by the callers' page-existence checks, never persisted.
-  // Code blocks are stripped first — slugs in code samples are not real refs.
+  // Code blocks are stripped first (slugs in code samples are not real refs),
+  // and HTML comments too, as in the passes above.
   // Wikilink spans are masked too (equal-length blanks, so match indices stay
   // valid for excerpt()): the wikilink pass above owns `[[...]]` interiors,
   // and without the mask a dir-qualified wikilink like
@@ -963,7 +964,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   // `llm-wiki/entities` as a bare-path match — a spurious edge to the parent
   // page whenever that page exists.
   const strippedContent = withScanLimit(() => {
-    const codeFree = stripCodeBlocks(content);
+    const codeFree = stripCodeBlocks(content, { onHtmlComment: () => {}, commonMarkComments: true });
     return maskRanges(codeFree, Array.from(wikilinkSpanMatches(codeFree), m => [m.index, m.index + m[0].length]));
   });
   await pause();

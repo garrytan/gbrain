@@ -258,7 +258,7 @@ describe('extractEntityRefs', () => {
     expect(slugsOf('Write `<!--` to start a comment. [[people/alice-example]]')).toEqual(['people/alice-example']);
   });
 
-  // CommonMark 0.31: inside a line, <!-- opens a comment only when --> closes it before a blank line, heading or fence;
+  // Close to CommonMark 0.31: inside a line, <!-- opens a comment only when --> closes it before the paragraph ends;
   // <!--> and <!---> are complete empty comments; an escaped \<!-- is text. The links stay visible, so they stay edges.
   test('a <!-- that CommonMark renders as text hides no link', () => {
     expect(slugsOf('Note: the arrow <!-- is not closed, see [[people/c-example]]\n\nNext [[people/d-example]]\n'))
@@ -316,6 +316,13 @@ const allowAllResolver = {
 const nullResolver = { resolve: async () => null };
 
 describe('extractPageLinks', () => {
+  test('a bare slug inside an HTML comment is no candidate; outside one it still is', async () => {
+    const slugs = async (body: string) =>
+      (await extractPageLinks('notes/x', body, {}, 'concept', allowAllResolver)).candidates.map(c => c.targetSlug);
+    expect(await slugs('Nothing.\n<!-- ask people/alice-example later -->\n')).not.toContain('people/alice-example');
+    expect(await slugs('Ask people/alice-example later.\n')).toContain('people/alice-example');
+  });
+
   test('returns LinkCandidate[] with inferred types', async () => {
     const { candidates } = await extractPageLinks(
       'docs/x',

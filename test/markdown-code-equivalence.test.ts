@@ -35,7 +35,8 @@ function referenceStripCodeBlocks(content: string, opts: { onHtmlComment?: (star
       continue;
     }
     if (opts.onHtmlComment && opts.commonMarkComments && content.startsWith('<!--', i)) {
-      // CommonMark 0.31. First on its line after indent and list or quote markers, or later on the line an HTML
+      // The same approximation of CommonMark 0.31, without the caching, so the fuzz checks the cache, not the spec
+      // (link-extraction.test.ts checks cases against CommonMark). First on its line after indent and list or quote markers, or later on the line an HTML
       // block's comment ended on, <!-- opens a block comment, to the next --> or the end. Elsewhere: escaped is
       // text, <!--> and <!---> are empty comments, and a comment needs --> before the paragraph ends (a blank line,
       // or a line starting a heading, fence, quote, bullet or `1.` item, or comment block).
