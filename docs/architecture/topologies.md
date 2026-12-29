@@ -688,8 +688,9 @@ Other cases, by the ownership records that remain:
   and the stamp still names this owner, the recorded root and the directory's exact
   inode and birth time, the owner's next write re-creates it by itself: the
   database must say that this host owns the checkout at this path, no transfer may
-  be prepared, Git must still hold what sync imported last, and the folder must hold gbrain's own
-  newest write (a disk set back to an older snapshot does not). The stamp keeps the
+  be prepared, and Git must still hold what sync imported last and the newest commit gbrain
+  made itself (a disk set back to before it does not). Without such a commit an older disk
+  is taken as at any other mount: sync can then bring its older text in, and the newer text stays in the page's history. The stamp keeps the
   mark of the last `set-path`, so a folder that another one replaced stays refused.
   Otherwise every verb refuses `recovery_required` with detail
   `ownership_reservation_missing` and a `fix`. Run the self-transfer **without** `--confirm-relocated-root`: prepare checks
