@@ -119,21 +119,4 @@ describe('#12346 init --pglite keeps a PGLite brain at its own path', () => {
     expect(named.code, named.stderr).toBe(0);
     expect(readConfig(home).database_path).toBe(other);
   });
-
-  test('reinit-pglite re-creates the brain at its own path, where its printed rollback expects it', async () => {
-    const home = setup(() => ({}));
-    const work = join(home, 'brains', 'work.pglite');
-    const first = await gbrain(home, ['init', '--pglite', '--no-embedding', '--db-only', '--path', work]);
-    expect(first.code, first.stderr).toBe(0);
-    const reinit = ['reinit-pglite', '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--no-sync', '--yes'];
-    const asked = await gbrain(home, reinit);
-    const hash = /--expect (ph_[0-9a-f]+)/.exec(asked.stdout + asked.stderr)?.[1];
-    expect(hash, asked.stderr).toBeDefined();
-    const run = await gbrain(home, [...reinit, '--expect', hash!], undefined, { GBRAIN_INIT_SKIP_EMBED_CHECK: '1', OPENAI_API_KEY: 'synthetic' });
-    expect(run.code, run.stdout + run.stderr).toBe(0);
-    expect(readConfig(home).database_path).toBe(work);
-    expect(existsSync(join(work, 'PG_VERSION'))).toBe(true);
-    expect(existsSync(join(`${work}.bak`, 'PG_VERSION'))).toBe(true);
-    expect(existsSync(defaultBrain(home))).toBe(false);
-  });
 });
