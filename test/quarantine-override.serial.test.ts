@@ -72,7 +72,7 @@ const managedPut = async (content: string) => {
 beforeAll(async () => {
   home = realpathSync.native(mkdtempSync(join(tmpdir(), 'gbrain-quarantine-6259-')));
   ({ engine, close } = await isolatedSharedSkillsEngine());
-  // These cases need hidden pages: the operator chose to hide junk (a junk pattern only flags by default).
+  // These cases need hidden pages: the operator chose to hide junk (the built-in patterns don't run by default).
   await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
 }, 120_000);
 afterAll(async () => {

@@ -182,7 +182,7 @@ test('a file the next sync would hold, or one that changes who can read the page
 
 test('a file a privacy alias makes private, or one the content gate would quarantine, is listed held and never written', async () => withEnv(env, async () => {
   const f = await managedFixture();
-  // The operator chose to hide junk; by default a junk pattern only flags.
+  // The operator chose to hide junk; by default the built-in patterns don't run.
   await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
   await damage(f.sourceId, f.pageId);
   const scope = await resolveRepairScope(engine, f.sourceId);

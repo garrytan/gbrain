@@ -25,7 +25,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await resetPgliteState(engine);
-  // The operator chose to hide junk; by default a junk pattern only flags.
+  // The operator chose to hide junk; by default the built-in patterns don't run.
   await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
 });
 
@@ -52,6 +52,21 @@ async function capture(fn: () => Promise<void>): Promise<string> {
   }
   return lines.join('\n');
 }
+
+describe('a page an older version hid for a built-in pattern', () => {
+  test('stays hidden until the owner clears it, and clear needs no --force', async () => {
+    await withHome(async () => {
+      const text = '---\ntitle: Outage\ntype: note\n---\n\nThe page said Cloudflare Ray ID: x. We moved the DNS.';
+      await importFromContent(engine, 'notes/outage', text, { noEmbed: true });
+      await engine.unsetConfig('content_sanity.junk_disposition');
+      await importFromContent(engine, 'notes/outage', text, { noEmbed: true });
+      expect(isQuarantined((await engine.getPage('notes/outage'))!.frontmatter)).toBe(true);
+      await capture(() => runQuarantine(engine, ['clear', 'notes/outage', '--no-embed', '--json']));
+      expect(isQuarantined((await engine.getPage('notes/outage'))!.frontmatter)).toBe(false);
+      expect((await engine.searchKeyword('moved DNS')).map(r => r.slug)).toEqual(['notes/outage']);
+    });
+  });
+});
 
 describe('gbrain quarantine list', () => {
   test('lists quarantined by default; --include-flagged adds content_flag pages', async () => {

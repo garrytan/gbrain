@@ -58,7 +58,7 @@ import { lostConnectionImport } from './import-lost-connection.ts';
 import { getCode } from '../core/retry-matcher.ts';
 import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { readPageBodyPolicy } from '../core/page-body/limits.ts';
-import { duplicateOriginImportRefusal, importSourceRefusal, incompleteExportRefusal, ownedFolderImportRefusal } from './import-source-refusal.ts';
+import { duplicateOriginImportRefusal, importSourceRefusal, incompleteExportRefusal, ownedFolderImportRefusal, withExportedPages } from './import-source-refusal.ts';
 import { collectUnreadablePaths } from './import-unreadable.ts';
 import { extractImportLinks, importLinksJsonFields, importLinksResultFields, importLinksSummaryLines } from './import-links.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, parseGitUnreadableDirs, type UncheckablePath } from './sync/uncheckable.ts';
@@ -627,6 +627,7 @@ export async function runImport(
     includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine),
     onExcluded: (rel) => { malformedExcluded.push(rel); }, onUnreadable: unreadable.onUnreadable,
   }), dir, singleFile, convertDocuments, opts.includeHidden, includeGitignored, unreadable.onUnreadable);
+  if (!company && !singleFile && strategy !== 'code' && !opts.managedBookmark && !opts.syncedBefore) allFiles = withExportedPages(dir, allFiles);
   console.error(
     `[gbrain phase] import.collect_files done ${Date.now() - _walkT0}ms files=${allFiles.length}`,
   );

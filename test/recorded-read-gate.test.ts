@@ -25,7 +25,7 @@ const call = (b: BeliefBrain, ctx: BeliefBrain['ctx'], op: string, params: Recor
 
 for (const engineCase of testBackends().map(beliefEngineCase)) {
   describe(`recorded-time reads respect the remote read gate (${engineCase.name})`, () => {
-    // The operator chose to hide junk; by default a junk pattern only flags.
+    // The operator chose to hide junk; by default the built-in patterns don't run.
     const brain = (run: (b: BeliefBrain) => Promise<void>) => beliefBrain(run, { setup: b => b.engine.setConfig('content_sanity.junk_disposition', 'quarantine'), managed: true, databaseUrl: engineCase.databaseUrl });
 
     test('(1) a quarantined page: the current read omits the body, and so does every recorded-time read', () => brain(async b => {

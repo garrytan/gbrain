@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { isEmbedSkipped } from '../embed-skip.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
@@ -10,6 +9,7 @@ import { readProjectionSnapshot, preparePageProjection, installPageProjection, i
 import { PageRevisionConflictError } from '../page-state/types.ts';
 import { embedBatchWithBackoff } from '../embed-retry.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
+import { isEmbedSkipped } from '../embed-skip.ts';
 import { submissionAuthority } from './authority.ts';
 import { currentVerifiedLocalWriter, registerLocalWriter } from './identity.ts';
 import { getWorktreeBinding, managedPersistenceEnabled } from './ownership.ts';

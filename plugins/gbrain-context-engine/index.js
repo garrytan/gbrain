@@ -27014,6 +27014,13 @@ function findEnvelopeExclusionSpans(text, opts) {
     if (!match || match.end <= pos)
       break;
     const spanStart = spans.length === 0 && probe > 0 ? 0 : pos;
+    if (text.startsWith(COMMAND_ARGS_OPEN, pos)) {
+      const argsStart = pos + COMMAND_ARGS_OPEN.length, argsEnd = text.indexOf(COMMAND_ARGS_CLOSE, argsStart);
+      if (argsEnd > argsStart && text.slice(argsStart, argsEnd).trim()) {
+        spans.push({ start: spanStart, end: argsStart, kind: match.kind }, { start: argsEnd, end: match.end < text.length ? argsEnd + COMMAND_ARGS_CLOSE.length : match.end, kind: match.kind });
+        break;
+      }
+    }
     spans.push({ start: spanStart, end: match.end, kind: match.kind });
     pos = match.end;
   }
@@ -27119,7 +27126,7 @@ function classifyNoiseTurn(text, opts) {
   }
   return { noise: false, reason: null, spans: pre.spans, scrubbed: pre.text, hasSurvivingText };
 }
-var MAX_ENVELOPE_CHARS = 16384, MAX_ENVELOPE_LINES = 128, MAX_ENVELOPE_JSON_DEPTH = 4, MAX_MEDIA_ATTACHED_CHARS = 512, MAX_IMAGE_BOILERPLATE_CHARS = 2048, MAX_POST_COMPACTION_CHARS = 4096, MAX_HARNESS_TAG_CHARS = 16384, MAX_ASSISTANT_BOILERPLATE_CHARS = 280, MAX_PRE_COMPACTION_FLUSH_CHARS = 600, FENCE_JSON = "```json", FENCE_CLOSE = "```", ENVELOPE_HEADERS, KNOWN_OPENCLAW_ENVELOPE_KEYS, CLAUDE_HARNESS_TAGS, IMAGE_BOILERPLATE_PREFIX = "To send an image back, prefer the message tool", IMAGE_BOILERPLATE_END = "Keep caption in the text body.", POST_COMPACTION_END = "after memory compaction.", HEARTBEAT_SENTINEL_RE, STANDALONE_CURRENT_TIME_RE, OPENCLAW_SYSTEM_NOTICE_RE, PRE_COMPACTION_FLUSH_RE, ASSISTANT_BOILERPLATE_CLAUSE_RE, META_GROUP_A, SUBSTANTIVE_CLAUSE_BREAK_RE, META_GROUP_B, META_GROUP_C;
+var MAX_ENVELOPE_CHARS = 16384, MAX_ENVELOPE_LINES = 128, MAX_ENVELOPE_JSON_DEPTH = 4, MAX_MEDIA_ATTACHED_CHARS = 512, MAX_IMAGE_BOILERPLATE_CHARS = 2048, MAX_POST_COMPACTION_CHARS = 4096, MAX_HARNESS_TAG_CHARS = 16384, MAX_ASSISTANT_BOILERPLATE_CHARS = 280, MAX_PRE_COMPACTION_FLUSH_CHARS = 600, FENCE_JSON = "```json", FENCE_CLOSE = "```", ENVELOPE_HEADERS, KNOWN_OPENCLAW_ENVELOPE_KEYS, CLAUDE_HARNESS_TAGS, COMMAND_ARGS_OPEN = "<command-args>", COMMAND_ARGS_CLOSE = "</command-args>", IMAGE_BOILERPLATE_PREFIX = "To send an image back, prefer the message tool", IMAGE_BOILERPLATE_END = "Keep caption in the text body.", POST_COMPACTION_END = "after memory compaction.", HEARTBEAT_SENTINEL_RE, STANDALONE_CURRENT_TIME_RE, OPENCLAW_SYSTEM_NOTICE_RE, PRE_COMPACTION_FLUSH_RE, ASSISTANT_BOILERPLATE_CLAUSE_RE, META_GROUP_A, SUBSTANTIVE_CLAUSE_BREAK_RE, META_GROUP_B, META_GROUP_C;
 var init_agent_noise_scrubber = __esm(() => {
   ENVELOPE_HEADERS = [
     { header: "Conversation info (untrusted metadata):", kind: "openclaw_conversation_info" },
