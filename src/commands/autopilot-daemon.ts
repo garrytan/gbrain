@@ -420,7 +420,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
 }
 
 /** Take the single-instance lock file (#14): exit when a live holder owns it, take over a stale one. Best-effort. */
-function acquireAutopilotLock(lockPath: string): void {
+export function acquireAutopilotLock(lockPath: string): void {
   try {
     mkdirSync(gbrainHomePath(), { recursive: true });
     const decision = decideLockAcquisition(lockPath, process.pid);
