@@ -73,7 +73,9 @@ rows, or write the exact empty fence it prints to retire them; never a default).
 standard inline file re-imports and syncs carry omitted stored fences (`## Takes`, `## Facts`, `## Links`) from the
 database page before fence projection (`src/core/page-state/db-only-fences.ts`), so unchanged files and edits outside
 those fences keep active rows without triggering `fence_absent` (an explicit empty fence in the incoming file still
-retires rows, and an unbalanced omitted stored fence refuses `invalid_fence`). The rows of a deleted page expire only
+retires rows, and an unbalanced omitted stored fence refuses `invalid_fence`). A hold for an absent section is not listed
+while its page has the section (`answeredFenceHolds`: it came back, or a page that has one was renamed onto a purged
+page's slug); the next write or extraction of the page clears it. The rows of a deleted page expire only
 on `originGone`: the page is gone under its key and the rows came from a fence (a live generation, or a fence in the
 deleted page's stored body); otherwise they are held `no_proof`. Each retired or replaced row's before-state is on the
 ledger. A fence restore (`fence-restore.ts`) writes the earlier generation's fence block into the page as it is now

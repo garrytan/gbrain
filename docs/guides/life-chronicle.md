@@ -112,6 +112,8 @@ alone. A page corrected before this release still has its old line in the day
 view; save it once more, unchanged, to refresh it.
 
 When sync recognizes a rename, the page keeps its events and timeline entries.
+If an earlier release renamed the page, the first nightly run after the upgrade
+moves its events to the new name before it removes anything.
 The event pages keep the source slug they were written with. The next complete
 extraction writes new event pages under the new slug and retires the old ones. A
 partial extraction, for example of a page too long to read whole, can add events

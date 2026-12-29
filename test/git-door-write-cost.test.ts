@@ -92,7 +92,8 @@ describe('door write cost', () => {
     put(root, 'notes/new.md', 'new\n');
     const plain = await traced(root, () => door(root, 'notes/new.md'));
     expect(plain.filter(cmd => ['check-ignore', 'update-index', 'config', 'var'].includes(cmd))).toEqual(['update-index']);
-    expect(plain.filter(cmd => cmd === 'rev-parse')).toHaveLength(2);
+    // The checkout's layout, its HEAD, and since #295631 where the user's own hooks are.
+    expect(plain.filter(cmd => cmd === 'rev-parse')).toHaveLength(3);
     expect(git(root, 'status', '--porcelain')).toBe('');
     expect(git(root, 'ls-files', '-s', '--', 'notes/new.md')).toBe(`100644 ${git(root, 'rev-parse', 'HEAD:notes/new.md')} 0\tnotes/new.md`);
     put(root, 'notes/odd-kept.md', 'odd\n');
