@@ -13,6 +13,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+gbrain-git = { workspace = true }
 gbrain-pages = { workspace = true }
 gbrain-records = { workspace = true }
 gbrain-save = { workspace = true }

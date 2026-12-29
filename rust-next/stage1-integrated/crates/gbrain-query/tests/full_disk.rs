@@ -167,7 +167,7 @@ fn a_full_disk_loses_no_confirmed_save_and_the_brain_goes_on_once_there_is_room(
             // Whoever reads isn't kept from it.
             let page = json!({ "slug": "notes/alice-0", "include_content": true });
             if let Some(read) = child.is_some().then(|| ask(disk, "bob", "get_page", &page)).flatten() {
-                assert!(read["answer"]["content"].as_str().unwrap().contains("alice saw 0."), "{read}");
+                assert!(read["answer"]["content"].as_str().is_some_and(|t| t.contains("alice saw 0.")), "{read}");
                 reads += 1;
             }
             // Nor is a model paid for what couldn't be kept.
