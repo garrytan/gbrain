@@ -192,7 +192,7 @@ const rests = (dir: string) => {
 };
 
 /** For a server: catches up when it is told that something was saved or is missing, and looks by itself every minute. */
-export function keepEmbedded(config: GBrainConfig): { wake: () => void; close: () => void } {
+export function keepEmbedded(config: GBrainConfig, current: () => GBrainConfig): { wake: () => void; close: () => void } {
   if ('off' in modelOf(config)) return { wake() {}, close() {} };
   const stop = new AbortController();
   let [running, again, failures, notBefore, told] = [false, false, 0, 0, ''];
@@ -201,7 +201,7 @@ export function keepEmbedded(config: GBrainConfig): { wake: () => void; close: (
     if (stop.signal.aborted || Date.now() < notBefore) return;
     running = true;
     let run: Pick<Run, 'state' | 'why' | 'left'>;
-    try { run = await embedMissing(config, { stop: stop.signal }); } catch (e) { run = { state: 'failed', why: oneLine(e) }; }
+    try { run = await embedMissing(current(), { stop: stop.signal }); } catch (e) { run = { state: 'failed', why: oneLine(e) }; }
     running = false;
     if (stop.signal.aborted) return;
     const waits = run.state === 'failed' || run.state === 'needs_approval';

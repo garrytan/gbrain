@@ -26,6 +26,8 @@ let listener: { stop(force?: boolean): void };
 
 function answer(request: any): object {
   if (request.op === 'knows') return { caller_known: request.caller.member !== 'unknown' };
+  if (request.op === 'left') return { left: { passages: 0, bytes: 0 } };
+  if (request.op === 'unembedded') return { passages: [] };
   requests.push(request);
   if (request.op === 'recall') return { engine: ENGINE, caller_known: request.caller.member !== 'unknown', recalled };
   const degraded = request.ask.vector_missing ? [{ stage: 'embed_unavailable', reason: request.ask.vector_missing }] : [];
@@ -244,6 +246,26 @@ describe('reranking', () => {
     more = { passages: passages.slice(0, 1) };
     expect(await ask()).toMatchObject({ asked: [{ first: 25 }], sent: 0, rerank: { state: 'kept', why: 'too_few' } });
   }, 120_000);
+
+  test('a server that runs already keeps to it when it is turned off', async () => {
+    setup();
+    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve'], { env: env(KEY), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+    const parts = p.stdout.pipeThrough(new TextDecoderStream()).getReader();
+    const send = async (id: number, method: string, params: object) => {
+      p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      p.stdin.flush();
+      let line = '';
+      while (!line.endsWith('\n')) line += (await parts.read()).value ?? '\n';
+      return JSON.parse(line).result;
+    };
+    await send(0, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+    const state = async (id: number) => (await send(id, 'tools/call', { name: 'query', arguments: { query: 'kettle' } }))._meta.retrieval.rerank.state;
+    expect(await state(1)).toBe('done');
+    setup({ reranker: { enabled: false } });
+    expect([await state(2), sent.length]).toEqual(['off', 1]);
+    p.stdin.end();
+    await p.exited;
+  }, 60_000);
 
   test('a provider that is dead, slow, refuses or talks nonsense costs only the sorting', async () => {
     setup({ reranker: { timeout_ms: 700 } });

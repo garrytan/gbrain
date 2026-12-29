@@ -160,7 +160,13 @@ let running = 0;
 /** Tells whoever embeds that there may be something to do. */
 let unembedded = () => {};
 
-function server(config: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned }: { transport: Transport; header?: string; pinned?: string }): Server {
+/** What a running server reads again for each call: a reranker that was turned off costs nothing from then on, and private notes stay out of the next brief. */
+function current(config: GBrainConfig): GBrainConfig {
+  const now = loadConfigFileOnly();
+  return now ? { ...config, search: now.search, context: now.context } : config;
+}
+
+function server(started: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned }: { transport: Transport; header?: string; pinned?: string }): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOLS, ...commandTools(key)] }));
   mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
@@ -171,6 +177,7 @@ function server(config: GBrainConfig, caller: Caller, key: Key, { transport, hea
       const others = header ?? FOR_OTHERS.find(name => name in (params._meta ?? {}));
       if (others) throw rustNextRefusal(`a request that names other people or a room (${others})`);
       await ready();
+      const config = current(started);
       if (!isSearch) {
         const answer = await runRustNextCommand(config, caller, { program: mcp.getClientVersion()?.name, ...key }, params.name, params.arguments ?? {});
         if (params.name === 'remember' && pinned !== undefined && answer.source_id !== pinned) {
@@ -313,7 +320,7 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
   const engine = rustNextConfig(config);
   let stopEmbedding = () => {};
   const letGo = await holdWhenReady(engine, () => {
-    const embedding = keepEmbedded(config);
+    const embedding = keepEmbedded(config, () => current(config));
     [unembedded, stopEmbedding] = [embedding.wake, embedding.close];
   });
   const release = () => { stopEmbedding(); letGo(); };
