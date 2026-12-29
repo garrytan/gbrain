@@ -503,10 +503,15 @@ impl Ask<'_> {
                 },
             };
             expect(&self.p, Some(&text))?;
-            let answer = json!({
+            let mut answer = json!({
                 "slug": slug, "status": "purged",
                 "residuals": "Taken out of the brain, its search, every waiting save and the current files, and not brought back when the brain is rebuilt from Git. Git's history, other clones, the remote, and older backups may still have the text. If it's a secret, change it.",
             });
+            let others = self.host.brain.others_files(&source, &path)?;
+            if !others.is_empty() {
+                answer["files_of_others"] = json!(others);
+                answer["notice"] = "Git has another text under this name, which wasn't made from this page. It stays there, and is a page for everybody who reads this source. If it's yours and should go too, delete it.".into();
+            }
             Ok(Plan {
                 source,
                 files: vec![File {
@@ -612,9 +617,10 @@ impl Ask<'_> {
             Ok(plan)
         };
         if self.p.preview {
-            let mut answer = make()?.answer;
-            answer["status"] = "preview".into();
-            return Ok(answer);
+            let mut plan = make()?;
+            self.say_who_reads(&mut plan);
+            plan.answer["status"] = "preview".into();
+            return Ok(plan.answer);
         }
         self.need("expected_revision", self.p.expected_revision.as_ref())?;
         self.save_with(make, |_, save, answer, check| match &*which.borrow() {

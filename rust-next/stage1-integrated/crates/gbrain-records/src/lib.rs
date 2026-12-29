@@ -28,4 +28,5 @@ pub mod store;
 pub mod trust;
 pub mod withdrawals;
 
+pub use load::row_num;
 pub use log::FILES as LOGS;

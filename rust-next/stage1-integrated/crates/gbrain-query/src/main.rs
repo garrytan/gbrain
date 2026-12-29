@@ -57,6 +57,7 @@ const STAYS: Duration = Duration::from_secs(10);
 const CANT_WRITE: &str = "The disk with the brain didn't take what was written last, so nothing can be saved for some seconds. What was confirmed is safe.";
 /// One at a time tries whether there is room, and the program doesn't end meanwhile and leave the file.
 static TRYING: Mutex<()> = Mutex::new(());
+const NEXT_BACKUPS: &str = "This brain's own backups need another file than the one it was restored from. `gbrain-engine backup` leaves that one alone, because the machine it's from may still write to it.";
 const PROTOCOL: u32 = 1;
 const TICK: Duration = Duration::from_millis(500);
 const FLUSH_SAVES: u64 = 1000;
@@ -236,6 +237,8 @@ struct Vector {
     vector: Vec<f32>,
 }
 
+const FROM_THE_BACKUP: &str = "Who is in, who reads which source and what was purged are as they were when the backup was made. If the owner has taken access from somebody or purged something since, he has to do it again, before anybody else connects.";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = run(&args) {
@@ -300,7 +303,7 @@ fn run(args: &[String]) -> Result<()> {
             // Private pages and saves of such a source are here, and the rest of it isn't.
             let elsewhere: Vec<_> = brain.records.engine().store.newest().access.sources.iter().map(|s| s.id.clone()).filter(|id| places.iter().all(|p| p.source != *id)).collect();
             let missing = brain.columns().keys().map(|c| Ok((c.clone(), brain.left(c)?))).collect::<Result<BTreeMap<_, _>>>()?;
-            let mut said = json!({ "restored": dir, "sources_without_a_repository": elsewhere, "embeddings_missing": missing, "status": brain.status()? });
+            let mut said = json!({ "restored": dir, "sources_without_a_repository": elsewhere, "embeddings_missing": missing, "status": brain.status()?, "from_the_backup": FROM_THE_BACKUP, "next_backups": NEXT_BACKUPS });
             if let Some(most) = missing.values().max_by_key(|l| l.passages).filter(|l| l.passages > 0) {
                 said["notice"] = format!(
                     "Passages without an embedding: {}, about {} tokens. They are found only by their words until they have one. `gbrain embed --dry-run` says what making them costs, and `gbrain embed` makes them. \
@@ -722,6 +725,15 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         Request::Backup { to } => {
             brain.back_up(&to)?;
             let mut said = json!({ "backed_up": to, "bytes": std::fs::metadata(&to)?.len() });
+            let status = brain.status()?;
+            let sources = status["sources"].as_object().into_iter().flatten();
+            let only_here: Vec<_> = sources.filter(|s| s.1["pushes"] == false || !s.1["not_pushed_because"].is_null()).map(|s| s.0).collect();
+            if !only_here.is_empty() {
+                said["commits_only_on_this_machine"] = json!({
+                    "sources": only_here,
+                    "why": "GBrain doesn't push the commits of these sources, and they aren't in this file. If this machine is lost, whatever nobody pushed or copied is lost with it. Push after each backup.",
+                });
+            }
             let most = brain.embeddings();
             if most > 0 {
                 said["embeddings_not_in_it"] = most.into();

@@ -120,7 +120,8 @@ impl<T: Tables> Reader<T> {
         all.extend(fields);
         (all, counts)
     }
-    pub(crate) fn is_private_text(
+    /// Whether a private page of this name says half of this or more, or has said it.
+    pub fn is_private_text(
         &self,
         source: &str,
         slug: &str,
