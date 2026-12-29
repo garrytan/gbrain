@@ -241,6 +241,7 @@ import { holdSchemaMigrationSessionLock, holdSchemaMigrationTransactionLock } fr
 import { readSchemaReplayState, schemaReplayFingerprint, stampSchemaReplayIfAtHead, trySkipSchemaReplay } from './postgres-engine/schema-replay.ts';
 import { retryReadOnlyOnDeadlock } from './deadlock-retry.ts';
 import { deadlineReadSettings, isPipelinableSearchRead, policyRead, SEARCH_JIT_OFF, withSearchJitOff, withSearchSettings, type SearchSettings } from './postgres-engine/search-settings.ts';
+import { openIndexBuildConnection } from './postgres-engine/index-build-connection.ts';
 import { loadKeywordStatementTimeout } from './postgres-engine/keyword-statement-timeout.ts';
 import { applyPostgresForwardReferenceBootstrap } from './engine-sql/bootstrap.ts';
 import * as factsImpl from './engine-sql/facts.ts';
@@ -1092,12 +1093,14 @@ export class PostgresEngine implements BrainEngine {
   }
 
   /** Long holds share a budget across every engine that uses the same physical pool. */
-  async withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: 'ordinary'; selfContained?: boolean; signal?: AbortSignal }): Promise<T> {
+  async withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: 'ordinary'; selfContained?: boolean; indexBuild?: boolean; signal?: AbortSignal }): Promise<T> {
     const sessionSignal = opts?.signal;
     if (sessionSignal?.aborted) throw new DOMException('aborted', 'AbortError');
     let pool = this.sql;
     let releasePermit: (() => void) | null = null;
     const cm = this.connectionManager;
+    const building = opts?.indexBuild && cm && !this._pageTransaction ? await openIndexBuildConnection(cm) : null;
+    if (building) return building.run(fn);
     if (!this._pageTransaction && opts?.route !== 'ordinary' && cm && (cm.isDualPoolActive() || (opts?.selfContained && cm.hasDirectDdlRoute?.()))) {
       try {
         const direct = await cm.ddl();
