@@ -124,7 +124,7 @@ for (const kind of ENGINES) describe(kind, () => {
 
   const TOKEN = 'ghp_' + 'Zt4q'.repeat(9);
   const backup = async (engine: BrainEngine) => {
-    const n = await note(engine, `${HEAD('Alice Example')}\nAlice works at Acme Example.\n`, false), remote = `${n.root}.git`, path = join(n.root, `${n.slug}.md`);
+    const n = await note(engine, `${HEAD('Alice Example')}\nAlice works at Acme Example.\n${FACTS}`, false), remote = `${n.root}.git`, path = join(n.root, `${n.slug}.md`);
     git(home, 'init', '-q', '--bare', '-b', 'main', remote);
     git(n.root, 'branch', '-M', 'main'); git(n.root, 'remote', 'add', 'origin', remote); git(n.root, 'push', '-q', '-u', 'origin', 'main');
     await engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
@@ -140,6 +140,21 @@ for (const kind of ENGINES) describe(kind, () => {
     for (let i = 0; i < 40 && n.pushed() !== n.read().trim(); i++) { await n.effects(); await Bun.sleep(250); }
     expect(n.pushed()).toBe(n.read().trim());
     expect(withoutStamp(n.head())).toBe(HEAD('Alice Example'));
+  }));
+
+  for (const byHand of [false, true]) run(`the backup after a forget over several pages ${byHand ? 'checks a token the owner put into the frontmatter by hand' : 'commits such a file as GBrain\'s own write'}`, engine => withEnv(pushes, async () => {
+    const n = await backup(engine);
+    await engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='disabled'");
+    await n.append(byHand ? 'She moved to Lisbon.' : `The old test token was ${TOKEN}.`);
+    await engine.executeRaw("UPDATE persistence_effects SET state='committed' WHERE source_id=$1 AND kind='git'", [n.id]);
+    if (byHand) writeFileSync(n.path, n.read().replace('zip: 02134\n', `zip: 02134\napi_token: ${TOKEN}\n`));
+    const snapshot = (await engine.readPageSnapshot(n.slug, { sourceId: n.id }))!;
+    await engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
+    await engine.executeRaw(`UPDATE persistence_effects SET state='queued',next_attempt_at=now(),data=$2::text::jsonb WHERE source_id=$1 AND kind='git'`,
+      [n.id, JSON.stringify({ version: 2, facts_in_place: true, targets: [{ slug: n.slug, page_id: Number(snapshot.page.id), revision: snapshot.revision }] })]);
+    for (let i = 0; i < (byHand ? 12 : 40) && n.pushed() !== n.read().trim(); i++) { await n.effects(); await Bun.sleep(250); }
+    expect(git(n.root, 'show', `HEAD:${n.slug}.md`)).toBe(n.read().trim());
+    if (byHand) expect(n.pushed()).not.toContain(TOKEN); else expect(n.pushed()).toBe(n.read().trim());
   }));
 
   run('a comment with a token that the owner adds to the file by hand does not reach the backup', engine => withEnv(pushes, async () => {
