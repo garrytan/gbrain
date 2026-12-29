@@ -869,6 +869,17 @@ jobs:
       - name: Assemble the plugin dist tree
         if: steps.pointer-gate.outputs.advance == 'true'
         run: bash scripts/assemble-plugin-dist.sh . /tmp/plugin-dist
+      # Codex clones a marketplace in full and stops after 30 seconds, which
+      # this repository never fits. The same tree as a static git repository
+      # (branch codex-plugin-git, served by raw.githubusercontent.com) does.
+      - name: Assemble the static git repository Codex updates from
+        if: steps.pointer-gate.outputs.advance == 'true'
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          bash scripts/assemble-plugin-git.sh /tmp/plugin-dist \
+            "gbrain v${RELEASE_VERSION} codex/claude plugin dist (history-less; source: the release commit)" \
+            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/codex-plugin-git/gbrain.git"
       - name: Force-push the codex-plugin branch
         if: steps.pointer-gate.outputs.advance == 'true'
         env:
@@ -904,6 +915,10 @@ jobs:
           # not now (same pattern as the publish-template job above).
           printf '#!/bin/sh\nexec echo "$GH_TOKEN"\n' > "$ASKPASS"
           chmod +x "$ASKPASS"
+          # Both branches move or neither does, so the lease on codex-plugin
+          # also keeps an older release from rewinding codex-plugin-git.
+          STATIC_OID="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/codex-plugin-git | cut -f1)"
           GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
             git -c credential.username=x-access-token \
-            push --force-with-lease="$LEASE_ARG" "https://github.com/${GITHUB_REPOSITORY}.git" codex-plugin
+            push --force-with-lease="$LEASE_ARG" --force-with-lease="refs/heads/codex-plugin-git:${STATIC_OID}" --atomic \
+            "https://github.com/${GITHUB_REPOSITORY}.git" codex-plugin codex-plugin-git
