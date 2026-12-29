@@ -83,7 +83,7 @@ impl Test {
         self.brain().index_changed().unwrap();
     }
     pub fn run(&self, who: &str, name: &str, params: &Value) -> Value {
-        let key = json!({ "name": "laptop", "source": if who == "olga" { "team" } else { who } });
+        let key = json!({ "name": "laptop", "source": match who { "olga" => Some("team"), "nobody" => None, who => Some(who) } });
         self.brain().command(caller(self.brain(), who), serde_json::from_value(key).unwrap(), name, params).unwrap()
     }
     pub fn ok(&self, who: &str, name: &str, params: &Value) -> Value {

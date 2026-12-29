@@ -202,7 +202,9 @@ export async function runRustNextLinks(config: GBrainConfig, given: Caller, name
 
 /** Who the caller is to this brain, in the shape that `whoami` has for a command, a stdio server or a token. */
 export async function runRustNextWhoami(config: GBrainConfig, caller: Caller, key: Key, params: Record<string, unknown>, transport: Transport): Promise<Record<string, unknown>> {
-  const { member, shared, write_source, read_sources } = await runRustNextCommand(config, caller, key, 'whoami', params) as { member: string | null; is_owner: boolean; shared: boolean; write_source: string | null; read_sources: string[] };
+  const { member, shared, own_source, write_source, read_sources } = await runRustNextCommand(config, caller, key, 'whoami', params) as { member: string | null; is_owner: boolean; shared: boolean; own_source: string | null; write_source: string | null; read_sources: string[] };
+  // `remember` puts a fact into a source of his own, whatever this session is kept to.
+  const facts = own_source !== null && own_source !== write_source ? { facts_source: own_source } : {};
   const { configReadiness, readinessHttpView } = await import('../../core/readiness.ts');
   // The rest of what it checks, and how it would put it right, belongs to the other engines.
   const checks = configReadiness(config, { transport }).entries.filter(e => e.capability === 'embeddings').map(({ fix: _, ...e }) => e);
@@ -210,7 +212,7 @@ export async function runRustNextWhoami(config: GBrainConfig, caller: Caller, ke
   const note = member ? undefined : transport === 'cli' ? 'The local CLI reads every page; pass --as <member> to preview what a member can read.' : 'Bound to no member: this caller reads and writes what isn\'t private, and a not_found may be a private page.';
   const access = { member, groups: [], may_act_for: null, bound_by: !member ? 'none' : transport === 'cli' ? 'as' : transport === 'stdio' ? 'stdio_registration' : 'credential', ...(note ? { note } : {}) };
   const scopes = key.read_only ? ['read'] : ['read', 'write'];
-  const sources = { write_source: key.read_only ? null : write_source, read_sources };
+  const sources = { write_source: key.read_only ? null : write_source, ...(key.read_only ? {} : facts), read_sources };
   if (transport === 'cli') return { transport: 'local', scopes: [], features, shared, access, readiness: checks };
   if (transport === 'stdio') return { transport: 'stdio', scopes, features, shared, ...sources, access, readiness: checks };
   return { transport: 'legacy', features, shared, token_name: key.name ?? member, scopes, expires_at: null, ...sources, access, readiness: readinessHttpView(checks) };

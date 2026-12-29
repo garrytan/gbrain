@@ -282,7 +282,7 @@ pub fn edited(file: &str, edits: &[Edit]) -> Result<String> {
     Ok(text)
 }
 
-struct Heading<'a> {
+pub(crate) struct Heading<'a> {
     level: usize,
     name: &'a str,
     start: usize,
@@ -291,7 +291,7 @@ struct Heading<'a> {
 }
 
 /// `# …` lines, without those in a code block or in the page's fields.
-fn headings(file: &str) -> Vec<Heading<'_>> {
+pub(crate) fn headings(file: &str) -> Vec<Heading<'_>> {
     let from = body(file);
     let seen = without_code(&file[from..], true);
     let mut out = Vec::new();

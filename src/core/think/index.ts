@@ -868,7 +868,7 @@ export async function runThink(
         if (candidates.length > 0) {
           const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
           const { formatTrajectoryBlock, mergeTrajectoryPoints } = await import('../trajectory-format.ts');
-          const sourceIdScalar = opts.sourceId ?? 'default';
+          const nameSources = opts.allowedSources?.length ? opts.allowedSources : [opts.sourceId ?? 'default'];
           const excludePrivate = opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote);
           // Per-candidate trajectory fetch. Concurrency cap = 3; each call
           // has its own 5s timeout via Promise.race. allSettled prevents
@@ -882,12 +882,15 @@ export async function runThink(
             const batch = candidateQueue.splice(0, 3);
             const settled = await Promise.allSettled(
               batch.map(async (cand) => {
-                const resolved = await resolveEntitySlugWithSource(engine, sourceIdScalar, cand.raw, {
-                  ...(opts.until !== undefined ? { until: opts.until, liveReadPolicy: true } : {}),
-                  excludePrivate,
-                });
-                if (!resolved) return null;
-                if (resolved.source === 'fallback_slugify') return null;
+                let resolved: Awaited<ReturnType<typeof resolveEntitySlugWithSource>> = null;
+                for (const source of nameSources) {
+                  resolved = await resolveEntitySlugWithSource(engine, source, cand.raw, {
+                    ...(opts.until !== undefined ? { until: opts.until, liveReadPolicy: true } : {}),
+                    excludePrivate,
+                  });
+                  if (resolved && resolved.source !== 'fallback_slugify') break;
+                }
+                if (!resolved || resolved.source === 'fallback_slugify') return null;
                 if (seenSlugs.has(resolved.slug)) return null;
                 seenSlugs.add(resolved.slug);
                 // 5s per-candidate timeout (cleared on settle); a timeout

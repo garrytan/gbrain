@@ -28,6 +28,17 @@ export function isSyncDisabledConfig(config: unknown): boolean {
 }
 
 /**
+ * What a command that just connected a source says about automatic sync: `on` while the source is included, else that it
+ * is off and the command that turns it on. A backup restore leaves it off (backup/quarantine.ts), and connecting the
+ * folder or the account again keeps that setting.
+ */
+export function automaticSyncLine(sourceId: string, config: unknown, on = ''): string {
+  return isSyncDisabledConfig(config)
+    ? `Automatic sync is off for source "${sourceId}", so nothing new arrives on its own. Turn it on with: gbrain sources set-sync ${sourceId} on`
+    : on;
+}
+
+/**
  * #5198: source ids that are claimed on purpose (`sources writer claim`) while persistence
  * is not yet activated; a claim gbrain made by itself still syncs (#13375). performSync refuses these with
  * `writer_coordinator_required` until deliberate activation

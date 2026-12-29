@@ -14,16 +14,18 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
 
-export const SEARCH_ONLY = 'This copy can only be searched. Its pages can\'t be opened by name or changed, so it is not a moved brain: keep the Postgres brain.';
+export const A_COPY = 'This is a copy, not a moved brain. You can search it, open and change its pages and save facts in it. Nothing you change here reaches the Postgres brain, so keep that one.';
+const NAMED_WITHOUT_FILE = 100;
 
 const HELP = [
-  SEARCH_ONLY,
+  A_COPY,
   '',
   'Usage: gbrain engine copy --to <folder> [--leave-out <kinds>] [--json]',
   '       gbrain engine compare --to <folder> [--leave-out <kinds>] [--json]',
   '',
   'copy reads this Postgres brain and writes all of it into a new folder of the opt-in Rust engine. Then it compares both, row by row.',
   'It refuses what the copy can\'t hold, and names it. To copy the rest, name those kinds with --leave-out, separated by commas.',
+  'Each page becomes a file in the copy\'s own Git repositories, one for each source. A private page gets a file too, and no commit has it unless its whole source is for one person.',
   'If it was stopped, run the same command again and it goes on. If the brain has changed since, start again with an empty folder.',
   'compare does the second half alone. A brain that has changed since the copy shows as different.',
   '',
@@ -33,7 +35,8 @@ const HELP = [
 
 export interface EngineCopyDeps { open?: () => Promise<BrainEngine>; bin?: string; out?: (line: string) => void; err?: (line: string) => void }
 interface Differences { count: number; first: Array<{ what: string; name: string; how: unknown }> }
-interface Compared { compared: Record<string, number>; here: Record<string, number>; private_marks: Differences; differences: Differences; hidden_only_here: Differences }
+interface Files { in_git: number; kept_out: number; deleted: number; none: Array<{ name: string; why: string }> }
+interface Compared { compared: Record<string, number>; here: Record<string, number>; files: Files; private_marks: Differences; differences: Differences; hidden_only_here: Differences }
 
 /** Sends the lines to the program, which answers in lines. `from` gets its answer to the first one and says what comes next, or nothing. */
 async function converse(bin: string, what: string, dir: string, begin: unknown, from: (first: Record<string, unknown>) => AsyncIterable<string> | null, heard: (said: Record<string, unknown>) => void): Promise<Record<string, unknown>> {
@@ -143,7 +146,7 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
     }), { readOnly: true });
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
-    if (json) out(JSON.stringify({ ok: false, search_only: SEARCH_ONLY, error: e.toJSON() }));
+    if (json) out(JSON.stringify({ ok: false, about: A_COPY, error: e.toJSON() }));
     else { err(e.message); if (e.suggestion) err(e.suggestion); }
     return 1;
   } finally {
@@ -156,7 +159,7 @@ function report(counted: Record<string, number>, seen: Survey, sent: Sent, found
   const counts = Object.entries(counted).map(([kind, there]) => ({ kind, postgres: there, copy: (found.here[kind] ?? 0) + (beside[kind] ?? 0) }));
   const ok = found.private_marks.count === 0 && found.differences.count === 0 && counts.every(c => c.postgres === c.copy);
   if (json) {
-    out(JSON.stringify({ ok, search_only: SEARCH_ONLY, private_marks: found.private_marks, differences: found.differences, counts, compared: found.compared, private: sent, hidden_only_here: found.hidden_only_here,
+    out(JSON.stringify({ ok, about: A_COPY, private_marks: found.private_marks, differences: found.differences, counts, compared: found.compared, files: found.files, private: sent, hidden_only_here: found.hidden_only_here,
       left_out: seen.leftOut, not_needed: seen.notNeeded, settings_not_copied: seen.settings, notes: seen.notes }));
     return ok ? 0 : 1;
   }
@@ -166,11 +169,13 @@ function report(counted: Record<string, number>, seen: Survey, sent: Sent, found
   out(`Contents: ${found.differences.count === 0 ? 'the same' : `${found.differences.count} rows differ`}.`);
   rows(found.differences).forEach(r => out(r));
   for (const c of counts) out(`  ${c.kind}: ${c.postgres} in Postgres, ${c.copy} in the copy${c.postgres === c.copy ? '' : '  <- differs'}`);
+  const { files } = found;
+  out(`Files: ${files.in_git} pages are in Git, ${files.kept_out} private ones have a file that no commit has, and ${files.deleted} are deleted in Postgres and have none.`);
+  if (found.here.versions) out(`${found.here.versions} older versions of pages are kept in the copy and not in Git, whose history begins with the copy.`);
   if (found.hidden_only_here.count) out(`${found.hidden_only_here.count} facts are open in Postgres and only for the owner in the copy.`);
   if (sent.hidden_pages || sent.hidden_facts) out(`${sent.hidden_pages} pages and ${sent.hidden_facts} facts that Postgres shows nobody, not even the owner, such as one made from something purged since: they are kept, and no search in the copy finds them.`);
   if (sent.hidden_entries || sent.hidden_takes) out(`${sent.hidden_entries} timeline entries and ${sent.hidden_takes} takes that Postgres shows only the owner or nobody, such as one from a private page or one that somebody holds, are kept beside their page for the owner.`);
   if (sent.hidden_passages) out(`${sent.hidden_passages} passages that search in Postgres shows only in part, only to the owner or to nobody: what it hides is kept beside the page for the owner, and no search in the copy finds it.`);
-  if (sent.closed_sources) out(`${sent.closed_sources} sources of somebody else than the brain's owner, private or with something in them that Postgres shows only the owner: in the copy only the brain's owner reads them.`);
   if (sent.missing_version_texts) out(`${sent.missing_version_texts} older versions have no text in Postgres any more, so they have none here.`);
   if (sent.zero_embeddings) out(`${sent.zero_embeddings} embeddings are all zeros, which finds nothing, and were left out.`);
   for (const [what, there] of Object.entries(seen.notes)) if (there) out(`${there} ${what}.`);
@@ -178,6 +183,11 @@ function report(counted: Record<string, number>, seen: Survey, sent: Sent, found
   if (seen.notNeeded.length) out(`Not copied, because only Postgres needs them (logs, jobs and caches): ${seen.notNeeded.map(t => `${t.table} ${t.rows}`).join(', ')}.`);
   if (seen.settings.length) out(`Settings, not copied: ${seen.settings.join(', ')}.`);
   out(ok ? 'Everything is there.' : 'The copy is NOT the same as the Postgres brain.');
-  out(SEARCH_ONLY);
+  if (files.none.length) {
+    out(`${files.none.length} pages have no file. A search finds them, and they can't be opened or changed in the copy:`);
+    for (const { name, why } of files.none.slice(0, NAMED_WITHOUT_FILE)) out(`  ${name}: ${why}`);
+    if (files.none.length > NAMED_WITHOUT_FILE) out(`  and ${files.none.length - NAMED_WITHOUT_FILE} more: --json names them all.`);
+  }
+  out(A_COPY);
   return ok ? 0 : 1;
 }

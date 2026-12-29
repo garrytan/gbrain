@@ -600,6 +600,59 @@ describe('a remote that is, or might be, public gets the backup and one warning'
       await refused();
     }, T);
 
+    test('also when a merged branch had added them and taken them out again', async () => {
+      hostedOrigin(ON_GITHUB, 'false');
+      git(work, 'checkout', '-q', '-b', 'phone');
+      addChat();
+      git(work, 'add', '-A'); git(work, 'commit', '-qm', 'import');
+      git(work, 'rm', '-rq', 'brain'); git(work, 'commit', '-qm', 'not here');
+      git(work, 'commit', '-q', '--allow-empty', '-m', 'plan');
+      git(work, 'checkout', '-q', 'main');
+      git(work, 'merge', '-q', '--no-ff', '-m', 'merge phone', 'phone');
+      await refused();
+    }, T);
+
+    test('also when main took them out and then moved up to a branch that merged main in', async () => {
+      hostedOrigin(ON_GITHUB, 'false');
+      git(work, 'branch', 'feature');
+      addChat();
+      git(work, 'add', '-A'); git(work, 'commit', '-qm', 'import');
+      git(work, 'rm', '-rq', 'brain'); git(work, 'commit', '-qm', 'not here');
+      git(work, 'checkout', '-q', 'feature');
+      writeFileSync(join(work, 'feature.md'), 'feature\n');
+      git(work, 'add', '-A'); git(work, 'commit', '-qm', 'feature');
+      git(work, 'merge', '-q', '-m', 'main into feature', 'main');
+      git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', 'feature');
+      await refused();
+    }, T);
+
+    test('also when they came in with a merge commit, on a branch merged with -s ours', async () => {
+      hostedOrigin(ON_GITHUB, 'false');
+      git(work, 'checkout', '-q', '-b', 'side'); git(work, 'commit', '-q', '--allow-empty', '-m', 'side');
+      git(work, 'checkout', '-q', '-b', 'phone', 'main'); git(work, 'commit', '-q', '--allow-empty', '-m', 'phone');
+      git(work, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+      addChat();
+      git(work, 'add', '-A'); git(work, 'commit', '-qm', 'merge side');
+      git(work, 'checkout', '-q', 'main'); git(work, 'commit', '-q', '--allow-empty', '-m', 'later');
+      git(work, 'merge', '-q', '-s', 'ours', '-m', 'merge phone', 'phone');
+      await refused();
+    }, T);
+
+    test('but a branch older than chats that are already there merges and goes', async () => {
+      git(work, 'branch', 'older');
+      addChat();
+      hostedOrigin(ON_GITHUB, 'true');
+      expect(await run()).toBeNull(); // still private
+      git(work, 'checkout', '-q', 'older');
+      writeFileSync(join(work, 'older.md'), 'older\n');
+      git(work, 'add', '-A'); git(work, 'commit', '-qm', 'older');
+      git(work, 'checkout', '-q', 'main');
+      git(work, 'merge', '-q', '--no-ff', '-m', 'merge older', 'older');
+      rmSync(visibilityCachePath(), { force: true });
+      hostedOrigin(ON_GITHUB, 'false');
+      expect(await run()).toContain('is a public repository');
+    }, T);
+
     test('also when only the push URL is public', async () => {
       hostedOrigin(ON_GITHUB, 'false');
       git(work, 'remote', 'set-url', 'origin', bare);

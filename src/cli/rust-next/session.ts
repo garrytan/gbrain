@@ -226,7 +226,7 @@ async function keep(file: string, place: Place, isNew: boolean): Promise<boolean
     await writeFile(next, encode(place), { mode: 0o600 });
     await rename(next, file);
     return true;
-  } catch { return false; }
+  } catch { return false; } // silent-read-ok: the answer says delta_session_not_kept
 }
 
 export async function delta(c: Call): Promise<void> {
