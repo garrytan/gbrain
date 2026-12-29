@@ -247,7 +247,7 @@ conversation history *from* those accounts *into* the brain.)
 
 The versioned `IngestionSource` contract at `gbrain/ingestion` (and
 `gbrain/ingestion/test-harness`) defines a pluggable source interface, but stock
-GBrain does **not** wire a production runner (`gbrain ingest` CLI/daemon,
+GBrain does **not** wire a production runner (an ingest command or daemon,
 autopilot skillpack-source loader, or `ingestion_health` doctor check) yet —
 the loader and daemon are library/test-only primitives today. For custom feeds
 in production, run an external scheduler (cron/launchd) that writes via
