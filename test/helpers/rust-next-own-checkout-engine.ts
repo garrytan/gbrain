@@ -172,6 +172,38 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect((await pagesOf(home)).find(p => p.slug === 'notes/by-hand')!.text).toContain('changed this');
   }, 300_000);
 
+  test('brings back pages whose files changed places or got another name in the owner\'s own commits', async () => {
+    const home = await brain();
+    await moves(home);
+    const said = async (slug: string, text: string) => { for (let i = 0; i < 50 && !(await gbrain(home, ['get', slug, '--source', 'vault'])).out.includes(text); i++) await Bun.sleep(200); expect(await get(home, slug)).toContain(text); };
+    git(home, 'mv', 'notes/plain.md', 'aside');
+    git(home, 'mv', 'notes/quoted.md', 'notes/plain.md');
+    git(home, 'mv', 'aside', 'notes/quoted.md');
+    git(home, 'mv', 'notes/goes.md', 'notes/went.md');
+    git(home, 'commit', '-qm', 'Other names');
+    await said('notes/quoted', 'No fields here.');
+    await said('notes/plain', 'with CRLF');
+    await said('notes/went', 'It will be deleted.');
+    // One after the other, so that the pages themselves have each other's names afterwards.
+    for (const [from, to, says] of [['people/alice-example', 'notes/aside', 'Alice works'], ['notes/closes', 'people/alice-example', 'Soon only one'], ['notes/aside', 'notes/closes', 'Alice works']] as const) {
+      git(home, 'mv', `${from}.md`, `${to}.md`);
+      git(home, 'commit', '-qm', 'Another name');
+      await said(to, says);
+    }
+    const ids = () => inOld(home, e => e.executeRaw<Row>("SELECT id, slug FROM pages WHERE source_id = 'vault' AND deleted_at IS NULL ORDER BY id")), were = new Map((await ids()).map(p => [p.slug, p.id]));
+    const before = repository(home);
+    await returns(home);
+    expect(repository(home)).toEqual(before);
+    expect(new Map((await ids()).map(p => [p.slug, p.id])).get('notes/closes')).toBe(were.get('people/alice-example')!);
+    expect(await get(home, 'notes/goes')).toContain('It will be deleted.');
+    const pages = await pagesOf(home), text = (slug: string) => pages.find(p => p.slug === slug)?.text;
+    expect([text('notes/quoted'), text('notes/plain'), text('notes/closes'), text('people/alice-example'), text('notes/goes')]).toEqual(['No fields here.', 'with CRLF', 'Alice works', 'Soon only one', undefined].map(x => x && expect.stringContaining(x)));
+    expect(pages.map(p => p.path)).toEqual(pages.map(p => `${p.slug}.md`));
+    expect(await done(home, ['sources', 'git-gap', 'vault'])).not.toMatch(/database_ahead|git_ahead|worktree_only/);
+    await sync(home);
+    expect([await pagesOf(home), repository(home)]).toEqual([pages, before]);
+  }, 300_000);
+
   test('goes on pushing when the old brain pushed', async () => {
     const home = await brain();
     const { admin_state: state } = JSON.parse(await done(home, ['sources', 'writer', 'status', 'vault', '--json'])) as { admin_state: string };

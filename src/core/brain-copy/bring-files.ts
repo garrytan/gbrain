@@ -22,15 +22,15 @@ export type Keep = (name: string, bytes: Uint8Array) => string;
 
 export class Folders {
   readonly notes: Array<{ name: string; how: string }> = [];
-  private constructor(private readonly engine: BrainEngine, private readonly roots: ReadonlyMap<string, string>, private readonly keep: Keep, private readonly saveAgain: (page: Place) => Promise<void>) {}
+  private constructor(private readonly engine: BrainEngine, private readonly roots: ReadonlyMap<string, string>, private readonly keep: Keep, private readonly saveAgain: (page: Place) => Promise<void>, private readonly isCommitted: (source: string, path: string) => boolean) {}
 
-  static async of(engine: BrainEngine, keep: Keep, saveAgain: (page: Place) => Promise<void>): Promise<Folders> {
+  static async of(engine: BrainEngine, keep: Keep, saveAgain: (page: Place) => Promise<void>, isCommitted: (source: string, path: string) => boolean): Promise<Folders> {
     const roots = new Map<string, string>();
     for (const { id } of await engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id')) {
       const at = await getWorktreeBinding(engine, id);
       if (at?.local_path) roots.set(id, join(at.local_path, at.relative_path));
     }
-    return new Folders(engine, roots, keep, saveAgain);
+    return new Folders(engine, roots, keep, saveAgain, isCommitted);
   }
 
   /** The hash of the file in a page's place, once a copy of it is kept. Somebody has changed it, and the page's own text gets its place. */
@@ -45,11 +45,12 @@ export class Folders {
     return hash;
   }
 
-  /** The file of a page that goes to another source leaves the folder. Asked for in the same transaction, so one that was stopped still does it. */
+  /** The file of a page that goes to another source, or gets another name, leaves the folder, unless its owner's repository has it now. Asked for in the same transaction, so one that was stopped still does it. */
   async leaving(page: Place, to: string): Promise<(tx: BrainEngine) => Promise<void>> {
     if (!this.roots.has(page.source)) return async () => undefined;
     const look = () => liveFileDrift(this.engine, page.source, page.slug);
     let file = await look();
+    if (file.path !== undefined && this.isCommitted(page.source, file.path)) return async () => undefined;
     if (file.still_present) { await this.saveAgain(page); file = await look(); }
     // A field that somebody wrote into the file by hand stays in it when the page is saved, and would go with it.
     const hash = file.still_present ? await this.keepChanged(page) : file.file_hash;
@@ -73,7 +74,7 @@ export class Folders {
   /** Notes on the page's row that its file is still to be written. In the transaction that moves it, so that one that was stopped does it when it's run again. */
   async arrive(tx: BrainEngine, page: Place): Promise<void> {
     const root = this.roots.get(page.source);
-    if (root === undefined || publishesDatabaseOnly(root, page.slug, { page: { deleted_at: null, source_path: null, source_uri: null } })) return;
+    if (root === undefined || this.isCommitted(page.source, `${page.slug}.md`) || publishesDatabaseOnly(root, page.slug, { page: { deleted_at: null, source_path: null, source_uri: null } })) return;
     await tx.executeRaw('UPDATE pages SET withheld_source_path = $3 WHERE (source_id, slug) = ($1, $2) AND source_path IS NULL AND deleted_at IS NULL', [page.source, page.slug, `${page.slug}.md`]);
   }
 

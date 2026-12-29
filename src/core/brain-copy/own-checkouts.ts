@@ -7,6 +7,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'nod
 import { join, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { readExportPages, readExportWithdrawals } from '../export-snapshot.ts';
+import { shellQuote } from '../agent-output.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
 import { isHostAbsolutePath } from '../path-confine.ts';
 import { opError } from '../ops/contract.ts';
@@ -46,14 +47,13 @@ export interface OwnCheckouts {
   /** Pages whose file says something else, and the rule for them. */
   different: string[];
 }
-interface Problem { what: string; names: string[]; fix: string }
+interface Problem { what: string; names: string[]; todo: string }
 
 const NAMED = 20;
 const git = (root: string, args: string[]) => {
   const said = hardenedGitSync(root, args, { timeoutMs: 30_000, maxBytes: 1 << 16 });
   return said.ok ? said.stdout.toString('utf8').trim() : null;
 };
-const quoted = (path: string) => (/^[\w./:@-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`);
 const within = (inner: string, outer: string) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
 
 /** Every source that has its files in a folder of its own, by its name, with that folder. Refuses a folder that belongs to no source. */
@@ -65,7 +65,7 @@ export async function ownFolders(engine: BrainEngine): Promise<Map<string, strin
   const shared = await engine.getConfig('sync.repo_path');
   const same = (a: string, b: string) => { try { return realpathSync(a) === realpathSync(b); } catch { return a === b; } };
   if (shared && ![...own.values(), ...made].some(p => same(p, shared)) && !(await syncContentDirectory(engine, { sourceId: 'default', repoPath: shared }))) {
-    throw opError('config_error', `The setting sync.repo_path names ${shared}, which is the folder of no source, so it isn't clear whose files are there.`, `If they are the default source's, run gbrain sources set-path default ${quoted(shared)}. If nobody uses them any more, run gbrain config unset sync.repo_path. Nothing was changed.`);
+    throw opError('config_error', `The setting sync.repo_path names ${shared}, which is the folder of no source, so it isn't clear whose files are there.`, `If they are the default source's, run ${shellQuote(['gbrain', 'sources', 'set-path', 'default', shared])}. If nobody uses them any more, run gbrain config unset sync.repo_path. Nothing was changed.`);
   }
   return own;
 }
@@ -74,13 +74,13 @@ export async function ownFolders(engine: BrainEngine): Promise<Map<string, strin
 async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, string>, problems: Problem[], behind: Map<string, string | null>): Promise<Checkout[]> {
   const all: Checkout[] = [], seen: Array<{ source: string; root: string; repository: string }> = [];
   for (const [source, path] of folders) {
-    const problem = (what: string, fix: string) => { problems.push({ what: `${source}: ${what}`, names: [], fix }); };
+    const problem = (what: string, todo: string) => { problems.push({ what: `${source}: ${what}`, names: [], todo }); };
     if (!isHostAbsolutePath(path) || !existsSync(path) || !statSync(path).isDirectory()) { problem(`its folder ${path} isn't on this machine.`, 'Run the move on the machine that has it.'); continue; }
     const root = realpathSync(path), top = git(root, ['rev-parse', '--show-toplevel']);
     if (top === null) { problem(`its folder ${root} isn't a Git repository.`, 'The Rust engine keeps such a folder in Git. If you want that, make it a repository, commit what is in it and sync the source.'); continue; }
     if (realpathSync(top) !== root) { problem(`its folder ${root} is only a part of the repository ${top}.`, 'The Rust engine can only take a whole repository for now.'); continue; }
     const branch = /^ref: refs\/heads\/(.+)$/m.exec(readFileSync(join(git(root, ['rev-parse', '--absolute-git-dir'])!, 'HEAD'), 'utf8'))?.[1], commit = git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
-    if (!branch || !commit) { problem(commit ? `${root} isn't on a branch.` : `the branch of ${root} has no commit yet.`, !commit ? 'Commit its files first.' : `Go to the branch that has your notes: git -C ${quoted(root)} switch <branch>.`); continue; }
+    if (!branch || !commit) { problem(commit ? `${root} isn't on a branch.` : `the branch of ${root} has no commit yet.`, !commit ? 'Commit its files first.' : `Go to the branch that has your notes: git -C ${shellQuote([root])} switch <branch>.`); continue; }
     if (await sourceMirrorReadOnly(engine, source)) { problem('its repository is only read here, never written.', 'The Rust engine can\'t do that yet. Move the brain where the notes are written.'); continue; }
     const [row] = await engine.executeRaw<{ config: unknown; last: string | null }>('SELECT config, last_commit AS last FROM sources WHERE id = $1', [source]);
     if (parseSourceConfig(row?.config).canonical === 'git') { problem('Git is what counts for it, not the brain (canonical: git).', 'Such a source can\'t be moved yet.'); continue; }
@@ -107,7 +107,7 @@ export class Committed {
       const to = read[source];
       if (!to) continue;
       const tree = await readHeadTree(root, to.commit);
-      if (!tree) throw opError('storage_error', `Git couldn't list the files of ${to.commit} in ${root}, the folder of ${source}.`, `Run git -C ${quoted(root)} fsck, then gbrain engine back again. The brain on the Rust engine is still in use.`);
+      if (!tree) throw opError('storage_error', `Git couldn't list the files of ${to.commit} in ${root}, the folder of ${source}.`, `Run git -C ${shellQuote([root])} fsck, then gbrain engine back again. The brain on the Rust engine is still in use.`);
       for (const [path, blob] of tree.blobs) {
         if (!isMarkdownFilePath(path)) continue;
         const name = `${source}/${slugifyPath(path).toLowerCase()}`;
@@ -120,6 +120,8 @@ export class Committed {
   }
 
   has(page: { source: string; slug: string }): boolean { return this.paths.has(`${page.source}/${page.slug}`); }
+  /** Whether this file is one of them, whoever's page it is by now. */
+  hasFile(source: string, path: string): boolean { return this.paths.get(`${source}/${slugifyPath(path).toLowerCase()}`)?.path === path; }
 
   /**
    * Notes on these pages where their files are and that they were read from them, and on their sources how far their repositories are read. An older commit
@@ -131,9 +133,13 @@ export class Committed {
       const filed = pages.flatMap(p => { const file = p.source === source ? this.paths.get(`${source}/${p.slug}`) : undefined; return file && !unread.has(`${source}/${file.path}`) ? [{ slug: p.slug, ...file }] : []; });
       for (let at = 0; at < filed.length; at += 500) {
         const some = filed.slice(at, at + 500), texts = await readBlobs(root, some.map(f => f.blob));
-        if (!texts) throw opError('storage_error', `Git couldn't read files of ${commit} in ${root}, the folder of ${source}.`, `Run git -C ${quoted(root)} fsck, then gbrain engine back again.`);
+        if (!texts) throw opError('storage_error', `Git couldn't read files of ${commit} in ${root}, the folder of ${source}.`, `Run git -C ${shellQuote([root])} fsck, then gbrain engine back again.`);
         await writeRows(engine, async tx => {
           const files = 'jsonb_to_recordset($2::text::jsonb) AS f(slug text, path text)', names = [source, JSON.stringify(some.map(({ slug, path }) => ({ slug, path })))];
+          // Pages can have changed places there, and no two may have one file here, not even in between.
+          // origin-guard-ok: this only takes a file from a page that isn't called like it
+          await tx.executeRaw(`UPDATE pages p SET source_path = NULL FROM ${files} WHERE p.source_id = $1 AND p.source_path = f.path AND p.slug <> f.slug AND p.deleted_at IS NULL`, names);
+          // origin-guard-ok: the statement before took these files from every other live page, on a brain that is closed to every other writer
           await tx.executeRaw(`UPDATE pages p SET source_path = f.path, withheld_source_path = NULL, database_only_reason = NULL FROM ${files} WHERE p.source_id = $1 AND p.slug = f.slug AND p.deleted_at IS NULL
             AND (p.source_path IS DISTINCT FROM f.path OR p.withheld_source_path IS NOT NULL OR p.database_only_reason IS NOT NULL)`, names);
           const rows = await tx.executeRaw<{ id: number; path: string; revision: string; incarnation: string }>(`SELECT p.id, f.path, p.knowledge_revision::text AS revision, s.incarnation::text AS incarnation
@@ -179,7 +185,7 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
   for (const checkout of found.checkouts) {
     const { source, root, commit } = checkout;
     const tree = await readHeadTree(root, commit);
-    if (!tree) throw opError('storage_error', `Git couldn't list the files of ${commit} in ${root}.`, `Run git -C ${quoted(root)} fsck. Nothing was changed.`);
+    if (!tree) throw opError('storage_error', `Git couldn't list the files of ${commit} in ${root}.`, `Run git -C ${shellQuote([root])} fsck. Nothing was changed.`);
     say(`Holding the pages of ${source} against ${tree.blobs.size} files in ${root}.`);
     const isForOne = await isPrivateSource(engine, source);
     const uncommitted: string[] = [], unnamed: string[] = [], unread: string[] = [], beside: string[] = [], taken = new Map<string, GitGapPage>();
@@ -208,7 +214,7 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     } });
     if (census.head !== commit || git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) !== commit) throw opError('source_changed', `Somebody committed to ${root} meanwhile.`, 'Run the command again. Nothing was changed.');
     if (behind.has(source) && !await isKnown(engine, source, root, behind.get(source)!, tree.blobs, taken)) {
-      problems.push({ what: `${source}: ${behind.get(source) ? 'its repository has commits that this brain hasn\'t read yet, or lost some that it had read.' : 'this brain never read its repository.'}`, names: [], fix: `Run gbrain sync --source ${source} first.` });
+      problems.push({ what: `${source}: ${behind.get(source) ? 'its repository has commits that this brain hasn\'t read yet, or lost some that it had read.' : 'this brain never read its repository.'}`, names: [], todo: `Run gbrain sync --source ${source} first.` });
       continue;
     }
     const gone: string[] = [];
@@ -216,20 +222,20 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
       if (taken.has(path) || !isMarkdownFilePath(path)) continue;
       if (existsSync(join(root, path))) found.notPages.push(`${source}/${path}`); else gone.push(path);
     }
-    const at = `git -C ${quoted(root)}`;
-    if (uncommitted.length) problems.push({ what: `${source}: files in ${root} that aren't committed as they are:`, names: uncommitted, fix: `Commit each of them by its name, or undo the change, and run gbrain sync --source ${source}: ${at} add -- <file>. Not all files at once: this brain writes private pages there too, and those belong in no commit. Facts that are marked private are in the file of their page.` });
-    if (gone.length) problems.push({ what: `${source}: files that are deleted in ${root}, and their deletion isn't committed:`, names: gone, fix: `Commit the deletion, or bring them back with ${at} restore -- <file>, and run gbrain sync --source ${source}.` });
-    if (unread.length) problems.push({ what: `${source}: pages whose file can't be read or has no safe name:`, names: unread, fix: 'Correct the file or the name, commit it, and sync the source.' });
-    if (unnamed.length) problems.push({ what: `${source}: pages that aren't called what their file is called, which the Rust engine can't do:`, names: unnamed, fix: 'Give the file the name of the page, commit that, and sync the source.' });
-    if (beside.length) problems.push({ what: `${source} is for one person alone, and its repository doesn't have these pages, though the Rust engine would commit them:`, names: beside, fix: 'Commit them yourself if they may be there, or move them to another source.' });
+    const at = `git -C ${shellQuote([root])}`;
+    if (uncommitted.length) problems.push({ what: `${source}: files in ${root} that aren't committed as they are:`, names: uncommitted, todo: `Commit each of them by its name, or undo the change, and run gbrain sync --source ${source}: ${at} add -- <file>. Not all files at once: this brain writes private pages there too, and those belong in no commit. Facts that are marked private are in the file of their page.` });
+    if (gone.length) problems.push({ what: `${source}: files that are deleted in ${root}, and their deletion isn't committed:`, names: gone, todo: `Commit the deletion, or bring them back with ${at} restore -- <file>, and run gbrain sync --source ${source}.` });
+    if (unread.length) problems.push({ what: `${source}: pages whose file can't be read or has no safe name:`, names: unread, todo: 'Correct the file or the name, commit it, and sync the source.' });
+    if (unnamed.length) problems.push({ what: `${source}: pages that aren't called what their file is called, which the Rust engine can't do:`, names: unnamed, todo: 'Give the file the name of the page, commit that, and sync the source.' });
+    if (beside.length) problems.push({ what: `${source} is for one person alone, and its repository doesn't have these pages, though the Rust engine would commit them:`, names: beside, todo: 'Commit them yourself if they may be there, or move them to another source.' });
   }
   if (found.different.length && !rule) {
     problems.push({ what: 'Pages that say something else than their committed file:', names: found.different,
-      fix: 'Choose one rule for all of them. --where-different page: the pages count, and are committed to their files with the first save. --where-different file: the files count, and what only the pages say is no longer said, though the old brain keeps it.' });
+      todo: 'Choose one rule for all of them. --where-different page: the pages count, and are committed to their files with the first save. --where-different file: the files count, and what only the pages say is no longer said, though the old brain keeps it.' });
   }
   if (problems.length) {
-    const named = ({ what, names, fix }: Problem) => [what, ...names.slice(0, NAMED).map(x => `  ${x}`), ...(names.length > NAMED ? [`  and ${names.length - NAMED} more`] : []), `  ${fix}`].join('\n');
-    throw opError('config_error', `This brain can't be moved as it is:\n${problems.map(named).join('\n')}`, 'Nothing was changed. gbrain sources git-gap <source> says more about each page.');
+    const named = ({ what, names, todo }: Problem) => [what, ...names.slice(0, NAMED).map(x => `  ${x}`), ...(names.length > NAMED ? [`  and ${names.length - NAMED} more`] : []), `  ${todo}`].join('\n');
+    throw opError('config_error', `This brain can't be moved as it is:\n${problems.map(named).join('\n')}`, `Nothing was changed. ${found.checkouts.map(c => `gbrain sources git-gap ${c.source}`).join(', ') || 'gbrain sources list'} says more about the pages.`);
   }
   return found;
 }
