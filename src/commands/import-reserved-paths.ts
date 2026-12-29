@@ -85,15 +85,19 @@ export function excludeManagedReservedSkillPaths(
     if (reserved) excluded.push(reserved);
     return !reserved;
   });
-  if (excluded.length > 0) {
-    console.error(
-      `[gbrain import] ${excluded.length} file(s) skipped: reserved skill path ` +
-      `(publish skills with gbrain put-skill): ` +
-      excluded.slice(0, 20).map(sanitizePathForDisplay).join(', ') +
-      (excluded.length > 20 ? `, … (+${excluded.length - 20} more)` : ''),
-    );
-  }
+  reportReservedSkillSkipped(excluded);
   return { files, excluded };
+}
+
+/** Print the stderr notice naming the reserved skill paths an import or a sync left out. */
+export function reportReservedSkillSkipped(excluded: readonly string[]): void {
+  if (excluded.length === 0) return;
+  console.error(
+    `[gbrain import] ${excluded.length} file(s) skipped: reserved skill path ` +
+    `(publish skills with gbrain put-skill): ` +
+    excluded.slice(0, 20).map(sanitizePathForDisplay).join(', ') +
+    (excluded.length > 20 ? `, … (+${excluded.length - 20} more)` : ''),
+  );
 }
 
 /** Print the stderr summary for files excluded by the malformed-filename walker gate. */
