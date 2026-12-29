@@ -156,10 +156,17 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     // #13241: what else names the page by its slug alone; a purge of a page that takes the old name later would delete it. A page that joins another one hands these over in movePageIdReferences.
     ...(alone ? [
       sql('UPDATE open_loops SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2'),
-      sql('UPDATE core_edit_notices SET slug = $3 WHERE source_id = $1 AND slug = $2'),
-      sql('UPDATE question_evidence SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2'),
-      sql(`UPDATE take_proposals r SET page_slug = $3 WHERE r.source_id = $1 AND r.page_slug = $2 AND NOT EXISTS (SELECT 1 FROM take_proposals o
-         WHERE o.source_id = $1 AND o.page_slug = $3 AND o.content_hash = r.content_hash AND o.prompt_version = r.prompt_version AND md5(o.claim_text) = md5(r.claim_text))`),
+      sql(`UPDATE core_edit_notices SET slug = $3 WHERE source_id = $1 AND slug = $2
+         AND (page_id IS NULL OR page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3)))`),
+      sql(`UPDATE question_evidence SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2
+         AND (page_id IS NULL OR page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3)))`),
+      // An equal proposal an earlier rename left at the new name: the owner's decision stays, and a second decision is kept beside it.
+      sql(`DELETE FROM take_proposals t WHERE t.source_id = $1 AND t.page_slug IN ($2, $3) AND t.status = 'pending' AND EXISTS (SELECT 1 FROM take_proposals o
+         WHERE o.source_id = $1 AND o.content_hash = t.content_hash AND o.prompt_version = t.prompt_version AND md5(o.claim_text) = md5(t.claim_text)
+           AND o.page_slug IN ($2, $3) AND o.page_slug <> t.page_slug AND (o.status <> 'pending' OR t.page_slug = $3))`),
+      sql(`UPDATE take_proposals t SET content_hash = t.content_hash || ' (' || t.id || ')' WHERE t.source_id = $1 AND t.page_slug = $3 AND EXISTS (SELECT 1 FROM take_proposals o
+         WHERE o.source_id = $1 AND o.content_hash = t.content_hash AND o.prompt_version = t.prompt_version AND md5(o.claim_text) = md5(t.claim_text) AND o.page_slug = $2)`),
+      sql('UPDATE take_proposals SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2'),
     ] : []),
   ];
   for (const statement of statements) {

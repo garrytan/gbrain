@@ -20,7 +20,7 @@ import { purgedSlug } from '../page-state/rename-alias.ts';
 import { keptWithTwin, syncDeleteReturns } from './sync-delete-tombstones.ts';
 import { hasExactPageAccessRestriction, isMarkdownTombstoneRenamePath } from './sync-rename-tombstone.ts';
 import { undoesRename } from './sync-undone-rename.ts';
-import { backFromMove } from './moved-on.ts';
+import { tookRecordsOf } from './moved-on.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
@@ -328,7 +328,7 @@ function readLegacyIdentities(engine: BrainEngine, sourceId: string, slugs: stri
   );
 }
 
-async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: ShadowPath[], imports: ShadowPath[], signal?: AbortSignal, assertActive?: () => void, promotedTombstones: ReadonlySet<string> = new Set(), undoneOrigins: ReadonlyMap<string, SyncRename> = new Map(), undoneDeleteOrigins: Set<string> = new Set()):
+async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: ShadowPath[], imports: ShadowPath[], signal?: AbortSignal, assertActive?: () => void, promotedTombstones: ReadonlySet<string> = new Set(), undoneOrigins: ReadonlyMap<string, SyncRename> = new Map(), undoneDeleteOrigins: Map<string, string> = new Map()):
   Promise<{ entries: PassEntry[]; collisions: SyncSlugCollision[]; skipped: ShadowPath[]; unmatchedPromoted: ShadowPath[]; downgrades: DowngradedRename[];
     identity: Array<PassIdentityHoldItem & { origin: ShadowPath | null }>; historyOwed: Map<PassEntry, ShadowPath> }> {
   await faultPoint('sync:batch_entries', { sourceId: level.sourceId });
@@ -519,7 +519,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       }
       if (promotedTombstones.has(entry.path)) { unmatchedPromoted.push(entry); continue; }
       const undoneFrom = !entry.state.page.live ? await matchHeldUndone(entry) : undefined;
-      if (undoneFrom) undoneDeleteOrigins.add(gitPathOfOrigin(undoneFrom.sourcePath));
+      if (undoneFrom) undoneDeleteOrigins.set(gitPathOfOrigin(undoneFrom.sourcePath), entry.path);
       const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision, ...(undoneFrom ? { undoneFrom } : {}) };
       if (entry.result.cls === 'drift' && entry.result.side === 'unknown' && entry.pageId !== null) historyOwed.set(built, entry);
       if (entry.slug) directSlugOwner.set(entry.slug, paths.sourcePath);
@@ -571,7 +571,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       // otherwise holds file_drift (as discovery's tree walk guards it, sync-prescreen.ts). A page written while the source was
       // unbound (#5254) is not guarded: its preparation refuses the file that now occupies its path (source_changed).
       const undoneFrom = holder.deleted ? await matchHeldUndone(winner) : undefined;
-      if (undoneFrom) undoneDeleteOrigins.add(gitPathOfOrigin(undoneFrom.sourcePath));
+      if (undoneFrom) undoneDeleteOrigins.set(gitPathOfOrigin(undoneFrom.sourcePath), winner.path);
       entries.push({ ...base, pageId: Number(holder.id), revision: holder.revision,
         ...(holder.source_path !== null ? { renameFrom: { sourcePath: holder.source_path, slug, pageId: Number(holder.id), revision: holder.revision } } : {}),
         ...(undoneFrom ? { undoneFrom } : {}),
@@ -646,16 +646,16 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   for (const winner of textOnLive) for (const gone of leavingAt.get(winner.state.level!)!) {
     if (deleteEntries.has(gone.path) && !renamed.has(gone.path)) stays(gone, winner, ontoLiveFiles.has(winner) || textAt.get(winner.state.level!)! > 1 ? 'several_files' : 'target_not_imported');
   }
-  // The rename undone: the page that took the records leaves, and in an earlier round of this sync the page they came from got its file back. They go home.
-  const undone = deletes.filter(entry => entry.pageId !== null && undoneDeleteOrigins.has(entry.path));
-  const home = undone.length ? await backFromMove(engine, undone.map(entry => entry.pageId!)) : new Map<number, number>();
-  if (home.size) {
-    const pathOf = new Map(level.paths.flatMap(entry => entry.pageId !== null && entry.state.level ? [[entry.pageId, entry] as const] : []));
-    for (const gone of undone) {
-      const entry = deleteEntries.get(gone.path), page = pathOf.get(home.get(gone.pageId!) ?? -1);
-      if (!entry || entry.movedTo || !page) continue;
+  // The rename undone: the page that took the records leaves, and in an earlier round of this sync the page they came from got this file back. They go home.
+  const homeOf = new Map([...undoneDeleteOrigins].filter(([path]) => deleteEntries.has(path)));
+  if (homeOf.size) {
+    const at = new Map<string, ShadowPath>(), homes = new Set(homeOf.values());
+    for (const entry of level.paths) if (homes.has(entry.path)) at.set(entry.path, entry);
+    for (const [path, back] of homeOf) {
+      const entry = deleteEntries.get(path)!, page = at.get(back);
+      if (entry.movedTo || entry.pageId == null || !page?.slug || page.pageId === null || !page.state.level || !await tookRecordsOf(engine, entry.pageId, page.pageId)) continue;
       delete entry.keepWithTwin;
-      entry.movedTo = { slug: page.slug!, pageId: page.pageId!, sourcePath: entryPaths(level, page.path).sourcePath, blobOid: page.state.level! };
+      entry.movedTo = { slug: page.slug, pageId: page.pageId, sourcePath: entryPaths(level, page.path).sourcePath, blobOid: page.state.level };
     }
   }
   const leaves = [...deleteEntries.values()];

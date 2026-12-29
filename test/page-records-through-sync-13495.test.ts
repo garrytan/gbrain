@@ -332,6 +332,44 @@ for (const backend of testBackends()) {
       expect(await engine.executeRaw('SELECT 1 FROM takes WHERE page_id = $1', [await id(engine, GONE)])).toEqual([]);
     }), 180_000);
 
+    test('a page that took the records of two others gives them back to the one whose rename is undone', () => managed(async ({ engine, root }) => {
+      const third = 'people/carol';
+      writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.')); writeFileSync(join(root, `${third}.md`), person('Carol', 'Carol runs the lab.')); commit(root, 'more pages');
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      renameSync(join(root, `${third}.md`), join(root, `${STAYS}.md`)); commit(root, 'the third page goes first');
+      expect((await sync(engine, root)).status).toBe('synced');
+      writeFileSync(join(root, `${third}.md`), person('Carol', 'Carol is back with other words.')); commit(root, 'the third page again');
+      expect((await sync(engine, root)).status).toBe('synced');
+      await records(engine, await id(engine, GONE), GONE, STAYS);
+      renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`)); commit(root, 'rename');
+      expect((await sync(engine, root)).status).toBe('synced');
+      expect(await engine.executeRaw("UPDATE op_checkpoints SET updated_at = now() + interval '1 hour' WHERE op = 'page-moved-on' AND fingerprint = $1 RETURNING 1", [String(await id(engine, third))])).toHaveLength(1);
+      renameSync(join(root, `${STAYS}.md`), join(root, `${GONE}.md`)); commit(root, 'and back');
+      expect((await sync(engine, root)).status).toBe('synced');
+      expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [await id(engine, third)])).toEqual([]);
+      const [left] = await engine.executeRaw<Row>("SELECT id FROM pages WHERE source_id = 'default' AND deleted_at IS NOT NULL");
+      await allThere(engine, Number(left!.id), GONE);
+    }), 180_000);
+
+    test('an ordinary rename takes open proposals and notices along, and leaves those of another page', () => managed(async ({ engine }) => {
+      await write(engine, async tx => {
+        const page = (title: string) => ({ type: 'person' as const, title, compiled_truth: `${title}.`, timeline: '', frontmatter: {} });
+        await tx.putPage('people/one', page('One'), { sourceId: 'default' }); await tx.putPage('people/other', page('Other'), { sourceId: 'default' });
+      });
+      const one = await id(engine, 'people/one'), other = await id(engine, 'people/other');
+      await run(engine, "INSERT INTO core_edit_notices (source_id, slug, page_id, actor) VALUES ('default', 'people/one', $1, 'mine'), ('default', 'people/one', $2, 'another page')", [one, other]);
+      const proposal = (slug: string, claim: string, status: string) => run(engine, `INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, claim_text, kind, holder, weight, model_id, status)
+        VALUES ('default', $1, 'h', 'v', 'r', $2, 'bet', 'self', 0.5, 'm', $3)`, [slug, claim, status]);
+      for (const [claim, was, left] of [['A', 'rejected', 'pending'], ['B', 'pending', 'rejected'], ['C', 'accepted', 'rejected'], ['D', 'pending', 'pending'], ['E', 'accepted', null]] as const) {
+        await proposal('people/one', claim, was);
+        if (left) await proposal('people/new', claim, left);
+      }
+      await write(engine, tx => tx.updateSlug('people/one', 'people/new', { sourceId: 'default' }));
+      expect(await engine.executeRaw('SELECT slug, actor FROM core_edit_notices ORDER BY actor')).toEqual([{ slug: 'people/one', actor: 'another page' }, { slug: 'people/new', actor: 'mine' }]);
+      expect((await engine.executeRaw<Row>("SELECT page_slug AS slug, claim_text AS claim, status, content_hash = 'h' AS key FROM take_proposals ORDER BY claim_text, status")).map(row => [row.slug, row.claim, row.status, row.key].join(' '))).toEqual([
+        'people/new A rejected true', 'people/new B rejected true', 'people/new C accepted true', 'people/new C rejected false', 'people/new D pending true', 'people/new E accepted true']);
+    }), 180_000);
+
     test('after a file is renamed over another page, its next edit is imported', () => managed(async ({ engine, root }) => {
       writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.')); commit(root, 'second page');
       expect((await sync(engine, root)).status).toBe('first_sync');

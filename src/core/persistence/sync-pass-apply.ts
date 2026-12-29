@@ -134,14 +134,14 @@ export interface PassApplyState {
   /** #13015: undone-rename destinations deferred in the current round (dest gitPath -> live origin SyncRename). */
   undoneOrigins: Map<string, SyncRename>;
   /** #13015: live origin gitPaths whose undone-rename destination revived or waited in this pass (preserve keepWithTwin on Round 2 delete). */
-  undoneDeleteOrigins: Set<string>;
+  undoneDeleteOrigins: Map<string, string>;
   /** #13015/#14041: whether the round's initial delete-valve pass deferred pending moves (keeps prior limit-trip baseline across carried batch checks). */
   waitingMoves: boolean;
 }
 
 export function newPassApplyState(priorWithheld: string | null = null): PassApplyState {
   return { markersRetired: 0, holds: { file_gone: 0, tombstone_edited: 0, purged_differs: 0, settle_mismatch: 0, origin_conflict: 0, page_identity_changed: 0, uncommitted: 0 }, settleMismatch: [], adopted: 0,
-    passed: null, unpaired: { head: '', paths: new Set(), arrivals: new Set() }, letThrough: new Map(), swept: { screened: 0, recorded: 0, paths: new Set() }, sweptAll: false, withheld: null, priorWithheld, withheldCount: 0, keepDb: { admitted: 0, pending: 0, paused: 0, refused: {} }, keepDbTaken: [], originHeld: new Set(), matchedSlugs: new Set(), classes: {}, summary: null, recorded: new Set(), heldDeletions: newHeldDeletionState(), dangling: { skipped: new Set(), released: 0 }, promotedTombstones: new Set(), unmatchedPromoted: new Set(), pausedRenames: 0, undoneOrigins: new Map(), undoneDeleteOrigins: new Set(), waitingMoves: false };
+    passed: null, unpaired: { head: '', paths: new Set(), arrivals: new Set() }, letThrough: new Map(), swept: { screened: 0, recorded: 0, paths: new Set() }, sweptAll: false, withheld: null, priorWithheld, withheldCount: 0, keepDb: { admitted: 0, pending: 0, paused: 0, refused: {} }, keepDbTaken: [], originHeld: new Set(), matchedSlugs: new Set(), classes: {}, summary: null, recorded: new Set(), heldDeletions: newHeldDeletionState(), dangling: { skipped: new Set(), released: 0 }, promotedTombstones: new Set(), unmatchedPromoted: new Set(), pausedRenames: 0, undoneOrigins: new Map(), undoneDeleteOrigins: new Map(), waitingMoves: false };
 }
 
 export interface PassApplyInput {
@@ -705,7 +705,7 @@ export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, in
   for (const path of promotedPaths) state.promotedTombstones.add(path);
   for (const [destPath, origin] of undoneOrigins) {
     state.undoneOrigins.set(destPath, origin);
-    state.undoneDeleteOrigins.add(gitPathOfOrigin(level, origin.sourcePath));
+    state.undoneDeleteOrigins.set(gitPathOfOrigin(level, origin.sourcePath), destPath);
   }
   for (const path of deferredOrigins) confirmedRenameOrigins.add(path);
   if (input.heldDeletions && !input.remote && input.admission === 'normal') await applyHeldDeletions(engine, level, input.context, state.heldDeletions, input.passId);
