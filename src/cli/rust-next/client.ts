@@ -12,7 +12,7 @@ import { spawn } from '../../core/spawn.ts';
 /** Unix limits a socket's path: 104 bytes on macOS, 108 on Linux. */
 const SOCKET_PATH_MOST = 103;
 /** Less than the minute that many MCP clients wait, so an agent is told rather than left. The engine goes on starting without us. */
-const START_MS = 50_000;
+export const START_MS = 50_000;
 /** What the program exits with when another one has the brain. */
 const BRAIN_IN_USE = 75;
 /** And when the disk is too full to open the brain. Its log is on that disk, so the reason may not be in there. */
@@ -50,6 +50,8 @@ function lastError(log: string): { code?: string; message?: string } | null {
   } catch { return null; }
 }
 
+export const stillStarting = () => opError('rust_engine_starting', 'The rust-next engine is still getting this brain ready, or another gbrain-engine command is working on it. Nothing was read or saved.', 'Wait a minute, then ask the same again. Leave the brain\'s folder and the engine alone meanwhile.');
+
 async function connect(config: RustNextConfig, startMs = START_MS): Promise<Socket> {
   const running = await connectOnce(config.dir);
   if (running) return running;
@@ -80,7 +82,7 @@ async function connect(config: RustNextConfig, startMs = START_MS): Promise<Sock
     await new Promise(r => setTimeout(r, 10));
   }
   if (ended === DISK_FULL) throw opError('config_error', 'The disk with the rust-next brain is full, so it can\'t be opened. What was saved is safe.', 'Make room on that disk, then try again.');
-  if (ended === null || ended === BRAIN_IN_USE) throw opError('rust_engine_starting', 'The rust-next engine is still getting this brain ready, or another gbrain-engine command is working on it. Nothing was read or saved.', 'Wait a minute, then run the same command again. Leave the brain\'s folder and the engine alone meanwhile.');
+  if (ended === null || ended === BRAIN_IN_USE) throw stillStarting();
   const said = lastError(log);
   throw opError('config_error', `The rust-next engine didn't start${said?.message ? `: ${said.message}` : '.'}`, `Read ${log}, and check that rust_next_bin is a gbrain-engine program of this release.`);
 }

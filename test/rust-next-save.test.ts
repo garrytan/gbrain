@@ -26,8 +26,8 @@ let dies = false;
 let reply: object | ((request: any) => object);
 let listener: { stop(force?: boolean): void };
 
-const listen = () => {
-  listener = Bun.listen<{ text: string }>({ unix: join(brain, 'engine.sock'), socket: {
+const listen = (dir = brain) => {
+  listener = Bun.listen<{ text: string }>({ unix: join(dir, 'engine.sock'), socket: {
     open(socket) { socket.data = { text: '' }; },
     data(socket, part) {
       socket.data.text += part.toString();
@@ -125,6 +125,31 @@ test('an engine that needs long to start is left alone, and the caller is told t
     expect((await hold({ dir, bin: join(dir, 'taken') }, 500).then(() => null, e => e)).code).toBe('rust_engine_starting');
   } finally { process.kill(started()[0]!, 'SIGKILL'); }
 }, 60_000);
+
+test('a server is there before its engine is, and a tool that was called early gets its answer', async () => {
+  const dir = mkdtempSync(join(root, 'late-')), bin = join(dir, 'engine'), here = listener;
+  writeFileSync(bin, `#!/bin/sh\necho $$ > ${join(dir, 'started')}\nexec sleep 50\n`, { mode: 0o755 });
+  config({ database_path: dir, rust_next_bin: bin });
+  const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_RUST_NEXT_BIN: _c, ...rest } = process.env as Record<string, string>;
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve'], { env: { ...rest, GBRAIN_HOME: root }, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+  try {
+    for (const l of [hello, rpc(2, 'tools/call', { name: 'put_page', arguments: { slug: 'a', content: 'x' } }), rpc(3, 'tools/list', {})]) p.stdin.write(`${JSON.stringify(l)}\n`);
+    let said = '';
+    const ids = () => said.split('\n').slice(0, -1).map(l => JSON.parse(l).id);
+    const texts = p.stdout.pipeThrough(new TextDecoderStream()).getReader();
+    const until = async (id: number) => { while (!ids().includes(id)) { const { value, done } = await texts.read(); if (done) throw new Error('the server ended'); said += value; } };
+    await until(3);
+    expect([ids(), requests]).toEqual([[1, 3], []]);
+    listen(dir);
+    await until(2);
+    expect(requests.map(r => r.params.slug)).toEqual(['a']);
+    expect(JSON.parse(said.trim().split('\n').at(-1)!).result.isError).toBeUndefined();
+  } finally {
+    p.kill(); await p.exited;
+    if (listener !== here) { listener.stop(true); listener = here; }
+    process.kill(Number(readFileSync(join(dir, 'started'), 'utf8')), 'SIGKILL');
+  }
+}, 40_000);
 
 test('a command for another brain doesn\'t reach this one', async () => {
   for (const [args, more] of [[['--brain', 'work'], {}], [[], { GBRAIN_BRAIN_ID: 'work' }]] as const) {

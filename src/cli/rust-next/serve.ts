@@ -14,7 +14,7 @@ import { redirectStdoutLoggingToStderr } from '../../core/console-prefix.ts';
 import { parseStdioMemberFlag } from '../../core/stdio-member-flag.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs } from '../../mcp/stdio-lifecycle.ts';
 import { VERSION } from '../../version.ts';
-import { hold, rustNextConfig } from './client.ts';
+import { hold, rustNextConfig, START_MS, stillStarting, type RustNextConfig } from './client.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { keepEmbedded, lacksEmbeddings } from './embed.ts';
 import { commandTools, isCommand, isRead, runRustNextCommand, type Key } from './save.ts';
@@ -48,6 +48,42 @@ let running = 0;
 /** Tells whoever embeds that there may be something to do. */
 let unembedded = () => {};
 
+/** An engine that opens at once, or a config that can't work, is known by then. Some clients wait only 10 seconds for a server. */
+const FIRST_MS = 3000;
+/** Until the engine is ready, however long that takes: each try starts the program again. */
+const TRY_MS = 3_600_000;
+const PAUSE_MS = 10_000;
+/** What a tool waits for before it asks the engine. */
+let ready = async () => {};
+
+/** Keeps the engine running. If it needs long to start, the server answers meanwhile, and its tools say that they wait for it. */
+async function holdWhenReady(engine: RustNextConfig, begin: () => void): Promise<() => void> {
+  const first = hold(engine, TRY_MS);
+  let letGo = await Promise.race([first, Bun.sleep(FIRST_MS)]);
+  if (letGo) { begin(); return letGo; }
+  process.stderr.write('[gbrain serve] The rust-next engine is still getting this brain ready. Until then the tools say so.\n');
+  let isOpen = true, failure: OperationError | null = null;
+  const held = (async () => {
+    for (let now = first; isOpen; now = hold(engine, TRY_MS)) {
+      try {
+        letGo = await now;
+        if (!isOpen) return letGo();
+        ready = async () => {};
+        return begin();
+      } catch (e) {
+        failure = (e as OperationError).code === 'rust_engine_starting' ? null : e as OperationError;
+        if (failure) process.stderr.write(`[gbrain serve] ${failure.message}\n`);
+      }
+      await Bun.sleep(PAUSE_MS);
+    }
+  })();
+  ready = async () => {
+    if (failure) throw failure;
+    await Promise.race([held, Bun.sleep(START_MS).then(() => { throw failure ?? stillStarting(); })]);
+  };
+  return () => { isOpen = false; letGo?.(); };
+}
+
 function server(config: GBrainConfig, caller: Caller, key: Key, header?: string): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [TOOL, ...commandTools(key)] }));
@@ -57,6 +93,7 @@ function server(config: GBrainConfig, caller: Caller, key: Key, header?: string)
       if (params.name !== TOOL.name && !isCommand(params.name)) throw rustNextRefusal(`the tool ${params.name}`);
       const others = header ?? FOR_OTHERS.find(name => name in (params._meta ?? {}));
       if (others) throw rustNextRefusal(`a request that names other people or a room (${others})`);
+      await ready();
       if (params.name !== TOOL.name) {
         const answer = await runRustNextCommand(config, caller, { program: mcp.getClientVersion()?.name, ...key }, params.name, params.arguments ?? {});
         if (!isRead(params.name)) unembedded();
@@ -139,10 +176,12 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
   const { configureGateway } = await import('../../core/ai/gateway.ts');
   configureGateway((await import('../../core/ai/build-gateway-config.ts')).buildGatewayConfig(config));
   const engine = rustNextConfig(config);
-  const letGo = await hold(engine);
-  const embedding = keepEmbedded(config);
-  unembedded = embedding.wake;
-  const release = () => { embedding.close(); letGo(); };
+  let stopEmbedding = () => {};
+  const letGo = await holdWhenReady(engine, () => {
+    const embedding = keepEmbedded(config);
+    [unembedded, stopEmbedding] = [embedding.wake, embedding.close];
+  });
+  const release = () => { stopEmbedding(); letGo(); };
 
   if (values.has('--http')) {
     if (values.has('--stdio-member')) throw opError('invalid_params', '--stdio-member is for stdio.', 'Over HTTP the token names the member: see http_tokens in config.json.');
