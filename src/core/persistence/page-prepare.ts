@@ -15,7 +15,7 @@ import type { Page, PageVersion } from '../types.ts';
 import { importFromContent, verifyPageReadable, type ParsedPage } from '../import-file.ts';
 import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
 import { alignWithStored } from './align-stored.ts';
-import { keptWithoutTag } from './kept-import-file.ts';
+import { keptWithoutTag, secretOnlyInRawText } from './kept-import-file.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
 import { readCanonicalAsImported } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -118,7 +118,7 @@ import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
 import { pageFencesNormalized } from '../fence-repair/report.ts';
 import { parseFenceRepairReceipt } from '../fence-repair/receipt.ts';
-import { fenceRepairCommit } from './effect-model.ts';
+import { fenceRepairCommit, keptFrontmatterCommit, withNoteOf } from './effect-model.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
 import { keepFrontmatter } from './kept-frontmatter.ts';
@@ -675,6 +675,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       && await sourceCanonicalGit(engine, row.source_id) && await committedBlob(root, path) !== null;
     if (landed) return { path, root, content: kept, expectedBeforeHash: beforeHash() };
     const expectedHeadPin = matches && before ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock }) : undefined;
+    const keepingLocalFrontmatter = (kept: string) => ({ path, root, content: kept, expectedBeforeHash: beforeHash(),
+      ...(secretOnlyInRawText(kept, String(content)) ? { commit: keptFrontmatterCommit(relative(root, path).split(sep).join('/')) } : {}) });
     if (!matches && !staleCache) {
       const held = await heldFileRefusal(engine, row, root, path, 'drift', options.remote === true);
       if (held) {
@@ -693,7 +695,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
         await observeShadowDriftReason(engine, { row, reason: 'unrecorded_source_path' });
       } else if (!adopt.length && options.deleting !== true && row.worktree_id) {
         const classified = await resolveClassifiedFileDrift(engine, { row, binding, root, path, snapshot, remote: options.remote === true, multiPageTargets: options.multiPageTargets, activePack: options.activePack, clock: options.clock, driftRefusal, computeSplice: () => typeof content === 'string' && before instanceof Buffer && !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES ? frontmatterDriftWrite(engine, row.slug, before.toString('utf8'), snapshot, content, options.activePack) : Promise.resolve(null) });
-        if (classified) return { path, root, content: classified.splice, expectedBeforeHash: beforeHash() };
+        if (classified) return keepingLocalFrontmatter(classified.splice);
       }
 
       // #6693: a committed Git change sync has not imported yet (another agent's commit), on a page that records its file.
@@ -705,12 +707,12 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       // #8109: drift confined to ordinary frontmatter keys never blocks a write that leaves the frontmatter alone.
       const spliced = !adopt.length && options.deleting !== true && typeof content === 'string' && before instanceof Buffer && !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES
         ? await frontmatterDriftWrite(engine, row.slug, before.toString('utf8'), snapshot, content, options.activePack) : null;
-      if (spliced !== null) return { path, root, content: spliced, expectedBeforeHash: beforeHash() };
+      if (spliced !== null) return keepingLocalFrontmatter(spliced);
       // GST-1601: the drifted file rides the refusal, so the owner can adopt a one-sided local edit (local-edit-adoption.ts).
       throw driftRefusal(true);
     }
     if (matches && options.labelEdit && typeof content === 'string') {
-      return { path, root, content: labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack), expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
+      return { ...keepingLocalFrontmatter(labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack)), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
     }
     return { path, root, content: matches ? kept : content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
@@ -1459,7 +1461,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const shownFixes = (ready.result.fences_normalized ?? []).filter(fix => !row.authority.remote || fix.fence !== 'takes');
   const fencesNormalized = shownFixes.length ? { fences_normalized: pageFencesNormalized({ sourceId: row.source_id, slug: row.slug, fixes: shownFixes,
     writer: row.principal_kind, path: snapshot?.page.source_path ?? null, remote: row.authority.remote }) } : {};
-  const file = target && fenceRepair ? { ...target, commit: fenceRepairCommit(relative(target.root, target.path).split(sep).join('/'), fenceRepair.classes, fenceRepair.tier) } : target;
+  const file = target && fenceRepair ? { ...target, commit: withNoteOf(target.commit, fenceRepairCommit(relative(target.root, target.path).split(sep).join('/'), fenceRepair.classes, fenceRepair.tier)) } : target;
   enterClaimStep(clock, 'publication_mode', undefined, 'db');
   const [mintMode, databaseOnly] = await pipelined(together, [
     async () => file && !snapshot?.page.source_path ? scannerSlugRootMode(engine, row.source_id, file.root) : undefined,

@@ -200,7 +200,7 @@ const STRONG_KEYS: ReadonlySet<KeyType> = new Set(['linkedin', 'github', 'domain
  * themselves. A "different" decision keeps its members' fingerprints, so the pair stays apart after a new slug, a move
  * to another source or a suffix added to the name; a page edited to new keys or another name is new evidence. A page
  * with no strong key has none, since its name alone would keep every namesake apart; its pair stays apart by slug,
- * which follows a rename (membersNow).
+ * which follows a rename (membersNow), also when the other page has a fingerprint and moved (matchedPrints).
  */
 export function pageFingerprint(type: EntityKind, name: string, keys: ReadonlyMap<string, PageKey>): string | null {
   const values = [...keys].filter(([, k]) => STRONG_KEYS.has(k.key)).flatMap(([id, k]) => [...k.values].map(v => `${id}=${v}`)).sort();
@@ -544,6 +544,24 @@ function classOf(d: Draft, carriers: Map<string, EntityPage[]>): { cls: Duplicat
 
 const hasDistinctPair = (members: EntityPage[]) => members.some(a => a.distinctFrom.size > 0 && members.some(b => a !== b && a.distinctFrom.has(b.slug)));
 
+/** The print a page has by name, for a "different" decision with fewer fingerprints than members (decidedSets). */
+export const pagePrint = (m: DuplicateMember) => `page:${pageKey(m)}`;
+
+/**
+ * How many of `members` a decision's prints name, each print serving one member: by the page's fingerprint, else by its
+ * name. A second page with a fingerprint the decision holds once is a copy of that member, so its name doesn't count.
+ */
+export function matchedPrints(prints: readonly string[], members: readonly EntityPage[]): number {
+  const left = [...prints];
+  let n = 0;
+  for (const m of members) {
+    const print = m.fingerprint && prints.includes(m.fingerprint) ? m.fingerprint : pagePrint(m);
+    const at = left.indexOf(print);
+    if (at >= 0) { left.splice(at, 1); n++; }
+  }
+  return n;
+}
+
 function decidedChecks(decided: FindDuplicatesOptions['decided']) {
   const apartOf = new Map<string, Set<string>>();
   for (const set of decided?.apart ?? []) for (const a of set) {
@@ -552,19 +570,13 @@ function decidedChecks(decided: FindDuplicatesOptions['decided']) {
     apartOf.set(pageKey(a), others);
   }
   const prints = (decided?.apartEvidence ?? []).filter(e => e.length > 1);
-  const matched = (evidence: string[], members: EntityPage[]) => {
-    const left = [...evidence];
-    let n = 0;
-    for (const m of members) { const at = m.fingerprint ? left.indexOf(m.fingerprint) : -1; if (at >= 0) { left.splice(at, 1); n++; } }
-    return n;
-  };
   const confirmedSets = (decided?.confirmed ?? []).map(set => new Set(set.map(pageKey)));
   const confirmedIn = new Map<string, number[]>();
   confirmedSets.forEach((set, i) => { for (const k of set) confirmedIn.set(k, [...(confirmedIn.get(k) ?? []), i]); });
   return {
     keptApart: (members: EntityPage[]) => {
       if (hasDistinctPair(members)) return true;
-      if (prints.some(evidence => matched(evidence, members) > 1)) return true;
+      if (prints.some(evidence => matchedPrints(evidence, members) > 1)) return true;
       if (!apartOf.size) return false;
       const inGroup = new Set(members.map(pageKey));
       return members.some(a => [...(apartOf.get(pageKey(a)) ?? [])].some(b => inGroup.has(b)));
