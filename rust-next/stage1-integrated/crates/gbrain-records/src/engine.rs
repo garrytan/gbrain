@@ -551,9 +551,12 @@ impl Inner {
         for w in waiting.values().filter(|w| h.since.is_some() && landed(w)) {
             has_all_of(&w.saving, &h.files)?;
         }
-        let read = self.read_from_git(&*pages, h);
+        let mut read = self.read_from_git(&*pages, h);
         self.with_git(|s| {
             s.with_git(|w, lsn| {
+                if h.since.is_some() {
+                    files::come_now(&mut read);
+                }
                 let save = saves_of(&self.waiting.lock().unwrap(), h);
                 w.follow_head(h, read, |p| save.get(p).copied().unwrap_or(0), &*pages, lsn)
             })
