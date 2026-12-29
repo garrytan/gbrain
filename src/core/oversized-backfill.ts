@@ -244,7 +244,7 @@ export async function printOversizedBackfillUpgradeNotice(engine: BrainEngine): 
         ask: `Embed the ${receipt.held_for_approval} large page(s) that are searchable by keyword now?`,
         why: 'Pages an older gbrain skipped for size are re-indexed and keyword-searchable. Embedding them adds semantic search and calls the paid embedding provider.',
         risk: `About $${(receipt.estimated_usd ?? 0).toFixed(2)} in total; each page is capped by embed.max_usd_per_page and the run by --max-usd (the lowest cap wins).`,
-        consent: 'paid, egress',
+        consent: 'paid',
         actor: 'user',
         next: 'ask_user',
         if_yes: `Preview: ${receipt.commands.preview.join(' ')}. Then, one source at a time, run ${receipt.approvals.join('; ') || 'the approve command the preview prints'}.`,

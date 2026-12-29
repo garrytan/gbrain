@@ -15,7 +15,7 @@ import type { OperationMeta } from '../core/ops/contract.ts';
 import { opError } from '../core/ops/contract.ts';
 import { isKnownOpFlag } from '../core/op-flag-tokens.ts';
 import { PAGE_MAX_BYTES } from '../core/page-size-policy.ts';
-import { parseEditTarget } from '../core/persistence/page-edit.ts';
+import { parseEditInput } from '../core/persistence/page-edit.ts';
 import { readStdinPayload } from '../core/stdin-read.ts';
 import { exitCliError, usageError } from './cli-error.ts';
 
@@ -264,7 +264,7 @@ export async function parseEditOpArgs(
  * `within` not combined with `section`, and per-item structure).
  */
 export function validateEditCliParams(params: Record<string, unknown>): void {
-  parseEditTarget(params);
+  parseEditInput(params, false);
 }
 
 export function validateEditCliParamsOrExit(params: Record<string, unknown>, command: string): void {

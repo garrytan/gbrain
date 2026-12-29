@@ -14,7 +14,7 @@
  * 3. Scratch GBRAIN_HOME with no brain; the embedding call is the test
  *    transport, so nothing leaves the machine.
  */
-import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -183,14 +183,25 @@ describe('vectors in a turn', () => {
     __setEmbedTransportForTests(null);
     const words = (await turn(h, 'summarize meeting notes', {}, { env: { PATH: process.env.PATH } })).output;
     const STALL_MS = 60;
-    embedder(req => new Promise((_, reject) => req.signal.addEventListener('abort', () => {
-      const until = performance.now() + STALL_MS;
-      while (performance.now() < until);
-      reject(new Error('aborted'));
-    })));
-    const stalled = (await turn(h, 'summarize meeting notes', {}, { deadlineMs: 300 })).output;
-    expect(stalled.vectors).toMatchObject({ used: false, fallback: { code: 'timeout' } });
-    expect(strip(stalled)).toBe(strip(words));
+    let clock = 0;
+    let abortedAt = 0;
+    const realSetTimeout = globalThis.setTimeout;
+    const now = spyOn(performance, 'now').mockImplementation(() => clock);
+    const timer = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms = 0) => realSetTimeout(() => { clock += ms; fn(); }, 0)) as unknown as typeof setTimeout);
+    try {
+      embedder(req => new Promise((_, reject) => req.signal.addEventListener('abort', () => {
+        abortedAt = clock;
+        clock += STALL_MS;
+        reject(new Error('aborted'));
+      })));
+      const stalled = (await turn(h, 'summarize meeting notes', {}, { deadlineMs: 300 })).output;
+      expect(abortedAt).toBeGreaterThan(0);
+      expect(stalled.vectors).toMatchObject({ used: false, fallback: { code: 'timeout' } });
+      expect(strip(stalled)).toBe(strip(words));
+    } finally {
+      timer.mockRestore();
+      now.mockRestore();
+    }
   });
 
   test('with no embedder the turn is byte-identical to a catalog built before vectors, and sends nothing', async () => {

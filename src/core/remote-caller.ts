@@ -1,10 +1,9 @@
 /**
- * Whether the code running now serves an agent-facing (remote) caller. Every finalized operation handler runs inside
- * this mark (operation-load.ts `finalizeOperation`), set from its own `ctx.remote`, wherever it is called from: MCP
- * dispatch, a subagent brain tool, a SkillOpt tool. `dispatchToolCall` (src/mcp/dispatch.ts) also marks its whole
- * call. So code far below the operation layer, which never sees the OperationContext, can still tell a remote caller
- * from the trusted local CLI. The Rust engine owner client reads it to keep a remote caller's writes off the owner
- * socket (owner-ipc/client.ts).
+ * Whether the code running now serves an agent-facing (remote) caller. Every finalized operation handler runs
+ * inside this mark (operation-load.ts `finalizeOperation`), set from its own `ctx.remote`, wherever it is called
+ * from: MCP dispatch, a subagent brain tool, a SkillOpt tool. `dispatchToolCall` (src/mcp/dispatch.ts) also marks
+ * its whole call. So code far below the operation layer, which never sees the OperationContext, can still tell a
+ * remote caller from the trusted local CLI.
  *
  * Fail-closed like `OperationContext.remote`: anything but an explicit `false` marks the scope remote, and a handler
  * keeps an outer remote mark even when its own context says `remote: false`. Outside any scope the answer is false (a

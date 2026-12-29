@@ -169,6 +169,8 @@ export interface ResolveRequest {
    * `false` wins; otherwise the server applies its own file-config gate.
    */
   lexicalArms?: boolean;
+  /** Ask for these pages by exact slug instead of `candidates` (reflex.ts pagesStillShown). An older serve ignores it and finds nothing. */
+  slugs?: string[];
 }
 
 export interface TurnContextRequest {
@@ -245,6 +247,12 @@ export interface ContextPackRequest {
    * OpenClaw assemble poll.
    */
   manifestOnly?: boolean;
+  /** Additive, read-only: return only the slugs of the reference libraries this serve's agent may read now. */
+  librarySlugsOnly?: boolean;
+  /** librarySlugsOnly companion: also return who may read them over a connection, as digests. */
+  libraryAccess?: boolean;
+  /** librarySlugsOnly companion: the caller's GBRAIN_ENFORCED_MEMBER, answered as that member and never as the owner. */
+  enforcedMember?: string;
   /**
    * Always-loaded core (additive, read-only): return only the core block for
    * the session source — no assembly, no cursor advance, no banking. Used by
@@ -409,7 +417,6 @@ function hash12(value: string): string {
 
 /** Minimal config slice the engine-uniform path resolvers key on (loadConfig's shape). */
 export interface IpcPathConfig {
-  /** `rust` keys like PGLite: one store directory, sockets inside it (rust-engine/owner-ipc/). */
   engine?: 'postgres' | 'pglite' | 'rust';
   database_path?: string;
   database_url?: string;
@@ -537,7 +544,7 @@ function validLocalIpcDataDir(cfg: IpcPathConfig): string | null {
 
 export function resolveSocketPathForConfig(cfg: IpcPathConfig | null | undefined, kind: 'resolve' | 'persistence' | 'read' = 'resolve', sourceId?: string): string | null {
   if (!cfg) return null;
-  if (cfg.engine === 'pglite' || cfg.engine === 'rust') {
+  if (cfg.engine === 'pglite') {
     const dir = validLocalIpcDataDir(cfg);
     return dir && kind !== 'read' ? localIpcSocketPath(join(dir, `.gbrain-${kind}.sock`)) : null;
   }
@@ -933,12 +940,13 @@ function roundTrip(
     const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 1;
     const sock = new net.Socket();
     sock.setTimeout(ms);
+    sock.setEncoding('utf8');
     sock.once('connect', () => {
       if (settled) return;
       try { sock.write(requestLine + '\n'); } catch { finish(IPC_UNAVAILABLE); }
     });
     sock.on('data', (chunk) => {
-      buf += chunk.toString('utf8');
+      buf += chunk;
       if (buf.length > MAX_MSG_BYTES) return finish(IPC_UNAVAILABLE);
       const nl = buf.indexOf('\n');
       if (nl < 0) return;

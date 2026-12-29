@@ -2,7 +2,6 @@
 import { afterAll, expect } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { RustEngine } from '../../src/core/rust-engine.ts';
 import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
 
 // The completion checks below expect exactly the arms this file registered (the census lane has no Postgres arm,
@@ -172,19 +171,10 @@ parityTest('clearFenceHoldRows deletes a held generation seeded through its publ
   const key = { sourceId: 'default', kind: 'facts', ownerKey: 'people/hold' };
   await e.recordHeldGenerationRow(key, { holdId: 'facts21-hold', runId: null, inputPin: null, inputSize: null, setHash: 'facts21-set', reason: 'fence_absent', context: '{}', proposal: null, proposalBytes: 0 });
   let heldRowsBefore = -1; let heldRowsAfter = -1;
-  if (e instanceof RustEngine) {
-    heldRowsBefore = (await (e.openStore('facts21 held fixture').brain as unknown as { listFenceHoldRows(sourceIds: string[], kinds: string[], ownerKey: string): Promise<Array<{ owner_key: string }>> }).listFenceHoldRows(['default'], ['facts'], 'people/hold')).length;
-    expect(heldRowsBefore).toBe(1);
-  }
   await e.clearFenceHoldRows(key);
-  if (e instanceof RustEngine) {
-    heldRowsAfter = (await (e.openStore('facts21 held assertion').brain as unknown as { listFenceHoldRows(sourceIds: string[], kinds: string[], ownerKey: string): Promise<unknown[]> }).listFenceHoldRows(['default'], ['facts'], 'people/hold')).length;
-    expect(heldRowsAfter).toBe(0);
-  } else {
-    // SQL has no BrainEngine held-row reader; this fixture-only state check mirrors the native typed read above.
-    const held = await e.executeRaw("SELECT 1 FROM derived_generations WHERE source_id='default' AND kind='facts' AND owner_key='people/hold' AND state='held'");
-    expect(held).toEqual([]); heldRowsBefore = 1; heldRowsAfter = held.length;
-  }
+  // SQL has no BrainEngine held-row reader; this fixture-only state check mirrors the native typed read above.
+ const held = await e.executeRaw("SELECT 1 FROM derived_generations WHERE source_id='default' AND kind='facts' AND owner_key='people/hold' AND state='held'");
+ expect(held).toEqual([]); heldRowsBefore = 1; heldRowsAfter = held.length;
   return { heldRowsBefore, heldRowsAfter }; // computed counts, not a hardcoded witness
 }));
 parityTest('placeRelinkedFact links eligible row and rejects already linked control', { methods: ['placeRelinkedFact'] }, async (e, b) => strict(b, 'placeRelinkedFact', async () => { const target = await e.insertFact(fact('place target', { entity_slug: null }), { source_id: 'default' }); const linked = await e.placeRelinkedFact('default', { action: 'link', factId: target.id, slug: 'people/facts21', rowNum: 8, context: 'placed' }); const relinkRejected = await e.placeRelinkedFact('default', { action: 'link', factId: target.id, slug: 'people/other', rowNum: 9, context: 'wrong' }); expect(linked).toBe(true); expect(relinkRejected).toBe(false); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); expect(rows.find(r => r.id === target.id)?.context).toBe('placed'); return { linked, relinkRejected, rows: comparableFactRows(rows) }; }));

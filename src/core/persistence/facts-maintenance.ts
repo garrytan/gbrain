@@ -1,6 +1,8 @@
 import { isConnectorSourceKind } from './connector-identity.ts';
 import type { BrainEngine, NewFact } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
+import { normalizeTargetFences } from '../fence-repair/import-step.ts';
+import { wholeBodySnapshot } from './segmented-apply.ts';
 import type { FactsBackstopCtx } from '../facts/backstop.ts';
 import { factEventTime } from '../facts/event-time.ts';
 import { ENTITY_HINTS_CAP, type ExtractedFact, type FactEmbeddingSignature } from '../facts/extract.ts';
@@ -11,6 +13,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { hostFix, opTransport, readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
+import { resolveEntityForSave } from '../entities/name-key.ts';
 import { offRulePage } from '../rules/admission.ts';
 import { appendContextNote, type InferredVia } from '../facts/subject-infer.ts';
 import { inferenceNote } from '../facts/subject-infer-write.ts';
@@ -23,6 +26,7 @@ import { authorizePageVisibility } from './page-visibility.ts';
 import { initializeLocalPersistence } from './page-mutations.ts';
 import { prepareFileTarget } from './page-prepare.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
+import { checkoutRefreshRefusal } from './refresh-hold.ts';
 import { getWorktreeBinding, managedPersistenceEnabled, probeWorktreeWriter, type WorktreeBinding } from './ownership.ts';
 import { authorizeFactsBackstop } from './effect-facts.ts';
 import { admitWriteInTransaction, getWriteRequest, getWriteRequestById, receiptFor } from './journal.ts';
@@ -36,7 +40,9 @@ import { FACTS_BATCH_INCOMPLETE_MESSAGE, isEntityMovedRefusal } from './verb-err
 import { assertAmbientCaptureAdmissible, captureGateLaneForSource } from '../facts/capture-sources.ts';
 import { declareDerivation, type DerivationDeclaration } from '../trust/taint.ts';
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
 import { withSpeakerNote } from '../facts/speaker-context.ts';
+import { refusedFence, type RefusedFence } from '../fence-repair/refusal.ts';
 
 export interface ManagedFactsResult {
   inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; write_requests: WriteReceipt[];
@@ -48,7 +54,13 @@ export interface ManagedFactsResult {
   dedup_vetoed?: number;
   /** GBRA-130 A-36: entity requests that ended refused for their own page; the other entities' facts committed. */
   refused?: ManagedFactsRefusal[];
+  /** #13277: the refusals above that a stored facts or takes fence caused, located. */
+  refused_fences?: RefusedFence[];
+  /** #13277: the pages among the refusals above that were deleted since; nothing can take their facts any more. */
+  refused_gone?: string[];
 }
+/** What a batch's refused entity requests say, on its result or on the error thrown when no page took its facts. */
+export type StoredFactRefusals = Required<Pick<ManagedFactsResult, 'refused' | 'refused_fences' | 'refused_gone'>>;
 export interface ManagedFactsRefusal { slug: string; code: string; request_id: string }
 export interface ManagedFactsDestinationRefusal {
   source_id: string;
@@ -72,6 +84,10 @@ export interface ManagedFactsRefusalAttribution {
   destinations: ManagedFactsDestinationRefusal[];
 }
 const FACTS_REFUSAL_ATTRIBUTION = Symbol.for('gbrain.factsRefusalAttribution');
+const STORED_FACT_REFUSALS = Symbol('gbrain.storedFactRefusals');
+const SAVE_AGAIN_AT = Symbol('gbrain.saveAgainAt');
+/** #14013: when a failed save behind `err` may be made again (ms), or null when it waits for no time. */
+export const factSaveAgainAt = (err: unknown): number | null => (err as Record<symbol, number> | null)?.[SAVE_AGAIN_AT] ?? null;
 const PRE_EXTRACTION_WRITER_BUSY = Symbol('gbrain.preExtractionWriterBusy');
 export function isPreExtractionWriterBusy(err: unknown): err is OperationError {
   return err instanceof OperationError
@@ -105,6 +121,11 @@ export interface ManagedFactIntent extends Record<string, unknown> {
    */
   attribute_fallback?: true;
   embedding?: FactEmbeddingSignature | null;
+  /**
+   * #14145: a request made again (readmitMovedFacts) is written at the revision its page has when it is prepared. The facts
+   * never depended on that page's text; bound to the revision read at admission, it loses the page to every other note in turn.
+   */
+  at_current_revision?: true;
   /** #6091: the ambient capture lane (`hook:*`, `sweep:*`) the facts came from; admission re-checks its gate. */
   capture_source?: string;
   /** #5575 I2: the extraction's taint, declared at prompt-build time (trust/taint.ts). */
@@ -127,6 +148,10 @@ export interface ManagedFactsSession {
   fileRefusalRetry?: boolean;
   /** #6506: the batch is keyed by its input alone (no request id), so a stored withdrawal refusal would replay on every run. */
   inputKeyed?: boolean;
+  /** #14013: when a failed save may be made again (ms), set while that time is ahead. */
+  saveAgainAt?: number;
+  /** #13277: this run admitted a follow-up batch, so a refusal that is left was tried against the pages as they are now. */
+  readmitted?: boolean;
   /**
    * #7602: automatic extraction with no caller request id re-admits an entity request refused because its entity page
    * moved, at the page's current revision. Explicit fact writers (remember, the fence writers) leave it unset and keep the refusal.
@@ -151,6 +176,13 @@ export interface ManagedFactsSession {
 
 /** #6048: follow-up batches one extraction may admit for each followed refusal walk (file check, withdrawal, #7602 moved entity). */
 export const MAX_FILE_REFUSAL_RETRIES = 3;
+
+/**
+ * #14013: hours each new try of a failed save waits after the failure before it. The first three wait for nothing, so a run
+ * started once the disk has room saves the facts; all of them end within the 30 days the failed request keeps its facts.
+ */
+const FAILED_SAVE_WAIT_HOURS = [0, 0, 0, 1, 6, 36, 168, 168] as const;
+export const MAX_FAILED_SAVE_RETRIES = FAILED_SAVE_WAIT_HOURS.length;
 
 /**
  * #6898 follow-up: the most facts one entity request publishes. A publication holds the brain-wide
@@ -373,7 +405,8 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
     ...(captureGateLaneForSource(ctx.source) ? { captureSource: ctx.source } : {}),
     ...(derivation ? { derivation: declareDerivation(derivation.trust, derivation.inputs) } : {}) };
   const prior = await getWriteRequest(engine, authority.principal, session.completionRequestId);
-  if (prior) await validateManagedFactsCompletion(engine, session, prior);
+  // A sweep's part is read again once its retained facts expired (resumeSweepPart), so its batch is checked there.
+  if (prior && !sweepPart(session)) await validateManagedFactsCompletion(engine, session, prior);
   return session;
 }
 
@@ -413,6 +446,22 @@ export function factsRefusalAttribution(err: unknown): ManagedFactsRefusalAttrib
   return attached && typeof attached === 'object' ? attached as ManagedFactsRefusalAttribution : null;
 }
 
+/** The refusals behind an error collectManagedFacts threw because no page took the batch's facts, or null for any other error. */
+export const storedFactRefusals = (err: unknown): StoredFactRefusals | null =>
+  (err as Record<symbol, StoredFactRefusals> | null | undefined)?.[STORED_FACT_REFUSALS] ?? null;
+
+async function describeRefusals(engine: BrainEngine, rows: WriteRequest[]): Promise<StoredFactRefusals> {
+  const out: StoredFactRefusals = { refused: rows.map(row => ({ slug: row.slug, code: row.error_code!, request_id: row.request_id })), refused_fences: [], refused_gone: [] };
+  for (const row of rows) {
+    if (await refusedPageGone(engine, row)) out.refused_gone.push(row.slug);
+    else out.refused_fences.push(...refusedFence(row.slug, row));
+  }
+  return out;
+}
+
+const refusedPageGone = async (engine: BrainEngine, row: WriteRequest): Promise<boolean> =>
+  row.page_id !== null && !await engine.readPageSnapshot(row.slug, { sourceId: row.source_id });
+
 function toDestinationRefusal(
   row: WriteRequest,
   fallbackOrigin: string | null,
@@ -444,6 +493,7 @@ function throwAttributedWriteResponse(
   } catch (error) {
     if (error instanceof OperationError) {
       if (markNonRetryable) error.retryable = false;
+      if (session.saveAgainAt !== undefined) Object.defineProperty(error, SAVE_AGAIN_AT, { value: session.saveAgainAt, enumerable: false });
       const primary = isEntityRequest(row) ? row : uncommittedEntities[0];
       if (primary) {
         const originSlug = session.origin?.slug ?? null;
@@ -489,7 +539,7 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
     result.write_requests.push(receiptFor(finished));
     if (finished.state !== 'committed') {
       if (!isTerminal(finished)) pending ??= finished;
-      else if (isEntityRequest(finished) && ENTITY_REFUSAL_CODES.has(finished.error_code ?? '') && !withdrawalRefusal(finished)) refused.push(finished);
+      else if (ownPageRefusal(finished)) refused.push(finished);
       else {
         if (isEntityRequest(finished)) failedEntities.push(finished);
         if (isEntityRequest(finished) || !refused.length || finished.error_message !== FACTS_BATCH_INCOMPLETE_MESSAGE) failed ??= finished;
@@ -512,20 +562,89 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
   const uncommittedEntities = [...failedEntities, ...refused];
   for (const row of [failed, pending]) if (row) throwAttributedWriteResponse(row, session, uncommittedEntities);
   // #7602: the refusal stands after every follow-up walk, so a retry replays the same stored receipt.
-  if (refused.length && !(session.reportRefusals && committed)) {
-    throwAttributedWriteResponse(refused[0], session, refused, true);
+  if (refused.length) {
+    const refusals = await describeRefusals(engine, refused);
+    if (session.reportRefusals && committed) return { ...result, ...refusals };
+    try {
+      throwAttributedWriteResponse(refused[0], session, refused, true);
+    } catch (error) {
+      if (error instanceof OperationError) Object.defineProperty(error, STORED_FACT_REFUSALS, { value: refusals, enumerable: false });
+      throw error;
+    }
   }
-  if (refused.length) result.refused = refused.map(row => ({ slug: row.slug, code: row.error_code!, request_id: row.request_id }));
   return result;
 }
 
+/** The sweep's batch for one part of a transcript: keyed by its text alone, and re-admitted until every page took its facts. */
+const sweepPart = (session: ManagedFactsSession): boolean => !!session.fileRefusalRetry && !!session.inputKeyed;
+
 export async function resumeManagedFacts(engine: BrainEngine, session: ManagedFactsSession): Promise<ManagedFactsResult | null> {
+  if (sweepPart(session)) return resumeSweepPart(engine, session);
+  const rows = await followedBatch(engine, session);
+  return rows && collectManagedFacts(engine, session, rows);
+}
+
+async function followedBatch(engine: BrainEngine, session: ManagedFactsSession): Promise<WriteRequest[] | null> {
   const stored = await storedBatch(engine, session);
   if (!stored) return null;
   const files = session.fileRefusalRetry ? await followFileRefusals(engine, session, stored) : stored;
   const embedded = session.fileRefusalRetry || session.inputKeyed ? await followEmbeddingRefusals(engine, session, files) : files;
   const rows = session.inputKeyed ? await followWithdrawalRefusals(engine, session, embedded) : embedded;
-  return collectManagedFacts(engine, session, session.entityMoveRetry ? await followEntityMoves(engine, session, rows) : rows);
+  return session.entityMoveRetry ? followFailedSaves(engine, session, await followRepairedFences(engine, session, await followEntityMoves(engine, session, rows))) : rows;
+}
+
+/**
+ * #13438: a part of a transcript is read once and its facts are kept with the refused requests, for as long as receipts
+ * are (persistence.receipt_retention_days). Once they expired, or no follow-up can re-admit them, the part is read again
+ * (null: the caller pays for one extraction) under the next read's own batch key, moved onto `session`. Never while a
+ * refused page's table still cannot be read, or in a run that just re-admitted them.
+ */
+async function resumeSweepPart(engine: BrainEngine, session: ManagedFactsSession): Promise<ManagedFactsResult | null> {
+  const root = session.batchKey;
+  const read = (n: number) => {
+    const batchKey = digest([root, 'read', n]);
+    return { batchKey, completionRequestId: managedFactRequestId(batchKey, '__managed_facts_complete__') };
+  };
+  let next = 1;
+  while (await getWriteRequest(engine, session.authority.principal, read(next).completionRequestId)) Object.assign(session, read(next++));
+  try {
+    const rows = await followedBatch(engine, session);
+    if (!rows || !await needsReading(engine, session, rows)) return rows && await collectManagedFacts(engine, session, rows);
+  } catch (error) {
+    if (!(error instanceof OperationError) || error.code !== 'facts_payload_expired') throw error;
+  }
+  Object.assign(session, read(next));
+  return null;
+}
+
+async function needsReading(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<boolean> {
+  const left = rows.filter(row => isEntityRequest(row) && row.state !== 'committed');
+  if (session.readmitted || !left.length || !left.every(ownPageRefusal)) return false;
+  let kept = 0;
+  for (const row of left) {
+    if (await refusedPageGone(engine, row)) continue;
+    if (refusedFence(row.slug, row).length && !await factsTableReadable(engine, row.source_id, row.slug)) return false;
+    kept++;
+  }
+  return kept > 0;
+}
+
+/** Whether an automatic write of facts to `slug` would find its stored facts table readable now. A page with no live row has none. */
+export async function factsTableReadable(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  const stored = await engine.readPageSnapshot(slug, { sourceId });
+  if (!stored) return true;
+  if (!await managedPersistenceEnabled(engine)) {
+    const { factsFileUnparsed } = await import('../facts/fence-write.ts');
+    if (await factsFileUnparsed(engine, sourceId, slug)) return false;
+  }
+  try {
+    const snapshot = await wholeBodySnapshot(engine, stored, 'facts fence write');
+    if (snapshot) await normalizeTargetFences(engine, { sourceId, slug, kind: 'facts', page: snapshot.page });
+    return true;
+  } catch (refusal) {
+    if (refusal instanceof OperationError) return false;
+    throw refusal;
+  }
 }
 
 /**
@@ -589,7 +708,8 @@ async function storedBatch(engine: BrainEngine, session: ManagedFactsSession): P
   return [...entities, completion].sort((a, b) => Number(a.sequence) - Number(b.sequence));
 }
 
-const FOLLOW_UP_RETRY_LABELS = ['file-refusal-retry', 'embedding-retry', 'withdrawal-retry', 'entity-moved-retry'] as const;
+const FOLLOW_UP_RETRY_LABELS = ['file-refusal-retry', 'embedding-retry', 'withdrawal-retry', 'fence-repaired-retry', 'entity-moved-retry', 'failed-save-retry'] as const;
+const followUpLimit = (label: string): number => label === 'failed-save-retry' ? MAX_FAILED_SAVE_RETRIES : MAX_FILE_REFUSAL_RETRIES;
 
 /**
  * GST-6991: read-only, index-bound lookup from an origin page write's `persistence_request_id`
@@ -679,7 +799,7 @@ export async function inspectManagedFactsBatchRefusals(
     { label: 'root', batchKey: rootBatchKey, completionRequestId: rootCompletionId },
   ];
   for (const label of FOLLOW_UP_RETRY_LABELS) {
-    for (let retry = 1; retry <= MAX_FILE_REFUSAL_RETRIES; retry++) {
+    for (let retry = 1; retry <= followUpLimit(label); retry++) {
       const followUpKey = digest([rootBatchKey, label, retry]);
       candidates.push({ label, batchKey: followUpKey, completionRequestId: managedFactRequestId(followUpKey, '__managed_facts_complete__') });
     }
@@ -746,6 +866,10 @@ export async function inspectManagedFactsBatchRefusals(
   return { resolved: destinations.length === 0, destinations };
 }
 
+/** A terminal refusal of an entity request for reasons of its own page (ENTITY_REFUSAL_CODES). */
+const ownPageRefusal = (row: WriteRequest): boolean =>
+  isEntityRequest(row) && isTerminal(row) && row.state !== 'committed' && ENTITY_REFUSAL_CODES.has(row.error_code ?? '') && !withdrawalRefusal(row);
+
 const isEntityRequest = (row: WriteRequest) => (row.intent?.kind ?? row.outcome?.kind) === 'managed_facts_entity';
 
 /**
@@ -806,16 +930,89 @@ async function followWithdrawalRefusals(engine: BrainEngine, session: ManagedFac
  * at the revision it read, is refused `revision_conflict` at preparation or publication. The retained facts never
  * depended on the entity's content: the follow-up re-admits them at the page's current revision, no extraction runs
  * again, and the historical receipt stays as it was. A page deleted or replaced since keeps the refusal. Each batch is
- * settled first, so a follow-up that loses the race again is followed within the same run.
+ * settled first, so a follow-up refused by a write that lands while it is prepared is followed within the same run.
  */
 async function followEntityMoves(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<WriteRequest[]> {
-  const settle = async (batch: WriteRequest[]) => {
-    const settled: WriteRequest[] = [];
-    for (const row of batch) settled.push(isTerminal(row) ? row
-      : session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row));
-    return settled;
-  };
+  const settle = settleBatch(engine, session);
   return followRefusals(engine, session, await settle(rows), 'entity-moved-retry', isEntityMovedRefusal, readmitMovedFacts, settle);
+}
+
+const settleBatch = (engine: BrainEngine, session: ManagedFactsSession) => async (batch: WriteRequest[]): Promise<WriteRequest[]> => {
+  const settled: WriteRequest[] = [];
+  for (const row of batch) settled.push(isTerminal(row) ? row
+    : session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row));
+  return settled;
+};
+
+/**
+ * #13339: the same walk for facts refused because their page's facts table had a row nobody could read. The stored refusal
+ * would replay after the table is repaired, so the session behind it would wait forever. The retained facts are re-admitted
+ * as #7602's are, once every refused page's table passes the check the write itself makes; until then nothing is admitted.
+ * It runs after the entity walk, whose follow-ups can meet the same table, and follows a page that moves again. A sweep's
+ * part follows every refusal of a page's own the same way. One re-admission per run, unless the page only moved: the next
+ * run tries again, against the page as it is then. No extraction runs again.
+ */
+async function followRepairedFences(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<WriteRequest[]> {
+  const settle = settleBatch(engine, session);
+  const unread = (row: WriteRequest) => ownPageRefusal(row) && refusedFence(row.slug, row).length > 0;
+  const own = (row: WriteRequest) => unread(row) || sweepPart(session) && ownPageRefusal(row) && !isEntityMovedRefusal(row);
+  const settled = await settle(rows);
+  if (!settled.some(own)) return settled;
+  let tried = false;
+  return followRefusals(engine, session, settled, 'fence-repaired-retry', row => own(row) || isEntityMovedRefusal(row), async (db, followUp, refused) => {
+    if (refused.some(own)) {
+      if (tried) return null;
+      for (const { slug } of refused.filter(unread)) if (!await factsTableReadable(db, session.authority.sourceId, slug)) return null;
+      tried = true;
+    }
+    return readmitMovedFacts(db, followUp, refused);
+  }, settle);
+}
+
+/** #14013: a save its storage or the load stopped (a full disk, a lost connection, statement timeouts past the retries), not its facts. */
+const FAILED_SAVE_CODES: ReadonlySet<string> = new Set(['storage_error', 'write_interrupted', 'preparation_stalled']);
+export const isFailedFactSave = (row: { state: string; error_code: string | null }): boolean => row.state === 'failed' && FAILED_SAVE_CODES.has(row.error_code ?? '');
+
+/**
+ * #14013: the same walk for a save that failed for a cause outside its facts. The cause can be gone by a later run, but the
+ * request ids are made from the note, so the failed receipt would answer every run and the paid extraction would be lost.
+ * The retained facts are re-admitted as #7602's are, one try a run and no sooner than FAILED_SAVE_WAIT_HOURS; a facts-absorb job waits in the queue until then. A page whose
+ * file cannot be written now spends no try. It runs last, because a follow-up of the walks before it can fail too.
+ */
+async function followFailedSaves(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<WriteRequest[]> {
+  const settle = settleBatch(engine, session);
+  const failed = (row: WriteRequest) => isEntityRequest(row) && !row.recovery && isFailedFactSave(row);
+  const settled = await settle(rows);
+  if (!settled.some(failed)) return settled;
+  let tried = false;
+  return followRefusals(engine, session, settled, 'failed-save-retry', row => failed(row) || isEntityMovedRefusal(row), async (db, followUp, refused, retry) => {
+    const stopped = refused.filter(failed);
+    if (stopped.length) {
+      const last = Math.max(...stopped.map(row => new Date(row.completed_at ?? row.updated_at).getTime()));
+      const due = last + FAILED_SAVE_WAIT_HOURS[retry - 1]! * 3_600_000;
+      if (Date.now() < due) { session.saveAgainAt = due; return null; }
+      if (tried) return null;
+      for (const { slug } of stopped) {
+        const page = await db.readPageSnapshot(slug, { sourceId: session.authority.sourceId });
+        if (page && await fileRefusal(db, followUp, page)) return null;
+      }
+      tried = true;
+    }
+    return readmitMovedFacts(db, followUp, refused);
+  }, settle);
+}
+
+/** Why the page's file cannot be written now, or null: the check a write makes, against a fresh read of the page. */
+async function fileRefusal(engine: BrainEngine, followUp: ManagedFactsSession, page: PageSnapshot): Promise<OperationError | null> {
+  const { sourceId, remote } = followUp.authority;
+  const activePack = (await loadActivePackForEngine(engine, { remote, sourceId }).catch(() => null))?.manifest;
+  try {
+    await prepareFileTarget(engine, { source_id: sourceId, worktree_id: followUp.binding?.worktree_id ?? null, slug: page.page.slug }, page, null, undefined, { activePack, remote });
+    return null;
+  } catch (refusal) {
+    if (refusal instanceof OperationError) return refusal;
+    throw refusal;
+  }
 }
 
 function withdrawalRefusal(row: WriteRequest): boolean {
@@ -826,30 +1023,35 @@ function withdrawalRefusal(row: WriteRequest): boolean {
  * While every request of the latest batch is terminal and each uncommitted
  * entity request is a `refused` refusal that kept its facts for this input,
  * look for the next follow-up batch (`digest([batchKey, label, n])`), or admit
- * it through `readmit`, at most MAX_FILE_REFUSAL_RETRIES times. With `settle`
+ * it through `readmit`, at most followUpLimit(label) times. With `settle`
  * (partial mode), only the matching refusals are followed, each admitted batch
  * is settled before the next look, and every other entity request of the batch,
  * and a matching one `readmit` left out, is carried as it stands.
+ * A sweep's part (#13438) carries the others too, so two pages refused for different reasons don't keep each other waiting.
  */
 async function followRefusals(engine: BrainEngine, session: ManagedFactsSession, stored: WriteRequest[], label: string,
   refused: (row: WriteRequest) => boolean,
-  readmit: (engine: BrainEngine, followUp: ManagedFactsSession, refused: WriteRequest[]) => Promise<WriteRequest[] | null>,
+  readmit: (engine: BrainEngine, followUp: ManagedFactsSession, refused: WriteRequest[], retry: number) => Promise<WriteRequest[] | null>,
   settle?: (batch: WriteRequest[]) => Promise<WriteRequest[]>): Promise<WriteRequest[]> {
   const carried: WriteRequest[] = [];
   let latest = stored;
-  for (let retry = 1; retry <= MAX_FILE_REFUSAL_RETRIES; retry++) {
+  for (let retry = 1; retry <= followUpLimit(label); retry++) {
     if (latest.some(row => !isTerminal(row))) break;
     const uncommitted = latest.filter(row => isEntityRequest(row) && row.state !== 'committed');
     const followed = uncommitted.filter(row => refused(row) && (row.intent as ManagedFactIntent | null)?.facts?.length
       && (row.intent as ManagedFactIntent).inputDigest === session.inputDigest);
     const retained = followed.map(row => row.intent as ManagedFactIntent);
-    if (!followed.length || !settle && followed.length !== uncommitted.length
+    if (!followed.length || !settle && !sweepPart(session) && followed.length !== uncommitted.length
       || retained.some(intent => !sameSignature(intent.embedding, retained[0]!.embedding))) break;
     const followUpKey = digest([session.batchKey, label, retry]);
     const followUp: ManagedFactsSession = { ...session, batchKey: followUpKey, embedding: retained[0]!.embedding ?? null,
       completionRequestId: managedFactRequestId(followUpKey, '__managed_facts_complete__') };
-    const admitted = await storedBatch(engine, followUp) ?? await readmit(engine, followUp, followed);
-    if (!admitted) break;
+    let admitted = await storedBatch(engine, followUp);
+    if (!admitted) {
+      admitted = await readmit(engine, followUp, followed, retry);
+      if (!admitted) break;
+      session.readmitted = true;
+    }
     carried.push(...latest.filter(row => isEntityRequest(row)
       && (row.state === 'committed' || !followed.includes(row) || !admitted.some(next => next.slug === row.slug))));
     latest = settle ? await settle(admitted) : admitted;
@@ -864,26 +1066,31 @@ function sameSignature(a: FactEmbeddingSignature | null | undefined, b: FactEmbe
 /**
  * #6048: admit the refused requests' retained facts as `followUp` with
  * `withdrawn: 'skip'`, or return null (nothing admitted) while any refused page
- * still fails the canonical file check. Each refused request must still be
- * authorized under its stored authority and its page under the current writer
- * grant; facts target the page's current revision and are never wider than the
- * current default visibility. No extraction runs again.
+ * still fails the canonical file check or is no longer the page the request
+ * named (a page created again under the slug has another id). A refresh moves
+ * the file before it imports the page, so a failed check throws
+ * `worktree_refreshing`, for the caller to try again later, while a refresh holds
+ * the checkout or when the page has moved since it was read. Each refused
+ * request must still be authorized under its stored authority and its page
+ * under the current writer grant; facts target the page's current revision and
+ * are never wider than the current default visibility. No extraction runs again.
  */
 async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSession, refused: WriteRequest[]): Promise<WriteRequest[] | null> {
-  const { sourceId, remote } = followUp.authority;
-  const activePack = (await loadActivePackForEngine(engine, { remote, sourceId }).catch(() => null))?.manifest;
+  const { sourceId } = followUp.authority;
   const narrowed = await retainedVisibility(engine);
   const entities: ManagedFactsEntityInput[] = [];
   for (const row of refused) {
     await authorizeStoredRequest(engine, row);
     await authorizeWrite(engine, followUp.authority, 'extract_facts', row.slug);
     const page = await engine.readPageSnapshot(row.slug, { sourceId });
-    if (!page) return null;
-    try {
-      await prepareFileTarget(engine, { source_id: sourceId, worktree_id: followUp.binding?.worktree_id ?? null, slug: row.slug }, page, null, undefined, { activePack, remote });
-    } catch (refusal) {
-      if (refusal instanceof OperationError) return null;
-      throw refusal;
+    if (!page || row.page_id !== null && page.page.id !== row.page_id) return null;
+    if (await fileRefusal(engine, followUp, page)) {
+      const refresh = await checkoutRefreshRefusal(engine, sourceId, 'extraction');
+      if (refresh) throw refresh;
+      const current = await engine.readPageSnapshot(row.slug, { sourceId });
+      if (current?.page.id !== page.page.id || current.revision === page.revision) return null;
+      throw opError('worktree_refreshing', `Page ${row.slug} in source ${sourceId} changed while its file was being checked.`,
+        'Nothing was saved and the extracted facts are kept. The next try checks the page again.', { fix: ownerStatusFix(sourceId) });
     }
     const { expected_revision: _refusedRevision, facts, ...kept } = row.intent as ManagedFactIntent;
     entities.push({ slug: row.slug, pageId: page.page.id, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip', expected_revision: page.revision,
@@ -897,8 +1104,8 @@ async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSe
  * `withdrawn: 'skip'`. Each refused request must still be authorized under
  * its stored authority and its page under the current writer grant; facts
  * target the entity page's current revision (the retained origin revision is
- * re-checked at preparation) and are never wider than the current default
- * visibility. No extraction runs again.
+ * re-checked at preparation), only while it is still the page the request named,
+ * and are never wider than the current default visibility. No extraction runs again.
  */
 async function readmitWithdrawnFacts(engine: BrainEngine, followUp: ManagedFactsSession, refused: WriteRequest[]): Promise<WriteRequest[] | null> {
   const { sourceId } = followUp.authority;
@@ -909,7 +1116,7 @@ async function readmitWithdrawnFacts(engine: BrainEngine, followUp: ManagedFacts
     await authorizeWrite(engine, followUp.authority, 'extract_facts', row.slug);
     const page = await engine.readPageSnapshot(row.slug, { sourceId });
     const { expected_revision: _refusedRevision, facts, ...kept } = row.intent as ManagedFactIntent;
-    if (!page && (row.page_id !== null || facts!.some(fact => fact.entity_slug === row.slug))) return null;
+    if (row.page_id !== null ? page?.page.id !== row.page_id : !page && facts!.some(fact => fact.entity_slug === row.slug)) return null;
     entities.push({ slug: row.slug, pageId: page?.page.id ?? null, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip',
       ...(page ? { expected_revision: page.revision } : {}), facts: facts!.map(narrowed) } });
   }
@@ -928,7 +1135,8 @@ async function retainedVisibility(engine: BrainEngine): Promise<(fact: FrozenExt
 
 /**
  * #7602: admit the refused requests' retained facts as `followUp` with `withdrawn: 'skip'` at each entity page's current revision. A request whose
- * page was deleted or replaced since admission is left out and keeps its refusal; null when none is left. Each refused request must still be authorized
+ * page was deleted or replaced since admission is left out and keeps its refusal; null when none is left. One admitted before its page
+ * existed (the page for facts about nobody) follows the page another extraction has made since, unless its facts are about that page. Each refused request must still be authorized
  * under its stored authority and its page under the current writer grant; the retained intent is otherwise kept as
  * admitted. No extraction runs again.
  */
@@ -940,9 +1148,9 @@ async function readmitMovedFacts(engine: BrainEngine, followUp: ManagedFactsSess
     await authorizeStoredRequest(engine, row);
     await authorizeWrite(engine, followUp.authority, 'extract_facts', row.slug);
     const page = await engine.readPageSnapshot(row.slug, { sourceId });
-    if ((page?.page.id ?? null) !== row.page_id) continue;
     const { expected_revision: _movedRevision, facts, ...kept } = row.intent as ManagedFactIntent;
-    entities.push({ slug: row.slug, pageId: row.page_id, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip',
+    if (row.page_id !== null ? page?.page.id !== row.page_id : page && facts!.some(fact => fact.entity_slug === row.slug)) continue;
+    entities.push({ slug: row.slug, pageId: page?.page.id ?? null, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip', at_current_revision: true,
       ...(page ? { expected_revision: page.revision } : {}), facts: facts!.map(narrowed) } });
   }
   if (!entities.length) return null;
@@ -951,7 +1159,7 @@ async function readmitMovedFacts(engine: BrainEngine, followUp: ManagedFactsSess
 
 export async function publishManagedFacts(engine: BrainEngine, session: ManagedFactsSession, ctx: FactsBackstopCtx,
   facts: ExtractedFact[], visibility: 'private' | 'world', pageSlug?: string,
-  options: { supersede?: boolean; explicitContext?: boolean; attributeFallback?: boolean; withdrawn?: 'skip'; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
+  options: { supersede?: boolean; explicitContext?: boolean; attributeFallback?: boolean; entityIsKey?: boolean; withdrawn?: 'skip'; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
   const embedded = facts.some(fact => fact.embedding !== null && fact.embedding !== undefined);
   if (embedded) await assertManagedFactsEmbedding(engine, session.config, session.embedding);
   const sourceId = session.authority.sourceId;
@@ -960,13 +1168,14 @@ export async function publishManagedFacts(engine: BrainEngine, session: ManagedF
   for (const fact of facts) {
     if (ctx.abortSignal?.aborted) throw new DOMException('Fact extraction was aborted before admission.', 'AbortError');
     if (ctx.notabilityFilter === 'high-only' && fact.notability !== 'high' || ctx.notabilityFilter === 'medium-and-up' && fact.notability === 'low') continue;
-    const resolved = offRulePage(fact.entity_slug ? await resolveEntitySlugWithSource(engine, sourceId, fact.entity_slug) : null);
+    const resolved = offRulePage(!fact.entity_slug ? null : options.entityIsKey ? { slug: fact.entity_slug, source: 'fallback_slugify' as const }
+      : await resolveEntityForSave(engine, sourceId, fact.entity_slug));
     const entitySlug = resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null;
     const attributed = entitySlug ?? (options.attributeFallback && resolved ? resolved.slug : null);
     // GST-2492: on a strict source a kept fallback entity is held on its holding page (its folder's under a folder rule).
     const home = !entitySlug && attributed ? await holdingHome(engine, sourceId, attributed) : null;
     // GST-2635: one no holding page can carry (an exact page rule, an unreadable access state) refuses as remember does, before admission.
-    if (home && 'refused' in home) await refuseUnheldFact(engine, sourceId, attributed!, home.refused, ctx.remote !== false);
+    if (home && 'refused' in home) await refuseUnheldFact(engine, sourceId, attributed!, home, ctx.remote !== false);
     const slug = entitySlug ?? (home && 'slug' in home ? home.slug : 'memory/unattributed');
     await authorizeWrite(engine, session.authority, 'extract_facts', slug);
     await authorizePageVisibility(engine, session.authority, slug);

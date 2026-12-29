@@ -33,6 +33,13 @@ beforeAll(async () => {
       `---\ntitle: Theo Example\ntype: person\n---\n\n# Theo Example\n`, { noEmbed: true, sourceId: source });
     await asOwner(engine, tx => tx.insertFact({ valid_from: new Date(), fact: `theo fact from ${source}`, entity_slug: 'people/theo-example', source: 'note', visibility: 'world', embedding: null }, { source_id: source }));
   }
+  // One person's private source: their agent keeps a second page about the same person there (#295631).
+  await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('private-notes', 'private-notes', '{"private_to":"owner"}'), ('guest', 'guest', '{"guest":true}')`);
+  for (const [source, slug, visibility] of [['default', 'people/vera-example', 'world'], ['private-notes', 'people/vera-example', 'world'], ['private-notes', 'people/vera-example', 'private'],
+    ['private-notes', 'people/sam-example', 'world'], ['guest', 'people/wim-example', 'world'], ['private-notes', 'people/wim-example', 'world']] as const) {
+    await importFromContent(engine, slug, `---\ntitle: ${slug.split('/')[1]!.replace('-example', '')} Example\ntype: person\n---\n\n# Example\n`, { noEmbed: true, sourceId: source });
+    await asOwner(engine, tx => tx.insertFact({ valid_from: new Date(), fact: `${visibility} ${slug.split('/')[1]} fact from ${source}`, entity_slug: slug, source: 'note', visibility, embedding: null }, { source_id: source }));
+  }
   await asOwner(engine, tx => tx.insertFact({ valid_from: new Date(), fact: 'only-default fact', entity_slug: 'people/uma-example', source: 'note', visibility: 'world', embedding: null }, { source_id: 'default' }));
   await linkEntityIdentity(engine, { entityId: 'theo', slug: 'people/theo-example', sourceId: 'default' });
   await linkEntityIdentity(engine, { entityId: 'theo', slug: 'people/theo-example', sourceId: 'team' });
@@ -63,6 +70,33 @@ describe('federated recall({ entity }) and same-slug namesakes', () => {
       expect(res.ambiguous_entity.candidates.map((c: any) => c.source_id)).toEqual(['default', 'team']);
     });
   }
+
+  const reads = (sources: string[], params: Record<string, unknown>, extra: object = {}) =>
+    recall.handler({ ...federated(), auth: { allowedSources: sources }, ...extra } as any, params) as Promise<any>;
+  for (const params of [{ entity: 'people/vera-example' }, { entity: 'people/vera-example', since: '3650d' }, { entity: 'people/vera-example', question: 'fact vera-example' }]) {
+    test(`a person with a page in the shared and in someone's private source is one person (${Object.keys(params).join(', ')})`, async () => {
+      const res = await reads(['default', 'private-notes'], params);
+      expect(res.ambiguous_entity).toBeUndefined();
+      expect(res.facts.map((f: any) => [f.fact, f.source_id]).sort()).toEqual([
+        ['world vera-example fact from default', 'default'],
+        ['world vera-example fact from private-notes', 'private-notes'],
+      ]);
+      // A caller without the private source gets the shared facts and no sign of the others.
+      const other = await reads(['default'], params);
+      expect(other.facts.map((f: any) => f.source_id)).toEqual(['default']);
+      expect(JSON.stringify(other)).not.toContain('private-notes');
+    });
+  }
+
+  test('the owner on the command line gets the private facts of both sources too', async () => {
+    const res = await recall.handler({ ...federated(), remote: false, auth: undefined, localFederatedSourceIds: ['default', 'private-notes'] } as any, { entity: 'people/vera-example' }) as any;
+    expect(res.facts.map((f: any) => f.fact).sort()).toEqual(['private vera-example fact from private-notes', 'world vera-example fact from default', 'world vera-example fact from private-notes']);
+  });
+
+  test('a third namesake, or one from a guest source, is still refused', async () => {
+    expect((await reads(['default', 'team', 'private-notes'], { entity: 'people/sam-example' })).ambiguous_entity.candidates).toHaveLength(3);
+    expect((await reads(['guest', 'private-notes'], { entity: 'people/wim-example' }, { sourceId: 'private-notes' })).ambiguous_entity.candidates).toHaveLength(2);
+  });
 
   test('source_id narrows the read to one namesake, labelled', async () => {
     const res = await recall.handler(federated(), { entity: 'Sam Example', source_id: 'team' }) as any;

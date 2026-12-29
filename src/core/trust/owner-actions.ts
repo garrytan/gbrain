@@ -43,8 +43,11 @@ import { withCoordinatedWrite, withTrustPromotion, withWriteAttribution, withWri
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { lockedBeliefBatch } from '../belief/writers.ts';
+import { recordDerivationInputs } from '../facts/derivation-inputs.ts';
+import { privateOriginInput } from '../facts/private-fact-pages.ts';
 import { claimColumns } from '../facts/typed-claim.ts';
 import { holdPage, releaseEntitySlug } from './hold-page.ts';
+import { CONNECTOR_PAGE_FACT_NOTE, isConnectorPage } from '../facts/connector-pages.ts';
 import {
   addTrustAllowRule, getTrustAllowRule, normalizeTrustAllowRule, parseAllowRuleRef, principalLabel, removeTrustAllowRule, type TrustAllowRule,
 } from './allow-rules.ts';
@@ -129,6 +132,11 @@ const trustCommand = (...args: string[]): string[] => ['gbrain', 'trust', ...arg
 
 function notFound(ref: string, what: string): Error {
   return opError('not_found', `No ${what} ${ref}.`, 'Check the ref; gbrain trust review lists what is waiting for you.');
+}
+
+/** The answer for a fact, take or page ref that names nothing. */
+export function confirmTargetNotFound(ref: Extract<TrustRef, { kind: 'fact' | 'take' | 'page' }>): Error {
+  return notFound(ref.kind === 'page' ? pageRef(ref.sourceId ?? '', ref.slug) : formatTrustRef(ref), ref.kind);
 }
 
 // ---------------------------------------------------------------------------
@@ -245,6 +253,13 @@ async function releaseCellOf(engine: BrainEngine, hold: HoldRow): Promise<{ cell
   const cell = await releaseCell(engine, hold);
   return cell ? { cell, fields: releaseCellFields(cell) } : null;
 }
+/** What the owner is told when the released fact stays in the database: it is about a page a connector writes, and no row of its table. */
+async function databaseOnlyDetail(engine: BrainEngine, id: number): Promise<Record<string, unknown> | null> {
+  const hold = await getWriteGateHold(engine, id);
+  if (!hold || hold.kind !== 'fact' || typeof hold.payload.row_num === 'number') return null;
+  const slug = releaseEntitySlug(hold, await holdPage(engine, hold));
+  return slug && await isConnectorPage(engine, hold.source_id, slug) ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : null;
+}
 /** #7656: what a fact release raises besides its text, for the preview: the fence cell an index-existing release indexes, else the held payload. */
 function releasedFields(hold: HoldRow, cell: ParsedFact | null): string {
   const p = hold.payload;
@@ -272,12 +287,15 @@ async function publishReleasedFact(tx: BrainEngine, hold: WriteGateHold, bound: 
   const trust = { tier: 'user_confirmed' as const, origin: { channel: 'trust_release', request_id: hold.request_id ?? undefined } };
   // W1 #6783 §5.1: the released fact is recorded in its subject's stream, under that slug's page key.
   const write = () => withTrustPromotion(tx, 'user_confirmed', () => withWriteTrust(tx, trust, () => lockedBeliefBatch(tx, { sourceId: hold.source_id,
-    slugs: entity ? [entity] : [], op: 'trust_release', remote: false, cause: { hold: `wh${hold.id}` } }, () => tx.insertFact({ // gbrain-allow-direct-insert: owner release of a held fact (CEO-9), inside the owner's coordinated transaction
-    fact: String(p.fact ?? ''), kind: (str(p.kind) ?? 'fact') as never, entity_slug: entity, visibility: (p.visibility === 'world' ? 'world' : 'private'),
-    source: str(p.source) ?? `trust release h${hold.id}`, context: str(p.context), source_session: str(p.source_session), confidence: 1,
-    valid_from: str(p.valid_from) ? new Date(String(p.valid_from)) : null, valid_until: str(p.valid_until) ? new Date(String(p.valid_until)) : null,
-    embedding: null, embedding_model: null, ...claimColumns(p as never),
-  }, { source_id: hold.source_id }))));
+    slugs: entity ? [entity] : [], op: 'trust_release', remote: false, cause: { hold: `wh${hold.id}` } }, async () => {
+    const { id } = await tx.insertFact({ // gbrain-allow-direct-insert: owner release of a held fact (CEO-9), inside the owner's coordinated transaction
+      fact: String(p.fact ?? ''), kind: (str(p.kind) ?? 'fact') as never, entity_slug: entity, visibility: (p.visibility === 'world' ? 'world' : 'private'),
+      source: str(p.source) ?? `trust release h${hold.id}`, context: str(p.context), source_session: str(p.source_session), confidence: 1,
+      valid_from: str(p.valid_from) ? new Date(String(p.valid_from)) : null, valid_until: str(p.valid_until) ? new Date(String(p.valid_until)) : null,
+      embedding: null, embedding_model: null, ...claimColumns(p as never),
+    }, { source_id: hold.source_id });
+    if (p.private_origin === true) await recordDerivationInputs(tx, { table: 'facts', id, sourceId: hold.source_id }, [privateOriginInput(`h${hold.id}`)]);
+  })));
   if (await managedPersistenceEnabled(tx)) await withCoordinatedWrite(tx, [hold.source_id], write, await maintenanceAttribution(tx));
   else await withWriteAttribution(tx, await maintenanceAttribution(tx), write);
 }
@@ -562,7 +580,8 @@ export async function applyOwnerAction(engine: BrainEngine, input: OwnerActionIn
           ?? await engine.transaction(tx => holdStore.release(tx, ref.id, principalLabel(by),
             async row => holdBinding(row, (await releaseCellOf(tx, row))?.fields ?? null) === opts.binding));
         if (!released) throw opError('preview_changed', `h${ref.id} was decided meanwhile; nothing was changed.`, 'Run gbrain trust review.');
-        return { action: 'release', ref: preview.ref, status: 'released', tier: 'user_confirmed', prior_tier: preview.tier };
+        const detail = await databaseOnlyDetail(engine, ref.id);
+        return { action: 'release', ref: preview.ref, status: 'released', tier: 'user_confirmed', prior_tier: preview.tier, ...(detail ? { detail } : {}) };
       }
       throw unsupported(input.action, ref!);
     }

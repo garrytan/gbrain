@@ -177,6 +177,11 @@ describe('loadMounts — entry validation', () => {
     expect(() => loadMounts(path)).toThrow(/path is required/);
   });
 
+  test('refuses a mount on the retired Rust engine by name, and says how to get its content out', () => {
+    const path = track(tempMountsFile({ version: 1, mounts: [{ id: 'old', path: '/tmp/b', engine: 'rust', database_path: '/tmp/b/brain.rust' }] }));
+    expect(() => loadMounts(path)).toThrow(expect.objectContaining({ code: 'rust_engine_retired', message: expect.stringMatching(/mounts\[0\] "old".*recover-old-rust-brain\.md/s) }));
+  });
+
   test('rejects invalid engine kind', () => {
     const path = track(tempMountsFile({
       version: 1, mounts: [{ id: 'bad', path: '/tmp/b', engine: 'sqlite' }],

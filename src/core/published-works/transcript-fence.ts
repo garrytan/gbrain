@@ -8,6 +8,8 @@ import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
+import { captionTurns, isCaptionFile } from './captions.ts';
+import { plainTextFromHtml, stripHtmlTags } from './outside-html.ts';
 import type { Page } from '../types.ts';
 
 export const OWNER_TRANSCRIPT_FENCE_START = '<!-- gbrain:owner-transcript:start -->';
@@ -129,22 +131,13 @@ export function buildOwnerTranscriptBlock(rawText: string): { block: string; nor
   return { block, normalized, sha256 };
 }
 
+/** A caption file without its timings and with the speakers it names; a text file line by line, without its tags. */
 export function normalizeOwnerTranscriptText(raw: string): string {
-  let text = sanitizeForJsonb(raw).replace(/\r\n?|\u2028|\u2029/g, '\n');
-  // Strip WEBVTT header and cue timestamps if a VTT/SRT file was attached.
-  text = text.replace(/^\uFEFF?WEBVTT[^\n]*\n+/i, '');
-  const lines = text.split('\n').filter((line) => {
-    const trimmed = line.trim();
-    if (/^\d+$/.test(trimmed)) return false;
-    if (/^\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3}/.test(trimmed)) return false;
-    if (/^(NOTE|STYLE|REGION)\b/.test(trimmed)) return false;
-    return true;
-  });
-  return lines
-    .map((l) => l.replace(/<[^>]+>/g, '').trim())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const text = sanitizeForJsonb(raw).replace(/\r\n?|\u2028|\u2029/g, '\n');
+  const spoken = isCaptionFile(text)
+    ? captionTurns(text).map(({ speaker, lines }) => `${speaker ? `${plainTextFromHtml(speaker)}: ` : ''}${plainTextFromHtml(lines.join('\n'))}`).join('\n\n')
+    : text.replace(/^\uFEFF/, '').split('\n').map(line => stripHtmlTags(line).trim()).join('\n');
+  return spoken.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /**

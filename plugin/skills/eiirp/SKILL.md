@@ -76,6 +76,8 @@ distinct_from:
 when_to_use: "Use when the user asks: \"everything in its right place\", \"eiirp\", \"store this research\", \"put this in the brain\", \"file this properly\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # EIIRP — Everything In Its Right Place
 
 > *"Everything in its right place"* — Radiohead, Kid A

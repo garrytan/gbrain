@@ -3,13 +3,11 @@ import { expect } from 'bun:test';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 const { parityTest } = parityArms(testBackends());
 async function origin(engine: BrainEngine, backend: string, slug: string, sourceId: string, target: string) {
   const page = await engine.putPage(slug, { type:'note', title:slug, compiled_truth:'fixture' }, { sourceId });
   const replacement = { rows:[{ producer:'body' as const, ref_kind:'slug' as const, target_source_id:sourceId, target_ref:target, link_type:'mentions', context:'fixture' }], producers:['body' as const], readAt:'2026-01-02T03:04:05.678Z' };
-  if (backend === 'rust') await (engine as RustEngine).openStore('listWantedPages').brain.replaceWantedLinkRows({ pageId:Number(page.id), sourceId },replacement);
-  else await engine.replaceWantedLinkRows({ pageId:Number(page.id), sourceId }, replacement);
+  await engine.replaceWantedLinkRows({ pageId:Number(page.id), sourceId }, replacement);
 }
 parityTest('missing references count live origins and obey source scope and paging', { methods:['listWantedPages'] }, async (engine, backend) => {
   await createSource(engine,backend,'work');

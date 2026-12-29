@@ -2,7 +2,6 @@
 import { describe, expect } from 'bun:test';
 import { testBackends } from '../helpers/test-backends.ts';
 import { createSource, parityArms } from './harness.ts';
-import { isCapabilityRefusal } from './arm-capabilities.ts';
 import { submitRememberMutation } from '../../src/core/persistence/memory-mutations.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE } from '../../src/core/engine-sql/version-prune.ts';
@@ -94,14 +93,14 @@ function comparableReplacementRow(row: ReplacementTargetRow): Record<string, unk
 }
 
 describe('engine parity: first-day fact bindings', () => {
-  parityTest('lockSourceShared permits the source write in its transaction', { methods: ['lockSourceShared', 'readFactForForget'] }, async (engine, backend) => {
+  parityTest('lockSourceShared permits the source write in its transaction', { methods: ['lockSourceShared', 'readFactForForget'] }, async (engine) => {
     engine = strictEngine(engine);
     await page(engine);
     const row = await engine.transaction(async tx => { await tx.lockSourceShared('default'); return fact(tx); });
     expect((await engine.readFactForForget(row.id))?.expired_at).toBeNull();
     return { count: 1 };
   });
-  parityTest('listFactsToRetireFromPage selects session and exact or pattern context only', { methods: ['listFactsToRetireFromPage'] }, async (engine, backend) => {
+  parityTest('listFactsToRetireFromPage selects session and exact or pattern context only', { methods: ['listFactsToRetireFromPage'] }, async (engine) => {
     engine = strictEngine(engine);
     const a = await fact(engine, { source_session: 'connector:default:example' });
     const b = await fact(engine, { fact: 'Exact context.', context: PAGE });
@@ -114,7 +113,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.listFactsToRetireFromPage('missing-source', 'connector:default:example', PAGE, '%')).toEqual([]);
     return rows.map(({ id: _, ...row }) => row);
   });
-  parityTest('listLexicalContestCandidates respects trust, source and member-page boundaries', { methods: ['listLexicalContestCandidates'] }, async (engine, backend) => {
+  parityTest('listLexicalContestCandidates respects trust, source and member-page boundaries', { methods: ['listLexicalContestCandidates'] }, async (engine) => {
     engine = strictEngine(engine);
     const owner = await fact(engine, { trust_tier: 'operator_curated' });
     await fact(engine, { fact: 'Lower tier.', trust_tier: 'external_untrusted' });
@@ -127,7 +126,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.listLexicalContestCandidates({ ...q, sourceId: 'missing-source' })).toEqual([]);
     return { ordinary: CLAIM, member: 'Member row.' };
   });
-  parityTest('listRestatedPrivateCopies requires a stronger same-entity private row and no world copy', { methods: ['listRestatedPrivateCopies'] }, async (engine, backend) => {
+  parityTest('listRestatedPrivateCopies requires a stronger same-entity private row and no world copy', { methods: ['listRestatedPrivateCopies'] }, async (engine) => {
     engine = strictEngine(engine);
     const privateRow = await fact(engine, { visibility: 'private', trust_tier: 'operator_curated' });
     const q = { sourceId: 'default', claim: CLAIM, entity: ENTITY, writer: 'external_untrusted' as const };
@@ -141,7 +140,7 @@ describe('engine parity: first-day fact bindings', () => {
     return { privateMatched: true, otherEntityDoesNotWiden: true, worldSuppresses: true };
   });
   parityTest('pruneHoldingPageVersions keeps the newest versions past the retention and per-write caps and is idempotent',
-    { methods: ['pruneHoldingPageVersions', 'countPageVersionRows'], timeout: 180_000 }, async (engine, backend) => {
+    { methods: ['pruneHoldingPageVersions', 'countPageVersionRows'], timeout: 180_000 }, async (engine) => {
       engine = strictEngine(engine);
       await engine.putPage('memory/unattributed', note);
       const id = (await engine.readPageSnapshot('memory/unattributed', { sourceId: 'default' }))!.page.id;
@@ -179,7 +178,7 @@ describe('engine parity: first-day fact bindings', () => {
       // the store's own version-prune tests.
       return { pruned: HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE, kept: before - HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE, secondPrune: 1, keptAtEnd: LARGE_PAGE_VERSIONS_KEPT, thirdPrune: 0 };
     });
-  parityTest('readClaimWithdrawal distinguishes hidden provenance from own-page and visible ledger rows', { methods: ['readClaimWithdrawal'] }, async (engine, backend) => {
+  parityTest('readClaimWithdrawal distinguishes hidden provenance from own-page and visible ledger rows', { methods: ['readClaimWithdrawal'] }, async (engine) => {
     engine = strictEngine(engine);
     await engine.putPage(PAGE, { ...note, frontmatter: { visibility: 'private' } });
     const row = await fact(engine, { source_markdown_slug: PAGE });
@@ -195,7 +194,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.readClaimWithdrawal({ ...q, sourceId: 'missing-source' })).toEqual({ hidden: false, row: null });
     return { local: local.row?.subject, hidden, own: own.row?.subject };
   });
-  parityTest('readFactVisibility never returns another source fact', { methods: ['readFactVisibility'] }, async (engine, backend) => {
+  parityTest('readFactVisibility never returns another source fact', { methods: ['readFactVisibility'] }, async (engine) => {
     engine = strictEngine(engine);
     const row = await fact(engine, { visibility: 'private' });
     expect(await engine.readFactVisibility(row.id, 'default')).toEqual({ visibility: 'private' });
@@ -203,7 +202,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.readFactVisibility(-1, 'default')).toBeNull();
     return { visibility: 'private', wrongSource: null };
   });
-  parityTest('readMemberPageWithdrawal applies the members own-page and readable provenance rules', { methods: ['readMemberPageWithdrawal'] }, async (engine, backend) => {
+  parityTest('readMemberPageWithdrawal applies the members own-page and readable provenance rules', { methods: ['readMemberPageWithdrawal'] }, async (engine) => {
     engine = strictEngine(engine);
     await engine.putPage(PAGE, { ...note, frontmatter: { visibility: 'private' } });
     const row = await fact(engine, { source_markdown_slug: PAGE });
@@ -224,7 +223,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.readMemberPageWithdrawal({ ...q, sourceId: 'missing-source' })).toBeNull();
     return { hidden: null, ownerPrivatePage: owner, own: OWN };
   });
-  parityTest('readMemberPageWithdrawal counts a backing row with no pages row for an owner with no member principal', { methods: ['readMemberPageWithdrawal'] }, async (engine, backend) => {
+  parityTest('readMemberPageWithdrawal counts a backing row with no pages row for an owner with no member principal', { methods: ['readMemberPageWithdrawal'] }, async (engine) => {
     engine = strictEngine(engine);
     // The SQL owner rule renders FALSE without a valid member principal, so `NOT EXISTS (page AND NOT FALSE)` holds exactly
     // when the backing row's source page and entity page have no pages row: such a row is readable and its withdrawal applies.
@@ -263,7 +262,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(owner?.subject).toBe(ENTITY);
     return { member: null, owner: owner?.subject };
   });
-  parityTest('readReplacementTarget enforces source and private provenance with explicit own-page override', { methods: ['readReplacementTarget'] }, async (engine, backend) => {
+  parityTest('readReplacementTarget enforces source and private provenance with explicit own-page override', { methods: ['readReplacementTarget'] }, async (engine) => {
     engine = strictEngine(engine);
     await engine.putPage(PAGE, { ...note, frontmatter: { visibility: 'private' } });
     // A pinned event date: the target row's `valid_from` must come back as the same `Date` instance on
@@ -281,7 +280,7 @@ describe('engine parity: first-day fact bindings', () => {
     // Every column both arms return compares exactly, dates as `Date` instances (comparableReplacementRow).
     return { local: comparableReplacementRow(local!), own: comparableReplacementRow(own!) };
   });
-  parityTest('readPendingWriteReceipt matches the principal and request and returns queued state', { methods: ['readPendingWriteReceipt'] }, async (engine, backend) => {
+  parityTest('readPendingWriteReceipt matches the principal and request and returns queued state', { methods: ['readPendingWriteReceipt'] }, async (engine) => {
     engine = strictEngine(engine);
     const requestId = 'b0000000-0000-4000-8000-000000000021';
     const principalId = 'b0000000-0000-4000-8000-000000000022';
@@ -297,7 +296,7 @@ describe('engine parity: first-day fact bindings', () => {
   });
   parityTest('keyless managed remember saves new, replacement and holding-page facts (the Rust arm stops on raw_sql)', {
     methods: ['listLexicalContestCandidates', 'listRestatedPrivateCopies', 'readReplacementTarget', 'pruneHoldingPageVersions'],
-  }, async (engine, backend) => {
+  }, async (engine) => {
     await page(engine);
     await engine.putPage(ENTITY, { ...note, type: 'person' });
     await engine.setConfig('embedding_disabled', 'true');
@@ -306,21 +305,6 @@ describe('engine parity: first-day fact bindings', () => {
     const remember = (fact: string, extra: Record<string, unknown> = {}) => submitRememberMutation(ctx,
       { fact, entity: ENTITY, visibility: 'world', provenance: 'first-day parity', ...extra }, 30000);
     try {
-      if (backend === 'rust') {
-        // Not converted in this PR: the remember path still reads with `engine.executeRaw`
-        // (src/core/persistence/memory-prepare.ts: the embedding-config read and
-        // `activeUnlinkedCopy`), which the Rust engine refuses before anything is saved. The case
-        // owns that stop instead of letting the harness wave it through: the refusal must be the
-        // typed raw_sql one, naming the raw-SQL read it stopped on.
-        try {
-          await remember('The example project uses blue widgets.');
-          throw new Error('[rust] keyless managed remember completed, but the remember path still reads with engine.executeRaw and must stop on the typed raw_sql refusal');
-        } catch (error) {
-          expect({ code: (error as { code?: unknown } | null)?.code, namesRawSql: isCapabilityRefusal(error, 'raw_sql') })
-            .toEqual({ code: 'engine_capability_missing', namesRawSql: true });
-          throw error;
-        }
-      }
       const first = await remember('The example project uses blue widgets.');
       expect(first).toHaveProperty('id');
       const replacement = await remember('The example project uses green widgets.', { replaces: first.id });

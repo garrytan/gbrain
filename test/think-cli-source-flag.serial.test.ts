@@ -265,6 +265,17 @@ describe('think --take writes to the resolved source (GST-3612)', () => {
     expect(r.err.join('\n')).toContain('save-request-example');
   });
 
+  test('a refused take prints the answer first, then the reason', async () => {
+    for (const json of [false, true]) {
+      writers.takeRow = null;
+      const r = await runCli(['plain', 'question', '--take', '--anchor', 'people/alice-example', ...(json ? ['--json'] : [])]);
+      expect(r.code).toBe(1);
+      expect(r.out.join('\n')).toContain('Stub answer.');
+      if (json) expect(JSON.parse(r.out.join('\n'))).toMatchObject({ answer: expect.stringContaining('Stub answer.'), take_row: null });
+      expect(r.err.join('\n')).toContain('no take row was appended');
+    }
+  });
+
   test('the local think operation appends the take in the caller source and never in the __all__ sentinel', async () => {
     const { operationsByName } = await import('../src/core/operations.ts');
     const engine = { kind: 'pglite', executeRaw: async () => [], getConfig: async () => null } as never;

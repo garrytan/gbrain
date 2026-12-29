@@ -1,6 +1,5 @@
 /**
- * Managed-worktree admission statements: one SQL implementation for both SQL engines (the Rust store answers the same
- * members from its own keyspace, rust/crates/gbrain-store/src/persistence/worktree_admission.rs).
+ * Managed-worktree admission statements: one SQL implementation for both SQL engines.
  *
  * These are the statements `src/core/persistence/journal.ts` (assertWorktreeAdmission, assertWorktreeNotRefreshing,
  * deferralRoom, heldBehindImport) and `refresh-retry-hint.ts` sent through `executeRaw`. The text is unchanged, written
@@ -73,6 +72,16 @@ async function pipelinedPair(exec: AdmissionRead, calls: ReadonlyArray<() => Pro
   const failed = rejected.find(s => (s.reason as { code?: unknown } | null)?.code !== '25P02') ?? rejected[0];
   if (failed) throw failed.reason;
   return settled.map(s => (s as PromiseFulfilledResult<unknown[]>).value);
+}
+
+/** The active refresh that admission would refuse a write to this source's checkout for, or null; read without a lock, so a caller can wait before paid work. */
+export async function readRefreshHoldingSource(exec: AdmissionRead, sourceId: string): Promise<{ id: string; state: string } | null> {
+  const [row] = await exec.executeRaw<{ id: string; state: string }>(`SELECT f.id::text AS id, f.state
+      FROM persistence_source_bindings b JOIN persistence_worktree_refreshes f ON f.worktree_id=b.worktree_id
+     WHERE b.source_id=$1 AND f.state IN ('draining','fenced','merged','syncing','recovery_required')
+       AND (f.state<>'syncing' OR EXISTS (SELECT 1 FROM sources s WHERE s.id=ANY(f.source_ids) AND s.last_commit IS DISTINCT FROM f.target_head))
+     LIMIT 1`, [sourceId]);
+  return row ?? null;
 }
 
 /** A `syncing` refresh whose member sources all reached its target head is completed (a later cycle converges a crashed refresh). */

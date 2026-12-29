@@ -232,6 +232,9 @@ export interface SkillOptOpts {
    *  refuses an unpriced model with the no_pricing guidance; `default` (no
    *  flag, the $5 default) warns and runs it while metering priced calls. */
   maxCostSource?: 'user' | 'default';
+  /** `--all`: `maxCostUsd` is what is left of the ceiling over all skills. `stop`: this skill has no limit of its own
+   *  (`--max-usd off`), so an estimate above the ceiling starts the run, which stops there. `refuse`: it does not start. */
+  brainWideCeiling?: 'stop' | 'refuse';
   maxRuntimeMin: number;
   force: boolean;
   resumeRunId?: string;

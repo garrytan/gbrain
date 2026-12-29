@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { assertPhysicalRoot, foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
-import { describeForeignPhysicalRoot, inspectRelocatedPhysicalRoot, PHYSICAL_ROOT_MARKER, physicalRootError, readPhysicalRootReservation } from './physical-root-record.ts';
+import { describeForeignPhysicalRoot, inspectRelocatedPhysicalRoot, PHYSICAL_ROOT_MARKER, physicalRootDirectoryChangedError, physicalRootError, readPhysicalRootReservation } from './physical-root-record.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError, OperationError } from '../ops/contract.ts';
@@ -113,6 +113,7 @@ async function assertBindingPhysicalRoot(engine: BrainEngine, item: TopologyBind
   }
   try { assertPhysicalRoot(item.local_path,identity); }
   catch (error) {
+    if (error instanceof OperationError && error.detail === 'physical_root_directory_changed' && item.source_id) throw physicalRootDirectoryChangedError(item.source_id, item.local_path);
     if (!(error instanceof OperationError) || error.code !== 'recovery_required' || error.detail !== undefined
       || !await isUnboundRecreatedRoot(engine, item, additionalRoot, opts)) throw error;
     throw opError('recovery_required',

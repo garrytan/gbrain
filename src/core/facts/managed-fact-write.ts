@@ -22,10 +22,11 @@ export async function managedFactWritePreflight(engine: BrainEngine, sourceId: s
  * publish together, deduplicated and withdrawal-checked at publication. An
  * entity with no live page lands database-only, like the legacy stub guard.
  * The request identity derives from the write itself, so a retried job
- * replays its receipt; `requestedAt` makes each call its own request. Returned ids follow input order.
+ * replays its receipt; `requestedAt` makes each call its own request. `entityIsKey`: `entity` is the key of a name the
+ * caller resolved and found no page for (GST-7207), so it is not read as a name again. Returned ids follow input order.
  */
 export async function publishManagedEntityFacts(engine: BrainEngine, sourceId: string, entity: string | null,
-  facts: FenceInputFact[], options: { supersede?: boolean; attributeFallback?: boolean; requestedAt?: Date; derivation?: { trust: WriteTrust; inputs: readonly TaintInput[] } } = {}): Promise<{ inserted: number; duplicate: number; superseded: number; ids: number[] }> {
+  facts: FenceInputFact[], options: { supersede?: boolean; attributeFallback?: boolean; entityIsKey?: boolean; requestedAt?: Date; derivation?: { trust: WriteTrust; inputs: readonly TaintInput[] } } = {}): Promise<{ inserted: number; duplicate: number; superseded: number; ids: number[] }> {
   const out = { inserted: 0, duplicate: 0, superseded: 0, ids: new Array<number>(facts.length) };
   for (const visibility of ['private', 'world'] as const) {
     const positions = facts.flatMap((fact, i) => fact.visibility === visibility ? [i] : []);
@@ -37,6 +38,8 @@ export async function publishManagedEntityFacts(engine: BrainEngine, sourceId: s
       facts: group.map(f => [f.fact, f.kind, f.source, f.notability, f.confidence ?? 1, f.validFrom?.toISOString() ?? null,
         f.validUntil?.toISOString() ?? null, f.sessionId, f.context ?? null, ...(f.originalSubject ? [f.originalSubject] : [])]) }, group[0].sessionId);
     const session = (await prepareManagedFactsSession(ctx, { turnText: '' }, options.derivation))!;
+    // #14145: nobody saves writeSingleFact's fact again when another write takes the page first.
+    session.entityMoveRetry = options.requestedAt !== undefined;
     let result = await resumeManagedFacts(engine, session);
     if (!result) {
       const signature = await resolveManagedFactsEmbedding(engine, session.config);
@@ -48,7 +51,7 @@ export async function publishManagedEntityFacts(engine: BrainEngine, sourceId: s
       const originalSubjects = new Map<ExtractedFact, string>();
       group.forEach((f, i) => { if (f.originalSubject) originalSubjects.set(extracted[i], f.originalSubject); });
       result = await publishManagedFacts(engine, session, ctx, extracted, visibility, undefined,
-        { supersede: options.supersede, explicitContext: true, attributeFallback: options.attributeFallback, originalSubjects });
+        { supersede: options.supersede, explicitContext: true, attributeFallback: options.attributeFallback, entityIsKey: options.entityIsKey, originalSubjects });
     }
     out.inserted += result.inserted;
     out.duplicate += result.duplicate;

@@ -13,9 +13,8 @@
  *   1. Pre-v0.30.3 putPage misroute (the case this check was designed for).
  *   2. Source X never completed initial sync, and the default page is
  *      unrelated content that happens to share the slug.
- * The doctor warning surfaces evidence; the operator decides which cause
- * applies and runs `gbrain sync --source X --full` or `gbrain delete <slug>`
- * accordingly.
+ * The doctor warning surfaces evidence and names `gbrain sync --source X
+ * --full`; the operator decides which cause applies and which page to keep.
  *
  * Implementation notes:
  *  - FS walk handles `.md` AND `.mdx` (codex OV13: matches `src/core/sync.ts`
@@ -38,8 +37,8 @@
  *    front of it; that location is empty when `local_path` is the toplevel,
  *    which is what managed sync pins for a source at its repo root (#5862).
  *    When git cannot place `local_path` in a work tree the source is not
- *    compared at all (a wrong slug shape false-positives, with delete advice
- *    naming an unrelated page) and is reported in `git_root_skipped`.
+ *    compared at all (a wrong slug shape false-positives, naming an unrelated
+ *    page) and is reported in `git_root_skipped`.
  */
 
 import { readdirSync, lstatSync, statSync } from 'fs';

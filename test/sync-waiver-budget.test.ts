@@ -21,7 +21,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
-import { raceSyncBudget, resetSyncPreparationBudget, SYNC_PREPARATION_DEFAULT_MS, SYNC_PREPARATION_MS_KEY, SyncPreparationBudgetExceeded, syncPreparationBudgetMs } from '../src/core/persistence/sync-waivers.ts';
+import { raceSyncBudget, resetSyncPreparationBudget, SYNC_PREPARATION_DEFAULT_MS, SYNC_PREPARATION_MS_KEY, SyncPreparationBudgetExceeded, SyncPreparationBudgetUnreadable, syncPreparationBudgetMs } from '../src/core/persistence/sync-waivers.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from '../src/core/persistence/sync-holds.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -52,21 +52,23 @@ test('raceSyncBudget: a fast preparation wins, a hung one rejects at the budget,
 });
 
 test('syncPreparationBudgetMs: the documented default, a configured value, a malformed value, and a memo within its TTL', async () => {
-  const fake = (value: string | null) => ({ getConfig: async () => value }) as unknown as Pick<BrainEngine, 'getConfig'>;
+  // The budget row is read on `executeRaw`, under a bound; `getConfig` is not asked (it has no bound on the wait for a connection).
+  const fake = (value: string | null) => ({ kind: 'postgres', getConfig: async () => value, executeRaw: async () => [{ value }] }) as unknown as Pick<BrainEngine, 'kind' | 'getConfig' | 'executeRaw'>;
   expect(await syncPreparationBudgetMs(fake(null))).toBe(SYNC_PREPARATION_DEFAULT_MS);
   expect(SYNC_PREPARATION_DEFAULT_MS).toBe(120_000);
   expect(await syncPreparationBudgetMs(fake('45000'))).toBe(45_000);
   expect(await syncPreparationBudgetMs(fake('soon'))).toBe(SYNC_PREPARATION_DEFAULT_MS);
   expect(await syncPreparationBudgetMs(fake('-5'))).toBe(SYNC_PREPARATION_DEFAULT_MS);
   let reads = 0;
-  const counted = { getConfig: async () => { reads++; return '30000'; } } as unknown as Pick<BrainEngine, 'getConfig'>;
+  const counted = { kind: 'postgres', getConfig: async () => null, executeRaw: async () => { reads++; return [{ value: '30000' }]; } } as unknown as Pick<BrainEngine, 'kind' | 'getConfig' | 'executeRaw'>;
   expect(await syncPreparationBudgetMs(counted, 1000)).toBe(30_000);
   expect(await syncPreparationBudgetMs(counted, 2000)).toBe(30_000);
   expect(reads).toBe(1);
   expect(await syncPreparationBudgetMs(counted, 10_000)).toBe(30_000);
   expect(reads).toBe(2);
-  const failing = { getConfig: async () => { throw new Error('database away'); } } as unknown as Pick<BrainEngine, 'getConfig'>;
+  const failing = { kind: 'postgres', getConfig: async () => { throw new Error('database away'); }, executeRaw: async () => { throw new Error('database away'); } } as unknown as Pick<BrainEngine, 'kind' | 'getConfig' | 'executeRaw'>;
   expect(await syncPreparationBudgetMs(failing)).toBe(SYNC_PREPARATION_DEFAULT_MS);
+  await expect(syncPreparationBudgetMs(failing, Date.now(), { required: true })).rejects.toBeInstanceOf(SyncPreparationBudgetUnreadable);
 });
 
 test('forced probe: under a 1 ms budget the waiver screen cannot decide, so a full re-sync admits every unchanged file instead of waiving it', () => withEnv({ GBRAIN_HOME: home }, async () => {

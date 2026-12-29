@@ -74,7 +74,7 @@ export interface SlotConfig {
   model: string;
 }
 
-/** Output cap floor for native Anthropic adaptive-only judges (Opus 5.5, Fable 5.x); mirrors grade-takes.ts. */
+/** Output cap floor for native Anthropic adaptive-only judges (Opus 5.5, Opus and Sonnet 5.6, Fable 5.x); mirrors grade-takes.ts. */
 export const CROSS_MODAL_ADAPTIVE_MAX_TOKENS = 4096;
 
 export interface CrossModalSlotCallOptions {

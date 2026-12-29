@@ -65,8 +65,9 @@ describe('scanSensitive — family composition', () => {
     const families = findings.map((f) => f.family);
 
     expect(families).toContain('secret:anthropic');
-    expect(families).toContain('pii:email');
     expect(families).toContain('pii:phone');
+    // An address is ordinary content; only the user's own patterns may name one.
+    expect(families).not.toContain('pii:email');
     expect(families).toContain('path');
     expect(families).toContain('blocklist');
     expect(families).toContain('pattern-file');
@@ -136,7 +137,7 @@ describe('scanSensitive — fingerprint allowlist un-drops per family', () => {
     return { before, after };
   }
 
-  for (const family of ['secret:anthropic', 'pii:email', 'pii:phone', 'path', 'blocklist', 'pattern-file']) {
+  for (const family of ['secret:anthropic', 'pii:phone', 'path', 'blocklist', 'pattern-file']) {
     test(`allowlisting a ${family} fingerprint suppresses it (uniform escape hatch)`, () => {
       const { before, after } = undrop(family);
       const target = before.find((f) => f.family === family)!;
@@ -149,16 +150,17 @@ describe('scanSensitive — fingerprint allowlist un-drops per family', () => {
   }
 
   test('same value matched by two families is suppressed in both by one fingerprint', () => {
-    // The shipped pattern-file defaults include an email regex, so an email
-    // fires pii:email AND pattern-file with the SAME matched value — one
-    // allowlist line must silence both.
+    // A user pattern for the phone number fires pii:phone AND pattern-file with
+    // the SAME matched value — one allowlist line must silence both.
     const root = ws();
-    const before = scanSensitive(DIRTY, makeConfig(root));
-    const email = before.find((f) => f.family === 'pii:email')!;
-    writeFileSync(join(root, SCAN_ALLOW_FILENAME), `${email.fingerprint}\n`);
-    const after = scanSensitive(DIRTY, makeConfig(root));
-    expect(after.map((f) => f.family)).not.toContain('pii:email');
-    expect(after.filter((f) => f.fingerprint === email.fingerprint)).toEqual([]);
+    const patternLines = [String.raw`555-123-4567`];
+    const before = scanSensitive(DIRTY, makeConfig(root, { patternLines }));
+    const phone = before.find((f) => f.family === 'pii:phone')!;
+    expect(before.filter((f) => f.fingerprint === phone.fingerprint).map((f) => f.family)).toEqual(['pii:phone', 'pattern-file']);
+    writeFileSync(join(root, SCAN_ALLOW_FILENAME), `${phone.fingerprint}\n`);
+    const after = scanSensitive(DIRTY, makeConfig(root, { patternLines }));
+    expect(after.map((f) => f.family)).not.toContain('pii:phone');
+    expect(after.filter((f) => f.fingerprint === phone.fingerprint)).toEqual([]);
   });
 });
 

@@ -269,7 +269,7 @@ for (const backend of testBackends()) {
       expect(res.isError, res.content[0]?.text).not.toBe(true);
       const read = JSON.parse(res.content[0]!.text) as { compiled_truth: string; quoted?: string; trust_tier?: string };
       expect([read.trust_tier, read.quoted]).toEqual(['external_untrusted', 'transcript']);
-      expect(read.compiled_truth).toBe(MARKER(SLUGS.open) + '\n\u0060\u0060\u0060text\nOpen call canary9284open.\n\u0060\u0060\u0060');
+      expect(read.compiled_truth).toBe(MARKER(SLUGS.open) + '\n\u0060\u0060\u0060\u0060\u0060text\nOpen call canary9284open.\n\u0060\u0060\u0060\u0060\u0060');
     }, 180_000);
   });
 }

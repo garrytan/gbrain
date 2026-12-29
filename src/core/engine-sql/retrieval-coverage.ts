@@ -28,6 +28,7 @@ import { RETIRED_ATOMS_EXCLUDE_PREFIX } from '../search/source-boost.ts';
 import { budgetRowAppliesFilter } from '../page-size-policy.ts';
 import { projectionClassSql } from '../page-state/projection-class.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
+import { FACT_WORD_RE } from '../word-pattern.ts';
 import { ACTIVATION_SERVED_REVISION } from '../search/safe-chunks.ts';
 import type { ProjectionReadinessScope } from '../search/projection-readiness.ts';
 
@@ -93,7 +94,7 @@ export function coverageRelevance(
   stopwords: ReadonlySet<string>,
   imageArm = false,
 ): CoverageRelevance {
-  const terms = [...new Set(queryText.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}'-]+/gu) ?? [])]
+  const terms = [...new Set(queryText.toLowerCase().match(FACT_WORD_RE) ?? [])]
     .filter(t => t.length >= 3 && !stopwords.has(t)).slice(0, 12);
   return {
     all: results.length === 0,

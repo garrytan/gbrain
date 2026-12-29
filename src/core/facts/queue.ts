@@ -19,6 +19,9 @@
  */
 
 import { withoutCallerAccess } from '../search/private-visibility.ts';
+import { randomUUID } from 'node:crypto';
+import { currentSpendRun, withSpendRun, type SpendRun } from '../spend-hook/setting.ts';
+import { withoutPaidCallsOff } from '../paid-calls-off.ts';
 import { currentAIAttribution, withAIAttribution, type AIAttribution } from '../ai/invocation-guard.ts';
 import { registerBackgroundWorkDrainer } from '../background-work.ts';
 import { currentEngineScope, runInEngineScope } from '../engine-scope.ts';
@@ -51,6 +54,8 @@ interface QueueEntry {
   enqueuedAt: number;
   /** Model calls the job makes are attributed to whoever enqueued it. */
   attribution: AIAttribution;
+  /** Who caused the entry, for the spending hook. */
+  spendRun: Pick<SpendRun, 'command' | 'job' | 'source' | 'remote' | 'client' | 'engine'>;
   /** The pump runs in whichever caller's async context started it, so each job resumes its own enqueuer's engine scope. */
   engine: object | undefined;
 }
@@ -107,10 +112,10 @@ export class FactsQueue {
       this.pending.shift();
       this.counters.dropped_overflow += 1;
     }
-    this.pending.push({ job, sessionId, enqueuedAt: Date.now(), attribution: { ...currentAIAttribution(), effect: 'facts-queue' }, engine: currentEngineScope() });
+    this.pending.push({ job, sessionId, enqueuedAt: Date.now(), attribution: { ...currentAIAttribution(), effect: 'facts-queue' }, engine: currentEngineScope(), spendRun: { ...currentSpendRun() } });
     this.counters.enqueued += 1;
     // Non-blocking pump: schedule on microtask so callers stay sync. GBRA-218: outside the enqueuing caller's access record.
-    withoutCallerAccess(() => queueMicrotask(() => { void this.pump(); }));
+    withoutPaidCallsOff(() => withoutCallerAccess(() => queueMicrotask(() => { void this.pump(); })));
     return this.pending.length;
   }
 
@@ -220,8 +225,9 @@ export class FactsQueue {
   }
 
   private async runEntry(entry: QueueEntry): Promise<void> {
+    const caller = entry.spendRun;
     try {
-      await runInEngineScope(entry.engine, () => withAIAttribution(entry.attribution, () => entry.job(this.internalAbort.signal)));
+      await runInEngineScope(entry.engine, () => withSpendRun({ command: caller.command, job: caller.job, source: caller.source, remote: caller.remote, client: caller.client, engine: caller.engine, id: `facts:${randomUUID()}` }, () => withAIAttribution(entry.attribution, () => entry.job(this.internalAbort.signal))));
       this.counters.completed += 1;
     } catch (err) {
       // Don't propagate; caller sees nothing — the queue surface is fire-and-
@@ -256,6 +262,17 @@ let _singleton: FactsQueue | null = null;
 export function getFactsQueue(opts?: FactsQueueOpts): FactsQueue {
   if (!_singleton) _singleton = new FactsQueue(opts);
   return _singleton;
+}
+
+/**
+ * #13122: a resident serve's last use of the queue, before it closes the database. Running extractions get `graceMs` to
+ * finish; the rest are aborted and get `settleMs` to record that this shutdown interrupted them, so each page is extracted
+ * once more instead of being held. Pages not started stay pending. The total stays well under the callers' 3 s and 5 s exit
+ * deadlines, because a process that exits before the database closes can leave a PGLite brain unable to start.
+ */
+export async function stopFactsQueueForExit(graceMs = 500, settleMs = 500): Promise<void> {
+  const queue = getFactsQueue();
+  if ((await queue.drainPending({ timeout: graceMs })).unfinished > 0) await Promise.race([queue.shutdown(), sleep(settleMs)]);
 }
 
 /** Test helper: reset the process-level singleton. */

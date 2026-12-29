@@ -105,6 +105,14 @@ describe('plan blockers from a probe', () => {
     expect(targetProbeBlockers({ ...probe, role: { name: 'postgres', superuser: true, bypassRls: true } }, routes)).toEqual([]);
   });
 
+  test('a server without a Data API role needs neither BYPASSRLS nor the auto-RLS event trigger (#13986)', () => {
+    const probe: TargetProbe = { ...baseProbe, vector: { installed: '0.8.0', available: '0.8.0', halfvec: true },
+      role: { name: 'gbrain_app', superuser: false, bypassRls: false }, autoRls: { eventTrigger: false, functionOwner: 'postgres' } };
+    expect(targetProbeBlockers({ ...probe, dataApi: false }, routes)).toEqual([]);
+    expect(targetProbeBlockers({ ...probe, dataApi: true }, routes).map(b => b.id)).toEqual(['bypassrls', 'auto_rls_event_trigger']);
+    expect(targetProbeBlockers({ ...probe, dataApi: false, autoRls: { eventTrigger: true, functionOwner: 'postgres' } }, routes)).toEqual([]);
+  });
+
   test('auth failure, unreachable DDL route and the forced bypass', () => {
     const auth = thrown(() => assertTargetReachable({ ...baseProbe, auth: false, error: { code: '28P01', message: 'password authentication failed' } }, routes));
     expect(auth).toMatchObject({ code: 'graduation_target_auth_failed' });

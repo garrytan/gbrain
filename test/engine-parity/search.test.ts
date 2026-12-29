@@ -5,8 +5,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: every search method returns the same ranked slugs (and the same
  *    rounded scores where the score is a pure function of the data) on every
- *    engine arm (PGLite always; Postgres with DATABASE_URL; a Rust arm later
- *    through test/engine-parity/harness.ts).
+ *    engine arm (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine whose keyword/vector ranking, filters (type, slug
  *    excludes, soft delete, quarantine), paging or AND-to-OR fallback drifts:
  *    `query` and `search` return different pages depending on the backend.
@@ -585,56 +584,6 @@ describe('engine parity: search', () => {
       return out;
     },
   );
-
-  // The harness counts a typed refusal as an acceptable Rust outcome for a case, so the case above would also pass on a Rust
-  // arm that still refused excludePrivate (the arm's tally says how many cases ended on a refusal). This test fails on that
-  // arm: it reads the answer, and it asserts the options the store still cannot answer. A refusal caught inside a parity
-  // case would fail the arm's check, so both are asserted here on the Rust arm's own engine.
-  test('the Rust arm answers excludePrivate and still refuses the options it cannot answer beside it', async () => {
-    const rust = arms().find((arm) => arm.backend === 'rust');
-    if (!rust) return;
-    const engine = rust.engine;
-    await seedPage(engine, { slug: 'notes/refusal-probe', input: { type: 'note', title: 'Refusal probe', compiled_truth: 'periwinkle ledger', timeline: '' }, chunks: [chunk(0, 'periwinkle ledger')] });
-    await seedPage(engine, {
-      slug: 'notes/refusal-hidden',
-      input: { type: 'note', title: 'Refusal hidden', compiled_truth: 'periwinkle periwinkle periwinkle ledger', timeline: '', frontmatter: { visibility: 'private' } },
-      chunks: [chunk(0, 'periwinkle periwinkle periwinkle ledger')],
-    });
-    const slugs = async (opts: Parameters<BrainEngine['searchKeyword']>[1]) => (await engine.searchKeyword('periwinkle ledger', opts)).map((r) => r.slug);
-    expect(await slugs({ limit: 5 })).toEqual(['notes/refusal-hidden', 'notes/refusal-probe']);
-    expect(await slugs({ limit: 5, excludePrivate: true })).toEqual(['notes/refusal-probe']);
-    expect(await slugs({ limit: 1, excludePrivate: true })).toEqual(['notes/refusal-probe']);
-    const refusal = async (run: () => Promise<unknown>) => {
-      const error = await run().then(() => null, (e: unknown) => e as { code?: string; message?: string });
-      return { code: error?.code, message: error?.message };
-    };
-    for (const extra of [{ minTrust: 'medium' }, { suppressFlagged: true }, { notAnOption: true }]) {
-      const got = await refusal(() => engine.searchKeyword('periwinkle', { excludePrivate: true, ...extra } as never));
-      expect(got.code).toBe('engine_capability_missing');
-      expect(got.message).toContain(Object.keys(extra)[0]!);
-    }
-    // The title arm and the page count answer excludePrivate too (their own parity cases read the rows); the other keyword
-    // members refuse it.
-    expect((await engine.searchTitles('refusal probe', { limit: 5, excludePrivate: true })).map((r) => r.slug)).toEqual(['notes/refusal-probe']);
-    expect((await engine.searchTitles('refusal', { limit: 5 })).map((r) => r.slug).sort()).toEqual(['notes/refusal-hidden', 'notes/refusal-probe']);
-    for (const extra of [{ minTrust: 'medium' }, { suppressFlagged: true }, { notAnOption: true }]) {
-      const got = await refusal(() => engine.searchTitles('refusal', { excludePrivate: true, ...extra } as never));
-      expect(got.code).toBe('engine_capability_missing');
-      expect(got.message).toContain(Object.keys(extra)[0]!);
-    }
-    expect(await engine.countKeywordPages('periwinkle', { excludePrivate: true })).toBe(1);
-    expect(await engine.countKeywordPages('periwinkle')).toBe(2);
-    // searchKeywordPages serves excludePrivate too (as searchKeyword does), so its visible rows match.
-    const pages = await engine.searchKeywordPages('periwinkle', { excludePrivate: true }, { limit: 5, offset: 0 });
-    expect(pages.map((r) => r.slug)).toEqual(['notes/refusal-probe']);
-    const others: Array<[string, () => Promise<unknown>]> = [
-      ['searchKeywordChunks', () => engine.searchKeywordChunks('periwinkle', { excludePrivate: true })],
-    ];
-    for (const [member, run] of others) {
-      const got = await refusal(run);
-      expect({ member, code: got.code, message: got.message }).toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining('option excludePrivate') });
-    }
-  });
 
   parityTest(
     'searchTitles with excludePrivate hides the pages the private-page policy hides, matches titles only and counts only visible pages',

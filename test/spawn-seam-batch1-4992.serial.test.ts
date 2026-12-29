@@ -119,7 +119,8 @@ describe('gbrain hook detached launches (#4992 batch 1)', () => {
       expect(call.options.windowsHide).toBe(true);
       const env = call.options.env as Record<string, string | undefined>;
       expect(env.GBRAIN_HOME).toBe(tmp);
-      for (const key of GIT_LOCAL_ENV_VARS) expect(env[key]).toBeUndefined();
+      for (const key of GIT_LOCAL_ENV_VARS) if (key !== 'GIT_CONFIG_COUNT') expect(env[key]).toBeUndefined();
+      expect([env.GIT_CONFIG_COUNT, env.GIT_CONFIG_KEY_0, env.GIT_CONFIG_VALUE_0]).toEqual(['1', 'core.fsync', 'all']);
     }
   });
 });

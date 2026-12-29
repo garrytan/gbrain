@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+The restore command gbrain doctor prints, gbrain repair generations --kind <kind> --mode restore --since <period>, now brings back only what was lost. For facts and takes tables it used to undo the last table change of every page in the period, which ended facts saved there, and a second run undid the first. It now adds the lost rows to each page as it is and ends none; rows reworded in place are counted and left alone. For the other kinds it lists only keys that lost something. The preview names what comes back and what would end. To undo one page's last table change whole, use --key page:<slug> without --since. A preview saved by an older gbrain for a facts or takes table is refused; run the preview again. If you ran the old command, check gbrain repair generations --kind fact_fence --mode restore --since 30d: it lists facts the old run ended, unless the page's facts table changed again since.

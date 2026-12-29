@@ -22,9 +22,6 @@ export interface PublishedWorksSourceMeta {
 }
 
 /**
- * Pre-work native-only Rust guard (Plan §3.4 & Gate 7):
- * refuses BEFORE any network fetch, lock acquisition, or filesystem write when
- * the active engine does not support SQL cursors (raw_sql).
  */
 export function assertPublishedWorksSqlCapability(engine: Pick<BrainEngine, 'kind'> & { capabilities?: EngineCapabilities; executeRaw?: unknown }): void {
   if (!isSqlEngineKind(engine.kind) || (engine.capabilities && !engine.capabilities.has('raw_sql')) || typeof engine.executeRaw !== 'function') {

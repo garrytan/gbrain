@@ -56,6 +56,7 @@ import { publicationAttribution } from './attribution.ts';
 import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
 import { queuePublicationEffects, queuesMentionLinks, reconcileFinishedBatch } from './effect-journal.ts';
 import { timePublicationStep } from './publication-timing.ts';
+import { keepRepublishedFile } from './detached-pages.ts';
 import { assertUnboundPublication, classifyUnboundPage } from './unbound-source.ts';
 import { boundPublication, declarePublication, publicationLeaseMs, publicationTransaction, type PublicationBound } from './publication-deadline.ts';
 import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
@@ -70,7 +71,7 @@ import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-gu
 import { isStreamedContent } from './large-file.ts';
 import { sharedReadFailure } from './bounded-reads.ts';
 import { chargedInterruption, decoratePublicationOutcome, finishPreparationStalled, finishUnpublishedFailure, pageRecoveryRecord, persistenceFileHash, preparationAbortReason,
-  publicationPostimage, publishMutation, publishPersistenceFile, recoverPublication, releaseChargedInterruption, type PreparedMutation, type PublicationHooks } from './coordinator.ts';
+  publicationPostimage, publishMutation, publishPersistenceFile, preparedElsewhere, recoverPublication, releaseChargedInterruption, settlePublishedSlug, type PreparedMutation, type PublicationHooks } from './coordinator.ts';
 import { withAttempt } from './publication-failure.ts';
 import { chargedInterruptionDetail, transientInterruption, type TransientInterruption } from './transient-retry.ts';
 import { pipelined } from '../page-state/transactions.ts';
@@ -322,7 +323,8 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
     for (let i = 0; i < rows.length; i++) {
       const file = prepared[i]!.file;
       if (!file || prepared[i]!.noop) continue;
-      if (!isWriteTargetContained(file.path, file.root)) return none;
+      // A checkout that moved since preparation takes the single path too, which prepares the write again.
+      if (!isWriteTargetContained(file.path, file.root) || preparedElsewhere([file], binding)) return none;
       const member = { row: rows[i]!, ...pageRecoveryRecord(rows[i]!, file, binding) };
       // A large prior file is copied to its before stage ahead of the transaction: the single path does that.
       if (member.record.staging?.before) return none;
@@ -415,15 +417,23 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
             // G7a (git-declared.ts): a strict member never writes or commits a private page's bytes; one refusal rolls the group back.
             await assertNoPrivateCommit(tx, row, member, snapshot, binding);
             if (file) {
-              if (persistenceFileHash(file.record.path) !== file.record.beforeHash) throw new OperationError('unexpected_file_bytes', 'The canonical file changed during preparation.', 'The members publish one at a time.');
+              const assertUnedited = () => {
+                if (persistenceFileHash(file.record.path) !== file.record.beforeHash) throw new OperationError('unexpected_file_bytes', 'The canonical file changed during preparation.', 'The members publish one at a time.');
+              };
+              assertUnedited();
               await seam('before_publication', row);
-              await withFilesystemPublication([file.record.root], async () => publishPersistenceFile(member.file!, file.record.staging?.publication?.path));
+              await withFilesystemPublication([file.record.root], async () => publishPersistenceFile(member.file!, file.record.staging?.publication?.path, assertUnedited));
               await seam('after_publication', row);
               if (attribute) await setMemberAttribution(tx, publicationAttribution(row, member.trust));
             }
+            await keepRepublishedFile(tx, row, snapshot, !!member.file?.content && !member.noop);
             member.postimage = undefined;
             const outcome = await withBeliefBatch(tx, publicationBeliefOptions(row, member.additionalPageKeys, beliefReport),
-              () => timePublicationStep('apply', row.slug, () => member.apply(tx, snapshot)));
+              () => timePublicationStep('apply', row.slug, async () => {
+                const applied = await member.apply(tx, snapshot);
+                await settlePublishedSlug(tx, row.source_id, row.slug, snapshot);
+                return applied;
+              }));
             await classifyUnboundPage(tx, row);
             if (member.databaseOnlyReason === 'mirror_read_only') await classifyMirrorPage(tx, row);
             const final = await publicationPostimage(tx, row, member);

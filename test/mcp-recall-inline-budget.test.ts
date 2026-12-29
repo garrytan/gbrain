@@ -6,10 +6,11 @@
  *    comfortably inside Claude Code's inline tool-result threshold (<= 23 KB
  *    JSON body / <= 25 KB total model-visible text, including when room access
  *    marks attach) instead of returning 50 full chunks (~130-163 KB) that
- *    spill to disk and force extra Bash turns. Explicit caller sizing (`limit`,
- *    `budget_tokens`, `max_chars`, `return_unit`), local CLI (`remote: false`),
- *    thin CLI (`thinClient`), and `mcp.result_rows: full` keep their full
- *    uncompacted response, small responses already under the budget stay
+ *    spill to disk and force extra Bash turns. A call that names a size (`limit`,
+ *    `budget_tokens`, `max_chars`, `return_unit`) keeps its rows whole up to
+ *    what a client shows (45,000 bytes) and names the call for the rest; local
+ *    CLI (`remote: false`), thin CLI (`thinClient`), and `mcp.result_rows: full`
+ *    keep their full uncompacted response, small responses already under the budget stay
  *    byte-identical, and GBRA-498 Rule 1 holds (a room declaration never
  *    shortens or reorders a recall reply and its room summary/notices match
  *    the exact emitted rows).
@@ -33,6 +34,7 @@ import { operations } from '../src/core/operations.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { allowedOpNames } from '../src/mcp/surface.ts';
 import { budgetMcpRecallResult, DEFAULT_RECALL_INLINE_BYTES } from '../src/mcp/recall-inline-budget.ts';
+import { MAX_ANSWER_BYTES } from '../src/core/search/answer-size.ts';
 import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { readRoomDeclaration } from '../src/core/access/room.ts';
 import { RESPONSE_SCHEMAS } from '../src/core/verbs.ts';
@@ -92,6 +94,8 @@ beforeAll(async () => {
   await engine.connect({ engine: 'pglite' } as never);
   await engine.initSchema();
   await engine.setConfig('search.track_retrieval', 'false');
+  // Long rows, so that an answer has something to cut; the default rows are short (question-passages.test.ts).
+  await engine.setConfig('search.long_page_unit', 'section');
   await asOwner(engine, async tx => {
     for (let i = 0; i < 50; i++) {
       const slug = `notes/harbor-retry-${String(i).padStart(2, '0')}`;
@@ -133,7 +137,7 @@ const visibleBytes = (res: Awaited<ReturnType<typeof dispatchToolCall>>) =>
 describe('MCP recall inline payload budget (GST-5567)', () => {
   test('starter-mode recall on a 50-hit realistic corpus stays <= 23 KB JSON (<= 25 KB visible) with top hits & surface-safe continuation', async () => {
     const fullExplicit = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
-      dispatchToolCall(engine, 'recall', { query: QUERY, limit: 50 }, STARTER_OPTS));
+      dispatchToolCall(engine, 'recall', { query: QUERY }, { ...STARTER_OPTS, resultRows: 'full' }));
     expect(fullExplicit.isError).toBeFalsy();
     const fullBytes = Buffer.byteLength(fullExplicit.content[0]!.text, 'utf8');
     const fullBody = JSON.parse(fullExplicit.content[0]!.text);
@@ -148,7 +152,7 @@ describe('MCP recall inline payload budget (GST-5567)', () => {
     const jsonBytes = Buffer.byteLength(jsonText, 'utf8');
     const totalBytes = visibleBytes(starterDefault);
     if (process.env.PRINT_RECALL_SIZES === '1') {
-      process.stderr.write(`[gst-5567] before(limit=50)=${fullBytes}B after(default)=${jsonBytes}B visible=${totalBytes}B kept=${JSON.parse(jsonText).results.length}/50\n`);
+      process.stderr.write(`[gst-5567] before(result_rows=full)=${fullBytes}B after(default)=${jsonBytes}B visible=${totalBytes}B kept=${JSON.parse(jsonText).results.length}/50\n`);
     }
 
     expect(jsonBytes).toBeLessThanOrEqual(DEFAULT_RECALL_INLINE_BYTES);
@@ -174,7 +178,7 @@ describe('MCP recall inline payload budget (GST-5567)', () => {
     expect(body.feedback).toBeUndefined();
 
     // Top-ranked order is preserved verbatim, with richer excerpts on top-5 hits than tail hits.
-    expect(body.results.length).toBeGreaterThanOrEqual(10);
+    expect(body.results.length).toBe(8);
     expect(body.results.map((r: { slug: string }) => r.slug)).toEqual(
       fullBody.results.slice(0, body.results.length).map((r: { slug: string }) => r.slug),
     );
@@ -239,12 +243,14 @@ describe('MCP recall inline payload budget (GST-5567)', () => {
     }
   });
 
-  test('explicit caller controls (limit, budget_tokens, max_chars, remote=false, thinClient, resultRows=full) bypass inline trimming', async () => {
+  test('explicit caller controls (budget_tokens, max_chars, remote=false, thinClient, resultRows=full) bypass inline trimming; limit keeps rows whole and names the rest', async () => {
     const withLimit = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
       dispatchToolCall(engine, 'recall', { query: QUERY, limit: 50 }, STARTER_OPTS));
     const limitBody = JSON.parse(withLimit.content[0]!.text);
-    expect(limitBody.results.length).toBe(50);
-    expect(limitBody.inline_budget).toBeUndefined();
+    expect(Buffer.byteLength(withLimit.content.map(c => c.text).join('\n'), 'utf8')).toBeLessThanOrEqual(MAX_ANSWER_BYTES);
+    expect(limitBody.results.length).toBeGreaterThan(10);
+    expect(limitBody.inline_budget).toMatchObject({ results_dropped: 50 - limitBody.results.length, excerpts_compacted: 0 });
+    expect(withLimit.content.some(c => c.text.includes(`Next part: recall {"query":${JSON.stringify(QUERY)},"limit":50,"cursor":"rows:0.${limitBody.results.length}"}`))).toBe(true);
 
     const localCli = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
       dispatchToolCall(engine, 'recall', { query: QUERY }, { remote: false, sourceId: 'default' }));
@@ -533,7 +539,7 @@ describe('budgetMcpRecallResult unit edge cases', () => {
     expect(starterOut.results[0].delivered.truncated).toBe(true);
     expect(starterOut.results[0].delivered.match_spans).toEqual([{ chunk_id: 77, start: 20, end: 80 }]);
     expect(starterOut.results[0].delivered.unmapped_chunk_ids).toEqual([78]);
-    expect(starterOut.results[0].delivered.tokens).toBeLessThan(1000);
+    expect(starterOut.results[0].delivered.tokens).toBeLessThan(1300);
     expect(starterOut.delivery.blocks).toBe(1);
     expect(starterOut.delivery.tokens_delivered).toBe(starterOut.results[0].delivered.tokens);
     expect(starterOut.delivery.budget_used).toBeGreaterThanOrEqual(starterOut.delivery.tokens_delivered);
@@ -577,11 +583,13 @@ describe('budgetMcpRecallResult unit edge cases', () => {
     expect(fullOut.delivery.blocks).toBe(fullOut.results.length);
     expect(fullOut.delivery.dropped).toBe(30 - fullOut.results.length);
     expect(fullOut.delivery.dropped_reasons.inline_budget).toBe(30 - fullOut.results.length);
-    expect(fullOut.results[0].chunk).toContain('get_page("docs/page-0", source_id="peer", around_chunk_id=400)]');
+    // The first three passages are whole; the fourth is the first excerpt.
+    expect(fullOut.results.slice(0, 3).map((x: { chunk: string }) => x.chunk)).toEqual(raw.results.slice(0, 3).map(x => x.chunk));
+    expect(fullOut.results[3].chunk).toContain('get_page("docs/page-3", source_id="peer", around_chunk_id=403)]');
 
     const starterOut = budgetMcpRecallResult(raw, { query: 'page' }, { remote: true, surface: 'starter', canGetPage: true }) as any;
-    expect(starterOut.results[0].chunk).toContain('get_page("docs/page-0", source_id="peer") for full text]');
-    expect(starterOut.results[0].chunk).not.toContain('around_chunk_id');
+    expect(starterOut.results[3].chunk).toContain('get_page("docs/page-3", source_id="peer") for full text]');
+    expect(starterOut.results[3].chunk).not.toContain('around_chunk_id');
   });
 
   test('strictly meets maxBytes even with a 24 KB title, 24 KB fact context, or huge non-array metadata', () => {
@@ -677,23 +685,30 @@ describe('budgetMcpRecallResult unit edge cases', () => {
 
   test('never splits <REDACTED:...> markers or UTF-16 surrogate pairs at the excerpt cut boundary', () => {
     const marker = '<REDACTED:secret:ss_0123456789ab>';
-    const chunkWithRedaction = 'a'.repeat(1190) + marker + 'b'.repeat(25_000);
-    const chunkWithEmoji = 'a'.repeat(1199) + '🚀' + 'b'.repeat(25_000);
+    // Two cut places: a first result past its share of the answer (20% of 23,000), and the 1,200 characters of the fourth and fifth.
+    const redactionAt = (cut: number) => 'a'.repeat(cut - 10) + marker + 'b'.repeat(25_000);
+    const emojiAt = (cut: number) => 'a'.repeat(cut - 1) + '🚀' + 'b'.repeat(25_000);
+    const hit = (slug: string, chunk: string) => ({ slug, title: slug, chunk, evidence: 'keyword_exact', create_safety: 'exists', provenance: slug });
     const raw = {
       protocol_version: 1,
       facts: [],
       total: 0,
       results: [
-        { slug: 'notes/redacted', title: 'R', chunk: chunkWithRedaction, evidence: 'keyword_exact', create_safety: 'exists', provenance: 'notes/redacted' },
-        { slug: 'notes/emoji', title: 'E', chunk: chunkWithEmoji, evidence: 'keyword_exact', create_safety: 'exists', provenance: 'notes/emoji' },
+        hit('notes/redacted', redactionAt(4_599)),
+        hit('notes/emoji', emojiAt(4_599)),
+        hit('notes/short', 'short'),
+        hit('notes/redacted-4', redactionAt(1_200)),
+        hit('notes/emoji-5', emojiAt(1_200)),
       ],
     };
     const out = budgetMcpRecallResult(raw, { query: 'test' }, { remote: true, canGetPage: true }) as any;
     expect(Buffer.byteLength(JSON.stringify(out), 'utf8')).toBeLessThanOrEqual(DEFAULT_RECALL_INLINE_BYTES);
-    const r0: string = out.results[0].chunk;
-    expect(r0.includes('<REDACTED:')).toBe(false);
-    const r1: string = out.results[1].chunk;
-    expect(r1.isWellFormed()).toBe(true);
+    const cuts = out.results.map((x: { chunk: string }) => x.chunk.indexOf('… [truncated '));
+    expect(cuts).toEqual([4_589, 4_598, -1, 1_190, 1_199]);
+    for (const x of out.results) {
+      expect(x.chunk.includes('<REDACTED:')).toBe(false);
+      expect(x.chunk.isWellFormed()).toBe(true);
+    }
   });
 
   test('prunes facts_groups and entity_unspecified to kept facts and keeps single giant quoted fact intact', () => {

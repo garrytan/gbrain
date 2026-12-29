@@ -39,6 +39,7 @@ import { sanitizeRemoteBody } from '../remote-body.ts';
 import { MANAGED_LINK_SOURCES, maskLinksFence } from '../links-fence.ts';
 import { ensureWellFormed } from '../text-safe.ts';
 import { holdAppliesToPageSql } from '../write-gate-binding.ts';
+import { endedWithoutInputSql } from '../facts/private-fact-pages.ts';
 
 /** The origin slot of a fence trust marker: the chunk holds facts-fence rows, not page prose. */
 export const FENCE_TRUST_ORIGIN = 'facts-fence';
@@ -52,6 +53,12 @@ export interface FenceChunkOverlay {
   unconfirmed?: ReadonlySet<number>;
   /** GST-2891: world cells held from the current caller (`hideHeld`), all of them in `omit` too. */
   held?: ReadonlySet<number>;
+}
+
+/** Two overlays with the same key split every body the same way. */
+export function fenceOverlayKey(overlay: FenceChunkOverlay | null | undefined): string {
+  const sorted = (rows: Iterable<number> | undefined) => [...rows ?? []].sort((a, b) => a - b);
+  return JSON.stringify([sorted(overlay?.omit), [...overlay?.demote ?? []].sort(([a], [b]) => a - b), sorted(overlay?.unconfirmed)]);
 }
 
 export function fenceOverlayIsEmpty(overlay: FenceChunkOverlay | null | undefined): boolean {
@@ -123,6 +130,11 @@ export function splitFenceOverlay(text: string, overlay: FenceChunkOverlay | nul
   return { main, lowTier: renderFenceLowTier(fenceLowTierRows(text, overlay)) };
 }
 
+/** The same page without the rows below its tier: `splitFenceOverlay` then renders only the page's own text and rows. */
+export function ownRowsOverlay(overlay: FenceChunkOverlay | undefined): FenceChunkOverlay | undefined {
+  return overlay?.demote.size ? { ...overlay, omit: new Set([...overlay.omit, ...overlay.demote.keys()]), demote: new Map() } : overlay;
+}
+
 /** A visible world fence row of a body whose tier is below the page tier, with that tier, in body order. */
 export interface FenceLowTierRow { tier: TrustTier; unconfirmed: boolean; row: ParsedFact }
 
@@ -179,6 +191,24 @@ export function withPendingFenceRows<T>(rows: PendingFenceRows, fn: () => Promis
 }
 
 /**
+ * `fn` prepares the text of a page a restore brings back: a fence row that has no fact row gets one in this publication, at
+ * a restore's tier for new facts, so it is not the page's own.
+ */
+export async function withRestoredFenceRows<T>(engine: Pick<BrainEngine, 'readFenceOverlayRows'>, page: { sourceId: string; slug: string; compiled_truth: string; timeline?: string | null }, fn: () => Promise<T>): Promise<T> {
+  const rows = [...worldFenceRows(page.compiled_truth), ...worldFenceRows(page.timeline)];
+  if (!rows.length) return fn();
+  const found = await engine.readFenceOverlayRows({ sourceId: page.sourceId, slug: page.slug }, rows.map(row => ({ row_num: row.rowNum, claim: row.claim, visibility: row.visibility, fp: null })), { hideHeld: false });
+  const rowNums = found.filter(row => !isTrustTier(row.row_tier)).map(row => Number(row.row_num));
+  return rowNums.length ? withPendingFenceRows({ sourceId: page.sourceId, slug: page.slug, rowNums, tier: fenceAppendPendingTier() }, fn) : fn();
+}
+
+/** `fn` with the pending rows declared here, wherever it is called later (a publication applied outside the preparation's context). */
+export function bindPendingFenceRows<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const pending = pendingRows.getStore();
+  return (...args) => pending ? pendingRows.run(pending, () => fn(...args)) : fn(...args);
+}
+
+/**
  * The tier a fence append's new rows are labeled with while chunks are
  * prepared. Fence appends (remember, extract_facts entity facts) are
  * agent-classified (trust/backfill.ts); a lower declared tier lowers it.
@@ -216,7 +246,7 @@ export function fenceRowHoldTexts(row: Pick<ParsedFact, 'claim' | 'context'>): H
  * GST-2891: SQL true when the world fence cell (`rowNum`, `claim`) of page (`sourceId`, `slug`) is held from the current
  * caller: the live facts row at that row number is narrower than world, or the claim is a live narrower fact of the page
  * that no live world fact of the page states (the restatement rule without the tier, so it also holds a restatement whose
- * own row is not stored yet), and the caller's fact reads do not admit that narrower fact (memberFactAdmitSql, or GST-2900
+ * own row is not stored yet; one ended after its source page went still counts, endedWithoutInputSql), and the caller's fact reads do not admit that narrower fact (memberFactAdmitSql, or GST-2900
  * a private-facts grant, grantedPrivateFactSql, when the grant also reads every private copy a visibility proposal names
  * for that fact, so a restatement of a copy kept on a page the grant cannot read stays held). For a
  * caller that reads private facts (worldOnlyFacts false) nothing is held: callers skip the check. `partial` (an SQL
@@ -235,7 +265,8 @@ export function heldNarrowerByRowSql(sourceId: string, slug: string, rowNum: str
 }
 
 export function heldNarrowerByClaimSql(sourceId: string, slug: string, claim: string, partial = 'false'): string {
-  return `EXISTS (SELECT 1 FROM facts hc WHERE ${heldNarrowerSql('hc', sourceId, slug)} AND ${heldStatesSql('hc', claim, partial)})`;
+  return `EXISTS (SELECT 1 FROM facts hc WHERE hc.source_id = ${sourceId} AND hc.source_markdown_slug = ${slug} AND (hc.expired_at IS NULL OR ${endedWithoutInputSql('hc', heldStatesSql('hc', claim, partial))})
+    AND ${heldNarrowerAdmitExclusionSql('hc')} AND ${heldStatesSql('hc', claim, partial)})`;
 }
 
 export function heldWorldEligibleClaimSql(sourceId: string, slug: string, claim: string, partial = 'false'): string {
@@ -320,7 +351,7 @@ export async function heldRowsForCaller(engine: Pick<BrainEngine, 'readFenceOver
 }
 
 /** Link producers whose context is an excerpt of a page body (link-extraction.ts); a null source is a legacy row. */
-const BODY_EXCERPT_LINK_SOURCES: readonly string[] = MANAGED_LINK_SOURCES.filter(s => s !== 'frontmatter');
+const BODY_EXCERPT_LINK_SOURCES: readonly string[] = [...MANAGED_LINK_SOURCES.filter(s => s !== 'frontmatter'), 'google-loops'];
 
 /** The most origin pages whose bodies one worldLinkContexts call reads; contexts from pages past it come back empty. */
 export const LINK_CONTEXT_PAGE_BOUND = 200;

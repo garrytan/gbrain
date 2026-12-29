@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
+import { isMailPage, withoutOwnText } from '../google/own-text-section.ts';
 import { loadSourceRow } from '../contextual-retrieval-service.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -24,8 +25,9 @@ export class ConversationBodyTooLargeError extends Error {
   }
 }
 
+/** A page's text as the parser reads it. Notes somebody added to a mail page are not the last sender's words (#13306). */
 export function readSummaryBody(page: Page): string {
-  const compiled = page.compiled_truth ?? '';
+  const compiled = isMailPage(page) ? withoutOwnText(page.compiled_truth ?? '') : page.compiled_truth ?? '';
   const timeline = page.timeline ?? '';
   if (!compiled) return timeline;
   if (!timeline) return compiled;

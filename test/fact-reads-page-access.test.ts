@@ -16,6 +16,7 @@
  * 4. Real seams: tokens minted by the token service and verified by the serve --http verifier, dispatched through MCP
  *    dispatch; writes through the persistence coordinator; a repo-less source and a managed brain; embeddings stubbed.
  */
+import { runEmbedCore } from '../src/commands/embed.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -223,6 +224,8 @@ for (const kind of testBackends()) {
 
     await c.write('restore_page', { slug, expected_revision: await revision() });
     expect(await rows()).toEqual(before);
+    // A restored page waits for its embeddings, as a new one does; without them recall can't find it by meaning.
+    await runEmbedCore(engine, { stale: true, sourceId: source });
     expect(await leaks()).toEqual(live);
 
     await c.write('delete_page', { slug, expected_revision: await revision() });
