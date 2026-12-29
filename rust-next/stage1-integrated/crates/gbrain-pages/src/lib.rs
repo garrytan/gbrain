@@ -735,7 +735,7 @@ fn dated(line: &str) -> Option<(String, &str, bool)> {
     (like_a_day(&day) && !trim(rest).is_empty()).then(|| (day, trim(rest), false))
 }
 /// What GBrain wrote above an entry that it had only in its database.
-fn is_own_note(line: &str) -> bool {
+pub fn is_own_note(line: &str) -> bool {
     trim(line).starts_with("<!-- gbrain:materialized v1 ")
 }
 /// What happened on which day, in the order it's written.

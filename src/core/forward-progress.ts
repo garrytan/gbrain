@@ -60,6 +60,26 @@ export function onCommittedProgress(listener: ForwardProgressListener): () => vo
   return () => { committedListeners.delete(listener); };
 }
 
+/**
+ * #14386: work that can block the event loop for a long time and leave no trace outside the process until it ends.
+ * Building or vacuuming a vector index on PGLite does: pgvector keeps the graph in memory and writes the index last.
+ * Autopilot's stop for a frozen process leaves the process alone while such work runs.
+ */
+let silentWork = 0;
+let silentWorkListener: ForwardProgressListener | null = null;
+export async function duringSilentWork<T>(run: () => Promise<T>): Promise<T> {
+  const step = (by: number) => { silentWork += by; silentWorkListener?.(); };
+  step(1);
+  try { return await run(); } finally { step(-1); }
+}
+export function silentWorkRunning(): boolean {
+  return silentWork > 0;
+}
+/** Autopilot's watch hears the start and end of silent work; null ends it. */
+export function onSilentWork(listener: ForwardProgressListener | null): void {
+  silentWorkListener = listener;
+}
+
 /** Wall-clock ms of the most recent progress note in this process (0 = none yet). */
 export function lastForwardProgressAt(): number {
   return lastProgressAt;

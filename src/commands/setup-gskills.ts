@@ -30,7 +30,7 @@ interface GskillsPin { tag: string; sha256: string; url?: string }
  * The GSkills release gbrain installs: its tag and the SHA-256 of gskills-install-<tag>.tar.gz. Null switches all of
  * this off: gbrain then says and does nothing about GSkills.
  */
-export const GSKILLS_PIN: GskillsPin | null = { tag: 'v1.7.0', sha256: '2e9497a8d23312590215523d49475a17045a958916c3ba642a2b32a57f08ee5f' };
+export const GSKILLS_PIN: GskillsPin | null = { tag: 'v1.8.0', sha256: '9c037447ca1a30890d4402839caf951d7e3f3ee40d7b8a221892779566b5a6e0' };
 
 export const GSKILLS_INSTALL_KEY = 'gskills.install';
 /** Set on the installer: the `gbrain setup` it starts in turn writes only the skill resolver (setup.ts), with this launcher. */

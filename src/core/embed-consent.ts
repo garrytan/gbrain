@@ -32,7 +32,8 @@ import { planStaleImageWork, type StaleImagePlan } from './embed-stale-images.ts
 import { isMultimodalEnabled } from './sync.ts';
 import { currentSpaceChunkPredicate, splitEmbeddingSignature } from './embedding-invalidation.ts';
 import { estimateCostFromChars } from './embedding-pricing.ts';
-import { pageBudgetLimitedFilter } from './page-size-policy.ts';
+import { embeddablePageFilter } from './page-size-policy.ts';
+import { EMBED_SKIP_FILTER_FRAGMENT } from './embed-skip.ts';
 import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from './search/embedding-column.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { buildContextualPrefix, modeRequiresWrapper } from './embedding-context.ts';
@@ -137,23 +138,28 @@ async function staleTextFilter(engine: BrainEngine, scope: EmbedBackfillScope, p
           AND NOT ${currentSpaceChunkPredicate(column, at - 1, at, 'c')})`;
   }
   return ` AND (c.${column} IS NULL${drifted}) AND ${chunkGenerationFilter('p', 'c')}
-        AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')${scope.held ? '' : ` AND NOT ${pageBudgetLimitedFilter('p')}`}`;
+        AND ${sentPageFilter(scope)}`;
+}
+
+/** The pages the run sends: never one marked `embed_skip`, and a held one only with `--held`. */
+function sentPageFilter(scope: EmbedBackfillScope): string {
+  return scope.held ? EMBED_SKIP_FILTER_FRAGMENT : embeddablePageFilter('p');
 }
 
 async function textWork(engine: BrainEngine, scope: EmbedBackfillScope, saved: EmbedAllMark | null) {
   const params = scope.sourceId ? [scope.sourceId] : [];
   const bySource = scope.sourceId ? ' AND p.source_id = $1' : '';
   const chunkParams: unknown[] = [...params];
-  const stale = scope.all ? '' : await staleTextFilter(engine, scope, chunkParams);
+  const picked = scope.all ? ` AND ${chunkGenerationFilter('p', 'c')} AND ${sentPageFilter(scope)}` : await staleTextFilter(engine, scope, chunkParams);
   const chunks = saved ? await readEmbedAllRemainingText(engine, saved, scope.sourceId) : await engine.executeRaw<EmbedAllTextRow>(
     `SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars,
         COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
       FROM content_chunks c JOIN pages p ON p.id = c.page_id
-      WHERE p.deleted_at IS NULL${stale}${bySource}
+      WHERE p.deleted_at IS NULL${picked}${bySource}
       GROUP BY p.id, p.title, p.contextual_retrieval_mode`, chunkParams);
   const chunkless = scope.all ? [] : await engine.executeRaw<{ n: number | string; chars: number | string }>(
     `SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(p.body_bytes, length(p.compiled_truth) + length(p.timeline))), 0)::bigint AS chars FROM pages p
-      WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id)${bySource}`, params);
+      WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id) AND ${sentPageFilter(scope)}${bySource}`, params);
   const chunkChars = chunks.reduce((sum, row) => {
     const prefix = row.mode && modeRequiresWrapper(row.mode) ? buildContextualPrefix(row.title ?? '', null) : null;
     return sum + Number(row.chars ?? 0) + (prefix ? prefix.length * Number(row.wrappable ?? 0) : 0);

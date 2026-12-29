@@ -19,6 +19,7 @@
  * `cycle.standing_questions.enabled=false`; `cycle.standing_questions.refresh=false`
  * stops only the model refreshes and keeps the free page sync.
  */
+import { readSwitch } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from '../cycle/budget-meter.ts';
@@ -45,8 +46,7 @@ async function numberConfig(engine: BrainEngine, key: string, fallback: number):
 }
 
 export async function runPhaseStandingQuestions(engine: BrainEngine, opts: StandingQuestionsPhaseOpts): Promise<PhaseResult> {
-  const enabled = await engine.getConfig('cycle.standing_questions.enabled').catch(() => null);
-  if (enabled === 'false') {
+  if (!await readSwitch(engine, 'cycle.standing_questions.enabled', true).catch(() => true)) {
     return { phase: 'standing_questions', status: 'skipped', duration_ms: 0, summary: 'cycle.standing_questions.enabled is false', details: { reason: 'disabled' } };
   }
   const maxPerCycle = Math.max(1, Math.floor(await numberConfig(engine, 'cycle.standing_questions.max_per_cycle', 5)));
@@ -54,7 +54,7 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
   const budgetUsd = parseBudgetUsd(await engine.getConfig('cycle.standing_questions.budget_usd'), DEFAULT_BUDGET_USD);
   const meter = new BudgetMeter({
     budgetUsd, phase: 'standing_questions', pricingOverrides: await loadPricingOverrides(engine),
-    allowUnpriced: (await engine.getConfig('cycle.standing_questions.allow_unpriced')) === 'true' || await loadAllowUnpriced(engine),
+    allowUnpriced: await readSwitch(engine, 'cycle.standing_questions.allow_unpriced', false) || await loadAllowUnpriced(engine),
   });
   const ctx = { engine, config: { engine: engine.kind } as never, remote: false as const };
   const pins = await listPins(engine, { includeArchived: true, liveSource: true });
