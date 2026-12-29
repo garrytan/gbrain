@@ -620,22 +620,30 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     await resolveDeferredReservedTwins(level, deferredReserved, { discovery, named, deletes, deleteEntries, renamed, entries, unmatchedPromoted, identity, commitTombstoneRename });
   }
   // #13241: a file renamed onto the name of a live page takes along what hangs on its old page. Decided last: a page the old one becomes itself goes first.
-  // The old page leaves after the file is imported, and takes nothing along when it was not (sync-prepare.ts). No old page whose text is there again goes without a word.
-  const textAt = new Map<string, number>();
-  if (ontoLive.length && deleteEntries.size) for (const { state } of level.paths) if (state.level) textAt.set(state.level, (textAt.get(state.level) ?? 0) + 1);
+  // The old page leaves after the file is imported, and takes nothing along when it was not (sync-prepare.ts). An old page whose text is now in the
+  // file of a live page keeps its records past the cleanup when it cannot join that page, and the sync says so. A page that had this file before (matched) is a plain copy.
+  const ontoLiveFiles = new Set(ontoLive.map(({ winner }) => winner)), textAt = new Map<string, number>(), textOnLive: ShadowPath[] = [];
+  if (deleteEntries.size) for (const entry of level.paths) {
+    if (step.due()) await step.pause();
+    const text = entry.state.level;
+    if (!text || !leavingAt.has(text)) continue;
+    textAt.set(text, (textAt.get(text) ?? 0) + 1);
+    if (ontoLiveFiles.has(entry) || entry.state.page?.live && entry.result.cls !== 'matched') textOnLive.push(entry);
+  }
   const stays = (gone: ShadowPath, winner: ShadowPath, reason: DowngradedRename['reason']) => {
+    renamed.add(gone.path);
     deleteEntries.get(gone.path)!.keepWithTwin = true;
     downgrades.push({ from: entryPaths(level, gone.path).sourcePath, to: entryPaths(level, winner.path).sourcePath, similarity: 100, reason });
   };
   for (const { winner, slug, pageId } of ontoLive) {
     const gone = (await matchLiveRename(winner, textAt.get(winner.state.level ?? '') === 1))?.gone;
     if (!gone) continue;
+    if (!await sameReaders(engine, gone.pageId!, pageId)) { stays(gone, winner, 'access_differs'); continue; }
     renamed.add(gone.path);
-    if (await sameReaders(engine, gone.pageId!, pageId)) deleteEntries.get(gone.path)!.movedTo = { slug, pageId, sourcePath: entryPaths(level, winner.path).sourcePath, blobOid: winner.state.level! };
-    else stays(gone, winner, 'access_differs');
+    deleteEntries.get(gone.path)!.movedTo = { slug, pageId, sourcePath: entryPaths(level, winner.path).sourcePath, blobOid: winner.state.level! };
   }
-  for (const { winner } of ontoLive) for (const gone of leavingAt.get(winner.state.level ?? '') ?? []) {
-    if (deleteEntries.has(gone.path) && !renamed.has(gone.path)) { renamed.add(gone.path); stays(gone, winner, 'several_files'); }
+  for (const winner of textOnLive) for (const gone of leavingAt.get(winner.state.level!)!) {
+    if (deleteEntries.has(gone.path) && !renamed.has(gone.path)) stays(gone, winner, ontoLiveFiles.has(winner) || textAt.get(winner.state.level!)! > 1 ? 'several_files' : 'target_not_imported');
   }
   const leaves = [...deleteEntries.values()];
   const batch = [...leaves.filter(entry => !entry.movedTo), ...entries.sort((a, b) => a.path.localeCompare(b.path)), ...leaves.filter(entry => entry.movedTo)];

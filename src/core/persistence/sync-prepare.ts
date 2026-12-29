@@ -928,9 +928,9 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     trust: await ownerImportTrust(engine, row, snapshot?.page.frontmatter, p.sourcePath), validate, apply: async (tx, preimage) => {
       if (snapshot && snapshot.page.deleted_at == null) {
         await tx.createVersion(row.slug, preimage ? { ...source, preimage } : source);
-        // The page at the new name can be gone, have other readers, or not have the file's text because its import is held: then everything stays here.
+        // The page at the new name can be gone, have other readers, or not hold what the file says because its import is held: then everything stays here.
         const onto = p.movedTo && await tx.readPageSnapshot(p.movedTo.slug, source), imported = onto && await readSyncImportProvenance(tx, row.source_id, row.source_incarnation, p.movedTo!.pageId);
-        const joins = onto && imported && Number(onto.page.id) === p.movedTo!.pageId && imported.origin === p.movedTo!.sourcePath
+        const joins = onto && imported && Number(onto.page.id) === p.movedTo!.pageId && imported.revision === onto.revision && imported.origin === p.movedTo!.sourcePath
           && [imported.blob_oid, imported.disk_blob_oid].includes(p.movedTo!.blobOid) && await sameReaders(tx, snapshot.page.id, p.movedTo!.pageId);
         const moved = joins ? await carryPageRecords(tx, row.source_id, row.slug, p.movedTo!.slug) : undefined;
         await tx.softDeletePage(row.slug, source);
