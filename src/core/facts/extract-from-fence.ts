@@ -41,7 +41,7 @@
 import { attributionCompatible } from './attribution.ts';
 import type { NewFact, FactKind, FactVisibility } from '../engine.ts';
 import type { ParsedFact } from '../facts-fence.ts';
-import { computeEffectiveDate } from '../effective-date.ts';
+import { computeEffectiveDate, parseDateLoose } from '../effective-date.ts';
 
 /** #7247: the page dates that say when its content happened. A page's creation or import time is not one. */
 /**
@@ -127,15 +127,23 @@ export function duplicateActiveFenceRows(facts: ParsedFact[]): Set<number> {
 }
 
 /** What a fence row says beside its text; an undated claim has no save time there, so two undated ones are as of the same day. */
-export const cellDetails = (f: ParsedFact) => ({ fact: f.claim, valid_from: parseValidDate(f.validFrom) ?? null, valid_until: parseValidDate(f.validUntil) ?? null, created_at: new Date(0),
+export const cellDetails = (f: ParsedFact) => ({ fact: f.claim, valid_from: parseValidDate(f.validFrom) ?? null, valid_until: parseValidUntil(f.validUntil) ?? null, created_at: new Date(0),
   claim_metric: f.claimMetric ?? null, claim_value: f.claimValue ?? null, claim_unit: f.claimUnit ?? null, claim_period: f.claimPeriod ?? null });
 
-function parseValidDate(s: string | undefined): Date | undefined {
-  if (!s) return undefined;
-  // Be lenient on date shape — accept 'YYYY-MM-DD' or full ISO.
-  // Invalid → undefined (caller decides whether to default or skip).
-  const d = new Date(s);
-  return Number.isFinite(d.getTime()) ? d : undefined;
+/** The date a fence cell names, read like a page date; undefined when it names none (caller decides whether to default or skip). */
+export function parseValidDate(s: string | undefined): Date | undefined {
+  return parseDateLoose(s) ?? undefined;
+}
+
+/**
+ * An end written with only a year or a month and a year (`end of 2027`, `June 2027`) is that period's last day, so a
+ * fact that still holds is never closed at its start (#13158). A month this reader does not know ends with the year.
+ */
+export function parseValidUntil(s: string | undefined): Date | undefined {
+  const date = parseValidDate(s);
+  if (!date || !/^\D*\d{4}\D*$/.test(s!) || !/\p{L}/u.test(s!)) return date;
+  const month = date.getUTCMonth() > 0 || /\bjan(?:uary)?\b/i.test(s!) ? date.getUTCMonth() : 11;
+  return new Date(Date.UTC(date.getUTCFullYear(), month + 1, 0));
 }
 
 /**
@@ -221,7 +229,7 @@ export function extractFactsFromFenceText(
     // consolidator phase populates it later from the newer row's
     // valid_from.
     let validUntil: Date | null;
-    const explicitUntil = parseValidDate(f.validUntil);
+    const explicitUntil = parseValidUntil(f.validUntil);
     if (explicitUntil) {
       validUntil = explicitUntil;
     } else if (!f.active && (f.forgotten || f.supersededBy === undefined)) {

@@ -1319,6 +1319,7 @@ What it does differently from the PostgreSQL engine today:
 | `capture` refuses the same text on the same day, and a page type that the schema pack doesn't have | It answers with the page that is there and `noop: true` if the text is still on it, and takes any type |
 | A correction that is sent again without its `request_id` is refused, because the old fact is gone | It gets the same answer |
 | `search` takes `mode`, `cursor`, `salience`, `recency`, `where` and others | It refuses them by name |
+| `find_conflicts` lists what notes and facts say differently about somebody or something | There is no such tool: it rests on values that GBrain works out of the text. `recall` with an `entity` gives the saved facts to compare |
 
 ### Saving on the rust-next engine
 
@@ -1393,8 +1394,8 @@ behind them, have today's names and answers. They take fewer options, and refuse
   the folder of a source not everybody reads isn't saved in one that everybody does. There is no ledger: a page's `transcript_archive` field says how far it goes and has the hash of its text. A page that still has that text is written again as the chat grows, as long as
   every saved turn is still there to the letter. To any other, one that somebody changed or whose chat has lost turns, only the newer turns are added. A chat that doesn't say when each turn was, as Grok's don't, isn't saved. A chat page that was deleted, purged or taken out in Git isn't made again: `chats.names` in the brain's folder has the names of all that were made.
   `chats.json` in the brain's folder has the source, whether it's off, the time zone of the first run, which stays, and what the last run read. `gbrain autopilot` runs it once an hour. `allow`, `adopt-legacy`, `setup-import` and `gbrain transcripts ingest` aren't there.
-- **Hooks.** `gbrain hook` for Claude Code and Codex gets its answers from a running `gbrain serve`, over a socket in `~/.gbrain/run`; if several run, one answers, and another takes over within 30 seconds once that one ends. A session starts with the ten newest
-  facts and, when it goes on, with what is new since then; after its text was shortened it gets the pages it was about. A prompt brings up to three pages that it names, by an exact name. The owner's private notes come only into his own session (`context.private_notes`). The hooks
+- **Hooks.** `gbrain hook` for Claude Code and Codex gets its answers from a running `gbrain serve`, over a socket in `~/.gbrain/run`; if several run, one answers, and another takes over within 30 seconds once that one ends. A session starts with up to ten of the newest
+  facts that everybody gets and, when it goes on, with what is new since then; after its text was shortened it gets the pages it was about. A prompt brings up to three pages that it names, by an exact name. The owner's private notes come only into his own session (`context.private_notes`), and a chat in which one was shown is saved as a private page. The hooks
   save no copy of the chat: `gbrain transcripts archive` reads the logs. OpenClaw's own context plugin gets nothing from this engine yet, and neither does a prompt whose connection goes to a server over HTTP.
 - **Doctor.** `gbrain doctor` has four checks for this engine beside `connection`. `rust_saves` fails when a save can't get into its folder, or the folder is gone. `rust_files` names pages that aren't read and why, `rust_embeddings`
   counts the passages without one, and `rust_upkeep` says what failed the last time in `gbrain sync`, Google or the chats, and whether the timer stands still. Of these, only `rust_saves` makes `--alert` page. `--remediate`, `--remediation-plan` and `--locks` aren't there.

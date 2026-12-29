@@ -3024,6 +3024,16 @@ conversations in the preview.
 - **What comes back:** an older fact the run had replaced, also one that an
   earlier run saved. To take back several runs that read the same conversations,
   give one `--since` that covers them all.
+- **What stays gone:** an older fact whose sentence was forgotten, corrected or
+  struck out in a facts table since the run started, by anyone and about anyone
+  in that source, and an open one whose sentence was made private since. The
+  preview counts these as `not_given_back` and lists each with the reason. An
+  older fact that says the same in other words does come back.
+- **What stays private:** an older fact that was open to your other agents until
+  the run made it private. The preview counts these as `made_private` and lists
+  them; the warning gives the `gbrain repair open-facts` command that opens
+  them again, for the ids you put in a file. Older gbrain versions did not record
+  it, so what their runs made private is not listed.
 - **What stays, counted by reason:** a fact you confirmed or edited, one a newer
   fact replaced, one that replaced another fact, one an open loop points at,
   one a saved page was written from, and one an older gbrain made a take from
@@ -3035,16 +3045,17 @@ conversations in the preview.
   long one that is read in sections, and one still being read, is read again
   only where this extraction read it; a section where it found nothing can stay
   read when a later extraction or `--model` is involved.
-- **Not restored:** a fact another part of gbrain did not save because the run
-  had already saved the same one. The run's report page under `extracts/`
+- **Not restored:** the facts of a conversation whose page was purged; those of
+  one that is only deleted wait for its restore. Also a fact another part of
+  gbrain did not save because the run had already saved the same one. The run's report page under `extracts/`
   stays.
 
 A stopped apply goes on when you run the same command again within 7 days. A
 batch of conversations that can't be changed stays whole: the result stops with
 `steps_left` and names it, and the same command does what is left.
 
-An undo restores the group as it was, except a fact you forgot since and a
-conversation that was read again since. An older fact that came back and that
+An undo restores the group as it was, except a fact you forgot or corrected
+since and a conversation that was read again since. An older fact that came back and that
 you confirmed or built on since stays too. What the run had read counts as
 read again, so nothing is paid for twice, unless an extraction read part of
 the conversation in between: then only that newer reading counts. Two
