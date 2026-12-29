@@ -1269,3 +1269,37 @@ fn a_row_keeps_its_fact_when_another_one_with_its_words_goes() {
         "{before:?}"
     );
 }
+
+/// A private row is opened by hand where somebody says the same for everybody, or where the same private one is there twice. What else is in it stays hidden.
+#[test]
+fn a_private_row_opened_by_hand_shows_nothing_next_to_an_open_one() {
+    const HIDDEN: &str = "fired for cause";
+    let bob = member("bob", "team").caller;
+    for (n, (other, from)) in [("world", "hr"), ("world", "chat"), ("private", "chat")]
+        .into_iter()
+        .enumerate()
+    {
+        let mut b = Test::new(&format!("opened-next-{n}"));
+        let page = |readers: &str, more: &str| {
+            let said = "Dan leaves in May";
+            let rows = table(&[(1, said, other), (2, said, readers)]);
+            let (first, second) = rows.split_once("| 2 |").unwrap();
+            let hers = second.replacen("| chat |  |", &format!("| {from} | {HIDDEN} |"), 1);
+            format!("{first}| 2 |{hers}{more}\n")
+        };
+        b.write("team", "p", &page("private", ""));
+        for more in ["", "Another line.", "made again"] {
+            if more == "made again" {
+                b.rebuilt();
+            } else {
+                b.write("team", "p", &page("world", more));
+            }
+            let now = b.brain().engine().store.snapshot().unwrap();
+            let p = now.unchecked().page_at("team", "p").unwrap().unwrap();
+            let text = now.read_body(&bob, p).unwrap().unwrap().truth;
+            let before = now.read_versions(&bob, p).unwrap();
+            let seen = format!("{text}{before:?}");
+            assert!(!seen.contains(HIDDEN), "{other} {from} {more}: {seen}");
+        }
+    }
+}

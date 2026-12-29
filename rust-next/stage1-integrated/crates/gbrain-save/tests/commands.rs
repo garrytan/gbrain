@@ -1707,10 +1707,10 @@ fn a_fact_without_its_own_page_is_forgotten_by_its_row() {
     let table = |rows: &[(u64, &str, &str)]| {
         let row = |r: &(u64, &str, &str)| {
             format!(
-                "| {} | {} | fact | 1.0 | world | medium |  |  | chat {} |  | {} |\n",
+                "| {} | {} | fact | 1.0 | world | medium |  |  | {} |  | {} |\n",
                 r.0,
                 r.1,
-                r.2.len(),
+                ["chat", "mail"][usize::from(r.0 > 2)],
                 r.2
             )
         };
@@ -1753,7 +1753,7 @@ fn a_fact_without_its_own_page_is_forgotten_by_its_row() {
         let mut b = Test::new(&format!("reused-{n}"));
         b.write("team", "people/dan", "Dan the elder.\n");
         let row = |n| (n, "Likes tea", "people/dan");
-        b.write("team", ON, &table(&[row(1)]));
+        b.write("team", ON, &table(&[row(1), row(2)]));
         b.commit("team");
         b.git("team", &["mv", "people/dan.md", "people/daniel.md"]);
         b.git("team", &["commit", "-q", "-m", "renamed"]);
@@ -1766,13 +1766,14 @@ fn a_fact_without_its_own_page_is_forgotten_by_its_row() {
         b.write("team", "people/dan", "Dan the younger.\n");
         let p = json!({ "fact": "Likes tea", "entity": "people/dan", "provenance": "chat", "share": true, "request_id": "r1" });
         b.ok(&bob, "remember", p);
+        b.write("team", ON, &table(&[row(1), row(2), row(3)]));
         forget(&b, 1);
         for made_again in [false, true] {
             if made_again {
                 b.commit("team");
                 b.rebuilt();
             }
-            assert_eq!(struck(&b), [1], "{gone}");
+            assert_eq!(struck(&b), [1, 2], "{gone}");
             assert!(!b.text("team", "people/dan").unwrap().contains("~~"));
             let now = b.brain().engine().store.snapshot().unwrap();
             let p = now
@@ -1781,7 +1782,7 @@ fn a_fact_without_its_own_page_is_forgotten_by_its_row() {
                 .unwrap()
                 .unwrap();
             let all = now.read_facts(&bob.caller, p, 9).unwrap().items;
-            assert_eq!(all.iter().filter(|f| f.1.expired_at.is_empty()).count(), 1);
+            assert_eq!(all.iter().filter(|f| f.1.expired_at.is_empty()).count(), 2);
         }
     }
 }

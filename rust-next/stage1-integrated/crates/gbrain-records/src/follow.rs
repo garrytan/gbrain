@@ -68,6 +68,8 @@ pub struct Content {
     /// Those that the file has, with the name of whom each is about. Others on the page stay. A `superseded_by` is the `row_num` in `kept` of
     /// the one in the file that replaced it.
     pub facts: Vec<(Fact, Option<String>)>,
+    /// Rows that aren't among those because an earlier one says the same for everybody, by their `row_num`, with that one's.
+    pub merged: BTreeMap<u64, u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -594,7 +596,7 @@ impl Writer<'_> {
         if let Some(takes) = &now.takes {
             self.put_takes(page, &row, takes, lsn)?;
         }
-        self.facts_in_file(page, &row, &now.facts, at, lsn)
+        self.facts_in_file(page, &row, now, at, lsn)
     }
     /// A fact that is there already keeps its number, also if it was saved before the file had it. A file doesn't say when a fact was written, so a new one
     /// is from `at`, when the file was last changed.
@@ -602,7 +604,7 @@ impl Writer<'_> {
         &mut self,
         page: u64,
         row: &Page,
-        facts: &[(Fact, Option<String>)],
+        now: &Content,
         at: &str,
         lsn: u64,
     ) -> Result<()> {
@@ -614,9 +616,16 @@ impl Writer<'_> {
         }
         let (mut rows, mut replaced, mut hides) = (BTreeMap::new(), Vec::new(), false);
         let mut closed = BTreeSet::new();
+        let facts = &now.facts;
         let are = self.r.rows_are(&row.source, facts, &had)?;
         let are = are.into_iter().map(|id| Some((id?, had.remove(&id?)?)));
         let are: Vec<_> = are.collect();
+        // Rows that were private and that somebody opened by hand. Nothing tells their words from the same ones in another row, so those are closed too.
+        let opened = facts.iter().zip(&are).filter(|(row, _)| !row.0.is_private());
+        let opened = opened.filter_map(|(_, f)| f.as_ref().filter(|f| f.1.is_private()));
+        let is_merged = |f: &Fact| row_num(&f.kept).is_some_and(|n| now.merged.contains_key(&n));
+        let merged = had.iter().filter(|f| f.1.in_file && f.1.is_private() && is_merged(f.1));
+        let opened: BTreeSet<_> = opened.map(|f| f.0).chain(merged.map(|f| *f.0)).collect();
         let open = facts.iter().filter(|f| !f.0.is_private());
         let open: BTreeSet<_> = open.map(|f| exactly(&f.0.text)).collect();
         for ((fact, about), found) in facts.iter().zip(are) {
@@ -632,9 +641,8 @@ impl Writer<'_> {
             let on = Some((&*row.slug, page));
             let subject = self.r.subject_said(&fact, about.as_deref())?;
             // A private row can have been opened by hand and given another number.
-            let was = |id: u64, f: &Fact| match &found {
-                Some(found) => found.0 == id,
-                None => f.in_file && had.contains_key(&id),
+            let was = |id: u64, f: &Fact| {
+                opened.contains(&id) || found.is_none() && f.in_file && had.contains_key(&id)
             };
             let new = self.as_saved(&fact, on, about.as_deref(), &was)?;
             let words = exactly(&new.text);

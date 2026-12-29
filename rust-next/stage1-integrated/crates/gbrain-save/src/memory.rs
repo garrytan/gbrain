@@ -381,10 +381,9 @@ impl Ask<'_> {
             };
             let gone = Withdrawal::of(&page.source, readers(&fact.visibility, is_private), about, &fact.text, &time::today(self.who.now));
             let why = format!("{FORGOTTEN} {reason}");
-            // If he can't read the page any more and its old name is somebody else's now, only the fact itself goes.
+            // If he can't read the page any more and its old name is somebody else's now, only what is on this page about it goes.
             let is_his = now.unchecked().withdraws(&gone, &fact)?;
-            let itself = number_of(self.host.store(), &id).map(u64::from);
-            let goes = |n: u64, f: &rows::Fact| if is_his { now.unchecked().withdraws(&gone, f) } else { Ok(Some(n) == itself) };
+            let goes = |f: &rows::Fact| if is_his { now.unchecked().withdraws(&gone, f) } else { Ok(f.about == fact.about && f.subject == fact.subject) };
             let text = self.without_all(&page, &gone, &goes, &why)?;
             // A brain that was copied can have facts beside the file. The withdrawal takes those away.
             if fact.expired_at.is_empty() && (fact.in_file || !is_his) && text == page.file {
@@ -466,7 +465,7 @@ impl Ask<'_> {
         &self,
         page: &Shown,
         gone: &Withdrawal,
-        goes: &dyn Fn(u64, &rows::Fact) -> gbrain_records::store::Result<bool>,
+        goes: &dyn Fn(&rows::Fact) -> gbrain_records::store::Result<bool>,
         why: &str,
     ) -> Result<String> {
         let now = self.host.store().snapshot()?;
@@ -478,13 +477,22 @@ impl Ask<'_> {
                 && gone.is_of(&f.text)
             {
                 let is_read_so = readers(&f.visibility, page.is_private()) == gone.visibility;
-                let all = if is_read_so && goes(id, &f)? { &mut taken } else { &mut left };
+                let all = if is_read_so && goes(&f)? { &mut taken } else { &mut left };
                 all.push(f);
             }
         }
+        let has = |n: u64, all: &[rows::Fact]| all.iter().any(|f| f.in_file && row_num(&f.kept) == Some(n));
+        let rows = self.unsaid(&page.source, facts(&page.file))?;
         let is_it = |r: &Fact| {
+            if has(r.row, &taken) || has(r.row, &left) {
+                return has(r.row, &taken);
+            }
+            // An open row that says the same as an earlier one is one fact with that here.
+            let is_same = |o: &&Fact| (o.active, &o.claim, &o.visibility, &o.entity, &o.source) == (r.active, &r.claim, &r.visibility, &r.entity, &r.source);
+            if let Some(first) = rows.iter().filter(is_same).find(|o| has(o.row, &taken) || has(o.row, &left)) {
+                return has(first.row, &taken);
+            }
             let about = gbrain_pages::slug(&r.entity);
-            let has_its_number = |f: &rows::Fact| f.in_file && row_num(&f.kept) == Some(r.row);
             let says_it = |f: &rows::Fact| {
                 let is_about = match &*about {
                     "" => f.about == page.number || f.subject.is_empty(),
@@ -492,15 +500,11 @@ impl Ask<'_> {
                 };
                 r.visibility == f.visibility && is_about
             };
-            // Two rows that say the same are one fact here, with the number of the first.
-            taken.iter().any(has_its_number)
-                || !left.iter().any(has_its_number)
-                    && taken.iter().any(says_it)
-                    && !left.iter().any(says_it)
+            taken.iter().any(says_it) && !left.iter().any(says_it)
         };
         let mut text = page.file.clone();
-        for r in self.unsaid(&page.source, facts(&page.file))? {
-            if gone.is_of(&r.claim) && is_it(&r) {
+        for r in &rows {
+            if gone.is_of(&r.claim) && is_it(r) {
                 let end = if r.valid_until.is_empty() {
                     &gone.withdrawn_on
                 } else {

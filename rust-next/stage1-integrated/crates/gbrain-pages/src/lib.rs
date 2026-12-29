@@ -177,7 +177,7 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
     let mut head = fields.clone();
     head.insert("type".into(), kind.as_str().into());
     let trust = trust::of_page(&head).to_string();
-    out.content.facts = facts(
+    (out.content.facts, out.content.merged) = facts(
         &fact_rows,
         &slug,
         &trust,
@@ -438,14 +438,15 @@ fn rest(row: &Row, columns: &[(&str, &str)], number: u64) -> Value {
     kept
 }
 
-/// Their `superseded_by` is the number of a row. Each comes with the name of whom it is about.
+/// Their `superseded_by` is the number of a row. Each comes with the name of whom it is about. Then the open rows that say the same as an earlier one, by their
+/// numbers, with that one's.
 fn facts(
     rows: &[Row],
     slug: &str,
     page_trust: &str,
     day: &str,
     skipped: &mut Vec<String>,
-) -> Vec<(Fact, Option<String>)> {
+) -> (Vec<(Fact, Option<String>)>, BTreeMap<u64, u64>) {
     // `2024` and `2024-05` are the day they begin.
     let date = |text: &str| {
         let whole = format!(
@@ -461,7 +462,7 @@ fn facts(
             .to_string()
     };
     let (mut out, mut numbers) = (Vec::<(Fact, Option<String>)>::new(), BTreeSet::new());
-    let mut saying = BTreeMap::<String, Vec<usize>>::new();
+    let (mut saying, mut merged) = (BTreeMap::<String, Vec<usize>>::new(), BTreeMap::new());
     for row in rows {
         let (claim, active) = row.claim();
         let kind = row.get("kind").to_lowercase();
@@ -553,7 +554,10 @@ fn facts(
                 && (one == other || one.is_empty() || other.is_empty())
         };
         let with_claim = saying.entry(claim.to_string()).or_default();
-        if active && with_claim.iter().any(|at: &usize| same(&out[*at])) {
+        // Private ones are never one, or nothing would tell later that one of them was opened.
+        let first = with_claim.iter().find(|at: &&usize| same(&out[**at]));
+        if let Some(at) = first.filter(|_| active && visibility == "world") {
+            merged.insert(number, out[*at].0.kept["row_num"].as_u64().unwrap_or(0));
             continue;
         }
         with_claim.push(out.len());
@@ -594,7 +598,7 @@ fn facts(
             f.expired_at.clone_from(end);
         }
     }
-    out
+    (out, merged)
 }
 
 /// How far a fact is trusted at most by the note at the end of its `context`, and whether the user said it.
