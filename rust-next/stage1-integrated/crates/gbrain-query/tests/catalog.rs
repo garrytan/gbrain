@@ -52,23 +52,21 @@ fn commit(t: &Test, source: &str, when: &str, files: &[(&str, &str)]) {
     c.current_dir(t.dir.join(source)).env("GIT_COMMITTER_DATE", when).env("GIT_CONFIG_GLOBAL", "/dev/null");
     c.args(["-c", "user.name=person", "-c", "user.email=person@example.com", "commit", "-qm", "x"]);
     assert!(c.status().unwrap().success());
-    let gbrain_query::records::Records::Followed(brain) = &t.brain().records else { unreachable!() };
-    brain.round(source).unwrap();
-    t.brain().index_changed().unwrap();
 }
 
 #[test]
 fn pages_are_listed_by_when_they_changed_and_only_those_he_may_read() {
-    let t = Test::new("catalog");
     let page = |kind: &str, more: &str| format!("---\ntype: {kind}\n{more}---\nText.\n");
-    commit(&t, "team", "2026-01-01T10:00:00Z", &[
-        ("deals/acme-example", &page("deal", "stage: seed\ntags: [hot, europe]\nyear: 2024\n")),
-        ("deals/widget-co", &page("deal", "stage: [a, b]\ntags: [europe]\n")),
-        ("people/alice-example", &page("person", "")),
-    ]);
-    commit(&t, "team", "2026-01-02T10:00:00Z", &[("people/bob-example", &page("person", "tags: [hot]\n")), ("people/secret", &page("spy", "visibility: private\n"))]);
-    commit(&t, "team", "2026-01-03T10:00:00Z", &[("deals/acme-example", &page("deal", "stage: series a\ntags: [hot, europe]\nyear: 2024\n"))]);
-    commit(&t, "alice", "2026-01-02T10:00:00Z", &[("people/bob-example", &page("person", "")), ("notes/own", &page("note", ""))]);
+    let t = Test::after("catalog", |t| {
+        commit(t, "team", "2026-01-01T10:00:00Z", &[
+            ("deals/acme-example", &page("deal", "stage: seed\ntags: [hot, europe]\nyear: 2024\n")),
+            ("deals/widget-co", &page("deal", "stage: [a, b]\ntags: [europe]\n")),
+            ("people/alice-example", &page("person", "")),
+        ]);
+        commit(t, "team", "2026-01-02T10:00:00Z", &[("people/bob-example", &page("person", "tags: [hot]\n")), ("people/secret", &page("spy", "visibility: private\n"))]);
+        commit(t, "team", "2026-01-03T10:00:00Z", &[("deals/acme-example", &page("deal", "stage: series a\ntags: [hot, europe]\nyear: 2024\n"))]);
+        commit(t, "alice", "2026-01-02T10:00:00Z", &[("people/bob-example", &page("person", "")), ("notes/own", &page("note", ""))]);
+    });
 
     let bobs = ["deals/acme-example", "people/bob-example", "people/alice-example", "deals/widget-co"];
     assert_eq!(t.list("bob", &whole()), bobs);

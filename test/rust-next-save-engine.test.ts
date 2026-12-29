@@ -419,7 +419,7 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
       cards: (await each(['uma example', 'zorg', 'Umma Exampel', 'plans/zorg-sale'], name => who.call('entity', { name, include_meta: true }))).map(({ latency_ms: _, ...said }: any) => said),
       names: (await who.call('entity', { names: ['zorg', 'Uma Example', 'plans/zorg-sale'] })).results,
       told: await each(['people/uma-example', 'companies/zorg-example', 'plans/zorg-sale'], slug => who.call('entity_timeline', { slug })),
-      lately: (await who.call('get_recent_salience', { slugPrefix: 'plans/' })).map((r: any) => r.slug),
+      lately: (await who.call('get_recent_salience', { slugPrefix: 'plans/zorg' })).map((r: any) => r.slug),
     });
     const before = await reads(agent);
     const [uma, zorg, near, none] = before.cards;
