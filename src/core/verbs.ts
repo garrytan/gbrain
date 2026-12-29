@@ -967,8 +967,8 @@ export const RESPONSE_SCHEMAS: Record<VerbName, Record<string, unknown>> = {
       },
     },
   },
-  // v0.45.7 (issue #1) — ambient recall. World-only by default; include_private
-  // widens all arms (local trusted callers only). protocol_version stays 1.
+  // v0.45.7 (issue #1) — ambient recall. Private records for the brain owner only
+  // (context/own-session.ts). protocol_version stays 1.
   context_pack: {
     type: 'object',
     required: ['protocol_version', 'entities', 'cards', 'open_threads', 'facts'],
