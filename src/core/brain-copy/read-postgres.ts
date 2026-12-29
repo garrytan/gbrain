@@ -301,7 +301,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
   const read = (sql: string) => tx.executeRaw<Raw>(sql, [ids]);
   // The other side has one word for a page nobody finds: deleted. When it really was, if it was, is in `kept`.
   const rows = await read(`SELECT p.id, p.source_id, p.slug, p.type, p.title, p.compiled_truth, p.timeline, p.frontmatter::text AS frontmatter, p.content_hash, p.knowledge_revision::text AS revision,
-      p.trust_tier, ${time(`COALESCE(p.deleted_at, CASE WHEN NOT ${pageShown(policy)} THEN p.updated_at END)`)} AS deleted_at, NOT ${pageShown(policy)} AS hidden, p.body_storage, p.body_generation, p.body_bytes, NOT ${openPage('p')} AS private,
+      p.trust_tier, ${time(`COALESCE(p.deleted_at, CASE WHEN NOT ${pageShown(policy)} THEN p.updated_at END)`)} AS deleted_at, ${time('p.created_at')} AS created_at, ${time('p.updated_at')} AS updated_at, NOT ${pageShown(policy)} AS hidden, p.body_storage, p.body_generation, p.body_bytes, NOT ${openPage('p')} AS private,
       (to_jsonb(p) - ARRAY['compiled_truth', 'timeline', 'search_vector'])::text AS row FROM pages p WHERE p.id = ANY($1::int[]) ORDER BY p.id`);
   const isOpen = new Map(rows.map(p => [n(p.id), p.private !== true && !closed.has(s(p.source_id))]));
   const inPieces = rows.filter(p => p.body_storage === 'segmented');
@@ -404,7 +404,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     const claims = (takes.get(id) ?? []).filter(t => mayGo('takes', t));
     all.push({
       id, open: everybody && !p.deleted_at, private: p.private === true,
-      page: { ...filled({ source: p.source_id, slug: p.slug, kind: p.type, title: p.title, content_hash: p.content_hash, revision: p.revision, trust: p.trust_tier, deleted_at: p.deleted_at }),
+      page: { ...filled({ source: p.source_id, slug: p.slug, kind: p.type, title: p.title, content_hash: p.content_hash, revision: p.revision, trust: p.trust_tier, deleted_at: p.deleted_at, created_at: p.created_at, updated_at: p.updated_at }),
         other_names: (names.get(id) ?? []).map(o => ({ slug: s(o.slug), moved: o.moved === true })), frontmatter: s(p.frontmatter) || '{}', kept: kept(p.row, beside.get(id)) },
       ...(p.deleted_at ? {} : await fileOf(tx, p, (tags.get(id) ?? []).map(t => s(t.tag)), new Set(claims.filter(t => t.open === true).map(t => n(t.row_num))))),
       body: filled({ truth, timeline, open: await openText(tx, p, truth, timeline) }),
