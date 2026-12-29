@@ -38,6 +38,7 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
     const at = rustNextConfig(config);
     [dir, all] = [at.dir, await allSources(at)];
   } catch { return checks; } // silent-read-ok: the connection check reports it.
+  if (!all) return checks; // an engine from before `gbrain sources`
   const sources = all.filter(s => !s.archived);
 
   const stuck = sources.flatMap(s => troubles({ ...s, unread: undefined, not_pushed_because: null }).map(t => `${s.id}: ${t}`));
