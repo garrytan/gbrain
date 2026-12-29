@@ -183,7 +183,9 @@ for (const kind of testBackends()) {
       expect(await text('companies/one-example', 'default', [...HEAD, row].join('\n'))).toBeUndefined();
       for (const cells of ['', ' fa', ' fact |', ' fact | 1.0 |']) expect(await text('companies/one-example', 'default', `Facts\n| 1 | ${claim} |${cells}`)).toBe('Facts');
       for (const [slug, source, kept] of [['companies/two-example', 'default', `Facts\n${row}\nEnd`], ['companies/one-example', 'private', `Facts\n${row}\nEnd`],
-        ['companies/one-example', 'default', own], ['companies/one-example', 'default', `Offers we compared\n| 1 | ${claim} | yes`], ['companies/one-example', 'default', 'Offers we compared\n| 1 | Widget-co | a pallet'], ['companies/one-example', 'default', struck]] as const) expect(await text(slug, source, kept)).toBe(kept);
+        ['companies/one-example', 'default', own], ['companies/one-example', 'default', `Offers we compared\n| 1 | ${claim} | yes`], ['companies/one-example', 'default', 'Offers we compared\n| 1 | Widget-co | a pallet'],
+        ...[`| 1 | ${claim} | fact | 1.0 | private | medium |  |  | test |  |`, `| 1 | ${claim} | fact | 1.0 | priv`, `| 1 | ${claim} |  | yes |`, `| 1 | ${claim} | event | 2026 | no |`, 'gives a rebate | or a discount'].map(line => ['companies/one-example', 'default', `Notes\n${line}`] as const),
+        ['companies/one-example', 'default', 'gives a rebate | or a discount'], ['companies/one-example', 'default', struck]] as const) expect(await text(slug, source, kept)).toBe(kept);
     }), 120_000);
   });
 }

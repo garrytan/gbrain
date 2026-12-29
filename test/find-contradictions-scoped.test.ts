@@ -304,3 +304,18 @@ describe('the real probe path', () => {
     for (const m of protectedMarkers) expect(text).not.toContain(m);
   });
 });
+
+test('a finding stays readable when a forgotten fact was left out of the judged piece, and one judged with it goes', async () => {
+  const claim = 'Acme sells the harbour office';
+  const row = `| 4 | ${claim} | fact | 1.0 | world | medium |  |  | test |  |`;
+  const a = await importPage('notes/older-piece', 'OLDERPIECEMARK', { frontmatter: '' });
+  const b = await importPage('notes/other-piece', 'OTHERPIECEMARK');
+  await engine.executeRaw('UPDATE content_chunks SET chunk_text = $2 WHERE id = $1', [a.chunkId, `${a.text}\n${row}\nEnd`]);
+  await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1))", [claim]);
+  const side = (text: string): Member => ({ marker: 'OLDERPIECEMARK', member: chunkMember('notes/older-piece', a.chunkId, text), visibleRemote: true, source: 'default' });
+  const other: Member = { marker: 'OTHERPIECEMARK', member: chunkMember('notes/other-piece', b.chunkId, b.text), visibleRemote: true, source: 'default' };
+  await writeReport([finding(side(`${a.text}\nEnd`), other), finding(side(`${a.text}\n${row}\nEnd`), other)], 'older-piece-run');
+  const { body, text } = await remoteCall({});
+  expect(body.contradictions.map(c => c.a.text)).toEqual([expect.stringContaining('OLDERPIECEMARK')]);
+  expect(text).not.toContain(claim);
+});

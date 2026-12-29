@@ -114,8 +114,16 @@ interface FenceRowLine {
   struck: boolean;
   /** The claim's cell is there from start to end. */
   whole: boolean;
-  /** The cell after the claim's, or what a boundary left of it. */
-  next?: string;
+  /** It stops before the visibility cell is there, and reads as a fact up to that point. */
+  early: boolean;
+}
+
+/** Whether `rest`, a line's cells after the claim's, is a fact's row that stops before its visibility. `closed`: the last cell ends in a pipe. */
+function stopsEarly(rest: readonly string[], closed: boolean): boolean {
+  const [kind, , visibility] = rest;
+  if (kind === undefined) return true;
+  if (rest.length > 1 || closed ? !KIND_VALUES.has(kind.toLowerCase()) : !kind || ![...KIND_VALUES].some(k => k.startsWith(kind.toLowerCase()))) return false;
+  return rest.length < 3 || (rest.length === 3 && !closed && 'world'.startsWith(visibility!));
 }
 
 /**
@@ -134,13 +142,13 @@ function fenceRowLines(text: string, hasDateHeader = false): FenceRowLine[] {
   lines.forEach((line, i) => {
     if (i < base) return;
     const cells = /^\s*\|\s*\d+\s*\|/.test(line) ? parseRowCells(line) : null;
-    const claim = cells?.[1];
+    const claim = cells?.[1], closed = line.trimEnd().endsWith('|');
     const cut = i === first && /\|\s*world\s*\|/.test(line) ? (line.trim().startsWith('|') ? parseRowCells(line)?.[0] : /^\s*\d+\s*\|/.test(line) ? parseRowCells('| ' + line)?.[1] : null) : null;
-    if (cells && claim) out.push({ line: i, rowNum: Number(cells[0]) <= MAX_ROW_NUMBER ? Number(cells[0]) : -1, claim: claim.replace(/^~~([\s\S]*)~~$/, '$1').replace(/^~~/, ''), partial: i === lines.length - 1, struck: claim.startsWith('~~'), whole: cells.length > 2 || line.trimEnd().endsWith('|'), next: cells[2] });
-    else if (cut) out.push({ line: i, rowNum: -1, claim: cut.replace(/^~~|~~$/g, ''), partial: true, struck: /^~~|~~$/.test(cut), whole: false });
+    if (cells && claim) out.push({ line: i, rowNum: Number(cells[0]) <= MAX_ROW_NUMBER ? Number(cells[0]) : -1, claim: claim.replace(/^~~([\s\S]*)~~$/, '$1').replace(/^~~/, ''), partial: i === lines.length - 1, struck: claim.startsWith('~~'), whole: cells.length > 2 || closed, early: stopsEarly(cells.slice(2), closed) });
+    else if (cut) out.push({ line: i, rowNum: -1, claim: cut.replace(/^~~|~~$/g, ''), partial: true, struck: /^~~|~~$/.test(cut), whole: false, early: false });
     else if (i === first && !line.trim().startsWith('|') && /[^\\]\|/.test(line)) {
       const cell = decodeFenceCell(line.split(/(?<!\\)\|/)[0]!.trim()), fragment = cell.replace(/^~~|~~$/g, '');
-      if (fragment) out.push({ line: i, rowNum: -1, claim: fragment, partial: true, struck: /^~~|~~$/.test(cell), whole: false });
+      if (fragment) out.push({ line: i, rowNum: -1, claim: fragment, partial: true, struck: /^~~|~~$/.test(cell), whole: false, early: stopsEarly(parseRowCells('| ' + line)?.slice(1) ?? [], closed) });
     }
   });
   return out;
@@ -182,12 +190,13 @@ const cellKey = (source: string, slug: string, claim: string) => `${source}\u000
 /**
  * Per row, its fence row lines whose claim is forgotten and not struck out. A chunk cut before the claim was forgotten
  * still holds the row as it was, so the text of a hit is checked and not only the page. A line counts with a `world` cell,
- * and the last one also when it stops before that cell and reads as a fact so far: a person's own numbered table stays. No query runs when no line reads as a fence row.
+ * and the last one also when it stops before that cell and reads as a fact so far: a person's own numbered table stays. No
+ * query runs when no line reads as a fence row.
  */
 async function forgottenFenceLines(engine: HeldExec, rows: readonly PageRef[], perRow: readonly FenceRowLine[][]): Promise<Array<Set<number>>> {
   const open = rows.map((row, i) => {
     const lines = perRow[i]!.length ? row.chunk_text!.split('\n') : [];
-    return perRow[i]!.filter(l => !l.struck && (WORLD_CELL.test(lines[l.line]!) || (l.line === lines.length - 1 && (l.next === undefined || [...KIND_VALUES].some(kind => kind.startsWith(l.next!.toLowerCase()))))));
+    return perRow[i]!.filter(l => !l.struck && (WORLD_CELL.test(lines[l.line]!) || (l.line === lines.length - 1 && l.early)));
   });
   const cells = rows.flatMap((row, i) => open[i]!.map(l => ({ source: row.source_id ?? 'default', slug: row.slug, claim: l.claim, cut: !l.whole })));
   const cut = cells.filter(c => c.cut);

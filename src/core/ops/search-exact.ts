@@ -34,13 +34,13 @@ async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, ma
   const found = await engine.readExactSnippetChunks(keys.map(k => ({ pageId: k.m.page_id, chunkIndex: k.s.chunk_index, snippet: k.s.text })), { excludePrivate });
   const chunks = found.map(f => ({ key: keys[Number(f.i) - 1]!, text: f.chunk_text }));
   const held = await heldFenceLines(engine, chunks.map(c => ({ source_id: c.key.m.source_id, slug: c.key.m.slug, chunk_text: c.text })), false, worldOnly);
-  const touched = new Set<ExactMatch['snippets'][number]>(worldOnly ? keys.map(k => k.s) : []);
+  const touched = new Set<ExactMatch['snippets'][number]>(keys.map(k => k.s));
   chunks.forEach((c, n) => {
     let at = 0;
     const ranges: Array<[number, number]> = [];
     c.text.split('\n').forEach((line, l) => { if (held[n]!.has(l)) ranges.push([at, at + line.length + 1]); at += line.length + 1; });
     for (let o = c.text.indexOf(c.key.s.text); o !== -1; o = c.text.indexOf(c.key.s.text, o + 1)) {
-      if (ranges.some(([a, b]) => a < o + c.key.s.text.length && b > o)) { touched.add(c.key.s); return; }
+      if (ranges.some(([a, b]) => a < o + c.key.s.text.length && b > o)) return;
     }
     touched.delete(c.key.s);
   });
