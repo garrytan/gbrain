@@ -70,6 +70,24 @@ for (const backend of testBackends()) describe(`[${backend}] a fact held under a
     expect((await runExtractFacts(engine, { sourceId: 'default' })).heldFactsMoved).toBeUndefined();
   }), 240_000);
 
+  test('moving a held fact keeps the trust tier and the record of who wrote it (#10671)', () => strict(async ({ engine, ctx }) => {
+    const stored = async (claim: string) => (await engine.executeRaw<{ id: number; entity_slug: string; trust_tier: string; write_origin: unknown }>(
+      `SELECT id::int AS id, entity_slug, trust_tier, write_origin FROM facts WHERE source_id='default' AND fact=$1 AND expired_at IS NULL`, [claim]))[0]!;
+    const claims = { 'Kofi Example': 'Kofi Example leads the harbor project.', 'projects/harbor-example': 'The harbor project ships in May.' };
+    const before: Record<string, Awaited<ReturnType<typeof stored>>> = {};
+    for (const [entity, claim] of Object.entries(claims)) {
+      await remember(ctx, claim, entity);
+      before[claim] = await stored(claim);
+      expect((before[claim]!.write_origin as { channel?: string } | null)?.channel).toBeString();
+    }
+    await put(ctx, 'people/kofi-example', 'Kofi Example', 'person');
+    await put(ctx, 'projects/harbor-example', 'Harbor Example', 'project');
+    expect((await runExtractFacts(engine, { sourceId: 'default' })).heldFactsMoved).toBe(2);
+    for (const [slug, claim] of [['people/kofi-example', claims['Kofi Example']], ['projects/harbor-example', claims['projects/harbor-example']]] as const) {
+      expect(await stored(claim)).toEqual({ ...before[claim]!, entity_slug: slug });
+    }
+  }), 240_000);
+
   test('with two pages the name could mean, the fact stays held and the doctor check and the preview name both', () => strict(async ({ engine, ctx }) => {
     const claim = 'Ama Example renewed the lease for two years.';
     const saved = await remember(ctx, claim, 'Ama Example');

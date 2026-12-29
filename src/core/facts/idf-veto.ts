@@ -14,7 +14,7 @@ export const DEDUP_VETO_KEY = 'facts.dedup_veto';
 
 export type DedupVetoMode = 'on' | 'shadow' | 'off';
 
-export type DedupVetoReason = 'symbol' | 'structural' | 'proper_noun' | 'rare_word';
+export type DedupVetoReason = 'symbol' | 'structural' | 'proper_noun' | 'rare_word' | 'wording';
 
 export interface DedupVetoResult {
   vetoed: boolean;

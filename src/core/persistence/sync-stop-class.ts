@@ -43,6 +43,11 @@ export class SyncTerminated extends Error {
   constructor(readonly signal: NodeJS.Signals) { super(`sync stopped by ${signal}`); this.name = 'AbortError'; }
 }
 
+/** The abort reason of Ctrl-C on `gbrain sync` (#12712): a sync that had already committed returns its result, where a deadline throws. */
+export class SyncInterrupted extends Error {
+  constructor() { super('SIGINT'); }
+}
+
 /**
  * The stop reason a caller's abort records on the pass row, whether the pass caught it or a batch returned `timeout` for it:
  * the first abort's reason wins (AbortSignal.any keeps it).
