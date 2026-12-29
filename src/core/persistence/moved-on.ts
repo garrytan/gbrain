@@ -74,3 +74,8 @@ export async function readMovedOn(tx: Raw, ids: readonly number[]): Promise<Map<
   return new Map((await tx.executeRaw<{ id: number; to: string }>(`SELECT p.id, o.completed_keys->0->>'to' AS to FROM pages p JOIN op_checkpoints o ON o.op = '${PAGE_MOVED_ON_OP}' AND o.fingerprint = p.id::text WHERE p.id = ANY($1::int[])
     AND o.completed_keys->0->>'source_id' = p.source_id AND (o.completed_keys->0->>'deleted_at')::timestamptz = p.deleted_at`, [[...ids]])).map(row => [Number(row.id), Number(row.to)]));
 }
+
+/** Whether GBrain moved the records of page `from`, which may be live again since, to page `to`. */
+export async function tookRecordsOf(tx: Raw, to: number, from: number): Promise<boolean> {
+  return (await tx.executeRaw(`SELECT 1 FROM op_checkpoints WHERE op = '${PAGE_MOVED_ON_OP}' AND fingerprint = $1 AND completed_keys->0->>'to' = $2`, [String(from), String(to)])).length > 0;
+}
