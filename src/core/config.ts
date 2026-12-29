@@ -1,3 +1,4 @@
+import { onOffWord, switchWord } from './config-switches.ts';
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { homedir } from 'os';
@@ -287,6 +288,11 @@ export interface GBrainConfig {
     cjk_keyword_deadline_ms?: number;
     /** #6495 Postgres keyword/title statement_timeout in ms (postgres-engine/keyword-statement-timeout.ts); file > DB, resolved per connection. */
     keyword_statement_timeout_ms?: number;
+    /** On the rust-next engine only (core/rust-next/search-settings.ts). The other engines keep these in the brain's config table. */
+    mode?: string;
+    reranker?: { enabled?: boolean; model?: string; top_n_in?: number; timeout_ms?: number };
+    contextual_retrieval?: string;
+    contextual_retrieval_disabled?: boolean;
   };
 
   /**
@@ -376,7 +382,7 @@ export interface GBrainConfig {
   retrieval_reflex_volunteer?: boolean;
   /** OpenClaw D1 context folding + unfold(id) (GST-5100, default on; file-plane / env GBRAIN_CONTEXT_FOLDING / pluginConfig). */
   context_folding?: boolean | { enabled?: boolean; target_ratio?: number; keep_steps?: number; min_chars?: number; unfold_cap?: number; dir?: string };
-  context?: { prompt_cache_mode?: 'legacy' | 'tail_ephemeral' };
+  context?: { prompt_cache_mode?: 'legacy' | 'tail_ephemeral'; private_notes?: boolean };
   embedding_image_ocr?: boolean;
   embedding_image_ocr_model?: string;
 
@@ -620,7 +626,7 @@ export interface GBrainConfig {
  * that is unset or empty is NOT "disabled" — callers gate on presence first.
  */
 export function isEnvDisabled(value: string): boolean {
-  return /^(false|0|off|no)$/i.test(value.trim());
+  return onOffWord(value) === false;
 }
 
 export function isThinClient(config: GBrainConfig | null): boolean {
@@ -891,13 +897,13 @@ export { DB_MERGED_PROVIDER_KEY_FIELDS } from './config-db-merge.ts';
 async function mergeSearchScanKnobs(
   mergedSearch: NonNullable<GBrainConfig['search']>,
   dbStr: (key: string) => Promise<string | undefined>,
-  dbBoolStrict: (key: string) => Promise<boolean | undefined>,
+  dbBool: (key: string) => Promise<boolean | undefined>,
 ): Promise<void> {
-  const dbVectorLegacyGuard = await dbBoolStrict('search.vector_legacy_guard');
+  const dbVectorLegacyGuard = await dbBool('search.vector_legacy_guard');
   if (mergedSearch.vector_legacy_guard === undefined && dbVectorLegacyGuard !== undefined) mergedSearch.vector_legacy_guard = dbVectorLegacyGuard;
   const dbHnswIterativeScan = await dbStr('search.hnsw_iterative_scan');
   if (mergedSearch.hnsw_iterative_scan === undefined && dbHnswIterativeScan !== undefined) mergedSearch.hnsw_iterative_scan = dbHnswIterativeScan;
-  const dbHalfvecIndex = await dbBoolStrict('search.vector_halfvec_index');
+  const dbHalfvecIndex = await dbBool('search.vector_halfvec_index');
   if (mergedSearch.vector_halfvec_index === undefined && dbHalfvecIndex !== undefined) mergedSearch.vector_halfvec_index = dbHalfvecIndex;
   const dbCjkDeadline = Number(await dbStr('search.cjk_keyword_deadline_ms'));
   if (mergedSearch.cjk_keyword_deadline_ms === undefined && Number.isFinite(dbCjkDeadline) && dbCjkDeadline > 0) mergedSearch.cjk_keyword_deadline_ms = dbCjkDeadline;
@@ -955,9 +961,7 @@ export async function loadConfigWithEngine(
   }
   async function dbBool(key: string): Promise<boolean | undefined> {
     try {
-      const v = await dbRaw(key);
-      if (v === undefined || v === null || v === '') return undefined;
-      return v === 'true';
+      return switchWord(key, (await dbRaw(key)) || undefined);
     } catch {
       return undefined;
     }
@@ -1199,32 +1203,9 @@ export async function loadConfigWithEngine(
   // documented opt-out for a brain that has CONTRIBUTOR_MODE exported, and
   // eval.scrub_pii=false is an explicit privacy decision. dbBool already
   // distinguishes them ('' / null / undefined → undefined).
-  // Strict, not `dbBool`. `dbBool` maps every non-empty value other than the
-  // exact string 'true' to FALSE, and `config set` stores whatever it is given
-  // — so `gbrain config set eval.scrub_pii TRUE` (or `1`, or a typo like
-  // `tru`) would arrive here as `false` and silently DISABLE PII scrubbing.
-  // Measured: 'true'→true, 'false'→false, and 'tru' / 'TRUE' / '1' / 'yes' all
-  // →false under dbBool. Before this merge existed those values were inert, so
-  // adopting dbBool here would newly activate that footgun on a privacy knob.
-  // An unrecognised value is treated as unset, which falls back to the
-  // documented default (scrub on, capture per CONTRIBUTOR_MODE) — fail-safe.
-  //
-  // Deliberately scoped to the two keys this change introduces. The same
-  // looseness applies to the other dbBool keys, but tightening those is a
-  // behavior change for existing brains and belongs in its own PR.
-  async function dbBoolStrict(key: string): Promise<boolean | undefined> {
-    try {
-      const v = await dbRaw(key);
-      if (v === 'true') return true;
-      if (v === 'false') return false;
-      return undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  const dbEvalCapture = await dbBoolStrict('eval.capture');
-  const dbEvalScrubPii = await dbBoolStrict('eval.scrub_pii');
+  // A word that is neither on nor off counts as unset, so a typo never turns PII scrubbing off.
+  const dbEvalCapture = await dbBool('eval.capture');
+  const dbEvalScrubPii = await dbBool('eval.scrub_pii');
 
   const mergedEval: NonNullable<GBrainConfig['eval']> = { ...(merged.eval ?? {}) };
   if (mergedEval.capture === undefined && dbEvalCapture !== undefined) {
@@ -1247,7 +1228,7 @@ export async function loadConfigWithEngine(
   // row was accepted, echoed by `config get`, and never read. Strict bool;
   // caps must be finite numbers (return-policy clamps); file > DB; no empty container.
   const mergedSearch: NonNullable<GBrainConfig['search']> = { ...(merged.search ?? {}) };
-  const dbAdaptiveReturn = await dbBoolStrict('search.adaptive_return');
+  const dbAdaptiveReturn = await dbBool('search.adaptive_return');
   if (mergedSearch.adaptive_return === undefined && dbAdaptiveReturn !== undefined) {
     mergedSearch.adaptive_return = dbAdaptiveReturn;
   }
@@ -1256,7 +1237,7 @@ export async function loadConfigWithEngine(
     const n = Number(await dbStr(`search.${cap}`));
     if (Number.isFinite(n)) mergedSearch[cap] = n;
   }
-  await mergeSearchScanKnobs(mergedSearch, dbStr, dbBoolStrict);
+  await mergeSearchScanKnobs(mergedSearch, dbStr, dbBool);
   if (Object.keys(mergedSearch).length > 0) {
     merged.search = mergedSearch;
   }
@@ -1894,7 +1875,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'persistence.limits.principal_terminal_bytes', 'persistence.limits.brain_terminal_bytes',
   'persistence.limits.brain_recovery_bytes', 'persistence.limits.worktree_recovery_bytes', 'persistence.limits.principal_staged_bytes', 'persistence.limits.brain_staged_bytes', 'persistence.limits.principal_uploads', 'persistence.limits.upload_idle_seconds', 'persistence.limits.upload_max_seconds',
   'persistence.receipt_retention_days', 'persistence.housekeeping.receipt_target_bytes', 'persistence.unbound_write', 'persistence.max_claim_ms', // #5254: persistence/unbound-source.ts; #6176: persistence/claim-phase.ts
-  'persistence.sync_preparation_ms', 'persistence.maintenance_preparation_ms', 'persistence.preparation_ceiling_ms', 'persistence.max_preparation_attempts', 'persistence.preparation_deadlines', 'persistence.max_transient_retries', // #6278: persistence/preparation-budget.ts, switches.ts; transient-retry.ts
+  'persistence.sync_preparation_ms', 'persistence.maintenance_preparation_ms', 'persistence.preparation_ceiling_ms', 'persistence.max_preparation_attempts', 'persistence.preparation_deadlines', 'persistence.refresh_barrier', 'persistence.refresh_barrier_max_wait_ms', 'persistence.refresh_barrier_max_deferred', 'persistence.max_transient_retries', // #6278: persistence/preparation-budget.ts, switches.ts; refresh-barrier.ts; transient-retry.ts
   'persistence.publication_ceiling_ms', 'persistence.terminal_failures.window_days', 'persistence.terminal_failures.spike_factor', 'persistence.terminal_failures.spike_min', // #6405: persistence/sync-drain.ts (in-pass publication ceiling); #6650: persistence/terminal-failures.ts
   'persistence.capacity.warn_days', 'persistence.capacity.fail_days', 'persistence.capacity.background_pause_pct', // #6696: persistence/capacity-forecast.ts, admission-origin.ts
   'persistence.maintenance.compaction_stale_hours', // #6696 (A11): persistence/compaction-pass.ts, doctor persistence_compaction
@@ -1962,8 +1943,7 @@ export const KNOWN_CONFIG_KEY_PREFIXES: readonly string[] = [
  * string — is false, so an unset or garbled value fails closed.
  */
 export function isConfigTruthy(raw: unknown): boolean {
-  return typeof raw === 'string'
-    && ['true', '1', 'yes', 'on'].includes(raw.trim().toLowerCase());
+  return typeof raw === 'string' && onOffWord(raw) === true;
 }
 
 export function saveConfig(config: GBrainConfig): void {

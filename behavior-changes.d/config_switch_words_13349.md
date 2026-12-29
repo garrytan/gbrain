@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+On/off settings now all read the same words: true, on, yes and 1 mean on, and false, off, no and 0 mean off. Before this release some settings knew only true or false, so gbrain config set dream.synthesize.enabled off left paid nightly synthesis running, and gbrain config set search.reranker.enabled on turned the reranker off. A setting you stored as off, no or 0 is now off. A setting you stored as on or yes is now on, except where it costs money or gives others access and did nothing before: that one stays off, and gbrain doctor names it under config_switch_words with the command that turns it on. gbrain config set now refuses any other word for an on/off setting, says when turning one on costs money, and stores one spelling, so gbrain config get may answer true after you typed on. Settings you never set keep their defaults.
