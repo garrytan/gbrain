@@ -26,6 +26,7 @@ import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../facts/withdra
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { SegmentDerivationInput } from '../page-body/derivations.ts';
+import { claimMarks } from '../facts-fence.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
 import { withTrustKeep } from '../persistence/context.ts';
@@ -132,11 +133,11 @@ interface ReplacedRow { id: number; source_id: string; slug: string; fact: strin
  * page, only the ones its preview named (`older`, by id: a page deleted and put back since has no row numbers left on them).
  */
 async function replacedFacts(db: BrainEngine, sourceIds: string[], window: RunWindow, page: RunPage | null, goes: ReadonlySet<number>): Promise<ReplacedRow[]> {
-  const rows = await db.executeRaw<{ id: number | string; source_id: string; slug: string; fact: string; copies: Array<number | string> | null }>(`
+  const rows = await db.executeRaw<{ id: number | string; source_id: string; slug: string; fact: string; copies: Array<{ id: number | string; fact: string }> | null }>(`
     WITH run AS (SELECT DISTINCT r.source_id, r.source_markdown_slug, r.created_at FROM facts r
       WHERE r.source_id=ANY($1::text[]) AND (r.source=$2 OR r.source=ANY($7::text[])) AND ${inWindow('r', '$3', '$4', '$5')} ${ofPage('r', page?.slug ?? null)})
     SELECT f.id, f.source_id, f.source_markdown_slug AS slug, f.fact,
-           ARRAY(SELECT a.id FROM facts a WHERE a.source_id=f.source_id AND ${onPage('a', 'f.source_markdown_slug')} AND a.source=$2 AND a.expired_at IS NULL
+           (SELECT json_agg(json_build_object('id',a.id,'fact',a.fact)) FROM facts a WHERE a.source_id=f.source_id AND ${onPage('a', 'f.source_markdown_slug')} AND a.source=$2 AND a.expired_at IS NULL
              AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug AND gbrain_fact_fingerprint(a.fact)=fp.fp) AS copies
       FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
      WHERE f.source_id=ANY($1::text[]) AND f.source=$2 AND f.expired_at IS NOT NULL AND f.superseded_by IS NULL AND NOT COALESCE(${inWindow('f', '$3', '$4', '$5')}, false)
@@ -146,7 +147,7 @@ async function replacedFacts(db: BrainEngine, sourceIds: string[], window: RunWi
          OR ($5::text IS NULL AND (f.write_origin->'replaced'->>'at')::timestamptz=f.expired_at AND f.expired_at >= $3::timestamptz AND f.expired_at < $4::timestamptz))
        AND NOT ${withdrawn('f', 'fp')}
      ORDER BY f.source_id, f.source_markdown_slug, f.id`, [sourceIds, RUN_SOURCE, window.since, window.until, window.model, page?.slug ?? null, MARKS, ...(page ? [page.older ?? []] : [])]);
-  return rows.filter(row => (row.copies ?? []).every(id => goes.has(Number(id)))).map(row => ({ id: Number(row.id), source_id: row.source_id, slug: row.slug, fact: row.fact }));
+  return rows.filter(row => (row.copies ?? []).every(copy => goes.has(Number(copy.id)) || claimMarks(copy.fact) !== claimMarks(row.fact))).map(row => ({ id: Number(row.id), source_id: row.source_id, slug: row.slug, fact: row.fact }));
 }
 
 const ms = (at: string) => new Date(at).getTime();
@@ -286,6 +287,7 @@ async function planTakeBack(engine: BrainEngine, scope: RepairScope, window: Run
       ...Object.fromEntries(Object.entries(tally(kept.map(f => f.kept!))).map(([reason, count]) => [`kept_${reason}`, count!])),
       given_back: givenBack.length },
     warnings: ['This command makes no model calls. The conversations it takes back are read again, and paid for again, by the next extraction.',
+      'It takes what every extraction saved in this time, also one that ran beside the one you mean, such as the nightly one.',
       ...(others ? [`${others} fact(s) of this time name no model (saved before the model was recorded), so --model leaves them.`] : [])],
     details: { since: window.since, until: window.until, ...(window.model ? { model: window.model } : {}), models: { ...tally(facts.flatMap(f => f.model ?? [])), ...(unnamed ? { 'not recorded': unnamed } : {}) }, examples } };
 }

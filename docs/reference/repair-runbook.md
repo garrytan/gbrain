@@ -3011,11 +3011,15 @@ gbrain repair conversation-run --undo <id>                                      
 `--since` also takes an age (`6h`, `2d`). Without `--until` the preview takes
 the present and prints it in the apply command. `--source <id>` limits it to
 one source, `--model <model>` to the facts one model read (recorded since this
-command exists). It makes no model calls.
+command exists). It makes no model calls. A run is only its time: an extraction that ran
+beside it, such as the nightly one, is taken back too, so check the
+conversations in the preview.
 
 - **What goes:** the facts the extraction saved in that time. They are expired,
   not deleted. No page, file or take changes.
-- **What comes back:** an older fact the run had replaced.
+- **What comes back:** an older fact the run had replaced, also one that an
+  earlier run saved. To take back several runs that read the same conversations,
+  give one `--since` that covers them all.
 - **What stays, counted by reason:** a fact you confirmed or edited, one a newer
   fact replaced, one that replaced another fact, one an open loop points at,
   one a saved page was written from, and one an older gbrain made a take from

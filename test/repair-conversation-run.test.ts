@@ -529,6 +529,20 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     expect(await activeFacts(engine)).toEqual([]);
   }), 120_000);
 
+  test('an older fact comes back beside one that stays and differs only in a sign', world(async w => {
+    const { engine } = w;
+    const down: Claim = { fact: 'Sales of acme-example changed by -5% in March.', entity_slug: ACME }, up: Claim = { ...down, fact: 'Sales of acme-example changed by 5% in March.' };
+    await extract(w, { [PLAN]: [down] });
+    const since = await databaseInstant(engine, { floor: true });
+    await extract(w, { [PLAN]: [up, LATER] }, { force: true });
+    const [row] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND expired_at IS NULL', [up.fact]);
+    await fixture(engine, () => setRowTier(engine, { table: 'facts', id: Number(row!.id), sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' }));
+    const preview = await repair(w, ['--since', since]);
+    expect(preview.residuals).toMatchObject({ facts: 1, kept_owner_confirmed: 1, given_back: 1 });
+    await approve(w, preview);
+    expect((await activeFacts(engine)).sort()).toEqual(text(down, up).sort());
+  }), 120_000);
+
   test('two take-backs are undone in reverse order, and saves of the owner in between stay', world(async w => {
     const { engine } = w;
     const first = await databaseInstant(engine, { floor: true });
