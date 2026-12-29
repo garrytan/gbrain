@@ -371,6 +371,21 @@ export function buildOrFallbackWebsearchQuery(query: string): string | null {
   return tokens.length < 2 ? null : tokens.join(' OR ');
 }
 
+/** A query of at most this many words may mean its lower-case `or` as the search operator. */
+const OR_OPERATOR_MAX_WORDS = 4;
+
+/**
+ * The query with the `or` of a sentence left out. websearch reads any `or` as its operator, so "Which suppliers did Acme
+ * order materials or equipment from in May" asked for every page about equipment in May, ranked as full matches, and the
+ * any-word retry never ran. Only for callers that have that retry. A short query, an upper-case OR and a query with
+ * quotes or exclusions keep the operator.
+ */
+export function sentenceWebsearchQuery(query: string): string {
+  if (!/(^|\s)or(?=\s|$)/.test(query) || /(^|\s)OR(?=\s|$)/.test(query)) return query;
+  if (query.includes('"') || /(^|\s)-\S/.test(query) || orFallbackTokens(query).length <= OR_OPERATOR_MAX_WORDS) return query;
+  return query.replace(/(^|\s)or(?=\s|$)/g, '$1');
+}
+
 /**
  * The OR fallback's terms: word tokens without the literal OR/AND words, each
  * once (case-insensitive, first spelling kept). A repeated word adds no match
