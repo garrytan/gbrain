@@ -508,6 +508,7 @@ test/engine-parity/worktree-admission-direct.test.ts
 test/engine-parity/writer-release-direct.test.ts
 test/engine-sql-facts-keyset.test.ts
 test/enrich-owner-contact.test.ts
+test/enrichment-live-page-over-alias.test.ts
 test/entity-company-auto-link.test.ts
 test/entity-dedupe-decisions.test.ts
 test/entity-dedupe-person-confirm.test.ts
@@ -810,6 +811,8 @@ test/large-pages/segmented-search-dedup.test.ts
 test/large-pages/segmented-semantic-writes-near-ceiling.slow.test.ts
 test/large-pages/segmented-semantic-writes.test.ts
 test/large-pages/segmented-shrink-below-ceiling.test.ts
+test/large-pages/segmented-splice-over-ceiling.slow.test.ts
+test/large-pages/segmented-splice-round-trip.test.ts
 test/large-pages/segmented-storage-visibility.test.ts
 test/large-pages/segmented-sweep-budget.test.ts
 test/large-pages/segmented-sweep-deferral.test.ts
@@ -981,6 +984,7 @@ test/page-purge-claim-sweep-9743.test.ts
 test/page-purge-journal-timeout-6511.test.ts
 test/page-purge-text-sweep-parity.test.ts
 test/page-records-through-sync-13495.test.ts
+test/page-save-keeps-added-facts.test.ts
 test/page-spend-reservation.test.ts
 test/page-state-engine.test.ts
 test/page-text-scan-limit.test.ts
