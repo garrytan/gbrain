@@ -87,9 +87,8 @@ test('conversation publication leaves preserve master lock, outcome, move, stamp
     { text: `UPDATE facts f SET source_window = r.w FROM jsonb_to_recordset($3::text::jsonb) AS r(k text, w jsonb)
     WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source LIKE 'cli:extract-conversation-facts%' AND (f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = r.k`, params: ['src', 'notes/a', JSON.stringify([{ k: '1:2:sha', w: { occurrence_id: 2, window_ordinal: 4, window_text_sha: 'next' } }])] },
     { text: `UPDATE facts f SET source_window = r.w FROM jsonb_to_recordset($1::text::jsonb) AS r(id bigint, w jsonb) WHERE f.id = r.id`, params: [JSON.stringify([{ id: 8, w: { occurrence_id: 2, window_ordinal: 4, window_text_sha: 'next' } }])] },
-    { text: `UPDATE facts SET visibility='private', write_origin=COALESCE(write_origin, '{}'::jsonb) || jsonb_build_object('narrowed',
-      jsonb_build_object('at', CASE WHEN visibility <> 'private' THEN to_jsonb(now()) ELSE write_origin->'narrowed'->'at' END, 'last', now())) WHERE source_id=$1 AND source_markdown_slug=$2
-    AND source LIKE 'cli:extract-conversation-facts%' AND (visibility <> 'private' OR write_origin ? 'narrowed')
+    { text: `UPDATE facts SET visibility='private', write_origin=COALESCE(write_origin, '{}'::jsonb) || jsonb_build_object('narrowed', now()) WHERE source_id=$1 AND source_markdown_slug=$2
+    AND source LIKE 'cli:extract-conversation-facts%' AND visibility <> 'private'
     AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)`, params: ['src', 'notes/a', ['private fact']] },
     { text: 'SELECT max(row_num) AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', params: ['src', 'notes/a'] },
   ]);

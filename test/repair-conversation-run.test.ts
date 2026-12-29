@@ -9,7 +9,7 @@
  * - takes, pages and their files are byte for byte the same;
  * - the conversations are read again afterwards, and the same facts are saved again;
  * - a stopped take-back goes on, and an undo restores every row and page as it was;
- * - a sentence forgotten or corrected since stays gone and is named, and a fact the run made private is as it was again;
+ * - a sentence forgotten or corrected since stays gone and is named, and a fact the run made private stays private and is named;
  * - a remote reader no longer finds the facts; only one model's or one source's facts can be chosen.
  * Seams: the extractor is injected (no model call). Synthetic data only.
  */
@@ -617,98 +617,85 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     expect(await engine.executeRaw("SELECT 1 FROM facts WHERE write_origin ? 'taken_back'")).toEqual([]);
   }), 120_000);
 
-  test('an older fact the run made private is as it was again, unless something else keeps it private, and an undo makes it private', world(async w => {
+  test('an older fact the run made private comes back private and is named, and an undo restores everything', world(async w => {
     const { engine } = w;
     const marks = async () => Object.fromEntries((await engine.executeRaw<{ fact: string; visibility: string }>(`SELECT fact, visibility FROM facts WHERE source='${RUN}' AND expired_at IS NULL`)).map(row => [row.fact, row.visibility]));
-    await extract(w, { [PLAN]: [LEAD, CONFIRMED], [PRICE]: [USED], [OTHER]: [LATER] });
+    await extract(w, { [PLAN]: [LEAD, CONFIRMED], [OTHER]: [LATER] });
     const [row] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [CONFIRMED.fact]);
     await fixture(engine, () => setRowTier(engine, { table: 'facts', id: Number(row!.id), sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' }));
     await engine.setConfig('facts.default_visibility', 'private');
     const before = await state(w);
     const since = await databaseInstant(engine, { floor: true });
-    await extract(w, { [PLAN]: [LEAD, CONFIRMED], [PRICE]: [USED] }, { force: true });
+    await extract(w, { [PLAN]: [LEAD, CONFIRMED] }, { force: true });
     const until = await databaseInstant(engine), during = await state(w);
     await Bun.sleep(5);
-    // A later run says the same of one of them, so that one stays private.
-    await extract(w, { [OTHER]: [LATER], [PRICE]: [USED] }, { force: true });
+    // Another run makes this one private, so the list leaves it out.
+    await extract(w, { [OTHER]: [LATER] }, { force: true });
     const live = await marks();
-    expect(live).toEqual({ [LEAD.fact]: 'private', [CONFIRMED.fact]: 'private', [USED.fact]: 'private', [LATER.fact]: 'private' });
+    expect(live).toEqual({ [LEAD.fact]: 'private', [CONFIRMED.fact]: 'private', [LATER.fact]: 'private' });
     const preview = await repair(w, ['--since', since, '--until', until]);
-    expect(preview.residuals).toMatchObject({ world_again: 2 });
+    expect(preview.residuals).toMatchObject({ made_private: 2 });
+    const named = (preview.details!.examples as Array<{ title: string; examples: string[] }>).find(group => group.title.includes('stay private'))!.examples;
+    expect(named.map(line => line.replace(/^\S+ /, '')).sort()).toEqual(text(LEAD, CONFIRMED).sort());
+    expect(preview.warnings!.join(' ')).toContain('gbrain repair open-facts');
     const taken = await approve(w, preview);
-    expect(await marks()).toEqual({ ...live, [LEAD.fact]: 'world', [CONFIRMED.fact]: 'world' });
+    expect(await marks()).toEqual(live);
     const plan = (rows: Record<string, unknown>[]) => rows.map(({ row }) => row as Record<string, unknown>).filter(row => row.source_markdown_slug === PLAN && row.source === RUN);
-    const bare = ({ write_origin: _, ...row }: Record<string, unknown>) => row;
+    const bare = ({ write_origin: _, visibility: __, ...row }: Record<string, unknown>) => row;
     const wasLive = plan(before.facts), ids = new Set(wasLive.map(row => row.id));
     expect(plan((await state(w)).facts).filter(row => ids.has(row.id)).map(bare)).toEqual(wasLive.map(bare));
-    const undo = await repair(w, ['--undo', taken.details!.id]);
-    await approve(w, undo);
+    await approve(w, await repair(w, ['--undo', taken.details!.id]));
     expect(plan((await state(w)).facts)).toEqual(plan(during.facts));
 
-    // The conversation is made private meanwhile: nothing of it opens.
-    const early = await repair(w, ['--since', since, '--until', until]);
-    if (w.root) await settleManagedGitEffects(engine);
-    await put(w, PLAN, transcript('Plan').replace('type: meeting', 'type: meeting\nvisibility: private'));
-    await approve(w, early);
-    expect(await marks()).toMatchObject({ [LEAD.fact]: 'private', [CONFIRMED.fact]: 'private' });
+    // The command the preview names opens them, with their ids in a file.
+    const again = await repair(w, ['--since', since, '--until', until]);
+    await approve(w, again);
+    const list = join(process.env.GBRAIN_HOME!, 'ids.txt');
+    writeFileSync(list, named.map(line => line.match(/#(\d+) /)![1]).join('\n'));
+    const command = again.warnings!.join(' ').match(/gbrain repair (open-facts .*--ids-file) <file>/)![1]!.replace('<source>', 'default').split(' ');
+    const open = async (args: string[]) => (JSON.parse((await capture(() => runRepairCommand(engine, [...command, list, ...args, '--json']))).out) as { results: Result[] }).results[0]!;
+    await open(['--apply', '--expect', (await open([])).apply_command.match(/--expect ([0-9a-f]+)/)![1]!]);
+    expect(await marks()).toEqual({ ...live, [LEAD.fact]: 'world', [CONFIRMED.fact]: 'world' });
   }), 120_000);
 
-  test('a correction or a "forgotten" written into a facts table the same day counts too', world(async w => {
+  test('what a facts table struck out counts from when it was written, whatever date it names', world(async w => {
     const { engine } = w;
-    const table = (active: boolean) => `---\ntitle: Alice Example\ntype: person\n---\n\nAlice.\n\n## Facts\n\n${renderFactsTable([
-      ...[CORRECTED, USED].map((claim, i) => ({ rowNum: i + 1, claim: claim.fact, kind: 'fact' as const, confidence: 0.9, visibility: 'world' as const, notability: 'medium' as const, source: 'my notes', active,
-        ...(active ? {} : { context: i ? 'forgotten: wrong' : 'superseded by #3' }) })),
-      ...(active ? [] : [{ rowNum: 3, claim: 'Alice-example lives in Berlin.', kind: 'fact' as const, confidence: 0.9, visibility: 'world' as const, notability: 'medium' as const, source: 'my notes', active: true }])])}\n`;
-    await extract(w, { [PLAN]: [CORRECTED, USED, LATER].map(claim => ({ ...claim, entity_slug: null })) });
-    await put(w, ALICE, table(true));
+    const [earlier, past] = [{ fact: 'Alice-example has a blue bike.' }, { fact: 'Alice-example rents an office.' }];
+    const table = (title: string, rows: Array<{ claim: Claim; struck?: string; validUntil?: string }>) => `---\ntitle: ${title}\ntype: person\n---\n\n${title}.\n\n## Facts\n\n${renderFactsTable(rows.map(({ claim, struck, validUntil }, i) => (
+      { rowNum: i + 1, claim: claim.fact, kind: 'fact' as const, confidence: 0.9, visibility: 'world' as const, notability: 'medium' as const, source: 'my notes', active: !struck, ...(struck ? { context: struck } : {}), ...(validUntil ? { validUntil } : {}) })))}\n`;
+    const berlin = { claim: { fact: 'Alice-example lives in Berlin.' } };
+    // Struck out before the run, on the same day: the conversation said it again afterwards, so its fact comes back.
+    await put(w, ACME, table('Acme Example', [{ claim: earlier }]));
+    if (w.root) await settleManagedGitEffects(engine);
+    await put(w, ACME, table('Acme Example', [{ claim: earlier, struck: 'forgotten: wrong' }]));
+    await fixture(engine, () => engine.executeRaw('DELETE FROM fact_withdrawals'));
+    await extract(w, { [PLAN]: [CORRECTED, USED, past, earlier, LATER].map(claim => ({ ...claim, entity_slug: null })) });
+    await put(w, ALICE, table('Alice Example', [{ claim: CORRECTED }, { claim: USED }, { claim: past }, berlin]));
+    await Bun.sleep(5);
     const since = await databaseInstant(engine, { floor: true });
     await extract(w, { [PLAN]: [LEAD] }, { force: true });
     if (w.root) await settleManagedGitEffects(engine);
-    await put(w, ALICE, table(false));
+    await put(w, ALICE, table('Alice Example', [{ claim: CORRECTED, struck: 'superseded by #4' }, { claim: USED, struck: 'forgotten: wrong' }, { claim: past, struck: 'ended', validUntil: '2026-01-31' }, berlin]));
     const preview = await repair(w, ['--since', since]);
-    expect(preview.residuals).toMatchObject({ facts: 1, given_back: 1, not_given_back: 2 });
+    expect(preview.residuals).toMatchObject({ facts: 1, given_back: 2, not_given_back: 3 });
     await approve(w, preview);
-    expect(await activeFacts(engine)).toEqual(text(LATER));
+    expect((await activeFacts(engine)).sort()).toEqual(text(earlier, LATER).sort());
   }), 120_000);
 
-  test('a fact the run only made private comes back a second time too, and neither a purge nor a later reading stops an undo', world(async w => {
+  test('an undo sees a later reading of a conversation where only older facts came back', world(async w => {
     const { engine } = w;
-    const live = async () => (await engine.executeRaw<{ fact: string; visibility: string }>(`SELECT fact, visibility FROM facts WHERE source='${RUN}' AND expired_at IS NULL ORDER BY id`)).map(row => `${row.fact} ${row.visibility}`);
-    await extract(w, { [PLAN]: [LEAD, USED] });
-    /** What a run that stopped inside the conversation leaves: older facts made private, and its progress. */
-    const stopped = async (occurrence: number) => {
-      const since = await databaseInstant(engine, { floor: true });
-      await Bun.sleep(5);
-      await fixture(engine, () => engine.narrowConversationExpiredCopies('default', PLAN, text(LEAD, USED)));
-      await records(engine, PLAN, [[occurrence, await databaseInstant(engine)]]);
-      await Bun.sleep(5);
-      return ['--since', since, '--until', await databaseInstant(engine)];
-    };
-    const open = [`${LEAD.fact} world`, `${USED.fact} world`], closed = open.map(line => line.replace(/world$/, 'private'));
-    const first = await stopped(-5);
-    expect(await live()).toEqual(closed);
-    const taken = await approve(w, await repair(w, first));
-    expect(await live()).toEqual(open);
-    await approve(w, await repair(w, ['--undo', taken.details!.id]));
-    expect(await live()).toEqual(closed);
-    const again = await approve(w, await repair(w, first));
-    expect(await live()).toEqual(open);
-
-    await Bun.sleep(5);
+    await extract(w, { [PLAN]: [CONFIRMED, LATER] });
     const since = await databaseInstant(engine, { floor: true });
-    await extract(w, { [PLAN]: [LATER] }, { force: true });
-    expect((await repair(w, ['--undo', again.details!.id])).residuals).toMatchObject({ conversations: 0, conversations_read_again: 1 });
-    const newer = await approve(w, await repair(w, ['--since', since]));
-    expect(await live()).toEqual(open);
-
-    // A private copy of one sentence is purged elsewhere: that sentence may not be saved as private again.
-    await approve(w, await repair(w, ['--undo', newer.details!.id]));
-    await approve(w, await repair(w, ['--since', since]));
-    const third = await approve(w, await repair(w, await stopped(-6)));
-    expect(await live()).toEqual(open);
-    await fixture(engine, () => engine.executeRaw("INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', $1, gbrain_fact_fingerprint($2))", [ALICE, LEAD.fact]));
-    expect((await approve(w, await repair(w, ['--undo', third.details!.id]))).failed ?? []).toEqual([]);
-    expect(await live()).toEqual([open[0]!, closed[1]!]);
+    await extract(w, { [PLAN]: [CONFIRMED] }, { force: true });
+    const [row] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND expired_at IS NULL', [CONFIRMED.fact]);
+    await fixture(engine, () => setRowTier(engine, { table: 'facts', id: Number(row!.id), sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' }));
+    await fixture(engine, () => engine.executeRaw(`DELETE FROM facts WHERE source LIKE '${RUN}:%'`));
+    const taken = await approve(w, await repair(w, ['--since', since]));
+    expect((await activeFacts(engine)).sort()).toEqual(text(CONFIRMED, LATER).sort());
+    expect(await engine.executeRaw("SELECT 1 FROM facts WHERE write_origin ? 'taken_back' AND NOT write_origin->'taken_back' ? 'at'")).toEqual([]);
+    await Bun.sleep(5);
+    await extract(w, { [PLAN]: [LEAD] }, { force: true });
+    expect((await repair(w, ['--undo', taken.details!.id])).residuals).toMatchObject({ conversations: 0, conversations_read_again: 1 });
   }), 120_000);
 
   test('two take-backs are undone in reverse order, and saves of the owner in between stay', world(async w => {

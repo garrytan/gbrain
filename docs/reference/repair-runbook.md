@@ -3022,14 +3022,18 @@ conversations in the preview.
 - **What goes:** the facts the extraction saved in that time. They are expired,
   not deleted. No page, file or take changes.
 - **What comes back:** an older fact the run had replaced, also one that an
-  earlier run saved, open to other agents again if the run made it private and
-  nothing else keeps it so. To take back several runs that read the same
-  conversations, give one `--since` that covers them all.
+  earlier run saved. To take back several runs that read the same conversations,
+  give one `--since` that covers them all.
 - **What stays gone:** an older fact whose sentence was forgotten, corrected or
   struck out in a facts table since the run started, by anyone and about anyone
   in that source. The preview
   counts these as `not_given_back` and lists each with the reason. An older fact
   that says the same in other words does come back.
+- **What stays private:** an older fact that was open to your other agents until
+  the run made it private. The preview counts these as `made_private` and lists
+  them; the warning gives the `gbrain repair open-facts` command that opens
+  them again, for the ids you put in a file. Older gbrain versions did not record
+  it, so what their runs made private is not listed.
 - **What stays, counted by reason:** a fact you confirmed or edited, one a newer
   fact replaced, one that replaced another fact, one an open loop points at,
   one a saved page was written from, and one an older gbrain made a take from
