@@ -128,7 +128,7 @@ async function pagesOf(gbrain: GBrainConfig, config: RustNextConfig, dir: string
     const { pages } = (await ask(config, { op: 'filled', source, of: Object.values(ID_KEY), slug })).filled as { pages: OldPage[] };
     const page = pages.find(p => !p.deleted) ?? pages.find(p => p.text) ?? pages[0];
     // Its tables can have rows that others don't get, so with one it comes back for the owner alone.
-    const isOwners = [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(table => page?.text?.compiled_truth.includes(table));
+    const isOwners = [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(table => page?.text && `${page.text.compiled_truth}${page.text.timeline}`.includes(table));
     const deleted = page?.text && serializeMarkdown({ ...page.text.frontmatter, ...(isOwners ? { visibility: 'private' } : {}) }, page.text.compiled_truth, page.text.timeline,
       { type: page.type, title: page.title, tags: (page.text.tags ?? []).map(row => (JSON.parse(row) as { tag: string }).tag) });
     // The old brain noted no writer at first. Without an older version nobody has written on such a page.

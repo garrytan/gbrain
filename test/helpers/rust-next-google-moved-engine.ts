@@ -39,7 +39,7 @@ const drop = async (slug: string, ...how: string[]) => { const { code, all } = a
 const slugOf = async (title: string) => { const line = (await ok(['list', '--source', 'mail', '--limit', '50'])).split('\n').find(l => l.endsWith(`\t${title}`)); expect(line, title).toBeDefined(); return line!.split('\t')[0]!; };
 const times = (text: string, has: string) => text.split(has).length - 1;
 const sync = async () => { const { out, all } = await gbrain(['sync', '--source', 'mail', '--no-embed', '--json']); const said = JSON.parse(out); const ran = (said.sources ?? [said])[0].google; expect(ran, all).toBeDefined(); return ran; };
-const TITLES = ['Kettle', 'Noted', 'Purged', 'Purged long ago', 'Deleted', 'Purged later', 'Trashed', 'Edited later', 'Trashed later', 'Private', 'Deleted noted', 'Deleted late', 'Restored'];
+const TITLES = ['Kettle', 'Noted', 'Purged', 'Purged long ago', 'Deleted', 'Purged later', 'Trashed', 'Edited later', 'Trashed later', 'Private', 'Deleted noted', 'Deleted late', 'Restored', 'Deleted dated'];
 const TABLE = '## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Olga plans a surprise | fact | 0.9 | private | medium |  |  | chat |  |\n<!--- gbrain:facts:end -->\n';
 const slugs: Record<string, string> = {};
 
@@ -61,7 +61,8 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     for (const title of ['Purged', 'Purged long ago', 'Dora Example']) await drop(slugs[title]!, '--purge');
     await over(slugs['Deleted noted']!, `${(await page(slugs['Deleted noted']!)).replace(/^---\n/, '---\ntags: [surprise]\n').trim()}\n\nMy note on a deleted page.\n\n${TABLE}`);
     await over(slugs['Deleted late']!, `${(await page(slugs['Deleted late']!)).replace(/^---\n/, '---\nvisibility: private\n').trim()}\n\nMy note on a deleted page.\n`);
-    for (const title of ['Deleted', 'Deleted noted', 'Deleted late']) await drop(slugs[title]!);
+    await over(slugs['Deleted dated']!, `${(await page(slugs['Deleted dated']!)).trim()}\n\n<!-- timeline -->\n\n- **2026-01-02** | Tea with Olga.\n\n${TABLE}`);
+    for (const title of ['Deleted', 'Deleted noted', 'Deleted late', 'Deleted dated']) await drop(slugs[title]!);
     await over(slugs.Trashed!, `${(await page(slugs.Trashed!)).replace(/^---\n/, '---\nvisibility: private\n').trim()}\n\nMy note on a trashed mail.\n`);
     mail.threads.get('aa6')!.messages[0]!.labelIds = ['TRASH'];
     changed('aa6');
@@ -130,10 +131,13 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     // Of a page that was deleted before the move only the list of items said that it was private.
     rmSync(join(dir, 'google', 'mail.items'));
     more('aab', 'The second message of Deleted late.');
-    changed('aab');
+    more('aad', 'The second message of Deleted dated.');
+    changed('aab', 'aad');
     await sync();
     const late = await page(slugs['Deleted late']!);
     expect(['The second message of Deleted late.', 'My note on a deleted page.', 'visibility: private'].map(t => times(late, t))).toEqual([1, 1, 1]);
+    const dated = await page(slugs['Deleted dated']!);
+    expect(['The second message of Deleted dated.', 'Olga plans a surprise', 'visibility: private'].map(t => times(dated, t)), dated).toEqual([1, 1, 1]);
     // One that somebody changed, deleted and restored is his, and one that was new here is purged.
     await over(slugs.Restored!, `${(await page(slugs.Restored!)).trim()}\n\nMy note on a restored page.\n`);
     await drop(slugs.Restored!);
@@ -142,6 +146,7 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     await sync();
     await ok(['restore', slugs.Restored!, '--source', 'mail']);
     await drop(slugs.New = await slugOf('New'), '--purge');
+    await drop(slugs['Carol Example']!, '--purge');
   }, 180_000);
 
   test('the way back takes along what came from Google meanwhile, and the old engine goes on with it', async () => {
@@ -152,6 +157,8 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     more('ab1', 'Another message of New.');
     more('aac', 'The third message of Restored.');
     changed('aa0', 'aa1', 'aa5', 'ab1', 'aac');
+    // Carol is purged; another one of that name isn't.
+    people.changed = [contact('c2', 'Carol Example', 'carol@example.com'), contact('c9', 'Carol Example', 'another@example.com')];
     await ok(['sync', '--source', 'mail', '--no-embed']);
     for (const title of ['Kettle', 'Noted']) {
       const text = await page(slugs[title]!);
@@ -161,5 +168,7 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     const restored = await page(slugs.Restored!);
     expect([times(restored, 'My note on a restored page.'), times(restored, 'The third message of Restored.')]).toEqual([1, 1]);
     expect(times(await ok(['list', '--source', 'mail', '--limit', '50']), '\tNew\n')).toBe(0);
+    const carol = await page(await slugOf('Carol Example'));
+    expect([times(carol, 'another@example.com') > 0, times(carol, 'carol@example.com'), times(carol, 'Carol likes kettles.')], carol).toEqual([true, 0, 0]);
   }, 180_000);
 });

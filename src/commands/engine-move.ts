@@ -279,9 +279,10 @@ async function tellGoogles(engine: BrainEngine, dir: string, session: Talk, ther
     const some = marks.slice(at, at + PAGES_AT_ONCE), are = (await session.ask({ purged: { source, hashes: some.map(m => m.mark) } })).purged as boolean[];
     purges.push(...some.filter((_, i) => are[i]).map(m => ({ source, ...m })));
   }
+  // A mark without a purge of its own would keep out every item of that name.
   await writeRows(engine, async tx => {
     for (const { source, slug } of pages) await markRendered(tx, 'google', source, slug);
-    for (const { source, slug, mark } of purges) await tx.executeRaw('INSERT INTO page_purges (source_id, content_hash, slug) SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM sources WHERE id = $1) ON CONFLICT DO NOTHING', [source, mark, slug]);
+    for (const { source, slug, mark } of purges) await tx.executeRaw('INSERT INTO page_purges (source_id, content_hash, slug, request_id) SELECT $1, $2, $3, gen_random_uuid() WHERE EXISTS (SELECT 1 FROM sources WHERE id = $1) ON CONFLICT DO NOTHING', [source, mark, slug]);
   });
 }
 
