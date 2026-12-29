@@ -41,8 +41,8 @@
               "null",
               "null"
             ],
-            "sql": "SELECT count(*)::int AS count FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.active AND p.deleted_at IS NULL AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived) AND ($1::text IS NULL OR p.source_id = $2::text) AND (t.embedding IS NULL OR t.embedded_text_hash IS DISTINCT FROM md5(t.claim) OR ($3::text IS NOT NULL AND t.embedding_model IS DISTINCT FROM $4::text) OR ($5::int IS NOT NULL AND vector_dims(t.embedding) <> $6::int))",
-            "textSha256": "bf015146ab51fd3f029ffd8718ae12d2f025c6535640eb8c1fc0e6fd3c7b70b5"
+            "sql": "SELECT count(*)::int AS count FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.active AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' AND p.frontmatter->'embed_skip'->>'reason' IS DISTINCT FROM 'oversized') AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived) AND ($1::text IS NULL OR p.source_id = $2::text) AND (t.embedding IS NULL OR t.embedded_text_hash IS DISTINCT FROM md5(t.claim) OR ($3::text IS NOT NULL AND t.embedding_model IS DISTINCT FROM $4::text) OR ($5::int IS NOT NULL AND vector_dims(t.embedding) <> $6::int))",
+            "textSha256": "8395eec46afa5cf79cc192148bc84df7795692d190ea0ea083fe42dd381f2295"
           }
         ]
       },
@@ -192,8 +192,8 @@
               "null",
               "null"
             ],
-            "sql": "SELECT t.id AS take_id, p.slug AS page_slug, t.row_num, t.claim FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.active AND p.deleted_at IS NULL AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived) AND ($1::text IS NULL OR p.source_id = $2::text) AND (t.embedding IS NULL OR t.embedded_text_hash IS DISTINCT FROM md5(t.claim) OR ($3::text IS NOT NULL AND t.embedding_model IS DISTINCT FROM $4::text) OR ($5::int IS NOT NULL AND vector_dims(t.embedding) <> $6::int)) ORDER BY t.id LIMIT 100000",
-            "textSha256": "0529abe74d08093373e239ede128c3a8d46ed33c39ec8a63ce4e637f60c23721"
+            "sql": "SELECT t.id AS take_id, p.slug AS page_slug, t.row_num, t.claim FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.active AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' AND p.frontmatter->'embed_skip'->>'reason' IS DISTINCT FROM 'oversized') AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived) AND ($1::text IS NULL OR p.source_id = $2::text) AND (t.embedding IS NULL OR t.embedded_text_hash IS DISTINCT FROM md5(t.claim) OR ($3::text IS NOT NULL AND t.embedding_model IS DISTINCT FROM $4::text) OR ($5::int IS NOT NULL AND vector_dims(t.embedding) <> $6::int)) ORDER BY t.id LIMIT 100000",
+            "textSha256": "e486c9e562ca390e879228167a910592422a74bcd50c0b0923bbb557376b6f66"
           }
         ]
       },
