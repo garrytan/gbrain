@@ -622,6 +622,14 @@ impl Writer<'_> {
                 }
                 continue;
             }
+            // Somebody saved an older text, from before it was forgotten.
+            if let Some((_, old)) = &found
+                && !old.expired_at.is_empty()
+                && new.expired_at.is_empty()
+                && self.r.is_withdrawn(&Fact { visibility: fact.visibility, ..new.clone() })?
+            {
+                continue;
+            }
             if by != 0 {
                 replaced.push((id, by));
             }

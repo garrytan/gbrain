@@ -3,6 +3,7 @@
  * copied; each of them is saved here the way any page is, from its file, so facts, links and the timeline follow. Doing it twice changes nothing, so one
  * that was stopped is simply done again.
  */
+import { withdrawnFact } from '../facts/withdrawal-overlay.ts';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -147,8 +148,8 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   /** The page as it is there, in the place that it has here. */
   const bring = async ({ page, ...c }: Change & { page: NonNullable<Change['page']> }, at: { source: string; slug: string; id?: number; deleted?: boolean }) => {
     if (++done % 100 === 0) say(`${done} pages are back.`);
-    const { file, hidden, torn } = saidOf(page, c);
     const before = at.id === undefined ? undefined : await read(at.id);
+    const { file, hidden, torn } = saidOf(page, c, before);
     const isSame = before !== undefined && before.private === c.private && (file === undefined || differs(file, s(before.file), hidden, before.body, page.slug) === null);
     if (isSame && at.deleted === Boolean(page.deleted_at)) return;
     let isLive = at.id !== undefined && !at.deleted;
@@ -207,7 +208,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   for await (const { page, ...c } of pages()) {
     const now = await named(page);
     const p = now ? await read(now.id) : undefined;
-    const { file, hidden } = saidOf(page, c);
+    const { file, hidden } = saidOf(page, c, p);
     const differ = (how: string, what: Difference['what'], text?: string) => brought.differences.push({ name: nameOf(page), how, what, ...(text === undefined ? {} : { file: text }) });
     const saysActive = new Set(file === undefined ? [] : factsIn(file, page.slug).facts.filter(f => f.active).map(f => factKey(page.slug, f.claim, f.entity)));
     const why = refused.get(nameOf(page));
@@ -284,27 +285,39 @@ const takeKey = (t: { claim?: unknown; holder?: unknown }) => `${s(t.holder)} ${
 const factKey = (slug: string, text: unknown, subject: unknown) => (isHoldingSlug(slug) ? `${s(subject)}\n${plain(text)}` : plain(text));
 /**
  * `facts` and `takes` are what the brain there has of a page and its file doesn't say, because others get that file. `torn`: the
- * page has a private fact, and a facts table that can't be read whole.
+ * page has a private fact, and a facts table that can't be read whole. `here` is the page in this brain.
  */
-function saidOf(page: NonNullable<Change['page']>, { file, facts, ...c }: Pick<Change, 'file' | 'facts' | 'private'>): { file?: string; hidden: Hidden; torn: boolean } {
+function saidOf(page: NonNullable<Change['page']>, { file, facts, ...c }: Pick<Change, 'file' | 'facts' | 'private'>, here: (Raw & { body: Body }) | undefined): { file?: string; hidden: Hidden; torn: boolean } {
   const mine = (facts ?? []).map(([, f]) => f).filter(f => f.visibility !== 'world');
-  // One that was open and was forgotten before the brain moved has come there as private. Its row here is still the open one.
-  const wasOpen = (f: Raw) => {
-    const here = JSON.parse(s((f.kept as Raw | null)?.postgres) || '{}') as Raw;
-    return Boolean(here.expired_at) && here.visibility === 'world';
-  };
-  const inFile = new Set(mine.filter(f => f.in_file === true && !wasOpen(f)).map(f => factKey(page.slug, f.text, f.subject)));
-  const whole = typeof file !== 'string' ? undefined : c.private || !mine.length ? file : withPrivateCells(file, inFile, page.slug);
+  const inFile = new Set(mine.filter(f => f.in_file === true).map(f => factKey(page.slug, f.text, f.subject)));
+  const live = new Set((facts ?? []).filter(([, f]) => !f.expired_at).map(([, f]) => factKey(page.slug, f.text, f.subject)));
+  const said = typeof file === 'string' ? withForgotten(file, here ? textOf(here.body) : '', live, page.slug) : undefined;
+  const whole = said === undefined || c.private || !mine.length ? said : withPrivateCells(said, inFile, shownOf(here), page.slug);
   return {
-    ...(typeof file === 'string' ? { file: whole ?? file } : {}), torn: whole === null,
+    ...(said === undefined ? {} : { file: whole ?? said }), torn: whole === null,
     hidden: { facts: new Set(mine.map(f => factKey(page.slug, f.text, f.subject))), takes: (page.kept?.rows?.takes ?? []).map(row => JSON.parse(row) as Raw).map(t => ({ claim: s(t.claim), holder: s(t.holder), active: t.active === true })) },
   };
 }
-/** A fact can be private there although its file calls it open: the file is for those who had it. Here the file is all that says it. `null`: nobody can tell which row it is. */
-function withPrivateCells(file: string, mine: ReadonlySet<string>, slug: string): string | null {
+/** Somebody can save an older text there, from before a fact was forgotten. No fact there counts by that, and here such a row stays struck. */
+function withForgotten(file: string, stored: string, live: ReadonlySet<string>, slug: string): string {
+  const said = factsIn(file, slug), keyOf = (f: { claim: string; entity?: string }) => factKey(slug, f.claim, f.entity);
+  const struck = new Map(factsIn(stored, slug).facts.filter(f => !f.active).map(f => [keyOf(f), f]));
+  const isForgotten = (f: (typeof said.facts)[number]) => f.active && !live.has(keyOf(f)) && struck.has(keyOf(f));
+  if (!said.facts.some(isForgotten) || fenceRewriteWarnings(said).length || file.split(FACTS_FENCE_BEGIN).length > 2) return file;
+  return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(f => (isForgotten(f) ? withdrawnFact(f, struck.get(keyOf(f))!.validUntil ?? '') : f))));
+}
+/** What others read of a page here. */
+const shownOf = (p: (Raw & { body: Body }) | undefined) => (!p || p.private === true ? '' : p.body.open ? p.body.open.join('\n') : textOf(p.body));
+/**
+ * A fact can be private there although its file calls it open: the file is for those who had it. Here the file is all that says it. `null`: nobody can tell
+ * which row it is. One that was open and was forgotten before the brain moved is private there too. Its struck row stays open if others read exactly that here.
+ */
+function withPrivateCells(file: string, mine: ReadonlySet<string>, shown: string, slug: string): string | null {
   const said = factsIn(file, slug);
   if (fenceRewriteWarnings(said).length || file.split(FACTS_FENCE_BEGIN).length > 2) return null;
-  const isPrivate = (f: { claim: string; entity?: string }) => mine.has(factKey(slug, f.claim, f.entity));
+  const rowOf = (f: (typeof said.facts)[number]) => JSON.stringify({ ...f, rowNum: 0 });
+  const struck = new Set(factsIn(shown, slug).facts.filter(f => !f.active).map(rowOf));
+  const isPrivate = (f: (typeof said.facts)[number]) => mine.has(factKey(slug, f.claim, f.entity)) && !struck.has(rowOf(f));
   if (!said.facts.some(f => f.visibility === 'world' && isPrivate(f))) return file;
   return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(f => (isPrivate(f) ? { ...f, visibility: 'private' as const } : f))));
 }
@@ -467,7 +480,8 @@ export function differs(there: string, here: string, hidden: Hidden = NONE, whol
   if (a.title !== null && a.title !== b.title) return 'its title differs';
   if (a.type !== null && a.type !== b.type) return 'its type differs';
   if (!same(a.tags, b.tags)) return 'its tags differ';
-  const field = [...new Set([...Object.keys(a.fields), ...Object.keys(b.fields)])].find(f => !same(a.fields[f], b.fields[f]));
+  // This brain works out the subtype of a page that has none.
+  const field = [...new Set([...Object.keys(a.fields), ...Object.keys(b.fields)])].find(f => !same(a.fields[f], b.fields[f]) && !(f === 'subtype' && a.fields[f] === undefined));
   if (field !== undefined) return `its field ${field} differs`;
   if (!same(a.text, b.text)) return 'its text differs';
   if (!same(a.timeline, b.timeline)) return 'its timeline differs';

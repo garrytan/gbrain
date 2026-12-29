@@ -12,3 +12,4 @@
 
 ### Fixed
 - On the opt-in Rust engine, a page that was made private and opened again while its first text was still on its way to Git kept showing that first text, and later saves of it were set aside. Now the last save counts.
+- On the opt-in Rust engine, saving an older text of a page no longer brings back a fact that was forgotten before the brain moved.

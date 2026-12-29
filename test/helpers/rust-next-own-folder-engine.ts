@@ -211,29 +211,66 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     expect(await done(home, ['recall', '--entity', page])).not.toContain('discount');
   }, 300_000);
 
-  test('a fact that became private on the Rust engine and was struck out as an open one there comes back private', async () => {
-    const home = await empty(), page = 'companies/widget-co', text = 'Widget gives an 8% discount';
+  test('an older text that somebody saves on the Rust engine brings no forgotten fact back, and pages of a known kind come back', async () => {
+    const home = await empty('--db-only'), page = 'companies/widget-co', text = 'Widget gives an 8% discount';
     await put(home, page, '---\ntitle: Widget\ntype: company\n---\n\nWidget sells paper.\n');
     await done(home, ['remember', text, '--entity', page, '--provenance', 'chat', '--source', 'default']);
+    const older = (await done(home, ['get', page])).replace(/^\[gbrain\].*\n/gm, '');
+    const all = () => inOld(home, e => e.executeRaw<Row>('SELECT id, fact, visibility, expired_at IS NOT NULL AS ended FROM facts ORDER BY id'));
+    await done(home, ['forget', String((await all())[0]!.id)]);
+    const before = await all();
+    expect((await over(home)).code).toBe(0);
+    expect(older).toContain(`| 1 | ${text} |`);
+    await put(home, page, older.replace('sells paper.', 'sells paper and ink.'));
+    expect(await done(home, ['recall', '--entity', page])).not.toContain('discount');
+    await put(home, 'companies/acme-example', '---\ntitle: Acme\ntype: company\n---\n\nAcme buys paper.\n');
+    await put(home, 'companies/bare', 'Buys ink.\n');
+    const back = await gbrain(home, ['engine', 'back']);
+    expect([back.code, back.err]).toEqual([0, expect.not.stringContaining('companies/')]);
+    expect(await all()).toEqual(before);
+    const now = await done(home, ['get', page]);
+    expect(now).toContain('sells paper and ink.');
+    expect(now).toContain(`| 1 | ~~${text}~~ |`);
+    expect(await done(home, ['get', 'companies/acme-example'])).toContain('Acme buys paper.');
+  }, 300_000);
+
+  test.each(['closed there and struck out', 'forgotten here, then written there as alive for its owner', 'forgotten here, then written there as alive for everybody', 'forgotten here, then written there as alive for its owner and struck out', 'forgotten here on a private page that opens there'])('a fact that is private on the Rust engine comes back private though its row there is an open one: %s', async (how) => {
+    const home = await empty(), page = 'companies/widget-co', text = 'Widget gives an 8% discount', secret = 'told in confidence';
+    const isForgotten = how.startsWith('forgotten'), opens = how.endsWith('opens there'), ends = how.endsWith('struck out'), isOpen = how.endsWith('everybody');
+    await put(home, page, '---\ntitle: Widget\ntype: company\n---\n\nWidget sells paper.\n');
+    await done(home, ['remember', text, '--entity', page, '--provenance', 'chat', '--source', 'default']);
+    const shown = async () => (await done(home, ['get', page])).replace(/^\[gbrain\].*\n/gm, '');
+    if (isForgotten) {
+      const [fact] = await inOld(home, e => e.executeRaw<Row>('SELECT id FROM facts'));
+      await done(home, ['forget', String(fact!.id)]);
+    }
+    if (opens) await put(home, page, (await shown()).replace(/^---\n/, '---\nvisibility: private\n'));
     expect((await over(home)).code).toBe(0);
     const repo = join(home, 'rust', 'files', 'default'), file = join(repo, `${page}.md`);
-    const byHand = async (from: string, to: string, shows: string) => {
-      const was = readFileSync(file, 'utf8');
-      expect(was).toContain(from);
-      writeFileSync(file, was.replace(from, to));
+    const row = (all: string) => all.split('\n').find(l => l.includes(text))!;
+    const byHand = async (change: (row: string) => string) => {
+      const was = readFileSync(file, 'utf8'), now = change(row(was));
+      expect(now).not.toBe(row(was));
+      writeFileSync(file, was.replace(row(was), now));
       const p = Bun.spawnSync(['git', '-c', 'user.name=A', '-c', 'user.email=a@example.com', '-C', repo, 'commit', '-qm', 'by hand', '--', `${page}.md`]);
       expect(p.exitCode, p.stderr.toString()).toBe(0);
-      for (let i = 0; i < 100 && !(await done(home, ['get', page])).includes(shows); i++) await Bun.sleep(200);
-      expect(await done(home, ['get', page])).toContain(shows);
+      for (let i = 0; i < 100 && row(await shown()) !== now; i++) await Bun.sleep(200);
+      expect(row(await shown())).toBe(now);
     };
-    await byHand('| world |', '| private |', '| private |');
-    const row = readFileSync(file, 'utf8').split('\n').find(l => l.includes(text))!;
-    const struck = row.replace(text, `~~${text}~~`).replace('| private |', '| world |');
-    await byHand(row, struck, `~~${text}~~`);
+    if (opens) {
+      await put(home, page, (await shown()).replace(/visibility: private/, 'visibility: world'));
+      expect(row(await shown())).toContain(`~~${text}~~`);
+    } else {
+      await byHand(r => r.replace(`~~${text}~~`, text).replace('| world |', isOpen ? '| world |' : '| private |').replace(/\|[^|]*\|$/, `| ${secret} |`));
+      if (ends) await byHand(r => r.replace(text, `~~${text}~~`).replace('| private |', '| world |'));
+    }
     const back = await gbrain(home, ['engine', 'back']);
     expect([back.code, back.err]).toEqual([0, expect.any(String)]);
-    const [now] = await inOld(home, e => e.executeRaw<Row>(`SELECT compiled_truth AS text FROM pages WHERE slug = '${page}'`));
-    expect(String(now!.text)).toMatch(/~~Widget gives an 8% discount~~ \| fact \| [\d.]+ \| private \|/);
+    const [now] = await inOld(home, e => e.executeRaw<Row>(`SELECT compiled_truth AS text, frontmatter->>'visibility' AS visibility FROM pages WHERE slug = '${page}'`));
+    expect(now!.visibility).not.toBe('private');
+    expect(row(String(now!.text))).toContain('| private |');
+    if (!opens) expect(row(String(now!.text))).toContain(secret);
+    expect(row(String(now!.text)).includes('~~')).toBe(isForgotten || ends);
   }, 300_000);
 
   test('comes back the same when it is killed on the way', async () => {
