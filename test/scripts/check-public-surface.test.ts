@@ -145,6 +145,14 @@ describe('dropped manifest entries', () => {
     expect(r.out).toContain('has no docs/contracts/public-surface.json yet');
   });
 
+  test('a config-key record ending in * covers the keys under it, and no other', () => {
+    const base = { [MANIFEST]: manifest({ 'config-key': ['dream.triage.max_ms', 'dream.triage.threshold', 'dream.timezone'] }), 'deprecations.d/dream_triage_1234.md': record('config-key', 'dream.triage.*', '2026-11-10') };
+    expect(run(repo(base, { [MANIFEST]: manifest({ 'config-key': ['dream.timezone'] }) })).code).toBe(0);
+    const other = run(repo(base, { [MANIFEST]: manifest({ 'config-key': [] }) }));
+    expect(other.code).toBe(1);
+    expect(other.out).toContain('config-key `dream.timezone` is removed or changed with no deprecations.d/<id>.md naming it');
+  });
+
   test('a matured cli-command or mcp-tool record also covers the flags or parameters the removal drops', () => {
     const gone = { [MANIFEST]: manifest({ 'cli-command': [], 'cli-flag': [], 'mcp-tool': [], 'mcp-param': [] }) };
     const r = run(repo({
