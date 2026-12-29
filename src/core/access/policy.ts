@@ -315,7 +315,10 @@ export async function resumePolicy(engine: BrainEngine, sourceId: string, onProg
 
 export interface WideningImpact {
   change: RuleChange;
+  /** Deleted pages included: a restore brings one back as open as the rules leave its folder. */
   pages: number;
+  /** How many of `pages` are deleted ones. */
+  deleted: number;
   sample: string[];
   /** Members who read at least one page after the change that they cannot read now; 'every_source_reader' when unbound callers gain too. */
   gains: string[] | 'every_source_reader';
@@ -359,15 +362,16 @@ export async function previewApply(engine: BrainEngine, sourceId: string, revisi
   for (const change of cls.held) {
     const old = current.find(r => r.id === change.rule);
     if (change.kind === 'derived_released') {
-      const covered = (await engine.executeRaw<{ slug: string }>(
-        'SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND starts_with(slug, $2) ORDER BY slug', [sourceId, change.prefix])).map(r => r.slug).filter(s => ruleCovers(s, change.prefix));
-      widening.push({ change, pages: covered.length, sample: covered.slice(0, 20), gains: 'every_source_reader', lineage: true });
+      const rows = (await engine.executeRaw<{ slug: string; deleted: boolean }>(
+        'SELECT slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND starts_with(slug, $2) ORDER BY slug', [sourceId, change.prefix])).filter(r => ruleCovers(r.slug, change.prefix));
+      widening.push({ change, pages: rows.length, deleted: rows.filter(r => r.deleted).length, sample: rows.slice(0, 20).map(r => r.slug), gains: 'every_source_reader', lineage: true });
       continue;
     }
     const prefixes = [...new Set([old?.prefix, change.prefix].filter((p): p is string => !!p))];
-    const slugs = (await engine.executeRaw<{ slug: string }>(
-      'SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM unnest($2::text[]) AS pfx WHERE starts_with(slug, pfx)) ORDER BY slug',
-      [sourceId, prefixes])).map(r => r.slug);
+    const rows = await engine.executeRaw<{ slug: string; deleted: boolean }>(
+      'SELECT slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND EXISTS (SELECT 1 FROM unnest($2::text[]) AS pfx WHERE starts_with(slug, pfx)) ORDER BY slug',
+      [sourceId, prefixes]);
+    const slugs = rows.map(r => r.slug);
     const gaining = (identity: string[]) => slugs.filter(s => !folderRulesAllow(s, current, identity) && folderRulesAllow(s, desired.rules, identity));
     const unbound = gaining([]);
     const pages = new Set(unbound);
@@ -377,7 +381,7 @@ export async function previewApply(engine: BrainEngine, sourceId: string, revisi
       if (g.length) gainers.push(m.id);
       for (const s of g) pages.add(s);
     }
-    widening.push({ change, pages: pages.size, sample: [...pages].sort().slice(0, 20), gains: unbound.length ? 'every_source_reader' : gainers });
+    widening.push({ change, pages: pages.size, deleted: rows.filter(r => r.deleted && pages.has(r.slug)).length, sample: [...pages].sort().slice(0, 20), gains: unbound.length ? 'every_source_reader' : gainers });
   }
   return { ...base, desired: desiredView, widening, plan_hash: planHash(sourceId, desired.revision, desired.digest, appliedDigest) };
 }

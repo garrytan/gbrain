@@ -145,6 +145,7 @@ test/cycle/dream-reverse-write-commit.test.ts
 test/cycle/synthesize-concepts-merge.test.ts
 test/db-lock-reconnect.test.ts
 test/db-lock-release-retry.test.ts
+test/db-only-ignore-lines.test.ts
 test/db-only-labels-gst2519.test.ts
 test/db-only-reimport-takes-fence-11182.test.ts
 test/db-wins-unimported-gst2579.test.ts
@@ -159,6 +160,7 @@ test/dedupe-collapse.test.ts
 test/dedupe-contact-link-stays-rejectable-13278.test.ts
 test/dedupe-decision-follows-rename-13325.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
+test/deleted-pages-stay-as-closed.test.ts
 test/delta-beliefs-link-context-2957.test.ts
 test/derived-facts-coverage-state.test.ts
 test/derived-facts-queue-loss.test.ts
@@ -665,6 +667,7 @@ test/hosted-repo-g7b2.test.ts
 test/household-replace-blank-selector.test.ts
 test/identity-backfill-gst3216.test.ts
 test/ignored-privacy-labels.test.ts
+test/image-sync-keeps-attachments.test.ts
 test/imessage-owned-folder.test.ts
 test/import-calls-deleted-page.test.ts
 test/import-file-result-callback-gbra130.test.ts
@@ -957,6 +960,7 @@ test/page-purge-batch-sweep-6884.test.ts
 test/page-purge-claim-sweep-9743.test.ts
 test/page-purge-journal-timeout-6511.test.ts
 test/page-purge-text-sweep-parity.test.ts
+test/page-records-through-sync-13495.test.ts
 test/page-spend-reservation.test.ts
 test/page-state-engine.test.ts
 test/page-text-scan-limit.test.ts
@@ -1210,6 +1214,7 @@ test/read-only-nowrite-guard.test.ts
 test/readers-label-setter.test.ts
 test/readers-noncanonical-owner-reads.test.ts
 test/readers-noncanonical.test.ts
+test/readers-stay.test.ts
 test/reads-follow-the-read-list.test.ts
 test/reason-trailers-gbra217.test.ts
 test/recall-other-names.test.ts
@@ -1427,6 +1432,7 @@ test/sync-full-cursor-slices-6349.test.ts
 test/sync-full-sparse-symlink-preserve-13029.test.ts
 test/sync-full-unchanged-code-13279.test.ts
 test/sync-full-untracked-import-5459.test.ts
+test/sync-full-writes-only-uncommitted.test.ts
 test/sync-group-member-order.test.ts
 test/sync-handler-drain-6706.test.ts
 test/sync-history-read-budget.test.ts

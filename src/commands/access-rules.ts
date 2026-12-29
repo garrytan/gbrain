@@ -506,6 +506,7 @@ async function applyCmd(engine: BrainEngine, args: string[], json: boolean): Pro
       ...(p.widening.length ? p.widening.flatMap(w => [changeLine(w.change),
         w.lineage ? `    ${w.pages} page(s) under it stay kept to its readers, but their derived pages and facts stop being kept to them${w.sample.length ? `: ${w.sample.slice(0, 5).join(', ')}${w.pages > 5 ? ', ...' : ''}` : ''}`
           : `    ${w.pages} page(s) gain readers${w.sample.length ? `: ${w.sample.slice(0, 5).join(', ')}${w.pages > 5 ? ', ...' : ''}` : ''}`,
+        ...(w.deleted ? [`    ${w.deleted} of them deleted: if you restore one, it comes back as open as the rest`] : []),
         w.lineage ? '    Gaining access to those derived pages and facts: whoever reads them (a summary of a raw-only page reads like any other page)'
           : `    Gaining access: ${w.gains === 'every_source_reader' ? 'every caller entitled to the source, unbound credentials included' : w.gains.join(', ') || 'no enabled member'}`])
         : ['  Nothing is held: the applied rules already match.']),

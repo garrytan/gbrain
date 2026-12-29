@@ -1845,6 +1845,7 @@ commands a person uses to decide it:
 | `twin_slug_path_occupied` | A file sits at the twin's own slug path (`<twin-slug>.md`), which the twin's purge would compare or remove. Rename or remove it, sync, preview again. |
 | `twin_has_withdrawals` | Claims were forgotten on the twin. Forget the same claims on the legacy page first, or retire the twin by hand. |
 | `legacy_records_file_uri` | The legacy page records a file URI of its own; reconcile it first. |
+| `access_differs` | The two pages differ in who may read them (`readable_by`, a folder rule or the privacy label). Give both the same readers, then preview again. |
 | `twin_evidence_conflicts` | The twin holds a link, relationship date, timeline entry or raw data row that the legacy page holds differently, so the merge would lose it. Make them agree, or retire the twin by hand, then preview again. |
 
 The apply needs the user's consent: without `--yes` a terminal asks, and a
@@ -1854,12 +1855,12 @@ the same in one transaction):
 
 1. The legacy page records the file. It keeps its id, slug, links, timeline,
    versions and aliases.
-2. The twin merge `gbrain repair origin-twins` uses (#6948) moves the twin's
-   links in every role and their dated transitions (links between the two
-   pages stay on the twin), timeline rows, raw data, attachments, user-added
-   tags, slug aliases and facts other pages assert about it to the legacy page;
-   an exact duplicate of a legacy row is dropped, and a differing one makes the
-   pair a `twin_evidence_conflicts` decision. The twin's slug becomes an alias of the legacy page, so
+2. The twin merge `gbrain repair origin-twins` uses (#6948) moves everything
+   that hangs on the twin to the legacy page: links in every role and their
+   dates, facts, takes with their outcomes, open loops, timeline rows, raw data,
+   attachments, tags someone added, aliases and saved versions. An exact
+   duplicate of a legacy row stays one row, and a differing link, date, timeline
+   entry or raw data row makes the pair a `twin_evidence_conflicts` decision. The twin's slug becomes an alias of the legacy page, so
    `[[notes/foo-bar]]` and `gbrain get notes/foo-bar` keep resolving.
 3. The twin's sync import record moves to the legacy page, so the next
    `gbrain sync --source <id>` finds the file and the page unchanged: no new
@@ -1878,9 +1879,8 @@ upgrade (a park another gbrain version wrote is retried once) and is purged then
 
 The legacy page keeps its slug: that is also the slug sync gives a never-forked
 file whose legacy page it takes over (#6727), and the folded slug resolves to it
-through the alias. The twin's import-owned tags, chunks, versions and the facts and takes its
-own body projects stay with the twin (the legacy page has the same ones, from
-the same content). Restoring the twin brings back a page that records no file;
+through the alias. The twin's own text, import-owned tags and chunks
+stay with the twin (the legacy page has the same ones, from the same content). Restoring the twin brings back a page that records no file;
 what moved stays on the legacy page.
 
 Each pair is checked again before its request, in preparation and under the
@@ -1948,9 +1948,10 @@ The preview lists each group with its pages, ids, revisions and verdict, using t
   slug-keyed fact withdrawals or purges or a file other than this one at its own slug path (a raw-stem twin such as
   `notes/example-` names this very file, #10648), and no other page holds a
   manual link, relationship date, timeline entry or raw payload that differs from the canonical page's. The apply
-  merges each other page into the canonical one. Links in every role, link transitions, timeline rows, raw data,
-  attachments, user-added tags, free-text aliases and facts other pages assert move to it; an exact duplicate, or a link
-  re-derived from the shared body, is dropped. The twin's slug becomes an alias. The twin forgets the file, is marked
+  merges each other page into the canonical one. Everything that hangs on the other page moves to it: links in every role and
+  their dates, facts, takes with their outcomes, open loops, timeline rows, raw data, attachments, tags someone added,
+  free-text aliases, saved versions and held writes. A row both pages hold stays one. Two different facts or takes under
+  one row number both stay, one of them with a new number. The twin's slug becomes an alias. The twin forgets the file, is marked
   `origin_twin` and is soft-deleted (the file is untouched), and the 72 h retention purge removes it database-only.
   Its receipt (`origin_twin_resolved`) lists every frontmatter key of the twin the canonical page lacks or holds
   differently, with the twin's value, plus the restore command. The canonical page's frontmatter comes from the file,
@@ -2029,12 +2030,12 @@ its type, tags and frontmatter; usually sync has not imported that commit: sync 
 
 The apply re-checks the proof and both pages under their keys, then folds each pair in one write (a coordinated
 `managed_maintenance_fold_moved_page` maintenance write on a managed source, one maintenance transaction otherwise): the
-old page's links in every role, relationship dates, timeline rows, raw data, attachments, user tags, free-text aliases,
-facts other pages assert and saved versions move to the moved page, its slug becomes an alias (`get_page` and links
+old page's links in every role, relationship dates, facts, takes, open loops, timeline rows, raw data, attachments, tags
+someone added, free-text aliases and saved versions move to the moved page, its slug becomes an alias (`get_page` and links
 by the old slug reach the moved page), its `file_gone` hold is cleared, and it is marked `origin_twin` and soft-deleted.
 No file is written. Each page gets a receipt (`moved_page_folded`) with the move commit, the blob and the restore
 command: `gbrain restore <old-slug>` within 72 h brings back its own text as a database-only page, and the alias then
-stops answering for it; references and versions moved to the moved page stay there. The apply refuses
+stops answering for it; what moved to the moved page stays there. The apply refuses
 [`moved_pages_mass_fold_refused`](../guides/error-codes.md#moved_pages_mass_fold_refused) when its folds would soft-delete more
 than half of the source's file-backed pages, unless `GBRAIN_ALLOW_MASS_RECONCILE=1`. A source with no checkout (a
 repo-less source) has no file that could move, so the preview lists nothing.
