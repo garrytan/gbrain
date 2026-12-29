@@ -36,9 +36,14 @@ function unsafeExportPart(part: string): boolean {
     || RESERVED_DEVICE_NAME.test(part) || Buffer.byteLength(part) > FILE_NAME_MAX_BYTES;
 }
 
-export function exportPathKey(path: string): string {
+/** Whether the publisher may write `path`: every part is a file name every platform accepts. */
+export function isPortableExportPath(path: string): boolean {
   const parts = path.split('/');
-  if (Buffer.byteLength(path) > 4096 || parts.length > 256 || parts.some(unsafeExportPart)) {
+  return Buffer.byteLength(path) <= 4096 && parts.length <= 256 && !parts.some(unsafeExportPart);
+}
+
+export function exportPathKey(path: string): string {
+  if (!isPortableExportPath(path)) {
     throw new Error('Unsafe export path. Correct the stored slug before exporting.');
   }
   return path.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC');
