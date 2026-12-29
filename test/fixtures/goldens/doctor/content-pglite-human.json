@@ -15,6 +15,7 @@
     "stdout": [
       "GBrain Health Check",
       "===================",
+      "Engine: pglite",
       "Top issues (ranked by cause):",
       "  [FAIL] sync_freshness → gbrain sync --source notes --no-pull --brain host",
       "  [WARN] brain_score → gbrain doctor --remediation-plan --json --brain host",
