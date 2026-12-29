@@ -138,6 +138,36 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     } else if (isCopied(old.id) && isAnother(old) && !old.deleted && !pageOf.has(nameOf(old))) await save('delete_page', old, { force: true });
   }
 
+  // What somebody forgot there is forgotten here first, so that no page saved below and nobody afterwards says it again.
+  const says = new Map<string, { live: Set<string>; forgotten: Set<string> }>();
+  for await (const c of pages()) {
+    if (!c.facts?.length && typeof c.file !== 'string') continue;
+    const live = new Set((c.facts ?? []).filter(([, f]) => !f.expired_at).map(([, f]) => factKey(c.page.slug, f.text, f.subject)));
+    const rows = typeof c.file === 'string' ? factsIn(c.file, c.page.slug).facts : [];
+    const forgotten = new Set(rows.filter(f => f.active || f.forgotten).map(f => factKey(c.page.slug, f.claim, f.entity)).filter(key => !live.has(key)));
+    says.set(nameOf(c.page), { live, forgotten });
+    // Before the pages are moved below, it still has its old place here.
+    const old = isCopied(c.number) && all.find(p => p.id === c.number);
+    if (old) says.set(nameOf(old), { live, forgotten });
+  }
+  const forget = async (is: (fact: string, page: { live: Set<string>; forgotten: Set<string> } | undefined) => boolean, isLast: boolean) => {
+    for await (const c of changes()) {
+      const id = c.number - seen.factsAfter;
+      if (id <= 0 || id > n(of.facts) || !(c.gone || c.fact?.expired_at)) continue;
+      const [fact] = await engine.executeRaw<Raw>('SELECT source_id, source_markdown_slug, entity_slug, fact FROM facts WHERE id = $1 AND expired_at IS NULL', [id]);
+      if (!fact || !is(factKey(s(fact.source_markdown_slug), fact.fact, fact.entity_slug), says.get(`${s(fact.source_id)}/${s(fact.source_markdown_slug)}`))) continue;
+      try {
+        await submitForgetMutation(ctx(s(fact.source_id)), 'forget', { id: String(id), request_id: `move-back-${run}-${++writes}`, reason: 'forgotten on the Rust engine' });
+      } catch (e) {
+        // Its page may have a file that somebody changed. The page is saved below, and then it goes.
+        if (isLast || !(e instanceof OperationError)) throw e;
+        continue;
+      }
+      brought.forgotten++;
+    }
+  };
+  await forget((fact, page) => page?.forgotten.has(fact) === true, false);
+
   const read = (id: number) => reading(async tx => {
     const [p] = await readPages(tx, seen, [id]);
     if (p && (p.no_file || (p.page as Raw).deleted_at)) p.file = await wholeFile(tx, p);
@@ -179,20 +209,8 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   await folders.finish();
   for await (const c of changes()) if (c.page) brought.versions += await keepVersions(engine, reading, c as never, since, isCopied(c.number));
 
-  // A fact that somebody forgot there. One whose page still says it was only written anew there, and is still the same one here.
-  const said = new Map<string, Set<string>>();
-  for await (const c of pages()) {
-    const live = (c.facts ?? []).filter(([, f]) => !f.expired_at).map(([, f]) => factKey(c.page.slug, f.text, f.subject));
-    if (live.length) said.set(nameOf(c.page), new Set(live));
-  }
-  for await (const c of changes()) {
-    const id = c.number - seen.factsAfter;
-    if (id <= 0 || id > n(of.facts) || !(c.gone || c.fact?.expired_at)) continue;
-    const [fact] = await engine.executeRaw<Raw>('SELECT source_id, source_markdown_slug, entity_slug, fact FROM facts WHERE id = $1 AND expired_at IS NULL', [id]);
-    if (!fact || said.get(`${s(fact.source_id)}/${s(fact.source_markdown_slug)}`)?.has(factKey(s(fact.source_markdown_slug), fact.fact, fact.entity_slug))) continue;
-    await submitForgetMutation(ctx(s(fact.source_id)), 'forget', { id: String(id), request_id: `move-back-${run}-${++writes}`, reason: 'forgotten on the Rust engine' });
-    brought.forgotten++;
-  }
+  // One whose page still says it was only written anew there, and is still the same one here.
+  await forget((fact, page) => page === undefined || !page.live.has(fact), true);
   const gone = [...light].filter(([id, p]) => p.gone && isCopied(id)).map(([id]) => id);
   for (const p of await engine.executeRaw<Raw>('SELECT source_id AS source, slug FROM pages WHERE id = ANY($1::int[])', [gone])) brought.differences.push({ name: `${s(p.source)}/${s(p.slug)}`, how: 'it was purged there and is still here', what: 'lost' });
   for (const { source, path, text } of await there.held()) {
@@ -292,16 +310,17 @@ function saidOf(page: NonNullable<Change['page']>, { file, facts, ...c }: Pick<C
   const inFile = new Set(mine.filter(f => f.in_file === true).map(f => factKey(page.slug, f.text, f.subject)));
   const live = new Set((facts ?? []).filter(([, f]) => !f.expired_at).map(([, f]) => factKey(page.slug, f.text, f.subject)));
   const said = typeof file === 'string' ? withForgotten(file, here ? textOf(here.body) : '', live, page.slug) : undefined;
-  const whole = said === undefined || c.private || !mine.length ? said : withPrivateCells(said, inFile, shownOf(here), page.slug);
+  const open = new Set((facts ?? []).filter(([, f]) => f.visibility === 'world').map(([, f]) => factKey(page.slug, f.text, f.subject)));
+  const whole = said === undefined || c.private ? said : withPrivateCells(said, inFile, open, shownOf(here), page.slug);
   return {
-    ...(said === undefined ? {} : { file: whole ?? said }), torn: whole === null,
+    ...(said === undefined ? {} : { file: whole ?? said }), torn: whole === null && mine.length > 0,
     hidden: { facts: new Set(mine.map(f => factKey(page.slug, f.text, f.subject))), takes: (page.kept?.rows?.takes ?? []).map(row => JSON.parse(row) as Raw).map(t => ({ claim: s(t.claim), holder: s(t.holder), active: t.active === true })) },
   };
 }
 /** Somebody can save an older text there, from before a fact was forgotten. No fact there counts by that, and here such a row stays struck. */
 function withForgotten(file: string, stored: string, live: ReadonlySet<string>, slug: string): string {
   const said = factsIn(file, slug), keyOf = (f: { claim: string; entity?: string }) => factKey(slug, f.claim, f.entity);
-  const struck = new Map(factsIn(stored, slug).facts.filter(f => !f.active).map(f => [keyOf(f), f]));
+  const struck = new Map(factsIn(stored, slug).facts.filter(f => f.forgotten).map(f => [keyOf(f), f]));
   const isForgotten = (f: (typeof said.facts)[number]) => f.active && !live.has(keyOf(f)) && struck.has(keyOf(f));
   if (!said.facts.some(isForgotten) || fenceRewriteWarnings(said).length || file.split(FACTS_FENCE_BEGIN).length > 2) return file;
   return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(f => (isForgotten(f) ? withdrawnFact(f, struck.get(keyOf(f))!.validUntil ?? '') : f))));
@@ -310,14 +329,19 @@ function withForgotten(file: string, stored: string, live: ReadonlySet<string>, 
 const shownOf = (p: (Raw & { body: Body }) | undefined) => (!p || p.private === true ? '' : p.body.open ? p.body.open.join('\n') : textOf(p.body));
 /**
  * A fact can be private there although its file calls it open: the file is for those who had it. Here the file is all that says it. `null`: nobody can tell
- * which row it is. One that was open and was forgotten before the brain moved is private there too. Its struck row stays open if others read exactly that here.
+ * which row it is. So is a row that no open fact there says, such as one that somebody forgot. A struck row stays open if others read exactly that here, or did until it was
+ * forgotten there.
  */
-function withPrivateCells(file: string, mine: ReadonlySet<string>, shown: string, slug: string): string | null {
+function withPrivateCells(file: string, mine: ReadonlySet<string>, open: ReadonlySet<string>, shown: string, slug: string): string | null {
   const said = factsIn(file, slug);
   if (fenceRewriteWarnings(said).length || file.split(FACTS_FENCE_BEGIN).length > 2) return null;
   const rowOf = (f: (typeof said.facts)[number]) => JSON.stringify({ ...f, rowNum: 0 });
-  const struck = new Set(factsIn(shown, slug).facts.filter(f => !f.active).map(rowOf));
-  const isPrivate = (f: (typeof said.facts)[number]) => mine.has(factKey(slug, f.claim, f.entity)) && !struck.has(rowOf(f));
+  const read = factsIn(shown, slug).facts;
+  const isPrivate = (f: (typeof said.facts)[number]) => {
+    const key = factKey(slug, f.claim, f.entity);
+    if (!mine.has(key) && open.has(key)) return false;
+    return !read.some(r => rowOf(r.active && !f.active && !mine.has(key) ? withdrawnFact(r, f.validUntil ?? '') : r) === rowOf(f));
+  };
   if (!said.facts.some(f => f.visibility === 'world' && isPrivate(f))) return file;
   return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(f => (isPrivate(f) ? { ...f, visibility: 'private' as const } : f))));
 }

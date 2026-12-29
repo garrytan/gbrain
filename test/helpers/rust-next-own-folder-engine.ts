@@ -214,7 +214,8 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
   test('an older text that somebody saves on the Rust engine brings no forgotten fact back, and pages of a known kind come back', async () => {
     const home = await empty('--db-only'), page = 'companies/widget-co', text = 'Widget gives an 8% discount';
     await put(home, page, '---\ntitle: Widget\ntype: company\n---\n\nWidget sells paper.\n');
-    await done(home, ['remember', text, '--entity', page, '--provenance', 'chat', '--source', 'default']);
+    const later = ['Widget closes on Sundays', 'Widget moves in May'];
+    for (const fact of [text, ...later]) await done(home, ['remember', fact, '--entity', page, '--provenance', 'chat', '--source', 'default']);
     const older = (await done(home, ['get', page])).replace(/^\[gbrain\].*\n/gm, '');
     const all = () => inOld(home, e => e.executeRaw<Row>('SELECT id, fact, visibility, expired_at IS NOT NULL AS ended FROM facts ORDER BY id'));
     await done(home, ['forget', String((await all())[0]!.id)]);
@@ -222,23 +223,37 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     expect((await over(home)).code).toBe(0);
     expect(older).toContain(`| 1 | ${text} |`);
     await put(home, page, older.replace('sells paper.', 'sells paper and ink.'));
-    expect(await done(home, ['recall', '--entity', page])).not.toContain('discount');
+    // Two more are forgotten there, and an older text has one of them again, with something new beside it.
+    for (const fact of later) {
+      const { facts } = JSON.parse(await done(home, ['recall', '--entity', page, '--json'])) as { facts: Array<{ id: string; fact: string }> };
+      await done(home, ['forget', String(facts.find(f => f.fact === fact)!.id)]);
+    }
+    const now2 = (await done(home, ['get', page])).replace(/^\[gbrain\].*\n/gm, '');
+    expect(now2).toContain(`~~${later[1]}~~`);
+    await put(home, page, now2.replace(new RegExp(`.*~~${later[0]}~~.*`), `| 2 | ${later[0]} | fact | 1.0 | world | medium |  |  | chat | since June |`));
+    expect(await done(home, ['recall', '--entity', page])).not.toContain('Widget');
     await put(home, 'companies/acme-example', '---\ntitle: Acme\ntype: company\n---\n\nAcme buys paper.\n');
     await put(home, 'companies/bare', 'Buys ink.\n');
     const back = await gbrain(home, ['engine', 'back']);
     expect([back.code, back.err]).toEqual([0, expect.not.stringContaining('companies/')]);
-    expect(await all()).toEqual(before);
+    expect((await all()).filter(f => f.id === before[0]!.id)).toEqual([before[0]]);
+    expect((await all()).every(f => f.ended === true)).toBe(true);
     const now = await done(home, ['get', page]);
     expect(now).toContain('sells paper and ink.');
-    expect(now).toContain(`| 1 | ~~${text}~~ |`);
+    expect(now).toContain('since June');
+    for (const fact of [text, ...later]) {
+      expect(now).toContain(`| ~~${fact}~~ |`);
+      const again = await gbrain(home, ['remember', fact, '--entity', page, '--provenance', 'chat', '--source', 'default']);
+      expect([again.code === 0, again.err + again.out]).toEqual([false, expect.stringContaining('fact_withdrawn')]);
+    }
     expect(await done(home, ['get', 'companies/acme-example'])).toContain('Acme buys paper.');
   }, 300_000);
 
-  test.each(['closed there and struck out', 'forgotten here, then written there as alive for its owner', 'forgotten here, then written there as alive for everybody', 'forgotten here, then written there as alive for its owner and struck out', 'forgotten here on a private page that opens there'])('a fact that is private on the Rust engine comes back private though its row there is an open one: %s', async (how) => {
+  test.each(['closed there and struck out', 'forgotten here, then written there as alive for its owner', 'forgotten here, then written there as alive for everybody', 'forgotten here, then written there as alive for its owner and struck out', 'forgotten here on a private page that opens there', 'forgotten here as a private one, then written there as alive for everybody', 'forgotten here, then written there as alive with another number for everybody'])('a fact that is private on the Rust engine comes back private though its row there is an open one: %s', async (how) => {
     const home = await empty(), page = 'companies/widget-co', text = 'Widget gives an 8% discount', secret = 'told in confidence';
     const isForgotten = how.startsWith('forgotten'), opens = how.endsWith('opens there'), ends = how.endsWith('struck out'), isOpen = how.endsWith('everybody');
     await put(home, page, '---\ntitle: Widget\ntype: company\n---\n\nWidget sells paper.\n');
-    await done(home, ['remember', text, '--entity', page, '--provenance', 'chat', '--source', 'default']);
+    await done(home, ['remember', text, '--entity', page, '--provenance', 'chat', '--source', 'default', ...(how.includes('as a private one') ? ['--visibility', 'private'] : [])]);
     const shown = async () => (await done(home, ['get', page])).replace(/^\[gbrain\].*\n/gm, '');
     if (isForgotten) {
       const [fact] = await inOld(home, e => e.executeRaw<Row>('SELECT id FROM facts'));
@@ -249,28 +264,29 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     const repo = join(home, 'rust', 'files', 'default'), file = join(repo, `${page}.md`);
     const row = (all: string) => all.split('\n').find(l => l.includes(text))!;
     const byHand = async (change: (row: string) => string) => {
-      const was = readFileSync(file, 'utf8'), now = change(row(was));
-      expect(now).not.toBe(row(was));
-      writeFileSync(file, was.replace(row(was), now));
+      const was = readFileSync(file, 'utf8'), had = row(was) as string | undefined, now = change(had ?? `| 1 | ~~${text}~~ | fact | 1.0 | world | medium |  |  | chat |  |`);
+      expect(now).not.toBe(had!);
+      writeFileSync(file, had === undefined ? was.replace(/^(\|--.*\n)/m, `$1${now}\n`) : was.replace(had, now));
       const p = Bun.spawnSync(['git', '-c', 'user.name=A', '-c', 'user.email=a@example.com', '-C', repo, 'commit', '-qm', 'by hand', '--', `${page}.md`]);
       expect(p.exitCode, p.stderr.toString()).toBe(0);
-      for (let i = 0; i < 100 && row(await shown()) !== now; i++) await Bun.sleep(200);
-      expect(row(await shown())).toBe(now);
+      for (let i = 0; i < 100 && !(await shown()).includes(now); i++) await Bun.sleep(200);
+      expect(await shown()).toContain(now);
     };
     if (opens) {
       await put(home, page, (await shown()).replace(/visibility: private/, 'visibility: world'));
       expect(row(await shown())).toContain(`~~${text}~~`);
     } else {
-      await byHand(r => r.replace(`~~${text}~~`, text).replace('| world |', isOpen ? '| world |' : '| private |').replace(/\|[^|]*\|$/, `| ${secret} |`));
+      await byHand(r => r.replace(`~~${text}~~`, text).replace('| world |', isOpen ? '| world |' : '| private |').replace(/\|[^|]*\|$/, `| ${secret} |`).replace(/^\| 1 \|/, how.includes('another number') ? '| 2 |' : '| 1 |'));
       if (ends) await byHand(r => r.replace(text, `~~${text}~~`).replace('| private |', '| world |'));
     }
     const back = await gbrain(home, ['engine', 'back']);
     expect([back.code, back.err]).toEqual([0, expect.any(String)]);
     const [now] = await inOld(home, e => e.executeRaw<Row>(`SELECT compiled_truth AS text, frontmatter->>'visibility' AS visibility FROM pages WHERE slug = '${page}'`));
     expect(now!.visibility).not.toBe('private');
-    expect(row(String(now!.text))).toContain('| private |');
-    if (!opens) expect(row(String(now!.text))).toContain(secret);
-    expect(row(String(now!.text)).includes('~~')).toBe(isForgotten || ends);
+    const rows = String(now!.text).split('\n').filter(l => l.includes(text));
+    expect(rows.filter(l => !l.includes('| private |'))).toEqual([]);
+    if (!opens) expect(rows.some(l => l.includes(secret))).toBe(true);
+    expect(rows.every(l => l.includes('~~'))).toBe(isForgotten || ends);
   }, 300_000);
 
   test('comes back the same when it is killed on the way', async () => {

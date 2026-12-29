@@ -626,7 +626,7 @@ impl Writer<'_> {
             if let Some((_, old)) = &found
                 && !old.expired_at.is_empty()
                 && new.expired_at.is_empty()
-                && self.r.is_withdrawn(&Fact { visibility: fact.visibility, ..new.clone() })?
+                && self.r.is_withdrawn(&Fact { visibility: fact.visibility, ..old.clone() })?
             {
                 continue;
             }
