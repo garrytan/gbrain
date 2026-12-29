@@ -17,6 +17,7 @@ import { timelineStaleAtCutoffSql } from './read-policy-sql.ts';
 import { resolveBoostMap, resolveHardExcludes } from './source-boost.ts';
 import {
   boundWebsearchQuery,
+  sentenceWebsearchQuery,
   buildHardExcludeClause,
   buildSourceFactorCase,
   buildVisibilityClause,
@@ -86,7 +87,7 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
   // FTS config name (e.g. 'english', 'pt_br'). Validated by getFtsLanguage()
   // — safe to interpolate into raw SQL.
   const ftsLang = getFtsLanguage();
-  const params: unknown[] = [boundWebsearchQuery(query), normalizeAlias(query), limit, offset];
+  const params: unknown[] = [boundWebsearchQuery(sentenceWebsearchQuery(query)), normalizeAlias(query), limit, offset];
   // #7471: each given-name variant ("matthew example" for "Matt Example") is
   // ORed into the query as its own websearch query, so a title that spells the
   // given name another way still matches every word. The OR fallback rebinds

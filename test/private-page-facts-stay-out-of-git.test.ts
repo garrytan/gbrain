@@ -29,6 +29,8 @@ import { runFactsRelink } from '../src/core/facts/relink.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { resolveRepairScope, type RepairKind } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
+import { recordIdentityDowngrades } from '../src/core/sync-identity-downgrades.ts';
+import type { RenameDowngradeReason } from '../src/core/sync.ts';
 import { applyOwnerAction, previewOwnerAction } from '../src/core/trust/owner-actions.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
@@ -297,6 +299,22 @@ for (const backend of testBackends()) describe(`[${backend}] facts of a private 
     await extractFrom(b, HEALTH, [{ fact: SECRET, entity: ALICE }]);
     expect(await move(b, text => text.replace('title: Alice Example', 'title: Bob Example').replace('Alice works at the harbour.', 'Bob works at a bank.'), 'people/bob-example')).toMatchObject({ facts: 1 });
     expect((await active(engine, SECRET)).map(row => row.entity_slug)).toEqual([ALICE]);
+  }), 300_000);
+
+  test('stay with the old page when sync says that all it has stays there', () => brain(true, async b => {
+    const { engine, root } = b;
+    await extractFrom(b, HEALTH, [{ fact: SECRET, entity: ALICE }]);
+    const sync = () => performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+    await sync();
+    writeFileSync(join(root, `${RENAMED}.md`), readFileSync(join(root, `${ALICE}.md`), 'utf8'));
+    git(root, 'add', '-A'); git(root, 'commit', '-qm', 'a second file'); await sync();
+    git(root, 'rm', '-q', `${ALICE}.md`); git(root, 'commit', '-qm', 'the first one goes'); await sync();
+    const says = (reason: RenameDowngradeReason) => recordIdentityDowngrades(engine, 'default', [{ from: `${ALICE}.md`, to: `${RENAMED}.md`, similarity: 100, reason }]);
+    for (const reason of ['id_conflict', 'access_differs', 'target_not_imported', 'several_files'] as const) {
+      const [pair] = await says(reason);
+      expect([reason, pair?.facts, pair?.facts_moved, (await active(engine, SECRET)).map(row => row.entity_slug)]).toEqual([reason, 1, undefined, [ALICE]]);
+    }
+    expect(await says('no_identity_signal')).toMatchObject([{ facts: 0, facts_moved: 1 }]);
   }), 300_000);
 
   test('are stored private when that page, and the one they are filed on, are private only because of what they were written from', () => brain(true, async ({ engine, ctx }) => {

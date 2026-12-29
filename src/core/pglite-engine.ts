@@ -221,8 +221,9 @@ import { sanitizeForJsonb, sanitizeText, buildLinkRows, buildTimelineRows } from
 import { PAGE_SORT_SQL } from './types.ts';
 import { finalizeLastSeen } from './chronicle/last-seen.ts';
 import { resolveBoostMap, resolveHardExcludes } from './search/source-boost.ts';
-import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, buildBestPerPagePoolCte, buildOrFallbackWebsearchQuery, boundWebsearchQuery, collapseWebsearchDashRuns, keywordPhraseFactorSql } from './search/sql-ranking.ts';
+import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, buildBestPerPagePoolCte, buildOrFallbackWebsearchQuery, boundWebsearchQuery, collapseWebsearchDashRuns, sentenceWebsearchQuery, keywordPhraseFactorSql } from './search/sql-ranking.ts';
 import { RARE_TERM_CHUNK_CAP, buildRareTermPagesQuery, rankOrFallbackByRarity, rareTermScopeOf, type RareTermPages } from './search/keyword-or-rarity.ts';
+import { wordsHeldSql } from './search/keyword-chunk-match.ts';
 import { keywordArmRows } from './search/keyword-identifier-probe.ts';
 import { privatePagesFilterFragment, privateSnapshotFilterFragment, privateLinkOriginFilterFragment, privateTimelineEventFilterFragment, privateFactFilterForReader, privatePagesFilterForCaller } from './search/private-visibility.ts';
 import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, withdrawnFactHiddenSql } from './eligibility/sql.ts';
@@ -1639,7 +1640,7 @@ export class PGLiteEngine implements BrainEngine {
     }
 
     // v0.20.0 Cathedral II Layer 10 C1/C2: language + symbol-kind filters.
-    const params: unknown[] = [collapseWebsearchDashRuns(query), innerLimit, limit, offset];
+    const params: unknown[] = [collapseWebsearchDashRuns(opts?.orFallback ? sentenceWebsearchQuery(query) : query), innerLimit, limit, offset];
     let extraFilter = '';
     if (opts?.language) {
       params.push(opts.language);
@@ -1689,6 +1690,7 @@ export class PGLiteEngine implements BrainEngine {
     const rankIdx = opts?.rankQuery ? params.push(opts.rankQuery) - 1 : (opts?.orFallback || opts?.recallProbes) ? params.push(params[0]) - 1 : 0;
     const rankParam = `$${rankIdx + 1}`;
 
+    const held = wordsHeldSql(ftsLang, opts?.orFallback === true && !opts.rankQuery ? rankParam : null, 'best_per_page');
     const keywordSql =
       `WITH ranked AS (
          SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY page_id ORDER BY score DESC, chunk_id ASC) AS page_rank FROM (SELECT
@@ -1712,8 +1714,8 @@ export class PGLiteEngine implements BrainEngine {
          ORDER BY score DESC, page_id ASC, chunk_id ASC
          LIMIT $2
        ),
-       ${buildBestPerPagePoolCte('ranked')}
-       SELECT * FROM best_per_page
+       ${buildBestPerPagePoolCte('ranked')}${held.cte}
+       SELECT *${held.column} FROM best_per_page
        ORDER BY score DESC, page_id ASC, chunk_id ASC
        LIMIT $3 OFFSET $4`;
 
@@ -1727,7 +1729,7 @@ export class PGLiteEngine implements BrainEngine {
     return keywordArmRows({ query, strict: strict as Record<string, unknown>[], orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult, runProbe: run, onIncomplete: opts?.onKeywordIncomplete,
       runHandles: handles => keywordPagesImpl.searchHandlePages(async (read) => read(scopedRead(this.engineSql)), query, handles, opts, limit, {}),
       runRelaxed: async orQuery => rankOrFallbackByRarity({ query, rows: await run(orQuery, orQuery), limit, offset, runRare: q => run(q, orQuery),
-        readTermPages: async terms => { const q = buildRareTermPagesQuery(ftsLang, terms, RARE_TERM_CHUNK_CAP, rareTermScopeOf(opts)); return (await this.db.query(q.sql, q.params)).rows as RareTermPages[]; } }) }).finally(settle);
+        readTermPages: async terms => { const q = buildRareTermPagesQuery(ftsLang, terms, RARE_TERM_CHUNK_CAP, rareTermScopeOf(opts), false, true); return (await this.db.query(q.sql, q.params)).rows as RareTermPages[]; } }) }).finally(settle);
   }
 
   /**

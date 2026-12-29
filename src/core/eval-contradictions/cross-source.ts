@@ -7,13 +7,13 @@
  * the canonical narrative is internally inconsistent), between curated and
  * bulk (the cleanup target), or between two bulk pages (lowest concern).
  *
- * Tier classification reuses the existing source-boost map: prefixes with
+ * Tier classification reuses the folder standing in source-boost.ts: prefixes with
  * boost > 1.0 are 'curated', boost < 1.0 are 'bulk', and 1.0 (or unknown)
  * is 'other'. Longest-prefix-match wins, matching how source-boost.ts
  * itself classifies during ranking.
  */
 
-import { DEFAULT_SOURCE_BOOSTS } from '../search/source-boost.ts';
+import { FOLDER_STANDING } from '../search/source-boost.ts';
 import type { ContradictionPair, SourceTier, SourceTierBreakdown } from './types.ts';
 
 /**
@@ -25,10 +25,10 @@ export function classifySlugTier(slug: string): SourceTier {
   if (!slug) return 'other';
   const lower = slug.toLowerCase();
   // Match longest prefix first.
-  const prefixes = Object.keys(DEFAULT_SOURCE_BOOSTS).sort((a, b) => b.length - a.length);
+  const prefixes = Object.keys(FOLDER_STANDING).sort((a, b) => b.length - a.length);
   for (const prefix of prefixes) {
     if (lower.startsWith(prefix)) {
-      const boost = DEFAULT_SOURCE_BOOSTS[prefix];
+      const boost = FOLDER_STANDING[prefix];
       if (boost > 1.05) return 'curated';
       if (boost < 0.95) return 'bulk';
       return 'other';
