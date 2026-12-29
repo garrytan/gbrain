@@ -3,8 +3,8 @@
  * an identifier ("What did the latest weekly digest (#412) say?") carries
  * filler words no chunk holds together with the identifier, so the strict
  * AND of every word misses the one page holding it: no chunk holds every
- * word and the any-word retry's rows are relaxed (hybrid drops them while the
- * vector arm is healthy, and near-identical template pages tie on vectors),
+ * word and the any-word retry's rows are relaxed (beside a healthy vector arm they
+ * vote only when they hold most of the question, and near-identical template pages tie on vectors),
  * the retry ranks long chunks repeating common words above the short chunk
  * holding the identifier, or an unrelated chunk holds every word and strict
  * never reaches the target.
@@ -75,8 +75,8 @@ function appendPages(rows: SearchResult[], more: SearchResult[], limit: number):
 /**
  * The keyword arm's rows from its strict rows: with orFallback, the probe's
  * rows (see the module comment) and, when strict found nothing, the any-word
- * retry's rows tagged `keyword_relaxed` (the #3617 follow-up: hybrid drops
- * them while the vector arm is healthy). `runProbe` runs the arm's statement
+ * retry's rows tagged `keyword_relaxed` (beside a healthy
+ * vector arm they vote only as far as anyWordVote says). `runProbe` runs the arm's statement
  * with a match and a rank query; `runRelaxed` runs the engine's retry.
  *
  * GST-2762: with orFill (the keyless any-word fill's own call) only the retry
