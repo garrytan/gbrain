@@ -289,6 +289,8 @@ describe('extractEntityRefs', () => {
     expect(slugsOf('Intro <!--\n2. [[people/hidden-example]] -->\n')).toEqual([]);
     expect(slugsOf('Draft <!--\n<!-- old --> <!-- [[people/hidden-example]]\n')).toEqual([]);
     expect(slugsOf('Note <!--\n> <!-- x --> <!-- [Bob](people/hidden-example.md)\n')).toEqual([]);
+    // Inside a quote, a `>` line goes on with the paragraph, so --> there still closes the comment.
+    expect(slugsOf('> a <!-- [[people/hidden-example]]\n> b -->\n')).toEqual([]);
     expect(slugsOf('a <!-- x\n# H [[people/alice-example]] -->\n')).toEqual(['people/alice-example']);
     expect(slugsOf('a <!-- x\n```\n-->\n```\n[[people/alice-example]]\n')).toEqual(['people/alice-example']);
   });

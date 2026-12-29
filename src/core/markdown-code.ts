@@ -25,8 +25,9 @@ function linePrefix(content: string, at: number): string {
  * as whole slices, so cost is linear in the text rather than per character.
  * With onHtmlComment, HTML comments are blanked too: a `<!--` hides the text up
  * to the next `-->`, or to the end when none follows. With commonMarkComments
- * as well, a `<!--` that CommonMark 0.31 renders as text stays text (see
- * commentEnd), for callers that must not drop visible text.
+ * as well, a `<!--` that CommonMark 0.31 renders as text stays text, by a
+ * close approximation of its rules (see commentEnd), for callers that must not
+ * drop visible text.
  */
 export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start: number, end: number) => void; commonMarkComments?: boolean } = {}): string {
   const fenceMarker = / {0,3}(`{3,}|~{3,})([^\n]*)/y;
@@ -35,20 +36,22 @@ export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start:
   let inline: MarkdownCodeMap | undefined;
   let out = '';
   let i = 0;
-  // The next `-->` and the next paragraph end at or after a position, cached so many `<!--` stay linear.
-  let close = -2, blank = -2;
+  // The next `-->` and the next paragraph end (outside and inside a quote) at or after a position, cached so many
+  // `<!--` stay linear.
+  let close = -2, blank = -2, quotedBlank = -2;
   // The end of the line an HTML block's comment ended on: the rest of that line is raw HTML too, so a `<!--` there
   // opens another comment the way a browser reads it.
   let htmlLineEnd = -1;
   // A paragraph ends at a blank line, or where a line starts a block that interrupts it in CommonMark: a heading,
-  // a code fence, a quote, a bullet or `1.` list item, or an HTML comment block. Setext headings and thematic
-  // breaks are not checked.
+  // a code fence, a quote, a bullet or `1.` list item, or an HTML comment block. Inside a quote, a `>` line goes on
+  // with the paragraph instead. Setext headings and thematic breaks are not checked.
   const blankLine = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|>|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/g;
+  const quotedBlankLine = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/g;
   const lineBreak = /[\r\n]/g;
   // Where the comment a `<!--` at `at` opens ends, or -1 when that `<!--` is text. Without commonMarkComments: the
-  // next `-->`, else the end. With it (CommonMark 0.31): text when escaped, or inside a line with no `-->` before
-  // the paragraph ends; first on its line, after any indent and list or quote markers, it opens an HTML block, which
-  // runs to the next `-->` or the end of the text.
+  // next `-->`, else the end. With it (close to CommonMark 0.31): text when escaped, or inside a line with no `-->`
+  // before the paragraph ends; first on its line, after any indent and list or quote markers, it opens an HTML
+  // block, which runs to the next `-->` or the end of the text.
   const commentEnd = (at: number): number => {
     if (!opts.commonMarkComments) {
       const end = content.indexOf('-->', at + 4);
@@ -66,11 +69,21 @@ export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start:
       if (block) end = close === -1 ? content.length : close + 3;
       else {
         if (close === -1) return -1;
-        if (blank !== -1 && blank < at) {
-          blankLine.lastIndex = at;
-          blank = blankLine.exec(content)?.index ?? -1;
+        let paragraphEnd: number;
+        if (/^ {0,3}>/.test(linePrefix(content, at))) {
+          if (quotedBlank !== -1 && quotedBlank < at) {
+            quotedBlankLine.lastIndex = at;
+            quotedBlank = quotedBlankLine.exec(content)?.index ?? -1;
+          }
+          paragraphEnd = quotedBlank;
+        } else {
+          if (blank !== -1 && blank < at) {
+            blankLine.lastIndex = at;
+            blank = blankLine.exec(content)?.index ?? -1;
+          }
+          paragraphEnd = blank;
         }
-        if (blank !== -1 && close >= blank) return -1;
+        if (paragraphEnd !== -1 && close >= paragraphEnd) return -1;
         end = close + 3;
       }
     }
