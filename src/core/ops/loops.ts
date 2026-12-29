@@ -293,14 +293,24 @@ function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, strin
   return base;
 }
 
-/** The loops a remote reader gets: not one the owner hid, nor one whose page is gone or closed to that reader. The owner keeps hidden ones and those of a page that is gone. */
-async function loopsForOthers(ctx: OperationContext, loops: OpenLoopRow[]): Promise<OpenLoopRow[]> {
+/**
+ * The loops a remote reader gets: not one the owner hid, nor one whose page is gone or closed to that reader. The owner keeps hidden ones and those of a page that is gone.
+ * A counterparty page that reader cannot open, or that is gone, isn't named (#13293): the mail's own address stays, and a filter by that page finds nothing.
+ */
+async function loopsForOthers(ctx: OperationContext, loops: OpenLoopRow[], filter?: string): Promise<OpenLoopRow[]> {
   const owner = !worldOnlyFacts(ctx.remote);
   const shown = owner ? loops : loops.filter(loop => !isOwnerOnlyLoop(loop));
-  const { readable, closed } = await remotePageAccess(ctx.engine, shown.flatMap(loop => loop.page_slug ? [{ source_id: loop.source_id, slug: loop.page_slug }] : []));
+  const { readable, closed } = await remotePageAccess(ctx.engine, shown.flatMap(loop => [
+    ...(loop.page_slug ? [{ source_id: loop.source_id, slug: loop.page_slug }] : []),
+    ...(loop.counterparty_slug ? [{ source_id: loop.counterparty_source_id ?? loop.source_id, slug: loop.counterparty_slug }] : []),
+  ]));
   return shown.filter(loop => {
     const page = `${loop.source_id}\u0000${loop.page_slug}`;
     return !loop.page_slug || (owner ? !closed.has(page) : readable.has(page));
+  }).flatMap(loop => {
+    const person = `${loop.counterparty_source_id ?? loop.source_id}\u0000${loop.counterparty_slug}`;
+    if (!loop.counterparty_slug || (owner ? !closed.has(person) : readable.has(person))) return [loop];
+    return filter && filter !== loop.counterparty_email ? [] : [{ ...loop, counterparty_slug: null, counterparty_source_id: null }];
   });
 }
 
@@ -558,7 +568,7 @@ const open_loops: Operation = {
       ...(loopId === undefined ? {} : { loopId }),
       limit: trusted ? OPEN_LOOPS_ROW_CAP + 1 : LISTED_LOOPS_MAX,
     });
-    const loops = trusted ? listed : await loopsForOthers(ctx, listed);
+    const loops = trusted ? listed : await loopsForOthers(ctx, listed, p.counterparty as string | undefined);
     const capped = loops.length > OPEN_LOOPS_ROW_CAP || listed.length === LISTED_LOOPS_MAX;
     if (loops.length > OPEN_LOOPS_ROW_CAP) loops.length = OPEN_LOOPS_ROW_CAP;
     const freshness = await googleSourceFreshness(ctx, scope);

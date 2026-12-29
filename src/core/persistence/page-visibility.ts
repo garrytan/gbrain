@@ -324,8 +324,9 @@ export async function remoteReadersChecked<T extends { parsedPage: { type: strin
   stored: { type?: string | null; frontmatter?: unknown; deleted_at?: unknown } | null | undefined, prepared: T): Promise<T> {
   const before = stored?.frontmatter;
   const after = prepared.parsedPage.frontmatter;
-  const live = stored != null && stored.deleted_at == null;
-  if (authority.remote && live && isPrivacyPrivatePage(prepared.parsedPage) && !isPrivacyPrivatePage(stored)) await assertReadersKept(engine, authority, await writerIdentities(engine, authority), null);
+  // A deleted page that named readers can still be put back for them, so writing it anew under its name takes none away either.
+  const kept = stored != null && (stored.deleted_at == null || hasReaders(before));
+  if (authority.remote && kept && isPrivacyPrivatePage(prepared.parsedPage) && !isPrivacyPrivatePage(stored)) await assertReadersKept(engine, authority, await writerIdentities(engine, authority), null);
   if (!authority.remote || (!hasReaders(before) && !hasReaders(after))) return prepared;
   if (!hasReaders(after)) {
     throw catalogueError('readable_by_invalid', 'This write removes readable_by from a page that names readers.',
@@ -334,7 +335,7 @@ export async function remoteReadersChecked<T extends { parsedPage: { type: strin
   const acting = authority.actingFor;
   const identities = await writerIdentities(engine, authority);
   assertRemoteReadersValid(after, identities, Array.isArray(acting) ? acting : acting ? [`member:${acting.member}`] : undefined);
-  if (live) await assertReadersKept(engine, authority, identities, normalizeReaders(before), normalizeReaders(after)!);
+  if (kept) await assertReadersKept(engine, authority, identities, normalizeReaders(before), normalizeReaders(after)!);
   return prepared;
 }
 
