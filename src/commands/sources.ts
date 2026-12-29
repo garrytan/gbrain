@@ -707,7 +707,7 @@ export async function runPush(engine: BrainEngine | null, args: string[]): Promi
       process.exit(5);
       break;
     default:
-      if (!json) console.error(`push failed (${res.status}): ${res.reason ?? 'unknown error'}`);
+      if (!json) console.error(res.code ? `Error [${res.code}]: ${res.reason}\nFix: ${res.suggestion}` : `push failed (${res.status}): ${res.reason ?? 'unknown error'}`);
       process.exit(1);
   }
 }

@@ -1617,6 +1617,7 @@ test/url-source-origin.test.ts
 test/user-owned-facts-purge.test.ts
 test/user-owned-facts-restore.test.ts
 test/user-owned-facts.test.ts
+test/user-git-hooks-295631.test.ts
 test/utc-timezone-persistence-12465-11992.test.ts
 test/v273-validate-timeouts.test.ts
 test/valid-time-gbra217.test.ts

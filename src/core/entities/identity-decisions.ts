@@ -306,7 +306,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
         const landed = committedAll(root, files);
         if (landed === null) throw e;
         if (landed && e instanceof OperationError && (e.code === 'push_unconfirmed' || e.code === 'push_credential_refused'
-          || e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable')) {
+          || e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable' || e.code === 'git_hook_refused')) {
           return { outcome: 'committed_not_pushed', commit: null, paths: files.map(f => f.path), note: `Committed locally; nothing was pushed. ${e.code}: ${e.message}` };
         }
         if (!landed) for (const [abs, text] of before) if (text === null) rmSync(abs, { force: true }); else writeFileSync(abs, text);
