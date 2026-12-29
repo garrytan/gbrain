@@ -331,6 +331,35 @@ impl Brain {
         Ok(out)
     }
 
+    /// What is remembered about this page, the newest first, with what he has of his own about the same one. `over`: also what no longer holds. Empty
+    /// for a name that is only in facts, unless they are from this source.
+    pub(crate) fn remembered_of(&self, caller: &Caller, of: &Name, over: bool, now: u64) -> Result<Vec<Remembered>> {
+        let access = self.records.store().newest().access.clone();
+        let Some(rights) = access.rights(caller) else { return Ok(Vec::new()) };
+        let now = i64::try_from(now).unwrap_or(i64::MAX);
+        let held = self.facts.held();
+        let mut within = held.open_to(&access, &rights);
+        if !over {
+            within -= &held.over;
+        }
+        let mut all = self.about(&held, &access, caller, &of.entity_slug, &within)?;
+        if !is_one(&access, &all) {
+            all.retain(|a| a.name == *of);
+        }
+        let within = all.into_iter().fold(Pages::new(), |some, a| some | a.facts);
+        let holds = |f: &Fact| over || !is_over(f) && instant(&f.valid_until).is_none_or(|end| end > now);
+        self.records.store().snapshot()?.read_remembered(caller, held.newest(&within).map(u64::from), usize::MAX, holds)
+    }
+    /// The sources in which facts are about this name, page or not.
+    pub(crate) fn sources_with(&self, caller: &Caller, slug: &str) -> Result<Vec<Name>> {
+        let access = self.records.store().newest().access.clone();
+        let Some(rights) = access.rights(caller) else { return Ok(Vec::new()) };
+        let held = self.facts.held();
+        let within = held.open_to(&access, &rights);
+        let all = self.about(&held, &access, caller, slug, &within)?;
+        Ok(all.into_iter().filter(|a| a.name.entity_slug == slug && !a.facts.is_empty()).map(|a| a.name).collect())
+    }
+
     /// Whom the caller can mean by this name: a page that has it as its slug, or else every page that is called so, and what facts are about that have no page.
     fn about(&self, held: &Held, access: &Access, caller: &Caller, entity: &str, within: &Pages) -> Result<Vec<About>> {
         let key = name_key(entity);
@@ -388,7 +417,7 @@ impl Brain {
         Ok(all)
     }
 
-    fn told(&self, access: &Access, caller: &Caller, r: Remembered, relevance: Option<f64>) -> Result<Told> {
+    pub(crate) fn told(&self, access: &Access, caller: &Caller, r: Remembered, relevance: Option<f64>) -> Result<Told> {
         let snapshot = self.records.store().snapshot()?;
         let some = |text: &str| Some(text.to_owned()).filter(|t| !t.is_empty());
         let f = &r.fact;

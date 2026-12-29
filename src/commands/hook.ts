@@ -1316,7 +1316,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
       return { outcome: 'ok', turns: turns.length, ...pct };
     };
     const sessionId = typeof j.session_id === 'string' ? j.session_id : undefined;
-    const served = await serverTurn({ ...io, transcript: j.transcript_path }, ws, { window: turns, priorContext: priorContextText, sessionId, first, only: !ruleLane, timeoutMs: ruleLane ? SERVER_TURN_TIMEOUT_MS : USER_PROMPT_DEADLINE_MS / 2 });
+    const served = await serverTurn({ ...io, transcript: j.transcript_path }, ws, { window: turns, priorContext: priorContextText, sessionId, first, only: !ruleLane, timeoutMs: io.serveAnswerTimeoutMs ?? (ruleLane ? SERVER_TURN_TIMEOUT_MS : USER_PROMPT_DEADLINE_MS / 2) });
     if (served?.note) turnRule = [turnRule, served.note].filter(Boolean).join('\n\n');
     if (served?.text) return deliver(served.text);
     if (ruleLane) return { outcome: 'ok', reason: 'rule_only' };

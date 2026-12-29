@@ -6,7 +6,7 @@ use crate::page::{body, headings, no_markers};
 use crate::{Result, refuse};
 use gbrain_git::Base;
 use gbrain_pages::text::{closes, lines, opens, timeline_heading, trim, without_code};
-use gbrain_pages::{Files, entries};
+use gbrain_pages::{Files, entries, is_own_note};
 use gbrain_records::files::Pages;
 use gbrain_records::rows::TimelineEntry;
 use gbrain_steps::day::Day;
@@ -51,14 +51,31 @@ fn with_entry(file: &str, day: &str, entry: &str) -> String {
         let gap = if before.ends_with('\n') { "" } else { nl };
         format!("{before}{gap}{entry}{nl}{after}")
     };
+    // Below which line a new entry takes no text from the one above it. Whoever reads the page counts further lines, indented or not, until another entry, a
+    // point of a list or a heading. They're looked at as they are, because there can be code among them, and a block of it goes on to its end.
+    let line = |n: usize| &file[all[n].0..end(n + 1)];
+    let past = |from: usize| {
+        let (mut after, mut next, mut in_table) = (from, from, false);
+        while next < all.len() && !line(next).starts_with(['-', '*', '#']) && !is_own_note(line(next)) {
+            let text = trim(line(next));
+            let is_mark = text.starts_with("<!--- gbrain:");
+            in_table = if is_mark { text.ends_with(":begin -->") } else { in_table };
+            let block = opens(line(next)).and_then(|marks| (next + 1..all.len()).find(|n| closes(line(*n), marks)));
+            next = block.unwrap_or(next) + 1;
+            if !(text.is_empty() || is_mark || in_table) {
+                after = next;
+            }
+        }
+        after
+    };
     let (Some(first), Some(last)) = (days.first(), days.last()) else {
         let named = (top..below).find(|n| heading(all[*n].1));
         if let Some(n) = named {
             // The empty line below a heading stays there.
             let empty = usize::from(all.get(n + 1).is_some_and(|l| trim(l.1).is_empty()));
-            return put(end(n + 1 + empty));
+            return put(end(past(n + 1).max(n + 1 + empty)));
         }
-        let at = end(top + 1);
+        let at = end(past(top + 1));
         let (before, after) = file.split_at(at);
         let gap = if before.ends_with('\n') { "" } else { nl };
         return format!("{before}{gap}{nl}## Timeline{nl}{nl}{entry}{nl}{after}");
@@ -70,21 +87,12 @@ fn with_entry(file: &str, day: &str, entry: &str) -> String {
     if let Some((n, _)) = next {
         // A note of GBrain's own belongs to the line below it.
         let mut n = *n;
-        while n > top + 1 && trim(all[n - 1].1).starts_with("<!-- gbrain:materialized v1 ") {
+        while n > top + 1 && is_own_note(all[n - 1].1) {
             n -= 1;
         }
         return put(all[n].0);
     }
-    // Its further lines are indented. They're looked at as they are, because there can be code among them, and a block of it goes on to its end.
-    let line = |n: usize| &file[all[n].0..end(n + 1)];
-    let mut after = last.0 + 1;
-    while let Some(next) = (after..all.len()).find(|n| !trim(line(*n)).is_empty())
-        && line(next).starts_with([' ', '\t'])
-    {
-        let end = opens(line(next)).and_then(|marks| (next + 1..all.len()).find(|n| closes(line(*n), marks)));
-        after = end.unwrap_or(next) + 1;
-    }
-    put(end(after))
+    put(end(past(last.0 + 1)))
 }
 
 fn one_line(text: &str) -> String {
@@ -200,7 +208,7 @@ impl Ask<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::with_entry;
+    use super::{entries, with_entry};
 
     fn put(file: &str, day: &str) -> String {
         with_entry(file, day, &format!("- **{day}** | manual — New\n  More"))
@@ -242,6 +250,24 @@ mod tests {
             let top = format!("## Timeline\n\n{b}{more}");
             assert_eq!(put(&format!("{top}{rest}"), "2026-03-01"), format!("{top}{new}{rest}"));
         }
+        // So does what isn't, as far as it's read as more of that entry.
+        for more in ["The rent.\n", "\nThe rent.\n", "One.\n\n```\n# a\n\nb\n```\n\nTwo.\n", "\n<!--- gbrain:facts:begin -->\n| a |\n<!--- gbrain:facts:end -->\n\nThe rent.\n"] {
+            for (old, day) in [(b, "2026-03-01"), (a, "2026-05-01")] {
+                let first = if old == a { "- **2025-12-01** | x — C\n" } else { "" };
+                let top = format!("## Timeline\n\n{first}{old}{more}");
+                let new = new.replace("2026-03-01", day);
+                let page = format!("{top}{rest}");
+                assert_eq!(put(&page, day), format!("{top}{new}{rest}"));
+                let now = entries(&put(&page, day));
+                assert!(entries(&page).iter().all(|e| now.contains(e)) && now.iter().any(|e| e.detail == "More"), "{now:?}");
+                assert_eq!(put(&format!("{top}\n- A point\n\nText.\n"), day), format!("{top}{new}\n- A point\n\nText.\n"));
+            }
+        }
+        // A table below the last one stays below, and text below the heading above.
+        let table = "\n<!--- gbrain:facts:begin -->\n| a |\n<!--- gbrain:facts:end -->\n";
+        assert_eq!(put(&format!("## Timeline\n\n{b}{table}"), "2026-03-01"), format!("## Timeline\n\n{b}{new}{table}"));
+        assert_eq!(put("## Timeline\n\nThe rent.\n\n## Next\n", "2026-03-01"), format!("## Timeline\n\nThe rent.\n{new}\n## Next\n"));
+        assert_eq!(put("<!-- timeline -->\nThe rent.\n", "2026-03-01"), format!("<!-- timeline -->\nThe rent.\n\n## Timeline\n\n{new}"));
         // An empty one.
         assert_eq!(
             put("T\n\n## Timeline\n\n## Next\n", "2026-03-01"),

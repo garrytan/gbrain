@@ -65,7 +65,9 @@ pub(crate) const HAS_NAMES: u8 = 16;
 /// The store itself, as the owner of rows. Pages and facts are numbered from 1.
 pub(crate) const STORE: u64 = 0;
 /// Goes up with every change that an older program mustn't meet: here, in the log, in `not-in-git` or in the indexes. It's looked at first.
-pub(crate) const FORMAT: u64 = 10;
+pub(crate) const FORMAT: u64 = 11;
+/// The same without `created_at` and `updated_at` of pages. It's opened, and those are empty.
+const WITHOUT_TIMES: u64 = 10;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
@@ -1033,7 +1035,7 @@ impl Store {
                 "brain_newer: a newer version of GBrain wrote this brain (format {format}, and this one reads {FORMAT}). Nothing was changed. Open it with that version or a later one"
             ));
         }
-        if format != FORMAT {
+        if format != FORMAT && format != WITHOUT_TIMES {
             return refuse(format!(
                 "other_format: this brain's file has format {format}, and this version reads {FORMAT}"
             ));
@@ -1055,6 +1057,12 @@ impl Store {
         let version = counters.get("access")?.map_or(0, |v| v.value());
         let newest = load(&reader)?;
         drop((identity, counters, reader, tx));
+        if format == WITHOUT_TIMES {
+            // An older version would leave out the times when it saves a page.
+            let tx = db.begin_write()?;
+            tx.open_table(COUNTERS)?.insert("format", FORMAT)?;
+            tx.commit()?;
+        }
         Ok(Self {
             db,
             file: file.0,
@@ -1296,6 +1304,37 @@ mod tests {
         let done = s.io.syncs.load(Relaxed);
         s.file.finish().unwrap();
         assert!(done > before && s.io.syncs.load(Relaxed) == done);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_brain_from_before_pages_had_times_is_opened_and_then_closed_to_older_versions() {
+        let d = std::env::temp_dir().join(format!("format-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let says = |s: &Store| {
+            let tx = s.db.begin_read().unwrap();
+            let counters = tx.open_table(COUNTERS).unwrap();
+            counters.get("format").unwrap().unwrap().value()
+        };
+        let set = |s: &Store, format: u64| {
+            let tx = s.db.begin_write().unwrap();
+            tx.open_table(COUNTERS).unwrap().insert("format", format).unwrap();
+            tx.commit().unwrap();
+        };
+        let s = Store::open(&d, 16 << 20).unwrap();
+        assert_eq!(says(&s), FORMAT);
+        set(&s, WITHOUT_TIMES);
+        drop(s);
+        let s = Store::open(&d, 16 << 20).unwrap();
+        assert_eq!(says(&s), FORMAT);
+        for (other, why) in [(FORMAT + 1, "brain_newer"), (WITHOUT_TIMES - 1, "other_format")] {
+            let d = d.join(why);
+            let s = Store::open(&d, 16 << 20).unwrap();
+            set(&s, other);
+            drop(s);
+            assert!(Store::open(&d, 16 << 20).err().unwrap().to_string().contains(why));
+        }
+        drop(s);
         std::fs::remove_dir_all(d).unwrap();
     }
 }
