@@ -27,6 +27,7 @@
 import { readSwitch } from '../config-switches.ts';
 import { rethrowIfAborted } from '../abort-check.ts';
 import type { BrainEngine } from '../engine.ts';
+import { PageMissingError } from '../engine-errors.ts';
 import { managedFactWritePreflight } from '../facts/managed-fact-write.ts';
 import { closeOpenLoop, loadSuppressions, upsertOpenLoop, type LoopType, type OpenLoopUpsert } from '../loops/loops-store.ts';
 import { clipLongMessages, isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
@@ -305,6 +306,8 @@ export interface LoopsExtractResult {
   loop_ids: number[];
   /** Commitments saved as loops whose fact was refused (#13337); absent when every fact was saved. */
   facts_not_saved?: UnsavedFact[];
+  /** Person links of saved loops that could not be written; absent when all were. */
+  links_failed?: number;
 }
 
 /** The page a fact was for (null when it names none), and why it isn't saved: a fence location or an error code, never the fact's text. `request_id`: the write was accepted and can still save it. */
@@ -497,7 +500,8 @@ async function writePendingLoopLinks(
   sourceId: string,
   slug: string,
   links: readonly PendingLoopLink[],
-): Promise<void> {
+): Promise<number> {
+  let failed = 0;
   for (const link of links) {
     try {
       await engine.addLink( // gbrain-allow-direct-insert: loops-extract writes its own provenance-tagged edges (link_source google-loops); auto-link reconciliation never manages these
@@ -510,10 +514,14 @@ async function writePendingLoopLinks(
         undefined,
         { fromSourceId: sourceId, toSourceId: link.counterparty.sourceId },
       );
-    } catch {
-      /* edge is best-effort */
+    } catch (err) {
+      // Reported, never thrown: a retried job would pay the model again for a thread whose loops are already saved.
+      if (err instanceof PageMissingError) continue;
+      failed += 1;
+      console.warn(`[loops_extract] link not saved slug=${slug} source=${sourceId}: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
     }
   }
+  return failed;
 }
 
 async function commitThreadLoopRevision(
@@ -857,7 +865,7 @@ export async function runLoopsExtract(
 
   // Projection 3 — typed edge thread-page → person-page (#5504).
   rethrowIfAborted(signal, 'loops_extract aborted');
-  await writePendingLoopLinks(engine, payload.sourceId, payload.slug, pendingLinks);
+  const linksFailed = await writePendingLoopLinks(engine, payload.sourceId, payload.slug, pendingLinks);
 
   return {
     status: 'extracted',
@@ -865,5 +873,6 @@ export async function runLoopsExtract(
     decisions: extraction.decisions_pending.length,
     loop_ids: loopIds,
     ...(notSaved.length ? { facts_not_saved: notSaved } : {}),
+    ...(linksFailed > 0 ? { links_failed: linksFailed } : {}),
   };
 }
