@@ -1860,7 +1860,7 @@ OPTIONS
   --git                 Authorize Git init in the new owned empty content directory
   --no-git              Keep a content directory without Git (default)
   --path <DIR>          Override default brain path (PGLite only)
-  --key <APIKEY>        Provide an API key non-interactively (Supabase only)
+  --key <APIKEY>        OpenAI API key for embeddings, saved as openai_api_key (not a Supabase key)
   --embedding-model <PROVIDER:MODEL>
                         e.g. openai:text-embedding-3-large, voyage:voyage-multimodal-3
   --model <PROVIDER>    Shorthand: pick recipe default for a provider

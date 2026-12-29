@@ -55,6 +55,7 @@ import {
   localPersonalDefaultStreamPath,
   localPolicy,
   queryEpisodes,
+  rebindLocalPolicy,
   reconcilePersonalDefaultPolicyRetention,
   requireOwner,
   stopEpisodes,
@@ -515,6 +516,43 @@ async function personalDefaultPolicyNeedsHeal(existing: {
   }
 }
 
+/**
+ * A PGLite store has one host, so an enabled personal-default enrollment with no policy file here, or one that names a
+ * stream file of another home, came with a restored or moved brain: a backup carries the database, not `episode-inputs`.
+ */
+async function personalDefaultPolicyLeftBehind(engine: BrainEngine, epoch: string, streamPath: string): Promise<boolean> {
+  if (!engine.capabilities.has('single_owner')) return false;
+  try {
+    const policy = await localPolicy(epoch);
+    return policy.inputs.some(input => input.id === PERSONAL_EPISODES_STREAM_ID && input.path !== streamPath);
+  } catch (err) { // silent-read-ok: only a missing file is rebuilt; a corrupt one stays as it is
+    return (err as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
+function personalDefaultPolicy(scopeCfg: PersonalEpisodesScopeConfig, streamPath: string, opts: PersonalEpisodesEnsureOpts): EpisodePolicy {
+  return {
+    source_id: scopeCfg.source_id,
+    tenant: PERSONAL_EPISODES_TENANT,
+    project: scopeCfg.project,
+    room: PERSONAL_EPISODES_ROOM,
+    readers: [], // Strictly owner-local: ZERO remote readers.
+    dictionary: [...new Set([...PERSONAL_EPISODES_DICTIONARY, ...(opts.dictionary ?? [])])],
+    inputs: [
+      {
+        id: PERSONAL_EPISODES_STREAM_ID,
+        origin: 'portable',
+        producer: PERSONAL_EPISODES_PRODUCER,
+        principal: PERSONAL_EPISODES_PRINCIPAL,
+        path: streamPath,
+      },
+      ...(opts.extraInputs ?? []),
+    ],
+    retention_days: scopeCfg.retention_days,
+    retained_events: scopeCfg.retained_events,
+  };
+}
+
 export async function needsPersonalDefaultEpisodesEnrollment(
   engine: BrainEngine,
   opts: PersonalEpisodesEligibilityOpts = {},
@@ -548,7 +586,8 @@ export async function needsPersonalDefaultEpisodesEnrollment(
     ) {
       return true;
     }
-    return await personalDefaultPolicyNeedsHeal(existing);
+    return await personalDefaultPolicyLeftBehind(engine, existing.epoch, personalDefaultStreamPath(scopeCfg.source_id, scopeCfg.project))
+      || await personalDefaultPolicyNeedsHeal(existing);
   } catch { // silent-read-ok: fail closed to false when enrollment state or owner status cannot be read
     return false;
   }
@@ -620,6 +659,11 @@ export async function ensurePersonalDefaultEpisodesEnrollment(
         eligibility,
       };
     }
+    if (await personalDefaultPolicyLeftBehind(engine, existing.epoch, streamPath)) {
+      await ensureLocalEpisodeStreamFile(streamPath);
+      await rebindLocalPolicy(engine, personalDefaultPolicy({ ...scopeCfg, retention_days: existing.state.retention,
+        retained_events: existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS }, streamPath, opts), existing.epoch);
+    }
     const retentionDrift =
       existing.state.retention !== scopeCfg.retention_days
       || (existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events;
@@ -669,29 +713,7 @@ export async function ensurePersonalDefaultEpisodesEnrollment(
   // bytes so enableEpisodes() fences any pre-enrollment historical data forward-only.
   await ensureLocalEpisodeStreamFile(streamPath);
 
-  const dictionary = [...new Set([...PERSONAL_EPISODES_DICTIONARY, ...(opts.dictionary ?? [])])];
-  const inputs: EpisodeInput[] = [
-    {
-      id: PERSONAL_EPISODES_STREAM_ID,
-      origin: 'portable',
-      producer: PERSONAL_EPISODES_PRODUCER,
-      principal: PERSONAL_EPISODES_PRINCIPAL,
-      path: streamPath,
-    },
-    ...(opts.extraInputs ?? []),
-  ];
-
-  const policy: EpisodePolicy = {
-    source_id: scopeCfg.source_id,
-    tenant: PERSONAL_EPISODES_TENANT,
-    project: scopeCfg.project,
-    room: PERSONAL_EPISODES_ROOM,
-    readers: [], // Strictly owner-local: ZERO remote readers.
-    dictionary,
-    inputs,
-    retention_days: scopeCfg.retention_days,
-    retained_events: scopeCfg.retained_events,
-  };
+  const policy = personalDefaultPolicy(scopeCfg, streamPath, opts);
 
   let enrolled: { epoch: string; mode: string };
   try {
