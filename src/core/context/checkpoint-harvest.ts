@@ -41,7 +41,7 @@ import { extractableCorpusText } from './ambient-recall-strip.ts';
 import { corpusFileStat, readCorpusProgress, runCorpusTurn, runCorpusWindows } from './corpus-windows.ts';
 import { isClaudeCliSelfSessionId } from '../ai/providers/claude-cli-scratch.ts';
 import { writeHeartbeat } from './hook-heartbeat.ts';
-import { speakerOf } from './session-speaker.ts';
+import { factsOfSession } from './corpus-source.ts';
 import { resolveNoiseScrubberConfig } from '../facts/noise-scrubber-config.ts';
 import { OperationError } from '../ops/contract.ts';
 
@@ -444,11 +444,11 @@ async function runOne(job: HarvestJob): Promise<{
             sourceId: job.sourceId,
             sessionId: job.sessionId,
             source: 'hook:compact',
-            ...speakerOf(full),
+            ...factsOfSession(full),
             mode: 'inline',
             remote: false,
             abortSignal: abort.signal,
-            // visibility deliberately unset → resolveDefaultVisibility [ENG-8]
+            // visibility unset unless the session is private → resolveDefaultVisibility [ENG-8]
           }),
         });
       } finally {
@@ -623,12 +623,12 @@ async function runWritebackTurn(job: HarvestJob, full: string, ingestedPath: str
         sourceId: job.sourceId,
         sessionId: job.sessionId,
         source: 'hook:writeback',
-        ...speakerOf(full),
+        ...factsOfSession(full),
         mode: 'inline',
         remote: false,
         abortSignal: abort.signal,
         notabilityFilter: gate.mode === 'salient' ? 'medium-and-up' : 'all',
-        // visibility deliberately unset → resolveDefaultVisibility [ENG-8] —
+        // visibility unset unless the session is private → resolveDefaultVisibility [ENG-8] —
         // the backstop inherits extract_facts' contract, never widened (req 6).
       }),
     });

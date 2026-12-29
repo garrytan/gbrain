@@ -79,7 +79,11 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   its external label wherever it is read. External content is flagged too
   (`write_gate.external_mode` is `flag`; `write_gate.agent_mode` is `flag`).
   `gbrain trust review` lists flagged items; confirming one promotes it to
-  `user_confirmed` and clears its flag, while `gbrain trust acknowledge <ref>`
+  `user_confirmed` and clears its flag. On a synced page whose file carries
+  keys that lower its tier (`trust_tier: external_untrusted`,
+  `ingested_via: put_page`), the next change to that file is judged by those
+  keys again: it drops a `quarantine clear --force` and can flag the page
+  again. Remove those keys from the file to keep it unflagged. `gbrain trust acknowledge <ref>`
   (interactive TTY only) dismisses a flagged page or unconfirmed standing
   preference at its current revision without promoting `trust_tier` or changing
   activation eligibility (any material content edit re-surfaces it). Imported
@@ -110,7 +114,9 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   deletes all of one note after one typed confirmation. `gbrain trust drop
   tp<N>` keeps a line, which may then be written back into the file. Until you
   decide, a waiting line stays in answers and out of the file, and no later
-  sync decides it for you. A tag you delete there stays without being listed,
+  sync decides it for you. Typing the same line into the table again takes its
+  fact back, with its trust, and it no longer waits; marked `private` there, the
+  fact turns private too. A tag you delete there stays without being listed,
   and so do the facts of a Facts section you delete as a whole: those can be
   written back, so delete the lines and keep the table.
 

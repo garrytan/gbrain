@@ -34,7 +34,7 @@ import { clipLongMessages, isCalendarSystemMail, isNoiseSender, sha8 } from './g
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
-import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
+import { findCounterparty, type Counterparty, type ResolvedCounterparty } from './counterparty.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { deriveTrust } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
@@ -767,7 +767,19 @@ export async function runLoopsExtract(
     rethrowIfAborted(signal, 'loops_extract aborted');
     const loopType: LoopType =
       c.direction === 'owed_by_me' ? 'commitment_owed_by_me' : 'commitment_owed_to_me';
-    const counterpartyRef = c.counterparty_name || c.counterparty_email || null;
+
+    // Counterparty page: high-confidence resolutions only, the address before the name, own source first
+    // and then across sources by identity (#5504, #13293; google/counterparty.ts).
+    // The facts layer's slugify holding fallback is fine for facts, but a
+    // phantom slug on the loop row would group `gbrain waiting` under a
+    // person that doesn't exist and miss every entity-card lookup.
+    let found: Counterparty = { page: null, entity: null };
+    try {
+      found = await findCounterparty(engine, payload.sourceId, { name: c.counterparty_name, email: c.counterparty_email });
+    } catch {
+      /* resolution is best-effort */
+    }
+    const counterparty = found.page;
 
     // Projection 1 — facts row (fence-first, deduped/superseding).
     const factId = await projectCommitmentFact(engine, {
@@ -775,26 +787,12 @@ export async function runLoopsExtract(
       slug: payload.slug,
       pageTitle: page.title ?? '',
       commitment: c,
-      counterpartyRef,
+      counterpartyRef: found.entity,
       updatesFactId: loopOfQuote(priorLoops, loopType, c.quote)?.own_fact_id ?? null,
       derivation,
       gateCfg,
       notSaved,
     });
-
-    // Counterparty page: high-confidence resolutions only, own source first
-    // and then across sources by identity (#5504; google/counterparty.ts).
-    // The facts layer's slugify holding fallback is fine for facts, but a
-    // phantom slug on the loop row would group `gbrain waiting` under a
-    // person that doesn't exist and miss every entity-card lookup.
-    let counterparty: ResolvedCounterparty | null = null;
-    if (counterpartyRef) {
-      try {
-        counterparty = await resolveCounterparty(engine, payload.sourceId, { name: c.counterparty_name, email: c.counterparty_email });
-      } catch {
-        /* resolution is best-effort */
-      }
-    }
 
     pendingUpserts.push({
       loopType,

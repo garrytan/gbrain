@@ -455,10 +455,8 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
       { legacy_error: 'invalid_params', detail: JSON.stringify({ revision, chunk_id: chunkId }),
         fix: sizeFix(page.slug, page.source_id, "Returns the current revision and outline; search again for a current chunk_id.") });
   }
-  // GST-2891: a caller whose fact reads are world-only reads the chunk without the fence rows held from it.
-  const chunkText = worldOnlyFacts(ctx.remote)
-    ? (await dropHeldFenceRows(ctx.engine, [{ source_id: page.source_id, slug: page.slug, chunk_text: row.chunk_text }]))[0]?.chunk_text ?? ''
-    : row.chunk_text;
+  // GST-2891: a caller whose fact reads are world-only reads the chunk without the fence rows held from it, and every caller without those of forgotten claims.
+  const chunkText = (await dropHeldFenceRows(ctx.engine, [{ source_id: page.source_id, slug: page.slug, chunk_text: row.chunk_text }], false, worldOnlyFacts(ctx.remote)))[0]?.chunk_text ?? '';
   const chunk = { chunk_source: row.chunk_source,
     projected_byte_start: row.projected_byte_start == null ? null : Number(row.projected_byte_start),
     projected_byte_end: row.projected_byte_end == null ? null : Number(row.projected_byte_end) };
