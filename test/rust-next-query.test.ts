@@ -188,11 +188,17 @@ describe('reranking', () => {
   let provider: (documents: string[]) => Response | Promise<Response>;
   let server: { port: number; stop(force?: boolean): void };
   const best = (documents: string[]) => Response.json({ data: documents.map((d, index) => ({ index, relevance_score: d.includes('three') ? 0.9 : d.includes('one') ? 0.5 : 0.1 })), usage: { total_tokens: 1 } });
-  beforeAll(() => { server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(r) { const body = await r.json() as { documents: string[] }; sent.push({ path: new URL(r.url).pathname, ...body }); return provider(body.documents); } }) as unknown as typeof server; });
+  beforeAll(() => { server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(r) {
+    const [body, path] = [await r.json() as { documents: string[] }, new URL(r.url).pathname];
+    if (path.endsWith('/embeddings')) return Response.json({ data: [{ index: 0, embedding: Array(1024).fill(0.03) }], usage: { total_tokens: 1 } });
+    sent.push({ path, ...body });
+    return provider(body.documents);
+  } }) as unknown as typeof server; });
   afterAll(() => server.stop(true));
   beforeEach(() => { sent = []; provider = best; more = { mode: 'hybrid', passages }; });
   const KEY = { VOYAGE_API_KEY: 'not-a-key' };
-  const setup = (search?: object) => config({ provider_base_urls: { voyage: `http://127.0.0.1:${server.port}/v1` }, ...(search ? { search } : {}) });
+  const EMBEDS = { embedding_model: 'voyage:voyage-4-large', embedding_dimensions: 1024 };
+  const setup = (search?: object, other: object = EMBEDS) => config({ ...other, provider_base_urls: { voyage: `http://127.0.0.1:${server.port}/v1` }, ...(search ? { search } : {}) });
   const ask = async (args: string[] = [], more: Record<string, string> = KEY, command = 'query') => {
     [requests, sent] = [[], []];
     const { out, err, code } = await gbrain([command, 'kettle', '--json', '--timings', ...args], more);
@@ -222,6 +228,10 @@ describe('reranking', () => {
       setup(search);
       expect(await ask()).toMatchObject({ ...nothing, rerank: { state: 'off' } });
     }
+    for (const none of [{ ...EMBEDS, embedding_disabled: true }, {}]) {
+      setup(undefined, none);
+      expect(await ask()).toMatchObject({ ...nothing, rerank: { state: 'off' } });
+    }
     setup();
     expect(await ask([], {})).toMatchObject({ ...nothing, rerank: { state: 'off', why: 'no_key', model: 'voyage:rerank-3-lite' } });
     expect(await ask([], { ...KEY, GBRAIN_SEARCH_RERANK: 'none' })).toMatchObject({ ...nothing, rerank: { state: 'off' } });
@@ -243,9 +253,12 @@ describe('reranking', () => {
       provider = () => Response.json({ detail: 'no' }, { status });
       expect(await ask()).toMatchObject(kept('rerank_failed', reason));
     }
+    // One index is no index, one comes twice, one is too high, and the first passage gets none: it comes last.
+    provider = () => Response.json({ data: [{ index: 0.5, relevance_score: 1 }, { index: 7, relevance_score: 1 }, { index: 1, relevance_score: 0.2 }, { index: 2, relevance_score: 0.8 }, { index: 2, relevance_score: 0.1 }] });
+    expect(await ask()).toMatchObject({ found: 1, asked: [{ first: 25 }, { first: 25, order: [2, 1, 0].map(i => passages[i]!.id) }], failed: [], rerank: { state: 'done' } });
     provider = () => Response.json({ data: [] });
     expect(await ask()).toMatchObject(kept('rerank_passthrough', 'empty_result_set'));
-    config({ provider_base_urls: { voyage: 'http://127.0.0.1:1/v1' } });
+    config({ ...EMBEDS, provider_base_urls: { voyage: 'http://127.0.0.1:1/v1' } });
     expect(await ask()).toMatchObject(kept('rerank_failed', 'unreachable'));
   }, 120_000);
 

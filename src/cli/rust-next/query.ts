@@ -103,9 +103,10 @@ async function ordered(question: string, passages: Passage[], reranker: Reranker
   const { applyReranker } = await import('../../core/search/rerank.ts');
   const sorted = await applyReranker(question, rows as unknown as SearchResult[], { ...reranker, enabled: true, topNOut: null,
     onSkip: not('reranker_skipped'), onFailure: not('rerank_failed'), onPassThrough: not('rerank_passthrough') });
-  // Some servers give the scores in the order of the passages.
-  const order = sorted.filter(r => r.rerank_score !== undefined).sort((a, b) => b.rerank_score! - a.rerank_score!).map(r => r.slug);
-  if (why !== undefined || order.length === 0) return { said: { state: 'kept', why: why ?? 'no_order', model } };
+  // Some servers give the scores in the order of the passages. What the model left out comes after the rest, as on the other engines.
+  const scored = sorted.filter(r => r.rerank_score !== undefined).sort((a, b) => b.rerank_score! - a.rerank_score!);
+  const order = [...scored, ...sorted.filter(r => r.rerank_score === undefined)].map(r => r.slug);
+  if (why !== undefined || scored.length === 0) return { said: { state: 'kept', why: why ?? 'no_order', model } };
   return { order, said: { state: 'done', model, read: passages.length } };
 }
 
@@ -297,13 +298,15 @@ export async function runRustNextQuery(config: GBrainConfig, given: Caller, para
   const stages = stagesOf(config);
   const days = daysOf(config, params);
   const lists = !p.text.trim();
-  // As on the other engines, a search by words alone sends nothing to a model.
-  const reranker = lists || only === 'keyword' ? undefined : rerankOf(config, p.limit);
+  const reads = rerankOf(config, p.limit);
   // Nothing is sent to an embedding model for somebody who isn't in the brain.
   if ('member' in caller && caller.member !== undefined) checkKnown(caller, await ask(engine, { op: 'knows', caller }));
   const embedAt = performance.now();
   const question: Embedded = arms === 'keyword' || lists ? { column: '' } : await (shared.question ??= embedded(config, p.text));
   const embeddedAt = performance.now();
+  // As on the other engines, a search by words alone sends nothing to a model, and neither does a brain without embeddings.
+  const words = lists || only === 'keyword' || question.missing === 'embedding_disabled' || question.missing === 'no_provider';
+  const reranker = words ? undefined : reads;
   const readable = reranker !== undefined && await canRead(reranker);
   const search = async (rerank?: { first: number; order?: string[] }) => {
     const reply = await ask(engine, { op: 'query', caller, ask: {

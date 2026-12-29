@@ -8,4 +8,7 @@
 ### Changed
 - On the Rust engine, a passage is embedded with its page's title before it, as on Postgres. Embeddings that are there stay as they are.
 
+### Fixed
+- On every engine, a reranker that names a passage which isn't there (a fraction as its number) can't fail a search any more.
+
 <!-- public-surface: no-behavior-change: the opt-in Rust engine only; other brains keep their settings and answers -->
