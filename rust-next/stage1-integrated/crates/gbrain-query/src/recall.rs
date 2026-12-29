@@ -4,7 +4,6 @@
 //! order. `Snapshot::read_remembered` decides which of them the caller gets.
 
 use crate::brain::Brain;
-use crate::{TRIES, still_open};
 use gbrain_records::access::{Access, Caller, Rights};
 use gbrain_records::rows::Fact;
 use gbrain_records::store::{Error, Remembered, Result};
@@ -272,19 +271,7 @@ impl Brain {
         if ask.limit == 0 || ask.limit > LIMIT_MOST {
             return Err(Error::Refused("limit_out_of_range".into()));
         }
-        let mut tries = 0;
-        loop {
-            tries += 1;
-            let caller = who();
-            let told = self.recall_once(&caller, ask)?;
-            let is_same = self.recall_once(&caller, ask)? == told && still_open(&caller, &who());
-            if is_same {
-                return Ok((caller, told));
-            }
-            if tries == TRIES {
-                return Err(Error::Refused("changed_meanwhile: the facts changed while they were read, several times over. Ask again".into()));
-            }
-        }
+        self.twice(who, |caller| self.recall_once(caller, ask))
     }
 
     fn recall_once(&self, caller: &Caller, ask: &Recall) -> Result<Recalled> {
