@@ -10,7 +10,7 @@
 ### Known limits
 - A sync never deletes such a line by itself, because the file may only be older than what the agent saved. Until you decide, you still find the line in answers.
 - When you delete the whole Facts section of such a note, the sync doesn't say so and nothing is listed. The facts stay saved, and the next fact saved about that note writes the table back, as before. Delete the lines and keep the table, or run `gbrain forget <id>` for each fact.
-- When you reword a fact, a proposal to replace the old words is listed, as before. Until you confirm it, the nightly run can write the old words back beside the new ones.
+- When you reword a fact, a proposal to replace the old words is listed, as before. Until you decide, the old words are not written back into the file, but you still find them in answers.
 - While a fact waits, the nightly run leaves the Facts table of that note alone.
 - A fact that you put back in the file is there twice until you drop its item and forget one of the two with `gbrain forget <id>`.
 - A tag you delete in such a note stays and isn't listed.
