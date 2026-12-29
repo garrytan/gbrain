@@ -278,6 +278,10 @@ impl Writer<'_> {
                 is_private: files
                     .iter()
                     .any(|f| f.now.as_ref().is_some_and(|n| n.page.is_private())),
+                facts: (files.iter().find(|f| f.slug == *slug))
+                    .and_then(|f| f.now.as_ref())
+                    .map_or(&[], |n| &n.facts),
+                is_back: false,
             });
             let page = self.leaves(source, path, to, pages, lsn)?;
             if page == 0 && !self.again {
@@ -365,7 +369,9 @@ impl Writer<'_> {
             return Ok(0);
         };
         match to {
-            Some(to) if self.is_from_a_copy(page, &row)? => self.goes_along(page, &row, to, lsn)?,
+            Some(to) if self.r.is_from_a_copy(page, &row)? => {
+                self.goes_along(page, &row, to, lsn)?
+            }
             _ => self.take_out(page, &row, true)?,
         }
         Ok(page)
@@ -380,7 +386,7 @@ impl Writer<'_> {
         };
         let there = self.r.page_from(&s.source, &now, &file.path)?;
         if let Some((page, row)) = there
-            && self.is_from_a_copy(page, &row)?
+            && self.r.is_from_a_copy(page, &row)?
             && self.r.page_at(source, &slug)?.is_none()
         {
             let to = Place {
@@ -388,6 +394,8 @@ impl Writer<'_> {
                 slug: &slug,
                 path,
                 is_private: false,
+                facts: &[],
+                is_back: true,
             };
             self.goes_along(page, &row, to, lsn)?;
         }

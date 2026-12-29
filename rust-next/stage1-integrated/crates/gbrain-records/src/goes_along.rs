@@ -5,7 +5,7 @@ use crate::change::stay_private;
 use crate::facts::{fact_of, text_notes};
 use crate::load::is_copied;
 use crate::rows::{Fact, Link, Page, Source, Version};
-use crate::store::{Result, STORE, Writer, refuse};
+use crate::store::{Reader, Result, STORE, Tables, Writer, refuse};
 use crate::trust::lower;
 use serde_json::{Value, json};
 
@@ -17,11 +17,15 @@ pub(crate) struct Place<'a> {
     pub path: &'a str,
     /// Its file says so there.
     pub is_private: bool,
+    /// The facts its file has.
+    pub facts: &'a [(Fact, Option<String>)],
+    /// Git didn't take it where it went, so nothing has changed for whoever reads it.
+    pub is_back: bool,
 }
 
-impl Writer<'_> {
+impl<T: Tables> Reader<T> {
     /// Whether the page, or a fact on it, is from another database.
-    pub(crate) fn is_from_a_copy(&self, id: u64, page: &Page) -> Result<bool> {
+    pub fn is_from_a_copy(&self, id: u64, page: &Page) -> Result<bool> {
         if is_copied(&page.kept) {
             return Ok(true);
         }
@@ -29,26 +33,36 @@ impl Writer<'_> {
     }
     fn facts_on(&self, page: u64) -> Result<Vec<(u64, Fact)>> {
         let mut all = Vec::new();
-        for id in self.r.facts_of(page)? {
-            all.extend(
-                self.r
-                    .get::<Fact>(id, 0)?
-                    .filter(|f| f.page == page)
-                    .map(|f| (id, f)),
-            );
+        for id in self.facts_of(page)? {
+            let fact = self.get::<Fact>(id, 0)?.filter(|f| f.page == page);
+            all.extend(fact.map(|f| (id, f)));
         }
         Ok(all)
     }
+}
 
+impl Writer<'_> {
     /// What was open only because everybody in its source was one person is private from now on, unless the page's file says it.
     pub(crate) fn goes_along(&mut self, id: u64, old: &Page, to: Place, lsn: u64) -> Result<()> {
         let mut facts = Vec::new();
-        for (fact, f) in self.facts_on(id)? {
+        for (fact, f) in self.r.facts_on(id)? {
             let counts = f.expired_at.is_empty() && f.superseded_by == 0;
             facts.push((fact, counts && !self.r.is_withdrawn(&f)?, f));
         }
+        for (_, _, f) in &facts {
+            self.stay_withdrawn(f, &self.r.subject_of(f)?, to.source, lsn)?;
+        }
+        for (f, about) in to.facts {
+            let f = Fact {
+                source: old.source.clone(),
+                ..f.clone()
+            };
+            let mut whom = self.r.subject_said(&f, about.as_deref())?;
+            whom.names.insert(old.slug.clone());
+            self.stay_withdrawn(&f, &whom, to.source, lsn)?;
+        }
         let whose = self.access.read_by_one(&old.source);
-        let closes = whose.is_some() && whose != self.access.read_by_one(to.source);
+        let closes = !to.is_back && whose.is_some() && whose != self.access.read_by_one(to.source);
         self.leaves_its_names(id, old, true)?;
         self.leaves_facts_about(id)?;
         self.put_saved(id, None)?;
@@ -99,7 +113,7 @@ impl Writer<'_> {
             if closes && !new.in_file {
                 new.visibility = "private".into();
             }
-            if counts && !self.again && self.r.is_withdrawn(&new)? {
+            if counts && !to.is_back && !self.again && self.r.is_withdrawn(&new)? {
                 return refuse(format!(
                     "fact_withdrawn: somebody withdrew a fact in {} that {} has",
                     to.source, old.on

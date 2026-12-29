@@ -8,6 +8,7 @@ use crate::facts::names_of_subject;
 use crate::rows::{Body, Chunk, Fact, Kept, Link, Page, Take, TimelineEntry, Version};
 use crate::saved::State;
 use crate::store::{Called, ReadTables, Reader, Result, Snapshot};
+use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -102,6 +103,10 @@ impl Look<'_> {
         let source = self.now.saved(page)?.unwrap_or_default().source;
         Ok(self.access.may_read(&self.rights, &source, true))
     }
+    /// A row of another brain that showed it to nobody but the owner. That stays so when its page is opened or goes to another source.
+    fn shows(&self, page: u64, kept: &Value) -> Result<bool> {
+        Ok(kept.get("private") != Some(&Value::Bool(true)) || self.owns(page)?)
+    }
     /// What is on the page.
     fn on(&self, page: u64) -> Result<bool> {
         Ok(self.look(page)? == Some(false))
@@ -120,6 +125,7 @@ impl Look<'_> {
             l.to = self.elsewhere(&source, &l.to_slug)?.unwrap_or(0);
         }
         let may = self.on(from)? && self.on(l.to)? && (l.origin == 0 || self.page(l.origin)?);
+        let may = may && self.shows(from, &l.kept)?;
         may.then(|| self.give(l)).transpose()
     }
     /// The page of this name in another source, for a link that finds none in its own: in a private source of whoever asks, or if the link is in one,
@@ -425,12 +431,14 @@ impl Snapshot<'_> {
     /// The timeline of a page. An entry is left out while the page of its event is deleted.
     pub fn read_entries(&self, caller: &Caller, page: u64) -> Result<Vec<TimelineEntry>> {
         self.on_page(caller, page, |look, e: &TimelineEntry| {
-            Ok(!look.is_deleted(e.event_page)?)
+            Ok(!look.is_deleted(e.event_page)? && look.shows(page, &e.kept)?)
         })
     }
     /// The takes on a page that still stand, with who holds each.
     pub fn read_takes(&self, caller: &Caller, page: u64) -> Result<Vec<Take>> {
-        self.on_page(caller, page, |_, t: &Take| Ok(t.active))
+        self.on_page(caller, page, |look, t: &Take| {
+            Ok(t.active && look.shows(page, &t.kept)?)
+        })
     }
     fn on_page<R: Kept>(
         &self,

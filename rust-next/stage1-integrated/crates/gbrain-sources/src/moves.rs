@@ -29,17 +29,16 @@ pub struct Move {
 fn why(path: &str) -> String {
     format!("{path} is in another source now")
 }
-/// Whether a commit with this message has the save that took this file to another source. Everything that waits goes into one commit, so it can have
+/// The save that took this file to another source, if a commit with this message has it. Everything that waits goes into one commit, so it can have
 /// deleted other pages as well. Each save has a line there, with its reason if there are several. That of a single one is the first line.
-fn takes_out(message: &str, path: &str) -> bool {
+fn takes_out<'a>(message: &'a str, path: &str) -> Option<&'a str> {
     let why = why(path);
     let alone = message.lines().next() == Some(&*why);
     let end = format!(": {}", why.replace(['<', '>'], " "));
-    message.lines().any(|l| {
-        let id = l
-            .strip_prefix("Gbrain-Save: ")
-            .and_then(|l| l.split(' ').next());
-        id.is_some_and(|id| id.ends_with(":out")) && (alone || l.ends_with(&end))
+    let mut lines = message.lines().filter(|l| alone || l.ends_with(&end));
+    lines.find_map(|l| {
+        let id = l.strip_prefix("Gbrain-Save: ")?.split(' ').next()?;
+        id.strip_suffix(":out")
     })
 }
 
@@ -71,8 +70,9 @@ impl Inner {
             let Some(gone) = s.repo.gone(&at, &path)? else {
                 return Ok(false);
             };
-            if takes_out(&s.repo.message(&gone)?, &path) {
-                return Ok(true);
+            if let Some(id) = takes_out(&s.repo.message(&gone)?, &path) {
+                // A brain that was made again from an older backup can have it nowhere else. Then this history is all that's left of it.
+                return Ok(self.known(id)?.is_some());
             }
             let Some(next) = s.repo.renamed(&gone, &path)? else {
                 return Ok(false);
@@ -117,20 +117,42 @@ impl Inner {
         check: &dyn Fn(&Access) -> Result<()>,
     ) -> Result<Known> {
         let from = self.source(&m.from)?;
+        let to = self.source(&m.to)?;
         self.ask(check)?;
         if save.asked.is_empty() {
             let what = (&m.from, &m.path, &m.to, &m.new_path, m.opens, &save.settles);
             save.asked = hash(&serde_json::to_vec(&what)?)[..16].into();
         }
         // Otherwise a save of the old file could be on its way to Git, or be there and not in the store.
-        let _one = from.one.lock().unwrap();
+        // What came with a copied page is in no file, so it has nothing to come back from. Git takes that move now, or there is none: nobody gets in between.
+        let is_copied = m.from != m.to && self.is_from_a_copy(m)?;
+        let mut both = vec![from];
+        both.extend(is_copied.then_some(to));
+        both.sort_by_key(|s| &s.place.source);
+        let _both: Vec<_> = both.iter().map(|s| s.one.lock().unwrap()).collect();
         let at = self.catch_up(from)?;
+        if is_copied {
+            self.catch_up(to)?;
+        }
         let _locks = self.lock([(&*m.from, &*m.path), (&m.to, &m.new_path)].into_iter());
         if let Some(known) = self.asked_before(&m.to, &save)? {
             return Ok(known);
         }
         let (it, with) = self.moved(m, save, answer, at.as_deref())?;
-        self.write(&it, &with, check)
+        let known = self.write(&it, &with, check)?;
+        if !is_copied {
+            return Ok(known);
+        }
+        self.round_of(to).ok();
+        Ok(self.known(&known.id)?.unwrap_or(known))
+    }
+    fn is_from_a_copy(&self, m: &Move) -> Result<bool> {
+        let Some(slug) = self.pages.slug(&m.path) else {
+            return Ok(false);
+        };
+        let v = self.engine.store.snapshot()?;
+        let page = v.unchecked().page_from(&m.from, &slug, &m.path)?;
+        page.map_or(Ok(false), |(id, p)| v.unchecked().is_from_a_copy(id, &p))
     }
 
     /// The save that puts the page into its new source, and those that go with it. Whoever calls has both files locked.

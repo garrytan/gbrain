@@ -210,6 +210,10 @@ impl Inner {
     pub fn round(&self, source: &str) -> Result<bool> {
         let s = self.source(source)?;
         let _one = s.one.lock().unwrap();
+        self.round_of(s)
+    }
+    /// Whoever calls has its `one`.
+    pub(crate) fn round_of(&self, s: &Source) -> Result<bool> {
         let done = self.try_round(s);
         s.now.lock().unwrap().trouble = done.as_ref().err().map(ToString::to_string);
         done

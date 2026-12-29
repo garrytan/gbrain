@@ -4,6 +4,7 @@ use gbrain_query::brain::Brain;
 use gbrain_query::records::Records;
 use gbrain_records::access::Caller;
 use gbrain_records::rows::{Fact, Link, Page, Take, TimelineEntry, Version};
+use gbrain_records::store::Way;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -896,6 +897,31 @@ fn a_copied_row_goes_with_its_own_line_and_not_with_one_like_it() {
     assert_eq!(there(), [calendar, founded, mail]);
 }
 
+/// The other database had it from the text by the name that the field gives it here.
+#[test]
+fn a_copied_link_that_a_field_says_too_is_there_once() {
+    let company = "companies/acme-example";
+    let text = format!("The start.\n\nSee [[{company}]].");
+    let field = format!("company: {company}\n");
+    let its_file = file("notes/plan", false, &text, &field).replace("type: note", "type: person");
+    let link = json!([4, { "to_slug": company, "kind": "works_at", "source": "markdown", "kept": { "postgres": "{\"id\": 4}" } }]);
+    let more = json!({ "file": its_file, "links": [link] });
+    let mut all = with_tables(&text, &text, vec![], more);
+    let page = all.iter_mut().find_map(|l| l.get_mut("page")).unwrap();
+    page["page"]["kind"] = "person".into();
+    page["page"]["frontmatter"] = format!("{{\"rating\": 7, \"company\": \"{company}\"}}").into();
+    let dir = folder("said-twice");
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    changes(&b, |t| t.replace("The start.", "The beginning."));
+    let now = b.records.store().snapshot().unwrap();
+    let links = now.unchecked().children::<Link>(3).unwrap();
+    let mut kinds: Vec<_> = links.iter().map(|l| (&*l.1.kind, l.0)).collect();
+    kinds.retain(|k| k.0 == "works_at");
+    assert_eq!(kinds, [("works_at", 4)]);
+}
+
 #[test]
 fn a_copy_of_an_older_release_says_that_it_needs_a_new_one() {
     let dir = copied("older");
@@ -1184,7 +1210,13 @@ fn what_a_page_said_in_a_private_source_stays_private_when_it_is_opened_later() 
 }
 fn stays_private_when_opened_later(from: &str) {
     let dir = folder(&format!("move-opened-{from}"));
-    let (_, why, ok) = run("copy", &dir.0, &brain_with(from));
+    let mut all = brain_with(from);
+    let its = |l: &&mut Value| l["page"]["id"] == 3;
+    let one = &mut all.iter_mut().find(its).unwrap()["page"];
+    for (rows, n) in [("links", 1), ("entries", 1), ("takes", 0)] {
+        one[rows][n][1]["kept"]["private"] = true.into();
+    }
+    let (_, why, ok) = run("copy", &dir.0, &all);
     assert!(ok, "{why}");
     let b = Brain::open(&dir.0).unwrap();
     moves(&b, from, "s", false);
@@ -1223,66 +1255,116 @@ fn stays_private_when_opened_later(from: &str) {
     };
     let now = b.records.store().snapshot().unwrap();
     assert_eq!(now.read_versions(&bob, 3).unwrap(), []);
+    // What the other database showed only the owner of the page.
+    let seen = |c: &Caller| {
+        let links = now.read_links(c, 3, Way::From, &[], 99).unwrap().items;
+        [
+            links.iter().filter(|l| l.1.kind == "founded").count(),
+            now.read_entries(c, 3).unwrap().len(),
+            now.read_takes(c, 3).unwrap().len(),
+        ]
+    };
+    assert_eq!((seen(&Caller::local()), seen(&bob)), ([1, 2, 1], [0, 1, 0]));
 }
 
-#[test]
-fn a_page_of_a_copy_that_git_did_not_take_is_back_with_all_that_came_with_it() {
-    let dir = folder("move-held");
-    let (_, why, ok) = run("copy", &dir.0, &brain_with("s"));
-    assert!(ok, "{why}");
-    let before = all_of_it(&Brain::open(&dir.0).unwrap(), "s");
-    // Somebody makes a page of that name in the other repository.
-    let git = |args: &[&str], at: &Path| {
-        let out = Command::new("git")
-            .current_dir(at)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    let repo = dir.0.join("files/t");
-    let b = Brain::open(&dir.0).unwrap();
-    moves(&b, "s", "t", false);
+fn git(repo: &Path, args: &[&str]) -> String {
+    let who = ["-c", "user.name=Bob", "-c", "user.email=bob@example.com"];
+    let mut c = Command::new("git");
+    let out = c.current_dir(repo).args(who).args(args).output().unwrap();
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{why}");
+    String::from_utf8(out.stdout).unwrap()
+}
+/// Somebody makes a page of that name by hand.
+fn by_hand(repo: &Path) {
     std::fs::create_dir_all(repo.join("people")).unwrap();
     std::fs::write(repo.join(format!("{MOVED}.md")), "Somebody else.\n").unwrap();
-    git(&["add", "people"], &repo);
-    git(
-        &[
-            "-c",
-            "user.name=Bob",
-            "-c",
-            "user.email=bob@example.com",
-            "commit",
-            "-qm",
-            "another",
-            "--",
-            "people",
-        ],
-        &repo,
-    );
-    let Records::Followed(brain) = &b.records else {
-        panic!("no files")
-    };
-    for _ in 0..3 {
-        for source in ["t", "s"] {
-            brain.round(source).unwrap();
+    git(repo, &["add", "people"]);
+    git(repo, &["commit", "-qm", "another", "--", "people"]);
+}
+
+/// Bob could read it before, so he reads as much of it afterwards.
+#[test]
+fn a_page_of_a_copy_that_git_did_not_take_is_back_with_all_that_came_with_it() {
+    for to in ["t", "hers"] {
+        let dir = folder(&format!("move-held-{to}"));
+        let (_, why, ok) = run("copy", &dir.0, &brain_with("s"));
+        assert!(ok, "{why}");
+        let b = Brain::open(&dir.0).unwrap();
+        let (before, his) = (all_of_it(&b, "s"), bobs(&b, "s"));
+        // Another program keeps that repository to itself until somebody has made a page of that name in it.
+        let repo = dir.0.join("files").join(to);
+        let lock = repo.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        moves(&b, "s", to, false);
+        std::fs::remove_file(&lock).unwrap();
+        by_hand(&repo);
+        let Records::Followed(brain) = &b.records else {
+            panic!("no files")
+        };
+        for _ in 0..3 {
+            for source in [to, "s"] {
+                brain.round(source).unwrap();
+            }
         }
+        assert!(!brain.held(to).is_empty());
+        let now = all_of_it(&b, "s");
+        for part in ["page", "kept", "links", "entries", "takes", "facts"] {
+            assert_eq!(now[part], before[part], "{to}: {part}");
+        }
+        assert_eq!(
+            now["versions"].as_array().unwrap()[..2],
+            before["versions"].as_array().unwrap()[..],
+            "{to}"
+        );
+        assert_eq!(bobs(&b, "s"), his, "{to}");
+        assert_eq!(
+            bobs(&b, to),
+            json!({ "page": to == "t", "versions": [], "facts": [] })
+        );
     }
-    assert!(!brain.held("t").is_empty());
-    let now = all_of_it(&b, "s");
-    for part in ["page", "kept", "links", "entries", "takes", "facts"] {
-        assert_eq!(now[part], before[part], "{part}");
-    }
-    assert_eq!(
-        now["versions"].as_array().unwrap()[..2],
-        before["versions"].as_array().unwrap()[..]
+}
+
+/// So nobody can make another page of that name, there or where it was, before Git has it.
+#[test]
+fn a_page_of_a_copy_is_in_git_as_soon_as_it_has_moved_or_stays_where_it_is() {
+    let dir = folder("move-now");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with("s"));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let before = all_of_it(&b, "s");
+    let repo = |source: &str| dir.0.join("files").join(source);
+    let seen = goes(&b, "s", "t", false, &json!({ "preview": true }));
+    by_hand(&repo("t"));
+    let was = &seen["answer"]["was"]["revision"];
+    let ask = json!({ "expected_revision": was, "request_id": "move" });
+    let said = goes(&b, "s", "t", false, &ask);
+    assert!(said["refused"].is_object(), "{said}");
+    assert_eq!(all_of_it(&b, "s"), before);
+    moves(&b, "s", "hers", false);
+    let there = git(&repo("hers"), &["show", &format!("HEAD:{MOVED}.md")]);
+    assert!(there.contains("Zoe works at"), "{there}");
+}
+
+/// Only the other database knew that, and it's the page's file that says it again.
+#[test]
+fn what_was_withdrawn_before_the_copy_stays_withdrawn_where_its_page_goes() {
+    let mut all = brain_with("s");
+    all.retain(|l| l["fact"]["id"] != 12 && l["fact"]["id"] != 14);
+    let print = "f4cf5e19ea73006c9c01cceb43e4036452308d8a7813a2f8343d295ced3fc840";
+    let end = all.len() - 1;
+    all.insert(
+        end,
+        json!({ "withdrawn": { "source": "s", "subject": MOVED, "fingerprint": print } }),
     );
-    assert_eq!(
-        bobs(&b, "t"),
-        json!({ "page": true, "versions": [], "facts": [] })
-    );
+    let dir = folder("move-withdrawn");
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let before = bobs(&b, "s");
+    assert_eq!(before["facts"], json!(["She lives in Bergen"]));
+    moves(&b, "s", "t", false);
+    assert_eq!(bobs(&b, "t"), before);
+    moves(&b, "t", "s", false);
+    assert_eq!(bobs(&b, "s"), before);
 }

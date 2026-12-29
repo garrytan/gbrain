@@ -107,6 +107,22 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(sent.hidden_takes).toBe(2);
   });
 
+  test('a page that nobody else reads has each row only the owner would see marked so, and the others not', async () => {
+    const id = ids['people/alice-example'];
+    const [{ was }] = await get().executeRaw<{ was: string }>('SELECT frontmatter::text AS was FROM pages WHERE id = $1', [id]) as [{ was: string }];
+    await get().executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility": "private"}'::jsonb WHERE id = $1`, [id]);
+    try {
+      const alice = (await read()).page('people/alice-example');
+      expect(alice.open).toBe(false);
+      const marked = (rows: Array<[number, Line]>, say: (r: Line) => unknown) => rows.map(([, r]) => [say(r), r.kept.private === true]);
+      expect(marked(alice.takes, t => t.holder)).toEqual([['world', false], ['bob', true]]);
+      expect(marked(alice.entries, t => t.summary)).toEqual([['Met Alice.', false], ['Whispered about the lighthouse.', true]]);
+      expect(marked(alice.links, l => l.context)).toEqual([['Alice works at Acme.', false], ['Alice wants to leave quietly', true], ['Nobody may know', false]]);
+    } finally {
+      await get().executeRaw('UPDATE pages SET frontmatter = $2::text::jsonb WHERE id = $1', [id, was]);
+    }
+  });
+
   test('a row that begins with a number too long for a fact stops nothing, and a held facts row stays held beside it', async () => {
     const [id, stock] = [ids['people/held'], '\n| 2147483648 | Pencil |\n| 1234567890128 | Rubber |\n'];
     await get().executeRaw('UPDATE content_chunks SET chunk_text = chunk_text || $2 WHERE page_id = $1', [id, stock]);

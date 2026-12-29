@@ -136,7 +136,7 @@ pub(crate) fn text_notes(names: &Names, f: &Fact, id: u64) -> BTreeSet<Vec<u8>> 
 pub(crate) struct Subject {
     /// Also deleted ones of the same name.
     pages: BTreeSet<u64>,
-    names: BTreeSet<String>,
+    pub(crate) names: BTreeSet<String>,
 }
 impl Subject {
     /// Two pages are two, also if one has a name that the other had.
@@ -680,6 +680,25 @@ impl Writer<'_> {
             self.file_waits(f.page, lsn)?;
         }
         Ok(facts.len())
+    }
+    /// What was withdrawn in the brain this is a copy of has no file. So the notes of these words go where their page goes.
+    pub(crate) fn stay_withdrawn(
+        &mut self,
+        f: &Fact,
+        whom: &Subject,
+        to: &str,
+        lsn: u64,
+    ) -> Result<()> {
+        let text = &f.text;
+        for print in [exactly(text), fingerprint(text), first_fingerprint(text)] {
+            for whom in (whom.names.iter().map(String::as_str)).chain(["*", SOMEBODY]) {
+                let was = withdrawn(&self.r.names, &f.source, whom, &print);
+                if self.r.found(&was)?.is_some() {
+                    self.note_once(&withdrawn(&self.r.names, to, whom, &print), lsn.max(1))?;
+                }
+            }
+        }
+        Ok(())
     }
     /// A file says so, from a save or from Git.
     pub(crate) fn withdrawn_in_file(&mut self, w: &Withdrawal) -> Result<()> {

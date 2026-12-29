@@ -288,15 +288,15 @@ fn found<T: OnPage>(mut rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Pri
     rows.retain_mut(|r| !*r.1.stays());
     let mut left: Vec<Option<&T>> = said.iter().map(Some).collect();
     let mut from: Vec<Option<&T>> = vec![None; rows.len()];
-    for right_there in [true, false] {
+    for (same, right_there) in [(true, true), (true, false), (false, true), (false, false)] {
         for ((_, r), from) in rows.iter().zip(&mut from).filter(|r| r.1.is_none()) {
             let can_be = |s: &T| {
                 r.is_from(s)
                     && r.same_number(s).unwrap_or(true)
+                    && (!same || r.is(s))
                     && (!right_there || r.is_right_there(s))
             };
-            let at = |by: &dyn Fn(&T) -> bool| left.iter().position(|s| s.is_some_and(by));
-            let at = at(&|s| can_be(s) && r.is(s)).or_else(|| at(&can_be));
+            let at = left.iter().position(|s| s.is_some_and(can_be));
             *from = at.and_then(|i| if T::SHARE { left[i] } else { left[i].take() });
         }
     }

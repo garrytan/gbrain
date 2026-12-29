@@ -109,6 +109,28 @@ fn a_page_that_went_to_another_source_is_no_deleted_one_in_the_old() {
     is_back(hears(&b, "notes/plan"), "first");
 }
 
+/// It stays out of the new source's commits, so without a newer backup only the old one's history still has it.
+#[test]
+fn a_moved_page_that_no_source_has_any_more_can_be_restored_where_it_was() {
+    let mut b = Test::new("moving-lost");
+    all_bobs(&b);
+    b.write("bob", "notes/plan", PLAN);
+    moved(&b, "bob", "team", false, "r1");
+    b.commit("team");
+    b.commit("bob");
+    let ask = json!({ "slug": "notes/plan", "source_id": "bob", "request_id": "back" });
+    assert_eq!(b.code(&local(), "restore_page", ask.clone()), NOTHING[1]);
+    b.lost();
+    all_bobs(&b);
+    assert_eq!(b.text("team", "notes/plan"), None);
+    assert_eq!(
+        b.code(&member("carol", "bob"), "restore_page", ask.clone()),
+        "permission_denied"
+    );
+    b.ok(&local(), "restore_page", ask);
+    assert_eq!(b.text("bob", "notes/plan").as_deref(), Some(PLAN));
+}
+
 #[test]
 fn a_page_that_moved_and_was_purged_is_nowhere_and_a_new_one_of_its_name_stays() {
     let b = Test::new("moving-purged");
