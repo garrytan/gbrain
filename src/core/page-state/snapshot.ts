@@ -112,6 +112,21 @@ export async function overlayCanonicalBodies(query: ReadQuery, body: string, tim
     timeline: overlayWithdrawalBody(timeline, normalized.timeline ?? '', all) };
 }
 
+/** Strikes the withdrawn and leaves out the purged fact rows of page texts read from the stored columns, which can still hold such a row as it was. */
+export async function strikeWithdrawnFacts(query: ReadQuery, pages: Array<{ source_id: string; slug: string; compiled_truth: string; timeline: string }>): Promise<void> {
+  for (const page of pages) {
+    if (!page.compiled_truth.includes('gbrain:facts:begin') && !page.timeline.includes('gbrain:facts:begin')) continue;
+    const seen = (table: string, at: string, purged: boolean) => `(SELECT visibility,fact_hash,min(${at})::text AS withdrawn_at,${purged} AS purged FROM ${table}
+        WHERE source_id=$1 AND visibility IN ('private','world') AND subject=$2 GROUP BY visibility,fact_hash)
+      UNION ALL (SELECT NULL,NULL,'',${purged} FROM ${table} WHERE source_id=$1 AND visibility IN ('private','world') AND subject='*' LIMIT 1)`;
+    const rows = await query<Omit<PageWithdrawal, 'fact_hash'> & { fact_hash: string | null }>(
+      `${seen('fact_withdrawals', 'withdrawn_at', false)} UNION ALL ${seen('fact_purges', 'purged_at', true)}`, [page.source_id, page.slug]);
+    const own = rows.filter((r): r is PageWithdrawal => r.fact_hash !== null);
+    const everywhere = (purged: boolean): GlobalPurgeMarker => ({ count: rows.filter(r => r.fact_hash === null && r.purged === purged).length, latest: null, world_only: false });
+    Object.assign(page, await overlayCanonicalBodies(query, page.compiled_truth, page.timeline, own, { sourceId: page.source_id, marker: everywhere(true), withdrawalMarker: everywhere(false) }));
+  }
+}
+
 /**
  * One MVCC statement binds content, tags, identity and withdrawals to one revision.
  * The normalized body and timeline fingerprints feed only the withdrawal overlay,
