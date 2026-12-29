@@ -316,7 +316,7 @@ const SPECS: Record<RepairKind, Omit<RepairKindSpec, 'kind'>> = {
       + 'extraction backlog and the preview prints the capped re-extract commands. Withdrawn, superseded and referenced facts are kept.',
   },
   'conversation-run': {
-    handler: conversationRunRepair, embeds: 'effect', checks: [], explicit_only: true, consent: 'destructive',
+    handler: conversationRunRepair, embeds: 'effect', checks: [], explicit_only: true, preview_bound: true, unlisted: true, consent: 'destructive',
     consentText: {
       what: 'Take back the previewed facts of an extract-conversation-facts run, or restore a group taken back earlier (--undo)',
       why: 'The preview counted the facts, what stays and why; applying it changes exactly those rows and the takes made from them, with no model calls.',

@@ -2991,6 +2991,50 @@ writes; anything else is reported as `changed_since_preview` and kept. Pages,
 files and Git history are not changed; a commit message keeps its text, as
 after any purge. Running the preview again after the apply finds nothing.
 
+<a id="conversation-run"></a>
+### Take back what a conversation extraction saved
+
+`gbrain extract-conversation-facts` prints, when it starts and when it ends,
+the command that takes back everything that run saves. Use it when the model
+turned out to be a bad choice, or the facts are not what you wanted.
+
+**Say to your agent:** *"Take back what last night's conversation extraction
+saved. Show me first what goes and what stays."*
+
+```bash
+gbrain repair conversation-run --since 2026-12-30T08:00:00.000Z --until 2026-12-30T14:10:07.112Z   # preview; changes no fact
+gbrain repair conversation-run --since <time> --until <time> --apply --expect <hash> --yes          # the command the preview prints
+gbrain repair conversation-run --undo <id>                                                          # preview of putting it back
+```
+
+`--since` also takes an age (`6h`, `2d`). Without `--until` the preview takes
+the present and prints it in the apply command. `--source <id>` limits it to
+one source, `--model <model>` to the facts one model read (recorded since this
+command exists). It makes no model calls.
+
+- **What goes:** the facts the extraction saved in that time and the takes
+  consolidation made only from them. The facts are expired, not deleted. A
+  take is struck through in its page, not cut out, and none of your own text
+  changes.
+- **What comes back:** an older fact the run had replaced, and one of your own
+  facts that a run's fact had ended.
+- **What stays, counted by reason:** a fact you confirmed or edited, one a newer
+  fact replaced, one that replaced another fact, one an open loop points at,
+  one a saved page was written from, and one whose take you resolved or
+  confirmed. A fact that changed after the preview stays too.
+- **The conversations count as unread again.** The next extraction reads them,
+  and pays for them, again, and may save the same facts. Facts that stayed but
+  that you did not confirm are replaced when their conversation is read again,
+  as in any new reading.
+- **Not restored:** a fact another part of gbrain did not save because the run
+  had already saved the same one. The run's report page under `extracts/`
+  stays.
+
+A stopped apply goes on when you run the same command again. An undo restores
+the group as it was, except a fact you forgot since and a conversation that was
+read again since. Two take-backs of the same conversation are undone in reverse
+order.
+
 <a id="conversation-labels"></a>
 ### Conversation labels
 
@@ -5423,7 +5467,8 @@ type and mode at apply time). They are excluded everywhere else:
 
 `open-facts` is not in these lists: its preview needs `--source` and
 `--created-before`, which only you can name, so no listed command would run
-as printed.
+as printed. `conversation-run` is left out for the same reason: it needs
+`--since`, which the extraction prints.
 
 A remediation step or any other runner that reaches an explicit-only kind
 without its name refuses with `explicit_kind_required`. A build that does not

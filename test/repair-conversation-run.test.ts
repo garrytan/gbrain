@@ -215,7 +215,9 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     expect(JSON.stringify(recalled)).toContain('$25,000');
 
     // Nothing is left of the run; the same conversations are read again and may say the same.
-    expect((await repair(w, ['--since', since, '--until', until])).residuals).toMatchObject({ facts: 0, conversations: 0, kept: 3 });
+    const nothing = await repair(w, ['--since', since, '--until', until]);
+    expect(nothing.residuals).toMatchObject({ facts: 0, conversations: 0, kept: 3 });
+    expect(await approve(w, nothing)).toMatchObject({ applied: 0 });
     expect(await extract(w, { [PLAN]: [{ ...LEAD, value: 'head of sales' }, revenue(20, '2026-02-01', 0.6)], [PRICE]: [revenue(30, '2026-03-01', 0.95)] }, { slugs: [PLAN, PRICE] })).toEqual([PLAN, PRICE]);
     expect(await engine.executeRaw("SELECT value FROM facts WHERE fact=$1 AND expired_at IS NULL", [LEAD.fact])).toEqual([{ value: 'head of sales' }]);
     await consolidate(w);

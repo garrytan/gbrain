@@ -3,9 +3,6 @@ import type { SqlExecutor } from './executor.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import type { ClearConversationWindows, ConversationFactLink, ConversationSourceWindow, EmbeddingBatchQuery, FactEmbeddingInstall, FenceFactCells, RelinkPlacement, RowTrustTable, UnfencedFactScanRow } from '../engine-members/part7-facts.ts';
 
-/** A fact a new reading of its page replaces keeps its slot in `write_origin.replaced`, so taking that reading back can restore it. */
-const REPLACED_ORIGIN = `COALESCE(f.write_origin, '{}'::jsonb) || jsonb_build_object('replaced', jsonb_strip_nulls(jsonb_build_object('dimension', f.dimension, 'value', f.value, 'value_hash', f.value_hash, 'dim_status', f.dim_status)))`;
-
 const TRUST_TABLE_SQL: Record<RowTrustTable, string> = { facts: 'facts', takes: 'takes', pages: 'pages' };
 
 export async function moveConversationSourceWindows(exec: SqlExecutor, sourceId: string, slug: string, moves: readonly { from: string; to: ConversationSourceWindow }[]): Promise<void> {
@@ -28,11 +25,12 @@ export async function narrowConversationExpiredCopies(exec: SqlExecutor, sourceI
     AND source LIKE 'cli:extract-conversation-facts%' AND visibility <> 'private'
     AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)`, [sourceId, slug, [...facts]]);
 }
+/** A fact this replaces keeps its slot in `write_origin.replaced`, so `gbrain repair conversation-run` can give it back. */
 export async function clearConversationPageFacts(exec: SqlExecutor, sourceId: string, slug: string, windows?: ClearConversationWindows): Promise<number> {
   if (windows) {
     const params = [sourceId, slug, [...AUDIT_ROW_SOURCES], windows.unanchored, [...windows.keys], windows.keep];
     await exec.executeRaw(`UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params);
-    const [expired] = await exec.executeRaw<{ count: string }>(`WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=${REPLACED_ORIGIN}, dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
+    const [expired] = await exec.executeRaw<{ count: string }>(`WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=COALESCE(f.write_origin, '{}'::jsonb) || jsonb_build_object('replaced', jsonb_strip_nulls(jsonb_build_object('dimension', f.dimension, 'value', f.value, 'value_hash', f.value_hash, 'dim_status', f.dim_status))), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
       WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NULL AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' RETURNING 1) SELECT COUNT(*)::text AS count FROM up`, params);
     return Number(expired?.count ?? 0);
   }
@@ -40,7 +38,7 @@ export async function clearConversationPageFacts(exec: SqlExecutor, sourceId: st
   await exec.executeRaw(`UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params);
   const [audit] = await exec.executeRaw<{ count: string }>(`WITH del AS (DELETE FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source = ANY($3::text[]) RETURNING 1)
     SELECT COUNT(*)::text AS count FROM del`, params);
-  const [expired] = await exec.executeRaw<{ count: string }>(`WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=${REPLACED_ORIGIN}, dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
+  const [expired] = await exec.executeRaw<{ count: string }>(`WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=COALESCE(f.write_origin, '{}'::jsonb) || jsonb_build_object('replaced', jsonb_strip_nulls(jsonb_build_object('dimension', f.dimension, 'value', f.value, 'value_hash', f.value_hash, 'dim_status', f.dim_status))), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
     WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NULL AND NOT (f.source = ANY($3::text[])) AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' RETURNING 1)
     SELECT COUNT(*)::text AS count FROM up`, params);
   return Number(audit?.count ?? 0) + Number(expired?.count ?? 0);
