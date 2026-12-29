@@ -27351,7 +27351,7 @@ async function bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes,
       return { segment: "empty_window" };
     if (opts.remainingMs() < opts.minWriteMs)
       return { segment: "deadline_write" };
-    opts.beforeWrite?.(join20(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text);
+    opts.beforeWrite?.(join20(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text, windowTurns);
     const w = writeSegment(dir, sessionId, rendered.text, opts.stamp);
     const ordinal = appendSegmentLedger(dir, sessionId, w.hash);
     return {
@@ -29129,56 +29129,54 @@ function offTurns(file, brain) {
     return "unreadable";
   return [...own?.turns ?? [], ...legacy && legacy.brain === brain ? legacy.turns : []];
 }
-function placeOf(saved, turns) {
-  const fits = (at) => {
-    for (let i = Math.max(0, -at);i < saved.length; i++)
-      if (turns[at + i] !== saved[i])
-        return false;
-    return true;
-  };
-  for (let at = 0;at + saved.length <= turns.length; at++)
-    if (fits(at))
-      return at;
-  for (let at = -1;at > -saved.length; at--)
-    if (fits(at))
-      return at;
-  return null;
-}
-function savedUnderOff(file, text, earlier, brain) {
+function sessionOffTurns(file, brain) {
+  const dir = dirname13(file);
+  const session = corpusFileSessionId(basename10(file));
+  let names;
   try {
-    const dir = dirname13(file);
-    const session = corpusFileSessionId(basename10(file));
-    const files = readdirSync7(dir).filter((name) => name.startsWith(session) && name.endsWith(".txt") && corpusFileSessionId(name) === session).map((name) => ({ path: join25(dir, name), recorded: offTurns(join25(dir, name), brain) }));
-    if (files.every((f) => f.recorded.length === 0))
-      return [];
-    const hashes = (corpus) => parseCorpusTurns(corpus).map((t) => t.sha256);
-    const before = hashes(toCorpusText(earlier));
-    const turns = [...before, ...hashes(text)];
-    const off = new Set;
-    const on = new Set;
-    for (const { path, recorded } of files) {
-      const saved = hashes(readFileSync23(path, "utf8"));
-      const captured = new Set(recorded === "unreadable" ? saved : recorded);
-      const at = placeOf(saved, turns);
-      if (at !== null)
-        saved.forEach((turn, i) => (captured.has(turn) ? off : on).add(at + i));
-    }
-    const kept = new Set(turns.filter((_, i) => i >= before.length && (!off.has(i) || on.has(i))));
-    return turns.slice(before.length).filter((turn) => !kept.has(turn));
-  } catch {
-    return [];
+    names = readdirSync7(dir);
+  } catch (e) {
+    if (e.code === "ENOENT")
+      return new Set;
+    throw e;
   }
+  const files = new Set(names.filter((name) => name.startsWith(session) && name.includes(".txt")).map((name) => name.slice(0, name.indexOf(".txt") + 4)));
+  const off = new Set;
+  for (const name of files) {
+    if (corpusFileSessionId(name) !== session)
+      continue;
+    const turns = offTurns(join25(dir, name), brain);
+    if (turns === "unreadable")
+      return turns;
+    for (const turn of turns)
+      off.add(turn);
+  }
+  return off;
 }
-function recordCaptureIfOff(cfg, file, text, source, earlier = []) {
-  const off = fileCaptureIsOff(cfg);
+function recordCaptureIfOff(cfg, file, text, source, said = []) {
   const brain = brainIdentity();
   const path = captureOffRecordPath(file, brain);
-  const captured = off ? parseCorpusTurns(text).map((t) => t.sha256) : savedUnderOff(file, text, earlier, brain);
+  const saved = parseCorpusTurns(text).map((t) => t.sha256);
+  const spoken = said.map((t) => createHash22("sha256").update(toCorpusText([t]).trimEnd()).digest("hex"));
+  let captured = [...saved, ...spoken];
+  if (!fileCaptureIsOff(cfg)) {
+    const off = sessionOffTurns(file, brain);
+    if (off !== "unreadable") {
+      const paired = saved.length === spoken.length;
+      if (paired)
+        captured = saved.flatMap((turn, i) => off.has(turn) || off.has(spoken[i]) ? [turn, spoken[i]] : []);
+      else if (!spoken.some((turn) => off.has(turn)))
+        captured = saved.filter((turn) => off.has(turn));
+    }
+    if (captured.length === 0)
+      return false;
+  }
   const prior = offTurns(file, brain);
-  if (!off && (captured.length === 0 || prior === "unreadable"))
-    return false;
-  if (prior === "unreadable")
+  if (prior === "unreadable") {
+    if (!fileCaptureIsOff(cfg))
+      return false;
     throw new Error(`capture-off record for ${basename10(file)} is unreadable; nothing was banked`);
+  }
   const record = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...new Set([...prior, ...captured])] };
   replaceFile(path, JSON.stringify(record) + `
 `);
@@ -36007,7 +36005,7 @@ function createGBrainContextEngine(ctx) {
         return { status: "skipped", reason: marked.reason };
     }
     await recordOpenclawSeat(dir, sessionId, sessionFile ?? target?.storePath ?? null);
-    (await Promise.resolve().then(() => (init_capture_consent(), exports_capture_consent))).recordCaptureIfOff(cfg, `${dir}/${segName(segmentHash(rendered.text))}`, rendered.text, source, tail.turns.slice(0, -windowTurns.length));
+    (await Promise.resolve().then(() => (init_capture_consent(), exports_capture_consent))).recordCaptureIfOff(cfg, `${dir}/${segName(segmentHash(rendered.text))}`, rendered.text, source, windowTurns);
     const w = writeSegment(dir, sessionId, rendered.text, stamp);
     const ordinal = appendSegmentLedger(dir, sessionId, w.hash, tail.turnKeys.slice(-windowTurns.length));
     const memo = checkpointMemo.get(sessionId) ?? { links: [], polls: 0, expectSeg: null, settled: false };
