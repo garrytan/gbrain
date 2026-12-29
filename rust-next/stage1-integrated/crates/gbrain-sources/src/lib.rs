@@ -1002,8 +1002,8 @@ impl Inner {
             is_known = is_known
                 || f.in_file
                     && self
-                    .claims_in_git(s, &it.source, at, &[page.path])?
-                    .contains(&f.text);
+                        .claims_in_git(s, &it.source, at, &[page.path])?
+                        .contains(&f.text);
         }
         Ok(secret || !is_known)
     }

@@ -1750,4 +1750,9 @@ fn facts_beside_the_files_of_a_copy_are_kept_apart_and_can_be_forgotten() {
     drop(b);
     let b = Brain::open(&dir.0).unwrap();
     assert_eq!(known(&b, "bob"), is(&[tuba, leave("world")]));
+    // Git doesn't say that anybody had it as a private one.
+    drop(b);
+    let there = git(&dir.0.join("files/s"), &["log", "-p", "--all"]);
+    assert!(there.contains(leave("").0) && there.contains("withdrawn_on"), "{there}");
+    assert!(!there.contains("visibility: private\n+subject"), "{there}");
 }

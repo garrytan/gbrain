@@ -1226,3 +1226,46 @@ fn a_private_row_that_is_opened_by_hand_stays_private_next_to_others_of_its_word
         }
     }
 }
+
+/// A private row is taken out by hand, or is marked private next to a new open one. The rows that stay are who they were, by their numbers.
+#[test]
+fn a_row_keeps_its_fact_when_another_one_with_its_words_goes() {
+    const SAID: &str = "Dan leaves in May";
+    let mut b = Test::new("one-goes");
+    let bob = member("bob", "team").caller;
+    let page = |b: &Test| {
+        let now = b.brain().engine().store.snapshot().unwrap();
+        let p = now.unchecked().page_at("team", "p").unwrap().unwrap();
+        let facts = now.read_facts(&bob, p, 9).unwrap().items;
+        let text = now.read_body(&bob, p).unwrap().unwrap().truth;
+        let all: Vec<_> = facts.iter().map(|f| f.0).collect();
+        (all, text.matches(SAID).count())
+    };
+    let old = format!("~~{SAID}~~");
+    let (first, other) = ((1, &*old, "private"), (2, SAID, "private"));
+    let his = (3, SAID, "world");
+    b.write("team", "p", &table(&[first, other, his]));
+    let had = page(&b);
+    assert_eq!((had.0.len(), had.1), (1, 1));
+    for rows in [&[other, his][..], &[his]] {
+        b.write("team", "p", &table(rows));
+        assert_eq!(page(&b), had);
+    }
+    b.rebuilt();
+    assert_eq!(page(&b).1, 1);
+
+    // The one that was open is private now, and older texts don't show it either.
+    b.write(
+        "team",
+        "p",
+        &table(&[(3, SAID, "private"), (4, SAID, "world")]),
+    );
+    let now = b.brain().engine().store.snapshot().unwrap();
+    let p = now.unchecked().page_at("team", "p").unwrap().unwrap();
+    assert_eq!(now.read_facts(&bob, p, 9).unwrap().items.len(), 1);
+    let before = now.read_versions(&bob, p).unwrap();
+    assert!(
+        !before.is_empty() && !format!("{before:?}").contains(SAID),
+        "{before:?}"
+    );
+}

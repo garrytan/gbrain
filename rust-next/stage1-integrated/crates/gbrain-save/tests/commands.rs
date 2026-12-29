@@ -3,8 +3,10 @@
 mod common;
 
 use common::{Test, by_agent, local, member, new_page, with};
-use gbrain_records::rows::{Change, Chunk, Source};
+use gbrain_records::row_num;
+use gbrain_records::rows::{Change, Chunk, Fact, Source};
 use gbrain_save::commands::Who;
+use gbrain_save::memory::fact_id;
 use gbrain_save::page::revision;
 use serde_json::{Value, json};
 
@@ -1695,4 +1697,91 @@ fn a_fact_is_forgotten_only_of_whom_it_is_about() {
         ),
         "invalid_params"
     );
+}
+
+/// On the page for facts without one, rows of several people can say the same. Each goes for itself, and a row that is there twice goes whole.
+#[test]
+fn a_fact_without_its_own_page_is_forgotten_by_its_row() {
+    const ON: &str = "memory/unattributed";
+    let head = "## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | entity |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
+    let table = |rows: &[(u64, &str, &str)]| {
+        let row = |r: &(u64, &str, &str)| {
+            format!(
+                "| {} | {} | fact | 1.0 | world | medium |  |  | chat {} |  | {} |\n",
+                r.0,
+                r.1,
+                r.2.len(),
+                r.2
+            )
+        };
+        head.to_owned() + &rows.iter().map(row).collect::<String>() + "<!--- gbrain:facts:end -->\n"
+    };
+    let bob = member("bob", "team");
+    let struck = |b: &Test| {
+        let text = b.text("team", ON).unwrap();
+        let all = text.lines().filter(|l| l.contains("~~"));
+        all.map(|l| l[2..3].parse::<u64>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let forget = |b: &Test, row: u64| {
+        let now = b.brain().engine().store.snapshot().unwrap();
+        let p = now.unchecked().page_at("team", ON).unwrap().unwrap();
+        let mut all =
+            (1..60).filter_map(|n| Some((n, now.unchecked().get::<Fact>(n, 0).unwrap()?)));
+        let is_it = |f: &(u64, Fact)| f.1.page == p && row_num(&f.1.kept) == Some(row);
+        let (n, f) = all.find(is_it).unwrap();
+        let id = fact_id(&b.brain().engine().store, n, &f);
+        let p = json!({ "fact_id": id, "request_id": format!("forget {row}") });
+        b.ok(&bob, "forget", p);
+    };
+
+    let b = Test::new("twice");
+    b.write(
+        "team",
+        ON,
+        &table(&[
+            (1, "The wall is teal", ""),
+            (2, "The wall is teal", ""),
+            (3, "Other", ""),
+        ]),
+    );
+    forget(&b, 1);
+    assert_eq!(struck(&b), [1, 2]);
+
+    // Dan's page has another name now, or is gone, and somebody else has the old one.
+    for (n, gone) in [false, true].into_iter().enumerate() {
+        let mut b = Test::new(&format!("reused-{n}"));
+        b.write("team", "people/dan", "Dan the elder.\n");
+        let row = |n| (n, "Likes tea", "people/dan");
+        b.write("team", ON, &table(&[row(1)]));
+        b.commit("team");
+        b.git("team", &["mv", "people/dan.md", "people/daniel.md"]);
+        b.git("team", &["commit", "-q", "-m", "renamed"]);
+        b.commit("team");
+        if gone {
+            b.git("team", &["rm", "-q", "people/daniel.md"]);
+            b.git("team", &["commit", "-q", "-m", "gone"]);
+            b.commit("team");
+        }
+        b.write("team", "people/dan", "Dan the younger.\n");
+        let p = json!({ "fact": "Likes tea", "entity": "people/dan", "provenance": "chat", "share": true, "request_id": "r1" });
+        b.ok(&bob, "remember", p);
+        forget(&b, 1);
+        for made_again in [false, true] {
+            if made_again {
+                b.commit("team");
+                b.rebuilt();
+            }
+            assert_eq!(struck(&b), [1], "{gone}");
+            assert!(!b.text("team", "people/dan").unwrap().contains("~~"));
+            let now = b.brain().engine().store.snapshot().unwrap();
+            let p = now
+                .unchecked()
+                .page_at("team", "people/dan")
+                .unwrap()
+                .unwrap();
+            let all = now.read_facts(&bob.caller, p, 9).unwrap().items;
+            assert_eq!(all.iter().filter(|f| f.1.expired_at.is_empty()).count(), 1);
+        }
+    }
 }
