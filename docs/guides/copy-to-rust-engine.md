@@ -46,7 +46,7 @@ With that home, `gbrain query`, `search`, `recall`, `get`, `put`, `edit`, `delet
 - **To back up a copy, back up its whole folder,** not only `files`. The engine can't make `records.redb` again from the repositories, because they don't have everything that came from Postgres, and `gbrain-engine backup` refuses a copy for the same reason.
 - **A page that was deleted in Postgres** can't be restored in the copy. Its name is free there.
 - **`gbrain pages move` takes along all that came with a page:** its facts, takes, links, entries and older versions, also those that no file has. If only the brain's owner could read
-  the source it leaves, because the source isn't federated or is somebody's private one, the page is marked private unless you add `--open`. Its older versions and all facts, takes, links and entries that its file doesn't have stay private with `--open` too. Git takes the page before the command answers. If it can't, because of another file of that name in the new source's folder or a merge that isn't finished there, nothing moves.
+  the source it leaves, because the source isn't federated or is somebody's private one, the page is marked private unless you add `--open`. Its older versions and all facts, takes, links and entries that its file doesn't have, or that say more than it does, stay private with `--open` too. Git takes the page before the command answers. If it can't, because of another file of that name in the new source's folder or a merge that isn't finished there, nothing moves.
 
 ## What it can't bring over
 

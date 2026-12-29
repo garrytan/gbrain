@@ -278,9 +278,7 @@ impl Writer<'_> {
                 is_private: files
                     .iter()
                     .any(|f| f.now.as_ref().is_some_and(|n| n.page.is_private())),
-                facts: (files.iter().find(|f| f.slug == *slug))
-                    .and_then(|f| f.now.as_ref())
-                    .map_or(&[], |n| &n.facts),
+                says: (files.iter().find(|f| f.slug == *slug)).and_then(|f| f.now.as_ref()),
                 is_back: false,
             });
             let page = self.leaves(source, path, to, pages, lsn)?;
@@ -394,7 +392,7 @@ impl Writer<'_> {
                 slug: &slug,
                 path,
                 is_private: false,
-                facts: &[],
+                says: None,
                 is_back: true,
             };
             self.goes_along(page, &row, to, lsn)?;

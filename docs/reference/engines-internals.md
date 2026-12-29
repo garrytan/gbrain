@@ -1168,7 +1168,7 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain backlinks`, `gbrain graph`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
@@ -1226,6 +1226,8 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 - **Search and recall.** `search` is `query` with 20 results instead of 10, and `match: keyword` sends nothing to an embedding model. `recall` gives saved facts: about a person or thing (by page, title or alias), the newest, those with an exact text (`grep`),
   or those that share the most words with a `question`. With `query` or `question` it also gives the pages that `query` finds. If several people or things have the name, it gives no facts and lists them in `ambiguous_entity`. What
   somebody alone knows of a person in the shared source, in a source of his own, comes with the rest, only for him and the brain's owner.
+- **Links.** `resolve_slugs` finds a page by a part of its name. `get_backlinks` says what links to it: now, on a day (`as_of`), or ever, with the dates (`status: "all"`). `traverse_graph` follows links step by step.
+  A link counts only if the caller may read the pages at both ends and the one that says it, and no count, type or notice tells of others. `whoami` says who the caller is to the brain, what he can read and where his saves go.
 - **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
   `[{"sha256": "…", "member": "alice", "name": "Alice's laptop", "source": "team", "read_only": false}]`. The last three are optional: a name for Git, the source it saves to, and whether it only
   reads. It is read again for each request.
@@ -1265,10 +1267,18 @@ What it does differently from the PostgreSQL engine today:
 | Title, backlink, salience, recency and intent boosts | None yet |
 | At most 60% of the results from one page type | No such limit, for lists or anything else |
 | Rows carry `page_id` and `chunk_id` | They don't: gaps in the numbers would tell a caller about pages it can't see |
-| `recall` ranks facts for a question by words and by meaning | By words only: a fact needs a third of the question's words. Its `facts_degraded` says `keyword_only` |
+| `recall` ranks facts for a question by words and by meaning | By words only: a fact needs more than a third of the question's words, so two of three or four. Its `facts_degraded` says `keyword_only` |
 | A fact's `created_at` is when it was first saved | It is when this brain first saw it, so it is new after a rebuild |
 | `recall` answers with `evidence` and `create_safety` for pages, and `source_session`, `effective_confidence` and what was consolidated for facts | None of them. Facts name their `page`, pages their `citation` |
 | `gbrain recall` has `--watch`, `--since-last-run`, `--supersessions`, `--pending`, `--rollup`, `--as-context` and `--session-id` | It refuses them by name |
+| `get_backlinks` lists links in the order they were saved | By the name of the page they come from. A cursor holds names, not numbers, and is good for the same list on this engine only |
+| The kind of a link in the text can be worked out from the words around it, and the text around it is kept | It is always `mentions`, and only its own line is kept. `works_at`, `attended` and others come from a page's fields and from its links table |
+| `[[source:page]]` is a link to a page of another source | It is no link. Links lead to pages of the same source. Only a page in somebody's private source can also link to others that he reads |
+| `status: "all"` says when a relationship was `recorded_at` and `retired_at` | It says from when to when it held, but not when that was noted: after a rebuild that would be the time of the rebuild. `status: "ended"` and `during` are refused |
+| `group: "page"` also lists pages that only name the page in their text. A page without a date gets the time it was saved, and `origin` says which way it came in | Pages with a link only, and the notice `mention_index` says so. A page without a date comes last, with `date: null`, and `origin` is `unrecorded` |
+| `traverse_graph` takes `hops`. A walk is as long as it has to be | It refuses `hops`. A walk stops after 5,000 links or 20,000 pages, nearest first, and says so (`graph_walk_truncated`) |
+| A page type that no page has is accepted if the schema pack has it | Only types of pages that the caller can read |
+| `whoami` lists every capability that needs setting up, and has the features `room` and `known_names_v1` | Embeddings only, and neither feature |
 | `search` takes `mode`, `cursor`, `salience`, `recency`, `where` and others | It refuses them by name |
 
 ### Saving on the rust-next engine
@@ -1327,7 +1337,7 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **Two versions.** If the same lines were changed in Git meanwhile, or somebody put the text back that was there before the save or took its commit out of the branch (`undone`), the file's version counts and the save is held, unless its commit was taken out. `write-conflicts` shows both. Save the merged page, then `cancel-write-request`
   gives up the held save. Only whoever made it, the source's owner or the command line can do that.
 - **Moving.** `gbrain pages move <page> --from <source> --to <source>`, on the brain's machine only, takes a page to another source with [today's arguments, preview and answers](../guides/multi-source-brains.md#move-a-page-to-another-source).
-  Links, facts and embeddings go along, and nothing is embedded again. Everybody reads the page in its new source at once; Git gets it there first and loses it in the old source after that. A private page stays private: a page that leaves a private source, or one that is for the brain's owner only, for
+  The page's links, facts and embeddings go along, and nothing is embedded again. A link to it from the source it left leads to it no longer. Everybody reads the page in its new source at once; Git gets it there first and loses it in the old source after that. A private page stays private: a page that leaves a private source, or one that is for the brain's owner only, for
   one that somebody else reads gets `visibility: private` unless `--open` is given, and one with the mark keeps it also with `--open`. A page doesn't move while the other source has one of its name, or while one of its saves waits to be merged. The old repository's commits so far keep the text.
   The old source answers `page_not_found` for the page and doesn't restore it. Make a new `gbrain-engine backup` after a move: a page that is private where it is now is in no commit there, so a brain made again from an older backup doesn't have it. `gbrain restore <page> --source <old source>` then brings back what the old repository's history has.
 - **Purging.** `gbrain delete <page> --purge`, on the brain's machine only, takes a page out of the brain, the queue and the current files, and no rebuild brings it back. Git's history, other clones and

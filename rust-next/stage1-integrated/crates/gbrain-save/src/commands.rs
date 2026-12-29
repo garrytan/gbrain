@@ -115,7 +115,7 @@ pub(crate) struct Lines {
 
 type Run = fn(&Ask) -> Result<Value>;
 /// Each command with the parameters it takes.
-const COMMANDS: [(&str, &[&str], Run); 11] = [
+const COMMANDS: [(&str, &[&str], Run); 12] = [
     (
         "get_page",
         &[
@@ -207,6 +207,7 @@ const COMMANDS: [(&str, &[&str], Run); 11] = [
     ("forget", &["fact_id", "id", "reason", "request_id"], |a| {
         a.forget()
     }),
+    ("whoami", &[], |a| a.whoami()),
     ("get_write_request", &["request_id"], |a| {
         a.get_write_request()
     }),
@@ -328,6 +329,26 @@ pub(crate) fn text_of(newest: &Newest) -> Result<Option<String>> {
 }
 
 impl Ask<'_> {
+    /// Who the brain takes him for, where he saves if he names no source, and what he reads.
+    fn whoami(&self) -> Result<Value> {
+        let access = self.access();
+        let rights = self.rights()?;
+        let member = self.who.caller.member.as_ref();
+        let owner = &access.settings.owner;
+        let mut reads: Vec<&str> = (access.sources.iter())
+            .filter(|s| !s.archived && access.reads(&rights, &s.id))
+            .map(|s| &*s.id)
+            .collect();
+        reads.sort_unstable();
+        let writes = self.usual(&access);
+        Ok(json!({
+            "member": member,
+            "is_owner": self.who.caller.local || member == Some(owner),
+            "shared": access.members.values().any(|m| !m.disabled && m.id != *owner),
+            "write_source": writes.filter(|s| self.may_write(&access, s).is_ok()),
+            "read_sources": reads,
+        }))
+    }
     pub fn need<'p>(&self, name: &str, value: Option<&'p String>) -> Result<&'p str> {
         match value.map(|v| v.trim()).filter(|v| !v.is_empty()) {
             Some(_) => Ok(value.map_or("", String::as_str)),

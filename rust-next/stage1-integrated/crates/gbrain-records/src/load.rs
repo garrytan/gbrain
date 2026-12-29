@@ -44,13 +44,13 @@ pub(crate) fn keep_copied(new: &mut Value, old: &Value) {
     }
 }
 /// The words alone, however they are spaced.
-fn words(text: &str) -> String {
+pub(crate) fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// In `kept` of a copied row: a print of what the file said of it when it was copied. As long as the file says that, the row stays as the other database had it.
 const SAID: &str = "said";
-fn print(row: &impl Serialize) -> Result<Value> {
+pub(crate) fn print(row: &impl Serialize) -> Result<Value> {
     let all = Sha256::digest(serde_json::to_vec(row)?);
     Ok(all[..8]
         .iter()
@@ -61,6 +61,9 @@ fn print(row: &impl Serialize) -> Result<Value> {
 /// Whether the file still says of this row what it said when it was copied.
 pub(crate) fn still_says(kept: &Value, print: &Value) -> bool {
     is_copied(kept) && kept.get(SAID) == Some(print)
+}
+pub(crate) fn has_print(kept: &Value) -> bool {
+    kept.get(SAID).is_some()
 }
 fn note(kept: &mut Value, print: Value) {
     if let Some(kept) = kept.as_object_mut() {
@@ -110,11 +113,14 @@ pub(crate) trait OnPage: Row {
     fn kept_of(&mut self) -> &mut Value;
     /// Without what only the store knows.
     fn bare(&self) -> Self;
+    /// Whoever reads the page's file learns nothing from it. `said` is what the file says of it, and `text` its words.
+    fn says_no_more(&self, said: &Self, text: &str) -> bool;
     /// This one is from the file, and `had` is what was copied.
     fn goes_on(&mut self, had: &Self);
 }
 macro_rules! on_page {
-    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, $there:expr, $number:expr, $covers:expr, |$c:ident| $bare:expr) => {
+    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, $there:expr, $number:expr, $covers:expr, |$c:ident| $bare:expr,
+     |$t:pat_param| $more:expr) => {
         impl OnPage for $name {
             const SHARE: bool = $share;
             fn is(&self, other: &Self) -> bool {
@@ -142,6 +148,10 @@ macro_rules! on_page {
             }
             fn kept_of(&mut self) -> &mut Value {
                 &mut self.kept
+            }
+            fn says_no_more(&self, said: &Self, text: &str) -> bool {
+                let ($a, $b, $t) = (self, said, text);
+                $more.iter().all(|(a, b)| a.is_empty() || a == b)
             }
             fn bare(&self) -> Self {
                 let mut $c = self.clone();
@@ -171,7 +181,22 @@ on_page!(
     |_, _| None,
     // What somebody wrote into the table of links is always there.
     |a, b| a.is(b) && a.past == b.past && FOUND.contains(&&*b.source),
-    |c| (c.to, c.to_slug, c.origin) = (0, String::new(), 0)
+    |c| (c.to, c.to_slug, c.origin) = (0, String::new(), 0),
+    |text| [
+        (&a.kind, &b.kind),
+        // What the text around it was.
+        (
+            &a.context,
+            if text.contains(&words(&a.context)) {
+                &a.context
+            } else {
+                &b.context
+            }
+        ),
+        (&a.start, &b.start),
+        (&a.end, &b.end),
+        (&a.stated_on, &b.stated_on)
+    ]
 );
 on_page!(
     TimelineEntry,
@@ -181,7 +206,12 @@ on_page!(
     (&a.detail, &a.source) == (&b.detail, &b.source),
     |_, _| None,
     |a, b| a.is(b) && a.is_right_there(b),
-    |c| c.event_page = 0
+    |c| c.event_page = 0,
+    |_| [
+        (&a.detail, &b.detail),
+        (&a.source, &b.source),
+        (&a.event, &b.event)
+    ]
 );
 on_page!(
     Take,
@@ -195,7 +225,12 @@ on_page!(
     },
     // What the file says of a take counts, whatever stays beside it.
     |_, _| false,
-    |c| c.replaced_by = 0
+    |c| c.replaced_by = 0,
+    |_| [
+        (&a.kind, &b.kind),
+        (&a.since, &b.since),
+        (&a.until, &b.until)
+    ]
 );
 
 type Numbered<T> = Vec<(u64, T)>;

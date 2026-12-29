@@ -3,8 +3,9 @@
 
 use crate::change::stay_private;
 use crate::facts::{fact_of, text_notes};
-use crate::load::{OnPage, is_copied};
-use crate::rows::{Fact, Link, Page, Source, Take, TimelineEntry, Version};
+use crate::follow::Content;
+use crate::load::{OnPage, has_print, is_copied, print, still_says, words};
+use crate::rows::{Fact, Link, Page, Source, Version};
 use crate::store::{Reader, Result, STORE, Tables, Writer, refuse};
 use crate::trust::lower;
 use serde_json::{Value, json};
@@ -17,8 +18,8 @@ pub(crate) struct Place<'a> {
     pub path: &'a str,
     /// Its file says so there.
     pub is_private: bool,
-    /// The facts its file has.
-    pub facts: &'a [(Fact, Option<String>)],
+    /// What its file says there.
+    pub says: Option<&'a Content>,
     /// Git didn't take it where it went, so nothing has changed for whoever reads it.
     pub is_back: bool,
 }
@@ -52,7 +53,7 @@ impl Writer<'_> {
         for (_, _, f) in &facts {
             self.stay_withdrawn(f, &self.r.subject_of(f)?, to.source, lsn)?;
         }
-        for (f, about) in to.facts {
+        for (f, about) in to.says.map_or(&[][..], |s| &s.facts) {
             let f = Fact {
                 source: old.source.clone(),
                 ..f.clone()
@@ -80,9 +81,20 @@ impl Writer<'_> {
             // So what it says now is no version that everybody reads once it's opened.
             stay_private(&mut page);
         }
+        if closes && page.kept.is_object() {
+            // What the other database had beside it.
+            page.kept["private"] = true.into();
+        }
         self.take_names(&mut page)?;
         self.save_page(id, None, &page)?;
-        for (link, l) in self.r.children::<Link>(id)? {
+        for (link, mut l) in self.r.children::<Link>(id)? {
+            // The page that it names may be there already.
+            if l.to == 0
+                && let Some(there) = self.r.page_meant(to.source, &l.to_slug, false)?
+            {
+                (l.to, l.to_slug) = (there, String::new());
+                self.put(id, link, &l)?;
+            }
             let at = self.link_note(id, link, &l, to.source);
             self.note(&at, 0)?;
         }
@@ -94,9 +106,16 @@ impl Writer<'_> {
                 v.frontmatter["visibility"] = Value::from("private");
                 self.put(id, n, &v)?;
             }
-            self.only_for_the_owner::<Link>(id)?;
-            self.only_for_the_owner::<TimelineEntry>(id)?;
-            self.only_for_the_owner::<Take>(id)?;
+            let says = to.says.cloned().unwrap_or_default();
+            let links: Vec<Link> = says.links.into_iter().map(|l| l.1).collect();
+            let (truth, timeline) = says
+                .body
+                .open
+                .unwrap_or((says.body.truth, says.body.timeline));
+            let text = words(&truth) + "\n" + &words(&timeline);
+            self.only_for_the_owner(id, &links, &text)?;
+            self.only_for_the_owner(id, &says.entries, &text)?;
+            self.only_for_the_owner(id, &says.takes.unwrap_or_default(), &text)?;
         }
         let cap = self
             .r
@@ -141,10 +160,19 @@ impl Writer<'_> {
         }
         Ok(())
     }
-    /// What the page's file doesn't say was open only there. It's as if the other database had shown it to nobody but the owner.
-    fn only_for_the_owner<R: OnPage>(&mut self, page: u64) -> Result<()> {
+    /// What the page's file doesn't say was open only there. It's as if the other database had shown it to nobody but the owner. `says` is what the file
+    /// does say, and `text` its words.
+    fn only_for_the_owner<R: OnPage>(&mut self, page: u64, says: &[R], text: &str) -> Result<()> {
+        let prints = says.iter().map(|w| print(&w.bare()));
+        let prints = prints.collect::<Result<Vec<_>>>()?;
         for (n, mut row) in self.r.children::<R>(page)? {
-            if *row.stays() {
+            let is_told = !*row.stays() && {
+                let of = prints.iter().position(|p| still_says(row.kept_of(), p));
+                // One that came with no other database, or was changed here, is from the file.
+                let is_its_own = !has_print(row.kept_of());
+                is_its_own || of.is_some_and(|i| row.says_no_more(&says[i], text))
+            };
+            if !is_told {
                 if !row.kept_of().is_object() {
                     *row.kept_of() = json!({});
                 }

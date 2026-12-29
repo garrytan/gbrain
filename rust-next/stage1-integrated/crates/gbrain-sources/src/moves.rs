@@ -143,6 +143,12 @@ impl Inner {
         let there = there.or_else(|why| refuse(format!("git_waits: {why}")))?;
         let (it, with) = self.moved(m, save, answer, at.as_deref())?;
         if it.private.is_empty() || self.for_private().contains(&m.to) {
+            // The save that takes an older page of that name away may still wait for another source, and would take this one.
+            let path = std::slice::from_ref(&m.new_path);
+            let old = there.as_ref().map(|at| to.repo.read_all(at, path));
+            if old.transpose()?.is_some_and(|b| b[0].is_some()) {
+                return refuse(format!("git_waits: Git still has another {}", m.new_path));
+            }
             let waits = to.repo.would_wait(&it.save, there.as_deref());
             if let Some(why) = waits.unwrap_or_else(|why| Some(why.to_string())) {
                 return refuse(format!("git_waits: {why}"));

@@ -40,7 +40,7 @@ A brain whose pages are files in Git repositories, one for each source: a save i
 - A private page belongs to whoever owns the source it's in now. So the host refuses a move by somebody who couldn't read it there (`Access::owners_of`).
 - Refused with `private_fact` if the store keeps a fact of an open page private that its file calls open, unless it goes to a source of one's own.
 - Refused if the name is taken. If somebody makes a file of that name in Git meanwhile, both saves are held as `conflict` and the page is back where it was. If somebody changes the old file meanwhile, it stays, and `<id>:out` is held.
-- A link that finds no page in its own source finds one in the reader's private source, and the other way round. Whoever may not read that page sees no link.
+- A link on the moved page that finds no page in its new private source finds one in the source it came from. Whoever may not read that page sees no link. A link in a source that others read too leads into no private source, for its owner neither.
 
 **A name is free again once its private page is gone.** Another text of that name in Git is another page, and as open as it says. What only the queue had of the deleted one is kept as `undone`.
 

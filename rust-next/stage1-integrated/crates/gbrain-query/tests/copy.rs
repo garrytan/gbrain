@@ -1044,6 +1044,14 @@ fn brain_with(from: &str) -> Vec<Value> {
     }
     all
 }
+/// The company that its links lead to is in a source that others read.
+fn known_company(mut all: Vec<Value>) -> Vec<Value> {
+    let its = |l: &&mut Value| l["page"]["id"] == 8;
+    let one = &mut all.iter_mut().find(its).unwrap()["page"];
+    one["page"]["source"] = "s".into();
+    one["open"] = true.into();
+    all
+}
 /// All that is known of the page, but for where it is and when that was saved. With what it says in `source` alone.
 fn all_of_it(b: &Brain, source: &str) -> Value {
     let now = b.records.store().snapshot().unwrap();
@@ -1062,6 +1070,7 @@ fn all_of_it(b: &Brain, source: &str) -> Value {
     })
 }
 fn goes(b: &Brain, from: &str, to: &str, open: bool, more: &Value) -> Value {
+    // `more` can name another page.
     let mut ask = json!({ "slug": MOVED, "source_id": from, "to": to, "open": open });
     ask.as_object_mut()
         .unwrap()
@@ -1139,6 +1148,7 @@ fn a_page_of_a_copy_goes_to_another_source_with_all_that_came_with_it() {
                         f[1]["visibility"] = "private".into();
                     }
                 }
+                want["kept"]["private"] = true.into();
                 for part in ["links", "entries", "takes"] {
                     for row in want[part].as_array_mut().unwrap() {
                         if row[1]["stays"] == true {
@@ -1236,7 +1246,7 @@ fn rows_seen(b: &Brain) -> [[usize; 3]; 2] {
 /// `marked`: the other database already showed them to the owner alone. If not, they were open only because nobody else was in the source.
 fn stays_private_when_opened_later(from: &str, marked: bool) {
     let dir = folder(&format!("move-opened-{from}-{marked}"));
-    let mut all = brain_with(from);
+    let mut all = known_company(brain_with(from));
     let its = |l: &&mut Value| l["page"]["id"] == 3;
     let one = &mut all.iter_mut().find(its).unwrap()["page"];
     for (rows, n) in [("links", 1), ("entries", 1), ("takes", 0)] {
@@ -1291,7 +1301,7 @@ fn stays_private_when_opened_later(from: &str, marked: bool) {
 fn a_page_of_one_person_that_moves_open_shows_others_only_what_its_file_says() {
     for from in ["ours", "hers"] {
         let dir = folder(&format!("move-open-{from}"));
-        let (_, why, ok) = run("copy", &dir.0, &brain_with(from));
+        let (_, why, ok) = run("copy", &dir.0, &known_company(brain_with(from)));
         assert!(ok, "{why}");
         let b = Brain::open(&dir.0).unwrap();
         moves(&b, from, "s", true);
@@ -1476,4 +1486,98 @@ fn a_page_of_a_copy_that_has_moved_is_not_back_where_it_was_much_later() {
     let now = b.records.store().snapshot().unwrap();
     let at = |source: &str| now.unchecked().page_at(source, MOVED).unwrap();
     assert_eq!((at("ours"), at("t")), (None, Some(3)));
+}
+
+/// The file has that link and that entry, and the other database knew more of them.
+#[test]
+fn what_a_row_says_more_than_its_file_is_not_for_others_when_a_page_moves_open() {
+    let mut all = brain_with("ours");
+    let its = |l: &&mut Value| l["page"]["id"] == 3;
+    let one = &mut all.iter_mut().find(its).unwrap()["page"];
+    one["links"].as_array_mut().unwrap().push(json!([7, { "to": 8, "kind": "backs", "source": "mentions", "kept": { "postgres": "{\"id\": 7}" } }]));
+    one["links"][0][1]["context"] = "Zoe works at".into();
+    one["entries"][0][1]["detail"] = "She was angry.".into();
+    let turn = json!({ "to_page_id": 8, "link_type": "backs", "kind": "start", "occurred_on": "2025-02-02" });
+    one["page"]["kept"] =
+        json!({ "postgres": "{\"id\": 3}", "rows": { "link_transitions": [turn.to_string()] } });
+    let dir = folder("move-says-more");
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let company = json!({ "slug": COMPANY, "preview": true });
+    let seen = goes(&b, "ours", "s", true, &company);
+    let was = &seen["answer"]["was"]["revision"];
+    let company = json!({ "slug": COMPANY, "expected_revision": was, "request_id": "company" });
+    let done = goes(&b, "ours", "s", true, &company);
+    assert_eq!(done["answer"]["status"], "moved", "{done}");
+    let before = b.records.store().snapshot().unwrap();
+    moves(&b, "ours", "s", true);
+    let bob = Caller {
+        member: Some("bob".into()),
+        ..Caller::default()
+    };
+    let after = b.records.store().snapshot().unwrap();
+    // Also whoever began to read before the move.
+    let links = ["mentions", "mentions founded backs"];
+    for (when, now, links) in [("before", &before, ["", ""]), ("after", &after, links)] {
+        let seen = |c: &Caller| {
+            let all = now.read_links(c, 3, Way::From, &[], 99).unwrap().items;
+            let kinds: Vec<String> = all.into_iter().map(|l| l.1.kind).collect();
+            let others = [
+                now.read_entries(c, 3).unwrap().len(),
+                now.read_takes(c, 3).unwrap().len(),
+                now.read_turns(c, 3).unwrap().len(),
+            ];
+            (kinds.join(" "), others)
+        };
+        assert_eq!(seen(&bob), (links[0].into(), [0, 0, 0]), "{when}");
+        assert_eq!(
+            seen(&Caller::local()),
+            (links[1].into(), [2, 1, 1]),
+            "{when}"
+        );
+        let old = now.read_versions(&bob, 3).unwrap();
+        assert!(
+            old.iter().all(|v| !v.1.truth.contains("once")),
+            "{when} {old:?}"
+        );
+    }
+}
+
+/// The save that takes the older page away would take the one that has come with it.
+#[test]
+fn a_page_of_a_copy_waits_until_an_older_one_of_its_name_has_gone_from_git() {
+    let dir = folder("move-same");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with("s"));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let Records::Followed(brain) = &b.records else {
+        panic!("no files")
+    };
+    let repo = |source: &str| dir.0.join("files").join(source);
+    let its = std::fs::read(repo("s").join(format!("{MOVED}.md"))).unwrap();
+    std::fs::create_dir_all(repo("t").join("people")).unwrap();
+    std::fs::write(repo("t").join(format!("{MOVED}.md")), its).unwrap();
+    git(&repo("t"), &["add", "people"]);
+    git(&repo("t"), &["commit", "-qm", "the same", "--", "people"]);
+    brain.round("t").unwrap();
+    let objects = repo("ours").join(".git/objects");
+    may_write(&objects, false);
+    moves(&b, "t", "ours", false);
+    let before = all_of_it(&b, "s");
+    let seen = goes(&b, "s", "t", false, &json!({ "preview": true }));
+    let was = &seen["answer"]["was"]["revision"];
+    let ask = json!({ "expected_revision": was, "request_id": "too-soon" });
+    let said = goes(&b, "s", "t", false, &ask);
+    assert_eq!(said["refused"]["code"], "writer_busy", "{said}");
+    assert_eq!(all_of_it(&b, "s"), before);
+    may_write(&objects, true);
+    for source in ["ours", "t"] {
+        let _ = brain.round(source);
+    }
+    moves(&b, "s", "t", false);
+    for source in ["ours", "s", "t"] {
+        brain.round(source).unwrap();
+    }
+    assert_eq!(all_of_it(&b, "t")["page"], 3);
 }
