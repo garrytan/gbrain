@@ -44,7 +44,7 @@ interface Restored { engine: BrainEngine; reconnect: string[]; folder: (id: stri
 const brains: Restored[] = [];
 let dir: string;
 
-const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 /** Runs the restore's own database step on a brain of the lost computer, then connects every source to a new clone. */
 async function restore(engine: BrainEngine, at: string): Promise<Restored> {
@@ -63,7 +63,8 @@ async function restore(engine: BrainEngine, at: string): Promise<Restored> {
   for (const id of FOLDERS) {
     mkdirSync(join(folder(id), 'guides'), { recursive: true });
     writeFileSync(join(folder(id), 'guides', 'deploy.md'), PAGE);
-    git(folder(id), 'init', '-q', '-b', 'main'); git(folder(id), 'add', '-A'); git(folder(id), 'commit', '-qm', 'start');
+    git(folder(id), 'init', '-q', '-b', 'main'); git(folder(id), 'config', 'user.name', 'Example'); git(folder(id), 'config', 'user.email', 'example@example.invalid');
+    git(folder(id), 'add', '-A'); git(folder(id), 'commit', '-qm', 'start');
     await runPersistenceAdministration(engine, 'writer_claim', { source_id: id, path: folder(id), admin_intent: 'writer_claim', expected_state: await writerAdminState(engine) });
   }
   const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });

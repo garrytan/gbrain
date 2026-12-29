@@ -20,7 +20,7 @@ import { runCli } from './helpers/cli-spawn.ts';
 
 const NOTE = '---\ntitle: Alice Example\n---\nNot committed anywhere.\n';
 const UNFINISHED = '---\ntype: note\ntitle: Half saved\n---\nAccepted, and never finished.\n';
-const KEY = '0123456789abcdef';
+const KEY = 'a1'.repeat(8);
 let temporary: string, home: string, archive: string, restored: string, created: string, pack: string, reconnect: string[];
 
 async function cli(at: string, ...args: string[]): Promise<string> {
