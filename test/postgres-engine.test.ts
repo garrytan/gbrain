@@ -118,7 +118,7 @@ describe('postgres-engine / search path timeout isolation', () => {
 
 describe('postgres-engine / search date filtering', () => {
   test('search paths filter since/until on effective_date before import-time fallback', () => {
-    const expectedDateExpr = 'COALESCE(p.effective_date, p.updated_at, p.created_at)';
+    const expectedDateExpr = 'COALESCE(p.effective_date, p.updated_at)';
     const staleDatePredicate = /COALESCE\(p\.updated_at,\s*p\.created_at\)\s*[<>]\s*\$/;
 
     for (const methodName of ['searchKeyword', 'searchKeywordChunks']) {
@@ -131,7 +131,7 @@ describe('postgres-engine / search date filtering', () => {
 
   test('vector search spells the same effective_date-first fallback per column (#5824)', () => {
     const builder = stripComments(VECTOR_STATEMENT_SRC);
-    expect(builder).toContain('`AND (p.effective_date ${op} ${bound} OR (p.effective_date IS NULL AND (p.updated_at ${op} ${bound} OR (p.updated_at IS NULL AND p.created_at ${op} ${bound}))))`');
+    expect(builder).toContain('`AND COALESCE(p.effective_date, p.updated_at) ${op} ${bind(value)}::text::timestamptz`');
     expect(builder).toMatch(/opts\?\.afterDate\) filters\.push\(dateBound\(/);
     expect(builder).toMatch(/opts\?\.beforeDate\) filters\.push\(dateBound\(/);
     expect(builder).not.toMatch(/COALESCE\(p\.updated_at,\s*p\.created_at\)/);
