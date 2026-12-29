@@ -1262,7 +1262,7 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   between the others.
 - **Search settings.** They have the names they have on Postgres and are in config.json, set with `gbrain config set`: `search.mode`, `search.reranker.enabled`, `search.reranker.model`, `search.reranker.top_n_in`,
   `search.reranker.timeout_ms`, `search.contextual_retrieval` and `search.contextual_retrieval_disabled`. A value that means nothing is an error, never a default. `GBRAIN_SEARCH_RERANK` or `search_rerank`
-  stands above them: `none`, or a model such as `llama-server-reranker:<model>`. `gbrain engine copy` says which of them your Postgres brain has. `gbrain serve` reads them when it starts.
+  stands above them: `none`, or a model such as `llama-server-reranker:<model>`. `gbrain engine copy` says which of them your Postgres brain has. A running `gbrain serve` keeps to a changed one from the next call on.
 
 What it does differently from the PostgreSQL engine today:
 
