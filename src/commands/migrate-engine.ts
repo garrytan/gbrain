@@ -27,7 +27,7 @@ import { registerCleanup } from '../core/process-cleanup.ts';
 // LEAF module, deliberately NOT './autopilot.ts': the flag-registry generator
 // follows a command's dynamic imports and would fold autopilot's entire flag
 // surface into `migrate`'s accepted-flag allowlist.
-import { autopilotPausedMarkerPath, autopilotLockPath, markerHolderAlive, MIGRATE_PAUSE_MARKER_PREFIX } from '../core/autopilot-paths.ts';
+import { autopilotPausedMarkerPath, autopilotLockPath, markerHolderAlive, MIGRATE_PAUSE_MARKER_PREFIX, RESTORE_HOLD_PREFIX } from '../core/autopilot-paths.ts';
 export { MIGRATE_PAUSE_MARKER_PREFIX };
 import { listLiveLocks } from '../core/db-lock.ts';
 import { drainProjections, queuePageProjection } from '../core/page-state/projections.ts';
@@ -835,6 +835,7 @@ export async function quiesceAutopilot(engine?: BrainEngine): Promise<(() => voi
   // would race a concurrent migrate/pauser between check and write. The pid
   // in the body is the ownership handle for orphan adoption below.
   let claimed = false;
+  let restoreHold = false;
   const ownBody = markerBody();
   try {
     writeFileSync(marker, ownBody, { flag: 'wx' });
@@ -850,6 +851,8 @@ export async function quiesceAutopilot(engine?: BrainEngine): Promise<(() => voi
       // those apart; the pid can.
       try {
         const body = readFileSync(marker, 'utf8');
+        // The pause of a finished backup restore: no process lifts it during the copy, so run under it and leave it.
+        restoreHold = body.startsWith(RESTORE_HOLD_PREFIX);
         if (body.startsWith(MIGRATE_PAUSE_MARKER_PREFIX) && markerHolderAlive(body) === 'dead') {
           // Take OWNERSHIP atomically. Two migrates racing the same orphan
           // both read the dead pid; a plain rewrite would let BOTH claim it
@@ -877,7 +880,7 @@ export async function quiesceAutopilot(engine?: BrainEngine): Promise<(() => voi
           }
         }
       } catch { /* lost an adoption race, or unreadable: treat as foreign */ }
-      if (!claimed) {
+      if (!claimed && !restoreHold) {
         // Live migrate, operator hold, or unreadable: NOT ours. Abort rather
         // than run unowned — see the null contract above.
         return null;
@@ -896,7 +899,7 @@ export async function quiesceAutopilot(engine?: BrainEngine): Promise<(() => voi
   // drain below must not orphan the marker. (The daemon also self-clears a
   // migrate-prefixed marker whose recorded pid is dead, so even a SIGKILL
   // here heals within one daemon poll.)
-  const release = markerRelease(marker, ownBody);
+  const release = restoreHold ? () => {} : markerRelease(marker, ownBody);
   const deregister = registerCleanup('migrate-autopilot-resume', async () => release());
   const resume = () => { release(); deregister(); };
 
