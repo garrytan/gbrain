@@ -364,16 +364,16 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
   }, 300_000);
 
   test('what was forgotten on a private page stays forgotten, and what a page took along is not forgotten where it went', async () => {
-    const home = await empty(), [gone, opens, stays, leaves, about] = ['notes/gone', 'notes/opens', 'notes/stays', 'notes/meeting', 'companies/acme-example'] as const, text = 'It hires in June';
+    const home = await empty(), [gone, opens, stays, leaves, about, open] = ['notes/gone', 'notes/opens', 'notes/stays', 'notes/meeting', 'companies/acme-example', 'companies/widget-co'] as const, text = 'It hires in June';
     await done(home, ['sources', 'add', 'desk']);
-    for (const slug of [gone, opens, stays, leaves, about]) await put(home, slug, `---\ntitle: ${slug}\n${slug === leaves || slug === about ? '' : 'visibility: private\n'}---\n\nIt sells paper.\n`);
-    for (const [slug, said] of [[gone, 'It moves in May'], [opens, 'It moves in July'], [stays, 'It moves in August'], [leaves, text]] as const) await done(home, remember(slug, said));
+    for (const slug of [gone, opens, stays, leaves, about, open]) await put(home, slug, `---\ntitle: ${slug}\n${slug === leaves || slug.startsWith('companies/') ? '' : 'visibility: private\n'}---\n\nIt sells paper.\n`);
+    for (const [slug, said] of [[gone, 'It moves in May'], [opens, 'It moves in July'], [stays, 'It moves in August'], [leaves, text], [open, 'It rests on Mondays']] as const) await done(home, remember(slug, said));
     // As older brains have them: open facts on a page that is private, and one about another page than its own.
     await inOld(home, e => writeRows(e, async tx => {
       await tx.executeRaw("UPDATE facts SET visibility = 'world'");
       await tx.executeRaw('UPDATE facts SET entity_slug = $1 WHERE source_markdown_slug = $2', [about, leaves]);
     }));
-    expect((await factsOf(home)).filter(f => !f.ended).map(f => f.visibility)).toEqual(['world', 'world', 'world', 'world']);
+    expect((await factsOf(home)).filter(f => !f.ended).map(f => f.visibility)).toEqual(['world', 'world', 'world', 'world', 'world']);
     expect((await over(home)).code).toBe(0);
     for (const [slug, said] of [[gone, 'It moves in May'], [opens, 'It moves in July']] as const) {
       await forgetThere(home, slug, said);
@@ -384,6 +384,10 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     // About nobody, so for every page, also one that nobody touched.
     const { id } = JSON.parse(await done(home, ['remember', 'It moves in August', '--provenance', 'chat', '--source', 'default', '--visibility', 'private', '--json'])) as { id: string };
     await done(home, ['forget', id]);
+    // The private twin of one that is open is forgotten, and that one is only taken out of its page.
+    const twin = JSON.parse(await done(home, [...remember(open, 'It rests on Mondays', '--visibility', 'private'), '--json'])) as { id: string };
+    await done(home, ['forget', twin.id]);
+    await put(home, open, (await shownOf(home, open)).replace(/^\| *\d+ *\|.*\n/gm, ''));
     await move(home, leaves, 'default', 'desk');
     await done(home, remember(about, text));
     await forgetThere(home, about, text);
@@ -401,6 +405,7 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
       const again = await gbrain(home, remember(slug, said));
       expect([said, again.code === 0, again.err + again.out]).toEqual([said, false, expect.stringContaining('fact_withdrawn')]);
     }
+    await done(home, remember(open, 'It rests on Mondays'));
   }, 300_000);
 
   test('a fact that the old brain doesn\'t take is held and named, and the way back ends all the same', async () => {

@@ -31,7 +31,7 @@ import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END, 
 import { holdAgainst } from './bring-check.ts';
 import { Folders, type Keep } from './bring-files.ts';
 import { closeFacts, closeFirst, sealAgain, sealedOf, writeRows } from './bring-close.ts';
-import { atOneMoment, factsOn, pagesNamed, readPages, versionsOf, type Survey } from './read-postgres.ts';
+import { atOneMoment, factsOn, openFacts, pagesNamed, readPages, versionsOf, type Survey } from './read-postgres.ts';
 
 type Raw = Record<string, unknown>;
 interface Version { title?: string; kind?: string; frontmatter?: Raw; at?: string; reason?: string; truth?: string; timeline?: string; open?: [string, string] }
@@ -148,11 +148,14 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   for await (const { source, ...w } of there.withdrawals()) withdrawn.set(source, [...withdrawn.get(source) ?? [], w]);
   const leaves = new Set<string>();
   for (const p of all) if (isCopied(p.id) && !light.get(p.id)!.gone && light.get(p.id)!.source !== p.source) leaves.add(p.source);
-  const ended: number[] = [], endedPrivate: number[] = [];
+  const ended: number[] = [];
   for await (const c of changes()) {
     const id = c.number - seen.factsAfter;
-    if (id > 0 && id <= n(of.facts) && (c.gone || c.fact?.expired_at)) { ended.push(id); if (c.gone || c.fact?.visibility !== 'world') endedPrivate.push(id); }
+    if (id > 0 && id <= n(of.facts) && (c.gone || c.fact?.expired_at)) ended.push(id);
   }
+  // What is private in one of the two brains is private here by now.
+  const open = new Set(await reading(tx => openFacts(tx, ended)));
+  const endedPrivate = (await engine.executeRaw<Raw>('SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND expired_at IS NULL', [ended])).map(f => n(f.id)).filter(id => !open.has(id));
   /** `ofNobody`: also what was about a name without a page. */
   const forget = async (isLast: boolean, ofNobody: boolean) => {
     const sources = new Set((await engine.executeRaw<Raw>('SELECT id FROM sources')).map(o => s(o.id)));
@@ -233,12 +236,12 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     await end([n(f.id)]);
     brought.differences.push({ name: `${s(f.source_id)}/${slug || s(f.entity_slug)}`, how: `its fact "${s(f.fact)}" isn't valid on the Rust engine any more, so it ended here too`, what: 'note' });
   }
-  // On a private page there every fact is private. Here it can be one that everybody may read, and that one was forgotten.
-  const open = await engine.executeRaw<FiledWithdrawal & { source: string }>(`SELECT DISTINCT f.source_id AS source, f.visibility, COALESCE(f.entity_slug, f.source_markdown_slug) AS subject, w.fact_hash, to_char(w.withdrawn_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS withdrawn_on
+  // On a private page there every fact is private. Here it can be one that everybody may read, and that one was forgotten. Not while somebody else's fact says the same.
+  const openly = await engine.executeRaw<FiledWithdrawal & { source: string }>(`SELECT DISTINCT f.source_id AS source, f.visibility, COALESCE(f.entity_slug, f.source_markdown_slug) AS subject, w.fact_hash, to_char(w.withdrawn_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS withdrawn_on
     FROM facts f JOIN fact_withdrawals w ON w.source_id = f.source_id AND w.visibility = 'private' AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversRowSql('w', 'f')}
     WHERE f.id = ANY($1::bigint[]) AND f.visibility = 'world' AND f.expired_at IS NOT NULL AND COALESCE(f.entity_slug, f.source_markdown_slug) IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM facts o WHERE o.source_id = f.source_id AND o.expired_at IS NULL AND o.visibility = 'world' AND w.fact_hash IN (gbrain_fact_fingerprint(o.fact), gbrain_fact_fingerprint_v1(o.fact)) AND COALESCE(o.entity_slug, o.source_markdown_slug) = COALESCE(f.entity_slug, f.source_markdown_slug))`, [endedPrivate]);
-  for (const { source, ...w } of open) await writeRows(engine, tx => insertWithdrawals(tx, source, [w]));
+      AND NOT EXISTS (SELECT 1 FROM facts o WHERE o.source_id = f.source_id AND o.expired_at IS NULL AND o.visibility = 'world' AND w.fact_hash IN (gbrain_fact_fingerprint(o.fact), gbrain_fact_fingerprint_v1(o.fact)))`, [endedPrivate]);
+  for (const { source, ...w } of openly) await writeRows(engine, tx => insertWithdrawals(tx, source, [w]));
   const gone = [...light].filter(([id, p]) => p.gone && isCopied(id)).map(([id]) => id);
   for (const p of await engine.executeRaw<Raw>('SELECT source_id AS source, slug FROM pages WHERE id = ANY($1::int[])', [gone])) brought.differences.push({ name: `${s(p.source)}/${s(p.slug)}`, how: 'it was purged there and is still here', what: 'lost' });
   for (const { source, path, text } of await there.held()) {
