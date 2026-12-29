@@ -1608,3 +1608,4 @@ test/write-wait-and-retry-11606.test.ts
 test/writer-admin-state-embed-lease.test.ts
 test/writer-status-movement-not-read-gbra130.test.ts
 test/writer-status-owner-backends.test.ts
+test/writes-keep-your-frontmatter-13043.test.ts
