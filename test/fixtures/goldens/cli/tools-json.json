@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 375440,
-    "stdoutSha256": "0b06973c6edbb8f6057a2d159f36a88e49d8c475a88f258dad46d92fbd3a4294",
+    "stdoutBytes": 375446,
+    "stdoutSha256": "b37ea427d46851e1328efd86fe42273de601068d634c0395b7d504a87d36bf84",
     "toolNames": [
       "remember",
       "entity",
@@ -483,7 +483,7 @@
         "scope": "read"
       },
       {
-        "description": "Expire a fact by fact_id (not slug). Idempotent; audit kept.",
+        "description": "Expire fact_id and all facts with its words, any date. Idempotent.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
