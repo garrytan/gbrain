@@ -14082,6 +14082,13 @@
       },
       {
         "kind": "function",
+        "name": "askThinkModel",
+        "signature": [
+          "(client: ThinkLLMClient, ask: { model: string; system: string; user: string; modelExplicit?: boolean; }, warnings: string[]) => Promise<{ response: ThinkResponse; status: ThinkSynthesisStatus; usage: { input_tokens: number; output_tokens: number; } | null; fallback?: { answered_by: string; reason?: string; }; }>"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "classifyLlmCallFailure",
         "signature": [
           "(e: unknown) => LlmCallFailureClass"
@@ -14099,6 +14106,20 @@
         "name": "composeFromEvidenceCards",
         "signature": [
           "(cards: readonly EvidenceCard[], question: string, opts?: ComposeFromCardsOpts) => Promise<ComposeFromCardsResult>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "groundAnswer",
+        "signature": [
+          "(answer: string, blocks: string[], warnings: string[]) => Promise<Partial<Pick<ThinkResult, \"answer\" | \"answer_raw\" | \"persist\" | \"quote_check\" | \"unverified_quotes\">>>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "inferIntent",
+        "signature": [
+          "(question: string, anchor?: string) => string"
         ]
       },
       {
@@ -14145,9 +14166,23 @@
       },
       {
         "kind": "function",
+        "name": "stampCitationSources",
+        "signature": [
+          "(citations: ParsedCitation[], pages: SearchResult[]) => void"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "stripGapsSection",
         "signature": [
           "(answer: string) => string"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "tryBuildGatewayClient",
+        "signature": [
+          "(modelUsed: string, opts?: { explicitModel?: boolean; allowFallback?: boolean; }) => Promise<ThinkLLMClient | null>"
         ]
       }
     ],
