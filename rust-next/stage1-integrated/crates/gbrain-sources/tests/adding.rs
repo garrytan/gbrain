@@ -1,0 +1,161 @@
+//! Repositories that come while the brain is open, and those that are gone when it opens.
+
+mod common;
+use common::{Test, git, place, repository, edit};
+use gbrain_records::access::Caller;
+use gbrain_sources::Push;
+use std::path::PathBuf;
+
+/// A repository `name` beside the brain, with one page.
+fn other(t: &Test, name: &str, path: &str, text: &str) -> PathBuf {
+    let at = t.dir.at(name);
+    repository(&at);
+    commit(&at, path, text);
+    at
+}
+fn commit(at: &std::path::Path, path: &str, text: &str) {
+    edit(&at.join(path), text);
+    git(at, &["add", "."]);
+    git(at, &["commit", "-q", "-m", path]);
+}
+fn sees(t: &Test, who: &Caller, slug: &str) -> bool {
+    let v = t.engine().store.snapshot().unwrap();
+    let page = v.unchecked().page_at("n", slug).unwrap();
+    page.is_some_and(|p| v.read_page(who, p).unwrap().is_some())
+}
+fn text(t: &Test, source: &str, path: &str) -> Option<String> {
+    let there = t.file(source, path).unwrap().bytes?;
+    Some(String::from_utf8(there).unwrap())
+}
+
+#[test]
+fn a_folder_that_is_added_is_read_saved_to_and_there_after_a_new_start() {
+    let mut t = Test::new("added");
+    let at = other(&t, "new", "c.md", "text c\n");
+    t.add(&place("n", &at)).unwrap();
+    let done = t.sync("n", false).unwrap();
+    assert_eq!((done.added, done.changed, done.deleted, done.pulled), (1, 0, 0, None));
+    // Nobody reads it until the brain knows who may.
+    let alice = Caller::member("alice");
+    assert!(!sees(&t, &alice, "c"));
+    t.source("n", "");
+    assert!(sees(&t, &alice, "c"));
+
+    let base = t.file("n", "c.md").unwrap().base;
+    let save = common::save("one", "c.md", base, Some("text c, changed\n"));
+    t.save("n", save, serde_json::Value::Null, &|_| Ok(())).unwrap();
+    t.sync("n", false).unwrap();
+    assert_eq!(git(&at, &["show", "main:c.md"]), "text c, changed\n");
+
+    commit(&at, "d.md", "text d\n");
+    std::fs::remove_file(at.join("c.md")).unwrap();
+    commit(&at, "e/f.txt", "no page\n");
+    let done = t.sync("n", false).unwrap();
+    assert_eq!((done.added, done.changed, done.deleted), (1, 0, 1));
+    let same = t.sync("n", false).unwrap();
+    assert_eq!((same.added, same.changed, same.deleted, same.before), (0, 0, 0, done.after));
+
+    t.places.push(place("n", &at));
+    t.open();
+    assert_eq!(text(&t, "n", "d.md").unwrap(), "text d\n");
+    t.made_again();
+    assert_eq!(text(&t, "n", "d.md").unwrap(), "text d\n");
+    assert!(sees(&t, &alice, "d"));
+}
+
+#[test]
+fn no_folder_is_there_twice() {
+    let t = Test::new("twice");
+    std::fs::create_dir_all(t.repo().join("inside")).unwrap();
+    let refused = |p: &gbrain_sources::Place| t.add(p).unwrap_err().to_string();
+    assert!(refused(&place("n", &t.repo().join("inside"))).contains("overlapping_path"));
+    std::os::unix::fs::symlink(t.repo(), t.dir.at("link")).unwrap();
+    assert!(refused(&place("n", &t.dir.at("link"))).contains("overlapping_path"));
+    assert!(refused(&place("s", &t.repo())).contains("same_source_twice"));
+    refused(&place("n", &t.dir.at("nowhere")));
+    assert_eq!(t.sources(), ["s"]);
+}
+
+#[test]
+fn what_is_new_in_the_remote_comes_and_nothing_goes_there_unless_the_owner_wants_it() {
+    let t = Test::new("pulled");
+    let at = other(&t, "theirs", "c.md", "text c\n");
+    let here = t.dir.at("here");
+    git(&t.dir.0, &["clone", "-q", at.to_str().unwrap(), here.to_str().unwrap()]);
+    t.add(&place("n", &here)).unwrap();
+    t.source("n", "");
+    t.sync("n", true).unwrap();
+
+    // Both sides have something new.
+    commit(&at, "d.md", "text d\n");
+    let base = t.file("n", "c.md").unwrap().base;
+    t.save("n", common::save("one", "c.md", base, Some("changed here\n")), serde_json::Value::Null, &|_| Ok(())).unwrap();
+    t.sync("n", false).unwrap();
+    assert_eq!(text(&t, "n", "d.md"), None);
+    let done = t.sync("n", true).unwrap();
+    assert_eq!((done.pulled, done.added), (Some(Ok(())), 1));
+    assert_eq!(text(&t, "n", "d.md").unwrap(), "text d\n");
+    assert_eq!(text(&t, "n", "c.md").unwrap(), "changed here\n");
+    assert_eq!(git(&at, &["show", "main:c.md"]), "text c\n");
+
+    // Both change the same line. Nothing here is touched, and it's said.
+    commit(&at, "c.md", "changed there\n");
+    let done = t.sync("n", true).unwrap();
+    assert!(done.pulled.unwrap().unwrap_err().contains("c.md"));
+    assert_eq!(text(&t, "n", "c.md").unwrap(), "changed here\n");
+
+    // One without a remote has nothing to take in. One that doesn't know which of its branches to take says so, and is read all the same.
+    assert_eq!(t.sync("s", true).unwrap().pulled, None);
+    git(&t.repo(), &["remote", "add", "origin", at.to_str().unwrap()]);
+    assert!(t.sync("s", true).unwrap().pulled.unwrap().unwrap_err().contains("upstream"));
+    assert_eq!(text(&t, "s", "a.md").unwrap(), "text a\n\nend a\n");
+}
+
+#[test]
+fn a_repository_that_is_gone_keeps_nobody_from_the_others() {
+    let mut t = Test::new("gone");
+    let at = other(&t, "new", "c.md", "text c\n");
+    t.places.push(place("n", &at));
+    t.open();
+    t.source("n", "");
+    t.sync("n", false).unwrap();
+    let away = t.dir.at("away");
+    std::fs::rename(&at, &away).unwrap();
+    t.open();
+    assert_eq!(t.sources(), ["s"]);
+    assert_eq!(t.gone()["n"].0.root, at);
+    assert!(t.is_there("n").is_err());
+    let find = |t: &Test, slug: &str| sees(t, &Caller::local(), slug);
+    assert!(find(&t, "c"));
+
+    commit(&away, "d.md", "text d\n");
+    std::fs::rename(&away, &at).unwrap();
+    t.is_there("n").unwrap();
+    t.sync("n", false).unwrap();
+    assert!(find(&t, "d") && t.gone().is_empty());
+
+    // A store that has to be made again needs all of them.
+    t.b = None;
+    std::fs::rename(&at, &away).unwrap();
+    std::fs::remove_file(t.dir.at("brain/records.redb")).unwrap();
+    assert!(gbrain_sources::Brain::open(&t.dir.at("brain"), &t.places, &t.options).is_err());
+    std::fs::rename(&away, &at).unwrap();
+    t.open();
+    assert!(find(&t, "d"));
+}
+
+#[test]
+fn a_new_folder_with_a_remote_is_pushed_only_where_its_place_says() {
+    let t = Test::new("place_says");
+    let at = other(&t, "theirs", "c.md", "text c\n");
+    git(&at, &["config", "receive.denyCurrentBranch", "ignore"]);
+    let here = t.dir.at("here");
+    git(&t.dir.0, &["clone", "-q", at.to_str().unwrap(), here.to_str().unwrap()]);
+    t.add(&gbrain_sources::Place { push: Push::Usual, ..place("n", &here) }).unwrap();
+    t.source("n", "");
+    t.sync("n", true).unwrap();
+    let base = t.file("n", "c.md").unwrap().base;
+    t.save("n", common::save("one", "c.md", base, Some("changed here\n")), serde_json::Value::Null, &|_| Ok(())).unwrap();
+    t.sync("n", true).unwrap();
+    assert_eq!(git(&at, &["show", "main:c.md"]), "changed here\n");
+}

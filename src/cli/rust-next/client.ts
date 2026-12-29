@@ -104,17 +104,26 @@ function exchange(socket: Socket, request: object): Promise<Record<string, unkno
   });
 }
 
+/** Why a folder can't be followed, or its readers can't change, and what to do instead. */
+const FOLDER: Record<string, string> = {
+  source_exists: 'Choose another name.', same_source_twice: 'Choose another name.', overlapping_path: 'Name a folder that is outside of the others.',
+  limited_source: 'Nothing was changed.', no_sources: 'Make a brain with `gbrain-engine create <dir> --columns <...> --sources <file>`, or move your brain with `gbrain-engine copy`.',
+  git: 'Correct that in the folder, then ask the same again.',
+};
+
 function checked(reply: Record<string, unknown>): Record<string, unknown> {
   const error = reply.error as { code: string; message: string } | undefined;
   if (error?.code === 'no_such_column') throw opError('config_error', `The brain has no place for this model's embeddings: ${error.message}`, 'Set embedding_model and embedding_dimensions in config.json to the ones the brain was made with.');
   if (error?.code === 'unknown_source') throw opError('unknown_source', error.message, 'Correct source_id, or GBRAIN_SOURCE or .gbrain-source if one of them names it. Without them every source you can read is asked.');
+  if (error?.code === 'source_not_found') throw opError('unknown_source', `${error.message}.`, '`gbrain sources list` shows the sources.', { reason: error.code });
+  if (error && FOLDER[error.code]) throw opError('invalid_params', `${error.message}.`, FOLDER[error.code]!, { reason: error.code });
   if (error?.code === 'changed_meanwhile') throw opError('internal_error', error.message, 'Ask again.', { reason: error.code, retryable: true });
   if (error) throw opError('internal_error', `The rust-next engine refused the request: ${error.message}`, 'Check that gbrain and gbrain-engine are of the same release.', { reason: error.code });
   return reply;
 }
 
 /** One request on a connection of its own, asked again if the engine stopped before it answered. A save has an id, by which the engine knows it. */
-export async function ask(config: RustNextConfig, request: { op: 'query' | 'recall' | 'links' | 'knows' | 'do' } & Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function ask(config: RustNextConfig, request: { op: 'query' | 'recall' | 'links' | 'knows' | 'do' | 'sources' | 'add_source' | 'change_source' | 'sync' } & Record<string, unknown>): Promise<Record<string, unknown>> {
   for (let attempt = 0; ; attempt++) {
     // After the first attempt nobody knows any more whether the engine did it.
     const socket = await connect(config).catch(e => { throw attempt === 0 ? e : opError('internal_error', (e as Error).message, (e as { suggestion?: string }).suggestion ?? ''); });

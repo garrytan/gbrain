@@ -1,0 +1,172 @@
+//! The repositories that a brain follows: which they are, a new one, and what is new in them. For the host only.
+
+use crate::brain::{Brain, SOURCES, keep, listed};
+use crate::records::Records;
+use gbrain_records::access::is_id;
+use gbrain_records::rows::{Change, Source};
+use gbrain_records::store::{Error, Result};
+use gbrain_sources::Place;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+
+/// The list of them is changed by one at a time.
+static LISTING: Mutex<()> = Mutex::new(());
+/// Files that can't be read are named up to so many.
+const NAMED_MOST: usize = 20;
+
+fn refuse<T>(why: String) -> Result<T> {
+    Err(Error::Refused(why))
+}
+
+impl Brain {
+    fn followed(&self) -> Result<&gbrain_sources::Brain> {
+        match &self.records {
+            Records::Followed(brain) => Ok(brain),
+            Records::Loaded(_) => refuse("no_sources: this brain was made without repositories, so it can't follow any".into()),
+        }
+    }
+    fn row(&self, source: &str) -> Option<Source> {
+        self.records.store().newest().access.sources.iter().find(|s| s.id == source).cloned()
+    }
+
+    fn is_open(&self, source: &str) -> bool {
+        self.row(source).is_some_and(|r| !r.owner_only && r.private_to.is_empty() && r.readers.is_empty() && !r.all_private)
+    }
+
+    /// Follows one more repository from now on. `open`: everybody in the brain reads what isn't private in it, and otherwise the brain's owner alone. Who
+    /// reads a source that the brain knows already stays as it was. The same again changes nothing.
+    pub fn add_source(&self, dir: &Path, place: &Place, open: bool) -> Result<Value> {
+        let brain = self.followed()?;
+        let id = &place.source;
+        if !is_id(id) {
+            return refuse(format!("invalid_source: {id} is no name for a source"));
+        }
+        if !place.root.is_absolute() {
+            return refuse("relative_path: the engine needs the whole path of the folder".into());
+        }
+        let _one = LISTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let there = brain.place(id).ok();
+        if let Some(there) = &there {
+            let is_same = there.root.canonicalize()? == place.root.canonicalize()? && there.branch == place.branch && there.push == place.push;
+            if !is_same {
+                return refuse(format!("source_exists: {id} is the branch {} of {} already", there.branch, there.root.display()));
+            }
+        } else {
+            brain.add(place)?;
+        }
+        // Until it's known who reads them, only the command line on this machine reads its pages.
+        if self.row(id).is_none() {
+            self.save(&Change::PutSource(Source { id: id.clone(), owner_only: !open, ..Source::default() }), &BTreeMap::new())?;
+        }
+        // Last, so that the same again goes on where a crash or a full disk stopped it. A copy has the folders inside its own by their short names there.
+        let mut all: Vec<Place> = listed(SOURCES, &std::fs::read(dir.join(SOURCES))?)?;
+        let root = |p: &Place| dir.join(&p.root).canonicalize().ok();
+        if all.iter().find(|p| p.source == *id).is_none_or(|p| root(p) != root(place)) {
+            all.retain(|p| p.source != *id);
+            all.push(place.clone());
+            keep(dir, SOURCES, &serde_json::to_vec_pretty(&all)?)?;
+        }
+        Ok(json!({ "added": there.is_none(), "open": self.is_open(id) }))
+    }
+
+    /// `archived` hides a source from every search, and its files and pages stay. `open`: everybody in the brain reads what isn't private in it, or else the
+    /// owner alone.
+    pub fn change_source(&self, source: &str, archived: Option<bool>, open: Option<bool>) -> Result<Value> {
+        let _one = LISTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(was) = self.row(source) else {
+            return refuse(format!("source_not_found: there is no source {source}"));
+        };
+        if open.is_some() && (!was.private_to.is_empty() || !was.readers.is_empty() || was.all_private) {
+            return refuse(format!("limited_source: somebody set for {source} who reads it, by name or all of it as private, and that stays"));
+        }
+        let is = Source { archived: archived.unwrap_or(was.archived), owner_only: open.map_or(was.owner_only, |o| !o), ..was.clone() };
+        let changed = is != was;
+        if changed {
+            self.save(&Change::PutSource(is), &BTreeMap::new())?;
+        }
+        Ok(json!({ "changed": changed }))
+    }
+
+    /// Every source, whoever may read it, and how it's doing.
+    pub fn all_sources(&self) -> Result<Value> {
+        let (now, access) = (self.records.now()?, self.records.store().newest().access.clone());
+        let mut pages = BTreeMap::<String, usize>::new();
+        now.each_page(|_, p| {
+            *pages.entry(p.source).or_default() += usize::from(p.deleted_at.is_none());
+            Ok(())
+        })?;
+        let brain = self.followed().ok();
+        let mut ids: BTreeSet<String> = access.sources.iter().map(|s| s.id.clone()).chain(pages.keys().cloned()).collect();
+        ids.extend(brain.iter().flat_map(|b| b.sources()));
+        let gone = brain.map(|b| b.gone()).unwrap_or_default();
+        ids.extend(gone.keys().cloned());
+        let mut all = Vec::new();
+        for id in ids {
+            let mut said = json!({
+                "id": id, "pages": pages.get(&id).unwrap_or(&0), "archived": access.is_archived(&id), "owners": access.owners_of(&id), "readers": access.readers_of(&id),
+                "open": self.is_open(&id),
+            });
+            if let Some((brain, place)) = brain.and_then(|b| Some((b, b.place(&id).ok()?))) {
+                said["path"] = json!(place.root);
+                said["branch"] = place.branch.into();
+                said["commit"] = json!(brain.followed(&id)?);
+                self.how(brain, &now, &id, &mut said)?;
+            } else if let Some((place, why)) = gone.get(&id) {
+                said["path"] = json!(place.root);
+                said["branch"] = place.branch.clone().into();
+                said["trouble"] = why.clone().into();
+            }
+            all.push(said);
+        }
+        Ok(all.into())
+    }
+    fn how(&self, brain: &gbrain_sources::Brain, now: &crate::records::Now, id: &str, said: &mut Value) -> Result<()> {
+        let (is, unread) = (brain.now(id)?, now.unread(id)?);
+        let first: Vec<_> = unread.iter().take(NAMED_MOST).map(|u| json!({ "path": u.path, "why": u.why, "partly": u.partly })).collect();
+        said["pushes"] = is.pushes.into();
+        said["not_pushed_because"] = json!(is.push);
+        said["trouble"] = json!(is.trouble);
+        said["waits_for_a_person"] = json!(is.waits);
+        said["held_saves"] = brain.held(id).len().into();
+        said["unread"] = json!({ "count": unread.len(), "first": first });
+        Ok(())
+    }
+
+    /// Takes in what is new in this source's repository, or in all that aren't archived, and returns once a search finds it. `pull`: also what is new in
+    /// the remote. A source that has trouble says so and keeps none of the others back.
+    pub fn sync(&self, source: Option<&str>, pull: bool) -> Result<Value> {
+        let brain = self.followed()?;
+        let access = self.records.store().newest().access.clone();
+        let names = match source {
+            Some(name) => vec![name.to_owned()],
+            None => brain.sources().into_iter().chain(brain.gone().into_keys()).filter(|s| !access.is_archived(s)).collect(),
+        };
+        let mut all = Vec::new();
+        for name in names {
+            let is_gone = brain.gone().contains_key(&name);
+            if !is_gone {
+                // One that isn't there is a mistake of whoever asks.
+                brain.place(&name)?;
+            }
+            all.push(match brain.is_there(&name).and_then(|()| brain.sync(&name, pull)) {
+                Ok(done) => {
+                    let why = done.pulled.as_ref().and_then(|p| p.as_ref().err());
+                    json!({ "source": name, "before": done.before, "commit": done.after, "added": done.added, "changed": done.changed, "deleted": done.deleted,
+                        "pulled": done.pulled.as_ref().map(std::result::Result::is_ok), "not_pulled_because": why })
+                }
+                Err(e) => json!({ "source": name, "error": e.to_string() }),
+            });
+        }
+        self.index_changed()?;
+        let now = self.records.now()?;
+        for said in &mut all {
+            let id = said["source"].as_str().unwrap_or_default().to_owned();
+            if brain.place(&id).is_ok() {
+                self.how(brain, &now, &id, said)?;
+            }
+        }
+        Ok(all.into())
+    }
+}

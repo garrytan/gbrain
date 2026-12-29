@@ -1121,7 +1121,7 @@ impl Repo {
             Err(format!("the repository has no remote called {name:?}"))
         })
     }
-    fn remotes(&self) -> Result<Vec<String>> {
+    pub fn remotes(&self) -> Result<Vec<String>> {
         let all = text(&output(self.git().arg("remote"), b"")?);
         Ok(all.lines().map(Into::into).collect())
     }
@@ -1387,29 +1387,11 @@ impl Repo {
             let Some(head) = self.head()? else {
                 return Ok(Pushed::Nothing);
             };
-            let mut c = self.git();
-            let spec = format!("+{}:{theirs}", remote.branch);
-            let (ok, _, why) = run(
-                c.args([
-                    "fetch",
-                    "--quiet",
-                    "--no-tags",
-                    "--no-write-fetch-head",
-                    name,
-                    &spec,
-                ]),
-                b"",
-            )?;
-            if !ok && !why.contains("couldn't find remote ref") {
-                return Err(Error::Git(why));
-            }
-            if ok {
-                let there = line(self.git().args(["rev-parse", "--verify", &theirs]))?;
+            if let Some(there) = self.fetch(remote)? {
                 if there == head {
                     return Ok(Pushed::Done(head));
                 }
-                let mut c = self.git();
-                if !run(c.args(["merge-base", "--is-ancestor", &there, &head]), b"")?.0 {
+                if !self.is_part_of(&there, &head) {
                     match self.take_in(&head, &there, &format!("{name}/{short}")) {
                         Ok(None) => {}
                         Ok(Some(waits)) => return Ok(waits),
@@ -1435,6 +1417,66 @@ impl Repo {
         Ok(Pushed::Waits(
             "others push faster than this checkout can follow".into(),
         ))
+    }
+
+    /// The commit that the remote's branch is at. `None` if it has no such branch.
+    fn fetch(&self, remote: &Remote) -> Result<Option<String>> {
+        let theirs = remote.seen();
+        let mut c = self.git();
+        c.args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"]);
+        c.args([&remote.name, &format!("+{}:{theirs}", remote.branch)]);
+        let (ok, _, why) = run(&mut c, b"")?;
+        if !ok && !why.contains("couldn't find remote ref") {
+            return Err(Error::Git(why));
+        }
+        let there = ok.then(|| line(self.git().args(["rev-parse", "--verify", &theirs])));
+        there.transpose()
+    }
+
+    /// Takes in what is new in `remote`, as `push` does, and sends nothing.
+    pub fn pull(&self, remote: &Remote) -> Result<Pushed> {
+        let short = remote.branch.trim_start_matches("refs/heads/");
+        let name = format!("{}/{short}", remote.name);
+        for _ in 0..5 {
+            let (Some(head), Some(there)) = (self.head()?, self.fetch(remote)?) else {
+                return Ok(Pushed::Nothing);
+            };
+            if self.is_part_of(&there, &head) {
+                return Ok(Pushed::Done(head));
+            }
+            match self.take_in(&head, &there, &name) {
+                Ok(None) | Err(Error::Moved(_)) => {}
+                Ok(Some(waits)) => return Ok(waits),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(Pushed::Waits(
+            "somebody commits here faster than this can follow".into(),
+        ))
+    }
+
+    /// The source's files that are different, and whether each was and is there. The files don't have to fit into memory for that.
+    pub fn names_between(&self, since: Option<&str>, to: &str) -> Result<Vec<(String, bool, bool)>> {
+        let since = since.filter(|s| self.has(s).unwrap_or(false));
+        let mut c = self.git();
+        if let Some(since) = since {
+            c.args(["diff-tree", "-r", "-z", "--name-status", "--no-renames", since, to]);
+        } else {
+            c.args(["ls-tree", "-r", "-z", "--name-only", "--full-tree", to]);
+        }
+        let out = output(c.args(["--", self.here()]), b"")?;
+        let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(text);
+        let mut all = Vec::new();
+        while let Some(how) = parts.next() {
+            let (path, how) = match since {
+                Some(_) => (parts.next().unwrap_or_default(), how),
+                None => (how, "A".into()),
+            };
+            if let Some(path) = path.strip_prefix(&self.files.prefix) {
+                all.push((path.to_string(), how != "A", how != "D"));
+            }
+        }
+        Ok(all)
     }
 
     /// Merges a commit into the branch and the checkout.
