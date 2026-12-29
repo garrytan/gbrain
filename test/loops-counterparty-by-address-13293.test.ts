@@ -126,6 +126,9 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     await page('people/quinn-example', 'type: person\ntitle: Quinn Example\naliases: [Quinn]');
     expect(await promise('Quinn', 'quinn@elsewhere.example.invalid')).toMatchObject({ page: null, email: 'quinn@elsewhere.example.invalid', fact: null, edges: [] });
     expect(await promise('Quinn', '')).toMatchObject({ page: 'people/quinn-example' });
+    expect(await promise('people/quinn-example', 'quinn@elsewhere.example.invalid')).toMatchObject({ page: 'people/quinn-example' });
+    await page('companies/widget-co', 'type: company\ntitle: Widgetco');
+    expect(await promise('Widgetco', 'billing@widget-co.example.invalid')).toMatchObject({ page: 'companies/widget-co' });
   }, 60_000);
 
   test('without an address, a name two people share names neither', async () => {

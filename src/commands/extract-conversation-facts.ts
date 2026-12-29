@@ -245,7 +245,7 @@ import {
   type ParseConversationOpts as OrchestratorParseOpts,
 } from '../core/conversation-parser/parse.ts';
 import { ConversationBodyTooLargeError, CONVERSATION_BODY_MAX_BYTES, readConversationInput } from '../core/conversation-parser/body.ts';
-import { carryInWindow, pasteCarriedInto } from '../core/transcripts/pasted-turns.ts';
+import { pasteCarriedInto } from '../core/transcripts/pasted-turns.ts';
 import { CONVERSATION_WINDOW_BYTES, type ConversationWindow } from '../core/page-body/segment-conversation.ts';
 import { setExtractionReceiptChecked, type InputTruncated } from '../core/extraction-watermark.ts';
 import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, noteSavedSections, recordWindowFailure, refuseCorruptReceipt, retryGate, retryReceipts, retrySettings, skipSavedSections, type RetryGate, type RetryRun } from '../core/facts/conversation-retry.ts';
@@ -922,8 +922,7 @@ async function processPage(
   // a frontmatter conversation_segment_gap_minutes still wins.
   const gapMinutes = pageSegmentGapMinutes(page) ??
     (parseResult.matched_pattern_id === 'email-thread-heading' ? MAX_PAGE_SEGMENT_GAP_MINUTES : undefined);
-  const carried = await pasteCarriedInto(state.engine, page, body);
-  const pasteCarry = snapshot.window ? carryInWindow(carried, messages) : carried;
+  const pasteCarry = snapshot.window ? null : await pasteCarriedInto(state.engine, page, body); // a page's newest window starts after its first messages
   const allSegments = splitIntoSegments(messages, { gapMinutes, pageTitle: page.title || page.slug, pasteCarry });
   const segments = splitIntoSegments(messages, { gapMinutes, sinceIso, pageTitle: page.title || page.slug, pasteCarry });
   if (segments.length === 0) {

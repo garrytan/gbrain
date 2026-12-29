@@ -28,16 +28,9 @@ const isAssistant = (speaker: string) => speaker.trim().toLowerCase() === 'assis
 
 /**
  * A page that starts inside a message an earlier part began: which of its messages continues it, and that message's text
- * so far. `text` is the message on this page, by which `carryInWindow` finds it.
+ * so far.
  */
-export interface PasteCarry { at: number; before: string; text?: string }
-
-/** The carry for the messages of a page's newest window: null unless the message it continues is one of them. */
-export function carryInWindow(carry: PasteCarry | null, messages: ReadonlyArray<{ speaker: string; text: string }>): PasteCarry | null {
-  const bare = (text: string) => text.replace(/\s+/g, '');
-  const at = carry ? messages.slice(0, carry.at + 1).findIndex(m => !isAssistant(m.speaker) && bare(m.text) === bare(carry.text ?? '')) : -1;
-  return at < 0 ? null : { ...carry!, at };
-}
+export interface PasteCarry { at: number; before: string }
 
 /** Two pieces of one message as one text. Storage and the message parser drop the space of a tag cut before its id. */
 const joinPieces = (before: string, text: string) => /<\/?pasted_content$/.test(before) && /^id=/.test(text) ? `${before} ${text}` : before + text;
@@ -69,16 +62,22 @@ export function typedTurnReader(carry: PasteCarry | null = null): (speaker: stri
 
 /** Where a message starts in a body. `key` is its label and time, which every piece of a split message repeats. */
 interface TurnStart { at: number; textAt: number; speaker: string; key: string }
-interface TurnBlock { anchor: string; key: string; speaker: string; text: string; trailing: string; own: string }
+interface TurnBlock { anchor: string; key: string; speaker: string; text: string; trailing: string }
 
-const OWN_SECTION_RE = /^(?:#{1,6} [^\n]*\n\s*)?<!-{2,3} gbrain:(?:facts|takes):begin/gm;
-
-/** `text` up to a Facts or Takes section gbrain wrote after the message, which an unclosed paste must not swallow. One inside a closed paste is part of the paste. */
-function beforeOwnSection(text: string): string {
-  for (const { index } of text.matchAll(OWN_SECTION_RE)) {
-    if (!text.includes(CLOSE, index) || splitPastedContent(text.slice(0, index)).tail === null) return text.slice(0, index);
+/**
+ * Where the Facts and Takes sections gbrain keeps at the end of a page start: they are not the last message's words, so an
+ * unclosed paste does not swallow them. A saved message cannot hold their markers (neutralizeOutsideText escapes them).
+ */
+function ownSectionsAt(body: string): number {
+  let at = body.length;
+  for (;;) {
+    const before = body.slice(0, at).trimEnd();
+    const kind = /gbrain:(facts|takes):end -{2,3}>$/.exec(before.slice(-40))?.[1];
+    const begin = kind ? before.lastIndexOf(`gbrain:${kind}:begin`) : -1;
+    if (begin < 0) return at;
+    const section = before.slice(0, before.lastIndexOf('\n', begin) + 1);
+    at = section.length - (/(?:^|\n)(#{1,6} [^\n]*\n\s*)$/.exec(section.slice(-200))?.[1]?.length ?? 0);
   }
-  return text;
 }
 
 function turnStarts(body: string): TurnStart[] {
@@ -95,24 +94,24 @@ function turnStarts(body: string): TurnStart[] {
   return starts;
 }
 
-/** The page's text before its first message, and its messages. */
-function turnBlocks(body: string): { lead: string; blocks: TurnBlock[] } {
-  const starts = turnStarts(body);
+/** The page's text before its first message, its messages, and gbrain's own sections after them. */
+function turnBlocks(body: string): { lead: string; blocks: TurnBlock[]; own: string } {
+  const own = ownSectionsAt(body);
+  const starts = turnStarts(body.slice(0, own));
   const blocks = starts.map((start, i) => {
-    const whole = body.slice(start.textAt, starts[i + 1]?.at ?? body.length);
-    const raw = beforeOwnSection(whole);
+    const raw = body.slice(start.textAt, starts[i + 1]?.at ?? own);
     const text = raw.replace(/\s+$/, '');
-    return { anchor: body.slice(start.at, start.textAt), key: start.key, speaker: start.speaker, text, trailing: raw.slice(text.length), own: whole.slice(raw.length) };
+    return { anchor: body.slice(start.at, start.textAt), key: start.key, speaker: start.speaker, text, trailing: raw.slice(text.length) };
   });
-  return { lead: body.slice(0, starts[0]?.at ?? body.length), blocks };
+  return { lead: body.slice(0, starts[0]?.at ?? own), blocks, own: body.slice(own) };
 }
 
 function typedBlocks(body: string, read: ReturnType<typeof typedTurnReader>): string {
-  const { lead, blocks } = turnBlocks(body);
+  const { lead, blocks, own } = turnBlocks(body);
   return lead + blocks.map(block => {
     const typed = read(block.speaker, block.text);
-    return (typed === '' && block.text !== '' ? '' : block.anchor + typed + block.trailing) + block.own;
-  }).join('');
+    return typed === '' && block.text !== '' ? '' : block.anchor + typed + block.trailing;
+  }).join('') + own;
 }
 
 /** A page body as its speakers typed it: pastes removed, and a message that was only a paste left out. */
@@ -129,7 +128,7 @@ async function* pageTurns(engine: BrainEngine, page: Page): AsyncGenerator<Turn>
   const closed = () => ({ key: open!.key, speaker: open!.speaker, text: open!.text.join('').trimEnd() });
   for await (const block of bodyBlocks(engine, page, { regions: ['truth'] })) {
     const { lead, blocks } = turnBlocks(block.text);
-    open?.text.push(beforeOwnSection(lead));
+    open?.text.push(lead);
     for (const next of blocks) {
       if (open) yield closed();
       open = { key: next.key, speaker: next.speaker, text: [next.text + next.trailing] };
@@ -192,7 +191,7 @@ export async function pasteCarriedInto(engine: BrainEngine, page: { slug: string
   if (!piece || !before) return null;
   const earlier = splitPastedContent(before);
   const joined = splitPastedContent(joinPieces(before, piece.text));
-  return earlier.tail === null && joined.text === earlier.text + splitPastedContent(piece.text).text ? null : { at: piece.at, before, text: piece.text };
+  return earlier.tail === null && joined.text === earlier.text + splitPastedContent(piece.text).text ? null : { at: piece.at, before };
 }
 
 /** An inline page's `body` as its speakers typed it, a paste carried in from an earlier part included. */
