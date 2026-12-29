@@ -375,7 +375,7 @@ describe('pre-landing review fixes', () => {
     expect((await engine.getPage(home.slug))!.frontmatter.household_audience).toBe('adults');
   }, 60_000);
 
-  test('the digest leaves out quarantined pages, and a local pull leaves out private ones unless include_private', async () => {
+  test('the digest leaves out quarantined pages, and a local pull leaves out private ones only with include_private false', async () => {
     await local('household_add', { kind: 'bill', title: 'Power bill', due: '2026-11-20', recurs: 'monthly' });
     await put('household/money/bill/quarantined-bill', ['kind: bill', 'title: Quarantined bill', "due: '2026-11-20'"]);
     await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"quarantine": {"reason": "test"}}'::jsonb, updated_at = now() WHERE slug = $1`, ['household/money/bill/quarantined-bill']);
@@ -386,9 +386,9 @@ describe('pre-landing review fixes', () => {
     expect(shown).toContain('household/money/bill/power-bill');
     expect(shown).toContain('household/money/bill/private-bill');
     expect(shown).not.toContain('household/money/bill/quarantined-bill');
-    const pack = await local('context_pack', { at_risk: true });
+    const pack = await local('context_pack', { at_risk: true, include_private: false });
     expect(pack.at_risk.items.map((i: any) => i.slug)).not.toContain('household/money/bill/private-bill');
-    const widened = await local('context_pack', { at_risk: true, include_private: true });
+    const widened = await local('context_pack', { at_risk: true });
     expect(widened.at_risk.items.map((i: any) => i.slug)).toContain('household/money/bill/private-bill');
   }, 60_000);
 
