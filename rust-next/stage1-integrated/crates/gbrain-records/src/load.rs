@@ -188,7 +188,7 @@ on_page!(
     false,
     |a, b| a.holder == b.holder && words(&a.claim) == words(&b.claim),
     a.is(b),
-    true,
+    a.is(b),
     |a, b| match (row_num(&a.kept), row_num(&b.kept)) {
         (Some(a), Some(b)) => Some(a == b),
         _ => (a.active != b.active).then_some(false),

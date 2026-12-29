@@ -10,4 +10,4 @@
 - `gbrain engine copy` no longer stops at a table row that begins with a long number, such as a barcode. On every engine, other people's searches now find the numbered rows that such a row kept out of all their results.
 - In a copy, taking out one of two similar lines, such as two timeline entries of one day with the same words, no longer takes the other's row from Postgres.
 
-Thanks to @DaCal90 for both reports and the first versions of the fixes.
+Thanks to @DaCal90 for finding these and for the first versions of the fixes.
