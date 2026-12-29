@@ -27,7 +27,7 @@ import { unboundBindCommand } from './unbound-source.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
-import { ownerUnavailableReason } from './owner-refusal.ts';
+import { lostOwnerHint, ownerUnavailableReason } from './owner-refusal.ts';
 import { sha256 } from './digest.ts';
 import { isWindowsColonTarget } from './native-file-target.ts';
 import { ERROR_CATALOGUE } from '../error-catalogue.ts';
@@ -331,7 +331,7 @@ export async function resolveManagedSyncContext(engine: BrainEngine, opts: SyncO
       unbound
         ? `Source ${sourceId} has a checkout path (${source.local_path}) but no canonical owner, so it is database-only and there is no checkout to sync; nothing changed. `
           + `To make this host its owner (a brain-wide change: ask the user first), preview with gbrain sources writer claim ${sourceId} --path ${source.local_path} --dry-run --json, then ${unboundBindCommand(sourceId, source.local_path)}; afterwards run gbrain sync --no-pull --source ${sourceId}.`
-        : `Source ${sourceId} is archived, re-registered, or not bound to an active worktree owned by this host. Run its sync on the owner host that gbrain sources writer status --source ${sourceId} --json names; do not claim or transfer the source to make this host the owner.`,
+        : `Source ${sourceId} is archived, re-registered, or not bound to an active worktree owned by this host. Run its sync on the owner host that gbrain sources writer status --source ${sourceId} --json names; do not claim or transfer the source to make this host the owner.${reason === 'host_mismatch' ? ` ${lostOwnerHint(binding?.owner_host_id)}` : ''}`,
       { ...(reason ? { reason } : {}), ...(deterministic ? { retryable: false } : {}),
         fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Shows the owning host, binding state and incarnation of the source.' } });

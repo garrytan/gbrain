@@ -24,7 +24,8 @@
  * entity slug, a missing page or file, a source without a checkout here, or
  * (unmanaged, #6946, #7098) a clone gbrain owns or a read-only mirror, whose
  * checkout is never written, and a page the source's connector writes, which
- * takes no fact rows (connector-pages.ts).
+ * takes no fact rows (connector-pages.ts). A fact the owner deleted in the
+ * page's file waits for his decision and is not written back (trust/deleted-lines.ts).
  *
  * Adoption oracle (#6278, `adoptableClaim`): the fence codec trims a claim,
  * folds CRLF/CR to LF, reads `~~x~~` as a struck row and `<br>` as a line
@@ -109,6 +110,7 @@ import { isRuleSlug } from '../rules/record.ts';
 import { activationSuppressedSql } from '../eligibility/sql.ts';
 import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
 import { isTrustTier, minTrust, type TrustTier } from '../trust/tier.ts';
+import { waitingFactSql } from '../trust/deleted-lines.ts';
 import type { SegmentedPageMeta } from '../page-body/types.ts';
 
 export interface UnfencedFactRow {
@@ -380,7 +382,7 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
             trust_tier, ${activationSuppressedSql('facts', 'f')} AS flagged, TRUE AS page_exists
        FROM facts f
       WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
-        ${targetOriginGuard}
+        ${targetOriginGuard} AND NOT ${waitingFactSql('f')}
         AND source_id = ANY($1::text[]) AND entity_slug IS NOT NULL AND ${pageLive}
       ORDER BY source_id, entity_slug, id`,
     [[...fenceableSources]],
@@ -571,7 +573,7 @@ function factsChangedSincePlanning(body: string, assignments: Array<{ id: string
     const cell = cells.get(a.row_num);
     const now = pinned.find(f => f.id === Number(a.id))?.value as unknown as UnfencedFactRow | undefined;
     if (!cell || !now || normalizeClaimWhitespace(String(now.fact)) !== normalizeClaimWhitespace(cell.claim)) return true;
-    return renderFactsTable([fenceRowOf(now, cell.rowNum, cell.claim)]) !== renderFactsTable([cell]);
+    return renderFactsTable([fenceRowOf(now, cell.rowNum, cell.claim)]) !== renderFactsTable([cell], { plainNumbers: true });
   });
 }
 

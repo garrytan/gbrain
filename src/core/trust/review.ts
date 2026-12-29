@@ -29,6 +29,7 @@ import { getTrustProposal, pendingTrustProposalsFor, SHARE_HELD_GUARD, trustProp
 import { normalizeTrustProposal } from '../engine-sql/trust-proposals.ts';
 import { lowerPageState, readPageTrustState } from './page-handlers.ts';
 import { heldLabelsText } from './page-write.ts';
+import { isWaitingLine, waitingLineName, waitingLineSql } from './deleted-lines.ts';
 import { TRUST_MARKER_REPAIR_COMMAND } from './marker-repair.ts';
 import { formatTrustRef, pageRef, parseTrustRef, resolvePageRef } from './refs.ts';
 import { compareTrust, OWNER_TIER_FLOOR, storedTrustTier, trustLabel, USER_SAID_ORIGIN_MARKER, type TrustTier } from './tier.ts';
@@ -68,6 +69,8 @@ export interface TrustReviewItem {
   command_meta?: Partial<Record<TrustReviewCommand, TrustReviewCommandMeta>>;
   /** A proposal whose target page the write gate flagged as an instruction: accepting it confirms that page, so accept-all skips it. */
   flagged?: true;
+  /** A line the owner deleted in the note's file, which a sync kept (trust/deleted-lines.ts). */
+  deleted_in_file?: true;
   /** Present on imported transcript flagged_page rows when expanded. */
   transcript_provider?: string;
 }
@@ -100,6 +103,8 @@ export interface TrustReviewFilter {
   kind?: string;
   /** `--since` */
   since?: Date;
+  /** `--waiting <slug>`: only the lines the owner deleted in that note's file, which a sync kept. */
+  waiting?: string;
   /** `--expand-transcripts`: list individual flagged imported transcript pages instead of grouping them. */
   expandTranscripts?: boolean;
   /** `--all`: expand transcripts and return every matching item without capping at DEFAULT_TRUST_REVIEW_LIMIT. */
@@ -195,7 +200,7 @@ function isLoweredByUnknownMarker(p: TrustProposalRow, marker: string | null): b
   return s.edited_tier === 'unknown' && s.prior_tier !== 'unknown' && marker === 'unknown';
 }
 
-function proposalItem(p: TrustProposalRow, page: string | null, markerRepair = false): TrustReviewItem {
+function proposalItem(p: TrustProposalRow, page: string | null, markerRepair = false, line?: unknown): TrustReviewItem {
   const ref = trustProposalRef(p.id);
   if (p.action === 'lower_page') {
     const s = lowerPageState(p);
@@ -212,13 +217,15 @@ function proposalItem(p: TrustProposalRow, page: string | null, markerRepair = f
   const target = rowRef(p.target_table, p.target_id);
   const related = rowRef(p.related_table, p.related_id);
   const held = p.action === 'forget' ? HELD_VERBS[String(p.before_state.change)] : undefined;
-  const what = held ? `A lower-trust write would ${held} ${target}` : p.action === 'forget' ? `An agent asked to forget ${target}`
+  const waits = isWaitingLine(p);
+  const what = waits ? `You no longer have the ${waitingLineName(p)} ${JSON.stringify(snippet(line, 160))} in the note's file; it stays saved until you decide`
+    : held ? `A lower-trust write would ${held} ${target}` : p.action === 'forget' ? `An agent asked to forget ${target}`
     : p.before_state.guard === SHARE_HELD_GUARD ? `A member shared ${target} about member ${String(p.before_state.member)}; it stays private until you confirm it`
     : `${related || 'A lower-trust write'} would ${p.action === 'confirm' ? 'confirm' : 'supersede'} ${target}`;
   return {
     ref, kind: 'proposal', detail: p.action, source_id: p.source_id, page, day: day(p.created_at), created_at: p.created_at,
     tier, label: trustLabel(tier), summary: `${what} (${p.proposer})`,
-    commands: { confirm: trust('confirm', ref), drop: trust('drop', ref), explain: trust('explain', ref) },
+    commands: { confirm: trust('confirm', ref), drop: trust('drop', ref), explain: trust('explain', ref) }, ...(waits ? { deleted_in_file: true as const } : {}),
   };
 }
 
@@ -231,11 +238,12 @@ async function pendingProposals(
   const action = filter.kind && PROPOSAL_ACTIONS.includes(filter.kind) ? filter.kind as TrustProposalAction
     : filter.kind === 'lowered_page' ? 'lower_page' : undefined;
   const excludeLower = filter.kind === 'proposal';
-  const where = `status = 'pending' AND ($1::text IS NULL OR source_id = $1) AND ($2::text IS NULL OR action = $2)
-    AND ($3::timestamptz IS NULL OR created_at >= $3)${excludeLower ? ` AND action <> 'lower_page'` : ''}`;
-  const params: unknown[] = [filter.sourceId ?? null, action ?? null, filter.since?.toISOString() ?? null];
+  const where = `tp.status = 'pending' AND ($1::text IS NULL OR tp.source_id = $1) AND ($2::text IS NULL OR tp.action = $2)
+    AND ($3::timestamptz IS NULL OR tp.created_at >= $3)${excludeLower ? ` AND tp.action <> 'lower_page'` : ''}
+    AND ($4::text IS NULL OR (tp.action = 'forget' AND tp.before_state->>'from_file' = 'true' AND ${waitingLineSql('tp').slug} = $4))`;
+  const params: unknown[] = [filter.sourceId ?? null, action ?? null, filter.since?.toISOString() ?? null, filter.waiting ?? null];
   const countRows = await engine.executeRaw<{ is_lower: boolean; n: number }>(
-    `SELECT (action = 'lower_page') AS is_lower, count(*)::int AS n FROM trust_proposals WHERE ${where} GROUP BY 1`,
+    `SELECT (tp.action = 'lower_page') AS is_lower, count(*)::int AS n FROM trust_proposals tp WHERE ${where} GROUP BY 1`,
     params,
   );
   let proposalTotal = 0;
@@ -245,7 +253,7 @@ async function pendingProposals(
     else proposalTotal += Number(r.n);
   }
   if (proposalTotal + loweredPageTotal === 0) return { items: [], proposalTotal: 0, loweredPageTotal: 0 };
-  const limitSql = fetchCap === null ? '' : ' LIMIT $4';
+  const limitSql = fetchCap === null ? '' : ' LIMIT $5';
   const queryParams = fetchCap === null ? params : [...params, fetchCap];
   const flaggedExpr = hasGateTable
     ? `(tp.target_table = 'pages' AND pg.id IS NOT NULL AND ${activationSuppressedSql('pages', 'pg')})`
@@ -260,7 +268,8 @@ async function pendingProposals(
               ELSE NULL
             END AS resolved_slug,
             pg.frontmatter->>'trust_tier' AS pg_trust_tier_marker,
-            ${flaggedExpr} AS pg_flagged
+            ${flaggedExpr} AS pg_flagged,
+            CASE WHEN tp.before_state->>'from_file' = 'true' THEN ${waitingLineSql('tp').text} END AS deleted_line
        FROM trust_proposals tp
       LEFT JOIN pages pg ON tp.target_table = 'pages' AND pg.id = tp.target_id
       LEFT JOIN facts fc ON tp.target_table = 'facts' AND fc.id = tp.target_id
@@ -268,7 +277,7 @@ async function pendingProposals(
       LEFT JOIN pages tkp ON tkp.id = tk.page_id
       LEFT JOIN timeline_entries te ON tp.target_table = 'timeline_entries' AND te.id = tp.target_id
       LEFT JOIN pages tep ON tep.id = te.page_id
-     WHERE ${where.replace(/\b(status|source_id|action|created_at)\b/g, 'tp.$1')}
+     WHERE ${where}
       ORDER BY to_char((CASE WHEN tp.action = 'lower_page' THEN tp.updated_at ELSE tp.created_at END) AT TIME ZONE 'UTC', 'YYYY-MM-DD') COLLATE "C",
                (CASE
                  WHEN tp.target_table = 'pages' THEN COALESCE('p:' || tp.source_id || '/' || NULLIF(COALESCE(NULLIF(tp.before_state->>'slug', ''), pg.slug), ''), '')
@@ -289,7 +298,7 @@ async function pendingProposals(
     const marker = typeof raw.pg_trust_tier_marker === 'string' ? raw.pg_trust_tier_marker : null;
     const flagged = Boolean(raw.pg_flagged);
     items.push({
-      ...proposalItem(p, page, p.action === 'lower_page' && isLoweredByUnknownMarker(p, marker)),
+      ...proposalItem(p, page, p.action === 'lower_page' && isLoweredByUnknownMarker(p, marker), raw.deleted_line),
       ...(flagged ? { flagged: true as const } : {}),
     });
   }
