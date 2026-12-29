@@ -1973,6 +1973,10 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
     await (command === 'sync' ? runRustNextSync : runRustNextSources)(loadConfig()!, args); return true;
   } catch (e) { exitCliError(e, command); }
 
+  if (command === 'auth' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+    await (await import('./rust-next/auth.ts')).runRustNextAuth(loadConfig()!, args); return true;
+  } catch (e) { exitCliError(e, command); }
+
   // Local deferred connections must not bypass the remote installation route.
   if (command === 'capture' || command === 'forget' || command === 'call' || command === 'sources' && ['writer', 'reconcile', 'add', 'remove', 'archive', 'restore', 'purge', 'set-path', 'reclone'].includes(args[0]) || command === 'takes' && ['add', 'update', 'supersede', 'resolve', 'remove', 'rebuild'].includes(args[0]) && !hasHelpFlag(args)) {
     const { runDeferredPersistenceCommand } = await import('../commands/persistence-delegate.ts');

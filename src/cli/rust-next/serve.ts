@@ -14,6 +14,7 @@ import { redirectStdoutLoggingToStderr } from '../../core/console-prefix.ts';
 import { parseStdioMemberFlag } from '../../core/stdio-member-flag.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs } from '../../mcp/stdio-lifecycle.ts';
 import { VERSION } from '../../version.ts';
+import { httpTokens } from './auth.ts';
 import { hold, rustNextConfig, START_MS, stillStarting, type RustNextConfig } from './client.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { keepEmbedded, lacksEmbeddings } from './embed.ts';
@@ -217,34 +218,24 @@ function server(started: GBrainConfig, caller: Caller, key: Key, { transport, he
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest();
 
-/** `http_tokens` in config.json: the SHA-256 of each token, the one member it belongs to, and if the owner likes a name for it, the source it writes to and that it only reads. */
-function tokens(config: GBrainConfig): Array<{ hash: Buffer; member: string; key: Key }> {
-  const given = (config as { http_tokens?: unknown }).http_tokens;
-  const list = (Array.isArray(given) ? given : []) as Array<{ sha256?: unknown; member?: unknown; name?: unknown; source?: unknown; read_only?: unknown }>;
-  if (list.length === 0) throw opError('config_error', '`gbrain serve --http` needs http_tokens on a rust-next brain.', 'Add one entry for each token to http_tokens in config.json: its SHA-256 in sha256, and a member\'s id in member.');
-  return list.map(t => {
-    if (typeof t.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(t.sha256) || typeof t.member !== 'string' || !t.member) throw opError('config_error', 'An entry of http_tokens isn\'t {"sha256", "member"}.', 'Correct http_tokens in config.json.');
-    const { name, source, read_only, sha256: _hash, member: _member, ...other } = t;
-    // A misspelled read_only would leave the key able to save.
-    if (Object.keys(other).length > 0) throw opError('config_error', `An entry of http_tokens has ${Object.keys(other).join(', ')}. It takes sha256, member, name, source and read_only.`, 'Correct http_tokens in config.json.');
-    if ([name, source].some(v => v !== undefined && typeof v !== 'string') || (read_only !== undefined && typeof read_only !== 'boolean')) throw opError('config_error', 'name and source of an entry in http_tokens are text, and read_only is true or false.', 'Correct http_tokens in config.json.');
-    return { hash: Buffer.from(t.sha256, 'hex'), member: t.member, key: { name, source, read_only } as Key };
-  });
-}
+/** The keys of `gbrain auth create`, for comparing. */
+const tokens = (config: GBrainConfig | null) => httpTokens(config).map(({ sha256: hash, member, ...key }) => ({ hash: Buffer.from(hash, 'hex'), caller: member === null ? {} : { member }, key: key as Key }));
 
 async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
-  tokens(config);
+  if (tokens(config).length === 0) throw opError('config_error', '`gbrain serve --http` has no key that opens it.', 'Make one for each agent: gbrain auth create <name>.');
   const http = createServer(async (req, res) => {
     try {
+      // For whoever watches the server. It says nothing about the brain.
+      if (req.url === '/health' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'ok', version: VERSION, engine: 'rust-next' })); return; }
       // Read for every request: a token that was taken out of config.json opens nothing from then on.
-      const known = tokens(loadConfigFileOnly() ?? {} as GBrainConfig);
+      const known = tokens(loadConfigFileOnly());
       const bearer = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
       const hash = bearer ? sha256(bearer) : null;
       const token = hash ? known.find(t => timingSafeEqual(t.hash, hash)) : undefined;
       if (!token) { res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' }).end('{"error":"invalid_token"}'); return; }
       if (req.url?.split('?')[0] !== '/mcp') { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
-      const mcp = server(config, { member: token.member }, token.key, { transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers) });
+      const mcp = server(config, token.caller, token.key, { transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers) });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void mcp.close(); });
       await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);

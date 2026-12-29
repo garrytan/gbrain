@@ -98,6 +98,7 @@ test/chronicle-rename-bindings-13022.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts
+test/claim-origin-rebuild.test.ts
 test/classic-sync-keeps-db-only-pages.test.ts
 test/claude-cli-output-cap.test.ts
 test/cleanup-keeps-files.test.ts
@@ -335,6 +336,7 @@ test/engine-parity/journal-receipt-reads-direct.test.ts
 test/engine-parity/known-names.test.ts
 test/engine-parity/lane-claim-direct.test.ts
 test/engine-parity/large-page.test.ts
+test/engine-parity/latest-grade-ties.test.ts
 test/engine-parity/ledger-reads.test.ts
 test/engine-parity/ledger-source-direct.test.ts
 test/engine-parity/lexical-reads-direct.test.ts
@@ -1182,6 +1184,7 @@ test/private-page-facts-stay-out-of-git.test.ts
 test/private-page-second-copy.test.ts
 test/private-source-commits.test.ts
 test/projection-rebuild-progress-9192.test.ts
+test/promoted-takes-kept.test.ts
 test/propose-cited-pages-12339.test.ts
 test/provenance-drift-7891.test.ts
 test/provenance-stamps-7873.test.ts
@@ -1550,6 +1553,7 @@ test/sync-working-tree-sparse-checkout.test.ts
 test/synthesis-refresh-hold-13989.test.ts
 test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
+test/take-vector-resize-resume-12857.test.ts
 test/takes-graded-in-database-12355.test.ts
 test/takes-vector-lifecycle-5885.serial.test.ts
 test/terminal-failures-6650.test.ts
