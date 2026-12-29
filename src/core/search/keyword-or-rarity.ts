@@ -70,7 +70,7 @@ export function rareTermScopeOf(opts?: RareTermScope): RareTermScope | undefined
 export function rareTermPagesSql(ftsLang: string, extraPagePredicate = '', useChunkFts = false, countChunks = false): string {
   const table = useChunkFts ? 'chunk_fts' : 'content_chunks';
   // chunk-visibility-ok: the LATERAL page probe applies deleted_at, rederiveHiddenSql and chunkVisibleFilter to every candidate chunk before LIMIT.
-  return `SELECT u.term, numnode(t.q) > 0 AS is_word, m.chunks, COALESCE(m.page_ids, '{}') AS page_ids${countChunks ? `,
+  return `SELECT u.term, m.chunks, COALESCE(m.page_ids, '{}') AS page_ids, numnode(t.q) > 0 AS is_word${countChunks ? `,
       (SELECT count(*)::int FROM (SELECT 1 FROM ${table} LIMIT ${COUNTED_CHUNKS}) held) AS total` : ''}
     FROM unnest($1::text[]) WITH ORDINALITY AS u(term, ord)
     CROSS JOIN LATERAL (SELECT websearch_to_tsquery('${ftsLang}', u.term) AS q) t
