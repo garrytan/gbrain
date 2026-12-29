@@ -21,7 +21,7 @@ The engine's program is fetched if it isn't here yet ([more](copy-to-rust-engine
 Then restart every `gbrain serve` and every agent. Nobody can save while it runs: about five minutes for 20,000 pages. The end says how long it was.
 
 **Gmail, contacts and calendar get nothing new until you run** `gbrain sources add <name> --kind google` **once for each such source.** The end of the move names them. The source keeps its settings and goes on where the old brain stopped, on the same pages, with what you wrote there. What you purged stays out. A page that was only deleted
-in the old brain comes back with your notes when its mail thread, contact or event changes, as it did there. A source that sorts mail by sender (`--ingest-tiers`), keeps a list of private senders or gets its access through gbrain.io is refused, and its pages stay as they are.
+in the old brain comes back with your notes when its mail thread, contact or event changes, as it did there. If it has a table of facts or takes, it comes back marked private. A source that sorts mail by sender (`--ingest-tiers`), keeps a list of private senders or gets its access through gbrain.io is refused, and its pages stay as they are.
 
 The old brain is still there, as it was. It takes no saves, so nobody goes on writing into both. `config.json` has its address under `moved_from`: leave it there.
 **The moved brain can't be made again from its repositories alone.** Back up its whole folder, or keep the old brain.

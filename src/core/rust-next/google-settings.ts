@@ -36,11 +36,23 @@ export function purgedNames(slug: string): string[] {
 /** The same for an item, whose page would be `slug`, with the note that purges make now (`purgedItemMarks`). */
 export const purgedItem = (key: string, id: string, slug: string): string[] => [`item:${sha256(JSON.stringify({ [key]: id }))}`, `page:${sha256(slug)}`, `page:${sha256(`${slug.split('/')[0]}/*-${sha256(id).slice(0, 8)}`)}`];
 
-/** The text, by its hash, that each page of a Google source had when it was last written from Google, by the page's name. One that nobody has changed since still has it. */
-export function writtenFromGoogle(dir: string, source: string): Map<string, string> {
-  const file = join(dir, 'google', `${source}.items`);
-  if (!existsSync(file)) return new Map();
-  return new Map(readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as { slug: string; revision: string }).filter(i => i.revision).map(i => [i.slug, i.revision]));
+export const ID_KEY = { t: 'thread_id', c: 'google_contact_id', e: 'event_id' } as const;
+interface SavedItem { k: string; slug: string; revision: string; gone?: true; left?: true }
+/** What was saved, the last line for each item. */
+export function savedItems<T extends SavedItem = SavedItem>(dir: string, source: string): { all: Map<string, T>; lines: number } {
+  const file = join(dir, 'google', `${source}.items`), all = new Map<string, T>();
+  const lines = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+  // A line that a crash cut short is one whose page is read again.
+  for (const line of lines) try { const item = JSON.parse(line) as T; all.set(item.k, item); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+  return { all, lines: lines.length };
+}
+/** For the way back. `written`: the hash of the text that each page had when it was last written from Google, by its name; nobody has changed one that still has it. `marks`: what a purge of each item leaves in the old brain. */
+export function broughtByGoogle(dir: string, source: string): { written: Map<string, string>; marks: Array<{ slug: string; mark: string }> } {
+  const items = [...savedItems(dir, source).all.values()];
+  return {
+    written: new Map(items.filter(i => i.revision && !i.gone && !i.left).map(i => [i.slug, i.revision])),
+    marks: items.map(({ k, slug }) => { const mark = purgedItem(ID_KEY[k[0] as 't'], k.slice(2), slug)[0]!; return { slug: slug || mark, mark }; }),
+  };
 }
 
 export const googleSettingsFile = (dir: string, source: string) => join(dir, 'google', `${source}.json`);

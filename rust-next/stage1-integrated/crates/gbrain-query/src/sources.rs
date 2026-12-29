@@ -127,7 +127,7 @@ impl Brain {
                 said["as_copied"] = as_copied.into();
                 if as_copied && p.deleted_at.is_some() {
                     let body = now.body(number.into())?;
-                    said["text"] = json!({ "frontmatter": p.frontmatter, "compiled_truth": body.truth, "timeline": body.timeline });
+                    said["text"] = json!({ "frontmatter": p.frontmatter, "compiled_truth": body.truth, "timeline": body.timeline, "tags": p.kept["rows"]["tags"] });
                 }
                 said["versions"] = versions.len().into();
                 said["last"] = json!(versions.iter().rev().find(|v| was(&v.kept, None).is_some_and(|w| by_service(&w))).map(|v| json!({ "title": v.title, "frontmatter": v.frontmatter, "compiled_truth": v.truth })));

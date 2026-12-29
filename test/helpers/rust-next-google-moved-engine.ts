@@ -39,7 +39,8 @@ const drop = async (slug: string, ...how: string[]) => { const { code, all } = a
 const slugOf = async (title: string) => { const line = (await ok(['list', '--source', 'mail', '--limit', '50'])).split('\n').find(l => l.endsWith(`\t${title}`)); expect(line, title).toBeDefined(); return line!.split('\t')[0]!; };
 const times = (text: string, has: string) => text.split(has).length - 1;
 const sync = async () => { const { out, all } = await gbrain(['sync', '--source', 'mail', '--no-embed', '--json']); const said = JSON.parse(out); const ran = (said.sources ?? [said])[0].google; expect(ran, all).toBeDefined(); return ran; };
-const TITLES = ['Kettle', 'Noted', 'Purged', 'Purged long ago', 'Deleted', 'Purged later', 'Trashed', 'Edited later', 'Trashed later', 'Private', 'Deleted noted'];
+const TITLES = ['Kettle', 'Noted', 'Purged', 'Purged long ago', 'Deleted', 'Purged later', 'Trashed', 'Edited later', 'Trashed later', 'Private', 'Deleted noted', 'Deleted late', 'Restored'];
+const TABLE = '## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Olga plans a surprise | fact | 0.9 | private | medium |  |  | chat |  |\n<!--- gbrain:facts:end -->\n';
 const slugs: Record<string, string> = {};
 
 describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
@@ -58,8 +59,9 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     await over(slugs.Private!, (await page(slugs.Private!)).replace(/^---\n/, '---\nvisibility: private\n'));
     await over(slugs['Carol Example']!, `${(await page(slugs['Carol Example']!)).trim()}\n\nCarol likes kettles.\n`);
     for (const title of ['Purged', 'Purged long ago', 'Dora Example']) await drop(slugs[title]!, '--purge');
-    await over(slugs['Deleted noted']!, `${(await page(slugs['Deleted noted']!)).replace(/^---\n/, '---\nvisibility: private\n').trim()}\n\nMy note on a deleted page.\n`);
-    for (const title of ['Deleted', 'Deleted noted']) await drop(slugs[title]!);
+    await over(slugs['Deleted noted']!, `${(await page(slugs['Deleted noted']!)).replace(/^---\n/, '---\ntags: [surprise]\n').trim()}\n\nMy note on a deleted page.\n\n${TABLE}`);
+    await over(slugs['Deleted late']!, `${(await page(slugs['Deleted late']!)).replace(/^---\n/, '---\nvisibility: private\n').trim()}\n\nMy note on a deleted page.\n`);
+    for (const title of ['Deleted', 'Deleted noted', 'Deleted late']) await drop(slugs[title]!);
     await over(slugs.Trashed!, `${(await page(slugs.Trashed!)).replace(/^---\n/, '---\nvisibility: private\n').trim()}\n\nMy note on a trashed mail.\n`);
     mail.threads.get('aa6')!.messages[0]!.labelIds = ['TRASH'];
     changed('aa6');
@@ -92,11 +94,11 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     const nothing = await sync();
     expect([nothing.saved, nothing.deleted, nothing.waiting, nothing.errors, mail.fetched.length, people.lists, events.lists]).toEqual([0, 0, 0, {}, fetched, ...lists]);
 
-    TITLES.forEach((title, i) => more(`aa${i.toString(16)}`, `The second message of ${title}.`));
+    TITLES.slice(0, 11).forEach((title, i) => more(`aa${i.toString(16)}`, `The second message of ${title}.`));
     mail.threads.get('aa6')!.messages[0]!.labelIds = ['INBOX'];
     mail.threads.get('aa8')!.messages.forEach(m => { m.labelIds = ['TRASH']; });
     addThread(mail, 'ab1', Date.now(), 'A new thread.', 'New');
-    changed(...TITLES.map((_, i) => `aa${i.toString(16)}`), 'ab1');
+    changed(...TITLES.slice(0, 11).map((_, i) => `aa${i.toString(16)}`), 'ab1');
     people.changed = [contact('c1', 'Bob Sample', 'bob@example.com'), contact('c2', 'Carol Sample', 'carol@example.com'), contact('c3', 'Dora Example', 'new@example.com')];
     events.changed = [event('e1', 'Tea', Date.now() + 5 * DAY), { id: 'e2', status: 'cancelled' }];
     const ran = await sync();
@@ -107,11 +109,13 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
       const text = await page(slugs[title]!);
       expect([title, times(text, `The first message of ${title}.`), times(text, `The second message of ${title}.`), times(text, 'My note'), times(text, 'visibility: private'), times(text, 'gbrain:own')]).toEqual([title, 1, 1, Number(['Noted', 'Edited later', 'Trashed', 'Deleted noted'].includes(title)), Number(['Private', 'Trashed', 'Deleted noted'].includes(title)), text.includes('My note') ? times(text, 'gbrain:own') : 0]);
     }
+    const surprise = await page(slugs['Deleted noted']!);
+    expect([times(surprise, 'Olga plans a surprise'), times(surprise, 'surprise')], surprise).toEqual([1, 2]);
     const kettle = await page(slugs.Kettle!);
     expect([kettle.includes('482913'), kettle.includes('[redacted:otp]')]).toEqual([false, true]);
     expect([times(await page(slugs['Bob Example']!), 'Bob Sample') > 0, times(await page(slugs['Carol Example']!), 'Carol likes kettles.')]).toEqual([true, 1]);
     const list = await ok(['list', '--source', 'mail', '--limit', '50']);
-    expect([times(list, '\temail\t'), times(list, '\tperson\t'), times(list, '\tmeeting\t')], list).toEqual([8, 2, 1]);
+    expect([times(list, '\temail\t'), times(list, '\tperson\t'), times(list, '\tmeeting\t')], list).toEqual([9, 2, 1]);
   }, 120_000);
 
   test('a complete list, a page that comes back and a lost file of items bring nothing back that was purged', async () => {
@@ -123,19 +127,39 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     expect((await gbrain(['sync', '--source', 'mail', '--no-embed', '--full'])).code).toBe(0);
     for (const title of ['Purged', 'Purged long ago', 'Purged later', 'Dora Example']) expect([title, await there(slugs[title]!)]).toEqual([title, false]);
     expect(times(await page(slugs.Noted!), 'My note from before the move.')).toBe(1);
-  }, 120_000);
+    // Of a page that was deleted before the move only the list of items said that it was private.
+    rmSync(join(dir, 'google', 'mail.items'));
+    more('aab', 'The second message of Deleted late.');
+    changed('aab');
+    await sync();
+    const late = await page(slugs['Deleted late']!);
+    expect(['The second message of Deleted late.', 'My note on a deleted page.', 'visibility: private'].map(t => times(late, t))).toEqual([1, 1, 1]);
+    // One that somebody changed, deleted and restored is his, and one that was new here is purged.
+    await over(slugs.Restored!, `${(await page(slugs.Restored!)).trim()}\n\nMy note on a restored page.\n`);
+    await drop(slugs.Restored!);
+    more('aac', 'The second message of Restored.');
+    changed('aac');
+    await sync();
+    await ok(['restore', slugs.Restored!, '--source', 'mail']);
+    await drop(slugs.New = await slugOf('New'), '--purge');
+  }, 180_000);
 
   test('the way back takes along what came from Google meanwhile, and the old engine goes on with it', async () => {
     expect(await ok(['engine', 'back'])).toContain('Everything that was saved');
     const noted = await page(slugs.Noted!);
     expect([times(noted, 'The second message of Noted.'), times(noted, 'My note from before the move.')]).toEqual([1, 1]);
     for (const title of ['Kettle', 'Noted']) more(`aa${TITLES.indexOf(title)}`, `The third message of ${title}.`);
-    changed('aa0', 'aa1', 'aa5');
+    more('ab1', 'Another message of New.');
+    more('aac', 'The third message of Restored.');
+    changed('aa0', 'aa1', 'aa5', 'ab1', 'aac');
     await ok(['sync', '--source', 'mail', '--no-embed']);
     for (const title of ['Kettle', 'Noted']) {
       const text = await page(slugs[title]!);
       expect([title, ...['first', 'second', 'third'].map(n => times(text, `The ${n} message of ${title}.`)), times(text, 'My note')], text).toEqual([title, 1, 1, 1, Number(title === 'Noted')]);
     }
-    expect(await there(slugs['Purged later']!)).toBe(false);
+    for (const title of ['Purged later', 'New']) expect([title, await there(slugs[title]!)]).toEqual([title, false]);
+    const restored = await page(slugs.Restored!);
+    expect([times(restored, 'My note on a restored page.'), times(restored, 'The third message of Restored.')]).toEqual([1, 1]);
+    expect(times(await ok(['list', '--source', 'mail', '--limit', '50']), '\tNew\n')).toBe(0);
   }, 180_000);
 });

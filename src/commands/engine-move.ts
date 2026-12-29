@@ -27,7 +27,7 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { sha256 } from '../core/persistence/digest.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
 import { syncContentDirectory } from '../core/sync-applicability.ts';
-import { writtenFromGoogle } from '../core/rust-next/google-settings.ts';
+import { broughtByGoogle, linkedGoogle } from '../core/rust-next/google-settings.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { givenSettings, readSetting, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
 import { copyBrain, reason, report } from './engine-copy.ts';
@@ -265,15 +265,24 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
   }
 }
 
-/** Pages that came from Google meanwhile, and that nobody has changed there since. Without the mark their text would count as somebody's notes at the next message. */
-async function markGoogles(engine: BrainEngine, dir: string, there: There, held: ReadonlySet<string>): Promise<void> {
-  const written = new Map<string, Map<string, string>>(), pages: Array<{ source: string; slug: string }> = [];
+/** What the old brain has to know before it reads from Google again: which pages came from there meanwhile and nobody has changed since, or else their text would count as somebody's notes, and which items were purged, as it reads all that has changed since the move. */
+async function tellGoogles(engine: BrainEngine, dir: string, session: Talk, there: There, held: ReadonlySet<string>): Promise<void> {
+  const google = new Map(linkedGoogle(dir).map(({ id }) => [id, broughtByGoogle(dir, id)]));
+  if (!google.size) return;
+  const pages: Array<{ source: string; slug: string }> = [];
   for await (const { page, file, current } of there.changes()) {
     if (!page || !current || page.deleted_at || typeof file !== 'string' || held.has(`${page.source}/${page.slug}`)) continue;
-    if (!written.has(page.source)) written.set(page.source, writtenFromGoogle(dir, page.source));
-    if (written.get(page.source)!.get(page.slug) === sha256(file)) pages.push(page);
+    if (google.get(page.source)?.written.get(page.slug) === sha256(file)) pages.push(page);
   }
-  if (pages.length) await writeRows(engine, async tx => { for (const { source, slug } of pages) await markRendered(tx, 'google', source, slug); });
+  const purges: Array<{ source: string; slug: string; mark: string }> = [];
+  for (const [source, { marks }] of google) for (let at = 0; at < marks.length; at += PAGES_AT_ONCE) {
+    const some = marks.slice(at, at + PAGES_AT_ONCE), are = (await session.ask({ purged: { source, hashes: some.map(m => m.mark) } })).purged as boolean[];
+    purges.push(...some.filter((_, i) => are[i]).map(m => ({ source, ...m })));
+  }
+  await writeRows(engine, async tx => {
+    for (const { source, slug } of pages) await markRendered(tx, 'google', source, slug);
+    for (const { source, slug, mark } of purges) await tx.executeRaw('INSERT INTO page_purges (source_id, content_hash, slug) SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM sources WHERE id = $1) ON CONFLICT DO NOTHING', [source, mark, slug]);
+  });
 }
 
 /** How much is back, or the exit code if gbrain can't go back to that brain. */
@@ -318,7 +327,7 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
     return 1;
   }
   const held = differences.filter(d => d.what === 'held');
-  await markGoogles(engine, closed.to, there, new Set(held.map(d => d.name)));
+  await tellGoogles(engine, closed.to, session, there, new Set(held.map(d => d.name)));
   for (const d of held) if (d.file !== undefined) keep(d.name, Buffer.from(d.file));
   lines(differences.filter(d => d.what === 'note')).forEach(l => say(l));
   if (!held.length) return counts;
