@@ -40,7 +40,9 @@ export async function runAuthenticatedSyncSlice(engine: BrainEngine, params: Rec
         return {...result,source_id:sourceId};
       }
       const {performOwnerSlice}=await import('../../commands/sync/perform.ts');
-      return {...await performOwnerSlice(engine,{...wire.options,sourceId,signal:controller.signal},{maxPages:25,maxMs:1000,syncedAt:source.synced_at,...(wire.timeoutSeconds>0?{timeoutAtMs:startedAt+wire.timeoutSeconds*1000}:{})}),source_id:sourceId};
+      // #12386: a managed sync never pulls, so the owner implies --no-pull as a direct CLI sync does; the client says so.
+      const pullSkipped=!wire.options.noPull&&!wire.options.dryRun;
+      return {...(pullSkipped?{pull_skipped:true}:{}),...await performOwnerSlice(engine,{...wire.options,...(pullSkipped?{noPull:true}:{}),sourceId,signal:controller.signal},{maxPages:25,maxMs:1000,syncedAt:source.synced_at,...(wire.timeoutSeconds>0?{timeoutAtMs:startedAt+wire.timeoutSeconds*1000}:{})}),source_id:sourceId};
     })();
     return await work;
   } finally {if(timer)clearTimeout(timer);unregister();}

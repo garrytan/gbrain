@@ -24,7 +24,7 @@
  * turn hook, so `visibility: private` pages never become candidates.
  *
  * Score = recency-decay(vs anchor) × longest-prefix boost from
- * DEFAULT_SOURCE_BOOSTS, plus a fixed pin bonus for tag-pinned pages.
+ * FOLDER_STANDING, plus a fixed pin bonus for tag-pinned pages.
  * Order: (score desc, slug asc) — a total order.
  *
  * Bodies via a second direct `engine.getPage(slug, {sourceId})` read —
@@ -46,7 +46,7 @@
 import { loadRelationshipNotes, relationshipNoteKey } from '../link-relationship-notes.ts';
 import { createHash } from 'crypto';
 import { estimateTokens, packToBudget } from '../search/token-budget.ts';
-import { DEFAULT_SOURCE_BOOSTS } from '../search/source-boost.ts';
+import { FOLDER_STANDING } from '../search/source-boost.ts';
 import type { GetPageOpts, Page, PageFilters } from '../types.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -169,7 +169,7 @@ export interface CompileViewResult {
 
 /** Boost prefixes sorted longest-first once — longest-prefix-match wins. */
 const BOOST_PREFIXES: ReadonlyArray<[string, number]> = Object.entries(
-  DEFAULT_SOURCE_BOOSTS,
+  FOLDER_STANDING,
 ).sort((a, b) => b[0].length - a[0].length);
 
 function prefixBoost(slug: string): number {
