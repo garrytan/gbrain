@@ -119,9 +119,10 @@ export async function ownerTurn(ctx: OperationContext, window: string, asked: Re
   return reply(turn.text);
 }
 
-/** The one line a session start says when GBrain can't tell whose session it is; `unbound` names the command that settles it. */
-export function ownSessionNote(harness: string | undefined, unbound: boolean | 'server'): string {
+/** The one line a session start says when GBrain can't tell whose session it is: why, or the command that settles it. */
+export function ownSessionNote(harness: string | undefined, unbound: boolean | 'server' | 'several'): string {
   const command = unbound === 'server' ? 'gbrain auth rescope --token <name> --member <owner>` on the brain\'s machine' : `gbrain setup ${harness === 'codex' ? 'codex' : 'claude-code'} --stdio-member <owner>\``;
   return "GBrain can't tell whose session this is, so it left the owner's private notes out."
-    + (unbound ? ` If this is the owner's session, bind its connection once: \`${command}.` : '');
+    + (unbound === 'several' ? ' The settings here name more than one gbrain connection, or one from this project\'s files; with only one, in the owner\'s own settings, it can tell.'
+      : unbound ? ` If this is the owner's session, bind its connection once: \`${command}.` : '');
 }

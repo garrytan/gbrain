@@ -276,9 +276,10 @@ function codexClient(transcript: string | undefined): { name?: string; thread?: 
   let fd: number | undefined;
   try {
     fd = openSync(transcript, 'r');
-    const buf = Buffer.alloc(64 * 1024);
-    const header = buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0)).split('\n')[0]!;
-    if (!header.includes('"session_meta"')) return {};
+    const buf = Buffer.alloc(256 * 1024);
+    const text = buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0));
+    const header = text.split('\n')[0]!;
+    if (header === text || !header.includes('"session_meta"')) return {}; // a line cut short may hide who opened it
     const thread = /"thread_source"\s*:\s*"([^"\\]*)"/.exec(header)?.[1] ?? 'user';
     return { name: /"originator"\s*:\s*"([^"\\]*)"/.exec(header)?.[1], ...(/"source"\s*:\s*\{/.test(header) || thread !== 'user' ? { thread: true } : {}) };
   } catch { // silent-read-ok: a rollout that cannot be read names no client

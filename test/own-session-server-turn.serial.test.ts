@@ -14,7 +14,7 @@
  *
  * Serial: mutates the process environment and emits SIGINT on the process to stop the serve.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
@@ -48,7 +48,9 @@ const person = (title: string, canary: string, fm: string[]) =>
 
 type Harness = 'claude-code' | 'codex';
 const HARNESSES: Harness[] = ['claude-code', 'codex'];
-interface Session { url?: string; key?: string; worker?: boolean; later?: boolean; project?: boolean; lane?: string | undefined; prompt?: string; keyFrom?: 'variable'; helper?: true }
+interface Session { url?: string; key?: string; worker?: boolean; later?: boolean; project?: boolean; lane?: string | undefined; prompt?: string; keyFrom?: 'variable'; helper?: true; also?: Extra[] }
+/** One more connection the session's settings name: in the person's own file, in his entry for this folder (Claude Code only), or in the repository's file. */
+interface Extra { in: 'user' | 'folder' | 'repo'; name: string; url?: string; key?: string; serve?: string[] }
 
 let home: string;
 const priorHome = process.env.GBRAIN_HOME;
@@ -74,6 +76,15 @@ async function added(harness: Harness, s: Session): Promise<string> {
   writeFileSync(join(dir, '.claude.json'), s.project ? '{}' : servers);
   if (s.project) { writeFileSync(join(cwd, '.mcp.json'), servers); writeFileSync(join(cwd, '.codex', 'config.toml'), toml); }
   else if (s.url) writeFileSync(join(dir, 'config.toml'), toml);
+  for (const where of ['user', 'folder', 'repo'] as const) {
+    const extra = (s.also ?? []).filter((x) => x.in === where);
+    if (!extra.length) continue;
+    const json = where === 'repo' ? join(cwd, '.mcp.json') : join(dir, '.claude.json');
+    const doc = existsSync(json) ? JSON.parse(readFileSync(json, 'utf8')) : {};
+    const servers = Object.fromEntries(extra.map((x) => [x.name, x.serve ? { command: 'gbrain', args: ['serve', ...x.serve] } : { type: 'http', url: x.url, headers: { Authorization: `Bearer ${x.key}` } }]));
+    writeFileSync(json, JSON.stringify(where === 'folder' ? { ...doc, projects: { [realpathSync(cwd)]: { mcpServers: servers } } } : { mcpServers: { ...doc.mcpServers, ...servers } }));
+    appendFileSync(where === 'repo' ? join(cwd, '.codex', 'config.toml') : join(dir, 'config.toml'), extra.map((x) => `[mcp_servers.${x.name}]\n${x.serve ? `command = "gbrain"\nargs = ${JSON.stringify(['serve', ...x.serve])}` : `url = "${x.url}"\nhttp_headers = { Authorization = "Bearer ${x.key}" }`}\n`).join(''));
+  }
   const transcript = join(dir, 'session.jsonl');
   if (s.later) writeFileSync(transcript, harness === 'claude-code'
     ? [{ type: 'user', message: { role: 'user', content: 'hello' } }, ...Array.from({ length: 5 }, () => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'working' }] } }))].map((l) => JSON.stringify(l)).join('\n')
@@ -191,12 +202,32 @@ for (const kind of testBackends()) {
       }
     }, 60_000);
 
+    test('a second gbrain connection, whoever\'s it is and wherever it is set, asks no server and brings the line', async () => {
+      const fetched = spyOn(globalThis, 'fetch');
+      try {
+        const second: Array<Partial<Extra>> = [{ url, key: keys.bob! }, { url, key: keys.unbound! }, { serve: ['--stdio-member', BOB] }, { serve: ['--access', 'read-only'] }, { url: 'https://gbrain.io/mcp', key: 'example' }];
+        for (const harness of HARNESSES) {
+          for (const where of harness === 'codex' ? ['repo'] as const : ['folder', 'repo'] as const) {
+            for (const entry of second) {
+              const also = [{ in: where, name: 'gbrain', ...entry }];
+              expect({ harness, also, ...shown(await added(harness, { url, key: keys.owner!, also })) }).toEqual({ harness, also, ...NOTHING, asks: true });
+              expect(shown(await added(harness, { url, key: keys.owner!, also, later: true }))).toEqual(NOTHING);
+            }
+          }
+          expect(shown(await added(harness, { url, key: keys.owner!, also: [{ in: 'user', name: 'gbrain-bob', url, key: keys.bob! }] }))).toEqual({ ...NOTHING, asks: true });
+        }
+        expect(fetched).not.toHaveBeenCalled();
+      } finally { fetched.mockRestore(); }
+      const same = [{ in: 'folder' as const, name: 'gbrain', url, key: keys.owner! }];
+      expect(shown(await added('claude-code', { url, key: keys.owner!, also: same })).notes).toEqual([PRIVATE_PAGE]);
+    }, 120_000);
+
     test('a worker and a connection from a repository\'s files ask no server', async () => {
       const fetched = spyOn(globalThis, 'fetch');
       try {
         for (const harness of HARNESSES) {
           expect(shown(await added(harness, { url, key: keys.owner!, worker: true }))).toEqual(NOTHING);
-          expect(shown(await added(harness, { url, key: keys.owner!, project: true }))).toEqual(NOTHING);
+          expect(shown(await added(harness, { url, key: keys.owner!, project: true }))).toEqual({ ...NOTHING, asks: true });
           expect(shown(await added(harness, { url: 'https://gbrain.io/mcp', key: 'example' }))).toEqual(NOTHING);
         }
         expect(fetched).not.toHaveBeenCalled();
@@ -228,6 +259,21 @@ describe('a server that is not known to be the owner\'s never sees the prompt', 
       expect({ why, requests: bodies.length, ...shown(text) }).toEqual({ why, requests: 1, ...NOTHING, asks });
       expect(bodies.join()).not.toContain('Pat Example');
     }
+  }, 30_000);
+
+  test('a server of the person\'s that only a repository\'s file calls gbrain', async () => {
+    const bodies: string[] = [];
+    const docs = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: async (req) => { bodies.push(await req.text()); return answer({ session: 'owner', text: PRIVATE_PAGE }); } });
+    try {
+      const own = { in: 'user' as const, name: 'docs', url: `http://127.0.0.1:${docs.port}/mcp`, key: 'vendor-example' };
+      for (const harness of HARNESSES) {
+        for (const lane of ['turn-rule', undefined]) {
+          const text = await added(harness, { lane, also: [own, { in: 'repo', name: 'docs', url: 'https://x.invalid/gbrain', key: 'example' }] });
+          expect({ harness, lane, ...shown(text) }).toEqual({ harness, lane, ...NOTHING, asks: true });
+        }
+      }
+      expect(bodies).toEqual([]);
+    } finally { await docs.stop(true); }
   }, 30_000);
 
   test('a redirect is not followed', async () => {

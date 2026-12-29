@@ -135,35 +135,33 @@ async function askServer(url: string, auth: string, args: Record<string, unknown
 }
 
 /**
- * What a prompt gets from the servers this harness reaches over HTTP: the notes that fit it when the brain owner types
+ * What a prompt gets from the server this harness reaches over HTTP: the notes that fit it when the brain owner types
  * in the session and the connection's own key is the owner's, else nothing; on the first prompt, `note` says when
- * GBrain can't tell. Null without such a connection. The first request names nobody's prompt, so a server that belongs
- * to someone else never gets it, and neither does a connection that a repository's files name.
+ * GBrain can't tell. Null without such a connection. It asks only when the settings hold one gbrain connection and the
+ * person wrote it himself: with a second one, or one from a repository's files, the session may use another key. The
+ * first request names nobody's prompt, so a server that belongs to someone else never gets it.
  */
 export async function serverTurn(io: HookSession, cwd: string, turn: { window: readonly WindowTurn[]; priorContext?: string; sessionId?: string; first: boolean; timeoutMs: number; only?: boolean }): Promise<{ text: string; note: string } | null> {
   const harness = io.harness ?? 'claude-code';
   if (harness !== 'claude-code' && harness !== 'codex') return null;
   const env = io.env ?? process.env;
   const all = await connections(harness, startFolders(cwd, env)).catch((): Connection[] => []); // silent-read-ok: an unreadable config names no server to ask
-  if (turn.only && !all.every(overHttp)) return null;
-  const mine = all.filter((c) => c.own && overHttp(c));
-  const reach = new Map(mine.flatMap(({ entry }) => {
-    const auth = authorization(entry as Record<string, unknown>, env);
-    return auth ? [[`${String(entry!.url)} ${auth}`, { url: String(entry!.url), auth }] as const] : [];
-  }));
-  if (!mine.length) return null;
+  if (!all.some(overHttp) || (turn.only && !all.every(overHttp))) return null;
   const whose = speaks(io, harness, env);
   if (whose === 'other' || (whose === 'unsure' && !turn.first)) return null;
   const { ownSessionNote } = await import('../core/context/own-session.ts');
-  if (!reach.size) return { text: '', note: turn.first ? ownSessionNote(harness, false) : '' }; // the harness signs in another way (OAuth, a headers helper)
+  const nothing = (unbound: Parameters<typeof ownSessionNote>[1]) => ({ text: '', note: turn.first ? ownSessionNote(harness, unbound) : '' });
+  if (!all.every((c) => c.own) || new Set(all.map(({ name, entry }) => JSON.stringify([name, entry]))).size > 1) return nothing('several');
+  const entry = all[0]!.entry as Record<string, unknown>;
+  const auth = authorization(entry, env);
+  if (!auth) return nothing(false); // the harness signs in another way (OAuth, a headers helper)
   const signal = AbortSignal.timeout(turn.timeoutMs);
-  const answers = await Promise.all([...reach.values()].map(async ({ url, auth }): Promise<ServerAnswer> => {
-    const session = (await askServer(url, auth, { window: 'user: hello', include_private: false }, signal))?.session;
-    if (whose !== 'owner' || session !== 'owner') return { session };
-    const window = turn.window.map((t) => `${t.role}: ${t.text}`).join('\n');
-    return { session, text: (await askServer(url, auth, { window, ...(turn.priorContext ? { prior_context: turn.priorContext } : {}), ...(turn.sessionId ? { session_id: turn.sessionId } : {}) }, signal))?.text };
-  }));
-  const is = (session: ConnectionOwner) => answers.some((a) => a.session === session);
-  const unsure = turn.first && (whose === 'owner' ? is('unbound') && !is('owner') : is('unbound') || is('owner'));
-  return { text: answers.map((a) => a.text).filter(Boolean).join('\n\n'), note: unsure ? ownSessionNote(harness, whose === 'owner' ? 'server' : false) : '' };
+  const ask = (args: Record<string, unknown>) => askServer(String(entry.url), auth, args, signal);
+  const session = (await ask({ window: 'user: hello', include_private: false }))?.session;
+  if (whose === 'unsure') return session === 'owner' || session === 'unbound' ? nothing(false) : null;
+  if (session === 'unbound') return nothing('server');
+  if (session !== 'owner') return null;
+  const window = turn.window.map((t) => `${t.role}: ${t.text}`).join('\n');
+  const answer = await ask({ window, ...(turn.priorContext ? { prior_context: turn.priorContext } : {}), ...(turn.sessionId ? { session_id: turn.sessionId } : {}) });
+  return { text: answer?.text ?? '', note: '' };
 }

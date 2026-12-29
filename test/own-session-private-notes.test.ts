@@ -484,6 +484,7 @@ describe('which hook sessions claim to be the owner\'s own', () => {
         ['a thread another session opened', { ...tui, source: { subagent: { thread_spawn: {} } } }, [mine], 'other'],
         ['a scheduled thread', { ...tui, thread_source: 'automation' }, [mine], 'other'],
         ['the desktop app', { originator: 'Codex Desktop' }, [mine], 'unsure'],
+        ['a first line too long to read to its end', { ...tui, instructions: 'x'.repeat(300_000), thread_source: 'automation' }, [mine], 'unsure'],
         ['a rollout that names no client', {}, [mine], 'unsure'],
         ['a rollout that is none', null, [mine], 'unsure'],
       ] as Array<[string, Record<string, unknown> | null, CodexTerminal[], SessionOwner]>) {

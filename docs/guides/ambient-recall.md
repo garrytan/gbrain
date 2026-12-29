@@ -95,8 +95,10 @@ project's configuration bind gbrain differently, or when the connection is named
 the command line (`--mcp-config`, `-c mcp_servers…`).
 
 **Over HTTP** the prompt hook asks your server whose key the connection has, and sends
-it your prompt only when the answer is the brain's owner. It asks only servers your own
-configuration names, never one a repository's files name. The key must be bound to
+it your prompt only when the answer is the brain's owner. It asks only when your settings
+hold a single gbrain connection and you wrote it in your own configuration. A second one,
+or one from a repository's files, may be the one the session uses, so then it asks no
+server and says so. The key must be bound to
 the owner (`gbrain auth rescope --token <name> --member <you>` on the server). A
 server that doesn't answer within 1.5 seconds adds nothing to that prompt.
 
