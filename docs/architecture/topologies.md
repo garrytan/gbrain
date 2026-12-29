@@ -696,10 +696,16 @@ Other cases, by the ownership records that remain:
   error.
 - <a id="lost-reservation"></a>*Same path and directory, reservation gone (#10260):* when
   the reservation beside the root was deleted (a file-sync client or a cleanup
-  of the parent folder) and the stamp still names this owner, the recorded root
-  and the directory's exact device, inode and birth time, every verb refuses
-  `recovery_required` with detail `ownership_reservation_missing` and a `fix`.
-  Run the self-transfer **without** `--confirm-relocated-root`: prepare checks
+  of the parent folder, a container whose disk is mounted at the checkout itself)
+  and the stamp still names this owner, the recorded root and the directory's exact
+  inode and birth time, the owner's next write re-creates it by itself: the
+  database must say that this host owns the checkout at this path, no transfer may
+  be prepared, and Git must still hold what sync imported last and the newest commit gbrain
+  made itself (a disk set back to before it does not). Without such a commit an older disk
+  is taken as at any other mount: sync can then bring its older text in, and the newer text stays in the page's history. The stamp keeps the
+  mark of the last `set-path`, so a folder that another one replaced stays refused.
+  Otherwise every verb refuses `recovery_required` with detail
+  `ownership_reservation_missing` and a `fix`. Run the self-transfer **without** `--confirm-relocated-root`: prepare checks
   the stamp against this brain and the worktree this host owns under the
   worktree lock, accept re-creates the reservation with the stamp's token
   (exclusive create, so a racing claimant wins and accept refuses). An active
@@ -752,7 +758,8 @@ token, so a recreated root does not block it but a token mismatch does.
 
 For containers, persist the canonical source root, its sibling-reservation
 parent, persistence home and stable lock/coordination directory together across
-recreation. Storage preflight reports each location and can identify Linux
+recreation. The reservation alone may be lost: with a disk mounted exactly at the
+source root, the first write after each deploy re-creates it ([above](#lost-reservation)). Storage preflight reports each location and can identify Linux
 overlay/tmpfs backing, but a mount shown as present is **not** attested durable.
 When `GBRAIN_HOME` lies inside the checkout, the lock directory is not the persistence
 home (see [where the coordination lock lives](#coordination-lock)): set

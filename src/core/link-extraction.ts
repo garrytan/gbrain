@@ -21,7 +21,8 @@ import { ENTITY_REF_RE, barePathMatches, entityRefMatches, fileLinkMatches, file
 import { datedLines, hasExplicit, narrativeRefs } from './link-temporal-evidence.ts';
 import { statesRole } from './link-role-priors.ts';
 import { restOfLine, withScanLimit } from './text-scan.ts';
-import { crossesDelegatedClause, currentPageSlug, edgeTakesVerb, hasSentenceBreak, isDelegatedRelativeClause, isPassiveInvestmentBefore, isPostLinkObjectVerb, isThirdPartyPostLinkSubject, locateLinkSpan } from './link-target-roles.ts';
+import { crossesDelegatedClause, currentPageSlug, edgeTakesVerb, hasSentenceBreak, isPerson, isDelegatedRelativeClause, isPassiveInvestmentBefore, isPostLinkObjectVerb, isThirdPartyPostLinkSubject, locateLinkSpan } from './link-target-roles.ts';
+import { maskLinkNames } from './link-role-priors.ts';
 import { rangeTester, roleTriggerText, rolePriorSuppressedRanges } from './machine-sections.ts';
 import { statedRelationTypes } from './line-grammar.ts';
 import { isValidSourceId } from './source-id.ts';
@@ -127,8 +128,9 @@ export { parseInlineCitationTimelineEntries, type InlineCitationTimelineCandidat
 // 2026-10-05T03: typed relation lines (core/line-grammar.ts) state their link's type; a per-edge verb that
 // belongs to another link in the window no longer types this one; "joined [X] as <role>" reads as works_at.
 // 2026-12-18: #12830 — exclude transcript pages from wanted_links and filter shell/non-note-asset wanted targets.
+// 2026-12-29: #14749 — linked pages' names and bare `portfolio` no longer type links; "[person] is a co-founder" founds no person.
 // A bump needs its entry in EXTRACTOR_BUMP_NOTES (link-extraction-watermark.ts), copied into the CHANGELOG at ship.
-export const LINK_EXTRACTOR_VERSION_TS = '2026-12-18T00:00:00Z';
+export const LINK_EXTRACTOR_VERSION_TS = '2026-12-29T00:00:00Z';
 
 // ─── Entity references ──────────────────────────────────────────
 
@@ -652,6 +654,7 @@ function makeTypeFor(slug: string, content: string, pageType: PageType, opts: Ex
   const isAttendancePage = isAttendanceOriginPage({ type: pageType, slug, frontmatter: opts.frontmatter });
   const inMachineSection = rangeTester(rolePriorSuppressedRanges(stripCodeBlocks(content)));
   const roleText = opts.roleText ?? roleTriggerText(content);
+  let named: string | undefined; // the content with linked pages' names masked, for the verb rules: cut from the whole text, since a window can cut a link
   const attendanceRanges = !isRetiredOrigin && isAttendancePage ? attendanceEvidenceRanges(content) : [];
   const statedType = statedRelationTypes(content, { ...opts.lineGrammar, declaredVerbs: pack?.link_types.map(lt => lt.name) });
   return (ctx, targetSlug, idx, sourceId, bodyReference = true) => {
@@ -689,7 +692,8 @@ function makeTypeFor(slug: string, content: string, pageType: PageType, opts: Ex
     }
     const suppressPrior = idx !== undefined && idx >= 0 && inMachineSection(idx);
     const trace = traceLinkTypeImpl(pageType, ctx, suppressPrior ? undefined : roleText, targetSlug,
-      opts.targetType ? targetType ?? null : undefined, bodyReference && idx !== undefined && idx >= 0 ? excerptAnchor(content, idx, 240) : undefined, roleText, !!explain, slug);
+      opts.targetType ? targetType ?? null : undefined, bodyReference && idx !== undefined && idx >= 0 ? excerptAnchor(content, idx, 240) : undefined, roleText, !!explain, slug,
+      bodyReference && idx !== undefined && idx >= 0 ? excerpt(named ??= maskLinkNames(content), idx, 240) : undefined);
     const { type, ...why } = trace;
     if (pack?.link_types.some(lt => lt.name === type && (lt.inference?.page_type || lt.inference?.target_type))) return decide('mentions', { ...why, packRule: type });
     return decide(type, why);
@@ -1255,7 +1259,7 @@ const coordinated = (between: string) => {
 };
 const GLOBAL_VERB_RULES = VERB_RULES.map(r => ({ ...r, re: new RegExp(r.re.source, `${r.re.flags.replace('g', '')}g`) })); // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- recompiles the module's own literal VERB_RULES patterns
 interface Attachment { rule: VerbRule | null; suppressed: string[]; otherLink: boolean; otherSubject: boolean }
-function attachedVerb(context: string, targetSlug?: string, anchor?: number, explain = false, investorPrior: () => boolean = () => false, targetType?: string | null, pageType?: PageType, pageSlug?: string): Attachment | undefined {
+function attachedVerb(context: string, verbText: string, targetSlug?: string, anchor?: number, explain = false, investorPrior: () => boolean = () => false, targetType?: string | null, pageType?: PageType, pageSlug?: string): Attachment | undefined {
   const span = locateLinkSpan(context, targetSlug, anchor);
   if (!span) return undefined;
   const [linkStart, linkEnd] = span;
@@ -1264,8 +1268,8 @@ function attachedVerb(context: string, targetSlug?: string, anchor?: number, exp
   let otherLink = false; let otherSubject = false;
   for (const r of GLOBAL_VERB_RULES) {
     if (!ruleOn(r)) continue;
-    for (const m of context.matchAll(r.re)) {
-      const start = m.index ?? 0; const end = start + m[0].length; const head = start < linkStart && end > linkEnd ? context.slice(start, linkStart) : null; // non-null: the match spans the link ("led [X]'s Series A")
+    for (const m of verbText.matchAll(r.re)) {
+      const start = m.index ?? 0; const end = start + m[0].length; m[0] = context.slice(start, end); const head = start < linkStart && end > linkEnd ? context.slice(start, linkStart) : null; // non-null: the match spans the link ("led [X]'s Series A")
       const between = end <= linkStart ? context.slice(end, linkStart) : start >= linkEnd ? context.slice(linkEnd, start) : '';
       if ((end <= linkStart && (LINK_MARK_RE.test(m[0]) || (LINK_MARK_RE.test(between) && !coordinated(between)))) || (head !== null && LINK_MARK_RE.test(head))
         || (start >= linkEnd && (LINK_MARK_RE.test(between) || LINK_MARK_RE.test(m[0]) || /^\s*(?:[:—–-]\s*)?(?:(?:with|at|to|for|of|in|into|on)\s+)?\[/i.test(context.slice(end))))) {
@@ -1276,6 +1280,7 @@ function attachedVerb(context: string, targetSlug?: string, anchor?: number, exp
       if (end <= linkStart && isPassiveInvestmentBefore(r.verb, m[0], between)) { otherSubject = true; if (explain) suppressed.push(`${r.id}:passive-direction`); continue; }
       if (start >= linkEnd && isPostLinkObjectVerb(r.verb, m[0], between, context.slice(end), pageSlug, pageType)) { if (isThirdPartyPostLinkSubject(r.verb, m[0], between)) otherSubject = true; if (explain) suppressed.push(`${r.id}:post-link-object`); continue; }
       if ((end <= linkStart || head !== null) && (isDelegatedRelativeClause(pageType, clauseBefore(context, start), pageSlug, m[0], r.verb) || crossesDelegatedClause(head ?? between))) { otherSubject = true; if (explain) suppressed.push(`${r.id}:other-subject`); continue; }
+      if (start >= linkEnd && r.verb === 'founded' && isPerson(targetSlug, targetType)) { otherSubject = true; if (explain) suppressed.push(`${r.id}:linked-founder`); continue; } // "[[people/x]] is a co-founder" says what x is (#14749)
       const veto = unitVerbVeto({ rule: r, context, start, end, investorPrior, linkStart, linkEnd });
       if (veto) { suppressed.push(veto); continue; }
       if (!edgeTakesVerb(pageType, r.verb, targetSlug, targetType)) { if (explain) suppressed.push(`${r.id}:target-role`); continue; }
@@ -1326,7 +1331,8 @@ export function inferLinkType(pageType: PageType, context: string, globalContext
 export function traceLinkType(pageType: PageType, context: string, globalContext?: string, targetSlug?: string, targetType?: string | null, anchor?: number, pageText?: string, explain = false): LinkTypeTrace {
   return traceLinkTypeImpl(pageType, context, globalContext, targetSlug, targetType, anchor, pageText, explain);
 }
-function traceLinkTypeImpl(pageType: PageType, context: string, globalContext?: string, targetSlug?: string, targetType?: string | null, anchor?: number, pageText?: string, explain = false, pageSlug?: string): LinkTypeTrace {
+function traceLinkTypeImpl(pageType: PageType, context: string, globalContext?: string, targetSlug?: string, targetType?: string | null, anchor?: number, pageText?: string, explain = false, pageSlug?: string, masked?: string): LinkTypeTrace {
+  const verbText = masked?.length === context.length ? masked : maskLinkNames(context);
   const out = (type: string, rule: string | null, attachment: LinkTypeTrace['attachment'] = 'none', suppressed: string[] = [], prior: string | null = null): LinkTypeTrace =>
     ({ type, rule, attachment, suppressed, prior, unit: unitOfRule(rule) ?? unitOfRule(suppressed.find(id => id.startsWith('unit.'))) });
   if (pageType === 'media') {
@@ -1345,13 +1351,13 @@ function traceLinkTypeImpl(pageType: PageType, context: string, globalContext?: 
   // (then the Chinese rules), over the verbs that belong to this link: in
   // "works at [A] and also advises [B]", A is works_at and B advises.
   const investorPrior = () => pageType === 'person' && statesRole('investor', pageText ?? globalContext ?? '');
-  const attached = attachedVerb(context, targetSlug, anchor, explain, investorPrior, targetType, pageType, pageSlug ?? currentPageSlug());
+  const attached = attachedVerb(context, verbText, targetSlug, anchor, explain, investorPrior, targetType, pageType, pageSlug ?? currentPageSlug());
   if (attached?.rule) return out(attached.rule.verb, attached.rule.id, 'attached', attached.suppressed);
   const suppressed = attached?.suppressed ?? [];
   if (attached === undefined) {
     for (const r of GLOBAL_VERB_RULES) {
       if (!ruleOn(r)) continue;
-      for (const m of context.matchAll(r.re)) {
+      for (const m of verbText.matchAll(r.re)) {
         const veto = unitVerbVeto({ rule: r, context, start: m.index ?? 0, end: (m.index ?? 0) + m[0].length, investorPrior });
         if (veto) { suppressed.push(veto); continue; }
         if (!edgeTakesVerb(pageType, r.verb, targetSlug, targetType)) { suppressed.push(`${r.id}:target-role`); continue; }
