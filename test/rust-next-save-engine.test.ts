@@ -193,7 +193,7 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     // An agent that is kept to one source hears where else his fact is.
     const kept = await session('alice', undefined, [], { GBRAIN_SOURCE: 'team' });
     const [own, open] = [await kept.call('remember', { ...say, fact: 'She has the keys' }), await kept.call('remember', { ...say, fact: 'He has a map', share: true })];
-    const elsewhere = (said: { notices?: Array<{ code: string }> }) => (said.notices ?? []).filter(n => n.code === 'saved_elsewhere');
+    const elsewhere = (said: { notices?: Array<{ code: string; why?: string }> }) => (said.notices ?? []).filter(n => n.code === 'saved_elsewhere');
     expect({ in: own.source_id, says: elsewhere(own), open: elsewhere(open) }).toEqual({ in: 'alice', says: [{ code: 'saved_elsewhere', why: expect.stringContaining('source_id: alice') }], open: [] });
     expect((await kept.call('recall', { grep: 'the keys' })).facts).toEqual([]);
     expect((await kept.call('recall', { grep: 'the keys', source_id: 'alice' })).facts).toHaveLength(1);
