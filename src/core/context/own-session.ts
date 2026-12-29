@@ -107,13 +107,14 @@ export async function ownerTurn(ctx: OperationContext, window: string, asked: Re
     : callerIsOwner() ? 'owner' : currentCallerAccess().identity.some((p) => p.startsWith('member:')) ? 'other' : 'unbound';
   const reply = (text: string) => ({ protocol_version: MEMORY_VERBS_VERSION, entities: [], cards: [], open_threads: [], facts: [], entity_facts: [], text, session });
   if (session !== 'owner' || asked.include_private === false) return reply('');
-  const [{ assembleTurnContext }, { parseWindow }, { lexicalArmsEnabled }, { sourceScopeOpts }] = await Promise.all([
-    import('./turn-context.ts'), import('./volunteer.ts'), import('./reflex.ts'), import('../ops/context.ts')]);
+  const [{ assembleTurnContext }, { parseWindow }, { lexicalArmsEnabled }, { sourceScopeOpts }, { proactiveEligibility }] = await Promise.all([
+    import('./turn-context.ts'), import('./volunteer.ts'), import('./reflex.ts'), import('../ops/context.ts'), import('../eligibility/registry.ts')]);
   const scope = sourceScopeOpts(ctx);
   const readable = scope.sourceIds ?? [scope.sourceId ?? 'default'];
   const home = ctx.sourceId && readable.includes(ctx.sourceId) ? ctx.sourceId : readable[0]!;
   const turn = await assembleTurnContext(ctx.engine, {
     sourceId: home, pageSourceIds: [...new Set([home, ...readable])], window: parseWindow(window), ownSession: true, lexicalArms: lexicalArmsEnabled(ctx.config),
+    eligibility: await proactiveEligibility(ctx, 'hook.user_prompt'),
     ...(typeof asked.prior_context === 'string' ? { priorContextText: asked.prior_context } : {}),
     ...(typeof asked.session_id === 'string' ? { sessionId: asked.session_id } : {}),
   });

@@ -25,9 +25,12 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { PRIVATE_NOTES_KEY } from '../src/core/context/own-session.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { setTokenMinTrust } from '../src/core/trust/min-trust.ts';
+import type { TrustTier } from '../src/core/trust/tier.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
 import { freePort } from './helpers/serve-http.ts';
@@ -127,10 +130,13 @@ for (const kind of testBackends()) {
         keys[name] = minted.token;
         if (member) await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
         else await readsUnscopedOnPurpose(engine, minted.id);
+        return minted.id;
       };
       await mint('owner', OWNER, ['default']);
       await mint('ownerBoth', OWNER, ['default', 'second-example']);
       await mint('ownerSecond', OWNER, ['second-example']);
+      const floored = await mint('ownerFloor', OWNER, ['default']);
+      await setTokenMinTrust(engine, floored, 'operator_curated');
       await mint('bob', BOB, ['default']);
       await mint('unbound', undefined, ['default']);
       await setOwner(engine, OWNER);
@@ -156,6 +162,18 @@ for (const kind of testBackends()) {
       for (const [key, notes] of [['owner', [PRIVATE_PAGE]], ['ownerBoth', [PRIVATE_PAGE, OTHER_SOURCE]], ['ownerSecond', [OTHER_SOURCE]]] as const) {
         expect({ key, notes: shown(await added('claude-code', { url, key: keys[key]! })).notes }).toEqual({ key, notes: [...notes] });
       }
+    }, 60_000);
+
+    test('it keeps to the key\'s own trust floor', async () => {
+      const setTier = (tier: TrustTier) => engine.transaction((tx) => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE pages SET trust_tier = $1 WHERE slug = 'people/pat-example'", [tier])));
+      const before = (await engine.executeRaw<{ trust_tier: TrustTier }>("SELECT trust_tier FROM pages WHERE slug = 'people/pat-example'"))[0]!.trust_tier;
+      try {
+        for (const [tier, notes] of [['agent_written', []], ['operator_curated', [PRIVATE_PAGE]]] as const) {
+          await setTier(tier);
+          expect({ tier, notes: shown(await added('claude-code', { url, key: keys.ownerFloor! })).notes }).toEqual({ tier, notes: [...notes] });
+          expect({ tier, notes: shown(await added('claude-code', { url, key: keys.owner! })).notes }).toEqual({ tier, notes: [PRIVATE_PAGE] });
+        }
+      } finally { await setTier(before); }
     }, 60_000);
 
     test('another member\'s key brings nothing and no line; one bound to nobody brings the line once', async () => {
