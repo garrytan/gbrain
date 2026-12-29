@@ -895,6 +895,7 @@ test/memory-moment/scoped-corrections-shadow.test.ts
 test/memory-moment/scoped-corrections-v2.test.ts
 test/memory-moment/silent-wire-and-standing-rules.test.ts
 test/mentions-archived-sources-11441.test.ts
+test/migrate-after-backup-restore.serial.test.ts
 test/migration-0-53-host-move-7900.test.ts
 test/migration-managed-read-indexes.test.ts
 test/migration-persistence-foreground-committed-index.test.ts
@@ -1293,6 +1294,7 @@ test/request-tools-combined-gbra449.test.ts
 test/requester-scope.test.ts
 test/restated-private-cross-entity-2891.test.ts
 test/restore-keeps-everything.test.ts
+test/restore-keeps-owner-choices.test.ts
 test/restore-keeps-page-trust.test.ts
 test/restored-page-survives-sync.test.ts
 test/restored-skills-source.test.ts
