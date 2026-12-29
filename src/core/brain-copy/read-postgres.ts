@@ -17,8 +17,6 @@ import { opError } from '../ops/contract.ts';
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { pageEligibleSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { isSourceFederated } from '../sources-load.ts';
-import { pageSnapshotKey, readPageSnapshotsBatch } from '../page-snapshot-batch.ts';
-import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { remoteReadCuts, sanitizeRemoteBody } from '../remote-body.ts';
 import { stampTrustMarker } from '../trust/channel.ts';
@@ -303,22 +301,6 @@ async function fileOf(tx: Reader, p: Raw, tags: string[], openTakes: ReadonlySet
 }
 const isPlainObject = (v: unknown): v is Raw => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** A forgotten fact stays in the stored text until the page's next save, and Postgres strikes it out whenever it shows the page. The other side shows the text as it is. */
-async function strikeForgotten(tx: Reader, rows: Raw[]): Promise<void> {
-  const query = tx.executeRaw.bind(tx);
-  let left = rows.filter(p => [p.compiled_truth, p.timeline].some(text => s(text).includes('gbrain:facts:begin')));
-  while (left.length) {
-    const { snapshots, covered } = await readPageSnapshotsBatch(query, left.map(p => ({ slug: s(p.slug), sourceId: s(p.source_id) })), { includeDeleted: true, absentIsNull: true });
-    for (const p of left.slice(0, covered)) {
-      const of = snapshots.get(pageSnapshotKey(s(p.source_id), s(p.slug)));
-      if (!of) throw opError('internal_error', `The page ${s(p.source_id)}/${s(p.slug)} is gone, so nothing after it was copied.`, 'Run the copy again.');
-      const text = p.body_storage === 'segmented' ? await overlayCanonicalBodies(query, s(p.compiled_truth), s(p.timeline), of.withdrawals, { sourceId: s(p.source_id), marker: of.globalPurges, withdrawalMarker: of.globalWithdrawals }) : of.page;
-      p.compiled_truth = text.compiled_truth; p.timeline = text.timeline;
-    }
-    left = left.slice(covered);
-  }
-}
-
 async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySet<string>, policy: ReadEligibility, sent: Sent): Promise<Raw[]> {
   const read = (sql: string) => tx.executeRaw<Raw>(sql, [ids]);
   // The other side has one word for a page nobody finds: deleted. When it really was, if it was, is in `kept`.
@@ -333,7 +315,6 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     if (!text) throw opError('internal_error', `The text of ${s(p.source_id)}/${s(p.slug)} is stored in pieces and one is missing, so nothing after it was copied.`, 'Run gbrain doctor on the Postgres brain, then the copy again.');
     p.compiled_truth = text.truth; p.timeline = text.timeline;
   }
-  await strikeForgotten(tx, rows);
   const tags = group(await read(`SELECT page_id, tag FROM tags WHERE page_id = ANY($1::int[]) ORDER BY page_id, tag`), 'page_id');
   const names = group(await read(`WITH RECURSIVE was AS (
       SELECT p.id, p.source_id, h.old_slug AS slug FROM pages p JOIN slug_rename_history h ON (h.source_id, h.new_slug) = (p.source_id, p.slug) WHERE p.id = ANY($1::int[])

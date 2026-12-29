@@ -1,7 +1,7 @@
 **On the opt-in Rust engine a forgotten fact is gone from every answer, and the same words saved by two people stay two facts.**
 
 ### Fixed
-- With `"engine": "rust-next"`, `forget` now strikes out every row for the same readers that says the same about the same page, also one that a later fact had replaced and one on another page. A brain copied from Postgres to the Rust engine brings the facts you forgot there along as struck out.
+- With `"engine": "rust-next"`, `forget` now strikes out every row for the same readers that says the same about the same page, also one that a later fact had replaced and one on another page.
 - When two people save the same words, one for everybody and one privately, both keep their own fact, whatever the other saves or forgets.
 
 ### Changed

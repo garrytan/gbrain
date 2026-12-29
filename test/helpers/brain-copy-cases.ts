@@ -1,5 +1,4 @@
 import { beforeAll, expect, test } from 'bun:test';
-import { createHash } from 'node:crypto';
 import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../../src/core/brain-copy/read-postgres.ts';
 import { COPIED, FATES, KEPT_WITH_PAGE, KEPT_WITH_ROW, LEFT_OUT, NOT_NEEDED, REFUSED } from '../../src/core/brain-copy/tables.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -219,38 +218,5 @@ export function brainCopyCases(get: () => BrainEngine): void {
 
   test('can\'t write to the brain it reads', async () => {
     await expect(atOnce(tx => tx.executeRaw("UPDATE pages SET title = 'x'"))).rejects.toThrow(/read-only/);
-  });
-
-  test('a fact that was forgotten is struck out in the copy, whether its page was saved since or not', async () => {
-    const run = (sql: string, params: unknown[]) => get().executeRaw<{ id: number }>(sql, params);
-    const fence = (...claims: string[]) => `# Shed\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n${claims.map((c, i) => `| ${i + 1} | ${c} | fact | 1.0 | world | medium |  |  | a talk |  |\n`).join('')}<!--- gbrain:facts:end -->\n`;
-    const text = fence('The door is crimson', 'The roof is indigo', 'The lamp is amber');
-    const made: number[] = [];
-    try {
-      for (const slug of ['sheds/one', 'sheds/deleted', 'sheds/pieces']) {
-        const [row] = await run(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, content_hash, chunker_version, deleted_at) VALUES ('default', $1, 'note', 'Shed', $2, '', 'h', 4, CASE WHEN $1 = 'sheds/deleted' THEN now() END) RETURNING id`, [slug, text]);
-        made.push(row!.id);
-        await run("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', $1, gbrain_fact_fingerprint('the door is Crimson'))", [slug]);
-      }
-      await run("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', '*', gbrain_fact_fingerprint('The lamp is amber'))", []);
-      const bytes = Buffer.byteLength(text);
-      const sha = createHash('sha256').update(text).digest('hex');
-      await run("INSERT INTO page_segment_texts (source_id, sha256, byte_len, line_count, body) VALUES ('default', decode($1, 'hex'), $2, 1, convert_to($3, 'UTF8'))", [sha, bytes, text]);
-      await run(`INSERT INTO page_body_manifest (page_id, occurrence_id, gen_from, seq, region, source_id, sha256, byte_start, byte_len, line_start, line_count, cut_kind, entry_state, static_proj_bytes, static_proj_lines, hash_state)
-        VALUES ($1, 0, 1, 0, 'truth', 'default', decode($2, 'hex'), 0, $3, 0, 1, 'blank', '{}', 0, 0, ''::bytea)`, [made[2], sha, bytes]);
-      await run("UPDATE pages SET body_storage = 'segmented', compiled_truth = NULL, timeline = NULL, truth_lead = 'Shed', body_bytes = $2, truth_bytes = $2, body_generation = 3 WHERE id = $1", [made[2], bytes]);
-      const { lines } = await read();
-      for (const id of made) {
-        const page = lines.find(l => l.page?.id === id)!.page as Line;
-        for (const shown of [page.body.truth, ...(page.file ? [page.file] : [])]) {
-          for (const claim of ['The door is crimson', 'The lamp is amber']) expect(shown).toMatch(new RegExp(`~~${claim}~~.*forgotten: `));
-          expect(shown).toContain('| The roof is indigo |');
-        }
-      }
-    } finally {
-      await run("DELETE FROM fact_withdrawals WHERE subject LIKE 'sheds/%' OR fact_hash = gbrain_fact_fingerprint('The lamp is amber')", []);
-      await run('DELETE FROM page_body_manifest WHERE page_id = ANY($1::int[])', [made]);
-      await run('DELETE FROM pages WHERE id = ANY($1::int[])', [made]);
-    }
   });
 }
