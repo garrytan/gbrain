@@ -337,7 +337,7 @@ fn a_private_page_stays_private_also_with_open() {
 
 #[test]
 fn a_page_whose_mark_was_taken_out_by_hand_gets_it_back_as_it_goes() {
-    let b = Test::new("moving-lost");
+    let b = Test::new("moving-marked");
     all_bobs(&b);
     b.write("team", "notes/plan", PRIVATE);
     b.write("team", "notes/plan", PLAN);

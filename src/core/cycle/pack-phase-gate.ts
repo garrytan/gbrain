@@ -6,6 +6,7 @@
  * before did not, stays skipped until the operator sets `cycle.<phase>.enabled`.
  * An explicit false there turns the phase off whichever pack declares it.
  */
+import { switchConfirmed } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { CyclePhase, PhaseResult } from '../cycle.ts';
 import { paidStepOff } from '../paid-step-switch.ts';
@@ -38,7 +39,7 @@ export async function resolvePackPhaseGate(
     const { loadConfig } = await import('../config.ts');
     const filePlane = await loadActivePack({ cfg: loadConfig(), remote: false }).catch(() => null);
     if ((filePlane?.manifest.phases ?? []).includes(phase)) return gate;
-    if ((await engine.getConfig(`cycle.${phase}.enabled`))?.trim() === 'true') return gate;
+    if (switchConfirmed(await engine.getConfig(`cycle.${phase}.enabled`))) return gate;
     return { ...gate, consent_required: true };
   } catch {
     return { declared: false, reason: 'pack_resolution_failed' };
