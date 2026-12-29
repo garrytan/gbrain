@@ -2286,6 +2286,125 @@
             "lane": "tx>sp"
           },
           {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE open_loops SET page_slug = $1 WHERE source_id = $2 AND page_slug = $3",
+            "textSha256": "cdaf822263593c4172a1369aacb04b28502d57a96806b5fdaa4959e1ed2fdcc0"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE core_edit_notices SET slug = $1 WHERE source_id = $2 AND slug = $3 AND (page_id IS NULL OR page_id IN (SELECT id FROM pages WHERE source_id = $4 AND slug IN ($5, $6)))",
+            "textSha256": "5ef288126f6a7a1de34be02f01d7a60d71f2a7f92f32e4fb6940ec54d5f70c3b"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE question_evidence SET page_slug = $1 WHERE source_id = $2 AND page_slug = $3 AND (page_id IS NULL OR page_id IN (SELECT id FROM pages WHERE source_id = $4 AND slug IN ($5, $6)))",
+            "textSha256": "d272721df5f52292fc7c6d6a9c9fcf0df0759029719aff96365fc33593d82b87"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "DELETE FROM take_proposals t WHERE t.source_id = $1 AND t.page_slug IN ($2, $3) AND t.status = 'pending' AND EXISTS (SELECT 1 FROM take_proposals o WHERE o.source_id = $4 AND o.content_hash = t.content_hash AND o.prompt_version = t.prompt_version AND md5(o.claim_text) = md5(t.claim_text) AND o.page_slug IN ($5, $6) AND o.page_slug <> t.page_slug AND (o.status <> 'pending' OR t.page_slug = $7))",
+            "textSha256": "c37d13629650ec579efb5ae0c7facdaa5bf71197b48dd9f34c65cde15a948df5"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE take_proposals t SET content_hash = t.content_hash || ' (' || t.id || ')' WHERE t.source_id = $1 AND t.page_slug = $2 AND EXISTS (SELECT 1 FROM take_proposals o WHERE o.source_id = $3 AND o.content_hash = t.content_hash AND o.prompt_version = t.prompt_version AND md5(o.claim_text) = md5(t.claim_text) AND o.page_slug = $4)",
+            "textSha256": "79cb9cc4fe48f9aa97a2826a4843ea56c20cce89a51bb574c4d6779c0b7d2cda"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE take_proposals SET page_slug = $1 WHERE source_id = $2 AND page_slug = $3",
+            "textSha256": "d85e60ddd43bc09b7046da62578fe7b97eb0b6699a5257bc4f5e33d96b9bb015"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
             "lane": "tx",
             "params": [
               "array<string>",
