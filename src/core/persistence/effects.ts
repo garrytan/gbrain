@@ -615,14 +615,14 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
   // segments, unreadPageFile, never held as one string).
   const mirrored = attempt.gate?.files.get(snapshot.page.slug);
   const rendered = verdict !== 'evidence' || snapshot.page.deleted_at ? undefined : mirrored?.revision === snapshot.revision ? mirrored.hash
-    : content === null ? (await unreadPageFile(engine, snapshot, keep)).hash : fileContentHash(content);
+    : content === null ? (await unreadPageFile(engine, snapshot, keep)).hash : fileContentHash(file.content as string);
   if (verdict === 'evidence' && (snapshot.page.deleted_at || persistenceFileHash(path) !== rendered)) {
     await skipTarget(engine, effect, snapshot, 'withdrawal_not_mirrored');
     return;
   }
   // #8896: the bytes this walk expects, so its commit is a page write the secret scan skips when the file holds them.
   const expected = effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file.expected_sha256
-    : rendered ?? (content === null ? undefined : fileContentHash(content));
+    : rendered ?? (content === null ? undefined : fileContentHash(file.content as string));
   const relTarget = relative(root, path).split(sep).join('/');
   if (effect.data.targets?.length) {
     const dbPins = await readFreshGitHeadPins(engine, effect.id);

@@ -116,6 +116,7 @@ import { parseFenceRepairReceipt } from '../fence-repair/receipt.ts';
 import { fenceRepairCommit } from './effect-model.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
+import { keepFrontmatter } from './kept-frontmatter.ts';
 import { keepLeftOutLabels, labelEditRefused, readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
@@ -495,7 +496,9 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     labelEdit?: LabelEdit;
     /** GST-5715 (Loop 3 #5): true when this publication touches companion pages in addition to row.slug (disables single-page fast-import). */
     multiPageTargets?: boolean;
-    mirrorStrippedRows?: readonly StrippedFenceRow[] } = {}): Promise<PreparedMutation['file']> {
+    mirrorStrippedRows?: readonly StrippedFenceRow[];
+    /** The content is the file's own text already edited: publish it as given (#13043). */
+    exactContent?: boolean } = {}): Promise<PreparedMutation['file']> {
   if (!row.worktree_id) return undefined;
   // An in-memory canonical file over the 25 MiB push-scan cap is refused (only a page over the 24 MiB single-string
   // ceiling renders one). That page's file is streamed instead (restore_page of a page whose body was not read back,
@@ -663,9 +666,10 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const staleCache = !matches && before instanceof Buffer && publishesDatabaseOnly(root, row.slug, snapshot)
       && await replaceableFile(engine, row.source_id, row.slug, path).then(check => check.ok && check.expectedFileBytes === before.toString('utf8'));
     // G2: a strict publication replayed after its door commit landed finds exactly its own bytes, committed, and completes against them.
-    const landed = !matches && !staleCache && content !== null && beforeHash() === fileContentHash(content)
+    const kept = typeof content === 'string' && beforeUtf8 !== null && !stripped && !options.exactContent ? keepFrontmatter(row.slug, beforeUtf8, content, options.activePack) : content;
+    const landed = !matches && !staleCache && kept !== null && beforeHash() === fileContentHash(kept)
       && await sourceCanonicalGit(engine, row.source_id) && await committedBlob(root, path) !== null;
-    if (landed) return { path, root, content, expectedBeforeHash: beforeHash() };
+    if (landed) return { path, root, content: kept, expectedBeforeHash: beforeHash() };
     const expectedHeadPin = matches && before ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock }) : undefined;
     if (!matches && !staleCache) {
       const held = await heldFileRefusal(engine, row, root, path, 'drift', options.remote === true);
@@ -704,7 +708,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (matches && options.labelEdit && typeof content === 'string') {
       return { path, root, content: labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack), expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
     }
-    return { path, root, content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
+    return { path, root, content: matches ? kept : content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
     const held = await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true);
