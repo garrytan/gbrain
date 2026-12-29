@@ -316,18 +316,18 @@ const SPECS: Record<RepairKind, Omit<RepairKindSpec, 'kind'>> = {
       + 'extraction backlog and the preview prints the capped re-extract commands. Withdrawn, superseded and referenced facts are kept.',
   },
   'conversation-run': {
-    handler: conversationRunRepair, embeds: 'effect', checks: [], explicit_only: true, preview_bound: true, unlisted: true, consent: 'destructive',
+    handler: conversationRunRepair, embeds: 'none', checks: [], explicit_only: true, preview_bound: true, unlisted: true, consent: 'destructive',
     consentText: {
       what: 'Take back the previewed facts of an extract-conversation-facts run, or restore a group taken back earlier (--undo)',
-      why: 'The preview counted the facts, what stays and why; applying it changes exactly those rows and the takes made from them, with no model calls.',
-      risk: 'Facts are expired, not deleted, and every changed row records how to restore it. Takes made only from these facts are struck through in their pages. '
+      why: 'The preview counted the facts, what stays and why; applying it changes exactly those rows, with no model calls.',
+      risk: 'Facts are expired, not deleted, and every changed row records how to restore it. '
         + 'The conversations are no longer marked as read, so the next extraction reads them, and pays for them, again. A fact that changed since the preview stays.',
       user_message: 'Apply the previewed change to the facts of this conversation extraction run? Nothing is deleted, the command prints how to undo it, and nothing calls a model.',
     },
     summary: 'Take back as a group what one run of gbrain extract-conversation-facts saved: --since <time> [--until <time>] [--model <model>] [--source <id>]. '
-      + 'The preview counts the facts, the ones that stay (confirmed, corrected or built on) with the reason, the older facts the run had replaced (they come back) and '
-      + 'the takes to strike through, with examples. Preview-bound and destructive: --apply --expect <hash> --yes. The page outcomes and progress go too, so the '
-      + 'conversations are read again by the next extraction, which may save the same fact. A stopped apply goes on where it was. --undo <id> restores the group.',
+      + 'The preview counts the facts, the ones that stay (confirmed, corrected or built on) with the reason, the older facts the run had replaced (they come back), '
+      + 'with examples. Preview-bound and destructive: --apply --expect <hash> --yes. The page outcomes and progress go too, so the '
+      + 'conversations are read again by the next extraction, which may save the same fact. Takes and pages stay as they are. A stopped apply goes on where it was. --undo <id> restores the group.',
   },
   'captured-facts': {
     handler: capturedFactsRepair, embeds: 'effect', checks: ['captured_facts_active'], explicit_only: true,

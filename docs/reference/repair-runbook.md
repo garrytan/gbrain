@@ -3013,16 +3013,13 @@ the present and prints it in the apply command. `--source <id>` limits it to
 one source, `--model <model>` to the facts one model read (recorded since this
 command exists). It makes no model calls.
 
-- **What goes:** the facts the extraction saved in that time and the takes
-  consolidation made only from them. The facts are expired, not deleted. A
-  take is struck through in its page, not cut out, and none of your own text
-  changes.
-- **What comes back:** an older fact the run had replaced, and one of your own
-  facts that a run's fact had ended.
+- **What goes:** the facts the extraction saved in that time. They are expired,
+  not deleted. No page, file or take changes.
+- **What comes back:** an older fact the run had replaced.
 - **What stays, counted by reason:** a fact you confirmed or edited, one a newer
   fact replaced, one that replaced another fact, one an open loop points at,
-  one a saved page was written from, and one whose take you resolved or
-  confirmed. A fact that changed after the preview stays too.
+  one a saved page was written from, and one an older gbrain made a take from
+  (gbrain no longer does). A fact that changed after the preview stays too.
 - **The conversations count as unread again.** The next extraction reads them,
   and pays for them, again, and may save the same facts. Facts that stayed but
   that you did not confirm are replaced when their conversation is read again,
@@ -3034,10 +3031,9 @@ command exists). It makes no model calls.
   had already saved the same one. The run's report page under `extracts/`
   stays.
 
-A stopped apply goes on when you run the same command again. A page that can't
-be changed, for example because its file holds an edit you have not synced,
-keeps its takes and its text: the result stops with `steps_left` and names it.
-Sync the page, then run the same command again within 7 days.
+A stopped apply goes on when you run the same command again within 7 days. A
+batch of conversations that can't be changed stays whole: the result stops with
+`steps_left` and names it, and the same command does what is left.
 
 An undo restores the group as it was, except a fact you forgot since and a
 conversation that was read again since. An older fact that came back and that
@@ -3441,12 +3437,10 @@ nothing and says why, because its database keeps such facts by design.
 
 Before this release, when two typed facts stated the same metric, unit and
 period for the same effective time (an amount and its correction recorded on
-one day, or one statement stored twice), the dream `consolidate` phase still
+one day, or one statement stored twice), the dream `consolidate` phase
 merged them: the take kept the higher-confidence statement and the other got
 a `valid_until` equal to its own `valid_from`, a zero-length validity that
-quietly marked a real fact superseded (#6023). The phase now leaves such a
-cluster unchanged and reports it under `details.same_instant_clusters` with a
-next step. `gbrain repair consolidate-ties` finds the facts an earlier run
+quietly marked a real fact superseded (#6023). The phase is gone. `gbrain repair consolidate-ties` finds the facts an earlier run
 closed this way and reopens them. It is explicit-only and preview-bound, and it
 never runs on upgrade.
 

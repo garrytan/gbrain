@@ -84,6 +84,22 @@ impl Repo {
         Err(last)
     }
 
+    /// Why this save wouldn't get into a commit now, or `None` if it would. Nothing is changed.
+    pub fn would_wait(&self, save: &Save, head: Option<&str>) -> Result<Option<String>> {
+        let _one = self.alone()?;
+        let free = self.wait_for_others();
+        if let Some(why) = self.in_the_middle()? {
+            return Ok(Some(why.into()));
+        }
+        free?;
+        if self.head()?.as_deref() != head {
+            return Ok(Some("somebody has just made a commit".into()));
+        }
+        let plan = self.plan(&[save], head, &|_, _| true, &Versions::new())?;
+        let held = plan.held.into_iter().next();
+        Ok(held.map(|h| format!("{}: {}", h.path, h.why)))
+    }
+
     fn try_pass(
         &self,
         open: &[&Save],

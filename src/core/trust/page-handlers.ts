@@ -393,7 +393,7 @@ async function publishOwnerPage(engine: BrainEngine, input: PageActionInput, int
  * transaction whose COMMIT landed but whose acknowledgment was lost keeps its file), and commits that restore when the
  * repair's write was committed. Best-effort: the caller rethrows the database failure either way.
  */
-export async function restoreOwnerRepairFile(engine: BrainEngine, input: Pick<PageActionInput, 'slug' | 'sourceId' | 'expectedRevision'>, target: OwnerRepairTarget, rendered: WriteThroughResult): Promise<void> {
+async function restoreOwnerRepairFile(engine: BrainEngine, input: PageActionInput, target: OwnerRepairTarget, rendered: WriteThroughResult): Promise<void> {
   const { existsSync, readFileSync, rmSync } = await import('node:fs');
   const { atomicWriteFileSync } = await import('../atomic-write.ts');
   const { commitWriteThroughFile } = await import('../brain-repo-durability.ts');

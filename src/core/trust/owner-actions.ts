@@ -28,6 +28,7 @@ import { tierRaiseFix } from './confirm.ts';
 import { releaseSuppressedFields, suppressedFields } from '../belief/purge.ts';
 import { decideTrustProposal } from './decide.ts';
 import { heldLabelsText } from './page-write.ts';
+import { isWaitingLine, readWaitingLine, waitingLineName } from './deleted-lines.ts';
 import { resolveContestedFactOnConfirm } from './supersede-handlers.ts';
 import { getTrustProposal, pendingTrustProposalsFor, SHARE_HELD_GUARD, trustProposalRef, type TrustDecisionResult, type TrustProposalRow } from './proposals.ts';
 import {
@@ -350,7 +351,14 @@ async function pendingProposal(engine: BrainEngine, id: number): Promise<TrustPr
   return p;
 }
 
-function proposalSummary(p: TrustProposalRow, verb: 'Accept' | 'Dismiss' | 'Revert'): string {
+type WaitingLine = Awaited<ReturnType<typeof readWaitingLine>>;
+const waitingLine = async (engine: BrainEngine, p: TrustProposalRow): Promise<WaitingLine | null> => isWaitingLine(p) ? readWaitingLine(engine, p.id) : null;
+
+function proposalSummary(p: TrustProposalRow, verb: 'Accept' | 'Dismiss' | 'Revert', line: WaitingLine | null = null): string {
+  if (line) {
+    const what = `the ${waitingLineName(p)} ${quoted(line.text)}${line.slug ? ` of ${pageRef(p.source_id, line.slug)}` : ''}`;
+    return verb === 'Accept' ? `Delete ${what}, which its file no longer has` : `Dismiss ${trustProposalRef(p.id)}: keep ${what}; it can be written back into the file`;
+  }
   if (p.action === 'lower_page') {
     const s = lowerPageState(p);
     const page = pageRef(p.source_id, s.slug);
@@ -376,9 +384,9 @@ function proposalSummary(p: TrustProposalRow, verb: 'Accept' | 'Dismiss' | 'Reve
     : `Dismiss ${trustProposalRef(p.id)}: do not ${what}`;
 }
 
-async function proposalBinding(engine: BrainEngine, p: TrustProposalRow): Promise<string> {
+async function proposalBinding(engine: BrainEngine, p: TrustProposalRow, line: WaitingLine | null = null): Promise<string> {
   const page = p.action === 'lower_page' ? await readPageTrustState(engine, p.source_id, lowerPageState(p).slug) : null;
-  return bindingOf({ id: p.id, status: p.status, updated_at: p.updated_at, page: page?.revision ?? null });
+  return bindingOf({ id: p.id, status: p.status, updated_at: p.updated_at, page: page?.revision ?? null, ...(line ? { line } : {}) });
 }
 
 async function previewConfirm(engine: BrainEngine, ref: TrustRef, input: OwnerActionInput): Promise<OwnerActionPreview> {
@@ -406,9 +414,11 @@ async function previewConfirm(engine: BrainEngine, ref: TrustRef, input: OwnerAc
       summary: `Raise page ${label} from "${trustLabel(state.tier)}" to "confirmed by you"${state.hasMarker ? ' and remove its trust_tier marker' : ''}` };
   }
   if (ref.kind === 'proposal') {
-    const p = await pendingProposal(engine, ref.id);
+    const p = await pendingProposal(engine, ref.id), line = await waitingLine(engine, p);
+    if (line?.back) throw opError('invalid_params', `The note has the ${waitingLineName(p)} of ${trustProposalRef(p.id)} again, and deleting goes by what a fact says, so it would delete that one too; nothing was changed.`,
+      `Close this item with gbrain trust drop ${trustProposalRef(p.id)}; to delete the fact after all, delete its line and sync first.`);
     return { action: 'confirm', ref: trustProposalRef(p.id), token: trustProposalRef(p.id), command: trustCommand('confirm', trustProposalRef(p.id)),
-      raises: true, binding: await proposalBinding(engine, p), target_tier: 'user_confirmed', summary: proposalSummary(p, 'Accept') };
+      raises: true, binding: await proposalBinding(engine, p, line), target_tier: 'user_confirmed', summary: proposalSummary(p, 'Accept', line) };
   }
   if (ref.kind === 'hold') return previewHold(engine, ref.id, 'release');
   throw unsupported('confirm', ref);
@@ -471,9 +481,9 @@ export async function previewOwnerAction(engine: BrainEngine, input: OwnerAction
       const ref = requireRef(input);
       if (ref.kind === 'hold') return previewHold(engine, ref.id, 'drop');
       if (ref.kind !== 'proposal') throw unsupported('drop', ref);
-      const p = await pendingProposal(engine, ref.id);
+      const p = await pendingProposal(engine, ref.id), line = await waitingLine(engine, p);
       return { action: 'drop', ref: trustProposalRef(p.id), token: trustProposalRef(p.id), command: trustCommand('drop', trustProposalRef(p.id)),
-        raises: false, binding: await proposalBinding(engine, p), summary: proposalSummary(p, 'Dismiss') };
+        raises: false, binding: await proposalBinding(engine, p, line), summary: proposalSummary(p, 'Dismiss', line) };
     }
     case 'revert': return previewRevert(engine, requireRef(input), input);
     case 'allow': {

@@ -740,8 +740,6 @@ src/core/repair/contact-rows.ts	plannedChange	call:serializePageToMarkdown	SEGW	
 src/core/repair/contact-rows.ts	plannedChange	field	SEGW	SQL exclusion in scan: body_storage='inline' only; the read-back compares the re-rendered body
 src/core/repair/conversation-labels.ts	classifyLabelFacts	sql	STREAM	
 src/core/repair/conversation-labels.ts	countLabelFacts	sql	STREAM	
-src/core/repair/conversation-run.ts	planEntity	call:serializePageToMarkdown	INLINE	wholeBodySnapshot materializes a segmented page within PAGE_MAX_BYTES and refuses one over it before the read
-src/core/repair/conversation-run.ts	planEntity	field	INLINE	wholeBodySnapshot materializes a segmented page within PAGE_MAX_BYTES and refuses one over it before the read
 src/core/repair/duplicate-facts.ts	strikeFencedCopies	call:serializePageToMarkdown	INLINE	inline pages only: a segmented page returns before the read, and its fenced copies stay active (listed as segmented_page)
 src/core/repair/duplicate-facts.ts	strikeFencedCopies	field	INLINE	inline pages only: a segmented page returns before the read, and its fenced copies stay active (listed as segmented_page)
 src/core/repair/extractor-facts.ts	restorePageFacts	field	STREAM	
