@@ -340,8 +340,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const leaving = new Map(deletes.map(entry => [entry.path, entry]));
   const fresh = imports.filter(entry => !entry.state.page);
   // Same-blob twins per level (fresh and tombstone imports alike), and the leaving pages per recorded blob, counted once.
-  const twinsAt = new Map<string | null | undefined, number>();
-  for (const entry of imports) if (!entry.state.page || !entry.state.page.live) twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
+  const twinsAt = new Map<string | null | undefined, number>(), liveTwinsAt = new Map<string | null | undefined, number>();
+  for (const entry of imports) { const at = entry.state.page?.live ? liveTwinsAt : twinsAt; at.set(entry.state.level, (at.get(entry.state.level) ?? 0) + 1); }
   const leavingAt = new Map<string, ShadowPath[]>();
   for (const gone of leaving.values()) for (const oid of new Set(gone.state.record?.blobOids ?? [])) { const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]); }
   // A first sync's batch is every new file: each loop below yields between stretches, as a level's own loops do.
@@ -394,7 +394,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const entries: PassEntry[] = [], collisions: SyncSlugCollision[] = [], skipped: ShadowPath[] = [], identity: Array<PassIdentityHoldItem & { origin: ShadowPath | null }> = [];
   const renamed = new Set<string>();
   /** #13241: files that go onto a live page; the page of the deleted file each was renamed from, if any, joins that page. */
-  const ontoLive: Array<{ winner: ShadowPath; slug: string; pageId: number }> = [];
+  const ontoLive: Array<{ winner: ShadowPath; slug: string; pageId: number; differs?: boolean }> = [];
   let renames: Promise<{ map: Map<string, { from: string; identityHead?: string }> | null; reservedDest: Map<string, string> }> | null = null;
   const downgrades: DowngradedRename[] = [];
   const importByPath = new Map(imports.map(entry => [entry.path, entry]));
@@ -433,8 +433,9 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const inexact = map?.get(entry.path);
     const gitMoved = inexact && deleteEntries.has(inexact.from) && !renamed.has(inexact.from) ? leaving.get(inexact.from) : undefined;
     if (gitMoved?.pageId != null) return { gone: gitMoved, ...(inexact?.identityHead ? { identityHead: inexact.identityHead } : {}) };
-    // `twins` counts files without a live page: this one, unless it goes onto its own.
-    if (moved.length === 1 && twins === (entry.state.page?.live ? 0 : 1) && moved[0]!.pageId != null) {
+    // A file that goes onto its own live page is the rename only when no other file has the text.
+    const only = entry.state.page?.live ? !twins && liveTwinsAt.get(entry.state.level) === 1 : twins === 1;
+    if (moved.length === 1 && only && moved[0]!.pageId != null) {
       const reserved = reservedDest.get(moved[0]!.path);
       if (!reserved || reserved === entry.path) return { gone: moved[0]! };
       return { deferred: moved[0]!, reserved };
@@ -522,7 +523,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision, ...(undoneFrom ? { undoneFrom } : {}) };
       if (entry.result.cls === 'drift' && entry.result.side === 'unknown' && entry.pageId !== null) historyOwed.set(built, entry);
       if (entry.slug) directSlugOwner.set(entry.slug, paths.sourcePath);
-      if (deleteEntries.size && entry.state.page.live && entry.pageId !== null) ontoLive.push({ winner: entry, slug: entry.slug!, pageId: entry.pageId });
+      if (deleteEntries.size && entry.state.page.live && entry.pageId !== null) ontoLive.push({ winner: entry, slug: entry.slug!, pageId: entry.pageId, differs: ['drift', 'dirty'].includes(entry.result.cls) });
       entries.push(built); continue;
     }
     const slug = slugOf.get(entry.path);
@@ -620,12 +621,14 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     await resolveDeferredReservedTwins(level, deferredReserved, { discovery, named, deletes, deleteEntries, renamed, entries, unmatchedPromoted, identity, commitTombstoneRename });
   }
   // #13241: a file renamed onto the name of a live page takes along what hangs on its old page. Decided last: a page the old one becomes itself goes first.
-  for (const { winner, slug, pageId } of ontoLive) {
+  for (const { winner, slug, pageId, differs } of ontoLive) {
     const gone = (await matchLiveRename(winner))?.gone;
     if (!gone) continue;
     renamed.add(gone.path);
-    if (await sameReaders(engine, gone.pageId!, pageId)) deleteEntries.get(gone.path)!.movedTo = { slug, pageId };
-    else downgrades.push({ from: entryPaths(level, gone.path).sourcePath, to: entryPaths(level, winner.path).sourcePath, similarity: 100, reason: 'access_differs' });
+    const leaves = deleteEntries.get(gone.path)!, reason = differs ? 'target_differs' : await sameReaders(engine, gone.pageId!, pageId) ? null : 'access_differs';
+    if (!reason) { leaves.movedTo = { slug, pageId }; continue; }
+    leaves.keepWithTwin = true;
+    downgrades.push({ from: entryPaths(level, gone.path).sourcePath, to: entryPaths(level, winner.path).sourcePath, similarity: 100, reason });
   }
   const batch = [...deleteEntries.values(), ...entries.sort((a, b) => a.path.localeCompare(b.path))];
   // The drain freezes the batch's first entry (and reads its blob window) right after: it starts on a turn of its own too.

@@ -423,9 +423,12 @@ is; a changed id is a different page.
 
 A file renamed onto the name of a page that is already there takes along what
 hangs on its old page: facts, takes, links, open loops, saved versions and the
-rest go to the page that stays (#13241). On a managed source, when the two pages
-have different readers nothing moves: the old page keeps its records, and the
-pair is listed under `identity_downgrades` with the reason `access_differs`.
+rest go to the page that stays (#13241). That includes a file moved over another
+page's own file, when its content is unchanged. Nothing moves when the two pages
+have different readers (`access_differs`), or, on a managed source, when the page
+at the new name was changed apart from its file (`target_differs`): the old page
+keeps its records past the cleanup, and the pair is listed under
+`identity_downgrades` with that reason.
 
 Git reports a move that also changed the file as a similarity guess (`R087`),
 and two template-shaped files moved in one commit can be paired the wrong way

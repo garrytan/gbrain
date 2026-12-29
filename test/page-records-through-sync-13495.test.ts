@@ -8,10 +8,11 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
+import { proposeRevision } from '../src/core/access/policy.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
@@ -140,7 +141,7 @@ for (const backend of testBackends()) {
       expect([again.status, again.held ?? []]).toEqual(['up_to_date', []]);
       await allThere(engine, gone, STAYS);
     }
-    for (const [name, committed] of OWN_FILE) test(`a file renamed over the ${name} file of another page, with managed writes`, () => managed(({ engine, root }) => renamedOver(engine, root, committed)), 180_000);
+    test('a file renamed over the committed file of another page, with managed writes', () => managed(({ engine, root }) => renamedOver(engine, root, true)), 180_000);
     for (const [name, committed] of OWN_FILE) test(`a file renamed over the ${name} file of another page, without managed writes`, () => unmanaged((engine, root) => renamedOver(engine, root, committed)), 180_000);
 
     test('a page deleted while another page changes to something else takes nothing along', () => managed(async ({ engine, root }) => {
@@ -180,6 +181,51 @@ for (const backend of testBackends()) {
       expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [gone])).toEqual([{ claim: 'Ships in May' }]);
       expect(await engine.executeRaw("SELECT fact FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL", [GONE])).toEqual([{ fact: 'Lives in Lisbon' }]);
       expect(await engine.executeRaw("SELECT fact FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL", [STAYS])).toEqual([{ fact: 'Plays the cello' }]);
+    }), 180_000);
+
+    for (const [name, on] of [['with', managed], ['without', (body: (at: { engine: BrainEngine; root: string }) => Promise<void>) => unmanaged((engine, root) => body({ engine, root }))]] as const)
+    test(`a page only some readers may open, renamed over one everybody reads, keeps its records past the cleanup, ${name} managed writes`, () => on(async ({ engine, root }) => {
+      const CLOSED = 'closed/alice';
+      mkdirSync(join(root, 'closed'));
+      writeFileSync(join(root, `${CLOSED}.md`), person('Alice', 'Alice plans the merger.')); writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.'));
+      commit(root, 'a closed page and an open one');
+      await proposeRevision(engine, 'default', [{ id: 'closed', prefix: 'closed/', readable_by: ['member:owner-example'] }], { origin: 'cli', store: 'database' });
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      const gone = await id(engine, CLOSED);
+      await records(engine, gone, CLOSED, STAYS);
+      renameSync(join(root, `${CLOSED}.md`), join(root, `${STAYS}.md`));
+      commit(root, 'rename');
+      const result = await sync(engine, root);
+      expect(result.identityDowngrades?.map(pair => [pair.from, pair.to, pair.reason])).toEqual([[`${CLOSED}.md`, `${STAYS}.md`, 'access_differs']]);
+      expect((await purgeDeletedPagesCoordinated(engine, 0, { automatic: true })).slugs).toEqual([]);
+      expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [gone])).toEqual([{ claim: 'Ships in May' }]);
+      expect(await engine.executeRaw("SELECT fact FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL", [STAYS])).toEqual([{ fact: 'Plays the cello' }]);
+    }), 180_000);
+
+    test('a file renamed over a page that was changed apart from its file: the records wait on the old page', () => managed(async ({ engine, root }) => {
+      writeFileSync(join(root, `${STAYS}.md`), person('Bob', 'Bob leads sales.')); commit(root, 'second page');
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      await write(engine, tx => tx.putPage(STAYS, { type: 'person', title: 'Bob', compiled_truth: 'Bob leads sales and support.', timeline: '', frontmatter: {} }, { sourceId: 'default' }));
+      const gone = await id(engine, GONE);
+      await records(engine, gone, GONE, STAYS);
+      renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`));
+      commit(root, 'rename');
+      const result = await sync(engine, root);
+      expect(result.identityDowngrades?.map(pair => [pair.from, pair.to, pair.reason])).toEqual([[`${GONE}.md`, `${STAYS}.md`, 'target_differs']]);
+      expect((await purgeDeletedPagesCoordinated(engine, 0, { automatic: true })).slugs).toEqual([]);
+      expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [gone])).toEqual([{ claim: 'Ships in May' }]);
+    }), 180_000);
+
+    test('one deleted text on two other pages joins neither', () => managed(async ({ engine, root }) => {
+      writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.')); commit(root, 'second page');
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      const gone = await id(engine, GONE);
+      await records(engine, gone, GONE, STAYS);
+      renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`));
+      writeFileSync(join(root, `${PEER}.md`), readFileSync(join(root, `${STAYS}.md`)));
+      commit(root, 'one text, two pages');
+      expect((await sync(engine, root)).status).toBe('synced');
+      expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [gone])).toEqual([{ claim: 'Ships in May' }]);
     }), 180_000);
 
     test('two pages that record one file: the sync merges the copy into the page the file names', () => managed(async ({ engine, root }) => {
