@@ -74,8 +74,6 @@ const VETTED_BUILDERS: Record<string, string> = {
   CELL_STATES_SQL: 'src/core/engine-sql/cli-reads-ops.ts: constant EXISTS over two code-provided aliases; no values',
   endedWithoutInputSql: 'src/core/facts/private-fact-pages.ts: constant predicate over a code-provided facts alias and a constant predicate of the same file; no values',
   ownPageSubjectSql: 'src/core/facts/withdrawal-schema.ts: constant CASE over a code-provided facts alias; no values',
-  privacyLabelKeySql: 'src/core/search/ignored-privacy-labels.ts: constant has-a-privacy-label-key predicate (code-constant PRIVACY_LABEL_KEYS) over a caller alias; no values',
-  ignoredPrivacyLabelSql: 'src/core/search/ignored-privacy-labels.ts: constant ignored-privacy-label predicate (code-constant keys and type names) over a caller alias; no values',
   pageReadFilter: 'src/core/search/read-policy-sql.ts: binds scope values as params, splices only the caller alias',
   takeEffectiveTimestampSql: 'src/core/search/read-policy-sql.ts: constant calendar-validating CASE expression over a caller take alias; no values',
   buildHardExcludeClause: 'src/core/search/sql-ranking.ts: LIKE-escaped and SQL-escaped slug prefix literals (buildLikePrefixLiteral), the ranked-search hard-exclude clause',
