@@ -1168,7 +1168,7 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain backlinks`, `gbrain graph`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
@@ -1192,7 +1192,8 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 ```
 
 - **The program.** `gbrain-engine` (crate `gbrain-query`) has the brain open and answers on `<database_path>/engine.sock`, which only the owner of
-  the folder can open. GBrain starts it when a question needs it, and it stops after a minute without use. `gbrain-engine create`, `load`, `serve`
+  the folder can open. GBrain starts it when a question needs it, and it stops after a minute without use. If it isn't ready after 50 seconds, the command
+  says `rust_engine_starting` and the engine goes on. `gbrain serve` answers after 3 seconds at the latest, and its tools wait or say the same until the engine is ready. A brain of a million pages opens in 10 to 30 seconds, and takes about 20 minutes when its database has to be made again from Git. `gbrain-engine create`, `load`, `serve`
   and `stop` do the same by hand. `load` also works while the brain is being served.
 - **From Postgres.** `gbrain engine copy --to <folder>` fills a new folder from a Postgres brain and compares both, row by row ([guide](../guides/copy-to-rust-engine.md)).
   Each page that can have one gets a file: `files/<source>` is a repository without a remote, and what is private stays out of its commits, as below. The files are written and committed after the last row is saved, in one step that starts
@@ -1226,6 +1227,8 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 - **Search and recall.** `search` is `query` with 20 results instead of 10, and `match: keyword` sends nothing to an embedding model. `recall` gives saved facts: about a person or thing (by page, title or alias), the newest, those with an exact text (`grep`),
   or those that share the most words with a `question`. With `query` or `question` it also gives the pages that `query` finds. If several people or things have the name, it gives no facts and lists them in `ambiguous_entity`. What
   somebody alone knows of a person in the shared source, in a source of his own, comes with the rest, only for him and the brain's owner.
+- **Links.** `resolve_slugs` finds a page by a part of its name. `get_backlinks` says what links to it: now, on a day (`as_of`), or ever, with the dates (`status: "all"`). `traverse_graph` follows links step by step.
+  A link counts only if the caller may read the pages at both ends and the one that says it, and no count, type or notice tells of others. `whoami` says who the caller is to the brain, what he can read and where his saves go; `facts_source` is where `remember` puts facts, if that is another source.
 - **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
   `[{"sha256": "…", "member": "alice", "name": "Alice's laptop", "source": "team", "read_only": false}]`. The last three are optional: a name for Git, the source it saves to, and whether it only
   reads. It is read again for each request.
@@ -1265,15 +1268,29 @@ What it does differently from the PostgreSQL engine today:
 | Title, backlink, salience, recency and intent boosts | None yet |
 | At most 60% of the results from one page type | No such limit, for lists or anything else |
 | Rows carry `page_id` and `chunk_id` | They don't: gaps in the numbers would tell a caller about pages it can't see |
-| `recall` ranks facts for a question by words and by meaning | By words only: a fact needs a third of the question's words. Its `facts_degraded` says `keyword_only` |
+| `recall` ranks facts for a question by words and by meaning | By words only: a fact needs more than a third of the question's words, so two of three or four. Its `facts_degraded` says `keyword_only` |
 | A fact's `created_at` is when it was first saved | It is when this brain first saw it, so it is new after a rebuild |
 | `recall` answers with `evidence` and `create_safety` for pages, and `source_session`, `effective_confidence` and what was consolidated for facts | None of them. Facts name their `page`, pages their `citation` |
 | `gbrain recall` has `--watch`, `--since-last-run`, `--supersessions`, `--pending`, `--rollup`, `--as-context` and `--session-id` | It refuses them by name |
+| `get_backlinks` lists links in the order they were saved | By the name of the page they come from. A cursor holds names, not numbers, and is good for the same list on this engine only |
+| The kind of a link in the text can be worked out from the words around it, and the text around it is kept | It is always `mentions`, and only its own line is kept. `works_at`, `attended` and others come from a page's fields and from its links table |
+| `[[source:page]]` is a link to a page of another source | It is no link. Links lead to pages of the same source. Only a page in somebody's private source can also link to others that he reads |
+| `status: "all"` says when a relationship was `recorded_at` and `retired_at` | It says from when to when it held, but not when that was noted: after a rebuild that would be the time of the rebuild. `status: "ended"` and `during` are refused |
+| `group: "page"` also lists pages that only name the page in their text. A page without a date gets the time it was saved, and `origin` says which way it came in | Pages with a link only, and the notice `mention_index` says so. A page without a date comes last, with `date: null`, and `origin` is `unrecorded` |
+| `traverse_graph` takes `hops`. A walk is as long as it has to be | It refuses `hops`. A walk stops after 5,000 links or 20,000 pages, nearest first, and says so (`graph_walk_truncated`) |
+| A page type that no page has is accepted if the schema pack has it | Only types of pages that the caller can read |
+| `whoami` lists every capability that needs setting up, and has the features `room` and `known_names_v1` | Embeddings only, and neither feature |
+| `correct` takes `checks` and `resume`, asks at the terminal for a short code, and puts approved rules in front of a session. `gbrain correct` has `--scoped`, `explain` and `--question` | It refuses them by name. A rule is a page that `query` finds, and no session starts with it yet. The answer says so |
+| A rule for a team that a member states is saved as his proposal, and the owner approves it with `gbrain rules approve` | The owner approves it by saving the same rule with `correct`; the proposal's answer has the whole call in `next` |
+| `memory_conversation_mode` with `brain` goes back to the setting of the brain | There is no such setting. `brain` is the same as `off`: only what the user asks to save |
+| `gbrain capture` streams a file that is larger than a page may be | It refuses it |
+| `capture` refuses the same text on the same day, and a page type that the schema pack doesn't have | It answers with the page that is there and `noop: true`, and takes any type |
+| A correction that is sent again without its `request_id` is refused, because the old fact is gone | It gets the same answer |
 | `search` takes `mode`, `cursor`, `salience`, `recency`, `where` and others | It refuses them by name |
 
 ### Saving on the rust-next engine
 
-`gbrain get`, `put`, `edit`, `delete`, `restore`, `remember`, `forget`, `write-request`, `write-conflicts` and `cancel-write-request`, and the MCP tools
+`gbrain get`, `put`, `capture`, `timeline-add`, `edit`, `delete`, `restore`, `remember`, `correct`, `forget`, `write-request`, `write-conflicts` and `cancel-write-request`, and the MCP tools
 behind them, have today's names and answers. They take fewer options, and refuse any other by name.
 
 - **A brain with repositories.** `gbrain-engine create <dir> --columns '{"voyage_voyage_4_2048":2048}' --sources sources.json` makes one whose pages are the files in Git repositories, and reads what is
@@ -1324,10 +1341,16 @@ behind them, have today's names and answers. They take fewer options, and refuse
   `source_id`. `forget` strikes the row out. The same words about the same page are then gone and refused, also after a rebuild,
   and capitals and punctuation make no difference: after "Margin is -5%" is forgotten, "Margin is 5%" is refused too. If the fact was attached to no page, that counts for everybody in the source, and the answer says so. If it's true after all, say it in other words. An open fact can't replace a private one or the other way round: save the new one, then forget the old one.
   A fact's id, such as `9c41d07e-3fa09c`, is new after a brain is rebuilt, and an old one is refused. It doesn't say how many facts were saved.
+- **A text is kept once.** `capture` saves what the user said as a page of its own, with the time in it, under a name made of the day and the text. The same text on the same day is one page, and the answer says `noop: true`. A name that
+  another page has is refused without `expected_revision` or `force`.
+- **Timelines.** `add_timeline_entry` puts one dated line where it belongs in the page's timeline, in the order that the timeline has, and changes no other byte. The same line is added once. Two people can add lines at the same time without a revision.
+- **Corrections.** `correct` saves the user's rule as a page, `rules/me/…` or `rules/team/…`, and puts right the fact it corrects: `corrected_fact` replaces it, and without one it is struck out. The user's own rule goes into his own source and is private.
+  A rule for everybody in a source is its owner's decision: from anybody else it is a proposal, and the fact stays as it is until the owner saves the same rule. Only the owner can change a rule's page or end it, with `status: retired`.
+  Fact and rule are two saves, because one of them may be private. If the second one doesn't happen, the answer says `partial`, and the same call does only what is missing.
 - **Two versions.** If the same lines were changed in Git meanwhile, or somebody put the text back that was there before the save or took its commit out of the branch (`undone`), the file's version counts and the save is held, unless its commit was taken out. `write-conflicts` shows both. Save the merged page, then `cancel-write-request`
   gives up the held save. Only whoever made it, the source's owner or the command line can do that.
 - **Moving.** `gbrain pages move <page> --from <source> --to <source>`, on the brain's machine only, takes a page to another source with [today's arguments, preview and answers](../guides/multi-source-brains.md#move-a-page-to-another-source).
-  Links, facts and embeddings go along, and nothing is embedded again. Everybody reads the page in its new source at once; Git gets it there first and loses it in the old source after that. A private page stays private: a page that leaves a private source gets
+  The page's links, facts and embeddings go along, and nothing is embedded again. A link to it from the source it left leads to it no longer. Everybody reads the page in its new source at once; Git gets it there first and loses it in the old source after that. A private page stays private: a page that leaves a private source gets
   `visibility: private` unless `--open` is given, and one with the mark keeps it also with `--open`. A page doesn't move while the other source has one of its name, or while one of its saves waits to be merged. The old repository's commits so far keep the text.
 - **Purging.** `gbrain delete <page> --purge`, on the brain's machine only, takes a page out of the brain, the queue and the current files, and no rebuild brings it back. Git's history, other clones and
   older backups may still have the text.

@@ -107,6 +107,7 @@ src/core/background-work.ts	module_collection	2	W6: per-engine state, or mark as
 src/core/background-work.ts	process_env	1	W6: settings plane out of the core
 src/core/backoff.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/archive.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/backup/beside-the-database.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/coverage.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/preflight.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/private-path.ts	fs_import	1	W7: filesystem boundary moves to the local app

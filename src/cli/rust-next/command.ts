@@ -1,4 +1,4 @@
-/** `gbrain query` and `search`, and the commands that read and save single pages and facts, on the opt-in rust-next engine. The command line on the brain's own machine is the local caller; `--as` narrows it to one member. */
+/** `gbrain query` and `search`, `backlinks`, `graph` and `whoami`, and the commands that read and save single pages and facts, on the opt-in rust-next engine. The command line on the brain's own machine is the local caller; `--as` narrows it to one member. */
 import { parseArgs } from 'node:util';
 import type { GBrainConfig } from '../../core/config.ts';
 import { getCliOptions } from '../../core/cli-options.ts';
@@ -7,6 +7,7 @@ import { buildGatewayConfig } from '../../core/ai/build-gateway-config.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { noticesOf, pinnedSource, runRustNextQuery, runRustNextSearch, type QueryRow } from './query.ts';
 import { embedLater, lacksEmbeddings } from './embed.ts';
+import { isLinksOp, runRustNextLinks, runRustNextWhoami, type LinksOp } from './links.ts';
 import { isCommand, isRead, runRustNextCommand } from './save.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { searchCostSnapshot, withSearchCost } from '../../core/search/search-cost.ts';
@@ -28,7 +29,8 @@ function oneSource({ source, ...params }: Record<string, unknown>): Record<strin
 
 /** One of the commands in save.ts. `--source` counts for this call alone, GBRAIN_SOURCE and .gbrain-source say which source is the usual one. */
 async function runCommand(name: string, config: GBrainConfig, given: Record<string, unknown>, as: string | undefined, format: Format): Promise<void> {
-  const { json, ...params } = oneSource(given);
+  // The `--source` of an entry in a timeline says from whom it is.
+  const { json, ...params } = name === 'add_timeline_entry' ? given : oneSource(given);
   if (as !== undefined && !isRead(name)) throw opError('invalid_params', '--as shows what a member reads. It saves nothing in his name.', 'Leave out --as.');
   // A page that is printed whole is printed as its file is, so that it can be changed and put back.
   const whole = name === 'get_page' && !['lines', 'around_chunk_id'].some(k => k in params) && !/#line=/.test(String(params.slug));
@@ -40,6 +42,25 @@ async function runCommand(name: string, config: GBrainConfig, given: Record<stri
   }
   await writeStdoutFinal(format(name, answer, given));
   if (!isRead(name)) embedLater(config);
+}
+
+/** `gbrain correct`. */
+export async function runRustNextCorrect(config: GBrainConfig, params: Record<string, unknown>, o: { as?: string; room?: string }): Promise<Record<string, unknown>> {
+  if (process.env.GBRAIN_ENFORCED_MEMBER !== undefined) throw rustNextRefusal('GBRAIN_ENFORCED_MEMBER');
+  if (o.room !== undefined) throw rustNextRefusal('--room');
+  if (o.as !== undefined) throw opError('invalid_params', '--as shows what a member reads. It saves nothing in his name.', 'Leave out --as.');
+  return runRustNextCommand(config, { local: true }, { program: 'gbrain', source: pinnedSource() }, 'correct', params);
+}
+
+async function runLinks(name: LinksOp | 'whoami', config: GBrainConfig, given: Record<string, unknown>, as: string | undefined, format: Format): Promise<void> {
+  const { json: _, ...params } = oneSource(given);
+  const caller = as === undefined ? { local: true as const } : { member: as };
+  if (name === 'whoami') return writeStdoutFinal(format(name, await runRustNextWhoami(config, caller, { source: pinnedSource() }, params, 'cli'), given));
+  const { answer, notices, lines } = await runRustNextLinks(config, caller, name, params, 'cli', pinnedSource());
+  const { writeCliNotice } = await import('../cli-error.ts');
+  for (const line of lines) process.stderr.write(`${line}\n`);
+  for (const notice of notices) writeCliNotice(notice);
+  await writeStdoutFinal(format(name, answer, given));
 }
 
 type Format = (name: string, answer: unknown, params: Record<string, unknown>) => string;
@@ -61,9 +82,11 @@ export async function runRustNextForget(config: GBrainConfig, args: string[]): P
 /** An operation that this engine doesn't have is refused by name. */
 export async function runRustNextOperation(name: string, config: GBrainConfig, params: Record<string, unknown>, o: { as?: string; room?: string; explain?: boolean }, enforced: boolean, format: Format): Promise<void> {
   const isSearch = name === 'query' || name === 'search';
-  if (!isSearch && !isCommand(name)) throw rustNextRefusal(`\`${name}\``);
+  const isLookup = isLinksOp(name) || name === 'whoami';
+  if (!isSearch && !isLookup && !isCommand(name)) throw rustNextRefusal(`\`${name}\``);
   if (enforced) throw rustNextRefusal('GBRAIN_ENFORCED_MEMBER');
   if (o.room !== undefined) throw rustNextRefusal('--room');
+  if (isLookup) return runLinks(name, config, params, o.as, format);
   if (!isSearch) return runCommand(name, config, params, o.as, format);
   const { json, ...asked } = oneSource(params);
   configureGateway(buildGatewayConfig(config));
