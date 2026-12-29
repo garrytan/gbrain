@@ -466,7 +466,9 @@ who may read it, before any member's bot connects:
   local CLI); rewriting it without `readable_by` keeps those readers, and the
   member shares it by naming readers (`readable_by: [alice-example,
   group:team-a]`). An edit to an existing page that names no readers leaves it
-  shared. `POST /ingest` refuses such a credential. Pages derived from such a
+  shared. A member's credential may add readers to a page and take itself out,
+  never anyone else: only the owner's credential does, or a member's in a
+  source bound to that member (`gbrain access member source`). `POST /ingest` refuses such a credential. Pages derived from such a
   page (extracted atoms, chronicle events, `derived_from` pages, and a
   synthesized concept that uses it) are readable by no remote caller, the
   writer included. A page teammates should read (a shared `people/` or
