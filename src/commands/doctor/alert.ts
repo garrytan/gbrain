@@ -25,7 +25,7 @@ import { atomicWriteFileSync } from '../../core/atomic-write.ts';
 import { cliRenderContext, redactForTransport, renderAction, type RenderContext, type RenderedAction } from '../../core/agent-output.ts';
 import { gbrainPath } from '../../core/config.ts';
 import { tryLoadConfig } from '../../cli/safe-config.ts';
-import { PAGE_CHECK_LEVELS, PAGE_CHECK_NAMES } from '../../core/doctor-categories.ts';
+import { PAGE_CHECK_LEVELS, PAGE_CHECK_NAMES, RUST_PAGE_CHECK_NAMES } from '../../core/doctor-categories.ts';
 import { DOCTOR_ALERT_ACT_EXIT_CODE, DOCTOR_ALERT_UNKNOWN_EXIT_CODE } from '../../core/exit-codes.ts';
 import type { Check, DoctorReport } from '../doctor.ts';
 import { fixLine, reachedDatabase } from './check-fix.ts';
@@ -80,10 +80,10 @@ export const ALERT_DOCS = 'docs/guides/troubleshooting.md#doctor-alert';
 const STATE_FILE = 'doctor-alert-state.json';
 
 /** The arguments --alert runs with: the page class alone (unless --tier / --only is given) under the alert budget, skill checks skipped. */
-export function alertRunArgs(args: readonly string[]): string[] {
+export function alertRunArgs(args: readonly string[], names = PAGE_CHECK_NAMES): string[] {
   const has = (flag: string) => args.some((a) => a === flag || a.startsWith(`${flag}=`));
   const out = [...args];
-  if (!has('--tier') && !has('--only')) out.push('--only', [...PAGE_CHECK_NAMES].join(','));
+  if (!has('--tier') && !has('--only')) out.push('--only', [...names].join(','));
   if (!has('--budget-ms')) out.push('--budget-ms', String(ALERT_BUDGET_MS_DEFAULT));
   if (!args.includes('--scope=brain')) out.push('--scope=brain');
   return out;
@@ -92,11 +92,13 @@ export function alertRunArgs(args: readonly string[]): string[] {
 /**
  * The page-class checks this run executed: none when the database checks did not run (no connection check that
  * reached the database), else every page-class check whose entry runs at tier and that `only` (--only) names, when given. A page-class
- * check missing from such a run did not apply. Under `--priority`, a page-class check of the other priority did not run.
+ * check missing from such a run did not apply; `rust_saves` never does on another engine than rust-next, where a failed
+ * `connection` pages by itself. Under `--priority`, a page-class check of the other priority did not run.
  */
 export function alertRanChecks(checks: readonly Pick<Check, 'name' | 'status' | 'details'>[], tier: DoctorTier, only?: ReadonlySet<string> | null, priority: DoctorPriority = 'all'): Set<string> {
-  if (!checks.some((c) => c.name === 'connection' && reachedDatabase(c))) return new Set();
-  return new Set([...PAGE_CHECK_NAMES].filter((name) => (!only || only.has(name)) && (priority === 'all' || checkPriority(name) === priority)
+  if (!checks.some((c) => c.name === 'connection' && reachedDatabase(c))) return new Set(['rust_saves']);
+  const onRust = checks.some((c) => c.name === 'connection' && c.details?.engine === 'rust-next');
+  return new Set([...PAGE_CHECK_NAMES].filter((name) => name === 'rust_saves' || (onRust && !RUST_PAGE_CHECK_NAMES.has(name)) || (!only || only.has(name)) && (priority === 'all' || checkPriority(name) === priority)
     && DOCTOR_CHECK_REGISTRY.some((e) => e.emits.includes(name) && entryRunsAt(e.tier, tier))));
 }
 

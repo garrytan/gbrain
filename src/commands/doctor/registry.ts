@@ -48,6 +48,7 @@ import {
   connectionEntry,
   connectionGateEntry,
 } from './checks/db-connection.ts';
+import { rustEngineEntry } from './checks/rust-engine.ts';
 import { ipcSocketPathEntry } from './checks/local-ipc.ts';
 import { functionSearchPathEntry } from './checks/function-search-path.ts';
 import { guardLedgerChecksEntry } from './checks/guard-ledger-checks.ts';
@@ -271,6 +272,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   pgliteDataDirEntry,
   ipcSocketPathEntry,
   projectionResidentEntry,
+  rustEngineEntry,
   offlineConnectionEntry,
   dbChecksGateEntry,
   connectionEntry,

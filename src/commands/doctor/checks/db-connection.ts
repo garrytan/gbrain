@@ -11,6 +11,7 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
+import { rustNextDoctorConfig } from './rust-engine.ts';
 import { configDir, loadConfig, gbrainPath, configPath, getDbUrlSource, type DbUrlSource } from '../../../core/config.ts';
 import { OperationError } from '../../../core/ops/contract.ts';
 import { directDatabaseMismatchError } from '../../../core/postgres-engine/direct-route-crosscheck.ts';
@@ -304,6 +305,7 @@ function probeFastModeConfigError(): unknown {
 async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
   const { connectError, dbSource, engine, fastMode } = ctx;
   const checks: Check[] = [];
+  if (rustNextDoctorConfig(ctx)) return checks; // rust-engine.ts asks that engine
 
   // --- DB checks (skip if --fast or no engine) ---
   if (!engine) {
