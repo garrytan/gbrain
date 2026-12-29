@@ -36,6 +36,7 @@ pub struct Repo {
     branch: String,
     /// The last commit that is known to be on the disk with all before it, and until when every object is.
     on_disk: Arc<Mutex<(Option<String>, Option<SystemTime>)>>,
+    left: Arc<BTreeMap<String, String>>,
 }
 
 /// What is to become one commit.
@@ -289,6 +290,7 @@ impl Repo {
             shared,
             branch: format!("refs/heads/{branch}"),
             on_disk: Arc::default(),
+            left: Arc::default(),
         };
         drop(repo.alone()?);
         Ok(repo)
@@ -306,7 +308,13 @@ impl Repo {
             shared: self.shared.clone(),
             branch: self.branch.clone(),
             on_disk: self.on_disk.clone(),
+            left: self.left.clone(),
         }
+    }
+    /// Files that another program left here without a commit, by their hash. As long as one is as it was then, it's nobody's edit.
+    pub fn with_left(mut self, left: BTreeMap<String, String>) -> Self {
+        self.left = Arc::new(left);
+        self
     }
     /// Git's folder. Two sources with the same one are in one repository.
     pub fn repository(&self) -> &Path {
@@ -528,8 +536,14 @@ impl Repo {
                 _ => false,
             };
             let file = read(&self.files.at(path))?;
+            let is_left = || {
+                let (left, now) = (self.left.get(full), file.as_ref());
+                now.is_some_and(|b| left == Some(&crate::hash(b)))
+            };
             if !in_index {
                 busy.push(path.clone());
+            } else if !staged.contains_key(full) && !known.contains(&file) && is_left() {
+                known.push(file);
             } else if !known.contains(&file) {
                 if self.is_same(objects, full, file.as_deref(), known)? {
                     known.push(file);

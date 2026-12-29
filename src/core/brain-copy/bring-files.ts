@@ -78,14 +78,14 @@ export class Folders {
   }
 
   /** The files of pages that came from another source, and of those that were only marked private. */
-  async finish(): Promise<void> {
+  async finish(isChanged: (page: Place) => boolean): Promise<void> {
     await this.left();
     for (const source of this.roots.keys()) {
       for (let after = 0; ;) {
         const some = await this.engine.executeRaw<{ id: number; slug: string; came: boolean }>(`SELECT id, slug, withheld_source_path IS NOT NULL AS came FROM pages
           WHERE source_id = $1 AND deleted_at IS NULL AND id > $2 AND database_only_reason IS NULL AND (withheld_source_path IS NOT NULL OR frontmatter->>'visibility' = 'private') ORDER BY id LIMIT 500`, [source, after]);
         if (!some.length) break;
-        for (const { slug, came } of some) if (came || (await liveFileDrift(this.engine, source, slug)).still_present) await this.saveAgain({ source, slug });
+        for (const { slug, came } of some) if (came || isChanged({ source, slug }) && (await liveFileDrift(this.engine, source, slug)).still_present) await this.saveAgain({ source, slug });
         const came = some.filter(p => p.came).map(p => p.id);
         if (came.length) await writeRows(this.engine, tx => tx.executeRaw('UPDATE pages SET withheld_source_path = NULL WHERE id = ANY($1::int[]) AND source_path IS NOT NULL', [came]));
         after = Number(some.at(-1)!.id);

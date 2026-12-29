@@ -11,7 +11,7 @@ use gbrain_sources::{Place, Push, itself};
 use redb::Durability;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -52,25 +52,9 @@ pub(crate) fn file_of(
     page: &Page,
     body: &Body,
     text: Option<&str>,
-) -> std::result::Result<(String, Text), String> {
-    let path = format!("{}.md", page.slug);
-    let parts: Vec<&str> = path.split('/').collect();
-    let (_, folders) = parts.split_last().unwrap_or((&"", &[]));
-    let pages = gbrain_pages::Files;
-    if !is_plain(&path)
-        || pages.slug(&path).as_deref() != Some(&*page.slug)
-        || parts.iter().any(|p| p.len() > 255)
-        || folders.iter().any(|p| p.ends_with(".md"))
-    {
-        return Err("its name can't be the name of a file".into());
-    }
-    let Some(text) = text else {
-        return Err("it came without a file".into());
-    };
-    let read = pages.read(&page.source, &path, text.as_bytes());
-    let Some(said) = read.map_err(|why| format!("its file can't be read: {why}"))? else {
-        return Err("its file wouldn't be a page".into());
-    };
+    path: &str,
+) -> std::result::Result<Text, String> {
+    let said = read_as(page, path, text)?;
     let there = &said.content.page;
     if there.is_private() != page.is_private() {
         return Err("its file doesn't say who may read it".into());
@@ -87,7 +71,26 @@ pub(crate) fn file_of(
     if plain(&there.frontmatter) != plain(&page.frontmatter) {
         return Err("its fields can't be written as they are".into());
     }
-    Ok((path, said))
+    Ok(said)
+}
+/// What the file of this name says, if it's this page's.
+fn read_as(page: &Page, path: &str, text: Option<&str>) -> std::result::Result<Text, String> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let (_, folders) = parts.split_last().unwrap_or((&"", &[]));
+    let pages = gbrain_pages::Files;
+    if !is_plain(path)
+        || pages.slug(path).as_deref() != Some(&*page.slug)
+        || parts.iter().any(|p| p.len() > 255)
+        || folders.iter().any(|p| p.ends_with(".md"))
+    {
+        return Err("its name can't be the name of a file".into());
+    }
+    let Some(text) = text else {
+        return Err("it came without a file".into());
+    };
+    let read = pages.read(&page.source, path, text.as_bytes());
+    read.map_err(|why| format!("its file can't be read: {why}"))?
+        .ok_or_else(|| "its file wouldn't be a page".into())
 }
 
 /// One page's file while the copy is made.
@@ -96,9 +99,83 @@ pub(crate) struct Staged {
     pub id: u64,
     pub source: String,
     pub path: String,
-    /// It's a private page, so Git never gets it.
-    pub stays_out: bool,
+    pub how: How,
+    /// The hash of what the repository that its source keeps has at that path, if it has anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub had: Option<String>,
+    /// Whether everybody who is in may read it.
+    pub open: bool,
+    /// What it's marked by.
     pub text: String,
+}
+
+/// A repository that a source had before, and keeps. Nothing is written to it until the brain is in use.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkout {
+    pub source: String,
+    pub root: PathBuf,
+    pub branch: String,
+    /// The one that the pages were held against. Whatever came after it is read once the brain is in use.
+    pub commit: String,
+    pub push: Push,
+    #[serde(default)]
+    pub stay_out: Vec<String>,
+    #[serde(default)]
+    pub left: BTreeMap<String, String>,
+}
+/// What a page and its file are to each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    /// Git has the page as it is.
+    InGit,
+    /// Git never gets it, because it's private, or because it never did.
+    Beside,
+    /// They say different things, and the page counts.
+    Page,
+    /// They say different things, and the file counts.
+    File,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Own {
+    path: String,
+    how: How,
+    /// What Git has there.
+    #[serde(default)]
+    text: Option<String>,
+}
+impl Own {
+    /// What the page's rows are marked by. `made`: the file that would be made of the page, or why there is none.
+    pub fn read(
+        self,
+        page: &Page,
+        body: &Body,
+        made: std::result::Result<Option<String>, String>,
+        to: &mut Staged,
+    ) -> std::result::Result<Text, String> {
+        to.path = self.path;
+        to.how = self.how;
+        to.had = self.text.as_ref().map(|t| hash(t.as_bytes()));
+        let made = || {
+            let made = made?;
+            let said = file_of(page, body, made.as_deref(), &to.path)?;
+            Ok::<_, String>((said, made.unwrap_or_default()))
+        };
+        let there = |text: Option<String>| {
+            let said = read_as(page, &to.path, text.as_deref())?;
+            Ok::<_, String>((said, text.unwrap_or_default()))
+        };
+        let (said, text) = match self.how {
+            How::InGit => there(self.text)?,
+            How::Beside | How::Page => made()?,
+            // What only the page said goes when the file is read.
+            How::File => made().or_else(|_| there(self.text))?,
+        };
+        to.text = text;
+        Ok(said)
+    }
 }
 
 fn staged_in(dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
@@ -156,14 +233,15 @@ pub(crate) fn forget(dir: &Path) -> Result<()> {
     }
 }
 
-/// The save that keeps a private page beside Git.
-fn beside(one: Staged, at: u64) -> Saving {
+/// The save that keeps a page beside Git, or that waits to go there. `commit`: the one that the source's repository was at, if it had one.
+fn waiting(one: Staged, at: u64, commit: Option<&String>) -> Saving {
     let save = Save {
         id: format!("copied-{}", one.id),
         files: vec![File {
             path: one.path.clone(),
             bytes: Some(Bytes(one.text.into_bytes())),
-            base: Base::Nothing,
+            base: (commit.filter(|_| one.had.is_some()).cloned())
+                .map_or(Base::Nothing, Base::Commit),
             from: None,
         }],
         who: itself(),
@@ -173,25 +251,42 @@ fn beside(one: Staged, at: u64) -> Saving {
         settles: Vec::new(),
         asked: String::new(),
     };
-    Saving {
-        private: vec![one.path],
-        ..Saving::new(&one.source, save)
+    let mut it = Saving::new(&one.source, save);
+    if one.how == How::Beside {
+        let out = if one.open { &mut it.beside } else { &mut it.private };
+        out.push(one.path);
     }
+    it
 }
 
 /// After all rows are in: makes the repositories and all that is beside them, from the start if it was stopped. Gives where the files are.
-pub(crate) fn finish(dir: &Path, store: &Store) -> Result<Vec<Place>> {
+pub(crate) fn finish(dir: &Path, store: &Store, checkouts: &[Checkout]) -> Result<Vec<Place>> {
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let access = store.newest().access.clone();
     let mut repos = BTreeMap::new();
-    for s in &access.sources {
+    let mut had = BTreeMap::new();
+    for c in checkouts {
+        let repo = gbrain_git::Repo::open(&c.root, &c.branch, still()).map_err(git)?;
+        let head = repo.head().map_err(git)?;
+        if !head.is_some_and(|head| repo.is_part_of(&c.commit, &head)) {
+            return Err(Error::Refused(format!(
+                "source_changed: the branch {} of {} doesn't have the commit {} any more, which the pages of {} were held against. Start again with an empty folder",
+                c.branch,
+                c.root.display(),
+                c.commit,
+                c.source
+            )));
+        }
+        had.insert(c.source.clone(), c);
+    }
+    for s in access.sources.iter().filter(|s| !had.contains_key(&s.id)) {
         let root = dir.join(FILES).join(&s.id);
         let new = New::begin(&root, BRANCH, &itself(), WHY, at).map_err(git)?;
         repos.insert(s.id.clone(), new);
     }
-    let mut kept_out: Vec<Saving> = Vec::new();
+    let (mut kept_out, mut counts) = (Vec::new(), Vec::new());
     for (_, from) in staged_in(dir)? {
         let mut lines = BufReader::new(std::fs::File::open(from)?).lines();
         loop {
@@ -207,11 +302,14 @@ pub(crate) fn finish(dir: &Path, store: &Store) -> Result<Vec<Place>> {
                     return Err(Error::Storage(format!("{} is no page any more", one.path)));
                 };
                 let mut waits = 0;
-                let id = one.id;
-                if one.stays_out {
-                    kept_out.push(beside(one, at));
+                let (id, how) = (one.id, one.how);
+                let had = had.get(&one.source).map(|c| &c.commit);
+                if how == How::File {
+                    counts.push((one.source, one.path, text.content.page.slug.clone()));
+                } else if how != How::InGit {
+                    kept_out.push(waiting(one, at, had));
                     waits = COPIED_AT + kept_out.len() as u64;
-                } else {
+                } else if had.is_none() {
                     let repo = repos.get_mut(&one.source).ok_or_else(|| {
                         Error::Refused(format!("source_not_found: {} has pages", one.source))
                     })?;
@@ -232,13 +330,34 @@ pub(crate) fn finish(dir: &Path, store: &Store) -> Result<Vec<Place>> {
             root: Path::new(FILES).join(&source),
             branch: BRANCH.into(),
             push: Push::Never,
+            stay_out: Vec::new(),
+            left: BTreeMap::new(),
         });
         commits.push((source, new.end().map_err(git)?));
     }
+    for c in checkouts {
+        places.push(Place {
+            source: c.source.clone(),
+            root: c.root.clone(),
+            branch: c.branch.clone(),
+            push: c.push.clone(),
+            stay_out: c.stay_out.clone(),
+            left: c.left.clone(),
+        });
+        commits.push((c.source.clone(), c.commit.clone()));
+    }
     gbrain_git::to_disk();
-    store.write(Durability::Immediate, |w| w.load_commits(&commits))?;
+    store.write(Durability::Immediate, |w| {
+        let mut all = counts.iter();
+        all.try_for_each(|(source, path, slug)| w.file_counts(source, path, slug))?;
+        w.load_commits(&commits)
+    })?;
     write_beside(store, dir, at, kept_out)?;
     Ok(places)
+}
+
+fn still() -> gbrain_git::Step {
+    std::sync::Arc::new(|_: &'static str| ())
 }
 
 /// What the files of a copy have to be, against what they are.
@@ -247,17 +366,25 @@ pub(crate) struct There {
     in_git: BTreeMap<(String, String), String>,
     /// And of what waits beside it, with its number.
     beside: BTreeMap<(String, String), (u64, String)>,
+    /// Sources whose repository was there before. It can have files that are no pages.
+    kept: BTreeSet<String>,
     /// Texts in a repository that none of its files has.
     pub others: Vec<(String, usize)>,
 }
 impl There {
     pub fn read(dir: &Path, places: &[Place], brain: &gbrain_sources::Brain) -> Result<Self> {
-        let (mut in_git, mut others) = (BTreeMap::new(), Vec::new());
+        let (mut in_git, mut others, mut kept) = (BTreeMap::new(), Vec::new(), BTreeSet::new());
         for p in places {
-            let nothing = std::sync::Arc::new(|_: &'static str| ());
-            let repo = gbrain_git::Repo::open(&dir.join(&p.root), &p.branch, nothing);
+            let repo = gbrain_git::Repo::open(&dir.join(&p.root), &p.branch, still());
             let repo = repo.map_err(git)?;
-            let Some(head) = repo.head().map_err(git)? else {
+            // Somebody may have committed since to one that was there before.
+            let was_there = p.root.is_absolute();
+            let at = if was_there {
+                brain.followed(&p.source)?
+            } else {
+                repo.head().map_err(git)?
+            };
+            let Some(head) = at else {
                 continue;
             };
             let odd = repo.each_file(&head, |some| {
@@ -268,6 +395,10 @@ impl There {
             });
             for path in odd.map_err(git)? {
                 in_git.insert((p.source.clone(), path), String::new());
+            }
+            if was_there {
+                kept.insert(p.source.clone());
+                continue;
             }
             let left = repo.others(&head).map_err(git)?.len();
             if left > 0 {
@@ -287,21 +418,22 @@ impl There {
         Ok(Self {
             in_git,
             beside,
+            kept,
             others,
         })
     }
     /// What is wrong with a page's file, and whether that is because Git has a private one.
-    pub fn check(
-        &mut self,
-        page: &Page,
-        path: &str,
-        text: &str,
-        stays_out: bool,
-    ) -> Option<(bool, &'static str)> {
-        let name = (page.source.clone(), path.to_string());
+    pub fn check(&mut self, page: &Page, file: &Staged) -> Option<(bool, &'static str)> {
+        let name = (page.source.clone(), file.path.clone());
         let (git, beside) = (self.in_git.remove(&name), self.beside.remove(&name));
-        let want = hash(text.as_bytes());
-        if stays_out && git.is_some() {
+        let mut want = hash(file.text.as_bytes());
+        let stays_out = matches!(file.how, How::Beside | How::Page);
+        if self.kept.contains(&page.source) {
+            if git != file.had {
+                return Some((false, "Git has something else there"));
+            }
+            want = file.had.clone().filter(|_| !stays_out).unwrap_or(want);
+        } else if stays_out && git.is_some() {
             return Some((true, "its file is in Git, and it's private"));
         }
         let (there, number) = match (stays_out, git, beside) {
@@ -320,6 +452,11 @@ impl There {
     }
     /// Files of no page.
     pub fn left(self) -> impl Iterator<Item = (String, String)> {
-        self.in_git.into_keys().chain(self.beside.into_keys())
+        let kept = self.kept;
+        let in_git = self
+            .in_git
+            .into_keys()
+            .filter(move |(source, _)| !kept.contains(source));
+        in_git.chain(self.beside.into_keys())
     }
 }

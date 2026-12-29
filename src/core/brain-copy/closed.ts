@@ -16,6 +16,8 @@ export interface Closed { state: 'closing' | 'moved' | 'returning'; to: string; 
 
 /** New requests and jobs, and who takes one up. A job of a closed brain could be paid for and not saved. */
 const QUEUES = ['persistence_requests', 'minion_jobs'];
+/** Whoever writes a file, commits, pushes or pulls takes one of these first. The files are the other brain's now. */
+const HANDS_ON_FILES = ['persistence_effects', 'gbrain_cycle_locks'];
 const WAIT_FOR_JOBS_MS = 60_000;
 const WAIT_FOR_SAVES_MS = 60_000;
 const LOCK_ATTEMPTS = 12;
@@ -116,7 +118,7 @@ export async function closeForMove(engine: BrainEngine, to: string, config: GBra
       const there = new Set((await tx.executeRaw<{ name: string }>(`SELECT c.relname AS name FROM pg_class c WHERE c.relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = 'pages'::regclass) AND c.relkind IN ('r', 'p') AND NOT c.relispartition`)).map(t => t.name));
       const trigger = (when: string, table: string, each: string, name = 'gbrain_closed') => tx.executeRaw(`CREATE OR REPLACE TRIGGER ${name} BEFORE ${when} ON ${schema}.${quoted(table)} FOR EACH ${each} EXECUTE FUNCTION ${schema}.gbrain_closed()`);
       for (const [table, fate] of FATES) if (fate !== 'not_needed' && there.has(table)) await trigger('INSERT OR UPDATE OR DELETE OR TRUNCATE', table, 'STATEMENT');
-      for (const table of QUEUES) {
+      for (const table of [...QUEUES, ...HANDS_ON_FILES.filter(t => there.has(t))]) {
         await trigger('INSERT', table, 'STATEMENT');
         // A worker that finds nothing to do runs its UPDATE too, on no row.
         await trigger('UPDATE', table, 'ROW', 'gbrain_closed_row');

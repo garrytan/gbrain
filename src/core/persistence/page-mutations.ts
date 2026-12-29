@@ -28,7 +28,7 @@ import { parseWireWriteWaitMs } from './write-wait.ts';
 import { withRefreshFenceBudget } from './admission-retry.ts';
 import { assertTimelineNotOmitted, isTimelineSection, timelineSectionOf, type TimelineSection } from './timeline-omission.ts';
 import { assertLargePageSnapshotAdmission } from './large-page-guard.ts';
-import { contentOriginTier, type TrustTier } from '../trust/tier.ts';
+import { contentOriginTier, isTrustTier, type TrustTier } from '../trust/tier.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { contentSizeHold, frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
@@ -656,10 +656,15 @@ export async function preparePageAdmission(ctx: OperationContext,
       'Drop keep_hidden_rows and submit the page without it; a remote put_page already keeps the rows its caller could not read.');
   }
   // The way back from the Rust engine (brain-copy/bring-back.ts) has every fact of the page from there, so its table alone says which are over. It names
-  // the file it may write over by its hash, once it has kept a copy (page-prepare.ts, compareFileTarget).
-  if (Object.hasOwn(input.params, 'brought_back') && (!['put_page', 'delete_page', 'restore_page'].includes(input.operation) || ctx.remote !== false || input.params.brought_back !== true && !/^[0-9a-f]{64}$/.test(String(input.params.brought_back)))) {
+  // the file it may write over by its hash, once it has kept a copy (page-prepare.ts, compareFileTarget). `in_git`: that engine has committed the file
+  // already, in the source's own repository, so only the database gets the page.
+  if (Object.hasOwn(input.params, 'brought_back') && (!['put_page', 'delete_page', 'restore_page'].includes(input.operation) || ctx.remote !== false || input.params.brought_back !== true && !/^(?:in_git|[0-9a-f]{64})$/.test(String(input.params.brought_back)))) {
     throw new OperationError('invalid_params', 'brought_back is reserved for the way back from the Rust engine.',
       'Drop brought_back and submit the page without it; to remove a fact, use forget.');
+  }
+  // How far that engine trusts the page. It lowered that with each save by an agent, so the way back is no write by one.
+  if (Object.hasOwn(input.params, 'brought_trust') && (!Object.hasOwn(input.params, 'brought_back') || !isTrustTier(input.params.brought_trust))) {
+    throw new OperationError('invalid_params', 'brought_trust is reserved for the way back from the Rust engine.', 'Drop brought_trust and submit the page without it.');
   }
   if (Object.hasOwn(input.params, 'defer_embedding') && (input.operation !== 'put_page' || ctx.remote !== false || typeof input.params.defer_embedding !== 'boolean')) {
     throw new OperationError('invalid_params', 'defer_embedding is reserved for trusted local imports.',
@@ -858,7 +863,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   // where write-through would re-create its file (a managed checkout); assertRestoreOrigin still requires the file gone.
   const databaseOnly = input.databaseOnly ?? (input.operation === 'restore_page' && p.detach === true && localRoot
     && isSourceDbOnlySlug(localRoot, slug, 'not_db_only') ? 'detached' : undefined);
-  const writeThrough = configuredWriteThrough && !sandbox && !databaseOnly;
+  const writeThrough = configuredWriteThrough && !sandbox && !databaseOnly && p.brought_back !== 'in_git';
   if (sandbox) authority.databaseOnlyReason = 'subagent_sandbox';
   else if (databaseOnly) authority.databaseOnlyReason = databaseOnly;
   else if (!configuredWriteThrough) authority.databaseOnlyReason = 'disabled_by_config';

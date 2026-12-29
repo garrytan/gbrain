@@ -6,6 +6,8 @@
  * lost, and only the brain's owner gets it. Who may read what is asked with the SQL that Postgres itself answers a remote reader by.
  */
 import { isDeepStrictEqual } from 'node:util';
+import { readBlobs } from '../persistence/git-gap.ts';
+import type { OwnCheckouts } from './own-checkouts.ts';
 import type { BrainEngine } from '../engine.ts';
 import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import { heldRowsForCaller, worldLinkContexts } from '../eligibility/fence-overlay.ts';
@@ -60,6 +62,8 @@ export interface Survey {
   column: { name: string; dims: number; model: string };
   /** What is limited to certain readers is for the brain's owner alone in the copy, because its owner said so. */
   limitedAsPrivate: boolean;
+  /** The sources that go on in the repository they have, and where each of their pages is in it. */
+  own?: OwnCheckouts;
 }
 
 /** The one of the refused tables that a copy can keep beside its source, once the pages under its rules are private. */
@@ -383,6 +387,21 @@ export async function versionsOf(tx: Reader, page: number): Promise<Array<{ id: 
     .map(v => ({ id: n(v.id), at: s(v.at), text: s(v.text), open: v.open === true }));
 }
 
+/** Where each of these pages is in the repository that its source keeps, and what Git has there. */
+async function committed(own: OwnCheckouts, rows: Raw[]): Promise<Map<number, { path: string; how: string; text?: string }>> {
+  const all = new Map<number, { path: string; how: string; text?: string }>();
+  for (const { source, root } of own.checkouts) {
+    const its = rows.filter(p => p.source_id === source && !p.deleted_at).map(p => ({ id: n(p.id), slug: s(p.slug), at: own.pages.get(n(p.id)) }));
+    const blobs = await readBlobs(root, its.flatMap(p => p.at?.blob ?? []));
+    if (!blobs) throw opError('storage_error', `Git couldn't read committed files of ${root}.`, `Run git -C ${root} fsck, then the command again.`);
+    for (const { id, slug, at } of its) {
+      if (!at) throw opError('internal_error', `The page ${source}/${slug} wasn't there when its files were looked at.`, 'Run the command again.');
+      all.set(id, { path: at.path, how: at.how, ...(at.blob ? { text: blobs.get(at.blob.oid)!.toString('utf8') } : {}) });
+    }
+  }
+  return all;
+}
+
 async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySet<string>, policy: ReadEligibility, sent: Sent): Promise<Raw[]> {
   const read = (sql: string) => tx.executeRaw<Raw>(sql, [ids]);
   // The other side has one word for a page nobody finds: deleted. When it really was, if it was, is in `kept`.
@@ -440,9 +459,10 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     const shown = await worldLinkContexts(tx, true, some as Array<Raw & { context: string }>, l => ({ from: { sourceId: s(l.from_source_id), slug: s(l.from_slug) }, to: { sourceId: s(l.to_source_id), slug: s(l.to_slug) }, linkType: s(l.link_type) }));
     for (const [i, l] of some.entries()) said.set(l, s(shown[i]?.context));
   }
+  const files = seen.own ? await committed(seen.own, rows) : undefined;
   const all: Raw[] = [];
   for (const p of rows) {
-    const id = n(p.id);
+    const id = n(p.id), own = files?.get(id);
     const everybody = isOpen.get(id) === true;
     if (p.hidden) sent.hidden_pages++; else if (p.private) sent.private_pages++;
     const [truth, timeline] = [s(p.compiled_truth), s(p.timeline)];
@@ -494,7 +514,8 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       id, open: everybody && !p.deleted_at, private: p.private === true,
       page: { ...filled({ source: p.source_id, slug: p.slug, kind: p.type, title: p.title, content_hash: p.content_hash, revision: p.revision, trust: p.trust_tier, deleted_at: p.deleted_at, created_at: p.created_at, updated_at: p.updated_at }),
         other_names: (names.get(id) ?? []).map(o => ({ slug: s(o.slug), moved: o.moved === true })), frontmatter: s(p.frontmatter) || '{}', kept: kept(p.row, beside.get(id)) },
-      ...(p.deleted_at ? {} : await fileOf(tx, p, (tags.get(id) ?? []).map(t => s(t.tag)), new Set(claims.filter(t => t.open === true).map(t => n(t.row_num))))),
+      ...(own ? { own } : {}),
+      ...(p.deleted_at || own?.how === 'in_git' ? {} : await fileOf(tx, p, (tags.get(id) ?? []).map(t => s(t.tag)), new Set(claims.filter(t => t.open === true).map(t => n(t.row_num))))),
       body: filled({ truth, timeline, open: await openText(tx, p, truth, timeline) }),
       chunks: passages.map(c => ({ ...filled({ text: c.shown, source: c.chunk_source }), kept: kept(c.row, c.shown === s(c.chunk_text) ? undefined : { chunk_text: [s(c.chunk_text)] }) })),
       vectors: vectors.length ? Object.fromEntries(Object.keys(seen.columns).map(name => [name, vectors])) : {},

@@ -155,6 +155,23 @@ fn held(brain: &Brain) -> Value {
     json!({ "held": all })
 }
 /// What was forgotten here, each with a print of the words and never the words, after the first `from` of them.
+/// The commit that every source was read up to, and the files up to there that aren't read, with why.
+fn in_git(brain: &Brain) -> Result<Value> {
+    let Records::Followed(files) = &brain.records else {
+        return Ok(json!({}));
+    };
+    let (read, mut all) = (brain.records.now()?, serde_json::Map::new());
+    for source in files.sources() {
+        let Some(commit) = files.followed(&source)? else {
+            continue;
+        };
+        let unread = read.unread(&source)?;
+        let unread: Vec<_> = unread.into_iter().map(|u| json!([u.path, u.why])).collect();
+        all.insert(source, json!({ "commit": commit, "unread": unread }));
+    }
+    Ok(all.into())
+}
+
 fn withdrawals(brain: &Brain, from: usize, most: usize) -> Result<Value> {
     let now = brain.records.store().snapshot()?;
     let mut all = now.unchecked().all_withdrawals()?;
@@ -244,9 +261,10 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
         }
     }
     let access = who_reads(&brain)?;
+    let git = in_git(&brain)?;
     tell(
         out,
-        &json!({ "of": was.from, "moved_back": false, "access": access }),
+        &json!({ "of": was.from, "moved_back": false, "access": access, "git": git }),
     )?;
     for line in lines.lines() {
         match serde_json::from_str::<Wish>(&line?).or_else(|e| bad("a line can't be read", e))? {
