@@ -8,7 +8,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { isReadOnlyServeArgs } from '../core/direct-pool-profile.ts';
 import { parseStdioMemberFlag } from '../core/stdio-member-flag.ts';
 import type { ConnectionOwner, OwnSessionClaim } from '../core/context/own-session.ts';
-import { whoseSession, type AncestorProcess } from '../core/context/session-speaker.ts';
+import { whoseSession, type AncestorProcess, type SessionOwner } from '../core/context/session-speaker.ts';
+import { captureSpecFor } from '../core/transcripts/capture-spec.ts';
 import type { WindowTurn } from '../core/context/entity-salience.ts';
 
 type Entry = { command?: unknown; args?: unknown; env?: unknown; url?: unknown } | null;
@@ -37,7 +38,14 @@ type Env = Record<string, string | undefined>;
 type Harness = 'claude-code' | 'codex';
 /** `own`: from the person's own configuration, not a file a repository can carry. */
 interface Connection { name: string; entry: Entry; own: boolean }
-interface HookSession { harness?: string; env?: Env; processAncestry?: () => readonly AncestorProcess[] }
+/** `transcript` is the hook's untrusted transcript_path. */
+interface HookSession { harness?: string; env?: Env; processAncestry?: () => readonly AncestorProcess[]; transcript?: unknown; transcriptRoot?: string }
+
+/** Whose session the hook runs in; a Codex one that an app-server runs goes by the client its rollout names. */
+function speaks(io: HookSession, harness: Harness, env: Env): SessionOwner {
+  const rollout = harness === 'codex' && io.transcript ? captureSpecFor(harness).confine(io.transcript, { ...(io.transcriptRoot ? { root: io.transcriptRoot } : {}), allowOversize: true }) : null;
+  return whoseSession({ env, ...(io.processAncestry ? { ancestry: io.processAncestry } : {}), ...(rollout?.ok ? { transcript: rollout.path } : {}) });
+}
 
 /** Every gbrain connection this harness's configuration names, for a session started in these folders; throws when a file cannot be read. */
 async function connections(harness: Harness, startedIn: string[]): Promise<Connection[]> {
@@ -83,7 +91,7 @@ export async function ownSessionClaim(io: HookSession, cwd: string): Promise<Own
   if (harness !== 'claude-code' && harness !== 'codex') return {};
   try {
     const env = io.env ?? process.env;
-    const whose = whoseSession({ env, ...(io.processAncestry ? { ancestry: io.processAncestry } : {}) });
+    const whose = speaks(io, harness, env);
     if (whose === 'other') return {};
     const all = await connections(harness, startFolders(cwd, env));
     if (all.length && all.every(overHttp)) return {}; // the prompt hook asks the server whose key it is (serverTurn)
@@ -143,7 +151,7 @@ export async function serverTurn(io: HookSession, cwd: string, turn: { window: r
     return auth ? [[`${String(entry!.url)} ${auth}`, { url: String(entry!.url), auth }] as const] : [];
   }));
   if (!reach.size) return null;
-  const whose = whoseSession({ env, ...(io.processAncestry ? { ancestry: io.processAncestry } : {}) });
+  const whose = speaks(io, harness, env);
   if (whose === 'other' || (whose === 'unsure' && !turn.first)) return null;
   const signal = AbortSignal.timeout(turn.timeoutMs);
   const answers = await Promise.all([...reach.values()].map(async ({ url, auth }): Promise<ServerAnswer> => {

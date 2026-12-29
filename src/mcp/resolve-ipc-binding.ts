@@ -215,7 +215,7 @@ function defaultRebindDelayMs(): number {
  */
 export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock(), turnBudgetMs?: number, startedAtMs?: number, lane?: import('../core/onboard/first-session.ts').FirstSessionLane): Promise<TurnContextResult> {
   const reqStartedAt = startedAtMs ?? Date.now();
-  return withEngineScope(engine, () => withHookSession(engine, req.ownSession, lane, (own) => assembleScopedTurn(engine, sourceId, req, clock, own, turnBudgetMs, reqStartedAt)));
+  return withEngineScope(engine, () => withHookSession(engine, req.ownSession, lane, (own, _unsure, worldTools) => assembleScopedTurn(engine, sourceId, req, clock, own, turnBudgetMs, reqStartedAt, worldTools)));
 }
 
 function structuredSessionKeyFromId(sessionId: string | undefined): string | null {
@@ -227,7 +227,7 @@ function structuredSessionKeyFromId(sessionId: string | undefined): string | nul
   return null;
 }
 
-async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, own: boolean, turnBudgetMs?: number, reqStartedAt: number = Date.now()): Promise<TurnContextResult> {
+async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, own: boolean, turnBudgetMs?: number, reqStartedAt: number = Date.now(), worldTools = false): Promise<TurnContextResult> {
   const briefOn = await briefEnabled(engine);
   const innerDeadlineAt = typeof turnBudgetMs === 'number' && turnBudgetMs > 0
     ? reqStartedAt + Math.max(50, turnBudgetMs - 100)
@@ -239,6 +239,7 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
     priorContextText: req.priorContextText,
     sessionId: req.sessionId,
     ownSession: own,
+    toolsReadWorldOnly: worldTools,
     ownerSession: { remote: false, ...(structuredKey ? { sessionKey: structuredKey } : {}) },
     maxBytes: briefOn ? Math.max(1024, (req.maxBytes ?? TURN_CONTEXT_DEFAULT_MAX_BYTES) - BRIEF_MAX_BYTES - 2) : req.maxBytes,
     // Per-request config read: `gbrain serve` is long-running, and the

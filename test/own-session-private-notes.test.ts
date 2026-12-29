@@ -11,7 +11,9 @@
  * 3. Real seams: credentials minted by the token service and dispatched through MCP dispatch, the serve's real
  *    context_pack and turn_context handlers; no model and no embeddings.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -31,7 +33,7 @@ import type { FolderRule } from '../src/core/access/folder-rules.ts';
 import { clearOwner, setOwner } from '../src/core/access/owner.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import { ownSessionAccess, PRIVATE_NOTES_KEY, privateNotesEnabled, withPackPrivacy } from '../src/core/context/own-session.ts';
-import { readProcessAncestry, whoseSession, type AncestorProcess, type SessionOwner } from '../src/core/context/session-speaker.ts';
+import { readProcessAncestry, whoseSession, type AncestorProcess, type CodexTerminal, type SessionOwner } from '../src/core/context/session-speaker.ts';
 import type { OwnSessionClaim } from '../src/core/context/own-session.ts';
 import type { FirstSessionLane } from '../src/core/onboard/first-session.ts';
 import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
@@ -162,6 +164,15 @@ for (const kind of testBackends()) {
       test('local commands and the owner\'s hooks include private notes by default', async () => {
         expect(await pulls(local)).toEqual(both(OWN_PULL));
         expect(await hooks(await serveOf())).toEqual(OWN_HOOKS);
+      }, 60_000);
+
+      test('a session whose connection is bound to nobody is told that its tools cannot open the private ones', async () => {
+        const line = "This is the owner's own session: these are the owner's notes";
+        const { start, prompt } = await hookTexts(await serveOf(), {});
+        for (const text of [start, prompt]) expect(text).toContain(line);
+        expect(prompt).not.toContain('before relying on details');
+        expect(prompt).not.toContain('abstain');
+        for (const text of Object.values(await hookTexts(await serveOf(), null))) expect(text).not.toContain(line);
       }, 60_000);
 
       test('a hook that does not claim the owner\'s session gets the world view: an older hook, OpenClaw, a launched worker', async () => {
@@ -448,6 +459,41 @@ describe('which hook sessions claim to be the owner\'s own', () => {
     }
   });
 
+  test('a Codex session its background server runs goes by the client that opened it, and by every terminal Codex running then', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-codex-client-'));
+    const daemon = [piped('/home/a/.codex/packages/app-server-daemon/bin/codex', 'app-server', '--listen', 'unix://', '--managed-daemon'), { pid: 1, args: ['/sbin/init'] }];
+    const mine: CodexTerminal = { ancestry: [p('codex'), shell], env: { PATH: '/bin' } };
+    const tmux = (...env: string[][]): CodexTerminal => ({ ancestry: [p('codex'), shell, piped('tmux')], env: { PATH: '/bin', ...Object.fromEntries(env) } });
+    const rollout = (payload: Record<string, unknown> | null) => {
+      const path = join(dir, 'rollout.jsonl');
+      writeFileSync(path, payload ? JSON.stringify({ type: 'session_meta', payload: { id: 'x', source: 'vscode', thread_source: 'user', ...payload } }) + '\n{}\n' : 'not json\n');
+      return path;
+    };
+    const tui = { originator: 'codex-tui' };
+    try {
+      for (const [why, payload, terminals, expected] of [
+        ['the owner\'s terminal', tui, [mine], 'owner'],
+        ['two of the owner\'s terminals', tui, [mine, mine], 'owner'],
+        ['a worker in a tmux nobody looks at', tui, [tmux()], 'unsure'],
+        ['the owner\'s terminal beside such a worker', tui, [mine, tmux()], 'unsure'],
+        ['a terminal that names its agent', tui, [{ ...mine, env: { PATH: '/bin', GBRAIN_SESSION_AGENT: 'fleet-worker' } }], 'unsure'],
+        ['a terminal OpenClaw started', tui, [{ ...mine, env: { PATH: '/bin', OPENCLAW_SHELL: 'exec' } }], 'unsure'],
+        ['a terminal whose environment cannot be read', tui, [{ ...mine, env: null }], 'unsure'],
+        ['no terminal to be found', tui, [], 'unsure'],
+        ['a bot over the same server', { originator: 'my-bot' }, [mine], 'other'],
+        ['a thread another session opened', { ...tui, source: { subagent: { thread_spawn: {} } } }, [mine], 'other'],
+        ['a scheduled thread', { ...tui, thread_source: 'automation' }, [mine], 'other'],
+        ['the desktop app', { originator: 'Codex Desktop' }, [mine], 'unsure'],
+        ['a rollout that names no client', {}, [mine], 'unsure'],
+        ['a rollout that is none', null, [mine], 'unsure'],
+      ] as Array<[string, Record<string, unknown> | null, CodexTerminal[], SessionOwner]>) {
+        expect({ why, whose: whoseSession({ env: {}, ancestry: () => daemon, attached: () => false, transcript: rollout(payload), terminals: () => terminals }) }).toEqual({ why, whose: expected });
+      }
+      expect(whoseSession({ env: {}, ancestry: () => daemon, attached: () => true, transcript: rollout(tui), terminals: () => [mine, tmux()] })).toBe('owner');
+      expect(whoseSession({ env: {}, ancestry: () => daemon, transcript: join(dir, 'missing.jsonl'), terminals: () => [mine] })).toBe('unsure');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test.skipIf(!existsSync('/proc/self/stat'))('a real process: its output decides whether it has a terminal', () => {
     const [self] = readProcessAncestry(process.pid);
     expect(self!.terminal).toBe(process.stdout.isTTY === true);
@@ -458,7 +504,7 @@ describe('which hook sessions claim to be the owner\'s own', () => {
     for (const [why, ancestry, env, expected = 'other'] of [
       ['headless claude', [p('claude', '-p', 'brief'), shell], {}],
       ['codex exec', [p('codex', 'exec', 'brief'), shell], {}],
-      ['codex app-server', [p('codex', 'app-server'), p('node', 'bot.js')], {}],
+      ['codex app-server without a rollout to name its client', [p('codex', 'app-server'), p('node', 'bot.js')], {}, 'unsure'],
       ['an SDK host', [p('claude', '--output-format', 'stream-json', '--input-format', 'stream-json'), p('node', 'bot.js')], { CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' }],
       ['an SDK host that names itself nothing', [p('claude', '--input-format=stream-json')], {}, 'unsure'],
       ['hosted by something else', [p('claude', '--sdk-url', 'wss://example'), shell], {}],

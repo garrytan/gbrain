@@ -619,7 +619,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
           awaitServe,
           sections: ['first_session', 'at_risk', 'nightly_learning', 'standing_rules'],
           harness: io.harness ?? 'claude-code',
-          ...await ownSessionClaim(io, ws),
+          ...await ownSessionClaim({ ...io, transcript: j?.transcript_path }, ws),
           retryOnce: startup,
           clientTimeoutMs: io.serveAnswerTimeoutMs ?? budgets.contextPackClientMs,
         });
@@ -1310,7 +1310,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     };
     const sessionId = typeof j.session_id === 'string' ? j.session_id : undefined;
     const ws = io.cwd ?? (typeof j.cwd === 'string' ? j.cwd : hookSessionCwd());
-    const served = await serverTurn(io, ws, { window: turns, priorContext: priorContextText, sessionId, first, only: !ruleLane, timeoutMs: ruleLane ? SERVER_TURN_TIMEOUT_MS : USER_PROMPT_DEADLINE_MS / 2 });
+    const served = await serverTurn({ ...io, transcript: j.transcript_path }, ws, { window: turns, priorContext: priorContextText, sessionId, first, only: !ruleLane, timeoutMs: ruleLane ? SERVER_TURN_TIMEOUT_MS : USER_PROMPT_DEADLINE_MS / 2 });
     if (served?.note) turnRule = [turnRule, served.note].filter(Boolean).join('\n\n');
     if (served?.text) return deliver(served.text);
     if (ruleLane) return { outcome: 'ok', reason: 'rule_only' };
@@ -1339,7 +1339,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
       // hooks for Claude Code only today; a future codex registration passes
       // `--harness codex` on the hook command.
       channel: io.harness ?? 'claude-code',
-      ...await ownSessionClaim(io, ws),
+      ...await ownSessionClaim({ ...io, transcript: j.transcript_path }, ws),
     }, { timeoutMs: io.serveAnswerTimeoutMs ?? hookBudgetsForConfig(cfg, { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).turnContextClientMs });
     if (res === IPC_UNAVAILABLE) {
       return { outcome: 'degraded', reason: 'ipc_unavailable', turns: turns.length };

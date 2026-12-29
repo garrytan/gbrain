@@ -81,10 +81,15 @@ export async function ownSessionAccess(engine: BrainEngine, claim: OwnSessionCla
   }
 }
 
-/** Runs a hook read as the owner's own session when it is one, else as every push read before; `unsure` says the claim could not be settled. */
-export async function withHookSession<T>(engine: BrainEngine, claim: OwnSessionClaim | undefined | false, lane: FirstSessionLane | undefined, read: (own: boolean, unsure: boolean) => Promise<T>): Promise<T> {
+/**
+ * Runs a hook read as the owner's own session when it is one, else as every push read before; `unsure` says the claim
+ * could not be settled, `worldTools` that the owner's harness is bound to nobody, so its own tools open no private page.
+ */
+export async function withHookSession<T>(engine: BrainEngine, claim: OwnSessionClaim | undefined | false, lane: FirstSessionLane | undefined, read: (own: boolean, unsure: boolean, worldTools: boolean) => Promise<T>): Promise<T> {
   const access = claim && typeof claim === 'object' ? await ownSessionAccess(engine, claim, lane) : null;
-  return access && access !== 'unsure' ? withCallerAccess(access, () => read(true, false)) : read(false, access === 'unsure');
+  if (!claim || !access || access === 'unsure') return read(false, access === 'unsure', false);
+  const worldTools = claim.member === undefined && !(await engine.getConfig((await import('../access/caller.ts')).STDIO_MEMBER_KEY))?.trim();
+  return withCallerAccess(access, () => read(true, false, worldTools));
 }
 
 /** Whose connection a remote call came over: the brain owner's, another member's, nobody's, or `off` with the setting. */

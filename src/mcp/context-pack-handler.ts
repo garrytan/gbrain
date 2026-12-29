@@ -39,6 +39,7 @@ import { proactiveEligibility } from '../core/eligibility/registry.ts';
 import { fitSessionStartSections, type SessionStartSection } from '../core/context/session-start-sections.ts';
 import type { FirstSessionLane } from '../core/onboard/first-session.ts';
 import { ownSessionNote, privateNotesEnabled, withHookSession } from '../core/context/own-session.ts';
+import { OWN_SESSION_CUE } from '../core/context/turn-context-envelope.ts';
 
 /** The at_risk session-start section for the local (owner's) hook, or null when it is off or nothing needs the user. */
 async function atRiskSessionSection(engine: BrainEngine, sourceId: string, own: boolean): Promise<SessionStartSection | null> {
@@ -100,9 +101,9 @@ export function makeContextPackIpcHandler(
   opts: { firstSessionLane?: FirstSessionLane; deadlineMs?: number; stdioMember?: string } = {},
 ): ContextPackHandler {
   const assembles = (req: Parameters<ContextPackHandler>[0]) => !req.librarySlugsOnly && !req.coreOnly && !req.manifestOnly && !req.bankOnly;
-  const scoped = (fn: (own: boolean, unsure: boolean, ...args: Parameters<ContextPackHandler>) => ReturnType<ContextPackHandler>): ContextPackHandler =>
-    (req, progress) => withEngineScope(engine, async () => withHookSession(engine, assembles(req) && req.ownSession, opts.firstSessionLane, async (own, unsure) => fn(own, unsure, req, progress)));
-  return scoped(async (own, unsure, req, progress) => {
+  const scoped = (fn: (own: boolean, unsure: boolean, worldTools: boolean, ...args: Parameters<ContextPackHandler>) => ReturnType<ContextPackHandler>): ContextPackHandler =>
+    (req, progress) => withEngineScope(engine, async () => withHookSession(engine, assembles(req) && req.ownSession, opts.firstSessionLane, async (own, unsure, worldTools) => fn(own, unsure, worldTools, req, progress)));
+  return scoped(async (own, unsure, worldTools, req, progress) => {
     const startedAt = Date.now();
     const sessionId =
       typeof req.sessionId === 'string' && req.sessionId.trim() ? req.sessionId : null;
@@ -297,6 +298,7 @@ export function makeContextPackIpcHandler(
       return result;
     }
     if (isSessionStart && (unsure || (req.ownSessionUnsure === true && await privateNotesEnabled(engine)))) result.ownSessionNote = ownSessionNote(req.harness, unsure && opts.firstSessionLane === 'owner');
+    if (worldTools && result.text) result.text += `\n\n${OWN_SESSION_CUE.replaceAll('below', 'above')}`;
     if (first) {
       result.sections = firstSections;
       result.firstSession = first.state;

@@ -63,7 +63,7 @@ import { resolveReadEligibility, type ReadEligibility } from '../eligibility/pol
 import { proactiveEligibility } from '../eligibility/registry.ts';
 import { pageActivationVerdicts, pageKey, suppressionSummary, type SuppressionSummary } from '../eligibility/activation.ts';
 import { renderTrustedInline, trustFields, type TrustFields } from '../eligibility/labels.ts';
-import { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
+import { OWN_SESSION_CUE, PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
 import {
   CHECKPOINTS_FOOTER,
   CHECKPOINTS_HEADER,
@@ -369,6 +369,8 @@ export interface AssembleTurnContextOpts {
    * turn/pack push: the brain owner's own session (own-session.ts withHookSession sets the owner's access record it needs).
    */
   ownSession?: boolean;
+  /** turn push: with `ownSession`, the harness's own connection is bound to nobody, so its tools can't open private pages. */
+  toolsReadWorldOnly?: boolean;
   /**
    * pack/delta (GST-687): the verb's caller is untrusted (MCP, `ctx.remote !== false`): hot and entity facts below the
    * owner's tier come back quoted, in the structured facts and the rendered text alike. The push pack sets it too
@@ -585,7 +587,7 @@ export async function assembleTurnContext(
   }
   const snappedCorrections = [...correctionLines];
   const contentBudget = Math.max(0, maxBytes - reserveDraftOnlyCorrectionBytes(snappedCorrections, maxBytes));
-  let budget = renderWithinBudget(reflex.pointers, reflex.volunteered, rawFacts, contentBudget);
+  let budget = renderWithinBudget(reflex.pointers, reflex.volunteered, rawFacts, contentBudget, own && opts.toolsReadWorldOnly === true);
 
   const s6 = turnDeadlineAt !== undefined && Date.now() >= turnDeadlineAt
     ? null
@@ -598,6 +600,7 @@ export async function assembleTurnContext(
       s6.window.volunteered.map(tagPush),
       rawFacts,
       contentBudget,
+      own && opts.toolsReadWorldOnly === true,
     );
   }
   const mergedCorrections = mergeDraftOnlyCorrectionsIntoTurnText(snappedCorrections, budget.text, maxBytes);
@@ -637,6 +640,7 @@ function renderWithinBudget(
   volunteered: readonly VolunteeredPage[],
   facts: readonly TurnContextFact[],
   maxBytes: number,
+  worldTools = false,
 ): {
   text: string;
   pointers: ReflexPointer[];
@@ -648,14 +652,14 @@ function renderWithinBudget(
   const keptVolunteered = [...volunteered];
   const keptFacts = [...facts];
   let includeCue = true;
-  let text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+  let text = render(keptPointers, keptVolunteered, keptFacts, includeCue, worldTools);
   if (byteLen(text) <= maxBytes) {
     return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts };
   }
   // Drop the static verification cue first so recalled facts and volunteered
   // pages are never evicted just to retain boilerplate under tight budgets.
   includeCue = false;
-  text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+  text = render(keptPointers, keptVolunteered, keptFacts, includeCue, worldTools);
   if (byteLen(text) <= maxBytes) {
     return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts };
   }
@@ -664,24 +668,24 @@ function renderWithinBudget(
     // Drop any single fact that cannot fit inside maxBytes alongside the current
     // pointers and volunteered pages before evicting shorter facts that do fit.
     for (let i = keptFacts.length - 1; i >= 0; i--) {
-      if (byteLen(render(keptPointers, keptVolunteered, [keptFacts[i]!], includeCue)) > maxBytes) {
+      if (byteLen(render(keptPointers, keptVolunteered, [keptFacts[i]!], includeCue, worldTools)) > maxBytes) {
         keptFacts.splice(i, 1);
       }
     }
-    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, worldTools);
   }
   while (byteLen(text) > maxBytes && keptFacts.length) {
     if (rankedMode) dropRankedFact(keptFacts);
     else dropLowestConfidence(keptFacts);
-    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, worldTools);
   }
   while (byteLen(text) > maxBytes && keptVolunteered.length) {
     dropLowestConfidence(keptVolunteered);
-    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, worldTools);
   }
   while (byteLen(text) > maxBytes && keptPointers.length) {
     dropLowestConfidence(keptPointers);
-    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, worldTools);
   }
   // Even the bare envelope exceeds an absurdly small budget → inject nothing.
   if (byteLen(text) > maxBytes) text = '';
@@ -718,12 +722,13 @@ function render(
   volunteered: VolunteeredPage[],
   facts: TurnContextFact[],
   includeCue = true,
+  worldTools = false,
 ): string {
   if (!pointers.length && !volunteered.length && !facts.length) return '';
-  const lines: string[] = [TURN_CONTEXT_ENVELOPE];
+  const lines: string[] = worldTools ? [TURN_CONTEXT_ENVELOPE, OWN_SESSION_CUE] : [TURN_CONTEXT_ENVELOPE];
   if (pointers.length) {
-    lines.push('', '## Brain pages mentioned this turn', GET_PAGE_REACH);
-    for (const p of pointers) lines.push(renderPointerLine(p));
+    lines.push('', '## Brain pages mentioned this turn', ...(worldTools ? [] : [GET_PAGE_REACH]));
+    for (const p of pointers) lines.push(renderPointerLine(p, !worldTools));
   }
   if (volunteered.length) {
     lines.push('', '## Brain pages the brain volunteers');
@@ -733,7 +738,7 @@ function render(
     }
   }
   if (facts.length) lines.push('', '## Hot memory (recent facts)', ...facts.map(renderFactLine));
-  if (includeCue) lines.push('', PROACTIVE_CONTEXT_VERIFICATION_CUE);
+  if (includeCue && !worldTools) lines.push('', PROACTIVE_CONTEXT_VERIFICATION_CUE);
   return lines.join('\n');
 }
 
