@@ -39,7 +39,7 @@ export async function resolvePackPhaseGate(
     const { loadConfig } = await import('../config.ts');
     const filePlane = await loadActivePack({ cfg: loadConfig(), remote: false }).catch(() => null);
     if ((filePlane?.manifest.phases ?? []).includes(phase)) return gate;
-    if (await switchConfirmed(engine, `cycle.${phase}.enabled`)) return gate;
+    if (switchConfirmed(await engine.getConfig(`cycle.${phase}.enabled`))) return gate;
     return { ...gate, consent_required: true };
   } catch {
     return { declared: false, reason: 'pack_resolution_failed' };

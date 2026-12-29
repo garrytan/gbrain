@@ -167,9 +167,7 @@ export async function readSwitch(engine: { getConfig(key: string): Promise<strin
 }
 
 /** A yes that must be the owner's own: only `true`, which `config set` stores for every on word. Another on word an older gbrain stored was no yes then and is none now. */
-export async function switchConfirmed(engine: { getConfig(key: string): Promise<string | null> }, key: string): Promise<boolean> {
-  return await engine.getConfig(key) === 'true';
-}
+export const switchConfirmed = (stored: string | null): boolean => stored === 'true';
 
 /** What `config set` stores for a value typed for a switch, or why it stores nothing; null when the key is no switch. */
 export function switchValueToStore(key: string, typed: string): { value: string; costs?: string } | { refusal: string } | null {
