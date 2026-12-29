@@ -196,7 +196,7 @@ for (const backend of testBackends()) {
     const [twin, survivor] = [await at.id(OLD), await at.id(NEW)];
     await at.raw(() => at.engine.transaction(tx => mergeTwinInto(tx, { sourceId: 'default', incarnation: 'x', twin: { page_id: twin, slug: OLD } as never, survivor: { page_id: survivor, slug: NEW } as never })));
     await later(at, OLD);
-    expect(await left(at)).toEqual([`copy ${OLD} page_versions`, `copy ${OLD} pages`]);
+    expect(await left(at)).toEqual([`copy ${OLD} pages`, 'version 2']);
     await purge(at, NEW);
     expect(await left(at)).toEqual([]);
   }), 240_000);

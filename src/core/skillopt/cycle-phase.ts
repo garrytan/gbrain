@@ -31,6 +31,7 @@
  * run invoke `gbrain skillopt <name> --epochs N` directly.
  */
 
+import { noteRemoval } from '../announced-removals.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -117,6 +118,8 @@ export async function runPhaseSkillopt(opts: SkilloptPhaseOpts): Promise<Skillop
       '--phase skillopt --once forces this run (config untouched)\n',
     );
   }
+
+  noteRemoval('skillopt');
 
   // Per-skill + brain-wide cost caps.
   const perSkillCap = await readNumericConfig(engine, 'cycle.skillopt.per_skill_cap_usd', DEFAULT_PER_SKILL_CAP_USD);

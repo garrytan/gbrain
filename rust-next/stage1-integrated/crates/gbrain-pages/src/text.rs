@@ -25,7 +25,7 @@ pub fn after<'a>(text: &'a str, start: &str) -> Option<&'a str> {
 }
 
 /// The marks that open a block of code, and how many.
-fn opens(line: &str) -> Option<(char, usize)> {
+pub fn opens(line: &str) -> Option<(char, usize)> {
     let bare = line.trim_end_matches(['\n', '\r']);
     let marks = bare.trim_start_matches(' ');
     let mark = marks.chars().next().filter(|c| matches!(c, '`' | '~'))?;
@@ -33,7 +33,7 @@ fn opens(line: &str) -> Option<(char, usize)> {
     let is_one = bare.len() - marks.len() <= 3 && run >= 3;
     (is_one && !(mark == '`' && marks[run..].contains('`'))).then_some((mark, run))
 }
-fn closes(line: &str, open: (char, usize)) -> bool {
+pub fn closes(line: &str, open: (char, usize)) -> bool {
     let bare = line.trim_end_matches(['\n', '\r', ' ', '\t']);
     let marks = bare.trim_start_matches(' ');
     bare.len() - marks.len() <= 3 && marks.len() >= open.1 && marks.chars().all(|c| c == open.0)
@@ -112,7 +112,7 @@ pub fn without_code(text: &str, sure: bool) -> Cow<'_, str> {
 }
 
 /// `## Timeline` or `## History`, and what comes after the word.
-fn timeline_heading(line: &str) -> Option<&str> {
+pub fn timeline_heading(line: &str) -> Option<&str> {
     let line = trim(line).strip_prefix("##")?;
     let word = line.trim_start_matches(space);
     let rest = after(word, "timeline").or_else(|| after(word, "history"))?;

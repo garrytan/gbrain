@@ -168,6 +168,10 @@ describe('capture — buildContent', () => {
     expect(parsed.data.title).toBe('Real first line');
   });
 
+  test('a file with Windows line ends gives a title without one', () => {
+    expect(matter(__testing.buildContent('First line\r\n\r\nSecond.\r\n', {})).data.title).toBe('First line');
+  });
+
   test('caps title at 80 chars with explicit ellipsis', () => {
     const longLine = 'x'.repeat(200);
     const result = __testing.buildContent(longLine, {});
