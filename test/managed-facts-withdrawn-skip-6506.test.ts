@@ -7,12 +7,12 @@
  *    skips a withdrawn candidate and publishes the rest; the entity and
  *    completion receipts count `withdrawn_skipped`; an all-withdrawn group
  *    commits a no-op receipt; a replay under the same request id costs no
- *    model call; purge tombstones still refuse (`purged_content`) at
- *    preparation and at locked validation; `remember` and the explicit fence
- *    writers keep the refusal; a withdrawal committed between preparation and
+ *    model call; a purged candidate is skipped the same way, and one purged
+ *    after preparation refuses (`purged_content`) at locked validation;
+ *    `remember` and the explicit fence writers keep the refusal; a withdrawal committed between preparation and
  *    the locked validation is a terminal `revision_conflict` whose detail
  *    names the withdrawal, with nothing published.
- * 2. Fails when: the withdrawn candidate refuses the group (master), the skip
+ * 2. Fails when: the withdrawn or purged candidate refuses the group, the skip
  *    leaks into explicit writers, the purge check is skipped, the flag is
  *    stored as a JSON scalar, or the race publishes around the withdrawal.
  * 3. test/managed-facts-backstop.test.ts covers the managed contract cases
@@ -207,15 +207,34 @@ describe('managed automatic extraction meets a withdrawn claim (#6506)', () => {
     });
   }, 180_000);
 
-  test('a purge tombstone still refuses the group at preparation', async () => {
+  test('a purged candidate is skipped and counted while the novel claim publishes; the replay costs no model call', async () => {
     await onEachEngine('purged', async engine => {
       const s = await managedSource(engine, { purge: [PURGED] });
+      const requestId = randomUUID();
+      const first = await s.extract([PURGED, NOVEL], requestId);
+      expect(first).toMatchObject({ inserted: 1, duplicate: 0, withdrawn_skipped: 1 });
+      const active = await s.active();
+      expect(active.map(row => row.fact)).toEqual([NOVEL]);
+      expect(await s.page()).toContain(NOVEL);
+      expect(await s.page()).not.toContain(PURGED);
+      const journal = await s.journal();
+      expect(journal.map(row => [row.slug, row.state, row.error_code, row.outcome?.withdrawn_skipped])).toEqual([[SLUG, 'committed', null, 1], ['__managed_facts_complete__', 'committed', null, 1]]);
+      expect(await s.extract([PURGED, NOVEL], requestId)).toEqual(first);
+      expect(calls).toBe(1);
+
+      await expect(operationsByName.remember.handler(s.ctx, { fact: PURGED, entity: SLUG, visibility: 'world', provenance: 'Synthetic purge regression.' })).rejects.toThrow(/purged/);
+      expect(await s.active()).toEqual(active);
+    });
+  }, 180_000);
+
+  test('an all-purged group commits a no-op entity receipt and leaves the page untouched', async () => {
+    await onEachEngine('all-purged', async engine => {
+      const s = await managedSource(engine, { purge: [PURGED] });
       const fenceBefore = await s.page();
-      await expect(s.extract([PURGED, NOVEL], randomUUID())).rejects.toMatchObject({ code: 'purged_content' });
+      expect(await s.extract([PURGED], randomUUID())).toMatchObject({ inserted: 0, duplicate: 0, withdrawn_skipped: 1, fact_ids: [] });
       expect(await s.active()).toEqual([]);
       expect(await s.page()).toBe(fenceBefore);
-      const journal = await s.journal();
-      expect(journal.map(row => [row.slug, row.state, row.error_code])).toEqual([[SLUG, 'failed', 'purged_content'], ['__managed_facts_complete__', 'conflict', 'revision_conflict']]);
+      expect((await s.journal()).map(row => [row.slug, row.state, row.error_code])).toEqual([[SLUG, 'committed', null], ['__managed_facts_complete__', 'committed', null]]);
     });
   }, 180_000);
 
