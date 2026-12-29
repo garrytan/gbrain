@@ -25,6 +25,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { configReadiness, embeddingEnablement, harnessWiringEntry } from '../core/readiness.ts';
 import type { SearchMode } from '../core/search/mode.ts';
+import { localSetupRecords } from '../core/setup/local-receipts.ts';
 import { costMatrixSentence, OPENAI_COST_MATRIX_MODELS } from '../core/search/mode-advice.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import { awaitingAnswer } from '../core/telemetry/client.ts';
@@ -334,6 +335,13 @@ export function firstRunJson(bundle: Notice[]): { notices?: unknown[]; contract_
 }
 
 /**
+ * The readiness fix repairs one MCP entry, so it says --no-hooks. A first setup is the one the guides teach, with hooks;
+ * where setup ran before, the fix carries the hooks choice its receipt recorded and stays as it is.
+ */
+const firstSetup = (argv: string[]): string[] =>
+  argv[1] === 'setup' && !localSetupRecords().some((r) => r.harness === argv[2] && r.status === 'installed') ? argv.filter((a) => a !== '--no-hooks') : argv;
+
+/**
  * The harness registration line for init's quickstart: the readiness
  * `harness_wiring` fix (absolute binary, the harness's registrationProfile, e.g.
  * Codex `--surface full`, unless `gbrain init --surface` names another) for the detected harness, else the
@@ -343,7 +351,7 @@ export function firstRunJson(bundle: Notice[]): { notices?: unknown[]; contract_
 export function harnessRegistrationCommand(surface?: McpSurface): string | null {
   const cfg = loadConfig();
   const detected = cfg ? configReadiness(cfg, { transport: 'cli', ...(surface ? { surface } : {}) }).entries.find(e => e.capability === 'harness_wiring')?.fix : undefined;
-  if (detected?.argv) return shellQuote(detected.argv);
+  if (detected?.argv) return shellQuote(firstSetup(detected.argv));
   const claude = harnessWiringEntry({ transport: 'cli', harnesses: ['claude-code'], lockOwner: null, gbrainBin: resolveGbrainBin(), ...(surface ? { surface } : {}) }).fix;
-  return claude?.argv ? shellQuote(claude.argv) : null;
+  return claude?.argv ? shellQuote(firstSetup(claude.argv)) : null;
 }

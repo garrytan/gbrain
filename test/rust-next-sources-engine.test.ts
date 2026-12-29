@@ -166,6 +166,43 @@ describe.skipIf(!PROGRAM)('sources with the real engine', () => {
     expect((await gbrain(['sync', '--source', 'notes'])).code).toBe(0);
   }, 60_000);
 
+  test('an older copy of a lost folder takes no confirmed save out of the brain, unless that is asked for', async () => {
+    repository('lost', { 'one.md': 'The wobblethwaite ladle\n' });
+    expect((await gbrain(['sources', 'add', 'lost', '--path', at('lost')])).code).toBe(0);
+    git(at('lost'), 'clone', '-q', '.', at('copy'));
+    for (const page of ['two', 'three-b']) expect((await gbrain(['put', page, '--source', 'lost'], {}, 'The wobblethwaite spoon\n')).code).toBe(0);
+    expect((await gbrain(['sync', '--source', 'lost'])).code).toBe(0);
+    const every = ['one', 'three-b', 'two'];
+    expect(await found('wobblethwaite')).toEqual(every);
+    await stop();
+    renameSync(at('lost'), at('elsewhere'));
+
+    const list = readFileSync(join(dir, 'sources.json'), 'utf8');
+    const older = await gbrain(['sources', 'add', 'lost', '--path', at('copy')]);
+    expect([older.code === 0, older.all]).toEqual([false, expect.stringContaining('--older-copy')]);
+    // A new and empty folder is older still.
+    expect((await gbrain(['sources', 'add', 'lost'])).all).toContain('--older-copy');
+    expect(readFileSync(join(dir, 'sources.json'), 'utf8')).toBe(list);
+    // Put where the lost one was, without a word to the brain.
+    renameSync(at('copy'), at('lost'));
+    const synced = await gbrain(['sync', '--source', 'lost']);
+    expect([synced.code, synced.all]).toEqual([1, expect.stringContaining('older_copy')]);
+    expect(await found('wobblethwaite')).toEqual(every);
+
+    git(at('lost'), 'pull', '-q', at('elsewhere'), 'main');
+    expect((await gbrain(['sync', '--source', 'lost'])).code).toBe(0);
+    expect(await found('wobblethwaite')).toEqual(every);
+
+    await stop();
+    git(at('lost'), 'clone', '-q', '.', at('copy'));
+    expect((await gbrain(['put', 'four', '--source', 'lost'], {}, 'The wobblethwaite fork\n')).code).toBe(0);
+    expect((await gbrain(['sync', '--source', 'lost'])).code).toBe(0);
+    await stop();
+    rmSync(at('lost'), { recursive: true });
+    expect((await gbrain(['sources', 'add', 'lost', '--path', at('copy'), '--older-copy'])).code).toBe(0);
+    expect(await found('wobblethwaite')).toEqual(every);
+  }, 120_000);
+
   test('a source that is moved is pushed only if that is said again', async () => {
     renameSync(at('sent'), at('moved'));
     await stop();

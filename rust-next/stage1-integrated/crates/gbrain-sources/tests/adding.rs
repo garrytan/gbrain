@@ -146,6 +146,84 @@ fn a_repository_that_is_gone_keeps_nobody_from_the_others() {
 }
 
 #[test]
+fn an_older_copy_takes_nothing_out_of_the_brain_unless_somebody_says_so() {
+    let mut t = Test::new("older-copy");
+    let at = other(&t, "new", "c.md", "text c\n");
+    let (copy, away) = (t.dir.at("copy"), t.dir.at("away"));
+    git(&at, &["clone", "-q", ".", copy.to_str().unwrap()]);
+    t.places.push(place("n", &at));
+    t.open();
+    t.source("n", "");
+    t.sync("n", false).unwrap();
+    let find = |t: &Test, slug: &str| sees(t, &Caller::local(), slug);
+    let save = common::save("one", "d.md", gbrain_git::Base::Nothing, Some("text d\n"));
+    t.save("n", save, serde_json::Value::Null, &|_| Ok(())).unwrap();
+    t.sync("n", false).unwrap();
+    assert!(git(&at, &["show", "main:d.md"]) == "text d\n" && find(&t, "d"));
+    std::fs::rename(&at, &away).unwrap();
+    t.open();
+
+    // At another place, at the same one, there while the brain opens, and put there while it's open.
+    let is_older = |e: gbrain_records::store::Error| assert!(e.to_string().starts_with("older_copy: "), "{e}");
+    is_older(t.add(&place("n", &copy)).unwrap_err());
+    std::fs::rename(&copy, &at).unwrap();
+    is_older(t.is_there("n").unwrap_err());
+    t.open();
+    is_older(t.sync("n", false).unwrap_err());
+    assert!(find(&t, "c") && find(&t, "d"));
+
+    // What was lost is found.
+    std::fs::rename(&at, &copy).unwrap();
+    git(&copy, &["pull", "-q", away.to_str().unwrap(), "main"]);
+    t.open();
+    t.add(&place("n", &copy)).unwrap();
+    t.sync("n", false).unwrap();
+    assert!(find(&t, "d"));
+
+    // Or it isn't, and somebody says so. That counts once.
+    let older = t.dir.at("older");
+    for (path, slug) in [("e.md", "e"), ("f.md", "f")] {
+        git(&copy, &["clone", "-q", ".", older.to_str().unwrap()]);
+        commit(&copy, path, "one more\n");
+        t.sync("n", false).unwrap();
+        std::fs::remove_dir_all(&copy).unwrap();
+        std::fs::rename(&older, &copy).unwrap();
+        is_older(t.sync("n", false).unwrap_err());
+        assert!(find(&t, slug));
+        t.goes_on_from_older("n").unwrap();
+        // It counts for that copy alone.
+        let other = t.dir.at("another");
+        std::fs::rename(&copy, &other).unwrap();
+        git(&other, &["clone", "-q", ".", copy.to_str().unwrap()]);
+        git(&copy, &["reset", "-q", "--hard", "HEAD~1"]);
+        is_older(t.sync("n", false).unwrap_err());
+        std::fs::remove_dir_all(&copy).unwrap();
+        std::fs::rename(&other, &copy).unwrap();
+        t.sync("n", false).unwrap();
+        assert!(!find(&t, slug) && find(&t, "d"));
+    }
+}
+
+#[test]
+fn an_older_copy_in_the_place_of_a_worktree_takes_nothing_out_of_the_brain() {
+    let t = Test::new("older-worktree");
+    let main = other(&t, "main", "c.md", "text c\n");
+    let (at, copy) = (t.dir.at("tree"), t.dir.at("copy"));
+    git(&main, &["worktree", "add", "-q", "-b", "side", at.to_str().unwrap()]);
+    git(&main, &["clone", "-q", "-b", "side", ".", copy.to_str().unwrap()]);
+    let mut p = place("n", &at);
+    p.branch = "side".into();
+    t.add(&p).unwrap();
+    t.sync("n", false).unwrap();
+    commit(&at, "d.md", "text d\n");
+    t.sync("n", false).unwrap();
+    std::fs::rename(&at, t.dir.at("away")).unwrap();
+    std::fs::rename(&copy, &at).unwrap();
+    let e = t.sync("n", false).unwrap_err().to_string();
+    assert!(e.starts_with("older_copy: ") && sees(&t, &Caller::local(), "d"), "{e}");
+}
+
+#[test]
 fn a_new_folder_with_a_remote_is_pushed_only_where_its_place_says() {
     let t = Test::new("place_says");
     let at = other(&t, "theirs", "c.md", "text c\n");

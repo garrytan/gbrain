@@ -51,6 +51,7 @@
  * reconciliation.
  */
 
+import { isEmbedSkippedByOwner } from '../embed-skip.ts';
 import { withUnmanagedBeliefs } from '../belief/projection-point.ts';
 import { capabilityMissing } from '../engine-capability-errors.ts';
 import { isQuarantined } from '../quarantine.ts';
@@ -1117,7 +1118,9 @@ export async function runExtractFacts(
     // v0.35.4 (D-CDX-3) — batch-embed new rows before insert so
     // vector recall and find_trajectory's drift_score see them. Rows updated in place keep their vectors: the claim text is
     // unchanged. Falls open without an embedding provider, with a warning.
-    if (toInsert.length > 0 && !opts.deferEmbedding) {
+    // #13533: the facts of a page the owner marked `embed_skip` never get a vector, so nothing waits for one.
+    const vectorless = opts.deferEmbedding === true || isEmbedSkippedByOwner(page.frontmatter);
+    if (toInsert.length > 0 && !vectorless) {
       if (isAvailable('embedding') && !await embeddingSendBlocked(engine)) {
         try {
           const texts = toInsert.map(e => e.fact);
@@ -1154,7 +1157,7 @@ export async function runExtractFacts(
       return 'stop';
     }
 
-    const writes = reconcileWrites(plan, opts.deferEmbedding === true);
+    const writes = reconcileWrites(plan, vectorless);
     const { detach, expireInPlace, deferInserts } = writes;
     if (deferInserts) {
       result.warnings.push(`${slug}: destructive fact reconciliation deferred; existing vectors preserved until embedding succeeds`);
@@ -1163,7 +1166,7 @@ export async function runExtractFacts(
     type Written = { inserted: number; updated: number; warnings: string[]; deleted?: number; deferred?: boolean; write_gate?: GateTally };
     const apply = async (): Promise<Written | null> => {
       const authority = await managedAuthority();
-      if (authority) return publishFenceReconcile(engine, authority, page, slug, toInsert, opts.deferEmbedding === true, opts.signal);
+      if (authority) return publishFenceReconcile(engine, authority, page, slug, toInsert, vectorless, opts.signal);
       try {
         return await withUnmanagedBeliefs(engine, sourceId, [slug], 'extract_facts', run => maintenanceTransaction(engine, tx => run(tx, async () => {
           opts.signal?.throwIfAborted();
