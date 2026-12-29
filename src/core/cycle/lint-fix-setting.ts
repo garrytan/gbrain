@@ -3,12 +3,13 @@ import { opError } from '../ops/contract.ts';
 
 /**
  * `cycle.lint_fix` (default on): only an explicit falsy value makes the
- * cycle's lint phase report-only; a config read failure keeps the default.
+ * cycle's lint phase report-only. An unreadable setting does too: the owner
+ * may have turned repairs off, and the next cycle repairs what is left.
  * `gbrain lint --fix` is unaffected. Its own module so the cycle reads the
  * setting without depending on the lint command's export surface.
  */
 export async function cycleLintFixEnabled(engine?: BrainEngine | null): Promise<boolean> {
-  return !/^\s*(false|0|off|no)\s*$/i.test(await engine?.getConfig('cycle.lint_fix').catch(() => null) ?? '');
+  return !/^\s*(false|0|off|no)\s*$/i.test(await engine?.getConfig('cycle.lint_fix').catch(() => 'off') ?? '');
 }
 
 export const CYCLE_LINT_ENABLED_KEY = 'cycle.lint.enabled';

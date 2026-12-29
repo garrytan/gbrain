@@ -314,6 +314,8 @@ export async function importFromContent(
     remote?: boolean;
     /** GST-2891: with `remote`, `restoreHeldRows` restores held rows; `ownerRemoteWriter` allows owner raw-fence repair; `preserveStoredFactsVerbatim` marks server-constructed writes carrying stored facts verbatim. */
     restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean;
+    /** A whole-page save's facts settled with those filed on the page it replaces (facts/page-save-facts.ts), around the hidden-row merge. */
+    settleFacts?: (page: { compiled_truth: string; timeline: string }) => Promise<import('./facts/page-save-facts.ts').SettledPageFacts | null>;
     /** With `remote`: whether a stored remote write is the owner's own; set by the stored-write paths, which the household non-owner rule binds. */
     householdOwner?: () => Promise<boolean>;
     /**
@@ -476,8 +478,10 @@ export async function importFromContent(
     if (carried?.unbalancedKinds.length) return unbalancedStoredFenceRefusal(slug, carried.unbalancedKinds);
     if (carried) { parsed.compiled_truth = carried.body; parsed.timeline = carried.tail; }
     const beforeOverlay = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline };
+    const settled = await opts.settleFacts?.(parsed);
     const kept = opts.remote === true && existing && (!opts.preserveStoredFactsVerbatim || bodyUnread(existing)) && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
-      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, opts.ownerRemoteWriter, sent) : null;
+      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, opts.ownerRemoteWriter, sent, settled) : null;
+    await settled?.restore(parsed);
     if (opts.sourcePath !== undefined || opts.remote === true) await keepWithheldRows(engine, slug, parsed, existing);
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
     let purgedRows: PurgedRows = { facts: [], takes: [] };
