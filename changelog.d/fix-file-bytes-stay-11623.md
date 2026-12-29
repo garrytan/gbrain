@@ -11,3 +11,5 @@ important: data-loss
 - **Sync still reads the file and never rewrites it.** The page shows U+FFFD for each letter GBrain couldn't read, until you save the file as UTF-8 and run `gbrain sync --source <source>`. `visibility: private` in such a file counts.
 - **One file with a NUL byte no longer stops an import.** On a brain with managed writes only that file is rejected, with its line number. The others are imported.
 - **Not covered yet (#11623):** text that isn't UTF-8 and is piped into `gbrain put`, `gbrain capture` or `gbrain report` is still saved with replacement characters.
+
+Contributed by @DaCal90 and @Masashi-Ono0611.
