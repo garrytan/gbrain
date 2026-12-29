@@ -44,7 +44,7 @@ function calleeName(expr: ts.Expression): string | null {
 
 /** A write or rename by name, not a check, a log line or a create-only helper that merely mentions one. */
 const replacesFile = (name: string): boolean => /(?:^|[a-z])(?:write|Write|rename|Rename)/.test(name)
-  && !/^(?:assert|record|commit|run)|IfAbsent|Exclusive/.test(name);
+  && !/^(?:assert|record|commit|run)|IfAbsent|Exclusive|Refusal$/.test(name);
 
 /** The path a call decodes as text, as written in the source; null for any other call. */
 function textRead(call: ts.CallExpression, sf: ts.SourceFile): string | null {

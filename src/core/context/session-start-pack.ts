@@ -70,7 +70,7 @@ export interface SessionStartPackResult {
  */
 export async function requestSessionStartPack(
   cfg: IpcPathConfig | null,
-  opts: { sourceId?: string; sessionId: string; trigger: string; deadlineAt: number; awaitServe: boolean; sections?: string[]; harness?: string; retryOnce?: boolean; clientTimeoutMs?: number },
+  opts: { sourceId?: string; sessionId: string; trigger: string; deadlineAt: number; awaitServe: boolean; sections?: string[]; harness?: string; ownSession?: import('./own-session.ts').OwnSessionClaim; ownSessionUnsure?: true; retryOnce?: boolean; clientTimeoutMs?: number },
 ): Promise<SessionStartPackResult> {
   let retried = false;
   for (;;) {
@@ -87,6 +87,8 @@ export async function requestSessionStartPack(
         trigger: opts.trigger,
         ...(opts.sections ? { sections: opts.sections } : {}),
         ...(opts.harness ? { harness: opts.harness } : {}),
+        ...(opts.ownSession ? { ownSession: opts.ownSession } : {}),
+        ...(opts.ownSessionUnsure ? { ownSessionUnsure: true as const } : {}),
       }, { timeoutMs: Math.min(opts.clientTimeoutMs ?? CONTEXT_PACK_CLIENT_TIMEOUT_MS, remaining) })
       : IPC_UNAVAILABLE;
     if (res !== IPC_UNAVAILABLE) {

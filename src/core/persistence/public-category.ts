@@ -43,6 +43,7 @@ export const PUBLIC_BY_CODE: Readonly<Record<string, PublicCategory>> = {
   absent_from_worktree: 'file_missing', unsupported_path: 'content_refused',
   file_database_drift: 'drift', raw_file_changed: 'drift', pending_import: 'transient',
   source_binding_changed: 'config', unsafe_file_target: 'config',
+  file_not_utf8: 'content_refused',
   canonical_file_missing: 'file_missing',
   parser_regression: 'defect', outside_fence: 'defect', preparation_systemic: 'defect', drain_stalled: 'defect',
   cancelled: 'superseded', knock_on: 'superseded', run_replaced: 'superseded', knock_on_exhausted: 'superseded', cursor_incarnation_retired: 'superseded',

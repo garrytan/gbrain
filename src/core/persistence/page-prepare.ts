@@ -50,6 +50,7 @@ import { loadFenceChunkOverlay, withRestoredFenceRows } from '../eligibility/fen
 import { rebuildDue } from '../search/safe-chunks.ts';
 import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
+import { FILE_NOT_UTF8_MESSAGE, lossyRewriteRefusal } from '../lossy-rewrite.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { stripMirroredRows, type StrippedFenceRow } from '../facts/derived-page-purge.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
@@ -65,7 +66,7 @@ import type { PreparedMutation } from './coordinator.ts';
 import { requestPrincipal, type SqlEngine, type WriteRequest } from './model.ts';
 import { isUnboundSourcePage } from './unbound-source.ts';
 import { fileIsOldRendering, knownFileBytes } from './unimported-file.ts';
-import { slugPathFile } from './unbound-pages.ts';
+import { recordsNoFileOrigin, slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
 import { materializedSnapshot, sealAppliedPage, segmentedRebuildOwed } from './segmented-apply.ts';
@@ -98,7 +99,8 @@ import { preparePageAdvisories, privateRowsKeptAdvisory, remoteLinkHint, pageNoo
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { colonSlugWindowsRefusal, isWindowsColonTarget, resolvePreparedFileTarget } from './native-file-target.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
-import { gitIgnoresUntracked } from './sync-origin-evidence.ts';
+import { checkoutGitMetadata } from './root-registry.ts';
+import { gitIgnoresUntracked, readDeletionProvenance } from './sync-origin-evidence.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
@@ -115,6 +117,7 @@ import { parseFenceRepairReceipt } from '../fence-repair/receipt.ts';
 import { fenceRepairCommit } from './effect-model.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
+import { keepFrontmatter } from './kept-frontmatter.ts';
 import { keepLeftOutLabels, labelEditRefused, readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
@@ -494,7 +497,9 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     labelEdit?: LabelEdit;
     /** GST-5715 (Loop 3 #5): true when this publication touches companion pages in addition to row.slug (disables single-page fast-import). */
     multiPageTargets?: boolean;
-    mirrorStrippedRows?: readonly StrippedFenceRow[] } = {}): Promise<PreparedMutation['file']> {
+    mirrorStrippedRows?: readonly StrippedFenceRow[];
+    /** The content is the file's own text already edited: publish it as given (#13043). */
+    exactContent?: boolean } = {}): Promise<PreparedMutation['file']> {
   if (!row.worktree_id) return undefined;
   // An in-memory canonical file over the 25 MiB push-scan cap is refused (only a page over the 24 MiB single-string
   // ceiling renders one). That page's file is streamed instead (restore_page of a page whose body was not read back,
@@ -570,7 +575,9 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
   const before: Buffer | FileBytes | null = !existsSync(path) ? null
     : piecewise || statSync(path).size > LARGE_FILE_MIN_BYTES ? FileBytes.open(path) : readFileSync(path);
   try {
-    return await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before, binding });
+    const target = await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before, binding });
+    if (target && target.content !== null && !isStreamedContent(target.content) && lossyRewriteRefusal(path, target.content)) throw opError('source_changed', FILE_NOT_UTF8_MESSAGE, `gbrain sync --source ${row.source_id} reads the file again.`, { detail: 'file_not_utf8' });
+    return target;
   } finally { if (before instanceof FileBytes) before.close(); }
 }
 
@@ -579,6 +586,13 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
 async function keptWithoutFile(engine: BrainEngine, row: Pick<WriteRequest, 'source_id'> & Partial<Pick<WriteRequest, 'source_incarnation'>>, root: string, path: string): Promise<boolean> {
   const record = row.source_incarnation ? await readDeletesWithheld(engine, row.source_id, row.source_incarnation) : null;
   return record !== null && await isHeadPathAbsent(root, path) && await isHeadPathAbsent(root, path, undefined, record.target);
+}
+
+/** Whether a page never had a file: it records none and no commit of the checkout ever held its path. A folder without Git can't tell, because pages from before v0.32.7 record none either. */
+async function neverFiled(snapshot: PageSnapshot, root: string, path: string): Promise<boolean> {
+  if (!recordsNoFileOrigin(snapshot.page) || !checkoutGitMetadata(root)) return false;
+  const name = relative(root, path).split(sep).join('/');
+  return (await readDeletionProvenance(root, [name])).get(name)?.kind === 'never_committed';
 }
 
 async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof prepareFileTarget>[1], snapshot: PageSnapshot | null,
@@ -625,6 +639,10 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     }
     // #14041: sync kept this page although a commit removed its file, so there is no file left to delete.
     if (options.deleting === true && content === null && await keptWithoutFile(engine, row, root, path)) return undefined;
+    // #13854: a page that never had a file, such as one saved while its source had no folder, is only in the database, and
+    // its next save goes there too. No file is written for it here: it may be a page kept out of the folder on purpose. A
+    // Git-canonical source still refuses, because Git would not hold the save.
+    if (options.deleting !== true && content !== null && binding.canonical_git !== true && await waitingOnWhile(options.clock, 'git', () => neverFiled(snapshot, root, path))) return undefined;
     await observeShadowDriftReason(engine, { row, reason: 'canonical_file_missing' });
     // #6696 (A12): tagged, so a producer can refuse this before admission and the receipt says which refusal it was.
     throw opError('source_changed', 'The canonical file was removed outside coordinated publication.',
@@ -651,9 +669,10 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const staleCache = !matches && before instanceof Buffer && publishesDatabaseOnly(root, row.slug, snapshot)
       && await replaceableFile(engine, row.source_id, row.slug, path).then(check => check.ok && check.expectedFileBytes === before.toString('utf8'));
     // G2: a strict publication replayed after its door commit landed finds exactly its own bytes, committed, and completes against them.
-    const landed = !matches && !staleCache && content !== null && beforeHash() === fileContentHash(content)
+    const kept = typeof content === 'string' && beforeUtf8 !== null && !stripped && !options.exactContent ? keepFrontmatter(row.slug, beforeUtf8, content, options.activePack) : content;
+    const landed = !matches && !staleCache && kept !== null && beforeHash() === fileContentHash(kept)
       && await sourceCanonicalGit(engine, row.source_id) && await committedBlob(root, path) !== null;
-    if (landed) return { path, root, content, expectedBeforeHash: beforeHash() };
+    if (landed) return { path, root, content: kept, expectedBeforeHash: beforeHash() };
     const expectedHeadPin = matches && before ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock }) : undefined;
     if (!matches && !staleCache) {
       const held = await heldFileRefusal(engine, row, root, path, 'drift', options.remote === true);
@@ -692,7 +711,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (matches && options.labelEdit && typeof content === 'string') {
       return { path, root, content: labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack), expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
     }
-    return { path, root, content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
+    return { path, root, content: matches ? kept : content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
     const held = await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true);
@@ -739,7 +758,7 @@ async function heldFileRefusal(engine: BrainEngine, row: Pick<WriteRequest, 'sou
 /**
  * Receipt reason for a page write that publishes no file. Invariant: for a
  * bound row, prepareFileTarget returns no target only for a live declared
- * db_only page whose file is absent, a page of a read-only mirror source
+ * db_only page whose file is absent, a page that never had a file in a Git checkout (#13854), a page of a read-only mirror source
  * (#5409), a page written while its source was unbound (#5254) in any state, or a page merged into its duplicate (#6948);
  * every other case returns a target or throws.
  */

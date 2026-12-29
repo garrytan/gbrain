@@ -15,6 +15,7 @@
 import type { Action, Actor, Effect, ErrorClass } from './agent-output.ts';
 import { FENCE_REASON_CODES } from './fence-repair/reasons.ts';
 import { ENGINE_CAPABILITIES } from './engine-capabilities.ts';
+import { SERVICE_CODES } from './error-registry-services.ts';
 import { RETIRED_RUST_ENGINE_CODES } from './error-registry-retired-rust-engine.ts';
 
 export interface CodeEntry {
@@ -1660,7 +1661,7 @@ export const CODES = {
   relay_mailbox_e2ee_invalid: { class: 'caller', summary: 'A Relay v2 peer mailbox e2ee_v1 payload failed envelope schema, AAD hash, or Ed25519 ephemeral-key signature verification; nothing was written.', why: 'Relay v2 verifies e2ee_v1 envelope integrity, AAD hash, and sender Ed25519 binding (when the grant carries an Ed25519 key) at ingress without decrypting ciphertext.', suggestion: 'Recompute the e2ee_v1 envelope over the exact thread_id, message_id, principal IDs, and pinned Ed25519 key.' },
   week1_snooze_exhausted: { class: 'caller', exit: 2, actor: 'user', summary: 'The week-one discovery tip has already been snoozed once; nothing changed.', why: 'Snoozing is capped at one +7 day deferral to prevent recurring nags.', suggestion: 'Run gbrain notices week1 dismiss to dismiss the tip or gbrain notices mute week1_discovery to turn discovery tips off.' },
   week1_already_dismissed: { class: 'caller', exit: 2, actor: 'user', summary: 'The week-one discovery tip was already dismissed and cannot be snoozed; nothing changed.', why: 'Once dismissed, the tip is permanently off for this brain.', suggestion: 'Run gbrain features anytime to scan unused features on demand, or gbrain notices week1 status to inspect its state.' },
-  ...RETIRED_RUST_ENGINE_CODES,
+  ...RETIRED_RUST_ENGINE_CODES, ...SERVICE_CODES,
 } as const satisfies Record<string, CodeEntry>;
 
 export type RegistryCode = keyof typeof CODES;
@@ -1769,6 +1770,7 @@ export const NOTICE_CODES = {
   write_capacity_low: { kind: 'info', summary: 'A cumulative write cap (request ids or receipt bytes) is at or past 80% or runs out within `persistence.capacity.warn_days`; writes still work. Write and sync receipts carry it at most once an hour per process per scope; sync status, doctor and autopilot cycle output every time. Mute on receipts with `gbrain notices mute write_capacity_low`; doctor still reports it.' },
   write_capacity_backpressure: { kind: 'degraded', summary: 'A cumulative write cap passed `persistence.capacity.background_pause_pct`, so background producers (maintenance, conversation facts, autopilot phases and catch-up syncs) pause while interactive writes keep the rest; shown once when the pause starts.' },
   embed_backfill_skipped: { kind: 'info', summary: 'The brain is keyless by choice (`embedding_disabled`), so no embed-backfill was queued or run (reason `embedding_disabled`) and search stays keyword-only. Reported once per brain state; the fix is the optional step that turns embedding on (names the provider key it needs).' },
+  file_lines_kept: { kind: 'info', summary: 'A sync kept lines the owner deleted in a note\'s file, because they are more trusted than a file read. Each waits as an open item in `gbrain trust review` and is not written back into the file; `gbrain trust review --accept-all --from <source> --waiting <slug>` deletes all of one note after one typed confirmation, `gbrain trust drop tp<N>` keeps a line.' },
   reason_scan_failed: { kind: 'degraded', summary: 'A sync could not read change reasons from Git for its range (a Git error or a timeout): content was imported, every reason in the pass is stored as empty, the pages it changed are marked with a history gap, and the range is not rescanned later. The fix lists the reasons with git log.' },
   reason_scan_capped: { kind: 'degraded', summary: 'A sync range held more than 10,000 commits, so its change reasons were not read: content was imported, every reason in the pass is stored as empty, the pages it changed are marked with a history gap, and the range is not rescanned later. The fix lists the reasons with git log.' },
   reason_trailer_secret: { kind: 'safety', summary: 'A gbrain-reason trailer already in Git looks like a secret; the notice names the commit and path (never the value), no reason was stored, and the user should rotate the credential because Git history keeps it.' },

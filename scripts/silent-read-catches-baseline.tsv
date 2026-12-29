@@ -898,8 +898,6 @@ src/core/cycle/patterns-plan.ts#readPatternsLastRun	catch_empty	1
 src/core/cycle/patterns.ts#runPhasePatterns	capability_refusal_swallowed	1
 src/core/cycle/phantom-redirect.ts#fenceDbDrift	catch_empty	1
 src/core/cycle/phase-config-values.ts#readPhaseConfigNumber	catch_empty	1
-src/core/cycle/phases/consolidate.ts#disabledSkip	promise_catch_empty	1
-src/core/cycle/phases/consolidate.ts#runPhaseConsolidate	capability_refusal_swallowed	1
 src/core/cycle/propose-takes.ts#ProposeTakesPhase.process	catch_empty	2
 src/core/cycle/propose-takes.ts#proposeTakesTypes	promise_catch_empty	1
 src/core/cycle/propose-takes.ts#takesPromptFlags	promise_catch_empty	1
@@ -1248,7 +1246,7 @@ src/core/op-checkpoint.ts#loadOpCheckpoint	capability_refusal_swallowed	1
 src/core/op-checkpoint.ts#purgeStaleCheckpoints	capability_refusal_swallowed	1
 src/core/ops/backlinks-paged.ts#readLinkPageStatus	promise_catch_empty	1
 src/core/ops/chronicle.ts#chronicle_backfill.handler	catch_empty	1
-src/core/ops/facts.ts#context_pack.handler	promise_catch_empty	2
+src/core/ops/facts.ts#context_pack.handler<anon@1>	promise_catch_empty	2	same two reads, now inside the withPackPrivacy wrapper
 src/core/ops/facts.ts#withProvenance	capability_refusal_swallowed	1
 src/core/ops/facts.ts#withProvenance	promise_catch_empty	1
 src/core/ops/get-page-body.ts#inlineBodyBytes	catch_empty	1
@@ -1393,6 +1391,7 @@ src/core/persistence/index-lock-reclaim.ts#owner	catch_empty	1
 src/core/persistence/index-lock-reclaim.ts#readIndexLockReclaims	catch_empty	1
 src/core/persistence/journal.ts#writeHealthFacts	capability_refusal_swallowed	1
 src/core/persistence/journal.ts#writeHealthFacts	promise_catch_empty	1
+src/core/persistence/kept-frontmatter.ts#keyBlocks	catch_empty	1
 src/core/persistence/label-edit.ts#withStoredLabels	catch_empty	1
 src/core/persistence/links-preparation.ts#prepareFinishedLinks	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#adoptLocalEditsOn	promise_catch_empty	1
