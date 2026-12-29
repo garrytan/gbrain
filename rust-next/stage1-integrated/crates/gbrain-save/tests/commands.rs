@@ -1513,3 +1513,38 @@ fn a_source_that_is_private_as_a_whole_is_in_git_and_for_one_person() {
         "page_not_found"
     );
 }
+
+/// What nobody is named for gathers on one page. The time of a save may grow with it, but not with its square.
+#[test]
+fn a_fact_is_saved_as_fast_on_a_long_page_as_its_length_allows() {
+    let took = |rows: usize| {
+        let b = Test::new(&format!("long-{rows}"));
+        let head = "| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|--|--|--|--|--|--|--|--|--|--|\n";
+        let all: String = (1..=rows)
+            .map(|n| format!("| {n} | it was seen {n} times | fact | 1.0 | world | medium |  |  | chat |  |\n"))
+            .collect();
+        b.write(
+            "team",
+            "memory/unattributed",
+            &format!("## Facts\n\n<!--- gbrain:facts:begin -->\n\n{head}{all}<!--- gbrain:facts:end -->\n"),
+        );
+        let save = |n: usize| {
+            let fact = json!({ "fact": format!("new {n}"), "provenance": "chat", "share": true, "request_id": format!("f{n}") });
+            let began = std::time::Instant::now();
+            assert_eq!(
+                b.ok(&member("bob", "team"), "remember", fact)["status"],
+                "inserted"
+            );
+            began.elapsed()
+        };
+        let took = (0..3).map(save).min().unwrap();
+        let text = b.text("team", "memory/unattributed").unwrap();
+        assert!(text.contains(&format!("| {} | new 2 |", rows + 3)));
+        took
+    };
+    let (short, long) = (took(2000), took(16_000));
+    assert!(
+        long < short * 24,
+        "{short:?} with 2,000 facts and {long:?} with 16,000"
+    );
+}
