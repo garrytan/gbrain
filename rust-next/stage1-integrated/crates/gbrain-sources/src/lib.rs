@@ -287,8 +287,9 @@ impl Brain {
                     let changed = s.repo.changed(None, &head)?;
                     let mut h = s.head(None, &head, changed.saves);
                     let later = work::came_later(s, &r, &head)?;
+                    let times = s.repo.times(None, &head)?;
                     let odd = s.repo.each_file(&head, |some| {
-                        let some = work::on_disk(some, &mut h.all);
+                        let some = work::on_disk(some, &mut h.all, &times);
                         r.put(&s.place.source, some, &h.at, &later)
                     })?;
                     h.odd = odd.into_iter().map(|p| (p, true)).collect();
