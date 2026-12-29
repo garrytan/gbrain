@@ -142,7 +142,7 @@ async function thereAndBack(world: World, slug: string, window: string[]): Promi
   expect([await reading(world.engine, slug), (await state(world)).facts]).toEqual(before);
 }
 
-interface Result { affected: number; residuals: Record<string, number>; applied: number; apply_command: string; outcomes?: Record<string, number>; details?: Record<string, any>; warnings?: string[]; stopped?: { reason: string; message: string } }
+interface Result { affected: number; residuals: Record<string, number>; applied: number; apply_command: string; outcomes?: Record<string, number>; details?: Record<string, any>; failed?: unknown[]; warnings?: string[]; stopped?: { reason: string; message: string } }
 async function capture(run: () => Promise<unknown>): Promise<{ out: string; err: string; exitCode: number | string | undefined }> {
   const lines: string[] = [], errors: string[] = [];
   const { log, error } = console;
@@ -651,6 +651,64 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     await put(w, PLAN, transcript('Plan').replace('type: meeting', 'type: meeting\nvisibility: private'));
     await approve(w, early);
     expect(await marks()).toMatchObject({ [LEAD.fact]: 'private', [CONFIRMED.fact]: 'private' });
+  }), 120_000);
+
+  test('a correction or a "forgotten" written into a facts table the same day counts too', world(async w => {
+    const { engine } = w;
+    const table = (active: boolean) => `---\ntitle: Alice Example\ntype: person\n---\n\nAlice.\n\n## Facts\n\n${renderFactsTable([
+      ...[CORRECTED, USED].map((claim, i) => ({ rowNum: i + 1, claim: claim.fact, kind: 'fact' as const, confidence: 0.9, visibility: 'world' as const, notability: 'medium' as const, source: 'my notes', active,
+        ...(active ? {} : { context: i ? 'forgotten: wrong' : 'superseded by #3' }) })),
+      ...(active ? [] : [{ rowNum: 3, claim: 'Alice-example lives in Berlin.', kind: 'fact' as const, confidence: 0.9, visibility: 'world' as const, notability: 'medium' as const, source: 'my notes', active: true }])])}\n`;
+    await extract(w, { [PLAN]: [CORRECTED, USED, LATER].map(claim => ({ ...claim, entity_slug: null })) });
+    await put(w, ALICE, table(true));
+    const since = await databaseInstant(engine, { floor: true });
+    await extract(w, { [PLAN]: [LEAD] }, { force: true });
+    if (w.root) await settleManagedGitEffects(engine);
+    await put(w, ALICE, table(false));
+    const preview = await repair(w, ['--since', since]);
+    expect(preview.residuals).toMatchObject({ facts: 1, given_back: 1, not_given_back: 2 });
+    await approve(w, preview);
+    expect(await activeFacts(engine)).toEqual(text(LATER));
+  }), 120_000);
+
+  test('a fact the run only made private comes back a second time too, and neither a purge nor a later reading stops an undo', world(async w => {
+    const { engine } = w;
+    const live = async () => (await engine.executeRaw<{ fact: string; visibility: string }>(`SELECT fact, visibility FROM facts WHERE source='${RUN}' AND expired_at IS NULL ORDER BY id`)).map(row => `${row.fact} ${row.visibility}`);
+    await extract(w, { [PLAN]: [LEAD, USED] });
+    /** What a run that stopped inside the conversation leaves: older facts made private, and its progress. */
+    const stopped = async (occurrence: number) => {
+      const since = await databaseInstant(engine, { floor: true });
+      await Bun.sleep(5);
+      await fixture(engine, () => engine.narrowConversationExpiredCopies('default', PLAN, text(LEAD, USED)));
+      await records(engine, PLAN, [[occurrence, await databaseInstant(engine)]]);
+      await Bun.sleep(5);
+      return ['--since', since, '--until', await databaseInstant(engine)];
+    };
+    const open = [`${LEAD.fact} world`, `${USED.fact} world`], closed = open.map(line => line.replace(/world$/, 'private'));
+    const first = await stopped(-5);
+    expect(await live()).toEqual(closed);
+    const taken = await approve(w, await repair(w, first));
+    expect(await live()).toEqual(open);
+    await approve(w, await repair(w, ['--undo', taken.details!.id]));
+    expect(await live()).toEqual(closed);
+    const again = await approve(w, await repair(w, first));
+    expect(await live()).toEqual(open);
+
+    await Bun.sleep(5);
+    const since = await databaseInstant(engine, { floor: true });
+    await extract(w, { [PLAN]: [LATER] }, { force: true });
+    expect((await repair(w, ['--undo', again.details!.id])).residuals).toMatchObject({ conversations: 0, conversations_read_again: 1 });
+    const newer = await approve(w, await repair(w, ['--since', since]));
+    expect(await live()).toEqual(open);
+
+    // A private copy of one sentence is purged elsewhere: that sentence may not be saved as private again.
+    await approve(w, await repair(w, ['--undo', newer.details!.id]));
+    await approve(w, await repair(w, ['--since', since]));
+    const third = await approve(w, await repair(w, await stopped(-6)));
+    expect(await live()).toEqual(open);
+    await fixture(engine, () => engine.executeRaw("INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', $1, gbrain_fact_fingerprint($2))", [ALICE, LEAD.fact]));
+    expect((await approve(w, await repair(w, ['--undo', third.details!.id]))).failed ?? []).toEqual([]);
+    expect(await live()).toEqual([open[0]!, closed[1]!]);
   }), 120_000);
 
   test('two take-backs are undone in reverse order, and saves of the owner in between stay', world(async w => {
