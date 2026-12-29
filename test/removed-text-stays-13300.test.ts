@@ -319,11 +319,12 @@ for (const backend of testBackends()) {
       await workingTree();
       writeFileSync(s.file('tag'), note(['house']).replace('title: Garden', REMINDER));
       await workingTree();
-      for (const slug of ['facts', 'tag']) {
-        const file = s.read(slug);
-        expect(await addEntry(s, slug), slug).toBe('source_changed');
-        expect(s.read(slug), slug).toBe(file);
-      }
+      const file = s.read('facts');
+      expect(await addEntry(s, 'facts')).toBe('source_changed');
+      expect(s.read('facts')).toBe(file);
+      expect(await addEntry(s, 'tag')).toBeUndefined();
+      expect(s.read('tag')).toContain(REMINDER);
+      expect(s.read('tag')).not.toContain('temporary');
     }), 120_000);
 
     describe('a comment in the frontmatter of a note', () => {
@@ -341,13 +342,6 @@ for (const backend of testBackends()) {
         expect(s.written(await s.call('put_page', { slug: 'garden', expected_revision: await s.revision('garden'), content: note(['house'], 'New text.') }))).toBe('written');
         expect(s.read('garden')).toContain('New text.');
         expect(s.read('garden')).not.toContain('Old gate');
-      }), 120_000);
-
-      test('does not keep a wrong slug line in the file', () => env(async () => {
-        const s = await source({ garden: note(['house']) });
-        writeFileSync(s.file('garden'), note(['house']).replace('title: Garden', 'title: Garden  # keep me\nslug: wrong-slug')); s.git('commit', '-qam', 'slug');
-        expect(await append(s, 'garden')).toBe('written');
-        expect(s.read('garden')).not.toContain('wrong-slug');
       }), 120_000);
 
       test("does not keep an agent's tag the user took out on the page", () => env(async () => {

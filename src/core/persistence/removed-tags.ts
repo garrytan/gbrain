@@ -4,22 +4,20 @@
  * a tag the user took out would stay on the page only, until the next write put it back into their note.
  *
  * A stored tag is taken out only on proof that the note had it: the last import read it there (the import record's
- * `file_tags`, which also knows an uncommitted file that Git never held), the page's own last write rendered it into the
+ * `file_tags`, which also knows an uncommitted file that Git never held), the page's own last write put it into the
  * file, or a version the file had since the page exists lists it. A tag the note never had (enrichment, an import from
  * another path) stays on the page. Once `checked`, the import records the file's tags: a `--full` reads a tagged page again
  * until they are there, and later imports need no earlier versions of the file.
  */
 import type { BrainEngine } from '../engine.ts';
-import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
+import { parseMarkdown } from '../markdown.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { sealPageTextProjection } from '../page-state/projections.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
-import { sha256 } from './digest.ts';
 import { gitBytes } from './pending-import.ts';
 import { sealSegmentedPage } from './segmented-apply.ts';
 import { readBlobs } from './sync-git-stream.ts';
 import { readSyncImportProvenance } from './sync-holds.ts';
-import { gbrainWroteHeldBytes } from './unimported-file.ts';
 
 const HISTORY_DEPTH = 20, HISTORY_MS = 3_000, BLOB_BYTES = 4 * 1024 * 1024;
 
@@ -29,8 +27,7 @@ export async function tagsFileLost(engine: BrainEngine, input: {
   const { base, root } = input, page = base.page;
   const missing = base.tags.filter(tag => !input.fileTags.includes(tag));
   if (!missing.length) return { lost: [], checked: true };
-  if (!bodyUnread(page) && !isSegmentedPage(page) && await gbrainWroteHeldBytes(engine, { source_id: input.sourceId, slug: page.slug, page_id: Number(page.id),
-    raw_file_hash: sha256(serializePageToMarkdown(page, base.tags)) }, { revisionOnly: base.revision })) return { lost: missing, checked: true };
+  if (await ownWritePutTagsInFile(engine, input.sourceId, base)) return { lost: missing, checked: true };
   const record = await readSyncImportProvenance(engine, input.sourceId, input.incarnation, Number(page.id));
   if (!record) return { lost: [], checked: false };
   const had = new Set(record.file_tags);
@@ -49,6 +46,18 @@ export async function tagsFileLost(engine: BrainEngine, input: {
     checked = !!versions && await read(versions);
   }
   return { lost: missing.filter(tag => had.has(tag)), checked };
+}
+
+/**
+ * Whether the write that made the page's live revision published its file, with every tag of that revision in it. An import
+ * can leave a stored tag out of the file (keptImportFile) and a label edit changes only the label lines, so neither tells.
+ */
+async function ownWritePutTagsInFile(engine: BrainEngine, sourceId: string, { page, revision }: PageSnapshot): Promise<boolean> {
+  return (await engine.executeRaw(`SELECT 1 FROM persistence_requests r JOIN persistence_effects e ON e.request_id=r.id AND e.kind='git' AND e.revision=$4
+    WHERE r.source_id=$1 AND r.slug=$2 AND (r.page_id IS NULL OR r.page_id=$3) AND e.data->>'expected_hash' IS NOT NULL
+      AND (r.operation NOT IN ('submit_job','put_page') OR (r.intent IS NOT NULL AND r.intent->'label_edit' IS NULL
+        AND COALESCE(r.intent->>'kind','') NOT IN ('managed_sync_import','managed_file_import')))
+    LIMIT 1`, [sourceId, page.slug, Number(page.id), revision])).length > 0;
 }
 
 /** Takes the lost tags off the page. An import that writes nothing else saved no version of it, so the one that holds the tags is saved here. */
