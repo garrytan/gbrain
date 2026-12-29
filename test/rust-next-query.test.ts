@@ -21,11 +21,13 @@ let requests: any[] = [];
 let engine: object | undefined = ENGINE;
 /** What the stand-in adds to its next answers. */
 let more: object = {};
+let recalled: object = { facts: [] };
 let listener: { stop(force?: boolean): void };
 
 function answer(request: any): object {
   if (request.op === 'knows') return { caller_known: request.caller.member !== 'unknown' };
   requests.push(request);
+  if (request.op === 'recall') return { engine: ENGINE, caller_known: request.caller.member !== 'unknown', recalled };
   const degraded = request.ask.vector_missing ? [{ stage: 'embed_unavailable', reason: request.ask.vector_missing }] : [];
   return { ...(engine ? { engine } : {}), caller_known: request.caller.member !== 'unknown', took_us: { vector: 0, keyword: 1000, total: 2000 }, answer: { mode: 'keyword', asked: request.ask.mode, finished: degraded.length === 0, degraded, results: request.caller.member === 'unknown' ? [] : [row], ...more } };
 }
@@ -42,7 +44,7 @@ beforeAll(() => {
   } });
 });
 afterAll(() => { listener.stop(true); rmSync(root, { recursive: true, force: true }); });
-beforeEach(() => { requests = []; engine = ENGINE; more = {}; config(); });
+beforeEach(() => { requests = []; engine = ENGINE; more = {}; recalled = { facts: [] }; config(); });
 
 function config(more: object = {}) {
   writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust-next', database_path: brain, rust_next_bin: '/nonexistent/gbrain-engine', ...more }));
@@ -133,7 +135,7 @@ describe('gbrain query', () => {
 
   test('replaced facts come beside the results, only for pages that are still there', async () => {
     const item = (slug: string, facts: object) => ({ ...row, citation: { ...row.citation, slug }, text: 'A kettle. '.repeat(20), ...facts });
-    const [boiled, old] = [{ fact: 'It whistles', valid_from: '2025-01-02', superseded_by: { fact: 'It hums', valid_from: '2025-03-04T05:06:07Z' } }, { fact: 'x'.repeat(1400), valid_from: '', superseded_by: { fact: 'It is new', valid_from: '2025-03-05' } }];
+    const [boiled, old] = [{ fact: 'It whistles', valid_from: '2025-01-02', superseded_by: { fact: 'It hums', valid_from: '2025-03-04T05:06:07Z' } }, { fact: 'x'.repeat(4400), valid_from: '', superseded_by: { fact: 'It is new', valid_from: '2025-03-05' } }];
     more = { results: [item('notes/kettle', { replaced: [boiled] }), item('notes/pot', { replaced: [old], more_replaced: true })] };
     const ask = async (args: string[]) => {
       const { out, err } = await gbrain(['query', 'kettle', '--json', '--timings', ...args]);
@@ -170,7 +172,7 @@ describe('gbrain query', () => {
     expect(gone.code).toBe(1);
     expect(gone.err).toContain('There is no rust-next brain');
     config();
-    for (const command of [['search', 'kettle'], ['backlinks', 'notes/kettle'], ['sources', 'list']]) {
+    for (const command of [['anomalies'], ['links', 'notes/kettle'], ['sources', 'list']]) {
       const refused = await gbrain(command);
       expect(refused.code).toBe(1);
       expect(refused.err).toContain('engine_capability_missing');
@@ -179,26 +181,83 @@ describe('gbrain query', () => {
 });
 
 describe('a single source asked for by GBRAIN_SOURCE or a .gbrain-source file', () => {
-  test('is refused by query and serve, and nothing is searched, unless it is all of them', async () => {
+  test('is the only one that is asked, unless the request names others', async () => {
     const work = join(root, 'work');
     mkdirSync(work, { recursive: true });
     writeFileSync(join(work, '.gbrain-source'), 'work\n');
     const cli = join(import.meta.dir, '../src/cli.ts');
-    const run = async (args: string[], cwd: string, more: Record<string, string>) => {
-      const p = Bun.spawn(['bun', '--no-env-file', cli, ...args], { cwd, env: env(more), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    const run = async (args: string[], cwd: string, more: Record<string, string>, stdin = '') => {
+      const p = Bun.spawn(['bun', '--no-env-file', cli, ...args], { cwd, env: env(more), stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
       return { text: (await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])).join('\n'), code: await p.exited };
     };
-    for (const args of [['query', 'kettle', '--json'], ['query', 'kettle', '--as', 'alice'], ['serve']]) {
-      for (const [cwd, more, from] of [[root, { GBRAIN_SOURCE: 'work' }, 'GBRAIN_SOURCE'], [work, {}, '.gbrain-source']] as const) {
-        const { text, code } = await run(args, cwd, more);
-        expect(code).not.toBe(0);
-        expect(text).toContain('engine_capability_missing');
-        expect(text).toContain(from);
-      }
+    const asked = async (args: string[], cwd: string, more: Record<string, string> = {}, stdin = '') => {
+      requests = [];
+      const { code } = await run(args, cwd, more, stdin);
+      expect({ args, code }).toEqual({ args, code: 0 });
+      return requests.map(r => ({ op: r.op, only: r.caller.only }));
+    };
+    for (const command of ['query', 'search', 'recall']) {
+      const args = command === 'recall' ? [command, '--entity', 'kettle', '--json'] : [command, 'kettle', '--json'];
+      const op = command === 'recall' ? 'recall' : 'query';
+      expect(await asked(args, root, { GBRAIN_SOURCE: 'work' })).toEqual([{ op, only: ['work'] }]);
+      expect(await asked(args, work)).toEqual([{ op, only: ['work'] }]);
+      if (command !== 'recall') expect(await asked([...args, '--as', 'alice'], work)).toEqual([{ op, only: ['work'] }]);
+      expect(await asked([...args, '--source', 'home'], work)).toEqual([{ op, only: ['home'] }]);
+      expect(await asked(args, work, { GBRAIN_SOURCE: '__all__' })).toEqual([{ op, only: undefined }]);
+    }
+    const call = (id: number, name: string, args: object) => `${JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } })}\n`;
+    const calls = [['query', {}], ['search', { source_id: 'home' }], ['query', { source_ids: ['home', 'work'] }], ['recall', { source_id: '__all__' }], ['recall', {}]] as Array<[string, object]>;
+    const first = `${JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } } })}\n`;
+    const served = await asked(['serve'], work, {}, first + calls.map(([name, more], i) => call(i + 1, name, { ...(name === 'recall' ? { entity: 'kettle' } : { query: 'kettle' }), ...more })).join(''));
+    expect(served.map(r => JSON.stringify(r.only) ?? 'all').sort()).toEqual(['all', '["home","work"]', '["home"]', '["work"]', '["work"]'].sort());
+
+    requests = [];
+    for (const [args, more] of [[['query', 'kettle', '--source-id', 'Not One'], {}], [['serve', '--http'], { GBRAIN_SOURCE: 'work' }]] as Array<[string[], Record<string, string>]>) {
+      expect({ args, code: (await run(args, root, more)).code === 0 }).toEqual({ args, code: false });
     }
     expect(requests).toEqual([]);
-    expect((await run(['query', 'kettle', '--json'], work, { GBRAIN_SOURCE: '__all__' })).code).toBe(0);
-    expect(requests).toHaveLength(1);
+  }, 120_000);
+});
+
+describe('gbrain search and recall', () => {
+  const fact = { fact_id: '7', fact: 'She likes tea', kind: 'preference', source_id: 's', entity_slug: 'people/alice-example', page: 'people/alice-example', visibility: 'world', confidence: 1, valid_from: '2026-01-02', valid_until: null, expired_at: null, created_at: '2026-01-03T04:05:06Z', superseded_by: null, said: { source: 'chat', context: '', notability: 'medium' } };
+
+  test('search asks for more results, and by words alone if told so', async () => {
+    expect((await gbrain(['search', 'kettle', '--json'])).code).toBe(0);
+    expect((await gbrain(['search', 'kettle', '--match', 'keyword', '--limit', '3'])).out).toContain('notes/kettle');
+    expect(requests.map(({ op, ask: { mode, limit } }) => ({ op, mode, limit }))).toEqual([{ op: 'query', mode: 'hybrid', limit: 20 }, { op: 'query', mode: 'keyword', limit: 3 }]);
+    const { err, code } = await gbrain(['search', 'kettle', '--mode', 'tokenmax']);
+    expect({ code, named: err.includes('mode') }).toEqual({ code: 2, named: true });
+    expect(requests).toHaveLength(2);
+  }, 60_000);
+
+  test('a question goes to the facts and to the pages, and each fact says where it is from', async () => {
+    recalled = { facts: [{ ...fact, relevance: 0.5 }] };
+    const { out, code } = await gbrain(['recall', '--question', 'what does alice like', '--until', '2026-02-01', '--json']);
+    expect(code).toBe(0);
+    const got = JSON.parse(out);
+    expect(got).toMatchObject({ total: 1, facts_order: 'relevance', facts_degraded: { reason: 'keyword_only' }, results: [{ slug: 'notes/kettle', chunk: 'It whistles', source_id: 's', citation: { revision: 'r1' } }] });
+    expect(got.facts[0]).toMatchObject({ id: '7', fact_id: '7', provenance: 'chat', notability: 'medium', valid_from: '2026-01-02T00:00:00.000Z', created_at: '2026-01-03T04:05:06.000Z', relevance: 0.5 });
+    expect(got.facts[0].said).toBeUndefined();
+    expect(requests.map(r => ({ op: r.op, until: r.ask.until, question: r.ask.question })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))).toEqual([
+      { op: 'query', until: '2026-02-01', question: undefined }, { op: 'query', until: undefined, question: undefined }, { op: 'recall', until: undefined, question: 'what does alice like' },
+    ]);
+  }, 60_000);
+
+  test('words after recall are a name first, and then something that the facts say', async () => {
+    recalled = { facts: [] };
+    const { err, code } = await gbrain(['recall', 'alice']);
+    expect(code).toBe(0);
+    expect(err).not.toContain('nobody');
+    expect(requests.map(({ op, ask: { entity, grep } }) => ({ op, entity, grep }))).toEqual([{ op: 'recall', entity: 'alice', grep: undefined }, { op: 'recall', entity: undefined, grep: 'alice' }]);
+    recalled = { facts: [], could_be: [{ source_id: 's', entity_slug: 'people/alice-example' }, { source_id: 's', entity_slug: 'people/alice-other' }] };
+    expect((await gbrain(['recall', 'alice'])).err).toContain('people/alice-other (s)');
+    requests = [];
+    for (const [args, says] of [[['--watch'], '--watch'], [['--session-id', 'x'], '--session-id'], [['--source', ''], '--source']] as Array<[string[], string]>) {
+      const refused = await gbrain(['recall', 'alice', ...args]);
+      expect({ args, ok: refused.code === 0, named: refused.err.includes(says) }).toEqual({ args, ok: false, named: true });
+    }
+    expect((await gbrain(['recall', '--help'])).out).toContain('Withdraw a fact with gbrain forget');
   }, 60_000);
 });
 
@@ -219,11 +278,24 @@ describe('gbrain serve', () => {
     expect(got.get(2).content.slice(1)).toEqual([{ type: 'text', text: expect.stringMatching(/^\[gbrain degraded: embed_unavailable\]/) }]);
     expect(got.get(3).isError).toBe(true);
     expect(got.get(3).content[0].text).toContain('member');
-    expect(got.get(4).tools.map((t: { name: string }) => t.name)).toEqual(['query', 'get_page', 'get_write_request', 'list_write_conflicts']);
+    expect(got.get(4).tools.map((t: { name: string }) => t.name)).toEqual(['query', 'search', 'recall', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'whoami', 'get_page', 'get_write_request', 'list_write_conflicts']);
     expect(got.get(5).content[0].text).toContain('engine_capability_missing');
     requests = [];
     await run([]);
     expect(requests.map(r => r.caller)).toEqual([{}]);
+  }, 60_000);
+
+  test('recall gives as much as a client shows, and more if the call names a size', async () => {
+    const fact = { fact: `The kettle is on. ${'It has to be filled again. '.repeat(8)}`, kind: 'fact', source_id: 's', entity_slug: 'things/kettle', page: 'things/kettle', visibility: 'world', confidence: 1, valid_from: null, valid_until: null, expired_at: null, created_at: null, superseded_by: null, said: null };
+    recalled = { facts: Array.from({ length: 100 }, (_, i) => ({ ...fact, fact_id: `${i}` })) };
+    const recall = (id: number, args: object) => rpc(id, 'tools/call', { name: 'recall', arguments: { entity: 'kettle', ...args } });
+    const lines = [rpc(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } }), recall(2, {}), recall(3, { limit: 100 })];
+    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve'], { env: env(), stdin: new Blob([lines.map(l => `${JSON.stringify(l)}\n`).join('')]), stdout: 'pipe', stderr: 'ignore' });
+    const text = new Map((await new Response(p.stdout).text()).trim().split('\n').map(l => JSON.parse(l)).map(r => [r.id, r.result.content?.[0].text as string]));
+    const [plain, asked] = [2, 3].map(id => ({ bytes: Buffer.byteLength(text.get(id)!), ...JSON.parse(text.get(id)!) }));
+    expect([plain.bytes < 24_000, asked.bytes > 30_000, asked.bytes < 45_000]).toEqual([true, true, true]);
+    for (const said of [plain, asked]) expect({ first: said.facts[0].id, cut: said.truncated, all: said.total_available.facts }).toEqual({ first: '0', cut: true, all: 100 });
+    expect(asked.facts.at(-1).fact).toBe(fact.fact);
   }, 60_000);
 
   test('only config.json on the brain\'s machine switches the engine on, never the caller of a tool', async () => {

@@ -539,6 +539,23 @@ test('when the bank asks, it stops, says so, and finds the order once the owner 
   expect(shop.orders).toHaveLength(1);
 });
 
+for (const [name, line] of [['with dots', '4242.4242.4242.4242'], ['half hidden', '424242******4242'], ['with a group hidden', '42424242 **** 4242']] as const) test(`found again after the bank, the shop’s sentence is quoted without the card’s digits, written ${name}`, async ({ brain, shop, aside, agent }) => {
+  test.setTimeout(150_000);
+  shop.afterPay = 'bank';
+  const asked = await ask(agent, shop);
+  await sayYes(asked);
+  await ends('Another page opened');
+  const [tab] = [...aside.tabs];
+  await tab!.evaluate(html => { document.body.innerHTML = html; }, `<h1>Example Lamps</h1><p>Payment received from card ${line}</p><p>Order number LAMP-1042</p><p>Total $20.00</p>`);
+  await phone.getByRole('button', { name: 'Look for the order again', exact: true }).click();
+  await ends('Order confirmed');
+  const said = `Payment received from card ${line.replace(/\d/g, '•')}`;
+  expect(await agent.call('purchase_status', { purchase_id: asked.purchase_id })).toMatchObject({ status: 'confirmed', shop_says: said, order_number: 'LAMP-1042' });
+  expect(await state(brain, asked.purchase_id)).toMatchObject({ shop_says: said });
+  for (const text of [...agent.heard.slice(1), ...aside.answers, JSON.stringify(await state(brain, asked.purchase_id))]) expect(text).not.toMatch(/4242[^"]{1,8}4242/);
+  await noNumberAnywhere(brain.home, [...agent.heard, ...aside.answers]);
+});
+
 test('no answer after paying: only the tab it paid in can confirm the order, it never pays again, and says so when it can’t tell', async ({ brain, request, shop, aside, agent }) => {
   test.setTimeout(150_000);
   shop.afterPay = 'nothing_but_paid';

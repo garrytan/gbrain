@@ -21,7 +21,8 @@ export const SOURCE_LIFECYCLE_HELP = `Managed source administration:
   gbrain sources restore <id> [--no-federate]
   gbrain sources remove <id> --confirm-destructive
   gbrain sources purge <archived-id> --confirm-destructive
-  gbrain sources set-path <id> <verified-directory>
+  gbrain sources set-path <id> [<directory>]   (after a copy, restore or move: this folder holds the source's files;
+                                               without a directory, the recorded one)
   gbrain sources set-path <id> --clear   (connector sources, or any relative local_path: clear it)
   gbrain sources reclone <id>   (deletes the old checkout with files Git ignores, such as .env; refuses while other work exists only there)
 
@@ -59,6 +60,8 @@ export async function executeSourceLifecycle(engine: BrainEngine, parsed: Parsed
 async function addOutcome(result: Record<string, unknown>, parsed?: ParsedSourceLifecycle, engine?: BrainEngine): Promise<Record<string, unknown>> {
   const options = parsed?.operation === 'source_add' ? parsed.params.options as AddSourceOpts | undefined : undefined;
   if (!options || result.dry_run === true || result.state !== 'committed') return result;
+  const syncOff = (await import('../core/sync-policy.ts')).automaticSyncLine(options.id, result.config);
+  if (syncOff) console.error(syncOff);
   let federated = (result.config as Record<string, unknown> | undefined)?.federated;
   if (federated === undefined && engine) {
     const rows = await engine.executeRaw<{ f: unknown }>(`SELECT config->'federated' AS f FROM sources WHERE id = $1`, [options.id]).catch(() => []);

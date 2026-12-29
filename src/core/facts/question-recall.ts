@@ -33,7 +33,7 @@ import {
 } from '../search/fact-relevance.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { confidenceFactor, recallConfidence } from './decay.ts';
-import { withNewerValuesFirst } from './newer-value.ts';
+import { newestOfEqualMatchesFirst, withNewerValuesFirst } from './newer-value.ts';
 import { readRecallSwitches } from './recall-config.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from '../search/query-operators.ts';
 import { resolveOpDateBounds, type DateBounds } from '../search/date-bounds.ts';
@@ -317,6 +317,8 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
       const before = rows.length;
       rows = await withNewerValuesFirst<CollapsedFactRead<FactRow & { dimension?: string | null }>>(ctx.engine, scope, filters, question, rows, r => ({ ...rowToFact(r), embedding: null, dimension: r.dimension ?? null }), r => !input.operators?.hasExclusions || !matchesNegativeFilter(r.fact, input.operators));
       if (rows.length > before) rows = await collapseFactReads(ctx.engine, rows);
+      const matches = new Map(ranked.map(s => [s.candidate.id, s]));
+      rows = newestOfEqualMatchesFirst(question, rows, r => matches.get(r.id));
     }
     return {
       rows: rows.slice(0, input.limit),

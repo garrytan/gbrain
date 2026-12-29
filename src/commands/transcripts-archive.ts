@@ -84,9 +84,11 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
       for (const h of status.held) console.log('  held: ' + h.harness + ' ' + h.day + ' (' + h.code + ')');
       for (const d of status.deleted) if (!status.still_there.includes(d.slug)) console.log('  deleted by you, not saved again: ' + d.slug);
       for (const slug of status.still_there) {
-        console.log('  purged by you, but saved again by an earlier version and still there: ' + slug);
-        console.log('    remove it for good, with anything written on it since: gbrain delete ' + slug + ' --purge --source-id ' + status.source_id + ' --dry-run (prints the command)');
-        console.log('    or keep it and let the archive write the whole day again, what you purged included: gbrain pages unpurge ' + slug + ' --source ' + status.source_id);
+        console.log('  purged by you, saved again since and still there: ' + slug);
+        console.log('    read it first; it can be a copy of your own or hold notes of yours: gbrain get ' + slug + ' --source-id ' + status.source_id);
+        console.log('    if you want it as it is, leave it: the archive doesn\'t change it');
+        console.log('    to remove it for good, with anything written on it: gbrain delete ' + slug + ' --purge --source-id ' + status.source_id + ' --dry-run (prints the command)');
+        console.log('    to let the archive write the whole day again in its place, what you purged included: gbrain pages unpurge ' + slug + ' --source ' + status.source_id);
       }
       for (const e of status.errors) console.log('  error on the last run' + (e.at ? ' (' + e.at + ')' : '') + ': ' + e.reader + ' ' + e.code + ': ' + e.message);
       if (status.rescope) console.log('  not kept to the owner yet (' + status.rescope.code + '): ' + status.rescope.message);

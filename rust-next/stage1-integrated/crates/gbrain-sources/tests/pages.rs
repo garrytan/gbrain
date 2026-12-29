@@ -139,10 +139,11 @@ fn rows(b: &Brain) -> Vec<Value> {
         for f in r.facts_of(id).unwrap() {
             let f = r.get::<Fact>(f, 0).unwrap().unwrap();
             let by = r.get::<Fact>(f.superseded_by, 0).unwrap().map(|f| f.text);
-            out.push(on(
-                "fact",
-                json!([name(f.page), name(f.about), by, plain(&f)]),
-            ));
+            // No file says when a fact was saved, so a store that is made again has another time.
+            let mut fact = plain(&f);
+            let at = fact.as_object_mut().unwrap().remove("created_at");
+            assert_ne!(at, Some(json!("")));
+            out.push(on("fact", json!([name(f.page), name(f.about), by, fact])));
         }
     }
     out.sort_by_key(ToString::to_string);

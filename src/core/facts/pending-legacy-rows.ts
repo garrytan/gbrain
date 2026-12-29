@@ -4,6 +4,7 @@ import { projectionEligibleSql } from '../eligibility/sql.ts';
 import type { BrainEngine } from '../engine.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { connectorPages } from './connector-pages.ts';
+import { keptOutOfGitSql } from './private-fact-pages.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
@@ -40,6 +41,7 @@ export async function pendingLegacyRows(engine: BrainEngine, sourceId: string, u
         AND NOT (f.id = ANY($2::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug)
         AND ${projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined)}
         AND ${factOriginAllowedOnTargetSql('f', 'p')}
+        AND NOT ${keptOutOfGitSql('f')}
         AND EXISTS (
           SELECT 1 FROM sources s
            WHERE s.id = f.source_id

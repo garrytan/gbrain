@@ -1,12 +1,13 @@
 /**
- * GBRA-156: a remote `search` or `query` without `limit` returns every lexically
- * matched page and at most `search.remote_page_cap` distinct pages in total.
+ * GBRA-156: with `search.remote_page_cap` set, a remote `search` or `query`
+ * without `limit` returns every page that matched the whole query and at most
+ * that many distinct pages in total. Unset (the default since #14354) nothing
+ * is capped: the answer's size bounds it (test/mcp-answer-fit.test.ts).
  *
- * 1. Protects: with an embedding model on, the vector arm filled the mode's
- *    row limit with every page it could reach, so one remote question read
- *    most of a small brain (a median 12 pages a call against keyword's 2 on
- *    the harness ladder). Vector-only pages now only fill the result up to
- *    the cap; keyword, title and identity matches are never cut.
+ * 1. Protects: an operator's cap fills the result with vector-only pages only
+ *    up to the cap; whole-query keyword, title and identity matches are never
+ *    cut, and a page that holds one word of the question takes no place from
+ *    the page ranked first (#14686).
  * 2. Fails when: a remote call without limit returns more vector-only pages
  *    than the cap, a lexically matched page is dropped, an explicit limit, a
  *    trusted local call or a cap of 0 is cut, or the cut is not reported in
@@ -21,7 +22,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { operationsByName } from '../src/core/operations.ts';
-import { DEFAULT_REMOTE_PAGE_CAP, REMOTE_PAGE_CAP_KEY, capVectorOnlyPages, pageCapLine, remotePageCap } from '../src/core/search/remote-page-cap.ts';
+import { REMOTE_PAGE_CAP_KEY, capVectorOnlyPages, pageCapLine, remotePageCap } from '../src/core/search/remote-page-cap.ts';
 import { captureRetrievalMeta, formatResult, resetRetrievalMetaForTests } from '../src/cli/main.ts';
 import type { SearchResult } from '../src/core/types.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
@@ -31,6 +32,8 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 const VEC = Array.from({ length: 1536 }, (_, i) => (i === 0 ? 1 : 0.01));
 const LEXICAL = ['alpha', 'bravo', 'charlie', 'delta', 'echo'];
+/** The cap these tests configure. */
+const CAP = 3;
 const VECTOR_ONLY = ['foxtrot', 'golf', 'hotel', 'india', 'juliet', 'kilo', 'lima'];
 
 function slugsOf(out: ToolResultWire): string[] {
@@ -55,8 +58,15 @@ describe('capVectorOnlyPages', () => {
   });
 
   test('more lexical pages than the cap are all kept and no vector-only page is added', () => {
-    const rows = [row('k1', { keyword_hit: true }), row('v1'), row('k2', { exact_lookup: 'slug' }), row('k3', { relational_pinned: true }), row('k4', { keyword_hit: true, keyword_relaxed: true })];
-    expect(capVectorOnlyPages(rows, 2).rows.map(r => r.slug)).toEqual(['k1', 'k2', 'k3', 'k4']);
+    const rows = [row('k1', { keyword_hit: true }), row('v1'), row('k2', { exact_lookup: 'slug' }), row('k3', { relational_pinned: true })];
+    expect(capVectorOnlyPages(rows, 2).rows.map(r => r.slug)).toEqual(['k1', 'k2', 'k3']);
+  });
+
+  test('pages that hold only some of the query words take no place from the page ranked first (#14686)', () => {
+    const anyWord = ['w1', 'w2', 'w3'].map(s => row(s, { keyword_hit: true, keyword_relaxed: true }));
+    expect(capVectorOnlyPages([row('best'), ...anyWord, row('other')], 3).rows.map(r => r.slug)).toEqual(['best', 'w1', 'w2']);
+    const strict = ['k1', 'k2', 'k3'].map(s => row(s, { keyword_hit: true }));
+    expect(capVectorOnlyPages([row('best'), ...strict, row('other')], 3).rows.map(r => r.slug)).toEqual(['k1', 'k2', 'k3']);
   });
 
   test('pages are distinct per source, and a null cap or a set under the cap is returned untouched', () => {
@@ -72,22 +82,27 @@ describe('capVectorOnlyPages', () => {
 // fails_when=remotePageCap caps delegated host jobs silently, the line counts pages before later stages add or drop some, or a thin-client CLI drops the line;
 // why_new=no test covers a subagent context or the CLI renderer; seam=none; no_claim=the fan-out and arm stages themselves
 describe('remotePageCap callers and the cap line', () => {
-  const engine = { getConfig: async () => null } as never;
+  const engine = { getConfig: async () => String(CAP) } as never;
+
+  test('nothing is capped until an operator sets the cap', async () => {
+    const unset = { getConfig: async () => null } as never;
+    expect(await remotePageCap({ remote: true, engine: unset } as never, {})).toBeNull();
+  });
 
   test('a delegated host subagent call is not capped; a remote call is', async () => {
     expect(await remotePageCap({ remote: true, viaSubagent: true, engine } as never, {})).toBeNull();
-    expect(await remotePageCap({ remote: true, engine } as never, {})).toBe(DEFAULT_REMOTE_PAGE_CAP);
+    expect(await remotePageCap({ remote: true, engine } as never, {})).toBe(CAP);
   });
 
   test('a subagent job delegated by a remote OAuth client stays capped', async () => {
     const auth = { token: '', clientId: 'client-example', principal: { kind: 'oauth_client', id: 'client-example' } };
-    expect(await remotePageCap({ remote: true, viaSubagent: true, auth, engine } as never, {})).toBe(DEFAULT_REMOTE_PAGE_CAP);
+    expect(await remotePageCap({ remote: true, viaSubagent: true, auth, engine } as never, {})).toBe(CAP);
   });
 
   test('the line names only the pages the cap left out, and the flag the reader passes', () => {
     const retrieval = { page_cap: { cap: 3, kept_pages: 3, dropped_pages: 9 } };
-    expect(pageCapLine(retrieval)).toBe('[gbrain search] 9 more pages matched only by meaning and were left out (default remote cap 3). Pass limit to read them.');
-    expect(pageCapLine(retrieval, '--limit')).toBe('[gbrain search] 9 more pages matched only by meaning and were left out (default remote cap 3). Pass --limit to read them.');
+    expect(pageCapLine(retrieval)).toBe('[gbrain search] 9 more pages were left out by search.remote_page_cap (3). Pass limit to read them.');
+    expect(pageCapLine(retrieval, '--limit')).toBe('[gbrain search] 9 more pages were left out by search.remote_page_cap (3). Pass --limit to read them.');
     expect(pageCapLine({})).toBeNull();
   });
 
@@ -102,7 +117,7 @@ describe('remotePageCap callers and the cap line', () => {
       write.mockRestore();
       resetRetrievalMetaForTests();
     }
-    expect(err.filter(line => line.includes('9 more pages matched only by meaning') && line.includes('Pass --limit'))).toHaveLength(2);
+    expect(err.filter(line => line.includes('9 more pages were left out by search.remote_page_cap (3)') && line.includes('Pass --limit'))).toHaveLength(2);
   });
 });
 
@@ -123,6 +138,7 @@ for (const kind of testBackends()) {
       }
       configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-test' } });
       __setEmbedTransportForTests(async (args: any) => ({ embeddings: args.values.map(() => VEC) }) as any);
+      await engine.setConfig(REMOTE_PAGE_CAP_KEY, String(CAP));
       serve = await startServeHttp(engine, { surface: 'full' });
       token = await legacyToken(engine, ['read']);
     }, 180_000);
@@ -137,18 +153,18 @@ for (const kind of testBackends()) {
     for (const tool of ['search', 'query'] as const) {
       const base = tool === 'query' ? { expand: false } : {};
 
-      test(`${tool}: a query no page matches lexically returns the top vector pages up to the default cap, and says so in _meta and to the model`, async () => {
+      test(`${tool}: a query no page matches lexically returns the top vector pages up to the cap, and says so in _meta and to the model`, async () => {
         const out = await callTool(serve.base, token, tool, { query: 'saltpan orbit', ...base });
-        expect(slugsOf(out)).toHaveLength(DEFAULT_REMOTE_PAGE_CAP);
-        const dropped = LEXICAL.length + VECTOR_ONLY.length - DEFAULT_REMOTE_PAGE_CAP;
-        expect((out._meta as any)?.retrieval?.page_cap).toEqual({ cap: DEFAULT_REMOTE_PAGE_CAP, kept_pages: DEFAULT_REMOTE_PAGE_CAP, dropped_pages: dropped });
-        expect(out.content.slice(1).map(c => c.text)).toContain(`[gbrain search] ${dropped} more pages matched only by meaning and were left out (default remote cap ${DEFAULT_REMOTE_PAGE_CAP}). Pass limit to read them.`);
+        expect(slugsOf(out)).toHaveLength(CAP);
+        const dropped = LEXICAL.length + VECTOR_ONLY.length - CAP;
+        expect((out._meta as any)?.retrieval?.page_cap).toEqual({ cap: CAP, kept_pages: CAP, dropped_pages: dropped });
+        expect(out.content.slice(1).map(c => c.text)).toContain(`[gbrain search] ${dropped} more pages were left out by search.remote_page_cap (${CAP}). Pass limit to read them.`);
       }, 60_000);
 
       test(`${tool}: a call the cap leaves alone carries no cap line`, async () => {
         const out = await callTool(serve.base, token, tool, { query: 'saltpan orbit', limit: 20, ...base });
         expect((out._meta as any)?.retrieval?.page_cap).toBeUndefined();
-        expect(out.content.slice(1).some(c => c.text.includes('default remote cap'))).toBe(false);
+        expect(out.content.slice(1).some(c => c.text.includes('search.remote_page_cap'))).toBe(false);
       }, 60_000);
 
       test(`${tool}: every lexically matched page survives the cap, and vector-only pages are left out`, async () => {
@@ -180,25 +196,26 @@ for (const kind of testBackends()) {
           await engine.setConfig(REMOTE_PAGE_CAP_KEY, '0');
           expect(slugsOf(await callTool(serve.base, token, tool, { query: 'saltpan orbit', ...base })).length).toBeGreaterThan(5);
         } finally {
-          await engine.unsetConfig(REMOTE_PAGE_CAP_KEY);
+          await engine.setConfig(REMOTE_PAGE_CAP_KEY, String(CAP));
         }
       }, 60_000);
 
       // Generated by gstack /ship Step 7 coverage audit (GBRA-156).
-      // Value: protects=a malformed search.remote_page_cap (negative, fractional, text, blank) falls back to the default cap;
+      // Value: protects=a malformed search.remote_page_cap (negative, fractional, text, blank) caps nothing, as an unset one;
       // fails_when=the integer guard is dropped and a bad value returns no vector page or the wrong count;
       // why_new=only '5' and '0' were covered; seam=none;
       // no_claim=config written through engine.setConfig, not the CLI config validator (PGLite unit only)
-      test(`${tool}: a malformed search.remote_page_cap falls back to the default cap`, async () => {
+      test(`${tool}: a malformed search.remote_page_cap caps nothing, as an unset one`, async () => {
         try {
-          for (const raw of ['-2', '2.5', 'many', ' ']) {
-            await engine.setConfig(REMOTE_PAGE_CAP_KEY, raw);
+          for (const raw of [null, '-2', '2.5', 'many', ' ']) {
+            if (raw === null) await engine.unsetConfig(REMOTE_PAGE_CAP_KEY);
+            else await engine.setConfig(REMOTE_PAGE_CAP_KEY, raw);
             const out = await callTool(serve.base, token, tool, { query: 'saltpan orbit', ...base });
             expect({ raw, pages: slugsOf(out).length, cap: (out._meta as any)?.retrieval?.page_cap?.cap })
-              .toEqual({ raw, pages: DEFAULT_REMOTE_PAGE_CAP, cap: DEFAULT_REMOTE_PAGE_CAP });
+              .toEqual({ raw, pages: LEXICAL.length + VECTOR_ONLY.length, cap: undefined });
           }
         } finally {
-          await engine.unsetConfig(REMOTE_PAGE_CAP_KEY);
+          await engine.setConfig(REMOTE_PAGE_CAP_KEY, String(CAP));
         }
       }, 60_000);
 
@@ -210,14 +227,28 @@ for (const kind of testBackends()) {
       test(`${tool}: a paged call (offset > 0) is not capped`, async () => {
         const out = await callTool(serve.base, token, tool, { query: 'saltpan orbit', offset: 1, ...base });
         expect(out.isError).not.toBe(true);
-        expect(slugsOf(out).length).toBeGreaterThan(DEFAULT_REMOTE_PAGE_CAP);
+        expect(slugsOf(out).length).toBeGreaterThan(CAP);
         expect((out._meta as any)?.retrieval?.page_cap).toBeUndefined();
+      }, 60_000);
+
+      // #14687
+      test(`${tool}: explain_target names the cap as the stage that dropped the page, and its fix returns the page`, async () => {
+        const everything = slugsOf(await callTool(serve.base, token, tool, { query: 'saltpan orbit', limit: 20, ...base }));
+        const last = everything.at(-1)!;
+        // A notice is shown once per client, so each tool asks as its own.
+        const out = await callTool(serve.base, await legacyToken(engine, ['read']), tool, { query: 'saltpan orbit', explain_target: last, ...base });
+        const explained = (out._meta as any)?.retrieval?.explain_target;
+        expect({ state: explained?.state, code: explained?.code }).toEqual({ state: 'dropped', code: 'target_dropped_page_cap' });
+        const notice = out.content.find(c => c.text.startsWith('[gbrain notice target_dropped_page_cap'))?.text;
+        const fix = JSON.parse(new RegExp(`^fix: ${tool} (.*)$`, 'm').exec(notice ?? '')?.[1] ?? 'null');
+        expect(fix.limit).toBeGreaterThan(CAP);
+        expect(slugsOf(await callTool(serve.base, token, tool, fix))).toContain(last);
       }, 60_000);
 
       test(`${tool}: a trusted local call is not capped`, async () => {
         const ctx = { engine, config: null, logger: console, dryRun: false, remote: false } as never;
         const rows = await operationsByName[tool]!.handler(ctx, { query: 'saltpan orbit', ...base }) as Array<{ slug: string }>;
-        expect(new Set(rows.map(r => r.slug)).size).toBeGreaterThan(DEFAULT_REMOTE_PAGE_CAP);
+        expect(new Set(rows.map(r => r.slug)).size).toBeGreaterThan(CAP);
       }, 60_000);
     }
   });

@@ -7,7 +7,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OWNER_ONLY_PRESENT_OR_HELD_SQL } from '../access/owner-only.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
-import { withdrawnFactHiddenSql } from '../eligibility/sql.ts';
+import { WITHDRAWALS_READABLE_SQL, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { isRenamedKeySql, NAME_KEY_PAGE_DIRS, nameKeyPagesSql } from '../entities/basename-dirs.ts';
 import { opError } from '../ops/contract.ts';
 import { derivationPrivateSql, derivedPageSql, namesReadersSql, originAllowedSql, privacyPartSql } from '../search/private-visibility.ts';
@@ -47,30 +47,68 @@ export const openToEveryReaderSql = (p: string) => `(NOT ${derivationPrivateSql(
     AND NOT starts_with(${p}.slug, '${MEMBER_PAGE_PREFIX}') AND NOT COALESCE(${p}.frontmatter ? 'quarantine', false)
     AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = ${p}.id::text))`;
 
+/** A page that goes, with the slug its facts name it by. */
+interface GonePage { id: number; source_id: string; slug: string }
+/** Fact `ids[i]` is judged by page `pages[i]`. */
+interface JudgedFacts { ids: string[]; pages: number[] }
 /** The bare name a fact may use for the page `slug` (`alice` for `people/alice`), which reads as that page. */
-const nameKeySql = (slug: string) => `(CASE WHEN split_part(${slug}, '/', 1) IN (${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}'`).join(', ')}) AND split_part(${slug}, '/', 3) = '' THEN split_part(${slug}, '/', 2) END)`;
-/** The facts about a page of CTE `gone` by a name written the way a file name or a name with signs is (`c--plus--plus` for `products/c`). Each such name is expanded once. */
-const FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL = `SELECT e.id::text AS id, g.id AS page FROM (SELECT DISTINCT n.source_id, n.entity_slug FROM facts n WHERE n.source_id IN (SELECT source_id FROM gone) AND ${isRenamedKeySql('n.entity_slug')}) name
-      CROSS JOIN LATERAL unnest(${nameKeyPagesSql('name.entity_slug')}) AS about(slug)
-      JOIN gone g ON g.source_id = name.source_id AND g.slug = about.slug
-      JOIN facts e ON e.source_id = name.source_id AND e.entity_slug = name.entity_slug`;
-/** The facts derived from the pages of CTE `gone` (`id`, `source_id`, `slug`), by id or slug: the fact's id as text, and the page's. */
-const FACTS_DERIVED_FROM_GONE_SQL = `SELECT d.derived_id AS id, g.id AS page FROM gone g CROSS JOIN LATERAL (VALUES (g.id::text), (g.source_id || ':' || g.slug)) k(key)
-      JOIN derivation_inputs d ON d.input_table = 'pages' AND d.input_id = k.key AND d.derived_table = 'facts'`;
+const nameKey = (slug: string): string | undefined => {
+  const [dir, name = '', rest = ''] = slug.split('/');
+  return !rest && (NAME_KEY_PAGE_DIRS as readonly string[]).includes(dir!) ? name : undefined;
+};
+/** Which of the names a fact can have for a page are looked up: `derived`, an input by id or slug; `own`, the fact's own columns; `earlier`, those columns with a slug the page had before. */
+interface JudgedBy { derived: boolean; own: boolean; earlier: boolean }
 /**
- * The same, with the facts of a page's own source that are held on it, about it (by its slug or bare name), or extracted from it under this or an
- * earlier slug. A fact written while another page had that earlier slug is that page's.
+ * The facts the pages `gone` judge: those derived from them, by id or slug, and the facts of a page's own source that are held on it, about it (by its
+ * slug or a bare name), or extracted from it under this or an earlier slug. A fact written while another page had that earlier slug is that page's.
+ * No index covers those columns for an ended fact, so `facts` is read once, however many pages and names there are, and the pages are matched here:
+ * the planner, left to join them without table statistics, compared every fact with every other.
  */
-const FACTS_JUDGED_BY_GONE_SQL = `${FACTS_DERIVED_FROM_GONE_SQL}
-    UNION SELECT h.id::text, g.id FROM gone g JOIN facts h ON h.source_id = g.source_id AND h.source_markdown_slug = g.slug
-    UNION SELECT e.id::text, g.id FROM gone g CROSS JOIN LATERAL (VALUES (g.slug), (${nameKeySql('g.slug')})) n(name) JOIN facts e ON e.source_id = g.source_id AND e.entity_slug = n.name
-    UNION ${FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL}
-    UNION SELECT f.id::text, p.id FROM gone p JOIN facts f ON f.source_id = p.source_id AND ${factProvenanceSlugSql('f')} = p.slug
-    UNION SELECT f.id::text, p.id FROM gone p CROSS JOIN LATERAL (SELECT a.alias_slug FROM slug_aliases a WHERE a.source_id = p.source_id AND a.canonical_slug = p.slug
-        UNION SELECT r.old_slug FROM slug_rename_history r WHERE r.source_id = p.source_id AND r.new_slug = p.slug) earlier(name)
-      JOIN facts f ON f.source_id = p.source_id AND ${factProvenanceSlugSql('f')} = earlier.name WHERE NOT ${writtenUnderAnotherPageSql('earlier.name')}`;
-/** Fact id `id` (text) as the number it is. */
-const factIdSql = (id: string) => `(CASE WHEN ${id} ~ '^[0-9]{1,18}$' THEN ${id}::bigint END)`;
+async function factsJudgedBy(tx: Pick<BrainEngine, 'executeRaw'>, gone: readonly GonePage[], by: JudgedBy): Promise<JudgedFacts> {
+  const judged = new Map<string, Set<number>>(), judge = (fact: string, page: number) => { const pages = judged.get(fact); if (pages) pages.add(page); else judged.set(fact, new Set([page])); };
+  const byKey = new Map(gone.flatMap(p => [[String(p.id), p.id], [`${p.source_id}:${p.slug}`, p.id]] as const));
+  // Read after `facts`: a fact that arrives between the two reads is found by its input.
+  const derivedFacts = async () => {
+    if (!gone.length || !by.derived) return;
+    const derived = await tx.executeRaw<{ id: string; key: string }>(`SELECT d.derived_id AS id, d.input_id AS key FROM derivation_inputs d
+      WHERE d.input_table = 'pages' AND d.input_id = ANY($1::text[]) AND d.derived_table = 'facts'`, [[...byKey.keys()]]);
+    for (const row of derived) if (/^[0-9]{1,18}$/.test(row.id)) judge(String(BigInt(row.id)), byKey.get(row.key)!);
+  };
+  if (gone.length && by.own) {
+    const sources = [...new Set(gone.map(p => p.source_id))], slugs = [...new Set(gone.map(p => p.slug))];
+    const about = new Map<string, Set<number>>(), earlier = new Map<string, GonePage[]>(), bySlug = new Map(gone.map(p => [`${p.source_id}:${p.slug}`, p]));
+    for (const p of gone) for (const name of [p.slug, nameKey(p.slug)]) if (name !== undefined) about.set(`${p.source_id}:${name}`, (about.get(`${p.source_id}:${name}`) ?? new Set()).add(p.id));
+    const names = !by.earlier ? [] : await tx.executeRaw<{ source_id: string; slug: string; name: string }>(`SELECT a.source_id, a.canonical_slug AS slug, a.alias_slug AS name FROM slug_aliases a WHERE a.source_id = ANY($1::text[]) AND a.canonical_slug = ANY($2::text[])
+      UNION SELECT r.source_id, r.new_slug, r.old_slug FROM slug_rename_history r WHERE r.source_id = ANY($1::text[]) AND r.new_slug = ANY($2::text[])`, [sources, slugs]);
+    for (const row of names) {
+      const page = bySlug.get(`${row.source_id}:${row.slug}`);
+      if (page) earlier.set(`${row.source_id}:${row.name}`, [...earlier.get(`${row.source_id}:${row.name}`) ?? [], page]);
+    }
+    const found = await tx.executeRaw<{ id: string; source_id: string; held_on: string | null; about: string | null; origin: string | null; named: string[] | null }>(`WITH near AS MATERIALIZED (
+        SELECT * FROM (SELECT f.id, f.source_id, f.source_markdown_slug AS held_on, f.entity_slug AS about, ${factProvenanceSlugSql('f')} AS origin, ${isRenamedKeySql('f.entity_slug')} AS renamed
+          FROM facts f WHERE f.source_id = ANY($1::text[]) OFFSET 0) x
+        WHERE x.held_on = ANY($2::text[]) OR x.about = ANY($3::text[]) OR x.origin = ANY($4::text[]) OR x.renamed),
+      renamed AS MATERIALIZED (SELECT n.source_id, n.about, n.pages FROM (SELECT d.source_id, d.about, ${nameKeyPagesSql('d.about')} AS pages FROM (SELECT DISTINCT source_id, about FROM near WHERE renamed) d OFFSET 0) n WHERE n.pages && $2::text[])
+      SELECT x.id::text AS id, x.source_id, x.held_on, x.about, x.origin, r.pages AS named FROM near x LEFT JOIN renamed r ON x.renamed AND r.source_id = x.source_id AND r.about = x.about
+      WHERE x.held_on = ANY($2::text[]) OR x.about = ANY($3::text[]) OR x.origin = ANY($4::text[]) OR r.about IS NOT NULL`,
+    [sources, slugs, [...new Set(gone.flatMap(p => [p.slug, nameKey(p.slug) ?? p.slug]))], [...new Set([...slugs, ...names.map(row => row.name)])]]);
+    await derivedFacts();
+    const earlierName: { fact: string; page: GonePage; name: string }[] = [];
+    for (const fact of found) {
+      for (const slug of [fact.held_on, fact.origin, ...fact.named ?? []]) { const page = slug === null ? undefined : bySlug.get(`${fact.source_id}:${slug}`); if (page) judge(fact.id, page.id); }
+      for (const page of fact.about === null ? [] : about.get(`${fact.source_id}:${fact.about}`) ?? []) judge(fact.id, page);
+      for (const page of fact.origin === null ? [] : earlier.get(`${fact.source_id}:${fact.origin}`) ?? []) if (!judged.get(fact.id)?.has(page.id)) earlierName.push({ fact: fact.id, page, name: fact.origin! });
+    }
+    if (earlierName.length) {
+      const own = await tx.executeRaw<{ id: string; page: number }>(`SELECT f.id::text AS id, p.id AS page FROM unnest($1::text[]::bigint[], $2::bigint[], $3::text[], $4::text[]) AS c(fact, page, slug, name)
+        JOIN facts f ON f.id = c.fact CROSS JOIN LATERAL (SELECT c.page AS id, c.slug AS slug) p WHERE NOT ${writtenUnderAnotherPageSql('c.name')}`,
+      [earlierName.map(c => c.fact), earlierName.map(c => c.page.id), earlierName.map(c => c.page.slug), earlierName.map(c => c.name)]);
+      for (const row of own) judge(row.id, Number(row.page));
+    }
+  } else await derivedFacts();
+  const pairs = [...judged].flatMap(([fact, on]) => [...on].map(page => [fact, page] as const));
+  return { ids: pairs.map(([fact]) => fact), pages: pairs.map(([, page]) => page) };
+}
 
 /**
  * Runs `write` with the facts of `sourceIds` writable: on a managed brain a transaction may change only the sources it holds
@@ -84,46 +122,82 @@ async function withSourcesWritable(tx: Pick<BrainEngine, 'executeRaw'>, sourceId
   await allow(held);
 }
 
-/** `unbackedEntitySql` of fact `f` as it will be once the pages of `$1` are gone. */
+/** `unbackedEntitySql` of fact `f` as it will be once the pages of `$5` are gone. */
 const LEFT_UNBACKED_SQL = `COALESCE(strpos(f.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages b WHERE b.source_id = f.source_id AND b.slug = f.entity_slug AND b.deleted_at IS NULL
-      AND NOT COALESCE(b.id = ANY($1::bigint[]), false)), false)`;
+      AND NOT COALESCE(b.id = ANY($5::bigint[]), false)), false)`;
 /**
- * The facts of CTE `rows` whose claim was purged or withdrawn as `private`. The purge refuses that claim as `private` again,
- * in any row (facts/purge-schema.ts), and a withdrawal ends an active row that takes the label (withdrawal-schema.ts), or
- * reaches it once the page its bare name stands for is among those that go (`$1`), so these keep the one they have.
+ * Makes facts `$1` (of source `$2`, with fingerprints `$3` and `$4`) `private`, except these. One whose claim was purged or withdrawn as `private` may not
+ * take the label: the purge refuses that claim as `private` again, in any row (facts/purge-schema.ts), and a withdrawal ends an active row that takes it
+ * (withdrawal-schema.ts), or reaches it once the page its bare name stands for is among those that go (`$5`). Nor may one withdrawn as `world`, whose
+ * withdrawal matches it by that label. The records are read once for all the claims, and only the facts that meet one are looked at closer. It is one
+ * statement, so no record comes between the check and the change.
  */
-const SETTLED_AS_PRIVATE_SQL = (rows: string) => `SELECT f.id FROM ${rows} f JOIN fact_purges p ON p.source_id = f.source_id AND p.fact_hash = gbrain_fact_fingerprint(f.fact) AND p.visibility = 'private'
-      WHERE p.subject = '*' OR p.subject = f.entity_slug OR ${unbackedEntitySql('f')}
-    UNION SELECT f.id FROM ${rows} f JOIN fact_withdrawals w ON w.source_id = f.source_id AND w.visibility = 'private' AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact))
-      WHERE f.expired_at IS NULL AND ${withdrawalCoversRowSql('w', 'f', LEFT_UNBACKED_SQL)}`;
+const NARROW_SQL = `WITH claims AS MATERIALIZED (SELECT * FROM unnest($1::text[]::bigint[], $2::text[], $3::text[], $4::text[]) AS c(id, source_id, hash, hash_v1)),
+    records AS MATERIALIZED (SELECT p.source_id, p.fact_hash AS hash, p.subject, 'purged' AS kind FROM fact_purges p WHERE p.source_id = ANY($2::text[]) AND p.visibility = 'private' AND p.fact_hash = ANY($3::text[])
+      UNION ALL SELECT w.source_id, w.fact_hash, w.subject, CASE w.visibility WHEN 'private' THEN 'withdrawn' ELSE 'shared' END FROM fact_withdrawals w WHERE w.source_id = ANY($2::text[]) AND w.fact_hash = ANY($3::text[] || $4::text[])),
+    met AS MATERIALIZED (SELECT c.id, r.subject, r.hash, r.kind FROM records r JOIN claims c ON c.source_id = r.source_id AND r.hash IN (c.hash, c.hash_v1)),
+    settled AS MATERIALIZED (SELECT DISTINCT f.id FROM met w JOIN facts f ON f.id = w.id
+      WHERE CASE w.kind WHEN 'purged' THEN w.hash = gbrain_fact_fingerprint(f.fact) AND (w.subject = '*' OR w.subject = f.entity_slug OR ${unbackedEntitySql('f')})
+        WHEN 'withdrawn' THEN f.expired_at IS NULL AND ${withdrawalCoversRowSql('w', 'f', LEFT_UNBACKED_SQL)} ELSE NOT ${withdrawnFactHiddenSql('f')} END),
+    narrowed AS (UPDATE facts SET visibility = 'private' WHERE id = ANY($1::text[]::bigint[]) AND visibility = 'world' AND id NOT IN (SELECT id FROM settled))
+    SELECT 1`;
+/** The triggers on `facts` run for each fact that changes, so a page with thousands of them never puts all of that under one statement's time limit. */
+const NARROWED_PER_STATEMENT = 500;
+/** Makes the `world` facts among `ids`, which are locked, `private` where they may be (`NARROW_SQL`), once the pages `going` are gone. Facts of source `leaving` go with it. */
+async function narrowFacts(tx: Pick<BrainEngine, 'executeRaw'>, ids: readonly string[], leaving: string | undefined, going: readonly number[] | undefined): Promise<void> {
+  const open = await tx.executeRaw<{ id: string; source_id: string; hash: string; hash_v1: string }>(`SELECT f.id::text AS id, f.source_id, gbrain_fact_fingerprint(f.fact) AS hash, gbrain_fact_fingerprint_v1(f.fact) AS hash_v1 FROM facts f
+    WHERE f.id = ANY($1::text[]::bigint[]) AND f.visibility = 'world' AND f.source_id IS DISTINCT FROM $2::text AND ${WITHDRAWALS_READABLE_SQL}`, [ids, leaving ?? null]);
+  for (let at = 0; at < open.length; at += NARROWED_PER_STATEMENT) {
+    const some = open.slice(at, at + NARROWED_PER_STATEMENT);
+    await tx.executeRaw(NARROW_SQL, [some.map(f => f.id), some.map(f => f.source_id), some.map(f => f.hash), some.map(f => f.hash_v1), going ? [...going] : null]);
+  }
+}
 
 /**
- * Locks the sources of the pages in `scope` and of the facts in `judged`. It comes before any page or fact is locked: a withdrawal or
+ * Runs `work`, whose statements take ids at hand, planned for as many as there are and without compiling them: Postgres prices the reader rules high
+ * enough to compile each statement, which took seconds where running it takes milliseconds. The settings go back afterwards; a failure ends the transaction.
+ */
+async function plannedForItsRows<T>(tx: Pick<BrainEngine, 'executeRaw'>, work: () => Promise<T>): Promise<T> {
+  const [was] = await tx.executeRaw<{ jit: string; plans: string }>("SELECT pg_catalog.current_setting('jit') AS jit, pg_catalog.current_setting('plan_cache_mode') AS plans");
+  const set = (jit: string, plans: string) => tx.executeRaw("SELECT pg_catalog.set_config('jit', $1, true), pg_catalog.set_config('plan_cache_mode', $2, true)", [jit, plans]);
+  await set('off', 'force_custom_plan');
+  const done = await work();
+  await set(was!.jit, was!.plans);
+  return done;
+}
+
+/**
+ * Locks the sources of the pages `ids` and of the facts in `judged`. It comes before any page or fact is locked: a withdrawal or
  * purge holds its source first, and recording an input needs a key share of the fact's.
  */
-const lockSources = (tx: Pick<BrainEngine, 'executeRaw'>, scope: string, judged: string, params: unknown[]) => tx.executeRaw(`WITH ${judged} SELECT s.id FROM sources s
-  WHERE s.id IN (SELECT p.source_id FROM pages p WHERE ${scope} UNION SELECT f.source_id FROM facts f WHERE f.id IN (SELECT ${factIdSql('j.id')} FROM judged j)) AND ($2::text IS NULL OR true)
-  ORDER BY s.id FOR KEY SHARE OF s`, params);
+const lockSources = (tx: Pick<BrainEngine, 'executeRaw'>, ids: readonly number[], judged: JudgedFacts) => tx.executeRaw(`SELECT s.id FROM sources s
+  WHERE s.id IN (SELECT p.source_id FROM pages p WHERE p.id = ANY($1::bigint[]) UNION SELECT f.source_id FROM facts f WHERE f.id = ANY($2::text[]::bigint[]))
+  ORDER BY s.id FOR KEY SHARE OF s`, [[...ids], judged.ids]);
 
 /**
- * Makes the `world` facts among `judged` (a CTE of fact ids, as text) `private`, so they keep the readers a page about to
+ * Makes the `world` facts among the judged `private`, so they keep the readers a page about to
  * go or to give up its slug left them, and the owner keeps reading them. One whose claim was
  * purged or withdrawn as `private` stays as it is: a delete never hides a fact from the owner. A claim withdrawn as `world`
  * keeps that label, which its withdrawal matches by.
  *
  * The facts are locked first, whatever their label: a write that is making one `world` commits before they are read, or
- * waits and then finds the page gone. `params` starts with the ids of the pages that go. `record` is a CTE that writes, with its last parameter in `recordParams`.
+ * waits and then finds the page gone. So `judge` is asked again until every fact it names is locked. `going` are the pages that go, and `leaving` the source whose facts
+ * go with it. `record` is a statement that writes (`recordJudgedSql`), with its last parameter in `recordParams`.
  */
-async function narrowJudgedFacts(tx: Pick<BrainEngine, 'executeRaw'>, judged: string, params: unknown[], opts: { only?: string; record?: string; recordParams?: unknown[] } = {}): Promise<void> {
-  const { only = '', record, recordParams = [] } = opts;
-  const [locked] = await tx.executeRaw<{ sources: string[] | null }>(`WITH ${judged} SELECT array_agg(DISTINCT l.source_id) AS sources FROM (SELECT f.source_id FROM facts f WHERE f.id IN (SELECT ${factIdSql('j.id')} FROM judged j) ${only} ORDER BY f.id FOR UPDATE OF f) l`, params);
-  if (!locked?.sources) return;
-  await withSourcesWritable(tx, locked.sources, () => tx.executeRaw(`WITH ${judged},${record ? ` recorded AS (${record}),` : ''}
-    shared AS MATERIALIZED (SELECT f.id, f.source_id, f.source_markdown_slug, f.row_num, f.fact, f.entity_slug, f.expired_at FROM facts f
-      WHERE f.id IN (SELECT ${factIdSql('j.id')} FROM judged j) AND f.visibility = 'world' ${only} AND ${withdrawnFactHiddenSql('f')}),
-    settled AS MATERIALIZED (${SETTLED_AS_PRIVATE_SQL('shared')}),
-    narrowed AS (UPDATE facts f SET visibility = 'private' FROM shared s WHERE f.id = s.id AND s.id NOT IN (SELECT id FROM settled))
-    SELECT 1`, [...params, ...recordParams]));
+async function narrowJudgedFacts(tx: Pick<BrainEngine, 'executeRaw'>, judge: () => Promise<JudgedFacts>, opts: { going?: readonly number[]; leaving?: string; record?: string; recordParams?: unknown[] } = {}): Promise<void> {
+  const { going, leaving, record, recordParams = [] } = opts, held = new Set<string>(), sources = new Set<string>();
+  let judged = await judge();
+  for (let found = judged.ids; found.length; found = judged.ids.filter(id => !held.has(id))) {
+    const locked = await tx.executeRaw<{ source_id: string }>('SELECT DISTINCT l.source_id FROM (SELECT f.source_id FROM facts f WHERE f.id = ANY($1::text[]::bigint[]) AND f.source_id IS DISTINCT FROM $2::text ORDER BY f.id FOR UPDATE OF f) l', [found, leaving ?? null]);
+    for (const row of locked) sources.add(row.source_id);
+    for (const id of found) held.add(id);
+    judged = await judge();
+  }
+  if (!sources.size) return;
+  await withSourcesWritable(tx, [...sources], async () => {
+    if (record) await tx.executeRaw(record, [judged.ids, judged.pages, leaving ?? null, ...recordParams]);
+    await narrowFacts(tx, judged.ids, leaving, going);
+  });
 }
 
 const factsUnreachable = () => opError('facts_left_behind',
@@ -132,7 +206,7 @@ const factsUnreachable = () => opError('facts_left_behind',
 
 /** Facts and the pages that judged them, recorded as inputs by page id (or by `key`): another page may take the slug later, never the id. */
 const recordJudgedSql = (keys = 'SELECT j.page::text') => `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
-      SELECT DISTINCT 'facts', f.id::text, 'pages', k.key, f.source_id FROM judged j JOIN facts f ON f.id = ${factIdSql('j.id')} CROSS JOIN LATERAL (${keys}) k(key)`;
+      SELECT DISTINCT 'facts', f.id::text, 'pages', k.key, f.source_id FROM unnest($1::text[]::bigint[], $2::bigint[]) AS j(id, page) JOIN facts f ON f.id = j.id CROSS JOIN LATERAL (${keys}) k(key) WHERE f.source_id IS DISTINCT FROM $3::text ON CONFLICT DO NOTHING`;
 /** The member whose own page is `slug` (SQL) may read page `p`: it names no readers, or names the member itself or by a group, and so do its folder rules. `ownerOnly` adds, as ` OR ...`, what keeps `p` with the owner. */
 const memberReadsPageSql = (p: string, slug: string, ownerOnly: string) => {
   const member = `substr(${slug}, ${MEMBER_PAGE_PREFIX.length + 1})`;
@@ -160,15 +234,14 @@ const NARROWING_TABLES = ['needs_rederive', 'fact_withdrawals', 'fact_purges'] a
  */
 export async function keepFactsPrivate(tx: Pick<BrainEngine, 'executeRaw'>, pageId: number, ids: readonly number[]): Promise<number[]> {
   if (!ids.length) return [];
-  const params = [[pageId], [...ids]], judged = 'judged AS MATERIALIZED (SELECT kf.id::text AS id, unnest($1::bigint[]) AS page FROM facts kf WHERE kf.id = ANY($2::bigint[]))';
   const tables = ['derivation_inputs', ...NARROWING_TABLES], found = await tx.executeRaw<{ t: string }>(`SELECT t FROM unnest($1::text[]) AS t WHERE pg_catalog.to_regclass('public.' || t) IS NOT NULL`, [tables]);
   if (found.length === tables.length) {
-    await narrowJudgedFacts(tx, judged, params, { record: `${recordJudgedSql(`SELECT j.page::text UNION ALL SELECT ${closedInputKeySql('j.page::text')} WHERE starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}')`)} ON CONFLICT DO NOTHING` });
+    await narrowJudgedFacts(tx, async () => ({ ids: ids.map(String), pages: ids.map(() => pageId) }), { going: [pageId], record: recordJudgedSql(`SELECT j.page::text UNION ALL SELECT ${closedInputKeySql('j.page::text')} WHERE starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}')`) });
   } else {
-    const sources = await tx.executeRaw<{ source_id: string }>('SELECT DISTINCT source_id FROM facts WHERE id = ANY($1::bigint[])', [params[1]]);
-    await withSourcesWritable(tx, sources.map(row => row.source_id), () => tx.executeRaw("UPDATE facts SET visibility = 'private' WHERE id = ANY($1::bigint[]) AND visibility = 'world'", [params[1]]));
+    const sources = await tx.executeRaw<{ source_id: string }>('SELECT DISTINCT source_id FROM facts WHERE id = ANY($1::bigint[])', [[...ids]]);
+    await withSourcesWritable(tx, sources.map(row => row.source_id), () => tx.executeRaw("UPDATE facts SET visibility = 'private' WHERE id = ANY($1::bigint[]) AND visibility = 'world'", [[...ids]]));
   }
-  return (await tx.executeRaw<{ id: number }>("SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND visibility = 'world'", [params[1]])).map(row => Number(row.id));
+  return (await tx.executeRaw<{ id: number }>("SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND visibility = 'world'", [[...ids]])).map(row => Number(row.id));
 }
 
 /**
@@ -178,17 +251,13 @@ export async function keepFactsPrivate(tx: Pick<BrainEngine, 'executeRaw'>, page
  */
 async function narrowFactsOfPagesOnOlderSchema(tx: Pick<BrainEngine, 'executeRaw'>, ids: readonly number[] | undefined, leaving: string | undefined, formerSlug: string | undefined, missing: ReadonlySet<string>): Promise<void> {
   if (missing.has('public.facts')) return;
-  const edges = !missing.has('public.derivation_inputs'), params = [ids ? [...ids] : null, leaving ?? null, ...(formerSlug === undefined ? [] : [formerSlug])], only = 'AND f.source_id IS DISTINCT FROM $2::text';
-  const judged = `gone AS MATERIALIZED (SELECT p.id, p.source_id, ${formerSlug === undefined ? 'p.slug' : '$3::text AS slug'} FROM pages p WHERE CASE WHEN $1::bigint[] IS NULL THEN p.source_id = $2::text ELSE p.id = ANY($1::bigint[]) END),
-    judged AS MATERIALIZED (SELECT x.id::text AS id, g.id AS page FROM gone g JOIN facts x ON x.source_id = g.source_id AND (x.source_markdown_slug = g.slug OR x.entity_slug IN (g.slug, ${nameKeySql('g.slug')}) OR ${factProvenanceSlugSql('x')} = g.slug)
-      UNION ${FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL}
-      ${edges ? `UNION ${FACTS_DERIVED_FROM_GONE_SQL}` : ''})`;
-  if (!NARROWING_TABLES.some(t => missing.has(`public.${t}`))) {
-    return narrowJudgedFacts(tx, judged, params, { only, record: edges ? `${recordJudgedSql()} WHERE f.source_id IS DISTINCT FROM $2::text ON CONFLICT DO NOTHING` : undefined });
-  }
-  const world = `f.visibility = 'world' ${only} AND f.id IN (SELECT ${factIdSql('j.id')} FROM judged j)`;
-  const sources = await tx.executeRaw<{ source_id: string }>(`WITH ${judged} SELECT DISTINCT f.source_id FROM facts f WHERE ${world}`, params);
-  await withSourcesWritable(tx, sources.map(row => row.source_id), () => tx.executeRaw(`WITH ${judged} UPDATE facts f SET visibility = 'private' WHERE ${world}`, params));
+  const edges = !missing.has('public.derivation_inputs');
+  const judge = async () => factsJudgedBy(tx, (await tx.executeRaw<GonePage>('SELECT p.id, p.source_id, COALESCE($3::text, p.slug) AS slug FROM pages p WHERE CASE WHEN $1::bigint[] IS NULL THEN p.source_id = $2::text ELSE p.id = ANY($1::bigint[]) END',
+    [ids ? [...ids] : null, leaving ?? null, formerSlug ?? null])).map(p => ({ ...p, id: Number(p.id) })), { derived: edges, own: leaving === undefined, earlier: false });
+  if (!NARROWING_TABLES.some(t => missing.has(`public.${t}`))) return narrowJudgedFacts(tx, judge, { going: ids, leaving, record: edges ? recordJudgedSql() : undefined });
+  const params = [(await judge()).ids, leaving ?? null], world = "f.visibility = 'world' AND f.source_id IS DISTINCT FROM $2::text AND f.id = ANY($1::text[]::bigint[])";
+  const sources = await tx.executeRaw<{ source_id: string }>(`SELECT DISTINCT f.source_id FROM facts f WHERE ${world}`, params);
+  await withSourcesWritable(tx, sources.map(row => row.source_id), () => tx.executeRaw(`UPDATE facts f SET visibility = 'private' WHERE ${world}`, params));
 }
 
 /**
@@ -204,7 +273,6 @@ async function narrowFactsOfPagesOnOlderSchema(tx: Pick<BrainEngine, 'executeRaw
 export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'executeRaw'>, pages: { ids: readonly number[]; leaving?: undefined; retiredKey?: string; formerSlug?: string; shared?: readonly number[]; closed?: boolean } | { ids?: undefined; leaving: string; retiredKey?: undefined; formerSlug?: undefined; shared?: undefined; closed?: undefined }): Promise<boolean> {
   const { ids, leaving, retiredKey, formerSlug, shared = [], closed = false } = pages;
   if (ids && !ids.length) return false;
-  const pageParams: unknown[] = [ids ? [...ids] : null, leaving ?? null], params = formerSlug === undefined ? pageParams : [...pageParams, formerSlug];
   const tables = [...new Set([...GUARD_TABLES, ...NARROWING_TABLES])].map(t => `'public.${t}'`).join(',');
   const [schema] = await tx.executeRaw<{ missing: string[] | null }>(
     `SELECT array_agg(t) AS missing FROM pg_catalog.unnest(ARRAY[${tables}]::text[]) AS t WHERE pg_catalog.to_regclass(t) IS NULL`);
@@ -213,26 +281,34 @@ export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'execute
     `SELECT ${readsCompleteSql(PAGE_READER_TABLES)} AND ${FACTS_NARROWABLE_SQL} AND COALESCE(${ownerOnlyReadsCompleteExpr(EDGES, "'a'")}, false) AS ready,
       ${readsCompleteSql(['takes', 'timeline_entries', 'owner_only_marks'])} AS lineage_ready, ${OWNER_ONLY_PRESENT_OR_HELD_SQL} AS held,
       ${['gbrain_owner_only_lineage(text,bigint)', 'gbrain_owner_only_lineage_strict(text,bigint)'].map(callableSql).join(' AND ')} AS has_lineage`);
-  const scope = ids ? 'p.id = ANY($1::bigint[])' : `$1::bigint[] IS NULL AND p.source_id = $2::text AND EXISTS (SELECT 1 FROM derivation_inputs d WHERE d.input_table = 'pages' AND d.derived_table = 'facts'
-    AND d.input_id IN (p.id::text, p.source_id || ':' || p.slug) AND NOT EXISTS (SELECT 1 FROM facts o WHERE o.id = ${factIdSql('d.derived_id')} AND o.source_id = $2::text))`;
-  if (login?.ready === false || (login?.held && login.has_lineage && !login.lineage_ready)) {
-    await tx.executeRaw(`SELECT count(*) FROM (SELECT 1 FROM pages p WHERE ${scope} AND ($2::text IS NULL OR true) ORDER BY p.id FOR UPDATE) locked`, pageParams);
-    const [limited] = await tx.executeRaw<{ found: boolean }>(`SELECT EXISTS (SELECT 1 FROM pages p WHERE ${scope} AND ($2::text IS NULL OR true) AND NOT ${openToEveryReaderSql('p')}) AS found`, pageParams);
-    if (closed || limited?.found) throw factsUnreachable();
-    return false; // no fact changes readers with an open page; what the login may delete, and of whose, the delete's own guards decide
-  }
-  // The plain lineage test reads closed what a login or a missing trigger leaves uncertain; a delete's own marks use the strict one.
-  const ownerOnly = !login?.held ? '' : login.has_lineage ? " OR gbrain_owner_only_lineage('pages', p.id::bigint) OR gbrain_owner_only_lineage_strict('pages', p.id::bigint)" : ' OR true';
-  const judged = `gone AS MATERIALIZED (SELECT p.id, p.source_id, ${formerSlug === undefined ? 'p.slug' : '$3::text AS slug'} FROM pages p WHERE ${scope}${closed ? '' : ` AND (NOT ${openToEveryReaderSql('p')}${ownerOnly})`}),
-    judged AS MATERIALIZED (${leaving === undefined ? FACTS_JUDGED_BY_GONE_SQL : FACTS_DERIVED_FROM_GONE_SQL})`;
-  await lockSources(tx, scope, judged, params);
-  await tx.executeRaw(`SELECT count(*) FROM (SELECT 1 FROM pages p WHERE ${scope} AND ($2::text IS NULL OR true) ORDER BY p.id FOR UPDATE) locked`, pageParams);
-  const only = `f.source_id IS DISTINCT FROM $2::text${shared.length ? ' AND f.id <> ALL($3::bigint[])' : ''}`;
-  await narrowJudgedFacts(tx, judged, shared.length ? [...params, [...shared]] : params, {
-    only: `AND ${only}`, recordParams: retiredKey === undefined ? [] : [retiredKey],
-    record: `${recordJudgedSql(readerKeysSql(ownerOnly, retiredKey === undefined ? undefined : `$${params.length + 1}::text`, closed))} WHERE ${only} ON CONFLICT DO NOTHING` });
-  const [gone] = await tx.executeRaw<{ closed: boolean }>(`WITH ${judged} SELECT EXISTS (SELECT 1 FROM gone) AS closed WHERE $2::text IS NULL OR true`, params);
-  return gone?.closed === true;
+  // Of a source that goes only the pages with a fact elsewhere matter: two index reads for each of its pages.
+  const pagesInScope = async () => ids ?? (await tx.executeRaw<{ id: number }>(`SELECT p.id FROM pages p WHERE p.source_id = $1::text AND EXISTS (SELECT 1 FROM unnest(ARRAY[p.id::text, p.source_id || ':' || p.slug]) AS k(key) CROSS JOIN LATERAL (
+      SELECT 1 FROM derivation_inputs d WHERE d.input_table = 'pages' AND d.input_id = k.key AND d.derived_table = 'facts'
+        AND NOT EXISTS (SELECT 1 FROM facts o WHERE o.id = (CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END) AND o.source_id = $1::text) LIMIT 1) elsewhere)`, [leaving])).map(p => Number(p.id));
+  const lockPages = async () => { await tx.executeRaw('SELECT count(*) FROM (SELECT 1 FROM pages p WHERE p.id = ANY($1::bigint[]) ORDER BY p.id FOR UPDATE) locked', [[...await pagesInScope()]]); };
+  return plannedForItsRows(tx, async () => {
+    if (login?.ready === false || (login?.held && login.has_lineage && !login.lineage_ready)) {
+      await lockPages();
+      const [limited] = await tx.executeRaw<{ found: boolean }>(`SELECT EXISTS (SELECT 1 FROM pages p WHERE p.id = ANY($1::bigint[]) AND NOT ${openToEveryReaderSql('p')}) AS found`, [[...await pagesInScope()]]);
+      if (closed || limited?.found) throw factsUnreachable();
+      return false; // no fact changes readers with an open page; what the login may delete, and of whose, the delete's own guards decide
+    }
+    // The plain lineage test reads closed what a login or a missing trigger leaves uncertain; a delete's own marks use the strict one.
+    const ownerOnly = !login?.held ? '' : login.has_lineage ? " OR gbrain_owner_only_lineage('pages', p.id::bigint) OR gbrain_owner_only_lineage_strict('pages', p.id::bigint)" : ' OR true';
+    const kept = new Set(shared.map(String));
+    let gone: GonePage[] = [];
+    const judge = async (own = leaving === undefined): Promise<JudgedFacts> => {
+      gone = (await tx.executeRaw<GonePage>(`SELECT p.id, p.source_id, COALESCE($2::text, p.slug) AS slug FROM pages p WHERE p.id = ANY($1::bigint[])${closed ? '' : ` AND (NOT ${openToEveryReaderSql('p')}${ownerOnly})`}`,
+        [[...await pagesInScope()], formerSlug ?? null])).map(p => ({ ...p, id: Number(p.id) }));
+      const { ids: facts, pages: on } = await factsJudgedBy(tx, gone, { derived: true, own, earlier: true });
+      return { ids: facts.filter(id => !kept.has(id)), pages: on.filter((_, i) => !kept.has(facts[i]!)) };
+    };
+    await lockSources(tx, await pagesInScope(), await judge(false)); // what only a fact's own columns say is about a page of its own source
+    await lockPages();
+    await narrowJudgedFacts(tx, () => judge(), { going: ids, leaving, recordParams: retiredKey === undefined ? [] : [retiredKey],
+      record: recordJudgedSql(readerKeysSql(ownerOnly, retiredKey === undefined ? undefined : '$4::text', closed)) });
+    return gone.length > 0;
+  });
 }
 
 /**

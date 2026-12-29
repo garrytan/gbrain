@@ -6737,7 +6737,7 @@ __export(exports_config, {
   toEngineConfig: () => toEngineConfig
 });
 import { readFileSync as readFileSync4, writeFileSync, mkdirSync, chmodSync, existsSync as existsSync4, renameSync } from "fs";
-import { isAbsolute as isAbsolute3, join as join6 } from "path";
+import { basename as basename3, dirname as dirname3, isAbsolute as isAbsolute3, join as join6 } from "path";
 import { homedir as homedir3 } from "os";
 function getConfigDir() {
   return configDir();
@@ -6798,6 +6798,21 @@ function envShadowDetected(dir = process.cwd()) {
     return dotenvValuesForKey("DATABASE_URL", dir).size > 0;
   return url !== "" && effectiveEnvDatabaseUrl(dir) === undefined;
 }
+function databaseBesideConfig(config) {
+  const recorded = config.database_path;
+  if (typeof recorded !== "string" || !isAbsolute3(recorded) || basename3(dirname3(recorded)) !== basename3(getConfigDir()) || existsSync4(recorded))
+    return;
+  const beside = join6(getConfigDir(), basename3(recorded));
+  if (!existsSync4(beside))
+    return;
+  try {
+    const made = JSON.parse(readFileSync4(join6(getConfigDir(), "persistence", "host.json"), "utf8"))?.minted_under;
+    const home = made?.gbrain_home?.trim() || made?.home;
+    return typeof home === "string" && join6(home, basename3(getConfigDir())) === dirname3(recorded) ? beside : undefined;
+  } catch {
+    return;
+  }
+}
 function loadConfig() {
   loadGbrainEnvFile(getConfigDir);
   const parsed = readConfigFileStrict(getConfigPath);
@@ -6808,9 +6823,11 @@ function loadConfig() {
   if (!dbUrl && fileConfig && Object.keys(fileConfig).every((k) => k === "skills" || k === "secrets"))
     return null;
   const inferredEngine = dbUrl ? "postgres" : fileConfig?.engine || (fileConfig?.database_path ? "pglite" : "postgres");
+  const movedDatabase = fileConfig ? databaseBesideConfig(fileConfig) : undefined;
   const merged = {
     ...fileConfig,
     engine: inferredEngine,
+    ...movedDatabase ? { database_path: movedDatabase } : {},
     ...dbUrl ? { database_url: dbUrl } : {},
     ...dbUrl ? { database_path: undefined } : {},
     ...process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {},
@@ -7576,6 +7593,7 @@ var init_config = __esm(() => {
     "mcp.publish_memory_settings",
     "mcp.publish_episodes",
     "mcp.strict_params",
+    "mcp.answer_bytes",
     "mcp.result_rows",
     "mcp.allow_session_widen",
     "entity.name_variants",
@@ -9158,6 +9176,9 @@ function factWithdrawnArmSql(alias) {
 function factWithdrawnClauseSql(alias) {
   return `(NOT ${ANY_WITHDRAWAL_SQL} OR ${alias}.expired_at IS NOT NULL OR NOT EXISTS (${factWithdrawnArmSql(alias)}))`;
 }
+function withdrawnFactHiddenSql(alias) {
+  return `(${WITHDRAWALS_READABLE_SQL} AND ${factWithdrawnClauseSql(alias)})`;
+}
 function factQuarantineExtraArmsSql(alias) {
   const prov = factProvenanceSlugSql(alias);
   const cond = `elig_qx.deleted_at IS NULL AND (elig_qx.frontmatter ? '${QUARANTINE_KEY}')`;
@@ -9436,6 +9457,251 @@ var init_sync = __esm(() => {
 });
 
 // src/core/takes-fence.ts
+function reservationRow(rowNum) {
+  return { rowNum, claim: TAKE_RESERVATION_CLAIM, kind: "take", holder: "world", weight: 0, source: TAKE_RESERVATION_SOURCE, active: false };
+}
+function isValidHolder(holder) {
+  return HOLDER_REGEX.test(holder);
+}
+function takesHeaderRewriteWarnings(headerCells) {
+  const out = [];
+  const lower = headerCells.map((c) => c.trim().toLowerCase());
+  if (lower.length < TAKES_REQUIRED_BASE_COUNT) {
+    out.push(`TAKES_HEADER_NON_CANONICAL: takes header has ${lower.length} columns ` + `(expected at least ${TAKES_REQUIRED_BASE_COUNT}: ${TAKES_BASE_COLUMNS.slice(0, TAKES_REQUIRED_BASE_COUNT).join(" | ")})`);
+  }
+  const baseCount = Math.min(lower.length, TAKES_BASE_COLUMNS.length);
+  for (let pos = 0;pos < baseCount; pos++) {
+    const canonical = TAKES_BASE_COLUMNS[pos];
+    const ok = lower[pos] === canonical || pos === 3 && lower[pos] === "holder";
+    if (!ok) {
+      out.push(`TAKES_HEADER_NON_CANONICAL: takes header column ${pos + 1} does not match canonical "${canonical}"`);
+    }
+  }
+  const seenExtra = new Set;
+  for (let pos = TAKES_BASE_COLUMNS.length;pos < lower.length; pos++) {
+    const col = lower[pos];
+    if (!RESOLUTION_HEADER_SET.has(col)) {
+      out.push(`TAKES_HEADER_NON_CANONICAL: takes header has unsupported column at position ${pos + 1}`);
+    } else if (seenExtra.has(col)) {
+      out.push(`TAKES_HEADER_NON_CANONICAL: takes header repeats resolution column "${col}" at position ${pos + 1}`);
+    } else {
+      seenExtra.add(col);
+    }
+  }
+  return out;
+}
+function parseQualityCell(raw) {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed)
+    return;
+  if (QUALITY_VALUES.has(trimmed))
+    return trimmed;
+  return;
+}
+function parseFloatCell(raw) {
+  return parsePlainNumberCell(raw);
+}
+function parseStringCell2(raw) {
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : undefined;
+}
+function parseWeightCell(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed.endsWith("%"))
+    return parsePlainNumberCell(trimmed);
+  const percent = parsePlainNumberCell(trimmed.slice(0, -1));
+  return percent === undefined ? undefined : percent / 100;
+}
+function parseSinceCell(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed)
+    return {};
+  const rangeMatch = trimmed.match(/^(.+?)\s*(?:→|->)\s*(.+)$/);
+  if (rangeMatch) {
+    return { since: rangeMatch[1].trim(), until: rangeMatch[2].trim() };
+  }
+  return { since: trimmed };
+}
+function parseTakesFence(body) {
+  const { beginIdx, endIdx } = locateOutsideCode(body, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
+  const warnings = [];
+  if (beginIdx === -1 && endIdx === -1) {
+    if (indexOfOutsideCode(body, "gbrain:takes:begin") !== -1) {
+      warnings.push('TAKES_FENCE_NEAR_MISS: found "gbrain:takes:begin" but not the exact ' + `marker "${TAKES_FENCE_BEGIN}" — use the three-dash comment form`);
+    }
+    return { takes: [], warnings, reservedRowNums: [] };
+  }
+  if (beginIdx === -1 || endIdx === -1) {
+    warnings.push("TAKES_FENCE_UNBALANCED: missing begin or end marker");
+    return { takes: [], warnings, reservedRowNums: [] };
+  }
+  if (endIdx < beginIdx) {
+    warnings.push("TAKES_FENCE_UNBALANCED: end marker before begin");
+    return { takes: [], warnings, reservedRowNums: [] };
+  }
+  const inner = body.slice(beginIdx + TAKES_FENCE_BEGIN.length, endIdx);
+  const lines = inner.split(`
+`);
+  const takes = [];
+  const reservedRowNums = [];
+  const rewriteWarnings = [];
+  let sawHeader = false;
+  let headerWidth = 0;
+  const resolutionColIdx = {};
+  const seenRowNums = new Set;
+  for (let i = 0;i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim())
+      continue;
+    const cells = parseRowCells(line);
+    if (!cells) {
+      rewriteWarnings.push(`TAKES_FENCE_NON_TABLE_LINE: non-table line inside takes fence (line ${i + 1})`);
+      continue;
+    }
+    if (!sawHeader) {
+      const lower = cells.map((c) => c.toLowerCase());
+      if (lower.includes("claim") && lower.includes("kind")) {
+        sawHeader = true;
+        headerWidth = cells.length;
+        rewriteWarnings.push(...takesHeaderRewriteWarnings(cells));
+        for (const tok of RESOLUTION_HEADER_TOKENS) {
+          const idx = lower.indexOf(tok, TAKES_BASE_COLUMNS.length);
+          if (idx !== -1)
+            resolutionColIdx[tok] = idx;
+        }
+        continue;
+      }
+      warnings.push(`TAKES_TABLE_MALFORMED: row before header: "${line.trim()}"`);
+      continue;
+    }
+    if (isSeparatorRow(cells))
+      continue;
+    if (cells.length < 6) {
+      warnings.push(`TAKES_TABLE_MALFORMED: only ${cells.length} cells in row "${line.trim()}"`);
+      continue;
+    }
+    const [rowNumStr, claimRaw, kindRaw, holderRaw, weightRaw, sinceRaw, sourceRaw = ""] = cells;
+    const rowNum = parseInt(rowNumStr, 10);
+    if (!Number.isFinite(rowNum) || rowNum <= 0) {
+      warnings.push(`TAKES_TABLE_MALFORMED: invalid row_num "${rowNumStr}"`);
+      continue;
+    }
+    if (seenRowNums.has(rowNum)) {
+      warnings.push(`TAKES_ROW_NUM_COLLISION: duplicate row_num ${rowNum}`);
+      continue;
+    }
+    seenRowNums.add(rowNum);
+    const kind = kindRaw.trim().toLowerCase();
+    if (!TAKE_KIND_VALUES.has(kind)) {
+      warnings.push(`TAKES_TABLE_MALFORMED: unknown kind "${kindRaw}" (expected fact|take|bet|hunch)`);
+      continue;
+    }
+    const holderTrimmed = holderRaw.trim();
+    if (!isValidHolder(holderTrimmed)) {
+      warnings.push(`TAKES_HOLDER_INVALID: "${holderTrimmed}" in row ${rowNumStr} (expected: world | brain | people/<slug> | companies/<slug>)`);
+    }
+    const weight = parseWeightCell(weightRaw);
+    if (weight === undefined) {
+      warnings.push(`TAKES_TABLE_MALFORMED: non-numeric weight "${weightRaw}"`);
+      continue;
+    }
+    const { text: claimText, struck } = stripStrikethrough(claimRaw);
+    if (struck && claimText === TAKE_RESERVATION_CLAIM && sourceRaw.trim() === TAKE_RESERVATION_SOURCE) {
+      reservedRowNums.push(rowNum);
+      const reset = kindRaw.trim() === "take" && holderRaw.trim() === "world" && weight === 0;
+      if (!reset || [sinceRaw, ...cells.slice(TAKES_BASE_COLUMNS.length)].some((c) => c.trim())) {
+        rewriteWarnings.push(`TAKES_RESERVATION_TEXT: row ${rowNum} keeps a removed take's number and also holds other values`);
+      }
+      continue;
+    }
+    if (cells.length > headerWidth && cells.slice(headerWidth).some((c) => c.trim())) {
+      rewriteWarnings.push(`TAKES_TABLE_EXTRA_CELLS: row ${rowNum} has ${cells.length} cells, more than its ${headerWidth} columns`);
+    }
+    const { since, until } = parseSinceCell(sinceRaw);
+    const cellAt = (col) => {
+      const idx = resolutionColIdx[col];
+      if (idx === undefined)
+        return;
+      return idx < cells.length ? cells[idx] : undefined;
+    };
+    const resolvedAt = cellAt("resolved");
+    const qualityRaw = cellAt("quality");
+    const evidenceRaw = cellAt("evidence");
+    const valueRaw = cellAt("value");
+    const unitRaw = cellAt("unit");
+    const byRaw = cellAt("by");
+    const resolvedQuality = qualityRaw !== undefined ? parseQualityCell(qualityRaw) : undefined;
+    if (qualityRaw !== undefined && qualityRaw.trim() !== "" && resolvedQuality === undefined) {
+      rewriteWarnings.push(`TAKES_QUALITY_UNRECOGNIZED: row ${rowNum} has an unrecognized quality value (expected correct|incorrect|partial|unresolvable)`);
+    }
+    const resolvedValue = valueRaw !== undefined ? parseFloatCell(valueRaw) : undefined;
+    if (valueRaw !== undefined && valueRaw.trim() !== "" && resolvedValue === undefined) {
+      rewriteWarnings.push(`TAKES_VALUE_NON_CANONICAL: row ${rowNum} has a non-numeric value cell (expected a plain number)`);
+    }
+    const resolvedOutcome = resolvedQuality === "correct" ? true : resolvedQuality === "incorrect" ? false : undefined;
+    takes.push({
+      rowNum,
+      claim: claimText,
+      kind,
+      holder: holderRaw.trim(),
+      weight,
+      sinceDate: since,
+      untilDate: until,
+      source: sourceRaw.trim() || undefined,
+      active: !struck,
+      resolvedAt: resolvedAt ? parseStringCell2(resolvedAt) : undefined,
+      resolvedQuality,
+      resolvedOutcome,
+      resolvedEvidence: evidenceRaw ? parseStringCell2(evidenceRaw) : undefined,
+      resolvedValue,
+      resolvedUnit: unitRaw ? parseStringCell2(unitRaw) : undefined,
+      resolvedBy: byRaw ? parseStringCell2(byRaw) : undefined
+    });
+  }
+  if (!sawHeader && takes.length === 0 && lines.some((l) => l.trim().startsWith("|"))) {
+    warnings.push("TAKES_TABLE_MALFORMED: pipe-rows present but no recognizable header");
+  }
+  return { takes, warnings, reservedRowNums, ...rewriteWarnings.length ? { rewriteWarnings } : {} };
+}
+function renderTakesFence(takes, reservedRowNums = []) {
+  const hasAnyResolution = takes.some((t) => t.resolvedQuality !== undefined || t.resolvedAt !== undefined || t.resolvedEvidence !== undefined || t.resolvedValue !== undefined || t.resolvedUnit !== undefined || t.resolvedBy !== undefined);
+  const header = hasAnyResolution ? `| # | claim | kind | who | weight | since | source | resolved | quality | evidence | value | unit | by |` : `| # | claim | kind | who | weight | since | source |`;
+  const separator = hasAnyResolution ? `|---|-------|------|-----|--------|-------|--------|----------|---------|----------|-------|------|----|` : `|---|-------|------|-----|--------|-------|--------|`;
+  const live = new Set(takes.map((t) => t.rowNum));
+  const reserved = [...new Set(reservedRowNums)].filter((n) => !live.has(n)).sort((a, b) => a - b);
+  const ordered = [];
+  for (const t of takes) {
+    while (reserved.length && reserved[0] < t.rowNum)
+      ordered.push(reservationRow(reserved.shift()));
+    ordered.push(t);
+  }
+  ordered.push(...reserved.map(reservationRow));
+  const rows = ordered.map((t) => {
+    const claimCell = t.active ? t.claim : `~~${t.claim}~~`;
+    const sinceCell = t.untilDate ? `${t.sinceDate ?? ""} → ${t.untilDate}` : t.sinceDate ?? "";
+    const w = formatWeight(t.weight);
+    const source = t.source ?? "";
+    const safe = escapeFenceCell;
+    const baseCells = `| ${t.rowNum} | ${safe(claimCell)} | ${t.kind} | ${safe(t.holder)} | ${w} | ${safe(sinceCell)} | ${safe(source)} |`;
+    if (!hasAnyResolution)
+      return baseCells;
+    const resolved = t.resolvedAt ? safe(t.resolvedAt) : "";
+    const quality = t.resolvedQuality ?? "";
+    const evidence = t.resolvedEvidence ? safe(t.resolvedEvidence) : "";
+    const value = t.resolvedValue !== undefined ? String(t.resolvedValue) : "";
+    const unit = t.resolvedUnit ? safe(t.resolvedUnit) : "";
+    const by = t.resolvedBy ? safe(t.resolvedBy) : "";
+    return `${baseCells} ${resolved} | ${quality} | ${evidence} | ${value} | ${unit} | ${by} |`;
+  });
+  const inner = ["", "", header, separator, ...rows, ""].join(`
+`);
+  return `${TAKES_FENCE_BEGIN}${inner}${TAKES_FENCE_END}`;
+}
+function formatWeight(w) {
+  if (Number.isInteger(w))
+    return w.toFixed(1);
+  return String(parseFloat(w.toFixed(2)));
+}
 function stripTakesFence(body) {
   if (typeof body !== "string")
     return body;
@@ -9450,7 +9716,7 @@ function stripTakesFence(body) {
   }
   return out + (truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt));
 }
-var TAKES_FENCE_BEGIN = "<!--- gbrain:takes:begin -->", TAKES_FENCE_END = "<!--- gbrain:takes:end -->", HOLDER_REGEX, TAKE_KIND_VALUES, QUALITY_VALUES, RESOLUTION_HEADER_TOKENS, RESOLUTION_HEADER_SET, TAKES_PAIR;
+var TAKE_RESERVATION_CLAIM = "(removed)", TAKE_RESERVATION_SOURCE = "removed", TAKES_FENCE_BEGIN = "<!--- gbrain:takes:begin -->", TAKES_FENCE_END = "<!--- gbrain:takes:end -->", HOLDER_REGEX, TAKE_KIND_VALUES, QUALITY_VALUES, TAKES_BASE_COLUMNS, RESOLUTION_HEADER_TOKENS, RESOLUTION_HEADER_SET, TAKES_REQUIRED_BASE_COUNT = 6, TAKES_PAIR;
 var init_takes_fence = __esm(() => {
   init_sync();
   init_fence_shared();
@@ -9458,6 +9724,7 @@ var init_takes_fence = __esm(() => {
   HOLDER_REGEX = new RegExp(`^(?:world|brain|(?:people|companies)/${SLUG_SEGMENT_PATTERN.source}|${SLUG_SEGMENT_PATTERN.source})$`, "u");
   TAKE_KIND_VALUES = new Set(["fact", "take", "bet", "hunch"]);
   QUALITY_VALUES = new Set(["correct", "incorrect", "partial", "unresolvable"]);
+  TAKES_BASE_COLUMNS = ["#", "claim", "kind", "who", "weight", "since", "source"];
   RESOLUTION_HEADER_TOKENS = ["resolved", "quality", "evidence", "value", "unit", "by"];
   RESOLUTION_HEADER_SET = new Set(RESOLUTION_HEADER_TOKENS);
   TAKES_PAIR = [{ begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END }];
@@ -11759,6 +12026,8 @@ function sanitizeRemoteBody(body, opts = {}) {
         output.push(text);
     } else if (region.pair === 0)
       output.push(renderFactsRegion(text, opts.includeWithdrawn, opts.omitRows));
+    else if (opts.openTakes?.size)
+      output.push(renderOpenTakes(text, opts.openTakes));
   }
   output.push(truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt));
   return output.join("");
@@ -11770,6 +12039,11 @@ function renderFactsRegion(region, includeWithdrawn = false, omitRows) {
       return renderFactsTable(parsed.facts.filter((row) => row.visibility === "world" && (includeWithdrawn || !row.forgotten) && !omitRows?.has(row.rowNum)));
   } catch {}
   return "";
+}
+function renderOpenTakes(region, open) {
+  const { takes, warnings } = parseTakesFence(region);
+  const shown = warnings.length ? [] : takes.filter((t) => t.holder === "world" && open.has(t.rowNum));
+  return shown.length ? renderTakesFence(shown) : "";
 }
 var PROTECTED_PAIRS;
 var init_remote_body = __esm(() => {
@@ -14731,9 +15005,9 @@ function factOriginGoneSql(f) {
   const prov = `(${factProvenanceSlugSql(f)})`;
   return `(${prov} IS NOT NULL AND NOT ${livePage(f, prov, "op")}) OR ${factInputGoneSql(f)}`;
 }
-function factInputGoneSql(f) {
+function factInputGoneSql(f, counts) {
   return `(NOT ${INPUTS_READ_COMPLETE_SQL} OR (${factDerivationInputPagesExistSql("odm_any")}
-    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, "odm", "odmp", { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id))))`;
+    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, "odm", "odmp", { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id)${counts ? ` AND ${counts("odm")}` : ""})))`;
 }
 function factPageReasons(f) {
   const prov = `(${factProvenanceSlugSql(f)})`;
@@ -15943,7 +16217,7 @@ function windowsPipeName(path) {
 import { createHash as createHash4 } from "node:crypto";
 import { accessSync, chmodSync as chmodSync2, constants, lstatSync as lstatSync2, mkdirSync as mkdirSync2, realpathSync as realpathSync3 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { basename as basename3, dirname as dirname3, join as join10, resolve as resolve2, win32 } from "node:path";
+import { basename as basename4, dirname as dirname4, join as join10, resolve as resolve2, win32 } from "node:path";
 function pipe(path) {
   return process.platform === "win32" && PIPE_PREFIX.test(path);
 }
@@ -15957,16 +16231,16 @@ function uid() {
   return value;
 }
 function canonicalPath(path) {
-  let parent = resolve2(dirname3(path));
-  const suffix = [basename3(path)];
+  let parent = resolve2(dirname4(path));
+  const suffix = [basename4(path)];
   for (;; ) {
     try {
       return join10(realpathSync3(parent), ...suffix);
     } catch (error) {
-      if (error.code !== "ENOENT" || dirname3(parent) === parent)
+      if (error.code !== "ENOENT" || dirname4(parent) === parent)
         throw error;
-      suffix.unshift(basename3(parent));
-      parent = dirname3(parent);
+      suffix.unshift(basename4(parent));
+      parent = dirname4(parent);
     }
   }
 }
@@ -16001,7 +16275,7 @@ function windowsLocalIpcSocketPath(legacyPath, profileDir, canonical) {
   return win32.join(profileDir, ".gbrain", "run", `${kind}-${key}.sock`);
 }
 function fallback(path) {
-  return process.platform !== "win32" && [systemRoot(), ...process.platform === "darwin" ? ["/tmp"] : []].includes(dirname3(dirname3(path))) && /^gbi-\d+-[a-f0-9]{64}$/.test(basename3(dirname3(path))) && basename3(path) === "s";
+  return process.platform !== "win32" && [systemRoot(), ...process.platform === "darwin" ? ["/tmp"] : []].includes(dirname4(dirname4(path))) && /^gbi-\d+-[a-f0-9]{64}$/.test(basename4(dirname4(path))) && basename4(path) === "s";
 }
 function missing(error) {
   return error.code === "ENOENT";
@@ -16012,16 +16286,16 @@ function prepareLocalIpcPath(legacyPath, createParent = false, probe = false) {
     return windowsPipeName(path);
   if (!fallback(path)) {
     if (createParent) {
-      mkdirSync2(dirname3(path), { recursive: true, mode: 448 });
+      mkdirSync2(dirname4(path), { recursive: true, mode: 448 });
       if (process.platform !== "win32")
-        chmodSync2(dirname3(path), 448);
+        chmodSync2(dirname4(path), 448);
     }
     return path;
   }
   const root = lstatSync2(systemRoot());
   if (!root.isDirectory() || root.isSymbolicLink() || root.uid !== 0 || (root.mode & 18) !== 0 && (root.mode & 512) === 0)
     throw new Error("Unsafe system directory for local IPC.");
-  const parent = dirname3(path);
+  const parent = dirname4(path);
   if (createParent) {
     try {
       mkdirSync2(parent, { mode: 448 });
@@ -16140,7 +16414,7 @@ import {
   readFileSync as readFileSync9,
   writeFileSync as writeFileSync2
 } from "node:fs";
-import { join as join11, dirname as dirname4 } from "node:path";
+import { join as join11, dirname as dirname5 } from "node:path";
 function resolveSocketPath(dataDir) {
   return localIpcSocketPath(join11(assertValidPgliteDatabasePathForConfig(dataDir), SOCK_NAME));
 }
@@ -16300,7 +16574,7 @@ function ensureIpcSecretAtPath(p) {
     }
   } catch {}
   const secret = randomBytes(32).toString("hex");
-  mkdirSync3(dirname4(p), { recursive: true, mode: 448 });
+  mkdirSync3(dirname5(p), { recursive: true, mode: 448 });
   writeFileSync2(p, secret + `
 `, { mode: 384 });
   try {
@@ -16948,9 +17222,7 @@ var init_executor = __esm(() => {
 // src/core/facts/rename-records-sql.ts
 var RENAMES = `(SELECT source_id, old_slug, new_slug, created_at AS at FROM slug_rename_history
   UNION ALL SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases a WHERE a.notes = 'rename'
-    AND NOT EXISTS (SELECT 1 FROM slug_rename_history h WHERE h.source_id = a.source_id AND h.old_slug = a.alias_slug AND h.new_slug = a.canonical_slug AND h.created_at >= a.created_at))`, record = (which) => `EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND ${which})`, heldByEarlier = (old, led, left, after = ">=") => record(`e.old_slug = ${old} AND e.new_slug NOT IN (${old}, ${led}) AND e.at ${after} f.created_at AND e.at < ${left}`), HELD_BY_LATER, writtenUnderAnotherPageSql = (name) => `EXISTS (SELECT 1 FROM (SELECT d.source_id, d.old_slug, d.new_slug, min(d.at) AS at FROM ${RENAMES} d
-    WHERE d.source_id = f.source_id AND d.old_slug = ${name} AND d.new_slug = p.slug GROUP BY d.source_id, d.old_slug, d.new_slug) r
-  WHERE ${heldByEarlier("r.old_slug", "r.new_slug", "r.at", ">")} OR (r.at < f.created_at AND NOT ${record("e.old_slug = p.slug AND e.new_slug = p.slug")} AND ${HELD_BY_LATER}))`;
+    AND NOT EXISTS (SELECT 1 FROM slug_rename_history h WHERE h.source_id = a.source_id AND h.old_slug = a.alias_slug AND h.new_slug = a.canonical_slug AND h.created_at >= a.created_at))`, record = (which) => `EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND ${which})`, HELD_BY_LATER;
 var init_rename_records_sql = __esm(() => {
   HELD_BY_LATER = `r.at <= f.created_at AND EXISTS (SELECT 1 FROM pages q CROSS JOIN LATERAL (SELECT 'infinity'::timestamptz AS at WHERE q.slug = r.old_slug
     UNION ALL SELECT e.at FROM ${RENAMES} e WHERE e.source_id = q.source_id AND e.old_slug = r.old_slug AND e.new_slug = q.slug AND e.at >= f.created_at) gone
@@ -16964,8 +17236,8 @@ var init_rename_records_sql = __esm(() => {
 var PAGE_READER_TABLES, GUARD_TABLES, readsCompleteSql = (tables) => `NOT EXISTS (
   SELECT 1 FROM pg_catalog.unnest(ARRAY[${tables.map((t) => `'public.${t}'`).join(",")}]::text[]) AS guard(rel)
    WHERE pg_catalog.to_regclass(guard.rel) IS NULL
-      OR NOT (${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass(guard.rel)", "'r'")}))`, FACTS_NARROWABLE_SQL, nameKeySql = (slug) => `(CASE WHEN split_part(${slug}, '/', 1) IN (${NAME_KEY_PAGE_DIRS.map((dir) => `'${dir}'`).join(", ")}) AND split_part(${slug}, '/', 3) = '' THEN split_part(${slug}, '/', 2) END)`, FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL, FACTS_DERIVED_FROM_GONE_SQL = `SELECT d.derived_id AS id, g.id AS page FROM gone g CROSS JOIN LATERAL (VALUES (g.id::text), (g.source_id || ':' || g.slug)) k(key)
-      JOIN derivation_inputs d ON d.input_table = 'pages' AND d.input_id = k.key AND d.derived_table = 'facts'`, FACTS_JUDGED_BY_GONE_SQL;
+      OR NOT (${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass(guard.rel)", "'r'")}))`, FACTS_NARROWABLE_SQL, LEFT_UNBACKED_SQL = `COALESCE(strpos(f.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages b WHERE b.source_id = f.source_id AND b.slug = f.entity_slug AND b.deleted_at IS NULL
+      AND NOT COALESCE(b.id = ANY($5::bigint[]), false)), false)`, NARROW_SQL;
 var init_gone_page_readers = __esm(() => {
   init_owner_only();
   init_principals();
@@ -16995,18 +17267,15 @@ var init_gone_page_readers = __esm(() => {
   GUARD_TABLES = [...PAGE_READER_TABLES, "takes", "timeline_entries"];
   FACTS_NARROWABLE_SQL = `(${readsCompleteSql(["facts", "sources", "derivation_inputs", "needs_rederive", "fact_withdrawals", "fact_purges"])}
   AND COALESCE(${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass('public.facts')", "'w'")}, false))`;
-  FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL = `SELECT e.id::text AS id, g.id AS page FROM (SELECT DISTINCT n.source_id, n.entity_slug FROM facts n WHERE n.source_id IN (SELECT source_id FROM gone) AND ${isRenamedKeySql("n.entity_slug")}) name
-      CROSS JOIN LATERAL unnest(${nameKeyPagesSql("name.entity_slug")}) AS about(slug)
-      JOIN gone g ON g.source_id = name.source_id AND g.slug = about.slug
-      JOIN facts e ON e.source_id = name.source_id AND e.entity_slug = name.entity_slug`;
-  FACTS_JUDGED_BY_GONE_SQL = `${FACTS_DERIVED_FROM_GONE_SQL}
-    UNION SELECT h.id::text, g.id FROM gone g JOIN facts h ON h.source_id = g.source_id AND h.source_markdown_slug = g.slug
-    UNION SELECT e.id::text, g.id FROM gone g CROSS JOIN LATERAL (VALUES (g.slug), (${nameKeySql("g.slug")})) n(name) JOIN facts e ON e.source_id = g.source_id AND e.entity_slug = n.name
-    UNION ${FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL}
-    UNION SELECT f.id::text, p.id FROM gone p JOIN facts f ON f.source_id = p.source_id AND ${factProvenanceSlugSql("f")} = p.slug
-    UNION SELECT f.id::text, p.id FROM gone p CROSS JOIN LATERAL (SELECT a.alias_slug FROM slug_aliases a WHERE a.source_id = p.source_id AND a.canonical_slug = p.slug
-        UNION SELECT r.old_slug FROM slug_rename_history r WHERE r.source_id = p.source_id AND r.new_slug = p.slug) earlier(name)
-      JOIN facts f ON f.source_id = p.source_id AND ${factProvenanceSlugSql("f")} = earlier.name WHERE NOT ${writtenUnderAnotherPageSql("earlier.name")}`;
+  NARROW_SQL = `WITH claims AS MATERIALIZED (SELECT * FROM unnest($1::text[]::bigint[], $2::text[], $3::text[], $4::text[]) AS c(id, source_id, hash, hash_v1)),
+    records AS MATERIALIZED (SELECT p.source_id, p.fact_hash AS hash, p.subject, 'purged' AS kind FROM fact_purges p WHERE p.source_id = ANY($2::text[]) AND p.visibility = 'private' AND p.fact_hash = ANY($3::text[])
+      UNION ALL SELECT w.source_id, w.fact_hash, w.subject, CASE w.visibility WHEN 'private' THEN 'withdrawn' ELSE 'shared' END FROM fact_withdrawals w WHERE w.source_id = ANY($2::text[]) AND w.fact_hash = ANY($3::text[] || $4::text[])),
+    met AS MATERIALIZED (SELECT c.id, r.subject, r.hash, r.kind FROM records r JOIN claims c ON c.source_id = r.source_id AND r.hash IN (c.hash, c.hash_v1)),
+    settled AS MATERIALIZED (SELECT DISTINCT f.id FROM met w JOIN facts f ON f.id = w.id
+      WHERE CASE w.kind WHEN 'purged' THEN w.hash = gbrain_fact_fingerprint(f.fact) AND (w.subject = '*' OR w.subject = f.entity_slug OR ${unbackedEntitySql("f")})
+        WHEN 'withdrawn' THEN f.expired_at IS NULL AND ${withdrawalCoversRowSql("w", "f", LEFT_UNBACKED_SQL)} ELSE NOT ${withdrawnFactHiddenSql("f")} END),
+    narrowed AS (UPDATE facts SET visibility = 'private' WHERE id = ANY($1::text[]::bigint[]) AND visibility = 'world' AND id NOT IN (SELECT id FROM settled))
+    SELECT 1`;
 });
 // src/core/engine-sql/sources.ts
 async function listActiveSourceConfigs(exec) {
@@ -17183,7 +17452,7 @@ var init_git_env = __esm(() => {
 });
 
 // src/core/bun-start-flags.ts
-import { dirname as dirname5, isAbsolute as isAbsolute5, normalize, resolve as resolve3, sep as sep3 } from "path";
+import { dirname as dirname6, isAbsolute as isAbsolute5, normalize, resolve as resolve3, sep as sep3 } from "path";
 import { fileURLToPath } from "node:url";
 function isOwnScript(file) {
   if (typeof file !== "string" || !isAbsolute5(file))
@@ -17214,7 +17483,7 @@ function withBunStartFlags(argv) {
     return [...argv];
   return [...argv.slice(0, at + 1), ...bunStartArgs(argv.slice(at + 1, script)), ...argv.slice(script)];
 }
-var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file), nameOf = (arg) => arg === "-c" ? "--config" : arg.split("=")[0];
+var BUN_START_FLAGS, srcRoot = () => resolve3(dirname6(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file), nameOf = (arg) => arg === "-c" ? "--config" : arg.split("=")[0];
 var init_bun_start_flags = __esm(() => {
   BUN_START_FLAGS = sep3 === "\\" ? ["--no-env-file", "--config=C:/Windows/NUL", "--tsconfig-override=C:/Windows/NUL"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
 });
@@ -17401,7 +17670,7 @@ var init_hardened_git = __esm(() => {
 // src/core/persistence/root-registry.ts
 import { createHash as createHash6, randomUUID } from "node:crypto";
 import { chmodSync as chmodSync4, closeSync, constants as constants2, existsSync as existsSync11, fstatSync, fsyncSync, lstatSync as lstatSync3, mkdirSync as mkdirSync4, openSync, readdirSync, readFileSync as readFileSync10, readSync, realpathSync as realpathSync4, renameSync as renameSync2, statSync as statSync3, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { basename as basename4, dirname as dirname6, isAbsolute as isAbsolute6, join as join12, posix as posix2, relative as relative3, resolve as resolve4, sep as sep4 } from "node:path";
+import { basename as basename5, dirname as dirname7, isAbsolute as isAbsolute6, join as join12, posix as posix2, relative as relative3, resolve as resolve4, sep as sep4 } from "node:path";
 function registryDirectory() {
   return join12(configDir(), "persistence", "managed-roots");
 }
@@ -17420,7 +17689,7 @@ function enclosingGitMetadata(root) {
     const metadata = gitMetadataDirectory(current);
     if (metadata)
       return metadata;
-    const parent = dirname6(current);
+    const parent = dirname7(current);
     if (parent === current)
       return null;
     current = parent;
@@ -17430,7 +17699,7 @@ function checkoutGitMetadata(root) {
   const own = gitMetadataDirectory(root);
   if (own && isGitDirectory(own))
     return own;
-  const enclosing = enclosingGitMetadata(dirname6(root));
+  const enclosing = enclosingGitMetadata(dirname7(root));
   if (!enclosing)
     return null;
   try {
@@ -17490,7 +17759,7 @@ function managedRootMarkerFor(path) {
 function* coveringRootMarkers(path) {
   let current = canonicalFilesystemPath(path);
   for (;; ) {
-    const reservation = join12(dirname6(current), `.gbrain-owner-${createHash6("sha256").update(current).digest("hex")}.json`);
+    const reservation = join12(dirname7(current), `.gbrain-owner-${createHash6("sha256").update(current).digest("hex")}.json`);
     if (markerExists(reservation))
       yield { root: current, marker: reservation, kind: "reservation" };
     if (existsSync11(current) && statSync3(current).isDirectory()) {
@@ -17503,7 +17772,7 @@ function* coveringRootMarkers(path) {
       if (metadata && markerExists(join12(metadata, "gbrain-managed.json")))
         yield { root: current, marker: join12(metadata, "gbrain-managed.json"), kind: "managed" };
     }
-    const parent = dirname6(current);
+    const parent = dirname7(current);
     if (parent === current)
       return;
     current = parent;
@@ -17546,10 +17815,10 @@ function resolveFilesystemPath(path, realpath) {
     } catch (error) {
       if (error.code !== "ENOENT")
         throw error;
-      const parent = dirname6(current);
+      const parent = dirname7(current);
       if (parent === current)
         throw error;
-      missing.push(basename4(current));
+      missing.push(basename5(current));
       current = parent;
     }
   }
@@ -18015,7 +18284,7 @@ __export(exports_source_resolver, {
   sourceGuardBlocksWrite: () => sourceGuardBlocksWrite
 });
 import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync4 } from "fs";
-import { join as join13, dirname as dirname7, isAbsolute as isAbsolute8, resolve as resolve6, sep as sep6 } from "path";
+import { join as join13, dirname as dirname8, isAbsolute as isAbsolute8, resolve as resolve6, sep as sep6 } from "path";
 function ambientSourceEnv(opts) {
   return Object.hasOwn(opts, "env") ? opts.env : process.env.GBRAIN_SOURCE;
 }
@@ -18037,7 +18306,7 @@ function readDotfileWalk(startDir) {
           return content;
       } catch {}
     }
-    const parent = dirname7(dir);
+    const parent = dirname8(dir);
     if (parent === dir)
       break;
     dir = parent;
@@ -18532,7 +18801,7 @@ function hasGitAncestor(startDir) {
   for (;; ) {
     if (existsSync12(join13(cur, ".git")))
       return true;
-    const parent = dirname7(cur);
+    const parent = dirname8(cur);
     if (parent === cur)
       return false;
     cur = parent;
@@ -25690,7 +25959,7 @@ var init_claude_code_user_inputs = __esm(() => {
 });
 
 // src/core/bootstrap/host-specs.ts
-import { basename as basename5, dirname as dirname9, join as join19 } from "node:path";
+import { basename as basename6, dirname as dirname10, join as join19 } from "node:path";
 var CLAUDE_CODE_SPEC_ID = "claude-code-2026-08", CODEX_SPEC_ID = "codex-2026-08", OPENCODE_SPEC_ID = "opencode-2026-08", TARGETS, CLAUDE_SETTINGS_FILE_RELPATH, CLAUDE_COMMITTED_SETTINGS_FILE_RELPATH, GBRAIN_HARNESS_MARKER_VALUE = "bootstrap-harness-v1", CODEX_TOML_BLOCK_BEGIN, CODEX_TOML_BLOCK_END;
 var init_host_specs = __esm(() => {
   TARGETS = {
@@ -26745,7 +27014,7 @@ __export(exports_corpus_segments, {
 });
 import { createHash as createHash18 } from "node:crypto";
 import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
-import { basename as basename6, join as join20 } from "node:path";
+import { basename as basename7, join as join20 } from "node:path";
 function safeIdComponent(id) {
   const s = String(id).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
   return s && !/^\.+$/.test(s) ? s : "unknown";
@@ -26994,7 +27263,7 @@ function corpusFileSessionId(name) {
   return parseSegmentFileName(name)?.sessionId ?? parseWbFileName(name)?.sessionId ?? parseSessionCorpusFileName(name)?.sessionId ?? name.replace(/\.txt$/, "");
 }
 function corpusTextForExtraction(path, text, opts) {
-  const isWb = Boolean(parseWbFileName(basename6(path)));
+  const isWb = Boolean(parseWbFileName(basename7(path)));
   const pasteStripped = isWb ? stripPastedContent(text).text : stripPastedContentFromCorpus(text);
   if (opts?.scrubberMode !== "on")
     return pasteStripped;
@@ -27643,7 +27912,7 @@ var init_corpus_source = __esm(() => {
 import { createHash as createHash19 } from "node:crypto";
 import { readFileSync as readFileSync20, realpathSync as realpathSync7 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve9 } from "node:path";
+import { basename as basename8, dirname as dirname11, join as join22, resolve as resolve9 } from "node:path";
 function seatReasonHint(reason) {
   return reason !== undefined && Object.hasOwn(SEAT_REASON_HINTS, reason) ? SEAT_REASON_HINTS[reason] : undefined;
 }
@@ -27654,11 +27923,11 @@ function normalizeSeatLabel(raw) {
   return SEAT_LABEL_RE.test(label) ? label : null;
 }
 function parentOfNearestAncestor(path, name) {
-  let dir = dirname10(resolve9(path));
+  let dir = dirname11(resolve9(path));
   for (;; ) {
-    if (basename7(dir) === name)
-      return dirname10(dir);
-    const up = dirname10(dir);
+    if (basename8(dir) === name)
+      return dirname11(dir);
+    const up = dirname11(dir);
     if (up === dir)
       return null;
     dir = up;
@@ -28182,7 +28451,7 @@ __export(exports_session_speaker, {
   speakerOf: () => speakerOf
 });
 import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
-import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
+import { basename as basename9, dirname as dirname12, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {
     const parsed = JSON.parse(readFileSync22(join24(dir, speakerFileName(sessionId)), "utf8"));
@@ -28202,7 +28471,7 @@ function writeSpeakerSidecar(dir, sessionId, speaker, harness) {
 `);
 }
 function corpusFileSpeaker(full) {
-  const sidecar = readSpeakerSidecar(dirname11(full), corpusFileSessionId(basename8(full)));
+  const sidecar = readSpeakerSidecar(dirname12(full), corpusFileSessionId(basename9(full)));
   return sidecar ? { principal: sidecar.principal } : undefined;
 }
 function speakerOf(full) {
@@ -28819,7 +29088,7 @@ __export(exports_capture_consent, {
 import { createHash as createHash22 } from "node:crypto";
 import { readFileSync as readFileSync23, realpathSync as realpathSync8 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { basename as basename9 } from "node:path";
+import { basename as basename10 } from "node:path";
 function brainIdentity() {
   const dir = configDir();
   let resolved = dir;
@@ -28859,7 +29128,7 @@ function recordCaptureIfOff(cfg, file, text, source) {
   const path = captureOffRecordPath(file, brain);
   const prior = offTurns(file, brain);
   if (prior === "unreadable")
-    throw new Error(`capture-off record for ${basename9(file)} is unreadable; nothing was banked`);
+    throw new Error(`capture-off record for ${basename10(file)} is unreadable; nothing was banked`);
   const turns = new Set(prior);
   for (const t of parseCorpusTurns(text))
     turns.add(t.sha256);
@@ -28880,7 +29149,7 @@ async function resolveCaptureGate(engine) {
 async function applyCaptureGate(full, decision) {
   if (decision.action === "hold")
     return decision;
-  const name = basename9(full);
+  const name = basename10(full);
   await Promise.resolve().then(() => init_unused_dynamic_stub());
   if (decision.action === "retire") {
     if (parseWbFileName(name)) {
@@ -34919,7 +35188,7 @@ async function assembleTurn(input) {
   return buildLegacy(0);
 }
 // src/core/continuity/turn1-reader.ts
-import { dirname as dirname8, join as join18, resolve as resolve8 } from "node:path";
+import { dirname as dirname9, join as join18, resolve as resolve8 } from "node:path";
 var CONTINUITY_TURN1_LEAF_SCHEMA = "gbrain.continuity.turn1.v1";
 var DOTFILE_SOURCE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 function resolveDotfileSourceIdFromFs(startDir, io) {
@@ -34937,7 +35206,7 @@ function resolveDotfileSourceIdFromFs(startDir, io) {
           return line;
       }
     } catch {}
-    const parent = dirname8(dir);
+    const parent = dirname9(dir);
     if (parent === dir)
       break;
     dir = parent;

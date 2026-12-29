@@ -92,6 +92,7 @@ import { assertReadersKeyCanonical } from './readers-request.ts';
 import { isAutoLinkEnabled } from '../link-extraction.ts';
 import { prepareAutomaticLinks } from './links-preparation.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
+import { purgedRowsLeftOutAdvisory } from './purged-rows-advisory.ts';
 import { preparePageAdvisories, privateRowsKeptAdvisory, remoteLinkHint, pageNoopAdvisories, timelineRowsRemovedAdvisory } from './page-advisories.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { colonSlugWindowsRefusal, isWindowsColonTarget, resolvePreparedFileTarget } from './native-file-target.ts';
@@ -120,6 +121,9 @@ import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type Pr
 import { originCommitted, readDeletesWithheld } from './sync-markers.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { withTrustKeep } from './context.ts';
+import { RevertTableRefusal, revertKeepingRows, revertKeptAdvisory, type RowsKept } from './revert-rows.ts';
+import { nextFreeRowNum } from '../fence-repair/normalize.ts';
+import { storedFenceRows } from '../fence-repair/import-step.ts';
 import { longPageFromCopyWithFacts } from './kept-pages.ts';
 import { assertNotLoweringTrust, holdPrivacyLabels, isFenceEditWrite, keepsPageTier, labelGuardApplies, labelGuardOwner, labelGuardTier, pageGateTrust, privacyLabelGuard, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier,
   type HeldPrivacyLabels, type LabelGuard } from '../trust/page-write.ts';
@@ -1233,6 +1237,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // A replacement/restore publishes a live page. Only a recorded version may
   // explicitly restore a tombstone; legacy versions leave this state unchanged.
   let targetDeleted = false;
+  let revertKept: RowsKept | null = null;
   if (row.operation === 'restore_page' || row.operation === 'revert_version') {
     if (!snapshot) throw pageRefusal('page_not_found', 'Page not found.', row,
       `Page ${row.slug} does not exist in source ${row.source_id} (it was purged or never written), so nothing was ${row.operation === 'restore_page' ? 'restored' : 'reverted'}. Check the slug and the source.`,
@@ -1251,6 +1256,13 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
         ...(version.timeline !== null && version.timeline !== undefined ? { timeline: version.timeline } : {}),
         ...(version.title !== null && version.title !== undefined ? { title: version.title } : {}),
         ...(version.type !== null && version.type !== undefined ? { type: version.type } : {}) };
+      // #13053: the older text comes back, the rows saved since stay. A repair that puts one exact page back takes them all.
+      if (!targetDeleted && p.kind === undefined && row.authority.databaseOnlyReason !== 'overwrite_restore') {
+        const now = { compiled_truth: snapshot.page.compiled_truth ?? '', timeline: snapshot.page.timeline ?? '' };
+        const merged = await revertedRows(engine, row, snapshot.page.id, now, { compiled_truth: page.compiled_truth ?? '', timeline: page.timeline ?? '' });
+        revertKept = merged.kept;
+        page = { ...page, ...merged.page };
+      }
       if (version.tags !== null && version.tags !== undefined) tags = version.tags;
       versionTags = tags;
     }
@@ -1273,9 +1285,10 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const writer = replacesTombstone || ((((row.operation === 'put_page' || row.operation === 'edit_page') && p.kind !== 'managed_maintenance_page') || row.operation === 'capture')
     && (preparedIntent !== undefined || typeof p.expected_revision === 'string')) ? 'editing' : 'preserving';
   // #5969 (D3): put_page and capture carry a timeline section; every other writer keeps the shared policy.
-  const timelinePolicy = row.operation === 'put_page' || row.operation === 'capture' ? timelineWritePolicy(p, row.authority.remote, writer) : undefined;
+  const timelinePolicy = row.operation === 'put_page' || row.operation === 'capture' ? timelineWritePolicy(p, row.authority.remote, writer)
+    : revertKept ? { section: 'omitted' as const, drop: false, preserveOmitted: true } : undefined;
   enterClaimStep(clock, 'timeline_policy', undefined, 'db');
-  if (timelinePolicy && typeof content === 'string') await assertTimelineNotOmitted(engine, { intent: p, remote: row.authority.remote, writer,
+  if (timelinePolicy && !revertKept && typeof content === 'string') await assertTimelineNotOmitted(engine, { intent: p, remote: row.authority.remote, writer,
     slug: row.slug, sourceId: row.source_id, content, prior: snapshot, operation: row.operation === 'capture' ? 'capture' : 'put_page' });
   // #5567: database-only timeline rows are written back into the page before the no-op check, digest, rendering and chunking see the body.
   let timelineRows: number[] = [];
@@ -1285,6 +1298,9 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     const { timeline, materialized, rows } = await materializeTimeline(engine,parsed,row.slug,snapshot,writer,timelinePolicy); timelineRows = rows;
     if (materialized) content = serializePageToMarkdown({...snapshot.page,...parsed,timeline,type:parsed.typeExplicit ? parsed.type : snapshot.page.type},parsed.tags);
   }
+  const revertHeld = revertKept?.facts.length && row.authority.remote
+    ? (await loadFenceChunkOverlay(engine, { sourceId: row.source_id, slug: row.slug, ...fenceBody(snapshot!.page) }, { hideHeld: true }))?.held : undefined;
+  const revertOutcome = revertKept ? revertKeptAdvisory(row, revertKept, timelineRows.length, revertHeld) : {};
   const storedTier = snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   // Detect an exact canonical no-op before ingestion can invoke any provider.
   // Revision/identity checks above still apply to stale identical replacements.
@@ -1296,7 +1312,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       const file=await prepareFileTarget(engine,row,snapshot,targetDeleted ? null : serializePageToMarkdown(snapshot.page,snapshot.tags),undefined,{ activePack, remote: row.authority.remote, clock });
       return {observedRevision,noop:true,file,...await pageDatabaseOnlyPublication(engine,row,file),
         apply:async()=>({...pageNoopAdvisories(row),status:'skipped',slug:row.slug,source_id:row.source_id,noop:true,chunks:0,chunk_skip_reason:'write_skipped',
-          ...(row.operation==='capture'?{channel:'capture',content_hash:p.capture_hash}:{}),...secretsKeptOutcome,...fenceRepairOutcome})};
+          ...(row.operation==='capture'?{channel:'capture',content_hash:p.capture_hash}:{}),...secretsKeptOutcome,...revertOutcome,...fenceRepairOutcome})};
     }
   }
   let prepared: PreparedContentImport | undefined;
@@ -1477,7 +1493,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     const gate = await resolvePageGateAfterApply(tx, { noop, sourceId: row.source_id, slug: row.slug, pageId: snapshot ? Number(snapshot.page.id) : undefined, assessment: ready.result.gate, priorAck });
     // #6722: a large or embed_skip page says what this write left its embedding in.
     const sizeState = noop ? {} : await sizeStateField(tx, row.source_id, row.slug, ready.parsedPage);
-    return { ...advisories, ...(autoLinks ? {auto_links:autoLinks} : {}), ...(coreUsage ? { core: coreUsage } : {}),
+    const purgedRows = ready.result.purgedRows && await purgedRowsLeftOutAdvisory(tx, row, ready.result.purgedRows);
+    return { ...advisories, ...(purgedRows ? { purged_rows_left_out: purgedRows } : {}), ...(autoLinks ? {auto_links:autoLinks} : {}), ...(coreUsage ? { core: coreUsage } : {}),
       ...(removedTimeline ? { timeline_rows_removed: timelineRowsRemovedAdvisory(row, removedTimeline) } : {}), ...(ownerRewrite && ready.result.privateRowsKept ? { private_rows_kept: privateRowsKeptAdvisory(row, ready.result.privateRowsKept) } : {}),
       status: noop ? 'skipped' : row.operation === 'restore_page' ? 'restored' : row.operation === 'revert_version' ? 'reverted' : 'created_or_updated',
       slug: row.slug, source_id: row.source_id, chunks: ready.result.chunks, noop, ...(projectionPending ? { projection: 'pending' } : {}),
@@ -1489,7 +1506,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       // #6259: say the gate hid the page, not only why it has no chunks.
       ...(!noop && quarantineOutcome(ready.parsedPage.frontmatter) ? { quarantined: quarantineOutcome(ready.parsedPage.frontmatter) } : {}),
       ...(row.operation === 'capture' ? { channel: 'capture', content_hash: p.capture_hash } : {}),
-      ...(edited ? editDiff(row.slug, edited.before, edited.after) : {}), ...secretsKeptOutcome, ...fencesNormalized, ...fenceRepairOutcome,
+      ...(edited ? editDiff(row.slug, edited.before, edited.after) : {}), ...secretsKeptOutcome, ...revertOutcome, ...fencesNormalized, ...fenceRepairOutcome,
       ...(lowered ? { trust_lowered: lowered } : {}), ...(lowered && heldLabels ? { privacy_labels_kept: { keys: heldLabels.keys, proposal_ref: lowered.proposal_ref } } : {}), ...(leftOutLabels.length ? { labels_kept: leftOutLabels } : {}), ...(gate ? { gate } : {}),
       // DX-1: a guarded supersession reports contested (the first proposal; every one when the write contested several rows).
       ...(contested.length ? { contested: { proposal_ref: contested[0], ...(contested.length > 1 ? { proposal_refs: contested } : {}) } } : {}) };
@@ -1500,6 +1517,20 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
 /** What a page's projections report back: removed timeline rows and the contested proposal refs (#5575 guarded supersession). */
 function projectedRows(projected: { timelineRowsRemoved?: TimelineRowsRemoved | null; contested?: string[] } | undefined): { removedTimeline: TimelineRowsRemoved | null; contested: string[] } {
   return { removedTimeline: projected?.timelineRowsRemoved ?? null, contested: projected?.contested ?? [] };
+}
+
+/** The text `older` a revert goes back to, with the facts, takes and links of `now`; refuses when a table of either cannot be merged. */
+async function revertedRows(engine: BrainEngine, row: WriteRequest, pageId: number, now: { compiled_truth: string; timeline: string }, older: { compiled_truth: string; timeline: string }) {
+  const floor = nextFreeRowNum(now, await storedFenceRows(engine, row.source_id, row.slug, pageId)) - 1;
+  try {
+    return revertKeepingRows(row.slug, now, older, floor);
+  } catch (error) {
+    if (!(error instanceof RevertTableRefusal)) throw error;
+    const table = row.authority.remote && error.table === 'takes' ? 'a' : `its ${error.table}`;
+    throw pageRefusal('invalid_params', 'A table on this page or in the older version cannot be kept row by row.', row,
+      `Going back would lose rows of ${table} table of ${row.slug}: the page or the version has a line there that cannot be read or kept, or more than one such table, so nothing was reverted. Repair the table with put_page (or in the page's file) and revert again, or write the older text there by hand.`,
+      pageFix(row.source_id, row.slug));
+  }
 }
 
 async function editLockedPage(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null) {

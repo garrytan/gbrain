@@ -9,6 +9,7 @@ use gbrain_pages::Files;
 use gbrain_pages::text::trim;
 use gbrain_records::files::Pages;
 use gbrain_records::rows::{self, Withdrawal};
+use gbrain_records::store::Store;
 use serde_json::{Value, json};
 
 const KINDS: [&str; 5] = ["fact", "event", "preference", "commitment", "belief"];
@@ -227,6 +228,11 @@ impl Ask<'_> {
         self.save(|| {
             let source = self.where_to()?;
             let about = self.about(&source)?;
+            let all_private = self.is_all_private(&source);
+            if all_private && (self.p.share == Some(true) || self.p.visibility.as_deref() == Some("world")) {
+                return self.stays_closed(&source);
+            }
+            let is_private = is_private || all_private;
             if is_private {
                 self.check_private(&self.access(), &source)?;
             }
@@ -367,8 +373,9 @@ impl Ask<'_> {
             if text != page.file || is_private {
                 files.push(File { path: page.path, bytes: Some(Bytes(text.into_bytes())), base: page.newest.base, from: None });
             }
-            // Nobody can say whom it was about, so it's taken for everybody.
-            if fact.about == 0 && !fact.subject.contains('/') {
+            // Nobody can say whom it was about, so it's taken for everybody. A page that he can't read is none to him.
+            let has_page = self.host.store().snapshot()?.read_page(&self.who.caller, fact.about)?.is_some();
+            if !has_page && !fact.subject.contains('/') {
                 answer["notices"] = json!([notice("forgotten_everywhere", &format!("This fact was attached to no page. So the same words are forgotten everywhere in the source {}, also about others.", page.source))]);
             }
             // It stays forgotten in every copy of the notes, and in a brain that is made again from them.
@@ -386,11 +393,11 @@ impl Ask<'_> {
         let now = self.host.store().snapshot()?;
         let number = id
             .split_once('-')
-            .and_then(|(n, _)| n.parse().ok())
-            .unwrap_or(0);
+            .and_then(|(n, _)| u32::from_str_radix(n, 16).ok())
+            .map_or(0, |n| mixed(self.host.store().made(), n, true).into());
         let found = now
             .read_fact(&self.who.caller, number)?
-            .filter(|f| fact_id(number, f) == id);
+            .filter(|f| fact_id(self.host.store(), number, f) == id);
         let on = found
             .as_ref()
             .map(|f| now.read_page(&self.who.caller, f.page))
@@ -466,7 +473,7 @@ impl Ask<'_> {
             };
             let about = now.read_page(&self.who.caller, f.about)?.map(|p| p.slug);
             if entity.is_empty() || f.subject == entity || about.as_ref() == Some(&entity) {
-                found = found.max(Some((f.expired_at.is_empty(), id, fact_id(id, &f))));
+                found = found.max(Some((f.expired_at.is_empty(), id, fact_id(self.host.store(), id, &f))));
             }
         }
         Ok(found.map(|f| f.2))
@@ -482,11 +489,22 @@ fn readers(visibility: &str, is_page_private: bool) -> &str {
     }
 }
 /// The store numbers facts anew when it's made again from Git. So an id says too what the fact says, and an old one never hits another.
-pub fn fact_id(number: u64, fact: &rows::Fact) -> String {
-    format!(
-        "{number}-{}",
-        &hash(&[&fact.source, &fact.subject, fact.text.trim()])[..6]
-    )
+/// The number itself would tell how many facts others saved, so it's mixed with what only this store knows.
+pub fn fact_id(store: &Store, number: u64, fact: &rows::Fact) -> String {
+    let said = hash(&[&fact.source, &fact.subject, fact.text.trim()]);
+    // The store has room for far fewer facts.
+    let number = mixed(store.made(), number as u32, false);
+    format!("{number:08x}-{}", &said[..6])
+}
+/// Every number becomes another one, and `back` gives it again (a Feistel network).
+fn mixed(key: u128, number: u32, back: bool) -> u32 {
+    let (mut left, mut right) = ((number >> 16) as u16, number as u16);
+    for step in 0..8 {
+        let round = if back { 7 - step } else { step };
+        let by = hash(&["fact", &format!("{key:x} {round} {right}")]);
+        (left, right) = (right, left ^ u16::from_str_radix(&by[..4], 16).unwrap_or_default());
+    }
+    u32::from(right) << 16 | u32::from(left)
 }
 fn given(id: &Value) -> Result<String> {
     let text = id
