@@ -231,6 +231,7 @@ describe('reranking', () => {
     for (const none of [{ ...EMBEDS, embedding_disabled: true }, {}]) {
       setup(undefined, none);
       expect(await ask()).toMatchObject({ ...nothing, rerank: { state: 'off' } });
+      expect(await ask([], { ...KEY, GBRAIN_SEARCH_ARMS: 'keyword' })).toMatchObject({ ...nothing, rerank: { state: 'off' } });
     }
     setup();
     expect(await ask([], {})).toMatchObject({ ...nothing, rerank: { state: 'off', why: 'no_key', model: 'voyage:rerank-3-lite' } });
