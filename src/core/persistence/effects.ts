@@ -843,6 +843,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
  */
 async function embedSavedFacts(engine: BrainEngine, config: GBrainConfig, effect: PersistenceEffect, page: { id: number; slug: string }, signature: string, opts: EffectWorkerOptions, attempt: EffectAttempt): Promise<void> {
   const { slug } = page;
+  const facts: EffectAttempt = {};
   const claimLost = () => opError('write_claim_lost', 'The embedding claim changed.',
     `Another worker took over the embedding of ${slug} in source ${effect.source_id}; this attempt stops without installing vectors and the owning claim finishes it.`,
     { fix: effectStatusFix(effect) });
@@ -852,7 +853,7 @@ async function embedSavedFacts(engine: BrainEngine, config: GBrainConfig, effect
   };
   try {
     await embedPageFacts(engine, effect, page, { signature, signal: opts.signal, embedding: opts.embedding, whileWaiting: renewClaim,
-      send: (preflight, call) => providerCall(attempt, preflight, call),
+      send: (preflight, call) => providerCall(facts, preflight, call),
       beforeCall: async () => {
         await renewClaim();
         await assertEmbeddingEffectEnabled(engine, config);
@@ -867,9 +868,11 @@ async function embedSavedFacts(engine: BrainEngine, config: GBrainConfig, effect
     const lastAttempt = effect.attempts - (effect.data.embedding_retry_base ?? effect.data.embedding_attempt_base ?? 0) >= MAX_RATE_LIMIT_RETRIES;
     if (opts.signal?.aborted || (error instanceof OperationError && (error.code === 'write_claim_lost' || error.code === 'lock_busy'))
       || error instanceof EmbeddingDisabledError || error instanceof EmbeddingCredentialError
-      || (!lastAttempt && (isEmbedRetriableError(error) || isTransientNetworkEmbedError(error) || transientDatabaseFailure(error)))) throw error;
+      || (!lastAttempt && (isEmbedRetriableError(error) || isTransientNetworkEmbedError(error) || transientDatabaseFailure(error)))) { Object.assign(attempt, facts); throw error; }
     process.stderr.write(`[persistence] phase=embedding reason=page_facts_not_embedded source=${effect.source_id} slug=${slug} code=${error instanceof OperationError ? error.code : 'provider_or_store'}\n`);
   }
+  // The page's own requests start afresh: a fact that was sent makes the attempt a paid one, and says nothing about the page's reservation.
+  attempt.sentBefore = facts.sentBefore || !callUnsent(facts);
 }
 
 /**

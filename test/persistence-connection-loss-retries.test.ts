@@ -183,6 +183,13 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
     expect(await pass()).toEqual({ calls: 2, state: 'committed', error_code: null });
   });
 
+  check('a drop between two requests for the page\'s facts books nothing on the page itself, of which nothing was sent (large page)', async engine => {
+    const { pass, spend, saveFact } = await embeddingEffect(engine, 'large');
+    await saveFact();
+    expect(await pass({ dropPolicyBetween: dropped })).toMatchObject({ calls: 1, state: 'queued' });
+    expect(await spend()).toEqual({ spent_usd: 0, reserved_usd: 0 });
+  });
+
   for (const [shape, opts] of [['large', { dropAfterReserve: 1 }], ['large', { dropChecks: dropped }], ['large-segmented', { dropChecks: dropped }]] as const) check(
     `a drop after the page's spend was reserved gives the reservation back each time (${shape} page, ${Object.keys(opts)[0]})`, async engine => {
       const { pass, spend } = await embeddingEffect(engine, shape);
