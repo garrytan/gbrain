@@ -30,7 +30,7 @@
  * plan statement runs under PLAN_STATEMENT_MS; a class that overruns it is reported and skipped.
  * Progress goes to stderr. A bare `--apply` (`--all`, the remediation plan) applies every class.
  *
- * `--class other-source` lists open facts about somebody whose page is private and in another source. It runs only when
+ * `--class other-source` lists open facts about somebody whose page is private or limited, and in another source. It runs only when
  * named and is preview-bound: a fact opened on purpose looks the same, so a person reads the list first.
  *
  * `--slug <page>` (repeatable, GST-2468) replaces the classes with the named pages (class `pages`): each is made
@@ -44,9 +44,11 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { derivationPrivateSql, effectiveVisibility, folderRestrictedSql, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases, strictestVisibility, type Visibility } from '../search/private-visibility.ts';
+import { derivationPrivateSql, effectiveVisibility, folderRestrictedSql, privacyAliasSql, privateSnapshotFilterFragment, readHonorAliases, schemaVersionNow, strictestVisibility, type Visibility } from '../search/private-visibility.ts';
 import { setFactRowVisibility } from '../facts/fence-in-place.ts';
+import { ownerOnlyForm, ownerOnlyPageSql } from '../access/owner-only.ts';
 import { PRIVATE_TO_KEY } from '../access/private-source.ts';
+import { limitedPageSql } from '../facts/gone-page-readers.ts';
 import { nameKeyPagesSql } from '../entities/basename-dirs.ts';
 import { factProvenanceSlugSql } from '../facts/private-fact-pages.ts';
 import { opError, OperationError } from '../ops/contract.ts';
@@ -254,12 +256,13 @@ export async function worldFactsFromPrivateSources(engine: BrainEngine, sourceId
 }
 
 /**
- * Active `world` facts about somebody whose page is private and in another source, where the fact's own source has no
+ * Active `world` facts about somebody whose page is private or limited to some readers and in another source, where the fact's own source has no
  * page for them (persistence/private-fork.ts privatePageElsewhere saves such a fact private now). A fact opened on
  * purpose looks the same, so these are listed only when asked for and changed only through a preview.
  */
 async function worldFactsAboutPrivatePagesElsewhere(engine: BrainEngine, sourceIds: string[], ids?: number[]) {
   await readHonorAliases(engine);
+  const ownerOnly = ownerOnlyPageSql('p', ownerOnlyForm((await schemaVersionNow(engine)).schemaVersion));
   const ownSource = (s: string) => `btrim(COALESCE(${s}.config->>'${PRIVATE_TO_KEY}', '')) <> ''`;
   return engine.executeRaw<{ id: number; source_id: string; row_num: number | null; fact: string; source: string | null; source_markdown_slug: string | null; entity_slug: string | null; readable: boolean }>(
     `WITH open_facts AS MATERIALIZED (
@@ -275,7 +278,7 @@ async function worldFactsAboutPrivatePagesElsewhere(engine: BrainEngine, sourceI
         JOIN pages p ON p.source_id=a.source_id AND p.slug=a.canonical_slug AND p.deleted_at IS NULL
     ), kept AS MATERIALIZED (
       SELECT DISTINCT b.source_id, b.entity_slug FROM about b JOIN pages p ON p.id=b.id JOIN sources ps ON ps.id=p.source_id
-      WHERE (${ownSource('ps')} OR NOT ${privacyPartSql('p')})
+      WHERE (${ownSource('ps')} OR ${limitedPageSql('p')} OR ${ownerOnly})
         AND NOT EXISTS (SELECT 1 FROM about own WHERE own.source_id=b.source_id AND own.entity_slug=b.entity_slug AND own.page_source=b.source_id)
     )
     SELECT f.id,f.source_id,f.row_num,f.fact,f.source,f.source_markdown_slug,f.entity_slug,
