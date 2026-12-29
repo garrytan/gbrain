@@ -337,7 +337,8 @@ near-duplicates may insert; dedup and supersession ride embedding similarity).
   use UUIDs). On `status: "duplicate"` it is the EXISTING fact's id.
 - `status` — `inserted` \| `duplicate` \| `superseded`. **Branch on `status`,
   never on `status_text`** (the human rendering). `duplicate`: an active fact
-  already states this claim (letter case and sentence punctuation aside) and
+  already states this claim (letter case and sentence punctuation aside, but
+  not a sign such as a minus, `<` or `%`) and
   everything the call states beside it: the claim fields, `valid_from` and
   `ttl`. An input the call leaves out is not a difference, and a `ttl` said
   again is the same end when it lands within a tenth of its length, a day at

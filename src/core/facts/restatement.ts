@@ -12,7 +12,7 @@
  * cell keeps no save moment, so a figure of a calendar period is written with that day as its start (`figureDate`).
  */
 import type { FactRow } from '../engine.ts';
-import { normalizeClaimWhitespace } from '../facts-fence.ts';
+import { claimMarks, normalizeClaimWhitespace } from '../facts-fence.ts';
 import { parseDurationShorthandMs } from './ttl-parse.ts';
 import { claimBucket, hasCadence, normalizeMetricLabel, storedClaim, type TypedClaim } from './typed-claim.ts';
 
@@ -95,6 +95,7 @@ export const sameWording = (a: string, b: string) => normalizeClaimWhitespace(a)
 
 /** How a new fact with the same fingerprint as `saved` relates to it. */
 export function restatementOf(saved: SavedFact, fact: string, stated: StatedDetails): Restatement {
+  if (claimMarks(saved.fact) !== claimMarks(fact)) return 'differs'; // "-12%" and "12%" share a fingerprint (#13216)
   const parts = [compareClaims(storedClaim(saved), stated.claim), compareStarts(saved, stated), compareEnds(saved, stated)];
   if (parts.includes('differs')) return 'differs';
   if (!parts.includes('covers')) return 'repeat';
