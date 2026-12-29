@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { nameOwner } from '../src/commands/setup-owner-tie.ts';
 import { loginOwnerId } from '../src/commands/setup-serves.ts';
 import { claudeCodeMayBeShared } from '../src/commands/shared-exposure-local.ts';
 import { box, entry, entryArgs, fakeOpenclaw, gbrain, removeTempDirs, setup, tempDir, type Box } from './helpers/setup-serves-box.ts';
@@ -171,6 +172,13 @@ describe('gbrain setup ties the agent to the owner of a brain one person uses', 
     expect(existsSync(join(c.home, '.claude.json'))).toBe(false);
     expect((await gbrain(c, ['access', 'owner'])).stdout).toContain('"alice-example"');
   }, 360_000);
+
+  test('an owner setup could not read is never replaced', () => {
+    const dir = tempDir('gbrain-owner-unread-'), launcher = join(dir, 'gbrain'), calls = join(dir, 'calls');
+    writeFileSync(launcher, `#!/bin/sh\necho "$*" >> '${calls}'\n[ "$2 $3" = 'owner --json' ] || exit 0\necho '{"error":"pglite_busy","code":"pglite_busy"}'\nexit 1\n`, { mode: 0o755 });
+    expect(() => nameOwner(launcher, me, null)).toThrow("couldn't read this brain's owner");
+    expect(readFileSync(calls, 'utf8')).toBe('access owner --json\n');
+  });
 
   test('with another brain mounted, a new entry on the owner\'s brain waits for --as-owner, which keeps its sessions on this brain', async () => {
     const b = box(), other = box();

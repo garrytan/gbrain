@@ -13,7 +13,7 @@ import { getCliOptions } from '../core/cli-options.ts';
 import type { OwnerView } from '../core/access/owner.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import type { ServesStatus } from './access-serves.ts';
-import { gbrainChild, loginOwnerId, sharedStdioHarness, type EntryBinding, type ServesFlags } from './setup-serves.ts';
+import { gbrainChild, loginOwnerId, parsed, sharedStdioHarness, type EntryBinding, type ServesFlags } from './setup-serves.ts';
 import { claudeCodeMayBeShared } from './shared-exposure-local.ts';
 
 export interface OwnAgentTie { owner: string | null; /** The brain has no owner yet: setup names this one. */ name: boolean; note: string | null }
@@ -73,8 +73,9 @@ function otherBrains(): boolean {
  */
 export function nameOwner(launcher: string, owner: string, status: ServesStatus | null): void {
   const now = gbrainChild(launcher, ['access', 'owner', '--json']);
-  let named: string | null = null;
-  try { const v = JSON.parse(now.stdout) as OwnerView; named = v.owner ?? v.inactive?.value ?? null; } catch { throw new Error(`setup couldn't read this brain's owner, so it stopped before it wrote the MCP entry: ${(now.stderr || now.stdout).trim().split('\n')[0]}`); }
+  const view = now.ok ? parsed<OwnerView>(now.stdout) : null;
+  if (view?.owner === undefined) throw new Error(`setup couldn't read this brain's owner, so it stopped before it wrote the MCP entry: ${(now.stderr || now.stdout).trim().split('\n')[0]}`);
+  const named = view.owner ?? view.inactive?.value;
   if (named) throw new Error(`this brain's owner is already named (${named}), so setup named nobody and wrote no MCP entry. gbrain access owner shows it; gbrain access owner set <member> changes it.`);
   for (const args of [...(status?.enabled_members.includes(owner) ? [] : [['access', 'member', 'add', owner]]), ['access', 'owner', 'set', owner]]) {
     const r = gbrainChild(launcher, args);

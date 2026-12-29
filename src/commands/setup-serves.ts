@@ -108,7 +108,7 @@ export function gbrainChild(launcher: string, args: string[], env: Record<string
   return { ok: r.exitCode === 0, stdout: r.stdout?.toString() ?? '', stderr: r.stderr?.toString() ?? '' };
 }
 
-function parsed<T>(text: string): T | null {
+export function parsed<T>(text: string): T | null {
   try { return JSON.parse(text) as T; } catch { return null; }
 }
 
