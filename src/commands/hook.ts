@@ -1273,7 +1273,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     }
     const prompt = typeof j.prompt === 'string' ? j.prompt : '';
     if (prompt.trim()) turns = [...turns, { role: 'user', text: prompt }];
-    if (turns.length === 0) return { outcome: 'ok', reason: 'empty_window' };
+    if (turns.length === 0) return { outcome: 'ok', reason: ruleLane ? 'rule_only' : 'empty_window' };
 
     const deliver = (text: string, pressure: ReturnType<typeof claudeCodePressure> = null): UserPromptOutcome => {
       // [ENG-1] The 10000-char harness cap applies to the WHOLE stdout payload;
@@ -1496,7 +1496,7 @@ async function hookCompact(io: HookIo): Promise<number> {
       remainingMs: remaining,
       minScanMs: SEGMENT_MIN_BUDGET_MS,
       minWriteMs: SEGMENT_WRITE_MIN_BUDGET_MS,
-      beforeWrite: (file, text) => { recordCaptureIfOff(cfg, file, text, source); },
+      beforeWrite: (file, text, turns) => { recordCaptureIfOff(cfg, file, text, source, turns); },
       stamp,
     });
     segment = banked.segment;
@@ -1937,7 +1937,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
           // resumed session's new turns were being permanently skipped when the
           // completion sidecar survived the overwrite).
           const corpusFile = join(dir, sessionCorpusFileName(sessionId, stamp));
-          recordCaptureIfOff(cfg, corpusFile, text, source); // #6091, before the rename
+          recordCaptureIfOff(cfg, corpusFile, text, source, corpusTurns); // #6091, before the rename
           replaceFile(corpusFile, text, () => { if (!ownFolder) keepReplacedText(corpusFile, text); });
           await clearDriftStatus(io.harness ?? 'claude-code'); // #8016: a lane that saves turns again is not drifting
           // Additive signal for a local third-party consumer (never gbrain

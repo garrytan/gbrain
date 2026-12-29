@@ -1075,6 +1075,12 @@ unified diff of your view capped at 8 KB (`diff_truncated: true` when cut).
 On a large page only the changed region is diffed; when that region is over
 4 million old-by-new line pairs the diff is one hunk replacing it whole and
 the receipt says `diff_coarse: true`.
+A page below the connection's read floor (`gbrain auth create --min-trust`,
+`trust.read_policy filter`) takes only a section append or prepend without
+`expected_revision`; the receipt says that it was saved and
+`diff_withheld: true`, without a line, date or type of the page, and a refusal
+lists no headings. Every other edit of it answers `page_not_found`, as
+`get_page` does, also when the connection wrote the page itself.
 Refusals name the edit and never include protected text:
 
 | Error | `detail` | Fix |
