@@ -90,14 +90,20 @@ describe.skipIf(!PROGRAM)('a key for each agent, with the real engine', () => {
     expect(saves.filter(s => s.failed)).toEqual([]);
     expect((await call(reader, 'put_page', { slug: 'no', content: 'no' })).failed).toBe(true);
     expect((await call(alice, 'search', { query: 'zibbleton', match: 'keyword' })).said).toHaveLength(12);
-    // Two keys of one member that give their session the same name each get what is new.
+    // Keys of one member that give their session the same name each get what is new, also those without a name.
+    const was = readFileSync(config, 'utf8');
+    const byHand = ['by-hand-1', 'by-hand-2'];
+    writeFileSync(config, JSON.stringify({ ...JSON.parse(was), http_tokens: byHand.map(token => ({ sha256: new Bun.CryptoHasher('sha256').update(token).digest('hex'), member: 'olga' })) }));
     const news = async (token: string) => (await call(token, 'delta', { session_id: 'main' })).said.pages.length;
-    expect([await news(olga), await news(reader)]).toEqual([0, 0]);
+    const all = [olga, reader, ...byHand];
+    for (const token of all) expect(await news(token)).toBe(0);
     await Bun.sleep(2_500);
     await call(codex, 'put_page', { slug: 'fresh', content: 'Fresh.' });
     await Bun.sleep(3_500);
-    const [hers, readers, again] = [await news(olga), await news(reader), await news(reader)];
-    expect([hers > 0, readers === hers, again]).toEqual([true, true, 0]);
+    const hers = await news(olga);
+    expect(hers).toBeGreaterThan(0);
+    for (const token of all.slice(1)) expect([await news(token), await news(token)]).toEqual([hers, 0]);
+    writeFileSync(config, was);
     expect((await gbrain(['sync'])).code).toBe(0);
     const log = Bun.spawnSync(['git', 'log', '--format=%an %B', '--', 'note-2-1.md'], { cwd: repo }).stdout.toString();
     expect(log).toContain('codex');
