@@ -150,6 +150,14 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     }
     expect(did(await sync('mail', '--full')).slice(1)).toEqual([0, 0, {}]);
     expect([await there(two, 'mail'), await there(three, 'mail')]).toEqual([false, false]);
+    // The page counts when the file of the items is lost: what was written on it stays, and what was deleted stays so.
+    rmSync(join(dir, 'google', 'mail.items'));
+    more('aaa1', 'After the loss');
+    changed('aaa1', 'aaa2');
+    expect(did(await sync('mail'))).toEqual([1, 0, 0, {}]);
+    const text = await page(slugs('mail')['t:aaa1']!, 'mail');
+    for (const has of ['After the loss', 'My own note about it.', 'A dated entry', 'visibility: private']) expect(text.split(has).length).toBe(2);
+    expect(await there(two, 'mail')).toBe(false);
   }, 60_000);
 
   test('a thread in the trash takes its page along, and brings it back with what was on it', async () => {

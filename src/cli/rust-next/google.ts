@@ -126,11 +126,13 @@ function pagesOf(gbrain: GBrainConfig, dir: string, source: string, root: string
       if (ours?.left) return;
       const slug = ours?.slug ?? wanted;
       const done = (revision: string, more: Partial<Item> = {}) => { items.set({ k, slug, revision, ...(date ? { date } : {}), ...more }); if (revision !== ours?.revision || ours.gone) ran.saved++; };
-      if (!ours || !ours.gone && !ours.own) try { done(await put(slug, render, ours?.revision)); return; } catch (e) {
-        // Somebody has changed or deleted it, or a page is there that this file doesn't know.
+      // One that this file doesn't know is looked for first: it may have been deleted before the file was made.
+      let page = ours ? null : await get(slug);
+      if (ours ? !ours.gone && !ours.own : !page) try { done(await put(slug, render, ours?.revision)); return; } catch (e) {
+        // Somebody has changed or deleted it.
         if (!(e instanceof OperationError) || classifyItemFailure(e).scope === 'run') throw e;
       }
-      let page = await get(slug);
+      page ??= await get(slug);
       if (page?.deleted && ours?.gone) { await run('restore_page', { slug }); page = await get(slug); }
       if (!page) {
         // One that we deleted has expired since. Any other was purged.
