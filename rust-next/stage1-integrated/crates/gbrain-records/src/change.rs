@@ -4,7 +4,7 @@
 //! the same rows, so a log can be replayed.
 
 use crate::access::is_id;
-use crate::facts::{Made, withdrawn};
+use crate::facts::{Made, exactly, withdrawn};
 use crate::load::with_copied;
 use crate::rows::{
     Body, Change, Chunk, Fact, Link, Loading, Origin, OtherName, Page, Row, Settings, Source, Take,
@@ -393,8 +393,14 @@ impl Writer<'_> {
             // On an open page the time is for all who read it, so a line that they don't see doesn't move it.
             let is_open = !o.is_private() && !new.is_private();
             let shown = |b: &Body| b.open.clone().filter(|_| is_open).unwrap_or_else(|| (b.truth.clone(), b.timeline.clone()));
+            // A file can call open what is private here, and that isn't shown either.
+            let private = if is_open { self.r.private_on(page)? } else { Default::default() };
+            let now = match body.open {
+                None if !private.is_empty() && self.pages.is_some() => self.still_open(&new, body, &|c| private.contains(&exactly(c))).open,
+                _ => shown(body),
+            };
             let says = |p: &Page| (p.title.clone(), p.kind.clone(), p.frontmatter.clone(), p.slug.clone());
-            if shown(&was) == shown(body) && says(o) == says(&new) {
+            if shown(&was) == now && says(o) == says(&new) {
                 new.updated_at.clone_from(&o.updated_at);
             }
             if !o.is_private() && new.is_private() {
