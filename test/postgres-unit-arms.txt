@@ -643,6 +643,7 @@ test/google-moved-item-keeps-records.test.ts
 test/google-pages-keep-own-text.test.ts
 test/google-purged-item-stays-gone.test.ts
 test/google-withdrawn-fence-carry-8645.test.ts
+test/grade-takes-judged-claim.test.ts
 test/grade-takes-window.test.ts
 test/graduation-copy.test.ts
 test/graduation-digest.test.ts
@@ -1098,6 +1099,7 @@ test/patterns-keep-edits-13524.test.ts
 test/people-candidates-9906.test.ts
 test/people-promotion-receipts-pre-v347.test.ts
 test/people-synthesize-9906.test.ts
+test/people-synthesize-unusable-answers-12154.test.ts
 test/per-call-sql-prepared-statements.test.ts
 test/persistence-background-pause.test.ts
 test/persistence-bounded-read-session.test.ts
@@ -1196,6 +1198,7 @@ test/purge-expires-page-facts.test.ts
 test/purge-fact-markers-matrix.test.ts
 test/purge-fact-unseen-and-restored.test.ts
 test/purge-fact.test.ts
+test/purge-follows-retention-setting-14116.test.ts
 test/purge-global-marker.test.ts
 test/purge-keeps-own-lines-13031.test.ts
 test/purge-keeps-restored-file.test.ts
@@ -1419,6 +1422,7 @@ test/spend-hook-work.test.ts
 test/spend-limits.test.ts
 test/st-write-move-parity.test.ts
 test/stale-plan-heal.test.ts
+test/standing-questions-removed-source-12599.test.ts
 test/stats-archived-sources-14127.test.ts
 test/stats-health-source-scope.test.ts
 test/status-snapshot-source-scope.test.ts
