@@ -376,7 +376,10 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   // #6188 / #6385 R12, as the append: the stored fence is normalized first and a residual refuses typed instead of losing the rows it skipped.
   const target = await normalizeTargetFences(engine, { sourceId: row.source_id, slug, kind: 'facts', page: base });
   const fenced = { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline ?? '' };
-  const section = (['compiled_truth', 'timeline'] as const).find(key => parseFactsFenceFor(fenced[key], { slug }).facts.some(f => (retired.has(f.rowNum) && f.active) || (drop.has(f.rowNum) && !f.active)));
+  // Both sides of the timeline marker can use one number (#13338), so the section that holds a named fact comes first.
+  const holds = (f: ParsedFact) => (retire.facts ?? []).some(fact => fact.row_num === f.rowNum && rowHoldsFact(f, fact, slug));
+  const sectionWith = (wanted: (f: ParsedFact) => boolean) => (['compiled_truth', 'timeline'] as const).find(key => parseFactsFenceFor(fenced[key], { slug }).facts.some(wanted));
+  const section = sectionWith(f => f.active && holds(f)) ?? sectionWith(f => (retired.has(f.rowNum) && f.active) || (drop.has(f.rowNum) && !f.active));
   if (!section) return null;
   const parsed = parseFactsFenceFor(fenced[section], { slug });
   for (const planned of retire.drop ?? []) {

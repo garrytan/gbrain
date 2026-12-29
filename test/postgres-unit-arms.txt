@@ -117,6 +117,7 @@ test/concurrency-and-timezone-integrity.test.ts
 test/concurrent-facts-consistency.test.ts
 test/connected-agent-own-line-14179.test.ts
 test/connector-files-keep-notes.test.ts
+test/connector-pages-keep-own-text.test.ts
 test/connector-pages-keep-timeline.test.ts
 test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
@@ -160,6 +161,7 @@ test/dedupe-collapse.test.ts
 test/dedupe-contact-link-stays-rejectable-13278.test.ts
 test/dedupe-decision-follows-rename-13325.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
+test/deleted-lines-review.test.ts
 test/deleted-pages-stay-as-closed.test.ts
 test/delta-beliefs-link-context-2957.test.ts
 test/derived-facts-coverage-state.test.ts
@@ -212,6 +214,7 @@ test/embedding-completion-atomic.serial.test.ts
 test/embedding-disabled-no-provider-9715.test.ts
 test/embedding-disabled-rechecks-9715.test.ts
 test/embeddings-paid-once-12110.serial.test.ts
+test/ended-fact-below-timeline-13338.test.ts
 test/enforced-member-commit-push.serial.test.ts
 test/enforced-member-link-unlink.serial.test.ts
 test/enforced-member-receipts.serial.test.ts
@@ -542,6 +545,7 @@ test/facts-insert-guards-7105.test.ts
 test/facts-kept-when-a-save-fails.test.ts
 test/facts-multi-fence-safety-11003.test.ts
 test/facts-name-keys-7207.test.ts
+test/facts-numbers-stay-13567.test.ts
 test/facts-publication-large-fence-6898.test.ts
 test/facts-relink-owner-gst3216.test.ts
 test/facts-saved-about-a-page.test.ts
@@ -848,6 +852,7 @@ test/lint-unattended-keeps-words.test.ts
 test/list-jobs-row-bound.test.ts
 test/list-pages-empty-type-notice-gbra449.test.ts
 test/loop-members-request-abort.test.ts
+test/lost-owner-release.test.ts
 test/lower-tier-label-hold.test.ts
 test/mail-fact-not-saved-13337.test.ts
 test/maintenance-idle-gbra438.test.ts
@@ -1217,9 +1222,11 @@ test/readers-noncanonical.test.ts
 test/readers-stay.test.ts
 test/reads-follow-the-read-list.test.ts
 test/reason-trailers-gbra217.test.ts
+test/recall-cursor-unseen-13356.test.ts
 test/recall-other-names.test.ts
 test/recall-page-fill.test.ts
 test/recall-period.test.ts
+test/recall-thin-saved-window-13356.test.ts
 test/receipt-compaction-newest-sync-gbra130.test.ts
 test/reclone-keeps-local-work.test.ts
 test/reconcile-clears-stalled-hold-7364.test.ts

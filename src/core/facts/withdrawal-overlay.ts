@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, HOLDING_FACTS_COLUMNS, factsHeaderLayout, factsRowProblem, parseFactsFence, parseFactsFenceFor, renderFactsTable, type FactsFenceColumn, type ParsedFact } from '../facts-fence.ts';
-import { editTableRows, escapeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
+import { editTableRows, escapeFenceCell, isSeparatorRow, parseRowCells, plainDecimal } from '../fence-shared.ts';
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
@@ -270,15 +270,9 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
 export function renderFactsFences(body: string): string {
   if (!body.includes('gbrain:facts:begin')) return body;
   for (const block of withdrawalFenceBlocks(body).reverse()) {
-    if (!block.parsed.warnings.length) body = body.slice(0, block.start) + renderFactsTable(block.parsed.facts) + body.slice(block.end);
+    if (!block.parsed.warnings.length) body = body.slice(0, block.start) + renderFactsTable(block.parsed.facts, { plainNumbers: true }) + body.slice(block.end);
   }
   return body;
-}
-
-/** `1.0` and `1.00` as `1`. Compared as text, because a number would round digits a person typed. */
-function plainDecimal(cell: string): string {
-  const text = cell.trim();
-  return /^\d+\.\d+$/.test(text) ? text.replace(/\.?0+$/, '') : text;
 }
 
 /** Every value of a facts fence by row and column, or null when it holds anything else, such as a note or a column gbrain doesn't know. */
