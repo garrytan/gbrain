@@ -30,7 +30,7 @@ import { isTerminal, TERMINAL_STATES, type RequestState } from '../core/persiste
 import { requestPrincipalForContext } from '../core/persistence/page-mutations.ts';
 import { persistenceResidentOwner } from '../core/persistence/resident-owner.ts';
 import { readSkillFollowConfig } from '../core/setup/skill-resolver-config.ts';
-import { checkSkillBytes, type CheckHarness, type CheckResult } from '../core/skills/check.ts';
+import { checkSkillBytes, sharedKeyLint, type CheckHarness, type CheckResult } from '../core/skills/check.ts';
 import { resolverHome } from '../core/skills/resolver/paths.ts';
 import {
   buildPutSkillFiles,
@@ -544,6 +544,14 @@ export async function approveShareProposal(
         'revision_conflict',
         `Expected hash ${opts.expectHash} does not match proposal "${proposalId}" hash ${proposal.inventory_sha256}. Nothing was published.`,
         `Inspect the proposal with gbrain skills share --show ${proposalId} --json before approving.`,
+      );
+    }
+    const keys = proposal.files.flatMap(f => sharedKeyLint(f.path, fileBufferFromInput(f), resolverHome(opts.env ?? process.env)));
+    if (keys.length > 0) {
+      throw opError(
+        'skill_check_failed',
+        `Share proposal "${proposalId}" holds a key: ${keys.map(k => k.message).join('; ')} Nothing was published.`,
+        'Reject this proposal, take the key out of the skill folder, and share it again.',
       );
     }
 

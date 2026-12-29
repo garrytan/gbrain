@@ -180,6 +180,15 @@ export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<Ch
   return (await checkSkillBytes(dirArg, opts)).result;
 }
 
+/** Keys in one file of a skill that goes to other people, named by place and fingerprint, never by value. */
+export function sharedKeyLint(path: string, content: Buffer, home: string): LintFinding[] {
+  return scanText(content.toString('utf8'), { allowlist: loadWorkspaceAllowlist(home) }).map(hit => ({
+    code: 'skill_key_found',
+    level: 'error',
+    message: `${path}:${hit.line} looks like a key (${hit.pattern}), and a shared skill goes to other people. Take it out, or if it is no key, add ${hit.fingerprint} to ${join(home, '.gbrain-scan-allow')}.`,
+  }));
+}
+
 /** The check plus the exact bytes it read, so activate stages what was checked. */
 export async function checkSkillBytes(dirArg: string, opts: CheckOptions): Promise<{ result: CheckResult; contents: Map<string, Buffer> }> {
   const dir = resolvePath(dirArg);
@@ -193,12 +202,7 @@ export async function checkSkillBytes(dirArg: string, opts: CheckOptions): Promi
   const lint = [...inv.lint, ...base.lint, ...ex.lint];
   for (const f of inv.files) if (f.path !== 'SKILL.md' && basename(f.path) === 'SKILL.md') lint.push({ code: 'skill_nested_manifest', level: 'error', message: f.path + ' is a second SKILL.md; the harness would load it as its own skill without this check. Keep one SKILL.md at the top of the folder.' });
 
-  if (target === 'shared') {
-    const allowlist = loadWorkspaceAllowlist(home);
-    for (const f of inv.files) for (const hit of scanText(inv.contents.get(f.path)!.toString('utf8'), { allowlist })) {
-      lint.push({ code: 'skill_key_found', level: 'error', message: `${f.path}:${hit.line} looks like a key (${hit.pattern}), and a shared skill goes to other people. Take it out, or if it is no key, add ${hit.fingerprint} to ${join(home, '.gbrain-scan-allow')}.` });
-    }
-  }
+  if (target === 'shared') for (const f of inv.files) lint.push(...sharedKeyLint(f.path, inv.contents.get(f.path)!, home));
 
   const routing = { own_phrases: Math.min(base.triggers.length, 20), phrases_skipped: Math.max(0, base.triggers.length - 20), routed: 0, examples: ex.examples.length, examples_routed: 0, misses: [] as string[] };
   const overlap: OverlapRow[] = [];

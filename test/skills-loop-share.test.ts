@@ -10,6 +10,7 @@ import { enablePersonalSource } from '../src/commands/skill-follow.ts';
 import { setSharedSkillPolicy } from '../src/core/shared-skills/policy.ts';
 import { getSharedSkill, listSharedSkills } from '../src/core/shared-skills/catalog.ts';
 import { checkSkill } from '../src/core/skills/check.ts';
+import { resolverHome } from '../src/core/skills/resolver/paths.ts';
 import {
   approveShareProposal,
   listShareProposals,
@@ -183,6 +184,20 @@ describe('G6 end-to-end team share proposal and publisher approval', () => {
         const rej = await rejectShareProposal(p2.proposal_id, { engine, reason: 'tampered', env: process.env });
         expect(rej.status).toBe('rejected');
         await expect(approveShareProposal(p2.proposal_id, { engine, yes: true, env: process.env })).rejects.toMatchObject({ code: 'skill_proposal_not_found' });
+
+        // A key is looked for again when the publisher approves, with the exceptions that hold then.
+        const shareKey = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'].join('-');
+        const keyed = makeShareSkill(dir, 'keyed-share', 'Post with ' + shareKey + '.');
+        const keyFinding = (await checkSkill(keyed, { target: 'shared', harness: null, env: process.env })).lint.find(l => l.code === 'skill_key_found')!;
+        const allowFile = join(resolverHome(process.env), '.gbrain-scan-allow');
+        writeFileSync(allowFile, /sha256:[0-9a-f]+/.exec(keyFinding.message)![0] + '\n');
+        const p3 = (await previewAndProposeShare(keyed, { engine, to: 'team-skills', yes: true, env: process.env })).proposal!;
+        rmSync(allowFile);
+        let keyRefusal: unknown;
+        try { await approveShareProposal(p3.proposal_id, { engine, yes: true, env: process.env }); } catch (e) { keyRefusal = e; }
+        expect(keyRefusal).toMatchObject({ code: 'skill_check_failed' });
+        expect(String((keyRefusal as Error).message)).not.toContain(shareKey);
+        await rejectShareProposal(p3.proposal_id, { engine, reason: 'holds a key', env: process.env });
 
         // 8. Approve p1 with exact hash on repo-less brain -> provisions team-skills without touching default, publishes to live catalog!
         const [defBefore] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', ['default']);
