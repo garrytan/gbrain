@@ -138,7 +138,7 @@ test('red-team 5th path: a re-claimed aggregator parent survives the wall-clock 
   // attempt-1 anchor and the sweep dead-letters the aggregation attempt
   // before it executes a line.
   const parent = await queue.add('agg-wallclock', {});
-  // `continue`: a killed child now applies its on_child_fail (#13088); this test is about the unblock path.
+  // `continue`: a killed child applies its on_child_fail (#13088); this test is about the unblock path.
   const child = await queue.add('child-wc', {}, { parent_job_id: parent.id, max_stalled: 1, on_child_fail: 'continue' });
   // Parent claimed long ago (attempt-1 anchor), then parked waiting-children.
   await engine.executeRaw(
