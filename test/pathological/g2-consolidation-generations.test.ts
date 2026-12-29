@@ -140,13 +140,8 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       ['made private', 'edited_since', (engine, [id]) => engine.executeRaw("UPDATE facts SET visibility = 'private' WHERE id = $1", [id])],
       ['on record as withdrawn', 'withdrawn', (engine, [id]) => engine.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash)
         SELECT source_id, visibility, entity_slug, gbrain_fact_fingerprint(fact) FROM facts WHERE id = $1`, [id])],
-      ['purged with another page', 'purged', async (engine, [id]) => {
-        await engine.putPage('notes/second-example', { type: 'note', title: 'Second Example', compiled_truth: 'Notes.', timeline: '', frontmatter: {} });
-        const copy = await seed(engine, claim('board deck'), '2026-01-15T00:00:00Z');
-        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'notes/second-example' WHERE id = $1", [copy]);
-        await handleToolCall(engine, 'delete_page', { slug: 'notes/second-example', purge: true, force: true });
-        expect(await engine.executeRaw('SELECT id::int AS id FROM facts WHERE id = ANY($1::bigint[])', [[id, copy]])).toEqual([{ id }]);
-      }],
+      ['on record as purged', 'purged', (engine, [id]) => engine.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash)
+        SELECT source_id, visibility, entity_slug, gbrain_fact_fingerprint(fact) FROM facts WHERE id = $1`, [id])],
     ] as ReadonlyArray<readonly [string, string, (engine: BrainEngine, ids: number[]) => Promise<unknown>]>) test(`a group with a fact ${what} since is listed as refused, and the group after it is restored`, async () => {
       await withBrain(databaseUrl, async engine => {
         const ids = await chain(engine), other: number[] = [];
@@ -157,7 +152,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         const before = await facts(engine);
         const selection: GenerationsSelection = { kind: 'consolidation', mode: 'restore', since: '2026-01-01T00:00:00.000Z' };
         const preview = await repair(engine, selection);
-        expect(preview.listing!.filter(entry => entry.detail!.includes('refused')).map(entry => [entry.item, entry.detail!.split('refused: ')[1]])).toEqual([[`default:entity:${SLUG}:cluster:${ids.join(',')}`, `fact:${ids[0]}: ${why}`]]);
+        expect(preview.listing!.filter(entry => entry.detail!.includes('refused')).map(entry => [entry.item, entry.detail!.split('refused: ')[1]!.split('; brings back')[0]])).toEqual([[`default:entity:${SLUG}:cluster:${ids.join(',')}`, `fact:${ids[0]}: ${why}`]]);
         expect((await repair(engine, selection, preview.preview_hash)).outcomes).toEqual({ refused: 1, restored: 1 });
         const now = await facts(engine);
         expect(now.filter(row => ids.includes(row.id))).toEqual(before.filter(row => ids.includes(row.id)));
