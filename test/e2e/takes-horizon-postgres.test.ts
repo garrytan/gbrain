@@ -68,4 +68,17 @@ d('take_horizons on Postgres (W7)', () => {
     expect(after).toBe(before);
     expect(after).not.toContain('horizon');
   });
+
+  test('#14774: the scan puts a wrongly stored deadline right and removes one the claim never stated', async () => {
+    const engine = getEngine();
+    const basil = await takeOn('companies/basil-example', 'Basil-example will ship by 2027-03-15', '2026-12-01');
+    const fern = await takeOn('companies/fern-example', 'Fern-example will ship by 2027/03/15', '2026-12-01');
+    for (const id of [basil, fern]) await setTakeHorizon(engine, id, '2027-12-31', 'stated');
+    const preview = await scanStatedHorizons(engine, { apply: false });
+    expect(preview.proposed.find(p => p.take_id === basil)).toMatchObject({ horizon_date: '2027-03-15', replaces: '2027-12-31' });
+    expect(preview.retracted.map(r => r.take_id)).toEqual([fern]);
+    expect((await scanStatedHorizons(engine, { apply: true })).cleared).toBe(1);
+    const stored = await readTakeHorizons(engine, [basil, fern]);
+    expect([stored.get(basil)?.horizon_date, stored.has(fern)]).toEqual(['2027-03-15', false]);
+  });
 });
