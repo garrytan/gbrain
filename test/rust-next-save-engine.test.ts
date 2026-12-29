@@ -695,6 +695,12 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
       expect((await other.call('get_page', { slug: `rules/${done.rule_id}`, source_id: 'alice' })).refused).toBe('page_not_found');
       expect((await other.call('correct', { receipt_id: done.receipt_id })).refused).toBe('correct_receipt_not_found');
     }
+    // A fact that is taken back and not replaced.
+    const open = await alice.call('remember', { ...about, fact: 'Grace has a boat', entity: 'people/grace-example', share: true });
+    expect(await alice.call('correct', { rule: 'Never mention the boat to Grace.', fact_id: String(open.id) })).toMatchObject({ state: 'committed', source_id: 'alice', effect: { fact: 'withdrawn' } });
+    const left = await carol.call('get_page', { slug: 'memory/unattributed', source_id: 'team', include_content: true });
+    expect(left.content).toContain('corrected');
+    expect(left.content).not.toContain('Never mention');
     // For everybody: a member proposes it.
     const shared = await carol.call('remember', { ...about, fact: 'Frank left', entity: 'people/frank-example', share: true });
     const ours = { rule: 'Never say that Frank left.', fact_id: String(shared.id), scope: 'team' };
