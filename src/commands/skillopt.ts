@@ -21,6 +21,7 @@ import {
 import { SKILLOPT_HELP_TEXT } from '../core/skillopt/help.ts';
 import { runSkillOpt, parseSplit } from '../core/skillopt/orchestrator.ts';
 import { checkpointOptimizerMode, checkpointPath, loadCheckpoint } from '../core/skillopt/checkpoint.ts';
+import { noteRemoval } from '../core/announced-removals.ts';
 import { noteSkillOptLoopDeprecated } from '../core/skillopt/loop-deprecation.ts';
 import { formatModelsUsedTable } from '../core/budget/models-used.ts';
 import { parsePositiveInt } from '../core/skillopt/output-cap.ts';
@@ -100,6 +101,7 @@ export async function runSkillOptCommand(engine: BrainEngine | null, args: strin
     process.exit(0);
   }
 
+  noteRemoval('skillopt');
   if (parsed.maxCostFlag === '--max-cost-usd' && parsed.maxCostUsd === 0) {
     process.stderr.write('gbrain skillopt: --max-cost-usd 0 is deprecated; it still means uncapped, but write --max-usd off.\n');
   }

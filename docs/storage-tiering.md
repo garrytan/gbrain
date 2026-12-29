@@ -8,7 +8,7 @@ GBrain supports storage tiering to separate version-controlled content from bulk
 
 ## Configuration
 
-Add a `storage` section to your `gbrain.yml` file in the brain repository root:
+Add a `storage` section to your `gbrain.yml` file in the brain repository root. A source rooted in a folder below it, such as `brain/`, can declare its own directories in `brain/gbrain.yml`:
 
 ```yaml
 storage:
