@@ -4,7 +4,7 @@
 //! replaces them, because Git's version counts.
 
 use crate::change::stay_private;
-use crate::facts::exactly;
+use crate::facts::{exactly, fingerprint};
 use crate::files::Shown;
 use crate::load::{is_copied, keep_copied, print_of, row_num, still_says};
 use crate::rows::{
@@ -91,14 +91,23 @@ pub struct Followed {
 }
 
 impl<T: Tables> Reader<T> {
+    /// What is private on this page and isn't said there for everybody as well.
     pub(crate) fn private_on(&self, id: u64) -> Result<BTreeSet<String>> {
+        let all = self.facts_of(id)?.into_iter();
+        let all = all.filter_map(|f| self.get::<Fact>(f, 0).transpose());
+        let all = all.collect::<Result<Vec<_>>>()?.into_iter();
+        let (closed, open): (Vec<_>, Vec<_>) =
+            (all.filter(|f| f.page == id)).partition(Fact::is_private);
         let mut private = BTreeSet::new();
-        for fact in self.facts_of(id)? {
-            let f = self.get::<Fact>(fact, 0)?;
-            private.extend(
-                f.filter(|f| f.page == id && f.is_private())
-                    .map(|f| exactly(&f.text)),
-            );
+        for f in closed {
+            let (words, subject) = (exactly(&f.text), self.subject_of(&f)?);
+            let mut is_open = false;
+            for o in open.iter().filter(|o| exactly(&o.text) == words) {
+                is_open |= self.subject_of(o)?.is(&subject);
+            }
+            if !is_open {
+                private.insert(words);
+            }
         }
         Ok(private)
     }
@@ -303,7 +312,9 @@ impl Writer<'_> {
             done.push(match (&f.now, page) {
                 (None, Some(p)) => self.file_gone(*p, f.save, at, in_git, lsn)?,
                 (None, None) => nothing,
-                (Some(now), p) => self.file_is(*p, f, &at_most(now, &cap), &its(now), in_git, lsn)?,
+                (Some(now), p) => {
+                    self.file_is(*p, f, &at_most(now, &cap), &its(now), in_git, lsn)?
+                }
             });
         }
         // Once all pages are there, so that it doesn't matter which comes first.
@@ -495,7 +506,12 @@ impl Writer<'_> {
         self.put_links(id, &new, &shown.links)
     }
     /// What others get of a text without these claims. What they didn't get of it before, such as somebody's own takes in a copied page, they don't get now.
-    pub(crate) fn still_open(&self, row: &Page, body: &Body, is_private: &dyn Fn(&str) -> bool) -> Shown {
+    pub(crate) fn still_open(
+        &self,
+        row: &Page,
+        body: &Body,
+        is_private: &dyn Fn(&str) -> bool,
+    ) -> Shown {
         let (truth, timeline) = body.open.clone().unwrap_or_else(|| {
             let Body {
                 truth, timeline, ..
@@ -557,6 +573,11 @@ impl Writer<'_> {
         }
         let (mut rows, mut replaced, mut hides) = (BTreeMap::new(), Vec::new(), false);
         let mut closed = false;
+        let private = facts.iter().filter(|f| f.0.is_private());
+        let private: BTreeSet<String> = private.map(|f| fingerprint(&f.0.text)).collect();
+        // Only a private row of this file can have been opened in it, and it isn't one that is still there.
+        let was_row =
+            |f: &Fact| f.page == page && f.in_file && !private.contains(&fingerprint(&f.text));
         for (fact, about) in facts {
             let by = fact.superseded_by;
             let print = print_of(fact)?;
@@ -568,7 +589,7 @@ impl Writer<'_> {
                 ..fact.clone()
             };
             let on = Some((&*row.slug, page));
-            let new = self.as_saved(&fact, on, about.as_deref())?;
+            let new = self.as_saved(&fact, on, about.as_deref(), &was_row)?;
             let words = exactly(&new.text);
             let subject = self.r.subject_said(&new, about.as_deref())?;
             if new.is_private() && !fact.is_private() {
@@ -589,6 +610,11 @@ impl Writer<'_> {
                     Some(n) => Some(n) != number,
                     None => false,
                 };
+                // The private row is still there, so this one is somebody else's.
+                let is_another = is_another
+                    || f.is_private()
+                        && !new.is_private()
+                        && private.contains(&fingerprint(&f.text));
                 if !is_another && self.r.subject_of(f)?.is(&subject) {
                     let order = (!is_copied || !still_says(&f.kept, &print), *id);
                     same = Some(same.map_or(order, |s: (bool, u64)| s.min(order)));

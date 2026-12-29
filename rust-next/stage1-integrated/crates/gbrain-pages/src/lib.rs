@@ -95,7 +95,7 @@ fn withdrawal(source: &str, path: &str, bytes: &[u8]) -> Result<Withdrawal, Stri
 }
 
 /// Where facts are that no page is about, and private ones.
-fn is_holding(slug: &str) -> bool {
+pub fn is_holding(slug: &str) -> bool {
     let last = |name| slug == name || slug.strip_suffix(name).is_some_and(|s| s.ends_with('/'));
     last("memory/unattributed") || last("memory/private")
 }

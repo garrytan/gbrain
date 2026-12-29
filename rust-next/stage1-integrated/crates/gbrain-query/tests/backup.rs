@@ -240,6 +240,7 @@ fn a_backup_and_a_restore_say_which_embeddings_have_to_be_made_again() {
     std::fs::rename(d.0.join("brain"), d.0.join("old")).unwrap();
     let without = restore();
     assert_eq!(without["embeddings_missing"], json!({ "m": { "passages": 1, "bytes": "The market is in the north.".len() } }), "{without}");
+    assert!(without["from_the_backup"].as_str().unwrap().starts_with("Who is in, who reads which source"), "{without}");
     assert!(without["notice"].as_str().unwrap().starts_with("Passages without an embedding: 1, about 7 tokens."), "{without}");
 
     // As the notice says.

@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Test, by_agent, local, member, new_page, with};
-use gbrain_records::rows::{Change, Source};
+use gbrain_records::rows::{Change, Chunk, Source};
 use gbrain_save::commands::Who;
 use gbrain_save::page::revision;
 use serde_json::{Value, json};
@@ -1547,4 +1547,105 @@ fn a_fact_is_saved_as_fast_on_a_long_page_as_its_length_allows() {
         long < short * 24,
         "{short:?} with 2,000 facts and {long:?} with 16,000"
     );
+}
+
+#[test]
+fn a_forgotten_fact_is_gone_from_every_row_that_says_it() {
+    let mut b = Test::new("every-row");
+    let bob = member("bob", "team");
+    for slug in ["projects/gate", "projects/lane"] {
+        b.write("team", slug, "text\n");
+    }
+    let mut asked = 0;
+    let mut say = |b: &Test, fact: &str, on: &str, more: Value| {
+        asked += 1;
+        let r = format!("r{asked}");
+        let p = json!({ "fact": fact, "entity": on, "provenance": "chat", "share": true, "request_id": r });
+        b.ok(&bob, "remember", with(&p, more))["id"].clone()
+    };
+    let forget = |b: &Test, id: &Value| {
+        let p = json!({ "fact_id": id, "reason": "wrong", "request_id": format!("forget {id}") });
+        b.ok(&bob, "forget", p)
+    };
+    let rows = |b: &Test, on: &str, word: &str| {
+        let text = b.text("team", on).unwrap();
+        let has = |l: &&str| l.starts_with("| ") && l.to_lowercase().contains(word);
+        text.lines()
+            .filter(has)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let gone = |b: &Test, on: &str, word: &str, n: usize| {
+        let all = rows(b, on, word);
+        assert_eq!(all.len(), n, "{all:?}");
+        for row in all {
+            assert!(
+                row.contains("~~ |") && row.contains("| forgotten: wrong"),
+                "{row}"
+            );
+        }
+        let now = b.brain().engine().store.snapshot().unwrap();
+        let page = now.unchecked().page_at("team", on).unwrap().unwrap();
+        let seen = now.unchecked().children::<Chunk>(page).unwrap();
+        assert!(
+            !format!("{seen:?}").to_lowercase().contains(word),
+            "{seen:?}"
+        );
+    };
+
+    // Another fact had taken its place.
+    let old = say(&b, "The code is violet", "projects/gate", json!({}));
+    say(
+        &b,
+        "The code is orange",
+        "projects/gate",
+        json!({ "replaces": old }),
+    );
+    forget(&b, &old);
+    gone(&b, "projects/gate", "violet", 1);
+    assert!(rows(&b, "projects/gate", "violet")[0].contains("superseded by #2"));
+    assert!(!rows(&b, "projects/gate", "orange")[0].contains("~~"));
+
+    // It was said again, in other capitals too, and either one is forgotten.
+    for (word, first) in [("crimson", false), ("amber", true)] {
+        let claim = format!("The door is {word}");
+        let old = say(&b, &claim, "projects/gate", json!({}));
+        let other = say(
+            &b,
+            "The door is ochre",
+            "projects/gate",
+            json!({ "replaces": old }),
+        );
+        let again = claim.to_uppercase() + ".";
+        let new = say(&b, &again, "projects/gate", json!({ "replaces": other }));
+        forget(&b, if first { &old } else { &new });
+        gone(&b, "projects/gate", word, 2);
+    }
+
+    // The same words about something else are another fact, until they are forgotten for everybody.
+    let gate = say(&b, "The roof is indigo", "projects/gate", json!({}));
+    say(&b, "The roof is indigo", "projects/lane", json!({}));
+    forget(&b, &gate);
+    gone(&b, "projects/gate", "indigo", 1);
+    assert!(!rows(&b, "projects/lane", "indigo")[0].contains("~~"));
+    say(&b, "The wall is teal", "projects/lane", json!({}));
+    let nobody = b.ok(
+        &bob,
+        "remember",
+        json!({ "fact": "The wall is Teal.", "provenance": "chat", "share": true, "request_id": "nobody" }),
+    );
+    let a = forget(&b, &nobody["id"]);
+    assert_eq!(a["notices"][0]["code"], "forgotten_everywhere");
+    gone(&b, "projects/lane", "teal", 1);
+    b.rebuilt();
+    for (on, word) in [
+        ("gate", "violet"),
+        ("gate", "crimson"),
+        ("gate", "amber"),
+        ("lane", "teal"),
+    ] {
+        let on = format!("projects/{on}");
+        let n = rows(&b, &on, word).len();
+        gone(&b, &on, word, n);
+    }
 }

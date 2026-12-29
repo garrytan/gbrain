@@ -612,9 +612,10 @@ impl Ask<'_> {
             Ok(plan)
         };
         if self.p.preview {
-            let mut answer = make()?.answer;
-            answer["status"] = "preview".into();
-            return Ok(answer);
+            let mut plan = make()?;
+            self.say_who_reads(&mut plan);
+            plan.answer["status"] = "preview".into();
+            return Ok(plan.answer);
         }
         self.need("expected_revision", self.p.expected_revision.as_ref())?;
         self.save_with(make, |_, save, answer, check| match &*which.borrow() {

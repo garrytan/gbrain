@@ -1,7 +1,9 @@
 //! `remember` and `forget`: one row of a facts table for each.
 
 use crate::commands::{Ask, Plan, Shown, hash, normal, notice};
-use crate::facts::{Fact, HOLDING, PRIVATE, REPLACED, as_read, facts, struck, with_fact};
+use crate::facts::{
+    FORGOTTEN, Fact, HOLDING, PRIVATE, REPLACED, as_read, facts, struck, with_fact,
+};
 use crate::page::revision;
 use crate::{Result, refuse, time};
 use gbrain_git::{Base, Bytes, File};
@@ -11,6 +13,7 @@ use gbrain_records::files::Pages;
 use gbrain_records::rows::{self, Withdrawal};
 use gbrain_records::store::Store;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const KINDS: [&str; 5] = ["fact", "event", "preference", "commitment", "belief"];
 /// Who made a claim, and the note that says so at the end of its row. Without one it would be the user's own once the brain is made again from its
@@ -300,7 +303,7 @@ impl Ask<'_> {
                     return refuse("invalid_params", format!("Fact {id} is in the source {}, and this one would go to {source}. Nothing was saved.", was.source), format!("Pass source_id: {}.", was.source));
                 }
                 if was.path == path {
-                    text = self.without(&source, &text, id, &gone, Some((Some(row), &from)), &format!("{REPLACED}{row}"))?;
+                    text = self.without(&source, &text, id, &gone, (Some(row), &from), &format!("{REPLACED}{row}"))?;
                 } else if was.is_private() != is_apart && !self.is_whole_private(&source) {
                     return refuse(
                         "invalid_params",
@@ -308,7 +311,7 @@ impl Ask<'_> {
                         format!("Save it without replaces, then forget {id}."),
                     );
                 } else {
-                    let text = self.without(&source, &was.file, id, &gone, Some((None, &from)), &format!("superseded by a fact on {on}"))?;
+                    let text = self.without(&source, &was.file, id, &gone, (None, &from), &format!("superseded by a fact on {on}"))?;
                     files.push(File { path: was.path, bytes: Some(Bytes(text.into_bytes())), base: was.newest.base, from: None });
                 }
                 answer["status"] = "superseded".into();
@@ -365,23 +368,38 @@ impl Ask<'_> {
         self.save(|| {
             let (fact, page) = self.fact(&id)?;
             let mut answer = json!({ "id": id, "reason": reason, "expired": true, "page": page.page.slug, "protocol_version": PROTOCOL });
-            let text = if fact.expired_at.is_empty() { self.without(&page.source, &page.file, &id, &fact, None, &format!("forgotten: {reason}"))? } else { page.file.clone() };
-            answer["revision"] = revision(&self.seen(&page.source, &text)).into();
             let is_private = page.is_private();
+            // It stays forgotten in every copy of the notes, and in a brain that is made again from them.
+            let about = if fact.subject.is_empty() { "*" } else { &fact.subject };
+            let gone = Withdrawal::of(&page.source, readers(&fact.visibility, is_private), about, &fact.text, &time::today(self.who.now));
+            let why = format!("{FORGOTTEN} {reason}");
+            let text = self.without_all(&page, &gone, &why)?;
+            if fact.expired_at.is_empty() && text == page.file {
+                return refuse("not_found", format!("Fact {id} isn't in the facts table of its page any more. Nothing was changed."), "Read the page, and change its text with edit_page if it still says so.");
+            }
+            answer["revision"] = revision(&self.seen(&page.source, &text)).into();
+            let now = self.host.store().snapshot()?;
             let mut files = Vec::new();
             // With a private page's file in it, all of the save stays where that page is.
             if text != page.file || is_private {
                 files.push(File { path: page.path, bytes: Some(Bytes(text.into_bytes())), base: page.newest.base, from: None });
             }
+            // The words may be on other pages too. One that is private where this one isn't, or the other way round, can't be in the same save.
+            let on: BTreeSet<u64> = now.unchecked().facts_withdrawn_by(&gone)?.iter().map(|f| f.1.page).filter(|p| *p != page.number).collect();
+            for other in on {
+                let Some(p) = now.read_page(&self.who.caller, other)? else { continue };
+                let Some(p) = self.page(&page.source, &p.slug)?.filter(|p| p.is_private() == is_private) else { continue };
+                match self.without_all(&p, &gone, &why) {
+                    Ok(text) if text != p.file => files.push(File { path: p.path, bytes: Some(Bytes(text.into_bytes())), base: p.newest.base, from: None }),
+                    _ => (),
+                }
+            }
             // Nobody can say whom it was about, so it's taken for everybody. A page that he can't read is none to him.
-            let has_page = self.host.store().snapshot()?.read_page(&self.who.caller, fact.about)?.is_some();
+            let has_page = now.read_page(&self.who.caller, fact.about)?.is_some();
             if !has_page && !fact.subject.contains('/') {
                 answer["notices"] = json!([notice("forgotten_everywhere", &format!("This fact was attached to no page. So the same words are forgotten everywhere in the source {}, also about others.", page.source))]);
             }
-            // It stays forgotten in every copy of the notes, and in a brain that is made again from them.
-            let about = if fact.subject.is_empty() { "*" } else { &fact.subject };
-            let gone = Withdrawal::of(&page.source, readers(&fact.visibility, is_private), about, &fact.text, &time::today(self.who.now));
-            if !self.host.store().snapshot()?.unchecked().is_withdrawn_in_file(&gone)? {
+            if !now.unchecked().is_withdrawn_in_file(&gone)? {
                 files.push(File { path: gone.path(), bytes: Some(Bytes(gone.text().into_bytes())), base: Base::Nothing, from: None });
             }
             Ok(Plan { source: page.source, files, is_private, answer })
@@ -431,6 +449,29 @@ impl Ask<'_> {
             ),
         }
     }
+    /// The page's file with every row marked that this takes away, also those that another fact had replaced before.
+    fn without_all(&self, page: &Shown, gone: &Withdrawal, why: &str) -> Result<String> {
+        let now = self.host.store().snapshot()?;
+        let slug = &page.page.slug;
+        let mut text = page.file.clone();
+        for f in self.unsaid(&page.source, facts(&page.file))? {
+            let about = match gbrain_pages::slug(&f.entity) {
+                none if none.is_empty() && !gbrain_pages::is_holding(slug) => slug.clone(),
+                about => about,
+            };
+            if readers(&f.visibility, page.is_private()) == gone.visibility
+                && now.unchecked().withdraws(gone, &about, &f.claim)?
+            {
+                let end = if f.valid_until.is_empty() {
+                    &gone.withdrawn_on
+                } else {
+                    &f.valid_until
+                };
+                text = struck(&text, f.row, end, why)?;
+            }
+        }
+        Ok(text)
+    }
     /// The page with this fact struck out, and every other row that says the same to the same readers. `new` is the fact that
     /// replaces it, with its row if that is on this page, and when it begins.
     fn without(
@@ -439,13 +480,13 @@ impl Ask<'_> {
         file: &str,
         id: &str,
         fact: &rows::Fact,
-        new: Option<(Option<u64>, &str)>,
+        (new, begins): (Option<u64>, &str),
         why: &str,
     ) -> Result<String> {
         let mut all = self.unsaid(source, facts(file))?;
         all.retain(|f| {
             f.active
-                && new.is_none_or(|(row, _)| row != Some(f.row))
+                && new != Some(f.row)
                 && f.claim == trim(&fact.text)
                 && f.visibility == fact.visibility
         });
@@ -461,13 +502,8 @@ impl Ask<'_> {
                 "Read the page, and change its text with edit_page if it still says so.",
             );
         }
-        let today = time::today(self.who.now);
         all.iter().try_fold(file.to_owned(), |text, f| {
-            let end = match new {
-                Some((_, begins)) => time::replaced(&f.valid_from, &f.valid_until, begins, self.who.now),
-                None if f.valid_until.is_empty() => today.clone(),
-                None => f.valid_until.clone(),
-            };
+            let end = time::replaced(&f.valid_from, &f.valid_until, begins, self.who.now);
             struck(&text, f.row, &end, why)
         })
     }

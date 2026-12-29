@@ -489,15 +489,17 @@ impl Writer<'_> {
         self.file_waits(f.page, lsn)
     }
 
-    /// The fact as a save gives it. What it is on and about goes by the names the save gives, also if the caller took the row of another fact. A save doesn't lift the mark, neither of the same words about the same subject, nor of the page whose earlier name this one is on.
+    /// The fact as a save gives it. What it is on and about goes by the names the save gives, also if the caller took the row of another fact. A save doesn't lift the mark, neither of the same words about the same subject, nor of the page whose earlier name this one is on. `is_it` says which of them this one can be. Any other is a fact of its own: whoever says the same for everybody may not know of the private one, and must not find out.
     pub(crate) fn as_saved(
         &self,
         fact: &Fact,
         page: Option<(&str, u64)>,
         about: Option<&str>,
+        is_it: &dyn Fn(&Fact) -> bool,
     ) -> Result<Fact> {
         let subject = self.r.subject_said(fact, about)?;
-        let same = self.r.facts_saying(&fact.source, &fact.text, &subject)?;
+        let mut same = self.r.facts_saying(&fact.source, &fact.text, &subject)?;
+        same.retain(|s| is_it(&s.1));
         let was = page.map_or(Ok(false), |p| self.r.was_private(&fact.source, p.0))?;
         let mut f = Fact {
             about: 0,

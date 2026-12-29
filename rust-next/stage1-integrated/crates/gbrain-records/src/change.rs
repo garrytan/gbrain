@@ -261,7 +261,7 @@ impl Writer<'_> {
             }
             Change::PutFact { fact, page, about } => {
                 let page = self.now_at(&fact.source, page.as_deref())?;
-                let fact = self.as_saved(fact, page, about.as_deref())?;
+                let fact = self.as_saved(fact, page, about.as_deref(), &|_| true)?;
                 let id = self.save_fact(&fact, page, about.as_deref(), &[], lsn)?;
                 Ok(json!({ "fact": id, "lsn": lsn }))
             }
@@ -273,7 +273,7 @@ impl Writer<'_> {
                 at,
             } => {
                 let page = self.now_at(&fact.source, page.as_deref())?;
-                let fact = self.as_saved(fact, page, about.as_deref())?;
+                let fact = self.as_saved(fact, page, about.as_deref(), &|_| true)?;
                 let id = self.save_fact(&fact, page, about.as_deref(), replaces, lsn)?;
                 for old in replaces {
                     self.end_fact(*old, (id, &fact.valid_from), at, lsn)?;

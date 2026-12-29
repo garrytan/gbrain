@@ -216,6 +216,8 @@ struct Vector {
     vector: Vec<f32>,
 }
 
+const FROM_THE_BACKUP: &str = "Who is in, who reads which source and what was purged are as they were when the backup was made. If the owner has taken access from somebody or purged something since, he has to do it again, before anybody else connects.";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = run(&args) {
@@ -273,7 +275,7 @@ fn run(args: &[String]) -> Result<()> {
             // Private pages and saves of such a source are here, and the rest of it isn't.
             let elsewhere: Vec<_> = brain.records.engine().store.newest().access.sources.iter().map(|s| s.id.clone()).filter(|id| places.iter().all(|p| p.source != *id)).collect();
             let missing = brain.columns().keys().map(|c| Ok((c.clone(), brain.left(c)?))).collect::<Result<BTreeMap<_, _>>>()?;
-            let mut said = json!({ "restored": dir, "sources_without_a_repository": elsewhere, "embeddings_missing": missing, "status": brain.status()? });
+            let mut said = json!({ "restored": dir, "sources_without_a_repository": elsewhere, "embeddings_missing": missing, "status": brain.status()?, "from_the_backup": FROM_THE_BACKUP });
             if let Some(most) = missing.values().max_by_key(|l| l.passages).filter(|l| l.passages > 0) {
                 said["notice"] = format!(
                     "Passages without an embedding: {}, about {} tokens. They are found only by their words until they have one. `gbrain embed --dry-run` says what making them costs, and `gbrain embed` makes them. \

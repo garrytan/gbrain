@@ -74,6 +74,13 @@ impl<T: Tables> Reader<T> {
         let all = self.withdrawn_with(&w.source, &w.visibility, &w.fingerprint)?;
         Ok(all.iter().any(|o| o.subject == w.subject))
     }
+    /// Whether it takes away these words about `subject`, a name in the same source.
+    pub fn withdraws(&self, w: &Withdrawal, subject: &str, claim: &str) -> Result<bool> {
+        let source = &w.source;
+        Ok(w.fingerprint == fingerprint(claim)
+            && (w.subject == "*"
+                || (self.subject(source, subject)?).is(&self.subject(source, &w.subject)?)))
+    }
     /// Those of a source. If one has files of several days, the first one counts.
     fn withdrawals(&self, source: &str) -> Result<Vec<Withdrawal>> {
         let all = self.children::<Withdrawal>(STORE)?.into_iter().map(|w| w.1);

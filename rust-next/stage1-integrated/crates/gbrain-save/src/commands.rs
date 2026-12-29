@@ -604,6 +604,19 @@ impl Ask<'_> {
             "world"
         }
     }
+    /// At the terminal anything can be saved as private, also where that is for somebody else.
+    pub fn say_who_reads(&self, plan: &mut Plan) {
+        let access = self.access();
+        let who = access.owners_of(&plan.source);
+        let is_his = who.is_empty() || who.contains(&access.settings.owner);
+        if !self.who.caller.local || !plan.is_private || is_his {
+            return;
+        }
+        let said = format!("What is private in the source {} is for {}, and also for their agents. No agent of the brain's owner reads it there. To keep it for the owner, save it in a source of the owner's.", plan.source, who.join(" and "));
+        let mut all = plan.answer["notices"].as_array().cloned().unwrap_or_default();
+        all.push(notice("private_for_others", &said));
+        plan.answer["notices"] = all.into();
+    }
     /// What he is told if only an owner of the source could read what he saves.
     pub fn check_private(&self, access: &Access, source: &str) -> Result<()> {
         if self.owns(access, source) {
@@ -913,7 +926,8 @@ impl Ask<'_> {
                 return self.receipt(&known, request);
             }
             let before = self.access();
-            let plan = make()?;
+            let mut plan = make()?;
+            self.say_who_reads(&mut plan);
             self.check_rules(&plan)?;
             let check = |access: &Access| {
                 // What he may do was looked up while the save was made.
