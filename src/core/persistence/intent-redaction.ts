@@ -225,6 +225,9 @@ export function redactJson<T>(value: T, needles: readonly string[], exact?: Read
   return walk(value) as T;
 }
 
+/** The saves a backup restore cancelled because they had not finished (shared-skills/restore.ts). */
+export const CANCELLED_BY_RESTORE = "state='cancelled' AND error_code IN ('restore_recovery','restore_new_brain')";
+
 /** Requests in `sourceId` that target one of `slugs` and still hold an intent (page purge), in sequence order after `after`. */
 export async function findRequestsForSlugs(engine: BrainEngine, sourceId: string, slugs: readonly string[], limit = 10_000, after = '0'): Promise<Array<IntentRedactionTarget & { sequence: string }>> {
   return engine.executeRaw<IntentRedactionTarget & { sequence: string }>(`SELECT id::text AS id,principal_kind,principal_id,sequence::text AS sequence FROM persistence_requests
