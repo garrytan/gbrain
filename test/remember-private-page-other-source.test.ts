@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Notice } from '../src/core/agent-output.ts';
+import { proposeRevision } from '../src/core/access/policy.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
@@ -89,6 +90,26 @@ for (const backend of testBackends()) describe(`[${backend}] a fact about somebo
     // An archived source is read by nobody, so its pages decide nothing.
     await engine.executeRaw("UPDATE sources SET archived=true WHERE id='mine'");
     expect(await save(ctx, 'Carol Example sings.', CAROL)).toMatchObject({ stored: 'world', why: [] });
+  }), 240_000);
+
+  test('is saved private too when only some people may read the page, and older open ones are listed', () => plain(async (engine, ctx) => {
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('mail', 'mail', '{"owner_only":true}')`);
+    const page = (sourceId: string, slug: string, frontmatter = {}) => engine.putPage(slug, { type: 'person', title: slug, compiled_truth: 'Notes.', frontmatter }, { sourceId });
+    await page('journal', 'people/some-readers', { readable_by: ['bob-example'] });
+    await page('journal', 'people/made-from-it', { derived_from: ['people/some-readers'] });
+    await page('journal', 'closed/by-folder');
+    await page('mail', 'people/of-the-owner');
+    await proposeRevision(engine, 'journal', [{ id: 'closed', prefix: 'closed/', readable_by: ['member:bob-example'] }], { origin: 'cli', store: 'database' });
+    const limited = ['closed/by-folder', 'people/made-from-it', 'people/of-the-owner', 'people/some-readers'];
+    const saved: Record<string, unknown> = {};
+    for (const slug of [...limited, BOB]) saved[slug] = (await save(ctx, `A new thing about ${slug}.`, slug)).stored;
+    expect(saved).toEqual({ ...Object.fromEntries(limited.map(slug => [slug, 'private'])), [BOB]: 'world' });
+    for (const slug of [...limited, BOB]) await save(ctx, `Said openly about ${slug}.`, slug, { visibility: 'world' });
+    expect((await repair(engine, { driftClass: 'other-source' })).listing.map((entry: { detail: string }) => entry.detail.replace(/\d+/, 'N')).sort())
+      .toEqual(limited.map(slug => `fact N about ${slug} visibility world -> private (remotely readable now)`));
+    // The name as it was given finds a page whose slug has a sign that a fact's name can't keep.
+    await page('journal', 'people/gina_example', { visibility: 'private' });
+    expect(await save(ctx, 'Gina Example moved.', 'people/gina_example')).toMatchObject({ stored: 'private', why: [expect.stringContaining('people/gina_example in source journal')] });
   }), 240_000);
 
   test('says nothing about the page to a caller who cannot read it', () => plain(async engine => {
