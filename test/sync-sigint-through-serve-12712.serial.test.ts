@@ -60,11 +60,11 @@ async function serve(sock: string, secret: string, at: 'start' | 'running'): Pro
     sync_start: () => { press('start'); return { ok: true, protocol: 2 as const, jobId: 'job-1' }; },
     sync_status: () => {
       press('running');
-      if (aborts > 0) return { ok: true, protocol: 2, state: 'done', sourceId: 'default', startedAt: 1, elapsedMs: 2, result: STOPPED };
-      if (++polls > 20) return { ok: true, protocol: 2, state: 'error', startedAt: 1, elapsedMs: 2, jobError: 'the serve was never asked to stop' };
-      return { ok: true, protocol: 2, state: 'running', startedAt: 1, elapsedMs: 1, phase: 'import' };
+      if (aborts > 0) return { ok: true, protocol: 2 as const, state: 'done' as const, sourceId: 'default', startedAt: 1, elapsedMs: 2, result: STOPPED };
+      if (++polls > 20) return { ok: true, protocol: 2 as const, state: 'error' as const, startedAt: 1, elapsedMs: 2, jobError: 'the serve was never asked to stop' };
+      return { ok: true, protocol: 2 as const, state: 'running' as const, startedAt: 1, elapsedMs: 1, phase: 'import' };
     },
-    sync_abort: () => { aborts++; return { ok: true, protocol: 2, state: 'aborting' }; },
+    sync_abort: () => { aborts++; return { ok: true, protocol: 2 as const, state: 'aborting' as const }; },
   }, { secret }) ?? undefined;
   if (!server) throw new Error('could not bind the test socket');
 }
