@@ -32,6 +32,7 @@ import { tagLengthHold } from '../tag-limit.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
 import { assertPageRevision, REVISION_BACKFILL_PENDING, type PageSnapshot } from '../page-state/types.ts';
 import { GIT_HOLD_OP, gitHoldFingerprint, gitHoldFix, readGitHold } from './sync-holds.ts';
+import { DETACHED_REASON } from './detached-pages.ts';
 import { clearDeletedPageHolds } from './sync-hold-delete.ts';
 import { hostOperatorFix, recordRoute } from './held-reads.ts';
 import { heldFileMessage, PAGE_CHANGED_DURING_PREPARATION_MESSAGE, sourceCheckoutMissingRefusal } from './verb-errors.ts';
@@ -602,8 +603,9 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
   // G7a: a page whose file its private transition removed (withheld_source_path) writes it again; the file is absent by design.
   // So does a strict page that was private from its first write (database_only_reason private, no file ever recorded): it
   // writes its file for the first time when it turns world.
-  const withheld = !snapshot?.page.source_path && (Boolean(snapshot?.page.withheld_source_path) || (!before && !!snapshot && !snapshot.page.source_uri
-    && isPrivacyClass((await engine.executeRaw<{ reason: string | null }>('SELECT database_only_reason AS reason FROM pages WHERE id=$1', [snapshot.page.id]))[0]?.reason)));
+  const databaseOnlyReason = !before && snapshot && !snapshot.page.source_path
+    ? (await engine.executeRaw<{ reason: string | null }>('SELECT database_only_reason AS reason FROM pages WHERE id=$1', [snapshot.page.id]))[0]?.reason : null;
+  const withheld = !snapshot?.page.source_path && (Boolean(snapshot?.page.withheld_source_path) || (!snapshot?.page.source_uri && isPrivacyClass(databaseOnlyReason)));
   if (!before && snapshot && !snapshot.page.deleted_at && !options.allowMissing && !withheld) {
     // A declared db_only page has no canonical file by design and publishes to
     // the database only. gbrain.yml is consulted only here, where the write
@@ -613,6 +615,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     // canonical file publishes to the database only; a recorded file that went
     // missing still refuses below.
     if (publishesDatabaseOnly(root, row.slug, snapshot)) return undefined;
+    // A page that was kept when its file went away (detached-pages.ts) lives in the database until a file comes back.
+    if (databaseOnlyReason === DETACHED_REASON) return undefined;
     if (options.deleting === true && content === null && !snapshot.page.source_path && !capturedPath) return undefined;
     // G2: on a strict source a removal Git already holds (a replay after the door commit landed) completes in the database;
     // G7a: one whose file HEAD still holds (only the worktree copy is gone) is committed through the door.
