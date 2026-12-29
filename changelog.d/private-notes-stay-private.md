@@ -12,7 +12,7 @@ important: security
 - `include_private: false` and `gbrain config set context.private_notes off` also cover the recent facts sent beside a pack or delta.
 
 ### Known
-- After a page was moved between sources, a withdrawal was synced from another copy or a very old brain was upgraded, a search hit on an older piece of a page can still show a forgotten open fact. This was so before, and private facts aren't affected.
+- A search hit on an old piece of a page can still show a forgotten open fact after the page was moved between sources or a very old brain was upgraded. This was so before; private facts are not affected.
 
 What this can't cover, such as a private page your agent opened with its own tools, stands in the [guide](docs/guides/ambient-recall.md).
 
