@@ -471,7 +471,6 @@ src/commands/setup-brain-layout.ts#countNotes>walk	catch_empty	1
 src/commands/setup-brain-layout.ts#noteTitle	catch_empty	1
 src/commands/setup-openclaw-wakeshift.ts#openclawGatewayBind	catch_empty	1
 src/commands/setup-serves.ts#isScript	catch_empty	1
-src/commands/shared-exposure-local.ts#claudeCodeChannelPlugins	catch_empty	1
 src/commands/skillify-check.ts#recentlyModified	catch_empty	1
 src/commands/skillify-check.ts#runSkillifyCheckTarget	catch_empty	1
 src/commands/skillpack/harness.ts#dualPlaneConfig	catch_empty	1
@@ -807,7 +806,6 @@ src/core/context/proactive-brief.ts#counterpartyEmails	capability_refusal_swallo
 src/core/context/proactive-brief.ts#counterpartyEmails	promise_catch_empty	1
 src/core/context/proactive-brief.ts#googleSources	capability_refusal_swallowed	1
 src/core/context/proactive-brief.ts#googleSources	catch_empty	1
-src/core/context/recall-needed.ts#fireRetrieval	promise_catch_empty	1
 src/core/context/reflex.ts#warmReflex	catch_empty	1
 src/core/context/resolve-ipc.ts#ensureIpcSecretAtPath	catch_empty	1
 src/core/context/resolve-ipc.ts#readIpcSecret	catch_empty	1
@@ -923,7 +921,6 @@ src/core/egress-budget.ts#resultByteCap	catch_empty	1
 src/core/eligibility/policy.ts#loadTrustReadConfig>read	catch_empty	1
 src/core/eligibility/scan.ts#currentCursor	promise_catch_empty	2
 src/core/eligibility/stamp.ts#applyFenceRowTrust	catch_empty	1
-src/core/eligibility/stamp.ts#heldFenceLines	catch_empty	1
 src/core/eligibility/stamp.ts#stampPageTrust	catch_empty	1
 src/core/eligibility/stamp.ts#stampRowTrust	catch_empty	1
 src/core/embed-backfill-submit.ts#keylessEmbedBackfill	promise_catch_empty	1

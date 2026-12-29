@@ -22,7 +22,19 @@ export interface McpToolDef {
     destructiveHint?: boolean;
     idempotentHint?: boolean;
   };
+  /** `anthropic/maxResultSizeChars` on the tools in WHOLE_TEXT_OPS. */
+  _meta?: Record<string, unknown>;
 }
+
+/**
+ * Tools that return the text the caller named, whole: page bodies and assembled evidence. Claude Code saves a text result over 50,000
+ * characters to a file and shows the model only its path, unless the tool declares its own limit in `tools/list`
+ * (https://code.claude.com/docs/en/mcp#raise-the-limit-for-a-specific-tool); other clients ignore the key. Listings stay
+ * out: they page with limit and cursor. So do `search`, `query` and `recall`, whose answers are made to fit (answer-size.ts).
+ */
+const WHOLE_TEXT_OPS: ReadonlySet<string> = new Set(['assemble_evidence', 'get_page', 'fetch', 'get_chunks']);
+/** The most Claude Code accepts; the server's own budgets stay the real limit. */
+const WHOLE_TEXT_RESULT_CHARS = 500_000;
 
 /**
  * Convert a single ParamDef to a JSON Schema fragment. Recursive on `items`
@@ -154,6 +166,7 @@ export function buildToolDefs(ops: OperationMeta[], opts?: { strictParams?: bool
         ...(strict ? { additionalProperties: false as const } : {}),
       },
       ...(annotations ? { annotations } : {}),
+      ...(WHOLE_TEXT_OPS.has(op.name) ? { _meta: { 'anthropic/maxResultSizeChars': WHOLE_TEXT_RESULT_CHARS } } : {}),
     };
   });
 }

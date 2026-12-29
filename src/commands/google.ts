@@ -62,6 +62,8 @@ import {
 } from '../core/creds/redirect.ts';
 import { createSession, pollClaim, relayUrl } from '../core/creds/relay-client.ts';
 import { gbrainPath, isThinClient, loadConfig } from '../core/config.ts';
+import { isRustNext } from '../core/rust-next/kind.ts';
+import { rustNextRefusal } from '../core/rust-next/refusal.ts';
 import { exitCliError } from '../cli/cli-error.ts';
 import { opError } from '../core/ops/contract.ts';
 import { deriveSourceId } from '../core/google/types.ts';
@@ -931,7 +933,14 @@ export async function runGoogleStatus(args: string[]): Promise<void> {
   try {
     const { loadConfig, toEngineConfig } = await import('../core/config.ts');
     const cfg = loadConfig();
-    if (cfg) {
+    if (isRustNext(cfg)) {
+      const [{ linkedGoogle }, { rustNextConfig }] = await Promise.all([import('../core/rust-next/google-settings.ts'), import('../cli/rust-next/client.ts')]);
+      for (const { id, account, services } of linkedGoogle(rustNextConfig(cfg!).dir)) {
+        if (onlyAccount && account !== onlyAccount) continue;
+        linkedServices.set(account, new Set([...linkedServices.get(account) ?? [], ...services]));
+        linkedSources.push({ id, account });
+      }
+    } else if (cfg) {
       const { createEngine } = await import('../core/engine-factory.ts');
       const engineConfig = toEngineConfig(cfg);
       const engine = await createEngine(engineConfig);
@@ -1228,6 +1237,9 @@ export async function runGoogle(args: string[]): Promise<void> {
       json: args.includes('--json'),
       legacy: { ok: false, status: 'error', reason: 'thin_client', message: msg },
     });
+  }
+  if (isRustNext(cfg) && !['connect', 'status', 'calendars', 'disconnect'].includes(sub)) {
+    throw rustNextRefusal(`\`gbrain google ${sub}\`${sub === 'setup' ? ' (connect the account with `gbrain google connect`, then add it with `gbrain sources add <id> --kind google --account <email>`)' : ''}`);
   }
   if (sub === 'connect') return runGoogleConnect(rest);
   if (sub === 'status') return runGoogleStatus(rest);

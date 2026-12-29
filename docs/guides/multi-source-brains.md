@@ -230,7 +230,7 @@ the page then stays there. Between two sources with the same readers nothing
 is marked.
 
 **Facts saved later.** When you save a fact in another source about somebody
-whose page is private here, `remember` saves it private and says so. To keep it
+whose page here is private or limited to some people, `remember` saves it private and says so. To keep it
 with the page, pass this source as `source_id`; to share it, pass
 `visibility: "world"`. `gbrain repair visibility --class other-source` lists the
 open facts other sources already hold about such pages.

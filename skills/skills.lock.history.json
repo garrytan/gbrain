@@ -638,9 +638,10 @@
       "fb7ae8746a578500d6789b68ff40049037aa4d337b65b42f7c1745ae7080c2db"
     ],
     "conventions/page-privacy.md": [
-      "2acc7014db00e62bc9ee41d721dd09c3bda3e19d9ea929d0d09fc6b32598fb4a",
+      "ba67ed8276c225413e5c5056a97c8da484264ae4fc06c9cfa50fbff55f904d96",
       "ccaa3f8f996eca27cfc57a7c1b0d1979057c8253f9b7672fed31183e569410c9",
-      "f2fb32fa6e89a2fb4d2f68050cb164e0207a13d6745f2cb76db49bea2840eef5"
+      "f2fb32fa6e89a2fb4d2f68050cb164e0207a13d6745f2cb76db49bea2840eef5",
+      "fb1f2d0ef820e5ce87dfd7ba492d47260f21b12b9b802face19ce424e899e8d6"
     ],
     "conventions/path-discipline.md": [
       "8af5415721bd115e6979c96688bcf542a32675809ada9aaedbb6706a40926954"

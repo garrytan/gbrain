@@ -538,6 +538,7 @@ test/extract-atoms-world-fence-rows.test.ts
 test/extract-endpoint-revision.serial.test.ts
 test/extract-entities-managed.test.ts
 test/extract-facts-fence-failure-health-8758.test.ts
+test/extract-ner-lost-links-13596.test.ts
 test/extract-stale-frontmatter-loop-9295.test.ts
 test/extract-stale-managed-signal-gbra438.test.ts
 test/extract-timeline-from-meetings-managed.test.ts
@@ -610,6 +611,7 @@ test/forget-large-source-13271.test.ts
 test/forget-one-id-9738.test.ts
 test/forgotten-claim-after-speaker-correction-12768.test.ts
 test/forgotten-facts-in-answers.test.ts
+test/forgotten-facts-older-pieces.test.ts
 test/frontmatter-reserved-keys-6454.test.ts
 test/fts-language-stamp.serial.test.ts
 test/full-sync-follows-renames-13399.test.ts
@@ -932,6 +934,7 @@ test/mcp-sources-not-readable.test.ts
 test/meeting-timeline-entries.test.ts
 test/member-forget-refusal-9101.test.ts
 test/member-read-access.test.ts
+test/member-rule-stays-with-its-member.test.ts
 test/memory-moment/scoped-corrections-draft-only.test.ts
 test/memory-moment/scoped-corrections-general-wording.test.ts
 test/memory-moment/scoped-corrections-shadow.test.ts
@@ -1517,6 +1520,7 @@ test/sync-legacy-retry-actions-6696.test.ts
 test/sync-legacy-slug-adoption-6727.test.ts
 test/sync-legacy-sweep-resume-7189.test.ts
 test/sync-level-reuse-across-gbra133.test.ts
+test/sync-limited-page-name.test.ts
 test/sync-managed-rename-tombstone-13015.test.ts
 test/sync-metafile-foreign-slug-7341.test.ts
 test/sync-mirror-catchup-gst2515.test.ts
