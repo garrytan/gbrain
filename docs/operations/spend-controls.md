@@ -852,7 +852,9 @@ image or OCR model is active, plain `gbrain embed --stale` scopes pending
 stale images into the same read-only work plan used for estimates, non-TTY
 exit-3 consent prompts, and preflight exit-1 `--max-usd` refusals — even when
 the text embedding model is a free local provider like Ollama. Local text
-providers stay approval-free when no paid image or OCR work is in scope. Pass
+providers stay approval-free when no paid image or OCR work is in scope. The
+text is embedded first, then the images, inside one time budget
+(`GBRAIN_EMBED_TIME_BUDGET_MS`). Pass
 `--no-images` to skip the automatic image sweep on `--stale`, or `--images`
 to run only the metered image sweep in the foreground.
 

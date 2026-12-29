@@ -54,7 +54,7 @@ import { movedDeletes, recordedPath } from './sync-moved-deletes.ts';
 import { clearDeletesWithheld, deleteSetHash, MOVED_DELETES_READ, readDeletesWithheld, readOriginDeletedMarker, retireOriginDeletedMarker, writeDeletesWithheld, type DeletesWithheld } from './sync-markers.ts';
 import { isCompactMatched, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
 import { SETTLE_MISMATCH_STREAK, type ManagedSyncPassValue, type PassRoundSummary } from './sync-pass-row.ts';
-import { syncClassAction, type SyncClassAction } from './sync-classify.ts';
+import { leavingBlobs, syncClassAction, type SyncClassAction } from './sync-classify.ts';
 import type { SyncAdmission } from './sync-admission.ts';
 import type { Action } from '../agent-output.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
@@ -217,7 +217,9 @@ export function readPassGitRenames(engine: BrainEngine, level: ShadowLevel): Pro
     if (level.mode === 'working') manifests.push(await confirmRenameIdentities(engine, level.gitRoot, 'HEAD', null, buildDetachedWorkingTreeManifest(level.gitRoot), confirm));
     if (!manifests.length) return { map: null, downgrades: [] };
     const downgrades = manifests.flatMap(manifest => manifest.downgradedRenames ?? []).map(pair => ({ ...pair, from: passEntryPaths(level, pair.from).sourcePath, to: passEntryPaths(level, pair.to).sourcePath }));
-    const map = new Map(manifests.flatMap(manifest => manifest.renamed.map(pair => [pair.to, { from: pair.from, ...(pair.identityHead ? { identityHead: pair.identityHead } : {}) }] as const)));
+    const map = new Map<string, { from: string; identityHead?: string }>();
+    // #14001: a file moved in a commit and again on disk comes from where the commit moved it.
+    for (const { renamed } of manifests) for (const [to, pair] of renamed.map(({ from, to, identityHead }) => [to, { from: map.get(from)?.from ?? from, ...(identityHead ? { identityHead } : {}) }] as const)) map.set(to, pair);
     return { map, downgrades };
   })();
   holder[PASS_GIT_RENAMES] = promise;
@@ -461,7 +463,7 @@ async function resolveTombstoneRenameTargets(
   const candidatePaths = new Set(candidates.map(c => c.entry.path));
   const { twinsAt, directImportSlugs, slugClaimants, slugWinners, losingClaimPaths, pathByPath } = buildTombstoneArbitration(level, input, candidatePaths, resolvedSlugs);
   const leavingAt = new Map<string, ShadowPath[]>();
-  for (const gone of leavingByPath.values()) for (const oid of new Set(gone.state.record?.blobOids ?? [])) {
+  for (const gone of leavingByPath.values()) for (const oid of new Set(leavingBlobs(gone.state))) {
     const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]);
   }
   const hasLiveHeldRename = async (entry: ShadowPath, tombstoneId?: number | null): Promise<boolean> => {
@@ -658,7 +660,7 @@ export async function deferInFlightRenameDeletes(engine: BrainEngine, level: Sha
   if (!deletes.length || !arriving.length) return deferred;
   const leavingByPath = new Map(deletes.map(entry => [entry.path, entry]));
   const leavingAt = new Map<string, ShadowPath[]>();
-  for (const gone of deletes) for (const oid of new Set(gone.state.record?.blobOids ?? [])) {
+  for (const gone of deletes) for (const oid of new Set(leavingBlobs(gone.state))) {
     const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]);
   }
   const gitMap = (await readPassGitRenames(engine, level)).map;
@@ -869,7 +871,7 @@ async function applyDeleteValve(
   const moving = (entry: ShadowPath) => {
     if (known.has(entry.path)) return false;
     if (confirmedRenameOrigins.has(entry.path) || sameSlugRenameOrigins.has(entry.path) || heldRenameOrigins.has(syncOriginPath(passEntryPaths(level, entry.path).sourcePath))) { moves++; return true; }
-    const oid = entry.state.record?.blobOids.find(blob => (arriving.get(blob) ?? 0) > 0 && (tombstoneTwins.get(blob) ?? 0) === 0);
+    const oid = leavingBlobs(entry.state).find(blob => (arriving.get(blob) ?? 0) > 0 && (tombstoneTwins.get(blob) ?? 0) === 0);
     if (oid === undefined) return false;
     arriving.set(oid, arriving.get(oid)! - 1);
     moves++;
@@ -1167,7 +1169,11 @@ async function writeRecords(engine: BrainEngine, level: ShadowLevel, writes: Rec
   });
 }
 
-/** Row 13: adopt the level into the page's record, keeping `r.parser` (arm 1: revision only, on `fileSame`). */
+/**
+ * Row 13: adopt the level into the page's record, keeping `r.parser` (arm 1: revision only, on `fileSame`). By hash the level is
+ * the file of a later write, so the record names that file alone: the fingerprints of the file imported before it would make that
+ * file read as the page's when it comes back.
+ */
 async function adoptRecords(engine: BrainEngine, level: ShadowLevel, state: PassApplyState): Promise<void> {
   const adopt = await filterYielding(level.paths, entry => entry.result.cls === 'adopt' && entry.pageId !== null && entry.revision !== null && entry.state.level !== null);
   if (!adopt.length) return;
@@ -1177,7 +1183,9 @@ async function adoptRecords(engine: BrainEngine, level: ShadowLevel, state: Pass
     const { sourcePath } = passEntryPaths(level, entry.path);
     const base: Omit<SyncImportProvenance, 'recorded_at' | 'validated'> = prior ? (({ recorded_at: _r, validated: _v, file_tags, ...rest }) => file_tags && prior.blob_oid === entry.state.level ? { ...rest, file_tags } : rest)(prior)
       : { source_id: level.sourceId, incarnation: level.incarnation, page_id: entry.pageId!, origin: sourcePath, raw_sha256: entry.state.levelSha256 ?? '', gbrain_version: VERSION, working: level.mode === 'working' };
-    return { pageId: entry.pageId!, revision: entry.revision!, record: { ...base, blob_oid: entry.state.level!, disk_blob_oid: entry.state.diskOid ?? prior?.disk_blob_oid ?? entry.state.level!, revision: entry.revision! } };
+    const written = entry.state.attested?.hash != null && entry.state.levelSha256 === entry.state.attested.hash ? entry.state.attested.hash : null;
+    return { pageId: entry.pageId!, revision: entry.revision!, record: { ...base, ...(written !== null ? { raw_sha256: written, disk_sha256: written } : {}), blob_oid: entry.state.level!,
+      disk_blob_oid: entry.state.diskOid ?? (written === null ? prior?.disk_blob_oid : null) ?? entry.state.level!, revision: entry.revision! } };
   });
   state.adopted += (await writeRecords(engine, level, writes, state.recorded)).size;
 }

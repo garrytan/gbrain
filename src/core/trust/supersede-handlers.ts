@@ -89,11 +89,12 @@ export async function restatedPrivateCopy(engine: BrainEngine, sourceId: string,
 /** The pending supersede_fact proposal for a contested write, inside its publication transaction. */
 export async function recordContestedFact(tx: BrainEngine, input: { sourceId: string; oldId: number; oldTier: TrustTier; newId: number; newTier: TrustTier; guard: string;
   /** GST-2511: the widening the writer asked for; the new row is stored at `from` and the owner's accept sets `to`. */ visibility?: { from: string; to: string };
-  /** GST-2875: the new row was written database-only (no page), so no fence can withdraw the widening. */ pageless?: boolean }): Promise<{ proposal_ref: string }> {
+  /** GST-2875: the new row was written database-only (no page), so no fence can withdraw the widening. */ pageless?: boolean;
+  /** A sync read the new words in the note's file, so the old ones are not written back into it (trust/deleted-lines.ts). */ rewordedInFile?: boolean }): Promise<{ proposal_ref: string }> {
   const { id } = await insertTrustProposal(tx, {
     action: 'supersede_fact', sourceId: input.sourceId, target: { table: 'facts', id: input.oldId }, related: { table: 'facts', id: input.newId },
     proposer: input.guard, before: { guard: input.guard, old: { id: input.oldId, tier: input.oldTier }, new: { id: input.newId, tier: input.newTier },
-      ...(input.visibility ? { visibility: input.visibility } : {}), ...(input.visibility && input.pageless ? { pageless: true } : {}) },
+      ...(input.visibility ? { visibility: input.visibility } : {}), ...(input.visibility && input.pageless ? { pageless: true } : {}), ...(input.rewordedInFile ? { reworded_in_file: true } : {}) },
   });
   return { proposal_ref: trustProposalRef(id) };
 }
