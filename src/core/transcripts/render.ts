@@ -52,6 +52,7 @@ import { join } from 'node:path';
 import { DEFAULT_BYTES_WARN } from '../content-sanity.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, trailingDanglingLabel, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
 import type { DanglingForm } from '../secret-scan-labeled.ts';
+import { aboveNext, isAddressShape, loginSpans, sureLogins } from '../address-logins.ts';
 import { loadUserPatterns } from '../skillpack/harvest-lint.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { ensureWellFormed } from '../text-safe.ts';
@@ -128,17 +129,29 @@ export interface RedactedSession {
   imperativeFlags?: readonly boolean[];
   /** Session-wide claimed secret echo dictionary from redactSession, reused for metadata redaction. */
   echoValues?: EchoDictionary;
+  /** The logins with the shape of an address that some text of the session gives away. */
+  logins?: ReadonlySet<string>;
   /** Per message: where the secrets stood in its text (well-formed, `sanitizeForJsonb`). User patterns are not listed. */
   spans?: ReadonlyArray<readonly RedactedSpan[]>;
 }
 
 /** Start, end and rule of one redacted secret. */
 export type RedactedSpan = [from: number, to: number, rule: string];
+/** A login that looks like an email address: its rule in a span, and its mark, the same as before addresses stayed readable, so a page saved then is still the same page. */
+export const LOGIN_RULE = 'login_address';
+const LOGIN_MARK = 'user-pattern';
 
-let known: WeakMap<TranscriptMessage, readonly RedactedSpan[]> | undefined;
-/** Places in a message that are redacted whatever the rules find there now (known-secrets.ts). */
-export function setKnownSpans(message: TranscriptMessage, spans: readonly RedactedSpan[]): void {
-  (known ??= new WeakMap()).set(message, spans);
+let known: WeakMap<TranscriptMessage, { spans: readonly RedactedSpan[]; here: boolean }> | undefined;
+/** Places in a message that are redacted whatever the rules find there now (known-secrets.ts); `here`: an address there is known to be no login anywhere else. */
+export function setKnownSpans(message: TranscriptMessage, spans: readonly RedactedSpan[], here = false): void {
+  (known ??= new WeakMap()).set(message, { spans, here });
+}
+
+let knownLogins: WeakMap<ParsedSession, ReadonlySet<string>> | undefined;
+/** Logins that a message which is gone from the session gave away (known-secrets.ts). */
+export const loginsKnown = (session: ParsedSession): ReadonlySet<string> => knownLogins?.get(session) ?? new Set();
+export function setLoginsKnown(session: ParsedSession, logins: ReadonlySet<string>): void {
+  if (logins.size) (knownLogins ??= new WeakMap()).set(session, logins);
 }
 
 export type ImportRedactionPattern = { regex: RegExp; source: string };
@@ -174,7 +187,8 @@ export function scanOnly(session: ParsedSession, text: string | null | undefined
  * the user put in their file, nothing else. The harvest defaults (emails, a
  * private name, channel names) are for skills that get published; in the
  * user's own saved conversations those words stay as they were said.
- * Passwords and keys are found by the secret scan in `redactSession`.
+ * Passwords and keys are found by the secret scan in `redactSession`, and a
+ * login that looks like an email address by `loginSpans` there.
  */
 export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRedactionPattern[] {
   return loadUserPatterns(userPatternsPath ?? defaultUserPatternsPath());
@@ -231,37 +245,52 @@ export function redactSession(
   let imperativesFlagged = 0;
   const echoValues: EchoDictionary = new Map();
 
-  const plan = (text: string, leadingDangling: DanglingForm | null = null): RedactionPlan =>
+  const plans: RedactionPlan[] = [];
+  /** What the message before each says about it: `pw:`, and then the password alone. */
+  const befores = new Map<RedactionPlan, string>();
+  const plan = (text: string, leadingDangling: DanglingForm | null = null): RedactionPlan => {
     // sanitizeForJsonb (NUL-strip + well-form): transcripts capture raw tool
     // output that legitimately carries U+0000, which Postgres text/jsonb
     // reject at the write boundary (#4392).
     // TRANSCRIPT_LANE_SCAN_OPTS: transcripts opt into the assignment
     // heuristic, the labeled-credential detector and the transcript-only
     // rules (see doc comment above); the shared scanner keeps all off by default.
-    planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues });
+    const planned = planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues });
+    plans.push(planned);
+    return planned;
+  };
 
   const apply = (p: RedactionPlan, into?: RedactedSpan[][]): string => {
     redactionCount += p.redactions.length;
     const spans: RedactedSpan[] = [];
-    let out = applyRedaction(p, spans);
-    into?.push(spans);
-    for (const { regex } of patterns) {
-      out = out.replace(regex, () => {
-        redactionCount++;
-        return '<REDACTED:user-pattern>';
-      });
-    }
+    // A login that looks like an email address, also where another field says it again.
+    const found = loginSpans(p.text, logins, befores.get(p)).filter(({ start, end }) => !p.claimed.some(c => c.abs < end && start < c.end));
+    redactionCount += found.length;
+    let out = applyRedaction(found.length ? { ...p, claimed: [...p.claimed, ...found.map(({ start, end }) => ({ abs: start, end, pattern: LOGIN_MARK }))].sort((a, b) => a.abs - b.abs || b.end - a.end) } : p, spans);
+    into?.push(spans.map(([from, to, rule]) => [from, to, rule === LOGIN_MARK ? LOGIN_RULE : rule]));
+    const mark = () => {
+      redactionCount++;
+      return '<REDACTED:user-pattern>';
+    };
+    for (const { regex } of patterns) out = out.replace(regex, mark);
     return out;
   };
-
   // Phase 1: plan every field.
   const imperativeFlags: boolean[] = [];
   const turns = scanOnlyTurns(session);
   let leading: DanglingForm | null = null;
-  const planMessage = (text: string, spans?: readonly RedactedSpan[]) => {
+  let before = '';
+  const onlyHere = new Set<RedactionPlan['claimed'][number]>();
+  const planMessage = (text: string, earlier?: { spans: readonly RedactedSpan[]; here: boolean }) => {
     const planned = plan(text, leading);
-    if (spans) planned.claimed = [...planned.claimed, ...spans.map(([abs, end, pattern]) => ({ abs, end, pattern }))].sort((a, b) => a.abs - b.abs || b.end - a.end);
+    if (earlier) {
+      const claimed = earlier.spans.map(([abs, end, rule]) => ({ abs, end, pattern: rule === LOGIN_RULE ? LOGIN_MARK : rule }));
+      if (earlier.here) for (const one of claimed) onlyHere.add(one);
+      planned.claimed = [...planned.claimed, ...claimed].sort((a, b) => a.abs - b.abs || b.end - a.end);
+    }
     leading = trailingDanglingLabel(planned.text, TRANSCRIPT_LANE_SCAN_OPTS);
+    befores.set(planned, before);
+    before = aboveNext(planned.text);
     return planned;
   };
   const planned = session.messages.map(m => {
@@ -295,6 +324,10 @@ export function redactSession(
   }
 
   // Phase 2: apply with the complete dictionary.
+  // Every text that was read, also one that is not saved, and every value a rule or an earlier import knows.
+  const logins = sureLogins(plans.map(p => p.text), plans.map(p => befores.get(p) ?? ''));
+  for (const { text, claimed } of plans) for (const c of claimed) if (!onlyHere.has(c) && isAddressShape(text.slice(c.abs, c.end))) logins.add(text.slice(c.abs, c.end));
+  for (const login of loginsKnown(session)) logins.add(login);
   const spans: RedactedSpan[][] = [];
   const messages = planned.map(({ m, text, speaker }) => ({
     ...m,
@@ -309,7 +342,7 @@ export function redactSession(
     meta.raw = raw;
   }
 
-  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, ...(echoValues.size ? { echoValues } : {}) };
+  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, logins, ...(echoValues.size ? { echoValues } : {}) };
 }
 
 // ── Rendering ────────────────────────────────────────────────────────────────

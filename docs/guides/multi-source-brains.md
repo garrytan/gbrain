@@ -135,7 +135,8 @@ pass the write source as `source_id`. An open page in another source stops
 nothing, and a caller who can't read the private page isn't told about it.
 
 In addition, an unsourced local mutating CLI command (`put`, `edit`,
-`append`, `call`, or `sync`) run from a secondary clone (full or sparse) that
+`append`, `call`, `correct`, `rules approve`, `rules retire`,
+`questions pin`, or `sync`) run from a secondary clone (full or sparse) that
 shares a normalized Git `origin` with a registered canonical source—and
 explicit-path `gbrain sync --repo`, `gbrain import`, or `sync_brain` with
 `repo` targeting such a clone or linked worktree—refuses before writing with
@@ -222,6 +223,12 @@ of the page it was made from, and the two get separated, it gets
 `visibility: private` first. A page that leaves a private source gets that mark
 too, unless you pass `--open`. With `--open`, what the private source remembers
 about it besides the page stays there.
+
+**Facts saved later.** When you save a fact in another source about somebody
+whose page is private here, `remember` saves it private and says so. To keep it
+with the page, pass this source as `source_id`; to share it, pass
+`visibility: "world"`. `gbrain repair visibility --class other-source` lists the
+open facts other sources already hold about such pages.
 
 **Links.** Pages in a private source link to pages in the default source as
 usual. A link from a page in the default source to a moved page disappears
@@ -460,7 +467,9 @@ who may read it, before any member's bot connects:
   local CLI); rewriting it without `readable_by` keeps those readers, and the
   member shares it by naming readers (`readable_by: [alice-example,
   group:team-a]`). An edit to an existing page that names no readers leaves it
-  shared. `POST /ingest` refuses such a credential. Pages derived from such a
+  shared. A member's credential may add readers to a page and take itself out,
+  never anyone else: only the owner's credential does, or a member's in a
+  source bound to that member (`gbrain access member source`). `POST /ingest` refuses such a credential. Pages derived from such a
   page (extracted atoms, chronicle events, `derived_from` pages, and a
   synthesized concept that uses it) are readable by no remote caller, the
   writer included. A page teammates should read (a shared `people/` or
@@ -883,6 +892,11 @@ hand. `gbrain sync` detects an unreachable or non-ancestor anchor
 automatically and recovers: either a full reimport (anchor object missing)
 or a direct tree-to-tree diff against the orphaned bookmark (anchor present
 but rewritten), advancing the anchor to the new HEAD when it completes.
+When the anchor is missing only because the clone was made again and holds
+just the newest commit, sync fetches the full history first, so notes deleted
+or renamed upstream are deleted and renamed here too. If the history can't be
+fetched, or upstream no longer has that commit, sync keeps the pages whose
+file is gone, names them and writes no file for them.
 
 ## Sources in a Git subfolder
 

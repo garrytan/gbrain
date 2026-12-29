@@ -1053,3 +1053,60 @@ fn very_many_files_of_a_pass_that_was_cut_short_are_taken_back() {
     very_many_are_taken_back(true);
     very_many_are_taken_back(false);
 }
+
+#[test]
+fn a_file_is_as_old_as_its_first_commit_and_as_new_as_its_last() {
+    let (_d, repo) = brain("times");
+    let r = Repo::open(&repo, "main", no_step()).unwrap();
+    let began = r.head().unwrap().unwrap();
+    let commit = |at: u64, what: &[&str]| {
+        git(&repo, &["add", "-A"]);
+        let mut c = Command::new("git");
+        c.current_dir(&repo)
+            .env("GIT_COMMITTER_DATE", format!("{at} -0500"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        c.args(["-c", "user.name=person", "-c", "user.email=person@example.com"]);
+        assert!(c.args(what).status().unwrap().success());
+    };
+    let now = ["commit", "-qm", "x"];
+    let long = "One line.\nAnother line.\nAnd a third one.\n";
+    put(&repo.join("a b.md"), long);
+    put(&repo.join("gone.md"), "x\n");
+    put(&repo.join("é.md"), "x\n");
+    commit(1_600_000_000, &now);
+    fs::create_dir_all(repo.join("new")).unwrap();
+    fs::rename(repo.join("a b.md"), repo.join("new/a\tb.md")).unwrap();
+    fs::remove_file(repo.join("gone.md")).unwrap();
+    commit(1_600_000_100, &now);
+    let middle = r.head().unwrap().unwrap();
+    // Two branches at once, and a file that only the merge has.
+    git(&repo, &["checkout", "-qb", "side"]);
+    put(&repo.join("side.md"), "x\n");
+    commit(1_600_000_300, &now);
+    git(&repo, &["checkout", "-q", "main"]);
+    put(&repo.join("é.md"), "y\n");
+    commit(1_600_000_200, &now);
+    git(&repo, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    put(&repo.join("merge.md"), "x\n");
+    commit(1_600_000_400, &now);
+    let head = r.head().unwrap().unwrap();
+    let all = r.times(None, &head).unwrap();
+    let day = |n: u64| 1_600_000_000 + n;
+    assert_eq!(all.of("new/a\tb.md"), Some((day(0), day(100))));
+    assert_eq!(all.of("é.md"), Some((day(0), day(200))));
+    assert_eq!(all.of("side.md"), Some((day(300), day(300))));
+    assert_eq!(all.of("merge.md"), all.of("never.md"));
+    let last = r.times(Some(&middle), &head).unwrap();
+    assert_eq!(last.of("é.md"), Some((day(200), day(200))));
+    assert_eq!(last.of("side.md"), Some((day(300), day(300))));
+    assert!(r.times(None, &began).unwrap().of(ALICE).unwrap().0 > day(400));
+    for (name, value) in [
+        ("log.showRoot", "false"),
+        ("log.follow", "true"),
+        ("log.showSignature", "true"),
+        ("color.ui", "always"),
+    ] {
+        git(&repo, &["config", name, value]);
+        assert_eq!(r.times(None, &head).unwrap(), all, "{name}");
+    }
+}

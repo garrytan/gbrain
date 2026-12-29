@@ -45,6 +45,8 @@ import { afterConnectorPublish, connectorDryRunResult, deleteConnectorPage, publ
 import { slugifyPath } from '../sync.ts';
 import { decidedSets } from '../entities/identity-decisions.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
+import { canHandOver } from '../connectors/fence-carry.ts';
+import { carryContextFacts } from '../persistence/context-facts.ts';
 import { applyContactPage, hiddenPageKept, ownerOfLeftPage, recordContactMove } from '../contact-page-apply.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../phone-key.ts';
@@ -186,9 +188,9 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     const current = (await listEntityIdentities(engine, { slug, slugSourceId: sourceId })).find(m => m.slug === slug && m.source_id === sourceId);
     if (current?.established_by === APPLE_CONTACTS_LINK_ORIGIN) await unlinkContact(engine, current.entity_id, slug, sourceId);
   };
-  const removePage = async (relPath: string) => {
-    await unlinkOurs(slugifyPath(relPath));
-    await deleteConnectorPage(ctx, relPath, `apple-contacts(${sourceId}): remove ${relPath}`, 'the contact was deleted in Apple Contacts');
+  const removePage = async (relPath: string, movedTo?: string) => {
+    if (!movedTo || await canHandOver(engine, sourceId, slugifyPath(relPath), movedTo)) await unlinkOurs(slugifyPath(relPath));
+    await deleteConnectorPage(ctx, relPath, `apple-contacts(${sourceId}): remove ${relPath}`, 'the contact was deleted in Apple Contacts', movedTo);
   };
   const io = (id: string, render: ReturnType<typeof appleContactRender> | null, onWrite: (relPath: string) => void) => ({
     existingPath: () => existingPath(id),
@@ -206,7 +208,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       onWrite(relPath);
       return slug;
     },
-    moved: async (oldSlug: string, newSlug: string) => { await recordContactMove(engine, sourceId, oldSlug, newSlug); apart = undefined; },
+    moved: async (oldSlug: string, newSlug: string) => { if (await canHandOver(engine, sourceId, oldSlug, newSlug)) await recordContactMove(engine, sourceId, oldSlug, newSlug, tx => carryContextFacts(tx, sourceId, oldSlug, newSlug)); apart = undefined; },
     remove: removePage,
     setApart: async (named: string, slug: string) => { const line = await hiddenPageKept(engine, sourceId, named, slug); if (line) log(`[apple-contacts] ${line}`); },
     skippedHandAuthored: (relPath: string) => log(`[apple-contacts] skipping hand-authored ${relPath}`),

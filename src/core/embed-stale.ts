@@ -1,3 +1,4 @@
+import { EMBED_SKIP_FILTER_FRAGMENT } from './embed-skip.ts';
 import { readProjectionSnapshot, installPageEmbeddings } from './page-state/projections.ts';
 import { prepareEmbeddingProjections, countArchivedEmbeddingWork } from './embedding-readiness.ts';
 import { readContentChunksEmbeddingDim } from './embedding-dim-check.ts';
@@ -333,10 +334,10 @@ export async function embedStalePages(
     embedFn?: (texts: string[], o: { abortSignal?: AbortSignal }) => Promise<Float32Array[]>;
     embeddingSignature?: string;
   } = {},
-): Promise<{ embedded: number; pagesProcessed: number; aborted: boolean; reason?: string }> {
+): Promise<{ embedded: number; pagesProcessed: number; aborted: boolean; reason?: string; /** Pages left out for their `embed_skip` marker; absent when none. */ embedSkipped?: number }> {
   const embedFn = opts.embedFn ?? (async (texts: string[], fnOpts: { abortSignal?: AbortSignal }) =>
     embedBatchWithBackoff(texts, { abortSignal: fnOpts.abortSignal }));
-  const result: { embedded: number; pagesProcessed: number; aborted: boolean; reason?: string } = { embedded: 0, pagesProcessed: 0, aborted: false };
+  const result: Awaited<ReturnType<typeof embedStalePages>> = { embedded: 0, pagesProcessed: 0, aborted: false };
   // #9715: a brain with embedding off (either plane) sends no page text, whichever phase or repair asked.
   if (await embeddingSendBlocked(engine)) return result;
   // S2: stale = NULL in the registry-ACTIVE column (the one upsertChunks
@@ -353,6 +354,10 @@ export async function embedStalePages(
       return result;
     }
     try {
+      // #13533: as the stale sweep's own selection, whichever phase or repair listed the page.
+      const [stored] = await engine.executeRaw<{ embeddable: boolean }>(
+        `SELECT ${EMBED_SKIP_FILTER_FRAGMENT} AS embeddable FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL`, [sourceId, slug]);
+      if (stored && !stored.embeddable) { result.embedSkipped = (result.embedSkipped ?? 0) + 1; continue; }
       const segmented = await readSegmentedEmbedPage(engine, { sourceId, slug });
       if (segmented) {
         const page = await embedSegmentedPage(engine, segmented, { embedFn, signal: opts.signal, signature: opts.embeddingSignature });

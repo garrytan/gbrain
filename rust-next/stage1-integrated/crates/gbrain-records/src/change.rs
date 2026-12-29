@@ -4,7 +4,8 @@
 //! the same rows, so a log can be replayed.
 
 use crate::access::is_id;
-use crate::facts::{Made, withdrawn};
+use crate::facts::{Made, exactly, withdrawn};
+use crate::load::{is_copied, with_copied};
 use crate::rows::{
     Body, Change, Chunk, Fact, Link, Loading, Origin, OtherName, Page, Row, Settings, Source, Take,
     TimelineEntry, Version,
@@ -367,6 +368,7 @@ impl Writer<'_> {
             words_purged: false,
             ..new.clone()
         };
+        times(&mut new, old.as_ref(), at);
         let mut text = old.is_none();
         // What a private page of this name has said is private, also on a page that is open or new.
         let is_named = (old.as_ref()).is_some_and(|o| o.slug == new.slug && o.deleted_at.is_none());
@@ -388,6 +390,20 @@ impl Writer<'_> {
             }
             let was = self.r.get::<Body>(page, 0)?.unwrap_or_default();
             text = was != *body;
+            // On an open page the time is for all who read it, so a line that they don't see doesn't move it.
+            let is_open = !o.is_private() && !new.is_private();
+            let shown = |b: &Body| b.open.clone().filter(|_| is_open).unwrap_or_else(|| (b.truth.clone(), b.timeline.clone()));
+            // A file can call open what is private here, and that isn't shown either.
+            let private = if is_open { self.r.private_on(page)? } else { Default::default() };
+            let now = if private.is_empty() || self.pages.is_none() {
+                shown(body)
+            } else {
+                self.still_open(&new, body, &|c| private.contains(&exactly(c))).open
+            };
+            let says = |p: &Page| (p.title.clone(), p.kind.clone(), p.frontmatter.clone(), p.slug.clone());
+            if shown(&was) == now && says(o) == says(&new) {
+                new.updated_at.clone_from(&o.updated_at);
+            }
             if !o.is_private() && new.is_private() {
                 for slug in names_of(o) {
                     self.said_in_private(&o.source, slug, o, &was)?;
@@ -406,6 +422,7 @@ impl Writer<'_> {
                     truth: was.truth,
                     timeline: was.timeline,
                     open: was.open,
+                    kept: Value::Null,
                 };
                 let n = self.next("row")?;
                 self.put(page, n, &v)?;
@@ -439,6 +456,21 @@ impl Writer<'_> {
         }
         Ok(other)
     }
+    /// A copied page that came from another source has links to pages there. The same name in its text still means those.
+    fn links_elsewhere(
+        &self,
+        had: &[(u64, Link)],
+        source: &str,
+        slug: &str,
+    ) -> Result<Option<u64>> {
+        for (_, l) in had.iter().filter(|(_, l)| l.to != 0 && is_copied(&l.kept)) {
+            let to = self.r.get::<Page>(l.to, 0)?;
+            if to.is_some_and(|p| p.source != source && names_of(&p).any(|n| n == slug)) {
+                return Ok(Some(l.to));
+            }
+        }
+        Ok(None)
+    }
     pub(crate) fn put_links(
         &mut self,
         page: u64,
@@ -451,9 +483,13 @@ impl Writer<'_> {
             ..l.clone()
         };
         let had = self.r.children::<Link>(page)?;
-        let mut wanted = Vec::new();
+        let mut wanted: Vec<Link> = Vec::new();
         for (slug, link) in links {
-            let to = match self.r.page_meant(&new.source, slug, false)? {
+            let to = match self.links_elsewhere(&had, &new.source, slug)? {
+                None => self.r.page_meant(&new.source, slug, false)?,
+                to => to,
+            };
+            let to = match to {
                 // A link that is there stays, also to a page that is deleted, or else to one that had this name before.
                 None => (self.r.called(&new.source, slug)?.into_iter())
                     .filter(|c| had.iter().any(|(_, h)| h.to == c.0))
@@ -468,6 +504,7 @@ impl Writer<'_> {
                 ..link.clone()
             });
         }
+        let (had, wanted) = with_copied(had, wanted)?;
         let (add, had) = compare(had, wanted, plain, |l| &l.kept);
         for (id, l) in had {
             self.drop_link(page, id, &l)?;
@@ -484,6 +521,16 @@ impl Writer<'_> {
         }
         let id = self.next("row")?;
         self.put(page, id, &link)?;
+        self.link_is_there(page, id, &link, &row.source)
+    }
+    /// Notes by what it's found, and what it was made from.
+    pub(crate) fn link_is_there(
+        &mut self,
+        page: u64,
+        id: u64,
+        link: &Link,
+        source: &str,
+    ) -> Result<()> {
         let made = Made {
             kind: Link::KIND,
             owner: page,
@@ -494,17 +541,17 @@ impl Writer<'_> {
         } else if !link.stated_on.is_empty() {
             // That page may come later. Then this goes with it.
             let page = Origin {
-                source: row.source.clone(),
+                source: source.into(),
                 slug: link.stated_on.clone(),
                 stays: false,
             };
             self.made_from(made, [&page])?;
         }
-        let at = self.link_note(page, id, &link, &row.source);
+        let at = self.link_note(page, id, link, source);
         self.note(&at, 0)
     }
     /// By which it's found from where it points at.
-    fn link_note(&self, page: u64, id: u64, link: &Link, source: &str) -> Vec<u8> {
+    pub(crate) fn link_note(&self, page: u64, id: u64, link: &Link, source: &str) -> Vec<u8> {
         if link.to != 0 {
             return link_key(link.to, page, id);
         }
@@ -532,7 +579,8 @@ impl Writer<'_> {
             ..e.clone()
         };
         let had = self.r.children::<TimelineEntry>(page)?;
-        let (add, had) = compare(had, entries.to_vec(), plain, |e| &e.kept);
+        let (had, wanted) = with_copied(had, entries.to_vec())?;
+        let (add, had) = compare(had, wanted, plain, |e| &e.kept);
         for (id, _) in had {
             self.drop_row::<TimelineEntry>(page, id)?;
         }
@@ -549,9 +597,10 @@ impl Writer<'_> {
         lsn: u64,
     ) -> Result<()> {
         let had = self.r.children::<Take>(page)?;
+        let (had, wanted) = with_copied(had, takes.to_vec())?;
         let (add, had) = compare(
             had,
-            takes.to_vec(),
+            wanted,
             |t: &Take| Take {
                 kept: Value::Null,
                 ..t.clone()
@@ -672,7 +721,7 @@ impl Writer<'_> {
         }
         self.unnote(&self.r.private_name(source, slug))
     }
-    fn put_saved(&mut self, id: u64, now: Option<Saved>) -> Result<()> {
+    pub(crate) fn put_saved(&mut self, id: u64, now: Option<Saved>) -> Result<()> {
         let was = self.r.saved(id)?;
         if was == now {
             return Ok(());
@@ -744,6 +793,14 @@ impl Writer<'_> {
     }
     /// Its names, its text and what is on it. A link to it goes to the page that has its name now. If there is none, it stays as a name, or goes too.
     pub(crate) fn take_out(&mut self, id: u64, old: &Page, links_stay: bool) -> Result<()> {
+        self.leaves_its_names(id, old, links_stay)?;
+        self.drop_rows(id)?;
+        self.changed.insert(small(id));
+        self.put_saved(id, None)?;
+        self.purge_facts_of(id)
+    }
+    /// Nothing finds it by its names any more.
+    pub(crate) fn leaves_its_names(&mut self, id: u64, old: &Page, links_stay: bool) -> Result<()> {
         for slug in names_of(old) {
             let name = self.r.names.name(&old.source, slug);
             self.unnote(&key(NAME, &[&name, &id.to_be_bytes()]))?;
@@ -774,10 +831,7 @@ impl Writer<'_> {
                 }
             }
         }
-        self.drop_rows(id)?;
-        self.changed.insert(small(id));
-        self.put_saved(id, None)?;
-        self.purge_facts_of(id)
+        Ok(())
     }
     /// A page is purged. Links it stated, and facts, entries and takes that the brain made from its words, go, wherever they are, and so does what it made from those pages it
     /// made from it, however far. The pages may hold what a person wrote as well, so they are only deleted, and can't be restored.
@@ -929,6 +983,24 @@ impl Writer<'_> {
         match self.r.get(page, 0)? {
             Some(p) => Ok(p),
             None => refuse(format!("no_such_page: {page}")),
+        }
+    }
+}
+
+/// When a page was made and last changed. One that is there keeps the first, and nothing makes the last earlier. A page from a time when the store didn't keep
+/// them says nothing of when it was made.
+fn times(new: &mut Page, old: Option<&Page>, at: &str) {
+    for t in [&mut new.created_at, &mut new.updated_at] {
+        if t.is_empty() {
+            *t = at.into();
+        }
+    }
+    if let Some(o) = old {
+        if new.created_at > o.created_at {
+            new.created_at.clone_from(&o.created_at);
+        }
+        if new.updated_at < o.updated_at {
+            new.updated_at.clone_from(&o.updated_at);
         }
     }
 }

@@ -17,6 +17,7 @@ use gbrain_records::trust::{USER, lower};
 use gbrain_records::withdrawals;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use tables::{FACTS, LINKS, Row, TAKES, is_day};
 use text::{space, trim};
@@ -459,7 +460,8 @@ fn facts(
             .unwrap_or_default()
             .to_string()
     };
-    let (mut out, mut numbers) = (Vec::<(Fact, Option<String>)>::new(), Vec::new());
+    let (mut out, mut numbers) = (Vec::<(Fact, Option<String>)>::new(), BTreeSet::new());
+    let mut saying = BTreeMap::<String, Vec<usize>>::new();
     for row in rows {
         let (claim, active) = row.claim();
         let kind = row.get("kind").to_lowercase();
@@ -544,16 +546,17 @@ fn facts(
         let same = |(f, a): &(Fact, Option<String>)| {
             let said_by = |k: &Value| k["attributed_to"].as_str().unwrap_or_default().to_string();
             let (one, other) = (said_by(&f.kept), said_by(&kept));
-            f.text == claim
-                && *a == about
+            *a == about
                 && f.visibility == visibility
                 && f.expired_at.is_empty()
                 && f.kept["source"] == kept["source"]
                 && (one == other || one.is_empty() || other.is_empty())
         };
-        if active && out.iter().any(same) {
+        let with_claim = saying.entry(claim.to_string()).or_default();
+        if active && with_claim.iter().any(|at: &usize| same(&out[*at])) {
             continue;
         }
+        with_claim.push(out.len());
         let fact = Fact {
             text: claim.into(),
             kind,
@@ -575,21 +578,14 @@ fn facts(
         };
         out.push((fact, about));
     }
-    let begun: Vec<(u64, String)> = out
-        .iter()
-        .map(|(f, _)| {
-            (
-                f.kept["row_num"].as_u64().unwrap_or(0),
-                f.valid_from.clone(),
-            )
-        })
-        .collect();
+    let mut begun = BTreeMap::new();
+    for (f, _) in &out {
+        let n = f.kept["row_num"].as_u64().unwrap_or(0);
+        begun.entry(n).or_insert_with(|| f.valid_from.clone());
+    }
     for (f, _) in out.iter_mut().filter(|(f, _)| !f.expired_at.is_empty()) {
         // The file says when it ended, or when what replaced it began. Otherwise it's only known that it's over.
-        let next = begun
-            .iter()
-            .find(|(n, _)| *n == f.superseded_by)
-            .map(|(_, day)| day);
+        let next = begun.get(&f.superseded_by);
         let end = [Some(&f.valid_until), next]
             .into_iter()
             .flatten()
@@ -612,7 +608,7 @@ fn origin(context: &str) -> (&'static str, Option<&'static str>) {
 }
 
 fn takes(rows: &[Row], skipped: &mut Vec<String>) -> Vec<Take> {
-    let (mut out, mut numbers) = (Vec::new(), Vec::new());
+    let (mut out, mut numbers) = (Vec::new(), BTreeSet::new());
     for row in rows {
         let (claim, active) = row.claim();
         let kind = row.get("kind").to_lowercase();
@@ -739,10 +735,11 @@ fn dated(line: &str) -> Option<(String, &str, bool)> {
     (like_a_day(&day) && !trim(rest).is_empty()).then(|| (day, trim(rest), false))
 }
 /// What GBrain wrote above an entry that it had only in its database.
-fn is_own_note(line: &str) -> bool {
+pub fn is_own_note(line: &str) -> bool {
     trim(line).starts_with("<!-- gbrain:materialized v1 ")
 }
-fn entries(text: &str) -> Vec<TimelineEntry> {
+/// What happened on which day, in the order it's written.
+pub fn entries(text: &str) -> Vec<TimelineEntry> {
     let mut out: Vec<TimelineEntry> = Vec::new();
     let all: Vec<&str> = text.split('\n').collect();
     let mut i = 0;

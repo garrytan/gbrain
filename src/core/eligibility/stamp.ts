@@ -21,11 +21,18 @@ import { LEADING_DATE_HEADER_LINE_RE, LEADING_DATE_HEADER_RE } from '../search/e
 
 const withFlag = (fields: TrustFields, flagged: unknown): TrustFields => (flagged === true ? { ...fields, unconfirmed: true } : fields);
 
+/**
+ * The facts-fence row numbers a cut of a page's text shows, set by the read that made the cut: a line from the middle of
+ * the table does not say it is one. A symbol, so copies of the row keep it and no answer carries it.
+ */
+export const SHOWN_FACT_ROWS = Symbol('gbrain.shownFactRows');
+
 interface PageRef {
   page_id?: number | null; source_id?: string | null; slug: string; chunk_text?: string | null;
   trust_tier?: string; origin?: string; unconfirmed?: true; contested?: Contested; guest?: GuestStamp; precedence?: string;
   /** A saved-fact row (search/facts-arm.ts): labeled with the fact's own tier, not a page's. */
   fact_row?: { id: number };
+  [SHOWN_FACT_ROWS]?: readonly number[];
 }
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -96,6 +103,9 @@ export async function stampPageTrust<T extends PageRef>(engine: TrustExec, rows:
   return floor ? rows.filter(row => admitsTrust(row.trust_tier as TrustTier, floor)) : rows;
 }
 
+/** The most the column of row numbers holds. A longer number, such as a barcode in another table, is no fact's. */
+const MAX_ROW_NUMBER = 2_147_483_647;
+
 /**
  * A text's lines that read as facts-fence table rows (`| 3 | claim |…`, inside a fence or not: a chunk can start
  * mid-table), with row number and claim. A chunk boundary can also cut a row line: the first line (after a leading fence
@@ -114,7 +124,7 @@ function fenceRowLines(text: string, hasDateHeader = false): Array<{ line: numbe
     const cells = /^\s*\|\s*\d+\s*\|/.test(line) ? parseRowCells(line) : null;
     const claim = cells?.[1];
     const cut = i === first && /\|\s*world\s*\|/.test(line) ? (line.trim().startsWith('|') ? parseRowCells(line)?.[0] : /^\s*\d+\s*\|/.test(line) ? parseRowCells('| ' + line)?.[1] : null) : null;
-    if (cells && claim) out.push({ line: i, rowNum: Number(cells[0]), claim: claim.replace(/^~~([\s\S]*)~~$/, '$1').replace(/^~~/, ''), partial: i === lines.length - 1 });
+    if (cells && claim) out.push({ line: i, rowNum: Number(cells[0]) <= MAX_ROW_NUMBER ? Number(cells[0]) : -1, claim: claim.replace(/^~~([\s\S]*)~~$/, '$1').replace(/^~~/, ''), partial: i === lines.length - 1 });
     else if (cut) out.push({ line: i, rowNum: -1, claim: cut.replace(/^~~|~~$/g, ''), partial: true });
     else if (i === first && !line.trim().startsWith('|') && /[^\\]\|/.test(line)) {
       const fragment = decodeFenceCell(line.split(/(?<!\\)\|/)[0]!.trim()).replace(/^~~|~~$/g, '');
@@ -173,7 +183,7 @@ function fenceRowNumbers(text: string | null | undefined): number[] {
     if (line.includes('gbrain:facts:begin')) { inside = true; continue; }
     if (line.includes('gbrain:facts:end')) { inside = false; continue; }
     const m = inside ? /^\|\s*(\d+)\s*\|/.exec(line) : null;
-    if (m) out.push(Number(m[1]));
+    if (m && Number(m[1]) <= MAX_ROW_NUMBER) out.push(Number(m[1]));
   }
   return out;
 }
@@ -196,7 +206,7 @@ const FENCE_ROW_SQL = `SELECT DISTINCT ON (f.source_id, f.source_markdown_slug, 
  * (`engine_capability_missing`) refuses the caller too.
  */
 async function applyFenceRowTrust<T extends PageRef>(engine: Exec, rows: T[], hasDateHeader = false): Promise<void> {
-  const perRow = rows.map(row => fenceRowNumbers(row.chunk_text));
+  const perRow = rows.map(row => [...new Set([...fenceRowNumbers(row.chunk_text), ...row[SHOWN_FACT_ROWS] ?? []])]);
   const keys: Array<[string, string, number]> = [];
   rows.forEach((row, i) => { for (const n of perRow[i]!) keys.push([row.source_id ?? 'default', row.slug, n]); });
   if (!keys.length) return;

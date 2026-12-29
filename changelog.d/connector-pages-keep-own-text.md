@@ -1,11 +1,14 @@
 ---
 important: data-loss
 ---
-**Notes you write on an email, event or contact page stay when that item changes.**
+**What you write on a Slack, meeting, iMessage, Apple Contacts or GitHub page stays when the source changes.**
 
-<!-- behavior-change: google_pages_keep_own_text -->
+<!-- behavior-change: connector_pages_keep_own_text_13306 -->
 
 ### Fixed
-- Text you or your agent added to the page of a Gmail thread, a calendar event or a Google contact was removed the next time the item changed, for example with a new reply. It now moves to "Notes added to this page" at the end of the page and stays through every later sync, also when an event gets another day or a contact another name. A title or header field you changed is kept there too. Text the provider itself removed, such as a deleted message, does not come back. When a deleted item returns, its new page takes the notes over from the hidden one.
-- Notes that were removed before this version are still in the page's history (`gbrain history <slug>`) as long as that version is kept.
-- A contact page whose header gbrain had rewritten was skipped as somebody's own page on a source without managed writes, and no longer updated.
+- A sync that wrote such a page again threw away the text you or your agent had added to it. The text now moves, word for word, to a section "Notes added to this page" at the end of the page, as Google pages already do. Edit or delete it there. (#13306)
+- When a contact in Apple Contacts gets another name, your notes, facts, tags and timeline entries go along to the page with the new name. Before, they stayed on the hidden old page.
+- Your notes on a Slack, iMessage or meeting page are not read as something the last speaker said.
+- Notes that a sync removed before this version do not come back by themselves: `gbrain history <slug> --include-body` shows the version that still has them.
+
+Contributed by @DaCal90 (#13306).

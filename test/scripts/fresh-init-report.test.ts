@@ -1,7 +1,7 @@
 /** Protects report-only fresh-init evidence: refusals and common-mode failures never read as passes. */
 import { describe, expect, test, spyOn } from 'bun:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { mkdtempSync, rmSync, statSync, readdirSync } from 'node:fs';
+import { linkSync, mkdtempSync, rmSync, statSync, readdirSync } from 'node:fs';
 import { runReport } from '../../scripts/fresh-init/runner.ts';
 import { readFileSync, existsSync } from 'node:fs';
 import { classify, compareRows, renderReport, importCommitted, hasSavedFact, type ProbeRow } from '../../scripts/fresh-init/report.ts';
@@ -215,7 +215,11 @@ describe('fresh-init diagnostic second review round', () => {
     const inodes: number[] = [];
     let leftovers: string[] = [];
     await runStubbed({ cli: (command, _args, out) => {
-      if (command === 'search' || command === 'query') inodes.push(statSync(`${out}/report.json`).ino);
+      if (command === 'search' || command === 'query') {
+        // The link keeps the replaced file, so the file system can't give its number to the new one.
+        linkSync(`${out}/report.json`, `${out}/kept-${inodes.length}.json`);
+        inodes.push(statSync(`${out}/report.json`).ino);
+      }
       if (command === 'recall') leftovers = readdirSync(out).filter(f => f.endsWith('.tmp'));
       return undefined;
     } });

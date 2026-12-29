@@ -26,6 +26,10 @@ Postgres placement alone is not proof of a remote database backup. For a source
 that is not a Git repository, doctor's fix is the engine's [full
 backup](../guides/memory-boundaries.md#full-backup): `gbrain backup create` on
 PGLite, a `pg_dump` of the brain's database on Postgres, never a Markdown export.
+`gbrain backup create` records its archive in `~/.gbrain/full-backup.json`, and for one
+check interval such a source, or a brain with no source folder, is an info row that
+names the archive instead of a warning. The check doesn't look whether the archive is
+still there, and a `pg_dump` isn't recorded.
 
 **Not covered by Git evidence:** the DB file itself (`~/.gbrain` is
 deliberately gitignored — only Git-backed content rebuilds via `gbrain sync`);
@@ -230,7 +234,9 @@ quarter, on a scratch machine or empty directory:
    come back from the repo.
 3. Re-add any extra sources: `gbrain sources add <id> --path ../your-wiki`
    (or `--url` for managed clones).
-4. `gbrain sync && gbrain embed` — the brain database rebuilds from the repos.
+4. `gbrain sync && gbrain embed` — the pages that have a file come back from
+   the repos. What [lives only in the database](../guides/where-your-memory-lives.md#only-in-the-database)
+   comes back from a database backup.
 5. `gbrain doctor` — inspect findings; a green Git check alone does not prove
    database facts, configuration or credentials were restored. Test those from
    a separate backup on an isolated destination.

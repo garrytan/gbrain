@@ -5,11 +5,17 @@
 #![forbid(unsafe_code)]
 
 pub mod brain;
+pub mod cards;
+pub mod catalog;
+pub mod copy;
 pub mod embed;
+mod filed;
 pub mod fuse;
 pub mod gate;
+pub mod links;
 pub mod list;
 pub mod lookup;
+pub mod recall;
 pub mod records;
 pub mod rerank;
 pub mod steps;

@@ -73,7 +73,7 @@ import { logSlugFallback } from '../audit-slug-fallback.ts';
 import { extractCodeRefs } from '../link-extraction.ts';
 import { hasMalformedPathSegment, slugifyCodePath, slugifyPath } from '../sync.ts';
 import { addCodeReferenceLinks } from '../engine-sql/links.ts';
-import { isEmbedSkipped } from '../embed-skip.ts';
+import { isEmbedSkipped, keepOwnerEmbedSkip } from '../embed-skip.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { applySegmentedBody, sealSegmentedPage, segmentedLivePage } from '../persistence/segmented-apply.ts';
 import { buildSegmentedProjection } from './projection.ts';
@@ -132,8 +132,8 @@ type StreamedImportOptions = {
 /** The write gate's input for a streamed page: the tier it assesses and the write's origin. */
 export type StreamedGateInput = Awaited<ReturnType<typeof ownerSourceGateInput>>;
 
-/** A coordinated streamed import ready to publish: no parsed body strings exist, only the page's frontmatter. */
-export type StreamedPreparedImport = Omit<PreparedContentImport, 'parsedPage'> & { frontmatter: Record<string, unknown> };
+/** A coordinated streamed import ready to publish: no parsed body strings exist, only the page's type and frontmatter. */
+export type StreamedPreparedImport = Omit<PreparedContentImport, 'parsedPage'> & { type: string; frontmatter: Record<string, unknown> };
 
 /** Today's refusal of a file over the single-string ceiling, naming the step that needs the whole body. */
 function hold(slug: string, size: number, reason: string): ImportResult {
@@ -400,6 +400,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   // A page write, unlike a file import, replaces the page: it keeps the labels its text leaves out.
   if (existing && opts.content) keepLeftOutLabels(parsed, existing.frontmatter, !writer);
   if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
+  if (writer) keepOwnerEmbedSkip(parsed.frontmatter, existing?.frontmatter);
   const sourceRoot = resolve(input.filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
   const collisionOwner = opts.content ? null : collidingSlugOwner(existing, slug, sourceRoot, relativePath);
   if (collisionOwner) {
@@ -457,7 +458,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     && isEmbedSkipped(existing.frontmatter) === isEmbedSkipped(parsed.frontmatter) && !trustMarkerChanged(existing.frontmatter, parsed.frontmatter)) {
     await abort();
     const skipped: ImportResult = { slug, status: 'skipped', chunks: 0, ...(typeWarning ? { type_warning: typeWarning } : {}) };
-    return opts.coordinated ? opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: true, result: skipped, frontmatter: parsed.frontmatter,
+    return opts.coordinated ? opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: true, result: skipped, type: parsed.type, frontmatter: parsed.frontmatter,
       validate: async () => {}, apply: async () => {} }) : skipped;
   }
   const identity = opts.coordinated?.moved || opts.content ? { kind: 'none' as const }
@@ -501,7 +502,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     ...(disposition.gate ? { gate: disposition.gate } : {}), ...(typeWarning ? { type_warning: typeWarning } : {}) };
   if (opts.coordinated) {
     let applied: { pageId: number; complete: boolean } | null = null;
-    return opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: false, contentHash: hash, result: imported, frontmatter: parsed.frontmatter,
+    return opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: false, contentHash: hash, result: imported, type: parsed.type, frontmatter: parsed.frontmatter,
       validate: async () => {
         const now = await lstat(input.filePath);
         if (now.size !== size || now.mtimeMs !== input.stat.mtimeMs) throw opError('source_changed', 'The input file changed after import preparation.',

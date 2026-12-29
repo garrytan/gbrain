@@ -14,12 +14,18 @@ concept-provenance links), reports progress on stderr, lists one window
 ```bash
 gbrain repair visibility --class facts        # one class: facts, events, aliases or lineage
 gbrain repair visibility --class facts --apply --expect <hash>   # exactly that window
+gbrain repair visibility --class other-source                    # open facts about pages that are private in another source; only when named
 gbrain repair visibility --slug notes/a-example                  # make named pages private (repeatable)
 gbrain repair visibility --slug notes/a-example --apply --expect <hash>
 gbrain repair visibility --slug notes/a-example --readers alice-example,group:team-a   # set who reads it
 gbrain repair visibility --slugs-file pages.txt --readers alice-example --apply --expect <hash>
 gbrain repair visibility --slug notes/a-example --readers none   # remove readable_by
 ```
+
+`--class other-source` lists open facts whose own source has no page for their
+entity while another source has a private one. A fact somebody opened on purpose
+looks the same, so read the list before you apply it. The other previews, `gbrain
+doctor` and a bare `--apply` leave these facts out.
 
 Every visibility write is label-only: the page keeps its trust tier, files no
 `lower_page` proposal, and its file changes only on the `visibility` line (a fact
@@ -1839,6 +1845,7 @@ commands a person uses to decide it:
 | `twin_slug_path_occupied` | A file sits at the twin's own slug path (`<twin-slug>.md`), which the twin's purge would compare or remove. Rename or remove it, sync, preview again. |
 | `twin_has_withdrawals` | Claims were forgotten on the twin. Forget the same claims on the legacy page first, or retire the twin by hand. |
 | `legacy_records_file_uri` | The legacy page records a file URI of its own; reconcile it first. |
+| `access_differs` | The two pages differ in who may read them (`readable_by`, a folder rule or the privacy label). Give both the same readers, then preview again. |
 | `twin_evidence_conflicts` | The twin holds a link, relationship date, timeline entry or raw data row that the legacy page holds differently, so the merge would lose it. Make them agree, or retire the twin by hand, then preview again. |
 
 The apply needs the user's consent: without `--yes` a terminal asks, and a
@@ -1848,12 +1855,12 @@ the same in one transaction):
 
 1. The legacy page records the file. It keeps its id, slug, links, timeline,
    versions and aliases.
-2. The twin merge `gbrain repair origin-twins` uses (#6948) moves the twin's
-   links in every role and their dated transitions (links between the two
-   pages stay on the twin), timeline rows, raw data, attachments, user-added
-   tags, slug aliases and facts other pages assert about it to the legacy page;
-   an exact duplicate of a legacy row is dropped, and a differing one makes the
-   pair a `twin_evidence_conflicts` decision. The twin's slug becomes an alias of the legacy page, so
+2. The twin merge `gbrain repair origin-twins` uses (#6948) moves everything
+   that hangs on the twin to the legacy page: links in every role and their
+   dates, facts, takes with their outcomes, open loops, timeline rows, raw data,
+   attachments, tags someone added, aliases and saved versions. An exact
+   duplicate of a legacy row stays one row, and a differing link, date, timeline
+   entry or raw data row makes the pair a `twin_evidence_conflicts` decision. The twin's slug becomes an alias of the legacy page, so
    `[[notes/foo-bar]]` and `gbrain get notes/foo-bar` keep resolving.
 3. The twin's sync import record moves to the legacy page, so the next
    `gbrain sync --source <id>` finds the file and the page unchanged: no new
@@ -1872,9 +1879,8 @@ upgrade (a park another gbrain version wrote is retried once) and is purged then
 
 The legacy page keeps its slug: that is also the slug sync gives a never-forked
 file whose legacy page it takes over (#6727), and the folded slug resolves to it
-through the alias. The twin's import-owned tags, chunks, versions and the facts and takes its
-own body projects stay with the twin (the legacy page has the same ones, from
-the same content). Restoring the twin brings back a page that records no file;
+through the alias. The twin's own text, import-owned tags and chunks
+stay with the twin (the legacy page has the same ones, from the same content). Restoring the twin brings back a page that records no file;
 what moved stays on the legacy page.
 
 Each pair is checked again before its request, in preparation and under the
@@ -1942,9 +1948,10 @@ The preview lists each group with its pages, ids, revisions and verdict, using t
   slug-keyed fact withdrawals or purges or a file other than this one at its own slug path (a raw-stem twin such as
   `notes/example-` names this very file, #10648), and no other page holds a
   manual link, relationship date, timeline entry or raw payload that differs from the canonical page's. The apply
-  merges each other page into the canonical one. Links in every role, link transitions, timeline rows, raw data,
-  attachments, user-added tags, free-text aliases and facts other pages assert move to it; an exact duplicate, or a link
-  re-derived from the shared body, is dropped. The twin's slug becomes an alias. The twin forgets the file, is marked
+  merges each other page into the canonical one. Everything that hangs on the other page moves to it: links in every role and
+  their dates, facts, takes with their outcomes, open loops, timeline rows, raw data, attachments, tags someone added,
+  free-text aliases, saved versions and held writes. A row both pages hold stays one. Two different facts or takes under
+  one row number both stay, one of them with a new number. The twin's slug becomes an alias. The twin forgets the file, is marked
   `origin_twin` and is soft-deleted (the file is untouched), and the 72 h retention purge removes it database-only.
   Its receipt (`origin_twin_resolved`) lists every frontmatter key of the twin the canonical page lacks or holds
   differently, with the twin's value, plus the restore command. The canonical page's frontmatter comes from the file,
@@ -2023,12 +2030,12 @@ its type, tags and frontmatter; usually sync has not imported that commit: sync 
 
 The apply re-checks the proof and both pages under their keys, then folds each pair in one write (a coordinated
 `managed_maintenance_fold_moved_page` maintenance write on a managed source, one maintenance transaction otherwise): the
-old page's links in every role, relationship dates, timeline rows, raw data, attachments, user tags, free-text aliases,
-facts other pages assert and saved versions move to the moved page, its slug becomes an alias (`get_page` and links
+old page's links in every role, relationship dates, facts, takes, open loops, timeline rows, raw data, attachments, tags
+someone added, free-text aliases and saved versions move to the moved page, its slug becomes an alias (`get_page` and links
 by the old slug reach the moved page), its `file_gone` hold is cleared, and it is marked `origin_twin` and soft-deleted.
 No file is written. Each page gets a receipt (`moved_page_folded`) with the move commit, the blob and the restore
 command: `gbrain restore <old-slug>` within 72 h brings back its own text as a database-only page, and the alias then
-stops answering for it; references and versions moved to the moved page stay there. The apply refuses
+stops answering for it; what moved to the moved page stays there. The apply refuses
 [`moved_pages_mass_fold_refused`](../guides/error-codes.md#moved_pages_mass_fold_refused) when its folds would soft-delete more
 than half of the source's file-backed pages, unless `GBRAIN_ALLOW_MASS_RECONCILE=1`. A source with no checkout (a
 repo-less source) has no file that could move, so the preview lists nothing.
@@ -2985,6 +2992,60 @@ writes; anything else is reported as `changed_since_preview` and kept. Pages,
 files and Git history are not changed; a commit message keeps its text, as
 after any purge. Running the preview again after the apply finds nothing.
 
+<a id="conversation-run"></a>
+### Take back what a conversation extraction saved
+
+`gbrain extract-conversation-facts` prints, when it starts and when it ends,
+the command that takes back everything that run saves. Use it when the model
+turned out to be a bad choice, or the facts are not what you wanted.
+
+**Say to your agent:** *"Take back what last night's conversation extraction
+saved. Show me first what goes and what stays."*
+
+```bash
+gbrain repair conversation-run --since 2026-12-30T08:00:00.000Z --until 2026-12-30T14:10:07.112Z   # preview; changes no fact
+gbrain repair conversation-run --since <time> --until <time> --apply --expect <hash> --yes          # the command the preview prints
+gbrain repair conversation-run --undo <id>                                                          # preview of putting it back
+```
+
+`--since` also takes an age (`6h`, `2d`). Without `--until` the preview takes
+the present and prints it in the apply command. `--source <id>` limits it to
+one source, `--model <model>` to the facts one model read (recorded since this
+command exists). It makes no model calls. A run is only its time: an extraction that ran
+beside it, such as the nightly one, is taken back too, so check the
+conversations in the preview.
+
+- **What goes:** the facts the extraction saved in that time. They are expired,
+  not deleted. No page, file or take changes.
+- **What comes back:** an older fact the run had replaced, also one that an
+  earlier run saved. To take back several runs that read the same conversations,
+  give one `--since` that covers them all.
+- **What stays, counted by reason:** a fact you confirmed or edited, one a newer
+  fact replaced, one that replaced another fact, one an open loop points at,
+  one a saved page was written from, and one an older gbrain made a take from
+  (gbrain no longer does). A fact that changed after the preview stays too.
+- **The conversations count as unread again.** The next extraction reads them,
+  and pays for them, again, and may save the same facts. Facts that stayed but
+  that you did not confirm are replaced when their conversation is read again,
+  as in any new reading. A finished conversation is read again whole. A very
+  long one that is read in sections, and one still being read, is read again
+  only where this extraction read it; a section where it found nothing can stay
+  read when a later extraction or `--model` is involved.
+- **Not restored:** a fact another part of gbrain did not save because the run
+  had already saved the same one. The run's report page under `extracts/`
+  stays.
+
+A stopped apply goes on when you run the same command again within 7 days. A
+batch of conversations that can't be changed stays whole: the result stops with
+`steps_left` and names it, and the same command does what is left.
+
+An undo restores the group as it was, except a fact you forgot since and a
+conversation that was read again since. An older fact that came back and that
+you confirmed or built on since stays too. What the run had read counts as
+read again, so nothing is paid for twice, unless an extraction read part of
+the conversation in between: then only that newer reading counts. Two
+take-backs of the same conversation are undone in reverse order.
+
 <a id="conversation-labels"></a>
 ### Conversation labels
 
@@ -3365,6 +3426,7 @@ The preview puts each fact in one group:
 | `held_fact_unmovable` | Nothing: a held row whose page cannot take it, with the reason. `entity_ambiguous` names the pages a bare name could mean; save the fact again with the page slug and forget the held one. |
 | `held_over_30_days` | Nothing: a held row whose entity still has no page after 30 days, with the nearest existing page gbrain finds. |
 | `fenced_page_missing` | Nothing: a row of a page that was deleted. Restore the page or purge it. |
+| `private_origin` | Nothing: the fact, or the one it corrects, was taken from a private page, which this source keeps out of Git. It stays in the database only. |
 | `ontology_observation` | Nothing: an ontology observation belongs to its entity's ontology and has no Facts row. |
 
 The apply writes exactly the facts the preview listed. A hash that no longer
@@ -3379,12 +3441,10 @@ nothing and says why, because its database keeps such facts by design.
 
 Before this release, when two typed facts stated the same metric, unit and
 period for the same effective time (an amount and its correction recorded on
-one day, or one statement stored twice), the dream `consolidate` phase still
+one day, or one statement stored twice), the dream `consolidate` phase
 merged them: the take kept the higher-confidence statement and the other got
 a `valid_until` equal to its own `valid_from`, a zero-length validity that
-quietly marked a real fact superseded (#6023). The phase now leaves such a
-cluster unchanged and reports it under `details.same_instant_clusters` with a
-next step. `gbrain repair consolidate-ties` finds the facts an earlier run
+quietly marked a real fact superseded (#6023). The phase is gone. `gbrain repair consolidate-ties` finds the facts an earlier run
 closed this way and reopens them. It is explicit-only and preview-bound, and it
 never runs on upgrade.
 
@@ -3433,7 +3493,10 @@ gbrain repair duplicate-facts --apply --expect <hash> --yes
 
 A group is the active facts of one source, visibility and speaker whose text
 normalizes to the same fingerprint (the rule `forget` uses: case, punctuation
-and runs of whitespace do not matter). The row in a page's Facts table is kept (the
+and runs of whitespace do not matter), and that state no other date, end date or
+figure than the kept row: the same sentence about two months is two facts and
+is never listed. A date gbrain's own extraction gave an untyped fact does not
+count. The row in a page's Facts table is kept (the
 oldest one if several are), else the oldest row; every other copy gets
 `expired_at` and `superseded_by` pointing at it, so it leaves recall but is not
 deleted or withdrawn, and the claim can be saved again. Groups whose copies all
@@ -5416,7 +5479,8 @@ type and mode at apply time). They are excluded everywhere else:
 
 `open-facts` is not in these lists: its preview needs `--source` and
 `--created-before`, which only you can name, so no listed command would run
-as printed.
+as printed. `conversation-run` is left out for the same reason: it needs
+`--since`, which the extraction prints.
 
 A remediation step or any other runner that reaches an explicit-only kind
 without its name refuses with `explicit_kind_required`. A build that does not

@@ -4,9 +4,13 @@
  * brain, where the database is the record. There are no commits to diff, so a file removed from the directory keeps
  * its page (`gbrain delete` removes one), and no commit bookmark is written.
  */
+import { readSwitch } from '../../core/config-switches.ts';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
+import { existingHostIdFor } from '../../core/persistence/identity.ts';
+import { getWorktreeBinding } from '../../core/persistence/ownership.ts';
+import { physicalRootDirectoryChangedError, takenOverElsewhere } from '../../core/persistence/physical-root-record.ts';
 import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import { matchesAnyGlob, readMetafilePagesMode } from '../../core/sync.ts';
@@ -75,6 +79,8 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
  */
 export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncOpts, root: string, managed: boolean, deferredSlugs?: string[]): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default';
+  const binding = managed ? await getWorktreeBinding(engine, sourceId, existingHostIdFor(engine)) : null;
+  if (binding && binding.owner_host_id === existingHostIdFor(engine) && takenOverElsewhere(binding)) throw physicalRootDirectoryChangedError(sourceId);
   const exclude = await syncExcludePatterns(engine, opts.exclude);
   const empty = { fromCommit: null, toCommit: '', modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] };
   serr(`[sync] ${root} is a plain directory, not a Git checkout, so sync imports its files into source ${sourceId}; a file removed from it keeps its page.`);
@@ -90,7 +96,7 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     if (unreadable.report() > 0) return { ...empty, status: 'blocked_by_failures', added: files.length, failedFiles: unreadable.failures.length };
     return { ...empty, status: 'dry_run', added: files.length };
   }
-  const keyless = tryLoadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
+  const keyless = tryLoadConfig()?.embedding_disabled === true || await readSwitch(engine, 'embedding_disabled', false);
   let result: Awaited<ReturnType<typeof runImport>>;
   try {
     result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],

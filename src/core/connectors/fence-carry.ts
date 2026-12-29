@@ -8,6 +8,7 @@ import { assertInlineBody, bodyUnread, isSegmentedPage } from '../page-body/page
 import { carryOwnerTranscriptFence, hasOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 import type { BrainEngine } from '../engine.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
+import { pagesLeftFor } from './owner-labels.ts';
 import type { Page } from '../types.ts';
 
 /** The stored page a connector renders over, its body whole: one stored in segments is read back as strings, up to 24 MiB (#13252), and marked as such; its `body_bytes` still says it was in segments. `hidden`: also a page a sync hid, whose additions go into the render of an item that comes back. */
@@ -130,3 +131,26 @@ export function withStoredFactsFence(fileBytes: string, state: StoredBody): stri
   const block = stop === -1 ? null : body.slice(start, stop + FACTS_FENCE_END.length);
   return block === null || hasFence(fileBytes) ? null : replaceOrInsertFactsFence(fileBytes, block);
 }
+
+/**
+ * The render of an unmanaged connector with what the brain added to the item's page: the live one here, the one it leaves
+ * because it got another name, or its hidden one. `leftFor`: the pages renderWithOwnText takes the item's notes from.
+ * The managed connector does the same (connector-sync.ts).
+ */
+export async function carryItemAdditions(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string): Promise<{ markdown: string; leftFor: string[] }> {
+  const earlier = await pagesLeftFor(engine, sourceId, parseMarkdown(markdown, relPath).frontmatter, slug);
+  const leaves = await pageItemLeaves(engine, sourceId, slug, earlier, label);
+  // A sync stopped between writing this page and hiding the earlier one leaves both: the tags go along again, so the earlier page can still be handed over.
+  const left = leaves === 'kept' || existing && leaves && !await canHandOver(engine, sourceId, leaves.page.slug, slug) ? null : leaves;
+  markdown = await carryStoredFences(sourceId, slug, relPath, existing ?? left?.page ?? (leaves === 'kept' ? null : await storedConnectorPage(engine, sourceId, slug, label, true)), markdown, label);
+  const parsed = parseMarkdown(markdown, relPath);
+  if (left?.tags.some(tag => !parsed.tags.includes(tag))) {
+    parsed.tags = [...new Set([...parsed.tags, ...left.tags])].sort();
+    markdown = serializePageToMarkdown({ ...left.page, ...parsed, type: parsed.typeExplicit ? parsed.type : left.page.type } as Page, parsed.tags);
+  }
+  return { markdown, leftFor: existing ? [] : earlier };
+}
+
+/** What the sync says when canHandOver is false for the page an item leaves. */
+export const keptApart = (tag: string, slug: string, movedTo: string): string =>
+  `[${tag}] ${slug} stays next to ${movedTo}: both are pages of one item, and each holds facts, takes or tags the other lacks`;

@@ -114,8 +114,8 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     expect(await facts(b, ALICE)).toEqual(after);
     const live = await b.engine.executeRaw<{ day: string }>("SELECT COALESCE(to_char(valid_from, 'YYYY-MM-DD'), '') AS day FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL AND fact=$2 ORDER BY 1", [ALICE, after.at(-1)!]);
     expect(live.map(fact => fact.day)).toEqual([...kept, ...lost].filter(line => line.includes(`| ${after.at(-1)} |`)).map(line => line.split('|')[7]!.trim()).sort());
-    const known = await call(b, 'recall', { entity: ALICE }) as { facts: Array<{ fact: string; valid_from: string }> };
-    expect(known.facts.find(fact => fact.fact === after.at(-1))!.valid_from.slice(0, 10)).toBe(live.at(-1)!.day);
+    const known = await call(b, 'recall', { entity: ALICE }) as { facts: Array<{ fact: string; valid_from: string | null }> };
+    expect(known.facts.filter(fact => fact.fact === after.at(-1)).map(fact => fact.valid_from?.slice(0, 10) ?? '').sort()).toEqual(live.map(fact => fact.day));
     expect((await repair(b, { since: SINCE })).listing).toEqual([]);
     expect((await retirements(b)).details).toMatchObject({ items: 0, keys: 0 });
   });

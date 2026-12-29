@@ -1578,6 +1578,42 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expect(lines.map((l) => l.code ?? l.outcome)).toEqual(['skill_resolve_timeout', 'suggested']);
   });
 
+  test.each(['fails', 'answers after the deadline'])('when the first lookup of a turn %s, two continuation retries get the brief and the suggestions once', async (first) => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--pins-route', 'first_turn']), 0);
+    await pin(b, 'deploy-service');
+    const st = readState(b);
+    const real = join(gbrainHome(b), 'lib', st.library_sha256 + '.mjs');
+    const miss = first === 'fails' ? 'throw new Error("first lookup failed")' : 'await new Promise((r) => setTimeout(r, 2600))';
+    const flaky = 'import * as real from ' + JSON.stringify('file://' + real) + ';\nconst missed = new Set();\nexport const GBRAIN_VERSION = real.GBRAIN_VERSION;\nexport async function resolveSkills(input, opts) { if (input.message === "triage the email inbox" && !missed.has(input.session_id)) { missed.add(input.session_id); ' + miss + '; } return real.resolveSkills(input, opts); }\nexport const commitSessionAsync = real.commitSessionAsync;\nexport const buildSkillIndex = real.buildSkillIndex;\n';
+    const sha = createHash('sha256').update(flaky).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), flaky, { mode: 0o644 });
+    st.library_sha256 = sha;
+    writeFileSync(statePath(b), JSON.stringify(st));
+    const again = 'Continue from the transcript: sync the calendar';
+    const unbriefed = { ...OWNER, sessionId: 'sess-1' }, briefed = { ...OWNER, sessionId: 'sess-2' };
+    const attempts = (run: string, session: string, ctx: object) => [
+      ['turn', { text: 'triage the email inbox', run, session, ctx }],
+      ['sleep', { ms: 1000 }],
+      ['turn', { text: again, run, session, ctx }],
+      ['turn', { text: again, run, session, ctx }],
+    ];
+    const out = drive(b, [
+      ...attempts('r1', 'agent:main:s1', unbriefed),
+      ['turn', { text: 'hello there', run: 'r2', session: 'agent:main:s2', ctx: briefed }],
+      ...attempts('r3', 'agent:main:s2', briefed),
+    ], undefined, { DRIVE_LOG_LINES: '7' });
+    const count = (tag: string, turns: number[]) => turns.map((i) => (out[i]?.appendContext ?? '').split(tag).length - 1);
+    expect(count('<pinned_skills>', [0, 2, 3])).toEqual([1, 0, 0]);
+    expect(count('<relevant_skills>', [0, 2, 3])).toEqual([0, 1, 0]);
+    expect(out[4].appendContext).toContain('<pinned_skills>');
+    expect(count('<pinned_skills>', [5, 7, 8])).toEqual([0, 0, 0]);
+    expect(count('<relevant_skills>', [5, 7, 8])).toEqual([0, 1, 0]);
+    expect(out[2].appendContext).toContain('calendar-sync');
+    const missedAs = first === 'fails' ? 'error' : 'timeout';
+    expect(logLines(b).map((l) => l.outcome).filter((o) => o !== 'ack')).toEqual([missedAs, 'suggested', 'retry', missedAs, 'suggested', 'retry']);
+  });
+
   test('the brief ledger compacts across gateway restarts: lines from earlier runs count toward the rewrite', async () => {
     const b = box();
     expectExit(await setup(b, ['--skill-loading', 'resolve', '--pins-route', 'first_turn']), 0);
@@ -3172,6 +3208,7 @@ process.exit(0);
       expect(onRow?.router).toMatchObject({ by: 'picker' });
 
       // 3. Configured router_timeout_ms (300ms) with slow picker (800ms) falls back cleanly to lexical suggestions (fail-open).
+      // The live turn's own deadline would leave a loaded machine 150 ms for everything but the picker, so the turn may take longer here.
       writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
         skills: { resolver: { router_model: 'anthropic:claude-haiku-5-5', router_timeout_ms: 300, per_harness: { openclaw: { router: true } } } },
       }));
@@ -3179,7 +3216,7 @@ process.exit(0);
       const beforeTimeoutLogs = logLines(b).length;
       const fallbackOut = await driveAsync([
         ['turn', { text: 'deploy a service to production', session: 'agent:main:s-timeout' }],
-      ], { ...apiEnv, DRIVE_LOG_LINES: String(beforeTimeoutLogs + 1) });
+      ], { ...apiEnv, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '20000', DRIVE_LOG_LINES: String(beforeTimeoutLogs + 1) });
       expect(fallbackOut[0]?.appendContext).toContain('deploy-service');
       const fbRow = logLines(b).slice(beforeTimeoutLogs).find((r) => r.outcome === 'suggested');
       expect(fbRow?.router).toMatchObject({ by: 'words', code: 'timeout' });

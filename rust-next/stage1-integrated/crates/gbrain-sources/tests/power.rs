@@ -325,9 +325,10 @@ fn after(at: &Path, sure: &BTreeMap<String, String>, lost: bool, person: bool) -
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), all);
-    // Neither his file nor Git's index has to be on the disk when his commit is.
+    // Neither his file nor Git's index has to be on the disk when his commit is, and what his editor was writing (`common::edit`) can still be there.
     let changed = git(&repo, &["status", "--porcelain"]);
-    assert!(changed.lines().all(|l| l.ends_with(" own.md")), "{changed}");
+    let is_his = |l: &str| l.ends_with(" own.md") || l == "?? own.md~";
+    assert!(changed.lines().all(is_his), "{changed}");
     git(&repo, &["fsck", "--full", "--strict"]);
     for (n, t) in texts.iter().enumerate() {
         assert_eq!(

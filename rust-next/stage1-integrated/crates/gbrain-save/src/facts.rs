@@ -7,7 +7,7 @@ use gbrain_pages::tables::{self, FACTS, Row};
 use gbrain_pages::text::{lines, space, trim, without_code};
 use gbrain_records::files::Pages;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 /// How many columns a table has that needs no others.
@@ -428,31 +428,42 @@ pub fn shown_to_others(file: &str) -> String {
 /// `anew: false` leaves the numbers of the rows, and has the same lines.
 pub(crate) fn as_shown(file: &str, anew: bool) -> String {
     let file = &*as_the_store(file);
-    let mut out = file.to_owned();
     if let Some(at) = closed(file) {
+        let mut out = file.to_owned();
         out.replace_range(at, "");
         return out;
     }
     let Ok(Some(table)) = table(file) else {
-        return out;
+        return file.to_owned();
     };
-    let open: Vec<u64> = table
-        .rows
-        .iter()
-        .filter(|r| !is_private(r))
-        .map(number)
-        .collect();
-    let anew_of = |n: u64| open.iter().position(|o| *o == n).map(|at| at as u64 + 1);
-    for row in table.rows.iter().rev() {
+    let open = table.rows.iter().filter(|r| !is_private(r)).map(number);
+    let open: BTreeMap<u64, u64> = open.zip(1..).collect();
+    let anew_of = |n: u64| open.get(&n).copied();
+    let (mut out, mut from) = (String::with_capacity(file.len()), 0);
+    for row in &table.rows {
         let new = match anew_of(number(row)) {
             None => String::new(),
             Some(_) if !anew => continue,
             Some(n) => counted(&file[row.line.clone()], row, n, &anew_of),
         };
-        out.replace_range(row.line.clone(), &new);
+        out.push_str(&file[from..row.line.start]);
+        out.push_str(&new);
+        from = row.line.end;
     }
-    out
+    out + &file[from..]
 }
+/// "superseded by #2" without the number: beside rows that somebody can't see, it would say that they're there.
+pub fn without_row_numbers(context: &str) -> String {
+    let mut out = String::new();
+    let mut rest = context;
+    while let Some(at) = rest.to_ascii_lowercase().find(REPLACED) {
+        let (before, after) = rest.split_at(at + REPLACED.len());
+        out.push_str(&before[..before.len() - " by #".len()]);
+        rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    out + rest
+}
+
 /// The row's line with this number, and with the new one of the row that took its place.
 fn counted(line: &str, row: &Row, n: u64, anew_of: &dyn Fn(u64) -> Option<u64>) -> String {
     let mut changes = Vec::new();
@@ -484,7 +495,7 @@ fn counted(line: &str, row: &Row, n: u64, anew_of: &dyn Fn(u64) -> Option<u64>) 
 
 /// The file that is saved when somebody writes it who doesn't own the page: with everything in the facts table that he can't see, and with the line that
 /// says who wrote it. He changes no row here, whether something is hidden or not: a refusal that only came with a hidden one would say that it's there.
-pub fn saved_by_others(old: &str, new: &str) -> Result<String> {
+pub fn saved_by_others(old: &str, new: &str, is_entry: bool) -> Result<String> {
     if new.contains('\0') {
         return refuse(
             "invalid_params",
@@ -504,7 +515,7 @@ pub fn saved_by_others(old: &str, new: &str) -> Result<String> {
         return Ok(old.into());
     }
     // Before the hidden rows are back: how their lines end is theirs too.
-    let new = with_trust_of(Some(old), &new)?;
+    let new = if is_entry { new } else { with_trust_of(Some(old), &new)? };
     // Or that line is all he changed.
     if new == shown_to_others(old) {
         return Ok(old.into());
@@ -1197,7 +1208,7 @@ mod tests {
                 seen.replace("trust_tier: agent_written\n", ""),
                 format!("{seen}\n\ntext"),
             ] {
-                let saved = |old: &str| saved_by_others(old, &new);
+                let saved = |old: &str| saved_by_others(old, &new, false);
                 // As if the page were just what he sees. A broken table that code goes through is its owner's to mend, and so
                 // is one beside fields that nobody closed.
                 let is_begun = new.trim_start_matches(BOM).starts_with("---")

@@ -67,6 +67,7 @@ import {
   logBatchExhausted as auditLogBatchExhausted,
 } from '../audit/batch-retry-audit.ts';
 import { retryOnStalePlan } from '../retry-matcher.ts';
+import { dateFilter } from '../date-filter.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 /** Trusted 4th argument, kept outside user-spread job options. */
 export interface TrustedSubmitOpts {
@@ -231,6 +232,7 @@ export class MinionQueue {
         `(pass {allowProtectedSubmit: true} as the 4th arg to MinionQueue.add)`,
       );
     }
+    if (jobName === 'extract-conversation-facts' && data?.sinceIso != null) data = { ...data, sinceIso: dateFilter('sinceIso', data.sinceIso) };
     // v0.38 (S1.7 + D6) — capability-based gate replaces the v0.31.12 Anthropic
     // pin. The subagent loop now routes through `gateway.toolLoop()` so any
     // provider whose recipe declares tool calling AND supports_subagent_loop
@@ -2011,7 +2013,7 @@ export class MinionQueue {
     await authorizeJobExecution(this.engine, prior);
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
       `UPDATE minion_jobs SET status = 'waiting',
-        lock_token = NULL, lock_until = NULL, updated_at = now()
+        lock_token = NULL, lock_until = NULL, started_at = NULL, updated_at = now()
        WHERE id = $1 AND status = 'paused'
        RETURNING *`,
       [id]

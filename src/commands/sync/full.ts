@@ -36,20 +36,22 @@ import { newestCommitMs } from '../../core/source-health.ts';
 import { gitRelativePath } from '../../core/sync-git.ts';
 import {
   readSyncAnchor,
+  sourceCommitAnchorAllowed,
   writeSyncAnchor,
   writeChunkerVersion,
   type SlugRootMode,
 } from '../../core/sync-anchor.ts';
+import { detachPages } from '../../core/persistence/detached-pages.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import {
   MASS_RECONCILE_MIN_PAGES,
   MASS_RECONCILE_RATIO,
   planReconcileDeletes,
-  listEverCommittedPaths,
   listSkipWorktreePaths,
   massReconcileAllowed,
   pagesBeforeArrivals,
+  pathsMaybeCommitted,
   readSyncDeleteCaps,
   syncDeleteTripOf,
   syncDeleteTripText,
@@ -62,6 +64,11 @@ import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames,
 import { followRenames, unclearRenameMessage, type FollowedRenames } from './full-renames.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncActivePack } from './sync-run.ts';
+import { hasCommit } from '../../core/sync-upstream-rewrite.ts';
+import { hasSyncedCommit, recordLostHistory } from '../../core/synced-history.ts';
+import { stalePageOrigins } from './stale-page-origins.ts';
+import { splitDbOnly } from './db-only.ts';
+import { classicDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
 import { OperationError } from '../../core/ops/contract.ts';
@@ -130,6 +137,8 @@ export async function performFullSync(
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
   await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
+  // #13778: before the renames are read, and so before a renamed file gets a page of its own, fetch the history the synced commit is in.
+  if (!company && !opts.noPull && previousCommit) await hasSyncedCommit(gitContextRoot, previousCommit, opts.sourceId ?? DEFAULT_SOURCE_ID, opts.signal);
   const rules = fullSyncRules(opts, { gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit });
   const followed: FollowedRenames = company ? { renamed: 0, failedFiles: [], unclear: [] } : await followRenames(engine, {
     opts, gitContextRoot, holds, previousCommit, headCommit, syncActivePack: roots.syncActivePack, pageRoot: holdRoot,
@@ -535,8 +544,8 @@ async function preserveNonDeletableStalePages(
   return remaining;
 }
 
-const livePagesWithFile = (engine: BrainEngine, sourceId: string) => engine.executeRaw<{ id: number; slug: string; source_path: string }>(
-  `SELECT id, slug, source_path FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`, [sourceId]);
+const livePagesWithFile = (engine: BrainEngine, sourceId: string) => engine.executeRaw<{ id: number; slug: string; source_path: string; created_at: Date | string }>(
+  `SELECT id, slug, source_path, created_at FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`, [sourceId]);
 
 /** The page paths a full sync reads and which of them it syncs, for the rename follow-up and the delete reconcile. */
 function fullSyncRules(opts: SyncOpts, input: { gitContextRoot: string; syncScopeRoot: string; slugRoot: string | undefined; metafilePages: MetafilePagesMode; previousCommit: string | null }) {
@@ -615,7 +624,16 @@ async function reconcileFullSyncDeletes(
     // #5988 (E13): the old page of a held rename keeps its origin until the
     // renamed file imports; its file being gone does not make it stale.
     const heldOrigins = await heldRenameOrigins(engine, sid);
-    const rows = (await livePagesWithFile(engine, sid)).filter(row => !heldOrigins.has(row.source_path));
+    const filePages = await livePagesWithFile(engine, sid);
+    // #13034: a db_only page whose file is gone is no missing page, for the delete limits either.
+    const onDisk = new Set(currentFiles.map(file => file.replace(/\\/g, '/')));
+    const dbOnly = classicDbOnlyVerdict(gitContextRoot, syncScopeRoot, scopeGitPath, !!slugRoot);
+    const { gone: rows } = splitDbOnly(filePages.filter(row => !heldOrigins.has(row.source_path)),
+      row => !company && !onDisk.has(row.source_path.replace(/\\/g, '/')) && dbOnly(row.source_path, row.slug), row => row.slug);
+    // #13778: before the bookmark moves on, remember that the synced commit is lost: its history could not be fetched above.
+    const lost = !company && !!previousCommit && !hasCommit(gitContextRoot, previousCommit);
+    if (lost) await recordLostHistory(engine, sid, previousCommit!, filePages);
+    const mayFetch = !opts.noPull && !lost;
     // #774: a scoped full sync is authoritative ONLY for its scope — pages
     // whose source_path lives outside the subpath (e.g. from an earlier
     // root-level sync of this source) are out of this walk's sight and must
@@ -706,21 +724,20 @@ async function reconcileFullSyncDeletes(
       // Keep those pages and re-export their markdown to the working tree so
       // they're file-backed again; only pages whose file once existed in git
       // history (i.e. was genuinely deleted) are reconcile-deleted.
-      const everCommitted = company ? null : listEverCommittedPaths(gitContextRoot);
       const pathBySlug = new Map(rows.map(r => [r.slug, r.source_path]));
       let deletableSlugs = plan.staleSlugs;
-      const dbOnlySlugs: string[] = [];
+      let dbOnlySlugs: string[] = [];
       const toGitPath = (p: string): string => {
         const norm = p.replace(/\\/g, '/');
         return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;
       };
-      if (everCommitted) {
-        deletableSlugs = [];
-        for (const slug of plan.staleSlugs) {
-          const sp = pathBySlug.get(slug);
-          if (sp && !everCommitted.has(toGitPath(sp))) dbOnlySlugs.push(slug);
-          else deletableSlugs.push(slug);
-        }
+      const origins = company ? null : await stalePageOrigins(engine, {
+        sid, gitContextRoot, previousCommit, mayFetch, signal: opts.signal, pages: rows,
+        stale: plan.staleSlugs.map(slug => ({ slug, gitPath: toGitPath(pathBySlug.get(slug) ?? '') })),
+      });
+      if (origins) {
+        deletableSlugs = origins.committed;
+        dbOnlySlugs = origins.neverCommitted;
       } else if (!company) {
         // #7130: Git could not list the history (a dangling ref fails `git log --all`), so no stale page is proven
         // committed; deleting them would treat a never-committed page's absence as a deletion. Keep them all.
@@ -735,6 +752,21 @@ async function reconcileFullSyncDeletes(
           `No pages were deleted. Check the checkout first; if the removal is intended, raise the cap (gbrain config set ${trip === 'max_deletes' ? 'sync.max_deletes' : 'sync.max_delete_ratio'}.source.${sid} <value>) or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1.`);
         deletableSlugs = [];
         withheld = true;
+      }
+      // Where the last synced commit is in no branch any more (rewritten history, another repository, another computer's unpushed
+      // commits), "never committed" isn't proven: such a page is kept in the database only and named, and no file is written.
+      if (dbOnlySlugs.length > 0 && previousCommit) {
+        const unproven = new Set(pathsMaybeCommitted(gitContextRoot, previousCommit, dbOnlySlugs.map(slug => toGitPath(pathBySlug.get(slug)!))));
+        const isUnproven = (slug: string) => unproven.has(toGitPath(pathBySlug.get(slug)!));
+        const kept = dbOnlySlugs.filter(isUnproven);
+        if (kept.length > 0) {
+          dbOnlySlugs = dbOnlySlugs.filter(slug => !isUnproven(slug));
+          const own = (await sourceCommitAnchorAllowed(engine, sid, gitContextRoot)).owns; // a sync of any other directory changes nothing about them
+          if (own) await detachPages(engine, sid, kept);
+          serr(`\n  Kept ${kept.length} page(s) of source '${sid}' ${own ? 'in the database only' : 'as they are'} and wrote no file: ${kept.slice(0, 10).join(', ')}${kept.length > 10 ? ', ...' : ''}.\n` +
+            `  Their files are gone, and the last synced commit ${previousCommit.slice(0, 8)} is not in this checkout's branches (rewritten history, another repository, or commits not pulled yet).\n` +
+            `  If a file comes back, the next sync links its page to it again. Delete a page you removed on purpose with gbrain delete <slug>.`);
+        }
       }
       if (dbOnlySlugs.length > 0) {
         let reExported = 0;

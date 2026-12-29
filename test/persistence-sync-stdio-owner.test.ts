@@ -86,6 +86,17 @@ test('actual CLI sync and page reads delegate to a real non-serve stdio owner be
   expect(inspectLockHolder(databasePath).pid).toBe(owner!.pid);
 },90000);
 
+test('a sync without --no-pull imports the checkout beside a running owner, and says that it did not pull (#12386)',async()=>{
+  const synced=await cli(['sync','--source','workspace','--json','--no-hard-deadline']);
+  expect({code:synced.code,out:synced.out,err:synced.err}).toMatchObject({code:0});
+  expect(JSON.parse(synced.out)).toMatchObject({source_id:'workspace'});
+  expect(synced.out).not.toContain('pull_skipped');
+  expect(synced.err.split("importing source workspace's checkout at its local HEAD without git pull")).toHaveLength(2);
+  const typed=await cli(['sync','--source','workspace','--no-pull','--json','--no-hard-deadline']);
+  expect({code:typed.code,err:typed.err}).toMatchObject({code:0});
+  expect(typed.err).not.toContain('without git pull');
+},120000);
+
 test('extract --stale delegates to the resident owner, and the delegated sync already stamped its pages',async()=>{
   const preview=await cli(['extract','--stale','--source-id','workspace','--dry-run','--json']);
   expect({code:preview.code,err:preview.err}).toMatchObject({code:0});

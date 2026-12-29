@@ -1282,6 +1282,7 @@
         "approveAccessPolicyRevision",
         "archiveSource",
         "attachSourcePath",
+        "autocommit",
         "autocommitSql",
         "backfillSearchVectors",
         "batchLoadEmotionalInputs",
@@ -3029,6 +3030,7 @@
         "resolveEvidencePlan",
         "resolveFrozenHits",
         "selectLongPages",
+        "showMatchingPassages",
         "splitPieces",
         "unsupportedDelivery",
         "withLongPagePolicy"
@@ -3109,6 +3111,7 @@
       ],
       "./think": [
         "__thinkAdapter",
+        "answerReadsHidden",
         "classifyLlmCallFailure",
         "composeExtractiveFallback",
         "composeFromEvidenceCards",

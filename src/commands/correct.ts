@@ -13,7 +13,9 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { handleToolCall } from '../mcp/server.ts';
+import { unlessNamed } from '../cli/current-source.ts';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
+import { rustNextRefusal } from '../core/rust-next/refusal.ts';
 import { ROUTERS, subcommandHelpRequested } from '../cli/subcommands.ts';
 
 export { CORRECT_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
@@ -96,7 +98,8 @@ export function human(r: Record<string, any>): string {
   return lines.join('\n');
 }
 
-export async function runCorrectCli(engine: BrainEngine, args: string[]): Promise<void> {
+/** `call` runs `correct` where there is no SQL engine. */
+export async function runCorrectCli(engine: BrainEngine | null, args: string[], call?: (params: Record<string, unknown>) => Promise<Record<string, unknown>>): Promise<void> {
   const json = args.includes('--json');
   if (!args.length || subcommandHelpRequested(args, ROUTERS.correct)) { printUsage(); return; }
   let invokeStartedAt: number | null = null;
@@ -107,6 +110,8 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
     const isExplain = firstPositionalWord(filtered) === 'explain';
     const { values, words } = parse(filtered, isExplain ? EXPLAIN_FLAGS : isScoped ? SCOPED_FLAGS : CORRECT_FLAGS);
     let params: Record<string, unknown>;
+    const other = isExplain ? 'explain' : isScoped ? '--scoped' : words[0] === 'resume' ? 'resume' : values.question !== undefined ? '--question' : undefined;
+    if (call && other) throw rustNextRefusal(`\`gbrain correct ${other}\``);
     if (words[0] === 'explain') {
       let parsedLimit: number | undefined;
       if (values.limit !== undefined) {
@@ -126,7 +131,7 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
         ...(values.action_class ? { action_class: values.action_class } : {}),
         ...(parsedLimit !== undefined ? { limit: parsedLimit } : {}),
       };
-      const result = await handleToolCall(engine, 'correct_explain', explainParams) as Record<string, unknown>;
+      const result = await handleToolCall(engine!, 'correct_explain', explainParams, await unlessNamed(engine!, values.source_id)) as Record<string, unknown>;
       process.stdout.write((json ? JSON.stringify(result, null, 2) : humanExplain(result)) + '\n');
       return;
     }
@@ -146,10 +151,13 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
       params = { rule, ...rest, ...(question ? { checks: [{ question, expect: list(expect), reject: list(reject) }] } : {}) };
     }
     invokeStartedAt = Date.now();
-    const result = await handleToolCall(engine, isScoped ? 'save_scoped_correction' : 'correct', params) as Record<string, unknown>;
+    // A receipt carries its own source, so status and resume never need the current one.
+    const operation = isScoped ? 'save_scoped_correction' : 'correct';
+    const source = call || params.receipt_id ? undefined : await unlessNamed(engine!, values.source_id, { name: operation, mutating: true });
+    const result = call ? await call(params) : await handleToolCall(engine!, operation, params, source) as Record<string, unknown>;
     process.stdout.write((json ? JSON.stringify(result, null, 2) : human(result)) + '\n');
     const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
-    if (!enforced) {
+    if (!enforced && engine) {
       await import('../core/episodes/live-hooks.ts').then((m) => m.recordCorrectCliEpisodeOutcome({
         enforced: false,
         engine,
@@ -160,7 +168,7 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
       })).catch(() => undefined); // silent-read-ok: best-effort CLI hook
     }
   } catch (e) {
-    if (invokeStartedAt !== null && process.env.GBRAIN_ENFORCED_MEMBER === undefined) {
+    if (engine && invokeStartedAt !== null && process.env.GBRAIN_ENFORCED_MEMBER === undefined) {
       await import('../core/episodes/live-hooks.ts').then(async (m) => {
         m.recordCorrectCliEpisodeOutcome({
           enforced: false,

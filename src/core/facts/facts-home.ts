@@ -23,6 +23,7 @@
  * - `ontology_observation`: an ontology observation (`dimension` set), which belongs to its entity's ontology and has no
  *   row on any page's Facts table; the census counts it, so it is listed, never moved.
  * - `connector_page`: a fact about a page the source's connector writes, which takes no fact rows; stays, listed.
+ * - `private_origin`: a fact taken from a private page, which no file in Git may hold (keptOutOfGitSql); stays, listed.
  */
 import type { BrainEngine } from '../engine.ts';
 import { holdingSlugSql, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
@@ -30,6 +31,7 @@ import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { adoptableClaim, pageHasFile, planPageFence, type UnfencedFactRow } from './unfenced-facts.ts';
 import { connectorPages } from './connector-pages.ts';
+import { keptOutOfGitSql } from './private-fact-pages.ts';
 import { ambiguousHeldReason, heldFactTarget, holdingHome, holdingPageFor } from './held-fact-move.ts';
 
 export const FACTS_HOME_DOCS = 'docs/guides/repair.md#facts-home';
@@ -38,8 +40,8 @@ export const factsHomePreviewCommand = (sourceId: string) => `gbrain repair fact
 
 export const FACTS_HOME_GROUPS = ['entity_page_exists', 'entity_page_missing', 'no_entity', 'cannot_render', 'folder_restricted',
   'entity_page_deleted', 'held_fact_unmovable', 'held_over_30_days', 'fenced_page_missing', 'ontology_observation'] as const;
-export type FactsHomeGroup = typeof FACTS_HOME_GROUPS[number] | 'connector_page';
-type FactsHomeCounts = Record<typeof FACTS_HOME_GROUPS[number], number> & { connector_page?: number };
+export type FactsHomeGroup = typeof FACTS_HOME_GROUPS[number] | 'connector_page' | 'private_origin';
+type FactsHomeCounts = Record<typeof FACTS_HOME_GROUPS[number], number> & { connector_page?: number; private_origin?: number };
 
 export interface FactsHomeRow {
   id: number;
@@ -79,9 +81,12 @@ export async function scanFactsHome(engine: BrainEngine, sourceId: string): Prom
   const add = (row: FactsHomeRow) => { out.rows.push(row); counts[row.group] = (counts[row.group] ?? 0) + 1; };
   const unfenced = await engine.scanUnfencedFactRows(sourceId);
   const connector = await connectorPages(engine, sourceId, [...new Set(unfenced.flatMap(row => row.entity_slug !== null && row.page_exists ? [row.entity_slug] : []))]);
+  const privateOrigin = unfenced.length ? new Set((await engine.executeRaw<{ id: number | string }>(`SELECT f.id FROM facts f WHERE f.source_id=$1 AND f.id=ANY($2::bigint[]) AND ${keptOutOfGitSql('f')}`,
+    [sourceId, unfenced.map(row => Number(row.id))])).map(row => Number(row.id))) : new Set<number>();
   for (const row of unfenced) {
     const base = { id: Number(row.id), entity_slug: row.entity_slug };
     if (row.dimension != null) { add({ ...base, group: 'ontology_observation', reason: row.dimension }); continue; }
+    if (privateOrigin.has(base.id)) { add({ ...base, group: 'private_origin' }); continue; }
     if (row.entity_slug !== null && row.page_exists) { add({ ...base, group: connector.has(row.entity_slug) ? 'connector_page' : 'entity_page_exists' }); continue; }
     if (row.entity_slug !== null && row.page_deleted) { add({ ...base, group: 'entity_page_deleted' }); continue; }
     const entity = row.entity_slug === UNATTRIBUTED_MEMORY_SLUG ? null : row.entity_slug;

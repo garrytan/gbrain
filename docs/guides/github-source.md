@@ -65,8 +65,8 @@ interruptions resume on the next run). Subsequent sweeps use the `since`
 filter and only touch changed items.
 
 Dream cycle and autopilot pick the source up automatically: the cycle's
-`sync` phase runs every registered source, and the `extract` / `patterns` /
-`consolidate` phases turn resolved items into atoms, lessons and takes.
+`sync` phase runs every registered source, and the `extract` and
+`patterns` phases turn resolved items into atoms and lessons.
 
 ## Freshness model
 
@@ -211,6 +211,8 @@ repos are acknowledged but never materialized.
 - Body: description, every comment, reviews, review comments with file and
   line references. `#<n>` mentions and Closes/Fixes/Resolves references
   become wikilinks, so graph traversal works across the whole history.
+- Text you or an agent wrote on a page stays when the item changes: the sync
+  moves it to "Notes added to this page" at the end.
 
 ## Retrieval
 

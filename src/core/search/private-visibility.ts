@@ -20,6 +20,7 @@
  * behind SearchOpts.excludePrivate; this resolver decides whether to set it.
  */
 
+import { readSwitch } from '../config-switches.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { isEngineDegraded, onEngineRecovered } from '../degraded-marker.ts';
@@ -36,7 +37,7 @@ import { nameKeyPagesSql } from '../entities/basename-dirs.ts';
 import { atomMovedOriginPrivateSql, atomOriginSlugsSql, chronicleOriginNotVisibleSql } from '../persistence/atom-origin.ts';
 import { notMadeFromClosedSourceSql } from '../access/closed-lineage.ts';
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
-import { ACCESS_TABLES_READABLE_SQL, factKeyRuledSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
+import { ACCESS_TABLES_READABLE_SQL, factKeyRuledSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql, sharedFromClosedPageSql } from '../facts/provenance-slug-sql.ts';
 import { PAID_CALLS_OFF_KEY, readConfigRows, type ConfigReader } from '../config-values.ts';
 import { meetingEntryReadableSql } from './meeting-timeline-access.ts';
 
@@ -1226,9 +1227,9 @@ export function privateProvenanceFilterFragment(factAlias: string): string {
   return `(${factProvenancePagesAllowedSql(factAlias, privatePagesFilterFragment('pp', true))}${provenanceOriginRuledSql(factAlias, false)}${ownerOnlyFactAllowedSql(factAlias)})`;
 }
 
-/** A fact held in or derived from an owner-only source (access/owner-only.ts) passes only for an owner read; empty for the owner. */
+/** A fact held in or derived from an owner-only source (access/owner-only.ts), or a `world` one from a page that wasn't open to everyone and is gone, passes only for an owner read; empty for the owner. */
 function ownerOnlyFactAllowedSql(factAlias: string): string {
-  return `${currentCallerAccess().owner ? '' : ` AND NOT ${ownerOnlyFactSql(factAlias, ownerOnlyForm(readSchemaVersion()))}`}${notMadeFromClosedSourceSql(callerAccessStore.getStore(), 'facts', factAlias)}`;
+  return `${currentCallerAccess().owner ? '' : ` AND NOT ${ownerOnlyFactSql(factAlias, ownerOnlyForm(readSchemaVersion()))} AND NOT ${sharedFromClosedPageSql(factAlias)}`}${notMadeFromClosedSourceSql(callerAccessStore.getStore(), 'facts', factAlias)}`;
 }
 
 /**
@@ -1355,8 +1356,7 @@ export async function remotePrivacyRelaxed(engine: BrainEngine): Promise<boolean
   let expose = false;
   let readOk = false;
   try {
-    const v = await engine.getConfig(REMOTE_PRIVATE_PAGES_KEY);
-    expose = v === 'visible' || v === 'true' || v === '1';
+    expose = await readSwitch(engine, REMOTE_PRIVATE_PAGES_KEY, false);
     readOk = true;
   } catch (error) {
     if (isRecoveredRetryError(error)) { recordFailClosed(engine, true); throw error; }

@@ -39,6 +39,8 @@ import { usageError, writeCliError, writeCliRefusal } from '../cli/cli-error.ts'
 import { printHelpText } from '../cli/help/render.ts';
 import { cliRenderContext, renderAction, shellQuote, type Action } from '../core/agent-output.ts';
 import { codeEntry } from '../core/error-catalogue.ts';
+import { dateRefusal } from '../core/date-filter.ts';
+import { isCalendarDay } from '../core/since.ts';
 import { fetchSource } from '../core/sources-load.ts';
 import { completedFullCycle, recordDreamFullCycle } from '../core/dream-last-cycle.ts';
 import { existsSync } from 'fs';
@@ -105,6 +107,8 @@ interface DreamArgs {
    * skillopt, drift) — a no-op for phases that always run when named directly.
    */
   once: boolean;
+  /** #13355: the edited concept page `--phase synthesize_concepts` rewrites with gbrain's version. */
+  replaceEdited: string | null;
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -115,6 +119,16 @@ const EXIT_DRAIN_INCOMPLETE = BUDGET_STOP_EXIT_CODE;
 /** D2: the human stderr line (unchanged) plus, under --json, the envelope as the document; then exit. */
 function dreamExit(e: OperationError, json = jsonRequested(process.argv.slice(2))): never {
   process.exit(writeCliRefusal(e, 'dream', { json }));
+}
+
+/** A date flag's value, null when the flag is absent. A blank or impossible date would select every transcript (#13482). */
+function dateFlag(args: string[], flag: string, json: boolean): string | null {
+  const at = args.indexOf(flag);
+  if (at === -1) return null;
+  const value = args[at + 1] ?? '';
+  if (value.trim() && (!ISO_DATE_RE.test(value) || isCalendarDay(value))) return value;
+  const e = dateRefusal(flag, value);
+  process.exit(writeCliRefusal(e, 'dream', { json, human: `${e.message}\nFix: ${e.suggestion}` }));
 }
 
 function sourceError(e: Error): OperationError {
@@ -166,6 +180,9 @@ function parseArgs(args: string[]): DreamArgs {
       dreamExit(usageError('The auto_think phase is replaced by pinned questions: dream.auto_think.questions became pins (inactive when auto_think was off).',
         'Run gbrain dream --phase standing_questions to refresh due pins; gbrain questions list shows them.'), json);
     }
+    if (rawPhase === 'consolidate') {
+      dreamExit(usageError('The consolidate phase is gone: it could end a correct fact. Nothing replaces it, so remove this command from your schedule.', 'Example: gbrain dream --phase extract_facts'), json);
+    }
     if (!(ALL_PHASES as string[]).includes(rawPhase)) {
       dreamExit(usageError(`Unknown phase "${rawPhase}". Valid: ${ALL_PHASES.join(', ')}`, 'Example: gbrain dream --phase lint'), json);
     }
@@ -178,20 +195,17 @@ function parseArgs(args: string[]): DreamArgs {
   const inputIdx = args.indexOf('--input');
   const inputFile = inputIdx !== -1 ? args[inputIdx + 1] ?? null : null;
 
-  const dateIdx = args.indexOf('--date');
-  const date = dateIdx !== -1 ? args[dateIdx + 1] ?? null : null;
+  const date = dateFlag(args, '--date', json);
   if (date && !ISO_DATE_RE.test(date)) {
     dreamExit(usageError(`--date must be YYYY-MM-DD; got "${date}"`, 'Example: gbrain dream --phase synthesize --date 2026-01-31'), json);
   }
 
-  const fromIdx = args.indexOf('--from');
-  const from = fromIdx !== -1 ? args[fromIdx + 1] ?? null : null;
+  const from = dateFlag(args, '--from', json);
   if (from && !ISO_DATE_RE.test(from)) {
     dreamExit(usageError(`--from must be YYYY-MM-DD; got "${from}"`, 'Example: gbrain dream --phase synthesize --from 2026-01-01 --to 2026-01-31'), json);
   }
 
-  const toIdx = args.indexOf('--to');
-  const to = toIdx !== -1 ? args[toIdx + 1] ?? null : null;
+  const to = dateFlag(args, '--to', json);
   if (to && !ISO_DATE_RE.test(to)) {
     dreamExit(usageError(`--to must be YYYY-MM-DD; got "${to}"`, 'Example: gbrain dream --phase synthesize --from 2026-01-01 --to 2026-01-31'), json);
   }
@@ -304,6 +318,13 @@ function parseArgs(args: string[]): DreamArgs {
       'Example: gbrain dream --phase synthesize --once'), json);
   }
 
+  const replaceEditedValues = collectFlagValues(args, '--replace-edited');
+  if (!wantsHelp && (replaceEditedValues === null || replaceEditedValues.length > 1
+    || (replaceEditedValues.length === 1 && (!replaceEditedValues[0]!.startsWith('concepts/') || phases.length !== 1 || phases[0] !== 'synthesize_concepts')))) {
+    dreamExit(usageError('--replace-edited takes one concept page and needs --phase synthesize_concepts.',
+      'Example: gbrain dream --phase synthesize_concepts --replace-edited concepts/usage-pricing'), json);
+  }
+
   return {
     json,
     dryRun: args.includes('--dry-run'),
@@ -320,6 +341,7 @@ function parseArgs(args: string[]): DreamArgs {
     drain,
     windowSeconds,
     once,
+    replaceEdited: replaceEditedValues?.[0] ?? null,
   };
 }
 
@@ -393,7 +415,7 @@ function printHelp(args: string[]): Promise<void> {
 Run one brain maintenance cycle. Eight phases:
   lint -> backlinks -> sync -> synthesize -> extract -> patterns -> embed -> orphans
 
-The synthesize + patterns phases (v0.21) consolidate yesterday's
+The synthesize + patterns phases (v0.21) turn yesterday's
 conversation transcripts into reflections, originals, and cross-session
 pattern pages. Designed for cron (exits when done).
 
@@ -422,13 +444,18 @@ Options:
                       unlike toggling the flag on/off around the run, a
                       crash mid-invocation can't leave it stuck. Applies to
                       patterns, synthesize, conversation_facts_backfill,
-                      skillopt, drift, lint, consolidate,
+                      skillopt, drift, lint,
                       propose_takes, grade_takes, calibration_profile; no-op
                       on phases with no such gate. Requires an EXPLICIT
                       --phase <name> — a phase implied by --input or
                       --drain does not count (bare
                       --once, or --once with --input/--drain and no
                       explicit --phase, is a usage error).
+  --replace-edited <concepts/slug>
+                      With --phase synthesize_concepts: write gbrain's version
+                      of this one concept page over the text somebody edited
+                      in it. The edited text stays in gbrain history. Without
+                      it, an edited concept page is left alone and named.
   --eval-run          Eval harness run: honor GBRAIN_DECIDE_SLOTS (e.g. triage=on)
                       for System One slots in this process; consent keys, the
                       egress gate and the daily cap still apply
@@ -925,8 +952,6 @@ export async function runDream(
 
   const report = await runCycle(engine, {
     brainDir,
-    // #6023: the local CLI sees private fact text in the consolidate dry-run preview.
-    remote: false,
     dryRun: opts.dryRun,
     pull: opts.pull,
     phases,
@@ -940,6 +965,7 @@ export async function runDream(
     synthFrom: opts.from ?? undefined,
     synthTo: opts.to ?? undefined,
     synthBypassDreamGuard: opts.bypassDreamGuard,
+    replaceEditedConcept: opts.replaceEdited ?? undefined,
     // issue #2860: exactly one phase is guaranteed here when opts.once is
     // set (parseArgs enforces --once requires a single explicit --phase).
     onceForPhase: opts.once ? opts.phases[0]! : undefined,

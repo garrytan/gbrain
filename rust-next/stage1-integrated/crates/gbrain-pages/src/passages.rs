@@ -104,6 +104,7 @@ pub fn of(text: &str, half: &str) -> Vec<Chunk> {
         .map(|t| Chunk {
             text: t.into(),
             source: half.into(),
+            ..Chunk::default()
         })
         .collect()
 }

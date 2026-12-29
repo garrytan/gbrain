@@ -10,6 +10,7 @@ import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { SCREENING_SHARED_READS, batchSharedReads, emitFenceNotice, initializeLocalPersistence, pendingAwareResponse, preparePageAdmission, requestPrincipalForContext, withBatchAdmission,
   withLiveSearchable } from './page-mutations.ts';
+import { withKeptFacts } from './kept-facts.ts';
 import { admitBatch } from './page-batch.ts';
 import { writeOutcomeUnknown } from './admission-retry.ts';
 import { assertPersistenceAccepting, waitForWrites } from './service.ts';
@@ -38,7 +39,7 @@ import { realpathOrResolve } from '../path-confine.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { sameSafetyAssessments } from './reconcile-safety.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
-import { editedSince, folderImportRefusal, otherOriginFile, pageHoldsFile, readImportBases } from './folder-import-merge.ts';
+import { editedSince, folderImportRefusal, otherOriginFile, pageHoldsFile, readErasedPages, readImportBases } from './folder-import-merge.ts';
 import { isCodeFilePath } from '../sync.ts';
 
 /** One file of a managed import batch: its path and the source-relative path its slug is derived from. */
@@ -107,6 +108,9 @@ export async function importManagedFile(engine: BrainEngine, filePath: string, s
   return settled!.value;
 }
 
+const nullBytesInImport = (path: string, content: string) => opError('content_null_bytes', `${path} holds a NUL byte (U+0000) on line ${content.slice(0, content.indexOf('\u0000')).split('\n').length}, so it was not imported. The other files were.`,
+  'Save a UTF-16 file (a Windows "Unicode" save) as UTF-8, or remove the NUL bytes, then import it again. Leave a binary file out.');
+
 /**
  * Imports files through the source's canonical owner. Every file keeps its own
  * durable intent (op_checkpoints), request, receipt and result; a batch admits
@@ -158,6 +162,8 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
       const streamed = await managedStreamedIdentity(sourcePath, inputPath, target, bodyPolicy, sourceId);
       const bytes = streamed ? null : readImportBytes(inputPath);
       const { slug, content, frontmatter_recovery } = streamed ? { slug: streamed.slug, content: undefined, frontmatter_recovery: undefined } : managedImportContent(sourcePath, bytes!, opts.activePack);
+      // #11622: Postgres refuses the whole batch for one such text.
+      if (content?.includes('\u0000')) throw nullBytesInImport(path, content);
       if (slugs.has(slug)) { rest = i; break; }
       slugs.add(slug);
       planned.push({ i, slug, content, ...(frontmatter_recovery ? { frontmatter_recovery } : {}), ...(streamed ? { bodyRef: streamed.bodyRef } : {}), sourcePath, path, inputPath,
@@ -208,6 +214,7 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
     const live = opts.folder && screened ? [...screened.values()].filter((entry): entry is PageSnapshot => !!entry) : [];
     const root = join(binding.local_path!, binding.relative_path);
     const bases = await readImportBases(engine, sourceId, root, live);
+    const erased = opts.folder ? await readErasedPages(engine, sourceId, binding.source_incarnation, unscreened.map(ref => ref.slug).filter(slug => !screened?.get(pageSnapshotKey(sourceId, slug)))) : null;
     await withScreeningPaths(async () => { for (const member of members) {
       try {
         const stored = pending.get(member.key);
@@ -225,7 +232,12 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
         const assertRead = async () => { if (external && targetHash && targetHash !== member.inputHash && /\.mdx?$/i.test(member.path)) await assertCanonicalFileRead(screening, binding, root, member, snapshot, opts.activePack); };
         let recorded = true;
         // A file inside the source root is the page's own file and holds what the brain wrote.
-        if (opts.folder && snapshot && external && !isImageFilePath(member.sourcePath) && !isCodeFilePath(member.sourcePath)) {
+        const fromFolder = opts.folder && external && !isImageFilePath(member.sourcePath) && !isCodeFilePath(member.sourcePath);
+        if (fromFolder && !snapshot && erased?.has(member.slug)) {
+          if (erased.get(member.slug) === member.inputHash) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+          throw folderImportRefusal(member.slug, sourceId, member.inputPath, { erased: true });
+        }
+        if (fromFolder && snapshot) {
           const base = (screened ? bases : await readImportBases(engine, sourceId, root, [snapshot])).get(pageSnapshotKey(sourceId, member.slug)) ?? null;
           if (snapshot.page.deleted_at) {
             // Deleting a page is a change made in the brain: an unchanged file leaves it so, and for any other only a person can answer, by restoring the page.
@@ -328,7 +340,7 @@ async function submitManagedImports(ctx: OperationContext, batch: string, params
   await Promise.all(rows.map(async (entry, position) => {
     try {
       // #7106: a new segmented page over 4 MiB replies at commit with `searchable: 'pending'`, read live here.
-      const response = await withLiveSearchable(ctx, pendingAwareResponse(ctx, done[position]!));
+      const response = await withKeptFacts(ctx, done[position]!, await withLiveSearchable(ctx, pendingAwareResponse(ctx, done[position]!)));
       if (entry.admitted) emitFenceNotice(ctx, response, done[position]!.slug);
       settled[entry.index] = { status: 'fulfilled', value: { ...response, ...(entry.typeWarning ? { type_warning: entry.typeWarning } : {}),
         ...(entry.slugAdvisory ? { slug_advisory: entry.slugAdvisory } : {}) } };

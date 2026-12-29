@@ -44,9 +44,11 @@ write request into `src/core/persistence/memory-prepare.ts`: the new row, the
 fence row `fenceRowOf` renders, the hold payload and its release
 (`src/core/trust/owner-actions.ts`, `src/core/trust/release-publish.ts`), and
 the receipt. A typed write never supersedes a typed fact in another claim slot
-(`sameClaimSlot` in `src/core/facts/single-prepare.ts`); the same text with a
-claim supersedes an untyped copy and never rewrites a typed one
-(`claim_ignored: existing_claim`). A remote recall fences a quoted fact's
+(`sameClaimSlot` in `src/core/facts/single-prepare.ts`). A copy of the same
+text is a duplicate only when it already says the dates and claim the caller
+stated: `src/core/facts/restatement.ts` decides repeat, addition or another
+fact, for `remember` and for the steps that fold copies (fact reconcile,
+relink, `repair duplicate-facts`). A remote recall fences a quoted fact's
 claim strings like its text (`recallClaimColumns` in `src/core/ops/facts.ts`),
 and a remote `remember` strips that fence from copied claim fields.
 

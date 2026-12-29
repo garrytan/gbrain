@@ -789,7 +789,7 @@ export async function runThink(
         if (candidates.length > 0) {
           const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
           const { formatTrajectoryBlock, mergeTrajectoryPoints } = await import('../trajectory-format.ts');
-          const sourceIdScalar = opts.sourceId ?? 'default';
+          const nameSources = opts.allowedSources?.length ? opts.allowedSources : [opts.sourceId ?? 'default'];
           const excludePrivate = opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote);
           // Per-candidate trajectory fetch. Concurrency cap = 3; each call
           // has its own 5s timeout via Promise.race. allSettled prevents
@@ -803,12 +803,15 @@ export async function runThink(
             const batch = candidateQueue.splice(0, 3);
             const settled = await Promise.allSettled(
               batch.map(async (cand) => {
-                const resolved = await resolveEntitySlugWithSource(engine, sourceIdScalar, cand.raw, {
-                  ...(opts.until !== undefined ? { until: opts.until, liveReadPolicy: true } : {}),
-                  excludePrivate,
-                });
-                if (!resolved) return null;
-                if (resolved.source === 'fallback_slugify') return null;
+                let resolved: Awaited<ReturnType<typeof resolveEntitySlugWithSource>> = null;
+                for (const source of nameSources) {
+                  resolved = await resolveEntitySlugWithSource(engine, source, cand.raw, {
+                    ...(opts.until !== undefined ? { until: opts.until, liveReadPolicy: true } : {}),
+                    excludePrivate,
+                  });
+                  if (resolved && resolved.source !== 'fallback_slugify') break;
+                }
+                if (!resolved || resolved.source === 'fallback_slugify') return null;
                 if (seenSlugs.has(resolved.slug)) return null;
                 seenSlugs.add(resolved.slug);
                 // 5s per-candidate timeout (cleared on settle); a timeout
@@ -1188,6 +1191,13 @@ function synthesisSlug(question: string, today: string): string {
   return `synthesis/${slugSafe}-${today}`;
 }
 
+/** True when the prompt of a `think` answer held text that other readers of `sourceId` don't get, so what is saved from it must not be open to them. */
+export async function answerReadsHidden(engine: BrainEngine, answer: Pick<ThinkResult, 'taint_refs' | 'room_extra' | 'quotes_hidden'>, sourceId: string): Promise<boolean> {
+  const extra = answer.room_extra ?? [];
+  return answer.quotes_hidden === true || extra.some(ref => ref.table === 'calibration')
+    || readsHiddenInput(engine, [...answer.taint_refs ?? [], ...extra.flatMap(ref => ref.table === 'pages' ? [ref] : [])], sourceId);
+}
+
 /**
  * Persist a synthesis page + its evidence. Returns the saved slug.
  * Synthesis pages are written under `synthesis/<slugified-question>-<date>.md` as a single-item `think_synthesis`
@@ -1226,9 +1236,7 @@ export async function persistSynthesis(
 
   const derivation = await deriveTrust(engine, result.taint_refs ?? [], { channel: 'derive:think' });
   const sourceId = scope.sourceId ?? 'default';
-  const extra = result.room_extra ?? [];
-  const hidden = result.quotes_hidden === true || extra.some(ref => ref.table === 'calibration')
-    || await readsHiddenInput(engine, [...result.taint_refs ?? [], ...extra.flatMap(ref => ref.table === 'pages' ? [ref] : [])], sourceId);
+  const hidden = await answerReadsHidden(engine, result, sourceId);
   const base = result.persist_base;
   const prior = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   const expectedRevision = base && base.slug === slug && base.sourceId === sourceId ? base.revision : prior?.revision ?? null;

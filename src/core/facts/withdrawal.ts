@@ -5,7 +5,7 @@ import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { strikeFactsFenceRows, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, forgetDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { privateFactLostInput } from './private-fact-pages.ts';
-import { dropPurgedFenceRows } from './purge-overlay.ts';
+import { dropPurgedFenceRows, type PurgedRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '../belief/ledger.ts';
@@ -324,9 +324,10 @@ async function withdrawalDates(engine: BrainEngine, sourceId: string, facts: rea
  * Overlay stale source files before hashing/chunking, retaining an explicit
  * retraction. Fence rows belong to the page's entity, so pass the page slug
  * as `subject`; without it every subject's withdrawal applies (conservative).
+ * `left` collects the numbers of the rows a purge left out.
  */
-export async function preserveWithdrawnFenceRows(engine: BrainEngine, sourceId: string, body: string, subject?: string): Promise<string> {
-  body = await dropPurgedFenceRows(engine, sourceId, body, subject);
+export async function preserveWithdrawnFenceRows(engine: BrainEngine, sourceId: string, body: string, subject?: string, left?: PurgedRows): Promise<string> {
+  body = await dropPurgedFenceRows(engine, sourceId, body, subject, left);
   if (!body.includes('gbrain:facts:begin')) return body;
   const blocks = withdrawalFenceBlocks(body);
   for (const block of blocks.reverse()) {

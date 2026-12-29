@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor, renderFactsTable } from './facts-fence.ts';
-import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from './takes-fence.ts';
+import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END } from './takes-fence.ts';
 import { sanitizeText } from './batch-rows.ts';
 import { stripMaterializedMarkers } from './timeline-marker.ts';
 import { protectedRegions, type FencePair } from './fence-scan.ts';
@@ -19,8 +19,10 @@ export const PROTECTED_PAIRS: readonly FencePair[] = [
  * still round-trips through put_page (preserveProtectedTakes re-appends the stored fence).
  * #5567 materialized-timeline marker lines are dropped unless the caller
  * round-trips the body (`keepMaterializedMarkers`).
+ * `openTakes` keeps, of a takes region, the rows with these numbers that the world holds: for a file that everybody
+ * who reads the page gets.
  */
-export function sanitizeRemoteBody(body: string, opts: { includeWithdrawn?: boolean; keepMaterializedMarkers?: boolean; omitRows?: ReadonlySet<number>; owner?: { keepTakes: boolean } } = {}): string {
+export function sanitizeRemoteBody(body: string, opts: { includeWithdrawn?: boolean; keepMaterializedMarkers?: boolean; omitRows?: ReadonlySet<number>; openTakes?: ReadonlySet<number>; owner?: { keepTakes: boolean } } = {}): string {
   if (typeof body !== 'string') return '';
   // Parse the same free-text bytes storage accepts. Removing NUL after fence
   // detection could turn an unrecognized marker into a protected stored fence.
@@ -36,6 +38,7 @@ export function sanitizeRemoteBody(body: string, opts: { includeWithdrawn?: bool
     const text = body.slice(region.start, region.end);
     if (opts.owner) { if (region.pair === 0 || opts.owner.keepTakes) output.push(text); }
     else if (region.pair === 0) output.push(renderFactsRegion(text, opts.includeWithdrawn, opts.omitRows));
+    else if (opts.openTakes?.size) output.push(renderOpenTakes(text, opts.openTakes));
   }
   output.push(truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt));
   return output.join('');
@@ -61,6 +64,25 @@ export function renderFactsRegion(region: string, includeWithdrawn = false, omit
     // A protected block that cannot be parsed is omitted, never echoed.
   }
   return '';
+}
+
+/** Whether a remote read of `body` leaves out more than single rows: a table it can't read, or all that comes after a marker nothing closes. */
+export function remoteReadCuts(body: string): boolean {
+  const text = sanitizeText(body);
+  const { regions, truncatedAt } = protectedRegions(text, PROTECTED_PAIRS);
+  if (truncatedAt !== -1) return true;
+  return regions.some(({ start, end, pair }) => {
+    const region = text.slice(start, end);
+    try {
+      return (pair === 0 ? parseFactsFenceFor(region, { reader: true }) : parseTakesFence(region)).warnings.length > 0;
+    } catch { return true; }
+  });
+}
+
+function renderOpenTakes(region: string, open: ReadonlySet<number>): string {
+  const { takes, warnings } = parseTakesFence(region);
+  const shown = warnings.length ? [] : takes.filter(t => t.holder === 'world' && open.has(t.rowNum));
+  return shown.length ? renderTakesFence(shown) : '';
 }
 
 /**

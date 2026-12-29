@@ -125,6 +125,35 @@ for (const kind of testBackends()) describe(`names and addresses in context (${k
     for (const given of [entries.text, withCore.text]) expect(given).not.toContain(KEY);
   }), 60_000);
 
+  test('text that only looks like an address, and a password typed beside one, stays out', () => own(async () => {
+    const note = (name: string, body: string, fm: string[] = []) => importFromContent(engine, `originals/${name}`, text(name, body, fm), { sourceId: SRC, noEmbed: true });
+    await note('mail', 'The mail server is smtp://sam:hunter2-tulip@mail.example.invalid:587\nunzip -Phunter2-leek@mail.example.invalid a.zip\nTry hunter2-leek@mail.example.invalid again.', ['always_load: true']);
+    await note('shop', 'The shop account is sam-example@example.invalid with password Tulip2026');
+    await note('table', '| sam-example@example.invalid | Tulip2027 |');
+    await note('team', 'Sam (sam-example@example.invalid) handles password resets, GBRA-12 and the Q3-2026 plan.');
+    const names = ['originals/mail', 'originals/shop', 'originals/table'];
+    try {
+      const { text: compiled, drops } = await compile('--include-core');
+      expect(drops.map(d => d.slug).sort()).toEqual(names.slice(1));
+      expect(compiled).toContain('Sam (sam-example@example.invalid) handles');
+      const { text: core } = await loadCoreBlock(engine, { sessionSourceId: SRC, excludePrivate: true });
+      expect(core).toContain('smtp://sam:[redacted email]:587');
+      expect(core).toContain('Try [redacted email] again.');
+      for (const given of [compiled, core]) for (const word of ['hunter2', 'Tulip202']) expect(given).not.toContain(word);
+    } finally { for (const name of [...names, 'originals/team']) await engine.deletePage(name, { sourceId: SRC }); }
+  }), 60_000);
+
+  test("a pattern of the user's own that matches part of an address hides the whole address", () => own(async () => {
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    const patterns = join(home, '.gbrain', 'harvest-private-patterns.txt');
+    await importFromContent(engine, 'concepts/two-plan', text('two', 'Ask sam.rivera@acme-example.invalid or rivera@acme-example.invalid.', ['always_load: true']), { sourceId: SRC, noEmbed: true });
+    try {
+      writeFileSync(patterns, '\\w+@acme-example\\.invalid\n');
+      const { text: core } = await loadCoreBlock(engine, { sessionSourceId: SRC, excludePrivate: true });
+      expect(core).toContain('Ask [redacted email] or [redacted email].');
+    } finally { rmSync(patterns); await engine.deletePage('concepts/two-plan', { sourceId: SRC }); }
+  }), 60_000);
+
   test("the user's own patterns still hold a page back, also one for an address", () => own(async () => {
     mkdirSync(join(home, '.gbrain'), { recursive: true });
     const patterns = join(home, '.gbrain', 'harvest-private-patterns.txt');

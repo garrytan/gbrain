@@ -3,7 +3,7 @@
 use crate::files::{Files, read, sync_dir, sync_objects};
 use crate::run::{Going, Objects, git, line, output, run};
 use crate::{Error, Result, Save, Step, Who};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
@@ -142,6 +142,21 @@ pub struct Changed {
     pub odd: BTreeMap<String, bool>,
 }
 
+/// When files were first and last changed, in seconds since 1970.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Times {
+    files: HashMap<String, (u64, u64)>,
+    /// The time of the newest commit.
+    newest: u64,
+}
+impl Times {
+    /// Of one that only a merge has changed, no commit says it. It's no newer than the newest.
+    pub fn of(&self, path: &str) -> Option<(u64, u64)> {
+        let newest = (self.newest != 0).then_some((self.newest, self.newest));
+        self.files.get(path).copied().or(newest)
+    }
+}
+
 /// Git's lock on the index, as long as this lives.
 struct IndexLock(PathBuf);
 impl IndexLock {
@@ -240,7 +255,7 @@ fn is_file(mode: &str) -> bool {
 impl Repo {
     /// The repository that `root` is in, or is a folder of. `branch` is the one saves go to, such as `main`.
     pub fn open(root: &Path, branch: &str, step: Step) -> Result<Self> {
-        let root = root.canonicalize()?;
+        let root = root.canonicalize().map_err(|e| Error::Git(format!("{}: {e}", root.display())))?;
         crate::run::check(&root)?;
         let ask = |what: &str| {
             line(git(&root).args(["rev-parse", "--path-format=absolute", what])).map(PathBuf::from)
@@ -1075,6 +1090,46 @@ impl Repo {
             .filter_map(|d| Some((short(&d.from)?, short(&d.to)?)));
         Ok(all.collect())
     }
+    /// When each file was first and last changed, by the commits after `since` or by all of them. Read as Git says it, because there can be very many.
+    pub fn times(&self, since: Option<&str>, to: &str) -> Result<Times> {
+        let after = since.filter(|s| self.is_part_of(s, to));
+        let mut c = self.git();
+        // Somebody's settings for his own `git log` don't count here.
+        c.args(["-c", "log.showRoot=true", "-c", "log.follow=false", "log"])
+            .args(["--no-show-signature", "--no-color", "--reverse"])
+            .args(["--topo-order", "--name-status", "-z", "-M"])
+            .args(["--format=%x01%ct"])
+            .arg(after.map_or(to.into(), |s| format!("{s}..{to}")))
+            .args(["--", self.here()]);
+        let mut all = Times::default();
+        let (mut now, mut how, mut from) = (0, String::new(), None);
+        crate::run::parts(&mut c, |part| {
+            let part = text(part);
+            if how.is_empty() {
+                match part.trim_start().strip_prefix('\u{1}') {
+                    Some(at) => {
+                        now = at.trim().parse().unwrap_or(0);
+                        all.newest = all.newest.max(now);
+                    }
+                    None => how = part.trim().into(),
+                }
+                return;
+            }
+            if how.starts_with(['R', 'C']) && from.is_none() {
+                from = Some(part);
+                return;
+            }
+            let moved = from.take().filter(|_| how.starts_with('R'));
+            how.clear();
+            let short = |p: &str| p.strip_prefix(&self.files.prefix).map(String::from);
+            let was = moved.and_then(|p| all.files.remove(&short(&p)?));
+            if let Some(path) = short(&part).filter(|_| now != 0) {
+                let its = all.files.entry(path).or_insert(was.unwrap_or((now, now)));
+                *its = (its.0.min(now), its.1.max(now));
+            }
+        })?;
+        Ok(all)
+    }
     /// Whether the history of `to` has this commit.
     pub fn is_part_of(&self, commit: &str, to: &str) -> bool {
         let mut c = self.git();
@@ -1193,6 +1248,26 @@ impl Repo {
         }
         Ok(odd)
     }
+    /// The texts that are in the repository and in no file of this commit, by their ids.
+    pub fn others(&self, commit: &str) -> Result<Vec<String>> {
+        let mut c = self.git();
+        c.args(["ls-tree", "-r", "-z", "--full-tree", commit]);
+        let there = output(&mut c, b"")?;
+        let there = there.split(|b| *b == 0).filter(|p| !p.is_empty()).map(text);
+        let there: BTreeSet<String> = there
+            .filter_map(|l| Some(l.split('\t').next()?.rsplit(' ').next()?.to_string()))
+            .collect();
+        let mut c = self.git();
+        c.args(["cat-file", "--batch-all-objects", "--unordered"])
+            .arg("--batch-check=%(objecttype) %(objectname)");
+        let all = output(&mut c, b"")?;
+        let all = text(&all);
+        let texts = all.lines().filter_map(|l| l.strip_prefix("blob "));
+        Ok(texts
+            .filter(|id| !there.contains(*id))
+            .map(Into::into)
+            .collect())
+    }
     /// These files in this commit.
     pub fn read_all(&self, commit: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>> {
         let mut objects = self.objects()?;
@@ -1256,6 +1331,15 @@ impl Repo {
     }
     /// What a file last said before it was deleted, up to this commit.
     pub fn last(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        let Some(gone) = self.gone(commit, path)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .read_all(&format!("{gone}^"), &[path.into()])?
+            .remove(0))
+    }
+    /// The commit that took a file away last, up to this one.
+    pub fn gone(&self, commit: &str, path: &str) -> Result<Option<String>> {
         let mut c = self.git();
         let whole = format!("{}{path}", self.files.prefix);
         c.args([
@@ -1267,13 +1351,21 @@ impl Repo {
             "--",
             &whole,
         ]);
-        let gone = line(&mut c)?;
-        if gone.is_empty() {
-            return Ok(None);
-        }
-        Ok(self
-            .read_all(&format!("{gone}^"), &[path.into()])?
-            .remove(0))
+        Ok(Some(line(&mut c)?).filter(|gone| !gone.is_empty()))
+    }
+    /// What a commit says of itself: its saves, and why each was made.
+    pub fn message(&self, commit: &str) -> Result<String> {
+        line(self.git().args(["show", "-s", "--format=%B", commit]))
+    }
+    /// The new name that this commit gave to a file, if it did. Less alike, `changed` takes them for two files as well.
+    pub fn renamed(&self, commit: &str, path: &str) -> Result<Option<String>> {
+        let mut c = self.git();
+        c.args(["diff-tree", "--stdin", "-m", "-r", "-M90%", "--raw", "-z"])
+            .args(["--no-abbrev", "--diff-filter=R"]);
+        let all = differences(&output(&mut c, format!("{commit}\n").as_bytes())?);
+        let whole = format!("{}{path}", self.files.prefix);
+        let to = all.into_iter().find(|d| d.from == whole).map(|d| d.to);
+        Ok(to.and_then(|to| to.strip_prefix(&self.files.prefix).map(String::from)))
     }
 
     /// Whether the remote had this commit when it was last asked.

@@ -242,7 +242,7 @@ gbrain embed --stale
 ### 5a. Fact and take vectors
 
 Chunk coverage says nothing about facts and takes, which are searched by vector
-too (fact dedup and consolidation, `think`, `takes search --semantic`).
+too (fact dedup, `think`, `takes search --semantic`).
 
 **Command:**
 

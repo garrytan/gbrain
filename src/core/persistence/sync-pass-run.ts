@@ -13,11 +13,12 @@
  *   flight, the stamp (sync-prepare.ts `applyPassCheckpoint`) publishes the converged state. Four rounds without
  *   converging stop `resumable` (`not_converged`).
  */
+import { readSwitch } from '../config-switches.ts';
 import { randomUUID } from 'node:crypto';
 import { explicitIdVeto } from '../sync-rename-identity.ts';
 import type { DowngradedRename } from '../sync.ts';
 import { purgedSlug } from '../page-state/rename-alias.ts';
-import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
+import { syncDeleteReturns } from './sync-delete-tombstones.ts';
 import { hasExactPageAccessRestriction, isMarkdownTombstoneRenamePath } from './sync-rename-tombstone.ts';
 import { undoesRename } from './sync-undone-rename.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -76,6 +77,7 @@ import { SIZE_STATE_SAMPLE, type SyncSizeStates } from '../page-embedding-budget
 import { massReconcileAllowed } from '../sync-reconcile.ts';
 import { keepDbHeadroom } from '../repair/keep-db-policy.ts';
 import { removalPendingChanged } from './sync-removal-pending.ts';
+import { sameReaders } from './moved-pages.ts';
 import { rereadLimits, rereadOnly, rereadOrder } from './sync-pass-reread.ts';
 
 /** Rounds a pass runs before it stops `not_converged` (design §3.1). */
@@ -373,7 +375,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const slugs = [...new Set([...slugOf.values()].filter(Boolean))];
   if (slugs.length) { await step.pause(); assertActive?.(); }
   const holders = new Map((slugs.length ? await engine.executeRaw<BatchSlugHolder>(
-    `SELECT id, slug, source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, CASE WHEN deleted_at IS NOT NULL THEN ${syncDeleteOrigin('pages')} ELSE false END AS sync_deleted, ${databaseOnlyPageSql('pages')} AS unbound, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])`, [level.sourceId, slugs], rawOpts) : [])
+    `SELECT id, slug, source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, CASE WHEN deleted_at IS NOT NULL THEN ${syncDeleteReturns('pages')} ELSE false END AS sync_deleted, ${databaseOnlyPageSql('pages')} AS unbound, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])`, [level.sourceId, slugs], rawOpts) : [])
     .map(page => [page.slug, page]));
   const gitPathOfOrigin = (origin: string) => level.slugMode === 'source-root' && level.scope ? `${level.scope}/${syncOriginPath(origin)}` : syncOriginPath(origin);
   // #6887: a both-moved import imports when the page still holds what its recorded disk blob imports (sync-screen.ts driftBaselineContent).
@@ -524,6 +526,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (!slug) { skipped.push(entry); continue; }
     claims.set(slug, [...claims.get(slug) ?? [], entry]);
   }
+  const ontoLive: Array<{ winner: ShadowPath; slug: string; pageId: number }> = [];
   const processClaimSlug = async (slug: string, claimants: ShadowPath[]) => {
     if (step.due()) await step.pause();
     const holder = holders.get(slug);
@@ -571,6 +574,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
         ...(undoneFrom ? { undoneFrom } : {}),
         ...(holder.source_path === null && !holder.deleted && !holder.unbound && !level.strict ? { drift: 'unknown' as const } : {}) });
       if (holderPath !== null && deleteEntries.delete(holderPath)) renamed.add(holderPath);
+      if (!holder.deleted) ontoLive.push({ winner, slug, pageId: Number(holder.id) });
       return;
     }
     const held = await matchHeldRename(winner);
@@ -612,6 +616,14 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   }
   if (deferredReserved.length) {
     await resolveDeferredReservedTwins(level, deferredReserved, { discovery, named, deletes, deleteEntries, renamed, entries, unmatchedPromoted, identity, commitTombstoneRename });
+  }
+  // #13241: a file renamed onto the name of a live page takes along what hangs on its old page. Decided last: a page the old one becomes itself goes first.
+  for (const { winner, slug, pageId } of ontoLive) {
+    const gone = (await matchLiveRename(winner))?.gone;
+    if (!gone) continue;
+    renamed.add(gone.path);
+    if (await sameReaders(engine, gone.pageId!, pageId)) deleteEntries.get(gone.path)!.movedTo = { slug, pageId };
+    else downgrades.push({ from: entryPaths(level, gone.path).sourcePath, to: entryPaths(level, winner.path).sourcePath, similarity: 100, reason: 'access_differs' });
   }
   const batch = [...deleteEntries.values(), ...entries.sort((a, b) => a.path.localeCompare(b.path))];
   // The drain freezes the batch's first entry (and reads its blob window) right after: it starts on a turn of its own too.
@@ -701,7 +713,7 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   // row's watermark and open ids itself). #6712 PR 4b: the legacy cursors' retirement runs beside them; it writes none of
   // what they read, and its outcome is still decided first.
   const pin = Promise.all([readPassRow(engine, sourceId, incarnation),
-    readSyncAdmission(engine), engine.getConfig('sync.include_working_tree'), selectionPatterns(engine, opts),
+    readSyncAdmission(engine), readSwitch(engine, 'sync.include_working_tree', false), selectionPatterns(engine, opts),
     input.processingOptions.noSchemaPack ? null : loadActivePackForEngine(engine, { remote: false, sourceId }).catch(() => null),
     readSyncTail(engine, sourceId), readGitHoldRetryPaths(engine, sourceId, incarnation), readGitSourceHolds(engine, { sourceIds: [sourceId] }),
     passIdleProbe(engine, { sourceId, incarnation, worktreeId: context.binding.worktree_id, requestHwm: null, openAtStamp: null }),
@@ -727,11 +739,11 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   const detached = refLine?.trim() === 'HEAD';
   // G3: a strict source's pass reads its commit alone, a detached HEAD's too (sync-pass.ts).
   const strict = context.source.config?.canonical === 'git';
-  const mode: SyncSelection['mode'] = !strict && (detached || (opts.workingTree ?? configuredWorking === 'true')) ? 'working' : 'committed';
+  const mode: SyncSelection['mode'] = !strict && (detached || (opts.workingTree ?? configuredWorking)) ? 'working' : 'committed';
   const selection = passSelection(patterns, opts, context, mode);
   const configured = !remote && !opts.exclude?.length && !opts.includeHidden?.length && opts.srcSubpath === undefined
     && (opts.strategy === undefined || opts.strategy === ((context.source.config?.strategy as string | undefined) ?? 'markdown'))
-    && (strict || detached || opts.workingTree === undefined || opts.workingTree === (configuredWorking === 'true'));
+    && (strict || detached || opts.workingTree === undefined || opts.workingTree === configuredWorking);
   // GBRA-150: `sync.metafile_pages typed` widens the level's universe, so it joins the selection fingerprint (`off` keeps
   // the fingerprint an older pass stamped): the first pass after the upgrade or a flip reads the whole level once.
   const metafilePages = await readMetafilePagesMode(engine);

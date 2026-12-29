@@ -80,7 +80,7 @@ These basics are still wanted: finding a page when its alias or its exact title 
 
 A feature leaves this list only with new evidence and Garry's yes.
 
-Six of them wait for one fair test: `search.entity_anchoring`, `search.supersession_promote`, `search.alias_token_hop`, `search.qualified_aliases`, `search.title_qualified` and `search.keyword_phrase`. Until one passes and Garry agrees, it stays on the list.
+`search.alias_token_hop`, `search.keyword_phrase`, `search.title_qualified`, `search.entity_anchoring`, `search.supersession_promote` and `search.qualified_aliases` had one fair test in December 2026 and failed it. They will be removed from TypeScript too, on or after 19 January 2027 ([deprecations.d](../../deprecations.d/README.md)).
 
 ### Spending caps stay out of the rewrite
 

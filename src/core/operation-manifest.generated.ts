@@ -254,7 +254,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "forget",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Expire a fact by fact_id (not slug). Idempotent; audit kept.",
+    "description": "Expire fact_id and all facts with its words, any date. Idempotent.",
     "params": {
       "request_id": {
         "type": "string",
@@ -770,11 +770,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "purge_deleted_pages",
     "idempotent": false,
     "outputRedaction": "no_stored_text",
-    "description": "Admin-only. Hard-deletes pages whose deleted_at is older than older_than_hours (default 72), in every source. Cascades through content_chunks, page_links, chunk_relations. Trusted local CLI only; the command is `gbrain pages purge-deleted`, which asks first (yes: true is the consent). Manual escape hatch alongside the autopilot purge phase.",
+    "description": "Admin-only. Hard-deletes pages whose deleted_at is older than older_than_hours (default purge.retention_hours, 72 unless set), in every source. Cascades through content_chunks, page_links, chunk_relations. Trusted local CLI only; the command is `gbrain pages purge-deleted`, which asks first (yes: true is the consent). Manual escape hatch alongside the autopilot purge phase.",
     "params": {
       "older_than_hours": {
         "type": "number",
-        "description": "Age cutoff in hours. Default 72."
+        "description": "Age cutoff in hours. Default purge.retention_hours, 72 unless set."
       },
       "yes": {
         "type": "boolean",
@@ -1762,6 +1762,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "offset": {
         "type": "number",
         "description": "Rows to skip."
+      },
+      "cursor": {
+        "type": "string",
+        "description": "From the \"Next part\" line.",
+        "fullSurfaceOnly": true
       },
       "types": {
         "type": "array",
@@ -3081,7 +3086,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "revert_version",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Restore a page to an earlier version from its history (a new revision; history is kept). Use when an edit must be undone. Needs write scope. On a revision conflict: re-read the page with get_page and resubmit with its revision.",
+    "description": "Restore a page to an earlier version from its history (a new revision; history is kept). Facts, takes, links and timeline lines saved since stay (saved_since_kept names them). Use when an edit must be undone. Needs write scope. On a revision conflict: re-read the page with get_page and resubmit with its revision.",
     "params": {
       "source_id": {
         "type": "string",
@@ -7668,11 +7673,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "since": {
         "type": "string",
-        "description": "Only pages UPDATED on/after this date (YYYY-MM-DD). Use --dated-since for the page's own date."
+        "description": "Only pages UPDATED on/after this date (YYYY-MM-DD, or an age like 7d). Use --dated-since for the page's own date."
       },
       "dated_since": {
         "type": "string",
-        "description": "Only pages whose own date (authored effective date, else frontmatter date/start) is on/after this date (YYYY-MM-DD)."
+        "description": "Only pages whose own date (authored effective date, else frontmatter date/start) is on/after this date (YYYY-MM-DD, or an age like 7d)."
       },
       "recent": {
         "type": "boolean",
@@ -8113,6 +8118,20 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "With since: also facts with no event date saved inside the window.",
         "fullSurfaceOnly": true
       },
+      "since_by": {
+        "type": "string",
+        "enum": [
+          "event",
+          "saved"
+        ],
+        "description": "With since: event time (default) or save time, oldest page first; resume_after gives the next page.",
+        "fullSurfaceOnly": true
+      },
+      "after_fact_id": {
+        "type": "integer",
+        "description": "resume_after.after_fact_id of the previous since_by saved page.",
+        "fullSurfaceOnly": true
+      },
       "session_id": {
         "type": "string",
         "description": "This session's facts."
@@ -8174,6 +8193,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "external_untrusted"
         ],
         "description": "Lowest trust tier to return (the connection floor still applies).",
+        "fullSurfaceOnly": true
+      },
+      "cursor": {
+        "type": "string",
+        "description": "From the \"Next part\" line.",
         "fullSurfaceOnly": true
       },
       "max_chars": {
@@ -8258,7 +8282,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "include_private": {
         "type": "boolean",
-        "description": "Local trusted callers only.",
+        "description": "false leaves out private notes; only the brain owner gets them.",
         "fullSurfaceOnly": true
       },
       "min_trust": {
@@ -8340,6 +8364,16 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Authorized project scope for project-scoped bounded memory items.",
         "fullSurfaceOnly": true
+      },
+      "window": {
+        "type": "string",
+        "description": "For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is.",
+        "fullSurfaceOnly": true
+      },
+      "prior_context": {
+        "type": "string",
+        "description": "With window: context already shown, not repeated.",
+        "fullSurfaceOnly": true
       }
     },
     "scope": "read",
@@ -8407,7 +8441,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "include_private": {
         "type": "boolean",
-        "description": "Local trusted callers only.",
+        "description": "false leaves out private notes; only the brain owner gets them.",
         "fullSurfaceOnly": true
       },
       "min_trust": {

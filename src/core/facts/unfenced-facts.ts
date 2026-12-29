@@ -24,7 +24,8 @@
  * entity slug, a missing page or file, a source without a checkout here, or
  * (unmanaged, #6946, #7098) a clone gbrain owns or a read-only mirror, whose
  * checkout is never written, and a page the source's connector writes, which
- * takes no fact rows (connector-pages.ts).
+ * takes no fact rows (connector-pages.ts). A fact the owner deleted in the
+ * page's file waits for his decision and is not written back (trust/deleted-lines.ts).
  *
  * Adoption oracle (#6278, `adoptableClaim`): the fence codec trims a claim,
  * folds CRLF/CR to LF, reads `~~x~~` as a struck row and `<br>` as a line
@@ -66,13 +67,16 @@ import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from 
 import { fenceCellReadBackProblem, formatFenceDate, hasRepeatedSectionFactsFence, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, type FactAttribution, type ParsedFact } from '../facts-fence.ts';
 import { fenceRefusal, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
-import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
+import { cellDetails, FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
+import { isExtractedSource } from './audit-sources.ts';
+import { saysAllOf } from './restatement.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { withPageLock } from '../page-lock.ts';
 import { LockUnavailableError } from '../db-lock.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { factOriginAllowedOnTargetSql } from '../access/member-facts.ts';
+import { keptOutOfGitSql } from './private-fact-pages.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
@@ -108,7 +112,9 @@ import { isRuleSlug } from '../rules/record.ts';
 import { activationSuppressedSql } from '../eligibility/sql.ts';
 import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
 import { isTrustTier, minTrust, type TrustTier } from '../trust/tier.ts';
+import { waitingFactSql } from '../trust/deleted-lines.ts';
 import type { SegmentedPageMeta } from '../page-body/types.ts';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
 
 export interface UnfencedFactRow {
   id: string;
@@ -345,7 +351,7 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const { counts, targetOriginGuard } = await withoutCallerAccess(() => withEngineScope(engine, async () => {
     const pageLiveInner = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)';
-    const originActive = projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined);
+    const originActive = `${projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined)} AND NOT ${keptOutOfGitSql('f')}`;
     const targetGuard = `AND ${originActive} AND EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 'target_p')})`;
     const countGuard = `AND ${originActive} AND (NOT ${pageLiveInner} OR EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 'target_p')}))`;
     const unfenced = `row_num IS NULL AND expired_at IS NULL AND dimension IS NULL ${countGuard}${opts.sourceId !== undefined ? ' AND source_id = $1' : ''}`;
@@ -379,7 +385,7 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
             trust_tier, ${activationSuppressedSql('facts', 'f')} AS flagged, TRUE AS page_exists
        FROM facts f
       WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
-        ${targetOriginGuard}
+        ${targetOriginGuard} AND NOT ${waitingFactSql('f')}
         AND source_id = ANY($1::text[]) AND entity_slug IS NOT NULL AND ${pageLive}
       ORDER BY source_id, entity_slug, id`,
     [[...fenceableSources]],
@@ -425,17 +431,19 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
  * The live facts rows of `slug` that a facts fence of the page held (fence-evidence.ts), each rendered as its fence row
  * (`fenceRowOf`), in row order. A rewrite that drops the `## Facts` section keeps exactly these rows live (held
  * `fence_absent`) until the user decides. A withdrawn row (expired: forgotten, struck, retired by an empty fence) is not
- * among them, nor is a row no fence ever held or a conversation-extractor row (its replay owns it).
+ * among them, nor is a row no fence ever held or a conversation-extractor row (its replay owns it). `evidence` adds
+ * what the generations and stored versions may not have recorded: the stored body's rows (pageFenceRowKeys) and the ids of
+ * facts someone added.
  */
-export async function heldFenceFactRows(engine: BrainEngine, sourceId: string, slug: string): Promise<ParsedFact[]> {
+export async function heldFenceFactRows(engine: BrainEngine, sourceId: string, slug: string, evidence?: { prior: ReadonlySet<string>; added: ReadonlySet<number> }): Promise<ParsedFact[]> {
   const rows = await engine.executeRaw<FenceRowInput & { id: number; row_num: number; fact: string; entity_slug: string | null }>(`SELECT id, row_num, fact, kind, visibility, notability, context,
       valid_from, valid_until, source, confidence, claim_metric, claim_value, claim_unit, claim_period, attributed_to, entity_slug FROM facts
      WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL
-       AND COALESCE(source,'') NOT LIKE 'cli:extract-conversation-facts%' ORDER BY row_num, id`, [sourceId, slug]);
+       AND (COALESCE(source,'') NOT LIKE 'cli:extract-conversation-facts%' OR id=ANY($3::bigint[])) ORDER BY row_num, id`, [sourceId, slug, [...evidence?.added ?? []]]);
   if (!rows.length) return [];
-  const { held } = await factsFenceHeld(engine, { sourceId, slug, rows });
+  const { held } = await factsFenceHeld(engine, { sourceId, slug, rows, prior: evidence?.prior });
   const seen = new Set<number>();
-  return rows.filter(r => held.has(Number(r.id)) && !seen.has(Number(r.row_num)) && seen.add(Number(r.row_num)))
+  return rows.filter(r => (held.has(Number(r.id)) || evidence?.added.has(Number(r.id))) && !seen.has(Number(r.row_num)) && seen.add(Number(r.row_num)))
     .map(r => heldEntityCell(slug, r.entity_slug, fenceRowOf(r, Number(r.row_num), r.fact)));
 }
 
@@ -498,11 +506,15 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
   // GST-2492: on a holding page a row also names its entity, and two entities' rows with one claim are two facts.
   const cellEntity = (entity: string | null | undefined) => isHoldingSlug(entitySlug) && entity && entity !== entitySlug ? entity : '';
   const dupKey = (claim: string, source: string | undefined, visibility: string, entity: string) => `${claim}\u0000${source || FENCE_SOURCE_DEFAULT}\u0000${visibility}\u0000${entity}`;
-  const planned = new Set<string>();
-  const ownedKeys = new Set(existingFence.facts.filter(f => {
+  const says = new Map<string, ParsedFact[]>();
+  // The same words with another date, end or typed claim are another fact (restatement.ts), as the reconciler indexes them.
+  const carried = (key: string, cell: ParsedFact) => (says.get(key) ?? []).some(k => isExtractedSource(cell.source) || saysAllOf(cellDetails(k), cellDetails(cell)));
+  for (const f of existingFence.facts) {
     const owner = occupied.get(f.rowNum);
-    return f.active && owner !== undefined && owner.fact === f.claim && (owner.source ?? '') === (f.source ?? '');
-  }).map(f => dupKey(f.claim, f.source, f.visibility, f.entity ?? '')));
+    if (!f.active || owner === undefined || owner.fact !== f.claim || (owner.source ?? '') !== (f.source ?? '')) continue;
+    const key = dupKey(f.claim, f.source, f.visibility, f.entity ?? '');
+    says.set(key, [...(says.get(key) ?? []), f]);
+  }
   const reused = isHoldingSlug(entitySlug) ? new Set<number>() : await readReusedSlugFacts(engine, sourceId, entitySlug, group.map(row => row.id));
   for (const row of group) {
     if (reused.has(Number(row.id))) {
@@ -515,20 +527,23 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
       continue;
     }
     const key = dupKey(oracle.claim, row.source, row.visibility, cellEntity(row.entity_slug));
-    if (planned.has(key) || ownedKeys.has(key)) {
+    const cell = fenceRowOf(row, 0, oracle.claim);
+    if (carried(key, cell)) {
       rejected.push({ source_id: sourceId, slug: entitySlug, fact_id: Number(row.id), reason: 'duplicate_claim', class: 'duplicate_claim' });
       continue;
     }
-    planned.add(key);
+    says.set(key, [...(says.get(key) ?? []), cell]);
     // #6650: a leftover cell is reused only when re-rendering it from the
     // legacy row cannot widen its visibility (a private cell never becomes
     // world), and it is re-rendered from the row: publication refreshes the
     // fact's kind, validity and metadata from its fence cell, so a stale
-    // cell would otherwise overwrite them.
+    // cell would otherwise overwrite them. A cell with another date, end or
+    // figure is another fact whose index row is still to come: it stays.
     const existingAt = existingFence.facts.findIndex(f => {
       const owner = occupied.get(f.rowNum);
       return f.active && !claimed.has(f.rowNum) && f.claim === oracle.claim && (f.entity ?? '') === cellEntity(row.entity_slug) &&
         (f.source ?? '') === (row.source ?? '') && (f.visibility === row.visibility || row.visibility === 'private') &&
+        saysAllOf(cellDetails(cell), cellDetails(f)) &&
         (!owner || owner.fact !== f.claim || (owner.source ?? '') !== (f.source ?? ''));
     });
     if (existingAt >= 0) {
@@ -570,7 +585,7 @@ function factsChangedSincePlanning(body: string, assignments: Array<{ id: string
     const cell = cells.get(a.row_num);
     const now = pinned.find(f => f.id === Number(a.id))?.value as unknown as UnfencedFactRow | undefined;
     if (!cell || !now || normalizeClaimWhitespace(String(now.fact)) !== normalizeClaimWhitespace(cell.claim)) return true;
-    return renderFactsTable([fenceRowOf(now, cell.rowNum, cell.claim)]) !== renderFactsTable([cell]);
+    return renderFactsTable([fenceRowOf(now, cell.rowNum, cell.claim)]) !== renderFactsTable([cell], { plainNumbers: true });
   });
 }
 
@@ -781,6 +796,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
     if (fence.assignments.length === 0) return;
     const durable = isDurabilityHardened(writeRoot);
     const prewrite = durable ? gitPathState(writeRoot, filePath) : 'clean';
+    if (lossyRewriteRefusal(filePath, fence.body)) { outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before')); return; }
     const tmpPath = `${filePath}.tmp`;
     let staged: SegmentedImport | null = null;
     let segCtx: { mode: string; corpusGeneration: string | null } | null = null;

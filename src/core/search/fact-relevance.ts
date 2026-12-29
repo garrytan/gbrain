@@ -947,6 +947,8 @@ export interface ScoredFact {
   cosine: number;
   /** Whole-word content terms of the question the fact holds. */
   matched: number;
+  /** The question's words the fact holds (`matched` counts them). */
+  held: ReadonlySet<string>;
   /** The question's content-term count. */
   terms: number;
   termShare: number;
@@ -986,7 +988,7 @@ export function scoreFactCandidates(question: string, candidates: FactCandidate[
     const termShare = asked.length ? hits.length / denominator : 0;
     const scoredShare = asked.length ? (exact + STEM_ONLY_WEIGHT * (hits.length - exact)) / denominator : 0;
     const cosine = c.similarity ?? 0;
-    return { candidate: c, cosine, matched: hits.length, terms: asked.length, termShare, score: cosine + scoredShare + (isDatedFact(c) ? DATED_BONUS : 0) };
+    return { candidate: c, cosine, matched: hits.length, held: new Set(hits), terms: asked.length, termShare, score: cosine + scoredShare + (isDatedFact(c) ? DATED_BONUS : 0) };
   }).sort((a, b) => b.score - a.score
     || factRecency(b.candidate) - factRecency(a.candidate)
     || b.candidate.id - a.candidate.id);

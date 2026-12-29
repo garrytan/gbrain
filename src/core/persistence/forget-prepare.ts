@@ -40,7 +40,6 @@ import { callerMember, factOriginReadsToMemberSql, factWithdrawalSubjectSql, wit
 import { validQualifiedRuleId } from '../access/folder-rules.ts';
 import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql } from '../facts/provenance-slug-sql.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
-import { nameKeyPagesSql } from '../entities/basename-dirs.ts';
 import { storedMemberCallerAccess, storedOwnerSpeaksForItself } from './page-visibility.ts';
 import type { CompanionPage, PageMutationFile, PreparedMutation } from './coordinator.ts';
 import type { WriteAuthority, WriteRequest } from './model.ts';
@@ -58,28 +57,28 @@ interface ForgetTarget { id: number; entity_slug: string | null; trust_tier?: st
  * A caller that cannot read private pages never withdraws an active copy it
  * cannot see: the refusal is then one fixed text that names no fact.
  */
-export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId: string, fact: ForgetTarget, remote: boolean, excludePrivate: boolean): Promise<Array<{ id: number; entity_slug: string }>> {
+export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId: string, fact: ForgetTarget, remote: boolean, excludePrivate: boolean): Promise<void> {
   const id = fact.id;
   if (excludePrivate && schemaVersionSeen(tx) === undefined) await recordSchemaVersionIfKnown(tx);
   const runScoped = <T>(fn: () => Promise<T>) => (excludePrivate ? withEngineScope(tx, fn) : fn());
   const unbacked = fact.entity_slug !== null && (await tx.executeRaw<{ unbacked: boolean }>(
     `SELECT ${unbackedEntitySql('u')} AS unbacked FROM facts u WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId]))[0]?.unbacked === true;
   const labels = await withdrawnLabels(tx, id, sourceId, { worldOnly: remote });
-  const sourceWide = fact.entity_slug === null || unbacked;
-  const reached = await runScoped(() => tx.executeRaw<{ id: number; entity_slug: string }>(`SELECT l.id,l.entity_slug FROM facts u
-    JOIN facts l ON l.source_id=u.source_id AND l.visibility=ANY($4::text[]) AND l.entity_slug IS NOT NULL AND l.entity_slug IS DISTINCT FROM u.entity_slug AND l.id<>u.id
-      AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
-      AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
-      ${sourceWide ? '' : `AND NOT ${onOwnedMemoryPageSql('u')} AND ${unbackedEntitySql('l')} AND NOT (u.entity_slug = ANY(${nameKeyPagesSql('l.entity_slug')}) OR regexp_replace(u.entity_slug, '^.*/', '') = l.entity_slug)`}
-    WHERE u.id=$1 AND u.source_id=$2 AND ${projectionEligibleSql('facts', 'l', undefined)} AND ($3::boolean=false OR l.visibility='world')${excludePrivate ? ` AND ${remoteProvenanceFloorSql('l')} AND ${remoteEntityFloorSql('l', true)}` : ''}
-    ORDER BY l.id LIMIT ${sourceWide ? 5 : 20}`, [id, sourceId, remote, labels]));
-  if (sourceWide && reached.length) {
-    const named = reached.map(row => `#${row.id} (${row.entity_slug})`).join(', ');
-    throw verbError('invalid_params',
-      `claim_linked: fact #${id} was saved ${unbacked ? `on the name tag ${fact.entity_slug}, which has no page` : 'without an entity'}, and the same claim is active as ${named}. Forgetting #${id} would withdraw those facts too, so nothing was forgotten.`,
-      `Keep the linked ${reached.length === 1 ? 'fact' : 'facts'}: the copy without an entity needs no cleanup (remember the claim with entity and replaces: "${id}" retires it). To withdraw the claim everywhere, forget ${reached.map(row => `#${row.id}`).join(', ')} first, then #${id}.`);
+  if (fact.entity_slug === null || unbacked) {
+    const linked = await runScoped(() => tx.executeRaw<{ id: number; entity_slug: string }>(`SELECT l.id,l.entity_slug FROM facts u
+      JOIN facts l ON l.source_id=u.source_id AND l.visibility=ANY($4::text[]) AND l.entity_slug IS NOT NULL AND l.entity_slug IS DISTINCT FROM u.entity_slug AND l.id<>u.id
+        AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
+        AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
+      WHERE u.id=$1 AND u.source_id=$2 AND ${projectionEligibleSql('facts', 'l', undefined)} AND ($3::boolean=false OR l.visibility='world')${excludePrivate ? ` AND ${remoteProvenanceFloorSql('l')} AND ${remoteEntityFloorSql('l', true)}` : ''}
+      ORDER BY l.id LIMIT 5`, [id, sourceId, remote, labels]));
+    if (linked.length) {
+      const named = linked.map(row => `#${row.id} (${row.entity_slug})`).join(', ');
+      throw verbError('invalid_params',
+        `claim_linked: fact #${id} was saved ${unbacked ? `on the name tag ${fact.entity_slug}, which has no page` : 'without an entity'}, and the same claim is active as ${named}. Forgetting #${id} would withdraw those facts too, so nothing was forgotten.`,
+        `Keep the linked ${linked.length === 1 ? 'fact' : 'facts'}: the copy without an entity needs no cleanup (remember the claim with entity and replaces: "${id}" retires it). To withdraw the claim everywhere, forget ${linked.map(row => `#${row.id}`).join(', ')} first, then #${id}.`);
+    }
   }
-  if (!excludePrivate && !remote) return sourceWide ? [] : reached;
+  if (!excludePrivate && !remote) return;
   const hidden = await runScoped(() => {
     const visibleCopy = excludePrivate
       ? `(${projectionEligibleSql('facts', 'l', undefined)} AND ${remoteProvenanceFloorSql('l')} AND ${remoteEntityFloorSql('l', true)})`
@@ -93,7 +92,6 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
     WHERE u.id=$1 AND u.source_id=$2 AND (NOT ${WITHDRAWALS_READABLE_SQL} OR (${withdrawnFactHiddenSql('l')} AND NOT ${visibleCopy})) LIMIT 1`, [id, sourceId, labels]);
   });
   if (hidden.length) throw claimActiveElsewhere(id);
-  return sourceWide ? [] : reached;
 }
 
 const claimActiveElsewhere = (id: number) => verbError('invalid_params',
@@ -292,7 +290,6 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       ...(companionFile ? { file: companionFile } : {}), apply: async () => undefined });
   }
   let pages: string[] = [];
-  let reachedOtherUnbacked: Array<{ id: number; entity_slug: string }> = [];
   // For an undo, the source lock keeps a fact saved meanwhile out until the withdrawal commits, so `validate` sees every fact it ends.
   const undo = p.only_copy === true;
   const prepared: PreparedMutation = { ...(undo ? { sourceExclusive: true } : {}), observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
@@ -303,7 +300,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
         && await ownerReachesFact(tx, id, sourceId, await storedOwnerReader(tx, row.authority))))) throw missing();
       if (remote && supersessionGuarded('agent_written', current.trust_tier)) throw remoteForgetRaced(id);
       if (ownPage) await refuseMemberForgetReachingOtherCopies(tx, sourceId, id, excludePrivate, ownPage, row.authority);
-      else reachedOtherUnbacked = await refuseForgetReachingOtherCopies(tx, sourceId, current, worldOnly, copiesHidden);
+      else await refuseForgetReachingOtherCopies(tx, sourceId, current, worldOnly, copiesHidden);
       if (remote && await moreTrustedCopyTier(tx, sourceId, id, worldOnly)) throw remoteForgetRaced(id);
       if (!remote) await assertNoSavedRuleReached(tx, id);
       if (undo) await refuseUndoReachingOtherFacts(tx, sourceId, id);
@@ -320,10 +317,6 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       pages = commit.pages.map(page => page.slug);
       const expiredIds = commitMeta.expiredIds ?? [];
       const expiredAny = expiredIds.length > 0;
-      const expiredSet = new Set(expiredIds);
-      const alsoExpired = reachedOtherUnbacked
-        .filter(r => expiredSet.has(Number(r.id)))
-        .map(r => ({ id: row.operation === 'forget' ? String(r.id) : Number(r.id), entity_slug: r.entity_slug }));
       prepared.failure = row.operation === 'forget_fact' && !expiredAny
         ? { code: 'fact_already_expired', message: `Fact id ${id} already expired.` }
         : undefined;
@@ -342,9 +335,12 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
             ...(pages.length > MAX_AFFECTED_PAGES ? { pages_truncated: true as const } : {}),
           }
         : undefined;
+      // A withdrawal is of the sentence, so facts with the same text about another date or value end too: the caller asked for one, so name the rest.
+      const others = expiredIds.filter(other => other !== id).sort((a, b) => a - b).slice(0, 100).map(String);
+      const alsoExpired = others.length ? { also_expired: others } : {};
       return row.operation === 'forget'
-        ? { id: rawId, expired: expiredAny, reason, protocol_version: 1, ...(alsoExpired.length ? { also_expired: alsoExpired } : {}), ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) }
-        : { id, expired: expiredAny, path: 'legacy_db', reason: reason ?? 'forgotten', ...(alsoExpired.length ? { also_expired: alsoExpired } : {}), ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) };
+        ? { id: rawId, expired: expiredAny, reason, protocol_version: 1, ...alsoExpired, ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) }
+        : { id, expired: expiredAny, path: 'legacy_db', reason: reason ?? 'forgotten', ...alsoExpired, ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) };
     },
     // The publication removed the withdrawn pages' chunks; rebuild them now, as a CLI process exits without a
     // resident projection worker. A failed rebuild stays queued as durable projection work.

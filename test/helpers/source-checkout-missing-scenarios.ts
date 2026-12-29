@@ -14,8 +14,8 @@
  *
  * The same write door, when the checkout is present but its private ownership records no longer verify:
  * - recreated at its recorded path (a backup restore or a container copy: new inode and birth time): the write refuses
- *   recovery_required with detail physical_root_directory_changed, and its fix is the owner-run relocated-root
- *   self-transfer (prepare, then accept), which the agent tells the user to run and never runs itself;
+ *   recovery_required with detail physical_root_directory_changed, and its fix is the owner's one command
+ *   (sources set-path), which the agent tells the user to run and never runs itself; the recreated folder misses a page file;
  * - an ownership record readable by other users (a recursive chmod): the write refuses recovery_required with detail
  *   ownership_record_not_private and points at doctor, which names the file and the chmod 600 that restores it instead
  *   of telling the operator to delete it. Restoring the mode makes the next write succeed.
@@ -118,8 +118,7 @@ export function recreatedCheckout(databaseUrl?: string) {
     const out = await call('put_page', { slug: 'notes/after-move', content: page('notes/after-move') });
     expect({ isError: out.isError, code: out.body.code, detail: out.body.detail }).toEqual({ isError: true, code: 'recovery_required', detail: 'physical_root_directory_changed' });
     expect(out.body.fix).toMatchObject({ next: 'tell_user_to_run', actor: 'user' });
-    expect(out.body.fix.argv).toEqual(expect.arrayContaining(['transfer', 'prepare', 'default', '--self-transfer', '--confirm-relocated-root']));
-    expect(out.body.fix.then.argv).toEqual(expect.arrayContaining(['transfer', 'accept', 'default', '--self-transfer', '--confirm-relocated-root']));
+    expect(out.body.fix.argv).toEqual(['gbrain', 'sources', 'set-path', 'default']);
     expect(out.text).not.toContain(root);
     expect((await call('get_page', { slug: 'notes/after-move' })).body.error).toBe('page_not_found');
   }, { databaseUrl });

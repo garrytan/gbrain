@@ -242,8 +242,8 @@ describe('#5567 database-only rows are materialized as marked bullets', () => {
       await f.legacy(slug, legacy);
       await f.put(slug, page('Draft.'), { force: true });
       const remote = await operationsByName.get_page.handler({ engine: f.engine, config: { engine: f.engine.kind }, logger: { info() {}, warn() {}, error() {} },
-        dryRun: false, remote: true, sourceId: f.sourceId } as never, { slug, include_content: true }) as { timeline: string; content?: string };
-      expect(remote.timeline).toContain(materializedMarker(normalized));
+        dryRun: false, remote: true, sourceId: f.sourceId } as never, { slug, include_content: true }) as { content: string };
+      expect(remote.content).toContain(materializedMarker(normalized));
       const chunks = await f.engine.executeRaw<{ chunk_text: string }>(`SELECT c.chunk_text FROM content_chunks c JOIN pages p ON p.id=c.page_id
         WHERE p.source_id=$1 AND p.slug=$2`, [f.sourceId, slug]);
       expect(chunks.length).toBeGreaterThan(0);

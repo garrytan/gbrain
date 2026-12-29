@@ -5,6 +5,7 @@
  * Budget: RULES_SECTION_MAX_CHARS and RULES_SECTION_MAX_RULES, the owner's own rules first, then team rules.
  * Renders nothing when no confirmed active rule is readable. Engine reads only; no model calls.
  */
+import { readSwitch } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { callerMember } from '../access/member-facts.ts';
@@ -12,6 +13,7 @@ import { appliesRemoteReadPolicy, callerIsOwner } from '../search/private-visibi
 import { CHANGE_NOTICE_MS } from '../policy/store.ts';
 import { confirmationKey, readConfirmations, type RuleConfirmation } from './confirm.ts';
 import { readRule, ruleDigest, RULE_PREFIX, RULE_TYPE, type RuleRecord } from './record.ts';
+import { readHomeSource } from '../source-id.ts';
 
 export const RULES_SECTION_MAX_CHARS = 1500;
 export const RULES_SECTION_MAX_RULES = 30;
@@ -99,11 +101,11 @@ export async function rulesSectionFor(engine: BrainEngine, opts: { remote: boole
 }
 
 /** context_pack include_rules (C2): the caller's readable confirmed rules as a rules field, or nothing when none render. */
-export async function rulesForPack(ctx: { engine: BrainEngine; remote?: boolean; sourceId?: string }, sourceId: unknown): Promise<{ rules?: RulesSection }> {
-  const rules = await rulesSectionFor(ctx.engine, { remote: appliesRemoteReadPolicy(ctx.remote), sourceId: typeof sourceId === 'string' && sourceId ? sourceId : ctx.sourceId ?? 'default', includeScoped: true });
+export async function rulesForPack(ctx: { engine: BrainEngine; remote?: boolean; sourceId?: string; auth?: { allowedSources?: readonly string[] } }, sourceId: unknown): Promise<{ rules?: RulesSection }> {
+  const rules = await rulesSectionFor(ctx.engine, { remote: appliesRemoteReadPolicy(ctx.remote), sourceId: typeof sourceId === 'string' && sourceId ? sourceId : readHomeSource(ctx), includeScoped: true });
   return rules ? { rules } : {};
 }
 
 export async function rulesSessionStartEnabled(engine: BrainEngine): Promise<boolean> {
-  return (await engine.getConfig(RULES_SESSION_START_KEY)) === 'on';
+  return readSwitch(engine, RULES_SESSION_START_KEY, false);
 }

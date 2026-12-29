@@ -25,7 +25,6 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { decideSingleFact } from '../../src/core/facts/single-prepare.ts';
 import { collapseHotFacts, findCaptureDuplicate } from '../../src/core/facts/capture-dedup.ts';
 import { renderFactLine } from '../../src/core/context/turn-context.ts';
-import { runPhaseConsolidate } from '../../src/core/cycle/phases/consolidate.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 
@@ -190,18 +189,6 @@ describe('storage and dedup (PGLite)', () => {
     const rows = await engine.listFactsSince('default', new Date(0), { activeOnly: true, fingerprint: true });
     const collapsed = await collapseHotFacts(engine, 'default', rows);
     expect(collapsed.map(r => r.attributed_to).sort()).toEqual(['assistant', 'user']);
-  });
-
-  test('consolidate never promotes assistant claims into the user\'s takes', async () => {
-    await engine.executeRaw(`DELETE FROM facts`);
-    const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
-    for (let i = 0; i < 3; i++) {
-      await engine.insertFact({ fact: `Assistant recommended the Harbor Hostel (${i})`, source: 'test', entity_slug: 'people/alice-example', attributed_to: 'assistant', valid_from: old, embedding: emb(0.5), embedding_model: 'test:emb' }, { source_id: 'default' });
-    }
-    const result = await runPhaseConsolidate(engine, { sourceId: 'default' });
-    expect(result.status).not.toBe('fail');
-    const [{ n }] = await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM facts WHERE consolidated_at IS NOT NULL`);
-    expect(n).toBe(0);
   });
 
   test('recall returns the speaker; the context-pack line marks assistant claims', async () => {

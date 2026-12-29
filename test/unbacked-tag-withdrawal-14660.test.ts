@@ -5,9 +5,8 @@
  *    no page) after it was withdrawn for another page-backed entity (`people/alice-example`)
  *    must be refused with `fact_withdrawn` instead of reporting `inserted` while the
  *    insert trigger silently expires the row; forgetting a page-backed fact that also
- *    expires an active copy on a different unbacked name tag must name it in `also_expired`
- *    while leaving same-person tags (`alice-example` for `people/alice-example`) quiet
- *    and keeping member-page withdrawals isolated.
+ *    expires an active copy on a different unbacked name tag names it in `also_expired`
+ *    while keeping member-page withdrawals isolated.
  * 2. Seams: real MCP `dispatchToolCall` (`put_page`, `remember`, `recall`, `forget`) and
  *    `engine.isFactWithdrawn` / `engine.isFactPurged` on PGLite.
  */
@@ -81,7 +80,7 @@ describe('unbacked name-tag withdrawal agreement (#14660)', () => {
     const forgot = await call('forget', { id: alice.body.id, reason: 'no longer true for Alice' });
     expect(forgot.isError).toBe(false);
     expect(forgot.body.expired).toBe(true);
-    expect(forgot.body.also_expired).toEqual([{ id: String(carol.body.id), entity_slug: 'carol-example' }]);
+    expect(forgot.body.also_expired).toEqual([String(carol.body.id)]);
 
     const carolAfterForget = await call('recall', { entity: 'carol-example' });
     expect(carolAfterForget.body.facts ?? []).toEqual([]);
@@ -114,11 +113,11 @@ describe('unbacked name-tag withdrawal agreement (#14660)', () => {
     expect(JSON.stringify(carolOther.body.facts)).toContain('Cycles to work on Fridays.');
   });
 
-  test('same-person name tag expires with its page without adding also_expired', async () => {
+  test('same-person name tag expires with its page and is named in also_expired', async () => {
     const sameClaim = 'Speaks Portuguese fluently.';
-    await engine.executeRaw(
+    const [inserted] = await engine.executeRaw<{ id: number }>(
       `INSERT INTO facts (source_id, fact, kind, entity_slug, visibility, source, confidence)
-       VALUES ('default', $1, 'fact', 'alice-example', 'world', 'test', 1)`,
+       VALUES ('default', $1, 'fact', 'alice-example', 'world', 'test', 1) RETURNING id`,
       [sameClaim],
     );
     const onPage = await call('remember', { fact: sameClaim, entity: 'people/alice-example', provenance: 'made-up example' });
@@ -127,7 +126,7 @@ describe('unbacked name-tag withdrawal agreement (#14660)', () => {
     const forgot = await call('forget', { id: onPage.body.id, reason: 'no longer true' });
     expect(forgot.isError).toBe(false);
     expect(forgot.body.expired).toBe(true);
-    expect(forgot.body.also_expired).toBeUndefined();
+    expect(forgot.body.also_expired).toEqual([String(inserted!.id)]);
   });
 
   test('member-page withdrawal does not block remembering on an unbacked name tag', async () => {

@@ -79,10 +79,11 @@ import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type Red
 import { deleteStaleTranscriptPart, keepPartSettings, releaseOwnerFacts, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import { redactAgain, type KnownRedaction } from './known-secrets.ts';
 import {
-  addDays, archiveDayHash, assertTimeZone, isOlderCopy, keepSavedDay, localDay, maybeKeepPlainArchiveDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
+  addDays, archiveDayHash, assertTimeZone, isOlderCopy, keepSavedDay, localDay, maybeKeepPlainArchiveDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, turnsOfLostDays, conversationHash8,
   type ArchiveChannel, type DayIndexEntry,
 } from './archive-day.ts';
 import { keepAddedText } from './saved-page.ts';
+import { archiveSourceChoice } from './archive-source-choice.ts';
 
 export type { ArchiveChannel } from './archive-day.ts';
 
@@ -599,6 +600,7 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
       if (!base) return null;
       const byId = new Map<string, number>();
       const messages: TranscriptMessage[] = [];
+      let cwd = base.session.meta.cwd;
       for (const m of base.session.messages) {
         const id = archiveMessageId(m);
         const existingIdx = byId.get(id);
@@ -611,6 +613,7 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
       }
       for (const f of files) {
         const conv = await f.load();
+        cwd ??= conv?.session.meta.cwd;
         for (const m of conv?.session.messages ?? []) {
           const id = archiveMessageId(m);
           const existingIdx = byId.get(id);
@@ -623,7 +626,7 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
         }
       }
       messages.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
-      const session = { ...base.session, messages };
+      const session = { ...base.session, meta: { ...base.session.meta, ...(cwd ? { cwd } : {}) }, messages };
       setFilteredMessages(session, filteredMessages(base.session));
       return { ...base, session };
     },
@@ -654,7 +657,7 @@ function withSessionFiles(entries: ArchiveScanEntry[]): ArchiveScanEntry[] {
 const FLUSH_DAYS = 200;
 
 /** Bump when the built-in redaction detectors change, so backfill re-redacts finished days written under the old ones. */
-const ARCHIVE_REDACTION_RULES = 'archive-redaction-1';
+const ARCHIVE_REDACTION_RULES = 'archive-redaction-3';
 const ARCHIVE_LOCK_PREFIX = 'transcripts-archive:';
 const FLUSH_BYTES = 8 * 1024 * 1024;
 
@@ -851,6 +854,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const pastDeadline = () => opts.deadlineAtMs !== undefined && Date.now() >= opts.deadlineAtMs && (result.stopped_at_deadline = true);
   const snapshotPool = opts.snapshotPool ?? createHermesSnapshotPool();
   const pending: ArchiveDayOutcome[] = [];
+  const choice = await archiveSourceChoice(engine, sourceId);
   const pendingKey = INDEX_PENDING_PREFIX + sourceId;
   const indexPending = readIndexDays(dryRun ? null : await engine.getConfig(`${INDEX_PENDING_PREFIX}${sourceId}`));
   const touched = new Set<string>(indexPending.days);
@@ -933,6 +937,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     if (!dryRun) await writeLedger(engine, { ...(prior ?? {}), source_id: sourceId, harness: outcome.harness, conversation_key_hash: outcome.conversation_key_hash, day: outcome.day, held });
   };
 
+  const daysOf = (harness: string, hash: string) => [...ledger.values()].filter(row => row.harness === harness && row.conversation_key_hash === hash);
   let queued = 0;
   const unclear = new Set<string>();
   const processRound = async (allowed: Set<string> | null) => { for (const { entry, hash, days } of items) {
@@ -958,9 +963,11 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       for (const o of outcomes) Object.assign(o, { status: 'error', code: 'archive_day_missing', message: 'the conversation could not be read again for this run' });
       continue;
     }
+    const { session } = conv;
+    if (await choice.leavesOut(session.meta.cwd, outcomes, day => prior(day)?.slug)) continue;
     let secrets: KnownRedaction;
     try {
-      secrets = await redactAgain(engine, { lane: 'archive', sourceId, harness: conv.harness, id: hash }, conv.session, redact, { write: !dryRun });
+      secrets = await redactAgain(engine, { lane: 'archive', sourceId, harness: conv.harness, id: hash }, conv.session, redact, { write: !dryRun, pages: () => turnsOfLostDays(engine, daysOf(entry.harness, hash), entry.harness, entry.conversationKey, session) });
     } catch (err) {
       const message = 'Redaction failed for this session, so its days were held, not written: ' + (err instanceof Error ? err.message : String(err)).slice(0, 200);
       for (const o of outcomes) await hold(o, { code: 'archive_redaction_failed', message }, prior(o.day));
@@ -985,10 +992,10 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       published.delete(dayKey);
       const resolved = waited ? { ...waited, effectiveBefore: prior(outcome.day) } : await resolvePendingDay(engine, sourceId, prior(outcome.day), pageExists);
       const { pendingState, pendingSnap, confirmedBefore, effectiveBefore } = resolved;
-      const { input: dayInput, ids, times, reread, names, onPage, row, state } = await keepSavedDay(engine, prior(outcome.day), resolved, {
+      const { input: dayInput, ids, times, reread, names, onPage, row, state } = await keepSavedDay(engine, sourceId, prior(outcome.day), resolved, {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
-      }, conv.session, own, redact, secrets.explains);
+      }, conv.session, own, redact, secrets.explains, () => daysOf(entry.harness, hash).filter(row => row.day !== outcome.day), [...slices.keys()]);
       let rendered = renderArchiveDay(dayInput);
       let contentHash = archiveDayHash(rendered);
       Object.assign(outcome, {
@@ -1090,7 +1097,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   }
   if (!dryRun && touched.size) await engine.setConfig(pendingKey, storeIndexDays(indexWrites.filter(w => w.outcome.status !== 'written' && w.outcome.status !== 'accepted' && w.outcome.status !== 'unchanged').map(w => w.outcome.day), indexHeld));
   recordArchiveOutcomes(result, pending, indexWrites);
-  result.info.push(...deletedDaysNote(result.days), ...stillThereNote((await readDeletedDays(engine, sourceId, ledger.values())).still_there));
+  result.info.push(...choice.info(), ...deletedDaysNote(result.days), ...stillThereNote((await readDeletedDays(engine, sourceId, ledger.values())).still_there));
   pastDeadline();
   if (result.stopped_at_deadline) result.info.push('the run reached its time limit; the conversations it did not reach wait for the next run');
   if (!dryRun && embedLive) await embedArchivedSlugs(engine, sourceId, embedSlugs, result, opts.embedFn, ctx.signal);

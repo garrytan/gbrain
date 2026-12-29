@@ -602,7 +602,7 @@ export async function bankCompactSegment(
   opts: {
     remainingMs: () => number; minScanMs: number; minWriteMs: number; maxTurns?: number;
     /** #6091: runs before the segment is renamed into place (capture-time consent record); a throw banks nothing. */
-    beforeWrite?: (file: string, text: string) => void;
+    beforeWrite?: (file: string, text: string, turns: WindowTurn[]) => void;
     /** #6268: the session's source stamp (spool writers always pass one). */
     stamp?: string | null;
   },
@@ -617,7 +617,7 @@ export async function bankCompactSegment(
     if (!rendered) return { segment: 'scan_unavailable' };
     if (!rendered.text.trim()) return { segment: 'empty_window' };
     if (opts.remainingMs() < opts.minWriteMs) return { segment: 'deadline_write' };
-    opts.beforeWrite?.(join(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text);
+    opts.beforeWrite?.(join(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text, windowTurns);
     const w = writeSegment(dir, sessionId, rendered.text, opts.stamp);
     const ordinal = appendSegmentLedger(dir, sessionId, w.hash);
     return {

@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import type { SyncOpts } from '../../commands/sync.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readCheckoutRebindState, type CheckoutRebindDbState } from '../engine-sql/checkout-rebind.ts';
+import { recordAdoption } from '../engine-sql/checkout-copy.ts';
 import { hardenedGitAsync, hardenedGitStream, operatorConfigHasHooksPathAsync } from '../hardened-git.ts';
 import { serr } from '../console-prefix.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
@@ -9,7 +11,7 @@ import { trustedCliRequired } from '../ops/op-fix.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { acquireNativeLock } from './native-lock.ts';
-import { assertPhysicalRoot } from './physical-root-record.ts';
+import { assertPhysicalRoot, REPAIRED_BY_WRITE } from './physical-root-record.ts';
 import { applyLocalCheckoutRebind, hasLegacyDurabilityHookSafe, inspectLivePhysicalRootForRebind, matchesExpectedCheckoutFile, resolveContainedCheckoutDir } from './physical-root-recovery.ts';
 import type { SyncAuthority } from './sync-authority.ts';
 import type { ManagedSyncContext } from './sync-discovery.ts';
@@ -168,7 +170,7 @@ function validateRebindDbState(
       refusal: opError(
         'recovery_required',
         'Refusing to rebind checkout identity because this worktree has local-only writes (multi-page, withdrawal-mirror, skill bundle, or settled failed Git effects) whose disk parity cannot be automatically verified.',
-        'Inspect the checkout contents manually and use the deliberate relocated-root self-transfer shown in gbrain sources writer status --json.',
+        `Inspect the checkout contents, then confirm the folder with gbrain sources set-path ${state.boundSources[0]?.id ?? '<source>'}.`,
         { detail: 'checkout_unverifiable_local_writes' },
       ),
     };
@@ -337,7 +339,7 @@ export async function maybeRebindLocalCheckout(
     return { rebound: false };
   } catch (error) {
     if (error instanceof OperationError && error.detail === 'ownership_record_not_private') throw error;
-    if (!explicit && error instanceof OperationError && error.detail === 'physical_root_device_changed') return { rebound: false };
+    if (!explicit && error instanceof OperationError && REPAIRED_BY_WRITE.includes(error.detail ?? '')) return { rebound: false };
     if (!explicit && storedStrategy !== 'code') return { rebound: false };
   }
 
@@ -366,7 +368,7 @@ export async function maybeRebindLocalCheckout(
       return { rebound: false };
     } catch (error) {
       if (error instanceof OperationError && error.detail === 'ownership_record_not_private') throw error;
-      if (!explicit && error instanceof OperationError && error.detail === 'physical_root_device_changed') return { rebound: false };
+      if (!explicit && error instanceof OperationError && REPAIRED_BY_WRITE.includes(error.detail ?? '')) return { rebound: false };
     }
 
     let snapshot;
@@ -578,7 +580,10 @@ export async function maybeRebindLocalCheckout(
           return false;
         }
       }
-      applyLocalCheckoutRebind(snapshot);
+      // #7671: the person confirmed this folder, so any other copy of the checkout is refused from now on, as after `sources set-path`.
+      const adoption = `${secondState.worktree!.owner_epoch}:${randomUUID()}`;
+      if (explicit) await recordAdoption(tx, worktreeId, adoption);
+      applyLocalCheckoutRebind(explicit ? { ...snapshot, target: { ...snapshot.target, adoption } } : snapshot);
       return true;
     });
     if (!committed) return { rebound: false };

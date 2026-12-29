@@ -12,6 +12,7 @@ use gbrain_sources::{Known, Newest, State};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::time::UNIX_EPOCH;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
@@ -99,6 +100,12 @@ pub(crate) struct Params {
     pub visibility: Option<String>,
     pub content_origin: Option<String>,
     pub replaces: Option<Value>,
+    pub asked_as: Option<String>,
+    pub date: Option<String>,
+    pub summary: Option<String>,
+    pub detail: Option<String>,
+    /// From whom or what an entry in a timeline is, and never a source of the brain.
+    pub source: Option<String>,
     pub fact_id: Option<Value>,
     pub id: Option<Value>,
     /// The save that waits to be merged and that this one gives up.
@@ -114,7 +121,7 @@ pub(crate) struct Lines {
 
 type Run = fn(&Ask) -> Result<Value>;
 /// Each command with the parameters it takes.
-const COMMANDS: [(&str, &[&str], Run); 11] = [
+const COMMANDS: [(&str, &[&str], Run); 15] = [
     (
         "get_page",
         &[
@@ -132,6 +139,21 @@ const COMMANDS: [(&str, &[&str], Run); 11] = [
         &[
             "slug",
             "content",
+            "expected_revision",
+            "force",
+            "source_id",
+            "request_id",
+            "reason",
+        ],
+        |a| a.put_page(),
+    ),
+    // For a text that has the time in it: `asked_as` says what was asked, so that the same call is known again.
+    (
+        "capture",
+        &[
+            "slug",
+            "content",
+            "asked_as",
             "expected_revision",
             "force",
             "source_id",
@@ -203,9 +225,26 @@ const COMMANDS: [(&str, &[&str], Run); 11] = [
         ],
         |a| a.remember(),
     ),
+    (
+        "add_timeline_entry",
+        &[
+            "slug",
+            "date",
+            "summary",
+            "detail",
+            "source",
+            "expected_revision",
+            "source_id",
+            "request_id",
+            "reason",
+        ],
+        |a| a.add_timeline_entry(),
+    ),
+    ("fact", &["fact_id"], |a| a.where_a_fact_is()),
     ("forget", &["fact_id", "id", "reason", "request_id"], |a| {
         a.forget()
     }),
+    ("whoami", &[], |a| a.whoami()),
     ("get_write_request", &["request_id"], |a| {
         a.get_write_request()
     }),
@@ -327,6 +366,31 @@ pub(crate) fn text_of(newest: &Newest) -> Result<Option<String>> {
 }
 
 impl Ask<'_> {
+    /// Who the brain takes him for, where he saves if he names no source, and what he reads.
+    fn whoami(&self) -> Result<Value> {
+        let access = self.access();
+        let rights = self.rights()?;
+        let member = self.who.caller.member.as_ref();
+        let owner = &access.settings.owner;
+        let mut all: BTreeSet<String> = access.sources.iter().map(|s| s.id.clone()).collect();
+        if self.who.caller.local {
+            // One that nothing was ever set for has no row.
+            all.extend(self.host.sources());
+        }
+        let reads = |s: &&String| !access.is_archived(s) && access.reads(&rights, s);
+        let reads: Vec<&String> = all.iter().filter(reads).collect();
+        let owns: Vec<&String> = all.iter().filter(|s| self.owns(&access, s)).collect();
+        let writes = self.usual(&access);
+        Ok(json!({
+            "member": member,
+            "is_owner": self.who.caller.local || member == Some(owner),
+            "shared": access.is_shared(),
+            "own_source": self.own_target().ok().flatten(),
+            "owns": owns,
+            "write_source": writes.filter(|s| self.may_write(&access, s).is_ok()),
+            "read_sources": reads,
+        }))
+    }
     pub fn need<'p>(&self, name: &str, value: Option<&'p String>) -> Result<&'p str> {
         match value.map(|v| v.trim()).filter(|v| !v.is_empty()) {
             Some(_) => Ok(value.map_or("", String::as_str)),
@@ -409,7 +473,9 @@ impl Ask<'_> {
         let is_his = if self.is_unnamed() {
             access.is_everybodys(source)
         } else {
-            self.who.source.as_deref() == Some(source) || self.owns(access, source)
+            self.who.source.as_deref() == Some(source)
+                || self.owns(access, source)
+                || self.is_shared_with_him(access, source)
         };
         if !self.who.caller.local && !(is_his && access.reads(&rights, source)) {
             return refuse(
@@ -429,13 +495,18 @@ impl Ask<'_> {
         }
         Ok(())
     }
-    /// Those that belong to him by name.
+    fn is_shared_with_him(&self, access: &Access, source: &str) -> bool {
+        let member = self.who.caller.member.as_ref();
+        member.is_some_and(|m| access.readers_of(source).contains(m))
+    }
+    /// Those that belong to him or are shared with him, by name.
     fn his(&self, access: &Access) -> Vec<String> {
         let member = self.who.caller.member.as_ref();
         let is_his = |s: &Source, m| {
-            access
-                .private_to(&s.id)
-                .map_or_else(|| s.owners.contains(m), |of| of == m)
+            access.private_to(&s.id).map_or_else(
+                || s.owners.contains(m) || s.readers.contains(m),
+                |of| of == m,
+            )
         };
         let named = access
             .sources
@@ -471,7 +542,13 @@ impl Ask<'_> {
         let one = |mut all: Vec<String>| if all.len() == 1 { all.pop() } else { None };
         let usual = self.who.source.clone();
         if self.who.caller.local || self.is_unnamed() {
-            let all = self.host.sources();
+            let mut all = self.host.sources();
+            // Whoever has no name isn't told by a missing answer that there are more than he can read.
+            if !self.who.caller.local {
+                let rights = access.rights(&self.who.caller);
+                let reads = |s: &str| rights.as_ref().is_some_and(|r| access.reads(r, s));
+                all.retain(|s| reads(s) && access.is_everybodys(s) && !access.is_archived(s));
+            }
             return usual
                 .or_else(|| all.iter().find(|s| *s == "default").cloned())
                 .or_else(|| one(all));
@@ -493,10 +570,11 @@ impl Ask<'_> {
     pub fn has_own(&self) -> bool {
         !self.his(&self.access()).is_empty()
     }
-    /// One of his own, for what he hasn't said may be shared.
+    /// One of his own, or one that he shares with a few, for what he hasn't said may be shared.
     pub fn own_target(&self) -> Result<Option<String>> {
         let access = self.access();
-        let usual = self.usual(&access).filter(|s| self.owns(&access, s));
+        let usual = self.usual(&access);
+        let usual = usual.filter(|s| self.owns(&access, s) || self.is_shared_with_him(&access, s));
         let mut his = self.his(&access);
         let own = usual.or_else(|| if his.len() == 1 { his.pop() } else { None });
         own.map(|s| self.may_write(&access, &s).map(|()| s))
@@ -505,6 +583,19 @@ impl Ask<'_> {
     /// Everything in the source is one person's, marked or not, and goes into a repository of its own.
     pub fn is_whole_private(&self, source: &str) -> bool {
         self.access().private_to(source).is_some()
+    }
+    /// Everything that is saved there gets the private mark, and nothing takes it off.
+    pub fn is_all_private(&self, source: &str) -> bool {
+        self.access().is_all_private(source)
+    }
+    pub fn stays_closed<T>(&self, source: &str) -> Result<T> {
+        refuse(
+            "visibility_not_applied",
+            format!(
+                "Everything in the source {source} is only for the brain's owner, so nothing there can be opened to others. Nothing was saved."
+            ),
+            "Leave the visibility out, or save it in another source.",
+        )
     }
     pub fn visibility(&self, source: &str, is_private: bool) -> &'static str {
         if is_private || self.is_whole_private(source) {
@@ -518,7 +609,8 @@ impl Ask<'_> {
         if self.owns(access, source) {
             return Ok(());
         }
-        let his = self.his(access);
+        let mut his = self.his(access);
+        his.retain(|s| self.owns(access, s));
         let own = if self.is_unnamed() {
             "Start gbrain serve with --stdio-member and the name of the member it works for.".into()
         } else if his.is_empty() {
@@ -539,7 +631,34 @@ impl Ask<'_> {
     }
 
     pub fn slug(&self) -> Result<String> {
-        normal(self.need("slug", self.p.slug.as_ref())?)
+        self.name(self.need("slug", self.p.slug.as_ref())?)
+    }
+    pub fn name(&self, given: &str) -> Result<String> {
+        let name = normal(given);
+        if name.is_err() {
+            let access = self.access();
+            let source = self.p.source_id.as_deref();
+            for s in access.sources.iter().map(|s| &*s.id) {
+                if source.is_none_or(|only| only == s) {
+                    self.is_not_without_a_file(s, given)?;
+                }
+            }
+        }
+        name
+    }
+    /// A copy of another brain has pages whose names no file can have, such as `people/müller`. Whoever names one doesn't mean `people/muller`.
+    fn is_not_without_a_file(&self, source: &str, given: &str) -> Result<()> {
+        let given: String = given.trim().nfc().collect();
+        let now = self.host.store().snapshot()?;
+        for name in BTreeSet::from([given.to_lowercase(), given]) {
+            if let Some(number) = now.unchecked().page_at(source, &name)?
+                && let Some(page) = now.read_page(&self.who.caller, number)?
+                && page.path.is_empty()
+            {
+                return without_a_file(source, &page);
+            }
+        }
+        Ok(())
     }
     fn number_of(&self, name: &str, source: &str, also: bool) -> Result<Option<(u64, Page)>> {
         let now = self.host.store().snapshot()?;
@@ -565,10 +684,19 @@ impl Ask<'_> {
         self.page_by(source, name, true)
     }
     fn page_by(&self, source: &str, name: &str, also: bool) -> Result<Option<Shown>> {
+        for given in [&self.p.slug, &self.p.entity].into_iter().flatten() {
+            let given = given.split("#line=").next().unwrap_or(given);
+            if given != name && normal(given).is_ok_and(|n| n == name) {
+                self.is_not_without_a_file(source, given)?;
+            }
+        }
         for _ in 0..TRIES {
             let Some((number, page)) = self.number_of(name, source, also)? else {
                 return Ok(None);
             };
+            if page.path.is_empty() {
+                return without_a_file(source, &page);
+            }
             let path = self.host.path(source, &page.slug)?;
             let newest = self.host.file(source, &path)?;
             // He may read the page now, and this is what it says now.
@@ -762,6 +890,9 @@ impl Ask<'_> {
         let request = self.need("request_id", self.p.request_id.as_ref())?;
         let mut asked = self.asked.clone();
         asked["request_id"] = Value::Null;
+        if let Some(said) = &self.p.asked_as {
+            asked = said.clone().into();
+        }
         let (number, asked) = (self.number(request), hash(&[self.name, &asked.to_string()]));
         for _ in 0..TRIES {
             if let Some(known) = self.host.known(&number)? {
@@ -783,6 +914,7 @@ impl Ask<'_> {
             }
             let before = self.access();
             let plan = make()?;
+            self.check_rules(&plan)?;
             let check = |access: &Access| {
                 // What he may do was looked up while the save was made.
                 if *access != *before {
@@ -951,6 +1083,18 @@ pub(crate) fn name_taken<T>() -> Result<T> {
         "page_not_found",
         "That name can't be used in this source. Nothing was saved.",
         "Choose another name for the page. If you deleted a private page of that name, restore_page brings it back.",
+    )
+}
+
+/// Only a copy of another brain has such pages.
+fn without_a_file<T>(source: &str, page: &Page) -> Result<T> {
+    refuse(
+        "engine_capability_missing",
+        format!(
+            "{} in the source {source} came into this copy without a file, so it can be found, but not opened or changed. Nothing was changed.",
+            page.slug
+        ),
+        "gbrain engine compare says why. Open it in the brain that this is a copy of.",
     )
 }
 

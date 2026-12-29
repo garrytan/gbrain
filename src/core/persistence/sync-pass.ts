@@ -14,6 +14,7 @@
  * READ ONLY` transaction and `I⋈P` is one set-based statement read through a cursor; PGLite admits one transaction at a
  * time, so there they run as bounded statements of at most 2,000 rows with writers between them.
  */
+import { readSwitch } from '../config-switches.ts';
 import { lstatSync, realpathSync } from 'node:fs';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -37,7 +38,7 @@ import { FILE_DRIFT_VERSION, fileDriftSide, holdBasisMoved, holdRescreenDue, rea
 import { UNSETTLEABLE_DELETION_HOLD_CODES, type DeletionCandidate } from './sync-hold-delete.ts';
 import { movedDriftHolds, sameParser } from './sync-prescreen.ts';
 import { sameSyncOrigin, selectOriginClaimant, syncOriginPath, type SyncOriginScope } from './sync-origin.ts';
-import { hashWorkingLevel, probeDirtiness, readBlobs, readIndexDelta, readIndexLevel, readTreeLevel, workingChanged, workingStatKey, type GitIndexEntry, type GitTreeEntry, type WorkingStatCache } from './sync-git-stream.ts';
+import { hashWorkingLevel, probeDirtiness, readBlobs, readIndexDelta, readIndexLevel, readStagedRenames, readTreeLevel, workingChanged, workingStatKey, type GitIndexEntry, type GitTreeEntry, type WorkingStatCache } from './sync-git-stream.ts';
 import { readOriginEvidence } from './sync-origin-evidence.ts';
 import { levelReuseVerify, readTreeLevelReusing, reportLevelReuseCheck, type TreeReuse } from './sync-tree-reuse.ts';
 import { classifySyncPath, proofMatters, syncPassKind, type SyncClassified, type SyncIdleBlocker, type SyncPathState } from './sync-classify.ts';
@@ -49,7 +50,7 @@ import { MARKDOWN_CHUNKER_VERSION } from '../chunkers/recursive.ts';
 import { filterYielding, loopYield, progressYield, sortYielding, turnYield, whileActive, type LoopYield } from './sync-yield.ts';
 import { countsMatch, proveConfirm, readLevelMark, type ConfirmProof, type LevelMark } from './sync-pass-confirm.ts';
 import { domainCache, levelDomain, narrowedWalk, walkAttestations, type LevelDomainCache } from './sync-pass-narrow.ts';
-import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
+import { syncDeleteReturns } from './sync-delete-tombstones.ts';
 import { removalPendingField, type RemovalPending } from './sync-removal-pending.ts';
 
 export { MANAGED_SYNC_PASS_OP, SYNC_ORIGIN_DELETED_OP };
@@ -279,6 +280,20 @@ function levelReader(mode: 'committed' | 'working', tree: Map<string, GitTreeEnt
   };
 }
 
+/**
+ * Working mode, a path with no level: whether Git still has its file with nothing to import yet, so its page stays as it is.
+ * That is a path the index keeps off disk (skip-worktree) that is only staged or is no regular file, and the old path of an
+ * uncommitted move to such a path (`absent`: no file there). Git's own pairing names the move, one old path per new one. While
+ * it pairs such a file with no page of the source (`paged`), the file may be any removed one's: a copy that is staged too can
+ * take the pair of the note that moved. Every page whose file left the index then waits for the commit.
+ */
+async function hiddenKept(gitRoot: string, head: string, index: Map<string, GitIndexEntry>, tree: Map<string, GitTreeEntry>, absent: (path: string) => boolean, paged: (path: string) => boolean): Promise<(path: string) => boolean> {
+  const staged = new Set<string>(), movedFrom = new Set<string>();
+  for (const [path, entry] of index) if (entry.hidden && !tree.has(path) && absent(path)) staged.add(path);
+  if (staged.size) for (const [to, from] of await readStagedRenames(gitRoot, head)) if (paged(from) && staged.delete(to)) movedFrom.add(from);
+  return path => index.get(path)?.hidden === true || (!index.has(path) && (staged.size > 0 || movedFrom.has(path)));
+}
+
 export interface ShadowLevel {
   sourceId: string; incarnation: string; root: string; gitRoot: string; scope: string; slugMode: 'git-root' | 'source-root';
   mode: 'committed' | 'working'; head: string; baselineCommit: string | null; full: boolean;
@@ -433,7 +448,7 @@ async function readPages(exec: Exec, kind: 'postgres' | 'pglite', sourceId: stri
       c.full_episode AS rec_full_episode, c.working AS rec_working,
       (p.page_kind = 'markdown' AND p.chunker_version = ${MARKDOWN_CHUNKER_VERSION} AND p.body_storage IS DISTINCT FROM 'segmented'
         AND p.text_projection_revision IS NOT DISTINCT FROM p.knowledge_revision AND p.contextual_retrieval_mode IS NOT NULL) AS derived_current,
-      CASE WHEN p.deleted_at IS NOT NULL THEN ${syncDeleteOrigin('p')} ELSE false END AS sync_deleted
+      CASE WHEN p.deleted_at IS NOT NULL THEN ${syncDeleteReturns('p')} ELSE false END AS sync_deleted
     FROM pages p LEFT JOIN (SELECT fingerprint, completed_keys->0->>'origin' AS origin, completed_keys->0->>'blob_oid' AS blob_oid,
         completed_keys->0->>'disk_blob_oid' AS disk_blob_oid, completed_keys->0->>'revision' AS revision,
         completed_keys->0->'parser' AS parser, completed_keys->0->>'full_episode' AS full_episode, (completed_keys->0->'working')::text AS working
@@ -673,7 +688,7 @@ export async function workingIdleChange(context: Pick<ManagedSyncContext, 'root'
   const scope = relative(realpathSync.native(context.gitRoot), realpathSync.native(context.root)).split(sep).join('/');
   const [untracked, index] = await Promise.all([readUntracked(context.gitRoot, scope), readIndexLevel(context.gitRoot)]);
   const inScope = (path: string) => !scope || path.startsWith(`${scope}/`);
-  const checked = workingChanged(cache, [...untracked, ...[...index.keys()].filter(inScope)]);
+  const checked = workingChanged(cache, [...untracked, ...[...index.keys()].filter(inScope)], index);
   return { changed: checked.cache === null || checked.changed.length > 0, cache: checked.cache };
 }
 
@@ -764,7 +779,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   t = timer();
   const current = await readLevelHead(gitRoot, sourceId), head = input.pass?.at ?? current.head, detached = current.detached;
   // G3: a strict source's level is its commit, a detached HEAD's too; the working tree never enters it.
-  const working = !strict && (detached || (input.workingTree ?? workingConfig === 'true'));
+  const working = !strict && (detached || (input.workingTree ?? workingConfig));
   const mode: 'committed' | 'working' = working ? 'working' : 'committed';
   timings.rev_parse = t();
   const levelMetafiles = levelMetafilePages(metafilePages, gitRoot, [head, context.source.last_commit], working ? nativeGitRoot : null, scope);
@@ -839,11 +854,12 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
 
   // Working mode rehashes every path (the full round's unconditional rehash); committed mode probes candidates only.
   t = timer();
-  const hashed = mode === 'working' ? await hashWorkingLevel(root, gitRoot, [...domain], tree) : null;
+  const hashed = mode === 'working' ? await hashWorkingLevel(root, gitRoot, [...domain], tree, { index }) : null;
   const probes = hashed?.probes ?? new Map();
   timings.Dp = t();
 
   const levelOf = levelReader(mode, tree, root, scope);
+  const keptHidden = mode === 'working' ? await hiddenKept(gitRoot, head, index, tree, path => inLevel(path) && levelOf(path, probes.get(path)) === null, path => byOrigin.has(path) && !pages.deleted(byOrigin.get(path)!)) : null;
   // `A` only matters where the file or the database moved (no row settles on `fileSame ∧ dbSame` with a proof): read it
   // for those pages alone, so a converged source reads none. The same walk finds whether any path needs the baseline tree.
   t = timer();
@@ -901,7 +917,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     const origin = originOf(path);
     // Presence decides only rows 4-6 (a level of absent); a committed path in T is not read here (Dp covers it).
     const record = row && pages.hasRecord(at), recordRevision = row ? pages.recordRevisionOf(at) : undefined;
-    const presentNow = mode === 'working' ? level !== null : level === null ? row ? stillPresent(path, at) : readPresent(root, path, scope) : true;
+    const presentNow = mode === 'working' ? level !== null || keptHidden!(path) : level === null ? row ? stillPresent(path, at) : readPresent(root, path, scope) : true;
     const recordBlobOids = row ? pages.oids(at, level) : [];
     const proof = row ? pages.attested.get(at) : undefined;
     const attested = proof && (proof.arm1 || proof.hash) ? { hash: proof.hash ?? null, arm1: proof.arm1 === true } : null;
@@ -1080,7 +1096,7 @@ async function readLevelSettings(engine: BrainEngine, context: ManagedSyncContex
     scope && input.pass?.slugMode ? Promise.resolve(input.pass.slugMode) : scope ? resolveSlugRootMode(engine, { sourceId, explicitGitRoot: false, slugPrefix: resolveSlugForPath(join(scope, 'x.md')).slice(0, -2), dryRun: true }) : Promise.resolve('git-root' as const),
     syncExcludePatterns(engine, [...input.pass?.exclude ?? []]),
     engine.getConfig('sync.include_hidden'),
-    input.workingTree === undefined ? engine.getConfig('sync.include_working_tree') : Promise.resolve(null),
+    input.workingTree === undefined ? readSwitch(engine, 'sync.include_working_tree', false) : Promise.resolve(false),
     input.pass?.noSchemaPack ? Promise.resolve(null) : loadActivePackForEngine(engine, { remote: false, sourceId }).catch(() => null),
     sourceMirrorReadOnly(engine, sourceId),
     readMetafilePagesMode(engine),
