@@ -109,7 +109,8 @@ in the database). When a meeting inside the lookback window is deleted
 upstream, its page is deleted and its facts are retired the same way. What you
 added to that page is hidden with it and stays in a copy only you can read
 ([`gbrain pages kept`](memory-boundaries.md)).
-Notes you added to the page's timeline stay.
+Notes you added to the page's timeline stay, and other text you or an agent wrote
+on the page is moved to "Notes added to this page" at the end.
 
 A fact you confirmed with `gbrain trust confirm`, or saved with `remember`, is yours
 and is never retired this way, for meetings and for Slack. That also holds when you
@@ -223,7 +224,8 @@ retired. A day emptied upstream is deleted and its facts are retired; what you
 added to its page stays in a copy, as for a deleted meeting. Renaming
 a channel changes the title of pages rebuilt after the rename, never their
 path.
-Notes you added to a page's timeline stay through a rebuild.
+Notes you added to a page's timeline stay through a rebuild, and so does other text
+you or an agent wrote on the page, under "Notes added to this page" at the end.
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`
