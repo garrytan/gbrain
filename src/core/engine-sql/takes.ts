@@ -7,6 +7,7 @@
  * (executeRawJsonb over the executor, raw gauge on Postgres). Every read was
  * unscoped on master (EO4 inventory): reads take `LegacyUnscopedRead`.
  */
+import { embedSkippedByOwnerSql } from '../embed-skip.ts';
 import type {
   BatchOpts,
   TakeBatchInput, Take, TakesListOpts, TakeHit, StaleTakeRow,
@@ -444,6 +445,7 @@ export async function getTakeEmbeddings(exec: LegacyUnscopedRead, ids: number[])
 function staleTakeWhere(opts?: StaleTakeOpts) {
   return sqlFragment`t.active
         AND p.deleted_at IS NULL
+        AND NOT ${trustedSql(embedSkippedByOwnerSql('p'))}
         AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived)
         AND (${opts?.sourceId ?? null}::text IS NULL OR p.source_id = ${opts?.sourceId ?? null}::text)
         AND (t.embedding IS NULL
