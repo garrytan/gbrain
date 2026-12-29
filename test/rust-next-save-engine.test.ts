@@ -30,8 +30,8 @@ async function gbrain(args: string[], stdin = '', more: Record<string, string> =
 }
 
 /** An open session with `gbrain serve`. */
-async function session(member: string | undefined, source?: string, more: string[] = []) {
-  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', ...(member ? ['--stdio-member', member] : []), ...(source ? ['--save-to', source] : []), ...more], { env: env(), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+async function session(member: string | undefined, source?: string, more: string[] = [], vars: Record<string, string> = {}) {
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', ...(member ? ['--stdio-member', member] : []), ...(source ? ['--save-to', source] : []), ...more], { env: env(vars), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
   const lines = p.stdout.getReader();
   let text = '', id = 0;
   const ask = async (method: string, params: object): Promise<any> => {
@@ -190,6 +190,14 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     expect((await table()).match(/~~The office.*/g)).toEqual([expect.stringContaining('companies/volt-example')]);
     expect((await alice.call('forget', { fact_id: '999999' })).refused).toBe('not_found');
     expect(await carol.call('remember', { ...say, share: true })).toMatchObject({ refused: 'invalid_params', why: expect.stringContaining('fact_withdrawn') });
+    // An agent that is kept to one source hears where else his fact is.
+    const kept = await session('alice', undefined, [], { GBRAIN_SOURCE: 'team' });
+    const [own, open] = [await kept.call('remember', { ...say, fact: 'She has the keys' }), await kept.call('remember', { ...say, fact: 'He has a map', share: true })];
+    const elsewhere = (said: { notices?: Array<{ code: string }> }) => (said.notices ?? []).filter(n => n.code === 'saved_elsewhere');
+    expect({ in: own.source_id, says: elsewhere(own), open: elsewhere(open) }).toEqual({ in: 'alice', says: [{ code: 'saved_elsewhere', why: expect.stringContaining('source_id: alice') }], open: [] });
+    expect((await kept.call('recall', { grep: 'the keys' })).facts).toEqual([]);
+    expect((await kept.call('recall', { grep: 'the keys', source_id: 'alice' })).facts).toHaveLength(1);
+    await kept.end();
     // With its id as it is, on the command line too.
     const typed = await gbrain(['remember', 'It opens in May', '--provenance', 'chat', '--source', 'team', '--json']);
     const forgotten = await gbrain(['forget', typed.json().id, '--reason', 'it moved', '--json']);

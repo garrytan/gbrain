@@ -1265,13 +1265,13 @@ What it does differently from the PostgreSQL engine today:
 | Title, backlink, salience, recency and intent boosts | None yet |
 | At most 60% of the results from one page type | No such limit, for lists or anything else |
 | Rows carry `page_id` and `chunk_id` | They don't: gaps in the numbers would tell a caller about pages it can't see |
-| `recall` ranks facts for a question by words and by meaning | By words only: a fact needs a third of the question's words. Its `facts_degraded` says `keyword_only` |
+| `recall` ranks facts for a question by words and by meaning | By words only: a fact needs more than a third of the question's words, so two of three or four. Its `facts_degraded` says `keyword_only` |
 | A fact's `created_at` is when it was first saved | It is when this brain first saw it, so it is new after a rebuild |
 | `recall` answers with `evidence` and `create_safety` for pages, and `source_session`, `effective_confidence` and what was consolidated for facts | None of them. Facts name their `page`, pages their `citation` |
 | `gbrain recall` has `--watch`, `--since-last-run`, `--supersessions`, `--pending`, `--rollup`, `--as-context` and `--session-id` | It refuses them by name |
 | `get_backlinks` lists links in the order they were saved | By the name of the page they come from. A cursor holds names, not numbers, and is good for the same list on this engine only |
 | The kind of a link in the text can be worked out from the words around it, and the text around it is kept | It is always `mentions`, and only its own line is kept. `works_at`, `attended` and others come from a page's fields and from its links table |
-| `[[source:page]]` is a link to a page of another source | It is no link: links lead to pages of the same source |
+| `[[source:page]]` is a link to a page of another source | It is no link. Links lead to pages of the same source. Only a page in somebody's private source can also link to others that he reads, and one in a source that he owns to his private one |
 | `status: "all"` says when a relationship was `recorded_at` and `retired_at` | It says from when to when it held, but not when that was noted: after a rebuild that would be the time of the rebuild. `status: "ended"` and `during` are refused |
 | `group: "page"` also lists pages that only name the page in their text. A page without a date gets the time it was saved, and `origin` says which way it came in | Pages with a link only, and the notice `mention_index` says so. A page without a date comes last, with `date: null`, and `origin` is `unrecorded` |
 | `traverse_graph` takes `hops`. A walk is as long as it has to be | It refuses `hops`. A walk stops after 5,000 links or 20,000 pages, nearest first, and says so (`graph_walk_truncated`) |

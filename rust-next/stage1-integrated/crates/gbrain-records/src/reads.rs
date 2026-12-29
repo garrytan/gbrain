@@ -150,9 +150,12 @@ impl Look<'_> {
         };
         if l.to == 0 && self.on(from)? {
             let source = self.now.saved(from)?.unwrap_or_default().source;
-            l.to = self.elsewhere(&source, &l.to_slug)?.unwrap_or(0);
+            // If it only goes there without a page of this name that he may not read, it would tell him of that page.
+            if self.access.is_private(&source) || self.access.may_read(&self.rights, &source, true) {
+                l.to = self.elsewhere(&source, &l.to_slug)?.unwrap_or(0);
+            }
         }
-        let may = self.on(from)? && self.on(l.to)? && (l.origin == 0 || self.page(l.origin)?);
+        let may = self.on(from)? && self.on(l.to)? && (l.origin == 0 || self.on(l.origin)?);
         may.then(|| self.give(l)).transpose()
     }
     /// The page of this name in another source, for a link that finds none in its own: in a private source of whoever asks, or if the link is in one,
@@ -514,7 +517,7 @@ impl Snapshot<'_> {
             let rows = kept["rows"]["link_transitions"].as_array();
             for row in rows.into_iter().flatten().filter_map(|r| r.as_str()) {
                 let turn: Turn = serde_json::from_str(row)?;
-                if look.on(turn.to)? && turn.origin.map_or(Ok(true), |o| look.page(o))? {
+                if look.on(turn.to)? && turn.origin.map_or(Ok(true), |o| look.on(o))? {
                     out.push(turn);
                 }
             }
