@@ -211,7 +211,7 @@ for (const backend of testBackends()) {
       renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`));
       commit(root, 'rename');
       const result = await sync(engine, root);
-      expect(result.identityDowngrades?.map(pair => [pair.from, pair.to, pair.reason])).toEqual([[`${GONE}.md`, `${STAYS}.md`, 'target_differs']]);
+      expect(result.identityDowngrades?.map(pair => [pair.from, pair.to, pair.reason])).toEqual([[`${GONE}.md`, `${STAYS}.md`, 'target_not_imported']]);
       expect((await purgeDeletedPagesCoordinated(engine, 0, { automatic: true })).slugs).toEqual([]);
       expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [gone])).toEqual([{ claim: 'Ships in May' }]);
     }), 180_000);
@@ -224,8 +224,53 @@ for (const backend of testBackends()) {
       renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`));
       writeFileSync(join(root, `${PEER}.md`), readFileSync(join(root, `${STAYS}.md`)));
       commit(root, 'one text, two pages');
-      expect((await sync(engine, root)).status).toBe('synced');
+      const result = await sync(engine, root);
+      expect(result.identityDowngrades?.map(pair => [pair.from, pair.reason])).toEqual([[`${GONE}.md`, 'several_files']]);
+      expect((await purgeDeletedPagesCoordinated(engine, 0, { automatic: true })).slugs).toEqual([]);
       expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [gone])).toEqual([{ claim: 'Ships in May' }]);
+    }), 180_000);
+
+    test('one deleted text on two other pages, and sync holds the file of one: joins neither', () => managed(async ({ engine, root }) => {
+      writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.')); commit(root, 'second page');
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      await write(engine, tx => tx.putPage(PEER, { type: 'person', title: 'Bob', compiled_truth: 'Bob leads sales and support.', timeline: '', frontmatter: {} }, { sourceId: 'default' }));
+      const gone = await id(engine, GONE);
+      await records(engine, gone, GONE, STAYS);
+      renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`));
+      writeFileSync(join(root, `${PEER}.md`), readFileSync(join(root, `${STAYS}.md`)));
+      commit(root, 'one text, two pages');
+      const result = await sync(engine, root);
+      expect(result.identityDowngrades?.map(pair => [pair.from, pair.reason])).toEqual([[`${GONE}.md`, 'several_files']]);
+      expect((await purgeDeletedPagesCoordinated(engine, 0, { automatic: true })).slugs).toEqual([]);
+      expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [gone])).toEqual([{ claim: 'Ships in May' }]);
+    }), 180_000);
+
+    test('a file renamed onto a page that never had one, with other text: sync holds the file and the records wait on the old page', () => managed(async ({ engine, root }) => {
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      await write(engine, tx => tx.putPage(STAYS, { type: 'person', title: 'Bob', compiled_truth: 'Bob leads sales and support.', timeline: '', frontmatter: {} }, { sourceId: 'default' }));
+      const gone = await id(engine, GONE);
+      await records(engine, gone, GONE, STAYS);
+      renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`));
+      commit(root, 'rename');
+      const result = await sync(engine, root);
+      expect(result.identityDowngrades?.map(pair => [pair.from, pair.to, pair.reason])).toEqual([[`${GONE}.md`, `${STAYS}.md`, 'target_not_imported']]);
+      expect((await purgeDeletedPagesCoordinated(engine, 0, { automatic: true })).slugs).toEqual([]);
+      expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [gone])).toEqual([{ claim: 'Ships in May' }]);
+    }), 180_000);
+
+    test('after a file is renamed over another page, its next edit is imported', () => managed(async ({ engine, root }) => {
+      writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.')); commit(root, 'second page');
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      await records(engine, await id(engine, GONE), GONE, STAYS);
+      renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`));
+      commit(root, 'rename');
+      const first = await sync(engine, root);
+      expect([first.status, first.held ?? [], first.identityDowngrades ?? []]).toEqual(['synced', [], []]);
+      writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design and research.'));
+      commit(root, 'edit');
+      const next = await sync(engine, root);
+      expect([next.status, next.held ?? []]).toEqual(['synced', []]);
+      expect((await engine.getPage(STAYS, { sourceId: 'default' }))?.compiled_truth).toContain('design and research');
     }), 180_000);
 
     test('two pages that record one file: the sync merges the copy into the page the file names', () => managed(async ({ engine, root }) => {

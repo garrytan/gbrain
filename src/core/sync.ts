@@ -36,8 +36,8 @@ export interface SyncManifest {
 export type RenameDowngradeReason = 'id_conflict' | 'id_shared' | 'id_one_side' | 'title_not_unique' | 'slug_not_unique' | 'no_identity_signal'
   /** #13241: the new name was a live page with other readers, so the old page's records stay on it. */
   | 'access_differs'
-  /** #13241: the live page at the new name differs from its file, so sync may hold it; the old page's records stay on it. */
-  | 'target_differs';
+  /** #13241: the file at the new name was not imported into the live page there, or its text is not on one file and one old page alone: the old page's records stay on it. */
+  | 'target_not_imported' | 'several_files';
 /** Where a rename side's frontmatter was read: a committed blob, or the file on disk (the dirty-tree manifest's target side). */
 export type RenameSideSource = 'commit' | 'working_tree';
 export interface DowngradedRename { from: string; to: string; similarity: number; reason: RenameDowngradeReason;

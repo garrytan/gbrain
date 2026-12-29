@@ -74,7 +74,8 @@ const REASON_TEXT: Record<RenameDowngradeReason, string> = {
   slug_not_unique: 'their shared slug: line is not unique',
   no_identity_signal: 'no frontmatter id, slug: or title matches',
   access_differs: 'the page already at the new name has other readers',
-  target_differs: 'the page already at the new name was changed apart from its file',
+  target_not_imported: 'the file at the new name was not imported into the page already there',
+  several_files: 'more than one file or old page has the same text',
 };
 export const identityDowngradeReasonText = (reason: RenameDowngradeReason): string => REASON_TEXT[reason];
 
