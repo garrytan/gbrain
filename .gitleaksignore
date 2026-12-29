@@ -139,3 +139,5 @@ ee110a7b3876f995d9777e57ff5d79920d4bd66d:test/address-logins.test.ts:curl-auth-u
 df473ecc3cffad1a4f4bb48f5eb876b76f6cc615:test/address-logins.test.ts:curl-auth-user:36
 # A made-up password in a chat test. The tree now has a plainer one. This history-only fingerprint is not a secret.
 ddeb5ec91da7fc70982185e9fd442e4939b1a130:test/transcripts-keep-emails-and-names.test.ts:generic-api-key:811
+# A made-up key id in a backup test. The tree now builds it from repeated letters. This history-only fingerprint is not a secret.
+71f3e3e5201198315a7ab0df74543765a7d01a9d:test/backup-carries-what-is-beside-the-database.test.ts:generic-api-key:23

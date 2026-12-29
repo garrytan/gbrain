@@ -1,4 +1,4 @@
-/** `gbrain query` and `search`, and the commands that read and save single pages and facts, on the opt-in rust-next engine. The command line on the brain's own machine is the local caller; `--as` narrows it to one member. */
+/** `gbrain query` and `search`, `backlinks`, `graph` and `whoami`, and the commands that read and save single pages and facts, on the opt-in rust-next engine. The command line on the brain's own machine is the local caller; `--as` narrows it to one member. */
 import { parseArgs } from 'node:util';
 import type { GBrainConfig } from '../../core/config.ts';
 import { getCliOptions } from '../../core/cli-options.ts';
@@ -7,6 +7,7 @@ import { buildGatewayConfig } from '../../core/ai/build-gateway-config.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { noticesOf, pinnedSource, runRustNextQuery, runRustNextSearch, type QueryRow } from './query.ts';
 import { embedLater, lacksEmbeddings } from './embed.ts';
+import { isLinksOp, runRustNextLinks, runRustNextWhoami, type LinksOp } from './links.ts';
 import { isCommand, isRead, runRustNextCommand } from './save.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { searchCostSnapshot, withSearchCost } from '../../core/search/search-cost.ts';
@@ -42,6 +43,17 @@ async function runCommand(name: string, config: GBrainConfig, given: Record<stri
   if (!isRead(name)) embedLater(config);
 }
 
+async function runLinks(name: LinksOp | 'whoami', config: GBrainConfig, given: Record<string, unknown>, as: string | undefined, format: Format): Promise<void> {
+  const { json: _, ...params } = oneSource(given);
+  const caller = as === undefined ? { local: true as const } : { member: as };
+  if (name === 'whoami') return writeStdoutFinal(format(name, await runRustNextWhoami(config, caller, { source: pinnedSource() }, params, 'cli'), given));
+  const { answer, notices, lines } = await runRustNextLinks(config, caller, name, params, 'cli', pinnedSource());
+  const { writeCliNotice } = await import('../cli-error.ts');
+  for (const line of lines) process.stderr.write(`${line}\n`);
+  for (const notice of notices) writeCliNotice(notice);
+  await writeStdoutFinal(format(name, answer, given));
+}
+
 type Format = (name: string, answer: unknown, params: Record<string, unknown>) => string;
 
 /** `gbrain forget <id>`. An id of this engine isn't only a number, and names its source by itself. */
@@ -61,9 +73,11 @@ export async function runRustNextForget(config: GBrainConfig, args: string[]): P
 /** An operation that this engine doesn't have is refused by name. */
 export async function runRustNextOperation(name: string, config: GBrainConfig, params: Record<string, unknown>, o: { as?: string; room?: string; explain?: boolean }, enforced: boolean, format: Format): Promise<void> {
   const isSearch = name === 'query' || name === 'search';
-  if (!isSearch && !isCommand(name)) throw rustNextRefusal(`\`${name}\``);
+  const isLookup = isLinksOp(name) || name === 'whoami';
+  if (!isSearch && !isLookup && !isCommand(name)) throw rustNextRefusal(`\`${name}\``);
   if (enforced) throw rustNextRefusal('GBRAIN_ENFORCED_MEMBER');
   if (o.room !== undefined) throw rustNextRefusal('--room');
+  if (isLookup) return runLinks(name, config, params, o.as, format);
   if (!isSearch) return runCommand(name, config, params, o.as, format);
   const { json, ...asked } = oneSource(params);
   configureGateway(buildGatewayConfig(config));
