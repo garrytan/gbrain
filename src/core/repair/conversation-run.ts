@@ -153,8 +153,8 @@ async function replacedFacts(db: BrainEngine, sourceIds: string[], window: RunWi
 interface TakeRow { id: number; source_id: string; slug: string; page_id: number; row_num: number; claim: string; active: boolean; automatic: boolean; at: string; mark: TakeMark | null }
 interface MemberRow { id: number; take_id: number; fact: string; value: number | string | null; at: string; dated: boolean; origin: unknown; expired: boolean; valid_until: string | null;
   consolidated_at: string; before: { valid_until?: string | null } | null }
-/** A take's before-state: the taken-back facts in it, and what changed on the facts that stay (`by`: the taken-back fact that had closed it). */
-interface TakeMark { id: string; retired?: boolean; back?: number[]; undone?: boolean; facts?: Array<{ id: number; consolidated_at?: string; by?: number; before?: string; after?: string }> }
+/** A take's before-state: the taken-back facts in it, and what changed on the facts that stay (`by`: the taken-back fact that had closed it; `shown`: the page's own table had that end). */
+interface TakeMark { id: string; retired?: boolean; back?: number[]; undone?: boolean; facts?: Array<{ id: number; consolidated_at?: string; by?: number; before?: string; after?: string; shown?: boolean }> }
 
 const readTakes = async (db: BrainEngine, ids: number[]): Promise<TakeRow[]> => (await db.executeRaw<TakeRow>(`
   SELECT t.id, p.source_id, p.slug, p.id AS page_id, t.row_num, t.claim, t.active, ${iso('t.created_at')} AS at, t.write_origin->'taken_back' AS mark,
@@ -501,6 +501,20 @@ async function restorePage(tx: BrainEngine, sourceId: string, id: string, slug: 
   await bumpConversationPublicationSeq(tx, sourceId, slug);
 }
 
+const seconds = (at: string | null | undefined) => at ? Math.floor(ms(at) / 1000) : null;
+
+/** The rows of a page's facts table that hold these facts, by row number; none when the table can't be rewritten safely. */
+async function tableRows(db: BrainEngine, slug: string, body: string, ids: number[]): Promise<{ cells: ReturnType<typeof parseFactsFence>['facts']; factOf: Map<number, number> }> {
+  const facts = ids.length ? await db.executeRaw<{ id: number | string; row_num: number; fact: string }>(
+    'SELECT id, row_num, fact FROM facts WHERE id=ANY($1::bigint[]) AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL', [ids, slug]) : [];
+  const fence = parseFactsFence(body), factOf = new Map<number, number>();
+  if (facts.length && !fenceRewriteWarnings(fence).length) for (const cell of fence.facts) {
+    const fact = cell.active && facts.find(f => Number(f.row_num) === cell.rowNum && same(f.fact, cell.claim));
+    if (fact) factOf.set(cell.rowNum, Number(fact.id));
+  }
+  return { cells: fence.facts, factOf };
+}
+
 async function takeBackTakes(tx: BrainEngine, id: string, takeIds: number[], counts: StepCounts): Promise<void> {
   await tx.executeRaw('SELECT id FROM takes WHERE id=ANY($1::bigint[]) ORDER BY id FOR UPDATE', [takeIds]);
   const members = await readMembers(tx, takeIds);
@@ -513,6 +527,12 @@ async function takeBackTakes(tx: BrainEngine, id: string, takeIds: number[], cou
     counts.close_left += decision.closeLeft;
     const { mark } = decision;
     if (!mark.retired && !mark.facts!.length) { counts.takes_left++; continue; }
+    const closed = mark.facts!.filter(fact => fact.by !== undefined);
+    if (closed.length) {
+      const snapshot = await wholeBodySnapshot(tx, await tx.readPageSnapshot(take.slug, { sourceId: take.source_id }), `repair ${COMMAND}`);
+      const { cells, factOf } = await tableRows(tx, take.slug, snapshot?.page.compiled_truth ?? '', closed.map(fact => fact.id));
+      for (const fact of closed) if (cells.some(cell => factOf.get(cell.rowNum) === fact.id && seconds(cell.validUntil) === seconds(fact.before))) fact.shown = true;
+    }
     await tx.executeRaw(`UPDATE takes SET write_origin=${marked('$2', "'mark',true")} || '{}'::jsonb, active=active AND NOT $3::boolean, updated_at=now() WHERE id=$1`, [take.id, id, mark.retired]);
     await tx.executeRaw(`UPDATE takes SET write_origin=jsonb_set(write_origin,'{taken_back}',(write_origin->'taken_back') || $2::text::jsonb) WHERE id=$1`, [take.id, JSON.stringify(mark)]);
     for (const fact of mark.facts!) {
@@ -575,20 +595,16 @@ async function editEntityPage(ctx: Parameters<RepairHandler['apply']>[0], item: 
     if (take.mark!.retired && !(now && now.twin !== null)) active.set(take.id, op === 'undo');
     for (const fact of take.mark!.facts ?? []) {
       if (fact.by === undefined || (now && !now.active.includes(fact.by))) continue;
-      ends.set(fact.id, op === 'take' ? { from: fact.before!, to: fact.after ?? null } : { from: fact.after ?? null, to: fact.before! });
+      if (!now || fact.shown) ends.set(fact.id, op === 'take' ? { from: fact.before!, to: fact.after ?? null } : { from: fact.after ?? null, to: fact.before! });
     }
   }
   let edited = 0;
   let body = snapshot.page.compiled_truth ?? '';
-  const facts = ends.size ? await engine.executeRaw<{ id: number | string; row_num: number; fact: string }>(
-    'SELECT id, row_num, fact FROM facts WHERE id=ANY($1::bigint[]) AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL', [[...ends.keys()], entity!.slug]) : [];
-  const factsFence = parseFactsFence(body);
-  if (facts.length && !fenceRewriteWarnings(factsFence).length) {
-    const seconds = (at: string | null | undefined) => at ? Math.floor(ms(at) / 1000) : null;
-    const rows = factsFence.facts.map(cell => {
-      const fact = facts.find(f => Number(f.row_num) === cell.rowNum && same(f.fact, cell.claim));
-      const end = fact && ends.get(Number(fact.id));
-      if (!end || !cell.active || seconds(cell.validUntil) !== seconds(end.from) || end.from === end.to) return cell;
+  if (ends.size) {
+    const { cells, factOf } = await tableRows(engine, entity!.slug, body, [...ends.keys()]);
+    const rows = cells.map(cell => {
+      const end = ends.get(factOf.get(cell.rowNum) ?? 0);
+      if (!end || seconds(cell.validUntil) !== seconds(end.from) || end.from === end.to) return cell;
       edited++;
       return { ...cell, validUntil: end.to === null ? undefined : fenceCloseInstant(end.to) };
     });

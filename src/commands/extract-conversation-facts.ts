@@ -250,6 +250,7 @@ import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, no
 import { conversationSkip } from '../core/facts/conversation-skip.ts';
 import { runLlmFallback } from '../core/conversation-parser/llm-fallback.ts';
 import { FAILED_EXIT_CODE } from '../core/exit-codes.ts';
+import { UnsavedPages } from '../core/facts/conversation-unsaved-pages.ts';
 import { usageError } from '../cli/cli-error.ts';
 import { intFlagValue } from '../cli/flag-values.ts';
 import { databaseInstant } from '../core/repair/conversation-run.ts';
@@ -1193,6 +1194,7 @@ export async function runExtractConversationFactsCore(
      * up; the pool's onError='continue' captures it into failures[].
      */
     const claims = new ConversationRunClaims();
+    const unsaved = new UnsavedPages(result);
     const processPageWithLock = (page: Page) => processLockedPage(state, opts, claims, page);
 
     // Expand logical types (conversation/meeting/slack/email) to the concrete
@@ -1220,7 +1222,9 @@ export async function runExtractConversationFactsCore(
           await processPageWithLock(page);
         } catch (error) {
           if (signal?.aborted || isAbortError(error) || error instanceof BudgetExhausted || stopsRun(error)) throw error;
+          const stop = unsaved.add(error);
           recordPageFailure(result, sourceId, slug, error);
+          if (stop) throw stop;
         }
       }
     } else if (opts.slug) {
@@ -1271,7 +1275,7 @@ export async function runExtractConversationFactsCore(
             workers,
             signal,
             onItem: (page) => processPageWithLock(page),
-            onError: (error) => (signal?.aborted || isAbortError(error) || stopsRun(error) ? 'abort' : 'continue'),
+            onError: (error) => (signal?.aborted || isAbortError(error) || stopsRun(error) || unsaved.add(error) ? 'abort' : 'continue'),
             failureLabel: (page) => page.slug,
           });
           const cancellation = poolResult.failures.find((failure) =>
@@ -1280,6 +1284,7 @@ export async function runExtractConversationFactsCore(
           if (cancellation) throw cancellation.error;
           rethrowIfAborted(signal, 'caller cancelled');
           for (const failure of poolResult.failures) recordPageFailure(result, sourceId, failure.label, failure.error);
+          if (unsaved.stop) throw unsaved.stop;
 
           processedPagesCount += claimable.length;
 

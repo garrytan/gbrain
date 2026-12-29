@@ -29,6 +29,7 @@ import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { wholeBodySnapshot } from '../src/core/persistence/segmented-apply.ts';
 import { databaseInstant } from '../src/core/repair/conversation-run.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { durableGitRepo } from './helpers/git-publication.ts';
@@ -102,6 +103,8 @@ async function extract({ engine }: World, claims: Record<string, Claim[]>, opts:
   expect(result.failed_pages).toEqual([]);
   return asked;
 }
+
+const wholeText = async (engine: BrainEngine) => (await wholeBodySnapshot(engine, await engine.readPageSnapshot(ACME, { sourceId: 'default' }), 'test'))!.page.compiled_truth!;
 
 /** Runs `fn` with managed mode off: fixture rows no command writes in this shape. */
 async function fixture<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> {
@@ -294,6 +297,26 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: true }]);
     expect(await engine.executeRaw("SELECT 1 FROM page_segment_derivations WHERE pipeline='conversation_facts'")).toEqual([]);
   }), 120_000);
+
+  test('a take is struck through on a page stored in segments, and its text stays', world(async w => {
+    const { engine } = w;
+    const filler = Array.from({ length: 14_000 }, (_, i) => `Line ${i} of my own long notes about acme-example, which I keep on this page.`).join('\n\n');
+    await put(w, ACME, ACME_TEXT.replace('- a list item', () => `${filler}\n\n- a list item`));
+    expect((await engine.readPageSnapshot(ACME, { sourceId: 'default' }))!.page.body_storage).toBe('segmented');
+    const since = await databaseInstant(engine, { floor: true });
+    await extract(w, { [PLAN]: [revenue(20, '2026-02-01', 0.6)], [PRICE]: [revenue(30, '2026-03-01', 0.95)] });
+    await consolidate(w);
+    const before = await wholeText(engine);
+    const done = await approve(w, await repair(w, ['--since', since]));
+    expect(done.outcomes).toEqual({ taken_back: 2 });
+    expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: false }]);
+    if (w.root) expect(before).toContain('| Acme-example has a monthly revenue of $30,000. |');
+    const struck = await wholeText(engine);
+    expect(struck === before.replace('| Acme-example has a monthly revenue of $30,000. |', () => '| ~~Acme-example has a monthly revenue of $30,000.~~ |').replace('| 2026-01-20 | 2026-02-01 |', '| 2026-01-20 |  |')).toBe(true);
+    await approve(w, await repair(w, ['--undo', done.details!.id]));
+    expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: true }]);
+    expect(await wholeText(engine) === before).toBe(true);
+  }), 180_000);
 
   test('two take-backs are undone in reverse order, and saves of the owner in between stay', world(async w => {
     const { engine } = w;
