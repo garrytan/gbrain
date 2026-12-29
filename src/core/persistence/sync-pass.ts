@@ -37,6 +37,7 @@ import { FILE_DRIFT_VERSION, fileDriftSide, holdBasisMoved, holdRescreenDue, rea
 import { UNSETTLEABLE_DELETION_HOLD_CODES, type DeletionCandidate } from './sync-hold-delete.ts';
 import { movedDriftHolds, sameParser } from './sync-prescreen.ts';
 import { sameSyncOrigin, selectOriginClaimant, syncOriginPath, type SyncOriginScope } from './sync-origin.ts';
+import { pairMovedWrites } from './sync-moved-writes.ts';
 import { hashWorkingLevel, probeDirtiness, readBlobs, readIndexDelta, readIndexLevel, readTreeLevel, workingChanged, workingStatKey, type GitIndexEntry, type GitTreeEntry, type WorkingStatCache } from './sync-git-stream.ts';
 import { readOriginEvidence } from './sync-origin-evidence.ts';
 import { levelReuseVerify, readTreeLevelReusing, reportLevelReuseCheck, type TreeReuse } from './sync-tree-reuse.ts';
@@ -803,6 +804,8 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     timed('H', () => readLevelHolds(engine, sourceId, incarnation, input.pass?.retryConsumed)),
   ]);
   timings.reads = t();
+  // #13712: a strict source commits a write before its row, so with HEAD unmoved `T` holds every write the pages show.
+  const writesInHead = strict && await revParse(gitRoot, 'HEAD') === head;
   const [{ tree: eligibleT, colon: colonTree, indexDelta }, index, untrackedPaths] = gitLevel;
   const colon = await windowsColonRefusals(engine, { sourceId, gitRoot, from: context.source.last_commit, head, colonTree, pages: snapshot.pages, selected,
     gitPathOf: origin => slugMode === 'source-root' && scope ? `${scope}/${origin}` : origin, sourcePathOf: gitPath => (slugMode === 'source-root' ? sourceRelative(gitPath) : gitPath) });
@@ -925,7 +928,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
         : input.full === true && live,
       derivedCurrent: live && pages.derivedCurrent(at!), fullObligation: input.pass ? !!input.pass.episodeFullId : input.full === true, ...(removedFile.has(path) ? { removedFile: true as const } : {}),
       keepDb: !mirror && keepDbPrefixes.length > 0 && row && isKeepDbSlug(pages.slug[at!]!, keepDbPrefixes), dbOnly: row && dbOnlyOf(at),
-      openWork: row && open.pageIds.has(Number(pages.id[at!])) || open.origins.has(origin),
+      openWork: row && open.pageIds.has(Number(pages.id[at!])) || open.origins.has(origin), ...(writesInHead ? { writesInHead: true as const } : {}),
     };
     return { state, ...(row ? { at } : {}), ...(legacyPageless ? { legacyPageless } : {}) };
   };
@@ -1020,6 +1023,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     }
     timings.level_bytes = t();
   }
+  await pairMovedWrites(engine, paths, { sourceId, gitRoot, strict, maxBytes: LEVEL_BLOB_MAX_BYTES, slugOf: path => resolveSlugForPath(originOf(path)), step });
   if (strict && input.pass?.conversion) bindConversion(paths, scope, input.pass.conversion);
   const kind = syncPassKind({ converged: null, head, parserFp: '', pack: pack?.identity ?? null, selectionFp: '', now: Date.now(), openEpisode: input.full === true, owedTail: false,
     retryRow: retry.size > 0, notConvergedStreak: 0, mismatchStreak: 0, requestNewer: false, openAtStampFinished: false, workingChange: false,
