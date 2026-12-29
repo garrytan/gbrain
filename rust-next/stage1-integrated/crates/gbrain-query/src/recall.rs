@@ -8,7 +8,7 @@ use gbrain_records::access::{Access, Caller, Rights};
 use gbrain_records::rows::Fact;
 use gbrain_records::store::{Error, Remembered, Result};
 use gbrain_save::facts::without_row_numbers;
-use gbrain_save::memory::fact_id;
+use gbrain_save::memory::{fact_id, number_of};
 use gbrain_save::time::instant;
 use gbrain_search::{Pages, words};
 use gbrain_steps::day::Day;
@@ -74,6 +74,7 @@ pub struct Told {
     pub page: Option<String>,
     pub visibility: &'static str,
     pub confidence: f32,
+    pub trust_tier: String,
     pub valid_from: Option<String>,
     pub valid_until: Option<String>,
     pub expired_at: Option<String>,
@@ -107,6 +108,8 @@ struct Held {
 struct Item {
     source: Arc<str>,
     at: i64,
+    /// When it was saved.
+    saved: i64,
     words: Box<[u64]>,
     names: Vec<String>,
     page: u32,
@@ -149,6 +152,7 @@ impl Facts {
         let item = Item {
             source: f.source.as_str().into(),
             at: time(f),
+            saved: instant(&f.created_at).unwrap_or(i64::MIN),
             words: hashes(&[&*f.text, &f.subject, &f.about_name].join(" ")),
             names: names(f),
             page,
@@ -224,6 +228,18 @@ impl Held {
             return Box::new(some.into_iter().rev().map(|(_, id)| id));
         }
         Box::new(self.by_time.iter().rev().map(|(_, id)| *id).filter(|id| within.contains(*id)))
+    }
+
+    /// Those that were saved after this moment, or after this fact of the same one, the oldest first.
+    fn saved_after(&self, within: &Pages, at: i64, last: u32, most: usize) -> Vec<u32> {
+        let saved = |id: u32| Some((self.of.get(&id)?.saved, id));
+        let mut all: Vec<(i64, u32)> = within.iter().filter_map(saved).filter(|of| *of > (at, last)).collect();
+        if most < all.len() {
+            all.select_nth_unstable(most);
+            all.truncate(most);
+        }
+        all.sort_unstable();
+        all.into_iter().map(|(_, id)| id).collect()
     }
 
     /// Those that share enough words with the question, the best first and then the newest. Nothing here goes by how many other facts have a
@@ -327,6 +343,36 @@ impl Brain {
         for r in found {
             let relevance = shares.get(&r.id).map(|s| (s * 1e4).round() / 1e4);
             out.facts.push(self.told(&access, caller, r, relevance)?);
+        }
+        Ok(out)
+    }
+
+    /// The facts that hold and were saved after this moment, the oldest first. `after` is one of that same moment that he has already. If that one is gone, he
+    /// gets those of its moment again.
+    pub(crate) fn saved_since(&self, caller: &Caller, at: i64, after: Option<&str>, limit: usize, now: u64) -> Result<Vec<Told>> {
+        let access = self.records.store().newest().access.clone();
+        let Some(rights) = access.rights(caller) else { return Ok(Vec::new()) };
+        let now = i64::try_from(now).unwrap_or(i64::MAX);
+        let store = self.records.store();
+        let snapshot = store.snapshot()?;
+        let last = match after.map(|id| (id, number_of(store, id))) {
+            None => u32::MAX,
+            Some((id, Some(n))) if snapshot.read_remembered(caller, [u64::from(n)], 1, |f| fact_id(store, n.into(), f) == id)?.len() == 1 => n,
+            Some(_) => 0,
+        };
+        let held = self.facts.held();
+        let mut within = held.open_to(&access, &rights);
+        within -= &held.over;
+        let holds = |f: &Fact| !is_over(f) && instant(&f.valid_until).is_none_or(|end| end > now);
+        let (mut out, mut last, mut at) = (Vec::new(), last, at);
+        // Some of them may not be for him, or have ended.
+        while out.len() < limit {
+            let some = held.saved_after(&within, at, last, limit);
+            let Some(end) = some.last().copied() else { break };
+            (at, last) = (held.of[&end].saved, end);
+            for r in snapshot.read_remembered(caller, some.iter().map(|n| u64::from(*n)), limit - out.len(), holds)? {
+                out.push(self.told(&access, caller, r, None)?);
+            }
         }
         Ok(out)
     }
@@ -438,6 +484,7 @@ impl Brain {
             page: on.map(|p| p.slug),
             visibility: if is_private { "private" } else { "world" },
             confidence: f.confidence,
+            trust_tier: if f.trust.is_empty() { "unknown".into() } else { f.trust.clone() },
             valid_from: some(&f.valid_from),
             valid_until: some(&f.valid_until),
             expired_at: some(&f.expired_at),

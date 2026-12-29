@@ -13,9 +13,11 @@ import { effectiveEmbeddingRatePerMTok } from '../../core/budget/reservation-cos
 import { formatUsdAmount } from '../../core/budget/format-usd.ts';
 import { writeStdoutFinal } from '../../core/cli-force-exit.ts';
 import type { GBrainConfig } from '../../core/config.ts';
+import { buildContextualPrefix, wrapChunkForEmbedding } from '../../core/embedding-context.ts';
 import { requireConsent } from '../../core/consent.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
+import { searchSettings } from '../../core/rust-next/search-settings.ts';
 import { spawn } from '../../core/spawn.ts';
 import { converse, rustNextConfig, type Conversation } from './client.ts';
 import { columnOf } from './query.ts';
@@ -27,6 +29,8 @@ const ASK_ABOVE_USD = 0.5;
 const ASK_ABOVE_PASSAGES = 10_000;
 /** Roughly what a token takes in any script. */
 const BYTES_PER_TOKEN = 3;
+/** Roughly what the title before a passage adds to it. */
+const TITLE_BYTES = 80;
 /** How long a passage that the model refused is left alone, unless `gbrain embed` asks for it. */
 const REFUSED_MS = 24 * 3_600_000;
 /** How long nothing starts by itself after a failure. A server waits longer each time, up to the second one. */
@@ -35,7 +39,7 @@ const REST_MOST_MS = 30 * 60_000;
 const TICK_MS = 60_000;
 
 interface Which { page: number; text_lsn: number; number: number }
-interface Passage { which: Which; page: string; text: string }
+interface Passage { which: Which; page: string; title: string; kind: string; text: string }
 interface Left { passages: number; bytes: number }
 /** A passage for which the model gives nothing usable, though it answers others. */
 interface Refused { which: Which; page: string; why: string; at: string }
@@ -62,7 +66,7 @@ export function modelOf(config: GBrainConfig): { model: string; dimensions: numb
 
 const cost = (left: Left, model: string) => {
   const rate = effectiveEmbeddingRatePerMTok(undefined, model);
-  return rate === null ? null : left.bytes / BYTES_PER_TOKEN / 1e6 * rate;
+  return rate === null ? null : (left.bytes + left.passages * TITLE_BYTES) / BYTES_PER_TOKEN / 1e6 * rate;
 };
 const isMuch = (left: Left, usd: number | null) => usd === null ? left.passages > ASK_ABOVE_PASSAGES : usd > ASK_ABOVE_USD;
 const quote = (left: Left, usd: number | null, model: string) => `${left.passages} passages with ${model}, ${usd === null ? 'at a price GBrain doesn\'t know' : usd === 0 ? 'at no cost' : `about ${formatUsdAmount(usd)}`}`;
@@ -119,6 +123,9 @@ async function catchUp(engine: Conversation, config: GBrainConfig, known: Refuse
   const { model, dimensions, column } = modelOf(config) as { model: string; dimensions: number; column: string };
   const refused = how.again ? [] : known.filter(r => Date.now() - Date.parse(r.at) < REFUSED_MS);
   const stop = how.stop ?? new AbortController().signal;
+  // As on the other engines, a passage is embedded with the title of its page, unless the settings say not to. An outline of the page, which costs a call for each, isn't made.
+  const { contextual_retrieval: context, contextual_retrieval_disabled: bare } = searchSettings(config).knobs;
+  const titled = (p: Passage) => (bare || context === 'none' ? p.text : wrapChunkForEmbedding(p.text, buildContextualPrefix(p.title, null), p.kind));
   let embedded = 0;
   const paid = new Set<string>();
   const end = (state: State, more: Partial<Run> = {}): Run => ({ state, at: new Date().toISOString(), column, embedded, refused, ...more });
@@ -139,7 +146,7 @@ async function catchUp(engine: Conversation, config: GBrainConfig, known: Refuse
           if (paid.has(key)) throw new Error('the engine asked again for a passage that it was just given');
           paid.add(key);
         }
-        const vectors = await vectorsOf(passages.map(p => p.text), model, dimensions, stop);
+        const vectors = await vectorsOf(passages.map(titled), model, dimensions, stop);
         const made = passages.flatMap(({ which }, i) => { const v = vectors[i]!; return v instanceof Float32Array ? [{ which, vector: [...v] }] : []; });
         if (made.length > 0) embedded += (await engine.ask({ op: 'embedded', column, made })).taken as number;
         passages.forEach(({ which, page }, i) => { const v = vectors[i]!; if (!(v instanceof Float32Array)) refused.push({ which, page, why: v.refused, at: new Date().toISOString() }); });
@@ -185,7 +192,7 @@ const rests = (dir: string) => {
 };
 
 /** For a server: catches up when it is told that something was saved or is missing, and looks by itself every minute. */
-export function keepEmbedded(config: GBrainConfig): { wake: () => void; close: () => void } {
+export function keepEmbedded(config: GBrainConfig, current: () => GBrainConfig): { wake: () => void; close: () => void } {
   if ('off' in modelOf(config)) return { wake() {}, close() {} };
   const stop = new AbortController();
   let [running, again, failures, notBefore, told] = [false, false, 0, 0, ''];
@@ -194,7 +201,7 @@ export function keepEmbedded(config: GBrainConfig): { wake: () => void; close: (
     if (stop.signal.aborted || Date.now() < notBefore) return;
     running = true;
     let run: Pick<Run, 'state' | 'why' | 'left'>;
-    try { run = await embedMissing(config, { stop: stop.signal }); } catch (e) { run = { state: 'failed', why: oneLine(e) }; }
+    try { run = await embedMissing(current(), { stop: stop.signal }); } catch (e) { run = { state: 'failed', why: oneLine(e) }; }
     running = false;
     if (stop.signal.aborted) return;
     const waits = run.state === 'failed' || run.state === 'needs_approval';

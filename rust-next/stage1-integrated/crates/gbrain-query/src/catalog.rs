@@ -26,6 +26,17 @@ pub struct Listing {
     pub offset: usize,
     pub limit: usize,
 }
+
+/// Where he is in what is new. Pages and facts each go on from their own place.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct News {
+    pub pages: After,
+    /// The second that the last fact was saved in, and its id.
+    pub facts: (i64, Option<String>),
+    /// Of the pages, and of the facts.
+    pub limit: usize,
+}
 impl Listing {
     fn fits(&self, page: &Page) -> bool {
         let has = |field: &Value, one: &Value| is_same(field, one) || field.as_array().is_some_and(|all| all.iter().any(|v| is_same(v, one)));
@@ -40,6 +51,12 @@ fn is_same(a: &Value, b: &Value) -> bool {
 }
 
 impl Brain {
+    pub(crate) fn news(&self, caller: &Caller, n: &News, now: u64) -> Result<Told> {
+        let pages = self.listing(caller, &Listing { sort: Sort::UpdatedAsc, after: Some(n.pages.clone()), limit: n.limit, ..Listing::default() })?;
+        let (at, last) = &n.facts;
+        Ok(Told { facts: self.saved_since(caller, *at, last.as_deref(), n.limit, now)?, ..pages })
+    }
+
     pub(crate) fn listing(&self, caller: &Caller, l: &Listing) -> Result<Told> {
         let store = self.records.store();
         let snapshot = store.snapshot()?;
@@ -70,7 +87,7 @@ impl Brain {
                 skip -= 1;
                 continue;
             }
-            told.rows.push(json!({ "slug": p.slug, "source_id": p.source, "type": p.kind, "title": p.title, "updated_at": p.updated_at }));
+            told.rows.push(json!({ "slug": p.slug, "source_id": p.source, "type": p.kind, "title": p.title, "updated_at": p.updated_at, "trust_tier": p.trust }));
         }
         Ok(told)
     }

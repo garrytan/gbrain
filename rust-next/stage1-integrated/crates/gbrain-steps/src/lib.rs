@@ -1,4 +1,4 @@
-//! Finds the other names that people and things go by, and keeps the rules for names, days and reranking.
+//! Finds the other names that people and things go by, and keeps the rules for names and days.
 //!
 //! **A `View` is one caller at one moment, and everything it returns, that caller may read.** Nothing here has another way to reach a brain, so
 //! a page the caller can't read can't give a name or change one.
@@ -10,7 +10,6 @@
 pub mod called;
 pub mod day;
 pub mod names;
-pub mod rerank;
 pub mod words;
 
 use std::io;

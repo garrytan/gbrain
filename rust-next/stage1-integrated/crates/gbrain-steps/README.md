@@ -1,6 +1,6 @@
 # gbrain-steps
 
-Finds the other names of people and things, for the opt-in native engine, and holds its rules for days and reranking. It has no storage of its own: it reads through the `View` trait, and `gbrain-query` puts that on the permission gate.
+Finds the other names of people and things, for the opt-in native engine, and holds its rules for days. It has no storage of its own: it reads through the `View` trait, and `gbrain-query` puts that on the permission gate.
 
 **Nothing here reads what a question asks for.** The agent does that. It passes types, dates and names as arguments, and searches again when it needs a second step.
 
@@ -10,7 +10,6 @@ Finds the other names of people and things, for the opt-in native engine, and ho
 | `called.rs` | Which other names something goes by, from titles and `aliases` |
 | `words.rs` | Splits text into words, for looking up names |
 | `day.rs` | Calendar days, spans of days and time zones |
-| `rerank.rs` | A new order from a model, or the old one if anything goes wrong |
 
 ## What it guarantees
 

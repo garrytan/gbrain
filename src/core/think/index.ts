@@ -338,7 +338,7 @@ export function maxOutputTokensFor(modelStr: string): number {
   return DEFAULT_MAX_OUTPUT_TOKENS;
 }
 
-function inferIntent(question: string, anchor?: string): string {
+export function inferIntent(question: string, anchor?: string): string {
   if (anchor) return 'entity';
   const q = question.toLowerCase();
   if (/\b(when|history|over time|evolved|since|before|after)\b/.test(q)) return 'temporal';
@@ -581,7 +581,7 @@ async function persistCitations(
  * auto's unchanged chunks keep the usual excerpts.
  */
 /** #5461: source-qualify each citation from the gather (the highest-ranked gathered page with that slug; null outside the gather). */
-function stampCitationSources(citations: ParsedCitation[], pages: SearchResult[]): void {
+export function stampCitationSources(citations: ParsedCitation[], pages: SearchResult[]): void {
   const sourceOfSlug = new Map<string, string>();
   for (const pg of pages) if (!sourceOfSlug.has(pg.slug)) sourceOfSlug.set(pg.slug, pg.source_id ?? 'default');
   for (const c of citations) c.source_id = sourceOfSlug.get(c.page_slug) ?? null;
@@ -674,6 +674,85 @@ async function loadThinkCalibrationBlock(
     process.stderr.write(`[think] calibration fetch failed: ${err instanceof Error ? err.message : String(err)}\n`);
   }
   return undefined;
+}
+
+/** One question to the model and what its answer says. A failed call or an answer that isn't as asked comes back as a status. */
+export async function askThinkModel(client: ThinkLLMClient, ask: { model: string; system: string; user: string; modelExplicit?: boolean }, warnings: string[]): Promise<{
+  response: ThinkResponse; status: ThinkSynthesisStatus; usage: { input_tokens: number; output_tokens: number } | null; fallback?: { answered_by: string; reason?: string };
+}> {
+  let status: ThinkSynthesisStatus = 'ok';
+  let usage: { input_tokens: number; output_tokens: number } | null = null;
+  let fallback: { answered_by: string; reason?: string } | undefined;
+  // Initialized to the llm_error shape; every non-throwing branch overwrites it.
+  let response: ThinkResponse = { answer: '', citations: [], gaps: [] };
+  let created: Anthropic.Message | null = null;
+  try {
+    created = await client.create({
+      model: ask.model,
+      max_tokens: maxOutputTokensFor(normalizeModelId(ask.model)),
+      system: ask.system,
+      messages: [{ role: 'user', content: ask.user }],
+    });
+  } catch (e) {
+    // [ENG-10] provider/transport failures (429, timeout, 5xx, network)
+    // become a typed llm_error status instead of killing the whole call —
+    // gather already succeeded and the caller can still act on it. Three
+    // throw classes stay hard: the explicit-model config error (#1698 — the
+    // gateway adapter only lets AIConfigError escape on the explicit path),
+    // budget exhaustion (spend control must stop the enclosing loop), and
+    // aborts (cancellation is control flow, not an LLM failure).
+    const name = e instanceof Error ? e.name : '';
+    if ((ask.modelExplicit && e instanceof AIConfigError) || name === 'BudgetExhausted' || name === 'AbortError') {
+      throw e;
+    }
+    // D6 closed vocabulary: the wire carries the coarse class only; the raw
+    // provider/transport message goes to stderr for the operator.
+    warnings.push(`LLM_CALL_FAILED: ${classifyLlmCallFailure(e)}`);
+    process.stderr.write(`[think] LLM call failed (${classifyLlmCallFailure(e)}): ${e instanceof Error ? e.message : String(e)}\n`);
+    status = 'llm_error';
+    // response keeps its empty llm_error initialization.
+  }
+  if (created) {
+    fallback = (created as { fallback?: { answered_by: string; reason?: string } }).fallback;
+    usage = addMessageUsage(null, created);
+    const block = created.content.find(b => b.type === 'text');
+    const text = block && 'text' in block ? block.text : '';
+    const parsed = tryParseJSON(text);
+    if (!parsed || typeof parsed !== 'object') {
+      // #4375: a max_tokens stop means the envelope was CUT, not malformed —
+      // label it honestly so operators raise the budget instead of chasing
+      // model-output bugs. The adapter maps gateway 'length' to 'max_tokens'.
+      const stop = (created as { stop_reason?: string }).stop_reason;
+      if (stop === 'max_tokens') {
+        warnings.push('LLM_OUTPUT_TRUNCATED');
+        status = 'output_truncated';
+      } else {
+        warnings.push('LLM_OUTPUT_NOT_JSON');
+        // Refusals + the graceful sentinel land here too — coarse on purpose
+        // (no dedicated status; the raw text stays in `answer` for consumers).
+        status = 'not_json';
+      }
+      // #4509: a malformed JSON envelope (max-token truncation is the
+      // common cause) previously shipped VERBATIM as the user-facing
+      // answer. Salvage the answer/citations/gaps fields tolerantly; when
+      // the text is JSON-shaped but unsalvageable, emit no answer at all
+      // (the extractive fallback below carries the content) — never raw
+      // JSON to the user.
+      const salvaged = salvageThinkEnvelope(text);
+      if (salvaged) {
+        warnings.push('SALVAGED_ANSWER_FROM_MALFORMED_JSON');
+        response = salvaged;
+      } else if (looksLikeJsonEnvelope(text)) {
+        warnings.push('MALFORMED_JSON_ANSWER_SUPPRESSED');
+        response = { answer: '', citations: [], gaps: [] };
+      } else {
+        response = { answer: text, citations: [], gaps: [] };
+      }
+    } else {
+      response = toThinkResponse(parsed as Partial<ThinkResponse>);
+    }
+  }
+  return { response, status, usage, fallback };
 }
 
 /**
@@ -975,75 +1054,9 @@ export async function runThink(
         },
       };
     }
-    let created: Anthropic.Message | null = null;
-    try {
-      created = await client.create({
-        model: modelUsed,
-        max_tokens: maxOutputTokensFor(normalizeModelId(modelUsed)),
-        system: systemPrompt,
-        messages: [{ role: 'user', content: userMessage }],
-      });
-    } catch (e) {
-      // [ENG-10] provider/transport failures (429, timeout, 5xx, network)
-      // become a typed llm_error status instead of killing the whole call —
-      // gather already succeeded and the caller can still act on it. Three
-      // throw classes stay hard: the explicit-model config error (#1698 — the
-      // gateway adapter only lets AIConfigError escape on the explicit path),
-      // budget exhaustion (spend control must stop the enclosing loop), and
-      // aborts (cancellation is control flow, not an LLM failure).
-      const name = e instanceof Error ? e.name : '';
-      if ((opts.modelExplicit && e instanceof AIConfigError) || name === 'BudgetExhausted' || name === 'AbortError') {
-        throw e;
-      }
-      // D6 closed vocabulary: the wire carries the coarse class only; the raw
-      // provider/transport message goes to stderr for the operator.
-      warnings.push(`LLM_CALL_FAILED: ${classifyLlmCallFailure(e)}`);
-      process.stderr.write(`[think] LLM call failed (${classifyLlmCallFailure(e)}): ${e instanceof Error ? e.message : String(e)}\n`);
-      synthesisStatus = 'llm_error';
-      synthesisOk = false;
-      // response keeps its empty llm_error initialization.
-    }
-    if (created) {
-      fallback = (created as { fallback?: { answered_by: string; reason?: string } }).fallback;
-      usage = addMessageUsage(usage, created);
-      const block = created.content.find(b => b.type === 'text');
-      const text = block && 'text' in block ? block.text : '';
-      const parsed = tryParseJSON(text);
-      if (!parsed || typeof parsed !== 'object') {
-        // #4375: a max_tokens stop means the envelope was CUT, not malformed —
-        // label it honestly so operators raise the budget instead of chasing
-        // model-output bugs. The adapter maps gateway 'length' to 'max_tokens'.
-        const stop = (created as { stop_reason?: string }).stop_reason;
-        if (stop === 'max_tokens') {
-          warnings.push('LLM_OUTPUT_TRUNCATED');
-          synthesisStatus = 'output_truncated';
-        } else {
-          warnings.push('LLM_OUTPUT_NOT_JSON');
-          // Refusals + the graceful sentinel land here too — coarse on purpose
-          // (no dedicated status; the raw text stays in `answer` for consumers).
-          synthesisStatus = 'not_json';
-        }
-        synthesisOk = false;  // #1698: malformed output (and the non-JSON graceful sentinel)
-        // #4509: a malformed JSON envelope (max-token truncation is the
-        // common cause) previously shipped VERBATIM as the user-facing
-        // answer. Salvage the answer/citations/gaps fields tolerantly; when
-        // the text is JSON-shaped but unsalvageable, emit no answer at all
-        // (the extractive fallback below carries the content) — never raw
-        // JSON to the user.
-        const salvaged = salvageThinkEnvelope(text);
-        if (salvaged) {
-          warnings.push('SALVAGED_ANSWER_FROM_MALFORMED_JSON');
-          response = salvaged;
-        } else if (looksLikeJsonEnvelope(text)) {
-          warnings.push('MALFORMED_JSON_ANSWER_SUPPRESSED');
-          response = { answer: '', citations: [], gaps: [] };
-        } else {
-          response = { answer: text, citations: [], gaps: [] };
-        }
-      } else {
-        response = toThinkResponse(parsed as Partial<ThinkResponse>);
-      }
-    }
+    const said = await askThinkModel(client, { model: modelUsed, system: systemPrompt, user: userMessage, modelExplicit: opts.modelExplicit }, warnings);
+    ({ response, status: synthesisStatus, usage, fallback } = said);
+    synthesisOk = said.status === 'ok';
   }
 
   // Resolve citations: prefer structured, fall back to inline-marker regex scan.
@@ -1321,7 +1334,9 @@ async function readThinkTrajectoryEnabled(engine: BrainEngine): Promise<boolean>
  */
 async function groundThinkAnswer(engine: BrainEngine, answer: string, blocks: string[], warnings: string[]):
   Promise<Partial<Pick<ThinkResult, 'answer' | 'answer_raw' | 'quote_check' | 'unverified_quotes' | 'persist'>>> {
-  if (answer.trim().length === 0 || !await readThinkQuoteVerify(engine)) return {};
+  return answer.trim().length === 0 || !await readThinkQuoteVerify(engine) ? {} : groundAnswer(answer, blocks, warnings);
+}
+export async function groundAnswer(answer: string, blocks: string[], warnings: string[]): Promise<Partial<Pick<ThinkResult, 'answer' | 'answer_raw' | 'quote_check' | 'unverified_quotes' | 'persist'>>> {
   const { groundSource, groundAnswerQuotes, verifyBody } = await import('../cycle/synthesize-verify.ts');
   const sources = blocks.map((block, i) => ({ block, i })).filter(b => b.block.trim().length > 0)
     .map(b => groundSource(`think-evidence-${b.i}`, b.block, { tolerant: true }));
@@ -1350,7 +1365,7 @@ async function readThinkQuoteVerify(engine: BrainEngine): Promise<boolean> {
  * touchpoint not supported, etc.). Caller falls through to the graceful
  * "no LLM available" stub on null.
  */
-async function tryBuildGatewayClient(
+export async function tryBuildGatewayClient(
   modelUsed: string,
   opts: { explicitModel?: boolean; allowFallback?: boolean } = {},
 ): Promise<ThinkLLMClient | null> {

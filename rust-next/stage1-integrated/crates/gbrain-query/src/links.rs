@@ -5,9 +5,9 @@
 
 use crate::brain::Brain;
 use crate::cards::{Cards, History, Salient};
-use crate::catalog::Listing;
+use crate::catalog::{Listing, News};
 use crate::lookup::dated;
-use crate::{TRIES, still_open};
+use crate::{TRIES, recall, still_open};
 use gbrain_records::access::Caller;
 use gbrain_records::reads::{Turn, Way};
 use gbrain_records::rows::Link;
@@ -74,6 +74,8 @@ pub enum Ask {
     History(History),
     /// What was changed lately, with what somebody has an opinion on first.
     Salient(Salient),
+    /// What came or was changed since he last asked, the oldest first.
+    News(News),
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -132,6 +134,8 @@ pub struct Told {
     /// Only if he can read no page of the type he asked for: the types of all that he can, and how many pages each has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub types: Option<Vec<(String, u64)>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<recall::Told>,
 }
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde asks with a reference")]
 fn is_none(n: &usize) -> bool {
@@ -313,7 +317,7 @@ impl Brain {
             }
             Ask::Graph(g) if g.depth == 0 || g.depth > DEPTH_MOST => return Err(Error::Refused("depth_out_of_range".into())),
             Ask::Cards(c) if c.names.len() > NAMED_MOST => return Err(Error::Refused("too_many_names".into())),
-            Ask::History(History { limit: n, .. }) | Ask::Salient(Salient { limit: n, .. }) => limit(*n)?,
+            Ask::History(History { limit: n, .. }) | Ask::Salient(Salient { limit: n, .. }) | Ask::News(News { limit: n, .. }) => limit(*n)?,
             _ => {}
         }
         let now = UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
@@ -328,6 +332,7 @@ impl Brain {
                 Ask::Cards(c) => r()?.cards(c, now),
                 Ask::History(h) => r()?.history(h, now),
                 Ask::Salient(s) => r()?.salient(s, now),
+                Ask::News(n) => self.news(caller, n, now),
             }
         })
     }
