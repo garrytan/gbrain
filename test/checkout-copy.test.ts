@@ -31,7 +31,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { recordAdoption } from '../src/core/engine-sql/checkout-copy.ts';
 import { adoptCheckoutInPlace } from '../src/core/persistence/checkout-copy.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
-import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
+import { acquireNativeLock } from '../src/core/persistence/native-lock.ts';
+import { acceptWriterTransfer, claimWorktree, getWorktreeBinding, prepareWriterTransfer } from '../src/core/persistence/ownership.ts';
 import { PHYSICAL_ROOT_MARKER, physicalRootReservationPath } from '../src/core/persistence/physical-root-record.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -287,6 +288,47 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     await expectRefused(f, 'notes/from-clone-again');
   }), 90_000);
 
+  test('a self-transfer after set-path keeps the other computer out of the folder', () => fixture(async f => {
+    const handOver = async (opts: { selfTransfer: true; relocated?: true }) => {
+      await disposePersistenceConsumer(engine);
+      const prepared = await prepareWriterTransfer(engine, f.source, undefined, undefined, opts);
+      await acceptWriterTransfer(engine, f.source, f.root, prepared.owner_epoch, prepared.manifest.digest, undefined, undefined, opts);
+    };
+    await expectSaved(f, 'notes/shared');
+    const { original, clone, swap } = twoComputers(f);
+    await swap(original, clone);
+    await confirm(f);
+    await handOver({ selfTransfer: true });
+    await expectSaved(f, 'notes/from-clone');
+    rmSync(physicalRootReservationPath(f.root)); // a deploy lost it (#14802): the folder's stamp still says which takeover it holds
+    await expectSaved(f, 'notes/after-a-deploy');
+    await swap(clone, original);
+    await expectRefused(f, 'notes/from-original');
+    await handOver({ selfTransfer: true, relocated: true });
+    await expectSaved(f, 'notes/from-original');
+    await swap(original, clone);
+    await expectRefused(f, 'notes/from-clone-again');
+  }), 90_000);
+
+  test('the same for a handover to a computer with another host id and back', () => fixture(async f => {
+    const handOver = async (root: string, from: string, to: string) => {
+      await disposePersistenceConsumer(engine);
+      const prepared = await prepareWriterTransfer(engine, f.source, from);
+      await acceptWriterTransfer(engine, f.source, root, prepared.owner_epoch, prepared.manifest.digest, to);
+    };
+    await expectSaved(f, 'notes/shared');
+    const { original, clone, swap } = twoComputers(f);
+    await swap(original, clone);
+    await confirm(f);
+    const here = (await getWorktreeBinding(engine, f.source))!.owner_host_id!, there = randomUUID(), far = join(f.home, 'far', 'notes');
+    cpSync(f.root, far, { recursive: true }); rmSync(join(far, PHYSICAL_ROOT_MARKER));
+    await handOver(far, here, there);
+    await handOver(f.root, there, here);
+    await expectSaved(f, 'notes/from-clone');
+    await swap(clone, original);
+    await expectRefused(f, 'notes/from-original');
+  }), 90_000);
+
   test('the original\'s server wakes up while writes wait for the clone: it leaves them, and their commits, to the clone', () => fixture(async f => {
     await expectSaved(f, 'notes/shared');
     const { original, clone, swap } = twoComputers(f);
@@ -438,6 +480,35 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     expect((await sync(f)).status).toBe('blocked_by_failures');
     expect(await textOf(f, 'notes/kept')).toContain('A hand edit on a page both hold.');
   }), 90_000);
+
+  test('an older copy behind a link at the old place: set-path compares it like any other, and no sync puts its text over newer', () => fixture(async f => {
+    for (const slug of ['notes/kept', 'notes/changed']) await expectSaved(f, slug);
+    expect((await sync(f)).status).toBe('synced');
+    const copy = { ...f, root: join(f.home, 'copy') };
+    cpSync(f.root, copy.root, { recursive: true });
+    await edit(f, 'notes/changed', 'The newer text.');
+    await disposePersistenceConsumer(engine);
+    renameSync(f.root, `${f.root}.old`); symlinkSync(copy.root, f.root);
+    expect(await confirm(f)).toMatchObject({ local_path: copy.root, folder_check: { agrees: false, pages_kept: 1, sample: ['notes/changed'] } });
+    await expectSaved(copy, 'notes/after');
+    for (const full of [false, true]) { await sync(copy, full); expect(await textOf(f, 'notes/changed')).toContain('The newer text.'); }
+  }), 60_000);
+
+  test('while another process works in the folder, set-path does not take over the copy behind a link without comparing it', () => fixture(async f => {
+    await expectSaved(f, 'notes/changed');
+    const copy = { ...f, root: join(f.home, 'copy') };
+    cpSync(f.root, copy.root, { recursive: true });
+    await edit(f, 'notes/changed', 'The newer text.');
+    await disposePersistenceConsumer(engine);
+    renameSync(f.root, `${f.root}.old`); symlinkSync(copy.root, f.root);
+    const lock = (await acquireNativeLock((await getWorktreeBinding(engine, f.source))!.coordination_path!, { timeoutMs: 5_000 }))!;
+    const released = Bun.sleep(7_000).then(() => lock.release()); // longer than one wait for the lock, shorter than two
+    await expect(confirm(f)).rejects.toMatchObject({ code: 'write_pending' });
+    await released;
+    expect(await confirm(f)).toMatchObject({ local_path: copy.root, folder_check: { agrees: false, sample: ['notes/changed'] } });
+    await sync(copy, true);
+    expect(await textOf(f, 'notes/changed')).toContain('The newer text.');
+  }), 60_000);
 
   test('the same in a Git checkout, for text the database went back to and a commit made later', () => fixture(async f => {
     const slug = 'notes/turned', file = join(f.root, `${slug}.md`);
