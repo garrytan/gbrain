@@ -16,7 +16,6 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runCycle } from '../src/core/cycle.ts';
-import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { purgeDeletedPagesCoordinated, purgePhaseStatus } from '../src/core/persistence/purge-deleted.ts';
 import { acquireWorktree, claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { requestPrincipalForContext, submitPageMutation } from '../src/core/persistence/page-mutations.ts';
@@ -209,44 +208,6 @@ test('purge: a deferred receipt that ended failed is reported as its real failur
   });
 }, 120_000);
 
-test('consolidate: a pending publication defers its source; the next pass reconciles it before submitting and writes the take once', async () => {
-  const vector = `[${[1, ...Array(1535).fill(0)].join(',')}]`;
-  await fixture({ repo: true, managed: true }, async (engine, sourceId) => {
-    await submitPageMutation(ctxFor(engine, sourceId), { operation: 'put_page', params: {
-      slug: 'people/example', content: '---\ntitle: Example\ntype: note\n---\nExample evidence.', request_id: randomUUID() } });
-    for (const [i, word] of ['alpha', 'beta', 'gamma'].entries()) {
-      await engine.executeRaw(`INSERT INTO facts(source_id,entity_slug,fact,kind,source,visibility,confidence,valid_from,embedding,embedding_model,embedded_text_hash)
-        VALUES($1,'people/example',$2,'fact','test','world',0.9,$3::timestamptz,$4::vector,'openai:text-embedding-3-large',md5($2))`,
-      [sourceId, `Example claim ${word}`, `2026-01-0${i + 1}T00:00:00Z`, vector]);
-    }
-  }, async (engine, sourceId) => {
-    __setMaintenanceWriteWaitForTests(300);
-    const lock = await holdWriter(engine, sourceId);
-    let requestId: string;
-    try {
-      const first = await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 });
-      expect(first.status).toBe('warn');
-      expect(first.error).toBeUndefined();
-      expect(first.details.buckets_deferred).toBe(1);
-      expect(first.details.buckets_failed).toBe(0);
-      const [deferral] = await readDreamWriteDeferrals(engine);
-      expect(deferral).toMatchObject({ phase: 'consolidate', source_id: sourceId, subject: `${sourceId}/people/example` });
-      requestId = deferral!.request_id;
-      const held = await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 });
-      expect(held.details).toMatchObject({ buckets_deferred: 1, facts_consolidated: 0 });
-    } finally { await lock.release(); }
-    await waitCommitted(engine, requestId!);
-    const requestsBefore = await engine.executeRaw('SELECT id FROM persistence_requests WHERE source_id=$1', [sourceId]);
-    const after = await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 });
-    expect(after.status).toBe('ok');
-    expect((after.details.write_deferral as { reconciled_committed: string[] }).reconciled_committed).toEqual([requestId!]);
-    expect(await engine.executeRaw('SELECT id FROM persistence_requests WHERE source_id=$1', [sourceId])).toHaveLength(requestsBefore.length);
-    const page = (await engine.readPageSnapshot('people/example', { sourceId }))!;
-    expect(await engine.executeRaw('SELECT id FROM takes WHERE page_id=$1', [page.page.id])).toHaveLength(1);
-    expect(await readDreamWriteDeferrals(engine)).toEqual([]);
-  });
-}, 120_000);
-
 test('dream.write_deferral.enabled=false keeps the old behavior: a pending purge fails the run', async () => {
   await fixture({ repo: true, managed: true }, async (engine, sourceId) => {
     await tombstone(engine, sourceId, 'notes/old-e');
@@ -285,7 +246,7 @@ test('repo-less managed source: a deferred write is reconciled from database sta
   });
 }, 120_000);
 
-test('repo-less unmanaged brain: purge and consolidate run as before and record no deferral', async () => {
+test('repo-less unmanaged brain: purge runs as before and record no deferral', async () => {
   await fixture({ repo: false, managed: false }, async (engine, sourceId) => {
     await engine.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,deleted_at) VALUES($1,'notes/gone','note','Gone','Body',now() - interval '100 hours')`, [sourceId]);
   }, async (engine, sourceId) => {
@@ -293,10 +254,16 @@ test('repo-less unmanaged brain: purge and consolidate run as before and record 
     expect(purged.failed).toBe(0);
     expect(purged.slugs).toContain('notes/gone');
     expect(purged.write_deferred).toBeUndefined();
-    const consolidated = await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 });
-    expect(consolidated.status).not.toBe('fail');
-    expect(consolidated.details.write_deferral).toBeUndefined();
     expect(await readDreamWriteDeferrals(engine)).toEqual([]);
+    expect((await dreamWriteDeferredCheck(engine)).status).toBe('ok');
+  });
+}, 120_000);
+
+test('an entry the removed consolidate step left behind no longer warns', async () => {
+  await fixture({ repo: true, managed: true }, async () => {}, async (engine, sourceId) => {
+    await engine.setConfig('dream.write_deferral.pending', JSON.stringify({ [`consolidate:${sourceId}`]: {
+      phase: 'consolidate', source_id: sourceId, subject: `${sourceId}/people/example`, request_id: randomUUID(), receipt_id: randomUUID(),
+      replays: DREAM_WRITE_DEFERRAL_MAX_REPLAYS, deferred_at: '2026-12-20T00:00:00.000Z' } }));
     expect((await dreamWriteDeferredCheck(engine)).status).toBe('ok');
   });
 }, 120_000);

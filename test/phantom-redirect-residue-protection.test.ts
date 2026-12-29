@@ -44,10 +44,10 @@ import {
 } from '../src/core/engine-sql/phantom-residue.ts';
 import { isFactWithdrawn } from '../src/core/facts/withdrawal.ts';
 import { assertPurgeParams } from '../src/core/persistence/purge-params.ts';
-import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { runExtractFacts } from './helpers/extract-facts-with-redirect.ts';
 import { phantomHasResidue, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { requestPrincipalForContext, submitPageMutation } from '../src/core/persistence/page-mutations.ts';
-import { maintenancePreflight, submitMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
+import { __runPhantomRequestsForTests, maintenancePreflight, submitMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
 import {
   purgeConsentRequest,
   purgeDeletedPagesCoordinated,
@@ -67,6 +67,9 @@ import { managedBrain } from './helpers/managed-brain.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+
+beforeAll(() => { __runPhantomRequestsForTests(true); });
+afterAll(() => { __runPhantomRequestsForTests(false); });
 
 const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'gbrain-phantom-residue-'));
 const auditDir = join(root, 'audit');
