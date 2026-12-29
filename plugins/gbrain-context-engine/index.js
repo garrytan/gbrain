@@ -17280,6 +17280,8 @@ var init_gone_page_readers = __esm(() => {
 
 // src/core/grants/removed-source.ts
 var init_removed_source = __esm(() => {
+  init_actor_model();
+  init_legacy_token_scope();
   init_model();
 });
 // src/core/engine-sql/sources.ts
