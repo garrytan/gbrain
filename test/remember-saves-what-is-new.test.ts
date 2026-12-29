@@ -174,9 +174,9 @@ for (const backend of testBackends()) {
       const lasting = await remember(forGood);
       await remember(forGood, { ttl: '3d' });
       expect((await active(forGood)).find(r => r.id === Number(lasting.id))).toMatchObject({ until: null });
-      // The caller's call would say what the shorter one already says, so it is told to forget the lasting one.
-      const [, brief] = await active(forGood);
-      expect((await call('remember', { fact: forGood, entity, provenance: 'test', ttl: '3d', replaces: lasting.id })).body.message).toContain(`#${brief!.id}`);
+      // Naming the lasting one ends it, and one copy with the shorter end stays.
+      expect(await remember(forGood, { ttl: '3d', replaces: lasting.id })).toMatchObject({ status: 'superseded', superseded_fact_id: lasting.id });
+      expect((await active(forGood)).map(r => Math.round((Date.parse(r.until!) - Date.now()) / DAY))).toEqual([3]);
     });
 
     test('a corrected date or value named with replaces is saved', async () => {

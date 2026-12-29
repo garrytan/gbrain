@@ -32,6 +32,8 @@ export interface FactDecision {
   status: 'inserted' | 'duplicate' | 'superseded'; candidate: FactCandidate | null;
   /** `candidate` states the same claim, and the new fact takes its place: what the new fact says beside its text (restatement.ts). */
   carried?: StatedDetails;
+  /** With `replaces`: the fact that already states the new claim. The new fact takes its place too, so one copy stays. */
+  copy?: FactCandidate;
 }
 export interface SingleFactIntent {
   fact: string; kind: FactRow['kind']; visibility: FactRow['visibility']; entity_slug: string | null;
@@ -298,7 +300,8 @@ export async function replacementVisibility(engine: BrainEngine, sourceId: strin
  * duplicate. `lock` takes the target row lock inside the publishing transaction.
  */
 export async function decideReplacement(engine: BrainEngine, sourceId: string, input: SingleFactIntent, targetId: number,
-  opts: { pageSlug: string; remote: boolean; lock?: boolean; excludePrivate?: boolean; slugPrefixes?: string[] | null; /** The user states the new claim: a copy an agent saved first does not stop the correction. */ userSaid?: boolean }): Promise<FactDecision> {
+  opts: { pageSlug: string; remote: boolean; lock?: boolean; excludePrivate?: boolean; slugPrefixes?: string[] | null; /** The user states the new claim: a copy an agent saved first does not stop the correction. */ userSaid?: boolean;
+    /** The caller passed `replaces` and doesn't guess: a saved copy of the new claim ends with the target. */ endsCopy?: boolean }): Promise<FactDecision> {
   // GST-359: a member's write may replace a fact on its own member page (the page this write goes to), private or not.
   const ownPage = input.page_slug && input.page_slug === opts.pageSlug && input.page_slug.startsWith(MEMBER_PAGE_PREFIX) ? input.page_slug : null;
   const notFound = () => verbError('not_found', `No fact with id "${targetId}" to replace.`,
@@ -346,11 +349,14 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
   const carried = claim?.same && input.stated ? carriedDetails(candidate, input.stated) : undefined;
   const exact = await decideSingleFact(engine, sourceId, carried ? { ...input, stated: carried } : input, null, undefined, undefined, { excludePrivate: opts.excludePrivate });
   // The caller says the text it replaces was wrong, so any change to it counts: `user_events` for `user-events` (#13953).
+  if (exact.status === 'duplicate' && exact.candidate!.id === candidate.id && sameWording(candidate.fact, input.fact)) return { status: 'duplicate', candidate };
+  if (opts.endsCopy && exact.candidate && exact.candidate.id !== candidate.id && sameWording(exact.candidate.fact, input.fact)) {
+    return { status: 'superseded', candidate, copy: exact.candidate, ...(input.stated ? { carried: carriedDetails(exact.candidate, carried ?? input.stated) } : {}) };
+  }
   if (exact.status === 'duplicate' && sameWording(exact.candidate!.fact, input.fact)) {
-    if (exact.candidate!.id === candidate.id) return { status: 'duplicate', candidate };
     if (opts.userSaid && storedContentOrigin(exact.candidate!.write_origin) !== 'user_said') return { status: 'superseded', candidate, ...(carried ? { carried } : {}) };
     throw verbError('invalid_params', `replaces_duplicate: an active fact (#${exact.candidate!.id}) already states this claim.`,
-      `Forget fact #${targetId} if it is no longer true; the existing fact #${exact.candidate!.id} already says the new claim.`);
+      `If the user says that this claim replaces fact #${targetId}, pass content_origin: "user_said" with replaces; the existing fact #${exact.candidate!.id} already says the new claim.`);
   }
   return { status: 'superseded', candidate, ...(carried ? { carried } : {}) };
 }

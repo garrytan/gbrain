@@ -341,3 +341,21 @@ export async function heldGenerationStillActive(
   const rows = await raw<{ ok: number }>(text, params);
   return rows.length > 0;
 }
+
+/**
+ * #14756: drops each held chronicle_event result whose depth page has since been judged as it is now and had no event to publish. Any other later
+ * judgement replaces the hold itself; an answer without events publishes nothing, so nothing did, and the result can never be released (its text is
+ * gone). The live events stay. Returns how many it dropped.
+ */
+export async function dropAnsweredChronicleHolds(raw: EngineRawRead, extractorVersion: number): Promise<number> {
+  const { text, params } = renderFragment(
+    sqlFragment`DELETE FROM derived_generations g
+      USING pages p, chronicle_page_state c
+      WHERE g.kind = 'chronicle_event' AND g.state = 'held'
+        AND p.source_id = g.source_id AND p.deleted_at IS NULL AND starts_with(g.owner_key, 'depth:') AND p.slug = substring(g.owner_key from 7)
+        AND c.source_id = p.source_id AND c.page_id = p.id AND c.content_hash = p.content_hash AND c.extractor_version = ${extractorVersion}
+        AND c.state = 'extracted' AND c.reason IS NOT NULL AND c.updated_at > g.updated_at
+      RETURNING g.id`,
+  );
+  return (await raw<{ id: number }>(text, params)).length;
+}

@@ -128,6 +128,13 @@ async function storedWithdrawals(engine: BrainEngine, sourceId: string): Promise
   return new Map(rows.map(row => [withdrawalId(row), row]));
 }
 
+/** The rows alone: no fact ends by them. */
+export async function insertWithdrawals(db: BrainEngine, sourceId: string, withdrawals: readonly FiledWithdrawal[]): Promise<void> {
+  await db.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
+    SELECT $1, w.visibility, w.subject, w.fact_hash, w.withdrawn_on::timestamp AT TIME ZONE 'UTC'
+    FROM jsonb_to_recordset($2::text::jsonb) AS w(visibility text, subject text, fact_hash text, withdrawn_on text) ON CONFLICT DO NOTHING`, [sourceId, JSON.stringify(withdrawals)]);
+}
+
 /**
  * Records loaded withdrawals and ends the active facts they cover, as the forget that wrote them would have here: each
  * under its own subject and day, and a private fact that lost a page it came from under a `world` withdrawal too (privateFactLostInput). A fact whose pages cannot be changed (a facts table that does not parse) stops neither
@@ -150,9 +157,6 @@ async function recordLoaded(engine: BrainEngine, sourceId: string, loaded: reado
   const attribution = await maintenanceAttribution(engine);
   const write = <T>(run: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => managed ? withCoordinatedWrite(tx, [sourceId], () => run(tx), attribution) : withWriteAttribution(tx, attribution, () => run(tx)));
   let pagesLeft = 0;
-  const record = (db: BrainEngine, withdrawals: readonly FiledWithdrawal[]) => db.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
-    SELECT $1, w.visibility, w.subject, w.fact_hash, w.withdrawn_on::timestamp AT TIME ZONE 'UTC'
-    FROM jsonb_to_recordset($2::text::jsonb) AS w(visibility text, subject text, fact_hash text, withdrawn_on text) ON CONFLICT DO NOTHING`, [sourceId, JSON.stringify(withdrawals)]);
   for (const { id, fact, visibility, subject, fact_hash, withdrawn_on, lost_input } of active) {
     try {
       await write(tx => recordFactWithdrawal(tx, Number(id), sourceId, false, { publicationId: randomUUID(), semanticReview: false, loaded: { subject, withdrawnAt: `${withdrawn_on}T00:00:00Z` } }));
@@ -161,11 +165,11 @@ async function recordLoaded(engine: BrainEngine, sourceId: string, loaded: reado
       const labels = lost_input ? ['private', 'world'] as const : [visibility];
       await write(async tx => {
         for (const label of labels) await tx.expireFactsByWithdrawal(sourceId, label, fact, subject);
-        if (lost_input) await record(tx, labels.map(label => ({ visibility: label, subject, fact_hash, withdrawn_on })));
+        if (lost_input) await insertWithdrawals(tx, sourceId, labels.map(label => ({ visibility: label, subject, fact_hash, withdrawn_on })));
       });
     }
   }
-  await record(engine, loaded);
+  await insertWithdrawals(engine, sourceId, loaded);
   bumpWithdrawalVersion();
   return pagesLeft;
 }

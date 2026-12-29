@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 
 /// What the copy is of. While there is no brain yet, it says that one was begun.
 pub(crate) const COPY_OF: &str = "copy.json";
+/// It's there once all that was saved here is back in the other brain.
+pub(crate) const MOVED_BACK: &str = "moved-back.json";
 /// How much is in memory before it goes to the disk.
 const BATCH_BYTES: usize = 48 << 20;
 const BATCH_PAGES: usize = 2000;
@@ -103,7 +105,7 @@ struct Ready {
     filed: Option<std::result::Result<(Staged, Text), String>>,
 }
 
-fn bad<T>(what: &str, why: impl std::fmt::Display) -> Result<T> {
+pub(crate) fn bad<T>(what: &str, why: impl std::fmt::Display) -> Result<T> {
     Err(Error::Refused(format!("bad_line: {what}: {why}")))
 }
 
@@ -192,13 +194,13 @@ fn first(lines: &mut impl Iterator<Item = std::io::Result<String>>) -> Result<Be
         _ => bad("the first line", "it has to say what comes"),
     }
 }
-fn tell(out: &mut impl Write, what: &Value) -> Result<()> {
+pub(crate) fn tell(out: &mut impl Write, what: &Value) -> Result<()> {
     writeln!(out, "{what}")?;
     Ok(out.flush()?)
 }
 
 /// What the brain in this folder is a copy of.
-fn copy_of(dir: &Path) -> Result<Option<Begin>> {
+pub(crate) fn copy_of(dir: &Path) -> Result<Option<Begin>> {
     match std::fs::read(dir.join(COPY_OF)) {
         Ok(kept) => Ok(Some(serde_json::from_slice(&kept)?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -212,6 +214,11 @@ fn is_whole(dir: &Path) -> Result<bool> {
 pub(crate) fn is_ready(dir: &Path) -> Result<()> {
     if !dir.join(COPY_OF).exists() {
         return Ok(());
+    }
+    if dir.join(MOVED_BACK).exists() {
+        return Err(Error::Refused(
+            "moved_back: this brain was moved back to the one it was copied from, with all that was saved here. Use that one".into(),
+        ));
     }
     if !dir.join(RECORDS).exists() {
         return Err(Error::Refused(format!(
@@ -371,7 +378,7 @@ fn random<const N: usize>() -> Result<[u8; N]> {
     std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut b)?;
     Ok(b)
 }
-fn keep(dir: &Path, name: &str, what: &[u8]) -> Result<()> {
+pub(crate) fn keep(dir: &Path, name: &str, what: &[u8]) -> Result<()> {
     let part = dir.join(format!("{name}.new"));
     std::fs::write(&part, what)?;
     std::fs::File::open(&part)?.sync_all()?;
