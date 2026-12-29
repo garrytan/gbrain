@@ -50,11 +50,16 @@ const NONE = { writer_hook_tables: 0, capture_triggers: 0, capture_function: fal
   const images = async (e: PostgresEngine, needle: string): Promise<number> =>
     Number((await e.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM engine_shadow_row_images i WHERE i::text LIKE '%' || $1 || '%'`, [needle]))[0]!.n);
 
-  /** Every row, relation, column, index, constraint, trigger, function, policy and schema of the database, one line each. */
+  /**
+   * Every row, relation, column, index, constraint, trigger, function, policy and schema of the database, one line each. A
+   * running gbrain renews its own row in `persistence_consumers` every 10 seconds, so the columns that only say when and how
+   * busy it was are left out (#14680).
+   */
   async function everything(e: PostgresEngine): Promise<string[]> {
     const own = `n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'`;
     const tables = await e.executeRaw<{ t: string }>(`SELECT format('%I.%I', n.nspname, c.relname) AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND ${own}`);
-    const rows = await Promise.all(tables.map(({ t }) => e.executeRaw<{ l: string }>(`SELECT 'row ${t.replaceAll("'", "''")} ' || md5(x::text) AS l FROM ${t} x`)));
+    const row = (t: string) => t === 'public.persistence_consumers' ? "(to_jsonb(x) - '{renewed_at,root_barrier_age_ms,pool}'::text[])::text" : 'x::text';
+    const rows = await Promise.all(tables.map(({ t }) => e.executeRaw<{ l: string }>(`SELECT 'row ${t.replaceAll("'", "''")} ' || md5(${row(t)}) AS l FROM ${t} x`)));
     const objects = await e.executeRaw<{ l: string }>(`
       SELECT 'schema ' || nspname AS l FROM pg_namespace n WHERE ${own}
       UNION ALL SELECT concat_ws(' ', 'relation', n.nspname, c.relname, c.relkind, c.relrowsecurity, obj_description(c.oid, 'pg_class')) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${own}

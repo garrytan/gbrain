@@ -274,7 +274,7 @@ const MEMORY_REFUSAL_SUGGESTION: Record<string, string> = {
   replaces_entity_mismatch: 'Pass the same entity as the fact being replaced, or forget the old fact and remember the new one separately.',
   replaces_cross_page: 'Forget the old fact, then remember the new one.',
   replaces_cross_page_derived: 'Re-extract the conversation page named here to change its facts: preview with gbrain extract-conversation-facts --slugs <page> --force --dry-run, then run it with --max-cost-usd <n> (paid).',
-  replaces_duplicate: 'Forget the replaced fact if it is no longer true; the existing fact named here already says the new claim.',
+  replaces_duplicate: 'If the user says that this claim replaces the older fact, pass content_origin: "user_said" with replaces; the existing fact named here already says the new claim.',
 };
 
 /** A memory verb's `wait_ms` (wireWaitLeft), refused in the frozen v1 vocabulary. */
