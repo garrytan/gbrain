@@ -2515,6 +2515,9 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
   if (command === 'pages' && args[0] === 'move' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
     await (await import('./rust-next/move.ts')).runRustNextMove(loadConfig()!, args.slice(1)); return null;
   } catch (e) { exitCliError(e, command); }
+  if (command === 'recall' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+    await (await import('./rust-next/recall.ts')).runRustNextRecallCommand(loadConfig()!, args); return null;
+  } catch (e) { exitCliError(e, command); }
   if ((command === 'serve' || command === 'embed') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
     if (command === 'serve') return await (await import('./rust-next/serve.ts')).runRustNextServe(loadConfig()!, args);
     await (await import('./rust-next/embed.ts')).runRustNextEmbed(loadConfig()!, args); return null;
