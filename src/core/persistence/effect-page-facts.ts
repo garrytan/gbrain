@@ -56,6 +56,8 @@ export interface PageFactEmbeddingOpts {
   embedding?: { embed: (texts: string[], options?: { abortSignal?: AbortSignal; maxRetries?: number }) => Promise<Float32Array[]> };
   /** Runs before every provider call: renews the effect's claim and re-checks that embedding is on. */
   beforeCall: () => Promise<void>;
+  /** Sends one provider call after `beforeCall`; the effect worker also records on its attempt that the call may have been paid (#12167). */
+  send?: <T>(preflight: () => Promise<void>, call: () => Promise<T>) => Promise<T>;
   /** Runs before each wait for a fact backfill batch: renews the effect's claim. */
   whileWaiting: () => Promise<void>;
   /** Runs inside the install transaction: the effect still owns its claim and its source. */
@@ -89,7 +91,7 @@ export async function embedPageFacts(engine: BrainEngine, effect: PersistenceEff
     const texts = rows.map(row => row.fact);
     // #12110: a call that failed in the middle keeps the vectors it paid for, so the retry buys only the rest.
     let failure: unknown;
-    const vectors: (Float32Array | null)[] = await withAIInvocationPreflight(opts.beforeCall,
+    const vectors: (Float32Array | null)[] = await (opts.send ?? withAIInvocationPreflight)(opts.beforeCall,
       () => (opts.embedding?.embed ?? embedBatch)(texts, { abortSignal: opts.signal, maxRetries: 0 }))
       .catch((error: unknown) => {
         // #4616: a degenerate vector refuses only its own fact.

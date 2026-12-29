@@ -9,13 +9,14 @@
  * helpers, and the PURE policy functions from skillpack/nag-state.ts only.
  * Compute lives in backup/coverage.ts (engine-side).
  *
- * Two machine-owned files under the gbrain home (atomic tmp+rename, 0600,
+ * Three machine-owned files under the gbrain home (atomic tmp+rename, 0600,
  * fail-open on corrupt — a broken state file must never break a session):
  *
  *   backup-status.json    the cached BackupStatus verdict. Written ONLY by a
  *                         successful probed compute (coverage.ts); deleted by
  *                         invalidateBackupStatus() on fix paths (bootstrap
  *                         repo / sources harden / sources push success).
+ *   full-backup.json      the last full archive (recordFullBackup).
  *   backup-nag-state.json bounded-nag state. OWN schema (gbrain-backup-nag-v1)
  *                         — NOT skillpack's: loadNagState() reconstructs only
  *                         {schema_version, entries} on load, so the dampener /
@@ -37,7 +38,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { gbrainPath, loadConfigFileOnly } from '../config.ts';
 import {
@@ -344,6 +345,24 @@ export function invalidateBackupStatus(): void {
   try {
     rmSync(backupStatusPath(), { force: true });
   } catch {}
+}
+
+/** The newest archive `gbrain backup create` wrote for this home's brain. */
+export interface FullBackupRecord { brain_id: string; created_at: string; archive: string }
+
+/** Records a published archive and drops the cached verdict, like the other fix paths. Best-effort: the archive is complete without it. */
+export function recordFullBackup(root: string, record: FullBackupRecord): void {
+  try { atomicWriteJson(join(root, '.gbrain', 'full-backup.json'), record); } catch {}
+  invalidateBackupStatus();
+}
+
+/** The recorded archive while it is within the check interval, else null. */
+export function recentFullBackup(now: number): FullBackupRecord | null {
+  try {
+    const record = JSON.parse(readFileSync(gbrainPath('full-backup.json'), 'utf-8')) as FullBackupRecord;
+    const age = now - Date.parse(record.created_at);
+    return typeof record.brain_id === 'string' && typeof record.archive === 'string' && age >= 0 && age <= backupIntervalMs() ? record : null;
+  } catch { return null; } // silent-read-ok: without a readable record nothing shows that a full backup was taken, so the check keeps warning
 }
 
 /**
