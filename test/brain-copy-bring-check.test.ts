@@ -36,7 +36,7 @@ async function hold(change: (pages: Named[], facts: number[]) => Named[], change
   const facts: number[] = [];
   const pages = change(here.map(p => [p.id, p.source, p.slug, p.deleted || p.hidden, !p.open]), facts);
   const each = <T>(all: T[]) => async function* () { yield* all; };
-  const there: There = { changes: each(changes), pages: each(pages), privateFacts: each(facts) };
+  const there: There = { changes: each(changes), pages: each(pages), privateFacts: each(facts), held: async () => [] };
   const out: Difference[] = [];
   await holdAgainst(engine, reading, { factsAfter: PAGES } as Survey, { facts: 1000 }, there, new Set(refused), out);
   return out;

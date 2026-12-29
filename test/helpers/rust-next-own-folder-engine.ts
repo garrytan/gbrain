@@ -44,7 +44,7 @@ async function inOld<T>(home: string, what: (engine: BrainEngine) => Promise<T>)
   try { return await withEngineScope(engine, () => what(engine)); } finally { await engine.disconnect(); }
 }
 
-async function brain(): Promise<string> {
+async function empty(...how: string[]): Promise<string> {
   const home = join(root, `h${homes.length + 1}`);
   homes.push(home);
   mkdirSync(home);
@@ -53,7 +53,11 @@ async function brain(): Promise<string> {
     await engine.connect({ engine: 'postgres', database_url: url });
     try { await engine.executeRaw('DROP SCHEMA public CASCADE'); await engine.executeRaw('CREATE SCHEMA public'); } finally { await engine.disconnect(); }
   }
-  await done(home, ['init', ...(url ? ['--url', url] : ['--pglite']), '--no-embedding', '--non-interactive']);
+  await done(home, ['init', ...(url ? ['--url', url] : ['--pglite']), '--no-embedding', '--non-interactive', ...how]);
+  return home;
+}
+async function brain(): Promise<string> {
+  const home = await empty();
   await done(home, ['sources', 'add', 'desk']);
   await put(home, 'people/alice-example', '---\ntitle: Alice\ntype: person\n---\n\nAlice works at Acme.\n\n<!-- timeline -->\n\n- 2026-01-01 | Met.\n');
   await done(home, ['remember', 'Alice likes tea', '--entity', 'people/alice-example', '--provenance', 'chat', '--source', 'default']);
@@ -155,6 +159,56 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     const kept = [...new Bun.Glob('**/*.md').scanSync(beside)].map(f => readFileSync(join(beside, f), 'utf8')).sort();
     expect(kept).toEqual(edited.map(slug => `# By hand\n\nSomebody wrote this into ${slug}.\n`).sort());
     for (const slug of edited) expect(back.err).toContain(`default/${slug}: its file was changed in the folder`);
+  }, 300_000);
+
+  test('keeps a field that somebody wrote into the file of a page that moves away, and a save that was set aside', async () => {
+    const home = await brain();
+    expect((await over(home)).code).toBe(0);
+    await move(home, 'notes/moves', 'default', 'desk');
+    const file = join(folder(home), 'notes/moves.md');
+    writeFileSync(file, readFileSync(file, 'utf8').replace(/^---\n/, '---\nsummary: Written by hand\n'));
+    expect(readFileSync(file, 'utf8')).toContain('Written by hand');
+    // Somebody's editor puts the older text back over a save, so the save is set aside.
+    const repo = join(home, 'rust', 'files', 'default'), git = (...args: string[]) => {
+      const p = Bun.spawnSync(['git', '-c', 'user.name=A', '-c', 'user.email=a@example.com', '-C', repo, ...args]);
+      expect(p.exitCode, p.stderr.toString()).toBe(0);
+      return p.stdout.toString();
+    };
+    const older = readFileSync(join(repo, 'notes/same.md'), 'utf8');
+    await put(home, 'notes/same', '# same\n\nThis was set aside.\n');
+    for (let i = 0; i < 100 && !git('show', 'HEAD:notes/same.md').includes('set aside'); i++) await Bun.sleep(100);
+    writeFileSync(join(repo, 'notes/same.md'), older);
+    git('commit', '-qm', 'by hand', '--', 'notes/same.md');
+    const back = await gbrain(home, ['engine', 'back']);
+    expect([back.code, back.out, back.err]).toEqual([0, expect.stringContaining('is in this brain'), expect.any(String)]);
+    const beside = join(home, '.gbrain', 'moved-back');
+    const kept = [...new Bun.Glob('**/*.md').scanSync(beside)].sort();
+    expect(kept.map(f => f.replace(/\.[0-9a-f]{8}\.md$/, ''))).toEqual(['default/notes/moves', 'default/notes/same']);
+    const texts = kept.map(f => readFileSync(join(beside, f), 'utf8'));
+    expect(texts).toEqual([expect.stringContaining('summary: Written by hand'), expect.stringContaining('This was set aside.')]);
+    expect(existsSync(file)).toBe(false);
+    expect(back.err).toContain('default/notes/same: a save of it was set aside on the Rust engine');
+  }, 300_000);
+
+  for (const [where, how] of [['in the database alone', ['--db-only']], ['with a folder', []]] as const) test(`a fact that was forgotten before the move stays forgotten, ${where}`, async () => {
+    const home = await empty(...how), page = 'companies/widget-co', text = 'Widget gives an 8% discount';
+    await put(home, page, '---\ntitle: Widget\ntype: company\n---\n\nWidget sells paper.\n');
+    await done(home, ['remember', text, '--entity', page, '--provenance', 'chat', '--source', 'default']);
+    const all = () => inOld(home, e => e.executeRaw<Row>('SELECT id, fact, visibility, expired_at IS NOT NULL AS ended FROM facts ORDER BY id'));
+    await done(home, ['forget', String((await all())[0]!.id)]);
+    const before = await all();
+    expect(before).toEqual([expect.objectContaining({ fact: text, visibility: 'world', ended: true })]);
+    expect((await over(home)).code).toBe(0);
+    const there = (await done(home, ['get', page])).replace(/^\[gbrain\].*\n/gm, '');
+    expect(there).toContain(`~~${text}~~`);
+    await put(home, page, there.replace('sells paper.', 'sells paper and ink.'));
+    const back = await gbrain(home, ['engine', 'back']);
+    expect([back.code, back.err]).toEqual([0, expect.not.stringContaining(page)]);
+    expect(await all()).toEqual(before);
+    const now = await done(home, ['get', page]);
+    expect(now).toContain('sells paper and ink.');
+    expect(now).toContain(`| 1 | ~~${text}~~ | fact | 1.0 | world |`);
+    expect(await done(home, ['recall', '--entity', page])).not.toContain('discount');
   }, 300_000);
 
   test('comes back the same when it is killed on the way', async () => {

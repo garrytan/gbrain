@@ -51,9 +51,11 @@ export class Folders {
     const look = () => liveFileDrift(this.engine, page.source, page.slug);
     let file = await look();
     if (file.still_present) { await this.saveAgain(page); file = await look(); }
-    const writer = file.path === undefined || file.file_hash === undefined ? null : await maintenancePreflight(this.engine, page.source, undefined, { requireOwner: true });
+    // A field that somebody wrote into the file by hand stays in it when the page is saved, and would go with it.
+    const hash = file.still_present ? await this.keepChanged(page) : file.file_hash;
+    const writer = file.path === undefined || hash === undefined ? null : await maintenancePreflight(this.engine, page.source, undefined, { requireOwner: true });
     if (!writer?.binding) return async () => undefined;
-    const { writer: authority, binding } = writer, intent = cleanupIntent({ path: file.path!, hash: file.file_hash! }, to);
+    const { writer: authority, binding } = writer, intent = cleanupIntent({ path: file.path!, hash: hash! }, to);
     return async tx => {
       await admitWriteInTransaction(tx, { principal: authority.principal, requestId: randomUUID(), operation: 'submit_job', sourceId: page.source, sourceIncarnation: binding.source_incarnation, slug: page.slug, pageId: null,
         authority, callerIntent: intent, intent, worktreeId: binding.worktree_id, topologyGeneration: String(binding.topology_generation) });
@@ -68,11 +70,11 @@ export class Folders {
     }
   }
 
-  /** Notes on the page's row that its file is still to be written, so that one that was stopped does it when it's run again. */
-  async arrive(page: Place): Promise<void> {
+  /** Notes on the page's row that its file is still to be written. In the transaction that moves it, so that one that was stopped does it when it's run again. */
+  async arrive(tx: BrainEngine, page: Place): Promise<void> {
     const root = this.roots.get(page.source);
     if (root === undefined || publishesDatabaseOnly(root, page.slug, { page: { deleted_at: null, source_path: null, source_uri: null } })) return;
-    await writeRows(this.engine, tx => tx.executeRaw('UPDATE pages SET withheld_source_path = $3 WHERE (source_id, slug) = ($1, $2) AND source_path IS NULL AND deleted_at IS NULL', [page.source, page.slug, `${page.slug}.md`]));
+    await tx.executeRaw('UPDATE pages SET withheld_source_path = $3 WHERE (source_id, slug) = ($1, $2) AND source_path IS NULL AND deleted_at IS NULL', [page.source, page.slug, `${page.slug}.md`]);
   }
 
   /** The files of pages that came from another source, and of those that were only marked private. */

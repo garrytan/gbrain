@@ -136,6 +136,19 @@ fn pages(brain: &Brain, after: u64, most: usize) -> Result<Value> {
     })?;
     Ok(json!({ "pages": all, "next": (seen >= most).then_some(last) }))
 }
+/// What saves say that nobody reads, because Git has another text of the same file. Whoever made them hasn't settled that.
+fn held(brain: &Brain) -> Value {
+    let Records::Followed(files) = &brain.records else {
+        return json!({ "held": [] });
+    };
+    let mut all = Vec::new();
+    for source in files.sources() {
+        for file in files.held(&source).into_iter().filter_map(|k| k.save).flat_map(|s| s.files) {
+            all.push(json!({ "source": source, "path": file.path, "text": file.bytes }));
+        }
+    }
+    json!({ "held": all })
+}
 /// Every private fact after this number.
 fn private_facts(brain: &Brain, after: u64, most: usize) -> Result<Value> {
     let now = brain.records.store().snapshot()?;
@@ -167,6 +180,7 @@ enum Wish {
         after: u64,
         most: usize,
     },
+    Held {},
     /// The other brain has it all now, so nobody may save here any more.
     Done {},
 }
@@ -183,6 +197,12 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
         return tell(out, &json!({ "of": was.from, "moved_back": true }));
     }
     let brain = Brain::open(dir)?;
+    if let Records::Followed(files) = &brain.records {
+        // What a save waits for shows now, and not between two answers.
+        for source in files.sources() {
+            files.round(&source).ok();
+        }
+    }
     let access = who_reads(&brain)?;
     tell(
         out,
@@ -193,6 +213,7 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             Wish::Changed { after, most } => tell(out, &changed(&brain, after, most)?)?,
             Wish::Pages { after, most } => tell(out, &pages(&brain, after, most)?)?,
             Wish::PrivateFacts { after, most } => tell(out, &private_facts(&brain, after, most)?)?,
+            Wish::Held {} => tell(out, &held(&brain))?,
             Wish::Done {} => {
                 keep(dir, MOVED_BACK, b"{}")?;
                 return tell(out, &json!({ "moved_back": true }));

@@ -15,6 +15,8 @@ import { PRIVATE_NOTES, SEARCH_SETTINGS } from '../rust-next/search-settings.ts'
 import { LATEST_VERSION } from '../migrate.ts';
 import { noteSchemaVersion } from '../migrate-pending.ts';
 import { opError } from '../ops/contract.ts';
+import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
+import type { PageWithdrawal } from '../page-state/types.ts';
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { pageEligibleSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { isSourceFederated } from '../sources-load.ts';
@@ -309,6 +311,16 @@ async function pieces(tx: Reader, of: Array<{ page: number; generation: number; 
   return all;
 }
 
+/** Postgres keeps the row of a forgotten fact in the stored text and strikes it whenever somebody reads the page, and leaves out one that was purged. The other side reads the text as it is. */
+async function withoutForgotten(tx: Reader, page: Raw): Promise<{ compiled_truth: string; timeline: string }> {
+  const [truth, timeline] = [s(page.compiled_truth), s(page.timeline)];
+  if (!`${truth}${timeline}`.includes('gbrain:facts:begin')) return { compiled_truth: truth, timeline };
+  const own = await tx.executeRaw<PageWithdrawal>(`SELECT visibility, fact_hash, ${time('withdrawn_at')} AS withdrawn_at, false AS purged FROM fact_withdrawals WHERE (source_id, subject) = ($1, $2)
+    UNION ALL SELECT visibility, fact_hash, ${time('purged_at')}, true FROM fact_purges WHERE (source_id, subject) = ($1, $2) ORDER BY 1, 2`, [page.source_id, page.slug]);
+  const ofAll = { count: 1, latest: null, world_only: false };
+  return overlayCanonicalBodies((sql, params) => tx.executeRaw(sql, params), truth, timeline, own, { sourceId: s(page.source_id), marker: ofAll, withdrawalMarker: ofAll });
+}
+
 /** What everybody who may read the page gets of its text, as get_page answers it. Null if that is all of it. */
 async function openText(tx: Reader, page: Raw, truth: string, timeline: string, openTakes?: ReadonlySet<number>): Promise<[string, string] | null> {
   if (!`${truth}${timeline}`.includes('gbrain:')) return null;
@@ -376,6 +388,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     if (!text) throw opError('internal_error', `The text of ${s(p.source_id)}/${s(p.slug)} is stored in pieces and one is missing, so nothing after it was copied.`, 'Run gbrain doctor on the Postgres brain, then the copy again.');
     p.compiled_truth = text.truth; p.timeline = text.timeline;
   }
+  for (const p of rows) Object.assign(p, await withoutForgotten(tx, p));
   const tags = group(await read(`SELECT page_id, tag FROM tags WHERE page_id = ANY($1::int[]) ORDER BY page_id, tag`), 'page_id');
   const names = group(await read(`WITH RECURSIVE was AS (
       SELECT p.id, p.source_id, h.old_slug AS slug FROM pages p JOIN slug_rename_history h ON (h.source_id, h.new_slug) = (p.source_id, p.slug) WHERE p.id = ANY($1::int[])

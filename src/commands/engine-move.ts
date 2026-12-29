@@ -210,9 +210,10 @@ async function talk(bin: string, dir: string): Promise<Talk> {
 }
 
 async function back(file: Moved, { json, keepBeside, discard }: Options, deps: EngineMoveDeps, say: (line: string) => void, out: (line: string) => void): Promise<number> {
-  const { moved_from: { settings, ...from } = {}, ...rest } = file;
-  if (isRustNext(file) && !from.engine) throw opError('config_error', 'config.json doesn\'t say which brain this one was moved from.', 'Only a brain that gbrain engine move moved can go back.');
-  const old: Moved = from.engine ? { ...withSettings(rest, settings ?? {}), database_url: undefined, database_path: undefined, ...from } : file;
+  const { moved_from: before, ...rest } = file;
+  const { settings, ...from } = before ?? {} as Partial<MovedFrom>;
+  if (isRustNext(file) && !before) throw opError('config_error', 'config.json doesn\'t say which brain this one was moved from.', 'Only a brain that gbrain engine move moved can go back.');
+  const old: Moved = before ? { ...withSettings(rest, settings ?? {}), database_url: undefined, database_path: undefined, ...from } : file;
   const engine = await (deps.open ?? openBrain)(old);
   let session: Talk | undefined;
   let counts: Record<string, unknown> = {};
@@ -275,7 +276,7 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
       after = some.next ?? null;
     }
   }
-  const there: There = { changes: () => all('changed', 'changed'), pages: () => all('pages', 'pages'), privateFacts: () => all('private_facts', 'private_facts') };
+  const there: There = { changes: () => all('changed', 'changed'), pages: () => all('pages', 'pages'), privateFacts: () => all('private_facts', 'private_facts'), held: async () => (await session.ask({ held: {} })).held as never };
   say('Bringing back what was saved on the Rust engine.');
   const keep = (name: string, bytes: Uint8Array) => {
     const path = join(configDir(), 'moved-back', `${name}.md`);

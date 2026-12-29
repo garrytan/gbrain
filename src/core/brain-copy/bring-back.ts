@@ -18,6 +18,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite, withTrustKeep } from '../persistence/context.ts';
+import { sha256 } from '../persistence/digest.ts';
 import { submitForgetMutation } from '../persistence/memory-mutations.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { rehomeRows } from '../persistence/page-move-rows.ts';
@@ -65,6 +66,8 @@ export interface There {
   pages: () => AsyncIterable<[number, string, string, boolean, boolean]>;
   /** The numbers of its private facts. */
   privateFacts: () => AsyncIterable<number>;
+  /** What saves there say that nobody reads, because the file has another text. No text: the save deletes it. */
+  held: () => Promise<Array<{ source: string; path: string; text: string | number[] | null }>>;
 }
 /** Where a page waits while another one has its place. Nobody reads it without being told of it. */
 const ASIDE = 'moved-back-aside';
@@ -92,6 +95,8 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     const [p] = await reading(async tx => readPages(tx, seen, (await pagesNamed(tx, [page])).map(x => x.id)));
     if (p) await save('put_page', page, { content: await reading(tx => wholeFile(tx, p)), force: true, allow_empty: true });
   });
+  // Of a try that was stopped: later another page can have that name and the same text.
+  await folders.left();
   const named = async (page: { source: string; slug: string }) => (await reading(tx => pagesNamed(tx, [page])))[0];
 
   const light = new Map<number, { gone: boolean; deleted: boolean; private: boolean; current: boolean; source: string; slug: string }>();
@@ -189,6 +194,10 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   }
   const gone = [...light].filter(([id, p]) => p.gone && isCopied(id)).map(([id]) => id);
   for (const p of await engine.executeRaw<Raw>('SELECT source_id AS source, slug FROM pages WHERE id = ANY($1::int[])', [gone])) brought.differences.push({ name: `${s(p.source)}/${s(p.slug)}`, how: 'it was purged there and is still here', what: 'lost' });
+  for (const { source, path, text } of await there.held()) {
+    const name = `${source}/${path.replace(/\.md$/, '')}`, bytes = text === null ? null : Buffer.from(text as string);
+    brought.differences.push({ name, what: 'note', how: bytes ? `a save of it was set aside on the Rust engine, because its file had another text, and what it says is in ${keep(`${name}.${sha256(bytes).slice(0, 8)}`, bytes)} now` : 'on the Rust engine a save that deletes it was set aside, because its file had another text' });
+  }
   brought.differences.push(...folders.notes.map(note => ({ ...note, what: 'note' as const })));
   await holdAgainst(engine, reading, seen, of, there, new Set(refused.keys()), brought.differences);
 
@@ -238,7 +247,6 @@ async function moveAll(engine: BrainEngine, reading: Reading, seen: Survey, copi
       if (other && goes(n(other.id)) !== undefined) { stuck.push(page); continue; }
       if (other) await giveUp(engine, reading, seen, page.id, { id: n(other.id), source: to, slug: page.slug, deleted: other.deleted === true }, save);
       await move(engine, page, to, folders);
-      await folders.arrive({ source: to, slug: page.slug });
       page.source = to;
     }
     if (stuck.length === left.length) {
@@ -280,7 +288,9 @@ const factKey = (slug: string, text: unknown, subject: unknown) => (isHoldingSlu
  */
 function saidOf(page: NonNullable<Change['page']>, { file, facts, ...c }: Pick<Change, 'file' | 'facts' | 'private'>): { file?: string; hidden: Hidden; torn: boolean } {
   const mine = (facts ?? []).map(([, f]) => f).filter(f => f.visibility !== 'world');
-  const inFile = new Set(mine.filter(f => f.in_file === true).map(f => factKey(page.slug, f.text, f.subject)));
+  // One that was open and was forgotten before the brain moved has come there as private. Its row here is still the open one.
+  const wasOpen = (f: Raw) => Boolean(f.expired_at) && (JSON.parse(s((f.kept as Raw | null)?.postgres) || '{}') as Raw).visibility === 'world';
+  const inFile = new Set(mine.filter(f => f.in_file === true && !wasOpen(f)).map(f => factKey(page.slug, f.text, f.subject)));
   const whole = typeof file !== 'string' ? undefined : c.private || !mine.length ? file : withPrivateCells(file, inFile, page.slug);
   return {
     ...(typeof file === 'string' ? { file: whole ?? file } : {}), torn: whole === null,
@@ -388,6 +398,7 @@ async function move(engine: BrainEngine, page: Here, to: string, folders: Folder
       const [sealed] = await sealedOf(tx, [page.id]);
       await rehomeRows(tx, { from: page.source, to, from_incarnation: sources.get(page.source)!, to_incarnation: sources.get(to)!, slug: page.slug, page_id: page.id, opens: false });
       await refreshRelationships(tx, links);
+      await folders.arrive(tx, { source: to, slug: page.slug });
       if (sealed) await sealAgain(tx, { ...sealed, source: to });
     })), attribution);
     await leaves(tx);
