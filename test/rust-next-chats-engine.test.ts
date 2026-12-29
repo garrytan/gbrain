@@ -15,7 +15,7 @@ import { join } from 'node:path';
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'chat-')));
-const [dir, repo, shut, some] = [join(home, 'b'), join(home, 'team'), join(home, 'shut'), join(home, 'some')];
+const [dir, repo, shut, some] = [join(home, 'b'), join(home, 'team-folder'), join(home, 'shut'), join(home, 'some')];
 const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_RUST_NEXT_BIN: _c, GBRAIN_SOURCE: _d, GROK_HOME: _e, CODEX_HOME: _f, HERMES_HOME: _g, CLAUDE_CONFIG_DIR: _h, ...rest } = process.env as Record<string, string>;
 const env = { ...rest, GBRAIN_HOME: home, HOME: home, TZ: 'UTC', PATH: rest.PATH! };
 
@@ -193,6 +193,39 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
     forget(id(23));
   }, 120_000);
 
+  test('a turn cut off after something hidden stays, and something hidden only later goes from the page', async () => {
+    const key = `ghp_${'a1B2c3D4e5F6'.repeat(3)}`;
+    chat(id(25), [['2026-11-20T08:00:00.000Z', 'user', `The key ${key} opens the shed`], ['2026-11-20T08:01:00.000Z', 'assistant', 'Fine']]);
+    const slug = of(await old(), '2026-11-20');
+    expect(await page(slug)).toContain('opens the shed');
+    chat(id(25), [['2026-11-20T08:00:00.000Z', 'user', `The key ${key}`], ['2026-11-20T08:01:00.000Z', 'assistant', 'Fine'], ['2026-11-20T08:02:00.000Z', 'user', 'More']]);
+    expect(day(await old(), slug)).toEqual(['saved']);
+    const text = await page(slug);
+    for (const has of ['opens the shed', 'More']) expect(text).toContain(has);
+    expect(text).not.toContain(key);
+    forget(id(25));
+    const word = 'Vq8-tromble-Kestrel-57';
+    chat(id(26), [['2026-11-20T09:00:00.000Z', 'user', `Is ${word} any good?`]]);
+    const later = (await old()).days.find((d: { slug: string; status: string }) => d.status === 'saved').slug;
+    expect(await page(later)).toContain(word);
+    chat(id(26), [['2026-11-20T09:00:00.000Z', 'user', `Is ${word} any good?`], ['2026-11-20T09:01:00.000Z', 'user', `password: ${word}`]]);
+    expect(day(await old(), later)).toEqual(['saved']);
+    expect(await page(later)).not.toContain(word);
+    forget(id(26));
+  }, 120_000);
+
+  test('a source with a day in its name keeps the days of a chat apart', async () => {
+    await ok(['transcripts', 'archive', 'on', '--source', 'chats-2026-11-22']);
+    chat(id(27), [['2026-11-21T08:00:00.000Z', 'user', 'The first day']]);
+    const slug = of(await old(), '2026-11-21');
+    await ok(['delete', slug, '--source', 'chats-2026-11-22', '--expected-revision', JSON.parse(await ok(['get', slug, '--source', 'chats-2026-11-22', '--json'])).revision, '--purge']);
+    chat(id(27), [['2026-11-21T08:00:00.000Z', 'user', 'The first day'], ['2026-11-22T08:00:00.000Z', 'user', 'The second day']]);
+    const made = await old();
+    expect([day(made, slug), day(made, of(made, '2026-11-22'))]).toEqual([['deleted'], ['saved']]);
+    forget(id(27));
+    await ok(['transcripts', 'archive', 'on', '--source', 'conversations']);
+  }, 120_000);
+
   test('a purged chat isn\'t made again when its day\'s list is gone as well', async () => {
     chat(id(24), [['2026-11-19T08:00:00.000Z', 'user', 'To be purged']]);
     const slug = of(await old(), '2026-11-19');
@@ -203,23 +236,15 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
     forget(id(24));
   }, 120_000);
 
-  test('a chat that doesn\'t say when each turn was goes to the day it began, whole', async () => {
+  test('a chat that doesn\'t say when each turn was is left out, and the run says so', async () => {
     const folder = join(home, '.grok', 'sessions', 'work', '019f1111-2222-7333-8444-555566667777');
     mkdirSync(folder, { recursive: true });
-    const grok = (until: string, ...said: string[]) => {
-      writeFileSync(join(folder, 'summary.json'), JSON.stringify({ info: { id: 'grok-example', cwd: '/home/alice-example/work' }, created_at: '2026-11-15T11:00:00.000000Z', updated_at: until, last_active_at: until, chat_format_version: 1 }));
-      writeFileSync(join(folder, 'chat_history.jsonl'), said.map((content, i) => `${JSON.stringify(i % 2 ? { type: 'assistant', content } : { type: 'user', content: [{ type: 'text', text: content }] })}\n`).join(''));
-    };
-    grok('2026-11-15T11:05:00.000000Z', 'Question one', 'Answer one');
-    const slug = of(await old(), '2026-11-15');
-    grok('2026-11-17T11:05:00.000000Z', 'Question one', 'Answer one', 'Question two');
-    expect(day(await old(), slug)).toEqual(['saved']);
-    await over(slug, `${(await page(slug)).trim()}\n\nMy own note.\n`);
-    grok('2026-11-18T11:05:00.000000Z', 'Question one', 'Answer one', 'Question two', 'Answer two');
-    const last = await old();
-    expect(last.days.filter((d: { harness: string }) => d.harness === 'grok').map((d: { slug: string; status: string }) => [d.slug, d.status])).toEqual([[slug, 'saved']]);
-    const text = await page(slug);
-    for (const has of ['Question one', 'Answer one', 'Question two', 'My own note.', 'Answer two']) expect(text.split(has).length).toBe(2);
+    const at = '2026-11-15T11:00:00.000000Z';
+    writeFileSync(join(folder, 'summary.json'), JSON.stringify({ info: { id: 'grok-example', cwd: '/home/alice-example/work' }, created_at: at, updated_at: at, last_active_at: at, chat_format_version: 1 }));
+    writeFileSync(join(folder, 'chat_history.jsonl'), `${JSON.stringify({ type: 'user', content: [{ type: 'text', text: 'Question one' }] })}\n`);
+    const made = await old();
+    expect([made.days.filter((d: { harness: string }) => d.harness === 'grok'), made.failed, made.info.join(' ')]).toEqual([[], 0, expect.stringContaining('1 chats don\'t say when')]);
+    rmSync(folder, { recursive: true });
   }, 60_000);
 
   test('a run saves the last days, says so, and can be turned off', async () => {
@@ -244,15 +269,18 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
     chat(id(8), [['2026-11-14T08:00:00.000Z', 'user', 'About the shut folder']], join(shut, 'below'));
     symlinkSync(shut, join(home, 'by-link'));
     chat(id(11), [['2026-11-14T08:00:00.000Z', 'user', 'Also about the shut folder']], join(home, 'by-link', 'below'));
+    // A link in an open folder, to the shut one, whose own path is shorter.
+    symlinkSync(shut, join(repo, 'a-link-with-a-long-name'));
+    chat(id(12), [['2026-11-14T08:00:00.000Z', 'user', 'And this about the shut folder']], join(repo, 'a-link-with-a-long-name'));
     chat(id(9), [['2026-11-14T08:00:00.000Z', 'user', 'About the kettle']]);
     await ok(['transcripts', 'archive', 'on', '--source', 'team']);
     const made = await archive('backfill', '--from', '2026-11-14', '--to', '2026-11-14');
-    expect([made.saved, made.failed, made.info.join(' ')]).toEqual([1, 0, expect.stringContaining('2 chats')]);
+    expect([made.saved, made.failed, made.info.join(' ')]).toEqual([1, 0, expect.stringContaining('3 chats')]);
     expect((await gbrain(['search', 'folder', '--match', 'keyword', '--source', 'team'])).all).not.toContain('shut folder');
     expect(readFileSync(join(dir, 'chats.json'), 'utf8')).toContain('"team"');
     // Nor does one that only some members read.
     await ok(['transcripts', 'archive', 'on', '--source', 'some']);
     const few = await archive('backfill', '--from', '2026-11-14', '--to', '2026-11-14');
-    expect([few.saved, few.failed, few.info.join(' ')]).toEqual([1, 0, expect.stringContaining('2 chats')]);
+    expect([few.saved, few.failed, few.info.join(' ')]).toEqual([1, 0, expect.stringContaining('3 chats')]);
   }, 60_000);
 });
