@@ -435,6 +435,7 @@ for (const backend of testBackends()) {
         const dir = await exportedCode();
         const path = join(dir, 'src-planner-py.md');
         writeFileSync(path, readFileSync(path, 'utf8').replace('import math', '# Cloudflare Ray ID: 0000synthetic\nimport math'));
+        await target.setConfig('content_sanity.junk_disposition', 'quarantine');
         expect((await importDir(dir)).errors).toBe(0);
         expect((await target.getPage('src-planner-py'))?.frontmatter).toHaveProperty('quarantine');
         expect((await structure(target, 'src-planner-py')).chunks).toEqual([]);

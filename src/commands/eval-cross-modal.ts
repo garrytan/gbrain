@@ -741,6 +741,8 @@ interface BatchRow {
    * a haystack it never saw.
    */
   answer?: string;
+  /** Date the question was asked, when emitted by the upstream eval (#7501). */
+  question_date?: string;
 }
 
 /**
@@ -755,6 +757,18 @@ interface UpstreamErrorRow {
   question: string;
   question_type?: string;
   error: string;
+}
+
+/** Build the per-question judge task string, forwarding `question_date` before the gold answer when present (#7501). */
+export function buildBatchJudgeTask(row: Pick<BatchRow, 'question' | 'answer' | 'question_date'>): string {
+  const parts = [row.question];
+  if (row.question_date) {
+    parts.push(`Question date (evaluate relative dates such as "last year", "last month", "this year", or "now" against this date): ${row.question_date}`);
+  }
+  if (row.answer) {
+    parts.push(`Expected answer (gold label from the benchmark dataset): ${row.answer}`);
+  }
+  return parts.join('\n\n');
 }
 
 interface BatchReadResult {
@@ -921,6 +935,7 @@ function readBatchRows(path: string): BatchReadResult {
       question: obj.question,
       hypothesis: obj.hypothesis,
       ...(typeof obj.answer === 'string' && obj.answer.length > 0 ? { answer: obj.answer } : {}),
+      ...(typeof obj.question_date === 'string' && obj.question_date.trim().length > 0 ? { question_date: obj.question_date.trim() } : {}),
     });
   }
   if (summarySkipped > 0) {
@@ -949,9 +964,7 @@ function readBatchRows(path: string): BatchReadResult {
 function quoteBatchRow(
   row: BatchRow, dimensions: string[], slots: SlotConfig[], cycles: number, maxTokens: number, overrides?: PricingOverrides,
 ) {
-  const task = row.answer
-    ? `${row.question}\n\nExpected answer (gold label from the benchmark dataset): ${row.answer}`
-    : row.question;
+  const task = buildBatchJudgeTask(row);
   const inputTokens = Math.max(ESTIMATED_INPUT_TOKENS, estimateCrossModalPromptTokens(task, dimensions, row.hypothesis));
   const cost = estimateCost(slots, cycles, maxTokens, inputTokens, overrides);
   const effectiveCycles = Math.min(3, Math.max(1, Math.floor(cycles)));

@@ -339,7 +339,6 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     resolveFrozenHits(hits: chunkReadsImpl.FrozenHitKey[], scope: PageReadScope) { return chunkReadsImpl.resolveFrozenHits(this.chunkRead, hits, scope, true); }
     async listCoveredSources(subjectKey: string) { return beliefImpl.listCoveredSources(this, subjectKey); }
     isFolderRestricted(sourceId: string, slug: string, _opts?: { timeoutMs?: number }) { return accessControlImpl.isFolderRestricted(unscopedExecutor(this.engineSql, 'access: folder rule read ran unscoped through executeRaw'), sourceId, slug); }
-    readIgnoredPrivacyLabelPages(sourceId: string, scope: { slugs: readonly string[] } | { since: string }, opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean }) { return entityReadsImpl.readIgnoredPrivacyLabelPages(this.untimedRead, sourceId, scope, opts); }
     readLivePageFrontmatter(sourceId: string, slug: string, opts?: { timeoutMs?: number }) { return entityReadsImpl.readLivePageFrontmatter(this.untimedRead, sourceId, slug, opts); }
     listLocalPathSources() { return sourcesImpl.listLocalPathSources(this); }
     listSourceRoutingRows() { return sourcesImpl.listSourceRoutingRows(this); }
@@ -546,7 +545,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     requestGitHoldRetry(sourceId: string, incarnation: string, paths: readonly string[], requestedAt: string) { return gitHoldsImpl.requestGitHoldRetry(this, sourceId, incarnation, paths, requestedAt); }
     scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number) { return cliReadsOpsImpl.scanExactBatch(this.rawRead, opts, afterPageId, batchPages, timeoutMs); }
     readExactSnippetChunks(keys: readonly cliReadsOpsImpl.ExactSnippetKey[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.readExactSnippetChunks(this.rawRead, keys, opts); }
-    listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.listExactRescanChunks(this.rawRead, pageIds, opts); }
+    listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean; requireSafeChunks?: boolean }) { return cliReadsOpsImpl.listExactRescanChunks(this.rawRead, pageIds, opts); }
     countPendingProjectionPages(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope, relevance: import('../search/retrieval-coverage.ts').CoverageRelevance) { return retrievalCoverageImpl.countPendingProjectionPages(this.rawRead, scope, relevance); }
     projectionRebuildProgress(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope) { return retrievalCoverageImpl.projectionRebuildProgress(this.rawRead, scope); }
     readProjectionReadinessGeneration() { return retrievalCoverageImpl.readProjectionReadinessGeneration(this.rawRead); }

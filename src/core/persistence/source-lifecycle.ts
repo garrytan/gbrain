@@ -257,6 +257,9 @@ async function confirmCopy(engine:BrainEngine,input:SourceLifecycleInput,root:{w
   if(input.dryRun) return {dry_run:true,...confirmed};
   return topologyTransaction(engine,async tx=>{
     await lockTopologyPrincipal(tx,principal);
+    // #13013: like any other rebind to a new place, a moved folder is the user's own and no longer a clone GBrain may replace.
+    const [moved]=copied.from===copied.to?[]:await tx.executeRaw<Pick<SourceState,'config'>>('SELECT config FROM sources WHERE id=$1 FOR UPDATE',[input.sourceId]);
+    if(moved) await updateReboundSourceRow(tx,input.sourceId,root.source,moved.config);
     const bound=await getWorktreeBinding(tx,input.sourceId);
     return topologyReceipt(await recordTopologyChange(tx,{principal,requestId,intent,operation:input.operation,sourceId:input.sourceId,incarnation:before.incarnation,worktrees:bound?[bound.worktree_id]:[]},confirmed));
   });

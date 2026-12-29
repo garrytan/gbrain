@@ -15,6 +15,7 @@ import { repairRunner } from '../src/core/repair/registry.ts';
 import { PERSON, PERSON_FILE, restoreBrain, TEA, type RestoreBrain } from './helpers/restore-brain.ts';
 import { createSegmentedPage } from './helpers/segmented-page.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const refusal = (run: Promise<unknown>) => run.then(() => { throw new Error('it was not refused'); }, error => error as { code: string; suggestion?: string });
 
@@ -137,6 +138,13 @@ for (const backend of testBackends()) for (const managed of backend === 'postgre
     const back = await at.kept('restore', String((await at.kept(slug)).kept[0].id));
     expect(back.trust_lowered).toMatchObject({ proposal_ref: expect.any(String) });
     expect(await tier()).toBe('agent_written');
+  });
+
+  if (managed) it('bringing a kept copy back waits as long as every command does, and says so when the page is not back yet', async at => {
+    await at.call('delete_page', { slug: PERSON });
+    await at.night();
+    const id = String((await at.kept(PERSON)).kept[0].id);
+    expect(await withEnv({ GBRAIN_WRITE_WAIT_MS: '0' }, () => refusal(at.kept('restore', id)))).toMatchObject({ code: 'write_pending' });
   });
 
   if (managed) it('taking the older file instead names the lines and facts the page loses before it is approved', async at => {

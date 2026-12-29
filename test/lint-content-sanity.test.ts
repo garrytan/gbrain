@@ -52,6 +52,14 @@ describe('lint — huge-page rule', () => {
 });
 
 describe('lint — scraper-junk rule', () => {
+  const chosen = { contentSanity: { junk_disposition: 'quarantine' as const } };
+
+  test('stays quiet about a page that quotes a block page unless the operator chose the built-in patterns', () => {
+    const content = MINIMAL_FRONTMATTER + 'Access denied\n\nYou do not have permission.';
+    expect(lintContent(content, 'test.md').find((i) => i.rule === 'scraper-junk')).toBeUndefined();
+    expect(lintContent(content, 'test.md', chosen).find((i) => i.rule === 'scraper-junk')).toBeDefined();
+  });
+
   test('does not fire on clean content', () => {
     const content = MINIMAL_FRONTMATTER + 'This is a thoughtful essay about software design.';
     const issues = lintContent(content, 'test.md');
@@ -66,7 +74,7 @@ created: 2026-05-24
 ---
 
 Body content.`;
-    const issues = lintContent(content, 'test.md');
+    const issues = lintContent(content, 'test.md', chosen);
     const junk = issues.find((i) => i.rule === 'scraper-junk');
     expect(junk).toBeDefined();
     expect(junk!.message).toContain('cloudflare_attention_required');
@@ -74,13 +82,13 @@ Body content.`;
 
   test('#4702 disabled_patterns turns one pattern off without the kill-switch', () => {
     const content = MINIMAL_FRONTMATTER + 'Access denied\n\nYou do not have permission.';
-    // Default: fires. With the pattern disabled: silent — matching import's
+    // Chosen: fires. With the pattern disabled: silent — matching import's
     // resolution so lint never reports as junk what import lets through.
     expect(
-      lintContent(content, 'test.md').find((i) => i.rule === 'scraper-junk'),
+      lintContent(content, 'test.md', chosen).find((i) => i.rule === 'scraper-junk'),
     ).toBeDefined();
     const issues = lintContent(content, 'test.md', {
-      contentSanity: { disabled_patterns: ['access_denied'] },
+      contentSanity: { junk_disposition: 'quarantine', disabled_patterns: ['access_denied'] },
     });
     expect(issues.find((i) => i.rule === 'scraper-junk')).toBeUndefined();
     // Not the kill-switch: the size gate stays live under the same opts.
@@ -92,7 +100,7 @@ Body content.`;
 
   test('fires on access_denied body pattern', () => {
     const content = MINIMAL_FRONTMATTER + 'Access denied\n\nYou do not have permission.';
-    const issues = lintContent(content, 'test.md');
+    const issues = lintContent(content, 'test.md', chosen);
     expect(issues.find((i) => i.rule === 'scraper-junk')).toBeDefined();
   });
 
@@ -109,14 +117,6 @@ Body content.`;
   });
 
   test('junk_patterns_enabled=false suppresses operator literals AND built-ins via consumer wiring', () => {
-    // The assessor honors junk_patterns_enabled implicitly via the
-    // operator_literals=[] passed by runLintCore. Lint here tests the
-    // direct call path: when caller passes junk_patterns_enabled=false,
-    // operator_literals should already be empty (production resolver
-    // handles that gate). This test pins built-in patterns still fire
-    // even when junk_patterns_enabled flag is on the opts but no
-    // literals are passed — i.e., the flag is informational at this
-    // layer; the resolver consults it before constructing opts.
     const content = `---
 title: 'Attention Required! | Cloudflare'
 type: note
@@ -125,11 +125,9 @@ created: 2026-05-24
 
 body`;
     const issues = lintContent(content, 'test.md', {
-      contentSanity: { junk_patterns_enabled: false, operator_literals: [] },
+      contentSanity: { junk_patterns_enabled: false, junk_disposition: 'quarantine', operator_literals: [{ name: 'body', substring: 'body' }] },
     });
-    // Built-in pattern still fires here (resolver doesn't strip
-    // built-ins; only operator literals are gated by the flag).
-    expect(issues.find((i) => i.rule === 'scraper-junk')).toBeDefined();
+    expect(issues.find((i) => i.rule === 'scraper-junk')).toBeUndefined();
   });
 
   test('disabled kill-switch suppresses scraper-junk rule', () => {

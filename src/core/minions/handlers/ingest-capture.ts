@@ -115,7 +115,7 @@ function captureSlug(jobSlug: unknown, event: IngestionEvent): string {
   const metadataSlug = (event.metadata as Record<string, unknown> | undefined)?.slug;
   const slug = typeof jobSlug === 'string' && jobSlug.length > 0 ? jobSlug
     : typeof event.slug === 'string' && event.slug.length > 0 ? event.slug
-    : typeof metadataSlug === 'string' ? metadataSlug : defaultSlugForEvent(event);
+    : typeof metadataSlug === 'string' ? metadataSlug : defaultSlugForEvent(event, new Date(event.received_at));
   return validateSlug(slug);
 }
 

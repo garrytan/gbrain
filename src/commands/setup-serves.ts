@@ -103,12 +103,12 @@ export const PGLITE_SEVERAL_NOTE = 'PGLite lets one process at a time open this 
  * GST-4043: a gbrain child on the brain setup was run against (chosenBrainEnv: an explicit --brain, else what the harness
  * resolves); a thin client ignores the variable, where an explicit --brain refuses.
  */
-function child(launcher: string, args: string[], env: Record<string, string> = {}, timeoutMs?: number): { ok: boolean; stdout: string; stderr: string } {
+export function gbrainChild(launcher: string, args: string[], env: Record<string, string> = {}, timeoutMs?: number): { ok: boolean; stdout: string; stderr: string } {
   const r = bunSpawnSync([launcher, ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, ...chosenBrainEnv(), ...env }, ...(timeoutMs ? { timeout: timeoutMs } : {}) });
   return { ok: r.exitCode === 0, stdout: r.stdout?.toString() ?? '', stderr: r.stderr?.toString() ?? '' };
 }
 
-function parsed<T>(text: string): T | null {
+export function parsed<T>(text: string): T | null {
   try { return JSON.parse(text) as T; } catch { return null; }
 }
 
@@ -135,12 +135,12 @@ export function ensureSoloSetupAudience(
   }
   if (!fileCfg || isThinClient(fileCfg)) return false;
   if (opts.multiUser || opts.servesStatus?.serves === 'several') {
-    const clear = child(launcher, ['config', 'unset', 'brain.audience'], { GBRAIN_SETUP_AUTO_AUDIENCE: 'clear' });
+    const clear = gbrainChild(launcher, ['config', 'unset', 'brain.audience'], { GBRAIN_SETUP_AUTO_AUDIENCE: 'clear' });
     return clear.ok && clear.stdout.includes('Cleared auto-stamped');
   }
   const fileAud = fileCfg.brain?.audience?.trim().toLowerCase();
   if (fileAud === 'personal' || fileAud === 'shared') return false;
-  const set = child(launcher, ['config', 'set', 'brain.audience', 'personal'], { GBRAIN_SETUP_AUTO_AUDIENCE: '1' });
+  const set = gbrainChild(launcher, ['config', 'set', 'brain.audience', 'personal'], { GBRAIN_SETUP_AUTO_AUDIENCE: '1' });
   return set.ok && set.stdout.includes('Auto-stamped');
 }
 
@@ -158,7 +158,7 @@ export function servesRoster(flags: ServesFlags, harness: string): string[] | Op
 
 /** The brain's serves view through a child, or the child's error when it cannot read the brain. */
 export function readServesStatus(launcher: string, opts?: { timeoutMs?: number }): { status: ServesStatus } | { error: string } {
-  const r = child(launcher, ['access', 'serves', '--json', '--no-open-pages'], {}, opts?.timeoutMs);
+  const r = gbrainChild(launcher, ['access', 'serves', '--json', '--no-open-pages'], {}, opts?.timeoutMs);
   const status = r.ok ? parsed<ServesStatus>(r.stdout) : null;
   return status && 'serves' in status ? { status } : { error: (r.stderr || r.stdout).trim() || 'gbrain access serves --json printed nothing' };
 }
@@ -219,14 +219,14 @@ function servesArgv(roster: string[], flags: ServesFlags, owner: ServesOwner | u
 }
 
 function runServesSeveral(launcher: string, roster: string[], flags: ServesFlags, owner: ServesOwner | undefined): Omit<ServesOutcome, 'brain_serves'> {
-  const r = child(launcher, servesArgv(roster, flags, owner, !flags.dryRun));
+  const r = gbrainChild(launcher, servesArgv(roster, flags, owner, !flags.dryRun));
   const receipt = parsed<ServesReceipt>(r.stdout);
   const from = owner ? { owner_from: owner.from } : {};
   if (!receipt || !('members' in receipt)) return { mode: 'several', ...from, error: (r.stderr || r.stdout).trim() || 'gbrain access serves several failed' };
   if (flags.dryRun || receipt.error || !receipt.applied) return { mode: 'several', ...from, receipt };
   const source = flags.source ? ['--source-id', flags.source] : [];
   const read = (member: string, prefix: string, limit: number) => {
-    const found = child(launcher, ['find', prefix, '--as', member, '--limit', String(limit), ...source, '--json']);
+    const found = gbrainChild(launcher, ['find', prefix, '--as', member, '--limit', String(limit), ...source, '--json']);
     return { pages: parsed<{ pages?: Array<{ slug: string }> }>(found.stdout)?.pages, error: (found.stderr || found.stdout).trim() };
   };
   const proof: ProofLine[] = [];
@@ -271,8 +271,8 @@ export function servesPreflight(flags: ServesFlags, launcher: string, harness: s
     if (owner instanceof OperationError) return owner;
     const ask = status?.serves === 'one' && !flags.labelledOnly && !flags.openHistory;
     const companyFirst = ask && labelsInCompany(flags.brain, !!flags.team, flags.source) && companySourceFirst(launcher, true).action === 'created';
-    const run = !ask ? null : companyFirst ? child(launcher, servesArgv(roster, { ...flags, source: undefined }, owner, false), { GBRAIN_SOURCE: '' })
-      : child(launcher, servesArgv(roster, flags, owner, false));
+    const run = !ask ? null : companyFirst ? gbrainChild(launcher, servesArgv(roster, { ...flags, source: undefined }, owner, false), { GBRAIN_SOURCE: '' })
+      : gbrainChild(launcher, servesArgv(roster, flags, owner, false));
     const preview = run ? parsed<ServesReceipt>(run.stdout) : null;
     const said = run ? `${run.stdout}\n${run.stderr}` : '';
     const previewError = said.match(/"code"\s*:\s*"([a-z0-9_]+)"/)?.[1] ?? run?.stderr.trim().split('\n')[0]?.slice(0, 200);
@@ -353,7 +353,7 @@ export function servesAfterLayout(o: ServesOutcome | null, flags: ServesFlags, l
   if (flags.dryRun) return { ...o, note: [o.note, 'the member keys this run mints also read source company once the layout step adds it: every page in it, including the calls it imports, which every member reads whether or not they attended',
     ...(flags.labelledOnly ? ['as the members are labelled-only, a folder rule company/ in source company then names them and the owner as its readers'] : [])].filter(Boolean).join('; ') };
   if (!o.receipt?.applied || o.error) return o;
-  const r = child(launcher, servesArgv(plan.roster, flags, plan.owner, true));
+  const r = gbrainChild(launcher, servesArgv(plan.roster, flags, plan.owner, true));
   const regrant = parsed<ServesReceipt>(r.stdout);
   if (!regrant || !('members' in regrant)) return { ...o, error: `giving the member keys source company failed: ${(r.stderr || r.stdout).trim() || 'gbrain access serves several printed nothing'}` };
   const rule = regrant.company_rule;
@@ -368,7 +368,7 @@ export function servesAfterLayout(o: ServesOutcome | null, flags: ServesFlags, l
 function callReadersAfterServes(receipt: ServesReceipt | undefined, launcher: string, plan: ServesPlan, layout: LayoutOutcome | null | undefined): void {
   const readers = layout?.transcripts?.readers;
   if (!readers || readers.members !== 'every_source_reader' || readers.serves !== 'several' || !receipt?.applied || !receipt.keys.some(k => k.reads?.includes('company'))) return;
-  const status = parsed<{ enabled_members?: string[] }>(child(launcher, ['access', 'serves', '--json', '--no-open-pages']).stdout);
+  const status = parsed<{ enabled_members?: string[] }>(gbrainChild(launcher, ['access', 'serves', '--json', '--no-open-pages']).stdout);
   layout!.transcripts!.readers = { members: 'every_source_reader', serves: 'several', detail: mintedKeysReadCalls(status?.enabled_members ?? plan.roster) };
 }
 
