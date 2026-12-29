@@ -177,8 +177,8 @@ const lockSources = (tx: Pick<BrainEngine, 'executeRaw'>, ids: readonly number[]
 /**
  * Makes the `world` facts among the judged `private`, so they keep the readers a page about to
  * go or to give up its slug left them, and the owner keeps reading them. One whose claim was
- * purged or withdrawn as `private` stays as it is: a delete never hides a fact from the owner. A claim withdrawn as `world`
- * keeps that label, which its withdrawal matches by.
+ * purged or withdrawn as `private` keeps its label: a delete never hides a fact from the owner. So does a claim withdrawn as `world`,
+ * which its withdrawal matches by. Those record the page as closed instead, which keeps them with the owner (`sharedFromClosedPageSql`).
  *
  * The facts are locked first, whatever their label: a write that is making one `world` commits before they are read, or
  * waits and then finds the page gone. So `judge` is asked again until every fact it names is locked. `going` are the pages that go, and `leaving` the source whose facts
@@ -197,6 +197,7 @@ async function narrowJudgedFacts(tx: Pick<BrainEngine, 'executeRaw'>, judge: () 
   await withSourcesWritable(tx, [...sources], async () => {
     if (record) await tx.executeRaw(record, [judged.ids, judged.pages, leaving ?? null, ...recordParams]);
     await narrowFacts(tx, judged.ids, leaving, going);
+    if (record) await tx.executeRaw(recordJudgedSql(LEFT_SHARED_KEY_SQL), [judged.ids, judged.pages, leaving ?? null]);
   });
 }
 
@@ -224,6 +225,9 @@ const memberReadsPageSql = (p: string, slug: string, ownerOnly: string) => {
 const readerKeysSql = (ownerOnly: string, key = 'j.page::text', closed = false) => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p
         WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND (${closed} OR p.source_id <> f.source_id OR COALESCE(p.frontmatter ? 'quarantine', false)
           OR NOT COALESCE(${memberReadsPageSql('p', 'f.source_markdown_slug', ownerOnly)}, false))`;
+
+/** The key of a judged fact that is still `world`. One on a member's page has its own (`readerKeysSql`): the member may have been able to read the page that goes. */
+const LEFT_SHARED_KEY_SQL = `SELECT ${closedInputKeySql('j.page::text')} WHERE f.visibility = 'world' AND NOT starts_with(COALESCE(f.source_markdown_slug, ''), '${MEMBER_PAGE_PREFIX}')`;
 
 /** What `narrowJudgedFacts` reads besides the pages and facts themselves. */
 const NARROWING_TABLES = ['needs_rederive', 'fact_withdrawals', 'fact_purges'] as const;
