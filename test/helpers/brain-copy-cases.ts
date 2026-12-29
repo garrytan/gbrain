@@ -48,6 +48,11 @@ export function brainCopyCases(get: () => BrainEngine): void {
     // Whole, not only the hash.
     expect(JSON.stringify(lines.filter(l => l.source))).toContain('notes/purged');
     expect(sent.zero_embeddings).toBe(1);
+    // Each page is as old as it is in Postgres.
+    for (const { page } of lines.filter(l => l.page)) {
+      const row = JSON.parse(page.page.kept.postgres) as Line;
+      expect([page.page.created_at, page.page.updated_at]).toEqual([row.created_at, row.updated_at].map(t => new Date(t).toISOString()));
+    }
     // No number is rounded on the way.
     expect(lines.find(l => l.page?.id === ids['people/alice-example'])!.page.page.frontmatter).toContain('12345678901234567890');
     expect(JSON.stringify(lines)).toContain('\\"big\\": 12345678901234567890');

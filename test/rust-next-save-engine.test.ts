@@ -60,7 +60,7 @@ async function session(member: string | undefined, source?: string, more: string
 
 const SOURCES = ['team', 'default', 'alice', 'bob'];
 /** The tools that the engine answers without a command of its own for each. */
-const LINKS = ['resolve_slugs', 'get_backlinks', 'traverse_graph'];
+const LINKS = ['list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph'];
 const READS = ['query', 'search', 'recall', ...LINKS];
 const repo = (source: string) => join(home, 'pages', source);
 const git = (source: string, ...args: string[]) => {
@@ -397,6 +397,39 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     expect((await agent.call('whoami', {})).access).toMatchObject({ member: null, bound_by: 'none' });
     expect((await gbrain(['whoami', '--json'])).json()).toMatchObject({ transport: 'local', access: { member: null } });
     await Promise.all([bob.end(), alice.end(), agent.end(), olga.end()]);
+  }, 60_000);
+
+  test('pages are listed by when they changed, for each only those that he may read', async () => {
+    const [bob, olga] = await Promise.all([session('bob', 'team'), session('olga', 'team')]);
+    const names = (rows: any) => rows.map((r: { slug: string }) => r.slug);
+    const put = async (who: typeof bob, slug: string, content: string) => expect({ slug, ...(await who.call('put_page', { slug, content })) }).toMatchObject({ slug, status: 'created_or_updated' });
+    await put(bob, 'crates/one', '---\ntype: crate\nstage: seed\ntags: [fragile]\n---\nOne.\n');
+    await put(bob, 'crates/two', '---\ntype: crate\nstage: [seed, sold]\n---\nTwo.\n');
+    await put(olga, 'crates/hidden', '---\ntype: cratesecret\nvisibility: private\n---\nHidden.\n');
+    const under = { slug_prefix: 'crates/' };
+    const rows = await bob.call('list_pages', under);
+    expect(names(rows).sort()).toEqual(['crates/one', 'crates/two']);
+    expect(rows[0]).toEqual({ slug: expect.any(String), source_id: 'team', type: 'crate', title: expect.any(String), updated_at: expect.stringMatching(/^\d{4}-.*\.000Z$/), updated_at_iso: expect.stringMatching(/\.000000Z$/) });
+    expect(Math.abs(Date.parse(rows[0].updated_at) - Date.now())).toBeLessThan(60_000);
+    expect(names(await olga.call('list_pages', under)).sort()).toEqual(['crates/hidden', 'crates/one', 'crates/two']);
+    expect(names(await bob.call('list_pages', { ...under, tag: 'fragile' }))).toEqual(['crates/one']);
+    expect(names(await bob.call('list_pages', { ...under, where: { stage: 'sold' } }))).toEqual(['crates/two']);
+    // All of it, one after the other.
+    const walked: string[] = [];
+    for (let args: object = { ...under, sort: 'updated_asc', limit: 1 }; ;) {
+      const [row] = await bob.call('list_pages', args);
+      if (!row) break;
+      walked.push(row.slug);
+      args = { ...under, limit: 1, updated_after: row.updated_at_iso, updated_after_slug: row.slug, updated_after_source_id: row.source_id };
+    }
+    expect(walked.sort()).toEqual(['crates/one', 'crates/two']);
+    expect((await bob.call('list_pages', { updated_after: 'last week' })).refused).toBe('invalid_params');
+    expect((await bob.call('list_pages', { include_deleted: true })).refused).toBe('invalid_params');
+    expect((await gbrain(['list', '--slug-prefix', 'crates/', '--where', 'stage=sold'])).out).toMatch(/^crates\/two\tcrate\t\d{4}-\d\d-\d\d\tTwo\n$/);
+    expect(names((await gbrain(['list', '--type', 'crate', '--as', 'bob', '--json'])).json()).sort()).toEqual(['crates/one', 'crates/two']);
+    const none = await gbrain(['list', '--type', 'cratesecret', '--as', 'bob']);
+    expect(none.out).toBe('No pages found.\n');
+    await Promise.all([bob.end(), olga.end()]);
   }, 60_000);
 
   test('a text is kept once, however often it is sent, and never over another page', async () => {
