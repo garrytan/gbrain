@@ -37,9 +37,6 @@ export interface LostOwnerReport extends LostOwnerHeld {
   last_active: string | null;
 }
 
-/** The preview of letting a lost computer go: the command every refusal that waits for one names. */
-export const releaseLostOwnerCommand = (host: string) => `gbrain sources writer release --lost-owner ${host} --dry-run`;
-
 const statusFix = (why: string) => ({ fix: readFix(why, { argv: ['gbrain', 'sources', 'writer', 'status', '--json'] }) });
 
 async function lostOwnerReport(engine: BrainEngine, host: string): Promise<{ report: LostOwnerReport; worktrees: string[] }> {
@@ -122,5 +119,5 @@ export async function runLostOwnerRelease(engine: BrainEngine, params: Record<st
     unfinished: unfinished.map(row => ({ request_id: row.request_id, page: `${row.source_id}:${row.slug}`, state: row.state, code: row.error_code })),
     next: ['Saves work again from any computer that opens this brain.',
       ...waiting ? [`${waiting} save(s) are still being finished. Wait until gbrain write-request <request_id> says committed before you connect a folder, because connecting one ends the saves that still wait.`] : [],
-      ...report.sources.filter(source => source.local_path).map(source => `To connect the folder of ${source.id} again, put its files on this computer and run gbrain sources writer claim ${source.id} --path <folder> --admin-intent writer_claim --expected-state <admin_state>. gbrain sources writer status --json shows the admin_state.`)] };
+      ...report.sources.some(source => source.local_path) ? [`To connect a folder again (${report.sources.filter(source => source.local_path).map(source => source.id).join(', ')}), put its files on this computer and run gbrain sources writer claim <source> --path <folder> --admin-intent writer_claim --expected-state <admin_state>, one source at a time. gbrain sources writer status --json shows the admin_state.`] : []] };
 }

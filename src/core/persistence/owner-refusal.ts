@@ -38,6 +38,9 @@ import { opError, type OperationError } from '../ops/contract.ts';
 import { persistenceHome } from './identity.ts';
 import type { WorktreeBinding } from './ownership.ts';
 
+/** What a refusal that waits for another computer says about one that is gone: only the user can know that it is. */
+export const lostOwnerHint = (host: string | null | undefined) => `If that computer is gone for good (lost, or this database was restored on a new one), ask the user, then preview gbrain sources writer release --lost-owner ${host ?? '<owner_host_id>'} --dry-run.`;
+
 export const OWNER_UNAVAILABLE_REASONS = ['host_mismatch', 'transfer_in_progress', 'clone_in_progress', 'binding_missing', 'incarnation_changed',
   'coordination_path_missing', 'local_path_missing'] as const;
 export type OwnerUnavailableReason = typeof OWNER_UNAVAILABLE_REASONS[number];
@@ -140,7 +143,7 @@ export function ownerRefusal(input: OwnerRefusalInput): OwnerRefusal {
       return { reason, retryable: false, message: `Source ${sourceId} is owned by host ${short(binding?.owner_host_id)}, not this host (${short(input.hostId)}), so ${work} did not run.`,
         why: `The canonical checkout of source ${sourceId} belongs to host id ${short(binding?.owner_host_id)}; this process runs as host id ${short(input.hostId)}${local}. `
           + `If both run on one machine, the two environments read different GBRAIN_HOME identity files (a launchd or cron worker with another GBRAIN_HOME or user than the shell), and retrying from this one cannot change the answer. ${never}`,
-        fix: admin(`Shows the owner host of source ${sourceId}; run ${work} there, or align GBRAIN_HOME so the worker and the shell share one host identity. Do not copy or regenerate host.json: a new identity orphans the ownership recorded for the old one.`,
+        fix: admin(`Shows the owner host of source ${sourceId}; run ${work} there, or align GBRAIN_HOME so the worker and the shell share one host identity. Do not copy or regenerate host.json: a new identity orphans the ownership recorded for the old one. ${lostOwnerHint(undefined)}`,
           `gbrain could not run ${work} for source ${sourceId} because a different host identity owns its checkout. Run it on the owner host (writer status names it), or make both environments use the same GBRAIN_HOME.`) };
     }
     case 'transfer_in_progress': {
