@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **284 commands**, **824 flags**, **4 `--json` fields**, **614 config keys**, and **1106 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **284 commands**, **826 flags**, **4 `--json` fields**, **615 config keys**, and **1106 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -77,7 +77,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain conflicts` | `--limit`, `--slug`, `--source-id` | Zero-LLM conflict view of one entity: attributes where notes or facts give 2+ values, newest first with page#paragraph or fact citations. |
 | `gbrain connect` | — | Wire Claude Code to a remote gbrain (bearer token) |
 | `gbrain connectors` | — | Run `gbrain connectors --help`. |
-| `gbrain context-pack` | `--at-risk`, `--budget-tokens`, `--counterparty`, `--entities`, `--entity-refs`, `--include-private`, `--include-quarantined`, `--include-rules`, `--intent`, `--min-trust`, `--prefer-source-id`, `--profile`, `--project`, `--session-id`, `--since`, `--source-id` | Core memory, cards, threads, facts (max 8 entities, zero LLM). |
+| `gbrain context-pack` | `--at-risk`, `--budget-tokens`, `--counterparty`, `--entities`, `--entity-refs`, `--include-private`, `--include-quarantined`, `--include-rules`, `--intent`, `--min-trust`, `--prefer-source-id`, `--prior-context`, `--profile`, `--project`, `--session-id`, `--since`, `--source-id`, `--window` | Core memory, cards, threads, facts (max 8 entities, zero LLM). |
 | `gbrain conversation-parser` | — | Run `gbrain conversation-parser --help`. |
 | `gbrain core` | — | Subcommands: list, show, status, add, remove — Always-loaded core memory (also diff\|ack\|init\|suggest) |
 | `gbrain correct` | — | Save the user's correction as a standing rule and fix the fact |
@@ -430,7 +430,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 
 ## Config key namespaces
 
-All 614 contracted configuration keys grouped by namespace (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
+All 615 contracted configuration keys grouped by namespace (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
 
 | Namespace | Keys |
 | --- | ---: |
@@ -446,7 +446,7 @@ All 614 contracted configuration keys grouped by namespace (read/write via `gbra
 | `chronicle.*` | 6 |
 | `consent.*` | 2 |
 | `content_sanity.*` | 8 |
-| `context.*` | 5 |
+| `context.*` | 6 |
 | `conversation_parser.*` | 1 |
 | `cycle.*` | 25 |
 | `dedupe.*` | 3 |

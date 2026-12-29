@@ -104,6 +104,7 @@ test/cli-writes-reach-git.test.ts
 test/code-edges-parity.test.ts
 test/colon-slug-windows-5032.test.ts
 test/comm-feat-1211-f1-source-boosts-post-rerank.test.ts
+test/commands-use-the-current-source-13503.test.ts
 test/company-brain-policy.test.ts
 test/company-brain-runtime.test.ts
 test/company-two-member-first-use.test.ts
@@ -117,11 +118,10 @@ test/concurrency-and-timezone-integrity.test.ts
 test/concurrent-facts-consistency.test.ts
 test/connected-agent-own-line-14179.test.ts
 test/connector-files-keep-notes.test.ts
+test/connector-pages-keep-own-text.test.ts
 test/connector-pages-keep-timeline.test.ts
 test/connector-replacement-retire.test.ts
-test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
-test/consolidate-undated-chain-gst4049.test.ts
 test/contact-rename-keeps-decision-13325.test.ts
 test/contact-rows-drift-8109.test.ts
 test/context-names-and-emails.test.ts
@@ -145,6 +145,7 @@ test/cycle/dream-reverse-write-commit.test.ts
 test/cycle/synthesize-concepts-merge.test.ts
 test/db-lock-reconnect.test.ts
 test/db-lock-release-retry.test.ts
+test/db-only-ignore-lines.test.ts
 test/db-only-labels-gst2519.test.ts
 test/db-only-reimport-takes-fence-11182.test.ts
 test/db-wins-unimported-gst2579.test.ts
@@ -159,6 +160,8 @@ test/dedupe-collapse.test.ts
 test/dedupe-contact-link-stays-rejectable-13278.test.ts
 test/dedupe-decision-follows-rename-13325.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
+test/deleted-lines-review.test.ts
+test/deleted-pages-stay-as-closed.test.ts
 test/delta-beliefs-link-context-2957.test.ts
 test/derived-facts-coverage-state.test.ts
 test/derived-facts-queue-loss.test.ts
@@ -196,6 +199,7 @@ test/dry-run-sources-files-12321.test.ts
 test/duplicate-check-nearest-first-14121.test.ts
 test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
+test/edit-page-read-floor.test.ts
 test/edit-page-section-add.test.ts
 test/effect-commit-moved-head.test.ts
 test/egress-withdrawals-deleted-facts-12833.test.ts
@@ -209,6 +213,7 @@ test/embedding-completion-atomic.serial.test.ts
 test/embedding-disabled-no-provider-9715.test.ts
 test/embedding-disabled-rechecks-9715.test.ts
 test/embeddings-paid-once-12110.serial.test.ts
+test/ended-fact-below-timeline-13338.test.ts
 test/enforced-member-commit-push.serial.test.ts
 test/enforced-member-link-unlink.serial.test.ts
 test/enforced-member-receipts.serial.test.ts
@@ -539,6 +544,7 @@ test/facts-insert-guards-7105.test.ts
 test/facts-kept-when-a-save-fails.test.ts
 test/facts-multi-fence-safety-11003.test.ts
 test/facts-name-keys-7207.test.ts
+test/facts-numbers-stay-13567.test.ts
 test/facts-publication-large-fence-6898.test.ts
 test/facts-relink-owner-gst3216.test.ts
 test/facts-saved-about-a-page.test.ts
@@ -665,6 +671,7 @@ test/hosted-repo-g7b2.test.ts
 test/household-replace-blank-selector.test.ts
 test/identity-backfill-gst3216.test.ts
 test/ignored-privacy-labels.test.ts
+test/image-sync-keeps-attachments.test.ts
 test/imessage-owned-folder.test.ts
 test/import-calls-deleted-page.test.ts
 test/import-file-result-callback-gbra130.test.ts
@@ -844,6 +851,7 @@ test/lint-unattended-keeps-words.test.ts
 test/list-jobs-row-bound.test.ts
 test/list-pages-empty-type-notice-gbra449.test.ts
 test/loop-members-request-abort.test.ts
+test/lost-owner-release.test.ts
 test/lower-tier-label-hold.test.ts
 test/mail-fact-not-saved-13337.test.ts
 test/maintenance-idle-gbra438.test.ts
@@ -927,6 +935,8 @@ test/origin-twins-6948.test.ts
 test/orphan-effect-diagnostics-7985.test.ts
 test/outside-wave-dec14-doctor-db.test.ts
 test/overwritten-edits-6712.test.ts
+test/own-session-private-notes.test.ts
+test/own-session-server-turn.serial.test.ts
 test/owned-folder-guards.test.ts
 test/owner-facts-d1-gst2346.test.ts
 test/owner-facts-review-gst3216.test.ts
@@ -956,6 +966,7 @@ test/page-purge-batch-sweep-6884.test.ts
 test/page-purge-claim-sweep-9743.test.ts
 test/page-purge-journal-timeout-6511.test.ts
 test/page-purge-text-sweep-parity.test.ts
+test/page-records-through-sync-13495.test.ts
 test/page-spend-reservation.test.ts
 test/page-state-engine.test.ts
 test/page-text-scan-limit.test.ts
@@ -989,7 +1000,6 @@ test/pathological/a15-deactivate-exits.test.ts
 test/pathological/a18-ledger-path-text.test.ts
 test/pathological/a2-transcripts-ingest.test.ts
 test/pathological/a21-facts-expire-deleted.test.ts
-test/pathological/a22-consolidate-buckets.test.ts
 test/pathological/a23-patterns-grounding.test.ts
 test/pathological/a24-phantom-redirect-cursor.test.ts
 test/pathological/a25-propose-takes-poison-pages.test.ts
@@ -1209,11 +1219,14 @@ test/read-only-nowrite-guard.test.ts
 test/readers-label-setter.test.ts
 test/readers-noncanonical-owner-reads.test.ts
 test/readers-noncanonical.test.ts
+test/readers-stay.test.ts
 test/reads-follow-the-read-list.test.ts
 test/reason-trailers-gbra217.test.ts
+test/recall-cursor-unseen-13356.test.ts
 test/recall-other-names.test.ts
 test/recall-page-fill.test.ts
 test/recall-period.test.ts
+test/recall-thin-saved-window-13356.test.ts
 test/receipt-compaction-newest-sync-gbra130.test.ts
 test/reclone-keeps-local-work.test.ts
 test/reconcile-clears-stalled-hold-7364.test.ts
@@ -1301,6 +1314,7 @@ test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/revert-keeps-later-rows.test.ts
 test/rules-approve-rerun-13264.test.ts
+test/rules-retire-ends-the-saved-fact-13562.test.ts
 test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
 test/save-names-purged-rows.test.ts
@@ -1426,6 +1440,7 @@ test/sync-full-cursor-slices-6349.test.ts
 test/sync-full-sparse-symlink-preserve-13029.test.ts
 test/sync-full-unchanged-code-13279.test.ts
 test/sync-full-untracked-import-5459.test.ts
+test/sync-full-writes-only-uncommitted.test.ts
 test/sync-group-member-order.test.ts
 test/sync-handler-drain-6706.test.ts
 test/sync-history-read-budget.test.ts
@@ -1546,6 +1561,7 @@ test/unindexed-files.test.ts
 test/unsupported-write-previews.test.ts
 test/upgrade-foreign-libraries-table.test.ts
 test/upgrade-foreign-oauth-table.test.ts
+test/upkeep-leaves-notes-and-values.test.ts
 test/url-source-origin.test.ts
 test/user-owned-facts-purge.test.ts
 test/user-owned-facts-restore.test.ts

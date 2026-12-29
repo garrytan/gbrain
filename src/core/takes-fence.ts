@@ -77,6 +77,8 @@ export interface ParsedTake {
    */
   holder: string;
   weight: number;       // 0..1 (raw — may be out of range; engine clamps). Prefer 0.05 increments.
+  /** #13567: the weight cell as it was written, where two decimals would change it. */
+  writtenWeight?: string;
   sinceDate?: string;   // ISO 'YYYY-MM-DD' or 'YYYY-MM' (caller's choice)
   untilDate?: string;
   source?: string;
@@ -290,6 +292,7 @@ import {
   escapeFenceCell as safeFenceCell,
   assertFenceRewritable,
   parsePlainNumberCell,
+  plainDecimal,
 } from './fence-shared.ts';
 
 /** A weight cell: a plain number, or `N%` read as N/100; anything else is malformed. */
@@ -431,6 +434,9 @@ export function parseTakesFence(body: string): ParseResult {
       warnings.push(`TAKES_TABLE_MALFORMED: non-numeric weight "${weightRaw}"`);
       continue;
     }
+    const usualWeight = formatWeight(weight), percentWeight = /^(.*)%$/.exec(weightRaw.trim())?.[1];
+    const usual = percentWeight === undefined ? plainDecimal(usualWeight) === plainDecimal(weightRaw) : plainDecimal((Number(usualWeight) * 100).toFixed(0)) === plainDecimal(percentWeight);
+    const writtenWeight = usual ? undefined : weightRaw.trim();
 
     const { text: claimText, struck } = stripStrikethrough(claimRaw);
     if (struck && claimText === TAKE_RESERVATION_CLAIM && sourceRaw.trim() === TAKE_RESERVATION_SOURCE) {
@@ -496,6 +502,7 @@ export function parseTakesFence(body: string): ParseResult {
       resolvedValue,
       resolvedUnit:      unitRaw           ? parseStringCell(unitRaw)     : undefined,
       resolvedBy:        byRaw             ? parseStringCell(byRaw)       : undefined,
+      ...(writtenWeight ? { writtenWeight } : {}),
     });
   }
 
@@ -554,7 +561,7 @@ export function renderTakesFence(takes: ParsedTake[], reservedRowNums: readonly 
   const rows = ordered.map(t => {
     const claimCell = t.active ? t.claim : `~~${t.claim}~~`;
     const sinceCell = t.untilDate ? `${t.sinceDate ?? ''} → ${t.untilDate}` : (t.sinceDate ?? '');
-    const w = formatWeight(t.weight);
+    const w = t.writtenWeight && parseWeightCell(t.writtenWeight) === t.weight ? safeFenceCell(t.writtenWeight) : formatWeight(t.weight);
     const source = t.source ?? '';
     // Escape any pipes inside cells so the table doesn't break. The
     // escapeFenceCell primitive lives in fence-shared.ts and is re-aliased

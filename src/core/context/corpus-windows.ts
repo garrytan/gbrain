@@ -773,14 +773,18 @@ export async function runCorpusWindows(opts: {
   const now = Date.now();
   let sourceChanged = false;
   const turns = parseCorpusTurns(opts.raw);
-  const read = await readCorpusProgress(full) ? null : await readInSessionFile(full, turns, source);
+  const had = await readCorpusProgress(full);
+  // A progress that holds only turns captured under off has read nothing yet.
+  const read = had && had.turns.length > retiredTurns(had).size ? null : await readInSessionFile(full, turns, source);
   let state = await updateProgress(full, (cur) => {
     if (source && cur?.source && (cur.source.id !== source.id || cur.source.incarnation !== source.incarnation)) {
       sourceChanged = true;
       return null;
     }
     if (cur?.lease && cur.lease.owner !== owner && now - cur.lease.at < CORPUS_PROGRESS_LEASE_STALE_MS) return null;
-    return { ...(cur ? rewindNonTerminal(cur) : { ...freshProgress(), ...read }), ...(source && !cur?.source ? { source } : {}), lease: { owner, at: now } };
+    const held = cur ? rewindNonTerminal(cur) : freshProgress();
+    const off = new Set(held.retired_turns);
+    return { ...held, ...(read && { ...read, turns: [...held.turns, ...read.turns.filter((t) => !off.has(t.sha256))] }), ...(source && !cur?.source ? { source } : {}), lease: { owner, at: now } };
   });
   const scrubOpts = { scrubberMode: opts.scrubberMode ?? ('on' as const) };
   if (!state) {

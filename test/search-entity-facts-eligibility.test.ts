@@ -24,8 +24,6 @@ import { retrieveEvidence } from '../src/core/questions/refresh.ts';
 import type { PinRow } from '../src/core/questions/store.ts';
 import { runRecall } from '../src/commands/recall.ts';
 import { gbrainPath } from '../src/core/config.ts';
-import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
-import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -197,34 +195,5 @@ describe('entity facts hide quarantined-page and needs_rederive facts', () => {
       const s = seeds.get(engine)!;
       return { engine: engine.kind, facts: visibleOnly(s), takes: [s.take], timeline: [s.timeline] };
     }));
-  }), 120_000);
-});
-
-describe('consolidate never promotes a hidden fact into a take', () => {
-  let engine: PGLiteEngine;
-  beforeAll(async () => {
-    configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { ...process.env } });
-    engine = new PGLiteEngine();
-    await engine.connect({}); await engine.initSchema();
-  }, 120_000);
-  afterAll(async () => { await engine.disconnect(); resetGateway(); });
-
-  test('quarantined-page and needs_rederive facts stay unconsolidated (PGLite)', async () => withEnv(env, async () => {
-    await engine.executeRaw(`INSERT INTO pages (slug, type, title) VALUES ($1, 'person', 'Alice Example'), ('notes/held-note', 'note', 'Held')`, [ENTITY]);
-    await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_build_object($1::text, '{"reason":"junk_pattern","detail":"test","assessed_at":"2026-10-07T00:00:00Z"}'::jsonb) WHERE slug = 'notes/held-note'`, [QUARANTINE_KEY]);
-    const vec = '[' + Array.from({ length: 1536 }, (_, i) => (i === 0 ? 1 : 0)).join(',') + ']';
-    const ids: number[] = [];
-    for (const [word, sourcePage] of [['alpha', null], ['beta', null], ['gamma', null], ['delta', 'notes/held-note'], ['epsilon', null]] as const) {
-      const [row] = await engine.executeRaw<{ id: number }>(
-        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, valid_from, confidence, embedding, embedded_at, embedding_model, embedded_text_hash, source_markdown_slug)
-         VALUES ('default', $1, $2, 'fact', 'test', now() - interval '30 hours', 0.9, $3::vector, now() - interval '30 hours', 'openai:text-embedding-3-large', md5($2), $4) RETURNING id`,
-        [ENTITY, `alice fact ${word}`, vec, sourcePage]);
-      ids.push(Number(row!.id));
-    }
-    await markRederive(engine, 'facts', ids[4]!);
-    await runPhaseConsolidate(engine, {});
-    const rows = await engine.executeRaw<{ id: number; consolidated_at: Date | null }>('SELECT id, consolidated_at FROM facts ORDER BY id');
-    expect(rows.map(r => ({ id: Number(r.id), consolidated: r.consolidated_at !== null })))
-      .toEqual(ids.map((id, i) => ({ id, consolidated: i < 3 })));
   }), 120_000);
 });

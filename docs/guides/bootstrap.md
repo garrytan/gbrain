@@ -67,7 +67,13 @@ credential-injecting egress proxy. `gbrain bootstrap status --json` reports
   snapshotted at session start — so hooks written mid-session go live on the
   NEXT session. Commit and push the file.
 - **The per-turn push runs every turn** (debounce 0) — a reclaimed VM's tail
-  loss is permanent, so each turn banks to the private repo.
+  loss is permanent, so each turn banks to the private repo. It needs the
+  install receipt, which is gone with the previous machine: run `gbrain bootstrap
+  attach` once in every new session.
+- **A session that does not push says so**, at session start and with the next
+  prompt, with the command to run. One exception: where gbrain manages the pages
+  in the workspace, the hooks start no push and say nothing, so push `MEMORY.md`
+  and daily notes yourself.
 - **The check whether the repo is public falls back to pure git protocol** when
   the proxy blocks the GitHub API (GraphQL is always pinned there; REST reaches
   only session-attached repos).

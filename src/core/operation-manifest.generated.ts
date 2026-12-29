@@ -8118,6 +8118,20 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "With since: also facts with no event date saved inside the window.",
         "fullSurfaceOnly": true
       },
+      "since_by": {
+        "type": "string",
+        "enum": [
+          "event",
+          "saved"
+        ],
+        "description": "With since: event time (default) or save time, oldest page first; resume_after gives the next page.",
+        "fullSurfaceOnly": true
+      },
+      "after_fact_id": {
+        "type": "integer",
+        "description": "resume_after.after_fact_id of the previous since_by saved page.",
+        "fullSurfaceOnly": true
+      },
       "session_id": {
         "type": "string",
         "description": "This session's facts."
@@ -8268,7 +8282,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "include_private": {
         "type": "boolean",
-        "description": "Local trusted callers only.",
+        "description": "false leaves out private notes; only the brain owner gets them.",
         "fullSurfaceOnly": true
       },
       "min_trust": {
@@ -8350,6 +8364,16 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Authorized project scope for project-scoped bounded memory items.",
         "fullSurfaceOnly": true
+      },
+      "window": {
+        "type": "string",
+        "description": "For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is.",
+        "fullSurfaceOnly": true
+      },
+      "prior_context": {
+        "type": "string",
+        "description": "With window: context already shown, not repeated.",
+        "fullSurfaceOnly": true
       }
     },
     "scope": "read",
@@ -8417,7 +8441,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "include_private": {
         "type": "boolean",
-        "description": "Local trusted callers only.",
+        "description": "false leaves out private notes; only the brain owner gets them.",
         "fullSurfaceOnly": true
       },
       "min_trust": {

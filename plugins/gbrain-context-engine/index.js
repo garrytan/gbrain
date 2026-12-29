@@ -5350,6 +5350,12 @@ function parsePlainNumberCell(raw) {
   const n = Number(trimmed);
   return Number.isFinite(n) ? n : undefined;
 }
+function plainDecimal(cell) {
+  const number = /^(?:\+|(-))?0*(\d*)(?:\.(\d*?)0*)?$/.exec(cell.trim());
+  if (!number || !/\d/.test(cell))
+    return cell.trim();
+  return `${number[1] ?? ""}${number[2] || "0"}${number[3] ? `.${number[3]}` : ""}`;
+}
 function escapeFenceCell(s) {
   return encodeFenceMarkers(s.replace(/\|/g, "\\|").replace(/\r\n?|\n/g, "<br>"));
 }
@@ -5852,7 +5858,9 @@ function parseFactsTable(inner, opts) {
       claimUnit: parseStringCell(claimUnitRaw),
       claimPeriod: parseStringCell(claimPeriodRaw),
       ...attributedTo ? { attributedTo } : {},
-      ...entity ? { entity } : {}
+      ...entity ? { entity } : {},
+      ...plainDecimal(formatConfidence(confidence)) === plainDecimal(confidenceRaw) ? {} : { writtenConfidence: confidenceRaw.trim() },
+      ...claimValue === undefined || String(claimValue) === claimValueRaw.trim() ? {} : { writtenClaimValue: claimValueRaw.trim() }
     });
   }
   if (!sawHeader && facts.length === 0 && lines.some((l) => l.trim().startsWith("|"))) {
@@ -5865,7 +5873,7 @@ function formatConfidence(c) {
     return c.toFixed(1);
   return String(parseFloat(c.toFixed(2)));
 }
-function renderFactsTable(facts) {
+function renderFactsTable(facts, opts = {}) {
   const anyTyped = facts.some((f) => f.claimMetric !== undefined || f.claimValue !== undefined || f.claimUnit !== undefined || f.claimPeriod !== undefined);
   const anyEntity = facts.some((f) => f.entity !== undefined);
   const anyAttributed = anyEntity || facts.some((f) => f.attributedTo !== undefined);
@@ -5874,10 +5882,11 @@ function renderFactsTable(facts) {
   const separator = wide ? `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|--------------|-------------|------------|--------------|${anyAttributed ? "---------------|" : ""}${anyEntity ? "--------|" : ""}` : `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|`;
   const rows = facts.map((f) => {
     const claimCell = f.active ? f.claim : `~~${f.claim}~~`;
-    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${formatConfidence(f.confidence)} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? "")} | ${escapeFenceCell(f.validUntil ?? "")} | ${escapeFenceCell(f.source ?? "")} | ${escapeFenceCell(f.context ?? "")} |`;
+    const confidenceCell = !opts.plainNumbers && f.writtenConfidence && parsePlainNumberCell(f.writtenConfidence) === f.confidence ? escapeFenceCell(f.writtenConfidence) : formatConfidence(f.confidence);
+    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${confidenceCell} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? "")} | ${escapeFenceCell(f.validUntil ?? "")} | ${escapeFenceCell(f.source ?? "")} | ${escapeFenceCell(f.context ?? "")} |`;
     if (!wide)
       return base;
-    const valueCell = f.claimValue === undefined ? "" : String(f.claimValue);
+    const valueCell = f.claimValue === undefined ? "" : !opts.plainNumbers && f.writtenClaimValue && parseNumericCell(f.writtenClaimValue) === f.claimValue ? f.writtenClaimValue : String(f.claimValue);
     const typed = `${base} ${escapeFenceCell(f.claimMetric ?? "")} | ${escapeFenceCell(valueCell)} | ${escapeFenceCell(f.claimUnit ?? "")} | ${escapeFenceCell(f.claimPeriod ?? "")} |`;
     if (f.entity)
       return `${typed} ${f.attributedTo ?? ""} | ${escapeFenceCell(f.entity)} |`;
@@ -7566,6 +7575,7 @@ var init_config = __esm(() => {
     "cycle.consolidate.cluster_threshold",
     "brain.timezone",
     "rules.session_start",
+    "context.private_notes",
     "context.at_risk",
     "sync.git_first_commit_dates",
     "cycle.grade_takes.write_gstack_learnings",
@@ -9606,6 +9616,9 @@ function parseTakesFence(body) {
       warnings.push(`TAKES_TABLE_MALFORMED: non-numeric weight "${weightRaw}"`);
       continue;
     }
+    const usualWeight = formatWeight(weight), percentWeight = /^(.*)%$/.exec(weightRaw.trim())?.[1];
+    const usual = percentWeight === undefined ? plainDecimal(usualWeight) === plainDecimal(weightRaw) : plainDecimal((Number(usualWeight) * 100).toFixed(0)) === plainDecimal(percentWeight);
+    const writtenWeight = usual ? undefined : weightRaw.trim();
     const { text: claimText, struck } = stripStrikethrough(claimRaw);
     if (struck && claimText === TAKE_RESERVATION_CLAIM && sourceRaw.trim() === TAKE_RESERVATION_SOURCE) {
       reservedRowNums.push(rowNum);
@@ -9656,7 +9669,8 @@ function parseTakesFence(body) {
       resolvedEvidence: evidenceRaw ? parseStringCell2(evidenceRaw) : undefined,
       resolvedValue,
       resolvedUnit: unitRaw ? parseStringCell2(unitRaw) : undefined,
-      resolvedBy: byRaw ? parseStringCell2(byRaw) : undefined
+      resolvedBy: byRaw ? parseStringCell2(byRaw) : undefined,
+      ...writtenWeight ? { writtenWeight } : {}
     });
   }
   if (!sawHeader && takes.length === 0 && lines.some((l) => l.trim().startsWith("|"))) {
@@ -9680,7 +9694,7 @@ function renderTakesFence(takes, reservedRowNums = []) {
   const rows = ordered.map((t) => {
     const claimCell = t.active ? t.claim : `~~${t.claim}~~`;
     const sinceCell = t.untilDate ? `${t.sinceDate ?? ""} → ${t.untilDate}` : t.sinceDate ?? "";
-    const w = formatWeight(t.weight);
+    const w = t.writtenWeight && parseWeightCell(t.writtenWeight) === t.weight ? escapeFenceCell(t.writtenWeight) : formatWeight(t.weight);
     const source = t.source ?? "";
     const safe = escapeFenceCell;
     const baseCells = `| ${t.rowNum} | ${safe(claimCell)} | ${t.kind} | ${safe(t.holder)} | ${w} | ${safe(sinceCell)} | ${safe(source)} |`;
@@ -16062,10 +16076,10 @@ function renderPointerBlock(pointers) {
   return lines.join(`
 `);
 }
-function renderPointerLine(p) {
+function renderPointerLine(p, openFirst = true) {
   const trusted = p.trust_tier ? ` ${renderTrustedInline(p.synopsis, { trust_tier: p.trust_tier, origin: p.origin ?? "legacy", ...p.unconfirmed ? { unconfirmed: true } : {} })}` : "";
   const syn = p.trust_tier ? trusted ? ` —${trusted}` : "" : p.synopsis ? ` — ${p.synopsis}` : "";
-  return `- **${p.display}** → \`${p.slug}\`${syn} (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)`;
+  return `- **${p.display}** → \`${p.slug}\`${syn}${openFirst ? ` (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)` : ""}`;
 }
 function logDeliveredReflexPointers(engine, pointers) {
   if (!pointers.length)
@@ -27352,7 +27366,7 @@ async function bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes,
       return { segment: "empty_window" };
     if (opts.remainingMs() < opts.minWriteMs)
       return { segment: "deadline_write" };
-    opts.beforeWrite?.(join20(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text);
+    opts.beforeWrite?.(join20(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text, windowTurns);
     const w = writeSegment(dir, sessionId, rendered.text, opts.stamp);
     const ordinal = appendSegmentLedger(dir, sessionId, w.hash);
     return {
@@ -28452,6 +28466,29 @@ var init_unused_dynamic_stub = __esm(() => {
   unused_dynamic_stub_default = {};
 });
 
+// src/core/transcripts/codex.ts
+var CODEX_HEAD_WINDOW_BYTES, CODEX_SPEC_TARGET, UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", RESUMED_ROLLOUT_RE;
+var init_codex = __esm(() => {
+  init_archive_message_id();
+  init_types3();
+  init_session_mark();
+  init_transcript_side_reads();
+  CODEX_HEAD_WINDOW_BYTES = 256 * 1024;
+  CODEX_SPEC_TARGET = {
+    id: "codex-rollout-2026-10",
+    status: "verified",
+    verifiedAt: "2026-10-05",
+    references: [
+      "local ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl (codex CLI, live sample 2026-08-14)",
+      "codex-cli 0.154.0 and 0.159.3 rollout line shapes quoted in garrytan/gbrain#5163 (observed 2026-10-05)",
+      "test/fixtures/transcripts/codex-rollout.jsonl",
+      "test/fixtures/transcripts/codex-rollout-0154.jsonl"
+    ],
+    note: "One JSON object per line: {timestamp: ISO, type, payload}; 0.159 adds " + "ordinal/started_at_ms/completed_at_ms, ignored. type " + "'session_meta' header carries payload.{id, session_id, cwd, timestamp, " + "cli_version, source}; identity = payload.id (per-thread; session_id is the root " + "session shared by forked/subagent threads), first header wins. payload.source is a string ('cli', 'exec', ...) " + "or {subagent: ...} for a sub-agent thread, whose task arrives only as injected context. The app-server writes 'vscode' " + "for every client, whose name is in payload.originator (openai/codex bdb67be, 2026-12-22). User turns: type 'event_msg' with payload.type " + "'user_message' (payload.message = typed text) through 0.152; from 0.153 " + "type 'event_msg' with payload.type 'item_completed' and " + "payload.item.{type:'UserMessage', content:[{type:'text', text}]} (other " + "item types, AgentMessage included, skipped; non-text blocks skipped; " + "both shapes for one turn kept once). Assistant turns: type " + "'response_item' with payload.{type:'message', role:'assistant', " + "content:[{type:'output_text', text}]}. response_item rows with role " + "user/developer are injected context and are skipped. reasoning, " + "custom_tool_call*, function_call*, token_count, world_state, " + "turn_context, compacted: all skipped. Unknown fields tolerated."
+  };
+  RESUMED_ROLLOUT_RE = new RegExp(`-(${UUID})_(${UUID})\\.jsonl$`, "i");
+});
+
 // src/core/context/session-speaker.ts
 var exports_session_speaker = {};
 __export(exports_session_speaker, {
@@ -28459,7 +28496,7 @@ __export(exports_session_speaker, {
   bankAsSpeaker: () => bankAsSpeaker,
   speakerOf: () => speakerOf
 });
-import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
+import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readlinkSync as readlinkSync2, readSync as readSync5, statSync as statSync10 } from "node:fs";
 import { basename as basename9, dirname as dirname12, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {
@@ -28517,6 +28554,7 @@ var DETECTED_PRINCIPAL = "agent-launched", LABEL_RE, RESERVED, ANCESTRY_SNAPSHOT
 var init_session_speaker = __esm(() => {
   init_spawn();
   init_corpus_marks();
+  init_codex();
   init_corpus_segments();
   LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
   RESERVED = new Set(["off", "owner"]);
@@ -29095,9 +29133,9 @@ __export(exports_capture_consent, {
   recordCaptureIfOff: () => recordCaptureIfOff
 });
 import { createHash as createHash22 } from "node:crypto";
-import { readFileSync as readFileSync23, realpathSync as realpathSync8 } from "node:fs";
+import { readFileSync as readFileSync23, readdirSync as readdirSync7, realpathSync as realpathSync8 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { basename as basename10 } from "node:path";
+import { basename as basename10, dirname as dirname13, join as join25 } from "node:path";
 function brainIdentity() {
   const dir = configDir();
   let resolved = dir;
@@ -29130,18 +29168,55 @@ function offTurns(file, brain) {
     return "unreadable";
   return [...own?.turns ?? [], ...legacy && legacy.brain === brain ? legacy.turns : []];
 }
-function recordCaptureIfOff(cfg, file, text, source) {
-  if (!fileCaptureIsOff(cfg))
-    return false;
+function sessionOffTurns(file, brain) {
+  const dir = dirname13(file);
+  const session = corpusFileSessionId(basename10(file));
+  let names;
+  try {
+    names = readdirSync7(dir);
+  } catch (e) {
+    if (e.code === "ENOENT")
+      return new Set;
+    throw e;
+  }
+  const files = new Set(names.filter((name) => name.startsWith(session) && name.includes(".txt")).map((name) => name.slice(0, name.indexOf(".txt") + 4)));
+  const off = new Set;
+  for (const name of files) {
+    if (corpusFileSessionId(name) !== session)
+      continue;
+    const turns = offTurns(join25(dir, name), brain);
+    if (turns === "unreadable")
+      return turns;
+    for (const turn of turns)
+      off.add(turn);
+  }
+  return off;
+}
+function recordCaptureIfOff(cfg, file, text, source, said = []) {
   const brain = brainIdentity();
   const path = captureOffRecordPath(file, brain);
+  const saved = parseCorpusTurns(text).map((t) => t.sha256);
+  const spoken = said.map((t) => createHash22("sha256").update(toCorpusText([t]).trimEnd()).digest("hex"));
+  let captured = [...saved, ...spoken];
+  if (!fileCaptureIsOff(cfg)) {
+    const off = sessionOffTurns(file, brain);
+    if (off !== "unreadable") {
+      const paired = saved.length === spoken.length;
+      if (paired)
+        captured = saved.flatMap((turn, i) => off.has(turn) || off.has(spoken[i]) ? [turn, spoken[i]] : []);
+      else if (!spoken.some((turn) => off.has(turn)))
+        captured = saved.filter((turn) => off.has(turn));
+    }
+    if (captured.length === 0)
+      return false;
+  }
   const prior = offTurns(file, brain);
-  if (prior === "unreadable")
+  if (prior === "unreadable") {
+    if (!fileCaptureIsOff(cfg))
+      return false;
     throw new Error(`capture-off record for ${basename10(file)} is unreadable; nothing was banked`);
-  const turns = new Set(prior);
-  for (const t of parseCorpusTurns(text))
-    turns.add(t.sha256);
-  const record = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...turns] };
+  }
+  const record = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...new Set([...prior, ...captured])] };
   replaceFile(path, JSON.stringify(record) + `
 `);
   return true;
@@ -29188,6 +29263,7 @@ var init_capture_consent = __esm(() => {
   init_corpus_turns();
   init_corpus_segments();
   init_corpus_marks();
+  init_claude_code_jsonl();
 });
 
 // gbrain-openclaw-slim-stub:sweep-defer
@@ -29199,11 +29275,11 @@ var deferInlineExtraction = true, CORPUS_CLAIM_SUFFIX = ".in-progress", CORPUS_I
 // src/openclaw-context-engine.ts
 import { lstatSync as lstatSync8 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
-import { isAbsolute as isAbsolute10, join as join26 } from "node:path";
+import { isAbsolute as isAbsolute10, join as join27 } from "node:path";
 
 // src/core/context-engine.ts
-import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
-import { join as join25 } from "path";
+import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync11 } from "fs";
+import { join as join26 } from "path";
 
 // src/libraries/openclaw-library-gate.ts
 init_config();
@@ -35578,8 +35654,8 @@ function resolveActivity(cache, nowMs) {
 var MAX_TASKS_MD_BYTES = 1e6;
 function resolveTodayTasks(workspaceDir) {
   try {
-    const path = join25(workspaceDir, "ops", "tasks.md");
-    if (statSync10(path).size > MAX_TASKS_MD_BYTES)
+    const path = join26(workspaceDir, "ops", "tasks.md");
+    if (statSync11(path).size > MAX_TASKS_MD_BYTES)
       return [];
     const raw = readFileSync24(path, "utf8");
     const todayMatch = raw.match(/^##\s+(?:P\d\s*[—–-]\s*)?Today\b[\s\S]*?(?=\n##\s|$(?![\s\S]))/m);
@@ -35599,9 +35675,9 @@ function resolveTodayTasks(workspaceDir) {
   }
 }
 function generateLiveContext(workspaceDir) {
-  const hb = loadJsonFile(join25(workspaceDir, "memory", "heartbeat-state.json"));
-  const flights = loadJsonFile(join25(workspaceDir, "memory", "upcoming-flights.json"));
-  const calendarCache = loadJsonFile(join25(workspaceDir, "memory", "calendar-cache.json"));
+  const hb = loadJsonFile(join26(workspaceDir, "memory", "heartbeat-state.json"));
+  const flights = loadJsonFile(join26(workspaceDir, "memory", "upcoming-flights.json"));
+  const calendarCache = loadJsonFile(join26(workspaceDir, "memory", "calendar-cache.json"));
   const location = resolveLocation(hb, flights);
   const homeLocation = resolveHomeLocation(hb);
   const nowMs = Date.now();
@@ -35968,7 +36044,7 @@ function createGBrainContextEngine(ctx) {
         return { status: "skipped", reason: marked.reason };
     }
     await recordOpenclawSeat(dir, sessionId, sessionFile ?? target?.storePath ?? null);
-    (await Promise.resolve().then(() => (init_capture_consent(), exports_capture_consent))).recordCaptureIfOff(cfg, `${dir}/${segName(segmentHash(rendered.text))}`, rendered.text, source);
+    (await Promise.resolve().then(() => (init_capture_consent(), exports_capture_consent))).recordCaptureIfOff(cfg, `${dir}/${segName(segmentHash(rendered.text))}`, rendered.text, source, windowTurns);
     const w = writeSegment(dir, sessionId, rendered.text, stamp);
     const ordinal = appendSegmentLedger(dir, sessionId, w.hash, tail.turnKeys.slice(-windowTurns.length));
     const memo = checkpointMemo.get(sessionId) ?? { links: [], polls: 0, expectSeg: null, settled: false };
@@ -36306,7 +36382,7 @@ function hasDisabledSentinel(workspaceDir) {
     return false;
   }
   try {
-    lstatSync8(join26(workspaceDir, CONTEXT_DISABLED_SENTINEL));
+    lstatSync8(join27(workspaceDir, CONTEXT_DISABLED_SENTINEL));
     return true;
   } catch (err) {
     const code = err?.code;
@@ -36598,7 +36674,7 @@ function register(api) {
     const hostResolver = typeof ctx.resolveEntities === "function" ? ctx.resolveEntities : typeof ctx.brainQuery === "function" ? ctx.brainQuery : undefined;
     return createGBrainContextEngine({
       workspaceDir,
-      gbrainHome: typeof process !== "undefined" && process.env.GBRAIN_HOME?.trim() ? join26(process.env.GBRAIN_HOME.trim(), ".gbrain") : join26(homedir7(), ".gbrain"),
+      gbrainHome: typeof process !== "undefined" && process.env.GBRAIN_HOME?.trim() ? join27(process.env.GBRAIN_HOME.trim(), ".gbrain") : join27(homedir7(), ".gbrain"),
       sourceId: typeof process !== "undefined" && process.env.GBRAIN_SOURCE?.trim() ? process.env.GBRAIN_SOURCE.trim() : undefined,
       resolveEntities: hostResolver,
       contextFolding: foldingOpts,

@@ -1,6 +1,6 @@
 /**
  * fact_take_vectors (#5188, #5885): facts and takes are searched by vector
- * (dedup, consolidation, think, `takes search --semantic`), but chunk coverage
+ * (dedup, think, `takes search --semantic`), but chunk coverage
  * says nothing about them. Counts, per source, active facts and takes whose
  * vector is missing or was computed by another model, width or text than the
  * brain's configured embedding model, and names the recovery commands.
@@ -89,7 +89,7 @@ async function runFactTakeVectors(ctx: DoctorContext): Promise<Check[]> {
       status: 'warn',
       message: `${facts.stale} active fact(s) and ${takes.stale} active take(s) have no ${model} (${dims}d) vector for their current text ` +
         `(facts: ${facts.missing} missing, ${facts.other_model} from another model or text; takes: ${takes.missing_or_changed} missing or claim changed, ${takes.other_model} from another model). ` +
-        `Vector dedup, consolidation and semantic take search skip them. Fix: ${fix.join('; ')}${partialNote && `.${partialNote}`}${oversizedNote}`,
+        `Vector dedup and semantic take search skip them. Fix: ${fix.join('; ')}${partialNote && `.${partialNote}`}${oversizedNote}`,
       details: { code: 'stale_vectors', applicable: true, model, dims, facts, takes, by_source: bySource,
         cause: 'facts and takes without a current-model vector', fix, docs: VECTOR_COVERAGE_DOCS },
       fix: factSources.length

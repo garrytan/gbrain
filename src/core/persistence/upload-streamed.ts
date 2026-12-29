@@ -214,7 +214,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     throw opError('invalid_params', result.error ?? 'The uploaded page could not be prepared.', `Page ${row.slug} was not written. Fix what the message names, then upload it again with a new request_id.`);
   }
   const prepared: StreamedPreparedImport = ready;
-  await remoteLabelsChecked(engine, row.authority, row.slug, snapshot?.page, { parsedPage: { frontmatter: prepared.frontmatter } });
+  await remoteLabelsChecked(engine, row.authority, row.slug, snapshot?.page, { parsedPage: { type: prepared.type, frontmatter: prepared.frontmatter } });
   const privateRequest = privateRequestGuarded(row.operation, p.kind) ? readPrivateRequest('', () => prepared.frontmatter) : null;
   if (privateRequest) assertPrivateRequestKept(row, privateRequest.frontmatter);
   if (privateRequestGuarded(row.operation, p.kind)) assertReadersKeyCanonical(row, headText, prepared.frontmatter, !row.authority.remote);

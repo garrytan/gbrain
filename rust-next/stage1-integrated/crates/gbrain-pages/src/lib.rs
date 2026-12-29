@@ -742,7 +742,8 @@ fn dated(line: &str) -> Option<(String, &str, bool)> {
 fn is_own_note(line: &str) -> bool {
     trim(line).starts_with("<!-- gbrain:materialized v1 ")
 }
-fn entries(text: &str) -> Vec<TimelineEntry> {
+/// What happened on which day, in the order it's written.
+pub fn entries(text: &str) -> Vec<TimelineEntry> {
     let mut out: Vec<TimelineEntry> = Vec::new();
     let all: Vec<&str> = text.split('\n').collect();
     let mut i = 0;

@@ -448,7 +448,7 @@ describe('page edits (brains that record a change by editing pages)', () => {
       const texts: string[] = [];
       for (const who of ['Alice Example', `Secret ${round * 10} Example`, `Derived ${round * 10 + 3} Example`]) {
         texts.push((await prompt(`Prep for my meeting with ${who}`, `cz-${round}-${who}`))?.text ?? '');
-        texts.push(JSON.stringify(await operationsByName.context_pack!.handler(localCtx(), { counterparty: who })));
+        texts.push(JSON.stringify(await operationsByName.context_pack!.handler(localCtx(), { counterparty: who, include_private: false })));
         const res = await dispatchToolCall(engine as never, 'context_pack', { counterparty: who }, { remote: true, transport: 'stdio', sourceId: 'default' });
         texts.push(res.content.map((x) => (x as { text?: string }).text ?? '').join('\n'));
       }
@@ -471,7 +471,7 @@ describe('privacy: private material is never pushed', () => {
     await fact(`${CANARY} about a private person`, 'people/secret-example');
   }
 
-  test('no surface delivers a canary (push turn, push session, pull local, pull remote)', async () => {
+  test('no surface delivers a canary (push turn, push session, pull local that declines private notes, pull remote)', async () => {
     await seedPrivateTwins();
     await meeting('calendar/2026/10/sync-a', 2 * HOUR, ['alice@example.com']);
     const prompts = ['Draft a reply to Alice Example', 'Draft a reply to Secret Example', 'Prep for my meeting with Alice Example'];
@@ -479,7 +479,7 @@ describe('privacy: private material is never pushed', () => {
     for (const p of prompts) texts.push((await prompt(p, `s-${p}`))?.text ?? '');
     texts.push((await sessionStartBrief(engine, { sourceId: 'default', sessionId: 'ss', clock: clock() }))?.text ?? '');
     for (const cp of ['Alice Example', 'people/secret-example']) {
-      texts.push(JSON.stringify(await operationsByName.context_pack!.handler(localCtx(), { counterparty: cp })));
+      texts.push(JSON.stringify(await operationsByName.context_pack!.handler(localCtx(), { counterparty: cp, include_private: false })));
       const res = await dispatchToolCall(engine as never, 'context_pack', { counterparty: cp }, { remote: true, transport: 'stdio', sourceId: 'default' });
       texts.push(res.content.map((c) => (c as { text?: string }).text ?? '').join('\n'));
     }

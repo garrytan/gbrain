@@ -4,6 +4,9 @@
 
 export const SKILLOPT_HELP_TEXT = `gbrain skillopt <skill-name> [flags]
 
+Goes away on or after 2027-01-12; works as before until then. Your skill files
+stay. docs/guides/skill-development.md says how your agent does this instead.
+
 Self-evolving skill optimization. Treats SKILL.md as the trainable parameters
 of a frozen agent. Validation-gated, budget-capped, atomic-versioned.
 

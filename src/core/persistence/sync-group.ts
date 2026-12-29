@@ -90,11 +90,11 @@ async function whole(engine: BrainEngine, env: string, key: string, fallback: nu
 }
 
 /**
- * Entries a group may carry: plain page imports and deletes; renames, company plans, streamed pages (Wave B), the checkpoint
+ * Entries a group may carry: plain page imports and deletes; renames (also a delete whose page's records move), company plans, streamed pages (Wave B), the checkpoint
  * and a pass's last import carrying its folded stamp (#6926, folded into 4b: its proof admits its own page alone) stay single.
  */
 export function groupableIntent(intent: SyncIntent): boolean {
-  return (intent.kind === 'managed_sync_import' || intent.kind === 'managed_sync_delete') && !intent.renameFrom && !intent.companyApproval && !intent.body_ref && !intent.stamp;
+  return (intent.kind === 'managed_sync_import' || intent.kind === 'managed_sync_delete') && !intent.renameFrom && !intent.movedTo && !intent.companyApproval && !intent.body_ref && !intent.stamp;
 }
 
 /** Apply budgets for a lane group: normally, and while a foreground write on the worktree is queued or just committed. */

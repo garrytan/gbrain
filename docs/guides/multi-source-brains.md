@@ -135,7 +135,8 @@ pass the write source as `source_id`. An open page in another source stops
 nothing, and a caller who can't read the private page isn't told about it.
 
 In addition, an unsourced local mutating CLI command (`put`, `edit`,
-`append`, `call`, or `sync`) run from a secondary clone (full or sparse) that
+`append`, `call`, `correct`, `rules approve`, `rules retire`,
+`questions pin`, or `sync`) run from a secondary clone (full or sparse) that
 shares a normalized Git `origin` with a registered canonical source—and
 explicit-path `gbrain sync --repo`, `gbrain import`, or `sync_brain` with
 `repo` targeting such a clone or linked worktree—refuses before writing with
@@ -466,7 +467,9 @@ who may read it, before any member's bot connects:
   local CLI); rewriting it without `readable_by` keeps those readers, and the
   member shares it by naming readers (`readable_by: [alice-example,
   group:team-a]`). An edit to an existing page that names no readers leaves it
-  shared. `POST /ingest` refuses such a credential. Pages derived from such a
+  shared. A member's credential may add readers to a page and take itself out,
+  never anyone else: only the owner's credential does, or a member's in a
+  source bound to that member (`gbrain access member source`). `POST /ingest` refuses such a credential. Pages derived from such a
   page (extracted atoms, chronicle events, `derived_from` pages, and a
   synthesized concept that uses it) are readable by no remote caller, the
   writer included. A page teammates should read (a shared `people/` or

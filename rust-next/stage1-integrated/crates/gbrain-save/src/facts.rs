@@ -496,7 +496,7 @@ fn counted(line: &str, row: &Row, n: u64, anew_of: &dyn Fn(u64) -> Option<u64>) 
 
 /// The file that is saved when somebody writes it who doesn't own the page: with everything in the facts table that he can't see, and with the line that
 /// says who wrote it. He changes no row here, whether something is hidden or not: a refusal that only came with a hidden one would say that it's there.
-pub fn saved_by_others(old: &str, new: &str) -> Result<String> {
+pub fn saved_by_others(old: &str, new: &str, is_entry: bool) -> Result<String> {
     if new.contains('\0') {
         return refuse(
             "invalid_params",
@@ -516,7 +516,7 @@ pub fn saved_by_others(old: &str, new: &str) -> Result<String> {
         return Ok(old.into());
     }
     // Before the hidden rows are back: how their lines end is theirs too.
-    let new = with_trust_of(Some(old), &new)?;
+    let new = if is_entry { new } else { with_trust_of(Some(old), &new)? };
     // Or that line is all he changed.
     if new == shown_to_others(old) {
         return Ok(old.into());
@@ -1209,7 +1209,7 @@ mod tests {
                 seen.replace("trust_tier: agent_written\n", ""),
                 format!("{seen}\n\ntext"),
             ] {
-                let saved = |old: &str| saved_by_others(old, &new);
+                let saved = |old: &str| saved_by_others(old, &new, false);
                 // As if the page were just what he sees. A broken table that code goes through is its owner's to mend, and so
                 // is one beside fields that nobody closed.
                 let is_begun = new.trim_start_matches(BOM).starts_with("---")
