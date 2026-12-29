@@ -8,7 +8,7 @@ import type { GBrainConfig } from '../config.ts';
 import { gbrainApplicationName } from '../db.ts';
 import { opError } from '../ops/contract.ts';
 import { drainForGraduation } from '../persistence/graduation-drain.ts';
-import { localHostId } from '../persistence/identity.ts';
+import { hostIdFor } from '../persistence/identity.ts';
 import { FATES } from './tables.ts';
 
 /** `closing`: a move over has begun. `moved`: the other brain is the one in use. `returning`: what was saved there is on its way back. */
@@ -108,7 +108,7 @@ export async function closeForMove(engine: BrainEngine, to: string, config: GBra
     await tx.executeRaw(`CREATE OR REPLACE TRIGGER gbrain_closed BEFORE INSERT ON ${schema}.persistence_requests FOR EACH STATEMENT EXECUTE FUNCTION ${schema}.gbrain_closed()`);
   });
   try {
-    const { blockers } = await drainForGraduation(engine, { timeoutMs: WAIT_FOR_SAVES_MS, hostId: localHostId(), config });
+    const { blockers } = await drainForGraduation(engine, { timeoutMs: WAIT_FOR_SAVES_MS, hostId: hostIdFor(engine), config });
     if (blockers.length) {
       throw opError('config_error', `Saves that this brain accepted aren't finished, so it can't be closed:\n${blockers.map(b => `  - ${b.detail}`).join('\n')}`, `${blockers.flatMap(b => (b.argv ? [b.argv.join(' ')] : [])).slice(0, 3).join('; ') || 'Wait a minute'}. Then run the command again. The brain is open as before.`);
     }
