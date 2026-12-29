@@ -139,6 +139,8 @@ export async function performFullSync(
   if (holds && !company) holds.pageFiles = async () => collectSyncableFiles(syncScopeRoot, { strategy: opts.strategy ?? 'markdown', includeGitignored: opts.includeGitignored, includeHidden: opts.includeHidden, metafilePages })
     .filter(abs => !opts.exclude?.length || !matchesAnyGlob(relative(syncScopeRoot, abs), opts.exclude)).map(abs => relative(holdRoot, abs));
   await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
+  // #13778: before the renames are read, and so before a renamed file gets a page of its own, fetch the history the synced commit is in.
+  if (!company && !opts.noPull && previousCommit) await hasSyncedCommit(gitContextRoot, previousCommit, opts.sourceId ?? DEFAULT_SOURCE_ID, opts.signal);
   const rules = fullSyncRules(opts, { gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit });
   const followed: FollowedRenames = company ? { renamed: 0, failedFiles: [], unclear: [] } : await followRenames(engine, {
     opts, gitContextRoot, holds, previousCommit, headCommit, syncActivePack: roots.syncActivePack, pageRoot: holdRoot,
@@ -630,12 +632,10 @@ async function reconcileFullSyncDeletes(
     const dbOnly = classicDbOnlyVerdict(gitContextRoot, syncScopeRoot, scopeGitPath, !!slugRoot);
     const { gone: rows } = splitDbOnly(filePages.filter(row => !heldOrigins.has(row.source_path)),
       row => !company && !onDisk.has(row.source_path.replace(/\\/g, '/')) && dbOnly(row.source_path, row.slug), row => row.slug);
-    // #13778: before the bookmark moves on, fetch the history the synced commit is in, or remember that it is lost.
-    let mayFetch = !opts.noPull;
-    if (!company && previousCommit && !hasCommit(gitContextRoot, previousCommit)) {
-      if (!mayFetch || !(await hasSyncedCommit(gitContextRoot, previousCommit, sid, opts.signal))) await recordLostHistory(engine, sid, previousCommit, filePages);
-      mayFetch = false;
-    }
+    // #13778: before the bookmark moves on, remember that the synced commit is lost: its history could not be fetched above.
+    const lost = !company && !!previousCommit && !hasCommit(gitContextRoot, previousCommit);
+    if (lost) await recordLostHistory(engine, sid, previousCommit!, filePages);
+    const mayFetch = !opts.noPull && !lost;
     // #774: a scoped full sync is authoritative ONLY for its scope — pages
     // whose source_path lives outside the subpath (e.g. from an earlier
     // root-level sync of this source) are out of this walk's sight and must

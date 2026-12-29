@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { getStorageTier, storageConfigFromYaml } from '../src/core/storage-config.ts';
 import { manageGitignoreAtGitRoot, warnAboutStorageFolders } from '../src/commands/sync/gitignore.ts';
+import { createSyncBaselineCommit } from '../src/core/sync-git.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -131,6 +132,17 @@ describe('the other readers of a storage folder', () => {
       const [open, tracked] = reports(() => manageGitignoreAtGitRoot(root));
       expect(open).toContain('Git does not ignore Library/ (library/ in gbrain.yml),');
       expect(tracked).toContain('for example Library/card.md');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('the first commit gbrain makes leaves out both names of a folder', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-db-only-'));
+    try {
+      git(root, 'init', '-q');
+      writeFileSync(join(root, 'gbrain.yml'), "storage:\n  db_only:\n    - 'Meeting Notes/'\n");
+      for (const dir of ['Meeting Notes', 'meeting-notes', 'Plans']) { mkdirSync(join(root, dir)); writeFileSync(join(root, dir, 'card.md'), note(dir)); }
+      createSyncBaselineCommit(root);
+      expect(git(root, 'ls-files').trim().split('\n').sort()).toEqual(['Plans/card.md', 'gbrain.yml']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
