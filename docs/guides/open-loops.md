@@ -443,7 +443,7 @@ ages and held mail are unknown, so an empty answer is not "inbox clean".
 Memory verbs: entity cards' `open_threads[]` entries backed by loop rows
 carry additive optional fields (`direction`, `due`, `counterparty`,
 `status`, `loop_id`) — visible through `entity`, and through `context_pack`
-and `delta` with `include_private`, to the trusted local CLI only. Remote
+and `delta` too, unless the call passes `include_private: false`, to the trusted local CLI only. Remote
 callers (every MCP transport) get cards without loop-backed threads and read
 loops inside their grant with `open_loops`.
 
