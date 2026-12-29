@@ -1177,6 +1177,7 @@ test/private-page-facts-stay-out-of-git.test.ts
 test/private-page-second-copy.test.ts
 test/private-source-commits.test.ts
 test/projection-rebuild-progress-9192.test.ts
+test/promoted-takes-kept.test.ts
 test/propose-cited-pages-12339.test.ts
 test/provenance-drift-7891.test.ts
 test/provenance-stamps-7873.test.ts
@@ -1541,6 +1542,7 @@ test/sync-working-tree-sparse-checkout.test.ts
 test/synthesis-refresh-hold-13989.test.ts
 test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
+test/take-vector-resize-resume-12857.test.ts
 test/takes-graded-in-database-12355.test.ts
 test/takes-vector-lifecycle-5885.serial.test.ts
 test/terminal-failures-6650.test.ts
