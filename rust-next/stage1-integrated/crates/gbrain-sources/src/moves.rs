@@ -83,7 +83,7 @@ impl Inner {
 
     /// Whether Git's newest commit of the source has this file. Its history keeps it, also if the page goes to another source.
     pub fn is_in_git(&self, source: &str, path: &str) -> Result<bool> {
-        let s = self.source(source)?;
+        let s = &*self.source(source)?;
         let at = self.followed(source)?;
         let there = at.map(|at| s.repo.read_all(&at, &[path.into()]));
         Ok(there.transpose()?.is_some_and(|b| b[0].is_some()))
@@ -96,7 +96,7 @@ impl Inner {
         save: Save,
         check: &dyn Fn(&Access) -> Result<()>,
     ) -> Result<Vec<u8>> {
-        let from = self.source(&m.from)?;
+        let from = &*self.source(&m.from)?;
         self.ask(check)?;
         let _one = from.one.lock().unwrap();
         let at = self.catch_up(from)?;
@@ -116,8 +116,7 @@ impl Inner {
         answer: Value,
         check: &dyn Fn(&Access) -> Result<()>,
     ) -> Result<Known> {
-        let from = self.source(&m.from)?;
-        let to = self.source(&m.to)?;
+        let (from, to) = (&*self.source(&m.from)?, &*self.source(&m.to)?);
         self.ask(check)?;
         if save.asked.is_empty() {
             let what = (&m.from, &m.path, &m.to, &m.new_path, m.opens, &save.settles);
@@ -175,7 +174,7 @@ impl Inner {
         answer: Value,
         at: Option<&str>,
     ) -> Result<(Saving, Vec<Saving>)> {
-        let (from, to) = (self.source(&m.from)?, self.source(&m.to)?);
+        let (from, to) = (&*self.source(&m.from)?, &*self.source(&m.to)?);
         if m.from == m.to || !save.files.is_empty() {
             return refuse("not_a_move: within a source, save the file with its new path");
         }

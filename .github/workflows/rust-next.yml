@@ -118,7 +118,7 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - name: Ask, save, embed and move with the real engine through gbrain
+      - name: Ask, save, embed, move and follow folders with the real engine through gbrain
         shell: bash
         run: |
           set -euo pipefail
@@ -131,6 +131,7 @@ jobs:
           bash scripts/run-with-receipt.sh rust-next save-engine -- bun test --timeout=600000 test/rust-next-save-engine.test.ts
           bash scripts/run-with-receipt.sh rust-next embed-engine -- bun test --timeout=600000 test/rust-next-embed-engine.test.ts
           bash scripts/run-with-receipt.sh rust-next move-engine -- bun test --timeout=600000 test/rust-next-move-engine.test.ts
+          bash scripts/run-with-receipt.sh rust-next sources-engine -- bun test --timeout=600000 test/rust-next-sources-engine.test.ts
           bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" rust-next
         env:
           GBRAIN_TEST_REQUIRE_RUST_NEXT: '1'
