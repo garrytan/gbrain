@@ -1,6 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { assertRecoveryVersion } from './recovery-version.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
+import type { TrustTier } from '../trust/tier.ts';
 
 export type Principal = { kind: 'oauth_client' | 'legacy_token' | 'local_cli' | 'local_stdio' | 'application'; id: string };
 /** `deferred` (PR B, docs/designs/REFRESH_WRITE_BARRIER.md): admitted during a worktree refresh, unclaimable until it is released. */
@@ -15,6 +16,8 @@ export interface WriteAuthority {
   remote: boolean;
   /** Original page-visibility ceiling; current policy can only narrow it. */
   excludePrivate?: boolean;
+  /** The connection's read floor (`--min-trust`, `trust.read_policy`) when it sent an edit_page, whose answer shows page text (page-edit.ts editsBelowReadFloor). */
+  readFloor?: TrustTier;
   /**
    * GBRA-231: the audience a shared agent asserted for the write (normalized member:<id>, group:<g>, guest). Preparation
    * and publication re-resolve it against the principal's live may_act_for and members, never the principal's own member.

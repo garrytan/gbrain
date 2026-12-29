@@ -69,6 +69,8 @@ export interface WriterAdminStore extends ContentReceiptStore {
   brainId(): Promise<string | null>;
   /** The worktree's bound, unarchived sources that have a last imported commit, by source id (#10260: the Git history a self-transfer checks before it re-creates a lost ownership reservation). */
   syncedSources(worktreeId: string): Promise<Array<{ source: string; path: string; commit: string }>>;
+  /** For each active source of the worktree, the commit of the newest write GBrain itself committed there, with the source's folder. A source without one is left out. */
+  newestOwnCommits(worktreeId: string): Promise<Array<{ path: string; commit: string }>>;
   /** Records a prepared transfer: state `draining`, the manifest with `prepared_at` set to now. */
   markWorktreeDraining(id: string, manifest: object): Promise<void>;
   /** Cancels a prepared transfer: state `active`, no manifest. */
@@ -185,6 +187,16 @@ export function sqlWriterAdminStore(tx: BrainEngine): WriterAdminStore {
       const [row] = await tx.executeRaw<{ synced: Array<{ source: string; path: string; commit: string }> | null }>(`SELECT (SELECT json_agg(json_build_object('source',s.id,'path',b.relative_path,'commit',s.last_commit) ORDER BY s.id)
         FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation WHERE b.worktree_id=$1::uuid AND s.last_commit IS NOT NULL AND NOT s.archived) AS synced`, [worktreeId]);
       return row?.synced ?? [];
+    },
+    async newestOwnCommits(worktreeId) {
+      return tx.executeRaw<{ path: string; commit: string }>(`SELECT b.relative_path AS path,c.sha AS commit
+        FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation CROSS JOIN LATERAL (
+          SELECT COALESCE(e.outcome->>'commit',r.outcome->'persistence'->>'git_commit') AS sha
+          FROM persistence_requests r LEFT JOIN persistence_effects e ON e.request_id=r.id AND e.kind='git'
+          WHERE r.source_id=b.source_id AND r.source_incarnation=b.source_incarnation AND COALESCE(e.worktree_id,r.worktree_id)=$1::uuid AND r.operation<>'fast_import_head'
+            AND COALESCE(e.outcome->>'commit',r.outcome->'persistence'->>'git_commit') ~ '^[0-9a-f]{40,64}$'
+          ORDER BY r.created_at DESC,e.id DESC LIMIT 1) c
+        WHERE b.worktree_id=$1::uuid AND NOT s.archived ORDER BY s.id`, [worktreeId]);
     },
     async markWorktreeDraining(id, manifest) {
       await tx.executeRaw(`UPDATE persistence_worktrees SET state='draining',manifest=$2::text::jsonb||jsonb_build_object('prepared_at',now()) WHERE id=$1::uuid`,

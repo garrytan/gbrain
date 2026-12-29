@@ -17,22 +17,23 @@ import type { SqlEngine } from './model.ts';
 import { existingHostIdFor } from './identity.ts';
 import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { assertPhysicalRoot } from './physical-root.ts';
-import { physicalRootDirectoryChangedError, takenOverElsewhere } from './physical-root-record.ts';
+import { physicalRootDirectoryChangedError, REPAIRED_BY_WRITE, takenOverElsewhere } from './physical-root-record.ts';
 import { backgroundOwnerCheck, backgroundOwnerUnverified } from './admission-origin.ts';
 
 /**
  * The owner verification for a binding owned by this host: null when it holds, else why not (with the physical-root
- * error, if any). `restampable`: the paths are recorded and the only change is the filesystem device id (#5604), which
- * the owner's locked worktree acquisition re-stamps before it publishes.
+ * error, if any). `restampable`: the paths are recorded and the owner's locked worktree acquisition repairs what is
+ * wrong before it publishes: a changed filesystem device id (#5604) or a reservation that is gone from beside the folder.
  */
 export function verifyOwnerRoot(binding: Pick<WorktreeBinding, 'worktree_id' | 'local_path' | 'coordination_path' | 'owner_epoch' | 'adoption'>): { physical_error?: string; physical_detail?: string; restampable?: true } | null {
   let failed = !binding.local_path || !binding.coordination_path;
   let physicalError: string | undefined, physicalDetail: string | undefined, restampable = false;
   if (binding.local_path) {
-    try { assertPhysicalRoot(binding.local_path, { worktreeId: binding.worktree_id, coordinationPath: binding.coordination_path });
+    try {
       if (takenOverElsewhere(binding)) throw physicalRootDirectoryChangedError();
+      assertPhysicalRoot(binding.local_path, { worktreeId: binding.worktree_id, coordinationPath: binding.coordination_path });
     } catch (error) {
-      restampable = !failed && error instanceof OperationError && error.detail === 'physical_root_device_changed';
+      restampable = !failed && error instanceof OperationError && REPAIRED_BY_WRITE.includes(error.detail ?? '');
       failed = true; physicalError = error instanceof Error ? error.message : String(error);
       if (error instanceof OperationError && error.detail) physicalDetail = error.detail;
     }
@@ -48,7 +49,7 @@ export async function assertBackgroundOwner(engine: SqlEngine, sourceId: string,
     const binding = await getWorktreeBinding(engine, sourceId, host);
     if (!binding || binding.owner_host_id !== host) return null;
     const failure = verifyOwnerRoot(binding);
-    // A device-only change is re-stamped by the publication's own locked acquisition (#5604), so it does not refuse here.
+    // What the publication's own locked acquisition repairs does not refuse here.
     return failure && !failure.restampable ? backgroundOwnerUnverified(sourceId, failure.physical_error, ownerStatusFix(sourceId)) : null;
   });
   if (refusal) throw refusal;
