@@ -151,7 +151,7 @@ function hiddenNames(packRoot: string): string[] {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (['node_modules', '.git', '.DS_Store'].includes(entry.name) || (entry.name === '.gitignore' && !entry.isDirectory())) continue;
       if (entry.name.startsWith('.')) names.add(entry.name);
-      else if (entry.isDirectory()) walk(join(dir, entry.name));
+      else if (entry.isDirectory()) walk(join(dir, entry.name)); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a name readdir gave inside the pack
     }
   };
   walk(packRoot);

@@ -182,11 +182,11 @@ function gitCachePath(root: string, parsedUrl: URL, sha: string): string {
 
 /** A pack from Git holds only its own files: a link to anything outside it (or to nothing) refuses the pack before any of it is read. Tarballs hold no links at all. */
 function refuseLinksOut(source: ResolvedSource): ResolvedSource {
-  const root = realpathSync(source.path);
+  const root = realpathSync(source.path), gitDir = `${root}${sep}.git`;
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) { if (path !== join(root, '.git')) walk(path); continue; }
+      const path = join(dir, entry.name); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a name readdir gave inside the pack
+      if (entry.isDirectory()) { if (path !== gitDir) walk(path); continue; }
       if (!entry.isSymbolicLink()) continue;
       let real: string | null = null;
       try { real = realpathSync(path); } catch { /* a link to nothing */ }
