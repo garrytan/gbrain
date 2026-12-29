@@ -50,8 +50,10 @@ const person = (title: string, canary: string, fm: string[]) =>
   ['---', 'type: person', `title: ${title}`, ...fm, '---', `# ${title}`, '', `${title} runs the harbor project ${canary}.`].join('\n');
 
 type Harness = 'claude-code' | 'codex';
+/** These cases check what a prompt gets, not how fast: a loaded machine may answer later than the hook's own limits. */
+const UNHURRIED = { userPromptDeadlineMs: 10_000, serveAnswerTimeoutMs: 10_000 };
 const HARNESSES: Harness[] = ['claude-code', 'codex'];
-interface Session { url?: string; key?: string; worker?: boolean; later?: boolean; project?: boolean; lane?: string | undefined; prompt?: string; keyFrom?: 'variable'; helper?: true; also?: Extra[] }
+interface Session { url?: string; key?: string; worker?: boolean; later?: boolean; project?: boolean; lane?: string | undefined; prompt?: string; keyFrom?: 'variable'; helper?: true; also?: Extra[]; hurried?: true }
 /** One more connection the session's settings name: in the person's own file, in his entry for this folder (Claude Code only), or in the repository's file. */
 interface Extra { in: 'user' | 'folder' | 'repo'; name: string; url?: string; key?: string; serve?: string[] }
 
@@ -97,6 +99,7 @@ async function added(harness: Harness, s: Session): Promise<string> {
   let out = '';
   await withEnv({ CLAUDE_CONFIG_DIR: dir, CODEX_HOME: dir, GBRAIN_HOOK_LANE: 'lane' in s ? s.lane : 'turn-rule' }, async () => {
     expect(await runHook(['user-prompt', '--harness', harness], {
+      ...(s.hurried ? {} : UNHURRIED),
       stdin: JSON.stringify({ prompt: s.prompt ?? PROMPT, session_id: `s-${dir.slice(-6)}`, cwd, ...(s.later ? { transcript_path: transcript } : {}) }),
       write: (text) => { out += text; }, cwd, configOverride: null, disablePushBanner: true, disableTelemetry: true, transcriptRoot: dir, turnRule: RULE,
       env: { CLAUDE_CODE_ENTRYPOINT: 'cli', ...(s.keyFrom ? { GBRAIN_EXAMPLE_KEY: s.key } : {}) },
@@ -261,7 +264,7 @@ describe('a server that is not known to be the owner\'s never sees the prompt', 
     const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: async (req) => { bodies.push(await req.clone().text()); return reply(req); } });
     try {
       const started = Date.now();
-      const text = await added('claude-code', { url: `http://127.0.0.1:${server.port}/mcp`, key: 'example' });
+      const text = await added('claude-code', { url: `http://127.0.0.1:${server.port}/mcp`, key: 'example', hurried: true });
       return { text, bodies, ms: Date.now() - started };
     } finally { await server.stop(true); }
   }
