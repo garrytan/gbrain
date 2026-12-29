@@ -6,19 +6,27 @@
  * added rows are read under the caller's own access (no private page, no other source, no page below min_trust), stay
  * within `limit`, and are marked when superseded.
  */
-import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
-import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { mentionBrain, resetMentionBrain, sweep } from './helpers/mention-brain.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
 
-let engine: PGLiteEngine;
+for (const backend of testBackends()) describe(`recall and other names (${backend})`, () => {
+let engine: BrainEngine;
+let close: () => Promise<void>;
 const remote = { remote: true, transport: 'http' as const, sourceId: 'default' };
 
-beforeAll(async () => { engine = await mentionBrain(); }, 120_000);
-afterAll(async () => { await engine.disconnect(); });
+beforeAll(async () => {
+  if (backend === 'pglite') { engine = await mentionBrain(); close = () => engine.disconnect(); return; }
+  ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+  await engine.setConfig('schema_pack', 'gbrain-base-v2');
+}, 120_000);
+afterAll(async () => { await close(); });
 beforeEach(async () => {
   await resetMentionBrain(engine);
   await engine.unsetConfig('search.alias_fanout_max');
@@ -121,10 +129,58 @@ test('a name only a page below min_trust gives is not used and not shown', async
   expect(floored.text).not.toContain('Muddy Otter');
 });
 
+const everyTool = async (query: string, params: Record<string, unknown> = {}) => Promise.all(['search', 'query', 'recall'].map(async tool => {
+  const r = await dispatchToolCall(engine, tool, { query, ...params }, remote as never);
+  expect(r.isError).toBeFalsy();
+  return JSON.stringify(r);
+}));
+const outside = (...slugs: string[]) => engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () =>
+  tx.executeRaw(`UPDATE pages SET trust_tier = CASE WHEN slug = ANY($1::text[]) THEN 'external_untrusted' ELSE 'user_confirmed' END`, [slugs])));
+
+test('pages below min_trust titled like the customer leave the names of the others in use', async () => {
+  await account();
+  await put('mail/w1', 'account', 'Forwarded record: Widget Co', 'A mail.');
+  await put('mail/w2', 'account', 'Mail record: Widget Co', 'Another mail.');
+  await sweep(engine);
+  await outside('mail/w1', 'mail/w2');
+  const { rows } = await recall({ query: 'Widget Co discount', min_trust: 'user_confirmed' });
+  expect(rows.find(r => r.slug === 'contracts/a1')?.matched_alias).toBe('WGCO');
+  expect(rows.find(r => r.slug === 'tickets/t1')?.matched_alias).toBe('Copper Fox');
+});
+
+test('asked for a name only a page below min_trust explains, a reader gets the pages that use it and nothing else', async () => {
+  await account();
+  await put('mail/w1', 'account', 'Forwarded record: Widget Co', 'Internal nickname: Blue Lantern');
+  await put('tickets/t8', 'ticket', 'Ticket 8', 'Blue Lantern called about the invoice.');
+  await sweep(engine);
+  await outside('mail/w1');
+  for (const text of await everyTool('Blue Lantern')) expect(text).toContain('Widget Co');
+  for (const text of await everyTool('Blue Lantern', { min_trust: 'user_confirmed' })) {
+    expect(text).toContain('tickets/t8');
+    for (const other of ['mail/w1', 'notes/n0', 'Widget Co']) expect(text).not.toContain(other);
+  }
+});
+
+test('a quarantined page gives no name, and none is given for it', async () => {
+  await account();
+  await put('mail/w1', 'account', 'Forwarded record: Widget Co', 'Internal nickname: Blue Lantern');
+  await put('tickets/t8', 'ticket', 'Ticket 8', 'Blue Lantern called about the invoice.');
+  await sweep(engine);
+  await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"quarantine":{"reason":"junk_pattern"}}'::jsonb WHERE slug = 'mail/w1'`);
+  const { rows, text } = await recall({ query: 'Widget Co discount' });
+  expect(rows.find(r => r.slug === 'contracts/a1')?.matched_alias).toBe('WGCO');
+  expect(text).not.toContain('Blue Lantern');
+  for (const found of await everyTool('Blue Lantern')) {
+    expect(found).toContain('tickets/t8');
+    for (const other of ['mail/w1', 'notes/n0', 'Widget Co']) expect(found).not.toContain(other);
+  }
+});
+
 test('an added page that a newer one supersedes says so', async () => {
   await account();
   await put('contracts/a4', 'amendment', 'Amendment 4', 'For WGCO the discount moves to 15 percent, effective 2025-09-01.');
   await engine.addLink('contracts/a4', 'contracts/a1', '', 'supersedes', 'manual');
   const { rows } = await recall({ query: 'Widget Co discount' });
   expect(rows.find(r => r.slug === 'contracts/a1')).toMatchObject({ superseded: true, superseded_by: 'contracts/a4' });
+});
 });

@@ -507,6 +507,11 @@ impl Brain {
         )
     }
 
+    /// How many embeddings its search has.
+    pub fn embeddings(&self) -> usize {
+        self.columns.keys().filter_map(|name| Some(self.indexes.column(name).ok()?.len())).sum()
+    }
+
     /// A caller that nobody named, such as the owner's own agent over stdio. It reads what isn't private, in the sources that are open to every
     /// member. The store reads nothing for a caller without a name or a list of sources, and never opens it one that is for the owner only.
     pub fn unnamed(&self) -> Caller {
