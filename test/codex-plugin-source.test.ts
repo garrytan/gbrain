@@ -66,11 +66,13 @@ describe('the Codex plugin source after an upgrade', () => {
     expect(await move(around(table))).toEqual({ text: around(table), lines: [] });
   });
 
-  test('an entry gbrain cannot edit is left alone and named with the command that fixes it; a broken config is left alone', async () => {
+  test('an entry gbrain cannot edit is left alone and named with the command that fixes it; a broken config is left alone and named', async () => {
     const inline = `marketplaces = { gbrain = { source_type = "git", source = "${OLD}", ref = "codex-plugin" } }\n`;
     const { text, lines } = await move(inline);
     expect(text).toBe(inline);
     expect(lines.join('\n')).toContain(`codex plugin marketplace add ${CODEX_PLUGIN_SOURCE}`);
-    expect(await move('[marketplaces.gbrain\n')).toEqual({ text: '[marketplaces.gbrain\n', lines: [] });
+    const broken = await move('[marketplaces.gbrain\n');
+    expect(broken.text).toBe('[marketplaces.gbrain\n');
+    expect(broken.lines).toEqual([expect.stringContaining('could not be read')]);
   });
 });

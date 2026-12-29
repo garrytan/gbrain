@@ -171,8 +171,8 @@ the plugin snapshot (skills + manifests), and `gbrain upgrade` the binary the
 launcher resolves. The old plugin works with a newer binary, so upgrade the
 binary first. If the version doesn't change, see
 [An old version that stays put](../guides/upgrades-auto-update.md#old-version-stays).
-If the plugin's version doesn't change, see which source it was
-[installed from](#install-as-a-codex-plugin-recommended).
+If only the plugin stays old, see
+[which source it came from](#install-as-a-codex-plugin-recommended).
 
 ## Connect without the plugin
 

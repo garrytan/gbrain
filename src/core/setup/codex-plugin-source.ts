@@ -23,7 +23,10 @@ const OLD_SOURCE = /^https:\/\/github\.com\/garrytan\/gbrain(\.git)?\/?$/;
 export function moveCodexPluginSource(log: (line: string) => void = console.log): void {
   const path = codexConfigPath();
   let entry: Record<string, unknown> | undefined;
-  try { entry = readCodexTomlTable(path, MARKETPLACE) as Record<string, unknown> | undefined; } catch { return; }
+  try { entry = readCodexTomlTable(path, MARKETPLACE) as Record<string, unknown> | undefined; } catch (e) {
+    log(`Codex plugin: ${path} could not be read (${(e as Error).message.split('\n')[0]}), so the source of its gbrain plugin was not checked. Fix the file, then run gbrain post-upgrade.`);
+    return;
+  }
   if (typeof entry?.source !== 'string' || !OLD_SOURCE.test(entry.source)) return;
   if (entry.source_type !== 'git' || entry.ref !== 'codex-plugin' || entry.sparse_paths !== undefined) return;
   let why = 'its [marketplaces.gbrain] table is written in a way gbrain does not edit';
