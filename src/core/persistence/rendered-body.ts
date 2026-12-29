@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
-import { parseMarkdown, type ParseOpts } from '../markdown.ts';
+import { parseMarkdown, parseMarkdownHead, type ParseOpts } from '../markdown.ts';
 import type { ByteSource } from '../page-body/body-digests.ts';
 import { FRONTMATTER_HEAD_MAX_BYTES } from '../page-body/limits.ts';
 import { isSegmentedPage, pageBodyBytes, withoutBody } from '../page-body/page-shape.ts';
@@ -24,9 +24,11 @@ export async function holdsRenderedBody(engine: BrainEngine, slug: string, bytes
   const close = block.indexOf('\n---\n\n');
   if (close < 0) return false;
   const at = close + '\n---\n\n'.length;
-  // The block alone holds no body text, and its fields are the page's.
-  const { compiled_truth, timeline, ...parsed } = parseMarkdown(block.subarray(0, at).toString('utf8'), slug, { activePack });
-  if (compiled_truth || timeline) return false;
+  // The block alone holds no body text, and its fields are the page's. Without a title of its own the page takes one from
+  // the body, which is not read here; what gbrain renders always has it.
+  const head = block.subarray(0, at).toString('utf8');
+  const { compiled_truth, timeline, ...parsed } = parseMarkdown(head, slug, { activePack });
+  if (compiled_truth || timeline || !parseMarkdownHead(head, { activePack }).frontmatter.title) return false;
   const own = { ...parsed, compiled_truth: '', timeline: '' };
   const type = importedFileType(own, snapshot.page, false);
   if (digest(canonical({ ...own, frontmatter: withoutSafetyAssessments(own.frontmatter), type }, own.tags))

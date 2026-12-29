@@ -110,6 +110,20 @@ for (const backend of testBackends()) {
       }, 300_000);
     }
 
+    test('a title line deleted by hand, so that the heading names the page, still refuses', async () => {
+      await managedBrain(async ({ engine, ctx, root }) => {
+        const named = parseMarkdown('Text.', SLUG).title;
+        await op(ctx, 'put_page', { slug: SLUG, content: page().replace('title: Meeting log', `title: ${named}`).replace(PARAGRAPHS[0]!, `# Board meetings\n\n${PARAGRAPHS[0]}`) });
+        const file = join(root, `${SLUG}.md`), own = readFileSync(file, 'utf8'), edited = own.replace(`title: ${named}\n`, '');
+        expect(edited === own).toBe(false);
+        expect(parseMarkdown(edited, SLUG).title).toBe('Board meetings');
+        writeFileSync(file, edited);
+        expect(await codeOf(op(ctx, 'add_tag', { slug: SLUG, tag: 'reviewed' }))).toBe('source_changed');
+        expect(readFileSync(file, 'utf8') === edited).toBe(true);
+        expect((await row(engine)).storage).toBe('segmented');
+      }, { databaseUrl });
+    }, 300_000);
+
     test('a real local edit of a stuck page still refuses, and the edit stays', async () => {
       await managedBrain(async ({ engine, ctx, root }) => {
         await op(ctx, 'put_page', { slug: SLUG, content: page() });
