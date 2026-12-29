@@ -80,8 +80,8 @@ pub struct Ask {
     pub zone: Zone,
     /// The stages that may run, of `steps::STAGES`. None is all of them.
     pub stages: Option<Vec<String>>,
-    /// The model that reads the first results again. None is none.
-    pub rerank: Option<rerank::Model>,
+    /// The host has a model that reads the first results again. None is none.
+    pub rerank: Option<rerank::Rerank>,
 }
 
 impl Ask {
@@ -123,7 +123,9 @@ pub struct Answer {
     /// The other names that were searched too, with the page that has both.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<Called>,
-    pub rerank: rerank::Reranking,
+    /// What the model that `Ask::rerank` is about has to read. Empty if no order of them would change this answer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub passages: Vec<rerank::Passage>,
     /// The last save the answer was read at, and the last one it was checked against before it left. For the host only: how far they moved
     /// tells a caller about saves it may not see.
     #[serde(skip)]
@@ -257,7 +259,7 @@ impl<'a> Search<'a> {
     /// Answers whoever `who` says is asking. It says so again before the answer leaves, because the sources of a caller that nobody named are looked
     /// up before the question: if one of them isn't open to him any more, the question starts over.
     pub fn query_as(&self, who: impl Fn() -> Caller, ask: &Ask) -> Result<(Caller, Answer)> {
-        if ask.limit == 0 || ask.limit > LIMIT_MOST || ask.offset > OFFSET_MOST {
+        if ask.limit == 0 || ask.limit > LIMIT_MOST || ask.offset > OFFSET_MOST || ask.rerank.as_ref().is_some_and(|r| r.first > OFFSET_MOST) {
             return Err(Error::Refused("limit_out_of_range".into()));
         }
         if ask.lists() && ask.kinds.is_empty() && ask.since.is_none() && ask.until.is_none() {
@@ -289,7 +291,7 @@ impl<'a> Search<'a> {
         self.at(Step::Admitted);
         let names = steps::names(ask.stages.as_deref())?;
         let (within, listed) = self.set(gate, ask)?;
-        let pool = POOL_LEAST.max(2 * ask.limit);
+        let pool = POOL_LEAST.max(2 * ask.limit).max(ask.rerank.as_ref().map_or(0, |r| r.first));
         let mut pages = HashMap::new();
         let mut titles = Pages::new();
         if ask.lists() {
@@ -311,7 +313,9 @@ impl<'a> Search<'a> {
             }
         }
         let mut ranked = fuse::beside(fuse(&lists, pool), fuse(&other, pool));
-        rerank::rerank(gate, &ask.text, ask.rerank.as_ref(), &mut ranked, &mut answer)?;
+        if let Some(asked) = ask.rerank.as_ref().filter(|r| ask.offset < r.first + alone.len()) {
+            answer.passages = rerank::rerank(gate, asked, &mut ranked, &pages)?;
+        }
         // Another name typed alone finds its page, also where the text never says it.
         for page in alone.into_iter().rev().filter(|p| within.contains(*p)) {
             let first = match ranked.iter().position(|e| e.page == page) {
@@ -361,7 +365,6 @@ impl<'a> Search<'a> {
         }
         let rows = self.rows(gate, ask, &ranked, &pages, &Pages::new())?;
         answer.results = replaced(gate, rows.into_iter().skip(ask.offset).collect())?;
-        answer.rerank.state = "off";
         answer.settle(listed, ask);
         self.at(Step::Read);
         let checked_at = gate.unchanged()?;
@@ -596,7 +599,7 @@ impl Answer {
             degraded: Vec::new(),
             results: Vec::new(),
             names: Vec::new(),
-            rerank: rerank::Reranking::default(),
+            passages: Vec::new(),
             read_at: gate.read_at(),
             checked_at: 0,
             took: Took::default(),

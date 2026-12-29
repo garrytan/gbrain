@@ -285,6 +285,11 @@ export interface GBrainConfig {
     cjk_keyword_deadline_ms?: number;
     /** #6495 Postgres keyword/title statement_timeout in ms (postgres-engine/keyword-statement-timeout.ts); file > DB, resolved per connection. */
     keyword_statement_timeout_ms?: number;
+    /** On the rust-next engine only (core/rust-next/search-settings.ts). The other engines keep these in the brain's config table. */
+    mode?: string;
+    reranker?: { enabled?: boolean; model?: string; top_n_in?: number; timeout_ms?: number };
+    contextual_retrieval?: string;
+    contextual_retrieval_disabled?: boolean;
   };
 
   /**

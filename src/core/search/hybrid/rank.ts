@@ -25,6 +25,8 @@ import { collapseResults, prefetchPageFacts } from '../collapse.ts';
 import { applyGeneratedDemotion, readGeneratedPages } from '../provenance-demotion.ts';
 import { applyPostCollapseStubPriors, applyRankPriors, postCollapseStubPriorForRow } from '../rank-priors.ts';
 import { type RerankFailedReason, type RerankPassThroughReason, type RerankSkipReason, type RerankerOpts, applyReranker } from '../rerank.ts';
+import { resolveEffectiveRerankerOpts } from '../reranker-depth.ts';
+export { resolveEffectiveRerankerOpts };
 import { getRerankerModel, requireConfig, type RerankMeta } from '../../ai/gateway.ts';
 import { rerankerReadiness } from '../../ai/reranker-readiness.ts';
 import { applyEvidenceGate, recordRerankReceipts, startRerankShadow } from '../decide-stage.ts';
@@ -417,46 +419,12 @@ export function postCollapseStubPrior(req: HybridRequest, row: SearchResult): nu
   return req.resolvedMode.rank_priors ? postCollapseStubPriorForRow(row, req.query, rankPriorsCtx(req)) : 1;
 }
 
-const RERANKER_LIMIT_TRACK_CAP = 50;
 const CONVERSATION_SIBLING_MAX_PAGES = 20;
 const CONVERSATION_SIBLING_CHUNKS_PER_PAGE = 6;
 const CONVERSATION_SIBLING_MAX_DISPLACE = 8;
 
 function pageKeyOf(r: Pick<SearchResult, 'slug' | 'source_id'>): string {
   return `${r.source_id ?? 'default'}:${r.slug}`;
-}
-
-/**
- * Resolve effective reranker options for a hybrid request (GST-6233 B1):
- * when the caller did not pin an explicit `opts.reranker.topNIn`, expand
- * `topNIn` to track `req.limit` up to 50 so larger limit calls rerank their
- * full return window instead of hard-clipping at balanced's default 25.
- */
-export function resolveEffectiveRerankerOpts(
-  req: Pick<HybridRequest, 'opts' | 'resolvedMode' | 'limit'> & {
-    modeInput?: Pick<HybridRequest['modeInput'], 'overrides' | 'perCall'>;
-  },
-) {
-  const { opts, resolvedMode, modeInput } = req;
-  const baseRerankerOpts = opts?.reranker ?? {
-    enabled: resolvedMode.reranker_enabled,
-    topNIn: resolvedMode.reranker_top_n_in,
-    topNOut: resolvedMode.reranker_top_n_out,
-    model: resolvedMode.reranker_model,
-    timeoutMs: resolvedMode.reranker_timeout_ms,
-  };
-  const baseTopNIn = baseRerankerOpts.topNIn ?? resolvedMode.reranker_top_n_in;
-  const hasExplicitTopNIn =
-    opts?.reranker?.topNIn !== undefined ||
-    modeInput?.overrides?.reranker_top_n_in !== undefined ||
-    modeInput?.perCall?.reranker_top_n_in !== undefined;
-  const limitTrackedTopNIn = !hasExplicitTopNIn
-    ? Math.max(baseTopNIn, Math.min(Math.max(0, req.limit), RERANKER_LIMIT_TRACK_CAP))
-    : baseTopNIn;
-  const effectiveTopNIn = Math.max(limitTrackedTopNIn, resolvedMode.diverse_pool_depth);
-  return effectiveTopNIn !== baseRerankerOpts.topNIn
-    ? { ...baseRerankerOpts, topNIn: effectiveTopNIn }
-    : baseRerankerOpts;
 }
 
 /**

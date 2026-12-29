@@ -1255,9 +1255,14 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   replaced which is what was saved, never read from wording: two notes that disagree aren't recognised as a change. A fact that was only ended isn't
   listed, nor one whose replacement the caller can't read. `query` and `search` don't look for a question's words in saved facts; `recall` does.
 - **Switching a search off.** `GBRAIN_SEARCH_ARMS` or `search_arms` in the config: `hybrid`, `keyword` or `vector`.
-- **Reranking, off unless it is named.** `GBRAIN_SEARCH_RERANK` or `search_rerank`: `llama-server-reranker:<model>`. The model reads the first 25 passages
-  again. It runs at `LLAMA_SERVER_RERANKER_BASE_URL`, on this machine or another; the address must start with `http://`, because the engine has no TLS yet. If it fails, the order stays as it was and
-  `_meta.retrieval.rerank` says why.
+- **Reranking.** A model reads the first passages again and sorts them, with the same settings, providers and time limit as on Postgres: on in `balanced` and `tokenmax` once the
+  model's key is there (`voyage:rerank-3-lite` unless you name another), off in `conservative`. It gets the question and the first 25 passages (50 in `tokenmax`, and up to 50 for a higher `limit`), and only
+  what this caller's search found, so for the owner private pages too. A provider that is down, slow or refuses costs only the sorting: the answer keeps its order, and `degraded` and
+  `_meta.retrieval.rerank` say why. A page that is closed or changed meanwhile isn't shown for its old text. `search` with `match: keyword` and lists send nothing. Results that are there for another name keep their places
+  between the others.
+- **Search settings.** They have the names they have on Postgres and are in config.json, set with `gbrain config set`: `search.mode`, `search.reranker.enabled`, `search.reranker.model`, `search.reranker.top_n_in`,
+  `search.reranker.timeout_ms`, `search.contextual_retrieval` and `search.contextual_retrieval_disabled`. A value that means nothing is an error, never a default. `GBRAIN_SEARCH_RERANK` or `search_rerank`
+  stands above them: `none`, or a model such as `llama-server-reranker:<model>`. `gbrain engine copy` says which of them your Postgres brain has. `gbrain serve` reads them when it starts.
 
 What it does differently from the PostgreSQL engine today:
 
@@ -1267,6 +1272,8 @@ What it does differently from the PostgreSQL engine today:
 | Titles are searched on their own, as a list beside keywords and vectors | Every passage is found by the words of its page's title too, and the title alone is one more entry in the keyword list. A result says when it matched |
 | Ranks are added up, and mixed with the cosine (0.7 and 0.3) | How well a page fits is added up, not its rank: where its score lies between that of any page and the best one. Keyword points only count for the share of the question's words that the passage has |
 | Title, backlink, salience, recency and intent boosts | None yet |
+| The reranker also gets more passages of the same conversation and of rare words, and `search.reranker.top_n_out` can cut the answer after it | It gets the first passages as they are, and `top_n_out` isn't there: with `offset` every result would no longer come exactly once |
+| In `tokenmax`, a passage is embedded with its page's title and an outline that a model writes for it | With the title only, also in `balanced`; no call is paid for an outline. Embeddings that are there stay as they are: a new title alone embeds nothing again |
 | At most 60% of the results from one page type | No such limit, for lists or anything else |
 | Rows carry `page_id` and `chunk_id` | They don't: gaps in the numbers would tell a caller about pages it can't see |
 | `recall` ranks facts for a question by words and by meaning | By words only: a fact needs more than a third of the question's words, so two of three or four. Its `facts_degraded` says `keyword_only` |
@@ -1317,7 +1324,7 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **Pushing is up to you.** Commits stay on this machine unless the source's `push` in `sources.json` is `"usual"` (the repository's own remote) or `{"to": "name"}`. Until then every answer about a committed save says
   that it's only on this machine, and why if a push fails. `gbrain-engine status <dir>` says it for each source, with what waits for a person and which of the repository's hooks don't run for these commits.
 - **Found by meaning.** A save never waits for the embedding model and never fails because of it: until its embedding is there, a page is found by its words, and a search that lacks any says `[gbrain degraded: …]`.
-  GBrain then has the passages embedded with the `embedding_model` of the config: after a save on the command line in a process of its own, and in `gbrain serve` as it runs, once a minute at least. An edit pays only for the passages it changed, and one GBrain at a time
+  GBrain then has the passages embedded with the `embedding_model` of the config, each with its page's title before it: after a save on the command line in a process of its own, and in `gbrain serve` as it runs, once a minute at least. An edit pays only for the passages it changed, and one GBrain at a time
   does it. All passages go to that model, those of private pages too, except pages with `embed_skip: true` between the `---` lines. If the model doesn't answer, everything stays as it is and is tried again.
   `gbrain embed` does it now, `gbrain embed --dry-run` says what is missing, what it would cost at most, why the last try failed and which passages the model refuses. Above $0.50, or 10,000 passages at an unknown price, nothing starts by itself: `gbrain embed` asks,
   and `--yes` answers. The brain must have been made with a column for this model: its name and width in small letters with `_` between them, as in `voyage_voyage_4_2048` for 2048 numbers from `voyage:voyage-4`. `gbrain embed` says which ones it has.
