@@ -8,19 +8,21 @@ import { degradedStampFor, degradedStampLine } from '../../core/degraded-stamp.t
 import { isRelativeDateDuration, resolveDateBoundary } from '../../core/search/date-bounds.ts';
 import type { SearchTimingsMeta } from '../../core/search/stage-timings.ts';
 import type { SearchResult } from '../../core/types.ts';
+import { isValidSourceId } from '../../core/source-id.ts';
 import { ALL_SOURCES, resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
 import { SAVED_FACTS_NOTICE_MAX_CHARS, wholeItemsWithin } from '../../mcp/saved-facts-notice.ts';
 import { ask, rustNextConfig } from './client.ts';
 
 /** Who asks, as the host has verified it: the command line on the brain's own machine, a member, or nobody. Never from a request's text. */
-export type Caller = { local: true } | { member?: string };
+export type Caller = ({ local: true } | { member?: string }) & { /** He wants to hear of these sources alone. */ only?: string[] };
 export type Arms = 'hybrid' | 'keyword' | 'vector';
 
 const DEFAULT_LIMIT = 10;
+const DEFAULT_SEARCH_LIMIT = 20;
 const LIMIT_MOST = 100;
 const EMBED_MS = 8_000;
 const RERANK_MS = 5_000;
-const PARAMS = ['query', 'limit', 'offset', 'types', 'since', 'until', 'fields', 'explain', 'include_meta', 'token_budget', 'snippet_chars', 'expand', 'cross_modal'];
+const PARAMS = ['query', 'limit', 'offset', 'types', 'since', 'until', 'fields', 'explain', 'include_meta', 'token_budget', 'snippet_chars', 'expand', 'cross_modal', 'source_id', 'source_ids'];
 
 interface Vote { arm: 'vector' | 'keyword'; /** The other name of what the question names, if the page was found by that. */ called?: string; [k: string]: unknown }
 interface Row {
@@ -40,7 +42,7 @@ interface Answer {
   finished: boolean; complete?: boolean; list?: List;
 }
 
-const invalid = (message: string, suggestion: string) => opError('invalid_params', message, suggestion);
+export const invalid = (message: string, suggestion: string) => opError('invalid_params', message, suggestion);
 
 /** The column of a model's embeddings. Another model, or another width, is another column. */
 export function columnOf(model: string, dimensions: number): string {
@@ -146,15 +148,31 @@ function checked(params: Record<string, unknown>) {
   };
 }
 
-interface Embedded { vector?: number[]; column: string; missing?: 'no_provider' | 'embedding_disabled' | 'provider_error' | 'timeout'; receipt?: object }
+export interface Embedded { vector?: number[]; column: string; missing?: 'no_provider' | 'embedding_disabled' | 'provider_error' | 'timeout'; receipt?: object }
 
-/** GBRAIN_SOURCE or a .gbrain-source file asks for one source. This engine always looks in every source the caller may read, so it says so instead. */
-export function refuseSourcePin(): void {
+/** The source that GBRAIN_SOURCE or a .gbrain-source file names. It is the only one that is asked if a request names none itself, and the usual one for a save. */
+export function pinnedSource(): string | undefined {
   const pin = resolveSourceIdEngineFree(null);
-  if (!pin || pin === ALL_SOURCES) return;
-  const from = process.env.GBRAIN_SOURCE ? 'GBRAIN_SOURCE' : 'a .gbrain-source file';
-  throw opError('engine_capability_missing', `The rust-next engine can't search only the source "${pin}" yet, which ${from} asks for.`,
-    'To search every source you may read, set GBRAIN_SOURCE=__all__ for this command.', { why: 'It would have answered from other sources too. Nothing was searched.' });
+  return pin && pin !== ALL_SOURCES ? pin : undefined;
+}
+
+/** The caller, kept to the sources that the request names, or else to the pinned one. */
+export function keptTo(caller: Caller, params: Record<string, unknown>, pinned?: string): Caller {
+  if (caller.only) return caller;
+  const given = (v: unknown) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0);
+  const [one, several] = [params.source_id, params.source_ids].map(v => (given(v) ? v : undefined));
+  if (one !== undefined && one !== ALL_SOURCES && (typeof one !== 'string' || !isValidSourceId(one))) throw invalid('source_id must be the id of one source.', `Correct source_id, or pass ${ALL_SOURCES} for every source you can read.`);
+  if (several !== undefined && (!Array.isArray(several) || !several.every(s => typeof s === 'string' && isValidSourceId(s)))) throw invalid('source_ids must be a list of source ids.', 'Pass source_ids as ["source-a", "source-b"]. Leave it out for every source you can read.');
+  if (one === undefined && several === undefined) return pinned === undefined ? caller : { ...caller, only: [pinned] };
+  if (one === undefined || one === ALL_SOURCES) return several === undefined ? caller : { ...caller, only: several as string[] };
+  if (several !== undefined && !(several as string[]).includes(one as string)) throw invalid(`source_ids doesn't have ${one}, which source_id asks for, so no source is left.`, 'Pass one of them.');
+  return { ...caller, only: [one as string] };
+}
+
+/** Somebody who isn't in the brain hears that. An empty answer would read as "no notes". */
+export function checkKnown(caller: Caller, reply: Record<string, unknown>): void {
+  const member = 'member' in caller ? caller.member : undefined;
+  if (member !== undefined && reply.caller_known !== true) throw opError('access_member_disabled', `There is no enabled member "${member}" in this brain.`, 'Ask the brain\'s owner to add or enable this member.');
 }
 
 /** The question goes to the embedding model as it is, with no instruction before it. */
@@ -230,29 +248,33 @@ export function noticesOf(answer: QueryAnswer): string[] {
   return out;
 }
 
-export async function runRustNextQuery(config: GBrainConfig, caller: Caller, params: Record<string, unknown>): Promise<QueryAnswer> {
+/** `search`: the same search, for words and names, with more results. `match: keyword` sends nothing to an embedding model. */
+export async function runRustNextSearch(config: GBrainConfig, caller: Caller, { match, ...params }: Record<string, unknown>, pinned?: string): Promise<QueryAnswer> {
+  if (match !== undefined && match !== null && match !== 'hybrid' && match !== 'keyword') throw invalid('match must be hybrid or keyword.', 'Correct match, or leave it out.');
+  if (typeof params.query !== 'string' || !params.query.trim()) throw invalid('query must be some words or a name.', 'Pass the words in query.');
+  return runRustNextQuery(config, caller, { ...params, limit: params.limit || DEFAULT_SEARCH_LIMIT }, pinned, match === 'keyword' ? 'keyword' : undefined);
+}
+
+export async function runRustNextQuery(config: GBrainConfig, given: Caller, params: Record<string, unknown>, pinned?: string, only?: Arms, /** For several searches with one question, which is embedded once. */ shared: { question?: Promise<Embedded> } = {}): Promise<QueryAnswer> {
   const started = performance.now();
   const engine = rustNextConfig(config);
   const p = checked(params);
-  const arms = armsOf(config);
+  const caller = keptTo(given, params, pinned);
+  const arms = only ?? armsOf(config);
   const stages = stagesOf(config);
   const days = daysOf(config, params);
   const lists = !p.text.trim();
   const rerank = rerankOf(config);
-  // Nothing is sent to an embedding model for somebody who isn't in the brain, and an empty answer would read as "no notes".
-  const member = 'member' in caller ? caller.member : undefined;
-  const known = (reply: Record<string, unknown>) => {
-    if (member !== undefined && reply.caller_known !== true) throw opError('access_member_disabled', `There is no enabled member "${member}" in this brain.`, 'Ask the brain\'s owner to add or enable this member.');
-  };
-  if (member !== undefined) known(await ask(engine, { op: 'knows', caller }));
+  // Nothing is sent to an embedding model for somebody who isn't in the brain.
+  if ('member' in caller && caller.member !== undefined) checkKnown(caller, await ask(engine, { op: 'knows', caller }));
   const embedAt = performance.now();
-  const question: Embedded = arms === 'keyword' || lists ? { column: '' } : await embedded(config, p.text);
+  const question: Embedded = arms === 'keyword' || lists ? { column: '' } : await (shared.question ??= embedded(config, p.text));
   const embeddedAt = performance.now();
   const reply = await ask(engine, { op: 'query', caller, ask: {
     text: p.text, mode: arms, limit: p.limit, offset: p.offset, kinds: p.types, column: question.column, ...days, ...(stages ? { stages } : {}), ...(rerank ? { rerank } : {}),
     ...(question.vector ? { vector: question.vector } : {}), ...(question.missing ? { vector_missing: question.missing } : {}),
   } });
-  known(reply);
+  checkKnown(caller, reply);
   const answer = reply.answer as Answer;
   const took = reply.took_us as { vector: number; keyword: number; total: number };
   // The engine names itself. An answer that doesn't say where it comes from isn't one.
