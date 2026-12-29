@@ -1,14 +1,13 @@
 /** Post-sync `.gitignore` management for db_only directories. */
 import { assertManagedFilesystemWrite } from '../../core/persistence/filesystem-guard.ts';
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync, statSync } from 'fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { serr } from '../../core/console-prefix.ts';
-import { loadStorageConfig, findDbOnlyCollisions, slugFolder } from '../../core/storage-config.ts';
+import { loadStorageConfig, findDbOnlyCollisions, foldersOnDisk, slugFolder } from '../../core/storage-config.ts';
 import { getConfiguredCollectorOutputs } from '../integrations.ts';
 import { discoverGitRoot, gitRelativePath } from '../../core/sync-git.ts';
 import { git } from '../../core/git/git-run.ts';
 import { literalPathspecs } from '../../core/git-env.ts';
-import { slugifySegment } from '../../core/sync.ts';
 
 /**
  * #753/#774: `.gitignore` must be managed at the git ROOT — when a source's
@@ -34,16 +33,9 @@ export function manageGitignoreAtGitRoot(path: string, engineKind?: 'pglite' | '
   }
 }
 
-/** The folders on disk that hold a declared directory's pages: of its name, or with a name that gives the same slugs. A symbolic link isn't one. */
-function foldersOnDisk(root: string, dir: string): string[] {
-  let found = [''];
-  for (const part of dir.split('/').filter(Boolean)) {
-    const slug = slugifySegment(part);
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- root is the operator-configured local sync repo and `base` is built from names this loop listed under it; listing only
-    found = found.flatMap(base => readdirSync(join(root, base), { withFileTypes: true })
-      .filter(entry => entry.isDirectory() && (entry.name === part || (slug !== '' && slugifySegment(entry.name) === slug))).map(entry => `${base}${entry.name}/`));
-  }
-  return found;
+/** `foldersOnDisk` of each declared directory; one that can't be listed gets no line, and the warning after it says what Git lets through. */
+function foldersOfPages(root: string, declared: Iterable<string>): string[] {
+  return [...declared].flatMap(dir => { try { return foldersOnDisk(root, dir); } catch { return []; } }); // silent-read-ok: see above
 }
 
 /** Git's own answer on each folder on disk that holds pages of a db_only folder of the source's own gbrain.yml: whether it is ignored, and which of its files are in Git. Only reports; the owner decides. */
@@ -150,6 +142,7 @@ export function manageGitignore(
   // Both files count: the source's own gbrain.yml (docs/guides/shared-checkout-git.md) and the one at the Git root
   // (docs/storage-tiering.md). The lines go in the root's .gitignore, so the source's directories get its folder in front.
   const dbOnly = new Set<string>();
+  const onDisk: string[] = []; // the same folders under the name they have on disk, `Media/` for `media/`
   const inSource = new Set<string>(); // as declared: a collector's output_path is relative to the source
   for (const dir of new Set([repoPath, sourcePath])) {
     try {
@@ -160,6 +153,7 @@ export function manageGitignore(
         // gbrain saves a new page of `Meeting Notes/` in `meeting-notes/`, so both names are kept out of Git.
         for (const name of [declared, slugFolder(declared) ?? declared]) dbOnly.add(folder ? `${folder}/${name}` : name);
       }
+      onDisk.push(...foldersOfPages(dir, inSource).map(name => folder ? `${folder}/${name}` : name));
     } catch (error) {
       // StorageConfigError (overlap) or read error — surface, don't manage.
       console.warn(
@@ -222,6 +216,17 @@ export function manageGitignore(
     if (!existingLines.has(entry) && (/^[#!]/.test(other) || !existingLines.has(other))) {
       linesToAdd.push(entry);
     }
+  }
+
+  // A rule that someone wrote for the folder on disk stays as it is; sync warns when it lets files through.
+  const rules = gitignoreContent.split('\n').map(line => line.trim());
+  for (const dir of onDisk) {
+    const entry = ignoreLine(dir), name = entry.replace(/^\/|\/$/g, '');
+    const isRuled = rules.some(line => {
+      const rule = line.replace(/^!?\/?/, '');
+      return [name, `${name}/`, `${name}/*`, `${name}/**`].includes(rule) || (line.startsWith('!') && rule.startsWith(`${name}/`));
+    });
+    if (!isRuled && !/[\r\n]/.test(dir) && !linesToAdd.includes(entry)) linesToAdd.push(entry);
   }
 
   if (linesToAdd.length === 0) return;

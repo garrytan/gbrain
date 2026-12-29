@@ -125,8 +125,17 @@ describe('a gbrain.yml folder written with a leading ./ or /', () => {
     expect(() => read('storage:\n  db_tracked:\n    - people/\n  db_only:\n    - ./people\n')).toThrow(StorageConfigError);
   });
 
-  test('declares nothing when no folder name is left', () => {
-    for (const entry of ['./', '/', '.']) expect(read(`storage:\n  db_only:\n    - ${entry}\n    - .private/\n`).db_only).toEqual(['.private/']);
+  test('names the same folder when it asks for all that is in it, and keeps those files out of Git', () => {
+    for (const [i, entry] of ['meetings/*', 'meetings/**', 'meetings/**/'].entries()) {
+      expect(read(`storage:\n  db_only:\n    - ${entry}\n`).db_only).toEqual(['meetings/']);
+      const repo = repoWith(`stars-${i}`, '', entry);
+      manageGitignoreAtGitRoot(repo, 'pglite');
+      expect([ignored(repo, 'meetings/kickoff.md'), ignored(repo, 'people/alice-example.md')]).toEqual([true, false]);
+    }
+  });
+
+  test('declares nothing when no folder name is left, or when it leaves the source', () => {
+    for (const entry of ['./', '/', '.', '../shared/', 'a/../../b/']) expect(read(`storage:\n  db_only:\n    - ${entry}\n    - .private/\n`).db_only).toEqual(['.private/']);
   });
 });
 

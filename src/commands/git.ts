@@ -23,7 +23,7 @@ import { capabilitiesForEngineKind } from '../core/engine-capabilities.ts';
 import { isSqlEngineKind } from '../core/sql-engine-kind.ts';
 import type { ManagedFilesystemRoot } from '../core/persistence/filesystem-guard.ts';
 import { guardStatus, installGuard, uninstallGuard } from '../core/git/commit-guard.ts';
-import { appendPushLog } from '../core/brain-repo-durability.ts';
+import { appendPushLog, isUnhardened } from '../core/brain-repo-durability.ts';
 import { opError } from '../core/ops/contract.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { writeStdoutFinal } from '../core/cli-force-exit.ts';
@@ -278,11 +278,12 @@ async function refreshLegacyManagedRoots(
 
 async function assertSourceCheckout(repo: string, opts: SourceCheckoutOpts = {}): Promise<SiblingCheckoutGuard | undefined> {
   let registered = registeredManagedRootRecords(false, true);
-  if (!registered.length) {
+  const unhardened = opts.fromHook === true && isUnhardened(repo);
+  if (!registered.length || unhardened) {
     // One core.hooksPath for every repository: Git runs that hook in all of them, and it pushes only those harden set up.
-    if (!opts.fromHook || hasBrainGitConfig(repo, repo) || existsSync(join(repo, 'scripts', 'brain-commit-push.sh'))) return undefined;
+    if (!opts.fromHook || !unhardened && (hasBrainGitConfig(repo, repo) || existsSync(join(repo, 'scripts', 'brain-commit-push.sh')))) return undefined;
     appendPushLog('not-set-up', '', '', repo); // the hook's own output goes to /dev/null
-    throw opError('checkout_not_a_source', `${repo} was not set up with gbrain sources harden, so the post-commit hook pushed nothing.`,
+    throw opError('checkout_not_a_source', `${repo} ${unhardened ? 'was taken back with gbrain sources unharden, or its source was removed' : 'was not set up with gbrain sources harden'}, so the post-commit hook pushed nothing.`,
       'Nothing to do if this repository is not a brain. If it is one, run gbrain sources harden <source-id>. To push it by hand, leave out --require-clean or name the repository with --path.');
   }
   const top = canonicalFilesystemPath(repo);

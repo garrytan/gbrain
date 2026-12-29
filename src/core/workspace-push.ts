@@ -544,14 +544,14 @@ function pushUrls(root: string, originUrl: string): string[] {
 }
 
 /**
- * Whether pushing HEAD to `url` adds imported chat files there. Asks the remote for its tip, because origin may have been
+ * Whether pushing `target` to `url` adds imported chat files there. Asks the remote for its tip, because origin may have been
  * pointed at another repository since the last fetch; what Git cannot tell counts as yes.
  */
-function addsChats(root: string, branch: string, url: string): boolean {
+function addsChats(root: string, target: string, branch: string, url: string): boolean {
   const tip = tryGit(root, [...pushSsrfFlags(), 'ls-remote', '--heads', '--end-of-options', url, `refs/heads/${branch}`], { timeoutMs: 120_000, auth: true })?.split(/\s/)[0];
   if (!tip) return true;
   // `-c` names a merge's files only where it differs from all its parents, so merging a branch older than the chats already there adds none.
-  return tryGit(root, ['log', '--full-history', '-c', '--root', '--name-only', '--format=', '--no-show-signature', '--no-follow', `${tip}..HEAD`, '--', OWNED_FOLDER_PATHSPEC]) !== '';
+  return tryGit(root, ['--no-replace-objects', 'log', '--full-history', '-c', '--root', '--name-only', '--format=', '--no-show-signature', '--no-follow', `${tip}..${target}`, '--', OWNED_FOLDER_PATHSPEC]) !== '';
 }
 
 /** File-plane off switch for the check and the warning: `gbrain config set push.allow_unverified_remote true`.
@@ -933,9 +933,7 @@ type PushFailure = Pick<WorkspacePushResult, 'reason' | 'code' | 'suggestion' | 
  * read from origin itself (the pull may have fetched another upstream remote) and leased on (#8902). Tags never ride
  * along. Returns the failure (blocked_history for a scan refusal), or null when pushed.
  */
-function pushScannedHead(root: string, branch: string, log: (line: string) => void, scanTimeoutMs?: number): PushFailure | null {
-  const target = tryGit(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
-  if (!target) return { status: 'error', reason: 'HEAD names no commit; nothing to push' };
+function pushScannedCommit(root: string, target: string, branch: string, log: (line: string) => void, scanTimeoutMs?: number): PushFailure | null {
   const heads = tryGit(root, [...pushSsrfFlags(), 'ls-remote', '--heads', 'origin', `refs/heads/${branch}`], { timeoutMs: 120_000, auth: true });
   if (heads === null) return { status: 'push_failed', reason: `could not read origin's ${branch}; nothing pushed` };
   const fetched = !heads || tryGit(root, [...pushSsrfFlags(), 'fetch', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-tags', 'origin',
@@ -1230,10 +1228,13 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
       log(`WARN: pull failed (${(e as Error).message.slice(0, 120)}); attempting push`);
     }
 
-    // Imported chats stay out of a public repository. Asked after the pull, so the remote's own commits are known here.
-    const chats = tryGit(root, ['rev-list', '--count', '--full-history', 'HEAD', '--', OWNED_FOLDER_PATHSPEC]) !== '0';
+    // Imported chats stay out of a public repository. Asked after the pull, so the remote's own commits are known here, about
+    // the one commit the push then names (another can land meanwhile) and the history it sends (`git replace` hides part of it from `git log`).
+    const target = tryGit(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
+    if (!target) return finish({ ok: false, status: 'error', repoRoot: root, branch, committed, reason: 'HEAD names no commit; nothing to push' });
+    const chats = tryGit(root, ['--no-replace-objects', 'rev-list', '--count', '--full-history', target, '--', OWNED_FOLDER_PATHSPEC]) !== '0';
     for (const url of chats ? urls : []) {
-      if (!await remoteIsPublic({ originUrl: url, repoDir: root }) || !addsChats(root, branch, url)) continue;
+      if (!await remoteIsPublic({ originUrl: url, repoDir: root }) || !addsChats(root, target, branch, url)) continue;
       const reason = PUBLIC_CHATS_REASON;
       log(`PUSH REFUSED: ${reason}`);
       return finish({ ok: false, status: 'refused_visibility', repoRoot: root, branch, committed, reason });
@@ -1250,7 +1251,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     if (notice) log(`WARN: ${notice}`);
 
     // 7. push — even with no new commit (a prior failure may have left local ahead).
-    const failed = pushScannedHead(root, branch, log, opts.scanTimeoutMs);
+    const failed = pushScannedCommit(root, target, branch, log, opts.scanTimeoutMs);
     if (failed) return finish({ ok: false, ...failed, repoRoot: root, branch, committed, ahead: aheadCount(root, branch), ...(notice ? { notice } : {}) });
 
     const ahead = aheadCount(root, branch) ?? 0;

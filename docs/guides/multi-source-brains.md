@@ -1019,7 +1019,8 @@ gbrain sources harden wiki --pat-file ~/.secrets/wiki-pat
 # Pull on demand (the cron calls the --path form, which never opens the DB):
 gbrain sources pull wiki
 
-# Remove the durability scaffolding (also runs automatically on `sources remove` and `sources purge`):
+# Remove the durability scaffolding (also runs automatically on `sources remove` and `sources purge`).
+# From then on no gbrain hook pushes this repository, also when another brain shares its hooks folder; harden takes it up again:
 gbrain sources unharden wiki
 ```
 

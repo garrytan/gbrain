@@ -626,6 +626,11 @@ function installLocalHook(repoPath: string, dryRun: boolean): { status: StepStat
   return { status: 'fixed', detail: `installed local untracked ${relative(repoPath, hookPath)}` };
 }
 
+/** `unharden` leaves this in the repository's Git config: a hook another brain brings back into a shared hooks folder doesn't push here. */
+const UNHARDENED_KEY = 'gbrain.unhardened';
+/** True when the owner took this repository back with `gbrain sources unharden`, or removed its source, since the last `harden`. */
+export const isUnhardened = (repoPath: string): boolean => gitConfigGet(repoPath, UNHARDENED_KEY, true) === 'true';
+
 function uninstallLocalHook(repoPath: string): boolean {
   const { dir } = resolveHooksDir(repoPath);
   const hookPath = join(dir, 'post-commit');
@@ -1391,6 +1396,7 @@ export async function hardenBrainRepo(opts: HardenOpts): Promise<DurabilityRepor
   // `git pull` in the shared checkout refuses instead of stashing others' work)
   push('hook', installLocalHook(repoPath, dryRun));
   if (!dryRun) {
+    gitConfigUnset(repoPath, UNHARDENED_KEY);
     try {
       gitConfigSet(repoPath, 'gbrain.cliPath', resolveGbrainCliPath());
       gitConfigSet(repoPath, 'rebase.autoStash', 'false');
@@ -1482,6 +1488,9 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
   };
   runStep('cron', () => removeDurabilityCron(sourceId, dryRun, opts.verifyCronOwnership ? repoPath : undefined), 'cron', 'no cron');
   const gitRepo = isGitRepo(repoPath);
+  if (gitRepo && !dryRun) {
+    try { gitConfigSet(repoPath, UNHARDENED_KEY, 'true'); } catch (e) { failures.push(e instanceof Error ? e : new Error(String(e))); }
+  }
   runStep('hook', () => (gitRepo ? (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)) : false), 'hook', 'no gbrain hook');
   runStep('credential', () => (gitRepo ? (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath)) : false), 'credential wiring', 'no gbrain credential wiring');
   opts.logger?.(steps.map(s => `[${s.step}] ${s.status}: ${s.detail}`).join('\n'));
