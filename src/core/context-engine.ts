@@ -974,11 +974,11 @@ async function rung3ReadWindow(engine: BrainEngine, fullPath: string, sessionId:
   const { runFactsPipeline } = await import('./facts/backstop.ts');
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   const { runNextCorpusWindow } = await import('./context/corpus-windows.ts');
-  const speaker = (await import('./context/session-speaker.ts')).speakerOf(fullPath); // #8080: the session's agent speaker, as the sweep and harvest pass it
+  const ofSession = (await import('./context/corpus-source.ts')).factsOfSession(fullPath); // #8080: the session's agent speaker, as the sweep and harvest pass it
   return runNextCorpusWindow(fullPath, {
     overBudget, signal, scrubberMode, source,
     failures: { fingerprint: await extractionConfigFingerprint(engine).catch(() => null) },
-    extract: text => runFactsPipeline(text, { engine, sourceId: source.id, sessionId, source: 'hook:compact', ...speaker, mode: 'inline', remote: false, abortSignal: signal }),
+    extract: text => runFactsPipeline(text, { engine, sourceId: source.id, sessionId, source: 'hook:compact', ...ofSession, mode: 'inline', remote: false, abortSignal: signal }),
   });
 }
 

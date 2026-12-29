@@ -80,7 +80,7 @@ import {
   sessionCorpusFileName,
 } from '../core/context/corpus-segments.ts';
 import { isOwnMark, keepReplacedText, replaceFile } from '../core/context/corpus-marks.ts';
-import { isOwnCorpusFolder, isOwnFolder, openSessionCorpus } from '../core/context/corpus-source.ts';
+import { isOwnCorpusFolder, isOwnFolder, openSessionCorpus, recordPrivateNotes } from '../core/context/corpus-source.ts';
 import { hookLaneLabel, resolveSeat, seatReasonHint, writeSeatSidecar } from '../core/context/seat.ts';
 import { ownSessionClaim, serverTurn } from './hook-own-session-claim.ts';
 import { hookSpeakerDecision, type AncestorProcess } from '../core/context/session-speaker.ts';
@@ -562,7 +562,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
     const awaitServe = sessionStartAwaitsServe(j?.source, io.harness ?? 'claude-code', ws);
     const deadlineMs = io.sessionStartDeadlineMs ?? (awaitServe ? SESSION_START_SERVE_WAIT_DEADLINE_MS : budgets.sessionStartMs);
     let serveNotReady = false;
-    let packAsked = false, packSettled = false;
+    let packAsked = false, packSettled = false, privateNotes = false;
 
     const work = (async () => {
       // 1. MEMORY.md digest — allowlisted sections only, ≤3KB whole units [A3].
@@ -638,6 +638,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
         if (pack && !pack.ok && pack.error === 'source_mismatch' && outcome === 'ok') { outcome = 'degraded'; reason = 'source_mismatch'; } // #5941
         if (pack?.ok && pack.degradedReason === 'server_budget' && outcome === 'ok') { outcome = 'degraded'; reason = 'server_budget'; }
         if (pack?.ok && pack.block?.ownSessionNote) blocks.push({ key: 'health:own_session', priority: 10, text: pack.block.ownSessionNote, kind: 'atomic' });
+        privateNotes = pack?.ok === true && pack.block?.privateNotes === true;
         if (pack?.ok && pack.block?.text) blocks.push({ key: 'pack', priority: 45, text: pack.block.text, kind: 'pack' });
         else if (sessionStartPackUnanswered(res)) blocks.push(PACK_UNANSWERED_BLOCK);
         packSettled = true;
@@ -659,7 +660,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
       corePages: composedCore?.pages,
       sections,
       blocks,
-      harness: io.harness === 'codex' ? 'codex' : 'claude-code',
+      harness: io.harness === 'codex' ? 'codex' : 'claude-code', privateNotes,
     });
     const { text, quiet, emitted, first } = composeMeta;
     if (text) {
@@ -1497,7 +1498,7 @@ async function hookCompact(io: HookIo): Promise<number> {
     // when serve/IPC is unavailable). Per-step deadline degrades — a scan that
     // can't finish skips the segment ENTIRELY (never write unscanned content).
     const { dir, stamp, source } = await sessionCorpus(io, cfg, sessionId, io.cwd ?? (typeof j.cwd === 'string' ? j.cwd : hookSessionCwd()));
-    const speaker = hookSpeaker(io, dir, sessionId);
+    const speaker = hookSpeaker(io, dir, sessionId, transcriptPath);
     if (speaker.bank !== true) { if (speaker.bank === 'failed') outcome = 'degraded'; reason = speaker.reason; return; }
     seatReasons = [...speaker.reasons, ...captureSeat(io, dir, sessionId, transcriptPath)];
     const banked = await bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes, {
@@ -1644,7 +1645,7 @@ async function hookStop(io: HookIo): Promise<number> {
       const gated = gateWritebackTurn(lastUser.text, { scrubberMode: resolveNoiseScrubberConfigFromFile(cfg).mode });
       if (!gated.ok) return gated.reason; else if (gated.shadowWouldSkip) wbShadowWouldSkip = true;
       const { dir, stamp, source } = await sessionCorpus(io, cfg, sid, ws);
-      const speaker = hookSpeaker(io, dir, sid); // #8064: the speaker marker precedes the banked turn file
+      const speaker = hookSpeaker(io, dir, sid, conf.path); // #8064: the speaker marker precedes the banked turn file
       if (speaker.bank !== true) return speaker.reason;
       captureSeat(io, dir, sid, conf.path); // #4618: the seat precedes the banked turn file
       // The session's source rides IN THE NAME so the sweep fallback files the turn where the IPC lane below would.
@@ -1772,8 +1773,9 @@ async function clearDriftStatus(harness: string): Promise<void> {
   } catch { /* absent or unreadable: nothing to clear */ }
 }
 
-/** #8064: whether this session may be banked; an agent speaker is recorded first, and a failed record banks nothing (#8080 notes ride `reasons`). */
-function hookSpeaker(io: HookIo, dir: string, sessionId: string, openedByOtherClient?: boolean) {
+/** #8064: whether this session may be banked; private notes shown in it and an agent speaker are recorded first, and a failed record banks nothing (#8080 notes ride `reasons`). */
+function hookSpeaker(io: HookIo, dir: string, sessionId: string, transcript: string | undefined, openedByOtherClient?: boolean) {
+  if (!recordPrivateNotes(dir, sessionId, io.harness ?? 'claude-code', transcript)) return { bank: 'failed' as const, reason: 'private_notes_unrecorded', reasons: [] };
   return hookSpeakerDecision(dir, sessionId, { env: io.env ?? process.env, ...(io.processAncestry ? { ancestry: io.processAncestry } : {}), openedByOtherClient }, io.harness ?? 'claude-code');
 }
 
@@ -1895,7 +1897,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         if (parsed.genuineUserTurnIndexes.length === 0 && !parsed.turns.some(t => isRelayedMessageText(t.text)) && bytesN >= conf.size) degrade('no_user_turns');
         const { root, dir, stamp, source } = await sessionCorpus(io, cfg, sessionId, ws ?? hookSessionCwd());
         const ownFolder = isOwnCorpusFolder(root, await resolveHome()); // #13401: a folder the user chose holds their files too
-        const speaker = hookSpeaker(io, dir, sessionId, parsed.openedByOtherClient);
+        const speaker = hookSpeaker(io, dir, sessionId, conf.path, parsed.openedByOtherClient);
         if (speaker.bank !== true) {
           segmentMode = speaker.reason;
           if (speaker.bank === 'failed') degrade(speaker.reason);

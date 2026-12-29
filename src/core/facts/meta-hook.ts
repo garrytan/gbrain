@@ -52,6 +52,7 @@ import { isConfigTruthy } from '../config.ts';
 import { callerIdentityKey, ownedPageWithdrawalSubject } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { tagRecordVisibility } from '../memory-moment/contract.ts';
 import { admitsTrust, OWNER_TIER_FLOOR } from '../trust/tier.ts';
 import {
   canCorroborateCluster,
@@ -524,7 +525,7 @@ async function selectRankedHotFacts(
           ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
           ...(r.quoted ? { quoted: r.quoted } : {}),
         };
-        return !excludeFact(preview);
+        return !excludeFact(r.visibility === 'private' ? tagRecordVisibility(preview, 'private') : preview);
       });
     if (candidates.length === 0) return { rows: [], suppressed, alreadyQuoted: true, degradedBackfill };
   }
