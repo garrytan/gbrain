@@ -112,19 +112,29 @@ export async function overlayCanonicalBodies(query: ReadQuery, body: string, tim
     timeline: overlayWithdrawalBody(timeline, normalized.timeline ?? '', all) };
 }
 
-/** Strikes the withdrawn and leaves out the purged fact rows of page texts read from the stored columns, which can still hold such a row as it was. */
+/**
+ * Strikes the withdrawn and leaves out the purged fact rows of page texts read from the stored columns, which can still
+ * hold such a row as it was. World rows only: the projection these texts go through drops every other one.
+ */
 export async function strikeWithdrawnFacts(query: ReadQuery, pages: Array<{ source_id: string; slug: string; compiled_truth: string; timeline: string }>): Promise<void> {
-  for (const page of pages) {
-    if (!page.compiled_truth.includes('gbrain:facts:begin') && !page.timeline.includes('gbrain:facts:begin')) continue;
-    const seen = (table: string, at: string, purged: boolean) => `(SELECT visibility,fact_hash,min(${at})::text AS withdrawn_at,${purged} AS purged FROM ${table}
-        WHERE source_id=$1 AND visibility IN ('private','world') AND subject=$2 GROUP BY visibility,fact_hash)
-      UNION ALL (SELECT NULL,NULL,'',${purged} FROM ${table} WHERE source_id=$1 AND visibility IN ('private','world') AND subject='*' LIMIT 1)`;
-    const rows = await query<Omit<PageWithdrawal, 'fact_hash'> & { fact_hash: string | null }>(
-      `${seen('fact_withdrawals', 'withdrawn_at', false)} UNION ALL ${seen('fact_purges', 'purged_at', true)}`, [page.source_id, page.slug]);
-    const own = rows.filter((r): r is PageWithdrawal => r.fact_hash !== null);
-    const everywhere = (purged: boolean): GlobalPurgeMarker => ({ count: rows.filter(r => r.fact_hash === null && r.purged === purged).length, latest: null, world_only: false });
-    Object.assign(page, await overlayCanonicalBodies(query, page.compiled_truth, page.timeline, own, { sourceId: page.source_id, marker: everywhere(true), withdrawalMarker: everywhere(false) }));
-  }
+  const fenced = (text: string) => text.includes('gbrain:facts:begin');
+  const holding = pages.filter(page => fenced(page.compiled_truth) || fenced(page.timeline));
+  await Promise.all([...new Set(holding.map(page => page.source_id))].map(async sourceId => {
+    const mine = holding.filter(page => page.source_id === sourceId);
+    const seen = (table: string, at: string, purged: boolean) => `(SELECT subject,visibility,fact_hash,${at}::text AS withdrawn_at,${purged} AS purged FROM ${table}
+        WHERE source_id=$1 AND visibility='world' AND subject=ANY($2::text[]))
+      UNION ALL (SELECT '*',NULL,NULL,'',${purged} FROM ${table} WHERE source_id=$1 AND visibility='world' AND subject='*' LIMIT 1)`;
+    const rows = await query<Omit<PageWithdrawal, 'fact_hash'> & { subject: string; fact_hash: string | null }>(
+      `${seen('fact_withdrawals', 'withdrawn_at', false)} UNION ALL ${seen('fact_purges', 'purged_at', true)}`, [sourceId, mine.map(page => page.slug)]);
+    const everywhere = (purged: boolean): GlobalPurgeMarker => ({ count: rows.filter(r => r.fact_hash === null && r.purged === purged).length, latest: null, world_only: true });
+    await Promise.all(mine.map(async page => {
+      const own = rows.filter((r): r is typeof r & PageWithdrawal => r.fact_hash !== null && r.subject === page.slug);
+      const [truth, timeline] = [page.compiled_truth, page.timeline].map(text => (fenced(text) ? text : ''));
+      const struck = await overlayCanonicalBodies(query, truth!, timeline!, own, { sourceId, marker: everywhere(true), withdrawalMarker: everywhere(false) });
+      if (truth) page.compiled_truth = struck.compiled_truth;
+      if (timeline) page.timeline = struck.timeline;
+    }));
+  }));
 }
 
 /**
