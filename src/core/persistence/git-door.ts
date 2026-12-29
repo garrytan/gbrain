@@ -56,6 +56,7 @@ import type { FileRecoveryRecord, SqlEngine } from './model.ts';
 import { nativeFileTarget } from './native-file-target.ts';
 import type { NativeLockHandle } from './native-lock.ts';
 import { recordCommitAsync } from '../git/commit-ledger.ts';
+import { obeyCommitHook } from '../git/user-hooks.ts';
 import { supersededBy } from './import-deferral.ts';
 import { committedBlob, headBlob, headCommit } from './pending-import.ts';
 
@@ -90,7 +91,7 @@ export const indexCommitIo: { close: (fd: number) => void; rename: (from: string
 
 const doorTurns = new Map<string, Promise<void>>();
 /** Refusals that keep their own code: the checkout's state, not the commit, stopped the write. */
-const TYPED = new Set(['git_detached_head', 'git_branch_unborn', 'git_index_locked', 'git_index_stale', 'git_target_changed', 'git_index_conflict']);
+const TYPED = new Set(['git_detached_head', 'git_branch_unborn', 'git_index_locked', 'git_index_stale', 'git_target_changed', 'git_index_conflict', 'git_hook_refused']);
 const landedFailures = new WeakSet<object>();
 
 /** One published file of a door commit and the state the commit must give its path. */
@@ -376,6 +377,12 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
 
       const noted = new Map(changed.flatMap(target => target.note ? [[target.rel, target.note] as const] : []));
       const message = commitMessage(changed.map(target => target.rel), noted).map(stripspace).filter(Boolean);
+      await obeyCommitHook(root, 'pre-commit', changed.flatMap(target => target.oid ? [join(root, target.rel)] : []), async () => {
+        const indexFile = join(scratch, `hook-index-${attempt}`);
+        const staged = await git({ ...session, indexFile }, ['read-tree', tree]);
+        if (staged.code !== 0) throw gitFailure('Cannot prepare the canonical Git index for the pre-commit hook.', `git read-tree failed: ${staged.stderr.trim().slice(0, 300)}.`);
+        return { env: { GIT_INDEX_FILE: indexFile } };
+      }, session.signal);
       const commit = await git(session, ['commit-tree', tree, '-p', head, ...commitMessageArgs(message, scratch)]);
       if (commit.code !== 0) throw gitFailure('Cannot commit the canonical Git target.',
         `git commit-tree failed for ${changed.length} file(s); a missing Git identity (user.name, user.email) in that checkout is one cause to check.`);
