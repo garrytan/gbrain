@@ -137,6 +137,7 @@ jobs:
           bash scripts/run-with-receipt.sh rust-next google-engine -- bun test --timeout=600000 test/rust-next-google-engine.test.ts
           bash scripts/run-with-receipt.sh rust-next autopilot-engine -- bun test --timeout=600000 test/rust-next-autopilot-engine.test.ts
           bash scripts/run-with-receipt.sh rust-next hooks-engine -- bun test --timeout=600000 test/rust-next-hooks-engine.test.ts
+          bash scripts/run-with-receipt.sh rust-next doctor-engine -- bun test --timeout=600000 test/rust-next-doctor-engine.test.ts
           bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" rust-next
         env:
           GBRAIN_TEST_REQUIRE_RUST_NEXT: '1'
