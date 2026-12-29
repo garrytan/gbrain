@@ -303,6 +303,10 @@ impl Repo {
     }
     /// Held by whoever changes the checkout: a pass, or a push that takes in the other side's commits.
     pub(crate) fn alone(&self) -> Result<fs::File> {
+        // Another copy of the repository can have been put here meanwhile, and has none. A repository that isn't there gets nothing.
+        for folder in [&self.files.own, &self.files.own.join("aside")] {
+            let _ = fs::create_dir(folder);
+        }
         let f = fs::File::create(self.files.own.join("lock"))?;
         f.lock()?;
         self.left_locks()?;
@@ -1086,6 +1090,17 @@ impl Repo {
         let mut c = self.git();
         c.args(["merge-base", "--is-ancestor", commit, to]);
         run(&mut c, b"").is_ok_and(|r| r.0)
+    }
+    /// Whether this commit is there, or was once the newest one here. Then it was taken out, or a power cut has damaged it.
+    pub fn has_had(&self, commit: &str) -> Result<bool> {
+        if self.has(commit)? {
+            return Ok(true);
+        }
+        // Asked now: another repository can have been put here since this one was opened.
+        let log = format!("logs/{}", self.branch);
+        let log = line(self.git().args(["rev-parse", "--path-format=absolute", "--git-path", &log]))?;
+        let log = fs::read(log).unwrap_or_default();
+        Ok(log.windows(commit.len()).any(|w| w == commit.as_bytes()))
     }
     /// Whether this commit is there and whole.
     pub(crate) fn has(&self, commit: &str) -> Result<bool> {

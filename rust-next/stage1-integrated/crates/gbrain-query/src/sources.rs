@@ -36,8 +36,9 @@ impl Brain {
     }
 
     /// Follows one more repository from now on. `open`: everybody in the brain reads what isn't private in it, and otherwise the brain's owner alone. Who
-    /// reads a source that the brain knows already stays as it was. The same again changes nothing.
-    pub fn add_source(&self, dir: &Path, place: &Place, open: bool) -> Result<Value> {
+    /// reads a source that the brain knows already stays as it was. The same again changes nothing. `is_older`: the folder may be an older copy of the one the
+    /// brain's pages are from, and those it doesn't have go away.
+    pub fn add_source(&self, dir: &Path, place: &Place, open: bool, is_older: bool) -> Result<Value> {
         let brain = self.followed()?;
         let id = &place.source;
         if !is_id(id) {
@@ -56,7 +57,10 @@ impl Brain {
             }
         }
         // What can't be followed is refused before anything is written down.
-        let new = if there.is_none() { Some(brain.ready(place)?) } else { None };
+        let new = if there.is_none() { Some(brain.ready(place, is_older)?) } else { None };
+        if is_older && new.is_none() {
+            brain.goes_on_from_older(id)?;
+        }
         // A copy has the folders inside its own by their short names there.
         let mut all: Vec<Place> = listed(SOURCES, &std::fs::read(dir.join(SOURCES))?)?;
         let root = |p: &Place| dir.join(&p.root).canonicalize().ok();
