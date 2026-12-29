@@ -99,6 +99,8 @@ export class OperationError extends Error {
   public withdrawn?: WithdrawnDetail;
   /** A write-grant refusal's writable sources: only ids the caller's own grant lets it write, never another source (GBRA-200). */
   public writableSourceIds?: string[];
+  /** A retryable refusal's wait before the next attempt, in ms (`maintenance_busy`). */
+  public retryAfterMs?: number;
   /** #6643: a managed-sync refusal's owner-side classification (knock-on root, cursor fence snapshot); stored as the receipt's error_detail, never in the envelope. */
   public syncRefusal?: Record<string, unknown>;
   /** Set to 1 by opError(); toJSON() emits `contract_version` only when set. */
@@ -166,6 +168,7 @@ export class OperationError extends Error {
       ...(this.fenceIssues?.length ? { fence_issues: this.fenceIssues } : {}),
       ...(this.withdrawn ? { withdrawn: this.withdrawn } : {}),
       ...(this.writableSourceIds ? { writable_source_ids: this.writableSourceIds } : {}),
+      ...(this.retryAfterMs !== undefined ? { retry_after_ms: this.retryAfterMs } : {}),
       ...(this.retryable !== undefined ? { retryable: this.retryable } : {}),
       ...(provesNotAdmitted(this) ? { not_admitted: true } : {}),
       ...(this.contractVersion !== undefined ? { contract_version: this.contractVersion } : {}),
@@ -952,7 +955,7 @@ export interface Operation {
    * Local CLI callers (ctx.remote === false) bypass scope enforcement
    * because the trust boundary there is the OS, not OAuth scopes.
    */
-  scope?: 'read' | 'write' | 'admin' | 'sources_admin' | 'users_admin' | 'agent';
+  scope?: 'read' | 'write' | 'admin' | 'sources_admin' | 'users_admin' | 'agent' | 'executor';
   requiredScopes?: readonly string[];
   localOnly?: boolean;
   /**

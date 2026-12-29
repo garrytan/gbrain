@@ -129,7 +129,8 @@ describe('Webhook sync job extraction contract', () => {
   test('opts into extraction before the pushed commit is consumed', () => {
     const serveSource = surfaceFileSource('serve-http', 'src/commands/serve-http-webhooks.ts');
     const routeStart = serveSource.indexOf("'/webhooks/github'");
-    const queueStart = serveSource.indexOf('const job = await queue.add(', routeStart);
+    // Executor ports: the push sync is submitted through the work signal (minions: the same queued sync job).
+    const queueStart = serveSource.indexOf("type: 'source_changed'", routeStart);
     const responseStart = serveSource.indexOf('res.status(202)', queueStart);
     expect(routeStart).toBeGreaterThanOrEqual(0);
     expect(queueStart).toBeGreaterThan(routeStart);
@@ -137,7 +138,7 @@ describe('Webhook sync job extraction contract', () => {
 
     const routeSource = serveSource.slice(queueStart, responseStart);
     const payload = routeSource.match(
-      /queue\.add\(\s*'sync',\s*\{([\s\S]*?)\}\s*,\s*\{/,
+      /job:\s*\{\s*name:\s*'sync',\s*data:\s*\{([\s\S]*?)\}\s*,\s*opts:/,
     );
     expect(payload).not.toBeNull();
     expect(payload?.[1]).toMatch(/\bnoExtract:\s*false\b/);

@@ -6,7 +6,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import { MinionQueue } from '../queue.ts';
 
-export function makeExtractHandler(engine: BrainEngine): MinionHandler {
+/** `timeBudgetMs` bounds a stale sweep for a caller with less time than a worker (executor/external/jobs-drain.ts). */
+export function makeExtractHandler(engine: BrainEngine, limits: { timeBudgetMs?: number } = {}): MinionHandler {
   return async (job) => {
     rethrowIfAborted(job.signal, 'extract aborted');
     const { runExtractCore, extractStaleFromDB, STALE_TIME_BUDGET_MS } = await import('../../../commands/extract.ts');
@@ -26,6 +27,7 @@ export function makeExtractHandler(engine: BrainEngine): MinionHandler {
         sourceIdFilter,
         catchUp: false,
         signal: job.signal,
+        ...(limits.timeBudgetMs !== undefined ? { timeBudgetMs: limits.timeBudgetMs } : {}),
       });
       rethrowIfAborted(job.signal, 'extract aborted');
       // Internal 30-min budget hit with work remaining → chain a

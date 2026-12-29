@@ -107,7 +107,7 @@ describe('hasScope — multi-grant', () => {
 
 describe('ALLOWED_SCOPES — exact list pinned', () => {
   test('contains the canonical scopes including disjoint work_* scopes', () => {
-    expect(ALLOWED_SCOPES.size).toBe(15);
+    expect(ALLOWED_SCOPES.size).toBe(16);
     expect(ALLOWED_SCOPES.has('known_names')).toBe(true);
     expect(ALLOWED_SCOPES.has('read')).toBe(true);
     expect(ALLOWED_SCOPES.has('write')).toBe(true);
@@ -123,11 +123,13 @@ describe('ALLOWED_SCOPES — exact list pinned', () => {
     expect(ALLOWED_SCOPES.has('work_claim')).toBe(true);
     expect(ALLOWED_SCOPES.has('work_report')).toBe(true);
     expect(ALLOWED_SCOPES.has('work_verify')).toBe(true);
+    expect(ALLOWED_SCOPES.has('executor')).toBe(true);
   });
   test('list is sorted alphabetically (deterministic for wire/drift check)', () => {
     expect([...ALLOWED_SCOPES_LIST]).toEqual([
       'admin',
       'agent',
+      'executor',
       'known_names',
       'memory_confirm',
       'read',
@@ -297,7 +299,7 @@ describe('scopesSupportedForDiscovery', () => {
   });
   test('DCR off: every scope except operator-only agent, local-CLI-only memory_confirm, and work_* scopes', () => {
     const list = scopesSupportedForDiscovery({ enableDcr: false });
-    expect(list).toEqual(['admin', 'known_names', 'read', 'skill_editor', 'skill_publisher', 'skills_member_self', 'sources_admin', 'users_admin', 'write']);
+    expect(list).toEqual(['admin', 'executor', 'known_names', 'read', 'skill_editor', 'skill_publisher', 'skills_member_self', 'sources_admin', 'users_admin', 'write']);
     expect(list).toEqual(ALLOWED_SCOPES_LIST.filter((s) => s !== 'agent' && s !== 'memory_confirm' && !WORK_SCOPES.has(s)));
   });
   test('neither list advertises agent (delegation bindings are operator-only)', () => {

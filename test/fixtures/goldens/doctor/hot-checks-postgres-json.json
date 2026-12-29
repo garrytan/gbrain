@@ -1534,7 +1534,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 217/217 public tables",
+            "message": "RLS enabled on 220/220 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -1609,7 +1609,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 217 table(s) the applied migrations create exist.",
+            "message": "All 220 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -3285,6 +3285,17 @@
             "message": "No automatic embed-backfill is repeating the same failure.",
             "name": "embed_backfill_stalled",
             "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "details": {
+              "executor": "minions"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "Background work runs on the minions executor.",
+            "name": "external_executor",
+            "priority": "hygiene",
             "status": "ok"
           },
           {
@@ -7743,7 +7754,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 217/217 public tables",
+            "message": "RLS enabled on 220/220 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -7818,7 +7829,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 217 table(s) the applied migrations create exist.",
+            "message": "All 220 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -9494,6 +9505,17 @@
             "message": "No automatic embed-backfill is repeating the same failure.",
             "name": "embed_backfill_stalled",
             "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "details": {
+              "executor": "minions"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "Background work runs on the minions executor.",
+            "name": "external_executor",
+            "priority": "hygiene",
             "status": "ok"
           },
           {

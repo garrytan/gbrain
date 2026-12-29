@@ -124,6 +124,7 @@ const OP_AREAS: Record<string, string> = {
   watch_write_request: 'jobs', watch_cron: 'jobs', accept_wakeshift_terms: 'jobs',
   resume_job: 'jobs', replay_job: 'jobs', send_job_message: 'jobs',
   submit_agent: 'jobs', get_agent_job: 'jobs',
+  list_maintenance_phases: 'jobs', run_maintenance: 'jobs', plan_maintenance: 'jobs', submit_maintenance_result: 'jobs', list_events: 'jobs', // external executor
   // takes + think
   takes_list: 'takes', takes_search: 'takes', think: 'takes',
   takes_scorecard: 'takes', takes_calibration: 'takes',

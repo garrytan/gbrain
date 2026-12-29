@@ -38,7 +38,7 @@
 import { readSwitch } from '../core/config-switches.ts';
 import { existsSync } from 'fs';
 import type { BrainEngine, SourceRow } from '../core/engine.ts';
-import type { MinionQueue } from '../core/minions/queue.ts';
+import type { JobSubmitter } from '../core/executor/types.ts';
 import { SOURCE_FRESHNESS_PHASES, MAINTENANCE_PHASES, LAST_GLOBAL_AT_KEY } from '../core/cycle.ts';
 import { GLOBAL_FLOOR_MIN, resolveGlobalFloorMin } from '../core/minions/handlers/autopilot-global-maintenance.ts';
 import { CONNECTOR_SOURCE_PHASES } from '../core/cycle/phase-scope.ts';
@@ -429,7 +429,7 @@ export function selectSourcesForDispatch(
  */
 export async function dispatchPerSource(
   engine: BrainEngine,
-  queue: MinionQueue,
+  queue: JobSubmitter,
   opts: FanoutOpts,
 ): Promise<FanoutResult> {
   const emit = opts.emit ?? ((line) => process.stderr.write(line + '\n'));
@@ -730,7 +730,7 @@ export async function resolveGlobalMaintenanceTimeoutMs(engine: BrainEngine, fal
  */
 export async function dispatchGlobalMaintenance(
   engine: BrainEngine,
-  queue: MinionQueue,
+  queue: JobSubmitter,
   opts: { repoPath: string; slot: string; timeoutMs: number; jsonMode: boolean; emit?: (l: string) => void; log?: (l: string) => void },
 ): Promise<{ dispatched: boolean; coalesced?: boolean; reason: 'stale' | 'fresh' }> {
   const emit = opts.emit ?? ((line) => process.stderr.write(line + '\n'));
@@ -786,7 +786,7 @@ export async function dispatchGlobalMaintenance(
  */
 export async function maybeDispatchConnectorSyncs(
   engine: BrainEngine,
-  queue: MinionQueue,
+  queue: JobSubmitter,
   opts: { slot: string; timeoutMs: number; jsonMode: boolean; nowMs?: number; emit?: (l: string) => void; log?: (l: string) => void },
 ): Promise<{ dispatched: string[] }> {
   const emit = opts.emit ?? ((line) => process.stderr.write(line + '\n'));

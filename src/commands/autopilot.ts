@@ -660,6 +660,8 @@ export async function runAutopilot(engine: BrainEngine, args: string[]) {
 
   const mode = AUTOPILOT_MODES.find((m) => m.flags.some((f) => args.includes(f)));
   if (mode) return mode.run(engine, args);
+  // Executor port: an executor that schedules recurring work elsewhere refuses the daemon (minions never does).
+  await (await import('./executor-start-guard.ts')).exitIfExecutorRefusesStart(engine, 'autopilot', args.includes('--json'));
   return (await import('./autopilot-daemon.ts')).runAutopilotDaemon(engine, args);
 }
 

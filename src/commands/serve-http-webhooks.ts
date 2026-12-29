@@ -15,7 +15,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { paidCallerId, paidCallsOffError, paidCallsOffFor } from '../core/paid-calls-off.ts';
 import type { AuthInfo } from '../core/operations.ts';
 import { executeRawJsonb } from '../core/sql-query.ts';
-import { MinionQueue } from '../core/minions/queue.ts';
+import { workSignalFor } from '../core/executor/registry.ts';
 import { coalesceOnIdempotencyKey } from '../core/minions/idempotency-coalesce.ts';
 import { APPLICATION_AUTHORITY } from '../core/minions/submission-authority.ts';
 import type { MinionJob } from '../core/minions/types.ts';
@@ -234,7 +234,9 @@ async function handleGitHubItemEvent(
   const deleted = eventName === 'issues' && parsed.action === 'deleted';
   const idempotencyKey = `webhook:item:${source.id}:${ref.repo}:${ref.number}:${deleted ? 'delete' : 'refresh'}:${deliveryId || Math.floor(Date.now() / 30_000)}`;
   try {
-    const [waiting] = await engine.executeRaw<{ id: number }>(
+    // Executor port: minions queues the item sync below; another executor records a github_webhook signal instead.
+    const signal = await workSignalFor(engine);
+    const [waiting] = signal.kind !== 'minions' ? [] : await engine.executeRaw<{ id: number }>(
       `SELECT id FROM minion_jobs WHERE name = 'sync' AND status = 'waiting' AND data->>'sourceId' = $1 AND data->'github_item'->>'repo' = $2
          AND data->'github_item'->>'number' = $3 AND COALESCE(data->'github_item'->>'deleted', 'false') = $4 ORDER BY id LIMIT 1`,
       [source.id, ref.repo, String(ref.number), String(deleted)]);
@@ -242,26 +244,36 @@ async function handleGitHubItemEvent(
       res.status(202).json({ job_id: Number(waiting.id), source_id: source.id, item: ref });
       return;
     }
-    const queue = new MinionQueue(engine);
-    const job = await queue.add(
-      'sync',
-      {
-        sourceId: source.id,
-        noExtract: false,
-        github_item: {
-          repo: ref.repo,
-          number: ref.number,
-          kind: ref.kind,
-          ...(deleted ? { deleted: true } : {}),
+    const receipt = await signal.emit({
+      type: 'github_webhook',
+      sourceId: source.id,
+      payload: { delivery_id: deliveryId || null, event: eventName, repo: ref.repo, number: ref.number, kind: ref.kind, deleted },
+      idempotencyKey,
+      job: {
+        name: 'sync',
+        data: {
+          sourceId: source.id,
+          noExtract: false,
+          github_item: {
+            repo: ref.repo,
+            number: ref.number,
+            kind: ref.kind,
+            ...(deleted ? { deleted: true } : {}),
+          },
+          embed_reason: 'webhook',
         },
-        embed_reason: 'webhook',
+        opts: {
+          priority: -10,
+          idempotency_key: idempotencyKey,
+          maxWaiting: GITHUB_ITEM_MAX_WAITING,
+        },
       },
-      {
-        priority: -10,
-        idempotency_key: idempotencyKey,
-        maxWaiting: GITHUB_ITEM_MAX_WAITING,
-      },
-    );
+    });
+    if (receipt.kind === 'event') {
+      res.status(202).json({ event_id: receipt.eventId, event_cursor: receipt.cursor, source_id: source.id, item: ref });
+      return;
+    }
+    const job = receipt.job;
     const coalesced = job.data as { github_item?: { repo?: unknown; number?: unknown; deleted?: unknown }; embed_reason?: unknown } | null;
     const coalescedItem = coalesced?.github_item;
     const covered = job.idempotency_key === idempotencyKey || (coalescedItem
@@ -397,17 +409,13 @@ function mountIngest(app: Express, ctx: ServeHttpContext): void {
     'application/json',
   ]);
 
-  // Single MinionQueue instance shared across POST /ingest invocations
-  // (the queue is stateless beyond the engine handle; reusing avoids
-  // per-request construction).
-  const ingestQueue = new MinionQueue(engine);
 
   app.post(
     '/ingest',
     ingestRateLimiter,
     requireBearerAuth({ verifier: resourceVerifier, requiredScopes: ['write'], resourceMetadataUrl }),
     express.raw({ type: '*/*', limit: ingestMaxBytes }),
-    async (req: Request, res: Response) => handleIngest(ctx, ingestQueue, INGEST_ALLOWED_CONTENT_TYPES, req, res),
+    async (req: Request, res: Response) => handleIngest(ctx, INGEST_ALLOWED_CONTENT_TYPES, req, res),
   );
 }
 
@@ -420,7 +428,6 @@ async function refusedPaidCallsOff(engine: BrainEngine, authInfo: AuthInfo, res:
 
 async function handleIngest(
   ctx: ServeHttpContext,
-  ingestQueue: MinionQueue,
   INGEST_ALLOWED_CONTENT_TYPES: ReadonlySet<IngestionContentType>,
   req: Request,
   res: Response,
@@ -615,15 +622,11 @@ async function handleIngest(
   const idempotencyKey = `ingest:webhook:${authInfo.clientId}:${writeSourceId}:${slugKey}:${contentHash}`;
   try {
     const legacyJob = await legacyIngestJob(engine, authInfo.clientId, writeSourceId, contentHash, targetSlug);
-    const job = legacyJob ?? await ingestQueue.add(
-      'ingest_capture',
-      {
-        event,
-        ...(callerSlug ? { slug: callerSlug } : {}),
-        sourceId: writeSourceId,
-        ...(writer ? { writer } : {}),
-      },
-      {
+    // Executor port: the capture body is a durable work item under every executor (minions: the ingest_capture job).
+    const receipt = legacyJob ? null : await (await workSignalFor(engine)).emit({ type: 'ingest_received', sourceId: writeSourceId,
+      payload: { content_hash: contentHash, content_type: contentType, bytes: body.length }, idempotencyKey, durable: true,
+      job: { name: 'ingest_capture', data: { event, ...(callerSlug ? { slug: callerSlug } : {}), sourceId: writeSourceId, ...(writer ? { writer } : {}) },
+      opts: {
         // Idempotency: the same content from the same client to the same
         // slug is one capture. While its job row exists the queue hands
         // back that job; the ingest_capture handler applies a capture once
@@ -637,8 +640,10 @@ async function handleIngest(
         // Cap waiting captures per write source so a runaway integration
         // can't fill the queue.
         maxWaiting: 50,
-      },
-    );
+      } },
+    });
+    if (receipt?.kind === 'event') throw new Error('ingest capture was recorded as a signal without a durable work item');
+    const job = legacyJob ?? receipt!.job;
     // At the cap the queue hands back the newest waiting job instead of inserting this capture. Answering 202 with
     // that job id would drop this body without a trace, so the caller is told to retry once the backlog drains.
     if (!legacyJob && job.idempotency_key !== idempotencyKey) {
@@ -890,17 +895,19 @@ export async function submitGitHubPush(engine: BrainEngine, sourceId: string, af
     res.status(409).json({ ...error.toJSON(), ...base, status: 'refresh_required' });
     return;
   }
-  const queue = new MinionQueue(engine);
-  const job = await queue.add(
-    'sync',
-    {
-      sourceId,
-      noExtract: false,
-      auto_embed_backfill: true,
-      embed_reason: 'webhook',
-    },
-    { priority: -10, maxPending: 1 },
-  );
+  // Executor port: minions queues the single-flight sync; another executor records a source_changed signal.
+  const receipt = await (await workSignalFor(engine)).emit({
+    type: 'source_changed',
+    sourceId,
+    payload: { head: marker.wanted_head ?? null, marker_generation: marker.generation, requested_by: 'webhook' },
+    idempotencyKey: `source_changed:${sourceId}:${marker.generation}`,
+    job: { name: 'sync', data: { sourceId, noExtract: false, auto_embed_backfill: true, embed_reason: 'webhook' }, opts: { priority: -10, maxPending: 1 } },
+  });
+  if (receipt.kind === 'event') {
+    res.status(202).json({ event_id: receipt.eventId, event_cursor: receipt.cursor, ...base, action: receipt.duplicate ? 'coalesced' : 'signalled' });
+    return;
+  }
+  const job = receipt.job;
   const { attachMarkerJob } = await import('../core/notifier/store.ts');
   await attachMarkerJob(engine, sourceId, marker.intent, marker.generation, job.id);
   res.status(202).json({ job_id: job.id, ...base, action: job.coalesced ? 'coalesced' : 'queued' });

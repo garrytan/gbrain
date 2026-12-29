@@ -162,6 +162,8 @@ export const NO_PAGE_TARGET: Record<string, string> = {
   set_memory_writeback: 'config', memory_conversation_mode: 'config', mute_notice: 'config', onboarding_off: 'config', propose_decide: 'config',
   code_traversal_cache_clear: 'cache', migrate_embeddings: 'embeddings', schema_apply_mutations: 'schema pack',
   run_onboard: 'onboarding job', run_skillopt: 'skill optimizer',
+  run_maintenance: 'external executor: one maintenance phase slice (the phase owns its page reads)', plan_maintenance: 'external executor: plans agentic items (records plan rows)',
+  submit_maintenance_result: 'external executor: writes new derived pages under planned prefixes; never overwrites a page the pipeline did not write (test/external-executor.test.ts)',
   loops_close: 'open-loop rows', loops_mute: 'open-loop rows', loops_unmute: 'open-loop rows',
   household_add: 'creates a new household record; a subject page it sets household_role on refuses a segmented body (assertInlineBody, household_add about_role)',
   household_mark: 'loads only a type household record (another type is refused invalid_params before its body is used); a segmented record refuses page_body_segmented (assertInlineBody)',

@@ -601,6 +601,7 @@ export interface CycleOpts {
    * phases then use their configured timeouts unchanged.
    */
   deadlineAtMs?: number | null;
+  proposeTakesSlice?: { budgetMs: number; minCallMs: number }; // propose_takes alone in an executor's slice (ProposeTakesOpts.slice)
   /** Internal: minion job id that owns any phase-created private dream-inline queues. */
   privateQueueOwnerJobId?: number | null;
   /**
@@ -2637,7 +2638,7 @@ async function runCycleUnscoped(
           // #4102: `once` bypasses the cycle.propose_takes.enabled off switch
           // for `gbrain dream --phase propose_takes --once` (same semantics as
           // conversation_facts_backfill above).
-          const { result, duration_ms } = await timePhase(() => runPhaseProposeTakes(calibrationCtx, { dryRun, repoPath: brainDir ?? undefined, deadlineAtMs: opts.deadlineAtMs ?? null, once: opts.onceForPhase === 'propose_takes' }) as Promise<PhaseResult>, 'propose_takes');
+          const { result, duration_ms } = await timePhase(() => runPhaseProposeTakes(calibrationCtx, { dryRun, repoPath: brainDir ?? undefined, deadlineAtMs: opts.deadlineAtMs ?? null, once: opts.onceForPhase === 'propose_takes', slice: opts.proposeTakesSlice }) as Promise<PhaseResult>, 'propose_takes');
           result.duration_ms = duration_ms;
           phaseResults.push(result);
           progress.finish();

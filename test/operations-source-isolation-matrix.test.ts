@@ -146,6 +146,7 @@ const MATRIX: Row[] = [
   { name: 'get_memory_settings', mode: 'brainwide', args: {}, rationale: 'brain-wide memory writeback config and its rule text; no page data' },
   { name: 'task_context', mode: 'skip', reason: 'reads owner-scoped continuity tasks and corrections from continuity side tables (not page sources); test/integration/multi-harness/continuity-phase-a.test.ts pins owner isolation and fail-closed NC-7 worker boundaries' },
   { name: 'sources_list', mode: 'brainwide', args: {}, rationale: 'listing sources is its purpose; exposes ids/names only' },
+  { name: 'list_maintenance_phases', mode: 'brainwide', args: {}, rationale: 'static phase catalogue (name, kind, scope, spends_llm); no page data' },
   { name: 'request_tools', mode: 'brainwide', args: { tools: ['get_page'] }, rationale: 'tool registry surface, no page data' },
   { name: 'list_link_sources', mode: 'brainwide', args: {}, rationale: 'distinct link-origin kinds; enumerates kinds not content' },
   { name: 'get_active_schema_pack', mode: 'brainwide', args: {}, rationale: 'brain-level schema config' },

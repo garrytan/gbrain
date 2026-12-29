@@ -22,7 +22,7 @@
  * vs user-account-mgmt — neither implies the other).
  */
 
-export type Scope = 'read' | 'write' | 'admin' | 'sources_admin' | 'users_admin' | 'agent' | 'skill_editor' | 'skill_publisher' | 'skills_member_self' | 'memory_confirm' | 'known_names' | 'work_read' | 'work_claim' | 'work_report' | 'work_verify';
+export type Scope = 'read' | 'write' | 'admin' | 'sources_admin' | 'users_admin' | 'agent' | 'skill_editor' | 'skill_publisher' | 'skills_member_self' | 'memory_confirm' | 'known_names' | 'executor' | 'work_read' | 'work_claim' | 'work_report' | 'work_verify';
 
 export const WORK_SCOPES: ReadonlySet<Scope> = new Set<Scope>([
   'work_read',
@@ -65,6 +65,7 @@ export const ALLOWED_SCOPES: ReadonlySet<Scope> = new Set<Scope>([
   'work_claim',
   'work_report',
   'work_verify',
+  'executor',
 ]);
 
 /**
@@ -74,6 +75,7 @@ export const ALLOWED_SCOPES: ReadonlySet<Scope> = new Set<Scope>([
 export const ALLOWED_SCOPES_LIST: ReadonlyArray<Scope> = Object.freeze([
   'admin',
   'agent',
+  'executor',
   'known_names',
   'memory_confirm',
   'read',
@@ -210,6 +212,9 @@ const IMPLIES: Record<Scope, ReadonlySet<Scope>> = {
   work_claim: new Set(['work_claim']),
   work_report: new Set(['work_report']),
   work_verify: new Set(['work_verify']),
+  // External executor (jobs.executor = external): run_maintenance, plan/submit_maintenance_result, list_events. A sibling:
+  // admin does not imply it, so only a credential granted it (grant profile `executor`) drives brain maintenance.
+  executor: new Set(['executor']),
 };
 
 export function hasAnyWorkScope(scopes: readonly string[] | null | undefined): boolean {

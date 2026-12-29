@@ -174,7 +174,9 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     }
   }
 
-  const enqueue = (jobName: string, jobData: Record<string, unknown>) => queue.add(jobName, jobData, {
+  // Executor port: the configured executor takes the job (minions: MinionQueue.add on this queue).
+  const executor = await (await import('../../core/executor/registry.ts')).jobExecutorFor(engine, queue);
+  const enqueue = (jobName: string, jobData: Record<string, unknown>) => executor.submit(jobName, jobData, {
     priority,
     delay: delay > 0 ? delay : undefined,
     max_attempts: maxAttempts,

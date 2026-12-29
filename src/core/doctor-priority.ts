@@ -64,7 +64,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'checkout_lagging', 'child_table_orphans', 'chronicle_config_invalid', 'chronicle_duplicate_events',
   'chronicle_projection_health', 'cli_socket_refusals', 'code_chunk_metadata', 'commit_notifier',
   'commits_outside_source_root', 'connector_account_mismatch', 'connector_checkpoints', 'connector_held_items',
-  'connectors', 'consumers_without_heartbeat', 'content_drift_sweep', 'content_hash_duplicates',
+  'connectors', 'consumers_without_heartbeat', 'external_executor', 'content_drift_sweep', 'content_hash_duplicates',
   'content_sanity_audit_recent', 'contextual_retrieval_coverage', 'contradictions',
   'conversation_detection_ambiguous', 'conversation_facts_backlog', 'conversation_format_coverage',
   'conversation_label_facts', 'conversation_outcomes_stale', 'conversation_parser_probe_health',

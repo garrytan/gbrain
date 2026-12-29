@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 364;
+export const PGLITE_FRESH_SCHEMA_VERSION = 365;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -2073,6 +2073,8 @@ CREATE SEQUENCE public."facts_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINV
 
 CREATE SEQUENCE public."files_id_seq" AS integer START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 CACHE 1 NO CYCLE;
 
+CREATE SEQUENCE public."gbrain_events_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
+
 CREATE SEQUENCE public."graph_generation_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
 
 CREATE SEQUENCE public."guest_promotions_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
@@ -3289,6 +3291,42 @@ CREATE TABLE public."gbrain_cycle_locks" (
   last_refreshed_at timestamp with time zone,
   acquisition_token uuid DEFAULT gen_random_uuid() NOT NULL
 );
+
+CREATE TABLE public."gbrain_events" (
+  id bigint DEFAULT nextval('gbrain_events_id_seq'::regclass) NOT NULL,
+  type text NOT NULL,
+  source_id text,
+  payload jsonb DEFAULT '{}'::jsonb NOT NULL,
+  idempotency_key text NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."gbrain_events" ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE public."gbrain_maintenance_items" (
+  phase text NOT NULL,
+  item_id text NOT NULL,
+  source_id text,
+  state text DEFAULT 'planned'::text NOT NULL,
+  plan jsonb DEFAULT '{}'::jsonb NOT NULL,
+  planned_at timestamp with time zone DEFAULT now() NOT NULL,
+  submitted_at timestamp with time zone,
+  idempotency_key text,
+  outcome jsonb
+);
+
+ALTER TABLE public."gbrain_maintenance_items" ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE public."gbrain_maintenance_runs" (
+  idempotency_key text NOT NULL,
+  cursor text DEFAULT ''::text NOT NULL,
+  phase text NOT NULL,
+  result jsonb NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."gbrain_maintenance_runs" ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE public."git_canonical_brain" (
   singleton integer DEFAULT 1 NOT NULL,
@@ -5531,6 +5569,8 @@ ALTER SEQUENCE public."facts_id_seq" OWNED BY public.facts.id;
 
 ALTER SEQUENCE public."files_id_seq" OWNED BY public.files.id;
 
+ALTER SEQUENCE public."gbrain_events_id_seq" OWNED BY public.gbrain_events.id;
+
 ALTER SEQUENCE public."guest_promotions_id_seq" OWNED BY public.guest_promotions.id;
 
 ALTER SEQUENCE public."ingest_log_id_seq" OWNED BY public.ingest_log.id;
@@ -5660,7 +5700,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '364');
+INSERT INTO public.config (key, value) VALUES ('version', '365');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -5945,6 +5985,22 @@ ALTER TABLE public.files ADD CONSTRAINT files_pkey PRIMARY KEY (id);
 ALTER TABLE public.files ADD CONSTRAINT files_storage_path_key UNIQUE (storage_path);
 
 ALTER TABLE public.gbrain_cycle_locks ADD CONSTRAINT gbrain_cycle_locks_pkey PRIMARY KEY (id);
+
+ALTER TABLE public.gbrain_events ADD CONSTRAINT gbrain_events_idempotency_key_check CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 512)));
+
+ALTER TABLE public.gbrain_events ADD CONSTRAINT gbrain_events_pkey PRIMARY KEY (id);
+
+ALTER TABLE public.gbrain_events ADD CONSTRAINT gbrain_events_type_check CHECK ((type = ANY (ARRAY['source_changed'::text, 'ingest_received'::text, 'github_webhook'::text, 'facts_pending'::text, 'embed_backlog'::text])));
+
+ALTER TABLE public.gbrain_maintenance_items ADD CONSTRAINT gbrain_maintenance_items_item_id_check CHECK (((length(item_id) >= 1) AND (length(item_id) <= 256)));
+
+ALTER TABLE public.gbrain_maintenance_items ADD CONSTRAINT gbrain_maintenance_items_pkey PRIMARY KEY (phase, item_id);
+
+ALTER TABLE public.gbrain_maintenance_items ADD CONSTRAINT gbrain_maintenance_items_state_check CHECK ((state = ANY (ARRAY['planned'::text, 'submitted'::text])));
+
+ALTER TABLE public.gbrain_maintenance_runs ADD CONSTRAINT gbrain_maintenance_runs_idempotency_key_check CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 512)));
+
+ALTER TABLE public.gbrain_maintenance_runs ADD CONSTRAINT gbrain_maintenance_runs_pkey PRIMARY KEY (idempotency_key, cursor);
 
 ALTER TABLE public.git_canonical_brain ADD CONSTRAINT git_canonical_brain_pkey PRIMARY KEY (singleton);
 
@@ -6837,6 +6893,14 @@ CREATE INDEX fact_purges_subject_idx ON public.fact_purges USING btree (source_i
 CREATE INDEX fact_relink_attempts_outcome_idx ON public.fact_relink_attempts USING btree (source_id, outcome, attempted_at);
 
 CREATE INDEX facts_typed_claim_idx ON public.facts USING btree (entity_slug, claim_metric, valid_from) WHERE (claim_metric IS NOT NULL);
+
+CREATE INDEX gbrain_events_created_at_idx ON public.gbrain_events USING btree (created_at);
+
+CREATE UNIQUE INDEX gbrain_events_idempotency_key_idx ON public.gbrain_events USING btree (idempotency_key);
+
+CREATE INDEX gbrain_maintenance_items_state_idx ON public.gbrain_maintenance_items USING btree (phase, state, planned_at);
+
+CREATE INDEX gbrain_maintenance_runs_created_at_idx ON public.gbrain_maintenance_runs USING btree (created_at);
 
 CREATE INDEX guest_marks_audience_saved_idx ON public.guest_marks USING btree (audience_member, saved_at);
 

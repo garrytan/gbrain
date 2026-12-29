@@ -230,8 +230,9 @@ const submit_job: Operation = {
           inputs: [{ name: 'params', how: 'The job data as one JSON object (what you passed as data).' }] } });
     }
 
-    const { MinionQueue } = await import('../minions/queue.ts');
-    const queue = new MinionQueue(ctx.engine);
+    // Executor port (src/core/executor): the configured executor takes the job; minions (default) is MinionQueue.add.
+    const queue = await (await import('../executor/registry.ts')).jobExecutorFor(ctx.engine);
+    if (queue.kind === 'external') await (await import('../executor/external/adapter.ts')).assertJobsNotExternal(ctx.engine, 'submit_job');
     // Trusted flag fires ONLY for an explicit local CLI submission of a protected
     // name. Strict `=== false` so an untyped/cast context can't escalate.
     const trusted = remoteSubmission
@@ -252,7 +253,7 @@ const submit_job: Operation = {
 
     const { APPROVED_PURGE_JOB } = await import('../minions/handlers/purge.ts');
     if (name === 'unify-types') name = (await import('../minions/handlers/unify-types.ts')).CHECKED_UNIFY_TYPES_JOB;
-    const enqueue = (jobName: string, data: Record<string, unknown>) => queue.add(jobName, data, {
+    const enqueue = (jobName: string, data: Record<string, unknown>) => queue.submit(jobName, data, {
       queue: ctx.remote === false ? ((p.queue as string) || 'default') : REMOTE_SUBMIT_QUEUE,
       priority: ctx.remote === false ? ((p.priority as number) || 0) : REMOTE_SUBMIT_PRIORITY,
       max_attempts: (p.max_attempts as number) || 3,
@@ -414,6 +415,7 @@ const submit_agent: Operation = {
   mutating: true,
   scope: 'agent',
   handler: async (ctx, p) => {
+    await (await import('../executor/external/adapter.ts')).assertJobsNotExternal(ctx.engine, 'submit_agent');
     ctx.emitNotice?.((await import('../moving-to-agent.ts')).movingToolNotice('submit_agent'));
     // Remote-callable but only when the OAuth client has scope=agent AND
     // a binding row. Local CLI callers (ctx.remote === false) skip the
@@ -498,11 +500,10 @@ const submit_agent: Operation = {
         spending: budgetCapText === null ? { mode: 'unlimited' } : { mode: 'capped', usd_per_day: budgetCapText },
       };
     }
-    const { MinionQueue } = await import('../minions/queue.ts');
-    const queue = new MinionQueue(ctx.engine);
+    const queue = await (await import('../executor/registry.ts')).jobExecutorFor(ctx.engine);
     let job;
     try {
-      job = await queue.add('subagent', jobData,
+      job = await queue.submit('subagent', jobData,
         { queue: (p.queue as string) || 'default' },
         { allowProtectedSubmit: true, delegatedClientId: clientId, submissionAuthority: authority });
     } catch (error) {
@@ -676,9 +677,8 @@ const get_job: Operation = {
   handler: async (ctx, p) => {
     const owner = agentOwnerFence(ctx, 'get_job');
     if (owner !== null) await assertJobOwned(ctx, p.id as number, owner);
-    const { MinionQueue } = await import('../minions/queue.ts');
-    const queue = new MinionQueue(ctx.engine);
-    const job = await queue.getJob(p.id as number);
+    const queue = await (await import('../executor/registry.ts')).jobExecutorFor(ctx.engine);
+    const job = await queue.get(p.id as number);
     if (!job) throw jobNotFound(`Job not found: ${p.id}`);
     // private_queue_owner_token is a capability credential (lease renewal /
     // attach), not job data — never expose it over MCP envelopes.
@@ -704,20 +704,19 @@ const wait_job: Operation = {
   handler: async (ctx, p) => {
     const owner = agentOwnerFence(ctx, 'wait_job');
     if (owner !== null) await assertJobOwned(ctx, p.id as number, owner);
-    const { MinionQueue } = await import('../minions/queue.ts');
-    const { waitForCompletion, TimeoutError, isTerminalJobStatus } = await import('../minions/wait-for-completion.ts');
-    const queue = new MinionQueue(ctx.engine);
-    const first = await queue.getJob(p.id as number);
+    const { TimeoutError, isTerminalJobStatus } = await import('../minions/wait-for-completion.ts');
+    const queue = await (await import('../executor/registry.ts')).jobExecutorFor(ctx.engine);
+    const first = await queue.get(p.id as number);
     if (!first) throw jobNotFound(`Job not found: ${p.id}`);
     const requested = typeof p.timeout_s === 'number' && Number.isFinite(p.timeout_s) ? p.timeout_s : 30;
     const timeoutMs = Math.max(0, Math.min(WAIT_JOB_MAX_S, requested)) * 1000;
     let job = first;
     if (!isTerminalJobStatus(job.status) && timeoutMs > 0) {
       try {
-        job = await waitForCompletion(queue, job.id, { timeoutMs, pollMs: ctx.engine.kind === 'pglite' ? 250 : 1000 });
+        job = await queue.wait(job.id, { timeoutMs, pollMs: ctx.engine.kind === 'pglite' ? 250 : 1000 });
       } catch (e) {
         if (!(e instanceof TimeoutError)) throw e instanceof Error && /disappeared/.test(e.message) ? jobNotFound(`Job not found: ${p.id}`) : e;
-        job = (await queue.getJob(job.id)) ?? job;
+        job = (await queue.get(job.id)) ?? job;
       }
     }
     return { ...(await insightJobs(ctx, [job], owner))[0], terminal: isTerminalJobStatus(job.status) };
@@ -799,12 +798,11 @@ const cancel_job: Operation = {
   handler: async (ctx, p) => {
     if (ctx.dryRun) return { dry_run: true, action: 'cancel_job', id: p.id };
     const owner = agentOwnerFence(ctx, 'cancel_job');
-    const { MinionQueue } = await import('../minions/queue.ts');
-    const queue = new MinionQueue(ctx.engine);
+    const queue = await (await import('../executor/registry.ts')).jobExecutorFor(ctx.engine);
     // #4098: the owner predicate rides the recursive cancel's CTE seed — a
     // fenced caller can cancel only roots it owns (descendants of an owned
     // root cascade as usual). Foreign and missing ids share one envelope.
-    const cancelled = await queue.cancelJob(p.id as number, owner !== null ? { owner } : undefined);
+    const cancelled = await queue.cancel(p.id as number, owner !== null ? { owner } : undefined);
     if (!cancelled) throw jobStateError(p.id, `Cannot cancel job ${p.id} (may already be in terminal status)`, 'Only waiting, active, delayed or paused jobs can be cancelled.');
     // private_queue_owner_token is a capability credential (lease renewal /
     // attach), not job data — never expose it over MCP envelopes.
@@ -823,15 +821,15 @@ const retry_job: Operation = {
   mutating: true,
   scope: 'admin',
   handler: async (ctx, p) => {
+    await (await import('../executor/external/adapter.ts')).assertJobsNotExternal(ctx.engine, 'retry_job');
     if (ctx.dryRun) return { dry_run: true, action: 'retry_job', id: p.id };
     const owner = agentOwnerFence(ctx, 'retry_job');
     if (owner !== null) await assertJobOwned(ctx, p.id as number, owner);
-    const { MinionQueue, retryMinionJobWithGuard } = await import('../minions/queue.ts');
-    const queue = new MinionQueue(ctx.engine);
-    const prior = await queue.getJob(p.id as number);
+    const queue = await (await import('../executor/registry.ts')).jobExecutorFor(ctx.engine);
+    const prior = await queue.get(p.id as number);
     if (!prior) throw jobNotFound('Job not found');
     await assertRemoteJobControl(ctx, prior);
-    const retried = await retryMinionJobWithGuard(ctx.engine, p.id as number, undefined, { resetHeldCoverage: true });
+    const retried = await queue.retry(p.id as number);
     if (!retried) throw jobStateError(p.id, `Cannot retry job ${p.id} (must be failed or dead)`, 'Only failed or dead jobs can be re-queued.');
     // private_queue_owner_token is a capability credential (lease renewal /
     // attach), not job data — never expose it over MCP envelopes.
@@ -894,6 +892,7 @@ const resume_job: Operation = {
   mutating: true,
   scope: 'admin',
   handler: async (ctx, p) => {
+    await (await import('../executor/external/adapter.ts')).assertJobsNotExternal(ctx.engine, 'resume_job');
     if (ctx.dryRun) return { dry_run: true, action: 'resume_job', id: p.id };
     const owner = agentOwnerFence(ctx, 'resume_job');
     if (owner !== null) await assertJobOwned(ctx, p.id as number, owner);
@@ -920,6 +919,7 @@ const replay_job: Operation = {
   scope: 'admin',
   mutating: true,
   handler: async (ctx, p) => {
+    await (await import('../executor/external/adapter.ts')).assertJobsNotExternal(ctx.engine, 'replay_job');
     if (ctx.dryRun) return { dry_run: true, action: 'replay_job', id: p.id };
     const owner = agentOwnerFence(ctx, 'replay_job');
     if (owner !== null) await assertJobOwned(ctx, p.id as number, owner);

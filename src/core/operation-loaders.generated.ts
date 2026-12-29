@@ -21,6 +21,7 @@ const load_correct = () => import('./ops/correct.ts') as Promise<Record<string, 
 const load_embedding_migration = () => import('./ops/embedding-migration.ts') as Promise<Record<string, unknown>>;
 const load_entity_identity = () => import('./ops/entity-identity.ts') as Promise<Record<string, unknown>>;
 const load_episodes = () => import('./ops/episodes.ts') as Promise<Record<string, unknown>>;
+const load_executor = () => import('./ops/executor.ts') as Promise<Record<string, unknown>>;
 const load_extraction = () => import('./ops/extraction.ts') as Promise<Record<string, unknown>>;
 const load_facts = () => import('./ops/facts.ts') as Promise<Record<string, unknown>>;
 const load_feedback = () => import('./ops/feedback.ts') as Promise<Record<string, unknown>>;
@@ -213,6 +214,11 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "accept_wakeshift_terms": [load_wakeshift, "wakeshiftOperations"],
   "list_watches": [load_wakeshift, "wakeshiftOperations"],
   "unwatch": [load_wakeshift, "wakeshiftOperations"],
+  "list_maintenance_phases": [load_executor, "executorOperations"],
+  "run_maintenance": [load_executor, "executorOperations"],
+  "plan_maintenance": [load_executor, "executorOperations"],
+  "submit_maintenance_result": [load_executor, "executorOperations"],
+  "list_events": [load_executor, "executorOperations"],
   "find_orphans": [load_orphans, "orphansOperations"],
   "rank_entities": [load_graph_rank, "graphRankOperations"],
   "get_calibration_profile": [load_calibration, "calibrationOperations"],

@@ -923,3 +923,4 @@ src/core/transcripts/saved-page.ts	readSavedParts	field	INLINE	segmented pages r
 src/core/transcripts/ingest.ts	purgedPart	call:contentHash	NONE	pages just rendered from the session file, not page rows
 src/mcp/scope-db-targets.ts	computeStep4PageSha256	field	INLINE	short-circuits segmented pages via isSegmentedPage(snap.page) before reading inline body fields for pre-budget expected_sha256
 src/mcp/scope-middleware.ts	derivePostResultSha256	field	NONE	not a stored Page row: reads the wire JSON compiled_truth field returned by get_page to verify post-dispatch expected_sha256
+src/core/executor/external/agentic-phases.ts	writeDerivedPages	call:putPage	SEGW	refuses a segmented page (body_storage check) before the write; validated bodies are at most 100k characters

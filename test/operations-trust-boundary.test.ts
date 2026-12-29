@@ -98,6 +98,8 @@ describe('operations contract — every op has scope + correct mutability shape'
       'sources_admin',
       'users_admin',
       'agent',
+      // External executor ops (sibling scope; admin does not imply it).
+      'executor',
     ]);
     // Remote-gated exception (#2598, same allowlist as test/oauth.test.ts):
     // `think` is read-scoped for OAuth/MCP because its handler forces
@@ -138,6 +140,8 @@ describe('operations contract — every op has scope + correct mutability shape'
       'sources_admin',
       'users_admin',
       'agent',
+      // External executor ops (sibling scope; admin does not imply it).
+      'executor',
     ]);
     for (const op of operations) {
       expect(

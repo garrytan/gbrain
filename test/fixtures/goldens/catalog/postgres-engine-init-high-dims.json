@@ -194,6 +194,14 @@
       "files.files_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "files.files_storage_path_key": "u UNIQUE (storage_path)",
       "gbrain_cycle_locks.gbrain_cycle_locks_pkey": "p PRIMARY KEY (id)",
+      "gbrain_events.gbrain_events_idempotency_key_check": "c CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 512)))",
+      "gbrain_events.gbrain_events_pkey": "p PRIMARY KEY (id)",
+      "gbrain_events.gbrain_events_type_check": "c CHECK ((type = ANY (ARRAY['source_changed'::text, 'ingest_received'::text, 'github_webhook'::text, 'facts_pending'::text, 'embed_backlog'::text])))",
+      "gbrain_maintenance_items.gbrain_maintenance_items_item_id_check": "c CHECK (((length(item_id) >= 1) AND (length(item_id) <= 256)))",
+      "gbrain_maintenance_items.gbrain_maintenance_items_pkey": "p PRIMARY KEY (phase, item_id)",
+      "gbrain_maintenance_items.gbrain_maintenance_items_state_check": "c CHECK ((state = ANY (ARRAY['planned'::text, 'submitted'::text])))",
+      "gbrain_maintenance_runs.gbrain_maintenance_runs_idempotency_key_check": "c CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 512)))",
+      "gbrain_maintenance_runs.gbrain_maintenance_runs_pkey": "p PRIMARY KEY (idempotency_key, cursor)",
       "git_canonical_brain.git_canonical_brain_pkey": "p PRIMARY KEY (singleton)",
       "git_canonical_brain.git_canonical_brain_singleton_check": "c CHECK ((singleton = 1))",
       "git_canonical_brain.git_canonical_brain_strict_sources_check": "c CHECK ((strict_sources >= 0))",
@@ -1013,6 +1021,15 @@
       "gbrain_cycle_locks": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
+      "gbrain_events": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gbrain_maintenance_items": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gbrain_maintenance_runs": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
       "git_canonical_brain": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
@@ -1598,6 +1615,13 @@
       "files_pkey": "CREATE UNIQUE INDEX files_pkey ON public.files USING btree (id)",
       "files_storage_path_key": "CREATE UNIQUE INDEX files_storage_path_key ON public.files USING btree (storage_path)",
       "gbrain_cycle_locks_pkey": "CREATE UNIQUE INDEX gbrain_cycle_locks_pkey ON public.gbrain_cycle_locks USING btree (id)",
+      "gbrain_events_created_at_idx": "CREATE INDEX gbrain_events_created_at_idx ON public.gbrain_events USING btree (created_at)",
+      "gbrain_events_idempotency_key_idx": "CREATE UNIQUE INDEX gbrain_events_idempotency_key_idx ON public.gbrain_events USING btree (idempotency_key)",
+      "gbrain_events_pkey": "CREATE UNIQUE INDEX gbrain_events_pkey ON public.gbrain_events USING btree (id)",
+      "gbrain_maintenance_items_pkey": "CREATE UNIQUE INDEX gbrain_maintenance_items_pkey ON public.gbrain_maintenance_items USING btree (phase, item_id)",
+      "gbrain_maintenance_items_state_idx": "CREATE INDEX gbrain_maintenance_items_state_idx ON public.gbrain_maintenance_items USING btree (phase, state, planned_at)",
+      "gbrain_maintenance_runs_created_at_idx": "CREATE INDEX gbrain_maintenance_runs_created_at_idx ON public.gbrain_maintenance_runs USING btree (created_at)",
+      "gbrain_maintenance_runs_pkey": "CREATE UNIQUE INDEX gbrain_maintenance_runs_pkey ON public.gbrain_maintenance_runs USING btree (idempotency_key, cursor)",
       "git_canonical_brain_pkey": "CREATE UNIQUE INDEX git_canonical_brain_pkey ON public.git_canonical_brain USING btree (singleton)",
       "guest_marks_audience_saved_idx": "CREATE INDEX guest_marks_audience_saved_idx ON public.guest_marks USING btree (audience_member, saved_at)",
       "guest_marks_pkey": "CREATE UNIQUE INDEX guest_marks_pkey ON public.guest_marks USING btree (page_id)",
@@ -2096,6 +2120,7 @@
       "eval_takes_quality_runs_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=eval_takes_quality_runs.id",
       "facts_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=facts.id",
       "files_id_seq": "integer start=1 min=1 max=2147483647 increment=1 cycle=false cache=1 owned_by=files.id",
+      "gbrain_events_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=gbrain_events.id",
       "graph_generation_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=-",
       "guest_promotions_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=guest_promotions.id",
       "ingest_log_id_seq": "integer start=1 min=1 max=2147483647 increment=1 cycle=false cache=1 owned_by=ingest_log.id",
@@ -3335,6 +3360,42 @@
           "5 ttl_expires_at timestamp with time zone/timestamptz NOT NULL",
           "6 last_refreshed_at timestamp with time zone/timestamptz NULL",
           "7 acquisition_token uuid/uuid NOT NULL DEFAULT gen_random_uuid()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gbrain_events": {
+        "columns": [
+          "1 id bigint/int8 NOT NULL DEFAULT nextval('gbrain_events_id_seq'::regclass)",
+          "2 type text/text NOT NULL",
+          "3 source_id text/text NULL",
+          "4 payload jsonb/jsonb NOT NULL DEFAULT '{}'::jsonb",
+          "5 idempotency_key text/text NOT NULL",
+          "6 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "7 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gbrain_maintenance_items": {
+        "columns": [
+          "1 phase text/text NOT NULL",
+          "2 item_id text/text NOT NULL",
+          "3 source_id text/text NULL",
+          "4 state text/text NOT NULL DEFAULT 'planned'::text",
+          "5 plan jsonb/jsonb NOT NULL DEFAULT '{}'::jsonb",
+          "6 planned_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "7 submitted_at timestamp with time zone/timestamptz NULL",
+          "8 idempotency_key text/text NULL",
+          "9 outcome jsonb/jsonb NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gbrain_maintenance_runs": {
+        "columns": [
+          "1 idempotency_key text/text NOT NULL",
+          "2 cursor text/text NOT NULL DEFAULT ''::text",
+          "3 phase text/text NOT NULL",
+          "4 result jsonb/jsonb NOT NULL",
+          "5 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },

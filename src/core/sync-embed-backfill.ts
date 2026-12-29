@@ -136,6 +136,8 @@ export function syncProducedEmbeddableContent(
 
 export type SyncEmbedBackfillOutcome =
   | { status: 'queued'; job_id: number }
+  /** The executor runs no in-process worker; it recorded an embed_backlog signal (event_id) for the external executor. */
+  | { status: 'signalled'; event_id: number }
   | {
       status: 'manual_drain_required';
       command: string;
@@ -189,6 +191,8 @@ export async function resolveSyncEmbedBackfill(
       return { status: 'skipped', reason: 'stalled', command, failures: submitted.failures };
     case 'embedding_disabled':
       return keylessOutcome(submitted.notice);
+    case 'signalled':
+      return { status: 'signalled', event_id: submitted.eventId };
     default:
       submitted satisfies never;
       throw new Error('unreachable embed-backfill submission result');
@@ -207,6 +211,8 @@ export function formatSyncEmbedBackfillOutcome(
   switch (outcome.status) {
     case 'queued':
       return `embed-backfill job ${outcome.job_id} queued${source}`;
+    case 'signalled':
+      return `embed backlog signalled to the external executor (event ${outcome.event_id})${source}`;
     case 'manual_drain_required':
       return `embed-backfill not queued; manual drain required: \`${outcome.command}\`${source}`;
     case 'skipped': {

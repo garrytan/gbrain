@@ -122,6 +122,8 @@ export interface AgentEnvelope {
   withdrawn?: WithdrawnDetail;
   /** A write-grant refusal's writable sources, from the caller's own grant only (GBRA-200). */
   writable_source_ids?: string[];
+  /** A retryable refusal's wait before the next attempt, in ms. */
+  retry_after_ms?: number;
 }
 
 export interface RenderContext {
@@ -437,6 +439,7 @@ export interface EnvelopeParts {
   fence_issues?: Array<Record<string, unknown>>;
   withdrawn?: WithdrawnDetail;
   writable_source_ids?: string[];
+  retry_after_ms?: number;
 }
 
 /** Replace each occurrence of `bare` that is a whole command (not followed by a word, path or more flags). */
@@ -487,6 +490,7 @@ export function buildEnvelope(p: EnvelopeParts, ctx: RenderContext): AgentEnvelo
     ...(p.fence_issues?.length ? { fence_issues: p.fence_issues } : {}),
     ...(p.withdrawn !== undefined ? { withdrawn: p.withdrawn } : {}),
     ...(p.writable_source_ids !== undefined ? { writable_source_ids: p.writable_source_ids } : {}),
+    ...(p.retry_after_ms !== undefined ? { retry_after_ms: p.retry_after_ms } : {}),
     ...(p.reason !== undefined ? { reason: p.reason } : {}),
     ...(p.why !== undefined ? { why: p.why } : {}),
     ...(fix ? { fix } : {}),
@@ -651,6 +655,7 @@ const ROWS: Row[] = [
         ...(e.fence ? { fence: e.fence } : {}), ...(e.fenceIssues?.length ? { fence_issues: e.fenceIssues } : {}),
         ...(e.withdrawn ? { withdrawn: e.withdrawn } : {}),
         ...(e.writableSourceIds ? { writable_source_ids: e.writableSourceIds } : {}),
+        ...(e.retryAfterMs !== undefined ? { retry_after_ms: e.retryAfterMs } : {}),
         ...(e.retryable !== undefined ? { retryable: e.retryable } : {}),
         ...(provesNotAdmitted(e) ? { not_admitted: true } : {}),
       };

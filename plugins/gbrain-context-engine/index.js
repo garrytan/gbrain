@@ -7664,6 +7664,10 @@ var init_config = __esm(() => {
     "facts.drain_budget_usd",
     "facts.drain_daily_budget_usd",
     "facts.drain_max_jobs",
+    "jobs.executor",
+    "executor.wake_url",
+    "executor.wake_secret_ref",
+    "executor.brain_id",
     "facts.absorb_retry.max_resubmits",
     "facts.extraction_prompt_appendix",
     "facts.extraction_junk_filter",
@@ -8116,6 +8120,7 @@ var init_contract = __esm(() => {
     fenceIssues;
     withdrawn;
     writableSourceIds;
+    retryAfterMs;
     syncRefusal;
     contractVersion;
     canonical;
@@ -8156,6 +8161,7 @@ var init_contract = __esm(() => {
         ...this.fenceIssues?.length ? { fence_issues: this.fenceIssues } : {},
         ...this.withdrawn ? { withdrawn: this.withdrawn } : {},
         ...this.writableSourceIds ? { writable_source_ids: this.writableSourceIds } : {},
+        ...this.retryAfterMs !== undefined ? { retry_after_ms: this.retryAfterMs } : {},
         ...this.retryable !== undefined ? { retryable: this.retryable } : {},
         ...provesNotAdmitted(this) ? { not_admitted: true } : {},
         ...this.contractVersion !== undefined ? { contract_version: this.contractVersion } : {}
@@ -12619,11 +12625,13 @@ var init_scope = __esm(() => {
     "work_read",
     "work_claim",
     "work_report",
-    "work_verify"
+    "work_verify",
+    "executor"
   ]);
   ALLOWED_SCOPES_LIST = Object.freeze([
     "admin",
     "agent",
+    "executor",
     "known_names",
     "memory_confirm",
     "read",
@@ -12656,7 +12664,8 @@ var init_scope = __esm(() => {
     work_read: new Set(["work_read"]),
     work_claim: new Set(["work_claim"]),
     work_report: new Set(["work_report"]),
-    work_verify: new Set(["work_verify"])
+    work_verify: new Set(["work_verify"]),
+    executor: new Set(["executor"])
   };
 });
 
