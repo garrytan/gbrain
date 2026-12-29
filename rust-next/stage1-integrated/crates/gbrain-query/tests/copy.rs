@@ -1443,7 +1443,7 @@ fn a_page_of_a_copy_that_git_did_not_take_is_back_with_all_that_came_with_it() {
 /// The other database had the days beside the link. The file has them, too, so nobody takes what has ended for what is.
 #[test]
 fn a_link_that_ended_has_ended_for_everybody_when_its_page_moves_open() {
-    let line = format!("\n\n## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n| {COMPANY} | advises | manual | 2020-02-01 | 2025-06-30 | |\n<!--- gbrain:links:end -->\n");
+    let line = format!("\n\n## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n| {COMPANY} | advises | manual | 2020-02-01 | 2025-06-30 | as a friend |\n<!--- gbrain:links:end -->\n");
     let turn = |kind: &str, what: &str, on: &str, origin: Value| {
         let source = if origin.is_null() { Value::Null } else { "manual".into() };
         json!({ "to_page_id": 8, "link_type": kind, "kind": what, "occurred_on": on, "producer": "manual", "created_at": "2026-01-01", "origin_page_id": origin, "link_source": source }).to_string()
@@ -1458,7 +1458,7 @@ fn a_link_that_ended_has_ended_for_everybody_when_its_page_moves_open() {
         }
         one["links"].as_array_mut().unwrap().push(json!([7, { "to": 8, "kind": "advises", "source": "manual", "origin": 3, "kept": { "postgres": "{\"id\": 7}" } }]));
         one["page"]["kept"] = json!({ "postgres": "{}", "rows": { "link_transitions": [
-            turn("advises", "start", "2020-02-01", 3.into()), turn("advises", "end", "2025-06-30", 3.into()), turn("founded", "end", "2024-12-31", Value::Null)] } });
+            turn("advises", "start", "2017-01-01", 3.into()), turn("advises", "end", "2018-12-31", 3.into()), turn("advises", "start", "2020-02-01", 3.into()), turn("advises", "end", "2025-06-30", 3.into()), turn("founded", "end", "2024-12-31", Value::Null)] } });
         let dir = folder(&format!("move-ended-{from}-{open}"));
         let (_, why, ok) = run("copy", &dir.0, &all);
         assert!(ok, "{why}");
@@ -1466,14 +1466,17 @@ fn a_link_that_ended_has_ended_for_everybody_when_its_page_moves_open() {
         let stand = |who: fn() -> Caller| {
             let ask = links::Backlinks { slug: COMPANY.into(), all: true, limit: 9, ..links::Backlinks::default() };
             let told = b.links(who, &links::Ask::Backlinks(ask)).unwrap().1;
-            let one = |r: &Value| format!("{} {} {} {}", r["link_type"], r["status"], r["stints"][0]["from"], r["stints"][0]["until"]).replace('"', "");
+            let one = |r: &Value| {
+                let stints = r["stints"].as_array().into_iter().flatten().map(|s| format!(" {} {}", s["from"], s["until"])).collect::<String>();
+                format!("{} {}{stints}", r["link_type"], r["status"]).replace('"', "")
+            };
             told.rows.iter().map(one).filter(|r| !r.starts_with("mentions")).collect::<Vec<_>>()
         };
         fn bob() -> Caller {
             Caller { member: Some("bob".into()), ..Caller::default() }
         }
         let ended = "advises ended 2020-02-01 2025-06-30";
-        let hers = [ended, "founded event 2024-12-31 null"];
+        let hers = ["advises ended 2017-01-01 2018-12-31 2020-02-01 2025-06-30", "founded event 2024-12-31 null"];
         assert_eq!((stand(Caller::local), stand(bob)), (hers.map(String::from).to_vec(), vec![]), "{from}");
         let company = |more: Value| goes(&b, from, "s", true, &more);
         let was = company(json!({ "slug": COMPANY, "preview": true }))["answer"]["was"]["revision"].take();

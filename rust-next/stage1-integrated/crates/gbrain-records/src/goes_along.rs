@@ -113,7 +113,7 @@ impl Writer<'_> {
                 .open
                 .unwrap_or((says.body.truth, says.body.timeline));
             let text = words(&truth) + "\n" + &words(&timeline);
-            self.takes_its_days(id, &links)?;
+            self.has_its_days(id, &links, &text)?;
             self.only_for_the_owner(id, &links, &text)?;
             self.only_for_the_owner(id, &says.entries, &text)?;
             self.only_for_the_owner(id, &says.takes.unwrap_or_default(), &text)?;
@@ -161,16 +161,15 @@ impl Writer<'_> {
         }
         Ok(())
     }
-    /// The days of a line in its table of links are in the file, and the other database had them beside the link. From now on they are those of the file, as
-    /// what was beside the page stays with the owner. Others would otherwise take what has ended for what is.
-    fn takes_its_days(&mut self, page: u64, says: &[Link]) -> Result<()> {
+    /// The other database had the days of a line in the table of links beside the link. What was beside the page stays with the owner, and others would take
+    /// what has ended for what is. So a link that they see has its days itself, as its line in the file does.
+    fn has_its_days(&mut self, page: u64, says: &[Link], text: &str) -> Result<()> {
         for said in says.iter().filter(|l| !FOUND.contains(&&*l.source)) {
             let print = print(&said.bare())?;
             for (n, link) in self.r.children::<Link>(page)? {
-                if link.source == said.source && still_says(&link.kept, &print) && link.context == said.context {
-                    let mut new = Link { to: link.to, to_slug: link.to_slug.clone(), origin: link.origin, ..said.clone() };
-                    new.goes_on(&link);
-                    self.put(page, n, &new)?;
+                if !link.stays && still_says(&link.kept, &print) && link.says_no_more(said, text) {
+                    let (start, end) = (said.start.clone(), said.end.clone());
+                    self.put(page, n, &Link { start, end, ..link })?;
                 }
             }
         }
