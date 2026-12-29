@@ -568,6 +568,9 @@ const readLimitedPages = async (engine: BrainEngine, sourceId: string) => new Ma
   `SELECT p.slug, p.type, p.frontmatter FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.source_path IS NULL
     AND (NOT ${privateSnapshotFilterFragment('p')} OR p.frontmatter ? 'readable_by')`, [sourceId])).map(({ slug, ...page }) => [slug, page]));
 
+/** Read once per run; an import reads them before its workers start, over the run's own connection. */
+export const limitedPagesOf = (engine: BrainEngine, holds: LegacyHolds) => holds.limitedPages ??= readLimitedPages(engine, holds.sourceId);
+
 /**
  * What the user reads when `path` has the name of a page that has no file and that fewer people may read than the file says;
  * null for any other file. Its import would write over that page, and open the facts, links and data saved on it.
@@ -576,7 +579,7 @@ const readLimitedPages = async (engine: BrainEngine, sourceId: string) => new Ma
  */
 async function opensLimitedPage(engine: BrainEngine, holds: LegacyHolds, root: string, path: string): Promise<string | null> {
   const slug = resolveSlugForPath(path);
-  const page = slug ? (await (holds.limitedPages ??= readLimitedPages(engine, holds.sourceId))).get(slug) : undefined;
+  const page = slug ? (await limitedPagesOf(engine, holds)).get(slug) : undefined;
   const filePath = page && fileUnderRoot(root, path);
   if (!page || !filePath || currentVersion(filePath) === undefined) return null;
   let file: { frontmatter: Record<string, unknown> } = { frontmatter: {} };
@@ -690,7 +693,7 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
       await renamePageOntoSlug(engine, { sourceId: holds.sourceId, oldSlug: origin.slug, newSlug: resolveSlugForPath(record.path), to: record.path });
     } catch { /* the walk imports the file as an ordinary add; the old page stays until a full walk proves it gone */ }
   }
-  const { size } = await (holds.limitedPages ??= readLimitedPages(engine, holds.sourceId));
+  const { size } = await limitedPagesOf(engine, holds);
   for (const path of holds.leaving.size || size ? await holds.pageFiles?.() ?? [] : []) if (!holds.heldPaths.includes(path)) await holdWaitingFile(engine, holds, root, path);
 }
 
