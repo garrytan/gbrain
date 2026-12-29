@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { attestRightFrom } from '../src/core/access/actor-model.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { bindMemberSource } from '../src/core/access/member-sources.ts';
 import { purgeExpiredSources } from '../src/core/destructive-guard.ts';
@@ -120,6 +121,16 @@ for (const backend of testBackends()) {
       expect(rows.map(row => grantFromTokenRow(row).sources)).toEqual([{ kind: 'federated', writeSource: 'other', readSources: ['other'] }, { kind: 'none' }]);
     }), 60_000);
 
+    test('a token that may only read goes on reading its other sources', () => withEnv({ GBRAIN_HOME: home }, async () => {
+      await add('first'); await page('first');
+      const { token: key } = await mintLegacyToken(engine, { name: 'only-reads', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['first', 'other'] });
+      await deleteSourceRow(engine, 'first');
+      await add('first'); await page('first');
+      expect([await reads(engine, key, 'first'), await reads(engine, key, 'other')]).toEqual([false, true]);
+      const [row] = await engine.executeRaw<Record<string, unknown>>("SELECT * FROM access_tokens WHERE name = 'only-reads'");
+      expect(grantFromTokenRow(row!)).toMatchObject({ sources: { kind: 'federated', readSources: ['other'] }, drift: [] });
+    }), 60_000);
+
     test('a personal source belongs to the member bound to this one', () => withEnv({ GBRAIN_HOME: home }, async () => {
       for (const id of ['alice-example', 'bob-example', 'charlie-example']) await addMember(engine, id);
       await add('notes');
@@ -128,6 +139,55 @@ for (const backend of testBackends()) {
       await deleteSourceRow(engine, 'notes');
       await add('notes');
       expect((await bindMemberSource(engine, 'bob-example', 'notes')).owners).toEqual(['bob-example']);
+      await bindMemberSource(engine, 'alice-example', 'notes');
+      await deleteSourceRow(engine, 'notes');
+      await add('notes');
+      expect((await bindMemberSource(engine, 'alice-example', 'notes', { dryRun: true })).owners).toEqual(['alice-example']);
+      expect(await bindMemberSource(engine, 'alice-example', 'notes')).toMatchObject({ owners: ['alice-example'], applied: true });
+      expect(await bindMemberSource(engine, 'alice-example', 'notes')).toMatchObject({ owners: ['alice-example'], changed: false });
+    }), 60_000);
+
+    test('a token whose stored grants disagree loses the source in both, and nothing else', () => withEnv({ GBRAIN_HOME: home }, async () => {
+      await add('gone');
+      for (const name of ['drift-sources', 'drift-takes', 'drift-copy']) await token(engine, name, ['other', 'gone']);
+      const edit = (name: string, axis: string, value: string) => engine.executeRaw('UPDATE access_tokens SET permissions = permissions || jsonb_build_object($2::text, $3::text::jsonb) WHERE name = $1', [name, axis, value]);
+      await edit('drift-sources', 'source_id', '["default"]');
+      await edit('drift-takes', 'takes_holders', '["world","alice-example"]');
+      await edit('drift-copy', 'source_id', '["gone","other"]');
+      await deleteSourceRow(engine, 'gone');
+      const rows = await engine.executeRaw<Record<string, any>>("SELECT * FROM access_tokens WHERE name LIKE 'drift-%' ORDER BY name");
+      expect(rows.map(row => [row.federated_read, row.permissions.source_id])).toEqual([[['other'], []], [['other'], ['default']], [['other'], ['other']]]);
+      expect(rows.map(row => grantFromTokenRow(row).drift)).toEqual([['sources'], ['sources'], ['takes-holders']]);
+      expect(rows[2]!.permissions.takes_holders).toEqual(['world', 'alice-example']);
+    }), 60_000);
+
+    test('a scope source leaves the key that wrote its memory, and that key gains nothing', () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const id of ['scope-a', 'scope-b']) await add(id);
+      await token(engine, 'scope-one', ['scope-a']); await token(engine, 'scope-two', ['other', 'scope-a', 'scope-b']);
+      await engine.executeRaw(`UPDATE access_tokens SET attest_actor = 'qm', attest_ops = ARRAY['memory_write','search'], attest_read = 'person',
+        attest_sources = CASE WHEN name = 'scope-one' THEN ARRAY['scope-a'] ELSE ARRAY['scope-a','scope-b'] END WHERE name LIKE 'scope-%'`);
+      const right = async (name: string) => { const [row] = await engine.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens WHERE name = $1', [name]); return attestRightFrom(row, 'legacy', null); };
+      const before = await right('scope-one');
+      await deleteSourceRow(engine, 'scope-a');
+      expect(await right('scope-one')).toEqual({ ...before!, sources: null });
+      expect(await right('scope-two')).toEqual({ system: 'qm', ops: ['memory_write'], sources: ['scope-b'] });
+    }), 60_000);
+
+    if (backend === 'postgres') test('a grant change under way finishes first, and neither side fails', () => withEnv({ GBRAIN_HOME: home }, async () => {
+      await add('busy');
+      const { token: key } = await token(engine, 'busy-reader', ['other', 'busy']);
+      let locked!: () => void;
+      const underWay = new Promise<void>(resolve => { locked = resolve; });
+      const change = engine.transaction(async tx => {
+        await tx.executeRaw("SELECT id FROM access_tokens WHERE name = 'busy-reader' FOR UPDATE");
+        locked();
+        await Bun.sleep(400);
+        await tx.executeRaw("SELECT id FROM sources WHERE id = 'busy' FOR SHARE");
+      });
+      await underWay;
+      expect(await Promise.all([change, deleteSourceRow(engine, 'busy')])).toEqual([undefined, true]);
+      await add('busy'); await page('busy');
+      expect(await reads(engine, key, 'busy')).toBe(false);
     }), 60_000);
 
     test('removal on a managed brain', () => managedBrain(async brain => {

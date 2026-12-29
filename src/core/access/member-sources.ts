@@ -42,11 +42,13 @@ export async function bindMemberSource(engine: BrainEngine, rawMember: unknown, 
     throw opError('access_member_invalid', `Member "${member.id}" was removed.`, 'Removed ids are never reused; bind the source to a live member.', { reason: 'removed' });
   }
   const source = await liveSource(engine, rawSource);
-  const owners = await sourceOwners(engine, source);
+  // A binding older than the source was made for a removed source with the same id: its member does not own this one.
+  const older = 'FROM access_member_sources b USING sources s WHERE s.id = $1 AND b.source_id = s.id AND b.created_at < s.created_at';
+  const stale = (await engine.executeRaw<{ member_id: string }>(`SELECT b.member_id ${older.replace(' USING ', ', ')}`, [source])).map(r => r.member_id);
+  const owners = (await sourceOwners(engine, source)).filter(o => !stale.includes(o));
   const changed = !owners.includes(member.id);
   if (changed && !opts.dryRun) {
-    // A binding older than the source was made for a removed source with the same id: its member does not own this one.
-    await engine.executeRaw('DELETE FROM access_member_sources b USING sources s WHERE s.id = $1 AND b.source_id = s.id AND b.created_at < s.created_at', [source]);
+    await engine.executeRaw(`DELETE ${older}`, [source]);
     await engine.executeRaw('INSERT INTO access_member_sources (member_id, source_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [member.id, source]);
   }
   const [row] = await engine.executeRaw<Record<string, unknown>>('SELECT member_id, source_id, created_at FROM access_member_sources WHERE member_id = $1 AND source_id = $2', [member.id, source]);
