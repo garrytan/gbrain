@@ -18,7 +18,6 @@ src/commands/profile-export.ts	text_rewrite	2	to move: step 4 (another tool's se
 src/commands/setup-brain-layout.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/commands/setup-owner-card.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/commands/setup-voice-hint.ts	text_rewrite	3	to move: step 4 (another tool's settings, skills, hooks or instruction file)
-src/commands/skillpack.ts	text_rewrite	1	to move: step 4 (config.json, which a person edits; a damaged one is replaced whole)
 src/commands/sync/gitignore.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/commands/upgrade.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/core/access/policy-git.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
