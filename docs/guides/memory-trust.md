@@ -101,6 +101,16 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   A reworded claim, a claim about another entity, captured prose and
   extracted facts aren't matched, and the page file in the brain repository
   still holds the restated text.
+- **A line you delete in a note's file waits for you when it is more trusted
+  than the file.** Once an agent has written in a note, its facts, takes and
+  timeline lines rank above what a sync reads from the file, so the sync keeps
+  them: the file may only be older than what was saved. The sync names the note
+  and how many lines wait, `gbrain trust review --waiting <slug>` lists them,
+  and `gbrain trust review --accept-all --from <source> --waiting <slug>`
+  deletes all of one note after one typed confirmation. `gbrain trust drop
+  tp<N>` keeps a line, which may then be written back into the file. Until you
+  decide, a waiting line stays in answers and out of the file, and no later
+  sync decides it for you. A tag you delete there stays without being listed.
 
 These defaults come from a preregistered paid eval with Opus 5.5, Sonnet 5.5
 and GPT-6.1 Sol (gbrain-evals
