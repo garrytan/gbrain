@@ -166,7 +166,7 @@ async function priorKeys(engine: BrainEngine, page: EquivalencePage): Promise<st
 
 const viewShape = (view: PriorView, keys: readonly string[]) => ({
   rows: keys.map((key, i) => [view.rows.entry(i, key), view.rows.marked(i, key), view.rows.superseded(i, key)]),
-  takeRows: [...view.takeRows].sort((a, b) => a - b), takesWarn: view.takesWarn });
+  takeRows: [...view.takeRows].sort(([a], [b]) => a - b), takesWarn: view.takesWarn });
 
 export async function priorViews(engine: BrainEngine, page: EquivalencePage) {
   const keys = await priorKeys(engine, page);
