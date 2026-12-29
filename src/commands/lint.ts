@@ -53,6 +53,7 @@ import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority
 import { fileMatchesSnapshot, prepareFileTarget } from '../core/persistence/page-prepare.ts';
 import { scannerSlugRootMode, scannerSourcePath } from '../core/write-through.ts';
 import { heldFileDiagnostic, writeFailureDiagnostic } from '../core/persistence/verb-errors.ts';
+import { withLintBrain } from './lint-brain.ts';
 import { loadActivePackForEngine } from '../core/schema-pack/engine-resolution.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { readFix } from '../core/ops/op-fix.ts';
@@ -560,37 +561,18 @@ async function resolveLintContentSanity(
     }
     await packFromEngine(sharedEngine);
   } else if (!isThinClient(base) && (base?.database_url || base?.database_path)) {
-    // Standalone path (CLI `gbrain lint`, which is CLI_ONLY and shares no
-    // engine): only attempt when the file/env config suggests a local host
-    // engine is configured and present (missingBrainRefusal + guardMissingBrainAtLock
-    // ensure a missing/unmounted PGLite directory is never initialized as an empty cluster).
+    // Standalone path: a target no registered source holds, or a caller without an engine.
     asked = true;
     try {
-      const { missingBrainRefusal, guardMissingBrainAtLock } = await import('./doctor/missing-brain.ts');
-      if (!missingBrainRefusal('host')) {
-        const { createEngine } = await import('../core/engine-factory.ts');
-        const at = { engine: base!.engine, database_url: base!.database_url, database_path: base!.database_path };
-        const engine = await createEngine(at);
-        const releaseGuard = guardMissingBrainAtLock('host');
-        try {
-          const held = engine as unknown as { connectWithHeldLock?(config: typeof at, lock: unknown): Promise<void> };
-          if (at.database_path && held.connectWithHeldLock) {
-            // One gbrain at a time holds a PGLite brain; lint does not wait out a running one.
-            const { acquireLock, releaseLock } = await import('../core/pglite-lock.ts');
-            const lock = await acquireLock(at.database_path, { timeoutMs: 1000 });
-            try { await held.connectWithHeldLock(at, lock); } catch (e) { await releaseLock(lock); throw e; }
-          } else await engine.connect(at);
-          const lifted = await loadConfigWithEngine(engine, base);
-          cs = lifted?.content_sanity ?? cs;
-          await packFromEngine(engine);
-          const source = await findRegisteredSourceRoot(engine, dir, undefined, await isManagedBrain(engine));
-          readOnly = source ? await readOnlyCheckout(engine, source.id) : null;
-        } finally {
-          releaseGuard();
-          await engine.disconnect().catch(() => { /* best-effort cleanup */ });
-        }
-      }
-      else unread = true;
+      const read = await withLintBrain(dir, async engine => {
+        const lifted = await loadConfigWithEngine(engine, base);
+        cs = lifted?.content_sanity ?? cs;
+        await packFromEngine(engine);
+        const source = await findRegisteredSourceRoot(engine, dir, undefined, await isManagedBrain(engine));
+        readOnly = source ? await readOnlyCheckout(engine, source.id) : null;
+        return true;
+      });
+      unread = !read;
     } catch {
       // Engine unreachable, missing, or failed mid-probe — fall through to
       // file/env values. Lint should never block on engine state.
@@ -1205,7 +1187,7 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   const known = !opts.fix ? null : owner ? await readOnlyCheckout(opts.engine!, owner.id) : runtime?.readOnly ?? null;
   const readOnly = known === 'unread' ? null : known;
   const applyFixes = !!opts.fix && !opts.dryRun && !readOnly;
-  if (applyFixes && known === 'unread') process.stderr.write('[gbrain] The brain could not be read (another gbrain may hold it, or it is missing), so lint could not check whether gbrain only pulls into this checkout. If it does, undo these fixes before the next pull.\n');
+  if (applyFixes && known === 'unread') process.stderr.write('[gbrain] The brain could not be read (another gbrain may hold it, or it is missing), so lint could not check whether gbrain only pulls into this checkout, or which files the source leaves out (sync.exclude). If it only pulls, undo these fixes before the next pull.\n');
   // #5180: on a managed brain the coordinator commits what it publishes, so
   // the durability commit stays on the legacy path only.
   const commitFixes = applyFixes && !managed && isDurabilityHardened(repoProbe);
@@ -1422,7 +1404,7 @@ export async function runLint(args: string[]) {
   const { getCliOptions, cliOptsToProgressOptions } = await import('../core/cli-options.ts');
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
 
-  const result = await runLintCore({
+  const opts: LintOpts = {
     target,
     fix: doFix,
     dryRun,
@@ -1441,7 +1423,17 @@ export async function runLint(args: string[]) {
         console.log(`  ${dryRun ? '(dry run) ' : ''}Fixed ${fixedCount} issue(s)`);
       }
     },
-  });
+  };
+  // #13005: inside a registered source, lint follows that source as the cycle does: its exclusions and strategy, and a managed
+  // source's notes change through their pages. Any other target, or a brain that can't be opened, is linted as plain files.
+  const dir = statSync(target).isFile() ? dirname(target) : target;
+  let started = false;
+  const inSource = await withLintBrain(dir, async engine => {
+    const source = await findRegisteredSourceRoot(engine, dir, undefined, await isManagedBrain(engine));
+    started = source !== null;
+    return source && runLintCore({ ...opts, engine, sourceId: source.id });
+  }).catch(error => { if (started) throw error; return null; });
+  const result = inSource ?? await runLintCore(opts);
 
   progress.finish();
   console.log(`\n${result.pages_scanned} pages scanned. ${result.total_issues} issue(s) in ${result.pages_with_issues} page(s).`);

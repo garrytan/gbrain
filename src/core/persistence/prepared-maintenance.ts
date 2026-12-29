@@ -32,6 +32,7 @@ import { receiptReservation } from './receipt-bytes.ts';
 import { resolveAdmissionOrigin } from './admission-origin.ts';
 import { declareDurablePersistence } from './protocol.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
+import { managedFilesystemDatastorePath } from './filesystem-guard.ts';
 import { assertPersistenceAccepting, waitForWrite, writeResponse } from './service.ts';
 import { preparePageMutation, prepareFileTarget } from './page-prepare.ts';
 import { prepareTakesMutation } from './takes-prepare.ts';
@@ -185,7 +186,9 @@ async function submitMaintenance(engine: BrainEngine, authority: MaintenanceAuth
 
 function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, row: WriteRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const wait = authority.wait ??= new MaintenanceWriteWait();
-  return waitForWrite(engine, row, loadConfig() ?? { engine: engine.kind }, wait.ms(), signal).then(done => {
+  // A mounted brain's own PGLite directory, never the host's: the consumer records this one as the brain's datastore.
+  const datastore = managedFilesystemDatastorePath(engine);
+  return waitForWrite(engine, row, { ...(loadConfig() ?? {}), engine: engine.kind, ...(datastore ? { database_path: datastore } : {}) }, wait.ms(), signal).then(done => {
     // A caller-budget abort returning a non-terminal row is not evidence of a stalled writer; do not poison authority.wait.
     const observed = signal?.aborted && !isTerminal(done) ? done : wait.observe(done);
     return writeResponse(observed);
