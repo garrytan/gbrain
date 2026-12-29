@@ -87,11 +87,13 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   const light = new Map<number, { gone: boolean; deleted: boolean; private: boolean; current: boolean; source: string; slug: string }>();
   // One that was deleted and written again is another page there. Here a name is one page, and the one that is there now is it.
   const pageOf = new Map<string, number>();
+  const openVersions: number[] = [];
   for await (const c of changes()) {
     if (c.gone) light.set(c.number, { gone: true, deleted: false, private: false, current: false, source: '', slug: '' });
     if (!c.page) continue;
     light.set(c.number, { gone: false, deleted: Boolean(c.page.deleted_at), private: c.private === true, current: c.current === true, source: c.page.source, slug: c.page.slug });
     if (c.current) pageOf.set(nameOf(c.page), c.number);
+    if (c.current && !c.private) openVersions.push(...c.open_versions ?? []);
   }
   const isCopied = (id: number) => id <= seen.factsAfter;
   const pages = async function* () { for await (const c of changes()) if (c.page && c.current) yield c as Change & { page: NonNullable<Change['page']> }; };
@@ -101,10 +103,12 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   // A page of an earlier try is one that the other brain has given no number of here.
   const all = await here();
   const isAnother = (p: Here) => (isCopied(p.id) ? !light.get(p.id)!.gone && !light.get(p.id)!.current : pageOf.has(nameOf(p)));
+  // Some were deleted before the brain moved, and another page has their name now.
+  const under = [...light.values()].filter(p => p.current), names: Here[] = [];
+  for (let at = 0; at < under.length; at += 500) names.push(...(await reading(tx => pagesNamed(tx, under.slice(at, at + 500)))).filter(p => isCopied(p.id) && pageOf.get(nameOf(p)) !== p.id));
   await closeFirst(engine, reading, {
-    there: all.filter(p => light.get(p.id)?.private === true),
-    replaced: all.filter(isAnother),
-    leaving: all.filter(p => { const to = light.get(p.id); return isCopied(p.id) ? to!.gone || to!.deleted || !to!.private || to!.source !== p.source : !pageOf.has(nameOf(p)); }),
+    there: all.filter(p => light.get(p.id)?.private === true), openVersions,
+    leaving: [...all.filter(p => { const to = light.get(p.id); return isCopied(p.id) ? isAnother(p) || to!.gone || to!.deleted || !to!.private || to!.source !== p.source : !pageOf.has(nameOf(p)); }), ...names],
   });
   const mine: number[] = [];
   for await (const number of there.privateFacts()) { const id = number - seen.factsAfter; if (id > 0 && id <= n(of.facts)) mine.push(id); }

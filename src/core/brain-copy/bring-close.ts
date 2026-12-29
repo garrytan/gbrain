@@ -34,8 +34,9 @@ export async function closePages(engine: BrainEngine, ids: number[]): Promise<vo
   for (let at = 0; at < ids.length; at += AT_ONCE) {
     const some = ids.slice(at, at + AT_ONCE);
     await writeRows(engine, async tx => {
-      const sealed = await sealedOf(tx, some);
-      await tx.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility": "private"}'::jsonb WHERE id = ANY($1::int[])`, [some]);
+      const open = (await tx.executeRaw<{ id: number }>("SELECT id FROM pages WHERE id = ANY($1::int[]) AND frontmatter->>'visibility' IS DISTINCT FROM 'private' ORDER BY id FOR UPDATE", [some])).map(p => p.id);
+      const sealed = await sealedOf(tx, open);
+      await tx.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility": "private"}'::jsonb WHERE id = ANY($1::int[])`, [open]);
       for (const page of sealed) await sealAgain(tx, page);
     });
   }
@@ -48,11 +49,18 @@ export async function closeFacts(engine: BrainEngine, reading: Reading, ids: num
   }
 }
 
-/** `there` are private in the other brain, `replaced` get another page's text, and `leaving` go away, are opened or get another place. */
-export async function closeFirst(engine: BrainEngine, reading: Reading, { there, replaced, leaving }: Record<'there' | 'replaced' | 'leaving', Place[]>): Promise<void> {
-  const isOpen = async (some: Place[]) => new Map((await reading(tx => pagesNamed(tx, some))).map(p => [p.id, p.open]));
-  for (const [some, wanted] of [[there, true], [replaced, false]] as const) {
-    for (let at = 0; at < some.length; at += AT_ONCE) await closePages(engine, [...await isOpen(some.slice(at, at + AT_ONCE))].filter(([, open]) => open === wanted).map(([id]) => id));
+/**
+ * `there` are private in the other brain: they say so themselves from now on, whatever hid them here. `leaving` go away, are opened, get another place or
+ * another page's text. What such a page said before was hidden only with it, so that is marked too, but for `openVersions`: those everybody gets there.
+ */
+export async function closeFirst(engine: BrainEngine, reading: Reading, { there, leaving, openVersions }: { there: Place[]; leaving: Place[]; openVersions: number[] }): Promise<void> {
+  await closePages(engine, there.map(p => p.id));
+  for (let at = 0; at < leaving.length; at += AT_ONCE) {
+    const hidden = (await reading(tx => pagesNamed(tx, leaving.slice(at, at + AT_ONCE)))).filter(p => !p.open).map(p => p.id);
+    if (!hidden.length) continue;
+    await writeRows(engine, tx => tx.executeRaw(`UPDATE page_versions SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility": "private"}'::jsonb
+      WHERE page_id = ANY($1::int[]) AND frontmatter->>'visibility' IS DISTINCT FROM 'private' AND NOT id = ANY($2::int[])`, [hidden, openVersions]));
+    await closePages(engine, hidden);
   }
   if (!leaving.length) return;
   // All at once: a page that was made from two of them is private until both are gone.

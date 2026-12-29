@@ -98,7 +98,7 @@ test('a page that was made from the first and the last of many private ones is c
   const origins: Array<{ id: number; source: string; slug: string }> = [];
   for (let i = 0; i < 1001; i++) origins.push({ id: await add(`many/${i}`, { visibility: 'private' }), source: 'default', slug: `many/${i}` });
   await add('many/made', { derived_from: ['many/0', 'many/1000'] });
-  await closeFirst(engine, reading, { there: [], replaced: [], leaving: origins });
+  await closeFirst(engine, reading, { there: [], leaving: origins, openVersions: [] });
   await engine.executeRaw("UPDATE pages SET frontmatter = '{}' WHERE id = ANY($1::int[])", [origins.map(o => o.id)]);
   expect(await reading(tx => pagesNamed(tx, [{ source: 'default', slug: 'many/made' }]))).toMatchObject([{ open: false }]);
 });

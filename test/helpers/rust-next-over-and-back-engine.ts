@@ -128,6 +128,7 @@ async function work(home: string): Promise<void> {
   expect((await gbrain(home, ['forget', String(facts.find(f => f.fact === 'Alice hates chess')!.id)])).code).toBe(0);
   for (const [slug, to] of [['notes/linked', 'work'], ['notes/changed', 'desk']] as const) {
     const seen = JSON.parse((await gbrain(home, ['pages', 'move', slug, '--from', 'default', '--to', to, '--json'])).out) as Row;
+    expect(seen.blocked ?? []).toEqual([]);
     expect((await gbrain(home, ['pages', 'move', slug, '--from', 'default', '--to', to, '--apply', '--expect', seen.hash ?? seen.expect])).code).toBe(0);
   }
 }
@@ -345,6 +346,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
 
   const goTo = async (home: string, slug: string, from: string, to: string) => {
     const seen = JSON.parse((await gbrain(home, ['pages', 'move', slug, '--from', from, '--to', to, '--json'])).out) as Row;
+    expect(seen.blocked ?? []).toEqual([]);
     const { code, out, err } = await gbrain(home, ['pages', 'move', slug, '--from', from, '--to', to, '--apply', '--expect', seen.hash ?? seen.expect]);
     expect(code, out + err).toBe(0);
   };
@@ -354,10 +356,12 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     await e.executeRaw('CREATE SCHEMA spy');
     await e.executeRaw('CREATE TABLE spy.seen (what text)');
     await e.executeRaw(`CREATE FUNCTION spy.look() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-      IF TG_TABLE_NAME = 'pages' THEN INSERT INTO spy.seen SELECT source_id || '/' || slug FROM public.pages WHERE id = (to_jsonb(NEW)->>'id')::int AND deleted_at IS NULL AND (source_id, slug) IN (('default', 'notes/plan'), ('work', 'notes/origin1'), ('default', 'notes/torn'), ('default', 'notes/long')) AND frontmatter->>'visibility' IS DISTINCT FROM 'private';
+      IF TG_TABLE_NAME = 'pages' THEN INSERT INTO spy.seen SELECT source_id || '/' || slug FROM public.pages WHERE id = (to_jsonb(NEW)->>'id')::int AND deleted_at IS NULL AND (source_id, slug) IN (('default', 'notes/plan'), ('work', 'notes/origin1'), ('default', 'notes/torn'), ('default', 'notes/long'), ('work', 'notes/vault')) AND frontmatter->>'visibility' IS DISTINCT FROM 'private';
       ELSE INSERT INTO spy.seen SELECT fact FROM public.facts WHERE id = (to_jsonb(NEW)->>'id')::bigint AND (fact LIKE '%to leave quietly' OR (fact = 'Lives in Rome' AND entity_slug = 'people/gil-example')) AND visibility = 'world' AND expired_at IS NULL; END IF;
+      INSERT INTO spy.seen SELECT p.slug || ': ' || v.compiled_truth FROM public.page_versions v JOIN public.pages p ON p.id = v.page_id WHERE v.compiled_truth LIKE '%hushed%' AND NOT (p.slug = 'notes/opened' AND v.compiled_truth LIKE '%draft%') AND v.frontmatter->>'visibility' IS DISTINCT FROM 'private'
+        AND p.deleted_at IS NULL AND p.frontmatter->>'visibility' IS DISTINCT FROM 'private' AND NOT p.frontmatter ? 'derived_from';
       RETURN NULL; END $$`);
-    for (const table of ['pages', 'facts']) await e.executeRaw(`CREATE CONSTRAINT TRIGGER spy AFTER INSERT OR UPDATE ON ${table} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION spy.look()`);
+    for (const table of ['pages', 'facts', 'page_versions']) await e.executeRaw(`CREATE CONSTRAINT TRIGGER spy AFTER INSERT OR UPDATE ON ${table} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION spy.look()`);
   };
 
   test('what was deleted, restored, replaced or moved on the Rust engine comes back whole, and nothing private is open for a moment', async () => {
@@ -454,6 +458,35 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     for (const text of ['open once', 'closed']) expect(texts.filter(v => v.text.includes(text)).length, text).toBeGreaterThan(0);
     expect(texts.filter(v => /open once|closed/.test(v.text) && v.visibility !== 'private')).toEqual([]);
     expect(await sql(home, "SELECT id FROM sources WHERE id = 'moved-back-aside'")).toEqual([]);
+  }, 300_000);
+
+  test('what was hidden only by its origin or its page stays hidden when it goes elsewhere or another page gets its name', async () => {
+    const home = await brain();
+    await inOld(home, async e => {
+      // As an agent saves them, so a later save may open them again.
+      await e.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.write_trust_tier', 'agent_written', true)");
+        for (const [source, slug, fields, isDeleted] of [['default', 'notes/source', { visibility: 'private' }, false], ['default', 'notes/vault', { derived_from: 'notes/source' }, false], ['default', 'notes/summary', { derived_from: 'notes/source' }, true],
+          ['default', 'notes/opened', { visibility: 'private' }, false]] as const) {
+          await tx.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter, chunker_version, deleted_at) VALUES ($1, $2, 'note', $2, 'A hushed text.', '', $3::text::jsonb, 4, CASE WHEN $4::boolean THEN now() END)`, [source, slug, JSON.stringify(fields), isDeleted]);
+          await tx.executeRaw("INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter) SELECT id, 'A hushed draft.', '', frontmatter - 'visibility' FROM pages WHERE (source_id, slug) = ($1, $2)", [source, slug]);
+        }
+      });
+      await watch(e);
+    });
+    const over = await move(home);
+    expect(over.code, over.err).toBe(0);
+    const { put, edit } = rust(home);
+    await goTo(home, 'notes/vault', 'default', 'work');
+    await put('notes/summary', '---\nvisibility: world\n---\n# Summary\n\nFor everybody.\n');
+    await edit('notes/opened', t => t.replace(/visibility: .*/, 'visibility: world').replace('A hushed text.', 'For everybody.'));
+    const { code, err } = await back(home);
+    expect(code, err).toBe(0);
+    expect(await sql(home, 'SELECT DISTINCT what FROM spy.seen')).toEqual([]);
+    expect(await sql(home, "SELECT source_id, slug, frontmatter->>'visibility' AS visibility FROM pages WHERE slug IN ('notes/vault', 'notes/summary', 'notes/opened') ORDER BY slug")).toEqual([['default', 'notes/opened', 'world'], ['default', 'notes/summary', 'world'], ['work', 'notes/vault', 'private']].map(([source_id, slug, visibility]) => ({ source_id, slug, visibility })) as never);
+    // An older text that was open by itself is open again with its page, there and here.
+    const drafts = await sql(home, "SELECT DISTINCT p.slug, v.compiled_truth AS text, v.frontmatter->>'visibility' AS visibility FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.compiled_truth LIKE '%hushed%' AND p.slug IN ('notes/opened', 'notes/summary') ORDER BY 1, 2");
+    expect(drafts).toEqual([['notes/opened', 'A hushed draft.', null], ['notes/opened', 'A hushed text.', 'private'], ['notes/summary', 'A hushed draft.', 'private'], ['notes/summary', 'A hushed text.', 'private']].map(([slug, text, visibility]) => ({ slug, text, visibility })) as never);
   }, 300_000);
 
   test('a gbrain that was running all along saves nothing in the old brain, and says why', async () => {
