@@ -41,6 +41,8 @@ import {
 } from './youtube-api.ts';
 import { folderRestrictedSql, isDerivationPrivate, privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { shellQuote } from '../shell-quote.ts';
+import { decodeResponseText } from './decode-text.ts';
+import { readSavedWorkPage, recordRewrittenText, textOwner } from './saved-text.ts';
 import { updateAttributionLine } from './render.ts';
 import {
   buildEntityMatcherIndex,
@@ -269,7 +271,7 @@ export async function worksFeedsAdd(
 
   if (opts.dryRun) {
     const res = await guardedFetch(feed.fetch_url, { maxBytes: PW_MAX_FEED_BYTES }, deps.http);
-    const parsed = parseFeedXml(res.body.toString('utf8'), res.headers.get('content-type') ?? '', feed);
+    const parsed = parseFeedXml(decodeResponseText(res), res.headers.get('content-type') ?? '', feed);
     if (feed.ownership === 'solo' && !feed.confirm_owner && owner && parsed.feedAuthor && !matchesOwnerName(parsed.feedAuthor, owner)) {
       throw feedAuthorMismatch(feed.feed_id, parsed.feedAuthor, owner.title, sourceId);
     }
@@ -471,11 +473,16 @@ export async function worksAddSingle(
   );
 }
 
+/**
+ * Fetches one work again. A page somebody edited is kept (`kept_edited`) unless `replaceEdited`, which takes gbrain's
+ * version. A work the feed gives no address of its own has no page to fetch: its feed's next sync replaces it.
+ */
 export async function worksRefresh(
   engine: BrainEngine,
   sourceId: string,
   slugOrKey: string,
   deps: PublishedWorksSyncDeps = {},
+  opts: { replaceEdited?: boolean } = {},
 ) {
   assertPublishedWorksSqlCapability(engine);
   const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
@@ -490,6 +497,11 @@ export async function worksRefresh(
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
       const rec = findWorkRecord(state.works, slugOrKey);
       if (!rec) throw opError('not_found', `Work "${slugOrKey}" was not found in source "${sourceId}".`, `Run gbrain works list --source ${sourceId} to see indexed works.`);
+      if (opts.replaceEdited && cfg.feeds.some((feed) => rec.memberships.includes(feed.feed_id) && feed.display_url === rec.display_url)) {
+        rec.replace_edited = true;
+        await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, assertLease });
+        return { source_id: sourceId, status: 'replaced_on_next_sync' as const, slug: rec.slug, work_key: rec.work_key };
+      }
       const apiKey = resolveYouTubeApiKey(cfg.tokenEnv, deps.env);
       const budget = createRunBudget(deps);
       const ytId = extractYouTubeVideoId(rec.display_url);
@@ -504,7 +516,7 @@ export async function worksRefresh(
       const stagedGit = !managed && cfg.record === 'git' ? createStagedConnectorGitBatch() : undefined;
       const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND, record: cfg.record, dir: cfg.dir, gated: true, ...(stagedGit ? { stagedGit } : {}) };
       const outcome = await stageOrPublishWorkItem({
-        ctx, state, item, origin: rec.origin, ownerRole: rec.owner_role, owner, entityIndex, onExisting: 'skip', nowIso,
+        ctx, state, item, origin: rec.origin, ownerRole: rec.owner_role, owner, entityIndex, onExisting: 'skip', replaceEdited: opts.replaceEdited, nowIso,
       });
       if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): refresh ${rec.slug}`, { assertLease });
       await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, managed);
@@ -549,6 +561,8 @@ export async function worksAttachTranscript(
       const existing = snapshot.page;
       assertInlineBody(existing, 'published-works attach-transcript');
 
+      const before = await readSavedWorkPage(engine, sourceId, rec.slug);
+      const textFrom = before ? await textOwner(engine, before, rec) : 'unknown';
       const cleanedBody = stripProviderTranscriptSection(stripOwnerTranscriptBlock(existing.compiled_truth ?? ''));
       const combinedBody = [cleanedBody, `## Transcript (Owner Attached)\n\n${block}`].filter(Boolean).join('\n\n');
       const nextFm: Record<string, unknown> = { ...(existing.frontmatter ?? {}), transcript_status: 'owner_attached' };
@@ -572,6 +586,7 @@ export async function worksAttachTranscript(
       if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): attach owner transcript for ${rec.slug}`, { assertLease });
       rec.transcript_status = 'owner_attached';
       rec.transcript_sha = sha256;
+      recordRewrittenText(rec, before, textFrom, combinedBody);
       rec.updated_at = nowIso;
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return { source_id: sourceId, slug: rec.slug, work_key: rec.work_key, transcript_status: 'owner_attached', transcript_sha: sha256 };
@@ -659,6 +674,9 @@ export async function worksConfirmRole(
         assertInlineBody(existing, 'published-works confirm-role');
         const existingFm = (existing.frontmatter ?? {}) as Record<string, unknown>;
         const existingBody = existing.compiled_truth ?? '';
+        const before = await readSavedWorkPage(engine, sourceId, rec.slug);
+        const textFrom = before ? await textOwner(engine, before, rec) : 'unknown';
+        const nextBody = updateAttributionLine(existingBody, role, 'first_party');
         const cleanDesc = extractDescriptionFromBody(existingBody);
         const preservedTags = snapshot.tags;
         const links = linkPublishedWork(
@@ -693,7 +711,7 @@ export async function worksConfirmRole(
         const finalMarkdown = serializePageToMarkdown({
           ...existing,
           frontmatter: nextFm,
-          compiled_truth: updateAttributionLine(existingBody, role, 'first_party'),
+          compiled_truth: nextBody,
         }, preservedTags);
         await publishConnectorPage(ctx, {
           relPath: rec.rel_path,
@@ -705,6 +723,7 @@ export async function worksConfirmRole(
         rec.origin = 'first_party';
         rec.owner_role = role;
         rec.confirmed_role = role;
+        recordRewrittenText(rec, before, textFrom, nextBody);
         rec.updated_at = nowIso;
         targetKey = rec.work_key;
         targetSlug = rec.slug;
