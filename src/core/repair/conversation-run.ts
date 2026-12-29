@@ -50,7 +50,7 @@ import { wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { shellQuote } from '../shell-quote.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { takesPreparation } from '../takes-write.ts';
-import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairResult, type RepairScope } from './core.ts';
+import { afterCursor, REPAIR_ITEM_FAILURE_CODES, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairResult, type RepairScope } from './core.ts';
 
 export const CONVERSATION_RUN_INTENT = 'managed_maintenance_conversation_run';
 /** The request slug of a step that writes no page: a dot-led segment, which no page slug may have. */
@@ -93,6 +93,9 @@ const noCounts = (): StepCounts => ({ facts: 0, changed: 0, marks: 0, given_back
 
 const inWindow = (f: string, since: string, until: string, model: string) => `(${f}.created_at >= ${since}::timestamptz AND ${f}.created_at < ${until}::timestamptz
   AND (${model}::text IS NULL OR ${f}.write_origin->>'model' = ${model}::text))`;
+/** SQL: the reading record `d` of a conversation was last written by the run. The progress of a page read whole names no model. */
+const readInRun = (d: string, since: string, until: string, model: string) => `(${d}.updated_at >= ${since}::timestamptz AND ${d}.updated_at < ${until}::timestamptz
+  AND (${model}::text IS NULL OR ${d}.output->>'model' = ${model}::text))`;
 /** One page's rows by its index, which holds numbered rows (every row of the extractor has a number); a whole table is read per page otherwise. */
 const onPage = (f: string, slug: string) => `${f}.source_markdown_slug=${slug} AND ${f}.row_num IS NOT NULL`;
 const ofPage = (f: string, slug: string | null) => slug === null ? 'AND $6::text IS NULL' : `AND ${onPage(f, '$6::text')}`;
@@ -283,7 +286,8 @@ export const conversationRunRepair: RepairHandler = {
     if (run.undo !== undefined) return planUndo(engine, scope, run.undo, selection, hashOf);
     if (!run.since) throw opError('invalid_params', `gbrain repair ${COMMAND} needs --since: when the run to take back started.`,
       'The extraction prints the exact command when it ends. --since takes an instant (2026-12-30T08:00:00Z) or an age (6h, 2d).');
-    const window: RunWindow = { since: run.since, until: run.until ?? await databaseInstant(engine), model: run.model ?? null };
+    const now = await databaseInstant(engine);
+    const window: RunWindow = { since: run.since, until: run.until && run.until < now ? run.until : now, model: run.model ?? null };
     return planTakeBack(engine, scope, window, selection, hashOf, opts?.remote === false);
   },
   async apply(ctx, entry, opts): Promise<RepairItemOutcome> {
@@ -332,8 +336,8 @@ async function planTakeBack(engine: BrainEngine, scope: RepairScope, window: Run
     WHERE f.source_id=ANY($1::text[]) AND f.source=ANY($2::text[]) AND f.expired_at IS NULL AND ${inWindow('f', '$3', '$4', '$5')} GROUP BY 1,2 ORDER BY 1,2`,
   [scope.source_ids, MARKS, window.since, window.until, window.model]);
   // A page the run stopped in has only progress: its paid windows would be published by the next run.
-  const unfinished = window.model ? [] : await engine.executeRaw<{ source_id: string; slug: string }>(`SELECT DISTINCT p.source_id, p.slug FROM page_segment_derivations d JOIN pages p ON p.id=d.page_id
-    WHERE p.source_id=ANY($1::text[]) AND p.deleted_at IS NULL AND d.pipeline='conversation_facts' AND d.updated_at >= $2::timestamptz AND d.updated_at < $3::timestamptz`, [scope.source_ids, window.since, window.until]);
+  const unfinished = await engine.executeRaw<{ source_id: string; slug: string }>(`SELECT DISTINCT p.source_id, p.slug FROM page_segment_derivations d JOIN pages p ON p.id=d.page_id
+    WHERE p.source_id=ANY($1::text[]) AND p.deleted_at IS NULL AND d.pipeline='conversation_facts' AND ${readInRun('d', '$2', '$3', '$4')}`, [scope.source_ids, window.since, window.until, window.model]);
   const pages = new Map<string, RunPage & { source_id: string }>();
   const pageOf = ({ source_id, slug }: { source_id: string; slug: string }) => {
     const key = `${source_id}\u0000${slug}`;
@@ -542,8 +546,11 @@ async function unfinished(engine: BrainEngine, result: RepairResult, hash: strin
   const { items } = await loadApprovedSet<ApprovedStep>(engine, { command: COMMAND, hash, previewCommand: '', emptyHash: async () => hash });
   for (const { source_id, step } of items) {
     if (!step.entity) continue;
-    const plan = await planEntity(engine, source_id, step);
-    if (plan.taken.length || plan.restored.length) left.add(`${source_id}:${step.entity.slug}`);
+    const plan = await planEntity(engine, source_id, step).catch(error => {
+      if (error instanceof OperationError && REPAIR_ITEM_FAILURE_CODES.has(error.code)) return null;
+      throw error;
+    });
+    if (!plan || plan.taken.length || plan.restored.length) left.add(`${source_id}:${step.entity.slug}`);
   }
   const named = (result.outcomes?.read_again_since ?? 0) + (result.outcomes?.changed_since_preview ?? 0);
   return !left.size && result.skipped > named ? [`${result.skipped - named} batch(es) of conversations`] : [...left];
@@ -571,10 +578,14 @@ async function takeBackPage(tx: BrainEngine, sourceId: string, id: string, windo
   counts.given_back += older.length;
   const [current] = await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, page.slug]);
   if (!current) return;
-  // A section of a long page that was read before the run stays read; the saved progress of a page read whole (a negative id) goes.
-  const kept = await tx.executeRaw<{ id: number | string }>(`SELECT occurrence_id AS id FROM page_segment_derivations WHERE page_id=$1 AND pipeline='conversation_facts' AND occurrence_id > 0
-    AND updated_at < $2::timestamptz`, [current.id, window.since]);
-  await tx.retireSegmentDerivations(Number(current.id), kept.map(row => Number(row.id)), { kind: 'conversation_facts' });
+  // Read again: what the run read last, and where a fact just taken back was found. The records of a page read whole (0 and below) go together; every other record stays.
+  const records = await tx.executeRaw<{ id: number | string; again: boolean }>(`SELECT d.occurrence_id AS id, ${readInRun('d', '$2', '$3', '$4')} OR d.occurrence_id IN (
+      SELECT (f.source_window->>'occurrence_id')::bigint FROM facts f WHERE f.id=ANY($5::bigint[])) AS again
+    FROM page_segment_derivations d WHERE d.page_id=$1 AND d.pipeline='conversation_facts'`, [current.id, window.since, window.until, window.model, goes]);
+  const ids = records.map(row => ({ id: Number(row.id), again: row.again === true }));
+  const whole = ids.some(row => row.id <= 0 && row.again);
+  const stay = ids.filter(row => row.id > 0 ? !row.again : !whole).map(row => row.id);
+  if (stay.length < ids.length) await tx.retireSegmentDerivations(Number(current.id), stay, { kind: 'conversation_facts' });
   await bumpConversationPublicationSeq(tx, sourceId, page.slug);
 }
 

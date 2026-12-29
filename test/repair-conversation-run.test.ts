@@ -116,6 +116,14 @@ async function fixture<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T>
   try { return await fn(); } finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); }
 }
 
+/** Reading records of one conversation: each id with when it was last written and, for a section, the model that read it. */
+const records = (engine: BrainEngine, slug: string, rows: Array<[id: number, at: string, model?: string]>) => fixture(engine, async () => {
+  for (const [id, at, model] of rows) await engine.executeRaw(`INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state, output, created_at, updated_at)
+    SELECT id, 'conversation_facts', $2, 1, decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 'partial', jsonb_strip_nulls(jsonb_build_object('model',$4::text)), $3::text::timestamptz, $3::text::timestamptz FROM pages WHERE slug=$1`, [slug, id, at, model ?? null]);
+});
+const recorded = async (engine: BrainEngine, slug: string) => (await engine.executeRaw<{ id: number }>(`SELECT occurrence_id AS id FROM page_segment_derivations
+  WHERE pipeline='conversation_facts' AND page_id=(SELECT id FROM pages WHERE slug=$1) ORDER BY 1`, [slug])).map(row => Number(row.id));
+
 async function consolidate(world: World) {
   const { engine } = world;
   await fixture(engine, () => engine.executeRaw(`UPDATE facts SET embedding=$1::vector, embedded_at=now(), embedding_model='openai:text-embedding-3-large', embedded_text_hash=md5(fact)
@@ -279,7 +287,7 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     expect(await activeFacts(engine)).toEqual(text(CONFIRMED));
   }), 120_000);
 
-  test('what was built on a fact or a take stays, and a page the run stopped in is read whole again', world(async w => {
+  test('what was built on a fact or a take stays, and what the run read of a page it stopped in is read again', world(async w => {
     const { engine } = w;
     const [older] = await fixture(engine, async () => (await engine.insertFacts([{ fact: 'Alice-example prefers calls.', kind: 'fact', entity_slug: ALICE, visibility: 'world', source: 'mcp:remember', row_num: 910, source_markdown_slug: PLAN }], { source_id: 'default' })).ids);
     const since = await databaseInstant(engine, { floor: true });
@@ -291,7 +299,7 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
       await engine.executeRaw("UPDATE takes SET resolved_at=now(), resolved_outcome=true, resolved_quality='correct', resolved_by='owner'");
       await engine.executeRaw(`INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state)
         SELECT id, 'conversation_facts', 1, 1, decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 'done' FROM pages WHERE slug=$1`, [OTHER]);
-      // A section of the same long page, and one page's progress, from before the run.
+      // Reading of the same page that was saved before the run.
       await engine.executeRaw(`INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state, updated_at)
         SELECT id, 'conversation_facts', n, 1, decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 'done', now() - interval '1 day' FROM pages, unnest(ARRAY[2,-1]) AS n WHERE slug=$1`, [OTHER]);
     });
@@ -300,7 +308,31 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     await approve(w, preview);
     expect((await activeFacts(engine)).sort()).toEqual(text(LATER, USED, revenue(20, '2026-02-01', 1), revenue(30, '2026-03-01', 1)).sort());
     expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: true }]);
-    expect((await engine.executeRaw<{ id: number }>("SELECT occurrence_id AS id FROM page_segment_derivations WHERE pipeline='conversation_facts'")).map(row => Number(row.id))).toEqual([2]);
+    expect((await engine.executeRaw<{ id: number }>("SELECT occurrence_id AS id FROM page_segment_derivations WHERE pipeline='conversation_facts'")).map(row => Number(row.id)).sort()).toEqual([-1, 2]);
+  }), 120_000);
+
+  test('only what the run read last, or where a taken-back fact was found, is read again; later paid reading stays', world(async w => {
+    const { engine } = w;
+    const since = await databaseInstant(engine, { floor: true });
+    await extract(w, { [PLAN]: [LEAD], [PRICE]: [LATER] });
+    const until = await databaseInstant(engine);
+    await Bun.sleep(5);
+    const after = await databaseInstant(engine), before = '2026-01-01T00:00:00.000Z';
+    // The fact of PLAN was found in section 4, which grew after the run and keeps the run's reading.
+    await fixture(engine, () => engine.executeRaw(`UPDATE facts SET source_window=jsonb_build_object('occurrence_id',4,'window_ordinal',0,'window_text_sha',repeat('0',64)) WHERE fact=$1`, [LEAD.fact]));
+    await records(engine, PLAN, [[1, before, 'test:a'], [2, since, 'test:a'], [3, since, 'test:b'], [4, after, 'test:a'], [5, after, 'test:a']]);
+    // Read whole: a section saved by the run, and progress that went on after it.
+    await records(engine, PRICE, [[-1, since], [0, after]]);
+    await records(engine, OTHER, [[-1, after], [0, after], [1, after, 'test:a'], [2, since, 'test:b']]);
+    await fixture(engine, () => engine.executeRaw(`UPDATE facts SET write_origin=write_origin || '{"model":"test:a"}'::jsonb WHERE fact=$1`, [LEAD.fact]));
+
+    await approve(w, await repair(w, ['--since', since, '--until', until, '--model', 'test:a']));
+    expect(await activeFacts(engine)).toEqual(text(LATER));
+    expect([await recorded(engine, PLAN), await recorded(engine, PRICE), await recorded(engine, OTHER)]).toEqual([[1, 3, 5], [-1, 0], [-1, 0, 1, 2]]);
+
+    await approve(w, await repair(w, ['--since', since, '--until', until]));
+    expect(await activeFacts(engine)).toEqual([]);
+    expect([await recorded(engine, PLAN), await recorded(engine, PRICE), await recorded(engine, OTHER)]).toEqual([[1, 5], [], [-1, 0, 1]]);
   }), 120_000);
 
   test('the owner\'s entity page keeps its trust tier, and a step that can\'t write the page changes none of its rows', world(async w => {
@@ -324,6 +356,8 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     const before = await now();
     expect(before.row).toMatchObject({ trust_tier: 'operator_curated' });
 
+    await records(engine, OTHER, [[0, since], [1, since]]);
+
     // The page's file holds an edit the database lacks.
     const preview = await repair(w, ['--since', since, '--until', until]);
     const saved = readFileSync(path, 'utf8');
@@ -333,7 +367,11 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     expect(await now()).toMatchObject({ takes: before.takes, page: before.page, row: before.row! });
     expect(readFileSync(path, 'utf8')).toContain(edited);
     writeFileSync(path, saved);
+    // An extraction pays for a conversation between the stopped pass and the next one; it has no fact yet.
+    expect(await recorded(engine, OTHER)).toEqual([]);
+    await records(engine, OTHER, [[0, await databaseInstant(engine)], [1, await databaseInstant(engine)]]);
     const taken = await approve(w, preview);
+    expect(await recorded(engine, OTHER)).toEqual([0, 1]);
     expect(taken.stopped).toBeUndefined();
     expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: false }]);
     expect(await page()).toEqual(before.row!);

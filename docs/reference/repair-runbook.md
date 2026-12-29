@@ -3026,7 +3026,9 @@ command exists). It makes no model calls.
 - **The conversations count as unread again.** The next extraction reads them,
   and pays for them, again, and may save the same facts. Facts that stayed but
   that you did not confirm are replaced when their conversation is read again,
-  as in any new reading.
+  as in any new reading. Of a very long conversation, only the parts this
+  extraction read last, or where a taken-back fact was found, are read again;
+  parts a later or another extraction paid for stay read.
 - **Not restored:** a fact another part of gbrain did not save because the run
   had already saved the same one. The run's report page under `extracts/`
   stays.
@@ -3039,8 +3041,9 @@ Sync the page, then run the same command again within 7 days.
 An undo restores the group as it was, except a fact you forgot since and a
 conversation that was read again since. An older fact that came back and that
 you confirmed or built on since stays too. Two take-backs of the same
-conversation are undone in reverse order. After an undo, a very long
-conversation is read whole, and paid for whole, when it next grows.
+conversation are undone in reverse order. After an undo, the parts of a very
+long conversation that were taken back are read, and paid for, again when it
+next grows.
 
 <a id="conversation-labels"></a>
 ### Conversation labels
