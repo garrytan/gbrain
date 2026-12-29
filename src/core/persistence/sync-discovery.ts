@@ -63,7 +63,7 @@ export interface SyncEntry { path: string; sourcePath: string; action: 'import' 
   /** #13015: delete of a live page superseded by an undone rename; automatic purge holds it even with a live content twin. */
   keepWithTwin?: boolean;
   /** #13241: Git renamed the deleted file onto the name of this live page, which gets everything that hangs on the deleted one. */
-  movedTo?: { slug: string; pageId: number };
+  movedTo?: { slug: string; pageId: number; sourcePath: string; blobOid: string };
   /** #13015: live page whose deletion waits on this undone-rename revival (not a rename move). */
   undoneFrom?: SyncRename;
   /** G3: a strict source's entry; the freeze reads its commit alone and publication never compares the working tree. */
