@@ -160,6 +160,7 @@ test/dedupe-collapse.test.ts
 test/dedupe-contact-link-stays-rejectable-13278.test.ts
 test/dedupe-decision-follows-rename-13325.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
+test/deleted-pages-stay-as-closed.test.ts
 test/delta-beliefs-link-context-2957.test.ts
 test/derived-facts-coverage-state.test.ts
 test/derived-facts-queue-loss.test.ts
