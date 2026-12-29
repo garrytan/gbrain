@@ -19,6 +19,7 @@ import { assertInlineBody, isSegmentedPage, pageBodySegmentedError } from '../pa
 import { serializeMarkdown, parseMarkdown } from '../markdown.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, replaceOrInsertFactsFence, stripFactsFence } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, stripTakesFence } from '../takes-fence.ts';
+import { LINKS_FENCE_BEGIN, LINKS_FENCE_END, replaceOrInsertLinksFence, stripLinksSection } from '../links-fence.ts';
 import { countOutsideCode, locateOutsideCode } from '../fence-scan.ts';
 import { isDbOnly, loadStorageConfig } from '../storage-config.ts';
 import { publishMaintenancePages, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
@@ -190,12 +191,14 @@ export async function replaceConceptProvenanceLinks(engine: BrainEngine, sourceI
  * owns. Republishing an existing concept keeps everything else the page
  * already carries: its `## Facts` / `## Takes` fences (the system of record
  * for those rows; dropping them would expire every fact and delete every take
- * on publication), its timeline, its tags, and any frontmatter keys the
+ * on publication), its `## Links` table, its timeline, its tags, and any frontmatter keys the
  * synthesis does not set.
  */
 export function composeConceptRepublication(page: Pick<Page, 'type' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter'>,
   tags: string[], synthesized: Record<string, unknown>, narrative: string): string {
-  const compiled = preserveCanonicalFences(page, narrative);
+  const links = fenceBlock(page.compiled_truth ?? '', LINKS_FENCE_BEGIN, LINKS_FENCE_END);
+  const text = preserveCanonicalFences(page, stripLinksSection(narrative));
+  const compiled = links ? replaceOrInsertLinksFence(text, links).trimEnd() : text;
   const { type: _type, title: _title, tags: _tags, ...kept } = (page.frontmatter ?? {}) as Record<string, unknown>;
   return serializeMarkdown({ ...kept, ...synthesized }, compiled, (page.timeline ?? '').trim(),
     { type: page.type ?? 'concept', title: page.title, tags });
