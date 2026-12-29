@@ -268,6 +268,13 @@ describe('what GSkills or the network can do wrong', () => {
   }, 60_000);
 });
 
+test('--gskills before there is a brain: the command that sets one up, and nothing is downloaded', async () => {
+  const b = box();
+  const r = await cli(b, ['setup', 'claude-code', '--gskills', '--json']);
+  expect({ code: r.code, reason: r.doc?.gskills?.reason, command: r.doc?.gskills?.command, downloads }).toEqual({ code: 1, reason: 'no_brain', command: 'gbrain setup claude-code', downloads: 0 });
+  expect(r.stderr).not.toContain('GBrain is connected');
+});
+
 test('the flags', () => {
   expect(parseGskillsFlag(['claude-code'], 'claude-code')).toBe('auto');
   expect(parseGskillsFlag(['codex', '--gskills', '--json'], 'codex')).toBe('only');

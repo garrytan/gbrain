@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configDir, configPath, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../core/config.ts';
+import { configDir, configPath, loadConfig, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../core/config.ts';
 import { readConfigFileStrict } from '../core/gbrain-home-guard.ts';
 import { claudeSetupPaths, readSetupReceipt } from '../core/setup/claude-code.ts';
 import { codexSetupPaths, readCodexSetupReceipt } from '../core/setup/codex.ts';
@@ -184,6 +184,7 @@ export async function gskillsAsked(program: GskillsProgram, launcher: string, dr
     if (process.env.GSKILLS_INSTALLING) return { status: 'skipped', reason: 'called_by_gskills', message: 'GSkills is being installed right now.' };
     if (process.platform === 'win32') return { status: 'skipped', reason: 'unsupported_system', message: "GSkills doesn't run on Windows." };
     if (loadConfigFileOnly()?.remote_mcp) return { status: 'skipped', reason: 'hosted_brain', message: 'Your brain is hosted, so GSkills is installed on its own: https://github.com/garrytan/gskills#quickstart' };
+    if (!loadConfig()) return { status: 'failed', reason: 'no_brain', command: `gbrain setup ${program}`, message: `There is no brain on this computer yet, so set up GBrain first: gbrain setup ${program}` };
     if (dryRun) return { status: 'planned', reason: null, message: `GSkills: would add its skills to ${LABEL[program]} (about 8 MB).` };
     return await install(program, launcher, null, ASKED_LIMITS);
   } catch (e) {
