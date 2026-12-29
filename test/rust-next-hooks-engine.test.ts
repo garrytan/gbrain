@@ -2,8 +2,9 @@
  * What Claude Code's hooks bring from a running `gbrain serve` on the opt-in rust-next engine.
  *
  * 1. Protects: a session starts with what is known and what is new, and a prompt brings the pages it names; the owner's private pages reach only his own
- *    session; and no copy of the chat is written, because `gbrain transcripts archive` reads the session's log.
- * 2. Fails when: a hook finds no serve; a private page or fact reaches a session that isn't the owner's; a common word brings a page; a page comes twice; or a
+ *    session, and its chat is then saved as a private page; and no copy of the chat is written, because `gbrain transcripts archive` reads the session's log.
+ * 2. Fails when: a hook finds no serve; a private page or fact reaches a session that isn't the owner's; a common word brings a page; a page comes twice; a chat in which
+ *    private notes were shown is saved for everybody; or a
  *    second serve doesn't take over from the first.
  * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The Rust Next Engine workflow sets it.
  * 4. Production seams: `processAncestry` and `env` of `runHook` say who types, because no terminal starts these tests, and the deadlines are longer.
@@ -12,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { PRIVATE_NOTES_MARK_TEXT as SHOWN } from '../src/core/context/turn-context-envelope.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
@@ -33,7 +35,7 @@ const save = (source: string, slug: string, text: string) => gbrain(['put', slug
 async function hook(event: string, input: object, member: string | null) {
   const connection = { command: 'gbrain', args: ['serve', ...(member === null ? [] : ['--stdio-member', member])] };
   writeFileSync(join(home, '.claude.json'), JSON.stringify({ mcpServers: { gbrain: connection } }));
-  const io = `{ env: { CLAUDE_CODE_ENTRYPOINT: 'cli' }, processAncestry: () => [{ pid: 20, args: ['claude'], terminal: true }], turnRule: null, cwd: ${JSON.stringify(work)}, spawnBackupCheck() {}, serveAnswerTimeoutMs: 20000, userPromptDeadlineMs: 30000, sessionStartDeadlineMs: 30000, compactDeadlineMs: 30000 }`;
+  const io = `{ env: { CLAUDE_CODE_ENTRYPOINT: 'cli' }, processAncestry: () => [{ pid: 20, args: ['claude'], terminal: true }, { pid: 10, args: ['-zsh'], terminal: true }, { pid: 5, args: ['gnome-terminal-server'], terminal: false }], turnRule: null, cwd: ${JSON.stringify(work)}, spawnBackupCheck() {}, serveAnswerTimeoutMs: 20000, userPromptDeadlineMs: 30000, sessionStartDeadlineMs: 30000, compactDeadlineMs: 30000 }`;
   return await run(['bun', '--no-env-file', '-e', `import { runHook } from ${JSON.stringify(resolve('src/commands/hook.ts'))}; process.exit(await runHook([${JSON.stringify(event)}], ${io}));`], JSON.stringify({ cwd: work, ...input }));
 }
 const prompt = async (said: string, member: string | null, more: object = {}) => {
@@ -80,6 +82,7 @@ describe.skipIf(!PROGRAM)('hooks on the rust-next engine', () => {
     await save('olga', 'people/charlie-example', '---\ntype: person\ntitle: Charlie Example\n---\n# Charlie Example\n\nCharlie moves to Brimswale.\n');
     await save('team', 'people/dana-example', '---\ntype: person\ntitle: Dana Example\nvisibility: private\n---\n# Dana Example\n\nDana leaves the company.\n');
     await gbrain(['remember', 'The kettle is descaled on Mondays', '--provenance', 'she said so', '--source', 'team']);
+    await gbrain(['remember', 'The key is under the third pot', '--provenance', 'she said so', '--source', 'olga']);
     serves = [serve()];
     expect(await until(() => sockets().length === 1, 30_000)).toBe(true);
   }, 120_000);
@@ -96,6 +99,8 @@ describe.skipIf(!PROGRAM)('hooks on the rust-next engine', () => {
     expect(owner).toContain('quagswick kettles');
     expect(owner).toContain('Charlie moves to Brimswale');
     expect(owner).toContain('Dana leaves the company');
+    expect(owner).toContain(SHOWN);
+    expect(await prompt('And Alice Example?', 'olga', { session_id: 's-open' })).not.toContain(SHOWN);
     for (const who of ['alice', 'nobody-known', null]) {
       const theirs = await prompt(both, who);
       if (who !== 'nobody-known') expect(theirs, String(who)).toContain('people/alice-example');
@@ -116,11 +121,15 @@ describe.skipIf(!PROGRAM)('hooks on the rust-next engine', () => {
   test('a session starts with the newest facts, and says what is new when it goes on', async () => {
     const first = await begin('s-new', 'olga');
     expect(first).toContain('The kettle is descaled on Mondays');
+    expect(first).not.toMatch(/key is under/);
     await save('team', 'notes/kettle-two', '# Kettle two\n\nA second kettle\n');
+    const open = await begin('s-new', 'olga', 'resume');
+    expect(open).toContain('notes/kettle-two');
+    expect(open + first).not.toContain(SHOWN);
     await save('olga', 'notes/lamp', '# Lamp of olga\n\nA lamp\n');
     const on = await begin('s-new', 'olga', 'resume');
-    expect(on).toContain('notes/kettle-two');
     expect(on).toContain('notes/lamp');
+    expect(on).toContain(SHOWN);
     await begin('s-other', null);
     await save('team', 'notes/kettle-three', '# Kettle three\n\nA third kettle\n');
     await save('olga', 'notes/lamp-two', '# Second lamp of olga\n\nA lamp\n');
@@ -134,13 +143,29 @@ describe.skipIf(!PROGRAM)('hooks on the rust-next engine', () => {
     const turns = [said('Alice Example and Charlie Example come on Friday.')];
     const input = { session_id: 's-short', transcript_path: log('s-short', turns) };
     await hook('compact', input, 'olga');
-    expect(await begin('s-short', 'olga', 'compact')).toContain('Charlie moves to Brimswale');
+    const short = await begin('s-short', 'olga', 'compact');
+    expect(short).toContain('Charlie moves to Brimswale');
+    expect(short).toContain(SHOWN);
     const other = await begin('s-short', 'alice', 'compact');
     expect(other).toContain('people/alice-example');
     expect(other).not.toMatch(/Brimswale/);
     for (const event of ['stop', 'session-end']) await hook(event, input, 'olga');
     const texts = Array.from(new Bun.Glob('**/*').scanSync({ cwd: join(home, '.gbrain'), dot: true, onlyFiles: true }));
     for (const at of texts) if (!at.endsWith('.sock')) expect(await Bun.file(join(home, '.gbrain', at)).text(), at).not.toContain('come on Friday');
+  }, 120_000);
+
+  test('a chat in which private notes were shown is a private page, also where everybody reads the others', async () => {
+    const answer = (text: string) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+    const block = { type: 'attachment', attachment: { type: 'hook_additional_context', hookEvent: 'UserPromptSubmit', content: [await prompt('What does Dana Example do?', 'olga', { session_id: 's-shown' })] } };
+    log('s-shown', [said('What does Dana Example do?'), block, answer('She goes to another firm.')]);
+    log('s-plain', [said('What does Alice Example do?'), answer('She repairs quagswick kettles.')]);
+    await gbrain(['transcripts', 'archive', 'on', '--source', 'team']);
+    const { days } = JSON.parse(await gbrain(['transcripts', 'archive', 'backfill', '--from', '2026-11-09', '--to', '2026-11-09', '--json'])) as { days: Array<{ slug: string; status: string }> };
+    const pages = await Promise.all(days.map(d => gbrain(['get', d.slug, '--source', 'team'])));
+    expect(pages.find(p => p.includes('another firm'))).toContain('visibility: private');
+    const plain = pages.find(p => p.includes('She repairs quagswick'))!;
+    expect(plain).toBeTruthy();
+    expect(plain).not.toContain('visibility: private');
   }, 120_000);
 
   test('another serve answers once the first has ended', async () => {

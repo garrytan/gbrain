@@ -4,6 +4,7 @@
  */
 import type { GBrainConfig } from '../../core/config.ts';
 import { extractCandidatesFromWindow, type WindowEntityCandidate, type WindowTurn } from '../../core/context/entity-salience.ts';
+import { markPrivate } from '../../core/context/own-notes.ts';
 import { ownSessionNote, type OwnSessionClaim } from '../../core/context/own-session.ts';
 import { ensureIpcSecretForConfig, resolveSocketPathForConfig, startResolveIpcServer, type ContextPackRequest, type IpcPathConfig, type TurnContextRequest } from '../../core/context/resolve-ipc.ts';
 import { DEFAULT_MAX_POINTERS, renderPointerLine, type ReflexPointer } from '../../core/context/retrieval-reflex.ts';
@@ -26,10 +27,13 @@ const NAMED = ['person', 'company', 'organization'];
 const NOTHING: TurnContextResult = { text: '', pointers: [], factsCount: 0 };
 
 /** Whom the hook's session belongs to, as its harness's own connection says. Only somebody with this account's files can ask here. */
-const callerOf = (claim: OwnSessionClaim | undefined): Caller => (claim?.member === undefined ? {} : { member: claim.member });
+const callerOf = (claim: OwnSessionClaim | undefined): { member?: string } => (claim?.member === undefined ? {} : { member: claim.member });
 
 /** As in a brief: the owner's private notes only for him, and only if he wants them there. */
 const briefed = (config: GBrainConfig, caller: Caller): Caller => ({ ...caller, open: true, ...(privateNotes(config) ? { but_the_owner: true } : {}) });
+
+/** What everybody gets. What a session is shown beyond that makes it private: GBrain then keeps its chat as a private page. */
+const EVERYBODY: Caller = { open: true };
 
 /** Whether a page is what was meant, and not one that has a common word for its name. */
 function isMeant(c: WindowEntityCandidate, page: Brief): boolean {
@@ -39,10 +43,9 @@ function isMeant(c: WindowEntityCandidate, page: Brief): boolean {
   return normalizeAlias(page.title) === name && page.others.length === 0;
 }
 
-async function named(config: GBrainConfig, caller: Caller, first: string | undefined, turns: WindowTurn[], prior: string): Promise<ReflexPointer[]> {
+async function named(config: GBrainConfig, as: Caller, first: string | undefined, turns: WindowTurn[], prior: string): Promise<ReflexPointer[]> {
   const candidates = extractCandidatesFromWindow(turns);
   if (candidates.length === 0) return [];
-  const as = briefed(config, caller);
   const reply = await ask(rustNextConfig(config), { op: 'links', caller: as, ask: { cards: { names: candidates.map(c => c.query), brief: true, exact: true, ...(first ? { first } : {}) } } });
   checkKnown(as, reply);
   const pointers = new Map<string, ReflexPointer>();
@@ -56,9 +59,14 @@ async function named(config: GBrainConfig, caller: Caller, first: string | undef
 }
 
 async function turn(config: GBrainConfig, req: TurnContextRequest): Promise<TurnContextResult> {
-  const pointers = await named(config, callerOf(req.ownSession), req.sourceId, req.window ?? [], req.priorContextText ?? '');
+  const caller = callerOf(req.ownSession);
+  const of = (as: Caller) => named(config, as, req.sourceId, req.window ?? [], req.priorContextText ?? '');
+  const [pointers, open] = await Promise.all([of(briefed(config, caller)), caller.member === undefined ? null : of(EVERYBODY).catch(() => [])]);
   if (pointers.length === 0) return NOTHING;
-  return { text: [TURN_CONTEXT_ENVELOPE, '', '## Brain pages mentioned this turn', ...pointers.map(p => renderPointerLine(p))].join('\n'), pointers, factsCount: 0 };
+  const lines = pointers.map(p => renderPointerLine(p));
+  const everybodys = open && new Set(open.map(p => renderPointerLine(p)));
+  const text = [TURN_CONTEXT_ENVELOPE, '', '## Brain pages mentioned this turn', ...lines].join('\n');
+  return { text: everybodys && !lines.every(l => everybodys.has(l)) ? markPrivate(text) : text, pointers, factsCount: 0 };
 }
 
 /** What a session was about before its text was shortened, for the brief after that. */
@@ -77,21 +85,42 @@ async function brief(config: GBrainConfig, req: ContextPackRequest): Promise<Tur
   }
   if (!req.trigger?.startsWith('session-start')) return NOTHING;
   const caller = callerOf(req.ownSession);
-  const call = async (name: 'context_pack' | 'delta', params: object) => (await runRustNextLinks(config, caller, name, { ...params }, 'stdio')).answer as { text: string };
+  type Answer = { text: string; since: string; pages: Array<{ source_id: string; slug: string }>; facts: Array<{ fact_id: string }> };
+  const call = async (name: 'context_pack' | 'delta', params: object, who: Caller = caller) => (await runRustNextLinks(config, who, name, { ...params }, 'stdio')).answer as Answer;
+  const everybodys = async (name: 'context_pack' | 'delta', params: object) => (caller.member === undefined ? null : call(name, { ...params, include_private: false }, {}).catch(() => 'unknown' as const));
   const names = (session && about.get(session)) || [];
-  const as = briefed(config, caller);
-  const [start, news] = await Promise.all([
-    names.length
-      ? call('context_pack', { entities: names, ...(req.sourceId ? { prefer_source_id: req.sourceId } : {}) }).then(a => a.text)
-      : ask(rustNextConfig(config), { op: 'recall', caller: as, ask: { limit: NEWEST } }).then(reply => {
-        checkKnown(as, reply);
-        return renderPack([], [], (reply.recalled as { facts: Fact[] }).facts.map(forText), undefined, undefined, [], true);
-      }),
-    // The first time it only notes where the session starts. When it goes on, it says what came meanwhile.
-    session ? call('delta', { session_id: `hook:${session}` }).then(a => a.text) : '',
-  ]);
+  let isPrivate = false;
+  const topics = { entities: names, ...(req.sourceId ? { prefer_source_id: req.sourceId } : {}) };
+  /** The newest facts that everybody gets: one that is private would make every session of its day private. */
+  const newest = async () => {
+    const [mine, all] = await Promise.all([{ ...caller, ...EVERYBODY }, EVERYBODY].map(async as => {
+      const reply = await ask(rustNextConfig(config), { op: 'recall', caller: as, ask: { limit: as === EVERYBODY ? NEWEST * 5 : NEWEST } });
+      checkKnown(as, reply);
+      return (reply.recalled as { facts: Fact[] }).facts;
+    }));
+    const open = new Set(all!.map(f => f.fact_id));
+    return renderPack([], [], mine!.filter(f => open.has(f.fact_id)).map(forText), undefined, undefined, [], true);
+  };
+  const packed = async () => {
+    const [mine, open] = await Promise.all([call('context_pack', topics), everybodys('context_pack', topics)]);
+    if (open && (open === 'unknown' || open.text !== mine.text)) isPrivate = true;
+    return mine.text;
+  };
+  // The first time it only notes where the session starts. When it goes on, it says what came meanwhile.
+  const sinceThen = async () => {
+    const mine = await call('delta', { session_id: `hook:${session}` });
+    if (mine.pages.length + mine.facts.length === 0) return mine.text;
+    const open = await everybodys('delta', { since: mine.since });
+    if (open === 'unknown') isPrivate = true;
+    else if (open) {
+      const has = new Set([...open.pages.map(p => `${p.source_id}\n${p.slug}`), ...open.facts.map(f => f.fact_id)]);
+      if (![...mine.pages.map(p => `${p.source_id}\n${p.slug}`), ...mine.facts.map(f => f.fact_id)].every(k => has.has(k))) isPrivate = true;
+    }
+    return mine.text;
+  };
+  const [start, news] = await Promise.all([names.length ? packed() : newest(), session ? sinceThen() : '']);
   const isUnsure = privateNotes(config) && (req.ownSessionUnsure === true || (req.ownSession !== undefined && req.ownSession.member === undefined));
-  return { ...NOTHING, text: [start, news].filter(Boolean).join('\n\n'), mode: 'pack', ...(isUnsure ? { ownSessionNote: ownSessionNote(req.harness, req.ownSessionUnsure !== true) } : {}) };
+  return { ...NOTHING, text: [start, news].filter(Boolean).join('\n\n'), mode: 'pack', ...(isPrivate ? { privateNotes: true } : {}), ...(isUnsure ? { ownSessionNote: ownSessionNote(req.harness, req.ownSessionUnsure !== true) } : {}) };
 }
 
 /** Answers hooks as long as this serve runs. One serve does it for all; when that one ends, another takes over. */
