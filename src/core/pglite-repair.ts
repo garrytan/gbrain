@@ -39,7 +39,7 @@
  */
 import {
   existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync,
-  mkdirSync, rmSync, renameSync, constants, copyFileSync, openSync, closeSync, fsyncSync, readlinkSync, symlinkSync,
+  mkdirSync, rmSync, renameSync, constants, copyFileSync, openSync, closeSync, fsyncSync, readlinkSync, symlinkSync, type Dirent,
 } from 'node:fs';
 import { readFile, rename } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -687,11 +687,14 @@ function copyWholeFolder(dataDir: string): string {
   }
 }
 
+/** A `gbrain serve` that was killed leaves its sockets in the brain folder. They hold nothing and can't be copied. */
+const holdsData = (entry: Dirent): boolean => entry.isFile() || entry.isDirectory() || entry.isSymbolicLink();
+
 /** Copies a folder with everything in it but `skip`. Each file is written under another name, synced and renamed, so one that is there already is whole at every moment. */
 function copyTree(from: string, to: string, skip = new Set<string>()): void {
   mkdirSync(to, { recursive: true, mode: statSync(from).mode & 0o777 });
   for (const entry of readdirSync(from, { withFileTypes: true })) {
-    if (skip.has(entry.name)) continue;
+    if (skip.has(entry.name) || !holdsData(entry)) continue;
     const source = join(from, entry.name), target = join(to, entry.name), partial = `${target}.wal-repair-new`;
     if (entry.isDirectory()) { copyTree(source, target); continue; }
     rmSync(partial, { force: true });
@@ -708,7 +711,7 @@ function copyTree(from: string, to: string, skip = new Set<string>()): void {
 /** Removes what `copy` does not have. */
 function removeOthers(dir: string, copy: string, keep = new Set<string>()): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (keep.has(entry.name)) continue;
+    if (keep.has(entry.name) || !holdsData(entry)) continue;
     if (!existsSync(join(copy, entry.name))) rmSync(join(dir, entry.name), { recursive: true, force: true });
     else if (entry.isDirectory()) removeOthers(join(dir, entry.name), join(copy, entry.name));
   }

@@ -270,8 +270,11 @@ describe('a repaired brain keeps its rows (#14037)', () => {
     tearLog(dir);
     const asFound = newDir();
     cpSync(dir, asFound, { recursive: true });
+    // A gbrain serve that was killed leaves its socket behind.
+    using _socket = Bun.listen({ unix: join(dir, '.gbrain-persistence.sock'), socket: { data() {} } });
     const attempt = await attemptWalRepairAndRetry(dir, async () => { throw new Error('Aborted()'); });
     expect(attempt).toMatchObject({ status: 'failed', restored: true });
+    expect(existsSync(join(dir, '.gbrain-persistence.sock'))).toBe(true);
     expect(differing(asFound, dir)).toEqual([]);
     expect(filesOf(dir).filter(name => !existsSync(join(asFound, name)))).toEqual(['.wal-repair-attempt.json']);
     expect(differing(asFound, listRepairBackups(dir)[0]!)).toEqual([]);
