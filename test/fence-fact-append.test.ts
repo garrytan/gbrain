@@ -5,7 +5,7 @@
  * - index-existing: a row the file already holds (a real fence-guard hold's payload.row_num) is indexed in place with no
  *   file change, derived from the cell; a cell that no longer reads back as the fact refuses fence_row_changed and
  *   writes nothing.
- * - remember parity: remember writes the fence row the pre-helper construction wrote, byte for byte.
+ * - remember parity: remember writes the fence row the pre-helper construction wrote, byte for byte, and names who made the claim (TRUST-295706).
  * Managed brain with a durable Git repo; synthetic data only. Postgres runs from test/postgres-unit-arms.txt.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -195,7 +195,7 @@ for (const backend of testBackends()) {
       // The construction prepareMemoryMutation used before the helper (upsertFactRow with a NewFactRow literal).
       const expected = upsertFactRow(prior, { claim, kind: row!.kind as 'fact', visibility: row!.visibility as 'world', confidence: 1, notability: 'medium',
         validFrom: formatFenceDate(new Date(row!.valid_from)), validUntil: row!.valid_until ? formatFenceDate(new Date(row!.valid_until)) : undefined,
-        source: row!.source, context: row!.context ?? undefined, rowNum: 3 }).body;
+        source: row!.source, context: row!.context ?? undefined, origin: 'agent', rowNum: 3 }).body;
       expect(row!.row_num).toBe(3);
       expect(body).toBe(expected);
       expect(body).toContain('| 3 | Alice Example prefers async updates. | fact | 1.0 | world | medium | 2026-10-04T12:30:00Z | ');
