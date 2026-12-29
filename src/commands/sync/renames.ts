@@ -15,9 +15,7 @@ import { carryPageRecords } from '../../core/page-state/carry-records.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
 import {
-  resolveSlugsForRemovedPaths,
   refusedRemovedPathMessage,
-  resolveRemovedPathSlug,
   isPathSafe,
 } from '../../core/sync-git.ts';
 import {
@@ -31,6 +29,7 @@ import {
 import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
+import { resolveOwnPages } from './stale-page-origins.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
 import { clearLegacyHold, holdRefusedImport, holdRenameDestination, holdPagelessRename, keepsItsPage, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
@@ -41,7 +40,7 @@ import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { recordFallbackRename } from '../../core/belief/identity.ts';
 import { markBeliefCommits } from '../../core/belief/append.ts';
 
-type RenamePlan = Pick<SyncPlan, 'opts' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'>;
+type RenamePlan = Pick<SyncPlan, 'opts' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'company' | 'syncScopeRelPath'>;
 
 type RenameContext = {
   renameOpts: { sourceId: string } | undefined;
@@ -175,7 +174,8 @@ export async function runRenamesPhase(
           return await partial(run, plan, 'timeout');
         }
         const batch = fromPaths.slice(i, i + DELETE_BATCH_SIZE);
-        const resolution = await resolveSlugsForRemovedPaths(engine, batch, sid, keepsItsPage(plan.holds, plan.syncImportRoot, filtered.renamed));
+        // #13778: nor does a page move that records no file and has another text than the renamed file.
+        const resolution = await resolveOwnPages(engine, plan, sid, batch, 'was renamed', keepsItsPage(plan.holds, plan.syncImportRoot, filtered.renamed));
         for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
         for (const [p, s] of resolution.slugs) fromSlugByPath.set(p, s);
       }
@@ -205,6 +205,13 @@ export async function runRenamesPhase(
 
 /** #12406: a from-path outside the source's folder (preflight.ts spells it `../…`) names no page of the source. */
 const outsideSource = (from: string): boolean => from.startsWith('../');
+
+/** The page of a renamed file in the default source. */
+async function ownPage(engine: BrainEngine, plan: RenamePlan, from: string): Promise<string | undefined> {
+  const { slugs, refused } = await resolveOwnPages(engine, plan, DEFAULT_SOURCE_ID, [from], 'was renamed');
+  for (const r of refused) serr(refusedRemovedPathMessage(r));
+  return slugs.get(from);
+}
 
 /** One rename: cheap updateSlug, destination re-import, reconcile, sentinel and checkpoint bookkeeping. */
 async function applyRename(
@@ -240,7 +247,7 @@ async function applyRename(
   // default-scoped rename.
   const fromSlug = outsideSource(from) ? undefined : opts.sourceId
     ? fromSlugByPath.get(from)
-    : await resolveRemovedPathSlug(engine, from, DEFAULT_SOURCE_ID, serr, keepsItsPage(holds, syncImportRoot, plan.filtered.renamed));
+    : await ownPage(engine, plan, from);
   // #12522: the deleted page of another file at that name is not this file's: this file was skipped and has no page.
   const named = fromSlug === undefined ? null : await engine.getPage(fromSlug, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, includeDeleted: true });
   const oldSlug = named?.deleted_at && named.source_path && named.source_path !== from ? undefined : fromSlug;

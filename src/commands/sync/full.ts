@@ -48,7 +48,6 @@ import {
   MASS_RECONCILE_MIN_PAGES,
   MASS_RECONCILE_RATIO,
   planReconcileDeletes,
-  listEverCommittedPaths,
   listSkipWorktreePaths,
   massReconcileAllowed,
   pagesBeforeArrivals,
@@ -65,6 +64,11 @@ import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames,
 import { followRenames, unclearRenameMessage, type FollowedRenames } from './full-renames.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncActivePack } from './sync-run.ts';
+import { hasCommit } from '../../core/sync-upstream-rewrite.ts';
+import { hasSyncedCommit, recordLostHistory } from '../../core/synced-history.ts';
+import { stalePageOrigins } from './stale-page-origins.ts';
+import { splitDbOnly } from './db-only.ts';
+import { classicDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
 import { OperationError } from '../../core/ops/contract.ts';
@@ -540,8 +544,8 @@ async function preserveNonDeletableStalePages(
   return remaining;
 }
 
-const livePagesWithFile = (engine: BrainEngine, sourceId: string) => engine.executeRaw<{ id: number; slug: string; source_path: string }>(
-  `SELECT id, slug, source_path FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`, [sourceId]);
+const livePagesWithFile = (engine: BrainEngine, sourceId: string) => engine.executeRaw<{ id: number; slug: string; source_path: string; created_at: Date | string }>(
+  `SELECT id, slug, source_path, created_at FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`, [sourceId]);
 
 /** The page paths a full sync reads and which of them it syncs, for the rename follow-up and the delete reconcile. */
 function fullSyncRules(opts: SyncOpts, input: { gitContextRoot: string; syncScopeRoot: string; slugRoot: string | undefined; metafilePages: MetafilePagesMode; previousCommit: string | null }) {
@@ -620,7 +624,18 @@ async function reconcileFullSyncDeletes(
     // #5988 (E13): the old page of a held rename keeps its origin until the
     // renamed file imports; its file being gone does not make it stale.
     const heldOrigins = await heldRenameOrigins(engine, sid);
-    const rows = (await livePagesWithFile(engine, sid)).filter(row => !heldOrigins.has(row.source_path));
+    const filePages = await livePagesWithFile(engine, sid);
+    // #13034: a db_only page whose file is gone is no missing page, for the delete limits either.
+    const onDisk = new Set(currentFiles.map(file => file.replace(/\\/g, '/')));
+    const dbOnly = classicDbOnlyVerdict(gitContextRoot, syncScopeRoot, scopeGitPath, !!slugRoot);
+    const { gone: rows } = splitDbOnly(filePages.filter(row => !heldOrigins.has(row.source_path)),
+      row => !company && !onDisk.has(row.source_path.replace(/\\/g, '/')) && dbOnly(row.source_path, row.slug), row => row.slug);
+    // #13778: before the bookmark moves on, fetch the history the synced commit is in, or remember that it is lost.
+    let mayFetch = !opts.noPull;
+    if (!company && previousCommit && !hasCommit(gitContextRoot, previousCommit)) {
+      if (!mayFetch || !(await hasSyncedCommit(gitContextRoot, previousCommit, sid, opts.signal))) await recordLostHistory(engine, sid, previousCommit, filePages);
+      mayFetch = false;
+    }
     // #774: a scoped full sync is authoritative ONLY for its scope — pages
     // whose source_path lives outside the subpath (e.g. from an earlier
     // root-level sync of this source) are out of this walk's sight and must
@@ -711,7 +726,6 @@ async function reconcileFullSyncDeletes(
       // Keep those pages and re-export their markdown to the working tree so
       // they're file-backed again; only pages whose file once existed in git
       // history (i.e. was genuinely deleted) are reconcile-deleted.
-      const everCommitted = company ? null : listEverCommittedPaths(gitContextRoot);
       const pathBySlug = new Map(rows.map(r => [r.slug, r.source_path]));
       let deletableSlugs = plan.staleSlugs;
       let dbOnlySlugs: string[] = [];
@@ -719,13 +733,13 @@ async function reconcileFullSyncDeletes(
         const norm = p.replace(/\\/g, '/');
         return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;
       };
-      if (everCommitted) {
-        deletableSlugs = [];
-        for (const slug of plan.staleSlugs) {
-          const sp = pathBySlug.get(slug);
-          if (sp && !everCommitted.has(toGitPath(sp))) dbOnlySlugs.push(slug);
-          else deletableSlugs.push(slug);
-        }
+      const origins = company ? null : await stalePageOrigins(engine, {
+        sid, gitContextRoot, previousCommit, mayFetch, signal: opts.signal, pages: rows,
+        stale: plan.staleSlugs.map(slug => ({ slug, gitPath: toGitPath(pathBySlug.get(slug) ?? '') })),
+      });
+      if (origins) {
+        deletableSlugs = origins.committed;
+        dbOnlySlugs = origins.neverCommitted;
       } else if (!company) {
         // #7130: Git could not list the history (a dangling ref fails `git log --all`), so no stale page is proven
         // committed; deleting them would treat a never-committed page's absence as a deletion. Keep them all.
