@@ -79,6 +79,8 @@ describe('releaseJunkQuarantine', () => {
     expect(await read()).toEqual(before);
     expect(Object.keys(await frontmatter(engine, 'note'))).toEqual([]);
     const file = readFileSync(join(root, 'note.md'), 'utf8');
+    expect(file).toBe(text('404'));
+    expect(git(root, 'log', '--oneline').trim().split('\n')).toHaveLength(2);
     expect(file).not.toContain('source_kind');
     expect(file).not.toContain('quarantine:');
   }, { setup: ({ root }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); } }), 120_000);
