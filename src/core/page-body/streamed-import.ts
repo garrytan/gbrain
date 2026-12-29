@@ -73,7 +73,7 @@ import { logSlugFallback } from '../audit-slug-fallback.ts';
 import { extractCodeRefs } from '../link-extraction.ts';
 import { hasMalformedPathSegment, slugifyCodePath, slugifyPath } from '../sync.ts';
 import { addCodeReferenceLinks } from '../engine-sql/links.ts';
-import { isEmbedSkipped } from '../embed-skip.ts';
+import { isEmbedSkipped, keepOwnerEmbedSkip } from '../embed-skip.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { applySegmentedBody, sealSegmentedPage, segmentedLivePage } from '../persistence/segmented-apply.ts';
 import { buildSegmentedProjection } from './projection.ts';
@@ -400,6 +400,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   // A page write, unlike a file import, replaces the page: it keeps the labels its text leaves out.
   if (existing && opts.content) keepLeftOutLabels(parsed, existing.frontmatter, !writer);
   if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
+  if (writer) keepOwnerEmbedSkip(parsed.frontmatter, existing?.frontmatter);
   const sourceRoot = importRootOf(input.filePath, relativePath);
   const collision = opts.content ? null : slugCollisionSkip(existing, slug, sourceId, sourceRoot, relativePath);
   if (collision) return collision;
