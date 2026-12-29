@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
-import { rustNextConfig } from '../cli/rust-next/client.ts';
+import { engineProgram } from '../core/rust-next/program.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
 import { bringBack, type Difference, type There } from '../core/brain-copy/bring-back.ts';
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
@@ -40,7 +40,7 @@ const HELP = [
   '--keep-beside goes on if a page says something else afterwards, and writes the text it has on the Rust engine to a file.',
   '--discard opens the old brain without what was saved on the Rust engine. Its folder stays. It is refused once back has begun, as long as that folder is there.',
   '',
-  'If either is stopped, run it again. The program gbrain-engine is needed: set GBRAIN_RUST_NEXT_BIN, or rust_next_bin in config.json, to its absolute path.',
+  'If either is stopped, run it again. The program gbrain-engine is fetched if it isn\'t here yet. To use one of your own, set GBRAIN_RUST_NEXT_BIN, or rust_next_bin in config.json, to its absolute path.',
   'Exit codes: 0 done, 1 not done, and the brain you had is the one in use, 2 usage error.',
 ].join('\n');
 const IN_USE = 75;
@@ -102,8 +102,7 @@ async function over(file: Moved, dir: string, { leaveOut, json }: Options, deps:
   if (config.engine !== 'postgres' && config.engine !== 'pglite') throw opError('config_error', `Only a Postgres or PGLite brain can be moved, and this one is on ${config.engine}.`, 'Run it where config.json names such a brain.');
   const next: Moved = { ...file, engine: 'rust-next' as GBrainConfig['engine'], database_path: dir, moved_from: { engine: config.engine, database_url: file.database_url, database_path: config.database_path, settings: givenSettings(file) } };
   delete next.database_url;
-  const { bin } = rustNextConfig(next);
-  next.rust_next_bin ??= bin;
+  const bin = await engineProgram(file);
 
   const engine = await (deps.open ?? openBrain)(config);
   try {
@@ -238,7 +237,7 @@ async function back(file: Moved, { json, keepBeside, discard }: Options, deps: E
         ? 'This brain is in use again. gbrain engine back had begun before, so it has some of what was saved on the Rust engine, and nobody checked which.'
         : `This brain is in use again, without what was saved on the Rust engine. That is still in ${dir}.`]);
     }
-    session = await talk(rustNextConfig({ ...file, database_path: dir }).bin, dir);
+    session = await talk(await engineProgram(file), dir);
     if (session.first.moved_back !== true) {
       if (!closed) throw opError('config_error', 'The old brain takes saves, so somebody opened it since the move. It and the brain on the Rust engine are two different ones now.', 'gbrain engine back --discard returns to the old one without what was saved on the Rust engine.');
       if (!isDeepStrictEqual(session.first.of, JSON.parse(JSON.stringify(closed.of ?? null)))) throw opError('config_error', `The brain in ${dir} isn't the one that this brain was moved to.`, 'Put the right folder there, and run the command again.');

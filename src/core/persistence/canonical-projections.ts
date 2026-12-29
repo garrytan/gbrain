@@ -27,6 +27,7 @@ import { protectedRegions, stepCodeFence } from '../fence-scan.ts';
 import { FENCE_ROWS_MAX, fenceOperationError, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import type { FenceSection } from '../fence-repair/types.ts';
 import { MEETING_SOURCE_PREFIX } from '../search/meeting-timeline-access.ts';
+import { stampClaimOrigins } from '../trust/claim-origin-rows.ts';
 import { contestHeldRows, factsAboveWriter, guardFenceRows, guardFenceTakes, heldRows, withheldTimelineRows } from '../trust/fence-guard.ts';
 import { waitingTimelineRows } from '../trust/deleted-lines.ts';
 import { propagateFactLowering } from '../trust/propagation.ts';
@@ -967,7 +968,10 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       const guard = factsHeld ? { rows: [] as typeof factRows, finish: async () => [] as string[] } : await step('timeline', () => guardFenceRows(tx, { sourceId, slug, pageId: id, incoming, rows: factRows, cfg: loadWriteGateConfig, kept: [...kept, ...factGeneration.gone] },
         () => pipelined(tx, factGeneration.retiring ? [expireFacts(factGeneration.retireIds), ...timelineRows] : timelineRows)));
       if (factsHeld) await step('timeline', () => pipelined(tx, timelineRows));
-      if (guard.rows.length) await step('facts', () => tx.insertFacts(guard.rows, { source_id: sourceId })); // gbrain-allow-direct-insert: canonical fence projection shares the journal publication transaction
+      if (guard.rows.length) await step('facts', async () => {
+        const { ids } = await tx.insertFacts(guard.rows, { source_id: sourceId }); // gbrain-allow-direct-insert: canonical fence projection shares the journal publication transaction
+        await stampClaimOrigins(tx, ids, guard.rows, async () => await currentWriteTrust(tx) ?? { tier: 'unknown', origin: null });
+      });
       const contested = await step('fact_trust', () => guard.finish(tx));
       // W1 #6783 §12 (b): a fence row's field rewrite can lower a more trusted fact (the tier trigger); what was derived from it follows.
       const above = factRows.length ? await factsAboveWriter(tx, sourceId, slug) : [];

@@ -137,6 +137,8 @@ enum Request {
         slug: String,
     },
     Status,
+    /// Which program answers. The gbrain of a later release stops it and starts its own.
+    Version,
     /// Whether a member is in the brain, before anything is done for him.
     Knows {
         caller: Who,
@@ -344,7 +346,7 @@ fn run(args: &[String]) -> Result<()> {
 
 /// Which program this is. It goes out with every answer.
 fn engine() -> Value {
-    json!({ "name": "gbrain-engine", "version": env!("CARGO_PKG_VERSION"), "commit": env!("GBRAIN_ENGINE_COMMIT"), "protocol": PROTOCOL })
+    json!({ "name": "gbrain-engine", "release": env!("GBRAIN_RELEASE"), "version": env!("CARGO_PKG_VERSION"), "commit": env!("GBRAIN_ENGINE_COMMIT"), "protocol": PROTOCOL })
 }
 
 fn failure(e: &Error) -> Value {
@@ -721,6 +723,7 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         Request::Changed { after, most } => gbrain_query::back::changed(brain, after, most)?,
         Request::Finish => json!({ "finished": brain.finish()? }),
         Request::Status => json!({ "status": brain.status()? }),
+        Request::Version => json!({ "engine": engine() }),
         Request::Stop => json!({ "stopping": true }),
     })
 }

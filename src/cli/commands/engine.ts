@@ -14,7 +14,7 @@ export async function run(args: string[]): Promise<void> {
     return;
   }
   if (args[0] === 'install') {
-    // Refuses: the first Rust engine is retired (retired-rust-engine.ts). Opens no brain.
+    // Fetches the opt-in Rust engine's program, or refuses the retired first one (retired-rust-engine.ts). Opens no brain.
     const { runEngineInstall } = await import('../../commands/engine-install.ts');
     setCliExitVerdict(await runEngineInstall(args.slice(1)));
     return;
