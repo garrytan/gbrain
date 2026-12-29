@@ -35,6 +35,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
 import { resolveModel } from '../model-config.ts';
+import { estimateTokens } from '../search/token-budget.ts';
 import { closeContradiction, parseMultirange, utcToday, dateKey, type Stint } from '../link-validity.ts';
 import { closureEvidenceSql, declaredSingleValueTypes, onlyOwnerReadsSql, openOriginsSql, planSingleValueClosures, refreshForClosure } from '../link-single-value.ts';
 import { asOtherReader, hiddenPageSql } from '../trust/hidden-inputs.ts';
@@ -316,7 +317,7 @@ export async function runPhaseEdgeContradictions(engine: BrainEngine, opts: Edge
         [r.from_page_id, r.to_page_id, r.link_type]))).map(c => c.context),
     })));
     const prompt = buildEdgeJudgePrompt(g, relationships);
-    const check = meter.check({ modelId: model, estimatedInputTokens: Math.ceil(prompt.length / 4), maxOutputTokens: JUDGE_MAX_OUTPUT_TOKENS, label: `edge_contradictions:${g.slug}` });
+    const check = meter.check({ modelId: model, estimatedInputTokens: estimateTokens(prompt), maxOutputTokens: JUDGE_MAX_OUTPUT_TOKENS, label: `edge_contradictions:${g.slug}` });
     if (!check.allowed) { budgetExhausted = true; break; }
 
     let verdict: JudgePair[] | null = null;
