@@ -36,8 +36,9 @@ function referenceStripCodeBlocks(content: string, opts: { onHtmlComment?: (star
     }
     if (opts.onHtmlComment && opts.commonMarkComments && content.startsWith('<!--', i)) {
       // The same approximation of CommonMark 0.31, without the caching, so the fuzz checks the cache, not the spec;
-      // link-extraction.test.ts checks cases whose expected output follows CommonMark. First on its line after indent and list or quote markers, or later on the line an HTML
-      // block's comment ended on, <!-- opens a block comment, to the next --> or the end. Elsewhere: escaped is
+      // link-extraction.test.ts checks cases whose expected output follows CommonMark. First on its line after
+      // indent and list or quote markers, or later on the line an HTML block's comment ended on, <!-- opens a block
+      // comment, to the next --> or the end. Elsewhere: escaped is
       // text, <!--> and <!---> are empty comments, and a comment needs --> before the paragraph ends (a blank line,
       // or a line starting a heading, fence, quote unless already quoted, bullet or `1.` item, or comment block).
       const lineStart = Math.max(content.lastIndexOf('\n', i - 1), content.lastIndexOf('\r', i - 1)) + 1;
@@ -45,9 +46,9 @@ function referenceStripCodeBlocks(content: string, opts: { onHtmlComment?: (star
         || (i - lineStart <= 64 && /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*$/.test(content.slice(lineStart, i)));
       const slashes = block ? 0 : /\\*$/.exec(content.slice(0, i))![0].length;
       const close = content.indexOf('-->', i + 4);
-      const quoted = i - lineStart <= 64 && /^ {0,3}>/.test(content.slice(lineStart, i));
+      const quoted = /^ {0,3}>/.test(content.slice(lineStart, Math.min(i, lineStart + 4)));
       const paragraphEnd = (quoted
-        ? /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/
+        ? /(?:\r\n|\r(?!\n)|\n)(?: {0,3}>[ \t]?)*(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/
         : /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|>|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/)
         .exec(content.slice(i));
       let end: number;
@@ -156,6 +157,11 @@ describe('stripCodeBlocks matches the per-character reference', () => {
       '`unclosed inline\n```unclosed triple',
       '    ```\nindented four is not a fence\n```',
       '😀 `𝔸` 中文 ~~~\n~~~ 😀\n𝔸\n~~~',
+      // A line prefix of 63, 64 and 65 characters before a comment, and quoted paragraphs that end inside the quote.
+      ...[61, 62, 63].map(n => 'a\n> ' + 'x'.repeat(n) + '<!-- y\n> z -->'),
+      ...[63, 64, 65].map(n => ' '.repeat(n) + '<!-- y\n\nz -->'),
+      '> a <!-- y\n>\n> b -->', '> a <!-- y\n> # H -->', '> a <!-- y\n> - b -->',
+      '> ' + 'x'.repeat(70) + ' <!-- y\n> b -->',
     ];
     for (const input of fixtures) {
       for (const withComments of [false, true, 'commonmark'] as const) {

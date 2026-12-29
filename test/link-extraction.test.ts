@@ -291,6 +291,12 @@ describe('extractEntityRefs', () => {
     expect(slugsOf('Note <!--\n> <!-- x --> <!-- [Bob](people/hidden-example.md)\n')).toEqual([]);
     // Inside a quote, a `>` line goes on with the paragraph, so --> there still closes the comment.
     expect(slugsOf('> a <!-- [[people/hidden-example]]\n> b -->\n')).toEqual([]);
+    // A blank quote line, or a heading or list item inside the quote, still ends the quoted paragraph.
+    for (const end of ['>', '> # H', '> - b']) {
+      expect(slugsOf(`> a <!-- [[people/alice-example]]\n${end}\n> b -->\n`)).toEqual(['people/alice-example']);
+    }
+    // Only the line's first characters tell whether it is quoted, however long it is.
+    expect(slugsOf('> ' + 'x'.repeat(70) + ' <!-- [[people/hidden-example]]\n> b -->\n')).toEqual([]);
     expect(slugsOf('a <!-- x\n# H [[people/alice-example]] -->\n')).toEqual(['people/alice-example']);
     expect(slugsOf('a <!-- x\n```\n-->\n```\n[[people/alice-example]]\n')).toEqual(['people/alice-example']);
   });

@@ -8,10 +8,11 @@ const BLOCK_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*$/;
  * a NUL past that, which no block prefix matches.
  */
 function linePrefix(content: string, at: number): string {
-  const from = Math.max(0, at - 64);
+  const from = Math.max(0, at - 65);
   const head = content.slice(from, at);
   const lineStart = Math.max(head.lastIndexOf('\n'), head.lastIndexOf('\r'));
-  return lineStart !== -1 ? head.slice(lineStart + 1) : from === 0 ? head : '\0';
+  const prefix = lineStart !== -1 ? head.slice(lineStart + 1) : from === 0 ? head : null;
+  return prefix !== null && prefix.length <= 64 ? prefix : '\0';
 }
 
 /**
@@ -44,10 +45,23 @@ export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start:
   let htmlLineEnd = -1;
   // A paragraph ends at a blank line, or where a line starts a block that interrupts it in CommonMark: a heading,
   // a code fence, a quote, a bullet or `1.` list item, or an HTML comment block. Inside a quote, a `>` line goes on
-  // with the paragraph instead. Setext headings and thematic breaks are not checked.
+  // with the paragraph instead, and the blocks above end it after its quote markers. Setext headings and thematic breaks are not checked.
   const blankLine = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|>|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/g;
-  const quotedBlankLine = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/g;
+  const quotedBlankLine = /(?:\r\n|\r(?!\n)|\n)(?: {0,3}>[ \t]?)*(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/g;
   const lineBreak = /[\r\n]/g;
+  // Whether the line holding a `<!--` starts with a quote marker, cached per line: only its first 4 characters
+  // decide, however long the line is.
+  let quoteLineEnd = -1, quotedLine = false;
+  const inQuote = (at: number): boolean => {
+    if (at > quoteLineEnd) {
+      let start = at;
+      while (start > 0 && content[start - 1] !== '\n' && content[start - 1] !== '\r') start--;
+      quotedLine = /^ {0,3}>/.test(content.slice(start, Math.min(at, start + 4)));
+      lineBreak.lastIndex = at;
+      quoteLineEnd = lineBreak.exec(content)?.index ?? content.length;
+    }
+    return quotedLine;
+  };
   // Where the comment a `<!--` at `at` opens ends, or -1 when that `<!--` is text. Without commonMarkComments: the
   // next `-->`, else the end. With it (close to CommonMark 0.31): text when escaped, or inside a line with no `-->`
   // before the paragraph ends; first on its line, after any indent and list or quote markers, it opens an HTML
@@ -70,7 +84,7 @@ export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start:
       else {
         if (close === -1) return -1;
         let paragraphEnd: number;
-        if (/^ {0,3}>/.test(linePrefix(content, at))) {
+        if (inQuote(at)) {
           if (quotedBlank !== -1 && quotedBlank < at) {
             quotedBlankLine.lastIndex = at;
             quotedBlank = quotedBlankLine.exec(content)?.index ?? -1;
