@@ -23,6 +23,8 @@
  * gateway-down errors are absorbed into NULL-embedding rows.
  */
 
+import { onOffWord } from '../config-switches.ts';
+import { anyEmbedSkippedByOwner } from '../embed-skip.ts';
 import { observationDateLine, observationDateRule, parseExtractedEventDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { isSpendHookStop } from '../spend-hook/setting.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
@@ -156,15 +158,12 @@ export interface ExtractorVariant {
   attribution?: boolean;
 }
 
-const flagIs = (v: string | null, values: readonly string[]) => v != null && values.includes(v.trim().toLowerCase());
-const FLAG_ON = ['true', 'on', '1'] as const;
-const FLAG_OFF = ['false', 'off', '0'] as const;
 const readFlag = (engine: BrainEngine, key: string) => Promise.resolve().then(() => engine.getConfig(key)).catch(() => null);
 
 export async function getExtractorVariant(engine?: BrainEngine): Promise<ExtractorVariant> {
   if (!engine) return {};
   const [grounding, attribution] = await Promise.all([readFlag(engine, 'extraction.date_grounding'), readFlag(engine, 'facts.attribution')]);
-  return { dateGrounding: !flagIs(grounding, FLAG_OFF), attribution: !flagIs(attribution, FLAG_OFF) };
+  return { dateGrounding: onOffWord(grounding) !== false, attribution: onOffWord(attribution) !== false };
 }
 
 /**
@@ -172,7 +171,7 @@ export async function getExtractorVariant(engine?: BrainEngine): Promise<Extract
  * per-consumer check (preregistration amendment 3, results in
  * docs/eval/decisions/p2-e2-heldout/): dream synthesis, extract_atoms and
  * propose_takes passed and follow the fact-extraction default (on unless the
- * setting is false/off/0); life chronicle events did not clear the
+ * setting is an off word); life chronicle events did not clear the
  * unresolved-phrase criterion and stays on its current prompt unless the
  * setting is explicitly true.
  */
@@ -182,7 +181,7 @@ const OPT_IN_CONSUMERS: ReadonlySet<DateGroundingConsumer> = new Set(['chronicle
 export async function isConsumerDateGroundingOn(engine: BrainEngine | undefined, consumer: DateGroundingConsumer): Promise<boolean> {
   if (!engine) return false;
   const raw = await readFlag(engine, 'extraction.date_grounding');
-  return OPT_IN_CONSUMERS.has(consumer) ? flagIs(raw, FLAG_ON) : !flagIs(raw, FLAG_OFF);
+  return onOffWord(raw) ?? !OPT_IN_CONSUMERS.has(consumer);
 }
 
 /**
@@ -297,6 +296,8 @@ export interface ExtractInput {
   /** Abort signal for shutdown propagation. */
   abortSignal?: AbortSignal;
   embedding?: FactEmbeddingSignature | null;
+  /** The pages the turn comes from: while the owner's `embed_skip` is on one of them, the facts get no vector (#13533). */
+  origin?: { sourceId: string; slugs: ReadonlyArray<string | null | undefined> };
   /** Cap on number of facts returned per turn. Defaults to 10. */
   maxFactsPerTurn?: number;
   /**
@@ -936,7 +937,7 @@ export async function extractFactsFromTurnWithOutcome(
     });
   }
 
-  if (embedFacts && facts.length > 0) {
+  if (embedFacts && facts.length > 0 && !(input.engine && input.origin && await anyEmbedSkippedByOwner(input.engine, input.origin.sourceId, input.origin.slugs))) {
     const vectors = await embedFactTexts(facts.map(f => f.fact), input);
     const embeddingModel = vectors.some(Boolean) ? input.embedding?.model ?? getEmbeddingModel() : null;
     facts.forEach((f, i) => {

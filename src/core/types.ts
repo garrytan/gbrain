@@ -930,12 +930,11 @@ export interface SearchResult {
    * branch (both engines, keyword + title arms — parity-pinned). hybridSearch
    * reads it at fusion time: relaxed rows only vote in RRF when EVERY vector
    * list is empty (the fallback's designed rescue case — keyword-only /
-   * keyless / degraded paths). When the vector arm is healthy, relaxed rows
-   * are dropped pre-fusion: OR-of-common-terms matches carry noise-shaped
-   * rank evidence, and letting them vote at full RRF weight demonstrably
-   * outvotes correct semantic results (LongMemEval receipt: hybrid
-   * recall_all@5 51.3% with them voting vs vector-only 93.8%; disabling the
-   * fallback restored gold to ranks 0-2 on probed questions). Absent on
+   * keyless / degraded paths). When the vector arm is healthy, a relaxed
+   * keyword row votes only as far as it holds most of the question (search/keyword-or-rarity.ts anyWordVote)
+   * and relaxed title rows are dropped pre-fusion: OR-of-common-terms matches
+   * voting at full RRF weight outvote correct semantic results (LongMemEval
+   * receipt: hybrid recall_all@5 51.3% with them voting vs vector-only 93.8%). Absent on
    * strict-match rows.
    */
   keyword_relaxed?: boolean;
@@ -2003,7 +2002,7 @@ export interface BrainHealth {
    * semantics after Bug 11 doc-drift fix.
    */
   orphan_pages: number;
-  missing_embeddings: number;
+  missing_embeddings: number; // of the pages an embed run may send (embeddablePageFilter), as embed_coverage
   /**
    * Composite quality score, 0-100. Weighted sum of five components: embed
    * coverage, link density, timeline coverage, orphan avoidance, dead-link

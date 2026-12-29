@@ -37,6 +37,7 @@
  * FactsBackstopCtx (whose `source` union is pipeline-internal).
  */
 
+import { anyEmbedSkippedByOwner } from '../embed-skip.ts';
 import type { BrainEngine, FactInsertStatus, NewFact } from '../engine.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
@@ -79,6 +80,11 @@ export interface SingleFactInput {
   confidence?: number;
   /** #5575 I2: a deriver's taint (e.g. loops extraction from an email page); the new row gets its tier and input edges. */
   derivation?: { trust: WriteTrust; inputs: readonly TaintInput[] };
+  /**
+   * #13216: a fact gbrain read by itself, such as a promise in an email. It ends no close fact as its older version, whatever
+   * `facts.dedup_veto` says, except `updates`: the fact an earlier read of the same sentence saved.
+   */
+  extracted?: { updates: number | null };
   /** #5575 B3: the caller's write-gate decision (an `insert`); a flag records its receipt on the new row. */
   gate?: GatedRowDecision;
   /**
@@ -109,7 +115,7 @@ export async function writeSingleFact(
 
   const { resolveEntityForSave } = await import('../entities/name-key.ts');
   const { refuseRuleFactTarget } = await import('../rules/admission.ts');
-  const { decideSingleFact } = await import('./single-prepare.ts');
+  const { decideSingleFact, extractedDecision } = await import('./single-prepare.ts');
   const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
   const { writeFactsToFence, lookupSourceLocalPath } = await import('./fence-write.ts');
   const { isAvailable, embedOne, getEmbeddingModel } = await import('../ai/gateway.ts');
@@ -154,7 +160,7 @@ export async function writeSingleFact(
   let embeddingModel: string | null = null;
   let degradedDedup = false;
   const { factEmbeddingDisabled } = await import('../embedding-disabled.ts');
-  if (!await factEmbeddingDisabled(engine) && isAvailable('embedding')) {
+  if (!await factEmbeddingDisabled(engine) && isAvailable('embedding') && !await anyEmbedSkippedByOwner(engine, sourceId, [resolvedSlug])) {
     try {
       embeddingModel = getEmbeddingModel();
       embedding = await embedOne(factText, { embeddingModel, inputType: 'document' });
@@ -173,7 +179,7 @@ export async function writeSingleFact(
     const { publishManagedEntityFacts } = await import('./managed-fact-write.ts');
     const written = await publishManagedEntityFacts(engine, sourceId, resolvedSlug, [{ fact: factText, kind, notability: 'medium',
       source: input.provenance, visibility, confidence: input.confidence ?? 1.0, validFrom: null, validUntil,
-      embedding, embedding_model: embeddingModel, sessionId: input.sessionId ?? null }], { supersede: true, attributeFallback: true, entityIsKey: fallbackResolution, requestedAt: new Date(), derivation: input.derivation });
+      embedding, embedding_model: embeddingModel, sessionId: input.sessionId ?? null }], { supersede: !input.extracted, ...(input.extracted ? { extracted: input.extracted } : {}), attributeFallback: true, entityIsKey: fallbackResolution, requestedAt: new Date(), derivation: input.derivation });
     // #14145: a claim forgotten while its refused request was made again is skipped there, so no fact has it.
     if (written.ids[0] === undefined) await refuseWithdrawn();
     const [stored] = await engine.executeRaw<{ entity_slug: string | null }>('SELECT entity_slug FROM facts WHERE id=$1', [written.ids[0]]);
@@ -184,12 +190,13 @@ export async function writeSingleFact(
   // Dedup + supersession decision (#5152): the same SQL-first decision the
   // managed path and the backstop use. Exact fingerprint first (NULL-entity
   // aware), then cosine when an embedding exists; a cosine match of the same
-  // kind is an update (X1), a different kind a duplicate. A private-sourced
+  // kind is an update (X1), a different kind a duplicate; an extracted fact
+  // updates only `extracted.updates`. A private-sourced
   // candidate is visible only to a trusted local caller.
   let supersedeId: number | null = null;
   const excludePrivate = await resolveExcludePrivatePages(engine, input.remote);
   const decision = await decideSingleFact(engine, sourceId, { fact: factText, kind, visibility, entity_slug: resolvedSlug },
-    embedding, embeddingModel, input.provenance, { excludePrivate });
+    embedding, embeddingModel, input.provenance, { excludePrivate, ...(input.extracted ? extractedDecision(input.extracted) : {}) });
   if (decision.status === 'duplicate') {
     return {
       id: decision.candidate!.id,

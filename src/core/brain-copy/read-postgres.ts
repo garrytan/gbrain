@@ -301,7 +301,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
   const read = (sql: string) => tx.executeRaw<Raw>(sql, [ids]);
   // The other side has one word for a page nobody finds: deleted. When it really was, if it was, is in `kept`.
   const rows = await read(`SELECT p.id, p.source_id, p.slug, p.type, p.title, p.compiled_truth, p.timeline, p.frontmatter::text AS frontmatter, p.content_hash, p.knowledge_revision::text AS revision,
-      p.trust_tier, ${time(`COALESCE(p.deleted_at, CASE WHEN NOT ${pageShown(policy)} THEN p.updated_at END)`)} AS deleted_at, NOT ${pageShown(policy)} AS hidden, p.body_storage, p.body_generation, p.body_bytes, NOT ${openPage('p')} AS private,
+      p.trust_tier, ${time(`COALESCE(p.deleted_at, CASE WHEN NOT ${pageShown(policy)} THEN p.updated_at END)`)} AS deleted_at, ${time('p.created_at')} AS created_at, ${time('p.updated_at')} AS updated_at, NOT ${pageShown(policy)} AS hidden, p.body_storage, p.body_generation, p.body_bytes, NOT ${openPage('p')} AS private,
       (to_jsonb(p) - ARRAY['compiled_truth', 'timeline', 'search_vector'])::text AS row FROM pages p WHERE p.id = ANY($1::int[]) ORDER BY p.id`);
   const isOpen = new Map(rows.map(p => [n(p.id), p.private !== true && !closed.has(s(p.source_id))]));
   const inPieces = rows.filter(p => p.body_storage === 'segmented');
@@ -385,14 +385,14 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       const reason = everybody && !v.private && (v.successor_pruned === true || older[i + 1]?.private === true) ? null : v.change_reason;
       its.push([n(v.id), v.private === true, { ...filled({ revision: v.revision, title: v.title, kind: v.type, content_hash: v.content_hash, at: v.at, reason, ...text, open }), frontmatter: s(v.frontmatter) || '{}', kept: kept(v.row) }]);
     }
-    let edges = links.get(id) ?? [];
-    if (everybody) {
-      const shown: Raw[] = [];
-      for (let at = 0; at < edges.length; at += LINKS_AT_ONCE) {
-        shown.push(...await worldLinkContexts(tx, true, edges.slice(at, at + LINKS_AT_ONCE) as Array<Raw & { context: string }>, l => ({ from: { sourceId: s(l.from_source_id), slug: s(l.from_slug) }, to: { sourceId: s(l.to_source_id), slug: s(l.to_slug) }, linkType: s(l.link_type) })));
-      }
-      edges = shown;
+    // What Postgres would show only the owner on a page others may read says so, for the day they may read this one.
+    const forOwner = (row: Raw, isOpen: boolean) => ({ ...kept(row.row), ...(isOpen ? {} : { private: true }) });
+    let edges: Raw[] = links.get(id) ?? [];
+    const shown: Raw[] = [];
+    for (let at = 0; at < edges.length; at += LINKS_AT_ONCE) {
+      shown.push(...await worldLinkContexts(tx, true, edges.slice(at, at + LINKS_AT_ONCE) as Array<Raw & { context: string }>, l => ({ from: { sourceId: s(l.from_source_id), slug: s(l.from_slug) }, to: { sourceId: s(l.to_source_id), slug: s(l.to_slug) }, linkType: s(l.link_type) })));
     }
+    edges = everybody ? shown : edges.map((l, i) => ({ ...l, for_owner: s(shown[i]?.context) !== s(l.context) }));
     // The other side hides an entry only with its page. What Postgres shows nobody else, such as one from a private meeting or somebody's own take, stays beside an open page, where only the owner sees it. So does what it shows nobody at all.
     const mayGo = (table: string, row: Raw) => {
       if (row.shown === true && (!everybody || row.open === true)) return true;
@@ -404,16 +404,16 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     const claims = (takes.get(id) ?? []).filter(t => mayGo('takes', t));
     all.push({
       id, open: everybody && !p.deleted_at, private: p.private === true,
-      page: { ...filled({ source: p.source_id, slug: p.slug, kind: p.type, title: p.title, content_hash: p.content_hash, revision: p.revision, trust: p.trust_tier, deleted_at: p.deleted_at }),
+      page: { ...filled({ source: p.source_id, slug: p.slug, kind: p.type, title: p.title, content_hash: p.content_hash, revision: p.revision, trust: p.trust_tier, deleted_at: p.deleted_at, created_at: p.created_at, updated_at: p.updated_at }),
         other_names: (names.get(id) ?? []).map(o => ({ slug: s(o.slug), moved: o.moved === true })), frontmatter: s(p.frontmatter) || '{}', kept: kept(p.row, beside.get(id)) },
       ...(p.deleted_at ? {} : await fileOf(tx, p, (tags.get(id) ?? []).map(t => s(t.tag)), new Set(claims.filter(t => t.open === true).map(t => n(t.row_num))))),
       body: filled({ truth, timeline, open: await openText(tx, p, truth, timeline) }),
       chunks: passages.map(c => ({ ...filled({ text: c.shown, source: c.chunk_source }), kept: kept(c.row, c.shown === s(c.chunk_text) ? undefined : { chunk_text: [s(c.chunk_text)] }) })),
       vectors: vectors.length ? Object.fromEntries(Object.keys(seen.columns).map(name => [name, vectors])) : {},
       versions: its,
-      links: edges.map(l => [n(l.id), { ...filled({ to: n(l.to_page_id), kind: l.link_type, context: l.context, source: l.link_source, form: l.link_kind, created_at: l.created_at, past: l.assertion_tense === 'past', origin: n(l.origin_page_id) }), kept: kept(l.row) }]),
-      entries: dated.map(t => [n(t.id), { ...filled({ date: t.date, source: t.source, summary: t.summary, detail: t.detail, created_at: t.created_at, event_page: n(t.event_page_id) }), kept: kept(t.row) }]),
-      takes: claims.map(t => [n(t.id), { ...filled({ claim: t.claim, kind: t.kind, holder: t.holder, active: t.active, created_at: t.created_at, since: t.since_date, until: t.until_date, replaced_by: n(t.replaced_by) }), weight: n(t.weight), kept: kept(t.row) }]),
+      links: edges.map(l => [n(l.id), { ...filled({ to: n(l.to_page_id), kind: l.link_type, context: l.context, source: l.link_source, form: l.link_kind, created_at: l.created_at, past: l.assertion_tense === 'past', origin: n(l.origin_page_id) }), kept: forOwner(l, l.for_owner !== true) }]),
+      entries: dated.map(t => [n(t.id), { ...filled({ date: t.date, source: t.source, summary: t.summary, detail: t.detail, created_at: t.created_at, event_page: n(t.event_page_id) }), kept: forOwner(t, t.open === true) }]),
+      takes: claims.map(t => [n(t.id), { ...filled({ claim: t.claim, kind: t.kind, holder: t.holder, active: t.active, created_at: t.created_at, since: t.since_date, until: t.until_date, replaced_by: n(t.replaced_by) }), weight: n(t.weight), kept: forOwner(t, t.open === true) }]),
     });
   }
   return all;

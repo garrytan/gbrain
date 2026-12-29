@@ -246,7 +246,7 @@ function keywordFilterParts(opts: SearchOpts | undefined, params: unknown[], mod
   }
   const fmSql = frontmatterWhereSql('p', opts?.where, json => `$${params.push(json)}`);
   if (fmSql) { selectivePageFilters += fmSql; otherSelective = true; hasFrontmatterOrDateFilter = true; }
-  const dated = `COALESCE(p.effective_date, p.updated_at, p.created_at)`;
+  const dated = `COALESCE(p.effective_date, p.updated_at)`;
 
   let extraPageFilters = '';
   if (opts?.exclude_slugs?.length) extraPageFilters += add(opts.exclude_slugs, n => `p.slug != ALL(${n}::text[])`);

@@ -21,7 +21,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { acquireWorktree, getWorktreeBinding, readPersistenceBrain, type WorktreeBinding } from './ownership.ts';
 import { currentVerifiedLocalWriter, registerLocalWriter, existingHostIdFor } from './identity.ts';
 import type { NativeLockHandle } from './native-lock.ts';
-import { assertPhysicalRoot } from './physical-root-record.ts';
+import { assertPhysicalRoot, REPAIRED_BY_WRITE } from './physical-root-record.ts';
 import { assertWriterAdminState } from './admin-intent.ts';
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
@@ -75,11 +75,11 @@ export async function classicSyncClaims(engine: RawSqlEngine & Partial<Pick<Brai
       : !bySave.has(binding.source_incarnation) ? 'claim_origin_unknown' : replaced(binding, binding.local_path) ? 'folder_replaced' : null }));
 }
 
-/** A different directory now stands at the claimed path. A missing one is sync's own error, a new device number is re-stamped by the lock. */
+/** A different directory now stands at the claimed path. A missing one is sync's own error, a new device number or a lost reservation is repaired by the lock. */
 function replaced(binding: WorktreeBinding, path: string): boolean {
   if (!existsSync(path)) return false;
   try { assertPhysicalRoot(path, { worktreeId: binding.worktree_id, coordinationPath: binding.coordination_path }); return false; }
-  catch (error) { return !(error instanceof OperationError) || error.detail !== 'physical_root_device_changed'; }
+  catch (error) { return !(error instanceof OperationError) || !REPAIRED_BY_WRITE.includes(error.detail ?? ''); }
 }
 
 /**

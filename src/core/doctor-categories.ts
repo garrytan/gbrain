@@ -154,6 +154,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'auto_chronicle_default_on',
   'chronicle_config_invalid',
   'chronicle_duplicate_events',
+  // #13349: an on/off setting whose stored word does not do what it says.
+  'config_switch_words',
   'facts_drain',
   'fact_take_vectors',
   'code_chunk_metadata',

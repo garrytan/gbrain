@@ -12,6 +12,7 @@ import {
   shouldEmitDbAccessMarker,
 } from '../../core/pg-access-classify.ts';
 import type { BrainEngine } from '../../core/engine.ts';
+import { isRustNext } from '../../core/rust-next/kind.ts';
 import type { CliDispatchContext } from '../command-table.ts';
 
 export async function run(args: string[], ctx: CliDispatchContext): Promise<void> {
@@ -115,8 +116,10 @@ async function runLocalDoctor(args: string[], ctx: CliDispatchContext): Promise<
   // Doctor runs filesystem checks first (no DB needed), then DB checks.
   // --fast skips DB checks entirely.
   const { runDoctor } = await import('../../commands/doctor.ts');
-  if (await runDoctorOnly(args, connectEngine, runDoctor, deadline)) return;
-  if (args.includes('--fast')) {
+  // The opt-in Rust engine has no database to connect to: the `connection` check asks it.
+  const rustNext = isRustNext(tryLoadConfig()) && (dbMarkerBrainId() ?? 'host') === 'host';
+  if (await runDoctorOnly(args, connectEngine, runDoctor, deadline, rustNext)) return;
+  if (args.includes('--fast') || rustNext) {
     // Pass the DB URL source so doctor can tell "no config at all" from
     // "user chose --fast while config is present".
     await runDoctor(null, args, getDbUrlSource(), undefined, deadline);
@@ -224,6 +227,7 @@ async function runDoctorOnly(
   connectEngine: CliDispatchContext['connectEngine'],
   runDoctor: typeof import('../../commands/doctor.ts').runDoctor,
   deadline: import('../../commands/doctor/budget.ts').DoctorDeadline,
+  noDatabase: boolean,
 ): Promise<boolean> {
   const { parseOnlyChecks, doctorCheckNames, onlyNeedsEngine } = await import('../../commands/doctor/registry.ts');
   const only = parseOnlyChecks(args);
@@ -244,7 +248,7 @@ async function runDoctorOnly(
     setCliExitVerdict(out.exitCode);
     return true;
   }
-  if (!onlyNeedsEngine(only)) {
+  if (noDatabase || !onlyNeedsEngine(only)) {
     await runDoctor(null, args, getDbUrlSource(), undefined, deadline);
     return true;
   }

@@ -91,7 +91,7 @@ pub struct Followed {
 }
 
 impl<T: Tables> Reader<T> {
-    fn private_on(&self, id: u64) -> Result<BTreeSet<String>> {
+    pub(crate) fn private_on(&self, id: u64) -> Result<BTreeSet<String>> {
         let mut private = BTreeSet::new();
         for fact in self.facts_of(id)? {
             let f = self.get::<Fact>(fact, 0)?;
@@ -289,6 +289,11 @@ impl Writer<'_> {
             .get::<Source>(STORE, self.r.id_of(&["source", source]))?
             .map(|s| s.trust)
             .unwrap_or_default();
+        // What a file says is as old as the change that wrote it, not as this store.
+        let its = |now: &Content| -> String {
+            let last = &now.page.updated_at;
+            if last.is_empty() { at } else { last }.to_string()
+        };
         let mut done = Vec::new();
         for (f, page) in files.iter().zip(&found) {
             let nothing = Followed {
@@ -298,7 +303,7 @@ impl Writer<'_> {
             done.push(match (&f.now, page) {
                 (None, Some(p)) => self.file_gone(*p, f.save, at, in_git, lsn)?,
                 (None, None) => nothing,
-                (Some(now), p) => self.file_is(*p, f, &at_most(now, &cap), at, in_git, lsn)?,
+                (Some(now), p) => self.file_is(*p, f, &at_most(now, &cap), &its(now), in_git, lsn)?,
             });
         }
         // Once all pages are there, so that it doesn't matter which comes first.
@@ -306,7 +311,7 @@ impl Writer<'_> {
             if let Some(now) = &f.now
                 && matches!(d.outcome, Outcome::AsInGit | Outcome::StaysPrivate)
             {
-                self.what_is_on_it(d.page, &at_most(now, &cap), at, lsn)?;
+                self.what_is_on_it(d.page, &at_most(now, &cap), &its(now), lsn)?;
             }
         }
         Ok(done)
@@ -490,7 +495,7 @@ impl Writer<'_> {
         self.put_links(id, &new, &shown.links)
     }
     /// What others get of a text without these claims. What they didn't get of it before, such as somebody's own takes in a copied page, they don't get now.
-    fn still_open(&self, row: &Page, body: &Body, is_private: &dyn Fn(&str) -> bool) -> Shown {
+    pub(crate) fn still_open(&self, row: &Page, body: &Body, is_private: &dyn Fn(&str) -> bool) -> Shown {
         let (truth, timeline) = body.open.clone().unwrap_or_else(|| {
             let Body {
                 truth, timeline, ..
@@ -533,7 +538,7 @@ impl Writer<'_> {
         self.facts_in_file(page, &row, &now.facts, at, lsn)
     }
     /// A fact that is there already keeps its number, also if it was saved before the file had it. A file doesn't say when a fact was written, so a new one
-    /// is from `at`.
+    /// is from `at`, when the file was last changed.
     fn facts_in_file(
         &mut self,
         page: u64,
@@ -543,9 +548,11 @@ impl Writer<'_> {
         lsn: u64,
     ) -> Result<()> {
         let mut had = BTreeMap::new();
+        let mut saying = BTreeMap::<_, Vec<_>>::new();
         for id in self.r.facts_of(page)? {
             if let Some(f) = self.r.get::<Fact>(id, 0)?.filter(|f| f.page == page) {
-                had.insert(id, (exactly(&f.text), f));
+                saying.entry(exactly(&f.text)).or_default().push(id);
+                had.insert(id, f);
             }
         }
         let (mut rows, mut replaced, mut hides) = (BTreeMap::new(), Vec::new(), false);
@@ -574,20 +581,21 @@ impl Writer<'_> {
             // A copied row is the one with its number. What isn't in the file stays beside it, or it would go with this one.
             let number = row_num(&fact.kept);
             let mut same = None;
-            for (id, (said, f)) in &had {
+            for id in saying.get(&words).into_iter().flatten() {
+                let Some(f) = had.get(id) else { continue };
                 let is_copied = is_copied(&f.kept);
                 let is_another = match row_num(&f.kept).filter(|_| is_copied) {
                     _ if is_copied && !f.in_file => true,
                     Some(n) => Some(n) != number,
                     None => false,
                 };
-                if !is_another && *said == words && self.r.subject_of(f)?.is(&subject) {
+                if !is_another && self.r.subject_of(f)?.is(&subject) {
                     let order = (!is_copied || !still_says(&f.kept, &print), *id);
                     same = Some(same.map_or(order, |s: (bool, u64)| s.min(order)));
                 }
             }
             let same = same.map(|s| s.1);
-            let found = same.and_then(|id| Some((id, had.remove(&id)?.1)));
+            let found = same.and_then(|id| Some((id, had.remove(&id)?)));
             closed |= new.is_private() && found.as_ref().is_none_or(|(_, f)| !f.is_private());
             let id = match &found {
                 Some((id, _)) => *id,
@@ -645,7 +653,7 @@ impl Writer<'_> {
                 self.put(id, 0, &new)?;
             }
         }
-        for (id, _) in had.iter().filter(|(_, (_, f))| f.in_file) {
+        for (id, _) in had.iter().filter(|(_, f)| f.in_file) {
             self.drop_fact(*id)?;
         }
         for (id, by) in replaced {

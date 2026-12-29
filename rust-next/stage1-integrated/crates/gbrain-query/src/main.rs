@@ -132,9 +132,31 @@ enum Request {
         slug: String,
     },
     Status,
+    /// Which program answers. The gbrain of a later release stops it and starts its own.
+    Version,
     /// Whether a member is in the brain, before anything is done for him.
     Knows {
         caller: Who,
+    },
+    /// Every source, and how it's doing.
+    Sources,
+    /// Follows one more repository. Without `open` only the brain's owner reads it.
+    AddSource {
+        place: Place,
+        open: bool,
+        #[serde(default)]
+        is_older: bool,
+    },
+    /// Hides one or shows it again, opens it to everybody in the brain or keeps it to the owner.
+    ChangeSource {
+        source: String,
+        archived: Option<bool>,
+        open: Option<bool>,
+    },
+    /// Takes in what is new in the repositories, and with `pull` in their remotes.
+    Sync {
+        source: Option<String>,
+        pull: bool,
     },
     Waiting,
     /// The next passages without an embedding, for the one connection whose turn it is until nothing is left or it closes.
@@ -306,7 +328,7 @@ fn run(args: &[String]) -> Result<()> {
 
 /// Which program this is. It goes out with every answer.
 fn engine() -> Value {
-    json!({ "name": "gbrain-engine", "version": env!("CARGO_PKG_VERSION"), "commit": env!("GBRAIN_ENGINE_COMMIT"), "protocol": PROTOCOL })
+    json!({ "name": "gbrain-engine", "release": env!("GBRAIN_RELEASE"), "version": env!("CARGO_PKG_VERSION"), "commit": env!("GBRAIN_ENGINE_COMMIT"), "protocol": PROTOCOL })
 }
 
 fn failure(e: &Error) -> Value {
@@ -652,6 +674,10 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         Request::Purge { source, slug } => {
             serde_json::to_value(brain.purge(&source, &slug)?)?
         }
+        Request::Sources => json!({ "sources": brain.all_sources()? }),
+        Request::AddSource { place, open, is_older } => brain.add_source(dir, &place, open, is_older)?,
+        Request::ChangeSource { source, archived, open } => brain.change_source(&source, archived, open)?,
+        Request::Sync { source, pull } => json!({ "synced": brain.sync(source.as_deref(), pull)? }),
         Request::Waiting => json!({ "waiting": brain.waiting()? }),
         Request::Unembedded { column, most, skip } => match brain.unembedded(&column, most, &skip, turn)? {
             // What the model makes of them couldn't be kept, and would be paid for again.
@@ -677,6 +703,7 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         Request::Embedded { column, made } => json!({ "taken": brain.embedded(&column, &made)? }),
         Request::Finish => json!({ "finished": brain.finish()? }),
         Request::Status => json!({ "status": brain.status()? }),
+        Request::Version => json!({ "engine": engine() }),
         Request::Stop => json!({ "stopping": true }),
     })
 }

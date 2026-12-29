@@ -53,6 +53,7 @@
  */
 
 import type { SearchResult } from '../types.ts';
+import { anyWordVote } from './keyword-or-rarity.ts';
 import { decideKeywordArmWeight, type KeywordArmConfidenceDecision } from './arm-confidence.ts';
 
 /** B2: relaxed title-arm RRF weight on keyless / empty-vector paths (GST-6937). */
@@ -112,12 +113,19 @@ export interface FusionListEntry {
   list: SearchResult[];
   k: number;
   weight?: number;
+  /** A row's own factor on that weight: how much of the question an any-word row holds. */
+  rowWeight?: (row: SearchResult) => number;
   /**
    * Arm INSTANCE label for explain attribution (`vector`, `vector_variant#2`,
    * `vector_clause#1`, `image`, `keyword`, `title`, `relational`). Labels
    * never affect fusion math.
    */
   arm?: string;
+}
+
+/** Any-word rows beside a healthy text vector arm vote with the part of the question they hold; otherwise every row votes in full. */
+export function anyWordWeight(list: readonly SearchResult[], vectorArmVoted: boolean): Pick<FusionListEntry, 'rowWeight'> {
+  return vectorArmVoted && list.some(r => r.keyword_relaxed === true) ? { rowWeight: anyWordVote } : {};
 }
 
 /** Tag-and-append helper: the single way hybrid.ts adds a vector arm. */
@@ -263,7 +271,7 @@ export function composeFusionLists(input: ComposeFusionListsInput): FusionListEn
     // Meta stamping must never break fusion.
   }
   const lexicalWeight = lexical.weight === undefined ? {} : { weight: lexical.weight };
-  out.push({ list: keywordFusionList, k: ks.keywordK, ...lexicalWeight, arm: 'keyword' });
+  out.push({ list: keywordFusionList, k: ks.keywordK, ...lexicalWeight, ...anyWordWeight(keywordFusionList, textArmsNonEmpty(arms)), arm: 'keyword' });
   if (titleFusionList.length > 0) {
     out.push(...splitTitleFusionEntries(
       titleFusionList,

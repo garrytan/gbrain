@@ -31,13 +31,7 @@ export const ORIGIN_HEAL_MAX_FILES = 200;
 /** Twin pages the heal soft-deletes per source in any 24 h (merges by the repair count too); past it the repair preview is named. */
 export const ORIGIN_HEAL_DAILY_MAX = 1000;
 const FALSE = /^(false|0|off|no)$/i;
-const TRUE = /^(true|1|on|yes)$/i;
 const OK_STATUSES: ReadonlyArray<SyncResult['status']> = ['synced', 'first_sync', 'up_to_date'];
-
-/** `gbrain config set` refusal text for a value that is not a boolean; null when it is one. */
-export function originAutoResolveValueRefusal(value: string): string | null {
-  return TRUE.test(value.trim()) || FALSE.test(value.trim()) ? null : `${ORIGIN_TWINS_AUTO_RESOLVE_KEY} must be true or false (got "${value}"). Nothing was written.`;
-}
 
 export interface OriginHealReport {
   /** Held files whose twins were merged into the canonical page; each imports on the next sync. */
@@ -83,7 +77,7 @@ function noticeOf(sourceId: string, r: Omit<OriginHealReport, 'notice' | 'previe
   const failed = r.failed ? `; ${r.failed} failed (${preview} shows why)` : '';
   const person = left ? `; ${left} held file(s) need a person (${preview})` : '';
   return `[sync] resolved ${r.resolved} file(s) of source ${sourceId} recorded by duplicate pages: ${r.twins_merged} twin page(s) merged into the page each path names `
-    + `(links moved, slug kept as an alias, soft-deleted without touching the file; restorable for 72 h)${more}${failed}${person}. Opt out: gbrain config set ${ORIGIN_TWINS_AUTO_RESOLVE_KEY} false.`;
+    + `(links, facts, takes, open loops and history moved, slug kept as an alias, soft-deleted without touching the file; restorable for 72 h)${more}${failed}${person}. Opt out: gbrain config set ${ORIGIN_TWINS_AUTO_RESOLVE_KEY} false.`;
 }
 
 /** The post-sync heal of one managed source; returns the result with the report. Never throws. */

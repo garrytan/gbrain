@@ -20,7 +20,7 @@ import { privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from
 import { PageMissingError } from '../engine-errors.ts';
 import type { SqlExecutor } from './executor.ts';
 import type { ScopedRead } from './brands.ts';
-import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
+import { deletedEventHiddenSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 
 /** config: the ids of a source's purged facts, as `,1,2,` (facts/purge-places.ts recordPurgedFacts). */
@@ -133,11 +133,13 @@ export async function getTimeline(exec: ScopedRead, slug: string, opts?: Timelin
       : null;
     const diary = opts?.excludeDiary ? trustedSql(TIMELINE_DIARY_FILTER_SQL) : null;
     const visibilityCond = privacy && diary ? sqlFragment`${privacy} ${diary}` : diary ?? privacy ?? sqlFragment``;
+    // An eligibility policy already hides the row of a deleted event page.
+    const deletedEventCond = opts?.eligibility ? sqlFragment`` : sqlFragment`AND ${trustedSql(deletedEventHiddenSql('te'))}`;
     const rows = (await exec.run(sqlFragment`
       SELECT te.* FROM ${pagesJoin}
       WHERE p.slug = ${slug} ${sourceCond} ${afterCond} ${beforeCond}
         ${visibilityCond}
-        AND ${trustedSql(opts?.eligibility ? projectionEligibleSql('timeline_entries', 'te', opts.eligibility) : rederiveHiddenSql('timeline_entries', 'te'))}
+        AND ${trustedSql(opts?.eligibility ? projectionEligibleSql('timeline_entries', 'te', opts.eligibility) : rederiveHiddenSql('timeline_entries', 'te'))} ${deletedEventCond}
       ORDER BY te.date DESC, te.id DESC LIMIT ${limit}`)).rows;
     return rows as unknown as TimelineEntry[];
   }

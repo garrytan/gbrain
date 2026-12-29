@@ -186,11 +186,11 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
     await expect(dedupe(['link-contacts', '--source', 'missing'])).rejects.toMatchObject({ code: 'unknown_source' });
   });
 
-  test('value validator accepts on/off/true/false/1/0 and refuses unrecognized opt-out typos', () => {
-    for (const ok of ['on', 'off', 'true', 'false', '1', '0', ' OFF ', 'ON']) {
+  test('value validator accepts on/off/true/false/yes/no/1/0 and refuses unrecognized opt-out typos', () => {
+    for (const ok of ['on', 'off', 'true', 'false', 'yes', 'no', '1', '0', ' OFF ', 'ON']) {
       expect(googleContactsIdentityLinksValueRefusal(ok)).toBeNull();
     }
-    for (const bad of ['', '   ', 'no', 'disabled', 'none', 'of', 'yes']) {
+    for (const bad of ['', '   ', 'disabled', 'none', 'of', 'yess']) {
       expect(googleContactsIdentityLinksValueRefusal(bad)).toContain('google_contacts.identity_links must be on or off');
     }
   });

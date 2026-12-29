@@ -1493,6 +1493,18 @@ describe('GitHub Latest release', () => {
     expect(notes).toContain(`1 older entry is in [CHANGELOG.md](https://github.com/${REPO}/blob/v0.60.363.0/CHANGELOG.md).`);
   });
 
+  test('rolledUpNotes keeps the beginning of a newest entry that alone passes GitHub\'s size limit', () => {
+    const big = ['## [0.60.361.0] - 2026-10-21', '', '**What this release is about.**', '', ...Array.from({ length: 3000 }, (_, i) => `- change ${i} ${'x'.repeat(60)}`), ''].join('\n');
+    const notes = rolledUpNotes(`${big}\n${CHANGELOG}`, '0.60.360.0', '0.60.361.0', REPO, ['What changed since v0.60.360.0: 1 change.']);
+    expect(notes.length).toBeLessThanOrEqual(RELEASE_NOTES_MAX);
+    expect(notes.length).toBeGreaterThan(RELEASE_NOTES_MAX - 500);
+    expect(notes).toContain('What changed since v0.60.360.0: 1 change.');
+    expect(notes).toContain('**What this release is about.**');
+    const lines = notes.trimEnd().split('\n');
+    expect(lines.at(-1)).toBe(`These notes are too long for this page; read the rest in [CHANGELOG.md](https://github.com/${REPO}/blob/v0.60.361.0/CHANGELOG.md).`);
+    expect(lines.at(-3)).toMatch(/^- change \d+ x{60}$/);
+  });
+
   test('a forward promotion marks the release Latest, clears pre-release and writes the rolled-up notes, after the push', async () => {
     const h = harness();
     h.repo.changelog = CHANGELOG;

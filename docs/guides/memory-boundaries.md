@@ -118,6 +118,32 @@ adds a new `private` row with a different statement adds its replacement. `forge
 about a private page and a row more trusted than remote writes; for those, use the local CLI (`gbrain forget <id>`),
 which also writes a page as given.
 
+<a id="page-saves-and-filed-facts"></a>
+## Whole-page saves and the facts already on a page
+
+`put_page`, `put_pages` and `capture` replace a page's text, but facts can reach the page without the writer knowing:
+automatic extraction adds them, and so do `remember` and edits to the file.
+
+- **Automatic facts** go when the text they were extracted from goes. A page saved again without a `## Facts` table
+  drops the ones whose sentence or number is no longer in it. New line breaks, list marks, bold or links around the
+  same words drop nothing. The next extraction adds the new ones. A fact that was ever more trusted than the writer
+  stays, even after a less trusted save lowered it with the page; `forget` it when it is outdated.
+- **Facts someone added** are removed only by a writer that had them in front of it. When a save brings its own table
+  without them, gbrain puts them back on their old row numbers, and the reply says so in `facts_kept`. It gives each
+  fact's text, id and `forget` command, or only a message when the caller may not read the fact. Secrets in it are redacted as in every other read.
+
+A writer counts as having seen the page's facts when its table is empty (the section with no rows) or still states a
+row that automatic extraction, `remember` or a file edit put there: the same words with the same `source`, whatever its
+row number. If the only such row is the one you removed, it comes back with the notice. With `force: true` only an empty
+table counts, because the writer's read may be old. A row whose `source` label also
+appears in the sent table counts as that program's own and is replaced as before, unless `remember` or a file edit
+added it.
+
+A save whose table has text between its rows, so that the kept facts can't be written into it, is refused with
+`invalid_fence` and changes nothing. Move the text out of the table, or add the page's own facts to it, and save again.
+
+To remove a fact for certain, use `gbrain forget <id>` (the `forget` tool) or delete its row in the page's file.
+
 <a id="large-pages"></a>
 ## Large pages
 
@@ -540,7 +566,8 @@ and verify a restore into a separate location:
   The dump holds no files: copy each source's folder, a local attachment store and
   `~/.gbrain/schema-packs` as well.
   The restored brain's sources still name the original's content folders, so keep
-  only one of the two brains writing to them. For a planned server cutover using a fresh,
+  only one of the two brains writing to them. On a new computer, saves wait for the old one until you
+  [release it](move-to-postgres.md#lost-computer). For a planned server cutover using a fresh,
   quiesced dump (including updating or removing `GBRAIN_DIRECT_DATABASE_URL`), follow
   [Moving between Postgres servers](move-to-postgres.md#moving-between-postgres-servers);
   for inspecting or rehearsing an older backup copy alongside a live brain, see
@@ -632,15 +659,18 @@ Only the database backup has them. A page write or sync of a struck row imports
 an expired fact and withdraws nothing by itself.
 
 Automatic extraction (sync import, `put_page`, `extract_facts`, conversation
-pages, the sweep) skips a candidate whose exact claim was forgotten in that
-source, at either visibility,
+pages, the sweep) skips a candidate whose exact claim was forgotten or purged in
+that source, at either visibility, or that you replaced (`remember` with
+`replaces`) since the same page said it,
 and still saves the other facts it found about the same entity; the entity and
 completion write receipts and the extraction result count the skips as
-`withdrawn_skipped`, and a group of only forgotten claims completes with nothing
-inserted. A conversation page whose new extraction finds only such claims keeps
+`withdrawn_skipped`, and a group of only such claims completes with nothing
+inserted. A replaced claim is saved again when another page says it, when the
+page now gives it a later date, or once its correction was forgotten or ran out.
+A conversation page whose new extraction finds only such claims keeps
 the facts it already had. Explicitly remembering the forgotten claim still refuses with
-`fact_withdrawn`, and a purge tombstone still refuses the whole write with
-`purged_content`. A claim forgotten after an extraction's facts were prepared
+`fact_withdrawn`, and a purged one with `purged_content`; so does a purge that
+lands after an extraction's facts were prepared. A claim forgotten after an extraction's facts were prepared
 refuses that entity's write with `revision_conflict` and a detail naming the
 withdrawal; nothing is published. An extraction keyed by its input alone (sync
 import or the sweep, which have no request id) recovers on its next run from

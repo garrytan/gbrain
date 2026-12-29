@@ -6,6 +6,7 @@ import { moveChronicleGenerations, moveChronicleLedgerSlug } from '../engine-sql
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import { keepFactReadersWithoutLinks, purgedSlug } from '../facts/gone-page-readers.ts';
+import { settlePageFacts } from './page-facts.ts';
 import { movePageRows, type ProvisionalPage } from '../engine-sql/page-move.ts';
 
 export { purgedSlug };
@@ -106,20 +107,36 @@ export async function moveSlugBindings(
   newSlug: string,
 ): Promise<void> {
   if (oldSlug === newSlug) return;
-  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug));
+  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug, [], true));
 }
 
-async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
+/**
+ * moveSlugBindings when the page at `newSlug` is another page that stays: the facts of both are kept (page-facts.ts). A claim
+ * that was purged under the name that stays does not come back there: that fact stays with the old page, as such a take does.
+ */
+export async function mergeSlugBindings(tx: BrainEngine, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
+  await withTrustKeep(tx, ['facts'], async () => {
+    const purged = (await tx.executeRaw<{ id: number | string }>(`SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.entity_slug = $2 AND EXISTS (SELECT 1 FROM fact_purges p
+      WHERE p.source_id = $1 AND p.visibility = f.visibility AND p.subject IN ('*', $3) AND p.fact_hash = gbrain_fact_fingerprint(f.fact))`, [sourceId, oldSlug, newSlug])).map(row => Number(row.id));
+    await settlePageFacts(tx, sourceId, oldSlug, newSlug, purged);
+    await moveBindings(tx, sourceId, oldSlug, newSlug, purged);
+  });
+}
+
+async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string, staying: readonly number[] = [], alone = false): Promise<void> {
   await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
   type Savepoint = Pick<BrainEngine, 'executeRaw'>;
   const sql = (text: string) => (savepoint: Savepoint) => savepoint.executeRaw(text, [sourceId, oldSlug, newSlug]);
   const statements: Array<(savepoint: Savepoint) => Promise<unknown>> = [
-    savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.entity_slug = $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: [oldSlug, newSlug] }),
-    sql(`UPDATE facts SET entity_slug = $3 WHERE source_id = $1 AND entity_slug = $2`),
-    sql(`DELETE FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $3 AND f.row_num IS NOT NULL
-       AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num)`),
-    savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug] }),
-    sql(`UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2`),
+    savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.entity_slug = $2 AND NOT (f.id = ANY($4::bigint[]))', entity: '$3::text', sms: 'f.source_markdown_slug', params: [oldSlug, newSlug, staying] }),
+    savepoint => savepoint.executeRaw('UPDATE facts SET entity_slug = $3 WHERE source_id = $1 AND entity_slug = $2 AND NOT (id = ANY($4::bigint[]))', [sourceId, oldSlug, newSlug, staying]),
+    savepoint => savepoint.executeRaw(`DELETE FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $3 AND f.row_num IS NOT NULL
+       AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num AND NOT (o.id = ANY($4::bigint[])))`, [sourceId, oldSlug, newSlug, staying]),
+    savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2 AND NOT (f.id = ANY($4::bigint[]))', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug, staying] }),
+    savepoint => savepoint.executeRaw('UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2 AND NOT (id = ANY($4::bigint[]))', [sourceId, oldSlug, newSlug, staying]),
+    // A claim forgotten under the old name is forgotten where it already stood under the new one: the database ends a withdrawn fact when it is written.
+    sql(`UPDATE facts f SET expired_at = f.expired_at WHERE f.source_id = $1 AND f.entity_slug = $3 AND $2::text <> $3 AND f.expired_at IS NULL AND EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $1 AND w.subject = $3
+       AND w.visibility = f.visibility AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)))`),
     // Copied, not moved: the old name stays covered for a page that takes it again and for a replay into a backup made before the rename.
     // After the facts moved: a purge may have left a withdrawn row of the claim, and the purge would refuse its move.
     sql(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, request_id, actor, reason, purged_at)
@@ -136,12 +153,27 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
        AND page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3))`),
     savepoint => moveChronicleLedgerSlug(savepoint, sourceId, newSlug),
     savepoint => moveChronicleGenerations(savepoint, sourceId, oldSlug, newSlug),
+    // #13241: what else names the page by its slug alone; a purge of a page that takes the old name later would delete it. A page that joins another one hands these over in movePageIdReferences.
+    ...(alone ? [
+      sql('UPDATE open_loops SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2'),
+      sql(`UPDATE core_edit_notices SET slug = $3 WHERE source_id = $1 AND slug = $2
+         AND (page_id IS NULL OR page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3)))`),
+      sql(`UPDATE question_evidence SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2
+         AND (page_id IS NULL OR page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3)))`),
+      // An equal proposal an earlier rename left at the new name: the owner's decision stays, and a second decision is kept beside it.
+      sql(`DELETE FROM take_proposals t WHERE t.source_id = $1 AND t.page_slug IN ($2, $3) AND t.status = 'pending' AND EXISTS (SELECT 1 FROM take_proposals o
+         WHERE o.source_id = $1 AND o.content_hash = t.content_hash AND o.prompt_version = t.prompt_version AND md5(o.claim_text) = md5(t.claim_text)
+           AND o.page_slug IN ($2, $3) AND o.page_slug <> t.page_slug AND (o.status <> 'pending' OR t.page_slug = $3))`),
+      sql(`UPDATE take_proposals t SET content_hash = t.content_hash || ' (' || t.id || ')' WHERE t.source_id = $1 AND t.page_slug = $3 AND EXISTS (SELECT 1 FROM take_proposals o
+         WHERE o.source_id = $1 AND o.content_hash = t.content_hash AND o.prompt_version = t.prompt_version AND md5(o.claim_text) = md5(t.claim_text) AND o.page_slug = $2)`),
+      sql('UPDATE take_proposals SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2'),
+    ] : []),
   ];
   for (const statement of statements) {
     try {
       await tx.transaction(savepoint => statement(savepoint));
     } catch (error) {
-      if (!isMissingSchemaObject(error, 'table', ['facts', 'fact_purges', 'take_purges', 'access_pending_coverage', 'page_aliases', 'secret_store_occurrence', 'files', 'chronicle_page_state', 'derived_generations', 'derived_generation_items']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
+      if (!isMissingSchemaObject(error, 'table', ['facts', 'fact_purges', 'take_purges', 'access_pending_coverage', 'page_aliases', 'secret_store_occurrence', 'files', 'chronicle_page_state', 'derived_generations', 'derived_generation_items', 'open_loops', 'core_edit_notices', 'question_evidence', 'take_proposals']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
     }
   }
 }
@@ -163,6 +195,6 @@ export async function movePageIdReferences(
 ): Promise<void> {
   if (fromPageId === toPageId) return;
   await keepFactReadersWithoutLinks(tx, fromPageId);
-  await withTrustKeep(tx, ['takes', 'timeline_entries'], () => movePageRows(tx, fromPageId, toPageId, provisional));
+  await withTrustKeep(tx, ['takes', 'timeline_entries', 'facts'], () => movePageRows(tx, fromPageId, toPageId, provisional));
   await carryHoldsToPage(tx, fromPageId, toPageId);
 }

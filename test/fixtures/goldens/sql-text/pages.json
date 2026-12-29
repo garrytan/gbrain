@@ -2005,28 +2005,11 @@
               "string",
               "string",
               "string",
+              "array<>",
               "string"
             ],
-            "sql": "WITH m AS ( SELECT f.id, f.expired_at, $1::text AS e, f.source_markdown_slug AS s, f.dimension, f.value_hash, f.valid_from, f.source FROM facts f WHERE f.source_id = $2 AND f.dimension IS NOT NULL AND f.entity_slug = $3), cand AS ( SELECT m.id, m.expired_at, m.e, m.s, m.dimension, m.value_hash, m.valid_from, m.source, 1 AS moving FROM m UNION ALL SELECT t.id, t.expired_at, t.entity_slug, t.source_markdown_slug, t.dimension, t.value_hash, t.valid_from, t.source, 0 FROM facts t WHERE t.source_id = $4 AND t.dimension IS NOT NULL AND NOT EXISTS (SELECT 1 FROM m WHERE m.id = t.id) AND EXISTS (SELECT 1 FROM m WHERE m.e = t.entity_slug AND m.s = t.source_markdown_slug AND m.dimension = t.dimension AND m.value_hash = t.value_hash AND m.valid_from = t.valid_from)), ranked AS ( SELECT id, row_number() OVER w AS rn, first_value(id) OVER w AS keep FROM cand WHERE e IS NOT NULL AND s IS NOT NULL AND value_hash IS NOT NULL AND valid_from IS NOT NULL WINDOW w AS (PARTITION BY e, s, dimension, value_hash, valid_from ORDER BY COALESCE(source, '') LIKE 'cli:extract-conversation-facts%', (expired_at IS NULL) DESC, moving, id)) SELECT id, keep FROM ranked WHERE rn > 1",
-            "textSha256": "f1e4d1ae48cc51fda1902249bf37cd1c11b499a5e5e20943a17f46af9ad4da3c"
-          },
-          {
-            "event": "savepoint-release",
-            "lane": "tx>sp"
-          },
-          {
-            "event": "savepoint",
-            "lane": "tx>sp"
-          },
-          {
-            "lane": "tx>sp",
-            "params": [
-              "string",
-              "string",
-              "string"
-            ],
-            "sql": "UPDATE facts SET entity_slug = $1 WHERE source_id = $2 AND entity_slug = $3",
-            "textSha256": "9d51c3b5fd42f2ce597a23014cba8eb021607d23a6ce23680fb5b07dd3e642ed"
+            "sql": "WITH m AS ( SELECT f.id, f.expired_at, $1::text AS e, f.source_markdown_slug AS s, f.dimension, f.value_hash, f.valid_from, f.source FROM facts f WHERE f.source_id = $2 AND f.dimension IS NOT NULL AND f.entity_slug = $3 AND NOT (f.id = ANY($4::bigint[]))), cand AS ( SELECT m.id, m.expired_at, m.e, m.s, m.dimension, m.value_hash, m.valid_from, m.source, 1 AS moving FROM m UNION ALL SELECT t.id, t.expired_at, t.entity_slug, t.source_markdown_slug, t.dimension, t.value_hash, t.valid_from, t.source, 0 FROM facts t WHERE t.source_id = $5 AND t.dimension IS NOT NULL AND NOT EXISTS (SELECT 1 FROM m WHERE m.id = t.id) AND EXISTS (SELECT 1 FROM m WHERE m.e = t.entity_slug AND m.s = t.source_markdown_slug AND m.dimension = t.dimension AND m.value_hash = t.value_hash AND m.valid_from = t.valid_from)), ranked AS ( SELECT id, row_number() OVER w AS rn, first_value(id) OVER w AS keep FROM cand WHERE e IS NOT NULL AND s IS NOT NULL AND value_hash IS NOT NULL AND valid_from IS NOT NULL WINDOW w AS (PARTITION BY e, s, dimension, value_hash, valid_from ORDER BY COALESCE(source, '') LIKE 'cli:extract-conversation-facts%', (expired_at IS NULL) DESC, moving, id)) SELECT id, keep FROM ranked WHERE rn > 1",
+            "textSha256": "e554372e9e94941f947e69734e33aa2732b85ff78d8740d4bd86ebdc748c3f9c"
           },
           {
             "event": "savepoint-release",
@@ -2042,10 +2025,10 @@
               "string",
               "string",
               "string",
-              "string"
+              "array<>"
             ],
-            "sql": "DELETE FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $3 AND o.source_markdown_slug = $4 AND o.row_num = f.row_num)",
-            "textSha256": "163406688a2f8e56c47b708d3c931a006d3bef83783c247c48b0838627ed9677"
+            "sql": "UPDATE facts SET entity_slug = $1 WHERE source_id = $2 AND entity_slug = $3 AND NOT (id = ANY($4::bigint[]))",
+            "textSha256": "38b557e7a178edc564166072b35bf7772b04ef8ae35e5bf611ea73caf063c37f"
           },
           {
             "event": "savepoint-release",
@@ -2061,10 +2044,11 @@
               "string",
               "string",
               "string",
-              "string"
+              "string",
+              "array<>"
             ],
-            "sql": "WITH m AS ( SELECT f.id, f.expired_at, f.entity_slug AS e, $1::text AS s, f.dimension, f.value_hash, f.valid_from, f.source FROM facts f WHERE f.source_id = $2 AND f.dimension IS NOT NULL AND f.source_markdown_slug = $3), cand AS ( SELECT m.id, m.expired_at, m.e, m.s, m.dimension, m.value_hash, m.valid_from, m.source, 1 AS moving FROM m UNION ALL SELECT t.id, t.expired_at, t.entity_slug, t.source_markdown_slug, t.dimension, t.value_hash, t.valid_from, t.source, 0 FROM facts t WHERE t.source_id = $4 AND t.dimension IS NOT NULL AND NOT EXISTS (SELECT 1 FROM m WHERE m.id = t.id) AND EXISTS (SELECT 1 FROM m WHERE m.e = t.entity_slug AND m.s = t.source_markdown_slug AND m.dimension = t.dimension AND m.value_hash = t.value_hash AND m.valid_from = t.valid_from)), ranked AS ( SELECT id, row_number() OVER w AS rn, first_value(id) OVER w AS keep FROM cand WHERE e IS NOT NULL AND s IS NOT NULL AND value_hash IS NOT NULL AND valid_from IS NOT NULL WINDOW w AS (PARTITION BY e, s, dimension, value_hash, valid_from ORDER BY COALESCE(source, '') LIKE 'cli:extract-conversation-facts%', (expired_at IS NULL) DESC, moving, id)) SELECT id, keep FROM ranked WHERE rn > 1",
-            "textSha256": "1f85434395a3ffed0ff85803dc92bb5caf102610e7623907ffc7e751e55dbf28"
+            "sql": "DELETE FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $3 AND o.source_markdown_slug = $4 AND o.row_num = f.row_num AND NOT (o.id = ANY($5::bigint[])))",
+            "textSha256": "448f73b8130365e0f8bf0541013fdfe079d18a18093bd45693640a07279e23f4"
           },
           {
             "event": "savepoint-release",
@@ -2079,10 +2063,52 @@
             "params": [
               "string",
               "string",
+              "string",
+              "array<>",
               "string"
             ],
-            "sql": "UPDATE facts SET source_markdown_slug = $1 WHERE source_id = $2 AND source_markdown_slug = $3",
-            "textSha256": "5eb4253a98c87753fd9b6eb915bb539b371658423cb537a3e11f2a853e359b06"
+            "sql": "WITH m AS ( SELECT f.id, f.expired_at, f.entity_slug AS e, $1::text AS s, f.dimension, f.value_hash, f.valid_from, f.source FROM facts f WHERE f.source_id = $2 AND f.dimension IS NOT NULL AND f.source_markdown_slug = $3 AND NOT (f.id = ANY($4::bigint[]))), cand AS ( SELECT m.id, m.expired_at, m.e, m.s, m.dimension, m.value_hash, m.valid_from, m.source, 1 AS moving FROM m UNION ALL SELECT t.id, t.expired_at, t.entity_slug, t.source_markdown_slug, t.dimension, t.value_hash, t.valid_from, t.source, 0 FROM facts t WHERE t.source_id = $5 AND t.dimension IS NOT NULL AND NOT EXISTS (SELECT 1 FROM m WHERE m.id = t.id) AND EXISTS (SELECT 1 FROM m WHERE m.e = t.entity_slug AND m.s = t.source_markdown_slug AND m.dimension = t.dimension AND m.value_hash = t.value_hash AND m.valid_from = t.valid_from)), ranked AS ( SELECT id, row_number() OVER w AS rn, first_value(id) OVER w AS keep FROM cand WHERE e IS NOT NULL AND s IS NOT NULL AND value_hash IS NOT NULL AND valid_from IS NOT NULL WINDOW w AS (PARTITION BY e, s, dimension, value_hash, valid_from ORDER BY COALESCE(source, '') LIKE 'cli:extract-conversation-facts%', (expired_at IS NULL) DESC, moving, id)) SELECT id, keep FROM ranked WHERE rn > 1",
+            "textSha256": "07784f1686c283bfe499e98cc33a6a215ef003248b35dae8dad81b9d98bb65e4"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "array<>"
+            ],
+            "sql": "UPDATE facts SET source_markdown_slug = $1 WHERE source_id = $2 AND source_markdown_slug = $3 AND NOT (id = ANY($4::bigint[]))",
+            "textSha256": "f7ee46ef6b6449664530aa13e08479b53aaf1fe7a46a75e7565425a1080bdfea"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE facts f SET expired_at = f.expired_at WHERE f.source_id = $1 AND f.entity_slug = $2 AND $3::text <> $4 AND f.expired_at IS NULL AND EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $5 AND w.subject = $6 AND w.visibility = f.visibility AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)))",
+            "textSha256": "458fa51208e227a0b8160a3e5790290885d072bc55d3099f4314259aff868227"
           },
           {
             "event": "savepoint-release",
@@ -2254,6 +2280,125 @@
             ],
             "sql": "DELETE FROM derived_generations WHERE source_id = $1 AND kind = 'chronicle_event' AND owner_key = ANY($2::text[]) AND state = 'held'",
             "textSha256": "efe52fcbfeaa12c12d4ae9fcc82eb8ce703cdf3ea7148f8bdbe1b90e04cea13a"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE open_loops SET page_slug = $1 WHERE source_id = $2 AND page_slug = $3",
+            "textSha256": "cdaf822263593c4172a1369aacb04b28502d57a96806b5fdaa4959e1ed2fdcc0"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE core_edit_notices SET slug = $1 WHERE source_id = $2 AND slug = $3 AND (page_id IS NULL OR page_id IN (SELECT id FROM pages WHERE source_id = $4 AND slug IN ($5, $6)))",
+            "textSha256": "5ef288126f6a7a1de34be02f01d7a60d71f2a7f92f32e4fb6940ec54d5f70c3b"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE question_evidence SET page_slug = $1 WHERE source_id = $2 AND page_slug = $3 AND (page_id IS NULL OR page_id IN (SELECT id FROM pages WHERE source_id = $4 AND slug IN ($5, $6)))",
+            "textSha256": "d272721df5f52292fc7c6d6a9c9fcf0df0759029719aff96365fc33593d82b87"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "DELETE FROM take_proposals t WHERE t.source_id = $1 AND t.page_slug IN ($2, $3) AND t.status = 'pending' AND EXISTS (SELECT 1 FROM take_proposals o WHERE o.source_id = $4 AND o.content_hash = t.content_hash AND o.prompt_version = t.prompt_version AND md5(o.claim_text) = md5(t.claim_text) AND o.page_slug IN ($5, $6) AND o.page_slug <> t.page_slug AND (o.status <> 'pending' OR t.page_slug = $7))",
+            "textSha256": "c37d13629650ec579efb5ae0c7facdaa5bf71197b48dd9f34c65cde15a948df5"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE take_proposals t SET content_hash = t.content_hash || ' (' || t.id || ')' WHERE t.source_id = $1 AND t.page_slug = $2 AND EXISTS (SELECT 1 FROM take_proposals o WHERE o.source_id = $3 AND o.content_hash = t.content_hash AND o.prompt_version = t.prompt_version AND md5(o.claim_text) = md5(t.claim_text) AND o.page_slug = $4)",
+            "textSha256": "79cb9cc4fe48f9aa97a2826a4843ea56c20cce89a51bb574c4d6779c0b7d2cda"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE take_proposals SET page_slug = $1 WHERE source_id = $2 AND page_slug = $3",
+            "textSha256": "d85e60ddd43bc09b7046da62578fe7b97eb0b6699a5257bc4f5e33d96b9bb015"
           },
           {
             "event": "savepoint-release",

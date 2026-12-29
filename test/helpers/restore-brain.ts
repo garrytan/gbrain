@@ -23,7 +23,7 @@ const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root
   '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const seed = (open: boolean) => ({ root }: { root: string }) => {
   mkdirSync(join(root, 'people'), { recursive: true }); mkdirSync(join(root, 'notes')); git(root, 'init', '-q', '-b', 'main');
-  writeFileSync(join(root, PERSON_FILE), `---\ntype: person\ntitle: Alice Example\n${open ? '' : 'visibility: private\nreadable_by: [bob-example]\n'}tags: [friend]\n---\n# Alice\n\nMet at [[${DINNER}]].\n`);
+  writeFileSync(join(root, PERSON_FILE), `---\ntype: person\ntitle: Alice Example\n${open ? '' : 'visibility: private\nreadable_by:\n  - bob-example\n'}tags:\n  - friend\n---\n# Alice\n\nMet at [[${DINNER}]].\n`);
   writeFileSync(join(root, `${DINNER}.md`), `---\ntype: note\ntitle: Dinner\n---\n# Dinner\n\nWith [[${PERSON}]].\n`);
   git(root, 'add', '-A'); git(root, 'commit', '-qm', 'notes');
 };

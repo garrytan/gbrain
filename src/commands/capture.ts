@@ -37,6 +37,8 @@ import { readStdinPayload } from '../core/stdin-read.ts';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { isThinClient } from '../core/config.ts';
+import { isRustNext } from '../core/rust-next/kind.ts';
+import { resolveBrainId } from '../core/brain-resolver.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import { resolveCallerPath } from '../core/caller-path.ts';
 import { callRemoteTool, unpackToolResult, RemoteMcpError } from '../core/mcp-client.ts';
@@ -239,27 +241,31 @@ interface CaptureResult {
   captured_at: string;
   revision?: string;
   write_request?: WriteReceipt;
+  facts_kept?: { message: string; facts?: Array<{ fact: string; forget: { command?: string } }> };
+}
+
+function factsKeptLines({ facts_kept: kept }: CaptureResult): string[] {
+  return kept ? [`facts_kept: ${kept.message}`, ...(kept.facts ?? []).map(({ fact, forget }) => `  - ${fact}${forget.command ? ` (remove it: ${forget.command})` : ''}`)] : [];
 }
 
 function printReceipt(result: CaptureResult, quiet: boolean, json: boolean): void {
-  if (json) {
-    console.log(JSON.stringify(result, null, 2));
-    return;
-  }
-  if (quiet) {
-    console.log(result.slug);
-    return;
-  }
-  console.log('captured:');
-  console.log(`  slug:          ${result.slug}`);
-  console.log(`  status:        ${result.status ?? 'unknown'}`);
-  console.log(`  content_hash:  ${result.content_hash.slice(0, 16)}…`);
-  if (result.path) {
-    console.log(`  file:          ${result.path}`);
-  }
-  console.log(`  captured_at:   ${result.captured_at}`);
-  if (result.revision) console.log(`  revision:      ${result.revision}`);
-  if (result.write_request) console.log(`  request_id:    ${result.write_request.request_id}`);
+  console.log(receiptText(result, quiet, json));
+}
+
+function receiptText(result: CaptureResult, quiet: boolean, json: boolean): string {
+  if (json) return JSON.stringify(result, null, 2);
+  if (quiet) return result.slug;
+  return [
+    'captured:',
+    `  slug:          ${result.slug}`,
+    `  status:        ${result.status ?? 'unknown'}`,
+    `  content_hash:  ${result.content_hash.slice(0, 16)}…`,
+    ...(result.path ? [`  file:          ${result.path}`] : []),
+    `  captured_at:   ${result.captured_at}`,
+    ...(result.revision ? [`  revision:      ${result.revision}`] : []),
+    ...(result.write_request ? [`  request_id:    ${result.write_request.request_id}`] : []),
+    ...factsKeptLines(result).map(line => `  ${line}`),
+  ].join('\n');
 }
 
 /**
@@ -298,6 +304,8 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     console.log(HELP);
     return;
   }
+  // The command line takes --quiet for itself, wherever it stands.
+  if (getCliOptions().quiet) parsed.quiet = true;
   if (parsed.filePath) parsed.filePath = resolveCallerPath(parsed.filePath, process.env, process.cwd());
 
   // v0.39.3.0 CV7: thin-client installs cannot scope --source via put_page
@@ -306,6 +314,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
   // a clear error pointing at the right fix; matches CV6 trust posture
   // (server owns the source scope, client cannot override per-call).
   const cfg = tryLoadConfig();
+  const usesRustNext = isRustNext(cfg) && resolveBrainId(getCliOptions().brain) === 'host';
   if (parsed.source && isThinClient(cfg)) {
     console.error(`gbrain capture: --source is not supported on thin-client installs.`);
     console.error(`Server-side OAuth client registration determines source scope.`);
@@ -338,7 +347,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     let convertedMarkdown: string | null = null;
     try {
       const prepared = await prepareLocalCaptureFile(parsed.filePath, async () => {
-        if (isThinClient(cfg)) return undefined;
+        if (isThinClient(cfg) || usesRustNext) return undefined;
         let localEngine = engine;
         if (!localEngine && options.getEngine) {
           try {
@@ -378,7 +387,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
       rawBuffer = Buffer.from(convertedMarkdown, 'utf8');
     } else {
       // Wave B: a trusted local file over the page ceiling streams (src/cli/commands/append.ts streamLocalCapture).
-      if (!isThinClient(cfg) && (statSync(parsed.filePath, { throwIfNoEntry: false })?.size ?? 0) > PAGE_MAX_BYTES) {
+      if (!isThinClient(cfg) && !usesRustNext && (statSync(parsed.filePath, { throwIfNoEntry: false })?.size ?? 0) > PAGE_MAX_BYTES) {
         try {
           const streamed = await (await import('../cli/commands/append.ts')).streamLocalCapture(parsed.filePath, parsed, async () => engine ??= await options.getEngine!());
           if (streamed) {
@@ -469,6 +478,15 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     const precondition = parseMutationPrecondition(parsed as unknown as Record<string, unknown>);
     requestId = precondition.request_id ?? randomUUID();
     const params = captureParams(parsed, rawBody, { ...precondition, request_id: requestId }, isThinClient(cfg));
+    if (usesRustNext) {
+      const { runRustNextOperation } = await import('../cli/rust-next/command.ts');
+      const { source_kind: _, source_uri: _uri, ingested_via: _via, local_file: _file, ...asked } = params;
+      await runRustNextOperation('capture', cfg!, { ...asked, json: parsed.json, ...(parsed.source ? { source: parsed.source } : {}) }, getCliOptions(), process.env.GBRAIN_ENFORCED_MEMBER !== undefined, (_name, answer) => {
+        const { slug, status, revision, ...more } = answer as { slug: string; status: string; revision: string };
+        return `${receiptText({ slug, status, content_hash: contentHash, source_kind: 'capture-cli', captured_at: capturedAt, revision, ...more }, parsed.quiet ?? false, parsed.json ?? false)}\n`;
+      });
+      return;
+    }
     let result: Record<string, unknown>;
     let meta: Record<string, unknown> | undefined;
     // Wave B: a file larger than one request goes through an upload session (src/cli/commands/append.ts).
@@ -533,8 +551,10 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
       captured_at: receipt?.created_at ?? capturedAt,
       ...(receipt ? { write_request: receipt } : {}),
       ...(typeof result.revision === 'string' ? { revision: result.revision } : {}),
+      ...(result.facts_kept ? { facts_kept: result.facts_kept as CaptureResult['facts_kept'] } : {}),
     } satisfies CaptureResult, parsed.json ?? false, meta);
     printReceipt(printed as CaptureResult, parsed.quiet ?? false, parsed.json ?? false);
+    if (parsed.quiet && !parsed.json) for (const line of factsKeptLines(printed as CaptureResult)) console.error(line);
     if (stderr) process.stderr.write(stderr);
   } catch (error) {
     if (await reportPersistenceCliError(error, parsed.json ?? false)) return;

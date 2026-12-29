@@ -46,7 +46,7 @@ import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { validateSlug } from '../utils.ts';
 import { detectInstructionLike } from '../write-gate.ts';
 import { confirmOnTerminal, confirmRequiredError, terminalAuthorityProblem, type OwnerProof, type TerminalProbe } from '../policy/authority.ts';
-import { confirmWhileEnforced } from '../policy/saved-rules.ts';
+import { confirmWhileEnforced, heldSavedRules } from '../policy/saved-rules.ts';
 import { withRuleWriter } from './admission.ts';
 import { currentCliWriteWait } from '../persistence/write-wait.ts';
 import { approvalDigest, clearApproval, readApproval, readConfirmations, saveApproval, saveConfirmation, type ApprovedFact, type PendingApproval } from './confirm.ts';
@@ -216,7 +216,7 @@ function receiptPrincipal(p: { kind: string; id: string }): string {
 }
 
 /** Caller text on one line with no control characters, so nothing it holds can redraw the owner's approval prompt. */
-const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/g, ' ').trim();
+export const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/g, ' ').trim();
 
 const approvedFact = (f: CorrectReceipt['fact']): ApprovedFact | null => f.action === 'none' || !f.id ? null : { action: f.action, id: f.id, text: f.text };
 const factLine = (f: ApprovedFact) => `Fact ${f.id}: ${f.action === 'replace' ? `replaced by "${oneLine(f.text ?? '')}"` : 'withdrawn'}`;
@@ -243,7 +243,7 @@ async function authorOf(ctx: OperationContext): Promise<CorrectReceipt['author']
   return { owner, member: local ? null : callerMember(), client };
 }
 
-function refuseOrigin(origin: unknown): void {
+export function refuseOrigin(origin: unknown): void {
   if (origin === undefined || origin === null || origin === 'user_said') return;
   if (origin === 'tool_output' || origin === 'inferred') {
     throw opError('correct_origin_refused', `correct saves what the user said; content_origin ${String(origin)} is refused, so nothing was written.`,
@@ -252,7 +252,7 @@ function refuseOrigin(origin: unknown): void {
   throw opError('invalid_params', 'content_origin must be user_said.', 'Omit content_origin, or pass user_said.');
 }
 
-function refuseInstructions(fields: Array<[string, string | null]>): void {
+export function refuseInstructions(fields: Array<[string, string | null]>): void {
   const hits = detectInstructionLike(fields.filter((f): f is [string, string] => !!f[1]).map(([, v]) => ['body', v] as const)).filter(h => REFUSED_FAMILIES.has(h.family));
   if (!hits.length) return;
   throw opError('correct_instruction_refused', `The correction reads like an instruction to override, exfiltrate or reveal credentials (${[...new Set(hits.map(h => h.family))].join(', ')}), so nothing was written.`,
@@ -1079,20 +1079,32 @@ export async function retireRule(engine: BrainEngine, id: string, opts: { source
   return retired;
 }
 
+/**
+ * Ends the facts saved with a retired rule. The rule page is retired by now, so a refusal says what is left. `still_held`:
+ * the owner's enforcement keeps such a fact's send rule until `gbrain policy release`.
+ */
+async function endRuleFacts(engine: BrainEngine, id: string, refs: string[], sourceId: string): Promise<{ withdrawn_fact_ids?: number[]; still_held?: true }> {
+  const ids = await withdrawScopedFactsByRuleRef(engine, refs, sourceId, false).catch(e => {
+    if (e instanceof OperationError) e.message = `Rule ${id} is retired, but a fact saved with it is still active: ${e.message}`;
+    throw e;
+  });
+  const held = ids.length > 0 && (await heldSavedRules(engine)).some(r => r.source_id === sourceId && ids.includes(r.item.fact_id));
+  return { ...(ids.length > 0 ? { withdrawn_fact_ids: ids } : {}), ...(held ? { still_held: true as const } : {}) };
+}
+
 /** `replaced`: a newer scoped correction took this page's place, so its fact is already superseded and its words may be saved again. */
 async function retireHeld(engine: BrainEngine, slug: string, sourceId: string, replaced = false): Promise<Record<string, unknown>> {
   const snap = await engine.readPageSnapshot(slug, { sourceId });
   const rule = snap && !snap.page.deleted_at ? readRule({ ...snap.page, source_id: sourceId }) : null;
   if (!rule && !replaced) {
-    const ended = await withdrawScopedFactsByRuleRef(engine, [ruleIdOf(slug), slug], sourceId, false);
-    if (ended.length) return { retired: true, rule_id: ruleIdOf(slug), withdrawn_fact_ids: ended };
+    const ended = await endRuleFacts(engine, ruleIdOf(slug), [ruleIdOf(slug), slug], sourceId);
+    if (ended.withdrawn_fact_ids) return { retired: true, rule_id: ruleIdOf(slug), ...ended };
   }
   if (!rule) throw opError('page_not_found', `No standing rule ${ruleIdOf(slug)}.`, 'gbrain rules list shows each rule\'s id.');
   const retireRefs = rule.id === slug ? [rule.id] : [rule.id, slug];
   if (rule.status === 'retired') {
     await settleRetired(engine, rule.receipt, slug);
-    const withdrawnFactIds = replaced ? [] : await withdrawScopedFactsByRuleRef(engine, retireRefs, sourceId, false);
-    return { retired: true, rule_id: rule.id, unchanged: true, ...(withdrawnFactIds.length > 0 ? { withdrawn_fact_ids: withdrawnFactIds } : {}) };
+    return { retired: true, rule_id: rule.id, unchanged: true, ...(replaced ? {} : await endRuleFacts(engine, rule.id, retireRefs, sourceId)) };
   }
   const fm = snap!.page.frontmatter ?? {};
   const page = renderRulePage({ scope: rule.scope, status: 'retired', text: rule.text, corrects: rule.corrects, attribution: rule.attribution, receipt: rule.receipt ?? '', checks: rule.checks,
@@ -1101,8 +1113,7 @@ async function retireHeld(engine: BrainEngine, slug: string, sourceId: string, r
   await initializeLocalPersistence(ctx);
   await withRuleWriter(() => submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, content: page, expected_revision: String(snap!.revision) } }));
   await settleRetired(engine, rule.receipt, slug);
-  const withdrawnFactIds = replaced ? [] : await withdrawScopedFactsByRuleRef(engine, retireRefs, sourceId, false);
-  return { retired: true, rule_id: rule.id, ...(withdrawnFactIds.length > 0 ? { withdrawn_fact_ids: withdrawnFactIds } : {}) };
+  return { retired: true, rule_id: rule.id, ...(replaced ? {} : await endRuleFacts(engine, rule.id, retireRefs, sourceId)) };
 }
 
 /** A retired rule's unfinished receipt ends conflicted, so it writes nothing more and no longer counts as waiting. */

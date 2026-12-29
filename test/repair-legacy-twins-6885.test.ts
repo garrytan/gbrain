@@ -169,8 +169,8 @@ for (const backend of testBackends()) describe(`#6885 repair legacy-twins (${bac
     expect(await pageRow(f.sourceId, f.ids.legacy)).toMatchObject({ slug: LEGACY, source_path: FILE, deleted: false });
     expect((await pageRow(f.sourceId, f.ids.legacy))!.revision).toBe(legacyBefore.revision);
     expect(await pageRow(f.sourceId, f.ids.twin)).toMatchObject({ slug: TWIN, source_path: null, source_uri: null, deleted: true });
-    // Links: the inbound link to the twin moved; the twin's outbound duplicate of the legacy page's own link collapsed; the pair's own link stayed.
-    expect(await links(f.ids.legacy)).toEqual([[f.ids.legacy, f.ids.other], [f.ids.other, f.ids.legacy], [f.ids.second, f.ids.legacy], [f.ids.twin, f.ids.legacy]].sort((a, b) => a[0]! - b[0]! || a[1]! - b[1]!));
+    // Links: the inbound link to the twin moved; the twin's outbound duplicate of the legacy page's own link collapsed; the pair's own link moved.
+    expect(await links(f.ids.legacy)).toEqual([[f.ids.legacy, f.ids.other], [f.ids.other, f.ids.legacy], [f.ids.second, f.ids.legacy], [f.ids.legacy, f.ids.legacy]].sort((a, b) => a[0]! - b[0]! || a[1]! - b[1]!));
     expect(await timeline(f.ids.legacy)).toEqual(['legacy history row', 'twin timeline row']);
     const alias = await engine.readPageSnapshot(TWIN, { sourceId: f.sourceId, resolveAlias: true });
     expect(Number(alias!.page.id)).toBe(f.ids.legacy);
@@ -217,6 +217,17 @@ for (const backend of testBackends()) describe(`#6885 repair legacy-twins (${bac
     expect(await pageRow(f.sourceId, f.ids.twin)).toMatchObject({ deleted: false, source_path: FILE });
     expect((await pageRow(f.sourceId, f.ids.legacy))!.source_path).toBeNull();
   }, { legacyBody: 'An edited legacy body that the file never had.\n' }), 180_000);
+
+  test('#13495: a pair whose pages have other readers is a decision access_differs, and nothing moves', () => fixture(async f => {
+    await raw(() => engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE id=$1`, [f.ids.twin]));
+    const preview = await repair(f.sourceId);
+    expect(preview.affected).toBe(0);
+    expect(preview.listing).toEqual([{ item: `${f.sourceId}:${TWIN}`, class: 'decision:access_differs', detail: expect.stringContaining(`legacy ${LEGACY}`) }]);
+    const applied = await repair(f.sourceId, { apply: true, expect: preview.preview_hash });
+    expect(applied).toMatchObject({ applied: 0, failed: [] });
+    expect(await pageRow(f.sourceId, f.ids.twin)).toMatchObject({ deleted: false, source_path: FILE });
+    expect(await timeline(f.ids.twin)).toEqual(['twin timeline row']);
+  }), 180_000);
 
   test('#6948 merge: a twin link the legacy page holds with other words is a decision twin_evidence_conflicts, never merged or dropped', () => fixture(async f => {
     await raw(() => engine.executeRaw("INSERT INTO links(from_page_id, to_page_id, link_type, link_source, context) VALUES ($1,$3,'cites','manual','the twin says this'), ($2,$3,'cites','manual','the legacy page says that')",

@@ -11,9 +11,9 @@ import type { BrainEngine } from '../engine.ts';
 import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { derivationPrivateSql, privacyPartSql } from '../search/private-visibility.ts';
-import { ACCESS_TABLES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPageJoinSql, factDerivationInputPagesExistSql, factProvenanceSlugSql, PAGES_READABLE_SQL, RENAME_TABLES_READABLE_SQL } from './provenance-slug-sql.ts';
+import { ACCESS_TABLES_READABLE_SQL, cameFromClosedPageSql, closedInputKeySql, DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPageJoinSql, factDerivationInputPagesExistSql, factProvenanceSlugSql, PAGES_READABLE_SQL, RENAME_TABLES_READABLE_SQL, sharedFromClosedPageSql } from './provenance-slug-sql.ts';
 
-export { factProvenanceSlugSql };
+export { cameFromClosedPageSql, closedInputKeySql, factProvenanceSlugSql };
 
 /** The transcript lanes: conversation extraction, capture hooks, the corpus sweep, transcripts and connectors. */
 const transcriptLanesSql = (f: string) => `(${f}.source LIKE 'cli:extract-conversation-facts%' OR ${f}.source IN ('hook:writeback', 'hook:compact', 'sweep:corpus')
@@ -67,22 +67,16 @@ export const endedWithoutInputSql = (f: string, states: string): string =>
 
 /**
  * Fact `f` has no row on any page because a page it came from is private (deleted or not), in a source that keeps private pages
- * out of Git (facts-prepare.ts). Once that page is purged, only the input it left on the fact says so, and the fact is private.
+ * out of Git (facts-prepare.ts). Once that page is purged, only the input it left on the fact says so, and the fact is private or stays with the owner (`sharedFromClosedPageSql`).
  */
 export const keptOutOfGitSql = (f: string): string => `(${f}.row_num IS NULL AND EXISTS (SELECT 1 FROM sources kept_s WHERE kept_s.id = ${f}.source_id
     AND COALESCE(kept_s.config->>'canonical', '') = 'git' AND btrim(COALESCE(kept_s.config->>'private_to', '')) = '')
-  AND ((${f}.visibility = 'private' AND (${factInputGoneSql(f)})) OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'kept_di', 'kept_p')} AND NOT ${privacyPartSql('kept_p')})))`;
+  AND ((${f}.visibility = 'private' AND (${factInputGoneSql(f)})) OR ${sharedFromClosedPageSql(f)} OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'kept_di', 'kept_p')} AND NOT ${privacyPartSql('kept_p')})))`;
 
 /** The input a private fact records that is kept out of Git because of `ref`, the fact it corrects (which `keptOutOfGitSql` holds for) or the hold it was released from. No page has such a key. */
 export const privateOriginInput = (ref: number | string): { table: 'pages'; id: string } => ({ table: 'pages', id: `~private:${ref}` });
 /** A page that private fact `f` came from is gone, so it may have been `world` before. A `privateOriginInput` says the opposite: private from the start. */
 export const mayHaveBeenOpenSql = (f: string): string => factInputGoneSql(f, input => `NOT starts_with(${input}.input_id, '~private:')`);
-
-/** The input a fact on a member's own page records for page id `id` (text), when that page went and the member could not read it. No page has such a key. */
-export const closedInputKeySql = (id: string): string => `('~closed:' || ${id})`;
-/** Fact `f` came from a page its member could not read, which is gone now (`closedInputKeySql`). */
-export const cameFromClosedPageSql = (f: string): string => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
-    WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`;
 
 /**
  * Whether a page that one of the private facts matching `where` (of `f`) came from is gone. That fact may have been `world` before, its row in

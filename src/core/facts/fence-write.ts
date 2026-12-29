@@ -72,6 +72,7 @@ import { bodyUnread } from '../page-body/page-shape.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
 import { isConnectorPage } from './connector-pages.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
 
 /** Resolved source binding for the entity page. */
 export interface FenceTarget {
@@ -632,6 +633,7 @@ export async function writeFactsToFence(
 
       // 3. Atomic write: .tmp first, then parse-validate, then rename.
       assertSourceFilesystemActive();
+      if (lossyRewriteRefusal(filePath, body)) return drift('before');
       writeFileSync(tmpPath, body, 'utf-8');
 
       // 4. Parse-before-rename: re-read the .tmp content and verify the

@@ -66,18 +66,19 @@ export type ProfileRead = Omit<ProfileBlock, 'withheld'> & { private_hidden?: nu
 const order = (a: ProfileFact, b: ProfileFact): number =>
   (a.content_origin === 'user_said' ? 0 : 1) - (b.content_origin === 'user_said' ? 0 : 1) || b.valid_from.localeCompare(a.valid_from) || Number(b.fact_id) - Number(a.fact_id);
 
-/** The caller's readable profile rows and relationships, before packing. */
-export async function readProfile(ctx: OperationContext, readable: string[], eligibility: ReadEligibility): Promise<ProfileRead> {
-  const self = await profileSelf(ctx);
+/** The caller's readable profile rows and relationships, before packing. `declined`: the owner asked for no private notes, so none are read or counted. `asOwner`: see profileSelf. */
+export async function readProfile(ctx: OperationContext, readable: string[], eligibility: ReadEligibility, declined = false, asOwner = false): Promise<ProfileRead> {
+  const self = await profileSelf(ctx, asOwner);
   if (!self) return { entity: null, facets: [], constraints: [], relationships: [], preferences: [] };
   // The owner page's own source, where remember saves profile facts; the trusted CLI reads it whatever its home source.
   const [{ appliesRemoteReadPolicy, worldOnlyFacts, resolveExcludePrivatePages }, { factEntitySlugs }, { stampRowTrust }] = await Promise.all([
     import('../search/private-visibility.ts'), import('../mentions/siblings.ts'), import('../eligibility/stamp.ts')]);
   const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+  const worldView = remoteRead || declined;
   const sources = self.source_id ? (!remoteRead || readable.includes(self.source_id) ? [self.source_id] : []) : readable;
-  const visibility = worldOnlyFacts(ctx.remote) ? ['world' as const] : undefined;
-  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  const hideOwnerPrivate = visibility !== undefined && self.kind === 'owner';
+  const visibility = declined || worldOnlyFacts(ctx.remote) ? ['world' as const] : undefined;
+  const excludePrivate = declined || await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  const hideOwnerPrivate = !declined && visibility !== undefined && self.kind === 'owner';
   const homes = new Set([self.slug, ...(self.homes ?? [])]);
   const rows: FactRow[] = [];
   const hidden: FactRow[] = [];
@@ -88,7 +89,7 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
   const homeSources = [...new Set([...sources, ...readable])];
   const targets: Array<[string, string]> = [...sources.map((s): [string, string] => [s, self.slug]), ...(self.homes ?? []).flatMap(h => homeSources.map((s): [string, string] => [s, h]))];
   for (const [src, home] of targets) {
-    const slugs = await factEntitySlugs(ctx.engine, src, home, { excludePrivate: remoteRead }).catch(() => { partial = true; return [home]; });
+    const slugs = await factEntitySlugs(ctx.engine, src, home, { excludePrivate: worldView }).catch(() => { partial = true; return [home]; });
     for (const slug of slugs) {
       for (let offset = 0; ; offset += PAGE) {
         if (scanned >= PROFILE_SCAN_CAP) { partial = true; break; }
@@ -119,7 +120,7 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
   })).sort(order);
   const { buildEntityCard } = await import('../verbs/entity-card.ts');
   const card = sources.length === 0 ? null : await buildEntityCard(ctx.engine, sources[0]!, self.slug, {
-    remote: remoteRead, readerRemote: remoteRead, includeReferences: false, surfaceCeiling: ctx.surfaceCeiling, sources, variants: false,
+    remote: worldView, readerRemote: worldView, includeReferences: false, surfaceCeiling: ctx.surfaceCeiling, sources, variants: false,
     omitQuarantined: remoteRead,
   }).catch(() => { partial = true; return null; });
   const relationships = (card?.card?.edges ?? []).map(e => ({ type: e.type, direction: e.direction, slug: e.slug, context: e.context ?? null }));
@@ -136,8 +137,8 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
 }
 
 /** context_pack {profile: true}: the caller's own profile, read at its scope and packed first into what the core and brief left. */
-export async function contextPackProfile(ctx: OperationContext, sources: string[], budget: number | null, eligibility: ReadEligibility): Promise<{ block: ProfileBlock; text: string; used: number }> {
-  const read = await readProfile(ctx, sources, eligibility);
+export async function contextPackProfile(ctx: OperationContext, sources: string[], budget: number | null, eligibility: ReadEligibility, declined = false, asOwner = false): Promise<{ block: ProfileBlock; text: string; used: number }> {
+  const read = await readProfile(ctx, sources, eligibility, declined, asOwner);
   if (read.private_hidden) ctx.emitNotice?.((await import('../interop-notices.ts')).profilePrivateHiddenNotice(read.private_hidden));
   return packProfile(read, budget);
 }

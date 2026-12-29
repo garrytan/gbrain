@@ -4,7 +4,7 @@
  * - `learned_undo` is refused while the withdrawal would end another active fact, also one saved while the undo runs.
  * - `learned` shows the copies of one fact as one item, leaves out a claim a newer one has ended, and keeping the item
  *   settles all of them.
- * - AS-BEFORE cases pin what did not change for facts that differ only in a sign, a comparison or path capitals.
+ * - SIGN cases: facts that differ only in a sign are saved, shown and purged apart (#13216); forget ends both. AS-BEFORE-3: path capitals still make no second fact.
  *
  * PGLite here; Postgres through test/e2e/factfarm-291527-slice2-safety-postgres.test.ts. Synthetic names only.
  */
@@ -17,7 +17,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { publishConversationFacts } from '../src/core/facts/conversation-publication.ts';
 import { writeDerivedFacts } from '../src/core/persistence/derived-facts.ts';
 import {
-  EXPLICIT_DUPLICATE_THRESHOLD, NEAR_DUPLICATE_THRESHOLD,
+  NEAR_DUPLICATE_THRESHOLD,
 } from '../src/core/facts/capture-dedup.ts';
 import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
@@ -343,7 +343,6 @@ for (const backend of testBackends()) {
       expect(await activeFactsFor(ALICE, SRC_B)).toHaveLength(1);
 
       // FF-5 policy invariant: ZERO blanket cosine similarity-threshold reduction in PR 1 (paraphrase resolution deferred to PR 2).
-      expect(EXPLICIT_DUPLICATE_THRESHOLD).toBe(0.95);
       expect(NEAR_DUPLICATE_THRESHOLD).toBe(0.92);
     });
 
@@ -458,32 +457,33 @@ for (const backend of testBackends()) {
       expect(await listed()).toBe(1);
     });
 
-    // Facts that differ only in a sign, a comparison or path capitals share a fact fingerprint. These cases pass on the
-    // commit this change started from too: saving, recalling, purging, forgetting, repairing and linking them did not change.
-    test('AS-BEFORE-1: saving a look-alike is reported as a duplicate, and purging the page that states it keeps the first fact', async () => {
+    // Facts that differ only in a sign, a comparison or path capitals share a fact fingerprint. Since #13216 a sign makes a
+    // second fact wherever facts are saved or folded; forget still goes by the fingerprint.
+    test('SIGN-1: a fact that differs only in a sign is saved, and purging the page that states it keeps the first fact', async () => {
       const fence = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Clock drift was 5ms | fact | 1.0 | world | medium | | | manual | |\n';
       await importFromContent(engine, BOB, `---\ntype: person\ntitle: Bob Example\n---\n\nBob Example works on design.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n${fence}<!--- gbrain:facts:end -->\n`, { noEmbed: true, sourceId: SRC });
       await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
       await seedConversationPage('conversations/drift', 'Clock drift was -5ms');
       const row = { entity_slug: BOB, fact: 'Clock drift was -5ms', kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE };
-      expect((await publishConv(SRC, 'conversations/drift', [row], { scope: 'full' })).duplicates_skipped).toBe(1);
-      expect((await rememberFor('Clock drift was -5ms', BOB)).status).toBe('duplicate');
+      expect((await publishConv(SRC, 'conversations/drift', [row], { scope: 'full' })).duplicates_skipped).toBe(0);
+      // The user's own word takes the place of the conversation's copy, not of the fact without the sign.
+      expect((await rememberFor('Clock drift was -5ms', BOB)).status).toBe('superseded');
 
       const { revision } = (await engine.readPageSnapshot('conversations/drift', { sourceId: SRC }))!;
       expect((await call('delete_page', { slug: 'conversations/drift', force: true, purge: true, expected_revision: revision })).isError).toBe(false);
       await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
       expect((await call('get_page', { slug: BOB })).text).toContain('Clock drift was 5ms');
-      expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was 5ms']);
+      expect((await recallActive(BOB)).facts.map(f => f.fact).sort()).toEqual(['Clock drift was -5ms', 'Clock drift was 5ms']);
     });
 
-    test('AS-BEFORE-2: recall shows two stored look-alikes as one, repair offers one of them, and forget or a fact purge ends both', async () => {
+    test('SIGN-2: recall shows both facts, repair offers neither, and forget or a fact purge ends both', async () => {
       const seed = async () => {
         await engine.executeRaw('DELETE FROM facts');
         return (await engine.insertFacts(['Clock drift was -5ms', 'Clock drift was 5ms'].map((fact, i) => ({ entity_slug: ALICE, fact, kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: ALICE, row_num: i + 1 })), { source_id: SRC })).ids;
       };
       let ids = await seed();
-      expect((await recallActive(ALICE)).facts).toHaveLength(1);
-      expect((await findDuplicateFacts(engine, [SRC])).map(g => [g.class, g.retire.length])).toEqual([['same_entity', 1]]);
+      expect((await recallActive(ALICE)).facts).toHaveLength(2);
+      expect(await findDuplicateFacts(engine, [SRC])).toEqual([]);
       expect((await call('forget', { id: String(ids[0]) })).isError).toBe(false);
       expect(await activeFactsFor(ALICE)).toHaveLength(0);
       await engine.executeRaw('DELETE FROM fact_withdrawals');
@@ -502,7 +502,7 @@ for (const backend of testBackends()) {
       expect(await engine.executeRaw('SELECT fact FROM facts WHERE expired_at IS NULL')).toEqual([]);
     });
 
-    test('AS-BEFORE-4: a look-alike that is a duplicate never redirects the save to another fact by similarity', async () => {
+    test('SIGN-4: a fact with the other sign neither stops the save nor is replaced by it', async () => {
       const model = 'openai:text-embedding-3-large';
       await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ [`${model}@1536`]: 0.90 }));
       const vec = (cos: number) => { const v = new Float32Array(1536); v[0] = cos; v[1] = Math.sqrt(Math.max(0, 1 - cos * cos)); return v; };
@@ -510,7 +510,8 @@ for (const backend of testBackends()) {
         await engine.insertFact({ fact, kind: 'fact', entity_slug: ALICE, visibility: 'world', source: 'user-manual', embedding: vec(cos), embedding_model: model }, { source_id: SRC });
       }
       const decision = await decideSingleFact(engine, SRC, { fact: 'Temp dropped to 5 C', kind: 'fact', visibility: 'world', entity_slug: ALICE }, vec(0.99), model, 'user-manual');
-      expect([decision.status, decision.candidate?.fact]).toEqual(['duplicate', 'Temp dropped to -5 C']);
+      expect(decision.candidate?.fact).not.toBe('Temp dropped to -5 C');
+      expect(decision.status).not.toBe('duplicate');
     });
 
     /** The stored write request `learned_undo` makes for one fact. */

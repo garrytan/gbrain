@@ -297,6 +297,7 @@ src/core/context/load-warning.ts	module_collection	1	W6: per-engine state, or ma
 src/core/context/openclaw-core.ts	load_config	1	W6: settings plane out of the core
 src/core/context/openclaw-core.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/context/openclaw-core.ts	process_env	4	W6: settings plane out of the core
+src/core/context/own-session.ts	process_env	1	W6: settings plane out of the core (whether OpenClaw started this command)
 src/core/context/pressure.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/context/pressure.ts	process_env	2	W6: settings plane out of the core
 src/core/context/proactive-brief.ts	module_collection	2	W6: per-engine state, or mark as a constant table
@@ -403,6 +404,7 @@ src/core/embed-concurrency.ts	process_env	2	W6: settings plane out of the core
 src/core/embed-consent.ts	process_env	1	W6: settings plane out of the core
 src/core/embed-overlength-heal.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/embed-overlength-heal.ts	process_env	1	W6: settings plane out of the core
+src/core/embed-run-breaker.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (#12514: what one import or sync run learned about its embedding provider)
 src/core/embed-stale-images.ts	process_env	1	W6: settings plane out of the core
 src/core/embed-stale-images.ts	process_global	1	W7: process-wide effects move to src/cli
 src/core/embed-stale-images.ts	spawn_import	1	W7: process-wide effects move to src/cli
@@ -831,7 +833,7 @@ src/core/persistence/index-lock-reclaim.ts	fs_import	1	W5: repo-less persistence
 src/core/persistence/ipc.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/ipc.ts	process_env	1	W6: settings plane out of the core (G8: the serve advertises its read-affecting env so a CLI with other settings keeps its own read)
 src/core/persistence/journal.ts	module_collection	1	W6: per-engine state, or mark as a constant table
-src/core/persistence/journal.ts	process_env	2	W6: settings plane out of the core
+src/core/persistence/journal.ts	process_env	1	W6: settings plane out of the core
 src/core/persistence/large-file.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/limits.ts	module_collection	1	W6: per-engine state (the forecast rates recordForecastRates keeps per engine for a minute, GST-2107)
 src/core/persistence/links-preparation.ts	module_collection	1	W6: per-engine state, or mark as a constant table
@@ -977,6 +979,7 @@ src/core/pglite-lock.ts	fs_import	1	W7: filesystem boundary moves to the local a
 src/core/pglite-lock.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/pglite-lock.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/pglite-repair-consent.ts	load_config	1	W6: settings plane out of the core
+src/core/pglite-repair-rebuild.ts	fs_import	1	W7: same filesystem boundary as pglite-repair.ts: the marker in the data dir
 src/core/pglite-repair.ts	fs_import	2	W7: filesystem boundary moves to the local app
 src/core/pglite-repair.ts	process_env	2	W6: settings plane out of the core
 src/core/pglite-resetwal.ts	fs_import	2	W7: filesystem boundary moves to the local app
@@ -1116,6 +1119,7 @@ src/core/secret-store/backup.ts	fs_import	1	W7: filesystem boundary moves to the
 src/core/secret-store/backup.ts	load_config	1	W6: settings plane out of the core (reads the configured storage backend for the secret store backup)
 src/core/secret-store/keyring.ts	fs_import	1	W7: filesystem boundary moves to the local app (the secret store key file lives on the machine)
 src/core/secret-store/keyring.ts	process_env	1	W6: settings plane out of the core (GBRAIN_SECRET_STORE_KEY override)
+src/core/secret-store/restore-files.ts	fs_import	1	W7: filesystem boundary moves to the local app (a restore rewrites page files in the checkout on this machine)
 src/core/secret-store/spool.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted spool lives on the machine)
 src/core/self-upgrade-recovery.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/self-upgrade-recovery.ts	load_config	1	W6: settings plane out of the core
@@ -1258,7 +1262,7 @@ src/core/stall-env.ts	process_env	1	W6: settings plane out of the core
 src/core/statement-deadline.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/statement-deadline.ts	module_collection	2	W6: per-engine state, or mark as a constant table
 src/core/storage-config.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/storage-config.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/storage-config.ts	module_collection	2	W6: per-engine state, or mark as a constant table; +1: the slug prefixes of the folder names in gbrain.yml, a pure function of each name
 src/core/storage.ts	fs_import	2	W7: filesystem boundary moves to the local app
 src/core/storage/local.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/storage/s3.ts	fs_import	1	W7: filesystem boundary moves to the local app

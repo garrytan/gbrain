@@ -20,7 +20,7 @@ import { embeddingsDisabled } from '../core/embedding-disabled.ts';
 import { readHeldCoverage } from '../core/persistence/held-reads.ts';
 import { readSourceFreshness } from '../core/notifier/status.ts';
 import {
-  DELETED_PAGE_PURGE_WINDOW_HOURS, EMBEDDING_STATE_DOCS, EMBEDDING_STATES, embeddingStateFix, readEmbeddingState,
+  EMBEDDING_STATE_DOCS, EMBEDDING_STATES, embeddingStateFix, readEmbeddingState,
   type EmbeddingState, type EmbeddingStateRow,
 } from '../core/embedding-state.ts';
 
@@ -71,12 +71,13 @@ export async function runPagesUnsearchable(engine: BrainEngine, args: string[]):
   const sourceId = await resolveSourceId(engine, parsed.source);
   const states = parsed.state ? [parsed.state] : EMBEDDING_STATES.filter(state => state !== 'embedded');
   const embeddingsEnabled = !(await embeddingsDisabled(engine));
-  const found = await engine.listEmbeddingStateRows({ sourceIds: [sourceId], states, limit: parsed.limit + 1, purgeWindowHours: DELETED_PAGE_PURGE_WINDOW_HOURS });
+  const purgeWindowHours = await (await import('../core/sync-reconcile.ts')).readPurgeRetentionHours(engine);
+  const found = await engine.listEmbeddingStateRows({ sourceIds: [sourceId], states, limit: parsed.limit + 1, purgeWindowHours });
   const render = cliRenderContext();
   const summary = await readEmbeddingState(engine, { mode: 'full', sourceIds: [sourceId] });
   const blockBytes = (summary.keyword_only as { threshold_bytes?: number } | undefined)?.threshold_bytes;
   const rows = found.slice(0, parsed.limit).map(row => {
-    const fix = embeddingStateFix(row.state, { sourceId, slug: row.slug, markerBytes: row.marker_bytes, blockBytes, embeddingsEnabled });
+    const fix = embeddingStateFix(row.state, { sourceId, slug: row.slug, markerBytes: row.marker_bytes, blockBytes, embeddingsEnabled, purgeWindowHours });
     return {
       slug: row.slug, source_id: row.source_id, state: row.state, reason: reasonFor(row, embeddingsEnabled), chunks: row.chunks, bytes: row.bytes,
       ...(row.marker_bytes !== null ? { marker_bytes: row.marker_bytes } : {}),
