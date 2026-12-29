@@ -44,11 +44,11 @@ engine also looks by itself.
 
 This is the opt-in rust-next engine.
 `;
-const usage = (why: string, instead: string) => opError('invalid_params', why, instead);
+export const usage = (why: string, instead: string) => opError('invalid_params', why, instead);
 const needsHelp = (args: string[]) => args.some(a => a === '--help' || a === '-h');
 
 /** The words and flags. `takes` have a value, `has` don't. Any other flag is refused by its name. */
-function read(command: string, args: string[], takes: string[], has: string[], most: number) {
+export function read(command: string, args: string[], takes: string[], has: string[], most: number) {
   const [words, flags] = [[] as string[], new Map<string, string>()];
   for (let i = 0; i < args.length; i++) {
     const [name, ...rest] = args[i]!.split('=');
@@ -212,10 +212,10 @@ async function current(args: string[]) {
 }
 
 /** Nobody else's name, and no room: only the person at this machine changes what the brain follows. */
-function onlyTheHost() {
+export function onlyTheHost(what = '`gbrain sources` and `gbrain sync`') {
   const { as, room } = getCliOptions();
   const lacks = Object.entries({ '--as': as, '--room': room, GBRAIN_ENFORCED_MEMBER: process.env.GBRAIN_ENFORCED_MEMBER }).filter(([, v]) => v).map(([name]) => name);
-  if (lacks.length > 0) throw rustNextRefusal(`\`gbrain sources\` and \`gbrain sync\` with ${lacks.join(', ')}`);
+  if (lacks.length > 0) throw rustNextRefusal(`${what} with ${lacks.join(', ')}`);
 }
 
 export async function runRustNextSources(gbrain: GBrainConfig, args: string[]): Promise<void> {

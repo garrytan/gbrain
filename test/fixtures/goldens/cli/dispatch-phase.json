@@ -102,6 +102,15 @@
         "phase": "pre-connect",
         "preConnectRules": [
           {
+            "condition": "command === 'auth' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
+            "thinClientCheck": false,
+            "unconditionalFor": []
+          },
+          {
             "condition": "command === 'auth'",
             "connectsEngine": false,
             "refusesThinClient": false,

@@ -1168,7 +1168,7 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain backlinks`, `gbrain graph`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain backlinks`, `gbrain graph`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain auth`, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
@@ -1229,9 +1229,10 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   somebody alone knows of a person in the shared source, in a source of his own, comes with the rest, only for him and the brain's owner.
 - **Links.** `resolve_slugs` finds a page by a part of its name. `get_backlinks` says what links to it: now, on a day (`as_of`), or ever, with the dates (`status: "all"`). `traverse_graph` follows links step by step.
   A link counts only if the caller may read the pages at both ends and the one that says it, and no count, type or notice tells of others. `whoami` says who the caller is to the brain, what he can read and where his saves go; `facts_source` is where `remember` puts facts, if that is another source.
-- **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
-  `[{"sha256": "…", "member": "alice", "name": "Alice's laptop", "source": "team", "read_only": false}]`. The last three are optional: a name for Git, the source it saves to, and whether it only
-  reads. It is read again for each request.
+- **HTTP, with a key for each agent.** `gbrain serve --http` answers on 127.0.0.1. `gbrain auth create <name>` makes a key and shows it once. With `--member <id>` it reads and saves as that member; without, it reads and saves only what isn't private, as plain
+  `gbrain serve` over stdio does. `--source <id>` is where it saves if a call names no source, and with `--scopes read` it can't save. The key's name is in Git with everything it saves. `gbrain auth list` shows them, and after `gbrain auth revoke <name>` the next request
+  with it gets 401. They stand in `config.json` by their SHA-256: `"http_tokens": [{"sha256": "…", "member": "alice", "name": "alice-laptop", "source": "team", "read_only": false}]`, with `"member": null` for nobody's. That is read again for each request.
+  `/health` answers without a key and says nothing about the brain. Signing in with OAuth, the admin page and keys that read only some sources aren't there.
 - **Who gets nothing.** An unknown or disabled member, also in a session that is already open: the error is `access_member_disabled`, and the question goes to no embedding model. A token that isn't listed gets 401. A request that names
   other people or a room (`on_behalf_of`, `room`, `guest`) is refused.
 - **What changes meanwhile.** If a page the caller could read is made private, taken away or purged while a question is answered, or anything the answer rests on is
