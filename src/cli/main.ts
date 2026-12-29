@@ -1915,6 +1915,7 @@ async function dispatchConnectedCommand(command: string, engine: BrainEngine, ar
  */
 async function handleCliOnly(command: string, args: string[]) {
   if (await routeCliOnlyBeforeTable(command, args)) return;
+  (await import('../core/moving-to-agent.ts')).noteMovingCommand(command, args);
   if (await dispatchPreConnectCommand(command, args)) return;
   if (await routeEngineFreeSubcommands(command, args)) return;
   if (await routeEngineFreeHelp(command, args)) return;
@@ -2518,6 +2519,10 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
   if (command === 'recall' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
     await (await import('./rust-next/recall.ts')).runRustNextRecallCommand(loadConfig()!, args); return null;
   } catch (e) { exitCliError(e, command); }
+  if (command === 'correct' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') {
+    const { runRustNextCorrect } = await import('./rust-next/command.ts');
+    await (await import('../commands/correct.ts')).runCorrectCli(null, args, params => runRustNextCorrect(loadConfig()!, params, getCliOptions())); return null;
+  }
   if ((command === 'serve' || command === 'embed') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
     if (command === 'serve') return await (await import('./rust-next/serve.ts')).runRustNextServe(loadConfig()!, args);
     await (await import('./rust-next/embed.ts')).runRustNextEmbed(loadConfig()!, args); return null;
