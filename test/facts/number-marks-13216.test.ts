@@ -97,8 +97,8 @@ for (const backend of testBackends()) describe(`#13216 facts that differ in a si
     const [first, second] = DIFFERENT[0];
     expect([(await remember(first)).status, (await remember(second)).status]).toEqual(['inserted', 'inserted']);
     expect(await active()).toEqual([first, second]);
-    // Control: another number is still taken for the newer version, as before.
-    expect(await remember('Operating margin was 15% in 2026')).toMatchObject({ status: 'superseded' });
+    // Control: the embeddings are close enough to ask whether another number replaces one of them.
+    expect(await remember('Operating margin was 15% in 2026')).toMatchObject({ contested: { proposal_ref: expect.any(String) } });
   }, 60_000);
 
   test('a remote agent saves and recalls both too', async () => {
