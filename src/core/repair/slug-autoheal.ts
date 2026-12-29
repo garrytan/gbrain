@@ -44,12 +44,6 @@ export const SLUG_HEAL_BUDGET_MS = 60_000;
 export const SLUG_HEAL_MAX_FILES = 200;
 
 const FALSE = /^(false|0|off|no)$/i;
-const TRUE = /^(true|1|on|yes)$/i;
-
-/** `gbrain config set` refusal text for a value that is not a boolean; null when it is one. */
-export function slugAutoRemoveValueRefusal(value: string): string | null {
-  return TRUE.test(value.trim()) || FALSE.test(value.trim()) ? null : `${SLUG_AUTO_REMOVE_KEY} must be true or false (got "${value}"). Nothing was written.`;
-}
 
 export interface SlugHealReport {
   /** Files whose stray slug: line was removed and which are now indexed under their path slug. */

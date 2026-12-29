@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 374901,
-    "stdoutSha256": "2b1680002d048dcfcc23e37614c8b446ad3bf4e72866c84dab476d6f32f43b2f",
+    "stdoutBytes": 374939,
+    "stdoutSha256": "5ae185f72cac301738652c1fdf131eafbc9fc2b538ac6be4b7571675dfa9558d",
     "toolNames": [
       "remember",
       "entity",
@@ -8392,7 +8392,7 @@
         "schema": {
           "properties": {
             "dated_since": {
-              "description": "Only pages whose own date (authored effective date, else frontmatter date/start) is on/after this date (YYYY-MM-DD).",
+              "description": "Only pages whose own date (authored effective date, else frontmatter date/start) is on/after this date (YYYY-MM-DD, or an age like 7d).",
               "type": "string"
             },
             "dry_run": {
@@ -8412,7 +8412,7 @@
               "type": "boolean"
             },
             "since": {
-              "description": "Only pages UPDATED on/after this date (YYYY-MM-DD). Use --dated-since for the page's own date.",
+              "description": "Only pages UPDATED on/after this date (YYYY-MM-DD, or an age like 7d). Use --dated-since for the page's own date.",
               "type": "string"
             },
             "yes": {

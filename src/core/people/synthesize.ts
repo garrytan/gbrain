@@ -17,6 +17,7 @@
  * with thinking off gets the reasoning headroom). `cycle.synthesize_people.route batch` asks for the batch lane, which this
  * build does not have, so the phase skips with `batch_unavailable` instead of calling.
  */
+import { readSwitch } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { chat, isThinkingModel, THINKING_MODEL_MAX_OUTPUT_TOKENS } from '../ai/gateway.ts';
@@ -91,7 +92,7 @@ function parseConsent(raw: string | null): PeopleLabelConsent | null {
 
 /** Whether the switch is still on and the recorded consent and model are still the ones this run started with. */
 async function stillConsented(engine: BrainEngine, consent: PeopleLabelConsent, model: string): Promise<boolean> {
-  if ((await engine.getConfig(PEOPLE_LABELS_ENABLED_KEY)) !== 'true') return false;
+  if (!await readSwitch(engine, PEOPLE_LABELS_ENABLED_KEY, false)) return false;
   const now = parseConsent(await engine.getConfig(PEOPLE_LABELS_CONSENT_KEY));
   return !!now && now.at === consent.at && now.model === consent.model && now.provider === consent.provider
     && (await peopleLabelModel(engine)).model === model;
@@ -120,7 +121,7 @@ const skipped = (summary: string, reason: string): PhaseResult => ({ phase: 'syn
 
 export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dryRun: boolean): Promise<PhaseResult> {
   if (!engine) return skipped('no database connected', 'no_database');
-  if ((await engine.getConfig(PEOPLE_LABELS_ENABLED_KEY)) !== 'true') return skipped(`off (${PEOPLE_LABELS_ENABLED_KEY} is not true)`, 'disabled');
+  if (!await readSwitch(engine, PEOPLE_LABELS_ENABLED_KEY, false)) return skipped(`off (${PEOPLE_LABELS_ENABLED_KEY} is not true)`, 'disabled');
   const consent = parseConsent(await engine.getConfig(PEOPLE_LABELS_CONSENT_KEY));
   if (!consent) return skipped(`no consent recorded; run gbrain config set ${PEOPLE_LABELS_ENABLED_KEY} true`, 'consent_missing');
   const { model, provider } = await peopleLabelModel(engine);

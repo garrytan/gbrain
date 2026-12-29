@@ -1,3 +1,4 @@
+import { readSwitch } from '../core/config-switches.ts';
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
 import { recordF6SyncCommitted } from '../core/facts/f6-incremental.ts';
 import { cliRenderContext, renderNotice } from '../core/agent-output.ts';
@@ -16,7 +17,7 @@ import { importFile, importImageFile, isImageFilePath, type ImportResult } from 
 import { gitFirstCommitDates } from '../core/git-first-commit.ts';
 import { gitLsFiles, gitLsFilesWithStderr, gitWorktreeRootAndPrefix } from '../core/git-visible-files.ts';
 import { currentCompanyBrainSync, importCompanyBrainFile } from '../core/company-brain/profile.ts';
-import { gbrainPath, isConfigTruthy } from '../core/config.ts';
+import { gbrainPath } from '../core/config.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import {
@@ -572,7 +573,7 @@ export async function runImport(
 
   if (!allowNoncanonicalRoot) {
     try {
-      const strictRoot = isConfigTruthy(await engine.getConfig('import.require_configured_root'));
+      const strictRoot = await readSwitch(engine, 'import.require_configured_root', false);
       if (strictRoot) {
         const configuredRoots = await listConfiguredRoots(engine, sourceId ?? 'default');
         if (configuredRoots.length === 0) {
@@ -735,7 +736,7 @@ export async function runImport(
   }
 
   // A12 (opt-in): git first-commit dates anchor undated new pages instead of clone-time mtimes.
-  const firstCommits = !singleFile && await engine.getConfig('sync.git_first_commit_dates').catch(() => null) === 'true'
+  const firstCommits = !singleFile && await readSwitch(engine, 'sync.git_first_commit_dates', false).catch(() => false)
     ? gitFirstCommitDates(dir) : null;
 
   // F4b: PGLite has no autovacuum; refresh stale planner statistics every N files so the import
@@ -1021,8 +1022,7 @@ export async function runImport(
   let typeWarningsEnabled = true;
   if (typeWarningCounts.size > 0) {
     try {
-      const v = await engine.getConfig('schema.type_warnings');
-      typeWarningsEnabled = !(v === 'false' || v === '0' || v === 'off');
+      typeWarningsEnabled = await readSwitch(engine, 'schema.type_warnings', true);
     } catch { /* config unavailable → default on */ }
     if (typeWarningsEnabled) {
       const { renderTypeWarningSummary } = await import('../core/schema-pack/type-usage.ts');
