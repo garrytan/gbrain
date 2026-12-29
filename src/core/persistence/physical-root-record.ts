@@ -420,7 +420,7 @@ export function physicalRootDirectoryChangedError(sourceId?: string, root?: stri
 export const REPAIRED_BY_WRITE: readonly string[] = ['physical_root_device_changed', 'ownership_reservation_missing'];
 /**
  * Whether another folder was taken over for this worktree since: two computers can hold copies of one checkout and answer
- * to one host id, and only the one taken over last may write. A later writer transfer starts a new epoch, which ends the record.
+ * to one host id, and only the one taken over last may write. A later writer transfer starts a new epoch and names its folder again.
  */
 export function takenOverElsewhere(binding: { local_path: string | null; owner_epoch: string | number; adoption?: string | null }): boolean {
   return !!binding.local_path && !!binding.adoption?.startsWith(`${binding.owner_epoch}:`)
