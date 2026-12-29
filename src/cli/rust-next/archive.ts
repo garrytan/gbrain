@@ -4,13 +4,14 @@
  * there were, so one that somebody deleted stays deleted.
  */
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { atomicWriteFileSync } from '../../core/atomic-write.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
 import type { GBrainConfig } from '../../core/config.ts';
 import { parseDataFrontmatter } from '../../core/data-frontmatter.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
+import { canonicalizePathWithAncestors } from '../../core/path-confine.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { isWithinRoot } from '../../core/sync-git.ts';
 import { DEFAULT_ARCHIVE_SOURCE, DEFAULT_RUN_WINDOW_DAYS, defaultArchiveReaders, scanReader, withSessionFiles, type ArchiveConversation, type ArchiveReader, type ArchiveScanEntry } from '../../core/transcripts/archive.ts';
@@ -26,6 +27,7 @@ import { runRustNextCommand } from './save.ts';
 import { newSource, onlyTheHost, read, usage, validId } from './sources.ts';
 
 const FILE = 'chats.json';
+const NAMES = 'chats.names';
 interface Reader { harness: string; conversations: number; newest?: string; unread?: string; error?: string }
 interface State {
   off?: boolean;
@@ -87,14 +89,25 @@ const split = (page: Saved) => {
   const { data, content } = parseDataFrontmatter(page.content);
   return { frontmatter: data, body: content.trim(), archived: data.transcript_archive as Archived | undefined };
 };
-/** The first line of each turn, up to what was said. */
-const turns = (body: string): string[] => body.match(/^\*\*[^*\n]+\*\* \(\d{4}-\d{2}-\d{2} [^)\n]*\): /gm) ?? [];
-/** Whether every turn of the one is in the other, in order. */
-function holds(whole: string, part: string): boolean {
+const TURN = String.raw`\*\*[^*\n]+\*\* \(\d{4}-\d{2}-\d{2} [^)\n]*\): `;
+const turns = (body: string): string[] => body.split(new RegExp(`^(?=${TURN})`, 'm')).map(t => t.trim()).filter(t => new RegExp(`^${TURN}`).test(`${t} `));
+/** Whether a turn says all that the saved one said. It may have grown and hide more than before, but never show what was hidden. */
+function covers(turn: string, saved: string): boolean {
+  if (turn.startsWith(saved)) return true;
+  const [first, ...rest] = turn.split(/<REDACTED:[\w.-]+>/);
+  if (!rest.length || !saved.startsWith(first!)) return false;
+  const last = rest.pop()!;
+  let at = first!.length;
+  for (const piece of rest) { const next = saved.indexOf(piece, at + 1); if (next < 0) return false; at = next + piece.length; }
+  return saved.indexOf(last, at + 1) >= 0 && saved.endsWith(last);
+}
+/** Whether every turn of the saved page is in the new one, in order. */
+function holds(whole: string, saved: string): boolean {
   const all = turns(whole);
   let at = 0;
-  return turns(part).every(t => { at = all.indexOf(t, at) + 1; return at > 0; });
+  return turns(saved).every(t => { while (at < all.length && !covers(all[at]!, t)) at++; return at++ < all.length; });
 }
+const isPrivate = (page: ReturnType<typeof split>) => String(page.frontmatter.visibility).trim().toLowerCase() === 'private';
 /** What the archive says of a page is its own. Everything else stays as whoever changed it left it. */
 function withOurs(old: Record<string, unknown>, ours: RenderedPart, body: string, more: object): string {
   const { transcript_import, transcript_archive, speaker_owner } = ours.frontmatter as Record<string, object>;
@@ -123,7 +136,8 @@ async function saveDay(brain: Pages, input: ArchiveDayInput, before: ReadonlySet
     // One without its first page is from a run that was cut short.
     const cut = known ? null : await brain.get(name);
     const old = known ?? (cut && { ...cut, ...split(cut) });
-    const content = withOurs(old?.frontmatter ?? {}, part, body, { ...(parts > 1 ? { parts } : {}), ...(whole ? { body_sha256: mark(body) } : {}) });
+    // A chat somebody marked as private stays so on the pages it grows onto.
+    const content = withOurs({ ...old?.frontmatter, ...(!known && there.some(isPrivate) ? { visibility: 'private' } : {}) }, part, body, { ...(parts > 1 ? { parts } : {}), ...(whole ? { body_sha256: mark(body) } : {}) });
     if (old?.content.trim() === content.trim()) return false;
     if (!dry) await brain.put(old?.slug ?? name, content, old?.revision);
     return true;
@@ -137,7 +151,9 @@ async function saveDay(brain: Pages, input: ArchiveDayInput, before: ReadonlySet
   }
   const until = there.map(p => p.archived?.last_ts ?? '').sort().at(-1)!;
   const counted = Math.max(...there.map(p => p.archived?.messages ?? 0));
-  const newer = input.slice.indexes.filter((_, i) => until && (timed ? input.slice.messages[i]!.timestamp > until : i >= counted));
+  // Without times the turns are counted, and in a chat that has lost some, the last one that the page has is looked for.
+  const from = messages >= counted ? counted : input.slice.messages.findLastIndex(m => there.some(p => p.body.includes(m.text.trim()))) + 1;
+  const newer = input.slice.indexes.filter((_, i) => until && (timed ? input.slice.messages[i]!.timestamp > until : i >= from));
   if (newer.length === 0) return done('unchanged', there.length, counted);
   const rest = renderArchiveDay({ ...input, slice: { day: input.day, indexes: newer, messages: newer.map(i => input.redacted.session.messages[i]!) } });
   const last = there.at(-1)!;
@@ -161,11 +177,18 @@ async function saveDay(brain: Pages, input: ArchiveDayInput, before: ReadonlySet
 const LINE = /^- \[\[([^\]\n]+)\]\] \(([\w-]+), (\d+) messages?\)$/gm;
 const listOf = (page: Saved | null): DayIndexEntry[] => [...(page?.content ?? '').matchAll(LINE)].map(([, slug, harness, messages]) => ({ slug: slug!, harness: harness!, messages: Number(messages) }));
 
+/** The names of the pages that were ever made here, so one that's purged, or taken off its day's list, isn't made again. */
+function names(dir: string) {
+  const file = join(dir, NAMES);
+  const all = new Set(existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : []);
+  return { all, add(source: string, slug: string) { const name = `${source} ${slug}`; if (!all.has(name)) { appendFileSync(file, `${name}\n`, { mode: 0o600 }); all.add(name); } } };
+}
+
 /** The list of a day's chats, which keeps the ones that were deleted since: that's how it's known that they aren't to be made again. */
-async function saveList(brain: Pages, day: string, timezone: string, now: DayIndexEntry[]) {
+async function saveList(brain: Pages, day: string, timezone: string, now: DayIndexEntry[], was: boolean) {
   const name = `conversations/days/${day}`;
   const page = await brain.get(name);
-  if (!page && (await brain.get(name, true))?.deleted) return;
+  if (!page && (was || (await brain.get(name, true))?.deleted)) return;
   const all = new Map([...listOf(page), ...now].map(e => [e.slug, e]));
   const list = renderDayIndex(day, timezone, [...all.values()]);
   if (!page) { await brain.put(name, list.content); return; }
@@ -189,14 +212,16 @@ export async function runRustNextArchive(config: GBrainConfig, how: ArchiveRun) 
   const usual = addDays(today, -DEFAULT_RUN_WINDOW_DAYS);
   const from = how.from ?? (state.reached && state.reached < usual ? state.reached : usual);
   const to = how.to ?? today;
-  type Known = { id: string; path?: string; open: boolean; archived: boolean };
+  type Known = { id: string; path?: string; open: boolean; owner_only: boolean; archived: boolean };
   const all = (await ask(engine, { op: 'sources' })).sources as Known[];
   const place = all.find(s => s.id === source);
   if (!dry) {
     if (!place) await newSource(engine, source);
     if (!state.timezone) keep(dir, { timezone });
   }
-  const closed = place?.open ? all.filter(s => s.path && (!s.open || s.archived)) : [];
+  const closed = place && !place.owner_only ? all.filter(s => !s.open || s.archived) : [];
+  // As the disk resolves the paths, and as written when a link is gone since.
+  const isIn = (cwd: string, folder: string) => isWithinRoot(canonicalizePathWithAncestors(cwd), canonicalizePathWithAncestors(folder)) || isWithinRoot(resolve(cwd), resolve(folder));
 
   const [days, info, readers]: [Day[], string[], Record<string, Reader>] = [[], [], {}];
   const dayOf = (ts: string) => localDay(ts, timezone);
@@ -205,6 +230,7 @@ export async function runRustNextArchive(config: GBrainConfig, how: ArchiveRun) 
   const brain = pages(config, source);
   const lists = new Map<string, DayIndexEntry[]>();
   const known = new Map<string, Set<string>>();
+  const made = names(dir);
   let guarded = 0;
   try {
     const found: ArchiveScanEntry[] = [];
@@ -232,10 +258,10 @@ export async function runRustNextArchive(config: GBrainConfig, how: ArchiveRun) 
       try { chat = await entry.load(); } catch (e) { fail(lastDay, e); continue; }
       if (!chat) { fail(lastDay, 'the chat could not be read again'); continue; }
       const { session } = chat;
-      const cwd = session.meta.cwd && resolve(session.meta.cwd);
-      const inside = cwd && closed.filter(s => isWithinRoot(cwd, resolve(s.path!))).sort((a, b) => b.path!.length - a.path!.length)[0];
-      const innermost = inside && all.filter(s => s.path && isWithinRoot(cwd!, resolve(s.path))).every(s => s.path!.length <= inside.path!.length);
-      if (inside && innermost) { guarded++; continue; }
+      const { cwd } = session.meta;
+      const inside = closed.length && cwd ? all.filter(s => s.path && isIn(cwd, s.path)) : [];
+      const innermost = Math.max(...inside.map(s => canonicalizePathWithAncestors(s.path!).length));
+      if (inside.some(s => closed.includes(s) && canonicalizePathWithAncestors(s.path!).length === innermost)) { guarded++; continue; }
       let redacted;
       try { redacted = redactSession(session, { patterns }); } catch (e) { fail(lastDay, `its passwords and keys could not be taken out: ${oneLine(e)}`); continue; }
       // A chat that doesn't say when each turn was belongs to the day it began, whole: its turns' days would change as it grows.
@@ -247,22 +273,24 @@ export async function runRustNextArchive(config: GBrainConfig, how: ArchiveRun) 
       for (const slice of slices) {
         const { day } = slice;
         try {
-          if (!known.has(day)) known.set(day, new Set(listOf(await brain.get(`conversations/days/${day}`) ?? await brain.get(`conversations/days/${day}`, true)).map(e => e.slug)));
+          if (!known.has(day)) known.set(day, new Set(listOf(await brain.get(`conversations/days/${day}`) ?? await brain.get(`conversations/days/${day}`, true)).map(e => e.slug).concat([...made.all].flatMap(n => n.startsWith(`${source} `) && n.includes(day) ? [n.slice(source.length + 1)] : []))));
           const input: ArchiveDayInput = {
             harness: chat.harness, conversationKey: chat.conversationKey, ...(chat.scopeKey ? { scopeKey: chat.scopeKey } : {}), channel: chat.channel, day, timezone, redacted, slice,
             complete: day < today, partTargetBytes: PART_TARGET_BYTES, owner: { member: null }, ...(patterns.length ? { redactionPatterns: patterns } : {}),
           };
           const done = await saveDay(brain, input, known.get(day)!, fileHasTimes(session), dry);
           days.push({ harness: chat.harness, day, ...done });
+          if (!dry && (done.status === 'saved' || done.status === 'unchanged')) made.add(source, done.slug);
           if (done.status === 'saved' || done.status === 'unchanged') lists.set(day, [...lists.get(day) ?? [], { slug: done.slug, harness: chat.harness, messages: done.messages }]);
         } catch (e) { fail(day, e); }
       }
     }
   } finally { snapshotPool.close(); }
   if (!dry) for (const [day, entries] of lists) {
-    try { await saveList(brain, day, timezone, entries); } catch (e) { days.push({ harness: 'list', day, slug: `conversations/days/${day}`, status: 'failed', messages: 0, pages: 0, why: oneLine(e) }); }
+    const name = `conversations/days/${day}`;
+    try { await saveList(brain, day, timezone, entries, made.all.has(`${source} ${name}`)); made.add(source, name); } catch (e) { days.push({ harness: 'list', day, slug: name, status: 'failed', messages: 0, pages: 0, why: oneLine(e) }); }
   }
-  if (guarded) info.push(`${guarded} chats took place in the folder of a source that not everybody reads, and ${source} is read by everybody, so they weren't saved.`);
+  if (guarded) info.push(`${guarded} chats took place in the folder of a source that not everybody reads, and not only you read ${source}, so they weren't saved.`);
   const count = (status: Status) => days.filter(d => d.status === status).length;
   const failed = count('failed') + Object.values(readers).filter(r => r.error).length;
   if (!dry) {

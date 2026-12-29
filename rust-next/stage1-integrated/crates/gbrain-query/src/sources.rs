@@ -32,7 +32,7 @@ impl Brain {
     }
 
     fn is_open(&self, source: &str) -> bool {
-        self.row(source).is_some_and(|r| !r.owner_only && r.private_to.is_empty() && r.readers.is_empty() && !r.all_private)
+        self.row(source).is_some_and(|r| !r.owner_only && r.private_to.is_empty() && r.readers.is_empty() && r.owners.is_empty() && !r.all_private)
     }
 
     /// Follows one more repository from now on. `open`: everybody in the brain reads what isn't private in it, and otherwise the brain's owner alone. Who
@@ -112,7 +112,7 @@ impl Brain {
         for id in ids {
             let mut said = json!({
                 "id": id, "pages": pages.get(&id).unwrap_or(&0), "archived": access.is_archived(&id), "owners": access.owners_of(&id), "readers": access.readers_of(&id),
-                "open": self.is_open(&id),
+                "open": self.is_open(&id), "owner_only": self.row(&id).is_some_and(|r| r.owner_only && r.private_to.is_empty()),
             });
             if let Some((brain, place)) = brain.and_then(|b| Some((b, b.place(&id).ok()?))) {
                 said["path"] = json!(place.root);

@@ -8,14 +8,14 @@
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'chat-')));
-const [dir, repo, shut] = [join(home, 'b'), join(home, 'team'), join(home, 'shut')];
+const [dir, repo, shut, some] = [join(home, 'b'), join(home, 'team'), join(home, 'shut'), join(home, 'some')];
 const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_RUST_NEXT_BIN: _c, GBRAIN_SOURCE: _d, GROK_HOME: _e, CODEX_HOME: _f, HERMES_HOME: _g, CLAUDE_CONFIG_DIR: _h, ...rest } = process.env as Record<string, string>;
 const env = { ...rest, GBRAIN_HOME: home, HOME: home, TZ: 'UTC', PATH: rest.PATH! };
 
@@ -48,14 +48,14 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
   beforeAll(async () => {
     mkdirSync(join(home, '.gbrain'));
     writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust-next', database_path: dir, rust_next_bin: PROGRAM }));
-    for (const at of [repo, shut]) {
+    for (const at of [repo, shut, some]) {
       mkdirSync(at);
       writeFileSync(join(at, 'kettle.md'), '# Kettle\n\nA kettle\n');
       for (const args of [['init', '-q', '-b', 'main'], ['add', '.'], ['-c', 'user.name=p', '-c', 'user.email=p@example.com', 'commit', '-qm', 'start']]) expect(Bun.spawnSync(['git', ...args], { cwd: at }).exitCode).toBe(0);
     }
-    writeFileSync(join(home, 'sources.json'), JSON.stringify([{ source: 'team', root: repo, branch: 'main' }, { source: 'shut', root: shut, branch: 'main' }]));
+    writeFileSync(join(home, 'sources.json'), JSON.stringify([{ source: 'team', root: repo, branch: 'main' }, { source: 'shut', root: shut, branch: 'main' }, { source: 'some', root: some, branch: 'main' }]));
     expect(await Bun.spawn([PROGRAM, 'create', dir, '--columns', '{"tiny_4":4}', '--sources', join(home, 'sources.json')], { stdout: 'ignore' }).exited).toBe(0);
-    const changes = [{ PutSettings: { owner: 'olga' } }, ...['olga', 'alice'].map(m => ({ PutMember: { id: m, email: `${m}@example.com` } })), { PutSource: { id: 'team' } }, { PutSource: { id: 'shut', owner_only: true } }];
+    const changes = [{ PutSettings: { owner: 'olga' } }, ...['olga', 'alice'].map(m => ({ PutMember: { id: m, email: `${m}@example.com` } })), { PutSource: { id: 'team' } }, { PutSource: { id: 'shut', owner_only: true } }, { PutSource: { id: 'some', readers: ['alice'] } }];
     writeFileSync(join(home, 'changes.jsonl'), changes.map(c => `${JSON.stringify({ change: c })}\n`).join(''));
     writeFileSync(join(home, 'vectors.jsonl'), '');
     expect(await Bun.spawn([PROGRAM, 'load', dir, '--changes', join(home, 'changes.jsonl'), '--vectors', join(home, 'vectors.jsonl')], { stdout: 'ignore' }).exited).toBe(0);
@@ -166,6 +166,43 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
     forget(id(6));
   }, 240_000);
 
+  test('a chat that somebody marked private stays private on the pages it grows onto', async () => {
+    const turns = (n: number): Turn[] => Array.from({ length: n }, (_, i) => [`2026-11-16T08:${String(i).padStart(2, '0')}:00.000Z`, i % 2 ? 'assistant' : 'user', `Turn number ${i}. ${'word '.repeat(4000)}`]);
+    for (const [n, note] of [[21, ''], [22, '\n\nMy own note.']] as const) {
+      chat(id(n), turns(2));
+      const slug = of(await old(), '2026-11-16');
+      await over(slug, `${(await page(slug)).trim().replace('type: conversation', 'type: conversation\nvisibility: private')}${note}\n`);
+      chat(id(n), turns(12));
+      expect(day(await old(), slug)).toEqual(['saved']);
+      for (const part of ['', '-p2', '-p3']) expect(await page(`${slug}${part}`)).toMatch(/^visibility: private$/m);
+      forget(id(n));
+      await drop(slug);
+    }
+  }, 240_000);
+
+  test('what a page hides or what its chat has lost stays as it is when the chat is cut short', async () => {
+    const secret = 'Zq7-vexil-Trombone-41';
+    chat(id(23), [['2026-11-17T08:00:00.000Z', 'user', 'password:'], ['2026-11-18T08:00:00.000Z', 'user', secret], ['2026-11-18T08:01:00.000Z', 'assistant', 'A long answer, to the end']]);
+    const slug = of(await old(), '2026-11-18');
+    expect(await page(slug)).not.toContain(secret);
+    chat(id(23), [['2026-11-18T08:00:00.000Z', 'user', secret], ['2026-11-18T08:01:00.000Z', 'assistant', 'A long'], ['2026-11-18T09:00:00.000Z', 'user', 'Going on']]);
+    expect(day(await old(), slug)).toEqual(['saved']);
+    const text = await page(slug);
+    for (const has of ['A long answer, to the end', 'Going on']) expect(text).toContain(has);
+    expect(text).not.toContain(secret);
+    forget(id(23));
+  }, 120_000);
+
+  test('a purged chat isn\'t made again when its day\'s list is gone as well', async () => {
+    chat(id(24), [['2026-11-19T08:00:00.000Z', 'user', 'To be purged']]);
+    const slug = of(await old(), '2026-11-19');
+    await drop('conversations/days/2026-11-19', '--purge');
+    await drop(slug, '--purge');
+    for (let i = 0; i < 2; i++) expect(day(await old(), slug)).toEqual(['deleted']);
+    expect([await there(slug), await there('conversations/days/2026-11-19')]).toEqual([false, false]);
+    forget(id(24));
+  }, 120_000);
+
   test('a chat that doesn\'t say when each turn was goes to the day it began, whole', async () => {
     const folder = join(home, '.grok', 'sessions', 'work', '019f1111-2222-7333-8444-555566667777');
     mkdirSync(folder, { recursive: true });
@@ -205,11 +242,17 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
 
   test('a source that everybody reads takes no chat that took place in the folder of one they don\'t', async () => {
     chat(id(8), [['2026-11-14T08:00:00.000Z', 'user', 'About the shut folder']], join(shut, 'below'));
+    symlinkSync(shut, join(home, 'by-link'));
+    chat(id(11), [['2026-11-14T08:00:00.000Z', 'user', 'Also about the shut folder']], join(home, 'by-link', 'below'));
     chat(id(9), [['2026-11-14T08:00:00.000Z', 'user', 'About the kettle']]);
     await ok(['transcripts', 'archive', 'on', '--source', 'team']);
     const made = await archive('backfill', '--from', '2026-11-14', '--to', '2026-11-14');
-    expect([made.saved, made.failed, made.info.join(' ')]).toEqual([1, 0, expect.stringContaining('1 chats')]);
+    expect([made.saved, made.failed, made.info.join(' ')]).toEqual([1, 0, expect.stringContaining('2 chats')]);
     expect((await gbrain(['search', 'folder', '--match', 'keyword', '--source', 'team'])).all).not.toContain('shut folder');
     expect(readFileSync(join(dir, 'chats.json'), 'utf8')).toContain('"team"');
+    // Nor does one that only some members read.
+    await ok(['transcripts', 'archive', 'on', '--source', 'some']);
+    const few = await archive('backfill', '--from', '2026-11-14', '--to', '2026-11-14');
+    expect([few.saved, few.failed, few.info.join(' ')]).toEqual([1, 0, expect.stringContaining('2 chats')]);
   }, 60_000);
 });
