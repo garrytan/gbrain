@@ -149,7 +149,7 @@ function hiddenNames(packRoot: string): string[] {
   const names = new Set<string>();
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (['node_modules', '.git', '.DS_Store', '.gitignore'].includes(entry.name)) continue;
+      if (['node_modules', '.git', '.DS_Store'].includes(entry.name) || (entry.name === '.gitignore' && !entry.isDirectory())) continue;
       if (entry.name.startsWith('.')) names.add(entry.name);
       else if (entry.isDirectory()) walk(join(dir, entry.name));
     }

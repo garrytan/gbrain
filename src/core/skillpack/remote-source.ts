@@ -192,7 +192,7 @@ function refuseLinksOut(source: ResolvedSource): ResolvedSource {
       try { real = realpathSync(path); } catch { /* a link to nothing */ }
       if (real === root || real?.startsWith(root + sep)) continue;
       throw new RemoteSourceError(
-        `the pack's link ${relative(root, path)} points outside the pack, so nothing was installed. Ask its author to put the file itself into the pack.`,
+        `the pack's link ${relative(root, path)} points outside the pack or to nothing, so nothing was installed. Ask its author to put the file itself into the pack.`,
         'link_leaves_pack',
         { spec: source.source },
       );

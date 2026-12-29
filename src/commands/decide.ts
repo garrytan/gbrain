@@ -480,10 +480,15 @@ async function enableRecommended(engine: BrainEngine, state: DecideState, args: 
     return 1;
   }
   // One ask covers every winner; the per-slot runs then carry the approval. Winners that all run already need none, unless a
-  // run would write `allow` over the owner's own `deny` of a data class (rerank writes none: its consent is the reranker selection).
+  // run would write `allow` over the owner's own `deny` of a data class or move a slot to another kind of provider (rerank
+  // writes neither: its consent is the reranker selection).
+  const pin = state.cfg.provider === 'none' && !flagValue(args, '--provider') ? ['--provider', provider] : [];
   const allOn = !flagValue(args, '--provider') && winners.every((slot) => {
     const policy = policyFor(state, slot);
-    return policy.effective === 'on' && (slot === 'rerank' || providerKind(policy.provider) !== 'typesafe' || SLOT_SPECS[slot].egressClasses.every((c) => state.cfg.consent[c]));
+    if (policy.effective !== 'on' || slot === 'rerank') return policy.effective === 'on';
+    const kind = providerKind(policy.provider);
+    if (pin.length && kind !== providerKind(provider)) return false;
+    return kind !== 'typesafe' || SLOT_SPECS[slot].egressClasses.every((c) => state.cfg.consent[c]);
   });
   if (!allOn && !has(args, '--yes')) {
     const summary = [`Enable ${winners.join(', ')} with ${provider} (the slots with a recorded win; docs/eval/system-one/).`,
@@ -492,7 +497,6 @@ async function enableRecommended(engine: BrainEngine, state: DecideState, args: 
       argv: ['gbrain', 'decide', 'enable', '--recommended', ...(flagValue(args, '--provider') ? ['--provider', flagValue(args, '--provider')!] : []), ...(has(args, '--json') ? ['--json'] : [])] }))) return currentExitCode() || 1;
   }
   let code = 0;
-  const pin = state.cfg.provider === 'none' && !flagValue(args, '--provider') ? ['--provider', provider] : [];
   for (const slot of winners) code = Math.max(code, await cmdEnable(engine, ['enable', slot, ...pin, ...args.filter((a) => a !== '--recommended' && a !== '--yes'), '--yes']));
   return code;
 }

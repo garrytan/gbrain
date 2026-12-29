@@ -42,6 +42,7 @@ test.each([
 test.each([
   ['before the page', () => ['--password', 'example-secret', page, '--out', out]],
   ['after the page', () => [page, '--password', 'example-secret', '--out', out]],
+  ['joined with =', () => [page, '--password=example-secret', `--out=${out}`]],
   ['between a title and the page', () => ['--title', 'Shared', '--password', 'example-secret', page, '--out', out]],
 ])('--password with a value %s uses it and prints none', async (_, args) => {
   const { generated, opens } = await publish(args());

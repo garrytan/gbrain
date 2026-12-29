@@ -647,7 +647,8 @@ export function refuseOutOverPage(
   if (same) throw opError('invalid_params', `--out ${outPath} is the page itself, so the published copy would replace it; nothing was written.`, 'Pass a different --out path.');
 }
 
-export async function runPublish(args: string[]) {
+export async function runPublish(argv: string[]) {
+  const args = argv.flatMap(a => { const [, flag, value] = /^(--(?:password|title|out))=(.*)$/s.exec(a) ?? []; return flag ? [flag, value!] : [a]; });
   const outIdx = args.indexOf('--out');
   const titleIdx = args.indexOf('--title');
   const pwIdx = args.indexOf('--password');
