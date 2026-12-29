@@ -721,6 +721,9 @@ export function renderFactsTable(facts: ParsedFact[], opts: { plainNumbers?: boo
  *     same-claim incoming row at its number cannot reword it: the stored
  *     cells win and only the writer's visibility is kept (a held row is a
  *     world cell, so that can only narrow it: the GST-2511 withdrawal).
+ *   - `apart` names existing rows the writer cannot have read and somebody
+ *     else added (facts/page-save-facts.ts). A row at such a number is
+ *     always a collision, so stating the hidden claim looks like any other.
  *   - Either side parsing with warnings returns null: re-rendering a
  *     fence we could not fully parse would drop its unparsed rows. The
  *     remote write-back (import-hidden-rows.ts) then refuses the write
@@ -735,6 +738,7 @@ export function restoreHiddenFactRows(
   existing: { facts: ParsedFact[]; warnings: string[]; rewriteWarnings?: string[] },
   held: ReadonlySet<number> = new Set(),
   minNextRowNum = 0,
+  apart: ReadonlySet<number> = new Set(),
 ): { merged: ParsedFact[]; restored: ParsedFact[]; renumbered: Array<{ from: number; to: number }> } | null {
   if (fenceRewriteWarnings(incoming).length > 0 || fenceRewriteWarnings(existing).length > 0) return null;
   const hidden = existing.facts.filter((f) => f.visibility !== 'world' || held.has(f.rowNum));
@@ -748,7 +752,7 @@ export function restoreHiddenFactRows(
     const inc = incomingByRowNum.get(h.rowNum);
     if (!inc) {
       restored.push(h);
-    } else if (inc.claim !== h.claim) {
+    } else if (inc.claim !== h.claim || apart.has(h.rowNum)) {
       collidingRowNums.add(h.rowNum);
       restored.push(h);
     } else if (h.visibility === 'world') {

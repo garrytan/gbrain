@@ -79,6 +79,12 @@ Flags:
   --no-suggestion      claude-code or codex: turn the first-session suggestion off for this
                        install (the agent's offer of one thing it found, then one more import,
                        in the first 3 sessions). Later: gbrain onboarding off.
+  --gskills            claude-code or codex: add GSkills (github.com/garrytan/gskills), skills
+                       this agent runs when you ask, and change nothing else. A new install
+                       gets them without this flag, once gbrain is connected; when that fails,
+                       setup still succeeds and says so.
+  --no-gskills         Don't add GSkills, now or later (saves gskills.install off).
+                       GBRAIN_NO_GSKILLS=1 does it for one run.
 
   --remove             Remove exactly what setup wrote (unchanged entries only), the
                        brain-first instruction block included. The brain and your
