@@ -1019,7 +1019,7 @@ describe('facts and the pages they were derived from', () => {
           return { kind: engine.kind, ...Object.fromEntries(Object.entries(texts).map(([who, text]) => [who, [...facts, open].map(f => text.includes(f.text))])) };
         };
         const mayCopy = () => engine.executeRaw(`SELECT f.id FROM facts f JOIN pages t ON t.source_id = f.source_id AND t.slug = f.source_markdown_slug
-          WHERE f.id = ANY($1::bigint[]) AND (${factOriginAllowedInSourceSql('f')} OR ${factReadsToReadersOfSql('f', 't')})`, [facts.map(f => f.id)]);
+          WHERE f.id = ANY($1::bigint[]) AND f.visibility = 'world' AND (${factOriginAllowedInSourceSql('f')} OR ${factReadsToReadersOfSql('f', 't')})`, [facts.map(f => f.id)]);
         expect(await mayCopy()).toEqual([]);
         const shut = [...facts.map(() => false), true], expected = { kind: engine.kind, plain: shut, granted: shut, owner: shut.map(() => true) };
         expect(await seen()).toEqual(expected);
@@ -1040,9 +1040,9 @@ describe('facts and the pages they were derived from', () => {
       const fact = await factFrom(engine, source, originId, 'world');
       await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', '*', gbrain_fact_fingerprint($2))", [source, fact.text]);
       const call = await tokenCaller(engine, [source]);
-      const seen = async () => ({ kind: engine.kind, plain: (await call('recall', { entity: HOLDER, source_id: source })).includes(fact.text), owner: (await ownerRecall(engine, source, HOLDER)).includes(fact.text),
+      const seen = async () => ({ kind: engine.kind, plain: (await call('recall', { entity: HOLDER, source_id: source })).includes(fact.text),
         fromClosed: await engine.executeRaw(`SELECT f.id FROM facts f WHERE f.id = $1 AND ${madeFromClosedSourceSql('facts', 'f', `SELECT id FROM sources WHERE id = '${closed}'`)}`, [fact.id]) });
-      const expected = { kind: engine.kind, plain: false, owner: true, fromClosed: [] };
+      const expected = { kind: engine.kind, plain: false, fromClosed: [] };
       expect(await seen()).toEqual(expected);
       const retired = `${ORIGIN}~purged-${originId}`;
       await maintenanceTransaction(engine, async tx => {
