@@ -69,30 +69,36 @@ export function rareTermScopeOf(opts?: RareTermScope): RareTermScope | undefined
 }
 
 /**
- * Dates that keep at most this many pages have the words looked up in those pages' own chunks. A common word otherwise
- * walks every chunk of the brain that holds it, page by page, without ever meeting enough inside the dates to stop.
+ * A word on more than COMMON_CHUNKS chunks of the brain is looked up in the dated pages' own chunks when the dates keep
+ * at most DATED_PAGES pages with DATED_CHUNKS chunks. It otherwise walks every chunk that holds it, page by page, without
+ * ever meeting enough inside the dates to stop. A rarer word, or a wider range, is cheaper through the index.
  */
-const DATED_PAGES_READ = 10_000;
+const DATED_PAGES = 10_000;
+const DATED_CHUNKS = 20_000;
+const COMMON_CHUNKS = 2_000;
 
 export function rareTermPagesSql(ftsLang: string, extraPagePredicate = '', useChunkFts = false, countChunks = false, datedPredicate = ''): string {
   const table = useChunkFts ? 'chunk_fts' : 'content_chunks';
   // chunk-visibility-ok: only page ids and unread chunk rows; the LATERAL page probe below decides what counts.
-  const dated = datedPredicate && `WITH dated AS MATERIALIZED (SELECT p.id FROM pages p WHERE p.deleted_at IS NULL${datedPredicate} LIMIT ${DATED_PAGES_READ + 1}),
-    few AS MATERIALIZED (SELECT count(*) <= ${DATED_PAGES_READ} AS yes FROM dated),
+  const dated = datedPredicate && `WITH dated AS MATERIALIZED (SELECT p.id FROM pages p WHERE p.deleted_at IS NULL${datedPredicate} LIMIT ${DATED_PAGES + 1}),
     dated_chunks AS MATERIALIZED (SELECT c.page_id, c.body_generation, c.search_vector FROM dated CROSS JOIN LATERAL (
-      SELECT c.page_id, c.body_generation, c.search_vector FROM content_chunks c WHERE c.page_id = dated.id AND c.modality = 'text' OFFSET 0) c WHERE (SELECT yes FROM few))
+      SELECT c.page_id, c.body_generation, c.search_vector FROM content_chunks c WHERE c.page_id = dated.id AND c.modality = 'text' OFFSET 0) c
+      WHERE (SELECT count(*) FROM dated) <= ${DATED_PAGES} LIMIT ${DATED_CHUNKS + 1}),
+    few AS MATERIALIZED (SELECT (SELECT count(*) FROM dated) <= ${DATED_PAGES} AND (SELECT count(*) FROM dated_chunks) <= ${DATED_CHUNKS} AS yes)
     `;
   // chunk-visibility-ok: the LATERAL page probe applies deleted_at, rederiveHiddenSql and chunkVisibleFilter to every candidate chunk before LIMIT.
   return `${dated}SELECT u.term, m.chunks, COALESCE(m.page_ids, '{}') AS page_ids, numnode(t.q) > 0 AS is_word${countChunks ? `,
       (SELECT count(*)::int FROM (SELECT 1 FROM ${table} LIMIT ${COUNTED_CHUNKS}) held) AS total` : ''}
     FROM unnest($1::text[]) WITH ORDINALITY AS u(term, ord)
-    CROSS JOIN LATERAL (SELECT websearch_to_tsquery('${ftsLang}', u.term) AS q) t
+    CROSS JOIN LATERAL (SELECT websearch_to_tsquery('${ftsLang}', u.term) AS q) ${dated ? `w
+    CROSS JOIN LATERAL (SELECT w.q, CASE WHEN numnode(w.q) > 0 AND (SELECT yes FROM few) THEN (SELECT count(*) FROM (SELECT 1 FROM ${table} cc
+      WHERE cc.search_vector @@ w.q AND cc.modality = 'text' LIMIT ${COMMON_CHUNKS + 1}) held) > ${COMMON_CHUNKS} ELSE FALSE END AS common OFFSET 0) t` : 't'}
     CROSS JOIN LATERAL (SELECT count(*)::int AS chunks, array_agg(DISTINCT x.page_id) AS page_ids FROM (
       SELECT cc.page_id FROM (
         SELECT cc.page_id, cc.body_generation FROM ${table} cc
-        WHERE numnode(t.q) > 0 AND cc.search_vector @@ t.q AND cc.modality = 'text'${dated && ` AND NOT (SELECT yes FROM few)
+        WHERE numnode(t.q) > 0 AND cc.search_vector @@ t.q AND cc.modality = 'text'${dated && ` AND NOT t.common
         UNION ALL
-        SELECT cc.page_id, cc.body_generation FROM dated_chunks cc WHERE numnode(t.q) > 0 AND cc.search_vector @@ t.q`}
+        SELECT cc.page_id, cc.body_generation FROM dated_chunks cc WHERE t.common AND cc.search_vector @@ t.q`}
         OFFSET 0
       ) cc
       CROSS JOIN LATERAL (

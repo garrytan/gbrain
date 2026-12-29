@@ -33,7 +33,7 @@ import { hasDatabase } from './helpers.ts';
 
   type Tx = { unsafe: (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]> };
   /** Runs `search` and returns its rows with the plan of every statement that filters pages by date. */
-  async function planned<T>(search: () => Promise<T>): Promise<{ rows: T; plans: string[] }> {
+  async function planned<T>(search: () => Promise<T>, explain = 'EXPLAIN'): Promise<{ rows: T; plans: string[] }> {
     const target = engine as unknown as { withScopedReadTransaction: (...args: unknown[]) => Promise<unknown> };
     const original = target.withScopedReadTransaction, plans: string[] = [];
     target.withScopedReadTransaction = function (ids, id, callback, opts) {
@@ -42,7 +42,7 @@ import { hasDatabase } from './helpers.ts';
           if (prop !== 'unsafe') return Reflect.get(t, prop, receiver);
           return async (sql: string, params?: unknown[]) => {
             if (/effective_date[^)]*\) *[<>]/.test(sql) && !sql.startsWith('EXPLAIN')) {
-              plans.push((await t.unsafe(`EXPLAIN ${sql}`, params)).map(row => row['QUERY PLAN']).join('\n'));
+              plans.push((await t.unsafe(`${explain} ${sql}`, params)).map(row => row['QUERY PLAN']).join('\n'));
             }
             return t.unsafe(sql, params);
           };
@@ -72,6 +72,26 @@ import { hasDatabase } from './helpers.ts';
       }, 60_000);
     }
   }
+
+  test('for a remote caller, a common word is read from the pages of a narrow filter alone; a wide one finds what no filter finds', async () => {
+    const remote = { limit: 50, excludePrivate: true };
+    const { rows, plans } = await planned(() => engine.searchKeyword('chunk', { ...remote, afterDate: '2025-06-01' }), 'EXPLAIN (ANALYZE)');
+    const local = await engine.searchKeyword('chunk', { limit: 50, afterDate: '2025-06-01' });
+    expect(rows.length).toBeGreaterThan(5);
+    const hidden = (slug: string) => Number(slug.split('-')[1]) % 20 < 4; // the fixture's private pages
+    expect(local.some(row => hidden(row.slug))).toBe(true);
+    expect(rows.map(row => row.slug)).toEqual(local.map(row => row.slug).filter(slug => !hidden(slug)));
+    const [recent] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE COALESCE(p.effective_date, p.updated_at) > '2025-06-01'`);
+    expect(plans.length).toBeGreaterThan(0);
+    for (const plan of plans) {
+      const read = [...plan.matchAll(/ on content_chunks\b[^\n]*actual [^\n]*rows=([\d.]+) loops=(\d+)/g)].map(([, n, loops]) => Number(n) * Number(loops));
+      expect(read.length).toBeGreaterThan(0);
+      expect(Math.max(...read)).toBeLessThanOrEqual(recent!.n);
+    }
+    const [wide, undated] = [await engine.searchKeyword('chunk', { ...remote, afterDate: '2019-01-01' }), await engine.searchKeyword('chunk', remote)];
+    expect(wide.length).toBe(50);
+    expect(wide.map(row => row.slug)).toEqual(undated.map(row => row.slug));
+  }, 60_000);
 
   test('a common word is counted among the pages of a narrow filter, not by walking every chunk that holds it', async () => {
     const dates = { afterDate: '2025-06-01' };

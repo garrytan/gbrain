@@ -1647,7 +1647,7 @@ export class PostgresEngine implements BrainEngine {
     const ftsLang = getFtsLanguage();
     const rankIdx = opts?.rankQuery ? params.push(opts.rankQuery) - 1 : (opts?.orFallback || opts?.recallProbes) ? params.push(params[0]) - 1 : 0;
 
-    const chunk = buildKeywordChunkMatch(ftsLang, opts?.excludePrivate);
+    const chunk = buildKeywordChunkMatch(ftsLang, opts?.excludePrivate, `${afterDateClause} ${beforeDateClause}`);
     const chunkFilters = `${detailLow ? `AND cc.chunk_source = 'compiled_truth'` : ''} ${languageClause} ${symbolKindClause}`;
     const score = `ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', $${rankIdx + 1})) * ${keywordPhraseFactorSql(ftsLang, `$${rankIdx + 1}`, opts?.keywordPhrase === true)} * ${sourceFactorCase}`;
     const pageJoin = `SELECT p.id as page_id, cc.id as chunk_id, ${score} AS score
