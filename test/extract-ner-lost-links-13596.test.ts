@@ -23,7 +23,7 @@ async function withBrain(databaseUrl: string | undefined, run: (engine: BrainEng
     await put('companies/acme-example', 'company', 'Acme Example', 'Acme Example builds widgets.');
     for (let n = 1; n <= PEOPLE; n++) await put(`people/person-${n}`, 'person', `Person ${n}`, `Person ${n} works at Acme Example.`);
     await run(engine);
-  } finally { _resetCliExitVerdictForTests(); await close(); }
+  } finally { _resetCliExitVerdictForTests(); process.exitCode = 0; await close(); }
 }
 const linked = async (engine: BrainEngine) => (await engine.executeRaw<{ slug: string }>(
   "SELECT p.slug FROM links l JOIN pages p ON p.id=l.from_page_id WHERE l.link_kind='typed_ner' ORDER BY p.slug")).map(row => row.slug);

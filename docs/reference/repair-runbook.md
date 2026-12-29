@@ -2421,6 +2421,8 @@ once to an instant the preview and apply carry), `--key <owner>`
   `gbrain delete <slug>` if you don't want it. The release is refused when an
   edited page sits where the only new atom would go, and when the atoms' origin
   page changed after the hold (the next extraction reads it again).
+  A held Chronicle result of an older version of its page can't be released; the
+  next Chronicle run drops it once the page as it is now has been judged.
   A retired page's file stays (`file_holds`) when it holds an unsynced, staged
   or uncommitted edit, and the next sync brings that page back; it stays too when
   the source is not a Git checkout.
