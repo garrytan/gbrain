@@ -85,6 +85,11 @@ export function committedAt(root: string, relPath: string): boolean {
   return /^100(?:644|755) blob /.test(gitRead(root, ['ls-tree', '-z', 'HEAD', '--', ...literalPathspecs([relPath])]) ?? '');
 }
 
+/** The text HEAD has at exactly `relPath`; null when it has none or it is too large to read. */
+export function committedText(root: string, relPath: string): string | null {
+  return gitRead(root, ['show', `HEAD:./${relPath}`])?.replace(/^\uFEFF/, '') ?? null;
+}
+
 /** True when `relPath` is a regular file on disk with the bytes HEAD has at exactly that path. */
 export function isUnchangedSinceHead(root: string, relPath: string): boolean {
   if (classifyClassicFile(root, relPath) !== null) return false;
