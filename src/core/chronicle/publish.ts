@@ -525,7 +525,7 @@ function parseHeldChronicleProposal(
       ? parsed.frontmatter.chronicle_depth_hash
       : null;
     if (expectedDepthHash && proposalDepthHash && proposalDepthHash !== expectedDepthHash) {
-      return { ok: false, reason: `held chronicle proposal targets an older revision of ${depthSlug}; re-run chronicle extraction` };
+      return { ok: false, reason: `held chronicle proposal targets an older revision of ${depthSlug}; the next chronicle run drops it once the page as it is now has been judged` };
     }
     let md: ReturnType<typeof parseMarkdown>;
     try {
@@ -547,7 +547,7 @@ function parseHeldChronicleProposal(
       ? md.frontmatter.chronicle_depth_hash
       : null;
     if ((expectedDepthHash && mdDepthHash && mdDepthHash !== expectedDepthHash) || (proposalDepthHash && mdDepthHash !== proposalDepthHash)) {
-      return { ok: false, reason: `held chronicle proposal targets an older revision of ${depthSlug}; re-run chronicle extraction` };
+      return { ok: false, reason: `held chronicle proposal targets an older revision of ${depthSlug}; the next chronicle run drops it once the page as it is now has been judged` };
     }
     if (markdownItem(rec.key, parsed.markdown).identityHash !== rec.identityHash) {
       return { ok: false, reason: 'held chronicle proposal is malformed' };
