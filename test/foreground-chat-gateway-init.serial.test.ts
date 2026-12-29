@@ -55,7 +55,7 @@ describe('foreground chat gateway initialization (#2590)', () => {
     try {
       await runExtractConversationFacts({
         ...stubSourceMembers([]),
-        executeRaw: async () => [],
+        executeRaw: async (sql: string) => (sql.includes('clock_timestamp()') ? [{ at: '2026-01-10T09:00:00.000Z' }] : []),
       } as never, []);
     } finally {
       exit.mockRestore();

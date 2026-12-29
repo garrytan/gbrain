@@ -28,6 +28,7 @@ import { turnContextWithBrief } from '../src/mcp/resolve-ipc-binding.ts';
 import { stdioFirstSessionLane } from '../src/mcp/server.ts';
 import { __resetPrivateVisibilityCacheForTests, currentCallerAccess, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { __resetHotMemoryCacheForTests } from '../src/core/facts/meta-hook.ts';
+import { TURN_CONTEXT_ENVELOPE } from '../src/core/context/turn-context-envelope.ts';
 import { proposeRevision } from '../src/core/access/policy.ts';
 import type { FolderRule } from '../src/core/access/folder-rules.ts';
 import { clearOwner, setOwner } from '../src/core/access/owner.ts';
@@ -170,6 +171,7 @@ for (const kind of testBackends()) {
         const line = "This is the owner's own session: these are the owner's notes";
         const { start, prompt } = await hookTexts(await serveOf(), {});
         for (const text of [start, prompt]) expect(text).toContain(line);
+        expect(prompt.indexOf(line)).toBeLessThan(prompt.indexOf(TURN_CONTEXT_ENVELOPE));
         expect(prompt).not.toContain('before relying on details');
         expect(prompt).not.toContain('abstain');
         for (const text of Object.values(await hookTexts(await serveOf(), null))) expect(text).not.toContain(line);

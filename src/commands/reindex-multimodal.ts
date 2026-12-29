@@ -242,7 +242,7 @@ export async function runReindexMultimodal(
         FROM content_chunks
         WHERE embedding_multimodal IS NULL
           AND id > ${lastId}
-        ORDER BY id
+        ORDER BY content_chunks.id
         LIMIT ${batchSize}
       `;
       if (rows.length === 0) break;
