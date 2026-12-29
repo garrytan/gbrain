@@ -826,7 +826,7 @@ src/core/persistence/database-write.ts	execute_raw	2
 src/core/persistence/deactivation.ts	execute_raw	21
 src/core/persistence/derived-origin-hold.ts	execute_raw	10
 src/core/persistence/derived-retirement-hold.ts	execute_raw	1
-src/core/persistence/detached-pages.ts	execute_raw	6	#13816: marks the import record of a republished page as a working-tree file in the publication's transaction, and reads which deleted pages a write brought back
+src/core/persistence/detached-pages.ts	execute_raw	7	detachPages: a full sync forgets the file of pages it can't prove were never committed; #13816: marks the import record of a republished page as a working-tree file in the publication's transaction, and reads which deleted pages a write brought back
 src/core/persistence/diagnostics.ts	execute_raw	8	GST-5715: exact uncapped fast_import_active_count query for rollback drain verification (guarded by !lacksRawSql)
 src/core/persistence/dirty-horizon.ts	execute_raw	2	GST-5715: durable per-path dirty-file horizon upsert/delete in op_checkpoints (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
 src/core/persistence/drift-classify.ts	execute_raw	6	GST-5715: three-way (DB, HEAD, disk) fence and precedence-ordered drift classifier SQL (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
