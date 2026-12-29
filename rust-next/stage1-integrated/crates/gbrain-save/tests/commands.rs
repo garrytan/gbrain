@@ -1752,7 +1752,10 @@ fn a_fact_without_its_own_page_is_forgotten_by_its_row() {
     for (n, gone) in [false, true].into_iter().enumerate() {
         let mut b = Test::new(&format!("reused-{n}"));
         b.write("team", "people/dan", "Dan the elder.\n");
-        let row = |n| (n, "Likes tea", "people/dan");
+        let row = |n| {
+            let on = ["people/dan", "People/Dan"][usize::from(n == 2)];
+            (n, "Likes tea", on)
+        };
         b.write("team", ON, &table(&[row(1), row(2)]));
         b.commit("team");
         b.git("team", &["mv", "people/dan.md", "people/daniel.md"]);

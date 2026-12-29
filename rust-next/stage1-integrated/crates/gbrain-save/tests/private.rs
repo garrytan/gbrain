@@ -1251,6 +1251,12 @@ fn a_row_keeps_its_fact_when_another_one_with_its_words_goes() {
         b.write("team", "p", &table(rows));
         assert_eq!(page(&b), had);
     }
+    // Her number is used again, for something that is there twice.
+    let (tea, again) = ((1, "Likes tea", "world"), (2, "Likes tea", "world"));
+    for hers in [other, again] {
+        b.write("team", "p", &table(&[tea, hers, his]));
+        assert_eq!((page(&b).0.len(), page(&b).1), (2, 1));
+    }
     b.rebuilt();
     assert_eq!(page(&b).1, 1);
 
@@ -1275,24 +1281,27 @@ fn a_row_keeps_its_fact_when_another_one_with_its_words_goes() {
 fn a_private_row_opened_by_hand_shows_nothing_next_to_an_open_one() {
     const HIDDEN: &str = "fired for cause";
     let bob = member("bob", "team").caller;
-    for (n, (other, from)) in [("world", "hr"), ("world", "chat"), ("private", "chat")]
-        .into_iter()
-        .enumerate()
-    {
+    let all = [
+        ("world", "hr", 2),
+        ("world", "chat", 2),
+        ("private", "chat", 2),
+        ("world", "chat", 3),
+    ];
+    for (n, (other, from, number)) in all.into_iter().enumerate() {
         let mut b = Test::new(&format!("opened-next-{n}"));
-        let page = |readers: &str, more: &str| {
+        let page = |number: u64, readers: &str, more: &str| {
             let said = "Dan leaves in May";
             let rows = table(&[(1, said, other), (2, said, readers)]);
             let (first, second) = rows.split_once("| 2 |").unwrap();
             let hers = second.replacen("| chat |  |", &format!("| {from} | {HIDDEN} |"), 1);
-            format!("{first}| 2 |{hers}{more}\n")
+            format!("{first}| {number} |{hers}{more}\n")
         };
-        b.write("team", "p", &page("private", ""));
+        b.write("team", "p", &page(2, "private", ""));
         for more in ["", "Another line.", "made again"] {
             if more == "made again" {
                 b.rebuilt();
             } else {
-                b.write("team", "p", &page("world", more));
+                b.write("team", "p", &page(number, "world", more));
             }
             let now = b.brain().engine().store.snapshot().unwrap();
             let p = now.unchecked().page_at("team", "p").unwrap().unwrap();

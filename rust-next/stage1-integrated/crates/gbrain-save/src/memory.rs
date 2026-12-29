@@ -483,14 +483,13 @@ impl Ask<'_> {
         }
         let has = |n: u64, all: &[rows::Fact]| all.iter().any(|f| f.in_file && row_num(&f.kept) == Some(n));
         let rows = self.unsaid(&page.source, facts(&page.file))?;
+        let read = Files.read(&page.source, &page.path, page.file.as_bytes());
+        let merged = read.ok().flatten().map(|t| t.content.merged).unwrap_or_default();
         let is_it = |r: &Fact| {
-            if has(r.row, &taken) || has(r.row, &left) {
-                return has(r.row, &taken);
-            }
             // An open row that says the same as an earlier one is one fact with that here.
-            let is_same = |o: &&Fact| (o.active, &o.claim, &o.visibility, &o.entity, &o.source) == (r.active, &r.claim, &r.visibility, &r.entity, &r.source);
-            if let Some(first) = rows.iter().filter(is_same).find(|o| has(o.row, &taken) || has(o.row, &left)) {
-                return has(first.row, &taken);
+            let n = *merged.get(&r.row).unwrap_or(&r.row);
+            if has(n, &taken) || has(n, &left) {
+                return has(n, &taken);
             }
             let about = gbrain_pages::slug(&r.entity);
             let says_it = |f: &rows::Fact| {

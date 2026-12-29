@@ -623,7 +623,11 @@ impl Writer<'_> {
         // Rows that were private and that somebody opened by hand. Nothing tells their words from the same ones in another row, so those are closed too.
         let opened = facts.iter().zip(&are).filter(|(row, _)| !row.0.is_private());
         let opened = opened.filter_map(|(_, f)| f.as_ref().filter(|f| f.1.is_private()));
-        let is_merged = |f: &Fact| row_num(&f.kept).is_some_and(|n| now.merged.contains_key(&n));
+        // One that is in no row any more can be the one that says the same as another row now.
+        let twice: BTreeSet<_> = now.merged.values().map(|n| Some(*n)).collect();
+        let twice = facts.iter().filter(|f| twice.contains(&row_num(&f.0.kept)));
+        let twice: BTreeSet<_> = twice.map(|f| exactly(&f.0.text)).collect();
+        let is_merged = |f: &Fact| twice.contains(&exactly(&f.text));
         let merged = had.iter().filter(|f| f.1.in_file && f.1.is_private() && is_merged(f.1));
         let opened: BTreeSet<_> = opened.map(|f| f.0).chain(merged.map(|f| *f.0)).collect();
         let open = facts.iter().filter(|f| !f.0.is_private());
