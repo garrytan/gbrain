@@ -82,6 +82,7 @@ import {
 import { isOwnMark, keepReplacedText, replaceFile } from '../core/context/corpus-marks.ts';
 import { isOwnCorpusFolder, isOwnFolder, openSessionCorpus } from '../core/context/corpus-source.ts';
 import { hookLaneLabel, resolveSeat, seatReasonHint, writeSeatSidecar } from '../core/context/seat.ts';
+import { ownSessionClaim, serverTurn } from './hook-own-session-claim.ts';
 import { hookSpeakerDecision, type AncestorProcess } from '../core/context/session-speaker.ts';
 import { gateWritebackTurn, WRITEBACK_SKIP_REASONS } from '../core/facts/writeback-gate.ts';
 import { resolveNoiseScrubberConfigFromFile, resolveWritebackConfigFromFile } from '../core/facts/writeback-config.ts';
@@ -142,6 +143,8 @@ export const SESSION_START_DEADLINE_MS = 1500;
 export const SESSION_START_SERVE_WAIT_DEADLINE_MS = 4000;
 /** user-prompt hard self-deadline (plan D5/ENG-1). */
 export const USER_PROMPT_DEADLINE_MS = 800;
+/** What a prompt waits at most for a brain server its harness reaches over HTTP; without an answer it goes on with the rule alone. */
+const SERVER_TURN_TIMEOUT_MS = 1500;
 /** MEMORY.md digest budget [A3]. */
 export const DIGEST_MEMORY_CAP_BYTES = 3072;
 /** Digest-eligible MEMORY.md sections [A3] — matched case-insensitively. */
@@ -616,6 +619,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
           awaitServe,
           sections: ['first_session', 'at_risk', 'nightly_learning', 'standing_rules'],
           harness: io.harness ?? 'claude-code',
+          ...await ownSessionClaim(io, ws),
           retryOnce: startup,
           clientTimeoutMs: io.serveAnswerTimeoutMs ?? budgets.contextPackClientMs,
         });
@@ -629,6 +633,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
         }
         if (pack && !pack.ok && pack.error === 'source_mismatch' && outcome === 'ok') { outcome = 'degraded'; reason = 'source_mismatch'; } // #5941
         if (pack?.ok && pack.degradedReason === 'server_budget' && outcome === 'ok') { outcome = 'degraded'; reason = 'server_budget'; }
+        if (pack?.ok && pack.block?.ownSessionNote) blocks.push({ key: 'health:own_session', priority: 10, text: pack.block.ownSessionNote, kind: 'atomic' });
         if (pack?.ok && pack.block?.text) blocks.push({ key: 'pack', priority: 45, text: pack.block.text, kind: 'pack' });
         else if (sessionStartPackUnanswered(res)) blocks.push(PACK_UNANSWERED_BLOCK);
         packSettled = true;
@@ -1208,14 +1213,16 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     const j = await readStdinJson(io, 300);
     // #8028, #9163, #12768: a task notification or another agent's message arrives as a prompt but is no human turn: no context, no rule.
     if (typeof j?.prompt === 'string' && (/^\s*<task-notification[\s>]/.test(j.prompt) || isRelayedMessageText(j.prompt))) { turnRule = null; return { outcome: 'ok', reason: 'harness_prompt' }; }
-    // The turn-rule lane's connection may reach another brain, so it never reads this machine's context or banners.
-    if (process.env.GBRAIN_HOOK_LANE === TURN_RULE_LANE) return { outcome: 'ok', reason: 'rule_only' };
-    banner = io.disablePushBanner ? null : (pendingPushFailureBanner() ?? pendingPublicRemoteBanner() ?? pendingBackupBanner());
+    // The turn-rule lane's connection may reach another brain, so it never reads this machine's context or banners: it asks the connection's own server.
+    const ruleLane = process.env.GBRAIN_HOOK_LANE === TURN_RULE_LANE;
+    if (ruleLane && !j) return { outcome: 'ok', reason: 'rule_only' };
+    banner = ruleLane || io.disablePushBanner ? null : (pendingPushFailureBanner() ?? pendingPublicRemoteBanner() ?? pendingBackupBanner());
     if (!j) return { outcome: 'degraded', reason: 'no_stdin' };
 
     // S3#8: transcript_path is untrusted input. A present-but-unconfined
     // path aborts the event (heartbeat + empty stdout), never "best effort".
     let turns: WindowTurn[] = [];
+    let first = true;
     let priorContextText: string | undefined;
     let transcriptPath: string | undefined;
     if (j.transcript_path !== undefined && j.transcript_path !== null) {
@@ -1231,6 +1238,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
       try {
         const parsed = captureSpecFor(io.harness).parse(conf.path, { maxBytes: USER_PROMPT_TRANSCRIPT_MAX_BYTES });
         turns = parsed.turns.slice(-USER_PROMPT_WINDOW_TURNS);
+        first = !parsed.turns.some((t) => t.role === 'user');
         // Cross-turn dedupe: feed the blocks WE previously injected this
         // session back as priorContextText (slug-only suppression + volunteer
         // dedupe inside assembleTurnContext) — a page is volunteered once per
@@ -1267,13 +1275,52 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     if (prompt.trim()) turns = [...turns, { role: 'user', text: prompt }];
     if (turns.length === 0) return { outcome: 'ok', reason: 'empty_window' };
 
+    const deliver = (text: string, pressure: ReturnType<typeof claudeCodePressure> = null): UserPromptOutcome => {
+      // [ENG-1] The 10000-char harness cap applies to the WHOLE stdout payload;
+      // the block is budgeted ≤8KB server-side, but JSON escaping inflates, so
+      // trim defensively rather than letting the harness divert-and-drop. The
+      // banner (≤300 chars, fixed) rides inside the same payload [D5] — only
+      // blockText is trimmed, so the failure notice survives the cap loop.
+      const bannerPrefix = [banner?.text, turnRule].filter(Boolean).map((t) => `${t}\n\n`).join('');
+      const buildPayload = (block: string) =>
+        JSON.stringify({
+          hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: bannerPrefix + block },
+          ...(banner ? { systemMessage: banner.text } : {}),
+        });
+      let blockText = text;
+      let payload = buildPayload(blockText);
+      while (payload.length > CLAUDE_HOOK_OUTPUT_CAP_CHARS && blockText.length > 0) {
+        blockText = blockText.slice(0, Math.max(0, blockText.length - (payload.length - CLAUDE_HOOK_OUTPUT_CAP_CHARS) - 16));
+        payload = buildPayload(blockText);
+      }
+      if (blockText.length === 0) return { outcome: 'degraded', reason: 'over_cap', turns: turns.length };
+      guardedWrite(payload + '\n');
+      if (!expired) {
+        wrotePayload = true;
+        banner?.record();
+      }
+      // Partial trim is delivery-count drift: the serve already logged the FULL
+      // post-budget set at the response write, but pages cut from the tail here
+      // were never injected. Record it so the doctor's heartbeat reconciliation
+      // (and a future reconciler) can see the divergence — outcome stays ok
+      // (context WAS injected), the reason carries the signal.
+      const pct = pressure?.notice ? { pressure_pct: pressure.percent } : {};
+      if (blockText.length < text.length) return { outcome: 'ok', reason: 'trimmed', turns: turns.length, ...pct };
+      return { outcome: 'ok', turns: turns.length, ...pct };
+    };
+    const sessionId = typeof j.session_id === 'string' ? j.session_id : undefined;
+    const ws = io.cwd ?? (typeof j.cwd === 'string' ? j.cwd : hookSessionCwd());
+    const served = await serverTurn(io, ws, { window: turns, priorContext: priorContextText, sessionId, first, only: !ruleLane, timeoutMs: ruleLane ? SERVER_TURN_TIMEOUT_MS : USER_PROMPT_DEADLINE_MS / 2 });
+    if (served?.note) turnRule = [turnRule, served.note].filter(Boolean).join('\n\n');
+    if (served?.text) return deliver(served.text);
+    if (ruleLane) return { outcome: 'ok', reason: 'rule_only' };
+
     const cfg = promptCfg();
     // Engine-uniform (#4245): PGLite keys the socket off the data dir,
     // Postgres off hash12(database_url) under ~/.gbrain/run. Null = no
     // keying material at all (no config, thin-client remote) — ENGINE-FREE
     // means no direct-engine fallback here; pull-mode covers it.
-    const sessionId = typeof j.session_id === 'string' ? j.session_id : undefined;
-    const sourceId = await contextSource(io, cfg, sessionId, io.cwd ?? (typeof j.cwd === 'string' ? j.cwd : hookSessionCwd()));
+    const sourceId = await contextSource(io, cfg, sessionId, ws);
     const socketPath = await hookResolveSocketForConfig(cfg, sourceId);
     if (!socketPath) {
       return { outcome: 'degraded', reason: 'no_pglite_path' };
@@ -1292,6 +1339,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
       // hooks for Claude Code only today; a future codex registration passes
       // `--harness codex` on the hook command.
       channel: io.harness ?? 'claude-code',
+      ...await ownSessionClaim(io, ws),
     }, { timeoutMs: io.serveAnswerTimeoutMs ?? hookBudgetsForConfig(cfg, { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).turnContextClientMs });
     if (res === IPC_UNAVAILABLE) {
       return { outcome: 'degraded', reason: 'ipc_unavailable', turns: turns.length };
@@ -1309,43 +1357,13 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     const text = [pressure?.notice, resp.block?.text].filter(Boolean).join('\n\n');
     if (!text) return resp.degradedReason === 'server_budget' ? { outcome: 'degraded', reason: 'server_budget', turns: turns.length } : { outcome: 'ok', reason: 'empty_block', turns: turns.length };
 
-    // [ENG-1] The 10000-char harness cap applies to the WHOLE stdout payload;
-    // the block is budgeted ≤8KB server-side, but JSON escaping inflates, so
-    // trim defensively rather than letting the harness divert-and-drop. The
-    // banner (≤300 chars, fixed) rides inside the same payload [D5] — only
-    // blockText is trimmed, so the failure notice survives the cap loop.
-    const bannerPrefix = [banner?.text, turnRule].filter(Boolean).map((t) => `${t}\n\n`).join('');
-    const buildPayload = (block: string) =>
-      JSON.stringify({
-        hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: bannerPrefix + block },
-        ...(banner ? { systemMessage: banner.text } : {}),
-      });
-    let blockText = text;
-    let payload = buildPayload(blockText);
-    while (payload.length > CLAUDE_HOOK_OUTPUT_CAP_CHARS && blockText.length > 0) {
-      blockText = blockText.slice(0, Math.max(0, blockText.length - (payload.length - CLAUDE_HOOK_OUTPUT_CAP_CHARS) - 16));
-      payload = buildPayload(blockText);
-    }
-    if (blockText.length === 0) return { outcome: 'degraded', reason: 'over_cap', turns: turns.length };
-    guardedWrite(payload + '\n');
-    if (!expired) {
-      wrotePayload = true;
-      banner?.record();
-    }
-    // Partial trim is delivery-count drift: the serve already logged the FULL
-    // post-budget set at the response write, but pages cut from the tail here
-    // were never injected. Record it so the doctor's heartbeat reconciliation
-    // (and a future reconciler) can see the divergence — outcome stays ok
-    // (context WAS injected), the reason carries the signal.
-    const pct = pressure?.notice ? { pressure_pct: pressure.percent } : {};
-    if (blockText.length < text.length) return { outcome: 'ok', reason: 'trimmed', turns: turns.length, ...pct };
-    return { outcome: 'ok', turns: turns.length, ...pct };
+    return deliver(text, pressure);
   })();
 
   let result: UserPromptOutcome;
   work.catch(() => {}); // silent-read-ok: prevent unhandled rejection if deadline setup throws before withDeadline attaches
   try {
-    const raced = await withDeadline(io.userPromptDeadlineMs ?? hookBudgetsForConfig(promptCfg(), { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).userPromptMs, work);
+    const raced = await withDeadline(io.userPromptDeadlineMs ?? (process.env.GBRAIN_HOOK_LANE === TURN_RULE_LANE ? SERVER_TURN_TIMEOUT_MS + 300 : hookBudgetsForConfig(promptCfg(), { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).userPromptMs), work);
     if (raced === DEADLINE) {
       expired = true; // late writes are suppressed — a post-deadline block must not appear
       result = { outcome: 'degraded', reason: 'deadline' };

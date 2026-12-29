@@ -7566,6 +7566,7 @@ var init_config = __esm(() => {
     "cycle.consolidate.cluster_threshold",
     "brain.timezone",
     "rules.session_start",
+    "context.private_notes",
     "context.at_risk",
     "sync.git_first_commit_dates",
     "cycle.grade_takes.write_gstack_learnings",
@@ -28450,7 +28451,7 @@ __export(exports_session_speaker, {
   bankAsSpeaker: () => bankAsSpeaker,
   speakerOf: () => speakerOf
 });
-import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
+import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readlinkSync as readlinkSync2, readSync as readSync5 } from "node:fs";
 import { basename as basename9, dirname as dirname12, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {

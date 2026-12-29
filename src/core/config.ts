@@ -1690,6 +1690,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // Unset → UTC (date-only values are always UTC calendar dates). Validated at set time.
   'brain.timezone',
   'rules.session_start', // C2 (opt-in, off until the cross-harness eval passes): the session-start standing-rules section
+  'context.private_notes', // context/own-session.ts: the owner's own sessions get private notes in context_pack, delta and the hook blocks, on unless off
   'context.at_risk', // three-features PR 1: the at_risk session-start block, on unless off (household/at-risk.ts)
   // A12 (opt-in, default off): undated new pages in git-backed sources take the
   // file's git first-commit date as their effective-date fallback on full import.

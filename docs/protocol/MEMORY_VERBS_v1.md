@@ -1112,11 +1112,13 @@ calls an LLM.
 server-side (cards first, then facts; each item costs its rendered line after the
 envelope and headers are reserved, so `text` fits) and reports `budget_used`
 (tokens of `text`) + `dropped_count`. `since` filters
-open-thread events to those after the cursor. **Visibility is WORLD-ONLY by
-default** on every arm (a pack lands in a context window that may be logged or
-synced to a cloud model). `include_private` widens ALL arms in
-lockstep, and is honored ONLY for trusted-local callers (`remote === false`); a
-remote caller never widens (fail-closed).
+open-thread events to those after the cursor. **Private notes go to the brain
+owner only**: a trusted-local caller (`remote === false`) gets them on every arm,
+a remote caller whose credential reads as the owner gets what that credential
+reads, and every other caller gets the world view. `include_private: false`, or
+`context.private_notes` set to `off`, gives the world view to those two as well;
+a local `include_private: true` overrides the setting, and `true` widens nothing
+for a remote caller.
 
 Response: `{ protocol_version, entities, cards[], open_threads[], facts[], entity_facts[], text,
 degraded_reason?, budget_tokens?, budget_used?, dropped_count?, core?, pinned_questions?, withheld?, brief? }`. `text` is the
@@ -1153,8 +1155,8 @@ source and `scope_entity` match an accepted card's `(source_id, slug)`.
 
 `entity_facts[]` holds the packed entities' own facts: up to 5 per card, newest
 first, read in the card's own source with the card's visibility (world-only
-unless a trusted-local caller passed `include_private` or the caller is the
-brain owner's own remote credential) and eligibility. Each
+unless the caller is the brain owner, under the `include_private` rule above)
+and eligibility. Each
 row is `{ source_id, slug, fact_id, fact, kind, entity_slug, valid_from?,
 context, confidence, attributed_to, provenance, trust_tier?, origin? }`, where
 `(source_id, slug)` names the card. `facts[]` is unchanged hot memory, so a
@@ -1234,7 +1236,7 @@ remote callers get `withheld_arms: ["loops"]`), the newest dated fact
 lines a revision added, `Ev<page version id>`, or a timeline entry,
 `Et<timeline entry id>`), dropped when it repeats a fact or loop of the same
 brief. Visibility follows the `include_private` rule above, with
-private-provenance facts excluded unless widened; an edit's page (and a
+private-provenance facts excluded for every caller but the brain owner; an edit's page (and a
 timeline entry's event page) follows the same page rule, and facts and takes
 fence rows never count as an edit. The same assembler serves
 the off-by-default hook push ([push context](../guides/push-context.md)).
@@ -1249,8 +1251,8 @@ O(changes) instead of re-deriving. Provide `since` (ISO 8601) OR a
 when a budget or the fetch limit drops pages, `has_more: true` is set and the
 session cursor advances only to the newest DELIVERED page — the undelivered
 tail surfaces on the next wake, never silently lost. Dedup is cursor-based (a
-delivered page reappears only if it changes again). Same world-only-default +
-`include_private` fail-closed rule as `context_pack`. The session cursor is
+delivered page reappears only if it changes again). Same `include_private` rule
+as `context_pack`. The session cursor is
 keyed `(source_id, client_id, session_id)` — authenticated remote callers are
 namespaced by their auth client id, auth-less remotes share the `'remote'`
 sentinel, and `'local'` is RESERVED for the trusted CLI/hook lane, so a remote
@@ -1323,8 +1325,8 @@ it was empty; `upper_bound: true` marks a relationship end the nightly check
 inferred, so it ended on or before that date. `coverage_from` is set when the
 ledger starts after `since` (earlier changes are unknown, not absent), and
 `not_recorded` when the source has no ledger coverage. `entities` narrows the
-list to changes on or about the named slugs. A caller without
-`include_private` (every remote caller) gets the world view: events that were
+list to changes on or about the named slugs. Every remote caller, and a local one
+without private notes, gets the world view: events that were
 world-visible when recorded, on pages visible now, and takes of the holders
 the caller may read (the takes surfaces' allow-list, `world` by default).
 Under `budget_tokens` the belief lines pack into what pages, facts and threads

@@ -54,19 +54,51 @@ pure win. See the per-verb latency table in
   no hooks, no recipe — see
   [`checkpoint-compaction.md`](./checkpoint-compaction.md)).
 
-## Visibility — world-only by default
+## Visibility — your own sessions get your private notes
 
-A pack is injected into an agent context window that may be logged or synced to a
-cloud model, so **every arm is world-visibility by default.** To pull private
-facts in, pass `include_private` — and it is honored ONLY for trusted-local
-callers (`remote === false`, i.e. the CLI/hook path). A remote MCP caller never
-widens, even if it asks (fail-closed). The one exception is the brain owner's
-remote credentials (`gbrain access owner set <member>`): their hot facts in
-`context_pack` and `delta` include private facts, except a fact taken from a
-page the owner cannot read, while entity cards, pages and threads stay
-world-only (see [access designations](access-designations.md)). When a pack
-does widen through `include_private`, all arms widen together, so a pack is
-never a mix of private facts beside world-stripped synopses.
+A pack, a delta and the hook blocks include your private notes and facts when
+the session is your own:
+
+| Whose session | What it gets |
+|---|---|
+| `gbrain context-pack` and `gbrain delta` on the brain's own machine | every note and fact in the brain |
+| A Claude Code or Codex session you type in, through its hooks | what your own credential reads: your private notes, never a page another member closed to you (the "at risk" block still names that member's household record unless it is also marked private) |
+| A remote call with the brain owner's credential (`gbrain access owner set <member>`) | the same; entity-card threads that come from open loops stay local |
+| Another member, a guest, an unbound token, a member-bound, read-only or HTTP serve | world-visible notes only |
+| OpenClaw, and a `gbrain` command it runs | world-visible notes only, because other people can read along in its chats; the command gets private notes when it passes `include_private: true` |
+
+A Claude Code or Codex session counts as your own when it runs in a terminal, in
+the VS Code extension or the Claude desktop app, or through Claude's remote
+control. It doesn't when a program started it (`claude -p`, `codex exec`, an SDK,
+a bot reading its output), when a chat channel feeds it (`claude --channels`),
+under OpenClaw or `GBRAIN_ENFORCED_MEMBER`, or when `GBRAIN_SESSION_AGENT` names an
+agent. If GBrain can't read what started it, private notes stay out.
+
+**If you run a bot that other people write to,** and it types into a terminal it
+opened itself (tmux, a pseudo-terminal), GBrain can't tell it from you. Start it
+with `GBRAIN_SESSION_AGENT=<name>`, and it gets world-visible notes only.
+
+On a brain that has or had another member, the harness's own gbrain connection must
+also be bound to the owner: name the owner, then run `gbrain setup claude-code --stdio-member
+<you>` (or `codex`) once ([access designations](access-designations.md)). A session
+whose connection is bound to someone else, or to nobody, gets no private notes, even
+when your own session's server answers it. The same goes when your own and your
+project's configuration bind gbrain differently, or when the connection is named on
+the command line (`--mcp-config`, `-c mcp_servers…`) or goes to your own server over
+HTTP: the hook can't read whose key that is.
+
+To leave them out:
+
+- one call: `include_private: false` (`gbrain context-pack --no-include-private`);
+- every session: `gbrain config set context.private_notes off`. A local call that
+  passes `include_private: true` still gets them; a remote call doesn't.
+
+Either one also leaves out private profile facts (`profile: true`) and pinned
+answers, which can rest on private notes.
+
+`include_private: true` gives nothing extra to a remote caller. The hook block
+can name a private page that `get_page` over an unbound stdio connection answers
+with `not_found`; binding that connection to the owner fixes it.
 
 ## Budgets
 
@@ -170,7 +202,7 @@ with `cursor`. Each response also carries `start_cursor`-equivalent detail in
 gbrain context-pack --entities "acme-example,alice-example" --budget-tokens 4000
 ```
 
-Returns entity cards + open threads + hot facts, budget-packed, world-only.
+Returns entity cards + open threads + hot facts, budget-packed.
 Inject the `text` field into the **system prompt** (for example
 `claude --append-system-prompt`) or hook context (`SessionStart`) — **not**
 prepended to the first user message. User turns in the session transcript are

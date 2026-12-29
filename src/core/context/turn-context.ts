@@ -7,13 +7,12 @@
  *
  *   1. reflex pointers   — extractCandidatesFromWindow → resolveEntitiesToPointers
  *                          (slug-only suppression, the windowed contract;
- *                          private pages excluded like remote search, N8-2)
+ *                          pages excluded like remote search, N8-2)
  *   2. volunteered pages — volunteerContext (confidence-gated, ≤3, deduped
  *                          against section 1 via excludeSlugs)
  *   3. hot facts         — getBrainHotMemoryMeta's cache + shape [ENG-11], with
- *                          a remote:true OperationContext so visibility is
- *                          ['world'] ALWAYS [S3#1] — the IPC path must never
- *                          widen what MCP would return.
+ *                          a remote:true OperationContext [S3#1]: the IPC
+ *                          path never returns more than MCP would
  *
  * The output text is wrapped in the subordinate provenance envelope
  * [CX-P1.2] and budgeted to ≤ maxBytes (default 8KB — the Claude Code hook
@@ -25,6 +24,7 @@
  */
 
 import { appendRelationshipNotes } from '../link-relationship-notes.ts';
+import { callerIsOwner } from '../search/private-visibility.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../operations.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -92,17 +92,17 @@ import { attachPackBoundedMemory, attachTurnBoundedMemory, copyRecordVisibility,
  * v0.45.7 ambient recall (issue #1). The per-turn assembler is extended into the
  * shared core for the two new frozen verbs (`context_pack`, `delta`) AND the
  * boundary hook runtime, via `mode`:
- *   - 'turn'  — the existing per-turn push path (UNCHANGED; window-driven,
- *               world-only always).
+ *   - 'turn'  — the existing per-turn push path (window-driven).
  *   - 'pack'  — session-start / post-compaction bundle: entity cards +
  *               open-threads + hot facts for a set of standing entities.
  *   - 'delta' — heartbeat "what changed since T": pages updated after `since`
  *               + facts newer than `since` + open-thread events after `since`.
  *
- * Visibility is WORLD-ONLY by default on every arm (a pack is injected into an
- * agent context window that may be logged or synced to a cloud model). The
- * `includePrivate` opt widens ALL arms in lockstep (never a partial widen);
- * the push hook path NEVER sets it. See D2=A in the plan.
+ * Every arm is WORLD-ONLY unless the caller says whose session it is: a pack
+ * can reach other people (another member's agent, a group chat). `includePrivate`
+ * (a trusted local caller) widens all arms; `ownSession` (the owner's own Claude Code
+ * or Codex hook, own-session.ts) reads as the owner's credential does. The OpenClaw
+ * lane sets neither: other people can read along in its chats.
  */
 export type ContextMode = 'turn' | 'pack' | 'delta';
 
@@ -208,6 +208,8 @@ export interface TurnContextResult {
   firstSession?: { due: boolean; reason?: string };
   /** Onboarding PR 2, bankOnly requests carrying `sectionAck`: what the serve recorded. */
   sectionAck?: { recorded: 'new' | 'already' | 'refused'; reason?: string };
+  /** Session-start requests: the line that says private notes were left out because GBrain can't tell whose session it is (own-session.ts). */
+  ownSessionNote?: string;
   /** Reflex pointers that survived suppression + budget. */
   pointers: ReflexPointer[];
   /**
@@ -307,6 +309,8 @@ export interface TurnContextBoundedMemoryOpts {
 
 export interface AssembleTurnContextOpts {
   sourceId: string;
+  /** Turn mode: every source the pages may come from, `sourceId` first. Absent: `sourceId` alone. */
+  pageSourceIds?: string[];
   /** Recent turns, oldest → newest. Optional for pack/delta (may run cold). */
   window?: WindowTurn[];
   /** Already-surfaced context — drives slug-only suppression + volunteer dedupe. */
@@ -358,9 +362,13 @@ export interface AssembleTurnContextOpts {
   /**
    * Widen ALL arms to include private facts. Default false = world-only
    * (the safe injected-context posture). Fail-closed: only an explicit `true`
-   * widens; anything else is world. The push hook path never sets this.
+   * widens; anything else is world. The push hook path sets `ownSession` instead.
    */
   includePrivate?: boolean;
+  /**
+   * turn/pack push: the brain owner's own session (own-session.ts withHookSession sets the owner's access record it needs).
+   */
+  ownSession?: boolean;
   /**
    * pack/delta (GST-687): the verb's caller is untrusted (MCP, `ctx.remote !== false`): hot and entity facts below the
    * owner's tier come back quoted, in the structured facts and the rendered text alike. The push pack sets it too
@@ -440,6 +448,9 @@ export async function assembleTurnContext(
   const policy: ReadEligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'hook.user_prompt').catch(() => ({ suppressFlagged: true }));
   // Pages withheld by both the pointer and the volunteer arm count once.
   const withheldPages = new Set<string>();
+  const own = opts.ownSession === true && callerIsOwner();
+  const readPush: StrictWorldReader = own ? async (fn) => fn() : strictWorldReader(engine);
+  const tagPush = <T extends object>(record: T): T => (own ? record : tagRecordVisibility(record, 'world'));
   let withheldFacts = 0;
   const armFailures: BoundedMemoryCoverageFailure[] = [];
   const onWithheld = (keys: string[]) => { for (const k of keys) withheldPages.add(k); };
@@ -453,7 +464,6 @@ export async function assembleTurnContext(
   // [G11], and serializing an independent DB read wastes it. Each arm keeps
   // its own try/catch degradation (an error empties that arm, never the block).
 
-  const strictWorld = strictWorldReader(engine);
   // Arm A: reflex pointers → volunteered pages (one shared resolve pass, #10681/#12266).
   const pointersVolunteerArm = (async (): Promise<{
     pointers: ReflexPointer[];
@@ -468,17 +478,19 @@ export async function assembleTurnContext(
     try {
       candidates = extractCandidatesFromWindow(window);
       if (candidates.length) {
-        block = await strictWorld(() => resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
+        block = await readPush(() => resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
+          ...(opts.pageSourceIds ? { sourceIds: opts.pageSourceIds } : {}),
           priorContextText: opts.priorContextText,
           suppression: 'slug-only',
           maxPointers: Math.max(DEFAULT_MAX_POINTERS, VOLUNTEER_MAX_PAGES_CAP * 2),
           lexicalArms: opts.lexicalArms,
           excludePrivate: true,
+          forCaller: own,
           eligibility: policy,
           onWithheld,
           onDegraded: (stage, err) => armFailures.push(mapErrorToCoverageFailure(err, stage)),
         }));
-        pointers = (block?.pointers.slice(0, DEFAULT_MAX_POINTERS) ?? []).map((p) => tagRecordVisibility(p, 'world'));
+        pointers = (block?.pointers.slice(0, DEFAULT_MAX_POINTERS) ?? []).map(tagPush);
       }
     } catch (err) { // silent-read-ok: reflex pointer failure degrades arm without aborting turn assembly
       armFailures.push(mapErrorToCoverageFailure(err, 'reflex_pointers'));
@@ -494,20 +506,19 @@ export async function assembleTurnContext(
           maxPages: MAX_VOLUNTEERED_PAGES,
           excludeSlugs,
           windowSize: window.length,
-        }).map((v) => tagRecordVisibility(v, 'world'));
+        }).map(tagPush);
       }
     } catch (err) { // silent-read-ok: volunteer gate failure degrades arm without aborting turn assembly
       armFailures.push(mapErrorToCoverageFailure(err, 'volunteer_gate'));
       volunteered = [];
     }
-    await strictWorld(() => appendRelationshipNotes(engine, [...pointers, ...volunteered]));
+    await readPush(() => appendRelationshipNotes(engine, [...pointers, ...volunteered]));
     return { pointers, volunteered };
   })();
 
   // Arm B: hot facts through the meta-hook's cache + payload shape [ENG-11].
-  //    remote: true is the load-bearing bit [S3#1]: it pins the meta-hook's
-  //    visibility tier to ['world'] so a private fact can NEVER cross the IPC
-  //    boundary, exactly matching what a remote MCP caller would see.
+  //    remote: true [S3#1] gives the block what a remote MCP caller would see:
+  //    world facts only, or the owner's own facts when this is the owner's session.
   const factsArm = (async (): Promise<TurnContextFact[]> => {
     try {
       const metaCtx: OperationContext = {
@@ -515,7 +526,7 @@ export async function assembleTurnContext(
         config: {} as GBrainConfig,
         logger: noopLogger,
         dryRun: false,
-        remote: true, // S3#1 — never widen past the remote/world posture
+        remote: true, // S3#1
         sourceId: opts.sourceId,
         sessionId: opts.sessionId,
         takesHoldersAllowList: ['world'],
@@ -532,11 +543,11 @@ export async function assembleTurnContext(
       const isExcluded = matchesPrior || suppressRuleMeta
         ? (f: TurnContextFact) => Boolean(matchesPrior?.(f)) || (suppressRuleMeta && isRuleMetaFact(f as { context?: string | null }))
         : undefined;
-      const meta = await strictWorld(() => getBrainHotMemoryMeta('turn_context', metaCtx, {
+      const meta = await readPush(() => getBrainHotMemoryMeta('turn_context', metaCtx, {
         sessionOnly: opts.sessionOnly,
         untrusted: true,
         allowWidenedFallback: true,
-        forceExcludePrivate: true,
+        forceExcludePrivate: !own,
         ...(isExcluded ? { excludeFact: (f) => isExcluded(f as TurnContextFact) } : {}),
       }));
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
@@ -578,13 +589,13 @@ export async function assembleTurnContext(
 
   const s6 = turnDeadlineAt !== undefined && Date.now() >= turnDeadlineAt
     ? null
-    : await s6Module.then((m) => strictWorld(() => m.applyRecallNeeded(engine, recall, {
+    : await s6Module.then((m) => readPush(() => m.applyRecallNeeded(engine, recall, {
       startedAt, prompt: lastTurn?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
-    }))).catch(() => null);
+    }))).catch(() => null); // silent-read-ok: without the recall arm the turn keeps its first block
   if (s6?.window) {
     budget = renderWithinBudget(
-      s6.window.pointers.map((p) => tagRecordVisibility(p, 'world')),
-      s6.window.volunteered.map((v) => tagRecordVisibility(v, 'world')),
+      s6.window.pointers.map(tagPush),
+      s6.window.volunteered.map(tagPush),
       rawFacts,
       contentBudget,
     );
@@ -876,7 +887,8 @@ async function assemblePack(
   const packStartedAt = Date.now();
   const packBmFlagPromise = opts.boundedMemory?.enabled !== undefined ? undefined : isBoundedMemoryEnabled(engine);
   packBmFlagPromise?.catch(() => {});
-  const isStrictPushPack = remote && opts.boundedMemory?.surface !== 'context_pack_pull' && opts.boundedMemory?.enabled !== false;
+  const own = opts.ownSession === true && callerIsOwner();
+  const isStrictPushPack = remote && !own && opts.boundedMemory?.surface !== 'context_pack_pull' && opts.boundedMemory?.enabled !== false;
   const packArmFailures: BoundedMemoryCoverageFailure[] = [];
   const packDegradedStages: DegradedStageEntry[] = [];
   const acc: { cards: EntityCard[]; facts: TurnContextFact[]; entityFacts: EntityFact[]; withheld: number; mentions: Map<string, NewerMentions> } = { cards: [], facts: [], entityFacts: [], withheld: 0, mentions: new Map() };

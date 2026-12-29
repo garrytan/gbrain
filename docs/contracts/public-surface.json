@@ -2486,6 +2486,7 @@
     "context.at_risk",
     "context.hot_memory.ranking",
     "context.hot_memory.session_only",
+    "context.private_notes",
     "context.proactive_brief",
     "context.prompt_cache_mode",
     "conversation_parser.llm_fallback_enabled",

@@ -651,8 +651,8 @@ export function safeSynopsis(
 ): string {
   // v0.45.7 ambient recall: world-only by default (the injected-context posture).
   // The ONLY widening caller is the entity-card builder for a trusted-local
-  // include_private pack (entity-card.ts) — the pointer/volunteer arms always
-  // run world-only (turn mode never widens).
+  // pack (entity-card.ts); the pointer and volunteer arms render world rows of a
+  // page's facts and takes.
   const keepVisibility = opts.keepVisibility ?? ['world'];
   const maxLen = opts.maxLen ?? SYNOPSIS_MAX;
   // Redact the whole source field before collapse/clip: a cut or

@@ -8268,7 +8268,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "include_private": {
         "type": "boolean",
-        "description": "Local trusted callers only.",
+        "description": "false leaves out private notes; only the brain owner gets them.",
         "fullSurfaceOnly": true
       },
       "min_trust": {
@@ -8417,7 +8417,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "include_private": {
         "type": "boolean",
-        "description": "Local trusted callers only.",
+        "description": "false leaves out private notes; only the brain owner gets them.",
         "fullSurfaceOnly": true
       },
       "min_trust": {

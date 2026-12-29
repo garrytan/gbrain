@@ -99,7 +99,7 @@ Capture a quick note into the brain — the "just remember this" write. Auto-der
 
 **Surfaces:** `verbs`, `core`, `starter`, `full` · **Scope:** `read` · **Area:** `memory-verbs` · **Hints:** read-only
 
-MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing entities — entity cards + open threads + hot facts, zero-LLM, sub-second. Call at session start (warm cold context) and after compaction (rehydrate what the summary lost). WORLD-ONLY by default; pass include_private (honored for LOCAL trusted callers only) to widen all arms. budget_tokens packs server-side (response reports budget_used + dropped_count; cards pack first, then facts). Branch on structured fields, never prose. protocol_version rides every response.
+MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing entities — entity cards + open threads + hot facts, zero-LLM, sub-second. Call at session start (warm cold context) and after compaction (rehydrate what the summary lost). Private notes go to the brain owner only; include_private: false leaves them out. budget_tokens packs server-side (response reports budget_used + dropped_count; cards pack first, then facts). Branch on structured fields, never prose. protocol_version rides every response.
 
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
@@ -107,7 +107,7 @@ MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing en
 | `budget_tokens` | number | starter | Server-side token budget (char/4). Cards pack first, then facts; each item costs its rendered line and the envelope + section headers are reserved, so `text` fits the budget. Response adds budget_tokens, budget_used (tokens of `text`), dropped_count. |
 | `since` | string | full only | ISO 8601 datetime. When set, open-thread events are filtered to those after this cursor. |
 | `session_id` | string | full only | Opaque session id; keys the hot-memory cache and (on the push path) the session cursor. |
-| `include_private` | boolean | full only | Local trusted callers only: widen ALL arms to include private facts. Ignored (world-only) for remote callers. Default false. |
+| `include_private` | boolean | full only | false leaves out private notes and facts. The brain owner gets them unless context.private_notes is off (a local true overrides that); any other caller never does. |
 | `min_trust` | string (`user_confirmed`, `operator_curated`, `tool_observed`, `agent_written`, `unknown`, `external_untrusted`) | full only | Lowest trust tier to return (the connection floor still applies). |
 | `include_quarantined` | boolean | full only | Admin or memory_confirm: quarantined cards. |
 | `counterparty` | string | full only | Person or company (name or slug): adds a pulled brief of dated items about them. |
@@ -145,7 +145,7 @@ Save a standing rule the user stated and optionally replace or withdraw a wrong 
 
 **Surfaces:** `verbs`, `core`, `starter`, `full` · **Scope:** `read` · **Area:** `memory-verbs` · **Hints:** read-only
 
-MEMORY VERB (v1): "what changed since T" for heartbeats — pages updated after `since` + hot facts newer than `since` + open-thread events after `since`, zero-LLM. Lets a periodic wake maintain warm state in O(changes) instead of re-deriving. Optionally scope thread deltas to `entities`. WORLD-ONLY by default; include_private honored for local trusted callers only. budget_tokens packs server-side (pages first, then facts; threads are never dropped). protocol_version rides every response.
+MEMORY VERB (v1): "what changed since T" for heartbeats — pages updated after `since` + hot facts newer than `since` + open-thread events after `since`, zero-LLM. Lets a periodic wake maintain warm state in O(changes) instead of re-deriving. Optionally scope thread deltas to `entities`. Private notes go to the brain owner only; include_private: false leaves them out. budget_tokens packs server-side (pages first, then facts; threads are never dropped). protocol_version rides every response.
 
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
@@ -155,7 +155,7 @@ MEMORY VERB (v1): "what changed since T" for heartbeats — pages updated after 
 | `entities` | string[] \| string | full only | Optional entity scope (string array or comma-separated string) for thread-event deltas. Capped at 8. |
 | `budget_tokens` | number | starter | Server-side token budget (char/4). Pages pack first, then facts; each item costs its rendered line and the envelope + section headers + every thread line are reserved, so `text` fits the budget. Threads are never dropped (budget_used can exceed the budget only when the header + threads alone do). Response adds budget_tokens, budget_used (tokens of `text`), dropped_count. |
 | `session_id` | string | starter | Opaque session id. Drives the per-session cursor: the first call establishes it, each call advances it to the newest DELIVERED change (at-least-once — with has_more:true the undelivered tail returns on the next wake). Without it, pass an explicit `since` for a stateless delta. |
-| `include_private` | boolean | full only | Local trusted callers only: widen ALL arms to include private facts. Ignored (world-only) for remote callers. Default false. |
+| `include_private` | boolean | full only | false leaves out private notes and facts. The brain owner gets them unless context.private_notes is off (a local true overrides that); any other caller never does. |
 | `min_trust` | string (`user_confirmed`, `operator_curated`, `tool_observed`, `agent_written`, `unknown`, `external_untrusted`) | full only | Lowest trust tier to return (the connection floor still applies). |
 | `beliefs` | boolean | full only | Add `beliefs`: each belief that changed in the window, before and after, with cause and evidence (belief ledger); entities narrows it. |
 
