@@ -326,7 +326,7 @@ async function readGoogle(gbrain: GBrainConfig, dir: string, source: string, roo
     const range = new CalendarSyncWindow(Date.now(), cfg.historyDays, cfg.futureDays ?? CALENDAR_HORIZON_DAYS);
     const was = settings.calendar?.id === cfg.calendarId ? settings.calendar : undefined;
     const list = (how: { syncToken: string } | { timeMinIso: string; timeMaxIso: string }) => client.listEvents(cfg.account, { calendarId: cfg.calendarId, ...how });
-    let token = full || !was || range.floorMs < was.since ? null : was.token;
+    let token = full || !was || !(range.floorMs >= was.since!) ? null : was.token;
     let events: CalendarEventData[], next: string | null;
     try {
       let got;
