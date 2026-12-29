@@ -97,7 +97,7 @@ function pagesOf(gbrain: GBrainConfig, dir: string, source: string, root: string
     if (!root) return null;
     const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: gitChildEnv({}), maxBuffer: 1 << 28 });
     try {
-      for (const commit of git('log', '-n', '50', '--format=%H', '--', `${slug}.md`).split('\n').filter(Boolean)) {
+      for (const commit of git('rev-list', '-n', '50', 'HEAD', '--', `${slug}.md`).split('\n').filter(Boolean)) {
         let text: string;
         try { text = git('show', `${commit}:${slug}.md`); } catch { continue; }
         if (new Bun.CryptoHasher('sha256').update(text).digest('hex') === revision) return text;
