@@ -57,7 +57,7 @@ describe('gbrain frontmatter validate --fix', () => {
     const note = join(root, 'brain', 'notes', 'plain.md');
     writeFileSync(page, '---\nslug:\ntitle: Launch plan: third quarter\n---\n\nbody\n');
     writeFileSync(note, EXAMPLE);
-    spawnSync(process.execPath, ['run', 'src/cli.ts', 'frontmatter', 'validate', join(root, 'brain'), '--fix'], {
+    spawnSync(process.execPath, ['run', 'src/cli.ts', 'frontmatter', 'validate', join(root, 'brain'), '--fix', '--yes'], {
       cwd: process.cwd(), env: { ...process.env, GBRAIN_HOME: join(root, 'home'), DATABASE_URL: '', GBRAIN_DATABASE_URL: '' },
     });
     expect(readFileSync(page, 'utf8')).toBe('---\nslug:\ntitle: "Launch plan: third quarter"\n---\n\nbody\n');
