@@ -437,7 +437,7 @@ export function memberWithdrawalReadableSql(
   const ownerOnly = `${q.owner ? '' : ` AND NOT ${ownerOnlyFactSql(f, currentOwnerOnlyForm())}`}${notMadeFromClosedSourceSql(callerAccessRecord(), 'facts', f)}`;
   const entityOk = `(${memberEntityAllowedSql(f, memberReads)}${heldEntityRuledSql(f, satisfiedArraySql)})`;
   const ownPageOk = `(${f}.source_markdown_slug = ${pageParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${pageParamSql} AND own_p.deleted_at IS NULL AND ${memberReads('own_p')} AND ${factOriginAllowedOnTargetSql(f, 'own_p', { skipOwnerOnly: q.owner })}${q.owner ? '' : ` AND NOT ${cameFromClosedPageSql(f)}`}) AND ${entityOk}${ownerOnly})`;
-  const offPageOk = `(${f}.source_markdown_slug IS DISTINCT FROM ${pageParamSql} AND ${q.owner ? 'TRUE' : `${f}.visibility = 'world'`} AND ${factProvenancePagesAllowedSql(f, memberReads('pp'))}${factProvenanceOriginRuledSql(f, { satisfiedArraySql, ownMemberSlug, lineage: true })} AND ${entityOk}${ownerOnly})`;
+  const offPageOk = `(${f}.source_markdown_slug IS DISTINCT FROM ${pageParamSql} AND ${q.owner ? 'TRUE' : `${f}.visibility = 'world' AND NOT ${cameFromClosedPageSql(f)}`} AND ${factProvenancePagesAllowedSql(f, memberReads('pp'))}${factProvenanceOriginRuledSql(f, { satisfiedArraySql, ownMemberSlug, lineage: true })} AND ${entityOk}${ownerOnly})`;
   return `(${ownPageOk} OR ${offPageOk})`;
 }
 

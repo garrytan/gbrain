@@ -999,6 +999,33 @@ describe('facts and the pages they were derived from', () => {
     }
   }, 240_000);
 
+  for (const [settled, settle] of Object.entries({
+    forgotten: (engine: BrainEngine, source: string, claim: string) => engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', '*', gbrain_fact_fingerprint($2))", [source, claim]),
+    purged: purgeClaim,
+  })) for (const path of Object.keys(PATHS)) for (const label of ['private', 'readers'] as const) {
+    test(`same readers for a claim also ${settled} as private: ${path}, ${label}`, async () => {
+      for (const engine of engines) {
+        const origin = await newSource(engine), home = path === 'removeSource' ? await newSource(engine) : origin;
+        const originId = await putPage(engine, origin, ORIGIN, labels[label]);
+        await putPage(engine, home, HOLDER);
+        const open = await factFrom(engine, home, await putPage(engine, home, 'notes/open'), 'world');
+        const facts = [await factFrom(engine, home, originId, 'world'), await factFrom(engine, home, `${origin}:${ORIGIN}`, 'world'), ...path === 'removeSource' ? [] : [await factFrom(engine, home, { provenance: ORIGIN }, 'world')]];
+        for (const fact of facts) await settle(engine, home, fact.text);
+        const call = await tokenCaller(engine, [...new Set([origin, home])]), granted = await grantedToken(engine, [...new Set([origin, home])]);
+        const seen = async () => {
+          const texts = { plain: await call('recall', { entity: HOLDER, source_id: home }), granted: await granted(home, HOLDER), owner: await ownerRecall(engine, home, HOLDER) };
+          return { kind: engine.kind, ...Object.fromEntries(Object.entries(texts).map(([who, text]) => [who, [...facts, open].map(f => text.includes(f.text))])) };
+        };
+        const shut = [...facts.map(() => false), true], expected = { kind: engine.kind, plain: shut, granted: shut, owner: shut.map(() => true) };
+        expect(await seen()).toEqual(expected);
+        if (path === 'purge') expected.owner[0] = false; // a purge takes the facts that name the page by id, for the owner too
+        await PATHS[path]!(engine, origin, originId);
+        expect(await engine.executeRaw('SELECT id FROM pages WHERE id = $1', [originId])).toEqual([]);
+        expect(await seen()).toEqual(expected);
+      }
+    }, 240_000);
+  }
+
   test('a fact about a page with a bare name stays with the owner when its claim was forgotten as private about something else', async () => {
     for (const engine of engines) for (const [path, remove] of Object.entries({ deletePages: PATHS.deletePages!, deletePage: PATHS.deletePage!, purge: PATHS.purge! })) {
       const source = await newSource(engine), text = `Orchardline ${randomUUID()}`, other = `Orchardline ${randomUUID()}`;
