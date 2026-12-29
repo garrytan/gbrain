@@ -36,7 +36,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { pruneDir } from '../sync.ts';
 import { breakStaleLock, corpusLockText, isOwnMark, replaceFile } from './corpus-marks.ts';
@@ -53,6 +53,8 @@ import {
   sessionSourceFileName,
 } from './corpus-segments.ts';
 import { hookSessionCwd } from '../session-cwd.ts';
+import { showedPrivateNotes } from './private-notes-mark.ts';
+import { speakerOf } from './session-speaker.ts';
 
 export type SessionSourceTier = 'env' | 'dotfile' | 'serve' | 'engine' | 'operator';
 
@@ -69,6 +71,8 @@ export interface SessionSourceRecord {
   resolved_at: string | null;
   /** `sources.incarnation` bound at the first engine-side resolution. */
   source_incarnation: string | null;
+  /** The owner's private notes were shown in the session (private-notes-mark.ts), so the facts taken from it are private. */
+  private_notes?: true;
 }
 
 const LOCK_ATTEMPTS = 40;
@@ -229,6 +233,23 @@ function bindIncarnation(spoolDir: string, sessionId: string, sourceId: string, 
   return updateSessionSource(spoolDir, sessionId, (cur) =>
     cur && cur.source_id === sourceId && cur.source_incarnation === null ? { ...cur, source_incarnation: incarnation } : null);
 }
+
+/** Records that the owner's private notes were shown in the session of this transcript. False when they were and that can't be recorded: nothing of it may be kept then. */
+export function recordPrivateNotes(spoolDir: string, sessionId: string, harness: string, transcript: string | undefined): boolean {
+  if (readSessionSource(spoolDir, sessionId)?.private_notes || !showedPrivateNotes(harness, transcript)) return true;
+  return updateSessionSource(spoolDir, sessionId, (cur) => ({ ...(cur ?? freshRecord(sessionId, null, harness)), private_notes: true }))?.private_notes === true;
+}
+
+/** Whether a corpus file, in the spool or beside it, is of a session in which the owner's private notes were shown. */
+export function corpusFilePrivate(full: string): boolean {
+  const dir = dirname(full), session = corpusFileSessionId(basename(full));
+  return [dir, corpusSpoolDir(dir)].some((spool) => readSessionSource(spool, session)?.private_notes === true);
+}
+
+/** What the facts of a corpus file take over from its session, as a pipeline-context spread: an agent speaker, and that they are private. */
+export const factsOfSession = (full: string): { speaker?: { principal: string }; visibility?: 'private' } => ({
+  ...speakerOf(full), ...(corpusFilePrivate(full) ? { visibility: 'private' as const } : {}),
+});
 
 export type CorpusFileLocation = 'spool' | 'legacy';
 
