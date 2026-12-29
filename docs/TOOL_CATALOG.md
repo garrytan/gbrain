@@ -215,7 +215,7 @@ Every non-localOnly operation on the MCP surface: 207 tools across 36 areas. **S
 | `context_pack` | Core memory, cards, threads, facts (max 8 entities, zero LLM). | read | yes |  |
 | `delta` | Pages, facts, thread events changed since a cursor, zero LLM. | read | yes |  |
 | `entity` | Entity card, zero LLM. | read | yes |  |
-| `forget` | Expire a fact by fact_id (not slug). | write | yes |  |
+| `forget` | Expire fact_id and all facts with its words, any date. | write | yes |  |
 | `recall` | Facts by entity, since or session_id; `query` also searches pages; for a period: since + until. | read | yes |  |
 | `remember` | Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. | write | yes |  |
 | `save_scoped_correction` | Propose a correction the user should never have to repeat. | write |  |  |

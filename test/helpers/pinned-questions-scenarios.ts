@@ -29,6 +29,7 @@ import { runExport } from '../../src/commands/export.ts';
 import { pinQuestion, questionStatus, refreshQuestion, unpinQuestion, listQuestions } from '../../src/core/questions/service.ts';
 import { refreshPin } from '../../src/core/questions/refresh.ts';
 import { getPin } from '../../src/core/questions/store.ts';
+import { serializePageToMarkdown } from '../../src/core/markdown.ts';
 import { parseQuestionId, questionSlug } from '../../src/core/questions/identity.ts';
 import { migrateAutoThinkToPins } from '../../src/core/questions/auto-think-migration.ts';
 import { runPhaseStandingQuestions } from '../../src/core/questions/phase.ts';
@@ -143,6 +144,35 @@ export function registerPinnedQuestionSuite(label: string, getEngine: () => Brai
       const phase = await runPhaseStandingQuestions(engine, { dryRun: false, chat: chat.fn });
       expect(JSON.stringify(phase.details)).not.toContain(pinned.receipt.id.split(':')[1]!);
       expect(chat.calls).toHaveLength(0);
+    });
+
+    // #13378: unpinning rebuilt the page from the pin's own fields, so the owner's timeline, keys and title were gone.
+    run('unpin and pin again change only the status of the page', async (engine) => {
+      const s = await seedBrain(engine);
+      const { receipt } = await pin(engine, s, stubChat(), { defer: true });
+      const { slug } = parseQuestionId(receipt.id, 'default')!;
+      const read = async () => (await engine.readPageSnapshot(slug, { sourceId: s.sourceId }))!;
+      const written = await read();
+      await putPage(engine, s.sourceId, slug, serializePageToMarkdown({
+        ...written.page, title: 'Who leads acme-example', compiled_truth: `${written.page.compiled_truth}\nMy own note about acme.\n`,
+        timeline: '- **2026-03-02** | call — Alice said the Lisbon site stays open',
+        frontmatter: { ...written.page.frontmatter, aliases: ['acme leadership'], review_by: 'alice-example' },
+      }, ['follow-up']), written.revision);
+      const owned = async () => {
+        const { page, tags } = await read();
+        const { status: state, ...frontmatter } = page.frontmatter;
+        const rows = await engine.executeRaw<{ summary: string }>('SELECT summary FROM timeline_entries WHERE page_id = $1', [page.id]);
+        return { state, kept: { title: page.title, type: page.type, body: page.compiled_truth, timeline: page.timeline, frontmatter, tags, rows: rows.map(row => row.summary) } };
+      };
+      const before = await owned();
+      expect(before.state).toBe('pinned');
+      expect(before.kept).toMatchObject({ title: 'Who leads acme-example', tags: ['follow-up'], frontmatter: { visibility: 'private', aliases: ['acme leadership'], review_by: 'alice-example' } });
+      expect(before.kept.rows).toHaveLength(1);
+
+      await unpinQuestion(localCtx(engine, s.sourceId), { id: receipt.id });
+      expect(await owned()).toEqual({ state: 'archived', kept: before.kept });
+      await pinQuestion(localCtx(engine, s.sourceId), { id: receipt.id, defer: true });
+      expect(await owned()).toEqual({ state: 'pinned', kept: before.kept });
     });
   });
 
