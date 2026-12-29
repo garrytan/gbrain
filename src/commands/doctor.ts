@@ -252,7 +252,7 @@ export interface DoctorReport {
    * where its URL came from. Additive + optional (schema_version stays 2);
    * absent on remote/report-only paths that don't know them.
    */
-  engine?: EngineKind;
+  engine?: EngineKind | 'rust-next';
   db_url_source?: DbUrlSource | null;
   /** E2: capabilities off by choice that bound what this brain can do (e.g. `embeddings_disabled`). Additive. */
   capped_by?: string[];
@@ -295,7 +295,7 @@ function _penaltyScore(checks: Check[]): number {
  */
 export function computeDoctorReport(
   checks: Check[],
-  extras?: { engine?: EngineKind; db_url_source?: DbUrlSource | null; render?: RenderContext; run?: DoctorRunSummary; alertRan?: ReadonlySet<string>; priority?: DoctorPriority },
+  extras?: { engine?: EngineKind | 'rust-next'; db_url_source?: DbUrlSource | null; render?: RenderContext; run?: DoctorRunSummary; alertRan?: ReadonlySet<string>; priority?: DoctorPriority },
 ): DoctorReport {
   const tagged = finalizeCheckFixes(checks.map(boundedOkAsUnknown), extras?.render).map((c) =>
     c.category ? c : { ...c, category: categorizeCheck(c.name) },
@@ -546,7 +546,7 @@ export async function runDoctor(
 
   const checks = await buildChecks(engine, args, dbSource, connectError, deadline, { lastKnown: 'cli' });
   const run = doctorRunSummary(args, deadline);
-  const extras = { engine: engine?.kind, db_url_source: dbSource ?? null, run, alertRan: alertRanChecks(checks, parseDoctorTier(args), parseOnlyChecks(args), parseDoctorPriority(args)), priority: parseDoctorPriority(args) };
+  const extras = { engine: checks.some(c => c.details?.engine === 'rust-next') ? 'rust-next' as const : engine?.kind, db_url_source: dbSource ?? null, run, alertRan: alertRanChecks(checks, parseDoctorTier(args), parseOnlyChecks(args), parseDoctorPriority(args)), priority: parseDoctorPriority(args) };
   if (args.includes('--alert')) return setCliExitVerdict(printAlertReport(computeDoctorReport(checks, extras), jsonOutput));
   const showAll = args.includes('--verbose') || Boolean(parseOnlyChecks(args));
   const hasFail = outputResults(checks, jsonOutput, extras, !parseOnlyChecks(args) && !args.includes('--fast') && parseDoctorScope(args) === 'all' && parseDoctorTier(args) !== 'ops' && extras.priority === 'all', showAll, explicitlyRequestedChecks(args));
@@ -601,6 +601,7 @@ function outputResults(
 
   console.log('\nGBrain Health Check');
   console.log('===================');
+  if (report.engine) console.log(`Engine: ${report.engine}`);
 
   // #1685 GAP C — cause-ranked summary so the operator reads the root cause
   // first instead of scrolling the full list. Caps at 5; clean brains skip it.

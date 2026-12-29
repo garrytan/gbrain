@@ -18,13 +18,14 @@ import { unsyncableReason, isPoisonedPath, DEFAULT_SOURCE_ID } from '../../core/
 import type { SyncResult } from '../sync.ts';
 import { partial, markCompleted, maybeYield } from './sync-run.ts';
 import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
+import { keepsItsPage } from './holds.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { splitDbOnly } from './db-only.ts';
 import { resolveOwnPages } from './stale-page-origins.ts';
 
 export async function sweepUnsyncableModified(
   engine: BrainEngine,
-  plan: Pick<SyncPlan, 'opts' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath' | 'dbOnly' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'lastCommit'>,
+  plan: Pick<SyncPlan, 'opts' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath' | 'syncImportRoot' | 'filtered' | 'holds' | 'dbOnly' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'lastCommit'>,
 ): Promise<number> {
   const { opts, manifest, inScope, isSelectedForRun, syncOpts, modePath } = plan;
   //
@@ -72,7 +73,7 @@ export async function sweepUnsyncableModified(
     // a DIFFERENT file just because this path re-slugifies onto its slug.
     // #4342: resolve in the mode's namespace (source-relative under
     // 'source-root'; git-root-relative otherwise).
-    const resolution = await resolveOwnPages(engine, plan, opts.sourceId, [modePath(path)], 'changed and isn\'t synced');
+    const resolution = await resolveOwnPages(engine, plan, opts.sourceId, [modePath(path)], 'changed and isn\'t synced', keepsItsPage(plan.holds, plan.syncImportRoot, plan.filtered.renamed));
     for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
     const slug = resolution.slugs.get(modePath(path));
     if (slug === undefined || plan.dbOnly(modePath(path), slug) !== false) continue;
@@ -101,11 +102,12 @@ export async function sweepUnsyncableModified(
 /** The removed-file drain. Returns a partial result when the run aborts mid-drain. */
 export async function runDeletesPhase(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'syncImportRoot' | 'dbOnly' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'modePath'>,
+  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'syncImportRoot' | 'holds' | 'dbOnly' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'modePath'>,
   progress: SyncProgress,
 ): Promise<SyncResult | undefined> {
   const { engine, completed, pagesAffected, deletedSlugs, failedFiles } = run;
-  const { opts, filtered } = plan;
+  const { opts, filtered, syncImportRoot } = plan;
+  const remains = keepsItsPage(plan.holds, syncImportRoot, filtered.renamed);
   // v0.41.19.0 (T2/D6/D7/D16/D18 via /plan-eng-review + codex outside-voice):
   // batched delete loop. Replaces the per-file N+1 that PR #1538 originally
   // batched on Postgres only. See plan file:
@@ -172,7 +174,7 @@ export async function runDeletesPhase(
         // Phase A: guarded batch slug resolution (#3942 — a re-slugified
         // fallback can name a DIFFERENT page; refusals are logged + skipped).
         // #13778: a page that records no file is the removed file's page only when it holds the text of that file.
-        const resolution = await resolveOwnPages(engine, plan, sid, batch, 'was deleted');
+        const resolution = await resolveOwnPages(engine, plan, sid, batch, 'was deleted', remains);
         for (const r of resolution.refused) {
           serr(refusedRemovedPathMessage(r));
           // Deliberately handled — checkpoint so a resume doesn't re-refuse.
@@ -250,7 +252,7 @@ export async function runDeletesPhase(
           return await partial(run, plan, 'timeout');
         }
         // #3942: same guarded resolver as the batched lane (single-path call).
-        const resolution = await resolveOwnPages(engine, plan, undefined, [path], 'was deleted');
+        const resolution = await resolveOwnPages(engine, plan, undefined, [path], 'was deleted', remains);
         for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
         const slug = resolution.slugs.get(path);
         if (slug === undefined) {

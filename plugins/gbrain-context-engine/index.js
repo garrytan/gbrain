@@ -9357,7 +9357,11 @@ function deletedPageProjectionHiddenSql(table, alias) {
   if (table === "facts") {
     return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND ${factDeletedClauseSql(alias)})`;
   }
-  return `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.id = ${alias}.page_id AND elig_dp.deleted_at IS NOT NULL)`;
+  const ownPage = `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.id = ${alias}.page_id AND elig_dp.deleted_at IS NOT NULL)`;
+  return table === "timeline_entries" ? `(${ownPage} AND ${deletedEventHiddenSql(alias)})` : ownPage;
+}
+function deletedEventHiddenSql(alias) {
+  return `(${alias}.event_page_id IS NULL OR (SELECT elig_de.deleted_at IS NULL FROM pages elig_de WHERE elig_de.id = ${alias}.event_page_id) IS TRUE)`;
 }
 function activationSuppressedSql(table, alias) {
   return `(${trustRankSql(`${alias}.trust_tier`)} <= ${TRUST_TIER_RANK[ACTIVATION_TIER_CEILING]}
@@ -12360,7 +12364,7 @@ function fenceClaimHashes(normalizedTexts) {
 function dropFactsFenceRows(fence, rowNums) {
   return FACTS_FENCE_BEGIN + editTableRows(fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length), rowNums, (header) => header.findIndex((cell) => cell.trim() === "#")) + FACTS_FENCE_END;
 }
-function strikeFactsFenceRows(blockText, strikeRows) {
+function strikeFactsFenceRows(blockText, strikeRows, keepActive = false) {
   const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
   const lines = inner.split(`
 `);
@@ -12438,10 +12442,10 @@ function strikeFactsFenceRows(blockText, strikeRows) {
     const cr = line.endsWith("\r") ? "\r" : "";
     const before = cells.map((c) => escapeFenceCell(c)), escaped = [...before];
     if (claimCol >= 0 && claimCol < escaped.length)
-      escaped[claimCol] = struck.active ? escapeFenceCell(struck.claim) : `~~${escapeFenceCell(struck.claim)}~~`;
+      escaped[claimCol] = keepActive && struck.active ? escapeFenceCell(struck.claim) : `~~${escapeFenceCell(struck.claim)}~~`;
     if (validUntilCol >= 0 && validUntilCol < escaped.length)
       escaped[validUntilCol] = escapeFenceCell(struck.validUntil ?? "");
-    if (contextCol >= 0 && (struck.context !== undefined || struck.active)) {
+    if (contextCol >= 0 && (struck.context !== undefined || keepActive && struck.active)) {
       while (escaped.length <= contextCol)
         escaped.push("");
       escaped[contextCol] = escapeFenceCell(joinClaimOrigin(struck.context, struck.origin));
