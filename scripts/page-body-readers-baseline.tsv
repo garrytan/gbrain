@@ -45,6 +45,7 @@ src/core/google/own-text.ts	ownTextOf	field	SEGW	the stored page a render replac
 src/core/google/own-text.ts	renderWithOwnText	call:serializePageToMarkdown	INLINE	the body of the parsed render with its notes, never the stored body; ownTextOf reads a stored segmented page with materializeSegmentedBody
 src/core/google/own-text.ts	renderWithOwnText	field	INLINE	the body of the parsed render with its notes, never the stored body; ownTextOf reads a stored segmented page with materializeSegmentedBody
 src/core/links-fence-projection.ts	lastReadableLinksFence	field	SEGW	saved versions with a links fence; stops at a segmented version before reading its body
+src/core/persistence/kept-frontmatter.ts	keepFrontmatter	call:serializePageToMarkdown	INLINE	#13043: prints only the head, with an empty body, of the page parsed from the file text it was given, to see whether gbrain printed that head; no stored page is read
 src/core/persistence/kept-frontmatter.ts	keepFrontmatter	field	INLINE	inline page only: parses the file text and the rendering it was handed; a segmented page is published as a stream and never reaches it
 src/core/persistence/kept-pages.ts	putKeptPageBack	call:contentHash	META	rehashes an inline page put back from a copy; rehashSegments hashes a segmented page again, sixteen segments at a time
 src/cli/enforced-member.ts	checkEnforcedWrite	field	INLINE	the stored page comes from storedPage, which refuses a segmented page (assertInlineBody)
