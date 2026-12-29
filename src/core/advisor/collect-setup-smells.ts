@@ -7,13 +7,14 @@
  * while a remote-MCP brain serves agents (they'd hit an empty list_skills).
  */
 
+import { switchWord } from '../config-switches.ts';
 import type { AdvisorCollector, AdvisorFinding } from './types.ts';
 
 async function dbBool(ctx: { engine: { getConfig(k: string): Promise<string | null> } }, key: string): Promise<boolean | null> {
   try {
     const v = await ctx.engine.getConfig(key);
     if (v == null) return null;
-    return v === 'true';
+    return switchWord(key, v) === true;
   } catch {
     return null;
   }
