@@ -100,6 +100,12 @@ pub(crate) struct Params {
     pub visibility: Option<String>,
     pub content_origin: Option<String>,
     pub replaces: Option<Value>,
+    pub asked_as: Option<String>,
+    pub date: Option<String>,
+    pub summary: Option<String>,
+    pub detail: Option<String>,
+    /// From whom or what an entry in a timeline is, and never a source of the brain.
+    pub source: Option<String>,
     pub fact_id: Option<Value>,
     pub id: Option<Value>,
     /// The save that waits to be merged and that this one gives up.
@@ -115,7 +121,7 @@ pub(crate) struct Lines {
 
 type Run = fn(&Ask) -> Result<Value>;
 /// Each command with the parameters it takes.
-const COMMANDS: [(&str, &[&str], Run); 12] = [
+const COMMANDS: [(&str, &[&str], Run); 15] = [
     (
         "get_page",
         &[
@@ -133,6 +139,21 @@ const COMMANDS: [(&str, &[&str], Run); 12] = [
         &[
             "slug",
             "content",
+            "expected_revision",
+            "force",
+            "source_id",
+            "request_id",
+            "reason",
+        ],
+        |a| a.put_page(),
+    ),
+    // For a text that has the time in it: `asked_as` says what was asked, so that the same call is known again.
+    (
+        "capture",
+        &[
+            "slug",
+            "content",
+            "asked_as",
             "expected_revision",
             "force",
             "source_id",
@@ -204,6 +225,22 @@ const COMMANDS: [(&str, &[&str], Run); 12] = [
         ],
         |a| a.remember(),
     ),
+    (
+        "add_timeline_entry",
+        &[
+            "slug",
+            "date",
+            "summary",
+            "detail",
+            "source",
+            "expected_revision",
+            "source_id",
+            "request_id",
+            "reason",
+        ],
+        |a| a.add_timeline_entry(),
+    ),
+    ("fact", &["fact_id"], |a| a.where_a_fact_is()),
     ("forget", &["fact_id", "id", "reason", "request_id"], |a| {
         a.forget()
     }),
@@ -340,11 +377,15 @@ impl Ask<'_> {
             .map(|s| &*s.id)
             .collect();
         reads.sort_unstable();
+        let owns = access.sources.iter().map(|s| &s.id);
+        let owns: Vec<&String> = owns.filter(|s| self.owns(&access, s)).collect();
         let writes = self.usual(&access);
         Ok(json!({
             "member": member,
             "is_owner": self.who.caller.local || member == Some(owner),
-            "shared": access.members.values().any(|m| !m.disabled && m.id != *owner),
+            "shared": access.is_shared(),
+            "own_source": self.own_target().ok().flatten(),
+            "owns": owns,
             "write_source": writes.filter(|s| self.may_write(&access, s).is_ok()),
             "read_sources": reads,
         }))
@@ -500,7 +541,13 @@ impl Ask<'_> {
         let one = |mut all: Vec<String>| if all.len() == 1 { all.pop() } else { None };
         let usual = self.who.source.clone();
         if self.who.caller.local || self.is_unnamed() {
-            let all = self.host.sources();
+            let mut all = self.host.sources();
+            // Whoever has no name isn't told by a missing answer that there are more than he can read.
+            if !self.who.caller.local {
+                let rights = access.rights(&self.who.caller);
+                let reads = |s: &str| rights.as_ref().is_some_and(|r| access.reads(r, s));
+                all.retain(|s| reads(s) && access.is_everybodys(s) && !access.is_archived(s));
+            }
             return usual
                 .or_else(|| all.iter().find(|s| *s == "default").cloned())
                 .or_else(|| one(all));
@@ -842,6 +889,9 @@ impl Ask<'_> {
         let request = self.need("request_id", self.p.request_id.as_ref())?;
         let mut asked = self.asked.clone();
         asked["request_id"] = Value::Null;
+        if let Some(said) = &self.p.asked_as {
+            asked = said.clone().into();
+        }
         let (number, asked) = (self.number(request), hash(&[self.name, &asked.to_string()]));
         for _ in 0..TRIES {
             if let Some(known) = self.host.known(&number)? {
@@ -863,6 +913,7 @@ impl Ask<'_> {
             }
             let before = self.access();
             let plan = make()?;
+            self.check_rules(&plan)?;
             let check = |access: &Access| {
                 // What he may do was looked up while the save was made.
                 if *access != *before {

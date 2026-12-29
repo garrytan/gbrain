@@ -180,24 +180,31 @@ export function planReconcileDeletes(
  * (DB-only write-through → preserve). Returns null when `repoPath` isn't a git
  * work tree or git is unavailable — callers keep the plain-directory behavior.
  * Forward-slash-normalized to match `normalizeReconcilePath` membership tests.
+ * `revision` reads one commit's history instead of every ref's; `-c` also lists a file a merge commit itself added.
  */
-export function listEverCommittedPaths(repoPath: string): Set<string> | null {
+export function listEverCommittedPaths(repoPath: string, revision = '--all'): Set<string> | null {
   let stdout: string;
   try {
     stdout = execFileSync(
       'git',
-      ['-C', repoPath, '-c', 'core.quotepath=off', 'log', '--all', '--no-renames',
-        '--diff-filter=A', '--format=', '--name-only'],
+      ['-C', repoPath, '-c', 'core.quotepath=off', 'log', revision, '-c', '--no-renames',
+        '--diff-filter=A', '--format=', '--name-only', '-z', '--'],
       { env: gitChildEnv(), encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
     );
   } catch {
     return null;
   }
   const set = new Set<string>();
-  for (const line of stdout.split('\n')) {
+  for (const line of stdout.split('\0')) {
     if (line) set.add(line.replace(/\\/g, '/'));
   }
   return set;
+}
+
+/** Of `paths` that no ref ever added, those the last synced commit's own history did add; all of them when this checkout does not hold that commit. */
+export function pathsMaybeCommitted(repoPath: string, lastSynced: string, paths: string[]): string[] {
+  const added = listEverCommittedPaths(repoPath, `${lastSynced}^{commit}`);
+  return added ? paths.filter(path => added.has(path)) : paths;
 }
 
 /**

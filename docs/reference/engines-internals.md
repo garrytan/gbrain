@@ -1228,7 +1228,7 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   or those that share the most words with a `question`. With `query` or `question` it also gives the pages that `query` finds. If several people or things have the name, it gives no facts and lists them in `ambiguous_entity`. What
   somebody alone knows of a person in the shared source, in a source of his own, comes with the rest, only for him and the brain's owner.
 - **Links.** `resolve_slugs` finds a page by a part of its name. `get_backlinks` says what links to it: now, on a day (`as_of`), or ever, with the dates (`status: "all"`). `traverse_graph` follows links step by step.
-  A link counts only if the caller may read the pages at both ends and the one that says it, and no count, type or notice tells of others. `whoami` says who the caller is to the brain, what he can read and where his saves go.
+  A link counts only if the caller may read the pages at both ends and the one that says it, and no count, type or notice tells of others. `whoami` says who the caller is to the brain, what he can read and where his saves go; `facts_source` is where `remember` puts facts, if that is another source.
 - **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
   `[{"sha256": "…", "member": "alice", "name": "Alice's laptop", "source": "team", "read_only": false}]`. The last three are optional: a name for Git, the source it saves to, and whether it only
   reads. It is read again for each request.
@@ -1280,11 +1280,17 @@ What it does differently from the PostgreSQL engine today:
 | `traverse_graph` takes `hops`. A walk is as long as it has to be | It refuses `hops`. A walk stops after 5,000 links or 20,000 pages, nearest first, and says so (`graph_walk_truncated`) |
 | A page type that no page has is accepted if the schema pack has it | Only types of pages that the caller can read |
 | `whoami` lists every capability that needs setting up, and has the features `room` and `known_names_v1` | Embeddings only, and neither feature |
+| `correct` takes `checks` and `resume`, asks at the terminal for a short code, and puts approved rules in front of a session. `gbrain correct` has `--scoped`, `explain` and `--question` | It refuses them by name. A rule is a page that `query` finds, and no session starts with it yet. The answer says so |
+| A rule for a team that a member states is saved as his proposal, and the owner approves it with `gbrain rules approve` | The owner approves it by saving the same rule with `correct`; the proposal's answer has the whole call in `next` |
+| `memory_conversation_mode` with `brain` goes back to the setting of the brain | There is no such setting. `brain` is the same as `off`: only what the user asks to save |
+| `gbrain capture` streams a file that is larger than a page may be | It refuses it |
+| `capture` refuses the same text on the same day, and a page type that the schema pack doesn't have | It answers with the page that is there and `noop: true`, and takes any type |
+| A correction that is sent again without its `request_id` is refused, because the old fact is gone | It gets the same answer |
 | `search` takes `mode`, `cursor`, `salience`, `recency`, `where` and others | It refuses them by name |
 
 ### Saving on the rust-next engine
 
-`gbrain get`, `put`, `edit`, `delete`, `restore`, `remember`, `forget`, `write-request`, `write-conflicts` and `cancel-write-request`, and the MCP tools
+`gbrain get`, `put`, `capture`, `timeline-add`, `edit`, `delete`, `restore`, `remember`, `correct`, `forget`, `write-request`, `write-conflicts` and `cancel-write-request`, and the MCP tools
 behind them, have today's names and answers. They take fewer options, and refuse any other by name.
 
 - **A brain with repositories.** `gbrain-engine create <dir> --columns '{"voyage_voyage_4_2048":2048}' --sources sources.json` makes one whose pages are the files in Git repositories, and reads what is
@@ -1335,6 +1341,12 @@ behind them, have today's names and answers. They take fewer options, and refuse
   `source_id`. `forget` strikes the row out. The same words about the same page are then gone and refused, also after a rebuild,
   and capitals and punctuation make no difference: after "Margin is -5%" is forgotten, "Margin is 5%" is refused too. If the fact was attached to no page, that counts for everybody in the source, and the answer says so. If it's true after all, say it in other words. An open fact can't replace a private one or the other way round: save the new one, then forget the old one.
   A fact's id, such as `9c41d07e-3fa09c`, is new after a brain is rebuilt, and an old one is refused. It doesn't say how many facts were saved.
+- **A text is kept once.** `capture` saves what the user said as a page of its own, with the time in it, under a name made of the day and the text. The same text on the same day is one page, and the answer says `noop: true`. A name that
+  another page has is refused without `expected_revision` or `force`.
+- **Timelines.** `add_timeline_entry` puts one dated line where it belongs in the page's timeline, in the order that the timeline has, and changes no other byte. The same line is added once. Two people can add lines at the same time without a revision.
+- **Corrections.** `correct` saves the user's rule as a page, `rules/me/…` or `rules/team/…`, and puts right the fact it corrects: `corrected_fact` replaces it, and without one it is struck out. The user's own rule goes into his own source and is private.
+  A rule for everybody in a source is its owner's decision: from anybody else it is a proposal, and the fact stays as it is until the owner saves the same rule. Only the owner can change a rule's page or end it, with `status: retired`.
+  Fact and rule are two saves, because one of them may be private. If the second one doesn't happen, the answer says `partial`, and the same call does only what is missing.
 - **Two versions.** If the same lines were changed in Git meanwhile, or somebody put the text back that was there before the save or took its commit out of the branch (`undone`), the file's version counts and the save is held, unless its commit was taken out. `write-conflicts` shows both. Save the merged page, then `cancel-write-request`
   gives up the held save. Only whoever made it, the source's owner or the command line can do that.
 - **Moving.** `gbrain pages move <page> --from <source> --to <source>`, on the brain's machine only, takes a page to another source with [today's arguments, preview and answers](../guides/multi-source-brains.md#move-a-page-to-another-source).
