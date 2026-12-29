@@ -8,13 +8,14 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { addGroup, addMember } from '../src/core/access/members.ts';
+import { addGroup, addMember, bindCredential } from '../src/core/access/members.ts';
 import { bindMemberSource } from '../src/core/access/member-sources.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -28,10 +29,11 @@ const page = (readers?: string, body = 'How we do it.') => `---\ntitle: Method\n
 for (const backend of testBackends()) describe(`[${backend}] readers stay`, () => {
   let engine: BrainEngine, close: () => Promise<void>;
   const home = emptyHome(), tokens: Record<string, string> = {};
-  const call = async (who: string, tool: string, params: Record<string, unknown>) => {
+  const call = async (who: string, tool: string, params: Record<string, unknown>, onBehalfOf?: string) => {
     const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
     const auth = await provider.verifyAccessToken(tokens[who]!) as unknown as AuthInfo;
-    const out = await dispatchToolCall(engine, tool, params, { remote: true, transport: 'http', auth, sourceId: auth.sourceId ?? 'default', takesHoldersAllowList: ['world'] });
+    const out = await dispatchToolCall(engine, tool, params, { remote: true, transport: 'http', auth, sourceId: auth.sourceId ?? 'default', takesHoldersAllowList: ['world'],
+      ...(onBehalfOf ? { onBehalfOf: { header: onBehalfOf } } : {}) });
     return { isError: out.isError === true, body: JSON.parse(out.content[0]!.text) as Record<string, any> }; // a notice may follow
   };
   const seed = (slug: string, content: string, sourceId = 'team') => importFromContent(engine, slug, content, { sourceId, noEmbed: true });
@@ -52,6 +54,9 @@ for (const backend of testBackends()) describe(`[${backend}] readers stay`, () =
     for (const id of MEMBERS) await addMember(engine, id);
     await addGroup(engine, 'staff', ['bob-example', 'charlie-example']);
     for (const id of MEMBERS) tokens[id] = await mintMemberToken(engine, id, id, ['team', 'bobs']);
+    const bot = await mintLegacyToken(engine, { name: 'bot', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['team'] });
+    await bindCredential(engine, { kind: 'token', id: bot.id }, { mayActFor: ['guest', 'member:bob-example'] });
+    tokens.bot = bot.token;
     tokens['bob-at-home'] = await mintMemberToken(engine, 'bob-at-home', 'bob-example', ['bobs']);
   }), 120_000);
   afterAll(() => close?.());
@@ -98,5 +103,23 @@ for (const backend of testBackends()) describe(`[${backend}] readers stay`, () =
       expect(await readers(slug)).toEqual(['alice', 'bob', 'charlie']);
     }
     expect((await put('bob-example', 'notes/secret', hidden())).isError).toBe(false);
+  }), 60_000);
+
+  test('a type that is private by itself takes the others away too', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    await seed('notes/typed', page());
+    for (const type of ['question', 'atom', 'concept\nsynthesized_by: manual']) {
+      expect([type, (await put('bob-example', 'notes/typed', page().replace('type: note', `type: ${type}`))).body.code]).toEqual([type, 'readable_by_invalid']);
+      expect(await readers('notes/typed')).toEqual(['alice', 'bob', 'charlie']);
+    }
+  }), 60_000);
+
+  test('a shared agent that acts for a guest or a member makes no page private that others read', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    await seed('notes/lobby', page());
+    for (const who of ['guest', 'member:bob-example']) {
+      const { revision } = (await call('alice-example', 'get_page', { slug: 'notes/lobby', source_id: 'team' })).body;
+      const out = await call('bot', 'put_page', { slug: 'notes/lobby', source_id: 'team', content: page().replace('type: note', 'type: note\nvisibility: private'), request_id: randomUUID(), wait_ms: 30_000, expected_revision: revision }, who);
+      expect([who, out.body.code]).toEqual([who, 'readable_by_invalid']);
+      expect(await readers('notes/lobby')).toEqual(['alice', 'bob', 'charlie']);
+    }
   }), 60_000);
 });

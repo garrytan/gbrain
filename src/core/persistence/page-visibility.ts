@@ -209,8 +209,8 @@ export async function assertLabelledOnlyCreate(engine: MemberEngine, authority: 
 }
 
 /** The readers check (remoteReadersChecked) and the labelled-only create check (assertLabelledOnlyCreate) of one remote page write. */
-export async function remoteLabelsChecked<T extends { parsedPage: { frontmatter: unknown } }>(engine: MemberEngine, authority: WriteAuthority, slug: string,
-  stored: { frontmatter?: unknown; deleted_at?: unknown } | null | undefined, prepared: T): Promise<T> {
+export async function remoteLabelsChecked<T extends { parsedPage: { type: string; frontmatter: unknown } }>(engine: MemberEngine, authority: WriteAuthority, slug: string,
+  stored: { type?: string | null; frontmatter?: unknown; deleted_at?: unknown } | null | undefined, prepared: T): Promise<T> {
   const ready = await remoteReadersChecked(engine, authority, stored, prepared);
   await assertLabelledOnlyCreate(engine, authority, slug, stored, ready.parsedPage.frontmatter);
   return ready;
@@ -320,12 +320,12 @@ export function assertSubmittedReaders(remote: boolean | undefined, slug: unknow
  * The preparation-time check, returning the prepared import it was given: the stored principal's live identity, and a
  * remote write never drops readable_by from a page that names readers, and takes no reader away unless it may (assertReadersKept).
  */
-export async function remoteReadersChecked<T extends { parsedPage: { frontmatter: unknown } }>(engine: MemberEngine, authority: WriteAuthority,
-  stored: { frontmatter?: unknown; deleted_at?: unknown } | null | undefined, prepared: T): Promise<T> {
+export async function remoteReadersChecked<T extends { parsedPage: { type: string; frontmatter: unknown } }>(engine: MemberEngine, authority: WriteAuthority,
+  stored: { type?: string | null; frontmatter?: unknown; deleted_at?: unknown } | null | undefined, prepared: T): Promise<T> {
   const before = stored?.frontmatter;
   const after = prepared.parsedPage.frontmatter;
   const live = stored != null && stored.deleted_at == null;
-  if (authority.remote && live && isPrivacyPrivatePage({ frontmatter: after }) && !isPrivacyPrivatePage({ frontmatter: before })) await assertReadersKept(engine, authority, await writerIdentities(engine, authority), null);
+  if (authority.remote && live && isPrivacyPrivatePage(prepared.parsedPage) && !isPrivacyPrivatePage(stored)) await assertReadersKept(engine, authority, await writerIdentities(engine, authority), null);
   if (!authority.remote || (!hasReaders(before) && !hasReaders(after))) return prepared;
   if (!hasReaders(after)) {
     throw catalogueError('readable_by_invalid', 'This write removes readable_by from a page that names readers.',
@@ -341,12 +341,13 @@ export async function remoteReadersChecked<T extends { parsedPage: { frontmatter
 /**
  * A member may add readers to a page and take itself out. Only the brain owner takes others out, or a member in a source bound to it
  * (access_member_sources). Naming readers on a page that named none takes out everyone it leaves unnamed, and so does making a page
- * private (no `after`). A writer bound to no member names no readers (assertRemoteReadersValid), and the privacy checks judge its marks.
+ * private (no `after`), by its mark or its type. A key bound to no member that speaks for itself is the owner's own; one that speaks for a
+ * guest is not. A page that says it is made from a private one stays allowed: refusing that would leave the private text open.
  */
 async function assertReadersKept(engine: MemberEngine, authority: WriteAuthority, identities: readonly (readonly string[])[], before: readonly string[] | null, after?: readonly string[]): Promise<void> {
   const own = [...new Set(identities.flat().filter(p => p.startsWith('member:')))];
   const gone = before?.filter(p => !after?.includes(p) && !own.includes(p));
-  if (identities.flat().length === 0 || gone?.length === 0 || await storedWriterReadsHeld(engine, authority)) return;
+  if ((!authority.actingFor && identities.flat().length === 0) || gone?.length === 0 || await storedWriterReadsHeld(engine, authority)) return;
   const [bound] = await engine.executeRaw<{ n: number }>(`SELECT count(DISTINCT b.member_id)::int AS n FROM access_member_sources b JOIN sources s ON s.id = b.source_id AND b.created_at >= s.created_at
     WHERE b.source_id = $1 AND b.member_id = ANY($2::text[])`, [authority.sourceId, own.map(p => p.slice('member:'.length))]);
   if (own.length && bound?.n === own.length) return;
