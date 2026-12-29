@@ -1,7 +1,7 @@
 /**
  * #14749: naming a page is not saying something about the subject. Link targets and link text that only repeats the
- * target's title set no role prior and are no verb; `portfolio` alone is no investor statement; `founded` never
- * points at a person.
+ * target's title set no role prior and are no verb; `portfolio` alone is no investor statement; "[person] is a
+ * co-founder" makes that person no one's foundation.
  *
  * 1. Protects: "who invested in X" from edges the text never states, inline, segmented and on a brain whose stored
  *    edges an older extractor wrote; and true partner pages, which keep `invested_in`.

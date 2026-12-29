@@ -6,9 +6,8 @@
  *     (meeting, calendar event, media, image, transcript), nor a document
  *     (conversation, email, source, note, inbox);
  *   - `founded` / `invested_in` / `advises` never point at a temporal or
- *     media page nor a document (#9727);
- *   - `founded` / `invested_in` never point at a person (#14749: "[[people/x]]
- *     is a co-founder" says what x is, not what the subject founded).
+ *     media page nor a document (#9727; people found, invest and advise
+ *     together, so a person target keeps them).
  * With no target type, the slug's directory decides (`people/`, `meetings/`,
  * `calendar/`, `cal/`, `emails/`, ...). Every other target is allowed, so
  * pack-defined organization types keep working.
@@ -55,16 +54,17 @@ export function targetTakesVerb(verb: string, targetSlug?: string, targetType?: 
   return targetType ? !types.includes(targetType) : !prefixes.some(p => targetSlug?.startsWith(p));
 }
 
+export const isPerson = (slug?: string, type?: string | null): boolean => type ? type === 'person' : !!slug?.startsWith('people/');
+
 export function edgeTakesVerb(sourceType: string | null | undefined, verb: string, targetSlug?: string, targetType?: string | null, sourceSlug?: string): boolean {
   if (!subjectTakesVerb(verb, sourceType, sourceSlug ?? activePageSlug)) return false;
   if (!targetTakesVerb(verb, targetSlug, targetType)) return false;
   if (!ROLE_VERBS.has(verb)) return true;
-  const isPersonTarget = targetType ? targetType === 'person' : !!targetSlug?.startsWith('people/');
+  const isPersonTarget = isPerson(targetSlug, targetType);
   const isOrgSource = !!sourceType && ORG_SOURCE_TYPES.has(sourceType);
   if (verb === 'works_at' && isOrgSource) return false;
   if (verb === 'invested_in' && isPersonTarget) return false;
-  if (verb === 'founded' && isPersonTarget) return false;
-  if (verb === 'advises' && isOrgSource && isPersonTarget) return false;
+  if ((verb === 'founded' || verb === 'advises') && isOrgSource && isPersonTarget) return false;
   return true;
 }
 

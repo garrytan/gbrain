@@ -5,7 +5,7 @@
 // invested_in even when per-edge context lacks explicit investment verbs.
 // #14749: `portfolio` alone is a topic or someone else's; it takes a phrase about
 // the subject's own ("her portfolio includes"), and "our portfolio companies" are the writer's.
-const PARTNER_ROLE_RE = /\b(?:partner at|partner of|venture partner|VC partner|invested early|investor at|investor in|(?:her|his|their) (?:[\w-]+ )?portfolio(?::| (?:includes?|spans|contains|consists of|companies))|(?<!(?:['’]s|\b(?:our|my|your|other)) )portfolio companies|(?<!['’]s )portfolio of (?:[\w-]+ ){0,3}(?:companies|startups)|venture capital|early-stage investor|seed investor|fund [A-Z]|invests across|backs companies)\b/i;
+const PARTNER_ROLE_RE = /\b(?:partner at|partner of|venture partner|VC partner|invested early|investor at|investor in|(?:her|his|their) (?:[\w-]+ )?portfolio (?:includes?|spans|contains|consists of|companies)|(?<!(?:['’]s|\b(?:our|my|your|other)) )portfolio companies|(?<!['’]s )portfolio of (?:[\w-]+ ){0,3}(?:companies|startups)|venture capital|early-stage investor|seed investor|fund [A-Z]|invests across|backs companies)\b|\b(?:her|his|their) (?:[\w-]+ )?portfolio:/i;
 
 // Advisor role prior: fires when the page-level description indicates the
 // person IS an advisor (not just mentions advising). Broadened in v0.10.5

@@ -21,7 +21,7 @@ import { ENTITY_REF_RE, barePathMatches, entityRefMatches, fileLinkMatches, file
 import { datedLines, hasExplicit, narrativeRefs } from './link-temporal-evidence.ts';
 import { statesRole } from './link-role-priors.ts';
 import { restOfLine, withScanLimit } from './text-scan.ts';
-import { crossesDelegatedClause, currentPageSlug, edgeTakesVerb, hasSentenceBreak, isDelegatedRelativeClause, isPassiveInvestmentBefore, isPostLinkObjectVerb, isThirdPartyPostLinkSubject, locateLinkSpan } from './link-target-roles.ts';
+import { crossesDelegatedClause, currentPageSlug, edgeTakesVerb, hasSentenceBreak, isPerson, isDelegatedRelativeClause, isPassiveInvestmentBefore, isPostLinkObjectVerb, isThirdPartyPostLinkSubject, locateLinkSpan } from './link-target-roles.ts';
 import { maskLinkNames } from './link-role-priors.ts';
 import { rangeTester, roleTriggerText, rolePriorSuppressedRanges } from './machine-sections.ts';
 import { statedRelationTypes } from './line-grammar.ts';
@@ -128,7 +128,7 @@ export { parseInlineCitationTimelineEntries, type InlineCitationTimelineCandidat
 // 2026-10-05T03: typed relation lines (core/line-grammar.ts) state their link's type; a per-edge verb that
 // belongs to another link in the window no longer types this one; "joined [X] as <role>" reads as works_at.
 // 2026-12-18: #12830 — exclude transcript pages from wanted_links and filter shell/non-note-asset wanted targets.
-// 2026-12-29: #14749 — linked pages' names and bare `portfolio` no longer type links; `founded` never points at a person.
+// 2026-12-29: #14749 — linked pages' names and bare `portfolio` no longer type links; "[person] is a co-founder" founds no person.
 // A bump needs its entry in EXTRACTOR_BUMP_NOTES (link-extraction-watermark.ts), copied into the CHANGELOG at ship.
 export const LINK_EXTRACTOR_VERSION_TS = '2026-12-29T00:00:00Z';
 
@@ -1280,6 +1280,7 @@ function attachedVerb(context: string, verbText: string, targetSlug?: string, an
       if (end <= linkStart && isPassiveInvestmentBefore(r.verb, m[0], between)) { otherSubject = true; if (explain) suppressed.push(`${r.id}:passive-direction`); continue; }
       if (start >= linkEnd && isPostLinkObjectVerb(r.verb, m[0], between, context.slice(end), pageSlug, pageType)) { if (isThirdPartyPostLinkSubject(r.verb, m[0], between)) otherSubject = true; if (explain) suppressed.push(`${r.id}:post-link-object`); continue; }
       if ((end <= linkStart || head !== null) && (isDelegatedRelativeClause(pageType, clauseBefore(context, start), pageSlug, m[0], r.verb) || crossesDelegatedClause(head ?? between))) { otherSubject = true; if (explain) suppressed.push(`${r.id}:other-subject`); continue; }
+      if (start >= linkEnd && r.verb === 'founded' && isPerson(targetSlug, targetType)) { otherSubject = true; if (explain) suppressed.push(`${r.id}:linked-founder`); continue; } // "[[people/x]] is a co-founder" says what x is (#14749)
       const veto = unitVerbVeto({ rule: r, context, start, end, investorPrior, linkStart, linkEnd });
       if (veto) { suppressed.push(veto); continue; }
       if (!edgeTakesVerb(pageType, r.verb, targetSlug, targetType)) { if (explain) suppressed.push(`${r.id}:target-role`); continue; }
