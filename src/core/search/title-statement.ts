@@ -117,13 +117,13 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
   // effective-date-first convention.
   if (opts?.afterDate) {
     params.push(opts.afterDate);
-    filters += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+    filters += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
   }
   let beforeDateParam: string | undefined;
   if (opts?.beforeDate) {
     params.push(opts.beforeDate);
     beforeDateParam = `$${params.length}::text::timestamptz`;
-    filters += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
+    filters += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
   }
   if (opts?.sourceIds && opts.sourceIds.length > 0) {
     params.push(opts.sourceIds);
