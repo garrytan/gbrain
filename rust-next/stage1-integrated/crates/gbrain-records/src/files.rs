@@ -91,6 +91,8 @@ pub struct OnDisk {
     pub was: Option<String>,
     /// The file it was moved from said in Git that it's private.
     pub was_private: bool,
+    /// When it was first and last changed, in seconds since 1970, as far as Git's commits or the save say. Otherwise it's from when it is read.
+    pub times: Option<(u64, u64)>,
 }
 /// How many older texts of a file are kept in mind, and for how many days.
 const OLDER: (usize, u64) = (10, 7);
@@ -141,7 +143,14 @@ pub(crate) fn read(pages: &dyn Pages, source: &str, files: &[OnDisk]) -> Vec<Rea
         Some(Read {
             withdrawal,
             slug: pages.slug(&f.path)?,
-            now: (f.bytes.as_ref()).and_then(|b| pages.read(source, &f.path, b).transpose()),
+            now: (f.bytes.as_ref()).and_then(|b| {
+                let mut now = pages.read(source, &f.path, b).transpose();
+                if let (Some(Ok(t)), Some((first, last))) = (&mut now, f.times) {
+                    t.content.page.created_at = date_and_time(first);
+                    t.content.page.updated_at = date_and_time(last);
+                }
+                now
+            }),
             path: f.path.clone(),
             from: f.from.clone(),
             was_private: f.was_private,
@@ -157,6 +166,7 @@ pub(crate) fn on_disk(s: &Saving) -> Vec<OnDisk> {
         path: f.path.clone(),
         bytes: f.bytes.as_ref().map(|b| b.0.clone()),
         from: f.from.clone(),
+        times: (s.save.at != 0).then_some((s.save.at, s.save.at)),
         ..OnDisk::default()
     };
     let left = s.save.files.iter().filter_map(|f| f.from.clone());
@@ -268,11 +278,18 @@ impl Writer<'_> {
         let read = read(pages, &s.source, &on_disk(s));
         let mut files = self.as_pages(&s.source, read, |_| lsn, !self.again)?;
         if let Some((source, path)) = &s.moved_from {
+            let was = pages.slug(path).map(|slug| self.r.page_from(source, &slug, path));
+            let made = was.transpose()?.flatten().map(|(_, p)| p.created_at);
             let page = self.leaves(source, path, pages)?;
             if page == 0 && !self.again {
                 return refuse(format!("changed_meanwhile: {path}"));
             }
-            files.iter_mut().for_each(|f| f.number = page);
+            for f in &mut files {
+                f.number = page;
+                if let (Some(now), Some(made)) = (&mut f.now, &made) {
+                    now.page.created_at.clone_from(made);
+                }
+            }
             let is_private = |f: &&File| f.now.as_ref().is_some_and(|n| n.page.is_private());
             if let Some(slug) = pages.slug(path) {
                 for f in files.iter().filter(is_private) {

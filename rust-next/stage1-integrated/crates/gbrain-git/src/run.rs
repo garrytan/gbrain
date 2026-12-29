@@ -102,6 +102,34 @@ pub fn line(c: &mut Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&out).trim_end_matches('\n').into())
 }
 
+/// What it says, one piece up to a NUL at a time. All of it doesn't have to fit into memory.
+pub fn parts(c: &mut Command, mut each: impl FnMut(&[u8])) -> Result<()> {
+    let mut child = c
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut from = BufReader::with_capacity(1 << 16, child.stdout.take().expect("piped"));
+    let mut part = Vec::new();
+    let read = loop {
+        part.clear();
+        match from.read_until(0, &mut part) {
+            Ok(0) => break Ok(()),
+            Ok(_) => each(part.strip_suffix(&[0]).unwrap_or(&part)),
+            Err(e) => break Err(e),
+        }
+    };
+    drop(from);
+    let out = child.wait_with_output()?;
+    read?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(Error::Git(why))
+    }
+}
+
 /// A Git that has locked a branch and waits for the word to move it. If this ends without it, the branch stays.
 pub struct Going {
     child: Child,

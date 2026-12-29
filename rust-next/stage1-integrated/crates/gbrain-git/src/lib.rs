@@ -11,7 +11,7 @@ mod repo;
 mod run;
 
 pub use pass::{Done, Held, Pass};
-pub use repo::{By, Changed, InGit, Pushed, Remote, Repo};
+pub use repo::{By, Changed, InGit, Pushed, Remote, Repo, Times};
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

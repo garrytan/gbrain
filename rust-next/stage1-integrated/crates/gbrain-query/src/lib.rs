@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod brain;
+pub mod catalog;
 pub mod copy;
 pub mod embed;
 pub mod fuse;

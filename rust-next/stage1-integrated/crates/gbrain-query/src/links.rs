@@ -4,6 +4,7 @@
 //! that says so. No answer has a number of a page or link in it, and no order comes from one: they tell how much there is that he doesn't see.
 
 use crate::brain::Brain;
+use crate::catalog::Listing;
 use crate::lookup::dated;
 use crate::{TRIES, still_open};
 use gbrain_records::access::Caller;
@@ -62,6 +63,8 @@ pub enum Ask {
     Names { partial: String },
     Backlinks(Backlinks),
     Graph(Graph),
+    /// Pages by when they were changed, or by name.
+    Pages(Listing),
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -117,6 +120,9 @@ pub struct Told {
     /// Only if no page of the type links there: the types of those that do, and of all pages that he can read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kinds: Option<(BTreeSet<String>, BTreeSet<String>)>,
+    /// Only if he can read no page of the type he asked for: the types of all that he can, and how many pages each has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub types: Option<Vec<(String, u64)>>,
 }
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde asks with a reference")]
 fn is_none(n: &usize) -> bool {
@@ -294,12 +300,13 @@ impl Brain {
             _ => {}
         }
         self.twice(who, |caller| {
-            let r = Reading::new(self, caller)?;
+            let r = || Reading::new(self, caller);
             match ask {
-                Ask::Names { partial } => r.names(partial),
-                Ask::Backlinks(b) if b.by_page => r.pages_linking(b),
-                Ask::Backlinks(b) => r.backlinks(b),
-                Ask::Graph(g) => r.graph(g),
+                Ask::Names { partial } => r()?.names(partial),
+                Ask::Backlinks(b) if b.by_page => r()?.pages_linking(b),
+                Ask::Backlinks(b) => r()?.backlinks(b),
+                Ask::Graph(g) => r()?.graph(g),
+                Ask::Pages(l) => self.listing(caller, l),
             }
         })
     }
