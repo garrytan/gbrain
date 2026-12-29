@@ -507,6 +507,7 @@ fingerprint. Each non-dry-run action requires both an exact `--admin-intent` and
 | `transfer prepare` | `writer_transfer_prepare` |
 | `transfer accept` | `writer_transfer_accept` |
 | `transfer cancel` | `writer_transfer_cancel` |
+| `release` | `writer_release` |
 
 For example, after reviewing the target host and canonical directory:
 
@@ -562,6 +563,17 @@ writer_transfer_cancel --expected-state <admin_state>` (preview with `--dry-run`
 coordination lock, requires the worktree draining at that epoch under this owner, sets it back to
 `active` and clears the prepared manifest; the epoch is kept, so an accept bound to it refuses
 `writer_transfer_conflict`, and the owner may prepare again. Nothing cancels a transfer on its own.
+
+<a id="lost-owner"></a>**Releasing a computer that is gone.** `gbrain sources writer release --lost-owner <host-id>`
+is the user's word that the owner of a set of worktrees won't come back; nothing infers it from silence.
+It refuses for this host, for a host that owns nothing here, and while that host has a live consumer or a
+current claim. In one transaction it retires that host's worktrees with a new epoch, removes their
+bindings and the sources' `local_path`, moves the waiting saves and their effects to the database lane,
+ends imports and skill work that needed the lost files (`source_changed`), and records the change as a
+topology receipt. The command then waits up to 60 seconds for the moved saves and names any that are
+unfinished. A returning host finds its bindings gone: its sync refuses and its page writes publish to the
+database only. The steps for a user are in
+[When the computer with your folders is gone](../guides/move-to-postgres.md#lost-computer).
 
 **Content receipts follow the root.** An accept and a `sources set-path` rebind the shared-skills
 content receipt of every moved gbrain-owned content source (nested sources by relative path) in
@@ -684,10 +696,16 @@ Other cases, by the ownership records that remain:
   error.
 - <a id="lost-reservation"></a>*Same path and directory, reservation gone (#10260):* when
   the reservation beside the root was deleted (a file-sync client or a cleanup
-  of the parent folder) and the stamp still names this owner, the recorded root
-  and the directory's exact device, inode and birth time, every verb refuses
-  `recovery_required` with detail `ownership_reservation_missing` and a `fix`.
-  Run the self-transfer **without** `--confirm-relocated-root`: prepare checks
+  of the parent folder, a container whose disk is mounted at the checkout itself)
+  and the stamp still names this owner, the recorded root and the directory's exact
+  inode and birth time, the owner's next write re-creates it by itself: the
+  database must say that this host owns the checkout at this path, no transfer may
+  be prepared, and Git must still hold what sync imported last and the newest commit gbrain
+  made itself (a disk set back to before it does not). Without such a commit an older disk
+  is taken as at any other mount: sync can then bring its older text in, and the newer text stays in the page's history. The stamp keeps the
+  mark of the last `set-path`, so a folder that another one replaced stays refused.
+  Otherwise every verb refuses `recovery_required` with detail
+  `ownership_reservation_missing` and a `fix`. Run the self-transfer **without** `--confirm-relocated-root`: prepare checks
   the stamp against this brain and the worktree this host owns under the
   worktree lock, accept re-creates the reservation with the stamp's token
   (exclusive create, so a racing claimant wins and accept refuses). An active
@@ -740,7 +758,8 @@ token, so a recreated root does not block it but a token mismatch does.
 
 For containers, persist the canonical source root, its sibling-reservation
 parent, persistence home and stable lock/coordination directory together across
-recreation. Storage preflight reports each location and can identify Linux
+recreation. The reservation alone may be lost: with a disk mounted exactly at the
+source root, the first write after each deploy re-creates it ([above](#lost-reservation)). Storage preflight reports each location and can identify Linux
 overlay/tmpfs backing, but a mount shown as present is **not** attested durable.
 When `GBRAIN_HOME` lies inside the checkout, the lock directory is not the persistence
 home (see [where the coordination lock lives](#coordination-lock)): set
@@ -1056,7 +1075,7 @@ left for you to commit, so a clean-tree check fails until you do.
 ### Supported managed work and explicit repair
 
 Once active, ordinary authorized local atom extraction, fact fences/backstop,
-synthesis, patterns and consolidation use journaled resident publication. Atom
+synthesis and patterns use journaled resident publication. Atom
 admission retains output for provider-free publication replay; a malformed
 extraction needs a separately approved retry identity. After inspecting the
 failed receipt, a trusted local operator can submit:
@@ -1112,11 +1131,7 @@ Fact NULL-vector backfill is a separate
 source-scoped preview/approved-cost operation in
 [embedding migrations](../embedding-migrations.md).
 
-Local enabled synthesis and patterns publish through the admitted page path;
-consolidation uses a single source-scoped take/fact transaction. A retired or
-resolved matching take is skipped, not silently reopened. Only world-visible
-facts backed by live non-private evidence are eligible for public consolidation;
-this is no guarantee that private facts will be consolidated. Remote maintenance
+Local enabled synthesis and patterns publish through the admitted page path. Remote maintenance
 authority is not added. Fence reconciliation (`dream --phase extract_facts`,
 including its expiry of deleted pages' facts), bulk `extract-conversation-facts`
 and `conversation_facts_backfill` run on managed brains: their database-only

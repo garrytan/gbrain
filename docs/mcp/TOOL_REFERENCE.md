@@ -99,7 +99,7 @@ Capture a quick note into the brain — the "just remember this" write. Auto-der
 
 **Surfaces:** `verbs`, `core`, `starter`, `full` · **Scope:** `read` · **Area:** `memory-verbs` · **Hints:** read-only
 
-MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing entities — entity cards + open threads + hot facts, zero-LLM, sub-second. Call at session start (warm cold context) and after compaction (rehydrate what the summary lost). WORLD-ONLY by default; pass include_private (honored for LOCAL trusted callers only) to widen all arms. budget_tokens packs server-side (response reports budget_used + dropped_count; cards pack first, then facts). Branch on structured fields, never prose. protocol_version rides every response.
+MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing entities — entity cards + open threads + hot facts, zero-LLM, sub-second. Call at session start (warm cold context) and after compaction (rehydrate what the summary lost). Private notes go to the brain owner only; include_private: false leaves them out. budget_tokens packs server-side (response reports budget_used + dropped_count; cards pack first, then facts). Branch on structured fields, never prose. protocol_version rides every response.
 
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
@@ -107,7 +107,7 @@ MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing en
 | `budget_tokens` | number | starter | Server-side token budget (char/4). Cards pack first, then facts; each item costs its rendered line and the envelope + section headers are reserved, so `text` fits the budget. Response adds budget_tokens, budget_used (tokens of `text`), dropped_count. |
 | `since` | string | full only | ISO 8601 datetime. When set, open-thread events are filtered to those after this cursor. |
 | `session_id` | string | full only | Opaque session id; keys the hot-memory cache and (on the push path) the session cursor. |
-| `include_private` | boolean | full only | Local trusted callers only: widen ALL arms to include private facts. Ignored (world-only) for remote callers. Default false. |
+| `include_private` | boolean | full only | false leaves out private notes and facts. The brain owner gets them unless context.private_notes is off (a local true overrides that); any other caller never does. |
 | `min_trust` | string (`user_confirmed`, `operator_curated`, `tool_observed`, `agent_written`, `unknown`, `external_untrusted`) | full only | Lowest trust tier to return (the connection floor still applies). |
 | `include_quarantined` | boolean | full only | Admin or memory_confirm: quarantined cards. |
 | `counterparty` | string | full only | Person or company (name or slug): adds a pulled brief of dated items about them. |
@@ -119,6 +119,8 @@ MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing en
 | `include_rules` | boolean | full only | true: add your confirmed standing rules (rules field). |
 | `at_risk` | boolean | full only | true: add what needs you this week at home and on your teams (at_risk field). |
 | `project` | string | full only | Authorized project scope for project-scoped bounded memory items. |
+| `window` | string | full only | For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is. |
+| `prior_context` | string | full only | With window: context already shown, not repeated. |
 
 ## `correct`
 
@@ -145,7 +147,7 @@ Save a standing rule the user stated and optionally replace or withdraw a wrong 
 
 **Surfaces:** `verbs`, `core`, `starter`, `full` · **Scope:** `read` · **Area:** `memory-verbs` · **Hints:** read-only
 
-MEMORY VERB (v1): "what changed since T" for heartbeats — pages updated after `since` + hot facts newer than `since` + open-thread events after `since`, zero-LLM. Lets a periodic wake maintain warm state in O(changes) instead of re-deriving. Optionally scope thread deltas to `entities`. WORLD-ONLY by default; include_private honored for local trusted callers only. budget_tokens packs server-side (pages first, then facts; threads are never dropped). protocol_version rides every response.
+MEMORY VERB (v1): "what changed since T" for heartbeats — pages updated after `since` + hot facts newer than `since` + open-thread events after `since`, zero-LLM. Lets a periodic wake maintain warm state in O(changes) instead of re-deriving. Optionally scope thread deltas to `entities`. Private notes go to the brain owner only; include_private: false leaves them out. budget_tokens packs server-side (pages first, then facts; threads are never dropped). protocol_version rides every response.
 
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
@@ -155,7 +157,7 @@ MEMORY VERB (v1): "what changed since T" for heartbeats — pages updated after 
 | `entities` | string[] \| string | full only | Optional entity scope (string array or comma-separated string) for thread-event deltas. Capped at 8. |
 | `budget_tokens` | number | starter | Server-side token budget (char/4). Pages pack first, then facts; each item costs its rendered line and the envelope + section headers + every thread line are reserved, so `text` fits the budget. Threads are never dropped (budget_used can exceed the budget only when the header + threads alone do). Response adds budget_tokens, budget_used (tokens of `text`), dropped_count. |
 | `session_id` | string | starter | Opaque session id. Drives the per-session cursor: the first call establishes it, each call advances it to the newest DELIVERED change (at-least-once — with has_more:true the undelivered tail returns on the next wake). Without it, pass an explicit `since` for a stateless delta. |
-| `include_private` | boolean | full only | Local trusted callers only: widen ALL arms to include private facts. Ignored (world-only) for remote callers. Default false. |
+| `include_private` | boolean | full only | false leaves out private notes and facts. The brain owner gets them unless context.private_notes is off (a local true overrides that); any other caller never does. |
 | `min_trust` | string (`user_confirmed`, `operator_curated`, `tool_observed`, `agent_written`, `unknown`, `external_untrusted`) | full only | Lowest trust tier to return (the connection floor still applies). |
 | `beliefs` | boolean | full only | Add `beliefs`: each belief that changed in the window, before and after, with cause and evidence (belief ledger); entities narrows it. |
 
@@ -517,15 +519,17 @@ MEMORY VERB (v1): retrieve saved facts/snippets — the protocol read verb. Filt
 | `budget_policy` | string (`facts_first`, `query_first`) | full only | Optional packing order. facts_first (default) packs facts first, then page results. query_first packs the ranked page prefix before facts only with a nonblank query and positive finite budget; a positive budget below one token keeps neither arm. Without a nonblank query and an active budget, packing stays facts_first. Neither policy skips oversized items or truncates. Supplying this option adds budget_packing accounting. Keep fact-focused/entity-filtered questions on facts_first. |
 | `source_id` | string | starter | Optional concrete source id for both facts and page results. Narrows the caller’s authorized scope, including an explicit default; a denied, missing, or archived source fails rather than widening. Omit to preserve the existing context/grant scope. |
 | `source_ids` | string[] | starter (callable) | Narrow to these sources (omit for all). |
-| `since` | string | starter | ISO 8601 datetime, duration shorthand (e.g. "8 hours ago", "2d") or a relative phrase ("6 weeks ago", "a month ago", "last month", "the past 2 years"; months and years step the calendar). Filters the FACTS arm only, on event time (valid_from): a fact with no event date is left out (the full surface's `include_undated: true` adds undated facts saved inside the window); composes with `entity` and `session_id`. An unparseable value is rejected (invalid_params). |
+| `since` | string | starter | ISO 8601 datetime, duration shorthand (e.g. "8 hours ago", "2d") or a relative phrase ("6 weeks ago", "a month ago", "last month", "the past 2 years"; months and years step the calendar). Filters the FACTS arm only, on event time (valid_from): a fact with no event date is left out (the full surface's `include_undated: true` adds undated facts saved inside the window, and `since_by: "saved"` measures save time instead); composes with `entity` and `session_id`. An unparseable value is rejected (invalid_params). |
 | `until` | string | starter | Period end; its pages come first. |
-| `include_undated` | boolean | full only | With since: also facts with no event date saved inside the window. |
+| `include_undated` | boolean | starter (callable) | With since: also facts with no event date saved inside the window. |
+| `since_by` | string (`event`, `saved`) | starter (callable) | With `since`: `event` (default) measures the window on when each fact happened; `saved` on when it was saved, so a fact filed today about last week is new today. `saved` returns the oldest page first and echoes `since_by` and `read_at`; a full page adds `resume_after`, whose `since` and `after_fact_id` give the next page. Not with `question` or `supersessions`. |
+| `after_fact_id` | integer | starter (callable) | With `since_by: "saved"`: `resume_after.after_fact_id` of the previous page, passed with that page's `resume_after.since` unchanged. Facts sharing one timestamp are neither skipped nor repeated. |
 | `session_id` | string | starter | Source session id (e.g. topic-A). Returns facts captured in that session. |
 | `include_expired` | boolean | full only | When true, include expired_at IS NOT NULL rows. Default false. With `question`, expired, superseded and lapsed facts are ranked alongside active ones (each row keeps its `expired_at` and `valid_until`). |
 | `supersessions` | boolean | full only | When true, return only the supersession audit log (facts with superseded_by set), newest first by COALESCE(expired_at, valid_until). |
 | `limit` | number | starter (callable) | Per-arm cap: max fact rows AND max search results. Default 50, cap 100. |
 | `grep` | string | starter (callable) | Substring filter on fact text (case-insensitive). Applied in SQL before the limit, so matches on high-cardinality entities are found even outside the newest-N window. |
-| `include_pending` | boolean | full only | When true, response includes pending_consolidation_count (facts not yet promoted to takes by the dream-cycle consolidate phase). One round trip; backward-compatible (field omitted when false). |
+| `include_pending` | boolean | full only | When true, response includes pending_consolidation_count (active facts that aren't part of a take). One round trip; backward-compatible (field omitted when false). |
 | `return_unit` | string (`chunk`, `window`, `section`, `page`, `auto`) | full only | Evidence unit for the results[] arm (needs `query`; default config search.return_unit = 'auto'). 'window' adds neighbor chunks, 'section' the enclosing section or conversation rounds, 'page' the whole page/session (best for multi-session questions), 'auto' the whole page for conversation pages and the ranked chunk unchanged for everything else (budget_tokens or budget_policy without return_unit keeps chunk packing). Non-chunk units return one result per page with `delivered` metadata and a top-level `delivery` block; the evidence is budgeted by budget_tokens (default 6000, auto 24000) and then packed by recall's usual rules. |
 | `return_window` | number | full only | Neighbor chunks on each side for return_unit 'window' (integer 1-3, default 1). |
 | `include_meta` | boolean | starter | Restore full `delivered` token accounting, happy-path `delivery`, and full `_meta` diagnostics on remote MCP (does not enable `_meta.brain_hot_memory`). |

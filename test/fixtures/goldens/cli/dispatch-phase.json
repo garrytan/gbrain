@@ -1969,6 +1969,25 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "services": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect",
+        "preConnectRules": [
+          {
+            "condition": "command === 'services'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "services"
+            ]
+          }
+        ],
+        "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
       "setup": {
         "hasSwitchCase": false,
         "phase": "pre-connect",
@@ -2671,6 +2690,18 @@
           "sources"
         ],
         "condition": "command === 'sources' && subArgs[0] === 'pull' && subArgs.includes('--path')",
+        "connectsEngine": false,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": true,
+        "thinClientCheck": false,
+        "unconditionalFor": []
+      },
+      {
+        "commands": [
+          "sources"
+        ],
+        "condition": "command === 'sources' && subArgs[0] === 'push' && subArgs.includes('--path') && !enforcedClass && !helpRequested",
         "connectsEngine": false,
         "refusesThinClient": false,
         "routesThinClient": false,

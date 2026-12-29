@@ -112,6 +112,35 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(sent.hidden_takes).toBe(2);
   });
 
+  test('a page that nobody else reads has each row only the owner would see marked so, and the others not', async () => {
+    const id = ids['people/alice-example'];
+    const [{ was }] = await get().executeRaw<{ was: string }>('SELECT frontmatter::text AS was FROM pages WHERE id = $1', [id]) as [{ was: string }];
+    await get().executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility": "private"}'::jsonb WHERE id = $1`, [id]);
+    try {
+      const alice = (await read()).page('people/alice-example');
+      expect(alice.open).toBe(false);
+      const marked = (rows: Array<[number, Line]>, say: (r: Line) => unknown) => rows.map(([, r]) => [say(r), r.kept.private === true]);
+      expect(marked(alice.takes, t => t.holder)).toEqual([['world', false], ['bob', true]]);
+      expect(marked(alice.entries, t => t.summary)).toEqual([['Met Alice.', false], ['Whispered about the lighthouse.', true]]);
+      expect(marked(alice.links, l => l.context)).toEqual([['Alice works at Acme.', false], ['Alice wants to leave quietly', true], ['Nobody may know', false]]);
+    } finally {
+      await get().executeRaw('UPDATE pages SET frontmatter = $2::text::jsonb WHERE id = $1', [id, was]);
+    }
+  });
+
+  test('a row that begins with a number too long for a fact stops nothing, and a held facts row stays held beside it', async () => {
+    const [id, stock] = [ids['people/held'], '\n| 2147483648 | Pencil |\n| 1234567890128 | Rubber |\n'];
+    await get().executeRaw('UPDATE content_chunks SET chunk_text = chunk_text || $2 WHERE page_id = $1', [id, stock]);
+    try {
+      const [{ text }] = (await read()).page('people/held').chunks as [Line];
+      expect(text).toContain(stock.trim());
+      expect(text).toContain('Zed works at Acme');
+      expect(text).not.toContain('leave quietly');
+    } finally {
+      await get().executeRaw('UPDATE content_chunks SET chunk_text = replace(chunk_text, $2, $3) WHERE page_id = $1', [id, stock, '']);
+    }
+  });
+
   test('what Postgres shows nobody, not even the owner, is kept where no search in the copy finds it', async () => {
     const { page, lines, sent } = await read();
     for (const slug of ['notes/remade', 'notes/outside']) {
@@ -153,6 +182,17 @@ export function brainCopyCases(get: () => BrainEngine): void {
       await get().executeRaw('DELETE FROM tasks');
       await get().executeRaw('DELETE FROM take_purges');
       await get().executeRaw('UPDATE content_chunks SET model = $1', [was!.model]);
+    }
+  });
+
+  test('names the search settings that its owner has to set again, with what Postgres makes of them', async () => {
+    const given = { 'search.mode': 'tokenmax', 'search.reranker.enabled': 'on', 'search.reranker.model': 'voyage:rerank-2.5' };
+    try {
+      for (const [key, value] of Object.entries(given)) await get().setConfig(key, value);
+      // Postgres reads `on` as no.
+      expect((await look()).searchSettings).toEqual({ ...given, 'search.reranker.enabled': 'false' });
+    } finally {
+      for (const key of Object.keys(given)) await get().unsetConfig(key);
     }
   });
 

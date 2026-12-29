@@ -50,6 +50,7 @@ import { loadFenceChunkOverlay, withRestoredFenceRows } from '../eligibility/fen
 import { rebuildDue } from '../search/safe-chunks.ts';
 import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
+import { FILE_NOT_UTF8_MESSAGE, lossyRewriteRefusal } from '../lossy-rewrite.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { stripMirroredRows, type StrippedFenceRow } from '../facts/derived-page-purge.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
@@ -65,7 +66,7 @@ import type { PreparedMutation } from './coordinator.ts';
 import { requestPrincipal, type SqlEngine, type WriteRequest } from './model.ts';
 import { isUnboundSourcePage } from './unbound-source.ts';
 import { fileIsOldRendering, knownFileBytes } from './unimported-file.ts';
-import { slugPathFile } from './unbound-pages.ts';
+import { recordsNoFileOrigin, slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
 import { materializedSnapshot, sealAppliedPage, segmentedRebuildOwed } from './segmented-apply.ts';
@@ -98,12 +99,13 @@ import { preparePageAdvisories, privateRowsKeptAdvisory, remoteLinkHint, pageNoo
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { colonSlugWindowsRefusal, isWindowsColonTarget, resolvePreparedFileTarget } from './native-file-target.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
-import { gitIgnoresUntracked } from './sync-origin-evidence.ts';
+import { checkoutGitMetadata } from './root-registry.ts';
+import { gitIgnoresUntracked, readDeletionProvenance } from './sync-origin-evidence.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { readSlugRootMode } from '../sync-anchor.ts';
-import { applyPageEdits, applyPageSectionEdit, editDiff, isUnpinnedSectionAdd, parseEditTarget, prepareSegmentedEditMutation } from './page-edit.ts';
+import { applyPageEdits, applyPageSectionEdit, editDiff, editsBelowReadFloor, isUnpinnedSectionAdd, parseEditTarget, prepareSegmentedEditMutation, withoutPageText } from './page-edit.ts';
 import { holdsPlaceholder, keepStoredSecrets } from './secret-placeholders.ts';
 import type { SecretsRedacted } from './write-secrets.ts';
 import { assertToolCallsKept } from './read-quote-guard.ts';
@@ -570,7 +572,9 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
   const before: Buffer | FileBytes | null = !existsSync(path) ? null
     : piecewise || statSync(path).size > LARGE_FILE_MIN_BYTES ? FileBytes.open(path) : readFileSync(path);
   try {
-    return await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before, binding });
+    const target = await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before, binding });
+    if (target && target.content !== null && !isStreamedContent(target.content) && lossyRewriteRefusal(path, target.content)) throw opError('source_changed', FILE_NOT_UTF8_MESSAGE, `gbrain sync --source ${row.source_id} reads the file again.`, { detail: 'file_not_utf8' });
+    return target;
   } finally { if (before instanceof FileBytes) before.close(); }
 }
 
@@ -579,6 +583,13 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
 async function keptWithoutFile(engine: BrainEngine, row: Pick<WriteRequest, 'source_id'> & Partial<Pick<WriteRequest, 'source_incarnation'>>, root: string, path: string): Promise<boolean> {
   const record = row.source_incarnation ? await readDeletesWithheld(engine, row.source_id, row.source_incarnation) : null;
   return record !== null && await isHeadPathAbsent(root, path) && await isHeadPathAbsent(root, path, undefined, record.target);
+}
+
+/** Whether a page never had a file: it records none and no commit of the checkout ever held its path. A folder without Git can't tell, because pages from before v0.32.7 record none either. */
+async function neverFiled(snapshot: PageSnapshot, root: string, path: string): Promise<boolean> {
+  if (!recordsNoFileOrigin(snapshot.page) || !checkoutGitMetadata(root)) return false;
+  const name = relative(root, path).split(sep).join('/');
+  return (await readDeletionProvenance(root, [name])).get(name)?.kind === 'never_committed';
 }
 
 async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof prepareFileTarget>[1], snapshot: PageSnapshot | null,
@@ -625,6 +636,10 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     }
     // #14041: sync kept this page although a commit removed its file, so there is no file left to delete.
     if (options.deleting === true && content === null && await keptWithoutFile(engine, row, root, path)) return undefined;
+    // #13854: a page that never had a file, such as one saved while its source had no folder, is only in the database, and
+    // its next save goes there too. No file is written for it here: it may be a page kept out of the folder on purpose. A
+    // Git-canonical source still refuses, because Git would not hold the save.
+    if (options.deleting !== true && content !== null && binding.canonical_git !== true && await waitingOnWhile(options.clock, 'git', () => neverFiled(snapshot, root, path))) return undefined;
     await observeShadowDriftReason(engine, { row, reason: 'canonical_file_missing' });
     // #6696 (A12): tagged, so a producer can refuse this before admission and the receipt says which refusal it was.
     throw opError('source_changed', 'The canonical file was removed outside coordinated publication.',
@@ -739,7 +754,7 @@ async function heldFileRefusal(engine: BrainEngine, row: Pick<WriteRequest, 'sou
 /**
  * Receipt reason for a page write that publishes no file. Invariant: for a
  * bound row, prepareFileTarget returns no target only for a live declared
- * db_only page whose file is absent, a page of a read-only mirror source
+ * db_only page whose file is absent, a page that never had a file in a Git checkout (#13854), a page of a read-only mirror source
  * (#5409), a page written while its source was unbound (#5254) in any state, or a page merged into its duplicate (#6948);
  * every other case returns a target or throws.
  */
@@ -1110,6 +1125,9 @@ async function segmentedContentHash(engine: BrainEngine, snapshot: PageSnapshot,
   return stream.finish(meta);
 }
 
+/** What an add answers when its page is below the connection's read floor: that it was saved, in how many chunks, and what the write gate says; no line, date or type of the page. */
+const BLIND_ADD_FIELDS = ['status', 'slug', 'source_id', 'chunks', 'noop', 'gate'];
+
 /**
  * Providers and parsing run before the OS lock and before any publication transaction.
  * `coordinated`: the caller publishes this mutation itself through the coordinator, whose
@@ -1131,13 +1149,26 @@ export async function preparePageMutation(unbounded: BrainEngine, row: WriteRequ
   }
   const prepared = prepareInlineOrSegmentedMutation(unbounded, row, _config, preparedIntent, signal, options,
     row.operation === 'delete_page' ? NOT_A_GUEST_WRITE : await prepareGuestWrite(unbounded, row, preparedIntent?.content ?? row.intent?.content));
-  if (row.operation !== 'edit_page' || !row.authority.remote || !isUnpinnedSectionAdd(row.intent)) return prepared;
-  // This add meets a page its caller may never have read, and a refusal names the page's headings: a caller that lost the
-  // page since submitting gets the authority refusal instead. Checked after the read, so it covers the text that was read.
-  return prepared.catch(async error => {
-    await authorizeStoredRequest(unbounded, row);
-    await authorizeStdioMember(unbounded, row.authority);
-    throw error;
+  if (row.operation !== 'edit_page' || !row.authority.remote) return prepared;
+  // The page can fall below the connection's read floor while the edit waits, so this asks on the text that was read, and on the locked page.
+  const belowFloor = (engine: BrainEngine) => editsBelowReadFloor(engine, row.authority, row.page_id, row.intent);
+  return prepared.then(ready => {
+    const { validate, apply } = ready;
+    let withheld = false;
+    ready.validate = async tx => { await validate?.(tx); withheld = await belowFloor(tx); };
+    ready.apply = async (tx, preimage) => {
+      const outcome = await apply(tx, preimage);
+      return withheld ? { ...Object.fromEntries(BLIND_ADD_FIELDS.flatMap(key => key in outcome ? [[key, outcome[key]]] : [])), diff_withheld: true } : outcome;
+    };
+    return ready;
+  }, async error => {
+    // An add without a revision meets a page its caller may never have read, and a refusal names the page's headings: a caller that lost the
+    // page since submitting gets the authority refusal instead. Checked after the read, so it covers the text that was read.
+    if (isUnpinnedSectionAdd(row.intent)) {
+      await authorizeStoredRequest(unbounded, row);
+      await authorizeStdioMember(unbounded, row.authority);
+    }
+    throw await belowFloor(unbounded) ? withoutPageText(error, row.slug) : error;
   });
 }
 

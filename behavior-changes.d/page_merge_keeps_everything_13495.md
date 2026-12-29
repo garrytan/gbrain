@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+When two pages become one (a sync merges two pages that record one file, or a file is renamed in Git onto the name of a page that is already there), facts, takes with their outcomes, open loops, saved versions, identities and links of the page that goes now move to the page that stays; before, some of them stayed on the hidden page and went when it was purged. Two different facts with the same row number both stay: the page that stays keeps its numbers and the other fact gets the next free one, so a fact's row number can change in a merge. Pages with different readers are not merged; when a file was renamed onto such a page on a brain with managed writes, the old page keeps its records, the automatic purge leaves it alone, and gbrain sync status --json lists the pair under identity_downgrades with the reason access_differs. Pages merged before this version are not changed by it; gbrain restore brings one back while it has not been purged.

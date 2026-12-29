@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -556,10 +556,13 @@ for (const backend of testBackends()) {
           await gitAsync(corruptDir, 'init', '-q', '-b', 'main');
           await gitAsync(corruptDir, 'config', 'user.email', 'test@example.com');
           await gitAsync(corruptDir, 'config', 'user.name', 'Test');
+          // `git commit` starts upkeep in the background; a lock it removes mid-delete makes rmSync leave the objects in place.
+          await gitAsync(corruptDir, 'config', 'maintenance.auto', 'false');
           writeFileSync(join(corruptDir, 'seed.md'), 'seed\n');
           await gitAsync(corruptDir, 'add', 'seed.md');
           await gitAsync(corruptDir, 'commit', '-q', '-m', 'seed');
           rmSync(join(corruptDir, '.git', 'objects'), { recursive: true, force: true });
+          expect(existsSync(join(corruptDir, '.git', 'objects'))).toBe(false);
           await expect(assertNewFileHeadFence(engine, {
             row: { source_id: 'default', worktree_id: binding.worktree_id, slug: 'notes/fresh' },
             binding: { ...binding, local_path: corruptDir, relative_path: '', canonical_git: true },

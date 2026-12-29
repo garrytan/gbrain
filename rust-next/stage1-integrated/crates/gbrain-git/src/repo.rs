@@ -1331,6 +1331,15 @@ impl Repo {
     }
     /// What a file last said before it was deleted, up to this commit.
     pub fn last(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        let Some(gone) = self.gone(commit, path)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .read_all(&format!("{gone}^"), &[path.into()])?
+            .remove(0))
+    }
+    /// The commit that took a file away last, up to this one.
+    pub fn gone(&self, commit: &str, path: &str) -> Result<Option<String>> {
         let mut c = self.git();
         let whole = format!("{}{path}", self.files.prefix);
         c.args([
@@ -1342,13 +1351,21 @@ impl Repo {
             "--",
             &whole,
         ]);
-        let gone = line(&mut c)?;
-        if gone.is_empty() {
-            return Ok(None);
-        }
-        Ok(self
-            .read_all(&format!("{gone}^"), &[path.into()])?
-            .remove(0))
+        Ok(Some(line(&mut c)?).filter(|gone| !gone.is_empty()))
+    }
+    /// What a commit says of itself: its saves, and why each was made.
+    pub fn message(&self, commit: &str) -> Result<String> {
+        line(self.git().args(["show", "-s", "--format=%B", commit]))
+    }
+    /// The new name that this commit gave to a file, if it did. Less alike, `changed` takes them for two files as well.
+    pub fn renamed(&self, commit: &str, path: &str) -> Result<Option<String>> {
+        let mut c = self.git();
+        c.args(["diff-tree", "--stdin", "-m", "-r", "-M90%", "--raw", "-z"])
+            .args(["--no-abbrev", "--diff-filter=R"]);
+        let all = differences(&output(&mut c, format!("{commit}\n").as_bytes())?);
+        let whole = format!("{}{path}", self.files.prefix);
+        let to = all.into_iter().find(|d| d.from == whole).map(|d| d.to);
+        Ok(to.and_then(|to| to.strip_prefix(&self.files.prefix).map(String::from)))
     }
 
     /// Whether the remote had this commit when it was last asked.

@@ -2839,6 +2839,7 @@
           "private activeEmbeddingColId",
           "private aliasFanoutRead",
           "private applyForwardReferenceBootstrap",
+          "private autocommit",
           "private autocommitSql",
           "private batchRetry",
           "private brainChunkEstimate",
@@ -5072,7 +5073,7 @@
           "retrieval_reflex_volunteer?: boolean | undefined",
           "retrieval_reflex_window_turns?: number | undefined",
           "schema_pack?: string | undefined",
-          "search?: { adaptive_return?: boolean; adaptive_return_entity_max?: number; adaptive_return_other_max?: number; adaptive_return_min_keep?: number; vector_legacy_guard?: boolean; hnsw_iterative_scan?: string; vector_halfvec_index?: boolean; cjk_keyword_deadline_ms?: number; keyword_statement_timeout_ms?: number; } | undefined",
+          "search?: { adaptive_return?: boolean; adaptive_return_entity_max?: number; adaptive_return_other_max?: number; adaptive_return_min_keep?: number; vector_legacy_guard?: boolean; hnsw_iterative_scan?: string; vector_halfvec_index?: boolean; cjk_keyword_deadline_ms?: number; keyword_statement_timeout_ms?: number; mode?: string; reranker?: { enabled?: boolean; model?: string; top_n_in?: number; timeout_ms?: number; }; contextual_retrieval?: string; contextual_retrieval_disabled?: boolean; } | undefined",
           "search_embedding_column?: string | undefined",
           "secrets?: { on_push?: \"redact\" | \"refuse\"; on_write?: \"off\" | \"redact\" | \"block\"; } | undefined",
           "self_upgrade?: { mode?: \"auto\" | \"notify\" | \"off\"; channel?: \"stable\" | \"alpha\" | \"latest\"; mode_prompted?: boolean; quiet_hours?: { start?: number; end?: number; tz?: string; }; failed_versions?: string[]; attempting_version?: string; last_check_ts?: number; last_applied_version?: string; autopilot_launcher?: \"external\"; serve_launcher?: \"external\"; worker_launcher?: \"external\"; } | undefined",
@@ -9065,7 +9066,7 @@
         "kind": "variable",
         "name": "LINK_EXTRACTOR_VERSION_TS",
         "signature": [
-          "\"2026-12-18T00:00:00Z\""
+          "\"2026-12-29T00:00:00Z\""
         ]
       },
       {

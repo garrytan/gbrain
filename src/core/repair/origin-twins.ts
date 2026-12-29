@@ -8,8 +8,8 @@
  * resolves exactly the approved items, one coordinated write per twin (`managed_maintenance_resolve_origin_twin`; an
  * unmanaged brain does the same in one maintenance transaction):
  *
- * - `merge` (verified duplicates, also what the sync-time heal runs): `mergeTwinInto` re-points what other pages say
- *   about the twin to the survivor, records the twin's slug as an alias, clears its origin, marks it database-only
+ * - `merge` (verified duplicates, also what the sync-time heal runs): `mergeTwinInto` moves everything that hangs on
+ *   the twin (links, facts, takes, open loops, versions and the rest) to the survivor, records the twin's slug as an alias, clears its origin, marks it database-only
  *   (`origin_twin`, so a restore writes no file and the purge removes none) and soft-deletes it;
  * - `detach` (a person's `--slug <keep>` choice on a held group): the other claimants forget the file and are marked
  *   `origin_twin`; they stay live with their content, links and history, so nothing is lost.
@@ -71,7 +71,7 @@ const previewFix = (sourceId: string) => readFix('Previews the duplicate-origin 
 export const ORIGIN_TWINS_CONSENT_TEXT = {
   what: 'Resolve each previewed duplicate-origin group: the canonical page keeps the file; each other page gives it up',
   why: 'Several live pages record the same file, which held that file out of every sync; the preview listed each group with its pages, revisions and verdict.',
-  risk: `A merged twin's inbound links, aliases, tags and facts others assert move to the surviving page, its slug becomes an alias, and it is soft-deleted (the file stays) and purged ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h later; gbrain restore brings back its text as a database-only page, and moved references stay on the survivor. A detached page only forgets the file and stays live.`,
+  risk: `Everything that hangs on a merged twin (links, facts, takes, open loops, aliases, tags someone added, saved versions) moves to the surviving page, its slug becomes an alias, and it is soft-deleted (the file stays) and purged ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h later; gbrain restore brings back its text as a database-only page, and what moved stays on the survivor. A detached page only forgets the file and stays live.`,
   user_message: `Resolve the previewed duplicate-origin groups? Merged twins are soft-deleted (the file stays) and purged after ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h`,
 };
 
@@ -350,7 +350,7 @@ async function droppedFrontmatter(tx: BrainEngine, pair: OriginTwinPair): Promis
   const of = (id: number) => { const raw = rows.find(row => Number(row.id) === id)?.frontmatter; return (typeof raw === 'string' ? JSON.parse(raw) : raw ?? {}) as Record<string, unknown>; };
   const survivor = of(pair.survivor.page_id), twin = of(pair.twin.page_id);
   return Object.fromEntries(Object.entries(twin).filter(([key, value]) => JSON.stringify(survivor[key]) !== JSON.stringify(value))
-    .map(([key, value]) => { const text = JSON.stringify(value) ?? 'null'; return [key, text.length > DROPPED_VALUE_MAX ? `${text.slice(0, DROPPED_VALUE_MAX)}… (truncated; the twin's page version holds it)` : value]; }));
+    .map(([key, value]) => { const text = JSON.stringify(value) ?? 'null'; return [key, text.length > DROPPED_VALUE_MAX ? `${text.slice(0, DROPPED_VALUE_MAX)}… (truncated; the page version saved before the merge, now in the surviving page's history, holds it)` : value]; }));
 }
 
 /** The write itself, inside the caller's transaction with both page keys held. */
@@ -365,8 +365,8 @@ async function applyOriginTwin(tx: BrainEngine, pair: OriginTwinPair, incarnatio
   const merged = await mergeTwinInto(tx, { sourceId: pair.source_id, incarnation, survivor: { page_id: pair.survivor.page_id, slug: pair.survivor.slug }, twin: { page_id: pair.twin.page_id, slug: pair.twin.slug } });
   return { status: 'origin_twin_resolved', ...base, links_moved: merged.links_moved.length, link_ids: merged.links_moved, facts_moved: merged.facts_moved.length,
     transitions_moved: merged.transitions_moved, tags_moved: merged.tags_moved, deduplicated: merged.deduplicated, dropped_frontmatter: dropped, restore_argv: restore,
-    restore_note: `${restore.join(' ')} brings back ${pair.twin.slug}'s own text as a database-only page within ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h; references moved to ${pair.survivor.slug} stay there. `
-      + `${pair.survivor.slug}'s frontmatter comes from ${pair.source_path}, so each key in dropped_frontmatter (the twin's value) is kept only in the twin's page version; `
+    restore_note: `${restore.join(' ')} brings back ${pair.twin.slug}'s own text as a database-only page within ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h; what moved to ${pair.survivor.slug} stays there. `
+      + `${pair.survivor.slug}'s frontmatter comes from ${pair.source_path}, so each key in dropped_frontmatter (the twin's value) is kept only in the page version saved before the merge, now in ${pair.survivor.slug}'s history; `
       + 'its free-text aliases answer for the survivor until the file is next imported. Add any of them to the file to keep them.' };
 }
 

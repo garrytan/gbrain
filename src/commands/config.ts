@@ -386,6 +386,7 @@ export async function tryRunConfigEngineFree(args: string[]): Promise<boolean> {
   (await import('./config/extra-words.ts')).refuseExtraConfigWords(args);
   if (args[1]?.startsWith('skills.resolver.') || args[1]?.startsWith('skills.follow.') || args[1] === 'skills.save_dir') return runSkillResolverKey(args);
   if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return true;
+  if (args[1]?.startsWith('search.') && await hostBrainSelected() && await (await import('../cli/rust-next/config.ts')).runRustNextConfig(args)) return true;
   if (args[0] !== 'set') return false;
   const key = args[1];
   const value = args.slice(2).find((a) => !a.startsWith('-'));
@@ -1343,14 +1344,6 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         );
         process.exit(1);
       }
-    }
-
-    // #5363: the consolidate phase falls back to 0.85 on a malformed value;
-    // refuse it here, where the operator can fix it.
-    if (key === 'cycle.consolidate.cluster_threshold') {
-      const { parseClusterThreshold } = await import('../core/cycle/phases/consolidate.ts');
-      try { parseClusterThreshold(value); }
-      catch (error) { console.error(`[config] ${(error as Error).message}`); process.exit(1); }
     }
 
     // #5461: think falls back to the default budget on a malformed value (and warns); refuse it here.

@@ -66,7 +66,13 @@ const LINKS = ['list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph',
 const READS = ['query', 'search', 'recall', ...LINKS];
 const repo = (source: string) => join(home, 'pages', source);
 const git = (source: string, ...args: string[]) => {
-  const p = Bun.spawnSync(['git', '-c', 'user.name=person', '-c', 'user.email=person@example.com', ...args], { cwd: repo(source) });
+  const run = () => Bun.spawnSync(['git', '-c', 'user.name=person', '-c', 'user.email=person@example.com', ...args], { cwd: repo(source) });
+  let p = run();
+  // The engine commits in there too, and Git lets only one of them in at a time.
+  for (let n = 0; n < 50 && p.stderr.toString().includes('index.lock'); n++) {
+    Bun.sleepSync(100);
+    p = run();
+  }
   expect(p.stderr.toString()).toBe('');
   return p.stdout.toString();
 };
@@ -600,6 +606,12 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     expect((await carol.call('capture', { ...note, content: 'Another' })).refused).toBe('idempotency_conflict');
     expect(await bob.call('capture', { content: note.content })).toMatchObject({ slug: kept.slug, revision: kept.revision, noop: true });
     expect((await bob.call('capture', { content: 'Mine', slug: 'older' })).refused).toBe('revision_required');
+    // More on its page leaves the text there. Once it's gone from there, nobody is told that it's kept.
+    const added = await carol.call('put_page', { slug: kept.slug, content: whole.content.concat('\nFixed on Monday.\n'), expected_revision: kept.revision });
+    expect(await bob.call('capture', { content: note.content.replaceAll('\n', '\r\n') })).toMatchObject({ slug: kept.slug, revision: added.revision, noop: true });
+    await carol.call('put_page', { slug: kept.slug, content: '# Pumps\n\nNothing to do.\n', expected_revision: added.revision });
+    const lost = await bob.call('capture', { content: note.content });
+    expect(lost).toMatchObject({ refused: 'revision_required', why: expect.stringContaining(kept.slug) });
     expect((await bob.call('capture', { content: ' \n ' })).refused).toBe('invalid_params');
     const event = await bob.call('capture', { content: 'We met.', slug: 'events/met', type: 'event', who: 'people/alice-example, people/bob-example', where: 'Lisbon' });
     expect((await bob.call('get_page', { slug: event.slug })).type).toBe('event');
@@ -678,6 +690,8 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     const agreed = await olga.call(asked.next.mcp.tool, asked.next.mcp.arguments);
     expect(agreed).toMatchObject({ state: 'committed', effect: { rule: 'active', fact: 'withdrawn' } });
     expect(await facts(carol, 'people/frank-example')).toEqual([]);
+    // Sent again, the fact is gone already, and the answer is the same.
+    expect(await olga.call(asked.next.mcp.tool, asked.next.mcp.arguments)).toEqual({ ...agreed, note: expect.any(String) });
     expect((await carol.call('get_page', { slug })).frontmatter).toMatchObject({ status: 'active', attribution: expect.stringMatching(/carol|codex.*approved/) });
     // At the terminal it is the owner.
     const typed = await gbrain(['correct', 'Write dates as 2026-03-01.', '--scope', 'team', '--source', 'team', '--json']);
@@ -685,6 +699,29 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     expect((await gbrain(['correct', 'status', typed.json().receipt_id])).out).toContain('is active');
     expect((await gbrain(['correct', '--scoped', 'Drafts only', '--json'])).json().code).toBe('engine_capability_missing');
     await Promise.all([alice.end(), carol.end(), olga.end()]);
+  }, 60_000);
+
+  test('at the terminal every source of the brain is the user\'s own, also one that nothing was set for', async () => {
+    const bare = mkdtempSync(join(tmpdir(), 'sb-'));
+    const [notes, at] = [join(bare, 'notes'), join(bare, 'b')];
+    const here = (...args: string[]) => gbrain(args, '', { GBRAIN_HOME: bare, GBRAIN_SOURCE: 'notes' });
+    try {
+      mkdirSync(join(bare, '.gbrain'));
+      writeFileSync(join(bare, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust-next', database_path: at, rust_next_bin: PROGRAM }));
+      writeFileSync(join(bare, 'sources.json'), JSON.stringify([{ source: 'notes', root: notes, branch: 'main' }]));
+      expect(Bun.spawnSync(['git', 'init', '-q', '-b', 'main', notes]).exitCode).toBe(0);
+      expect(await Bun.spawn([PROGRAM, 'create', at, '--columns', '{"tiny_4":4}', '--sources', join(bare, 'sources.json')], { stdout: 'ignore' }).exited).toBe(0);
+      for (const [scope, rule] of [['me', 'Ben never had a boat.'], ['team', 'Nobody here has a boat.']] as const) {
+        const { id } = (await here('remember', `Ben has a ${scope} boat`, '--entity', 'people/ben-example', '--provenance', 'a talk', '--json')).json();
+        const say = async () => (await here('correct', rule, '--fact-id', id, '--scope', scope, '--json')).json();
+        const done = await say();
+        expect(done).toMatchObject({ state: 'committed', source_id: 'notes', effect: { rule: 'active', fact: 'withdrawn' } });
+        expect(await say()).toEqual(done);
+      }
+    } finally {
+      await Bun.spawn([PROGRAM, 'stop', at], { stdout: 'ignore' }).exited;
+      rmSync(bare, { recursive: true, force: true });
+    }
   }, 60_000);
 
   test('how much is remembered in a conversation is said, and nothing is saved', async () => {

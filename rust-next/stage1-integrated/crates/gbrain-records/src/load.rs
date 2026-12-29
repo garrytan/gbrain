@@ -44,13 +44,13 @@ pub(crate) fn keep_copied(new: &mut Value, old: &Value) {
     }
 }
 /// The words alone, however they are spaced.
-fn words(text: &str) -> String {
+pub(crate) fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// In `kept` of a copied row: a print of what the file said of it when it was copied. As long as the file says that, the row stays as the other database had it.
 const SAID: &str = "said";
-fn print(row: &impl Serialize) -> Result<Value> {
+pub(crate) fn print(row: &impl Serialize) -> Result<Value> {
     let all = Sha256::digest(serde_json::to_vec(row)?);
     Ok(all[..8]
         .iter()
@@ -61,6 +61,13 @@ fn print(row: &impl Serialize) -> Result<Value> {
 /// Whether the file still says of this row what it said when it was copied.
 pub(crate) fn still_says(kept: &Value, print: &Value) -> bool {
     is_copied(kept) && kept.get(SAID) == Some(print)
+}
+/// Whether it's still as it was copied, and the file says of it what it did then.
+pub(crate) fn is_as_copied(kept: &Value) -> bool {
+    is_copied(kept) && has_print(kept)
+}
+pub(crate) fn has_print(kept: &Value) -> bool {
+    kept.get(SAID).is_some()
 }
 fn note(kept: &mut Value, print: Value) {
     if let Some(kept) = kept.as_object_mut() {
@@ -98,6 +105,8 @@ pub(crate) trait OnPage: Row {
     fn is(&self, other: &Self) -> bool;
     /// Whether the other database can have made this row from that in the file.
     fn is_from(&self, said: &Self) -> bool;
+    /// Whether it's also from that very place, where the file has several that `is_from` takes for it.
+    fn is_right_there(&self, said: &Self) -> bool;
     /// Several rows can come from one place in the file.
     const SHARE: bool;
     /// Whether this copied row and that in the file have the same number in the table of the page. Both databases go by those.
@@ -108,11 +117,14 @@ pub(crate) trait OnPage: Row {
     fn kept_of(&mut self) -> &mut Value;
     /// Without what only the store knows.
     fn bare(&self) -> Self;
+    /// Whoever reads the page's file learns nothing from it. `said` is what the file says of it, and `text` its words.
+    fn says_no_more(&self, said: &Self, text: &str) -> bool;
     /// This one is from the file, and `had` is what was copied.
     fn goes_on(&mut self, had: &Self);
 }
 macro_rules! on_page {
-    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, $number:expr, $covers:expr, |$c:ident| $bare:expr) => {
+    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, $there:expr, $number:expr, $covers:expr, |$c:ident| $bare:expr,
+     |$t:pat_param| $over:expr, $more:expr) => {
         impl OnPage for $name {
             const SHARE: bool = $share;
             fn is(&self, other: &Self) -> bool {
@@ -122,6 +134,10 @@ macro_rules! on_page {
             fn is_from(&self, said: &Self) -> bool {
                 let ($a, $b) = (self, said);
                 $from
+            }
+            fn is_right_there(&self, said: &Self) -> bool {
+                let ($a, $b) = (self, said);
+                $there
             }
             fn same_number(&self, said: &Self) -> Option<bool> {
                 let same: fn(&Self, &Self) -> Option<bool> = $number;
@@ -136,6 +152,10 @@ macro_rules! on_page {
             }
             fn kept_of(&mut self) -> &mut Value {
                 &mut self.kept
+            }
+            fn says_no_more(&self, said: &Self, text: &str) -> bool {
+                let ($a, $b, $t) = (self, said, text);
+                $over && $more.iter().all(|(a, b)| a.is_empty() || a == b)
             }
             fn bare(&self) -> Self {
                 let mut $c = self.clone();
@@ -159,26 +179,51 @@ on_page!(
     Link,
     true,
     |a, b| (a.to, &a.to_slug, &a.kind) == (b.to, &b.to_slug, &b.kind),
-    // The two don't call each kind the same.
-    FOUND.contains(&&*a.source) && (a.to, &a.to_slug) == (b.to, &b.to_slug),
+    // The two don't call each kind the same. What is in the table of links is there as it was written, and one from elsewhere names another page that says it, or none.
+    if [a, b].iter().all(|l| FOUND.contains(&&*l.source)) { (a.to, &a.to_slug) == (b.to, &b.to_slug) } else { a.is(b) && a.source == b.source && a.origin != 0 && [0, a.origin].contains(&b.origin) },
+    (a.source == "frontmatter") == (b.source == "frontmatter"),
     |_, _| None,
     // What somebody wrote into the table of links is always there.
     |a, b| a.is(b) && a.past == b.past && FOUND.contains(&&*b.source),
-    |c| (c.to, c.to_slug, c.origin) = (0, String::new(), 0)
+    |c| (c.to, c.to_slug, c.origin) = (0, String::new(), 0),
+    |text| a.past == b.past,
+    [
+        (&a.kind, &b.kind),
+        // What the text around it was.
+        (
+            &a.context,
+            if text.contains(&words(&a.context)) {
+                &a.context
+            } else {
+                &b.context
+            }
+        ),
+        (&a.start, &b.start),
+        (&a.end, &b.end),
+        (&a.stated_on, &b.stated_on)
+    ]
 );
 on_page!(
     TimelineEntry,
     false,
     |a, b| a.date == b.date && words(&a.summary) == words(&b.summary),
     a.is(b),
+    (&a.detail, &a.source) == (&b.detail, &b.source),
     |_, _| None,
-    |a, b| a.is(b) && (&a.detail, &a.source) == (&b.detail, &b.source),
-    |c| c.event_page = 0
+    |a, b| a.is(b) && a.is_right_there(b),
+    |c| c.event_page = 0,
+    |_| true,
+    [
+        (&a.detail, &b.detail),
+        (&a.source, &b.source),
+        (&a.event, &b.event)
+    ]
 );
 on_page!(
     Take,
     false,
     |a, b| a.holder == b.holder && words(&a.claim) == words(&b.claim),
+    a.is(b),
     a.is(b),
     |a, b| match (row_num(&a.kept), row_num(&b.kept)) {
         (Some(a), Some(b)) => Some(a == b),
@@ -186,7 +231,13 @@ on_page!(
     },
     // What the file says of a take counts, whatever stays beside it.
     |_, _| false,
-    |c| c.replaced_by = 0
+    |c| c.replaced_by = 0,
+    |_| true,
+    [
+        (&a.kind, &b.kind),
+        (&a.since, &b.since),
+        (&a.until, &b.until)
+    ]
 );
 
 type Numbered<T> = Vec<(u64, T)>;
@@ -247,7 +298,7 @@ pub(crate) fn with_copied<T: OnPage + Clone>(
 }
 
 /// Links that a program finds in a text. The two don't call each kind the same.
-const FOUND: [&str; 5] = [
+pub(crate) const FOUND: [&str; 5] = [
     "frontmatter",
     "markdown",
     "mentions",
@@ -274,24 +325,27 @@ impl Said {
             .count()
     }
 }
-/// Each place in the file stands for one row, or for all that can have been made from it.
-fn found<T: OnPage>(rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Print)>> {
+/// Each place in the file stands for one row, or for all that can have been made from it. One that is right there goes before one that is only like it.
+fn found<T: OnPage>(mut rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Print)>> {
+    rows.retain_mut(|r| !*r.1.stays());
     let mut left: Vec<Option<&T>> = said.iter().map(Some).collect();
-    let mut out = Vec::new();
-    for (n, mut r) in rows {
-        if *r.stays() {
-            continue;
+    let mut from: Vec<Option<&T>> = vec![None; rows.len()];
+    for (same, right_there) in [(true, true), (true, false), (false, true), (false, false)] {
+        for ((_, r), from) in rows.iter().zip(&mut from).filter(|r| r.1.is_none()) {
+            let can_be = |s: &T| {
+                r.is_from(s)
+                    && r.same_number(s).unwrap_or(true)
+                    && (!same || r.is(s))
+                    && (!right_there || r.is_right_there(s))
+            };
+            let at = left.iter().position(|s| s.is_some_and(can_be));
+            *from = at.and_then(|i| if T::SHARE { left[i] } else { left[i].take() });
         }
-        let at = |by: fn(&T, &T) -> bool| left.iter().position(|s| s.is_some_and(|s| by(&r, s)));
-        let at = if T::SHARE {
-            at(|r, s| r.is_from(s) && r.is(s)).or_else(|| at(T::is_from))
-        } else {
-            at(|r, s| r.is_from(s) && r.same_number(s).unwrap_or(true))
-        };
-        let from = at.and_then(|i| if T::SHARE { left[i] } else { left[i].take() });
-        out.push((n, from.map(|s| print(&s.bare())).transpose()?));
     }
-    Ok(out)
+    let print = |((n, _), from): (&(u64, T), Option<&T>)| {
+        Ok((*n, from.map(|s| print(&s.bare())).transpose()?))
+    };
+    rows.iter().zip(from).map(print).collect()
 }
 
 impl Writer<'_> {
@@ -432,6 +486,7 @@ impl<T: Tables> Reader<T> {
             links.push(Link {
                 to: to.unwrap_or(0),
                 to_slug: to.map_or(slug.clone(), |_| String::new()),
+                origin: page,
                 ..link.clone()
             });
         }

@@ -27,7 +27,7 @@ import { unboundBindCommand } from './unbound-source.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
-import { ownerUnavailableReason } from './owner-refusal.ts';
+import { lostOwnerHint, ownerUnavailableReason } from './owner-refusal.ts';
 import { sha256 } from './digest.ts';
 import { isWindowsColonTarget } from './native-file-target.ts';
 import { ERROR_CATALOGUE } from '../error-catalogue.ts';
@@ -61,6 +61,8 @@ export interface SyncEntry { path: string; sourcePath: string; action: 'import' 
   unownedDeletion?: boolean;
   /** #13015: delete of a live page superseded by an undone rename; automatic purge holds it even with a live content twin. */
   keepWithTwin?: boolean;
+  /** #13241: Git renamed the deleted file onto the name of this live page, which gets everything that hangs on the deleted one. */
+  movedTo?: { slug: string; pageId: number };
   /** #13015: live page whose deletion waits on this undone-rename revival (not a rename move). */
   undoneFrom?: SyncRename;
   /** G3: a strict source's entry; the freeze reads its commit alone and publication never compares the working tree. */
@@ -329,7 +331,7 @@ export async function resolveManagedSyncContext(engine: BrainEngine, opts: SyncO
       unbound
         ? `Source ${sourceId} has a checkout path (${source.local_path}) but no canonical owner, so it is database-only and there is no checkout to sync; nothing changed. `
           + `To make this host its owner (a brain-wide change: ask the user first), preview with gbrain sources writer claim ${sourceId} --path ${source.local_path} --dry-run --json, then ${unboundBindCommand(sourceId, source.local_path)}; afterwards run gbrain sync --no-pull --source ${sourceId}.`
-        : `Source ${sourceId} is archived, re-registered, or not bound to an active worktree owned by this host. Run its sync on the owner host that gbrain sources writer status --source ${sourceId} --json names; do not claim or transfer the source to make this host the owner.`,
+        : `Source ${sourceId} is archived, re-registered, or not bound to an active worktree owned by this host. Run its sync on the owner host that gbrain sources writer status --source ${sourceId} --json names; do not claim or transfer the source to make this host the owner.${reason === 'host_mismatch' ? ` ${lostOwnerHint(binding?.owner_host_id)}` : ''}`,
       { ...(reason ? { reason } : {}), ...(deterministic ? { retryable: false } : {}),
         fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Shows the owning host, binding state and incarnation of the source.' } });

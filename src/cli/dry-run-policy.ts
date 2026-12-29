@@ -37,7 +37,7 @@ const paths = (...names: string[]): PreviewForm[] => names.map(path => ({ path }
 const SOURCES: readonly PreviewForm[] = [
   ...paths('add', 'remove', 'archive', 'restore', 'reclone', 'purge', 'attach', 'detach', 'mirror-readonly', 'mirror-writable', 'set-sync', 'set-extract-atoms',
     'refresh', 'git-reconcile', 'host-repo', 'reindex', 'canonical', 'set-path', 'retry-held', 'reset-upstream', 'harden', 'pull', 'unharden'),
-  ...paths('writer retry-effects', 'writer settle-effects', 'writer git-durability', 'writer claim', 'writer activate', 'writer deactivate',
+  ...paths('writer retry-effects', 'writer settle-effects', 'writer git-durability', 'writer claim', 'writer activate', 'writer deactivate', 'writer release',
     'writer transfer prepare', 'writer transfer accept', 'writer transfer cancel'),
 ];
 

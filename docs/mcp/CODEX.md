@@ -56,6 +56,17 @@ sometimes lists no gbrain tools. Codex 0.147 to 0.150 have no such setting and
 ignore the key, except that `codex exec --strict-config` refuses to load a
 config that has it; upgrade Codex to 0.151 or newer to get the longer wait.
 
+Codex 0.180 and newer start a local MCP server only when a session first calls
+one of its tools. gbrain's hooks ask that server for the context they add, so
+until then a session got none. Setup therefore also sets
+`mcp_lazy_stdio_startup = false` under `[features]`, and Codex starts every
+local MCP server in that config with the session, as older versions do. An
+existing install gets the line from `gbrain post-upgrade` or by running
+`gbrain setup codex` again. Set it to `true` to undo that: setup keeps a value
+you set, and `--remove` deletes only its own `false`. If your `features` are
+written as an inline table or dotted keys, setup leaves them alone and says so.
+With the plugin or `codex mcp add` alone, add the line yourself.
+
 ## Install as a Codex plugin (recommended)
 
 gbrain ships as a native Codex plugin — MCP server + a curated brain-first
@@ -328,6 +339,6 @@ codex mcp remove gbrain
   the pull path: at the start of a topical thread and after a compaction, call
   `context_pack(entities, budget_tokens)` to warm the standing entities; on a
   periodic wake call `delta(session_id, budget_tokens)` for "what changed since
-  my last wake" (deduped per session). Both are zero-LLM, sub-second, world-only
-  by default, and on every surface, `--surface verbs` included. See
+  my last wake" (deduped per session). Both are zero-LLM, sub-second, with
+  private notes for the brain owner only, and on every surface, `--surface verbs` included. See
   [ambient recall](../guides/ambient-recall.md) for the placement frontier.

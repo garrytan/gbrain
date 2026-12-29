@@ -91,7 +91,7 @@ pub struct Followed {
 }
 
 impl<T: Tables> Reader<T> {
-    fn private_on(&self, id: u64) -> Result<BTreeSet<String>> {
+    pub(crate) fn private_on(&self, id: u64) -> Result<BTreeSet<String>> {
         let mut private = BTreeSet::new();
         for fact in self.facts_of(id)? {
             let f = self.get::<Fact>(fact, 0)?;
@@ -495,7 +495,7 @@ impl Writer<'_> {
         self.put_links(id, &new, &shown.links)
     }
     /// What others get of a text without these claims. What they didn't get of it before, such as somebody's own takes in a copied page, they don't get now.
-    fn still_open(&self, row: &Page, body: &Body, is_private: &dyn Fn(&str) -> bool) -> Shown {
+    pub(crate) fn still_open(&self, row: &Page, body: &Body, is_private: &dyn Fn(&str) -> bool) -> Shown {
         let (truth, timeline) = body.open.clone().unwrap_or_else(|| {
             let Body {
                 truth, timeline, ..

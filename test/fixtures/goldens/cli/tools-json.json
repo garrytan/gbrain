@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 374417,
-    "stdoutSha256": "6520561f30815422663e5af1eb000e7a36e6e6c56f201eb62ac4de53c820b9e5",
+    "stdoutBytes": 375408,
+    "stdoutSha256": "03ca87220e9be2d855beae91a0eb17d5bb60cbf0181d7855b296cf7c7963e89c",
     "toolNames": [
       "remember",
       "entity",
@@ -483,7 +483,7 @@
         "scope": "read"
       },
       {
-        "description": "Expire a fact by fact_id (not slug). Idempotent; audit kept.",
+        "description": "Expire fact_id and all facts with its words, any date. Idempotent.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -8802,6 +8802,7 @@
         "mutating": false,
         "name": "recall",
         "parameters": {
+          "after_fact_id": "integer?",
           "budget_policy": "string?",
           "budget_tokens": "number?",
           "cursor": "string?",
@@ -8823,6 +8824,7 @@
           "return_window": "number?",
           "session_id": "string?",
           "since": "string?",
+          "since_by": "string?",
           "source_id": "string?",
           "source_ids": "array?",
           "supersessions": "boolean?",
@@ -8831,6 +8833,10 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "after_fact_id": {
+              "description": "resume_after.after_fact_id of the previous since_by saved page.",
+              "type": "integer"
+            },
             "budget_policy": {
               "description": "Default facts_first.",
               "enum": [
@@ -8940,6 +8946,14 @@
               "description": "ISO 8601 or 8 hours ago.",
               "type": "string"
             },
+            "since_by": {
+              "description": "With since: event time (default) or save time, oldest page first; resume_after gives the next page.",
+              "enum": [
+                "event",
+                "saved"
+              ],
+              "type": "string"
+            },
             "source_id": {
               "description": "One source.",
               "type": "string"
@@ -8983,11 +8997,13 @@
           "intent": "string?",
           "min_trust": "string?",
           "prefer_source_id": "string?",
+          "prior_context": "string?",
           "profile": "boolean?",
           "project": "string?",
           "session_id": "string?",
           "since": "string?",
-          "source_id": "string?"
+          "source_id": "string?",
+          "window": "string?"
         },
         "required_scopes": [],
         "schema": {
@@ -9036,7 +9052,7 @@
               "type": "array"
             },
             "include_private": {
-              "description": "Local trusted callers only.",
+              "description": "false leaves out private notes; only the brain owner gets them.",
               "type": "boolean"
             },
             "include_quarantined": {
@@ -9071,6 +9087,10 @@
               "description": "Source to try first (thin clients send .gbrain-source here); never narrows.",
               "type": "string"
             },
+            "prior_context": {
+              "description": "With window: context already shown, not repeated.",
+              "type": "string"
+            },
             "profile": {
               "description": "true: add your own profile (facets, constraints, relationships, preferences).",
               "type": "boolean"
@@ -9089,6 +9109,10 @@
             },
             "source_id": {
               "description": "Resolve entities in this source only. Default: your source first, then every source you can read.",
+              "type": "string"
+            },
+            "window": {
+              "description": "For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is.",
               "type": "string"
             }
           },
@@ -9144,7 +9168,7 @@
               "description": "Entities for thread events (array or CSV, max 8)."
             },
             "include_private": {
-              "description": "Local trusted callers only.",
+              "description": "false leaves out private notes; only the brain owner gets them.",
               "type": "boolean"
             },
             "min_trust": {

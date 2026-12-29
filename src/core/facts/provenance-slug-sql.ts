@@ -74,6 +74,14 @@ export function factProvenanceSlugSql(f: string): string {
   return `NULLIF(regexp_replace(${raw}, '\\.md$', ''), '')`;
 }
 
+/** The input a fact records for page id `id` (text), when that page went and the fact's own label doesn't keep it from those who could not read the page: a fact on a member's own page, or a `world` one that may not become `private`. No page has such a key. */
+export const closedInputKeySql = (id: string): string => `('~closed:' || ${id})`;
+/** Fact `f` came from a page that its member, or some reader, could not read and that is gone now (`closedInputKeySql`). */
+export const cameFromClosedPageSql = (f: string): string => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
+    WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`;
+/** `world` fact `f` stays with the owner: the page it came from was not open to everyone, and its label could not say so when that page went (gone-page-readers.ts). */
+export const sharedFromClosedPageSql = (f: string): string => `(${f}.visibility = 'world' AND ${cameFromClosedPageSql(f)})`;
+
 /** Fast-path guard: true when any fact has a recorded page derivation input. */
 export function factDerivationInputPagesExistSql(alias = 'elig_di_any'): string {
   return `EXISTS (SELECT 1 FROM derivation_inputs ${alias} WHERE ${alias}.derived_table = 'facts' AND ${alias}.input_table = 'pages' LIMIT 1)`;

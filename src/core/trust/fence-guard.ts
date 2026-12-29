@@ -41,6 +41,7 @@ import { currentWriteTrust, openedFactRowSql } from '../persistence/context.ts';
 import type { WriteGateConfig } from '../write-gate.ts';
 import { decideFactWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../write-gate-store.ts';
 import { gateInput } from './gate-outcomes.ts';
+import { readsFile } from './deleted-lines.ts';
 import { insertTrustProposal } from './proposals.ts';
 import { recordContestedFact } from './supersede-handlers.ts';
 import { compareTrust, guessKeepsFactSql, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from './tier.ts';
@@ -193,7 +194,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
             ...(widened.has(Number(g.row_num)) ? { visibility: { from: widened.get(Number(g.row_num))!.from, to: 'world' } } : {}) })).proposal_ref);
         } else {
           const { id } = await insertTrustProposal(db, { action: 'forget', sourceId, target: { table: 'facts', id: Number(g.id) }, proposer: 'fence_projection',
-            before: { guard: 'fence_projection', fact: { id: Number(g.id), tier: storedTrustTier(g.trust_tier) }, writer_tier: (await writerTrust(db)).tier, slug } });
+            before: { guard: 'fence_projection', fact: { id: Number(g.id), tier: storedTrustTier(g.trust_tier) }, writer_tier: (await writerTrust(db)).tier, slug, ...(readsFile(await writerTrust(db)) ? { from_file: true } : {}) } });
           refs.push(`tp${id}`);
         }
       }
@@ -222,7 +223,8 @@ export async function factsAboveWriter(tx: BrainEngine, sourceId: string, slug: 
 /** What a lower-tier write would have done to a held take or timeline row. */
 export type HeldChange = 'removed' | 'replaced' | 'deactivated' | 'detail_changed';
 export type HeldTable = 'takes' | 'timeline_entries';
-export interface HeldRow { id: number; tier: TrustTier; change: HeldChange }
+/** `gone` false: a removed row whose line the page still has in another form. */
+export interface HeldRow { id: number; tier: TrustTier; change: HeldChange; gone?: boolean }
 
 const OPEN_CONTEST = (table: HeldTable) => `EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.action = 'forget'
   AND tp.target_table = '${table}' AND tp.target_id = x.id)`;
@@ -291,14 +293,14 @@ export async function guardTakeRows(tx: BrainEngine, incoming: ReadonlyArray<{ p
   return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), row_num: Number(r.row_num), tier: storedTrustTier(r.trust_tier), change: r.change }));
 }
 
-/** Files the owner's `forget` proposal for each held row (an open one is reused); returns their tp refs. */
+/** Files the owner's `forget` proposal for each held row (an open one is reused); returns their tp refs. A row a file read finds removed waits as `from_file` (trust/deleted-lines.ts). */
 export async function contestHeldRows(tx: BrainEngine, input: { sourceId: string; slug: string; table: HeldTable; proposer: string; writer?: TrustTier; rows: readonly HeldRow[] }): Promise<string[]> {
   if (!input.rows.length) return [];
-  const writer = input.writer ?? (await currentWriteTrust(tx))?.tier ?? 'unknown';
+  const trust = await currentWriteTrust(tx), writer = input.writer ?? trust?.tier ?? 'unknown', fromFile = input.proposer === 'fence_projection' && readsFile(trust);
   const refs: string[] = [];
   for (const row of input.rows) {
     const { id } = await insertTrustProposal(tx, { action: 'forget', sourceId: input.sourceId, target: { table: input.table, id: row.id }, proposer: input.proposer,
-      before: { guard: input.proposer, change: row.change, row: { id: row.id, tier: row.tier }, writer_tier: writer, slug: input.slug } });
+      before: { guard: input.proposer, change: row.change, row: { id: row.id, tier: row.tier }, writer_tier: writer, slug: input.slug, ...(fromFile && row.change === 'removed' && row.gone !== false ? { from_file: true } : {}) } });
     refs.push(`tp${id}`);
   }
   return refs;

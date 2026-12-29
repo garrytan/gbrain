@@ -255,6 +255,9 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       // A private fact is beside the others, on a page that only its owner opens.
       expect([(await get('companies/memory/unattributed')).out, (await get('companies/memory/unattributed', '--as', 'bob')).err]).toEqual([expect.stringContaining('a walrus'), expect.stringContaining('page_not_found')]);
       expect(await answer('Acme walrus', 'bob', mine)).not.toContain('a walrus');
+      const facts = JSON.parse((await gbrain(mine, ['recall', '--entity', 'companies/acme-example', '--json'])).out).facts.map((f: { fact: string }) => f.fact);
+      expect(facts).toEqual(expect.arrayContaining(['Acme sells pelican feed', 'Acme is in debt to a walrus']));
+      expect([(await gbrain(mine, ['search', 'saffron', '--as', 'bob'])).out, (await gbrain(mine, ['search', 'walrus', '--as', 'bob'])).out]).toEqual([expect.stringContaining('people/alice-example'), expect.not.stringContaining('a walrus')]);
 
       const secret = await get('meetings/secret');
       expect(secret.out).toContain('Nobody may know about the lighthouse.');
@@ -274,6 +277,9 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       expect(await found(alice, 'trombones')).toContain('companies/acme-example');
       expect(await found(bob, 'trombones')).toContain('companies/acme-example');
       expect((await soon(committed('default', 'companies/acme-example'), t => t.includes('trombones')))).toContain('trombones');
+
+      const facts = JSON.stringify(await bob.call('recall', { entity: 'companies/acme-example' }));
+      expect([facts.includes('Acme sells pelican feed'), facts.includes('walrus')]).toEqual([true, false]);
 
       const hers = await read(bob, 'people/alice-example');
       expect(hers.content).toContain('She grows saffron.');
@@ -334,8 +340,6 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       expect((await get('notes/deleted')).code).not.toBe(0);
       expect((await gbrain(mine, ['put', 'notes/deleted'], 'A fjord now.\n')).code).toBe(0);
       expect(await finds('fjord', 'bob', mine)).toEqual(['default/notes/deleted']);
-      expect((await gbrain(mine, ['pages', 'move', 'notes/long', '--from', 'default', '--to', 'desk'])).out).toContain('Nothing was moved');
-      expect((await get('notes/long')).code).toBe(0);
     }, 60_000);
 
     test('no row went with a change: only the changed pages differ from Postgres', async () => {
@@ -354,6 +358,54 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       expect(found.private_marks.first.filter(d => !changed.test(d.name) && d.what !== 'repository')).toEqual([]);
       expect(first.filter(d => ['fact', 'take', 'entry', 'link'].includes(d.what) && d.how !== 'extra')).toEqual([]);
       for (const source of SOURCES) for (const word of [...PRIVATE, 'walrus', 'kazoo']) expect({ source, word, there: inGit(to, source).includes(word) }).toEqual({ source, word, there: false });
+    }, 120_000);
+
+    test('a page goes to another source with all that came with it, and to somebody\'s own and back without opening any of it', async () => {
+      const slug = 'people/alice-example';
+      const move = async (from: string, dest: string, ...flags: string[]) => {
+        const args = ['pages', 'move', slug, '--from', from, '--to', dest, ...flags, '--json'];
+        const seen = JSON.parse((await gbrain(mine, args)).out);
+        const done = await gbrain(mine, [...args, '--apply', '--expect', seen.hash]);
+        expect([done.code, JSON.parse(done.out)]).toMatchObject([0, { status: 'moved', blocked: [], pages: [{ slug, status: 'moved' }] }]);
+      };
+      const differ = async () => {
+        stop(to);
+        const all = JSON.parse((await run('compare', to, ['--json'])).out).differences as { count: number; first: Array<{ what: string; name: string; how: unknown }> };
+        expect(all.first.length).toBe(all.count);
+        return all.first;
+      };
+      const before = await differ();
+      const text = (await get(slug)).out;
+      await move('default', 'desk');
+      const there = await get(slug, '--source', 'desk');
+      expect([there.out, (await get(slug, '--source', 'default')).code === 0]).toEqual([text, false]);
+      expect(there.err).toContain('kept_beside');
+      const bob = await agent(mine, 'bob', 'desk');
+      const his = async (source_id: string) => JSON.stringify(await bob.call('get_page', { slug, source_id, include_content: true, include_deleted: true }));
+      expect(await his('desk')).toContain('She grows saffron.');
+      expect(await his('desk')).not.toContain('quietly');
+      expect(await finds('saffron', 'bob', mine)).toEqual([`desk/${slug}`]);
+      expect(await soon(committed('desk', slug), t => t.includes('saffron'))).toContain('She grows saffron.');
+      await bob.end();
+      // Each of its rows is there with nothing changed but the source, and links to it keep its name.
+      const rows = (await differ()).filter(d => !before.some(b => Bun.deepEquals(b, d)));
+      expect(rows.filter(d => d.what === 'fact').length).toBeGreaterThan(5);
+      for (const { what, how } of rows) {
+        const may = { page: ['content_hash', 'frontmatter', 'other_names', 'revision', 'source', 'updated_at'], fact: ['source'], link: ['to', 'to_slug'] }[what];
+        expect({ what, how }).toEqual({ what, how: { other_fields: may } });
+      }
+
+      await move('desk', 'hers');
+      expect((await get(slug, '--source', 'hers')).out).toBe(text);
+      await move('hers', 'default');
+      const back = await get(slug);
+      expect([back.out, back.err]).toEqual([expect.stringMatching(/visibility: private[^]*She grows saffron\./), expect.stringContaining('kept_beside')]);
+      const again = await agent(mine, 'bob', 'desk');
+      for (const source_id of ['default', 'desk', 'hers']) expect((await again.call('get_page', { slug, source_id, include_deleted: true })).refused).toBe('page_not_found');
+      await again.end();
+      expect(await finds('saffron', 'bob', mine)).toEqual([]);
+      const gone = (await differ()).filter(d => ['fact', 'take', 'entry', 'link', 'version'].includes(d.what) && (d.how === 'missing' || d.how === 'extra') && !before.some(b => Bun.deepEquals(b, d)));
+      expect(gone).toEqual([]);
     }, 120_000);
 
     test('without its records it is no brain, and says so', async () => {

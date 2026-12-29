@@ -101,6 +101,18 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   A reworded claim, a claim about another entity, captured prose and
   extracted facts aren't matched, and the page file in the brain repository
   still holds the restated text.
+- **A line you delete in a note's file waits for you when it is more trusted
+  than the file.** Once an agent has written in a note, its facts, takes and
+  timeline lines rank above what a sync reads from the file, so the sync keeps
+  them: the file may only be older than what was saved. The sync names the note
+  and how many lines wait, `gbrain trust review --waiting <slug>` lists them,
+  and `gbrain trust review --accept-all --from <source> --waiting <slug>`
+  deletes all of one note after one typed confirmation. `gbrain trust drop
+  tp<N>` keeps a line, which may then be written back into the file. Until you
+  decide, a waiting line stays in answers and out of the file, and no later
+  sync decides it for you. A tag you delete there stays without being listed,
+  and so do the facts of a Facts section you delete as a whole: those can be
+  written back, so delete the lines and keep the table.
 
 These defaults come from a preregistered paid eval with Opus 5.5, Sonnet 5.5
 and GPT-6.1 Sol (gbrain-evals
@@ -214,9 +226,14 @@ remember {fact: "acme-example MRR was 44k in March", entity: "companies/acme-exa
 
 The claim is stored on the fact and in the entity page's `## Facts` table, so a
 re-import keeps it. In a `remember` batch each item carries its own claim
-fields; they are never shared across items. Saving the same text again with a
-claim adds the claim to a copy saved without one, and never changes a claim
-already saved (the response says `claim_ignored: existing_claim`).
+fields; they are never shared across items. Saving the same text again adds
+what the saved copy lacks (a claim, a start date, a later end) and keeps the
+rest of it. When the text comes with another value, unit, period, month or
+start date, or an earlier end, it is another fact and both stay: one sentence
+can hold a figure for every month. Name the old fact with `replaces` when the
+new one corrects it. Forgetting a claim still withdraws its sentence, so it
+ends every figure saved with that text; the reply lists the others in
+`also_expired`.
 
 Two facts conflict when they are about the same entity and state the same
 metric, unit and period in the same as-of bucket: the `valid_from` day, or its

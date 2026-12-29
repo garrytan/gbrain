@@ -3,7 +3,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 /** Every row of every table, as text, but for what a running process writes about itself. */
 const PROCESS = /^(persistence_(consumers|brain|claims?|heartbeats?|sessions?)|gbrain_cycle_locks|sync_notifier_leases|minion_.*|mcp_.*|oauth_.*|access_tokens|.*_heartbeats?|search_stats.*|query_.*)$/;
 /** Config keys and columns a server's own upkeep changes while it runs. */
-const UPKEEP: Record<string, string> = { config: "SELECT * FROM config WHERE key NOT IN ('persistence.true_up.compacted_through', 'persistence.maintenance.last_compaction')", persistence_worktrees: "SELECT to_jsonb(w) - 'heartbeat_at' FROM persistence_worktrees w",
+const UPKEEP: Record<string, string> = { config: "SELECT * FROM config WHERE key NOT IN ('persistence.true_up.compacted_swept_through', 'persistence.maintenance.last_compaction')", persistence_worktrees: "SELECT to_jsonb(w) - 'heartbeat_at' FROM persistence_worktrees w",
   // A server registers itself some time after it answers.
   persistence_local_writers: "SELECT * FROM persistence_local_writers WHERE lane = 'cli'" };
 export async function tableDigests(engine: BrainEngine): Promise<Record<string, string>> {

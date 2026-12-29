@@ -20,6 +20,8 @@ import { LINK_EXTRACTION_GENERATION_KEY } from './line-grammar.ts';
  * Pinned by test/link-extractor-bump-notes.test.ts.
  */
 export const EXTRACTOR_BUMP_NOTES: Readonly<Record<string, string>> = {
+  '2026-12-29T00:00:00Z': "Naming a page no longer counts as a statement: a link's address or title and the word portfolio alone no longer make a person's company links `invested_in`, and `[a person] is a co-founder` no longer makes that person the thing founded, so every page re-extracts its links once, brain-wide (zero model calls), and wrong edges written before go away. " +
+    'Plain `gbrain extract --stale` drains it 30 minutes per run and resumes (the cron default); `gbrain extract --stale --catch-up` finishes it in one run on the brain host. `gbrain extract --stale --dry-run --json` reports `actionable: 0` when done.',
   '2026-12-18T00:00:00Z': 'Transcript-origin pages no longer populate wanted_links, and shell expressions or non-note asset extensions are rejected as wanted targets, so every page re-extracts its links once, brain-wide (zero model calls) to prune stale derived wanted_links rows without modifying or deleting transcript pages. ' +
     'Plain `gbrain extract --stale` drains it 30 minutes per run and resumes (the cron default); `gbrain extract --stale --catch-up` finishes it in one run on the brain host. `gbrain extract --stale --dry-run --json` reports `actionable: 0` when done.',
   '2026-10-08T00:00:00Z': 'Link typing picks up the held-out-confirmed Q2 units (U1, U3, U4), so every page re-extracts its links once, brain-wide (zero model calls). ' +
