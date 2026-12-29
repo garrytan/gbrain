@@ -133,7 +133,7 @@ export const HANDLER_COVERAGE: Record<string, { covered: ContractCase } | { exem
   'autopilot-global-maintenance': { exempt: 'brain-wide maintenance; selects no connector source' },
   'backlinks': { exempt: 'filesystem back-link writer for checkout sources; refused on managed brains (backlinks-managed-refusal test)' },
   'chronicle_extract': { exempt: 'Life Chronicle extraction over conversation transcripts, not connector pages; owned by wave 7 (ops/chronicle.ts)' },
-  'consolidate': { exempt: 'dream consolidate phase over the facts table; not scoped to a connector source' },
+  'consolidate': { exempt: 'the step is gone; a queued job ends as skipped and writes nothing' },
   'contextual_reindex_per_chunk': { exempt: 'chunk-level reindex child of contextual retrieval; writes content_chunks only (unguarded)' },
   'embed': { exempt: 'chunk embedding; writes content_chunks only (unguarded); embed_backfill drives the source-scoped path' },
   'embed-catch-up': { exempt: 'brain-wide embedding catch-up over the same path embed_backfill drives' },
