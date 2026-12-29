@@ -24,6 +24,10 @@ impl Drop for Test {
 impl Test {
     /// Everybody reads `team`. `alice` and `bob` each have a source of their own, and olga owns the brain.
     pub fn new(name: &str) -> Self {
+        Self::after(name, |_| {})
+    }
+    /// What is committed before the brain first reads it keeps the times of its commits.
+    pub fn after(name: &str, commits: impl FnOnce(&Self)) -> Self {
         let dir = std::env::temp_dir().join(format!("gbrain-recall-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let places: Vec<Place> = ["team", "alice", "bob"]
@@ -35,6 +39,7 @@ impl Test {
             std::fs::create_dir_all(&place.root).unwrap();
             t.git(&place.source, &["init", "-q", "-b", "main", "."]);
         }
+        commits(&t);
         t.brain = Some(Brain::following(&t.dir.join("brain"), &Columns::new(), &places).unwrap());
         t.set(&Change::PutSettings(Settings { owner: "olga".into() }));
         for id in ["olga", "alice", "bob"] {

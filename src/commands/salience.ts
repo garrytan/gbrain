@@ -16,6 +16,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig, isThinClient } from '../core/config.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
+import type { SalienceResult } from '../core/types.ts';
 
 interface RunOpts {
   days?: number;
@@ -63,7 +64,8 @@ Options:
   --help, -h          Show this help
 `;
 
-export async function runSalience(engine: BrainEngine, args: string[]): Promise<void> {
+/** `read` stands for the engine where there is none to connect to. */
+export async function runSalience(engine: BrainEngine | null, args: string[], read?: (params: Record<string, unknown>) => Promise<SalienceResult[]>): Promise<void> {
   const parsed = parseArgs(args);
   if ('help' in parsed) {
     console.log(HELP);
@@ -74,9 +76,11 @@ export async function runSalience(engine: BrainEngine, args: string[]): Promise<
   // through the remote `get_recent_salience` MCP op. Output format is
   // identical because both paths return the same shape (the op handler IS
   // engine.getRecentSalience).
-  let rows;
+  let rows: SalienceResult[];
   const cfg = loadConfig();
-  if (isThinClient(cfg)) {
+  if (read) {
+    rows = await read({ days: parsed.days, limit: parsed.limit, slugPrefix: parsed.slugPrefix });
+  } else if (isThinClient(cfg)) {
     const raw = await callRemoteTool(cfg!, 'get_recent_salience', {
       days: parsed.days,
       limit: parsed.limit,
@@ -84,7 +88,7 @@ export async function runSalience(engine: BrainEngine, args: string[]): Promise<
     }, { timeoutMs: 30_000 });
     rows = unpackToolResult<Awaited<ReturnType<BrainEngine['getRecentSalience']>>>(raw);
   } else {
-    rows = await engine.getRecentSalience({
+    rows = await engine!.getRecentSalience({
       days: parsed.days,
       limit: parsed.limit,
       slugPrefix: parsed.slugPrefix,

@@ -10,6 +10,7 @@ import { embedLater, lacksEmbeddings } from './embed.ts';
 import { isLinksOp, runRustNextLinks, runRustNextWhoami, type LinksOp } from './links.ts';
 import { isCommand, isRead, runRustNextCommand } from './save.ts';
 import { opError } from '../../core/ops/contract.ts';
+import type { SalienceResult } from '../../core/types.ts';
 import { searchCostSnapshot, withSearchCost } from '../../core/search/search-cost.ts';
 import { searchTimingsDocument, searchTimingsLine } from '../search-timings.ts';
 import { writeStdoutFinal } from '../../core/cli-force-exit.ts';
@@ -60,7 +61,18 @@ async function runLinks(name: LinksOp | 'whoami', config: GBrainConfig, given: R
   const { writeCliNotice } = await import('../cli-error.ts');
   for (const line of lines) process.stderr.write(`${line}\n`);
   for (const notice of notices) writeCliNotice(notice);
+  if (name === 'entity') (await import('../entity-format.ts')).markEntityMiss(name, answer);
   await writeStdoutFinal(format(name, answer, given));
+}
+
+/** `gbrain salience`. */
+export async function runRustNextSalience(config: GBrainConfig, params: Record<string, unknown>, o: { as?: string; room?: string }): Promise<SalienceResult[]> {
+  if (process.env.GBRAIN_ENFORCED_MEMBER !== undefined) throw rustNextRefusal('GBRAIN_ENFORCED_MEMBER');
+  if (o.room !== undefined) throw rustNextRefusal('--room');
+  const { answer, notices } = await runRustNextLinks(config, o.as === undefined ? { local: true } : { member: o.as }, 'get_recent_salience', params, 'cli', pinnedSource());
+  const { writeCliNotice } = await import('../cli-error.ts');
+  for (const notice of notices) writeCliNotice(notice);
+  return answer as SalienceResult[];
 }
 
 type Format = (name: string, answer: unknown, params: Record<string, unknown>) => string;
