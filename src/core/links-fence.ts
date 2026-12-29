@@ -245,7 +245,7 @@ export function upsertLinksFenceRow(body: string, given: LinksFenceRow, aliases:
   if (problem) throw new LinksFenceRewriteRefusal([`LINKS_ROW_INVALID: ${problem}`]);
   const folded = new Set<LinksFenceRow>();
   for (const other of matches) {
-    const merged = other === existing ? null : absorbRow(next, other);
+    const merged = other === existing || namesAnotherPeriod(other, next, event) ? null : absorbRow(next, other);
     if (!merged) continue;
     next = merged;
     folded.add(other);

@@ -127,6 +127,13 @@ describe('which row add_link dates belong to', () => {
     expect(parseLinksFence(write(both, ACME, 'manual', '2019-01-01', '2020-01-01')).rows.map(r => `${r.to} ${r.source}`)).toEqual([`${ACME} manual`, `${old} manual`, `${old} manual-2`]);
     expect(parseLinksFence(write(mixed, ACME, 'manual', '2019-01-01', '2020-01-01')).rows.map(r => `${r.to} ${r.source}`)).toEqual([`${ACME} manual`, `${ACME} manual-3`, `${old} manual-2`]);
   });
+  test('a rejoin on the day an old-name row ended takes neither its end nor its note, also when it is said twice', () => {
+    const old = 'companies/old-acme-example', base = { type: 'works_at', source: 'manual' };
+    const ended = { ...base, to: old, validUntil: '2022-01-01', context: 'first stint' }, rejoin = { ...base, to: ACME, validFrom: '2022-01-01', context: '' };
+    const once = upsertLinksFenceRow(upsertLinksFenceRow('Text.', ended).body, rejoin, [old]).body;
+    expect(parseLinksFence(once).rows).toEqual([rejoin, ended]);
+    expect(upsertLinksFenceRow(once, rejoin, [old]).body).toBe(once);
+  });
   test('a second day of an event is a row of its own, also beside a row that only has an end', () => {
     const invest = (body: string, dates: object) => upsertLinksFenceRow(body, { to: ACME, type: 'invested_in', source: 'manual', context: '', ...dates }, [], () => true, true).body;
     expect(parseLinksFence(invest(invest('Text.', { validUntil: '2021-01-01' }), { validFrom: '2023-02-01' })).rows.map(r => r.source)).toEqual(['manual', 'manual-2']);
