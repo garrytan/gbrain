@@ -431,6 +431,10 @@ holds it (`target_not_imported`), or when more than one file or old page has tha
 text (`several_files`). The old page then keeps its records past the cleanup, and
 the pair is listed under `identity_downgrades` with that reason.
 
+When the file is renamed back, the records go home with it. After a `git revert`,
+which brings both files back, they stay on the page they joined, and the sync
+says so once (`page_back_without_records`).
+
 Git reports a move that also changed the file as a similarity guess (`R087`),
 and two template-shaped files moved in one commit can be paired the wrong way
 round (#6729). So sync keeps the page identity across an inexact rename only

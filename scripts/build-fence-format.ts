@@ -45,7 +45,7 @@ const FACTS_TEXT: Record<(typeof FACTS_COLUMNS)[number], string> = {
   valid_from: 'When it became true (`YYYY-MM-DD`), or empty.',
   valid_until: 'When it stopped being true, or empty.',
   source: 'Where it came from, free text.',
-  context: 'Free text. On a struck row, `superseded by #N` names the row that replaced it and `forgotten: ...` marks it withdrawn with `forget`. On a live row both are plain text.',
+  context: 'Free text. On a struck row, `superseded by #N` names the row that replaced it and `forgotten: ...` marks it withdrawn with `forget`. On a live row both are plain text. `origin: outside text`, `origin: agent` or `origin: user, told to an agent` as the last part says who made the claim when it wasn\'t written by you: GBrain writes it, and it only ever lowers how far a rebuilt brain trusts the row.',
   claim_metric: 'Metric of a typed claim (`mrr`, `team_size`, ...), or empty.',
   claim_value: 'Value of a typed claim.',
   claim_unit: 'Unit (`USD`, `people`, ...), or empty.',

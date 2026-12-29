@@ -27,6 +27,7 @@ import { protectedRegions, stepCodeFence } from '../fence-scan.ts';
 import { FENCE_ROWS_MAX, fenceOperationError, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import type { FenceSection } from '../fence-repair/types.ts';
 import { MEETING_SOURCE_PREFIX } from '../search/meeting-timeline-access.ts';
+import { stampClaimOrigins } from '../trust/claim-origin-rows.ts';
 import { contestHeldRows, factsAboveWriter, guardFenceRows, guardFenceTakes, heldRows, withheldTimelineRows } from '../trust/fence-guard.ts';
 import { waitingTimelineRows } from '../trust/deleted-lines.ts';
 import { propagateFactLowering } from '../trust/propagation.ts';
@@ -36,6 +37,7 @@ import { projectFactFenceGeneration, type FactPreimage } from '../generations/ad
 import { goneAutomaticFacts } from '../facts/filed-facts.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST } from '../facts/gone-page-facts.ts';
 import { currentWriteTrust, openedFactRowSql } from './context.ts';
+import { movePromotedTakes, unlistedPromotedTakes, type PromotedTake } from '../engine-sql/promoted-takes.ts';
 import { factsFenceHeld, fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { projectTakeFenceGeneration } from '../generations/adapters/take-rows.ts';
 import { lastReadableLinksFence, linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
@@ -177,7 +179,7 @@ function timelineView(body: CanonicalBody, slug: string): TimelineView {
 export interface PriorRows { listed?(row: StoredTimelineRow): boolean; entry(i: number, key: string): boolean; marked(i: number, key: string): boolean; superseded(i: number, key: string): boolean }
 
 /** The views a prior snapshot contributes, plus its takes rows per field and whether either field's takes fence warns. */
-export interface PriorView { rows: PriorRows; takeRows: Set<number>; takesWarn: boolean }
+export interface PriorView { rows: PriorRows; takeRows: Map<number, string>; takesWarn: boolean }
 
 function viewRows(view: TimelineView): PriorRows {
   const listed = (row: StoredTimelineRow) => {
@@ -225,7 +227,7 @@ export async function segmentedPriorView(engine: BrainEngine, page: { id: number
   const fields = [...takes.values()].map(scan => scan.result());
   const view: PriorView = {
     rows: { entry: i => (flags[i]! & PRIOR_ENTRY) !== 0, marked: i => (flags[i]! & PRIOR_MARKED) !== 0, superseded: i => (flags[i]! & PRIOR_SUPERSEDED) !== 0 },
-    takeRows: new Set(fields.flatMap(field => field.parsed.takes.map(t => t.rowNum))), takesWarn: fields.some(field => field.parsed.warnings.length > 0),
+    takeRows: new Map(fields.flatMap(field => field.parsed.takes.map(t => [t.rowNum, t.claim] as const))), takesWarn: fields.some(field => field.parsed.warnings.length > 0),
   };
   segmentedPriors.set(page, { digest, view });
   return view;
@@ -310,7 +312,7 @@ export async function incrementalPriorView(engine: BrainEngine, page: { id: numb
   if (fields.some(field => field === null)) return null;
   return {
     rows: { entry: i => (flags[i]! & PRIOR_ENTRY) !== 0, marked: i => (flags[i]! & PRIOR_MARKED) !== 0, superseded: i => (flags[i]! & PRIOR_SUPERSEDED) !== 0 },
-    takeRows: new Set(fields.flatMap(field => field!.parsed.takes.map(t => t.rowNum))), takesWarn: fields.some(field => field!.parsed.warnings.length > 0),
+    takeRows: new Map(fields.flatMap(field => field!.parsed.takes.map(t => [t.rowNum, t.claim] as const))), takesWarn: fields.some(field => field!.parsed.warnings.length > 0),
   };
 }
 
@@ -357,7 +359,7 @@ async function priorView(engine: BrainEngine, page: PageSnapshot['page'], slug: 
   }
   const fields = [page.compiled_truth, page.timeline ?? ''].map(field => parseTakesFence(field));
   return { rows: viewRows(timelineView(page, slug)),
-    takeRows: new Set(fields.flatMap(field => field.takes.map(t => t.rowNum))), takesWarn: fields.some(field => field.warnings.length > 0) };
+    takeRows: new Map(fields.flatMap(field => field.takes.map(t => [t.rowNum, t.claim] as const))), takesWarn: fields.some(field => field.warnings.length > 0) };
 }
 
 /**
@@ -795,21 +797,23 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     `SELECT 1 FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND held_reason='fence_absent'`,
     [sourceId, TAKE_FENCE_KIND, fenceOwnerKey(slug)])).length > 0;
   const priorTakes = heldTakeFence
-    ? new Set([...(prior_?.takeRows ?? []), ...(await engine.executeRaw<{ row_num: number }>('SELECT row_num FROM takes WHERE page_id=$1', [prior!.page.id])).map(r => Number(r.row_num))])
-    : prior_?.takeRows ?? new Set<number>();
+    ? new Set([...(prior_?.takeRows.keys() ?? []), ...(await engine.executeRaw<{ row_num: number }>('SELECT row_num FROM takes WHERE page_id=$1', [prior!.page.id])).map(r => Number(r.row_num))])
+    : new Set(prior_?.takeRows.keys() ?? []);
   // TE1 (#6188): when the prior takes fence does not parse, its stored rows count as prior canonical rows, so a
   // row Tier 1 normalized (same number, holder `system` -> `brain`) updates its stored take instead of colliding.
   const priorCanonical = prior && prior_?.takesWarn
     ? new Set([...priorTakes, ...(await engine.executeRaw<{ row_num: number }>('SELECT row_num FROM takes WHERE page_id=$1', [prior.page.id])).map(r => Number(r.row_num))])
     : priorTakes;
   const newTakes = JSON.stringify(takes.filter(t => !priorCanonical.has(t.rowNum)).map(t => ({ row_num: t.rowNum, claim: t.claim, kind: t.kind, holder: t.holder })));
-  const takeRowsGone = [...priorTakes].filter(n => !takes.some(t => t.rowNum === n));
+  const listedGone = [...priorTakes].filter(n => !takes.some(t => t.rowNum === n));
   const collisions = async (db: BrainEngine, pageId: number) => (await db.executeRaw<{ row_num: number }>(TAKE_COLLISIONS_SQL, [pageId, newTakes, FENCE_ROWS_MAX])).map(r => Number(r.row_num));
-  const refuseCollisions = async (db: BrainEngine, pageId: number) => {
-    const rows = await collisions(db, pageId);
+  const promotedTakes = async (db: BrainEngine, pageId: number) => takes.length || listedGone.length
+    ? unlistedPromotedTakes(db, { id: pageId, slug, source_id: sourceId }, takes, prior_?.takeRows) : [];
+  const refuseCollisions = async (db: BrainEngine, pageId: number, promoted: readonly PromotedTake[] = []) => {
+    const rows = (await collisions(db, pageId)).filter(n => !promoted.some(take => take.row_num === n));
     if (rows.length) throw takeCollision(rows, sections.takes, slug, sourceId);
   };
-  if (prior && projectFences) await refuseCollisions(engine, prior.page.id);
+  if (prior && projectFences) await refuseCollisions(engine, prior.page.id, await promotedTakes(engine, prior.page.id));
   // #5984: `pageId` is the caller's own read of the page in this transaction. The
   // statements are issued as pipelines; an engine call that sends more than one
   // statement (insertFacts, addTakesBatch) ends one, so order is kept.
@@ -828,6 +832,9 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     const refreshes = refreshRows.filter(row => !stays(row));
     const entries = new Map(timeline);
     for (const row of deletionRows) if (row.drifted && withheld.has(Number(row.id))) entries.delete(row.key);
+    // #13283: a promoted take the section never listed is not the row with its number; it makes room and stays.
+    const promoted = projectFences ? await movePromotedTakes(tx, id, await promotedTakes(tx, id), takes.map(t => t.rowNum)) : [];
+    const takeRowsGone = listedGone.filter(n => !promoted.some(take => take.row_num === n));
     const heldTakes = projectFences ? await guardFenceTakes(tx, id, takes, takeRowsGone) : [];
     const heldRowNums = new Set(heldTakes.map(row => row.row_num));
     const projectedTakes = heldRowNums.size ? takes.filter(take => !heldRowNums.has(take.rowNum)) : takes;
@@ -967,7 +974,10 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       const guard = factsHeld ? { rows: [] as typeof factRows, finish: async () => [] as string[] } : await step('timeline', () => guardFenceRows(tx, { sourceId, slug, pageId: id, incoming, rows: factRows, cfg: loadWriteGateConfig, kept: [...kept, ...factGeneration.gone] },
         () => pipelined(tx, factGeneration.retiring ? [expireFacts(factGeneration.retireIds), ...timelineRows] : timelineRows)));
       if (factsHeld) await step('timeline', () => pipelined(tx, timelineRows));
-      if (guard.rows.length) await step('facts', () => tx.insertFacts(guard.rows, { source_id: sourceId })); // gbrain-allow-direct-insert: canonical fence projection shares the journal publication transaction
+      if (guard.rows.length) await step('facts', async () => {
+        const { ids } = await tx.insertFacts(guard.rows, { source_id: sourceId }); // gbrain-allow-direct-insert: canonical fence projection shares the journal publication transaction
+        await stampClaimOrigins(tx, ids, guard.rows, async () => await currentWriteTrust(tx) ?? { tier: 'unknown', origin: null });
+      });
       const contested = await step('fact_trust', () => guard.finish(tx));
       // W1 #6783 §12 (b): a fence row's field rewrite can lower a more trusted fact (the tier trigger); what was derived from it follows.
       const above = factRows.length ? await factsAboveWriter(tx, sourceId, slug) : [];

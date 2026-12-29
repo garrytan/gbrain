@@ -1537,7 +1537,6 @@ src/core/pglite-repair-consent.ts#pathArgs	catch_empty	1
 src/core/pglite-repair.ts#closeRepairEpisodeIfOpen	catch_empty	1
 src/core/pglite-repair.ts#inspectPgliteDataDir	catch_empty	3
 src/core/pglite-repair.ts#listRepairBackups	catch_empty	1
-src/core/pglite-repair.ts#repairPgliteWal>pruneEmptyBackup	catch_empty	1
 src/core/pglite-repair.ts#validateWalRepairTarget	catch_empty	1
 src/core/pid1-reaper.ts#scanZombieChildren	catch_empty	2
 src/core/planner-stats.ts#plannerAutoAnalyzeEnabled	catch_empty	1
@@ -1713,7 +1712,6 @@ src/core/secret-store/keyring.ts#currentId	catch_empty	1
 src/core/secret-store/keyring.ts#escrowExported	catch_empty	1
 src/core/secret-store/keyring.ts#keyringStatus	catch_empty	1
 src/core/secret-store/keyring.ts#readKeyFile	catch_empty	1
-src/core/secret-store/spool.ts#allowedLocally	catch_empty	1
 src/core/secret-store/spool.ts#readSpool	catch_empty	1
 src/core/secret-store/spool.ts#readSpool<anon@2>	catch_empty	1
 src/core/self-upgrade-recovery.ts#readLastUpgrade	catch_empty	1

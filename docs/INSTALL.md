@@ -160,7 +160,7 @@ Full identity workspaces (`gbrain bootstrap`) use `gbrain bootstrap verify`. On 
 
 This crash (often after a macOS upgrade) is **not** a macOS/WASM incompatibility — an unclean shutdown tore the data dir's WAL and replay fails. Recovery ladder (full details in [docs/ENGINES.md](ENGINES.md#troubleshooting-startup-abort-runtimeerror-aborted)):
 
-1. **Auto-repair (default):** run any gbrain command — gbrain resets the WAL in place (preserving data and backup), then run `gbrain doctor`.
+1. **Auto-repair (default):** run any gbrain command — gbrain copies the brain folder, resets the WAL and rebuilds the indexes, then run `gbrain doctor`.
 2. **Manual repair:** `gbrain pglite-repair --dry-run`, then `gbrain pglite-repair --yes`.
 3. **Restore or start over:** restore an archive from `gbrain backup create` if you have one. Otherwise `gbrain reinit-pglite` moves the damaged brain aside, starts an empty one and prints how to add your note folders again.
 4. **Switch engines:** Supabase or native Homebrew Postgres + pgvector.
