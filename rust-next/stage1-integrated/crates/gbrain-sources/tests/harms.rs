@@ -1849,3 +1849,62 @@ fn a_purge_takes_the_private_text_that_somebody_put_into_git() {
         }
     }
 }
+
+/// Its first text is on its way to Git while the page is made private and opened or deleted again.
+#[test]
+fn what_is_saved_while_the_first_text_goes_to_git_counts() {
+    const FIRST: &str = "# Again\n\nA draft that was open once.\n";
+    const LAST: &str = "# Agenda\n\nFor everybody.\n";
+    let cases: [(&str, &[Option<&str>]); 3] = [
+        ("opened", &[Some("---\nvisibility: world\n---\n# Agenda\n\nFor everybody.\n")]),
+        ("deleted", &[None]),
+        ("made-anew", &[Some("---\nvisibility: world\n---\nclosed\n"), None, Some(LAST)]),
+    ];
+    for (name, then) in cases {
+        let mut t = start(&format!("harms-on-its-way-{name}"));
+        t.commits();
+        let (on, begun, over) = <(Arc<AtomicBool>, Arc<AtomicBool>, Arc<AtomicBool>)>::default();
+        let (o, b, e) = (on.clone(), begun.clone(), over.clone());
+        t.options.step = Arc::new(move |at| {
+            if at == "commits made, on no branch" && o.swap(false, SeqCst) {
+                b.store(true, SeqCst);
+                // A save may wait for this.
+                for _ in 0..100 {
+                    if !e.load(SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
+            }
+        });
+        t.open();
+        t.put("n1", "n.md", Some(FIRST));
+        on.store(true, SeqCst);
+        std::thread::scope(|s| {
+            s.spawn(|| t.round("s"));
+            while !begun.load(SeqCst) {
+                std::thread::yield_now();
+            }
+            t.put("n2", "n.md", Some(&format!("---\nvisibility: private\n---\n{FIRST}")));
+            for (i, text) in then.iter().enumerate() {
+                t.put(&format!("m{i}"), "n.md", *text);
+            }
+            over.store(true, SeqCst);
+        });
+        let is_last = |t: &Test| {
+            assert!(t.held("s").is_empty(), "{name}: {:?}", t.held("s"));
+            match then.last().unwrap() {
+                Some(_) => assert!(t.sees("bob", "n") && t.text("n").unwrap().contains("For everybody."), "{name}"),
+                None => assert_eq!(t.text("n"), None, "{name}"),
+            }
+        };
+        t.commits();
+        is_last(&t);
+        t.commits();
+        t.made_again();
+        t.commits();
+        is_last(&t);
+        if then.last().unwrap().is_some() {
+            assert!(t.in_git("n.md").unwrap().contains("For everybody."), "{name}");
+        }
+    }
+}

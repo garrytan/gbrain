@@ -756,7 +756,17 @@ impl Inner {
         self.ask(check)?;
         let s = &*self.source(source)?;
         self.has_its_own(s)?;
-        let _locks = self.lock(files_of(source, &save));
+        let mut round = None;
+        let _locks = loop {
+            let locks = self.lock(files_of(source, &save));
+            if round.is_some() || !self.may_open(source, &save) {
+                break locks;
+            }
+            // An older save of the file can be on its way to Git, and this one is made on what Git has.
+            drop(locks);
+            round = Some(s.one.lock().unwrap());
+            self.catch_up(s)?;
+        };
         if let Some(known) = self.asked_before(source, &save)? {
             return Ok(known);
         }
@@ -798,10 +808,23 @@ impl Inner {
         }
         let mut it = Saving {
             answer,
+            restores,
             ..Saving::new(source, save)
         };
         let apart = self.mark(s, &mut it, &old)?;
         self.write(&it, apart.as_slice(), check)
+    }
+    /// Whether it takes away a page that stays out of Git, or gives it a text that doesn't say that it's private.
+    fn may_open(&self, source: &str, save: &Save) -> bool {
+        let says = |b: &Bytes| matches!(self.pages.says_private(&b.0), Ok(Some(true)));
+        let mut files = save.files.iter().filter(|f| !f.bytes.as_ref().is_some_and(says)).peekable();
+        files.peek().is_some()
+            && self.engine.look(|all| {
+                let private = beside::private(all, source);
+                let ours = all.iter().filter(|(n, _)| private.contains(n));
+                let paths: BTreeSet<&String> = ours.flat_map(|(_, w)| beside::paths(&w.saving)).collect();
+                files.any(|f| paths.contains(&f.path) || f.from.as_ref().is_some_and(|p| paths.contains(p)))
+            })
     }
     /// Says for each file whether it's private with this save, or open from now on. Gives withdrawals that have to stay out of Git although the rest goes
     /// there, as a save of their own. `old` has the newest texts of the files, and of a deleted one that comes back what it last said.

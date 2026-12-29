@@ -52,7 +52,7 @@ pub struct File {
     pub save: u64,
     /// `None` if it's gone.
     pub now: Option<Content>,
-    /// For a new page, the number it had in another source. 0 if there is none.
+    /// For a new page, the number it had in another source, and for a restored one its own. 0 if there is none.
     pub number: u64,
 }
 /// What its text says, as the host has read it.
@@ -198,9 +198,9 @@ impl<T: Tables> Reader<T> {
         if let Some(p) = all.iter().find(|c| c.1 == Called::Now) {
             return Ok(Some(p.0));
         }
-        // Saved again after it was deleted, it's a new page.
+        // Saved again after it was deleted, it's a new page, unless it's the restored one.
         if !in_git {
-            return Ok(None);
+            return Ok((self.get::<Page>(f.number, 0)?).map(|_| f.number));
         }
         // Deleted, and the file is back or was never gone: it's the same page. The one that was there last.
         let mut last = None;
@@ -694,6 +694,14 @@ impl Writer<'_> {
                     };
                     self.put(*id, 0, &new)?;
                 }
+                continue;
+            }
+            // Somebody saved an older text, from before it was forgotten.
+            if let Some((_, old)) = &found
+                && !old.expired_at.is_empty()
+                && new.expired_at.is_empty()
+                && self.r.is_withdrawn(&Fact { visibility: fact.visibility, ..old.clone() })?
+            {
                 continue;
             }
             if by != 0 {

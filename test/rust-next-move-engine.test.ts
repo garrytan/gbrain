@@ -15,6 +15,8 @@ import { join } from 'node:path';
 
 // The workflow that builds the engine runs the files it names. This brings the copy from Postgres along.
 import './helpers/rust-next-copy-engine.ts';
+import './helpers/rust-next-over-and-back-engine.ts';
+import './helpers/rust-next-own-folder-engine.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');

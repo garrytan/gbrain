@@ -2,6 +2,7 @@
  * What `gbrain engine copy` does with each table of a Postgres brain. Every table is in exactly one of these lists. A table that is in none stops the
  * copy, so nothing is left behind without a word (test/brain-copy.test.ts keeps the lists complete).
  */
+import { DEFAULT_SHARED_PACK_ID } from '../shared-skills/setup-bundle.ts';
 
 /** Rows of their own in the copy, or read into one. */
 export const COPIED = [
@@ -37,7 +38,7 @@ export const LEFT_OUT: Readonly<Record<string, { what: string; tables: readonly 
   attachments: { what: 'attached files and libraries', tables: ['files', 'libraries', 'library_grants'] },
   tasks: { what: 'tasks and open loops', tables: ['tasks', 'task_corrections', 'open_loops', 'loop_suppressions', 'action_intents'] },
   beliefs: { what: 'the history of what was believed when', tables: ['belief_events', 'belief_redactions', 'belief_page_lifetimes', 'belief_commit_marks', 'belief_retier_manifest', 'drift_decisions', 'learning_items'] },
-  skills: { what: 'shared skills, with those that gbrain itself puts into every new brain', tables: ['shared_skill_heads', 'shared_skill_members', 'shared_skill_packs', 'shared_skill_policies', 'shared_skill_policy_audit', 'shared_skill_revisions'] },
+  skills: { what: 'shared skills, with those that gbrain itself put into the brain', tables: ['shared_skill_heads', 'shared_skill_members', 'shared_skill_packs', 'shared_skill_policies', 'shared_skill_policy_audit', 'shared_skill_revisions'] },
   guests: { what: 'guests and their notes', tables: ['guest_sources', 'guest_marks', 'guest_promotions'] },
   proposals: { what: 'proposals and held saves that wait for a decision', tables: ['decide_proposals', 'decide_review_proposals', 'decide_calibrations', 'decision_receipts', 'write_gate_holds', 'write_gate_hold_rechecks', 'write_gate_receipts', 'memory_proposals', 'link_edge_proposals', 'take_proposals', 'trust_proposals'] },
   questions: { what: 'pinned questions', tables: ['pinned_questions', 'question_evidence'] },
@@ -48,6 +49,14 @@ export const LEFT_OUT: Readonly<Record<string, { what: string; tables: readonly 
   'kept-pages': { what: 'pages kept from deletion', tables: ['kept_pages', 'kept_page_rows'] },
   'purged-takes': { what: 'notes that keep purged takes and purged history from coming back', tables: ['take_purges', 'reason_purge_tombstones'] },
   episodes: { what: 'engineering episodes', tables: ['episode_enrollments', 'episode_evidence', 'episode_replay_seals'] },
+};
+/** When a kind holds only what gbrain itself put into the brain and nobody has used. Then nobody has to name it. */
+export const ONLY_OURS: Readonly<Record<string, string>> = {
+  skills: `NOT EXISTS (SELECT 1 FROM shared_skill_members) AND NOT EXISTS (SELECT 1 FROM shared_skill_packs WHERE pack_id <> '${DEFAULT_SHARED_PACK_ID}')
+    AND NOT EXISTS (SELECT 1 FROM shared_skill_revisions WHERE pack_id <> '${DEFAULT_SHARED_PACK_ID}')
+    AND (SELECT count(*) FROM shared_skill_revisions) = (SELECT count(*) FROM shared_skill_heads WHERE NOT deleted) AND (SELECT count(*) FROM shared_skill_policy_audit) < 2`,
+  episodes: `NOT EXISTS (SELECT 1 FROM episode_evidence) AND NOT EXISTS (SELECT 1 FROM episode_replay_seals)
+    AND NOT EXISTS (SELECT 1 FROM episode_enrollments WHERE state->>'personal_default' IS DISTINCT FROM 'true')`,
 };
 /** Kinds that are columns, not tables. */
 export const LEFT_OUT_COLUMNS = {

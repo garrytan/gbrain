@@ -37,6 +37,7 @@ gbrain-engine finish <dir>       returns once all of them are indexed, and fails
 gbrain-engine stop <dir>       returns once it has stopped
 gbrain-engine copy <dir>       makes a brain from the lines on its input, or goes on with one that was begun
 gbrain-engine compare <dir>       says in what the brain differs from the lines on its input
+gbrain-engine back <dir>       says what isn't as it was copied, asked line by line, and closes the brain once the other one has it
 gbrain-engine backup <dir> --to <file>       all that the repositories don't have, also while the brain is served
 gbrain-engine restore <dir> --from <file> --columns <json> --sources <file>       makes the brain again from a backup and the repositories
 gbrain-engine version";
@@ -183,6 +184,12 @@ enum Request {
         made: Vec<Made>,
     },
     Finish,
+    /// In a copy: what isn't as it was copied, after this number.
+    Changed {
+        #[serde(default)]
+        after: u64,
+        most: usize,
+    },
     Stop,
 }
 
@@ -264,6 +271,13 @@ fn run(args: &[String]) -> Result<()> {
                 Error::Io(_) | Error::Storage(_) if says_full(room(dir)) => Error::Refused(format!("disk_full: {FULL}")),
                 e => e,
             })?;
+        }
+        (Some("back"), Some(dir)) => {
+            gbrain_query::back::back(
+                Path::new(dir),
+                std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            )?;
         }
         (Some("backup"), Some(dir)) => {
             let to = std::path::absolute(need("--to")?)?;
@@ -718,6 +732,7 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         }
         Request::Left { column } => json!({ "left": brain.left(&column)? }),
         Request::Embedded { column, made } => json!({ "taken": brain.embedded(&column, &made)? }),
+        Request::Changed { after, most } => gbrain_query::back::changed(brain, after, most)?,
         Request::Finish => json!({ "finished": brain.finish()? }),
         Request::Status => json!({ "status": brain.status()? }),
         Request::Version => json!({ "engine": engine() }),

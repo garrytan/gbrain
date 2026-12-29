@@ -86,10 +86,16 @@ impl<T: Tables> Reader<T> {
     }
     /// Those of a source. If one has files of several days, the first one counts.
     fn withdrawals(&self, source: &str) -> Result<Vec<Withdrawal>> {
+        let mut all = self.all_withdrawals()?;
+        all.retain(|w| w.source == source);
+        Ok(all)
+    }
+    /// Those of every source, always in the same order.
+    pub fn all_withdrawals(&self) -> Result<Vec<Withdrawal>> {
         let all = self.children::<Withdrawal>(STORE)?.into_iter().map(|w| w.1);
-        let mut all: Vec<_> = all.filter(|w| w.source == source).collect();
-        all.sort_by_cached_key(Withdrawal::path);
-        all.dedup_by_key(|w| w.id());
+        let mut all: Vec<_> = all.collect();
+        all.sort_by_cached_key(|w| (w.source.clone(), w.path()));
+        all.dedup_by_key(|w| (w.source.clone(), w.id()));
         Ok(all)
     }
     /// The pages of a source that facts are on or were, by all of their names.
