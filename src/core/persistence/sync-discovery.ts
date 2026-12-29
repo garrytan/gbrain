@@ -739,8 +739,8 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     if (!slug && entry.action === 'import') slug = parseMarkdown(readSyncContent(discovered, entry), '').slug;
     if (!slug) throw opError('invalid_params', 'The imported file has no usable page slug.',
       `${entry.sourcePath} in ${sourceId} yields no page slug from its path or frontmatter; nothing was written. Rename the file or set a frontmatter slug and commit, then run gbrain sync --no-pull --source ${sourceId}.`);
-    if (!company && entry.action === 'import' && !origin && !isCodeFilePath(entry.sourcePath)) {
-      slug = await adoptLegacyPage(engine, discovered, identities, bySlug.get(slug), slug, entry);
+    if (!company && entry.action === 'import' && !origin) {
+      if (!isCodeFilePath(entry.sourcePath)) slug = await adoptLegacyPage(engine, discovered, identities, bySlug.get(slug), slug, entry);
       entry.slug = slug;
       claims.set(slug, [...(claims.get(slug) ?? []), entry]);
       continue;
@@ -850,7 +850,7 @@ async function matchDiscoveryLiveRename(
 ): Promise<boolean> {
   const { from, identityHead } = ctx.renamedFrom.get(ctx.gitPath(entry)) ?? {};
   const deletion = from === undefined ? undefined : [...ctx.deletions.values()].find(item => !ctx.retired.has(item) && ctx.gitPath(item) === from);
-  const moved = deletion?.pageId == null ? undefined : ctx.identities.find(page => page.id === deletion.pageId);
+  const moved = deletion?.pageId == null || deletion.unownedDeletion ? undefined : ctx.identities.find(page => page.id === deletion.pageId);
   const undone = async (pageId: number) => deletedId !== undefined && await undoesRename(ctx.engine, ctx.level, deletedId, pageId);
   if (deletion && moved && !ctx.deleted.has(moved.id) && moved.source_path != null) {
     if (await undone(moved.id)) return false;

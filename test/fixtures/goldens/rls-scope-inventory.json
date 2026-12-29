@@ -4147,6 +4147,7 @@
         "approveAccessPolicyRevision": "none",
         "archiveSource": "none",
         "attachSourcePath": "none",
+        "autocommit": "none",
         "autocommitSql": "none",
         "batchLoadEmotionalInputs": "none",
         "batchRetry": "none",

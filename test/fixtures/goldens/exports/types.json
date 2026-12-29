@@ -2839,6 +2839,7 @@
           "private activeEmbeddingColId",
           "private aliasFanoutRead",
           "private applyForwardReferenceBootstrap",
+          "private autocommit",
           "private autocommitSql",
           "private batchRetry",
           "private brainChunkEstimate",
@@ -8725,7 +8726,7 @@
         "kind": "function",
         "name": "importCodeFile",
         "signature": [
-          "(engine: BrainEngine, relativePath: string, content: string, opts?: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: VersionHistory; prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; }) => Promise<ImportResult>"
+          "(engine: BrainEngine, relativePath: string, content: string, opts?: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: VersionHistory; prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; sourceRoot?: string; }) => Promise<ImportResult>"
         ]
       },
       {

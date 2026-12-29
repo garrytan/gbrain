@@ -5,18 +5,28 @@
  *   rename_identity_unreadable (S-51)  the database refused to compare a renamed file's title or id, so the pair
  *                                      waits and the old page stays whole;
  *   rename_reconcile_failed (S-67)     a rename fell back to an add and removing the old page threw unexpectedly,
- *                                      so the old page was kept and may be a duplicate.
+ *                                      so the old page was kept and may be a duplicate;
+ *   rename_held (page_name_taken)      #12522: another file has the page name of the renamed file.
  */
 import type { Action } from './agent-output.ts';
+import type { GitHoldRecord } from './persistence/sync-holds.ts';
 
 export const CLASSIC_RENAME_HOLD_CODES = ['rename_identity_unreadable', 'rename_reconcile_failed'] as const;
 export type ClassicRenameHoldCode = typeof CLASSIC_RENAME_HOLD_CODES[number];
 
-export function classicRenameHoldFix(record: { source_id: string; path: string; code: string; slug?: string | null }): Action {
+export function classicRenameHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'code' | 'meta'> & Partial<Pick<GitHoldRecord, 'slug'>>): Action {
   const source = record.source_id;
   const verify = { argv: ['gbrain', 'sources', 'status', source, '--json'] };
   const sync: Action = { argv: ['gbrain', 'sync', '--source', source, '--no-pull'], consent: [], actor: 'agent', requires_exclusive: false, verify,
     why: `Re-screens ${record.path} after the file is fixed; the rest of the source keeps syncing either way.` };
+  if (record.code === 'rename_held') {
+    return { argv: verify.argv, consent: [], actor: 'user', requires_exclusive: false, docs: 'docs/guides/write-refusals.md#rename_held-page_name_taken',
+      user_message: !record.meta.rename_from ? `${record.path} gives the page name of another file in source ${source} whose page was deleted or is waiting to move, so sync did not import it: it would get everything saved on that page. `
+        + `It is imported at the first sync after that page is purged or moves. To import it now, rename it and commit, then run gbrain sync --source ${source} --no-pull. The hold message names both files.` : `${record.path} was renamed, but its new name gives the page name of another file in source ${source}, so sync did not import it and kept its old page, with everything saved on it, under the old name. `
+        + `Rename one of the two files and commit, then run gbrain sync --source ${source} --no-pull: that sync moves the page. The hold message names both files.`,
+      why: 'Two files cannot share one page, and which one gets another name is the user\'s call. Every sync checks the hold again.',
+      then: sync, verify };
+  }
   if (record.code === 'rename_reconcile_failed') {
     return { argv: ['gbrain', 'sync', '--source', source, '--full', '--no-pull'], consent: [], actor: 'user', requires_exclusive: false,
       docs: 'docs/guides/write-refusals.md#rename_reconcile_failed',

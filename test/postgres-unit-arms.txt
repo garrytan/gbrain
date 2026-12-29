@@ -98,6 +98,7 @@ test/chronicle-rename-bindings-13022.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts
+test/classic-sync-keeps-db-only-pages.test.ts
 test/claude-cli-output-cap.test.ts
 test/cleanup-keeps-files.test.ts
 test/cli-page-writes.test.ts
@@ -161,6 +162,7 @@ test/dedupe-collapse.test.ts
 test/dedupe-contact-link-stays-rejectable-13278.test.ts
 test/dedupe-decision-follows-rename-13325.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
+test/deleted-event-timeline-reads.test.ts
 test/deleted-lines-review.test.ts
 test/deleted-pages-stay-as-closed.test.ts
 test/delta-beliefs-link-context-2957.test.ts
@@ -178,6 +180,7 @@ test/doctor-access-reach.test.ts
 test/doctor-attest-read-shared-scope.test.ts
 test/doctor-content-sanity-audit-settled.test.ts
 test/doctor-database-encoding.test.ts
+test/doctor-duplicate-page-advice.test.ts
 test/doctor-facts-absorb-single-pass-12131.test.ts
 test/doctor-facts-no-worker-6991.test.ts
 test/doctor-frontmatter-holds.test.ts
@@ -509,6 +512,7 @@ test/entity-dedupe-person-confirm.test.ts
 test/entity-duplicates-finder.test.ts
 test/entity-markdown-file-names-13278.test.ts
 test/eval-log-tables-parity.test.ts
+test/export-restore-only-in-place.test.ts
 test/extract-all-stamp-intersection.serial.test.ts
 test/extract-atoms-concurrent-run-7923.test.ts
 test/extract-atoms-input-truncated-6503.test.ts
@@ -624,6 +628,7 @@ test/git-door-plumbing-gbra133.test.ts
 test/git-door-remote-g7b.test.ts
 test/git-door-strict-gbra133.test.ts
 test/git-door-write-cost.test.ts
+test/git-durability-catch-up-worktree.test.ts
 test/git-effect-turned-off-13794.test.ts
 test/git-gap-census.test.ts
 test/git-gap-direction-evidence-d4.test.ts
@@ -680,6 +685,7 @@ test/ignored-privacy-labels.test.ts
 test/image-sync-keeps-attachments.test.ts
 test/imessage-owned-folder.test.ts
 test/import-calls-deleted-page.test.ts
+test/import-code-slug-collision-12522.test.ts
 test/import-file-result-callback-gbra130.test.ts
 test/import-frontmatter-key-order-5158.test.ts
 test/import-identity-connection-loss.test.ts
@@ -857,6 +863,7 @@ test/lint-unattended-keeps-words.test.ts
 test/list-jobs-row-bound.test.ts
 test/list-pages-empty-type-notice-gbra449.test.ts
 test/loop-members-request-abort.test.ts
+test/lost-clone-deleted-notes.test.ts
 test/lost-owner-release.test.ts
 test/lower-tier-label-hold.test.ts
 test/mail-fact-not-saved-13337.test.ts
@@ -1085,12 +1092,14 @@ test/pathological/w1-write-through-staging-window.serial.test.ts
 test/people-candidates-9906.test.ts
 test/people-promotion-receipts-pre-v347.test.ts
 test/people-synthesize-9906.test.ts
+test/per-call-sql-prepared-statements.test.ts
 test/persistence-background-pause.test.ts
 test/persistence-bounded-read-session.test.ts
 test/persistence-bounded-reads.test.ts
 test/persistence-capacity-forecast.test.ts
 test/persistence-capacity-notices.test.ts
 test/persistence-commit-durability.test.ts
+test/persistence-connection-loss-retries.test.ts
 test/persistence-crash-robot-seed-25913.test.ts
 test/persistence-deactivate.test.ts
 test/persistence-diagnostics.test.ts
@@ -1248,6 +1257,7 @@ test/refresh-own-commits-replan-8828.test.ts
 test/refresh-retry-hint-gst1582.test.ts
 test/refresh-write-barrier.test.ts
 test/refuse-lowering-10859.test.ts
+test/reindex-multimodal-id-order.test.ts
 test/relationship-closure-readers.test.ts
 test/remediation-manual-only.test.ts
 test/remember-batch-entity-7432.test.ts
@@ -1420,6 +1430,7 @@ test/sync-capacity-preflight.test.ts
 test/sync-checkpoint-moved-6834.test.ts
 test/sync-classic-drift-7199.test.ts
 test/sync-concurrent-write-deleted-hold-8751.test.ts
+test/sync-db-only-folder-spellings.test.ts
 test/sync-disabled-cycle-window.test.ts
 test/sync-discovery-legacy-origin-7130.test.ts
 test/sync-drain-claims.test.ts
@@ -1473,6 +1484,7 @@ test/sync-no-embed-14120.serial.test.ts
 test/sync-off-unattended-gst3337.test.ts
 test/sync-origin-live-wins-6517.test.ts
 test/sync-page-identity-hold-gbra130.test.ts
+test/sync-page-name-taken-12522.test.ts
 test/sync-page-write-failed-gbra130.test.ts
 test/sync-partial-clone-2331.test.ts
 test/sync-pass-abandoned-7355.test.ts
@@ -1513,6 +1525,7 @@ test/sync-unknown-drift-rescreen-gbra133.test.ts
 test/sync-unreadable-file-gbra130.test.ts
 test/sync-waiver-budget.test.ts
 test/sync-waiver-run-imports.test.ts
+test/sync-working-tree-sparse-checkout.test.ts
 test/synthesis-refresh-hold-13989.test.ts
 test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
@@ -1564,6 +1577,7 @@ test/trust-release-strict-home-gst2676.test.ts
 test/trust-relower-managed-sync-children.test.ts
 test/trust-relower-owner-decision-10178.test.ts
 test/unbound-source-6536.test.ts
+test/undated-page-keeps-its-date.test.ts
 test/unify-types-keeps-unconverted-13393.test.ts
 test/unindexed-files-convergence-7149.test.ts
 test/unindexed-files.test.ts
