@@ -15,13 +15,16 @@ pub mod engine;
 mod facts;
 pub mod files;
 pub mod follow;
+pub mod load;
 mod log;
 mod names;
 mod private_texts;
-mod reads;
+pub mod reads;
 pub mod rebuild;
 pub mod rows;
 mod saved;
 pub mod store;
 pub mod trust;
 pub mod withdrawals;
+
+pub use log::FILES as LOGS;

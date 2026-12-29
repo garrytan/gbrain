@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import type { SyncOpts } from '../../commands/sync.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readCheckoutRebindState, type CheckoutRebindDbState } from '../engine-sql/checkout-rebind.ts';
+import { recordAdoption } from '../engine-sql/checkout-copy.ts';
 import { hardenedGitAsync, hardenedGitStream, operatorConfigHasHooksPathAsync } from '../hardened-git.ts';
 import { serr } from '../console-prefix.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
@@ -168,7 +170,7 @@ function validateRebindDbState(
       refusal: opError(
         'recovery_required',
         'Refusing to rebind checkout identity because this worktree has local-only writes (multi-page, withdrawal-mirror, skill bundle, or settled failed Git effects) whose disk parity cannot be automatically verified.',
-        'Inspect the checkout contents manually and use the deliberate relocated-root self-transfer shown in gbrain sources writer status --json.',
+        `Inspect the checkout contents, then confirm the folder with gbrain sources set-path ${state.boundSources[0]?.id ?? '<source>'}.`,
         { detail: 'checkout_unverifiable_local_writes' },
       ),
     };
@@ -578,7 +580,10 @@ export async function maybeRebindLocalCheckout(
           return false;
         }
       }
-      applyLocalCheckoutRebind(snapshot);
+      // #7671: the person confirmed this folder, so any other copy of the checkout is refused from now on, as after `sources set-path`.
+      const adoption = `${secondState.worktree!.owner_epoch}:${randomUUID()}`;
+      if (explicit) await recordAdoption(tx, worktreeId, adoption);
+      applyLocalCheckoutRebind(explicit ? { ...snapshot, target: { ...snapshot.target, adoption } } : snapshot);
       return true;
     });
     if (!committed) return { rebound: false };

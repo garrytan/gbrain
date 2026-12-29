@@ -1,4 +1,7 @@
 import { withAIAttribution } from '../ai/invocation-guard.ts';
+import { writesElsewhere } from './physical-root-record.ts';
+import { noteWorktreeWork } from './consumer-heartbeat.ts';
+import { hostHasAdoption } from '../engine-sql/checkout-copy.ts';
 import { isSpendHookStop, readSpendHook, SPEND_HOOK_RETRY_MS, withSpendRun } from '../spend-hook/setting.ts';
 import { isEmbedSkipped } from '../embed-skip.ts';
 import { trueUpRequests } from './receipt-true-up.ts';
@@ -1416,6 +1419,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
   };
   // A deferred effect that requeues itself (a page walk advancing its cursor,
   // or work unblocked by an earlier effect) is claimable again after the flush.
+  let shared: boolean | undefined;
   for (;;) {
     let setAside: PersistenceEffect | null = null;
     try {
@@ -1429,6 +1433,9 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
         let binding: WorktreeBinding | null = null;
         try {
           if (effect.worktree_id && !['embedding', 'facts-backstop', 'links'].includes(effect.kind)) binding = await getWorktreeBinding(engine, effect.source_id, opts.hostId);
+          // #7671: another computer with this host id holds the folder, so its writer does this work.
+          if (binding) shared ??= engine.kind === 'postgres' && await hostHasAdoption(engine, opts.hostId);
+          if (binding && writesElsewhere(binding, shared === true)) { noteWorktreeWork(engine, binding.worktree_id, false); await retryEffect(engine, effect, 'owner_unavailable', 1_000); continue; }
         } catch (error) { await recordFailure(engine, effect, error, opts.signal); continue; }
         if (effect.kind === 'git' && binding?.local_path) {
           const root = binding.local_path;

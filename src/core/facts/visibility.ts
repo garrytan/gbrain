@@ -82,6 +82,20 @@ export async function tightenToStoredPage(engine: Pick<BrainEngine, 'executeRaw'
   return tightenToPage(visibility, { type: page.type, frontmatter: page.frontmatter, folder_restricted: await folderRestricted(engine, sourceId, page.slug) });
 }
 
+/** The visibility of a fact filed on page `slug` in a run that asked for `asked`: private on a page that is itself private. Each page is read once. */
+export function visibilityByPage(engine: Pick<BrainEngine, 'executeRaw' | 'isFolderRestricted' | 'readPageSnapshot'>, sourceId: string, asked: FactVisibility): (slug: string | null) => Promise<FactVisibility> {
+  const known = new Map<string, FactVisibility>();
+  return async slug => {
+    if (slug === null || asked === 'private') return asked;
+    let visibility = known.get(slug);
+    if (visibility === undefined) {
+      const page = (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }))?.page;
+      known.set(slug, visibility = page ? await tightenToStoredPage(engine, sourceId, asked, page) : asked);
+    }
+    return visibility;
+  };
+}
+
 /**
  * GST-6589: whether `slug` in `sourceId` carries a derived-covering member-access
  * restriction (applied folder or exact page rule with `covers_derived !== false`,

@@ -334,6 +334,8 @@ for (const backend of testBackends()) {
 
     test('a room answer that loses its marks to the response cap leaves the archive text out', async () => {
       await engine.setConfig('search.tokenBudget', '100000');
+      await engine.setConfig('mcp.answer_bytes', '0');
+      await engine.setConfig('search.long_page_unit', 'section');
       for (let i = 0; i < 100; i++) await importFromContent(engine, `notes/relief-${i}`, `---\ntitle: Relief ${i}\n---\n${`relief committees note ${i} ${'x'.repeat(60)}\n`.repeat(40)}`, { sourceId: 'default', noEmbed: true });
       await mint('owner-secret', 'owner-key', 'owner-example');
       const auth = await verify('owner-secret');

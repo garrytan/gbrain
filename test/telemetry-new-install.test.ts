@@ -31,6 +31,7 @@ const CI_NAMES = ['CI', 'CONTINUOUS_INTEGRATION', 'GITHUB_ACTIONS', 'GITLAB_CI',
 const vars = (extra: Vars = {}): Vars => ({
   ...Object.fromEntries(CI_NAMES.map(k => [k, undefined])),
   NODE_ENV: undefined, GBRAIN_INIT_SKIP_FIRST_RUN: undefined, XDG_STATE_HOME: undefined, HERMES_HOME: undefined, DO_NOT_TRACK: undefined, GBRAIN_TELEMETRY: undefined,
+  ZDOTDIR: undefined, XDG_CONFIG_HOME: undefined, SUDO_USER: undefined, GBRAIN_TEST_ACCOUNT_HOME: undefined,
   GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '1', GBRAIN_TEST_ON_FOR_NEW_INSTALLS: '1', GBRAIN_TEST_PERSONAL_COMPUTER: '1',
   GBRAIN_TELEMETRY_URL: `http://127.0.0.1:${server.port}`, TZ: 'America/Los_Angeles', ...extra,
 });
@@ -178,6 +179,20 @@ describe('nobody from before', () => {
     ['a connection receipt', h => put(join(h, '.gbrain-connection-claude-code-gbrain.json'), '{}')],
     ['a brain in another folder of the home folder', h => put(join(h, 'work', '.gbrain', 'telemetry', 'settings.json'), '{"tier":"off"}')],
     ['a shell profile that puts the brain in another folder', h => put(join(h, '.zshrc'), 'export GBRAIN_HOME="$HOME/code/work"\n')],
+    ["a brain that zsh's own folder names", h => put(join(h, '.config', 'zsh', '.zshrc'), 'export GBRAIN_HOME="$HOME/code/work"\n')],
+    ['a brain in the zsh folder ~/.zshenv names', h => { put(join(h, '.zshenv'), 'export ZDOTDIR="$HOME/dots/zsh"\n'); put(join(h, 'dots', 'zsh', '.zprofile'), 'export GBRAIN_HOME="$HOME/code/work"\n'); }],
+    ['a brain in the zsh folder this shell names', h => { put(join(h, 'dots', '.zlogin'), 'export GBRAIN_HOME="$HOME/code/work"\n'); return { ZDOTDIR: join(h, 'dots') }; }],
+    ['a brain that a fish variable names', h => put(join(h, '.config', 'fish', 'fish_variables'), 'SETUVAR --export GBRAIN_HOME:/home/person/code/work\n')],
+    ['a brain that a file of fish names', h => put(join(h, '.config', 'fish', 'conf.d', 'brain.fish'), 'set -gx GBRAIN_HOME ~/code/work\n')],
+    ['a brain that ~/.bash_login names', h => put(join(h, '.bash_login'), 'export GBRAIN_HOME="$HOME/code/work"\n')],
+    ['a brain that ~/.bash_aliases names', h => put(join(h, '.bash_aliases'), "alias work='GBRAIN_HOME=~/code/work gbrain'\n")],
+    ['a brain that environment.d names', h => put(join(h, '.config', 'environment.d', '10-brain.conf'), 'GBRAIN_HOME=/home/person/code/work\n')],
+    ['a no to gbrain in a profile this program was not started from', h => put(join(h, '.zshrc'), 'export GBRAIN_TELEMETRY=off\n')],
+    ['a no to every program in such a profile', h => put(join(h, '.zshrc'), 'alias ll="ls -l"\nexport DO_NOT_TRACK=1 # no counts\n')],
+    ['the same no as a fish variable', h => put(join(h, '.config', 'fish', 'fish_variables'), 'SETUVAR --export DO_NOT_TRACK:1\n')],
+    ['the same no in a file of fish', h => put(join(h, '.config', 'fish', 'config.fish'), 'set -gx DO_NOT_TRACK 1\n')],
+    ['root by way of sudo, for a person whose home it may not see', () => ({ SUDO_USER: 'alice-example' })],
+    ["a brain in the account's own home, with HOME set to another folder", h => { put(join(`${h}-own`, '.gbrain', 'telemetry', 'settings.json'), '{"tier":"off"}'); return { GBRAIN_TEST_ACCOUNT_HOME: `${h}-own` }; }],
     ['settings that cannot be read', h => { mkdirSync(join(h, '.cursor', 'mcp.json'), { recursive: true }); }],
   ];
   for (const [name, leave] of LEFT) {
@@ -192,6 +207,14 @@ describe('nobody from before', () => {
       }
     }, 300_000);
   }
+
+  test('a shell profile that says no to nothing is no earlier install', async () => {
+    for (const [i, line] of ['export DO_NOT_TRACK=0', 'export DO_NOT_TRACK=false', 'export DO_NOT_TRACK=', '# export DO_NOT_TRACK=1', 'set -gx EDITOR vim'].entries()) {
+      const home = freshHome(`left-nothing-${i}`);
+      put(join(home, '.zshrc'), `${line}\n`);
+      expect([line, await noted(home, { SUDO_USER: 'root', GBRAIN_TEST_ACCOUNT_HOME: freshHome(`left-nothing-${i}-own`) })]).toEqual([line, true]);
+    }
+  }, 300_000);
 
   test('a second brain in another folder: a no said for the first one stays a no', async () => {
     const home = freshHome('second-brain');
@@ -272,7 +295,7 @@ describe('nobody from before', () => {
   }, 300_000);
 
   test('CI, DO_NOT_TRACK, GBRAIN_TELEMETRY=off and test runs are never new', async () => {
-    for (const extra of [{ CI: 'true' }, { GITHUB_ACTIONS: 'true' }, { DO_NOT_TRACK: '1' }, { GBRAIN_TELEMETRY: 'off' }, { NODE_ENV: 'test' }]) {
+    for (const extra of [{ CI: 'true' }, { GITHUB_ACTIONS: 'true' }, { DO_NOT_TRACK: '1' }, { GBRAIN_TELEMETRY: 'off' }, { GBRAIN_TELEMETRY: '0' }, { NODE_ENV: 'test' }]) {
       const home = freshHome(`never-${Object.keys(extra)[0]}`);
       expect(await noted(home, extra)).toBe(false);
     }
@@ -296,6 +319,16 @@ test('the one list of places that are asked', () => {
   for (const z of ['Europe/Berlin', 'Europe/London', 'Europe/Zurich', 'Atlantic/Reykjavik', 'Atlantic/Canary', 'Atlantic/Madeira', 'Atlantic/Azores', 'Atlantic/Faroe', 'Asia/Nicosia', 'Africa/Ceuta', 'UTC', 'Etc/UTC', 'Etc/GMT+8', 'GB', 'CET', '', undefined]) expect([z, asksLikeEurope(z)]).toEqual([z, true]);
   for (const z of ['America/Los_Angeles', 'America/Argentina/Buenos_Aires', 'Asia/Tokyo', 'Australia/Sydney', 'Africa/Lagos', 'US/Pacific']) expect([z, asksLikeEurope(z)]).toEqual([z, false]);
 });
+
+test("the account's own home is found whatever HOME says", async () => {
+  const lookup = Bun.spawn({
+    cmd: [process.execPath, '--no-env-file', '-e', `import { accountHome } from ${JSON.stringify(join(import.meta.dir, '../src/core/telemetry/new-install.ts'))}; process.stdout.write(String(accountHome()));`],
+    env: { PATH: process.env.PATH ?? '', HOME: freshHome('another') }, stdout: 'pipe', stderr: 'inherit',
+  });
+  const own = Bun.spawnSync(['python3', '-c', 'import os,pwd,sys; sys.stdout.write(pwd.getpwuid(os.getuid()).pw_dir)'], { env: { PATH: process.env.PATH ?? '' } }).stdout.toString();
+  expect(own).toStartWith('/');
+  expect(await new Response(lookup.stdout).text()).toBe(own);
+}, 60_000);
 
 test('only a machine that shows it is a personal computer counts as one', () => {
   const files: Record<string, string> = { '/proc/1/comm': 'systemd\n', '/proc/cpuinfo': 'flags\t\t: fpu sse\n', '/sys/class/dmi/id/chassis_type': '10\n' };

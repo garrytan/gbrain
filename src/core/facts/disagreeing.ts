@@ -3,6 +3,7 @@
  * (trust/tier.ts saveKeepsFact). A pending `supersede_fact` proposal links each pair; what the user says next settles it.
  */
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { pendingTrustProposalsFor, transitionTrustProposal } from '../trust/proposals.ts';
 import { supersessionGuarded } from '../trust/supersede-handlers.ts';
 import type { TrustTier } from '../trust/tier.ts';
@@ -29,6 +30,22 @@ export async function disagreeingFacts(engine: BrainEngine, q: { sourceId: strin
     next = added.map(f => f.id);
   }
   return [...found.values()].sort((a, b) => a.id - b.id);
+}
+
+/**
+ * Of the facts `ids`, each one an undecided proposal would replace by another of them, with that other fact's id. Only
+ * pairs whose two facts the caller already holds, so the mark tells nobody of a fact he can't read. A failed read marks nothing.
+ */
+export async function challengedAmong(engine: Pick<BrainEngine, 'executeRaw'>, ids: number[]): Promise<Map<number, number>> {
+  if (ids.length < 2) return new Map();
+  const rows = await engine.executeRaw<{ older: number | string; newer: number | string }>(
+    `SELECT target_id AS older, related_id AS newer FROM trust_proposals
+      WHERE status = 'pending' AND action = 'supersede_fact' AND target_table = 'facts' AND related_table = 'facts' AND target_id = ANY($1::bigint[]) AND related_id = ANY($1::bigint[])
+     UNION SELECT old_fact_id, new_fact_id FROM decide_proposals WHERE status = 'pending' AND old_fact_id = ANY($1::bigint[]) AND new_fact_id = ANY($1::bigint[])`, [ids]).catch(err => { // silent-read-ok: the mark is extra; without it both facts still arrive, with their dates
+    rethrowCapabilityRefusal(err);
+    return [];
+  });
+  return new Map(rows.map(r => [Number(r.older), Number(r.newer)]));
 }
 
 /** Closes the open proposals to end fact `id` or keep it beside another, once it has ended. */

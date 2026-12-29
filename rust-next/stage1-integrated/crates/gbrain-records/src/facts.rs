@@ -36,8 +36,12 @@ pub(crate) fn names_of_subject(subject: &str) -> Vec<String> {
     all
 }
 impl Fact {
+    /// Every name of a page that it would be about.
+    pub fn could_be_about(&self) -> Vec<String> {
+        names_of_subject(self.about_whom())
+    }
     /// The name that says which page it is about.
-    pub(crate) fn about_whom(&self) -> &str {
+    pub fn about_whom(&self) -> &str {
         if self.about_name.is_empty() {
             &self.subject
         } else {
@@ -546,8 +550,14 @@ impl Writer<'_> {
         }
 
         let id = self.next("number")?;
-        self.put(id, 0, &f)?;
         self.file_waits(f.page, lsn)?;
+        self.fact_is_there(id, f)?;
+        Ok(id)
+    }
+    /// Saves its row, and notes by what it's found.
+    pub(crate) fn fact_is_there(&mut self, id: u64, mut f: Fact) -> Result<()> {
+        self.look_for_subject(&mut f)?;
+        self.put(id, 0, &f)?;
         for p in [f.page, f.about].into_iter().filter(|p| *p != 0) {
             self.note(&fact_of(p, id), 0)?;
         }
@@ -564,8 +574,15 @@ impl Writer<'_> {
             owner: id,
             id: 0,
         };
-        self.made_from(made, &f.taken_from)?;
-        Ok(id)
+        self.made_from(made, &f.taken_from)
+    }
+    pub(crate) fn made_from_row<R: Row>(&mut self, owner: u64, id: u64, page: u64) -> Result<()> {
+        let made = Made {
+            kind: R::KIND,
+            owner,
+            id,
+        };
+        self.made_from_page(made, page)
     }
     fn look_for_subject(&self, f: &mut Fact) -> Result<()> {
         if f.about == 0 {

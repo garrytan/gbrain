@@ -1630,7 +1630,7 @@ export function formatResult(
         const { formatResultsExplain } = require('../core/search/explain-formatter.ts');
         return formatResultsExplain(results, meta ?? undefined) + savedFacts + libBlock;
       }
-      return retrievalIncompleteLine(meta) + results.map(require('./search-row-format.ts').formatSearchRow).join('\n') + '\n' + savedFacts + libBlock;
+      return retrievalIncompleteLine(meta) + results.map(r => require('./search-row-format.ts').formatSearchRow(r, params.query)).join('\n') + '\n' + savedFacts + libBlock;
     }
     case 'get_tags': {
       const tags = result as string[];
@@ -2514,6 +2514,9 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
 async function connectCliOnlyEngine(command: string, args: string[]): Promise<BrainEngine | null> {
   if (command === 'pages' && args[0] === 'move' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
     await (await import('./rust-next/move.ts')).runRustNextMove(loadConfig()!, args.slice(1)); return null;
+  } catch (e) { exitCliError(e, command); }
+  if (command === 'recall' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+    await (await import('./rust-next/recall.ts')).runRustNextRecallCommand(loadConfig()!, args); return null;
   } catch (e) { exitCliError(e, command); }
   if ((command === 'serve' || command === 'embed') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
     if (command === 'serve') return await (await import('./rust-next/serve.ts')).runRustNextServe(loadConfig()!, args);

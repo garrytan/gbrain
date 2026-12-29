@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 374046,
-    "stdoutSha256": "7cf07f92ed0848eded9658de703a68ee593fd50a1dd1f0c8fb9f4ff4f057624a",
+    "stdoutBytes": 374417,
+    "stdoutSha256": "6520561f30815422663e5af1eb000e7a36e6e6c56f201eb62ac4de53c820b9e5",
     "toolNames": [
       "remember",
       "entity",
@@ -2072,6 +2072,7 @@
           "adaptive_return": "boolean?",
           "autocut": "boolean?",
           "cross_modal": "string?",
+          "cursor": "string?",
           "detail": "string?",
           "embedding_column": "string?",
           "expand": "boolean?",
@@ -2126,6 +2127,10 @@
                 "both",
                 "auto"
               ],
+              "type": "string"
+            },
+            "cursor": {
+              "description": "From the \"Next part\" line.",
               "type": "string"
             },
             "detail": {
@@ -3476,7 +3481,7 @@
         "scope": "read"
       },
       {
-        "description": "Restore a page to an earlier version from its history (a new revision; history is kept). Use when an edit must be undone. Needs write scope. On a revision conflict: re-read the page with get_page and resubmit with its revision.",
+        "description": "Restore a page to an earlier version from its history (a new revision; history is kept). Facts, takes, links and timeline lines saved since stay (saved_since_kept names them). Use when an edit must be undone. Needs write scope. On a revision conflict: re-read the page with get_page and resubmit with its revision.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -8799,6 +8804,7 @@
         "parameters": {
           "budget_policy": "string?",
           "budget_tokens": "number?",
+          "cursor": "string?",
           "entity": "string?",
           "grep": "string?",
           "include_expired": "boolean?",
@@ -8836,6 +8842,10 @@
             "budget_tokens": {
               "description": "Token budget (facts first).",
               "type": "number"
+            },
+            "cursor": {
+              "description": "From the \"Next part\" line.",
+              "type": "string"
             },
             "entity": {
               "description": "Entity slug.",

@@ -566,6 +566,10 @@ page, and keeps a copy first:
   overwritten: add `--to <new slug>`.
 - `gbrain pages kept erase <id>` deletes a copy for good.
 
+A folder you import again leaves the page deleted, also after the cleanup: an unchanged file
+is skipped, and a changed one is refused by name. Bring the copy back first, or save the
+file as the page with `gbrain put <slug> < <file>`; the next import follows it again.
+
 The facts and links written in its text come back with it. **Links from other pages, facts
 that aren't in its text and older versions don't come back by themselves yet,** and neither do
 takes and timeline entries that others couldn't see. The command counts what stayed behind;
@@ -577,6 +581,10 @@ made from kept others out, it comes back private, even if that rule is gone by t
 Only the owner can see the copies, on the machine the brain runs on; connected agents
 and other people aren't told about them. A database backup contains them, and
 `gbrain backup create` says so. A Markdown export doesn't.
+
+A saved chat with a purged page stays out when the chat goes on: `gbrain transcripts ingest`
+and `gbrain connectors sync` leave the whole chat out and say so. To have it again, run
+`gbrain pages unpurge <slug>` and import the chat again (a connector with `--full`).
 
 A purge you order keeps no copy: `gbrain delete <slug> --purge`,
 `gbrain pages purge-deleted`, `gbrain maintain --purge` and a submitted `purge` job.
@@ -798,6 +806,14 @@ the same store-by-store `receipt` as a fact purge, naming other pages whose
 prose still states one of the purged page's facts. A write refused because it
 carries purged content, or accepted as a no-op after its purged rows were
 dropped, keeps no copy of that content in its stored write request.
+
+Saving a purged page again, with an edit, leaves its purged facts and takes out.
+The receipt's `purged_rows_left_out` gives their row numbers, never their text.
+To keep them, run `gbrain pages unpurge <slug> --source <id>` before the save, or
+run it and save the same content again; everything purged with the page can then
+be saved again. A fact purged on its own stays out. Only the local command line and
+the owner's own credential hear about that command. Any other remote caller gets
+the row numbers and the same words, whether the page or only the fact was purged.
 
 **When a page purge is done.** The answer first says what happened
 (`page_deleted: true`, `status: "purged"`), then what is left. Like a fact

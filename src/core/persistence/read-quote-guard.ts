@@ -22,9 +22,9 @@ export async function* decoded(chunks: AsyncIterable<Uint8Array | string>): Asyn
 }
 
 /** A stored page's body, `between` its two sections, with `replacements` (in stored bytes, in order) applied for a segmented one. */
-export async function* storedBodyChunks(engine: BrainEngine, page: Page, replacements: readonly BodyReplacement[] = [], between = '\n\n'): AsyncIterable<string> {
+export async function* storedBodyChunks(engine: BrainEngine, page: Page, replacements: readonly BodyReplacement[] = [], between = '\n\n', generation?: number): AsyncIterable<string> {
   if (!isSegmentedPage(page)) { yield `${page.compiled_truth ?? ''}${between}${page.timeline ?? ''}`; return; }
-  yield* decoded(splicedBytes(readSegmentedBody(engine, Number(page.id), page.source_id), replacements, between));
+  yield* decoded(splicedBytes(readSegmentedBody(engine, Number(page.id), page.source_id, { generation }), replacements, between));
 }
 
 async function* splicedBytes(body: AsyncIterable<{ region: string; bytes: Uint8Array }>, replacements: readonly BodyReplacement[], between: string): AsyncIterable<Uint8Array | string> {

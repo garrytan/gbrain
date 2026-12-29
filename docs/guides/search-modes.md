@@ -180,10 +180,9 @@ Several of the knobs deserve a sentence:
   `--until` cutoffs are enforced before computing or emitting any edge or
   annotation, and hitting the hop or node cap fails closed with
   `supersede_chain_truncated` (`bounds_exceeded`). Leaving it `false` preserves
-  baseline single-hop supersession downranking. **Say to your agent:** *"Enable
-  multi-hop supersession promotion for search"* (no skill backs this; your agent
-  runs `gbrain config set search.supersession_promote true`, and
-  `gbrain config set search.supersession_promote false` restores the default).
+  baseline single-hop supersession downranking. It will be removed on or after
+  19 January 2027; if you switched it on, clear it with
+  `gbrain config unset search.supersession_promote`.
 - **`keyword_arm_confidence_floor`** (config key
   `search.keyword_arm_confidence_floor`; off in every bundle) down-weights the
   keyword and title arms in the fusion when the keyword arm's top-vs-second
@@ -443,7 +442,7 @@ on user_asks_about(topic):
 4. **Token budget awareness.** A full page via `gbrain get` can be large. Read the search chunks first to confirm relevance before pulling the full page. "Did anyone mention the Series A?" -- search results (chunks) are probably enough. "Tell me everything about Alice" -- get the full page.
 5. **Full hybrid needs embeddings to have been run.** If `gbrain query` returns nothing but `gbrain search` finds results, the embeddings haven't been generated yet. Run the embedding pipeline first.
 6. **A populated `gbrain search` result set is not proof you found everything.** Neither verb expands by default, so synonym- and outcome-phrased matches can be missed even when a search returns plenty of hits. For "find every / all / the landscape of" questions, use `gbrain query`, adding `--expand` (one call to the configured expansion model, which needs an expansion provider) when the wording is likely to differ from the notes; expanded results are still a ranked top-K; for literal exhaustive enumeration ("list every page of type X"), use `list_pages` pagination. A nonzero count is not a completeness signal.
-7. **A remote `search` or `query` with no `limit` returns at most a few pages that matched only by meaning.** Over MCP (HTTP or stdio), every page that matched the query's words, a name, an alias or an exact identity comes back, but pages that only the vector arm found fill the result only up to `search.remote_page_cap` distinct pages in total (default 3). Without the cap, an embedding-backed search on a small brain returned most of the brain on every call, pages from other members' sources included. When the cap leaves pages out, a line after the results says how many (`_meta.retrieval.page_cap` counts them); pass `limit` for the full ranked list, which landscape and "find every" questions usually want. Local CLI calls, an explicit `limit`, paged calls, image queries and host-run subagent tool calls are never capped; a thin-client CLI call is remote, so it is capped and prints the line on stderr (pass `--limit`). Set the cap with `gbrain config set search.remote_page_cap <n>`; `0` turns it off.
+7. **A remote `search` or `query` with no `limit` returns as many pages as fit in one answer, best ranked first.** The size is `mcp.answer_bytes` (default 24,000 bytes), chosen so that Claude Code and Codex show the whole answer; a line after the rows names the pages that did not fit and the call that returns them ([how big an answer gets](../mcp/README.md#how-big-an-answer-gets)). An operator can also set a ceiling on pages: `gbrain config set search.remote_page_cap <n>` (off by default). It keeps every page that matched the whole query by its words, a name, an alias or an exact identity, and lets pages found by meaning, or by only some of the words, fill the result up to `n` distinct pages. When it leaves pages out, a line after the results says how many (`_meta.retrieval.page_cap` counts them), and `limit` returns them. Local CLI calls, an explicit `limit`, paged calls, image queries and host-run subagent tool calls are never capped; a thin-client CLI call is remote, so it is capped and prints the line on stderr (pass `--limit`).
 
 ### How to Verify
 

@@ -144,15 +144,15 @@ for (const kind of testBackends()) describe(`#10260 lost ownership reservation (
     expect(ready.physical_fix).toBeUndefined();
   }), 120_000);
 
-  test('(b) a stamp that no longer identifies this exact directory keeps the generic refusal and no exit', () => withEnv(env(), async () => {
+  test('(b) a stamp that no longer identifies this exact directory refuses as a copied folder and re-creates no reservation', () => withEnv(env(), async () => {
     const s = await managedSource();
     rmSync(physicalRootReservationPath(s.root));
     const stamp = JSON.parse(readFileSync(join(s.root, PHYSICAL_ROOT_MARKER), 'utf8'));
     writeFileSync(join(s.root, PHYSICAL_ROOT_MARKER), JSON.stringify({ ...stamp, inode: '1' }), { mode: 0o600 });
     const refusal = await refused(acquireWorktree(s.binding, 0, undefined, engine));
     expect(refusal).toMatchObject({ code: 'recovery_required' });
-    expect(refusal!.detail).toBeUndefined();
-    expect(refusal!.fix).toBeUndefined();
+    expect(refusal!.detail).toBe('physical_root_directory_changed');
+    expect(refusal!.fix?.argv).toEqual(['gbrain', 'sources', 'set-path', s.id, s.root]);
     expect((await writerOnboardingPreflight(engine, s.id)).sources[0]).not.toHaveProperty('physical_fix');
     await expect(administer('writer_transfer_prepare', { source_id: s.id, self_transfer: true })).rejects.toMatchObject({ code: 'recovery_required' });
     expect(existsSync(physicalRootReservationPath(s.root))).toBe(false);

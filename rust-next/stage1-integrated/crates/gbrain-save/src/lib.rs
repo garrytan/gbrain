@@ -7,11 +7,11 @@ pub mod commands;
 pub mod facts;
 pub mod host;
 mod kept;
-mod memory;
+pub mod memory;
 pub mod page;
 mod pages;
 mod requests;
-mod time;
+pub mod time;
 
 use serde_json::{Value, json};
 use std::borrow::Cow;

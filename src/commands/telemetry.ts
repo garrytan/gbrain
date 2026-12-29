@@ -33,7 +33,7 @@ file paths, source names or error messages is ever sent.
                 the 6-hour window)
   --json        one JSON document on stdout
 
-GBRAIN_TELEMETRY=off or DO_NOT_TRACK=1 in the environment forces telemetry off.
+GBRAIN_TELEMETRY=off (or 0, false, no) or DO_NOT_TRACK=1 in the environment forces telemetry off.
 Search telemetry (gbrain search stats) is a different, local-only log and is never sent.
 `;
 

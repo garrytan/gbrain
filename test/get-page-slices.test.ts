@@ -266,7 +266,10 @@ for (const kind of testBackends()) {
           for (const k of ['body', 'section', 'grep', 'window']) expect(r[k]).toBeUndefined();
           expect(r.chars).toBe(r.compiled_truth.length + r.timeline.length);
           const c = await get({ slug: 'notes/sections', include_content: true }, remote);
-          expect(c.chars).toBe(c.compiled_truth.length + c.timeline.length + c.content.length);
+          // An agent gets the text once, in content; the other fields are what it has beside it.
+          expect({ remote, truth: 'compiled_truth' in c, timeline: 'timeline' in c }).toEqual({ remote, truth: !remote, timeline: !remote });
+          expect(c.content.length).toBeGreaterThan(0);
+          expect(c.chars).toBe((remote ? 0 : c.compiled_truth.length + c.timeline.length) + c.content.length);
           const lean = await get({ slug: 'notes/sections', include_content: true, content_only: true }, remote);
           expect(lean.chars).toBe(lean.content.length);
         }

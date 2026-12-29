@@ -44,7 +44,8 @@ import { callerMember, factVisibilitySql, memberFactPage, memberPageIsOwn, membe
 import { perCallWriteSource } from '../access/attest-sources.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { isGitCheckoutRoot } from '../git-checkout.ts';
-import { crossEntityDuplicateNotice, entityPageMissingNotice } from '../interop-notices.ts';
+import { crossEntityDuplicateNotice, entityPageMissingNotice, privatePageElsewhereNotice } from '../interop-notices.ts';
+import type { Notice } from '../agent-output.ts';
 import { readSlugRedirect } from '../engine-sql/old-slug-facts.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { findCrossEntityDuplicates } from '../facts/cross-entity-duplicate.ts';
@@ -352,10 +353,16 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   let plan!: Awaited<ReturnType<typeof planRememberTarget>>;
   let visibility!: 'world' | 'private';
   let heldFor: string | null = null;
+  let keptElsewhere: Notice | null = null;
   // A source-scoped absent identity serializes subjectless facts. Bound writers cannot use it to escape their namespace grant.
   for (;;) {
     plan = linked?.target ?? await planRememberTarget(ctx, sourceId, source, entitySlug, null, call, memberPage);
-    const defaultedVisibility = await rememberVisibility(ctx, call, plan.snapshot?.page);
+    let defaultedVisibility = await rememberVisibility(ctx, call, plan.snapshot?.page);
+    // This source has no page for the subject (a held fact's snapshot is the page that holds it), but the caller keeps a private one elsewhere.
+    if (call.visibilityDefaulted && defaultedVisibility === 'world' && p.share !== true && entitySlug !== null && (plan.heldFor || !plan.snapshot)) {
+      const page = await (await import('./private-fork.ts')).privatePageElsewhere(ctx, sourceId, entitySlug);
+      if (page) { defaultedVisibility = 'private'; keptElsewhere = privatePageElsewhereNotice(sourceId, entitySlug, page); }
+    }
     visibility = call.visibilityDefaulted && p.replaces !== undefined && p.replaces !== null
       ? await replacementVisibility(ctx.engine, sourceId, Number(p.replaces), defaultedVisibility, { remote: ctx.remote !== false })
       : defaultedVisibility;
@@ -394,7 +401,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       break;
     } catch (error) {
       if (linked === null || !(error instanceof InferredTargetRejected || error instanceof OperationError)) throw error;
-      inference = { warning: 'ENTITY_LINK_FAILED' }; linked = null; entitySlug = null;
+      inference = { warning: 'ENTITY_LINK_FAILED' }; linked = null; entitySlug = null; keptElsewhere = null;
     }
   }
   const { slug, authority, snapshot, fence, binding, writeThrough, connectorPage } = plan;
@@ -425,6 +432,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   const written = await waitForWrite(ctx.engine, row, ctx.config, waitLeft?.() ?? ctx.writeWaitMs);
   const response = { ...throwIfHeld(withRememberTarget(row, () => writeResponse(written))), ...(screened.redacted ? { secrets_redacted: screened.redacted } : {}) };
   emitFenceNotice(ctx, response, row.slug);
+  if (keptElsewhere) ctx.emitNotice?.(keptElsewhere);
   return rememberLanded(ctx, written, response);
 }
 

@@ -1,5 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
-import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
+import { syncDeleteReturns } from './sync-delete-tombstones.ts';
 import { syncGitAsync } from './sync-discovery.ts';
 import { syncOriginPath, type SyncOriginScope } from './sync-origin.ts';
 
@@ -144,7 +144,7 @@ export function undoesRename(engine: BrainEngine, level: Level, deletedId: numbe
                 END
               ) AS copied
          FROM pages d JOIN pages l ON l.source_id = d.source_id AND l.id = $3 AND l.deleted_at IS NULL
-        WHERE d.source_id = $1 AND d.id = $2 AND d.deleted_at IS NOT NULL AND ${syncDeleteOrigin('d')}`, [level.sourceId, deletedId, livePageId]);
+        WHERE d.source_id = $1 AND d.id = $2 AND d.deleted_at IS NOT NULL AND ${syncDeleteReturns('d')}`, [level.sourceId, deletedId, livePageId]);
     if (!pair) return false;
     const gitPath = (origin: string) => level.slugMode === 'source-root' && level.scope ? `${level.scope}/${syncOriginPath(origin)}` : syncOriginPath(origin);
     if (pair.copied) {

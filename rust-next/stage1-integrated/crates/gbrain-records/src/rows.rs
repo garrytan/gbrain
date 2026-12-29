@@ -32,7 +32,7 @@ macro_rules! kept {
         } )*
     };
 }
-kept!(Link; Page TimelineEntry Take Fact);
+kept!(Link Version Chunk; Page TimelineEntry Take Fact);
 
 fn blank<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
@@ -58,21 +58,23 @@ fn blank<T: Default + PartialEq>(v: &T) -> bool {
 //
 // `kept` is what the store has no field for. Nobody but the brain's owner gets it, because the store doesn't know what it is. A save that leaves it out keeps what was there.
 //
+// `stays`: the row came with a copy from another database, and the page's file doesn't say it. So no save of the file takes it away.
+//
 // Owned by a page: the owner number is the page's number, and purging the page removes all of them.
 rows! {
     1 Page { source: String, slug: String, kind: String, title: String, frontmatter: Value, content_hash: String, revision: String,
              trust: String, other_names: Vec<OtherName>, deleted_at: Option<String>, updated_lsn: u64, text_lsn: u64, versions: u64,
              taken_from: Vec<Origin>, words_purged: bool, waits: u64, opened: u64, path: String, kept: Value }
     2 Body { truth: String, timeline: String, open: Option<(String, String)> }
-    3 Chunk { text: String, source: String }
+    3 Chunk { text: String, source: String, kept: Value }
     4 Version { revision: String, title: String, kind: String, frontmatter: Value, content_hash: String, at: String, reason: String,
-                truth: String, timeline: String, open: Option<(String, String)> }
+                truth: String, timeline: String, open: Option<(String, String)>, kept: Value }
     5 Link { to: u64, kind: String, context: String, source: String, form: String, created_at: String, past: bool, start: String, end: String,
-             stated_on: String, origin: u64, to_slug: String, kept: Value }
+             stated_on: String, origin: u64, to_slug: String, stays: bool, kept: Value }
     6 TimelineEntry { date: String, source: String, summary: String, detail: String, created_at: String,
-                      event: String, taken_from: Vec<Origin>, event_page: u64, kept: Value }
+                      event: String, taken_from: Vec<Origin>, event_page: u64, stays: bool, kept: Value }
     7 Take { claim: String, kind: String, holder: String, #[serde(serialize_with = "finite")] weight: f32, active: bool, created_at: String,
-             since: String, until: String, replaced_by: u64, taken_from: Vec<Origin>, kept: Value }
+             since: String, until: String, replaced_by: u64, taken_from: Vec<Origin>, stays: bool, kept: Value }
 }
 
 // Each owns itself, so it can be removed alone. `on` is the name of the page a fact is written on, and `page` its number. `subject` is what it is about,
@@ -104,10 +106,10 @@ rows! {
 // Who is in, and that the brain is still being built. Owned by the store itself. `email` and `groups` are for the host and for models, which know from them who the people are.
 // One who was removed stays, `disabled`. `sources` are those a member may read. Without it, that's every one that isn't `owner_only` and
 // belongs to nobody else. A source without a row is nobody's: only the command line reads it. With `private_to`, a member's id or `owner` for the brain's owner, everything in the
-// source counts as marked private and is for that person alone, whatever `owners` and `owner_only` say. What is read from its files is trusted no more than `trust` says, if it says anything. Pages of an `archived` source are in no list for search, whoever asks. `owners` are the members a source belongs to, in shipped GBrain's `access_member_sources`.
+// source counts as marked private and is for that person alone, whatever `owners` and `owner_only` say. What is read from its files is trusted no more than `trust` says, if it says anything. Pages of an `archived` source are in no list for search, whoever asks. `owners` are the members a source belongs to, and they read what is private in it. `readers` are those it is shared with, in shipped GBrain's `access_member_sources`: nobody else reads it, and what is private in it is for the brain's owner. In one that is `all_private`, whatever is saved gets the private mark.
 rows! {
-    30 Member { id: String, email: String, groups: Vec<String>, disabled: bool, sources: Option<BTreeSet<String>> }
-    32 Source { id: String, owner_only: bool, owners: Vec<String>, archived: bool, private_to: String, trust: String }
+    30 Member { id: String, email: String, groups: Vec<String>, disabled: bool, sources: Option<BTreeSet<String>>, kept: Value }
+    32 Source { id: String, owner_only: bool, owners: Vec<String>, readers: Vec<String>, archived: bool, private_to: String, all_private: bool, trust: String, kept: Value }
     33 Settings { owner: String }
     34 Loading {}
     35 FollowedTo { source: String, commit: String }

@@ -33,6 +33,7 @@ import { sanitizeRemoteBody } from '../remote-body.ts';
 import { getContentFlag } from '../quarantine.ts';
 import { fileHeldField, readHeldPages } from '../persistence/held-reads.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
+import { answersFit } from '../search/answer-size.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, ownerFenceView, resolveExcludePrivatePages, isPrivatePage, findPrivateOnlySlugs, isPrivatePageForCaller } from '../search/private-visibility.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
@@ -254,7 +255,7 @@ const get_page: Operation = {
     }
     if (segmented) throw await segmentedFullReadError(ctx, page, req, { ...pin, revision: snapshot!.revision });
     const projected = projectGetPage(visibleBody, {
-      revision: snapshot!.revision, tags, includeContent, contentOnly, resolved_slug, content_flag, quarantined, trust: readable.trust, saved_claims: await savedClaimsOf(ctx.engine, page, visibleBody, readable.trust), ...quoteFlags, remote: appliesRemoteReadPolicy(ctx.remote),
+      revision: snapshot!.revision, tags, includeContent, contentOnly, resolved_slug, content_flag, quarantined, trust: readable.trust, saved_claims: await savedClaimsOf(ctx.engine, page, visibleBody, readable.trust), ...quoteFlags, remote: appliesRemoteReadPolicy(ctx.remote), bodyOnce: answersFit(ctx),
       ...(timelineEntries ? { timeline_entries: timelineEntries } : {}),
       ...fileHeld,
     });

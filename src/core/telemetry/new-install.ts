@@ -16,9 +16,10 @@
  * whose folder was deleted, with or without an "off" in it, is not new again.
  *
  * GBRAIN_HOME keeps a brain and its answer in another folder. A brain in a
- * folder of the home folder, or a shell profile that sets GBRAIN_HOME, is an
- * earlier install; one gbrain cannot see is why a brain outside ~/.gbrain gets
- * the question at most.
+ * folder of the home folder is an earlier install, and so is a shell profile
+ * that names a GBRAIN_ setting or says DO_NOT_TRACK: the program that runs init
+ * may not have been started from that shell. A brain gbrain cannot see is why
+ * one outside ~/.gbrain gets the question at most.
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -84,18 +85,56 @@ function connectionFiles(env: Env, home: string): string[] {
     join(config, 'Claude', 'claude_desktop_config.json'),
   ];
 }
-const shellProfiles = (env: Env, home: string): string[] => [
-  ...['.zshenv', '.zprofile', '.zshrc', '.profile', '.bash_profile', '.bashrc'].map(f => join(home, f)),
-  join(env.XDG_CONFIG_HOME?.trim() || join(home, '.config'), 'fish', 'config.fish'),
-];
+/** Where zsh reads its files: the home folder, the folder ZDOTDIR names here or in ~/.zshenv, and the usual one below it. */
+function zshFolders(env: Env, home: string, config: string): string[] {
+  const named = [...(textOf(join(home, '.zshenv')) ?? '').matchAll(/\bZDOTDIR=["']?([^"'\s;#]+)/g)].map(m => m[1]!)
+    .map(p => p.replace(/^~(?=\/|$)|\$HOME\b|\$\{HOME\}/g, home).replace(/\$XDG_CONFIG_HOME\b|\$\{XDG_CONFIG_HOME(?::-[^}]*)?\}/g, config));
+  return [home, join(config, 'zsh'), ...(env.ZDOTDIR?.trim() ? [env.ZDOTDIR.trim()] : []), ...named];
+}
+/** Every file a shell or a login reads its settings from (listed in docs/guides/telemetry.md). */
+function shellProfiles(env: Env, home: string): string[] {
+  return [...new Set([env.XDG_CONFIG_HOME?.trim() || join(home, '.config'), join(home, '.config')])].flatMap(config => [
+    ...zshFolders(env, home, config).flatMap(dir => ['.zshenv', '.zprofile', '.zshrc', '.zlogin'].map(f => join(dir, f))),
+    ...['.profile', '.bash_profile', '.bash_login', '.bashrc', '.bash_aliases'].map(f => join(home, f)),
+    ...['config.fish', 'fish_variables'].map(f => join(config, 'fish', f)),
+    ...[join(config, 'fish', 'conf.d'), join(config, 'environment.d')].flatMap(dir => entries(dir).filter(f => /\.(fish|conf)$/.test(f)).map(f => join(dir, f))),
+  ]);
+}
+/** Whether a profile knows gbrain, or says no to every program: DO_NOT_TRACK with a value that means yes, outside a comment. */
+function profileSaysSo(path: string): boolean {
+  const text = textOf(path);
+  if (text === undefined || text === null) return text === undefined;
+  return /\bGBRAIN_[A-Z]/.test(text) || text.split('\n').some(line =>
+    isSet(/\bDO_NOT_TRACK(?:\s*[=:]\s*|\s+)["']?([^"'\s;]+)/.exec(line.replace(/(^|\s)#.*$/, ''))?.[1]));
+}
 /** macOS asks the person for permission before a program may look inside these. */
 const MAC_ASKS_FIRST: ReadonlySet<string> = new Set(['Desktop', 'Documents', 'Downloads', 'Library', 'Movies', 'Music', 'Pictures', 'Public']);
 
-/** A brain GBRAIN_HOME put in another folder of the home folder, or a shell profile that sets GBRAIN_HOME. */
+/** A brain GBRAIN_HOME put in another folder of the home folder, or a shell profile that tells of one or of a no. */
 function hasBrainInAnotherFolder(env: Env, home: string): boolean {
-  return shellProfiles(env, home).some(path => { const text = textOf(path); return text === undefined || !!text?.includes('GBRAIN_HOME'); })
+  return shellProfiles(env, home).some(profileSaysSo)
     || entries(home).filter(f => process.platform !== 'darwin' || !MAC_ASKS_FIRST.has(f))
       .map(f => join(home, f, '.gbrain')).some(path => path !== configDir() && mayExist(path));
+}
+/** The home folder in this account's own record, whatever HOME says: Bun's `userInfo()` gives back HOME. Undefined when there is no record. */
+export function accountHome(): string | undefined {
+  const uid = String(process.getuid?.() ?? '');
+  const record = (text: string | null | undefined) => text?.split('\n').map(line => line.trim().split(':')).find(fields => fields[2] === uid)?.at(-2) || undefined;
+  const asked = (file: string, args: string[]) => record(spawnSync(file, args, { encoding: 'utf8', timeout: 2_000 }).stdout);
+  return process.platform === 'darwin' ? asked('/usr/bin/id', ['-P']) : record(textOf('/etc/passwd')) ?? asked('getent', ['passwd', uid]);
+}
+/**
+ * With HOME set to another folder, the home folder this account really has; and with sudo, a person whose answer lies in
+ * a home folder this account may not even read. An account without a record counts as one with a brain. A test names its
+ * own home, so that it never looks at the one it runs in.
+ */
+function hasBrainOfTheSamePerson(env: Env, home: string): boolean {
+  if (process.platform === 'win32') return false;
+  if (env.SUDO_USER?.trim() && env.SUDO_USER.trim() !== 'root') return true;
+  // cwd-dotenv-ok: only read where a test has blocked every send
+  const own = env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY === '1' ? env.GBRAIN_TEST_ACCOUNT_HOME ?? home : accountHome();
+  if (!own) return true;
+  return own !== home && (mayExist(join(own, '.gbrain')) || mayExist(seenPath({}, own)) || hasBrainInAnotherFolder({}, own));
 }
 const SERVICE_DIRS = (home: string) => [join(home, 'Library', 'LaunchAgents'), join(home, '.config', 'systemd', 'user')];
 
@@ -125,7 +164,7 @@ function hasStateElsewhere(env: Env = process.env, home = homedir()): boolean {
   return [seenPath(env, home), seenPath({}, home)].some(mayExist)
     || [...connectionFiles(env, home), ...connectionFiles({}, home)].some(namesGbrain)
     || SERVICE_DIRS(home).some(dir => entries(dir).some(f => /gbrain/i.test(f)))
-    || hasBrainInAnotherFolder(env, home);
+    || hasBrainInAnotherFolder(env, home) || hasBrainOfTheSamePerson(env, home);
 }
 export const hasEarlierState = (env: Env = process.env, home = homedir()): boolean =>
   mayExist(configDir()) || entries(home).some(f => /^\.gbrain/i.test(f)) || hasStateElsewhere(env, home);

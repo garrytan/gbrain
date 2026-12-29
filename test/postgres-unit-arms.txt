@@ -12,6 +12,7 @@
 # file is a one-line edit: insert its path in sorted order. Shards balance
 # themselves from cached postgres-arm-weights.json (cold fallback: uniform).
 test/accept-fences-generalized-11314-10792.test.ts
+test/accepted-write-order.test.ts
 test/access-as.test.ts
 test/access-audience-members.test.ts
 test/access-binding.test.ts
@@ -135,6 +136,7 @@ test/conversation-owner-guard-gst3216.test.ts
 test/conversation-parser/llm-fallback-long-messages.test.ts
 test/conversation-reextract-facts.test.ts
 test/correction-ends-own-fact-behind-copies-14603.test.ts
+test/cycle-registered-checkouts.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
 test/cycle-world-fence-rows.test.ts
@@ -528,11 +530,13 @@ test/facts-absorb-destination-doctor-6991.test.ts
 test/facts-absorb-refresh-fence-6991.test.ts
 test/facts-absorb-stalled-receipt-7439.test.ts
 test/facts-embedding-refusal-heal-8526.test.ts
+test/facts-end-for-a-reason.test.ts
 test/facts-entity-moved-7602.test.ts
 test/facts-follow-renamed-page.test.ts
 test/facts-future-valid-from-gst3170.test.ts
 test/facts-home-review-gst2492.test.ts
 test/facts-insert-guards-7105.test.ts
+test/facts-kept-when-a-save-fails.test.ts
 test/facts-multi-fence-safety-11003.test.ts
 test/facts-name-keys-7207.test.ts
 test/facts-publication-large-fence-6898.test.ts
@@ -612,6 +616,7 @@ test/git-effect-turned-off-13794.test.ts
 test/git-gap-census.test.ts
 test/git-gap-direction-evidence-d4.test.ts
 test/github-open-pull-keeps-facts-13634.test.ts
+test/gone-page-readers.test.ts
 test/google-classic-purged-item-8644.test.ts
 test/google-connector-facts-fence-7292.test.ts
 test/google-moved-item-keeps-records.test.ts
@@ -968,6 +973,7 @@ test/part5-refusal-jobs.test.ts
 test/part5-refusal-other.test.ts
 test/part5-rule409-reachable-guards.test.ts
 test/part6-source-lock-invariant.test.ts
+test/passage-rows.test.ts
 test/pathological/a-36-facts-batch-partial-refusal.test.ts
 test/pathological/a-42-atom-dot-led-slug.test.ts
 test/pathological/a-51-conversation-batch-booking.test.ts
@@ -1082,6 +1088,7 @@ test/persistence-file-import.test.ts
 test/persistence-git-subdir-origin.test.ts
 test/persistence-graph-publication.test.ts
 test/persistence-history-fixture.test.ts
+test/persistence-idle-probe-lock-bound.test.ts
 test/persistence-image-import.serial.test.ts
 test/persistence-import-batch.test.ts
 test/persistence-managed-lifecycle.test.ts
@@ -1131,6 +1138,7 @@ test/policy-hooks-b2.test.ts
 test/policy-rule-replaces.test.ts
 test/policy-rule-text.test.ts
 test/privacy-label-ignored.test.ts
+test/private-page-facts-stay-out-of-git.test.ts
 test/private-page-second-copy.test.ts
 test/private-source-commits.test.ts
 test/projection-rebuild-progress-9192.test.ts
@@ -1182,6 +1190,7 @@ test/purge-with-and-without-server.test.ts
 test/purge-withheld-from-others.test.ts
 test/purged-change-reason-8635.test.ts
 test/purged-change-reasons-repair-gst2886.test.ts
+test/purged-chat-stays-gone.test.ts
 test/purged-claim-leaves-file-13472.test.ts
 test/purged-event-derived-report.test.ts
 test/qm-attest-write-boundary.test.ts
@@ -1199,7 +1208,9 @@ test/read-only-nowrite-guard.test.ts
 test/readers-label-setter.test.ts
 test/readers-noncanonical-owner-reads.test.ts
 test/readers-noncanonical.test.ts
+test/reads-follow-the-read-list.test.ts
 test/reason-trailers-gbra217.test.ts
+test/recall-other-names.test.ts
 test/recall-page-fill.test.ts
 test/recall-period.test.ts
 test/receipt-compaction-newest-sync-gbra130.test.ts
@@ -1226,6 +1237,7 @@ test/remember-holding-trust-marker-10286.test.ts
 test/remember-items-say-what-remember-says.test.ts
 test/remember-old-slug-13121.test.ts
 test/remember-pageless-entity-gst2446.test.ts
+test/remember-private-page-other-source.test.ts
 test/remember-refresh-syncing-diagnosis.test.ts
 test/remember-restated-private-2875.test.ts
 test/remember-segmented-entity-9213.test.ts
@@ -1264,6 +1276,7 @@ test/repair-ghost-database-ahead-gbra133.test.ts
 test/repair-import-originals-13398.test.ts
 test/repair-lost-fence-rows.test.ts
 test/repair-open-facts-8194.test.ts
+test/repair-private-fact-cell.test.ts
 test/repair-private-labels-batch.test.ts
 test/repair-purged-page-facts-8859.test.ts
 test/repair-quoted-markers-8059.test.ts
@@ -1283,12 +1296,15 @@ test/restored-page-survives-sync.test.ts
 test/restored-skills-source.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
+test/revert-keeps-later-rows.test.ts
 test/rules-approve-rerun-13264.test.ts
 test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
+test/save-names-purged-rows.test.ts
 test/saved-rule-shared-check.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
+test/schema-use-keeps-file-config.test.ts
 test/scoped-correction-save-privacy.test.ts
 test/scripts/postgres-arm-databases.test.ts
 test/scripts/test-stress-postgres.test.ts
@@ -1481,6 +1497,7 @@ test/thin-page-filling-removed.test.ts
 test/think-readings-crowded-out-13377.test.ts
 test/think-remote-model.test.ts
 test/think-save-managed.test.ts
+test/think-take-private-input.test.ts
 test/timeline-chunk-reuse.test.ts
 test/timeline-date-parity.test.ts
 test/timeline-long-text-before-dash-13877.test.ts
@@ -1493,6 +1510,7 @@ test/transcripts-archive-deleted-days.test.ts
 test/transcripts-archive-grok-growth-12639.test.ts
 test/transcripts-archive-left-out-report.test.ts
 test/transcripts-archive-long-sessions.test.ts
+test/transcripts-archive-source-choice.test.ts
 test/transcripts-chatgpt-voice-canvas-12715.test.ts
 test/transcripts-export-tool-results.test.ts
 test/transcripts-gemini-compression-13408.test.ts
