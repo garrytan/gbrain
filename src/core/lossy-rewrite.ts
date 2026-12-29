@@ -6,6 +6,9 @@
 import { isUtf8 } from 'node:buffer';
 import { existsSync, readFileSync } from 'node:fs';
 
+/** A managed write's refusal; it names no path, because a remote caller reads it too. */
+export const FILE_NOT_UTF8_MESSAGE = "The page's file is not UTF-8 text (often a Windows-1252 or Latin-1 save), so it was left unchanged and nothing was saved. Save the file as UTF-8, sync the source, then send this again.";
+
 /**
  * The refusal to replace the file at `path` with `next` when `next` carries U+FFFD and the file is not UTF-8: the text was decoded
  * from bytes gbrain could not read, and writing it would destroy them. Null for text that keeps none of those bytes.
