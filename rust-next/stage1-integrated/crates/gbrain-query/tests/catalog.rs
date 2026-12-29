@@ -2,7 +2,7 @@
 
 mod team;
 
-use gbrain_query::catalog::Listing;
+use gbrain_query::catalog::{Listing, News};
 use gbrain_query::links::{Ask, Told};
 use gbrain_query::lookup::{After, Sort};
 use serde_json::{Value, json};
@@ -76,7 +76,7 @@ fn pages_are_listed_by_when_they_changed_and_only_those_he_may_read() {
     assert_eq!(t.list("olga", &whole()).iter().filter(|s| *s == "people/secret").count(), 1);
     assert_eq!(t.list("alice", &whole()), ["deals/acme-example", "people/bob-example", "people/bob-example", "notes/own", "people/alice-example", "deals/widget-co"]);
     let row = &t.listed("bob", &Listing { limit: 1, ..whole() }).rows[0];
-    assert_eq!(*row, json!({ "slug": "deals/acme-example", "source_id": "team", "type": "deal", "title": "Acme Example", "updated_at": "2026-01-03T10:00:00Z" }));
+    assert_eq!(*row, json!({ "slug": "deals/acme-example", "source_id": "team", "type": "deal", "title": "Acme Example", "trust_tier": "operator_curated", "updated_at": "2026-01-03T10:00:00Z" }));
 
     let by = |sort: Sort| t.list("bob", &Listing { sort, ..whole() });
     assert_eq!(by(Sort::UpdatedAsc), ["deals/widget-co", "people/alice-example", "people/bob-example", "deals/acme-example"]);
@@ -105,4 +105,67 @@ fn pages_are_listed_by_when_they_changed_and_only_those_he_may_read() {
     let told = t.listed("bob", &Listing { kind: Some("spy".into()), ..whole() });
     assert_eq!((told.rows, told.types), (vec![], Some(vec![("deal".into(), 2), ("person".into(), 2)])));
     assert_eq!(t.list("olga", &Listing { kind: Some("spy".into()), ..whole() }), ["people/secret"]);
+}
+
+#[test]
+fn what_is_new_comes_once_and_only_to_those_who_may_read_it() {
+    let t = Test::new("news");
+    let page = |more: &str| format!("---\ntype: note\n{more}---\nText.\n");
+    commit(&t, "team", "2026-01-01T10:00:00Z", &[("notes/one", &page(""))]);
+    commit(&t, "team", "2026-01-02T10:00:00Z", &[("notes/two", &page("")), ("notes/secret", &page("visibility: private\n"))]);
+    let told = |who: &str, n: &News| {
+        let brain = t.brain();
+        brain.links(|| caller(brain, who), &Ask::News(n.clone())).unwrap().1
+    };
+    // Everything, two at a time, each part from where the last one ended.
+    let walk = |who: &str, since: i64| {
+        let (mut pages, mut facts) = (Vec::new(), Vec::new());
+        let mut n = News { pages: After { at: since * 1_000_000, ..After::default() }, facts: (since, None), limit: 2 };
+        loop {
+            let now = told(who, &n);
+            if now.rows.is_empty() && now.facts.is_empty() {
+                return (pages, facts);
+            }
+            if let Some(p) = now.rows.last() {
+                let of = |f: &str| p[f].as_str().unwrap().to_owned();
+                n.pages = After { at: at(&of("updated_at")), slug: Some(of("slug")), source: Some(of("source_id")) };
+            }
+            if let Some(f) = now.facts.last() {
+                n.facts = (at(f.created_at.as_deref().unwrap()) / 1_000_000, Some(f.fact_id.clone()));
+            }
+            pages.extend(now.rows.iter().map(|p| p["slug"].as_str().unwrap().to_owned()));
+            facts.extend(now.facts.into_iter().map(|f| f.fact));
+        }
+    };
+    let start = at("2026-01-01T00:00:00Z") / 1_000_000;
+    assert_eq!(walk("bob", start).0, ["notes/one", "notes/two"]);
+    assert_eq!(walk("olga", start).0, ["notes/one", "notes/secret", "notes/two"]);
+    assert_eq!(walk("bob", at("2026-01-01T10:00:00Z") / 1_000_000).0, ["notes/two"]);
+
+    let mut said: Vec<String> = (0..5).map(|n| format!("Fact number {n}")).collect();
+    let ids: Vec<String> = said.iter().map(|f| t.remember("bob", f, json!({ "share": true }))).collect();
+    t.remember("alice", "Only Alice knows this", json!({}));
+    t.remember("olga", "Only the owner knows this", json!({ "visibility": "private" }));
+    let old = t.remember("bob", "It held last year", json!({ "share": true }));
+    t.remember("bob", "It holds this year", json!({ "share": true, "replaces": old }));
+    said.push("It holds this year".into());
+    assert_eq!(walk("bob", start).1, said);
+    assert_eq!(walk("nobody", start).1, said);
+    assert_eq!(walk("alice", start).1.len(), 7);
+    assert_eq!(walk("olga", start).1.len(), 8);
+    // The owner too can ask for what isn't private only.
+    let open = |n: &News| t.brain().links(|| caller(t.brain(), "olga").open(), &Ask::News(n.clone())).unwrap().1;
+    let some = open(&News { facts: (start, None), pages: After { at: start * 1_000_000, ..After::default() }, limit: 10 });
+    assert_eq!((some.rows.len(), some.facts.len()), (2, 7));
+
+    // One that is gone, or that he may not read, says nothing: he gets those of its moment again.
+    let all = told("bob", &News { facts: (start, None), limit: 10, ..News::default() }).facts;
+    let when = at(all[1].created_at.as_deref().unwrap()) / 1_000_000;
+    let after = |id: &str| told("bob", &News { facts: (when, Some(id.into())), limit: 10, ..News::default() }).facts;
+    let again: Vec<_> = all.iter().filter(|f| at(f.created_at.as_deref().unwrap()) / 1_000_000 >= when).cloned().collect();
+    assert!(after(&ids[1]).iter().all(|f| f.fact != said[1]));
+    t.ok("bob", "forget", &json!({ "id": ids[1], "reason": "wrong" }));
+    for id in [&*ids[1], "00000000-000000", "nothing"] {
+        assert!(after(id).len() + 1 == again.len(), "{id}");
+    }
 }

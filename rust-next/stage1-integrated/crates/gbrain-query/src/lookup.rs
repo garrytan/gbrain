@@ -96,8 +96,8 @@ pub enum Sort {
     Slug,
 }
 /// Only what was changed after this moment, or after this page in the order of `UpdatedAsc`.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct After {
     pub at: i64,
     pub slug: Option<String>,

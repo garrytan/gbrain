@@ -14,7 +14,7 @@ import { SAVED_FACTS_NOTICE_MAX_CHARS, wholeItemsWithin } from '../../mcp/saved-
 import { ask, rustNextConfig } from './client.ts';
 
 /** Who asks, as the host has verified it: the command line on the brain's own machine, a member, or nobody. Never from a request's text. */
-export type Caller = ({ local: true } | { member?: string }) & { /** He wants to hear of these sources alone. */ only?: string[] };
+export type Caller = ({ local: true } | { member?: string }) & { /** He wants to hear of these sources alone. */ only?: string[]; /** Nothing that is marked private, not even what is his. */ open?: true };
 export type Arms = 'hybrid' | 'keyword' | 'vector';
 
 const DEFAULT_LIMIT = 10;

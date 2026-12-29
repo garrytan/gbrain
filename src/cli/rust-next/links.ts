@@ -1,4 +1,4 @@
-/** `list_pages`, `resolve_slugs`, `get_backlinks`, `traverse_graph` and `whoami`, and the way to those in cards.ts, on the opt-in Rust engine, with the names, arguments and answers that they have on the others. */
+/** `list_pages`, `resolve_slugs`, `get_backlinks`, `traverse_graph` and `whoami`, and the way to those in cards.ts and session.ts, on the opt-in Rust engine, with the names, arguments and answers that they have on the others. */
 import type { GBrainConfig } from '../../core/config.ts';
 import type { Notice, Transport } from '../../core/agent-output.ts';
 import type { Link } from '../../core/types.ts';
@@ -17,6 +17,8 @@ import { ask, rustNextConfig } from './client.ts';
 import { checkKnown, invalid, keptTo, type Caller } from './query.ts';
 import { runRustNextCommand, type Key } from './save.ts';
 import { entity, NO_MENTIONS, referrer, salience, timeline } from './cards.ts';
+import { delta, pack } from './session.ts';
+import type { Fact } from './recall.ts';
 
 const DEPTH_MOST = 10;
 const PAGES_DEFAULT = 50;
@@ -25,8 +27,8 @@ const LINKS_MOST = 5000;
 const TYPES_NAMED = 20;
 
 export interface LinksAnswer { answer: unknown; notices: Notice[]; meta: Record<string, unknown>; /** What a person at the terminal reads beside it. */ lines: string[] }
-export interface Told { rows: unknown[]; hidden?: number; total?: number; next?: string[]; cut?: boolean; /** Types of the pages that link there, and of all that he can read. */ kinds?: [string[], string[]]; types?: Array<[string, number]> }
-export interface Call { config: GBrainConfig; caller: Caller; /** The source that this session is kept to, and the one that is asked first. */ pinned?: string; home?: string; params: Record<string, unknown>; ctx: OperationContext; out: LinksAnswer; tell: (ask: object) => Promise<Told> }
+export interface Told { rows: unknown[]; hidden?: number; total?: number; next?: string[]; cut?: boolean; /** Types of the pages that link there, and of all that he can read. */ kinds?: [string[], string[]]; types?: Array<[string, number]>; /** What is new, beside the pages in `rows`. */ facts?: Fact[] }
+export interface Call { config: GBrainConfig; caller: Caller; /** The source that this session is kept to, and the one that is asked first. */ pinned?: string; home?: string; params: Record<string, unknown>; ctx: OperationContext; out: LinksAnswer; tell: (ask: object, as?: Caller) => Promise<Told> }
 
 /** The last row, as the engine names it. */
 export const isPlace = (names: number) => (i: unknown): i is string[] => Array.isArray(i) && i.length === names && i.every(s => typeof s === 'string');
@@ -144,11 +146,11 @@ async function list(c: Call): Promise<void> {
     ...(p.type ? { kind: p.type } : {}), ...(p.tag ? { tag: p.tag } : {}), fields, prefixes: prefix ? [prefix, ...alsoPrefixes('also', prefix).also ?? []] : [],
     ...(sort ? { sort } : {}), ...(at === undefined ? {} : { after: { at, ...(cursor ? { slug: cursor.slug, source: cursor.sourceId ?? one } : {}) } }), limit: limit + 1, offset: offset ?? 0,
   } });
-  const found = told.rows as Array<{ slug: string; source_id: string; type: string; title: string; updated_at: string }>;
+  const found = told.rows as Array<{ slug: string; source_id: string; type: string; title: string; updated_at: string; trust_tier: string }>;
   const truncated = found.length > limit;
-  const rows = found.slice(0, limit).map(r => {
-    const time = r.updated_at ? new Date(r.updated_at).toISOString() : null;
-    return { ...r, updated_at: time, updated_at_iso: time?.replace(/\.(\d{3})Z$/, '.$1000Z') ?? null };
+  const rows = found.slice(0, limit).map(({ trust_tier: _, ...row }) => {
+    const time = row.updated_at ? new Date(row.updated_at).toISOString() : null;
+    return { ...row, updated_at: time, updated_at_iso: time?.replace(/\.(\d{3})Z$/, '.$1000Z') ?? null };
   });
   const pagination = listPagesPagination({ truncated, limit, requestedLimit: asked, offset, sort, last: rows.map(r => ({ ...r, updated_at_iso: r.updated_at_iso ?? undefined })).at(-1), oneSource: one !== undefined });
   ctx.emitResponseMeta?.('pagination', pagination);
@@ -169,8 +171,9 @@ async function list(c: Call): Promise<void> {
 }
 
 const PARAMS = { list_pages: ['type', 'tag', 'limit', 'offset', 'updated_after', 'updated_after_slug', 'updated_after_source_id', 'sort', 'slug_prefix', 'where', 'source_ids'], resolve_slugs: ['partial'], get_backlinks: ['slug', 'status', 'as_of', 'type', 'group', 'limit', 'cursor', 'all'], traverse_graph: ['slug', 'depth', 'link_type', 'direction'],
-  entity: ['name', 'names', 'include_meta', 'prefer_source_id', 'variants'], entity_timeline: ['slug', 'after', 'before', 'limit'], get_recent_salience: ['days', 'limit', 'slugPrefix', 'recency_bias'] };
-const RUNS = { list_pages: list, resolve_slugs: slugs, get_backlinks: backlinks, traverse_graph: graph, entity, entity_timeline: timeline, get_recent_salience: salience };
+  entity: ['name', 'names', 'include_meta', 'prefer_source_id', 'variants'], entity_timeline: ['slug', 'after', 'before', 'limit'], get_recent_salience: ['days', 'limit', 'slugPrefix', 'recency_bias'],
+  context_pack: ['entities', 'entity_refs', 'budget_tokens', 'since', 'session_id', 'include_private', 'prefer_source_id'], delta: ['since', 'cursor', 'session_id', 'entities', 'budget_tokens', 'include_private'] };
+const RUNS = { list_pages: list, resolve_slugs: slugs, get_backlinks: backlinks, traverse_graph: graph, entity, entity_timeline: timeline, get_recent_salience: salience, context_pack: pack, delta };
 /** They take a graph's `all_sources` too. */
 const ALL = ['get_backlinks', 'traverse_graph'];
 export type LinksOp = keyof typeof RUNS;
@@ -181,16 +184,16 @@ export async function runRustNextLinks(config: GBrainConfig, given: Caller, name
   const params = known(name, asked, [...PARAMS[name], 'source_id', ...(ALL.includes(name) ? ['all_sources'] : [])]);
   if (params.all_sources !== undefined && typeof params.all_sources !== 'boolean') throw invalid('all_sources must be true or false.', 'Correct all_sources.');
   if (params.all_sources === true && params.source_id !== undefined) throw invalid(`${name}: pass source_id or all_sources, not both.`, 'Drop one of them.');
-  const caller = keptTo(given, params.all_sources === true ? { source_id: ALL_SOURCES } : params, name === 'entity' ? undefined : pinned);
+  const caller = keptTo(given, params.all_sources === true ? { source_id: ALL_SOURCES } : params, name === 'entity' || name === 'context_pack' ? undefined : pinned);
   const out: LinksAnswer = { answer: null, notices: [], meta: {}, lines: [] };
   const say = (line: string) => { out.lines.push(line); };
   const ctx = {
     config, transport, remote: transport !== 'cli', dryRun: false, logger: { info: say, warn: say, error: say },
     emitNotice: (n: Notice) => { out.notices.push(n); }, emitResponseMeta: (key: string, value: unknown) => { out.meta[key] = value; },
   } as unknown as OperationContext;
-  const tell = async (ask_: object) => {
-    const reply = await ask(rustNextConfig(config), { op: 'links', caller, ask: ask_ });
-    checkKnown(caller, reply);
+  const tell = async (ask_: object, as: Caller = caller) => {
+    const reply = await ask(rustNextConfig(config), { op: 'links', caller: as, ask: ask_ });
+    checkKnown(as, reply);
     return reply.told as Told;
   };
   await RUNS[name]({ config, caller, pinned, home: pinned ?? writes, params, ctx, out, tell });

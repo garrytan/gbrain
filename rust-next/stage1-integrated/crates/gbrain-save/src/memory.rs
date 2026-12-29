@@ -399,10 +399,7 @@ impl Ask<'_> {
     /// A fact he may read, and the page it is written on.
     fn fact(&self, id: &str) -> Result<(rows::Fact, Shown)> {
         let now = self.host.store().snapshot()?;
-        let number = id
-            .split_once('-')
-            .and_then(|(n, _)| u32::from_str_radix(n, 16).ok())
-            .map_or(0, |n| mixed(self.host.store().made(), n, true).into());
+        let number = number_of(self.host.store(), id).map_or(0, u64::from);
         let found = now
             .read_fact(&self.who.caller, number)?
             .filter(|f| fact_id(self.host.store(), number, f) == id);
@@ -503,6 +500,11 @@ pub fn fact_id(store: &Store, number: u64, fact: &rows::Fact) -> String {
     // The store has room for far fewer facts.
     let number = mixed(store.made(), number as u32, false);
     format!("{number:08x}-{}", &said[..6])
+}
+/// The number of the fact with this id, if the store still has it: whoever uses it checks that with `fact_id`.
+pub fn number_of(store: &Store, id: &str) -> Option<u32> {
+    let (number, _) = id.split_once('-')?;
+    Some(mixed(store.made(), u32::from_str_radix(number, 16).ok()?, true))
 }
 /// Every number becomes another one, and `back` gives it again (a Feistel network).
 fn mixed(key: u128, number: u32, back: bool) -> u32 {

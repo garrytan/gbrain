@@ -126,6 +126,23 @@ const TOOLS = [
     slugPrefix: { type: 'string', description: 'Only pages whose slug begins with this.' },
     source_id: SOURCES.source_id,
   }),
+  reads('context_pack', 'What to know at the start of a session: cards of the people and projects it is about, what is open with them, and the newest facts, also as one text. Nothing in it is marked private.', {
+    entities: { type: 'array', items: { type: 'string' }, description: 'Up to 8 names or slugs.' },
+    budget_tokens: { type: 'integer', description: 'Most tokens of the text.' },
+    since: { type: 'string', description: 'Only what is open since this time: 2026-08-11T00:00:00Z.' },
+    session_id: { type: 'string', description: 'Any name for the session. It changes nothing here.' },
+    source_id: { type: 'string', description: 'Only this source. Default: yours first, then every one you can read.' },
+    entity_refs: { type: 'array', items: { type: 'object', properties: { source_id: { type: 'string' }, slug: { type: 'string' } }, required: ['source_id', 'slug'] }, description: 'Pages of one source each: [{"source_id": "wiki", "slug": "people/alice-example"}].' },
+    prefer_source_id: { type: 'string', description: 'The source to look in first.' },
+  }),
+  reads('delta', 'What is new since you last asked: changed pages and saved facts, the oldest first, also as one text. With the same session_id each time it goes on by itself. Nothing in it is marked private.', {
+    session_id: { type: 'string', description: 'A name that stays the same, such as agent-main. The first call says where it starts.' },
+    cursor: { type: 'string', description: 'next_cursor.cursor of the last answer, to go on without a session.' },
+    since: { type: 'string', description: 'What came after this time: 2026-08-11T00:00:00Z.' },
+    entities: { type: 'array', items: { type: 'string' }, description: 'Up to 8 names, for what is open with them too.' },
+    budget_tokens: { type: 'integer', description: 'Most tokens of the text. What has no room comes with the next call.' },
+    source_id: SOURCES.source_id,
+  }),
   reads('whoami', 'Who you are to this brain, where your saves go and what you can read.', {}),
 ];
 

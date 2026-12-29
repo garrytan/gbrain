@@ -69,11 +69,13 @@ struct Who {
     member: Option<String>,
     /// He wants to hear of these sources alone.
     only: Option<BTreeSet<String>>,
+    /// Nothing that is marked private, not even what is his.
+    open: bool,
 }
 
 impl Who {
     fn caller(&self, brain: &Brain) -> Caller {
-        let he = self.whoever(brain);
+        let he = Caller { open: self.open, ..self.whoever(brain) };
         match &self.only {
             Some(only) => he.only(only),
             None => he,
