@@ -84,6 +84,12 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move a
     await engine.executeRaw("INSERT INTO access_members(id) VALUES ('alice-example')");
     await engine.executeRaw("INSERT INTO access_member_sources(member_id, source_id) VALUES ('alice-example', 'private')");
     expect((await cli(engine, 'notes/a', '--from', 'private', '--to', 'default')).doc).toMatchObject({ new_readers: 'more people than alice-example can read', pages: [{ marks_private: 'more_readers' }] });
+    // Nor may the target name nobody: a connection that acts for several people reads it for all of them, federated or not.
+    await put('default', 'notes/b', page('B', 'Second.'));
+    await settleManagedGitEffects(engine);
+    await engine.executeRaw("UPDATE access_member_sources SET source_id='default'");
+    await engine.updateSourceConfig('private', { federated: false });
+    expect((await cli(engine, 'notes/b', '--from', 'default', '--to', 'private')).doc).toMatchObject({ new_readers: 'more people than alice-example can read', pages: [{ marks_private: 'more_readers' }] });
   }, { default: { federated: true }, private: { private_to: null, federated: true } }), 240_000);
 
   test('the way back waits for a move that isn\'t finished, and never takes away the file of a page that lives there again', () => twoSources(databaseUrl, async ({ engine, root, put }) => {
@@ -120,14 +126,14 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move a
     await expect(engine.transaction(tx => prepared.validate!(tx))).rejects.toMatchObject({ code: 'source_changed' });
   }, { databaseUrl, sourceDir: 'brain', setup: ({ root }) => { writeFileSync(join(root, 'README.md'), 'notes\n'); durableGitRepo(root, ['README.md']); } }), 240_000);
 
-  test('somebody\'s private source has readers too: a connection that only reads that one gains the page, its owner\'s does not', () => twoSources(databaseUrl, async ({ engine, put }) => {
+  test('somebody\'s private source has readers too: a connection that only reads that one gains the page, its owner\'s own included', () => twoSources(databaseUrl, async ({ engine, put }) => {
     await put('default', 'notes/plan', page('Plan', 'The plan.'));
     await settleManagedGitEffects(engine);
-    await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example'), ('alice-example')");
-    await setOwner(engine, 'owner-example');
+    await engine.executeRaw("INSERT INTO access_members(id) VALUES ('alice-example')");
     const preview = async () => (await cli(engine, 'notes/plan', '--from', 'default', '--to', 'private')).doc;
-    await mintMemberToken(engine, 'own-example', 'owner-example', ['private']);
     expect(await preview()).toMatchObject({ new_readers: null, pages: [{ marks_private: null }] });
+    // The owner's own connection can speak for others (may_act_for), so it counts like any other.
+    await setOwner(engine, 'alice-example');
     await mintMemberToken(engine, 'reader-example', 'alice-example', ['private']);
     expect(await preview()).toMatchObject({ new_readers: 'the connection reader-example reads', pages: [{ marks_private: 'more_readers' }] });
     await move(engine, ['notes/plan'], 'default', 'private');
@@ -138,15 +144,20 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move a
     await put('private', 'notes/a', page('A', 'First.'));
     await settleManagedGitEffects(engine, 'private');
     await engine.executeRaw("INSERT INTO access_members(id) VALUES ('alice-example')");
-    const { doc } = await cli(engine, 'notes/a', '--from', 'private', '--to', 'default');
-    expect(doc).toMatchObject({ new_readers: null, pages: [{ marks_private: null }] });
-    let minted = false;
-    installFaultHook(async point => { if (point === 'consumer:prepared' && !minted) { minted = true; await mintMemberToken(engine, 'reader-example', 'alice-example', ['default']); } });
-    try {
-      expect((await cli(engine, 'notes/a', '--from', 'private', '--to', 'default', '--apply', '--expect', doc.hash)).doc).toMatchObject({ pages: [{ status: 'failed', code: 'source_changed' }] });
-    } finally { installFaultHook(undefined); }
-    expect(minted).toBe(true);
-    expect(await where(engine, 'notes/a')).toMatchObject([{ source_id: 'private' }]);
+    // With --open too: the preview said nobody new reads it, and what is remembered about the page would have gone along.
+    for (const open of [[], ['--open']]) {
+      const { doc } = await cli(engine, 'notes/a', '--from', 'private', '--to', 'default', ...open);
+      expect(doc).toMatchObject({ new_readers: null, pages: [{ marks_private: null }] });
+      let minted = false;
+      installFaultHook(async point => { if (point === 'consumer:prepared' && !minted) { minted = true; await mintMemberToken(engine, `reader-${open.length}`, 'alice-example', ['default']); } });
+      try {
+        expect((await cli(engine, 'notes/a', '--from', 'private', '--to', 'default', ...open, '--apply', '--expect', doc.hash)).doc).toMatchObject({ pages: [{ status: 'failed', code: 'source_changed' }] });
+      } finally { installFaultHook(undefined); }
+      expect(minted).toBe(true);
+      expect(await where(engine, 'notes/a')).toMatchObject([{ source_id: 'private' }]);
+      await engine.executeRaw("DELETE FROM access_tokens WHERE name LIKE 'reader-%'");
+    }
+    await mintMemberToken(engine, 'reader-example', 'alice-example', ['default']);
     await move(engine, ['notes/a'], 'private', 'default');
     expect(await mark(engine, 'notes/a')).toBe('private');
   }, { default: { federated: true }, private: { private_to: null, federated: true } }), 240_000);

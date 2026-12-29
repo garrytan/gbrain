@@ -223,8 +223,8 @@ of the page it was made from, and the two get separated, it gets
 `visibility: private` first. A page that leaves a private source gets that mark
 too, and so does a page that would get new readers: the new source is federated
 and the old one isn't, the old one belongs to one member, or a connection may
-read the new one and not the old one (the brain owner's own don't count). The
-preview says who they are, and a move stops when somebody gets access after it. `--open`
+read the new one and not the old one. The preview says who they are, and a move
+stops when somebody gets access after it. `--open`
 moves the page without the mark; what the old source remembers about it besides
 the page then stays there. Between two sources with the same readers nothing
 is marked.

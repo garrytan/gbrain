@@ -296,8 +296,6 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
 
 interface MoveIntent extends Record<string, unknown> {
   kind: typeof PAGE_MOVE_INTENT; expected_revision: null; path: string | null; opens: boolean;
-  /** The person said --open. A request from before this was kept has `opens` alone. */
-  open?: boolean;
   from: { source_id: string; incarnation: string; page_id: number; revision: string; file: OldFile | null };
   cleanup: { request_id: string; authority: WriteAuthority; worktree_id: string; topology_generation: string } | null;
 }
@@ -351,7 +349,7 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan, onPage:
       const source = await maintenancePreflight(engine, plan.from, undefined, { requireOwner: now.file !== null });
       if (!target || !source || (now.file && !source.binding)) throw opError('owner_unavailable', 'One of the two sources has no writer on this host.', `gbrain sources writer status --source ${plan.from} --json`);
       const intent: MoveIntent = { kind: PAGE_MOVE_INTENT, expected_revision: null, path: page.new_path,
-        from: { source_id: plan.from, incarnation: from.incarnation, page_id: page.page_id, revision: now.revision, file: now.file }, open: plan.open, opens: plan.open && (leavesPrivate(from, to) || plan.new_readers !== null),
+        from: { source_id: plan.from, incarnation: from.incarnation, page_id: page.page_id, revision: now.revision, file: now.file }, opens: plan.open && (leavesPrivate(from, to) || plan.new_readers !== null),
         cleanup: now.file ? { request_id: randomUUID(), authority: source.writer, worktree_id: source.binding!.worktree_id, topology_generation: String(source.binding!.topology_generation) } : null };
       const receipt = await ifSettled(bound ? submitMaintenanceIntent(engine, target, page.slug, intent, requestId) : submitDatabaseMaintenanceIntent(engine, target, page.slug, intent, requestId));
       if (receipt?.state !== 'committed') { lost.add(page.slug); outcomes.push({ slug: page.slug, status: 'pending', request_id: requestId, new_path: page.new_path, git_state: null }); continue; }
@@ -449,7 +447,7 @@ export async function preparePageMove(engine: BrainEngine, row: WriteRequest): P
       const privacy = await withoutCallerAccess(() => privacyClassOf(tx, from.source_id, { ...page, id: from.page_id }));
       if (privacy === 'lineage_private') throw changedSince(row, 'the page it was made from is private now');
       if ((await tx.executeRaw(`SELECT 1 FROM pages p WHERE p.id=$1 AND ${RULED_SQL}`, [from.page_id])).length) throw changedSince(row, 'an access rule covers it now');
-      if (privacy === null && !(intent.open ?? intent.opens) && await widens(tx, from.source_id, row.source_id)) throw changedSince(row, `it isn't private, and somebody who couldn't read it before could read it in ${row.source_id}`);
+      if (privacy === null && !intent.opens && await widens(tx, from.source_id, row.source_id)) throw changedSince(row, `it isn't private, and somebody who couldn't read it before could read it in ${row.source_id}`);
       const now = { ...keys, near: await nearFacts(tx, keys) };
       if ((await targetLeftovers(tx, now)).length || await sharedSecret(tx, now)) throw changedSince(row, 'the target source got rows with its name');
     },

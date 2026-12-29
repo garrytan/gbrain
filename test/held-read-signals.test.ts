@@ -23,6 +23,7 @@ import { NOTICE_CODES } from '../src/core/error-registry.ts';
 import { PER_CALL_NOTICE_CODES } from '../src/core/notice-ledger.ts';
 import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP, readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { heldFilesNotice, readHeldCoverage, readHeldPages, stampHeldHits } from '../src/core/persistence/held-reads.ts';
+import { coverageRelevance } from '../src/core/engine-sql/retrieval-coverage.ts';
 import { makeGitFixture } from './helpers/git-fixture.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -195,6 +196,12 @@ test('a page kept because it differs from its file (file_drift) says so when it 
   };
   expect(await ask('quarterly widget')).toMatchObject({ slugs: ['notes/a'], notice: false, held: { held_files: 1, could_affect: { held_files: 0 } } });
   expect(await ask('tulips compost')).toMatchObject({ slugs: ['notes/garden'], notice: true, held: { could_affect: { held_files: 1 } } });
+  // Its file may say what the question asks of it, so a question with its whole name counts it, also when only another page came back. One word of a longer name doesn't.
+  const alpha = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id=$1 AND slug='notes/a'", [s.id]);
+  const counted = async (query: string) => (await stampHeldHits(engine, [{ page_id: Number(alpha[0]!.id) }], { sourceId: s.id }, coverageRelevance([{ type: 'note', page_id: Number(alpha[0]!.id) }], query, undefined, new Set()))).couldAffect;
+  expect(await counted('garden budget')).toBe(1);
+  await engine.executeRaw("UPDATE pages SET slug='notes/garden-plan-2025' WHERE source_id=$1 AND slug='notes/garden'", [s.id]);
+  expect([await counted('garden budget'), await counted('budget of the garden plan 2025')]).toEqual([0, 1]);
 }), 120_000);
 
 test('a remote search payload carries counts and flags, never paths, and names the host operator command', () => eachEngine(async () => {
