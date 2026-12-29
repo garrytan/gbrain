@@ -94,7 +94,9 @@ test('conversation publication leaves preserve master lock, outcome, move, stamp
   ]);
 });
 
-// #13276 added the last condition of each expiring statement: a fact a person confirmed stays.
+// #13276 added the last condition of each expiring statement: a fact a person confirmed stays. The expiring statements also
+// keep the slot of a replaced fact in write_origin, so `gbrain repair conversation-run` can give it back.
+const replacedOrigin = "COALESCE(f.write_origin, '{}'::jsonb) || jsonb_build_object('replaced', jsonb_strip_nulls(jsonb_build_object('at', now(), 'dimension', f.dimension, 'value', f.value, 'value_hash', f.value_hash, 'dim_status', f.dim_status)))";
 test('conversation clear variants retain master statement order, whitespace, and repeated bind vectors', async () => {
   const window = { keys: ['1:2:sha'], keep: true, unanchored: false };
   const { exec: windowExec, calls: windowCalls } = recorder([[], [{ count: '3' }]]);
@@ -103,7 +105,7 @@ test('conversation clear variants retain master statement order, whitespace, and
   const windowParams = ['src', 'notes/a', auditSources, false, ['1:2:sha'], true];
   expect(windowCalls).toEqual([
     { text: `UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params: windowParams },
-    { text: `WITH up AS (UPDATE facts f SET expired_at=now(), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
+    { text: `WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=${replacedOrigin}, dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
       WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NULL AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' RETURNING 1) SELECT COUNT(*)::text AS count FROM up`, params: windowParams },
   ]);
   const { exec: pageExec, calls: pageCalls } = recorder([[], [{ count: '2' }], [{ count: '4' }]]);
@@ -113,7 +115,7 @@ test('conversation clear variants retain master statement order, whitespace, and
     { text: `UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params: pageParams },
     { text: `WITH del AS (DELETE FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source = ANY($3::text[]) RETURNING 1)
     SELECT COUNT(*)::text AS count FROM del`, params: pageParams },
-    { text: `WITH up AS (UPDATE facts f SET expired_at=now(), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
+    { text: `WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=${replacedOrigin}, dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
     WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NULL AND NOT (f.source = ANY($3::text[])) AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' RETURNING 1)
     SELECT COUNT(*)::text AS count FROM up`, params: pageParams },
   ]);
