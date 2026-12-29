@@ -142,6 +142,8 @@ enum Request {
     AddSource {
         place: Place,
         open: bool,
+        #[serde(default)]
+        is_older: bool,
     },
     /// Hides one or shows it again, opens it to everybody in the brain or keeps it to the owner.
     ChangeSource {
@@ -671,7 +673,7 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
             serde_json::to_value(brain.purge(&source, &slug)?)?
         }
         Request::Sources => json!({ "sources": brain.all_sources()? }),
-        Request::AddSource { place, open } => brain.add_source(dir, &place, open)?,
+        Request::AddSource { place, open, is_older } => brain.add_source(dir, &place, open, is_older)?,
         Request::ChangeSource { source, archived, open } => brain.change_source(&source, archived, open)?,
         Request::Sync { source, pull } => json!({ "synced": brain.sync(source.as_deref(), pull)? }),
         Request::Waiting => json!({ "waiting": brain.waiting()? }),

@@ -303,6 +303,10 @@ impl Repo {
     }
     /// Held by whoever changes the checkout: a pass, or a push that takes in the other side's commits.
     pub(crate) fn alone(&self) -> Result<fs::File> {
+        // Another copy of the repository can have been put here meanwhile, and has none. A repository that isn't there gets nothing.
+        for folder in [&self.files.own, &self.files.own.join("aside")] {
+            let _ = fs::create_dir(folder);
+        }
         let f = fs::File::create(self.files.own.join("lock"))?;
         f.lock()?;
         self.left_locks()?;
@@ -1088,7 +1092,7 @@ impl Repo {
         run(&mut c, b"").is_ok_and(|r| r.0)
     }
     /// Whether this commit is there and whole.
-    pub(crate) fn has(&self, commit: &str) -> Result<bool> {
+    pub fn has(&self, commit: &str) -> Result<bool> {
         Ok(run(self.git().args(["cat-file", "commit", commit]), b"")?.0)
     }
     /// Texts by their ids. `None` if there is none any more.

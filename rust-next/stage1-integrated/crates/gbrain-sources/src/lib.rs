@@ -24,6 +24,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -165,6 +166,8 @@ pub(crate) struct Source {
     away: Mutex<()>,
     /// What `hides` found last, for which commit and saves.
     hides: Mutex<(SeenAt, BTreeMap<String, String>)>,
+    /// Somebody said that its folder is an older copy and counts all the same.
+    is_older: AtomicBool,
 }
 #[derive(Default)]
 pub(crate) struct News {
@@ -261,6 +264,18 @@ fn names(all: &AllWaiting, source: &str, path: &str) -> Vec<String> {
 }
 
 impl Source {
+    /// A backup, or a copy that was made earlier, lacks what was saved since. That was never taken out by anybody, so it doesn't go from the brain unless
+    /// somebody says so. What `git reset` takes out is still in the repository.
+    fn knows(&self, commit: &str) -> Result<()> {
+        if self.is_older.load(Ordering::Relaxed) || self.repo.has(commit)? {
+            return Ok(());
+        }
+        refuse(format!(
+            "older_copy: {} doesn't have the commit {commit}, which the brain's pages of {} are from. It looks like an older copy, and what was saved since would go from the brain, so nothing was read from it. Bring the newer commits there, or add the folder again with --older-copy",
+            self.place.root.display(),
+            self.place.source
+        ))
+    }
     fn at(p: &Place, step: &Step) -> Result<Self> {
         let repo = Repo::open(&p.root, &p.branch, step.clone())?;
         let now = Now {
@@ -276,6 +291,7 @@ impl Source {
             one: Mutex::default(),
             away: Mutex::default(),
             hides: Mutex::default(),
+            is_older: AtomicBool::new(false),
         };
         source.now.lock().unwrap().push = source.find_remote().err();
         Ok(source)
@@ -374,13 +390,23 @@ impl Brain {
     /// Follows another repository from now on, without a new start. Its pages are read by the next round, or by `sync`. A source whose repository was gone
     /// has this one from now on.
     pub fn add(&self, p: &Place) -> Result<()> {
-        self.follow(self.ready(p)?)
+        self.follow(self.ready(p, false)?)
     }
     /// Whether this one can be followed. Nothing has changed yet, so the host can put it in its own list first.
-    pub fn ready(&self, p: &Place) -> Result<Ready> {
+    /// `is_older`: also if it lacks the commit that the brain's pages of this source are from, and then the pages it doesn't have go away.
+    pub fn ready(&self, p: &Place, is_older: bool) -> Result<Ready> {
         let new = Source::at(p, &self.step)?;
         self.fits(&self.inner.sources.read().unwrap(), &new)?;
+        new.is_older.store(is_older, Ordering::Relaxed);
+        if let Some(at) = self.followed(&p.source)? {
+            new.knows(&at)?;
+        }
         Ok(Ready(new))
+    }
+    /// This source's folder is an older copy, and the brain goes on from there: pages that it doesn't have go away.
+    pub fn goes_on_from_older(&self, source: &str) -> Result<()> {
+        self.source(source)?.is_older.store(true, Ordering::Relaxed);
+        Ok(())
     }
     pub fn follow(&self, Ready(new): Ready) -> Result<()> {
         let name = new.place.source.clone();
