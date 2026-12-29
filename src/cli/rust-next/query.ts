@@ -209,6 +209,8 @@ export function checkKnown(caller: Caller, reply: Record<string, unknown>): void
   if (member !== undefined && reply.caller_known !== true) throw opError('access_member_disabled', `There is no enabled member "${member}" in this brain.`, 'Ask the brain\'s owner to add or enable this member.');
 }
 
+const canEmbed = (config: GBrainConfig) => !config.embedding_disabled && !!config.embedding_model && !!config.embedding_dimensions;
+
 /** The question goes to the embedding model as it is, with no instruction before it. */
 async function embedded(config: GBrainConfig, text: string): Promise<Embedded> {
   if (config.embedding_disabled) return { column: '', missing: 'embedding_disabled' };
@@ -305,7 +307,7 @@ export async function runRustNextQuery(config: GBrainConfig, given: Caller, para
   const question: Embedded = arms === 'keyword' || lists ? { column: '' } : await (shared.question ??= embedded(config, p.text));
   const embeddedAt = performance.now();
   // As on the other engines, a search by words alone sends nothing to a model, and neither does a brain without embeddings.
-  const words = lists || only === 'keyword' || question.missing === 'embedding_disabled' || question.missing === 'no_provider';
+  const words = lists || only === 'keyword' || !canEmbed(config);
   const reranker = words ? undefined : reads;
   const readable = reranker !== undefined && await canRead(reranker);
   const search = async (rerank?: { first: number; order?: string[] }) => {
