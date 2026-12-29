@@ -205,6 +205,25 @@ fn an_older_copy_takes_nothing_out_of_the_brain_unless_somebody_says_so() {
 }
 
 #[test]
+fn an_older_copy_in_the_place_of_a_worktree_takes_nothing_out_of_the_brain() {
+    let t = Test::new("older-worktree");
+    let main = other(&t, "main", "c.md", "text c\n");
+    let (at, copy) = (t.dir.at("tree"), t.dir.at("copy"));
+    git(&main, &["worktree", "add", "-q", "-b", "side", at.to_str().unwrap()]);
+    git(&main, &["clone", "-q", "-b", "side", ".", copy.to_str().unwrap()]);
+    let mut p = place("n", &at);
+    p.branch = "side".into();
+    t.add(&p).unwrap();
+    t.sync("n", false).unwrap();
+    commit(&at, "d.md", "text d\n");
+    t.sync("n", false).unwrap();
+    std::fs::rename(&at, t.dir.at("away")).unwrap();
+    std::fs::rename(&copy, &at).unwrap();
+    let e = t.sync("n", false).unwrap_err().to_string();
+    assert!(e.starts_with("older_copy: ") && sees(&t, &Caller::local(), "d"), "{e}");
+}
+
+#[test]
 fn a_new_folder_with_a_remote_is_pushed_only_where_its_place_says() {
     let t = Test::new("place_says");
     let at = other(&t, "theirs", "c.md", "text c\n");

@@ -270,7 +270,9 @@ impl Source {
             return Ok(());
         }
         let older = self.older.lock().unwrap().clone();
-        if older.is_some_and(|o| self.repo.is_part_of(&o, &self.place.branch)) {
+        if let (Some(older), Some(head)) = (older, self.repo.head()?)
+            && self.repo.is_part_of(&older, &head)
+        {
             return Ok(());
         }
         refuse(format!(

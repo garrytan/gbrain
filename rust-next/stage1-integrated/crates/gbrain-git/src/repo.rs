@@ -1093,8 +1093,14 @@ impl Repo {
     }
     /// Whether this commit is there, or was once the newest one here. Then it was taken out, or a power cut has damaged it.
     pub fn has_had(&self, commit: &str) -> Result<bool> {
-        let log = fs::read(self.shared.join("logs").join(&self.branch)).unwrap_or_default();
-        Ok(self.has(commit)? || log.windows(commit.len()).any(|w| w == commit.as_bytes()))
+        if self.has(commit)? {
+            return Ok(true);
+        }
+        // Asked now: another repository can have been put here since this one was opened.
+        let log = format!("logs/{}", self.branch);
+        let log = line(self.git().args(["rev-parse", "--path-format=absolute", "--git-path", &log]))?;
+        let log = fs::read(log).unwrap_or_default();
+        Ok(log.windows(commit.len()).any(|w| w == commit.as_bytes()))
     }
     /// Whether this commit is there and whole.
     pub(crate) fn has(&self, commit: &str) -> Result<bool> {
