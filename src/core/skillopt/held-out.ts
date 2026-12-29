@@ -25,6 +25,7 @@
  * checks, or `kind: 'llm'` if the user wants a real-judge signal.
  */
 
+import { readSwitch } from '../config-switches.ts';
 import { assertLegacySkillFilesystemWrite } from '../skillpack/writer-guard.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -58,8 +59,7 @@ export function capturePath(skillName: string, runId: string): string {
 /** Read the opt-in flag. Default false. */
 export async function isCaptureEnabled(engine: BrainEngine): Promise<boolean> {
   try {
-    const v = await engine.getConfig(CAPTURE_CONFIG_KEY);
-    return v === 'true';
+    return await readSwitch(engine, CAPTURE_CONFIG_KEY, false);
   } catch {
     return false;
   }

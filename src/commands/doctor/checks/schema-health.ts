@@ -27,6 +27,7 @@ import { connectedEngine, type DoctorContext, type DoctorEntry, doctorHealth } f
 import { embeddingsDisabled } from '../../../core/embedding-disabled.ts';
 import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from '../../../core/search/embedding-column.ts';
 import { agentFix, checkError, doctorVerify, infoCheck, keylessEnablementFix } from '../check-fix.ts';
+import { embeddablePageFilter } from '../../../core/page-size-policy.ts';
 import { readMigrationTimeout } from '../../../core/migration-timeout.ts';
 import { migrationTimeoutAdvice } from '../../../core/migration-timeout-advice.ts';
 import type { MissingTable, MissingTablesReport } from '../../../core/schema-missing-tables.ts';
@@ -402,8 +403,8 @@ const EMBEDDING_BACKLOG_MIN_SHARE = 0.01;
 interface BacklogAge { oldest_pending_age_s: number; backfilled: boolean }
 
 /**
- * Age of the oldest chunk the health counters call missing (live, not
- * embed_skip, registry-active vector NULL). Null when it cannot be read: the
+ * Age of the oldest chunk the health counters call missing (live, on a page
+ * an embed run may send, registry-active vector NULL). Null when it cannot be read: the
  * column is absent, or a pending chunk carries no pending-since stamp.
  */
 async function readBacklogAge(engine: BrainEngine): Promise<BacklogAge | null> {
@@ -416,7 +417,7 @@ async function readBacklogAge(engine: BrainEngine): Promise<BacklogAge | null> {
                 WHERE key = 'embedding_pending_since_backfilled_at') AS backfilled
          FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
         WHERE cc.${column} IS NULL AND p.deleted_at IS NULL
-          AND NOT jsonb_exists(COALESCE(p.frontmatter, '{}'::jsonb), 'embed_skip')`);
+          AND ${embeddablePageFilter('p')}`);
     if (!row || row.age_s === null || Number(row.unaged) > 0) return null;
     return { oldest_pending_age_s: Math.max(0, Math.round(Number(row.age_s))), backfilled: row.backfilled === true };
   } catch {
