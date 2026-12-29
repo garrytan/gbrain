@@ -23,27 +23,36 @@ function linePrefix(content: string, at: number): string {
  * ``a `b` c`` is one span; a bare CR does not end the line here.
  * Runs between newlines, backticks and (with onHtmlComment) `<!--` are copied
  * as whole slices, so cost is linear in the text rather than per character.
- * With onHtmlComment, HTML comments are blanked too, as CommonMark 0.31 reads
- * them (see commentEnd); a `<!--` CommonMark renders as text stays text.
+ * With onHtmlComment, HTML comments are blanked too: a `<!--` hides the text up
+ * to the next `-->`, or to the end when none follows. With commonMarkComments
+ * as well, a `<!--` that CommonMark 0.31 renders as text stays text (see
+ * commentEnd), for callers that must not drop visible text.
  */
-export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start: number, end: number) => void } = {}): string {
+export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start: number, end: number) => void; commonMarkComments?: boolean } = {}): string {
   const fenceMarker = / {0,3}(`{3,}|~{3,})([^\n]*)/y;
   const special = opts.onHtmlComment ? /\n|`|<!--/g : /\n|`/g;
   let fence: string | undefined;
   let inline: MarkdownCodeMap | undefined;
   let out = '';
   let i = 0;
-  // The next `-->` and the next blank line at or after a position, cached so many `<!--` stay linear.
+  // The next `-->` and the next paragraph end at or after a position, cached so many `<!--` stay linear.
   let close = -2, blank = -2;
   // The end of the line an HTML block's comment ended on: the rest of that line is raw HTML too, so a `<!--` there
   // opens another comment the way a browser reads it.
   let htmlLineEnd = -1;
-  const blankLine = /(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r|\n|$)/g;
+  // A paragraph ends at a blank line, or where a heading or a code fence starts a line (an approximation of
+  // CommonMark's block starts, enough that an inline comment never closes inside a following code block).
+  const blankLine = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)))/g;
   const lineBreak = /[\r\n]/g;
-  // Where the comment a `<!--` at `at` opens ends (CommonMark 0.31), or -1 when that `<!--` is text: escaped, or
-  // inside a line with no `-->` before the paragraph ends. First on its line, after any indent and list or quote
-  // markers, it opens an HTML block, which runs to the next `-->` or the end of the text.
+  // Where the comment a `<!--` at `at` opens ends, or -1 when that `<!--` is text. Without commonMarkComments: the
+  // next `-->`, else the end. With it (CommonMark 0.31): text when escaped, or inside a line with no `-->` before
+  // the paragraph ends; first on its line, after any indent and list or quote markers, it opens an HTML block, which
+  // runs to the next `-->` or the end of the text.
   const commentEnd = (at: number): number => {
+    if (!opts.commonMarkComments) {
+      const end = content.indexOf('-->', at + 4);
+      return end === -1 ? content.length : end + 3;
+    }
     const block = at < htmlLineEnd || BLOCK_PREFIX.test(linePrefix(content, at));
     let slashes = 0;
     while (!block && content[at - 1 - slashes] === '\\') slashes++;

@@ -258,7 +258,7 @@ describe('extractEntityRefs', () => {
     expect(slugsOf('Write `<!--` to start a comment. [[people/alice-example]]')).toEqual(['people/alice-example']);
   });
 
-  // CommonMark 0.31: inside a line, <!-- opens a comment only when --> closes it in the same paragraph;
+  // CommonMark 0.31: inside a line, <!-- opens a comment only when --> closes it before a blank line, heading or fence;
   // <!--> and <!---> are complete empty comments; an escaped \<!-- is text. The links stay visible, so they stay edges.
   test('a <!-- that CommonMark renders as text hides no link', () => {
     expect(slugsOf('Note: the arrow <!-- is not closed, see [[people/c-example]]\n\nNext [[people/d-example]]\n'))
@@ -281,6 +281,11 @@ describe('extractEntityRefs', () => {
     expect(slugsOf('- a <!-- not closed [[people/alice-example]]\n\nb\n')).toEqual(['people/alice-example']);
     expect(slugsOf('-<!-- [[people/alice-example]]\n')).toEqual(['people/alice-example']);
     expect(slugsOf('a <!-- x\r\r[[people/alice-example]]\r-->\r')).toEqual(['people/alice-example']);
+  });
+
+  test('a comment inside a line ends with its paragraph: a heading or a code fence closes it, so it never ends inside code', () => {
+    expect(slugsOf('a <!-- x\n# H [[people/alice-example]] -->\n')).toEqual(['people/alice-example']);
+    expect(slugsOf('a <!-- x\n```\n-->\n```\n[[people/alice-example]]\n')).toEqual(['people/alice-example']);
   });
 
   test('a comment inside a line may span lines of one paragraph, and a doubled backslash does not escape it', () => {

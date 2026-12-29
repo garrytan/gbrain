@@ -536,7 +536,7 @@ export async function extractLinksFromFile(
   // Issue #972 (codex [P2]): strip code fences before scanning so a
   // `[[name]]` inside a code block doesn't create an FS edge. Mirrors the
   // DB path, which goes through extractEntityRefs (which strips internally).
-  const scanContent = stripCodeBlocks(content, { onHtmlComment: () => {} });
+  const scanContent = stripCodeBlocks(content, { onHtmlComment: () => {}, commonMarkComments: true });
   const isRetiredOrigin = isRetiredPageFrontmatter(fm);
   const isAttendancePage = isAttendanceOriginPage({ type: guessedPageType, slug, frontmatter: fm });
   const attendanceRanges = !isRetiredOrigin && isAttendancePage ? attendanceEvidenceRanges(content) : [];

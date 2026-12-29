@@ -2,8 +2,11 @@ import { describe, expect, test } from 'bun:test';
 import { inlineCodeEndAt, scanMarkdownCode, type MarkdownCodeMap } from '../src/core/fence-scan.ts';
 import { stripCodeBlocks } from '../src/core/markdown-code.ts';
 
-/** The per-character stripCodeBlocks the slice-copying version replaced, kept verbatim as the oracle. */
-function referenceStripCodeBlocks(content: string, opts: { onHtmlComment?: (start: number, end: number) => void } = {}): string {
+/**
+ * The per-character stripCodeBlocks the slice-copying version replaced, kept verbatim as the oracle, plus the
+ * commonMarkComments branch written the plain way (no caching).
+ */
+function referenceStripCodeBlocks(content: string, opts: { onHtmlComment?: (start: number, end: number) => void; commonMarkComments?: boolean } = {}): string {
   let fence: string | undefined;
   let inline: MarkdownCodeMap | undefined;
   let out = '';
@@ -23,16 +26,25 @@ function referenceStripCodeBlocks(content: string, opts: { onHtmlComment?: (star
         continue;
       }
     }
-    if (opts.onHtmlComment && content.startsWith('<!--', i)) {
-      // CommonMark 0.31, written the plain way. First on its line after indent and list or quote markers, or later on
-      // the line an HTML block's comment ended on, <!-- opens a block comment, to the next --> or the end. Elsewhere:
-      // escaped is text, <!--> and <!---> are empty comments, and a comment needs --> before a blank line.
+    if (opts.onHtmlComment && !opts.commonMarkComments && content.startsWith('<!--', i)) {
+      const close = content.indexOf('-->', i + 4);
+      const end = close === -1 ? content.length : close + 3;
+      opts.onHtmlComment(i, end);
+      out += content.slice(i, end).replace(/[^\r\n]/g, ' ');
+      i = end;
+      continue;
+    }
+    if (opts.onHtmlComment && opts.commonMarkComments && content.startsWith('<!--', i)) {
+      // CommonMark 0.31. First on its line after indent and list or quote markers, or later on the line an HTML
+      // block's comment ended on, <!-- opens a block comment, to the next --> or the end. Elsewhere: escaped is
+      // text, <!--> and <!---> are empty comments, and a comment needs --> before the paragraph ends (a blank line,
+      // or a line starting a heading or a code fence).
       const lineStart = Math.max(content.lastIndexOf('\n', i - 1), content.lastIndexOf('\r', i - 1)) + 1;
       const block = i < htmlLineEnd
         || (i - lineStart <= 64 && /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*$/.test(content.slice(lineStart, i)));
       const slashes = block ? 0 : /\\*$/.exec(content.slice(0, i))![0].length;
       const close = content.indexOf('-->', i + 4);
-      const paragraphEnd = /(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r|\n|$)/.exec(content.slice(i));
+      const paragraphEnd = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)))/.exec(content.slice(i));
       let end: number;
       if (slashes % 2 === 1) end = -1;
       else if (content.startsWith('<!-->', i)) end = i + 5;
@@ -101,10 +113,10 @@ function randomMarkdown(r: () => number): string {
   return s;
 }
 
-function both(input: string, withComments: boolean) {
+function both(input: string, withComments: boolean | 'commonmark') {
   const run = (fn: typeof stripCodeBlocks) => {
     const calls: Array<[number, number]> = [];
-    const out = fn(input, withComments ? { onHtmlComment: (s, e) => calls.push([s, e]) } : {});
+    const out = fn(input, withComments ? { onHtmlComment: (s, e) => calls.push([s, e]), commonMarkComments: withComments === 'commonmark' } : {});
     return { out, calls };
   };
   return { actual: run(stripCodeBlocks), expected: run(referenceStripCodeBlocks) };
@@ -115,7 +127,7 @@ describe('stripCodeBlocks matches the per-character reference', () => {
     const r = rng(6844);
     for (let k = 0; k < 40_000; k++) {
       const input = randomMarkdown(r);
-      for (const withComments of [false, true]) {
+      for (const withComments of [false, true, 'commonmark'] as const) {
         const { actual, expected } = both(input, withComments);
         if (actual.out !== expected.out || JSON.stringify(actual.calls) !== JSON.stringify(expected.calls)) {
           throw new Error(`mismatch (comments=${withComments}) on ${JSON.stringify(input)}`);
@@ -141,7 +153,7 @@ describe('stripCodeBlocks matches the per-character reference', () => {
       '😀 `𝔸` 中文 ~~~\n~~~ 😀\n𝔸\n~~~',
     ];
     for (const input of fixtures) {
-      for (const withComments of [false, true]) {
+      for (const withComments of [false, true, 'commonmark'] as const) {
         const { actual, expected } = both(input, withComments);
         expect(actual).toEqual(expected);
       }
@@ -153,7 +165,7 @@ describe('stripCodeBlocks matches the per-character reference', () => {
     for (let k = 0; k < 50; k++) {
       let doc = '';
       while (doc.length < 20_000) doc += randomMarkdown(r) + (r() < 0.2 ? '\n```py\nprint(1)\n```\n' : ' words and more words. ');
-      for (const withComments of [false, true]) {
+      for (const withComments of [false, true, 'commonmark'] as const) {
         const { actual, expected } = both(doc, withComments);
         expect(actual).toEqual(expected);
       }
