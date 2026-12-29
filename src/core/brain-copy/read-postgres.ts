@@ -48,9 +48,8 @@ export interface Survey {
   settings: string[];
   /** Things the owner should know, each with a count. */
   notes: Record<string, number>;
-  /** The number of the first fact is one more than this. */
   highestPage: number;
-  /** Facts are numbered from here on. A comparison takes the number the copy was made with, or one new page would make every fact another. */
+  /** The number of a fact there is this and its own number here, so what is said about it there can be brought back. A comparison takes the number the copy was made with, or one new page would make every fact another. */
   factsAfter: number;
   column: { name: string; dims: number; model: string };
 }
@@ -158,7 +157,7 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
     (SELECT max(id) FROM page_versions)::text AS versions, (SELECT max(id) FROM links)::text AS links, (SELECT max(id) FROM timeline_entries)::text AS entries, (SELECT max(id) FROM content_chunks)::text AS chunks`);
   const copied = Object.fromEntries([...rows].filter(([t]) => FATES.get(t) === 'copied' || FATES.get(t) === 'kept'));
   return {
-    from: { ...brain, rows: copied, leave_out: [...leaveOut].sort(), format: 2 },
+    from: { ...brain, rows: copied, leave_out: [...leaveOut].sort(), format: 3 },
     columns: model ? { [columnName(model, dims)]: dims } : {},
     rows, leftOut: [...left].map(([kind, there]) => ({ kind, what: what(kind), rows: there })), notNeeded, settings: [...said.keys()],
     notes: {
@@ -297,6 +296,19 @@ async function fileOf(tx: Reader, p: Raw, tags: string[], openTakes: ReadonlySet
 }
 const isPlainObject = (v: unknown): v is Raw => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** These pages as they would be sent now, but for `open`: who may read their source isn't asked. */
+export async function readPages(tx: Reader, seen: Survey, ids: number[]): Promise<Raw[]> {
+  noteSchemaVersion(tx, LATEST_VERSION);
+  return ids.length ? pages(tx, seen, ids, new Set(), await resolveReadEligibility({ engine: tx }), nothingSent()) : [];
+}
+
+/** The facts on this page, and whether everybody who may read it gets them. */
+export async function factsOn(tx: Reader, page: { source: string; slug: string }): Promise<Array<{ text: string; open: boolean; private: boolean; ended: boolean }>> {
+  noteSchemaVersion(tx, LATEST_VERSION);
+  return (await tx.executeRaw<Raw>(`SELECT f.fact, ${openFact(await resolveReadEligibility({ engine: tx }))} AS open, f.visibility, f.expired_at IS NOT NULL AS ended FROM facts f WHERE (f.source_id, f.source_markdown_slug) = ($1, $2)`, [page.source, page.slug]))
+    .map(f => ({ text: s(f.fact), open: f.open === true, private: f.visibility !== 'world', ended: f.ended === true }));
+}
+
 async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySet<string>, policy: ReadEligibility, sent: Sent): Promise<Raw[]> {
   const read = (sql: string) => tx.executeRaw<Raw>(sql, [ids]);
   // The other side has one word for a page nobody finds: deleted. When it really was, if it was, is in `kept`.
@@ -419,16 +431,18 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
   return all;
 }
 
-/** Facts and pages share their numbers on the other side, so the first fact comes after the last page. */
+/** Facts and pages share their numbers on the other side, so the first fact comes after the last page. `after` is the last fact that is there already. */
 async function* facts(tx: Reader, seen: Survey, after: number, closed: ReadonlySet<string>, policy: ReadEligibility, sent: Sent): AsyncGenerator<string> {
   if (!seen.rows.has('facts')) return;
   const all = await tx.executeRaw<{ id: string; shown: boolean }>(`SELECT f.id::text AS id, ${factShown(policy)} AS shown FROM facts f ORDER BY f.id`);
   const ids = all.map(f => f.id);
   // The other side shows a fact's text only together with the one that took its place. So one that Postgres shows nobody names none here, and none names it.
   const hidden = new Set(all.filter(f => f.shown !== true).map(f => f.id));
-  const numbers = new Map(ids.map((id, i) => [id, seen.factsAfter + i + 1]));
-  for (let at = after; at < ids.length; at += FACTS_AT_ONCE) {
-    const batch = ids.slice(at, at + FACTS_AT_ONCE);
+  const there = new Set(ids);
+  const number = (id: unknown) => (there.has(s(id)) ? seen.factsAfter + n(id) : 0);
+  const left = ids.filter(id => n(id) > after);
+  for (let at = 0; at < left.length; at += FACTS_AT_ONCE) {
+    const batch = left.slice(at, at + FACTS_AT_ONCE);
     const beside = new Map<string, Record<string, string[]>>();
     for (const [table, on] of Object.entries(WITH_ROW)) {
       if (!seen.rows.has(table)) continue;
@@ -445,9 +459,9 @@ async function* facts(tx: Reader, seen: Survey, after: number, closed: ReadonlyS
       const open = f.open === true;
       const alone = hidden.has(s(f.id)) || hidden.has(s(f.superseded_by));
       if (hidden.has(s(f.id))) sent.hidden_facts++; else if (!open) sent.private_facts++;
-      yield `${JSON.stringify({ fact: { id: numbers.get(s(f.id)), open: open && !closed.has(s(f.source_id)), fact: { ...filled({
+      yield `${JSON.stringify({ fact: { id: number(f.id), open: open && !closed.has(s(f.source_id)), fact: { ...filled({
         source: f.source_id, page: n(f.page), about: n(f.about), subject: f.entity_slug, on: f.source_markdown_slug, text: f.fact, kind: f.kind, visibility: open ? 'world' : 'private', trust: f.trust_tier,
-        valid_from: f.valid_from, valid_until: f.valid_until, superseded_by: alone ? 0 : numbers.get(s(f.superseded_by)) ?? 0, created_at: f.created_at, expired_at: f.expired_at, in_file: f.row_num != null,
+        valid_from: f.valid_from, valid_until: f.valid_until, superseded_by: alone ? 0 : number(f.superseded_by), created_at: f.created_at, expired_at: f.expired_at, in_file: f.row_num != null,
       }), confidence: n(f.confidence), kept: kept(f.row, beside.get(s(f.id))) } } })}\n`;
     }
   }

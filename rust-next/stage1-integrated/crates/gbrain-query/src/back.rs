@@ -1,11 +1,15 @@
 //! The way back from a copy to the brain it came from: all that isn't as it was copied. For the brain's owner alone.
 
 use crate::brain::Brain;
+use crate::copy::{MOVED_BACK, bad, copy_of, keep, tell};
 use crate::records::Records;
 use gbrain_records::load::{Now, is_copied};
-use gbrain_records::rows::{Page, Version};
+use gbrain_records::rows::{Fact, Page, Version};
 use gbrain_records::store::{Error, Result};
+use serde::Deserialize;
 use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+use std::path::Path;
 
 /// Enough for one answer.
 const BYTES_AT_ONCE: usize = 16 << 20;
@@ -51,11 +55,51 @@ pub fn changed(brain: &Brain, after: u64, most: usize) -> Result<Value> {
                 let versions = now.unchecked().children::<Version>(number)?;
                 let new: Vec<_> = versions.into_iter().filter(|v| !is_copied(&v.1.kept)).collect();
                 bytes += file.as_ref().map_or(0, String::len) + new.iter().map(|v| v.1.truth.len() + v.1.timeline.len()).sum::<usize>();
-                json!({ "number": number, "page": page, "private": page.is_private(), "file": file, "versions": new })
+                let mut facts = Vec::new();
+                for id in now.unchecked().facts_of(number)? {
+                    facts.extend(now.unchecked().get::<Fact>(id, 0)?.filter(|f| f.page == number).map(|f| (id, f)));
+                }
+                json!({ "number": number, "page": page, "private": page.is_private(), "file": file, "versions": new, "facts": facts })
             }
         });
     }
     Ok(
         json!({ "copied_to": copied_to, "numbered_to": now.numbered_to()?, "changed": all, "next": (!is_end).then_some(last) }),
     )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Wish {
+    Changed {
+        after: u64,
+        most: usize,
+    },
+    /// The other brain has it all now, so nobody may save here any more.
+    Done {},
+}
+
+/// Answers the other side line by line, and holds the brain meanwhile: nobody else reads it or saves in it. The first answer says which brain it is a
+/// copy of, or that it was moved back already.
+pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()> {
+    let Some(was) = copy_of(dir)? else {
+        return Err(Error::Refused(
+            "not_a_copy: the brain in this folder isn't a copy of another one".into(),
+        ));
+    };
+    if dir.join(MOVED_BACK).exists() {
+        return tell(out, &json!({ "of": was.from, "moved_back": true }));
+    }
+    let brain = Brain::open(dir)?;
+    tell(out, &json!({ "of": was.from, "moved_back": false }))?;
+    for line in lines.lines() {
+        match serde_json::from_str::<Wish>(&line?).or_else(|e| bad("a line can't be read", e))? {
+            Wish::Changed { after, most } => tell(out, &changed(&brain, after, most)?)?,
+            Wish::Done {} => {
+                keep(dir, MOVED_BACK, b"{}")?;
+                return tell(out, &json!({ "moved_back": true }));
+            }
+        }
+    }
+    Ok(())
 }

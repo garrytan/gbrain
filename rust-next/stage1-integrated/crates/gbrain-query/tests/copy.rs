@@ -1750,3 +1750,40 @@ fn a_brain_that_is_no_copy_cannot_say_what_to_bring_back() {
         .to_string();
     assert!(said.contains("not_a_copy"), "{said}");
 }
+
+#[test]
+fn a_copy_that_went_back_holds_still_and_opens_for_nobody_afterwards() {
+    let dir = folder("back");
+    let (_, why, ok) = run("copy", &dir.0, &brain());
+    assert!(ok, "{why}");
+    let ask = json!({ "changed": { "after": 0, "most": 5 } });
+
+    // One that asked and left has closed nothing.
+    let (said, why, ok) = run("back", &dir.0, std::slice::from_ref(&ask));
+    assert!(ok, "{why}");
+    assert_eq!(
+        said[0],
+        json!({ "of": begin()["begin"]["from"], "moved_back": false })
+    );
+    assert_eq!((said.len(), &said[1]["changed"]), (2, &json!([])));
+
+    // While the brain is open elsewhere, it says so and changes nothing.
+    let open = Brain::open(&dir.0).unwrap();
+    let (said, why, ok) = run("back", &dir.0, &[ask.clone(), json!({ "done": {} })]);
+    assert!(!ok && said.is_empty(), "{said:?} {why}");
+    drop(open);
+    drop(Brain::open(&dir.0).unwrap());
+
+    let (said, why, ok) = run("back", &dir.0, &[json!({ "do": {} })]);
+    assert!(!ok && why.contains("bad_line"), "{said:?} {why}");
+
+    let (said, why, ok) = run("back", &dir.0, &[ask, json!({ "done": {} })]);
+    assert!(ok, "{why}");
+    assert_eq!(said[2], json!({ "moved_back": true }));
+    let why = Brain::open(&dir.0).err().unwrap().to_string();
+    assert!(why.contains("moved_back"), "{why}");
+    // Who was stopped right after it asks again, and hears that it is done.
+    let (said, why, ok) = run("back", &dir.0, &[]);
+    assert!(ok, "{why}");
+    assert_eq!(said[0]["moved_back"], true);
+}

@@ -70,7 +70,9 @@ pub(crate) const COPIED_TO: &str = "copied_to";
 /// The store itself, as the owner of rows. Pages and facts are numbered from 1.
 pub(crate) const STORE: u64 = 0;
 /// Goes up with every change that an older program mustn't meet: here, in the log, in `not-in-git` or in the indexes. It's looked at first.
-pub(crate) const FORMAT: u64 = 10;
+pub(crate) const FORMAT: u64 = 12;
+/// Since this one a brain only got more: 11 is when a page was made and changed, and 12 what changed in a copy. It's opened, and what it hasn't is empty.
+const OLDEST: u64 = 10;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
@@ -1065,9 +1067,9 @@ impl Store {
                 "brain_newer: a newer version of GBrain wrote this brain (format {format}, and this one reads {FORMAT}). Nothing was changed. Open it with that version or a later one"
             ));
         }
-        if format != FORMAT {
+        if format < OLDEST {
             return refuse(format!(
-                "other_format: this brain's file has format {format}, and this version reads {FORMAT}"
+                "other_format: this brain's file has format {format}, and this version reads {OLDEST} to {FORMAT}"
             ));
         }
         let identity = tx.open_table(IDENTITY)?;
@@ -1087,6 +1089,12 @@ impl Store {
         let version = counters.get("access")?.map_or(0, |v| v.value());
         let newest = load(&reader)?;
         drop((identity, counters, reader, tx));
+        if format < FORMAT {
+            // An older version would leave out what it doesn't know when it saves.
+            let tx = db.begin_write()?;
+            tx.open_table(COUNTERS)?.insert("format", FORMAT)?;
+            tx.commit()?;
+        }
         Ok(Self {
             db,
             file: file.0,
@@ -1330,6 +1338,35 @@ mod tests {
         let done = s.io.syncs.load(Relaxed);
         s.file.finish().unwrap();
         assert!(done > before && s.io.syncs.load(Relaxed) == done);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_brain_of_an_older_format_is_opened_and_then_closed_to_older_versions() {
+        let d = std::env::temp_dir().join(format!("format-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let with = |format: u64, d: &Path| {
+            let s = Store::open(d, 16 << 20).unwrap();
+            let tx = s.db.begin_write().unwrap();
+            tx.open_table(COUNTERS)
+                .unwrap()
+                .insert("format", format)
+                .unwrap();
+            tx.commit().unwrap();
+        };
+        for older in OLDEST..FORMAT {
+            with(older, &d);
+            let s = Store::open(&d, 16 << 20).unwrap();
+            let tx = s.db.begin_read().unwrap();
+            let counters = tx.open_table(COUNTERS).unwrap();
+            assert_eq!(counters.get("format").unwrap().unwrap().value(), FORMAT);
+        }
+        for (other, why) in [(FORMAT + 1, "brain_newer"), (OLDEST - 1, "other_format")] {
+            let d = d.join(why);
+            with(other, &d);
+            let said = Store::open(&d, 16 << 20).err().unwrap().to_string();
+            assert!(said.contains(why), "{said}");
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 }
