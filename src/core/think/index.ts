@@ -608,8 +608,8 @@ async function renderThinkPages(engine: BrainEngine, opts: RunThinkOpts, pages: 
     excludePrivate: opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote),
     requireSafeChunks: opts.remote !== false,
   });
-  // GST-2900: delivery re-reads page text from the database, so the held fence rows are dropped again (GST-2891).
-  const results = worldOnlyFacts(opts.remote) ? await dropHeldFenceRows(engine, delivered.results, delivered.delivery.date_header === true) : delivered.results;
+  // GST-2900: delivery re-reads page text from the database, so the held fence rows (GST-2891) and those of forgotten claims are dropped again.
+  const results = await dropHeldFenceRows(engine, delivered.results, delivered.delivery.date_header === true, worldOnlyFacts(opts.remote));
   const rendered = applied.unit === 'auto'
     ? renderPagesBlockDetailed(results, excerptLen, opts.question,
       { verbatim: r => r.delivered?.reason !== 'not_conversation' && r.delivered?.reason !== 'conversation_over_budget', verbatimLen: EVIDENCE_BLOCK_CHAR_CAP, timeZone, titles, operatorMeetings })

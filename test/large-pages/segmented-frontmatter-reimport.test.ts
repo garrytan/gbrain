@@ -46,7 +46,7 @@ for (const kind of testBackends()) {
       return runner.run('frontmatter', await resolveRepairScope(brain.engine, brain.sourceId),
         { explicit: true, sourceFlag: brain.sourceId, includeAmbiguous: true, only: opts.only, expect: opts.expect });
     }));
-    const hashOf = (result: RepairResult) => result.apply_command.split('--expect ')[1]!.split(' ')[0]!;
+    const hashOf = (result: RepairResult) => result.apply_command!.split('--expect ')[1]!.split(' ')[0]!;
     const title = async (slug: string) => (await brain.engine.executeRaw<{ title: string }>('SELECT title FROM pages WHERE source_id=$1 AND slug=$2', [brain.sourceId, slug]))[0]!.title;
 
     beforeAll(async () => {

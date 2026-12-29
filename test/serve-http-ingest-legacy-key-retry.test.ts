@@ -8,10 +8,13 @@
  * Protects: the retry (to the same slug in any case, or slug-less) answers 202 with the recorded job and queues nothing,
  * and the page keeps its newer edit after every queued capture runs; a legacy row for another slug or a dead legacy row
  * never answers for this capture, so #8769's fix and the dead-job retry still hold.
+ * A post without a slug goes to the page of the day it arrived (#13983), so the same words sent on another day are another note: under the current
+ * key and both earlier ones it gets its own job and page, a retry on the same day still gets the first job, and a job that runs after midnight
+ * writes the page of the day its post arrived.
  * Real token verifier, real Express route, the real ingest_capture handler; PGLite here, Postgres through
  * test/e2e/serve-http-ingest-legacy-key-retry-postgres.test.ts.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test';
 import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -183,6 +186,60 @@ for (const backend of backends) {
         expect(await captureJobs(`Null waiting body ${backend}.`)).toBe(1);
       } finally {
         await brain().engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [first]);
+      }
+    });
+
+    describe('the same words without a slug on another day (#13983)', () => {
+      afterEach(() => { setSystemTime(); });
+      const DAY_1 = '2026-03-02T23:50:00.000Z', LATER_DAY_1 = '2026-03-02T23:58:00.000Z', DAY_2 = '2026-03-03T00:10:00.000Z';
+      const at = (when: string) => { setSystemTime(new Date(when)); };
+      const pagesWith = async (marker: string) => (await brain().engine.executeRaw<{ slug: string }>(
+        'SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND compiled_truth LIKE $2 ORDER BY slug', [SRC, `%${marker}%`])).map(row => row.slug.slice(0, 16));
+      const recordUnderSluglessKey = async (id: number) => {
+        const event = (await jobData(id)).event as { content_hash: string; metadata: { client_id: string } };
+        await brain().engine.executeRaw("UPDATE minion_jobs SET idempotency_key = $2, status = 'completed', finished_at = now() WHERE id = $1",
+          [id, `ingest:webhook:${event.metadata.client_id}:${SRC}::${event.content_hash}`]);
+      };
+
+      test('each day gets its own page, and a retry on the same day writes one', async () => {
+        const marker = `Took the tablets ${backend}.`, body = note('Daily note', marker);
+        at(DAY_1);
+        const first = await ingest(body);
+        await drainQueue();
+        at(LATER_DAY_1);
+        expect(await ingest(body)).toBe(first);
+        at(DAY_2);
+        const second = await ingest(body);
+        expect(second).not.toBe(first);
+        expect(await ingest(body)).toBe(second);
+        await drainQueue();
+        expect(await pagesWith(marker)).toEqual(['inbox/2026-03-02', 'inbox/2026-03-03']);
+      });
+
+      test('a post that waits past midnight keeps the page of the day it arrived', async () => {
+        const marker = `Waited past midnight ${backend}.`, body = note('Late note', marker);
+        at(DAY_1);
+        await ingest(body);
+        at(DAY_2);
+        await ingest(body);
+        await drainQueue();
+        expect(await pagesWith(marker)).toEqual(['inbox/2026-03-02', 'inbox/2026-03-03']);
+      });
+
+      for (const [name, record] of [['with no slug part', (id: number) => recordUnderLegacyKey(id, 'completed')], ['with an empty slug part', recordUnderSluglessKey]] as const) {
+        test(`a row under the earlier key ${name} answers a retry of its own day only`, async () => {
+          const marker = `Earlier key ${name} ${backend}.`, body = note('Earlier key', marker);
+          at(DAY_1);
+          const first = await ingest(body);
+          await drainQueue();
+          await record(first);
+          at(LATER_DAY_1);
+          expect(await ingest(body)).toBe(first);
+          at(DAY_2);
+          expect(await ingest(body)).not.toBe(first);
+          await drainQueue();
+          expect(await pagesWith(marker)).toEqual(['inbox/2026-03-02', 'inbox/2026-03-03']);
+        });
       }
     });
   });

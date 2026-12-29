@@ -30,6 +30,9 @@ import { wakeshiftPublished } from '../core/wakeshift/config.ts';
  */
 export const MCP_SERVER_DESCRIPTION = 'Shared memory: search gbrain before external lookup; remember what the user explicitly asks you to keep.';
 
+/** How an agent uses the one private mark (docs/guides/privacy.md): GBrain never guesses it, so the agent has to know when to set it. */
+export const PRIVATE_MARK_CLAUSE = 'Private or not: only the brain\'s owner can read a page or fact marked private; GBrain never guesses, you decide. Write `visibility: private` when the user asks, or for what they would not want anyone else to read: net worth, passwords, details of a serious medical, legal or family matter. Leave everything else open. If one detail of an ordinary note is private, save that detail on its own private page. What you write from something private is private too, unless you leave the detail out.';
+
 /** Which tools this connection can call (the tools/list predicate). */
 export type CallablePredicate = (toolName: string) => boolean;
 
@@ -140,6 +143,8 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
       out.push(`Answering from the brain: a search returns top excerpts, not every relevant page, so keep going until the evidence is complete. The record whose terms are in effect on the date asked about governs: a page's ${dates} is when it was written, not when its terms take effect, and a change not yet effective does not apply yet; drafts, proposals and agent-written notes do not override records. ${stopRule} ${batch} ${names}`);
     }
   }
+  // After the governing rule, which has to end inside the 2,048 characters capped harnesses read; Claude Code reads 4,096.
+  if (any('put_page', 'put_pages', 'capture', 'remember')) out.push(PRIVATE_MARK_CLAUSE);
   // GST-4628: after the governing rule so its recorded offsets stay inside the 2,048-char harness read limit.
   if (c('find_conflicts') && c('entity_timeline')) {
     out.push('Use `find_conflicts` where notes disagree about an entity, and `entity_timeline` for its dated history.');

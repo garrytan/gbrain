@@ -26,6 +26,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import { hybridSearch } from '../search/hybrid.ts';
 import type { SearchResult } from '../types.ts';
 import { buildCalibration } from './calibration.ts';
@@ -285,7 +286,7 @@ async function _runContradictionProbeInner(opts: RunnerOpts): Promise<RunnerResu
   const judgeFn = opts.judgeFn ?? judgeContradiction;
   const searchFn =
     opts.searchFn ??
-    ((engine, query, o) => hybridSearch(engine, query, { limit: o.limit }));
+    (async (engine, query, o) => dropHeldFenceRows(engine, await hybridSearch(engine, query, { limit: o.limit }), false, false));
 
   const errs = new JudgeErrorCollector();
   const tracker = new CostTracker({ capUsd: budgetUsd });

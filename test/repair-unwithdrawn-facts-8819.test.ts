@@ -32,7 +32,7 @@ async function repair(engine: BrainEngine, sourceId: string, opts: { expect?: st
   return (await repairRunner(engine, { apply: opts.expect !== undefined, noEmbed: true, logger: quiet })).run('unwithdrawn-facts', scope,
     { explicit: true, sourceFlag: sourceId, ...opts }) as Promise<RepairResult & { listing?: Array<{ item: string; class: string }> }>;
 }
-const hashOf = (result: RepairResult) => result.apply_command.match(/--expect ([0-9a-f]+)/)![1]!;
+const hashOf = (result: RepairResult) => result.apply_command!.match(/--expect ([0-9a-f]+)/)![1]!;
 
 async function factRow(engine: BrainEngine, sourceId: string, rowNum: number, fact: string, source = 'mcp:put_page', page = SLUG): Promise<number> {
   const [row] = await engine.executeRaw<{ id: number }>(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, row_num, source_markdown_slug)

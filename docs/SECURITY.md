@@ -17,7 +17,7 @@ against docs/SECURITY.md."*
 | Who | What they can do |
 |---|---|
 | **The owner** | Everything. The `gbrain` command on the brain's machine reads and changes all of it. So can anyone else who can use that account, its files or the database password. |
-| **Your agents on your machine** | An agent that can run commands as you can do what you can. By default, one connected only over MCP doesn't see private pages until you [tie it to you](guides/access-designations.md#who-reads-what). |
+| **Your agents on your machine** | An agent that can run commands as you can do what you can. One connected only over MCP sees private pages only when it's [tied to you](guides/setup.md#own-agent), as setup does on a new brain only you use. |
 | **People you add** | They read the pages in the sources you gave them, except private pages and pages limited to other people. You can open private pages to a connection on purpose. |
 | **Guests** in a shared chat | They have no key and speak through your agent. When your agent says a guest is asking, GBrain leaves private pages out. What the agent then says in the room is up to the agent. |
 | **Callers from outside** | Over HTTP, memory needs a valid key. The server listens only on its own machine, and strangers can't register themselves, unless you change that. |
