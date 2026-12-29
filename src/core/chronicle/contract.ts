@@ -9,8 +9,10 @@
  *      restore_page, revert_version, managed sync and connector imports)
  *      records one `chronicle_page_state` row for the published content in
  *      the same transaction (`pending` or `skipped` + reason) and returns the
- *      `chronicle_backstop` receipt hint. Unmanaged brains have no write
- *      decision; the phase scans their pages directly.
+ *      `chronicle_backstop` receipt hint. Any other write to the page (a tag,
+ *      a link, a timeline entry, a lint fix) moves a decision that still waits
+ *      to the new content. Unmanaged brains have no write decision; the phase
+ *      scans their pages directly.
  *   2. The global `chronicle` cycle phase claims settled `pending` rows whose
  *      content is still live, takes a rolling daily reservation, runs the
  *      judge under a BudgetTracker scope, publishes events, reconciles the
