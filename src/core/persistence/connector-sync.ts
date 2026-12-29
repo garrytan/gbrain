@@ -1449,8 +1449,9 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     `The provider content's frontmatter names a slug other than ${row.slug}.`);
   // No connector renders a timeline: the stored one, added on the brain, stays word for word, with its database rows (#5567, fence-carry.ts).
   // An item that got another name has its additions on the page it leaves, which is deleted next (#13087).
-  const leftFor = p.connector === 'google' && (!snapshot || snapshot.page.deleted_at) ? await pagesLeftFor(engine, row.source_id, parsed.frontmatter, row.slug) : [];
-  const leaves = await pageItemLeaves(engine, row.source_id, row.slug, leftFor, 'Managed connector fence carry');
+  const keepsOwnText = p.connector !== 'published-works';
+  const leftFor = keepsOwnText && (!snapshot || snapshot.page.deleted_at) ? await pagesLeftFor(engine, row.source_id, parsed.frontmatter, row.slug) : [];
+  const leaves = await pageItemLeaves(engine, row.source_id, row.slug, p.connector === 'google' || p.connector === 'apple-contacts' ? leftFor : [], 'Managed connector fence carry');
   const left = leaves === 'kept' ? null : leaves;
   const leftTags = left?.tags.filter(tag => !parsed.tags.includes(tag)) ?? [];
   if (snapshot?.page.deleted_at) Object.assign(snapshot.page, await withFencesInBody(snapshot.page));
@@ -1466,7 +1467,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const hold = storedFence ? conceptPreservationHold(kept!.page) : null;
   if (hold) throw connectorFenceRefusal(row.source_id, row.slug, hold);
   const provided = storedFence && hasFence(kept!.page.compiled_truth) ? preserveCanonicalFences(kept!.page, parsed.compiled_truth) : parsed.compiled_truth;
-  const fenced = p.connector === 'google' ? await carryOwnText(engine, row.source_id, row.slug, snapshot?.page, parsed, provided, leftFor) : provided;
+  const fenced = keepsOwnText ? await carryOwnText(engine, p.connector as ConnectorKind, row.source_id, row.slug, snapshot?.page, parsed, provided, leftFor) : provided;
   const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, fenced !== provided || (carried.materialized || storedTimeline || fenced !== parsed.compiled_truth || leftTags.length > 0) && kept
     ? serializePageToMarkdown({ ...kept?.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit || !kept ? parsed.type : kept.page.type } as Page, [...parsed.tags, ...leftTags])
     : rendered, p.sourcePath);

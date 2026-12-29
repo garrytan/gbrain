@@ -1,5 +1,5 @@
 /**
- * The section of a Google page that holds what somebody wrote on it (own-text.ts writes it), for every reader that takes
+ * The section of a connector's page that holds what somebody wrote on it (own-text.ts writes it), for every reader that takes
  * the page's text as the provider's: it is nobody's message. Engine-free.
  */
 export const OWN_TEXT_HEADING = '## Notes added to this page';
@@ -53,6 +53,6 @@ export function splitOwnText(body: string): { rest: string; notes: string } {
 /** A page's text without the sections, for a reader that wants only the provider's. */
 export const withoutOwnText = (body: string): string => splitOwnText(body).rest.trimEnd();
 
-/** Whether a page's text is mail, message by message, so that notes on it would read as the last sender's words. */
+/** Whether a page's text is mail, a chat or a connector's meeting, message by message, so that notes on it would read as the last speaker's words. */
 export const isMailPage = (page: { type?: string | null; frontmatter?: Record<string, unknown> | null }): boolean =>
-  page.type === 'email' || typeof page.frontmatter?.thread_id === 'string';
+  ['email', 'slack', 'imessage'].includes(page.type ?? '') || ['thread_id', 'meeting_id'].some(id => typeof page.frontmatter?.[id] === 'string');
