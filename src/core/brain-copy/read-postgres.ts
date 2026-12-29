@@ -6,7 +6,9 @@
  * lost, and only the brain's owner gets it. Who may read what is asked with the SQL that Postgres itself answers a remote reader by.
  */
 import { isDeepStrictEqual } from 'node:util';
+import { readConnectorCursorState, type ConnectorSourceRow } from '../connectors/item-holds-store.ts';
 import type { BrainEngine } from '../engine.ts';
+import { gmailRedactionOn } from '../google/gmail-redact.ts';
 import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import { heldRowsForCaller, worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { privateSourceOwner } from '../access/private-source.ts';
@@ -32,6 +34,8 @@ import {
 } from '../search/private-visibility.ts';
 import { ENDED_FACT_SQL } from '../search/fact-relevance.ts';
 import { chunkGenerationFilter, safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chunks.ts';
+import { purgedNames, type GoogleSoFar } from '../rust-next/google-settings.ts';
+import type { GoogleSourceState } from '../google/types.ts';
 import { FATES, KEPT_WITH_PAGE, LEFT_OUT, LEFT_OUT_COLUMNS, ONLY_OURS, REFUSED } from './tables.ts';
 
 type Raw = Record<string, unknown>;
@@ -223,6 +227,11 @@ export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: 
   }
   yield* facts(tx, seen, Math.max(0, after - seen.factsAfter), closed, policy, sent);
   for (const p of await tx.executeRaw<Raw>('SELECT DISTINCT source_id AS source, content_hash FROM page_purges WHERE content_hash IS NOT NULL ORDER BY 1, 2')) yield line({ purged: p });
+  // A purge from before it noted the item is known by the name of its page, and a name can say what was in a mail, so a hash of it goes along.
+  for (const p of await tx.executeRaw<Raw>(`SELECT DISTINCT p.source_id AS source, p.slug FROM page_purges p JOIN sources x ON x.id = p.source_id WHERE x.config->>'kind' = 'google'
+    AND NOT EXISTS (SELECT 1 FROM page_purges m WHERE (m.source_id, m.slug, m.request_id) = (p.source_id, p.slug, p.request_id) AND starts_with(m.content_hash, 'item:')) ORDER BY 1, 2`)) {
+    for (const content_hash of purgedNames(s(p.slug))) yield line({ purged: { source: p.source, content_hash } });
+  }
   for (const w of await tx.executeRaw<Raw>(`SELECT source_id AS source, subject, fact_hash AS fingerprint FROM fact_withdrawals
     UNION SELECT source_id, subject, fact_hash FROM fact_purges ORDER BY 1, 2, 3`)) yield line({ withdrawn: { source: s(w.source), subject: s(w.subject), fingerprint: s(w.fingerprint) } });
   yield line({ end: {} });
@@ -245,7 +254,7 @@ export async function readAccess(tx: Reader, seen: Survey): Promise<Access> {
 
 /** The rows of `table` as text whose page or row isn't there any more, by the source they are kept beside. */
 async function* sources(tx: Reader, seen: Survey): AsyncGenerator<Raw> {
-  const all = await tx.executeRaw<Raw>(`SELECT x.id, x.archived, x.config, to_jsonb(x)::text AS row, ${ownerOnlySourceSql('x.id')} AS owners_alone,
+  const all = await tx.executeRaw<Raw>(`SELECT x.id, x.incarnation::text AS incarnation, x.local_path, x.archived, x.config, to_jsonb(x)::text AS row, ${ownerOnlySourceSql('x.id')} AS owners_alone,
     ARRAY(SELECT member_id FROM access_member_sources m WHERE m.source_id = x.id ORDER BY 1) AS readers FROM sources x ORDER BY x.id`);
   const beside = new Map<string, Record<string, string[]>>();
   const keep = (table: string, source: unknown, row: unknown) => {
@@ -271,11 +280,21 @@ async function* sources(tx: Reader, seen: Survey): AsyncGenerator<Raw> {
   }
   for (const x of all) {
     const config = typeof x.config === 'string' ? JSON.parse(x.config) as unknown : x.config;
+    if ((config as Raw | null)?.kind === 'google') keep('google', x.id, JSON.stringify(await readSoFar(tx, { ...x, config } as unknown as ConnectorSourceRow)));
     const its = beside.get(s(x.id));
     // Whoever a source is shared with reads it, and only the brain's owner what is private in it. The other side would let `owners` and `private_to` read that too, and commit it for the second.
     const ownersAlone = x.owners_alone === true;
     yield { ...filled({ id: x.id, owner_only: ownersAlone || x.archived === true || privateSourceOwner(config) !== null || !isSourceFederated(config), all_private: ownersAlone, readers: ownersAlone ? [] : x.readers, archived: x.archived }), kept: kept(x.row, its) };
   }
+}
+
+/** How far a Google source has read, so that the other side can go on from there. A state nobody can read isn't one: everything is listed again then. */
+async function readSoFar(tx: Reader, source: ConnectorSourceRow): Promise<GoogleSoFar> {
+  const state = await readConnectorCursorState(tx, source).catch(() => null) as unknown as GoogleSourceState | null;
+  const { gmail_history_id, gmail_backfill_done, gmail_backfill_cutoff_ms, gmail_gap_after_ms, gmail_gap_floor_ms, gmail_newest_ms, gmail_pending_thread_ids, calendar_sync_token, calendar_id, calendar_horizon_ms,
+    contacts_sync_token, contacts_person_fields, contacts_relist, contact_groups } = state ?? {} as Partial<GoogleSourceState>;
+  return { gmail_history_id, gmail_backfill_done, gmail_backfill_cutoff_ms, gmail_gap_open: gmail_gap_after_ms != null || gmail_gap_floor_ms != null, gmail_newest_ms, gmail_pending_thread_ids, calendar_sync_token, calendar_id, calendar_horizon_ms,
+    contacts_sync_token, contacts_person_fields, contacts_relisting: !!contacts_relist, contact_groups, failing: Object.keys((state?.item_holds as { items?: object } | undefined)?.items ?? {}), redact: await gmailRedactionOn(tx) };
 }
 
 /** Rows that say something about another row. */

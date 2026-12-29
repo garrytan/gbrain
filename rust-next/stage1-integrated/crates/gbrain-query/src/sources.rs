@@ -3,6 +3,7 @@
 use crate::brain::{Brain, SOURCES, keep, listed};
 use crate::records::Records;
 use gbrain_records::access::is_id;
+use gbrain_records::load::COPIED_AT;
 use gbrain_records::rows::{Change, Source};
 use gbrain_records::store::{Error, Result};
 use gbrain_sources::{Place, Push};
@@ -97,6 +98,50 @@ impl Brain {
             self.save(&Change::PutSource(is), &BTreeMap::new())?;
         }
         Ok(json!({ "changed": changed }))
+    }
+
+    /// The pages of a source that a service fills: those that name something elsewhere in one of the fields `of`, also the deleted ones, each with these
+    /// fields and those of `with`. In a brain that was copied, `was` is what the old one knew of the source or the page. With `slug` it's only the pages of
+    /// that name, with whether each is still as it was copied, and the text that a service wrote there last, if somebody has changed it there since. A page
+    /// that was deleted before the copy was made has no file, so it comes with its text.
+    pub fn filled(&self, source: &str, of: &[String], with: &[String], slug: Option<&str>) -> Result<Value> {
+        let now = self.records.now()?;
+        let was = |kept: &Value, only: Option<&[&str]>| {
+            let row = kept["postgres"].as_str().and_then(|row| serde_json::from_str::<Value>(row).ok())?;
+            Some(only.map_or_else(|| row.clone(), |only| only.iter().map(|k| ((*k).to_string(), row[*k].clone())).collect()))
+        };
+        let by_service = |was: &Value| was["write_origin"]["channel"].as_str().is_some_and(|c| c.starts_with("connector:") && !c.contains("receipts"));
+        let mut all = Vec::new();
+        now.each_page(|number, p| {
+            if p.source != source || slug.is_some_and(|s| p.slug != s) || !of.iter().any(|k| p.frontmatter[k].is_string()) {
+                return Ok(());
+            }
+            let fields: serde_json::Map<_, _> = of.iter().chain(with).filter_map(|k| Some((k.clone(), p.frontmatter.get(k)?.clone()))).collect();
+            let mut said = json!({
+                "slug": p.slug, "type": p.kind, "title": p.title, "deleted": p.deleted_at.is_some(), "fields": fields,
+                "was": was(&p.kept, Some(&["write_origin", "content_author", "content_author_hash", "content_hash", "deleted_at", "version_history_gap_at"])),
+            });
+            if slug.is_some() {
+                let versions = now.versions(number)?;
+                let as_copied = p.updated_lsn <= COPIED_AT;
+                said["as_copied"] = as_copied.into();
+                if as_copied && p.deleted_at.is_some() {
+                    let body = now.body(number.into())?;
+                    said["text"] = json!({ "frontmatter": p.frontmatter, "compiled_truth": body.truth, "timeline": body.timeline });
+                }
+                said["versions"] = versions.len().into();
+                said["last"] = json!(versions.iter().rev().find(|v| was(&v.kept, None).is_some_and(|w| by_service(&w))).map(|v| json!({ "title": v.title, "frontmatter": v.frontmatter, "compiled_truth": v.truth })));
+            }
+            all.push(said);
+            Ok(())
+        })?;
+        let kept = self.row(source).map(|r| r.kept).unwrap_or_default();
+        Ok(json!({ "was": was(&kept, None), "beside": kept["rows"]["google"], "pages": all }))
+    }
+    /// Whether a page with this hash, or of an item with this mark, was purged here or in the brain that this one was copied from.
+    pub fn were_purged(&self, source: &str, hashes: &[String]) -> Result<Vec<bool>> {
+        let now = self.records.store().snapshot()?;
+        hashes.iter().map(|h| now.unchecked().is_purged(source, h)).collect()
     }
 
     /// Every source, whoever may read it, and how it's doing.

@@ -1,8 +1,9 @@
 /** What `google/<source>.json`, beside a brain of the opt-in rust-next engine, has of a Google source: its settings and how far it has read. */
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGoogleSourceConfig } from '../google/source-config.ts';
-import type { GoogleService } from '../google/types.ts';
+import type { GoogleService, GoogleSourceState } from '../google/types.ts';
 import { opError } from '../ops/contract.ts';
 
 /** `t:` a thread, `c:` a contact, `e:` an event, each with Google's own id. */
@@ -22,6 +23,25 @@ export interface GoogleSettings {
   last?: GoogleRun;
 }
 export interface GoogleRun { at: string; saved: number; deleted: number; waiting: number; failing: Array<{ item: string; why: string }>; errors: Record<string, string>; notes: string[] }
+
+/** What a copy of another brain has of how far it had read. */
+export type GoogleSoFar = Partial<Pick<GoogleSourceState, 'gmail_history_id' | 'gmail_backfill_done' | 'gmail_backfill_cutoff_ms' | 'gmail_newest_ms' | 'gmail_pending_thread_ids' | 'calendar_sync_token' | 'calendar_id'
+  | 'calendar_horizon_ms' | 'contacts_sync_token' | 'contacts_person_fields' | 'contact_groups'>> & { gmail_gap_open: boolean; contacts_relisting: boolean; /** As its holds name them. */ failing: string[]; redact: boolean };
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+/** By what a page is known that was purged before purges noted its item: its name, or the end of it, which is the hash of the item's id. */
+export function purgedNames(slug: string): string[] {
+  const end = /-([0-9a-f]{8})[0-9a-f]{0,2}$/.exec(slug)?.[1];
+  return [`page:${sha256(slug)}`, ...(end ? [`page:${sha256(`${slug.split('/')[0]}/*-${end}`)}`] : [])];
+}
+/** The same for an item, whose page would be `slug`, with the note that purges make now (`purgedItemMarks`). */
+export const purgedItem = (key: string, id: string, slug: string): string[] => [`item:${sha256(JSON.stringify({ [key]: id }))}`, `page:${sha256(slug)}`, `page:${sha256(`${slug.split('/')[0]}/*-${sha256(id).slice(0, 8)}`)}`];
+
+/** The text, by its hash, that each page of a Google source had when it was last written from Google, by the page's name. One that nobody has changed since still has it. */
+export function writtenFromGoogle(dir: string, source: string): Map<string, string> {
+  const file = join(dir, 'google', `${source}.items`);
+  if (!existsSync(file)) return new Map();
+  return new Map(readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as { slug: string; revision: string }).filter(i => i.revision).map(i => [i.slug, i.revision]));
+}
 
 export const googleSettingsFile = (dir: string, source: string) => join(dir, 'google', `${source}.json`);
 export function googleSettings(dir: string, source: string): GoogleSettings | null {

@@ -12,6 +12,7 @@ import { engineProgram } from '../core/rust-next/program.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
 import { bringBack, type Difference, type There } from '../core/brain-copy/bring-back.ts';
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
+import { writeRows } from '../core/brain-copy/bring-close.ts';
 import { closeForMove, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
 import { atOneMoment, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
 import { LEFT_OUT, LEFT_OUT_COLUMNS } from '../core/brain-copy/tables.ts';
@@ -20,9 +21,13 @@ import type { BrainEngine } from '../core/engine.ts';
 import { constructEngine } from '../core/engine-construct.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { LATEST_VERSION } from '../core/migrate.ts';
+import { markRendered } from '../core/google/own-text.ts';
+import { getWorktreeBinding } from '../core/persistence/ownership.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
+import { sha256 } from '../core/persistence/digest.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
 import { syncContentDirectory } from '../core/sync-applicability.ts';
+import { writtenFromGoogle } from '../core/rust-next/google-settings.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { givenSettings, readSetting, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
 import { copyBrain, reason, report } from './engine-copy.ts';
@@ -107,6 +112,7 @@ async function over(file: Moved, dir: string, { leaveOut, json }: Options, deps:
 
   const engine = await (deps.open ?? openBrain)(config);
   try {
+    const google = (await engine.executeRaw<{ id: string }>("SELECT id FROM sources WHERE config->>'kind' = 'google' AND archived IS NOT TRUE ORDER BY id")).map(r => r.id);
     let closed = await readClosed(engine);
     if (closed && closed.to !== dir) throw opError('config_error', `A move of this brain to ${closed.to} was begun before.`, `Go on with gbrain engine move --to ${closed.to}, or open the brain again with gbrain engine back.`);
     if (closed?.state === 'returning') throw opError('config_error', 'This brain is on its way back from the Rust engine.', 'Run gbrain engine back again first.');
@@ -115,7 +121,9 @@ async function over(file: Moved, dir: string, { leaveOut, json }: Options, deps:
       const checkouts = await engine.executeRaw<{ id: string; path: string }>(`SELECT id, local_path AS path FROM sources WHERE local_path IS NOT NULL
         UNION ALL SELECT key, value FROM config WHERE key = 'sync.repo_path' AND value <> '' ORDER BY 1`);
       const owned = new Map<string, string>();
-      for (const c of checkouts) if ((await syncContentDirectory(engine, { sourceId: c.id, repoPath: c.path }))) owned.set(c.path, c.id);
+      // A Google source has only what gbrain itself wrote there, and the way back writes it again.
+      const isGoogles = async (c: { id: string; path: string }) => google.includes(c.id) && !existsSync(join(c.path, '.git')) && (await getWorktreeBinding(engine, c.id))?.local_path != null;
+      for (const c of checkouts) if (await isGoogles(c) || (await syncContentDirectory(engine, { sourceId: c.id, repoPath: c.path }))) owned.set(c.path, c.id);
       const theirs = checkouts.filter(c => !owned.has(c.path));
       if (theirs.length) {
         throw opError('config_error', `Sources of this brain have files in a folder of their own, which can't be moved yet: ${theirs.map(c => `${c.id} (${c.path})`).join(', ')}.`, 'Stay on this engine for now. gbrain engine copy makes a copy to try. Nothing was changed.');
@@ -126,7 +134,7 @@ async function over(file: Moved, dir: string, { leaveOut, json }: Options, deps:
       let same = false;
       try {
         const all = await copyBrain(engine, bin, dir, leaveOut, say);
-        same = report(all, json, out, 'Comparison done.', { moved_to: dir });
+        same = report(all, json, out, 'Comparison done.', { moved_to: dir, ...(google.length ? { google_sources: google } : {}) });
         if (same) await markClosed(engine, closed = { ...closed, state: 'moved', of: all.seen.from });
       } finally {
         if (closed.state !== 'moved') await openAgain(engine);
@@ -141,6 +149,7 @@ async function over(file: Moved, dir: string, { leaveOut, json }: Options, deps:
     if (json) return 0;
     out(ABOUT);
     out('Restart every gbrain serve and every agent that has this brain open. Until then they read the old one, and it tells them why it saves nothing.');
+    for (const id of google) out(`${id} gets no new mail, contacts or events until you run gbrain sources add ${id} --kind google. It goes on where the old brain stopped.`);
     return 0;
   } finally {
     await engine.disconnect().catch(() => undefined);
@@ -256,6 +265,17 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
   }
 }
 
+/** Pages that came from Google meanwhile, and that nobody has changed there since. Without the mark their text would count as somebody's notes at the next message. */
+async function markGoogles(engine: BrainEngine, dir: string, there: There, held: ReadonlySet<string>): Promise<void> {
+  const written = new Map<string, Map<string, string>>(), pages: Array<{ source: string; slug: string }> = [];
+  for await (const { page, file, current } of there.changes()) {
+    if (!page || !current || page.deleted_at || typeof file !== 'string' || held.has(`${page.source}/${page.slug}`)) continue;
+    if (!written.has(page.source)) written.set(page.source, writtenFromGoogle(dir, page.source));
+    if (written.get(page.source)!.get(page.slug) === sha256(file)) pages.push(page);
+  }
+  if (pages.length) await writeRows(engine, async tx => { for (const { source, slug } of pages) await markRendered(tx, 'google', source, slug); });
+}
+
 /** How much is back, or the exit code if gbrain can't go back to that brain. */
 async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, session: Talk, onlyIfSame: boolean, json: boolean, say: (line: string) => void, out: (line: string) => void): Promise<number | Record<string, unknown>> {
   await letThrough(engine, { ...closed, state: 'returning' });
@@ -298,6 +318,7 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
     return 1;
   }
   const held = differences.filter(d => d.what === 'held');
+  await markGoogles(engine, closed.to, there, new Set(held.map(d => d.name)));
   for (const d of held) if (d.file !== undefined) keep(d.name, Buffer.from(d.file));
   lines(differences.filter(d => d.what === 'note')).forEach(l => say(l));
   if (!held.length) return counts;

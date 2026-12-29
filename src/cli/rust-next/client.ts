@@ -143,7 +143,7 @@ function checked(reply: Record<string, unknown>): Record<string, unknown> {
 }
 
 /** One request on a connection of its own, asked again if the engine stopped before it answered. A save has an id, by which the engine knows it. */
-export async function ask(config: RustNextConfig, request: { op: 'query' | 'recall' | 'links' | 'knows' | 'do' | 'sources' | 'add_source' | 'change_source' | 'sync' | 'status' | 'version' } & Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function ask(config: RustNextConfig, request: { op: 'query' | 'recall' | 'links' | 'knows' | 'do' | 'sources' | 'add_source' | 'change_source' | 'filled' | 'purged' | 'sync' | 'status' | 'version' } & Record<string, unknown>): Promise<Record<string, unknown>> {
   for (let attempt = 0; ; attempt++) {
     // After the first attempt nobody knows any more whether the engine did it.
     const socket = await connect(config).catch(e => { throw attempt === 0 ? e : opError('internal_error', (e as Error).message, (e as { suggestion?: string }).suggestion ?? ''); });

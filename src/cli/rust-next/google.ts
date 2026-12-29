@@ -9,7 +9,7 @@ import { defaultGoogleAddTuning, parseGoogleAddFlag, preflightGoogleAccess } fro
 import { atomicWriteFileSync } from '../../core/atomic-write.ts';
 import { writeJsonDocument } from '../../core/cli-force-exit.ts';
 import type { GBrainConfig } from '../../core/config.ts';
-import { withLabels } from '../../core/connectors/owner-labels.ts';
+import { isPageOfItem, withLabels } from '../../core/connectors/owner-labels.ts';
 import { CredentialError } from '../../core/creds/errors.ts';
 import { GoogleTokenProvider } from '../../core/creds/providers/google.ts';
 import { credentialId, openVault } from '../../core/creds/vault.ts';
@@ -27,7 +27,8 @@ import { classifyItemFailure } from '../../core/item-failure.ts';
 import { parseMarkdown, serializeMarkdown } from '../../core/markdown.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
 import { acquirePageLock } from '../../core/page-lock.ts';
-import { googleSettings, googleSettingsFile, type GoogleRun, type GoogleSettings, type Waiting } from '../../core/rust-next/google-settings.ts';
+import { CONNECTOR_AUTHOR_PREFIX } from '../../core/persistence/content-author-schema.ts';
+import { googleSettings, googleSettingsFile, purgedItem, type GoogleRun, type GoogleSettings, type GoogleSoFar, type Waiting } from '../../core/rust-next/google-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { execFileSync } from '../../core/spawn.ts';
 import { massReconcileAllowed } from '../../core/sync-reconcile.ts';
@@ -54,7 +55,20 @@ interface Item {
   gone?: true;
   /** Somebody else deleted it, and it stays so. */
   left?: true;
+  /** The page came with a brain that was moved here, and we haven't written it yet. */
+  old?: true;
 }
+/** A page of a moved brain that names an item, and what the old one knew of it. */
+interface OldPage {
+  slug: string; type: string; title: string; deleted: boolean; fields: Record<string, unknown>;
+  was: { write_origin: { channel?: string } | null; content_author: string | null; content_author_hash: string | null; content_hash: string | null; deleted_at: string | null; version_history_gap_at: string | null } | null;
+  as_copied?: boolean; versions?: number; last?: { title: string; frontmatter: Record<string, unknown>; compiled_truth: string } | null;
+  /** Of one that was deleted in the old brain: it has no file, so it can't be opened or restored here. */
+  text?: { frontmatter: Record<string, unknown>; compiled_truth: string; timeline: string };
+}
+/** What SQL asks there with `connectorOriginSql` and `connectorTextSql`: a connector wrote the page last, and the page's text is a connector's. */
+const byGoogle = ({ was }: OldPage) => !!was?.write_origin?.channel?.startsWith(CONNECTOR_AUTHOR_PREFIX) && !was.write_origin.channel.includes('receipts');
+const hasOnlyGoogles = (p: OldPage) => !!p.was?.content_author?.startsWith(CONNECTOR_AUTHOR_PREFIX) && p.was.content_author_hash === p.was.content_hash || !p.was?.deleted_at && byGoogle(p);
 function keep(dir: string, source: string, settings: GoogleSettings) {
   mkdirSync(join(dir, 'google'), { recursive: true, mode: 0o700 });
   atomicWriteFileSync(googleSettingsFile(dir, source), `${JSON.stringify(settings, null, 1)}\n`, { mode: 0o600 });
@@ -82,7 +96,7 @@ const slugOf = (path: string) => path.replace(/\.md$/, '');
 interface Page { slug: string; content: string; revision: string; deleted?: boolean }
 
 /** The pages of one source, as Google's items have them. */
-function pagesOf(gbrain: GBrainConfig, dir: string, source: string, root: string | undefined, ran: GoogleRun) {
+function pagesOf(gbrain: GBrainConfig, config: RustNextConfig, dir: string, source: string, root: string | undefined, ran: GoogleRun) {
   const items = openItems(dir, source);
   const run = (name: string, params: Record<string, unknown>) => runRustNextCommand(gbrain, { local: true }, { program: 'gbrain', source }, name, { ...params, source_id: source }) as Promise<Record<string, unknown>>;
   async function get(slug: string): Promise<Page | null> {
@@ -108,15 +122,27 @@ function pagesOf(gbrain: GBrainConfig, dir: string, source: string, root: string
     return null;
   }
 
+  /** What Google's text was on a page of a moved brain: the page itself, another one, or nobody knows. And what one said that was deleted there. */
+  async function ofOldBrain(slug: string): Promise<{ last: 'page' | { sure: boolean; text: ReturnType<typeof parseMarkdown> } | null; deleted?: string }> {
+    const { pages } = (await ask(config, { op: 'filled', source, of: Object.values(idKey), slug })).filled as { pages: OldPage[] };
+    const page = pages.find(p => !p.deleted) ?? pages.find(p => p.text) ?? pages[0];
+    const deleted = page?.text && serializeMarkdown(page.text.frontmatter, page.text.compiled_truth, page.text.timeline, { type: page.type, title: page.title, tags: [] });
+    // The old brain noted no writer at first. Without an older version nobody has written on such a page.
+    if (page?.as_copied && (hasOnlyGoogles(page) || page.was && !page.was.write_origin && !page.was.version_history_gap_at && page.versions === 0)) return { last: 'page', deleted };
+    return { last: page?.last ? { sure: true, text: page.last as ReturnType<typeof parseMarkdown> } : null, deleted };
+  }
+  const werePurged = async (k: string, slug: string) => ((await ask(config, { op: 'purged', source, hashes: purgedItem(idKey[k[0] as 't'], k.slice(2), slug) })).purged as boolean[]).includes(true);
+
   /** The new text with everything on the page that isn't Google's, or null if nobody can tell what that is. The engine keeps the tables of facts and takes itself. */
-  function withTheirs(page: Page, render: string, ours: Item | undefined): { content: string; own: boolean } | null {
+  function withTheirs(page: Page, render: string, ours: Item | undefined, ofOld: { sure: boolean; text: ReturnType<typeof parseMarkdown> } | null): { content: string; own: boolean } | null {
     const labelled = withLabels(render, parseMarkdown(page.content).frontmatter);
     const [was, is] = [parseMarkdown(page.content), parseMarkdown(labelled)];
-    const before = page.revision !== ours?.revision && ours ? lastRender(page.slug, ours.revision) : null;
+    const text = page.revision !== ours?.revision && ours && !ours.old ? lastRender(page.slug, ours.revision) : null;
+    const before = text === null ? ofOld : { sure: true, text: parseMarkdown(text) };
     // A line there can be of a message that is gone now, or yours.
     const ids = (of: typeof was) => [of.frontmatter.message_ids].flat().filter(Boolean);
     if (page.revision !== ours?.revision && before === null && ids(was).some(id => !ids(is).includes(id))) return null;
-    const own = ownTextBeside(was, is, page.revision === ours?.revision ? 'page' : before === null ? null : { sure: true, text: parseMarkdown(before) });
+    const own = ownTextBeside(was, is, page.revision === ours?.revision ? 'page' : before);
     const tags = [...new Set([...is.tags, ...was.tags])];
     if (own.length === 0 && !was.timeline && tags.length === is.tags.length) return { content: labelled, own: labelled !== render };
     return { content: serializeMarkdown(is.frontmatter, withOwnTextSection(is.compiled_truth, own), was.timeline, { type: is.type, title: is.title, tags }), own: true };
@@ -127,17 +153,28 @@ function pagesOf(gbrain: GBrainConfig, dir: string, source: string, root: string
     get,
     isOf,
     async save(k: string, wanted: string, render: string, date?: string, cal?: string) {
-      const ours = items.all.get(k);
+      let ours = items.all.get(k);
       if (ours?.left) return;
       const slug = ours?.slug ?? wanted;
       const done = (revision: string, more: Partial<Item> = {}) => { items.set({ k, slug, revision, ...(date ? { date } : {}), ...(cal ? { cal } : {}), ...more }); if (revision !== ours?.revision || ours.gone) ran.saved++; };
       // One that this file doesn't know is looked for first: it may have been deleted before the file was made.
       let page = ours ? null : await get(slug);
-      if (ours ? !ours.gone && !ours.own : !page) try { done(await put(slug, render, ours?.revision)); return; } catch (e) {
+      if (!ours && !page && await werePurged(k, slug)) {
+        items.set({ k, slug: '', revision: '', left: true });
+        // Not which one: its name can say what was in it.
+        const stay = 'What was purged stays out, though Google still has it.';
+        if (!ran.notes.includes(stay)) ran.notes.push(stay);
+        return;
+      }
+      if (ours ? !ours.gone && !ours.own && !ours.old : !page) try { done(await put(slug, render, ours?.revision)); return; } catch (e) {
         // Somebody has changed or deleted it.
         if (!(e instanceof OperationError) || classifyItemFailure(e).scope === 'run') throw e;
       }
       page ??= await get(slug);
+      const { last: ofOld, deleted } = ours?.old ? await ofOldBrain(slug) : { last: null, deleted: undefined };
+      const again = !page && ours?.gone && deleted !== undefined;
+      if (again) page = { slug, content: deleted, revision: 'deleted' };
+      if (ours && page && ofOld === 'page') ours = { ...ours, revision: page.revision };
       if (page?.deleted && ours?.gone) { await run('restore_page', { slug }); page = await get(slug); }
       if (!page) {
         // One that was here was purged, also after we had deleted it.
@@ -146,10 +183,10 @@ function pagesOf(gbrain: GBrainConfig, dir: string, source: string, root: string
       }
       if (page.deleted) { items.set({ k, slug, revision: page.revision, left: true }); return; }
       if (!isOf(page, k)) { ran.notes.push(`${page.slug} is a page of your own, so nothing from Google was written there.`); return; }
-      const text = withTheirs(page, render, ours);
+      const text = withTheirs(page, render, ours, ofOld === 'page' ? null : ofOld);
       if (!text) { ran.notes.push(`${page.slug} stays as it is: a message of it is gone from Gmail, somebody changed the page, and what was changed can't be told from that message.`); return; }
       const { content, own } = text;
-      done(content.trim() === page.content.trim() ? page.revision : await put(page.slug, content, page.revision), own ? { own } : {});
+      done(!again && content.trim() === page.content.trim() ? page.revision : await put(page.slug, content, again ? undefined : page.revision), own ? { own } : {});
     },
     async remove(k: string) {
       const ours = items.all.get(k);
@@ -157,8 +194,10 @@ function pagesOf(gbrain: GBrainConfig, dir: string, source: string, root: string
       const page = await get(ours.slug);
       if (!page || page.deleted) { items.set({ ...ours, left: true }); return; }
       if (!isOf(page, k)) return;
+      const { old, ...known } = ours;
+      const next: Item = !old ? ours : (await ofOldBrain(ours.slug)).last === 'page' ? { ...known, revision: page.revision } : ours;
       await run('delete_page', { slug: page.slug, expected_revision: page.revision, reason: 'Gone from Google' });
-      items.set({ ...ours, gone: true });
+      items.set({ ...next, gone: true });
       ran.deleted++;
     },
     /** Those with a page now. */
@@ -190,13 +229,14 @@ async function tokensOf(cfg: GoogleSourceConfig) {
 }
 
 /** Takes in what is new at Google for one source. */
-async function readGoogle(gbrain: GBrainConfig, dir: string, source: string, root: string | undefined, full: boolean): Promise<GoogleRun> {
+async function readGoogle(gbrain: GBrainConfig, config: RustNextConfig, source: string, root: string | undefined, full: boolean): Promise<GoogleRun> {
+  const { dir } = config;
   const settings = googleSettings(dir, source)!;
   const cfg = settled(source, settings);
   const { tokens, clientId } = await tokensOf(cfg);
   const clients = [tokens, fetch, say, clientId] as const;
   const ran: GoogleRun = { at: new Date().toISOString(), saved: 0, deleted: 0, waiting: 0, failing: [], errors: {}, notes: [] };
-  const pages = pagesOf(gbrain, dir, source, root, ran);
+  const pages = pagesOf(gbrain, config, dir, source, root, ran);
   const waiting = new Map((settings.waiting ?? []).map(w => [w.k, w]));
   let kept = 0;
   const save = (now = true) => {
@@ -387,7 +427,7 @@ export async function syncGoogle(gbrain: GBrainConfig, config: RustNextConfig, s
   const nothing: GoogleRun = { at: new Date().toISOString(), saved: 0, deleted: 0, waiting: 0, failing: [], errors: {}, notes: [] };
   if (!lock) return { ...nothing, notes: ['Another run is reading Google for this source now.'] };
   const alive = setInterval(() => { void lock.refresh(); }, 60_000);
-  try { return await readGoogle(gbrain, config.dir, source, root, full); } catch (e) { return { ...nothing, errors: { google: why(e) } }; } finally { clearInterval(alive); await lock.release(); }
+  try { return await readGoogle(gbrain, config, source, root, full); } catch (e) { return { ...nothing, errors: { google: why(e) } }; } finally { clearInterval(alive); await lock.release(); }
 }
 
 /** What a run did, or how a source stands, line by line. */
@@ -402,34 +442,75 @@ export function googleLines(ran: GoogleRun | undefined): string[] {
 
 const TUNING = ['--history-days', '--future-days', '--calendar-id', '--contacts-dir'];
 
-/** `gbrain sources add <id> --kind google`. The same again changes the settings. */
+/** A Google source that came with a moved brain: its settings, how far that brain had read, and a line for each page. Null if it isn't one. */
+async function movedHere(config: RustNextConfig, source: string): Promise<{ settings: GoogleSettings; items: Item[] } | null> {
+  const { was, beside, pages } = (await ask(config, { op: 'filled', source, of: Object.values(idKey), with: ['date', 'start', 'aliases', 'emails'] })).filled as { was: { config?: unknown } | null; beside: string[] | null; pages: OldPage[] };
+  const said = (typeof was?.config === 'string' ? JSON.parse(was.config) : was?.config ?? {}) as Record<string, unknown>;
+  if (said.kind !== 'google') return null;
+  const { g_dir: _dir, g_managed: _managed, ...kept } = Object.fromEntries(Object.entries(said).filter(([key]) => key.startsWith('g_')));
+  const cfg = parseGoogleSourceConfig(kept, ''), far = JSON.parse(beside?.[0] ?? '{}') as Partial<GoogleSoFar>;
+  const since = Date.now() - cfg.historyDays * DAY, calendar = far.calendar_id ?? cfg.calendarId;
+  const items = new Map<string, Item>();
+  const order = (p: OldPage) => p.deleted ? p.was?.deleted_at ?? '' : '~';
+  // Whether Google's item or a person was why one is deleted the old brain didn't note, and there either came back with its item, as it does here.
+  // The last one counts: the live page, or else the one that was deleted last.
+  for (const p of pages.sort((a, b) => order(a) < order(b) ? -1 : 1)) for (const [kind, key] of Object.entries(idKey)) {
+    const id = p.fields[key], date = p.fields[kind === 'e' ? 'start' : 'date'];
+    if (typeof id !== 'string' || !isPageOfItem({ ...p, frontmatter: p.fields, text: hasOnlyGoogles(p) }, { [key]: id })) continue;
+    items.set(`${kind}:${id}`, {
+      k: `${kind}:${id}`, slug: p.slug, revision: '', old: true, ...(typeof date === 'string' ? { date } : {}), ...(kind === 'e' ? { cal: calendar } : {}),
+      ...(!p.deleted ? {} : p.was?.deleted_at ? { gone: true as const } : { left: true as const }),
+    });
+  }
+  const keyOf = (held: string) => held.startsWith('contact:') ? `c:${held.slice(8)}` : held.startsWith(`event:${calendar}:`) ? `e:${held.slice(calendar.length + 7)}` : held.includes(':') ? null : `t:${held}`;
+  const waiting = new Set([...(far.gmail_pending_thread_ids ?? []).map(id => `t:${id}`), ...(far.failing ?? []).map(keyOf).filter(k => k !== null)]);
+  return { items: [...items.values()], settings: {
+    config: kept, ...(far.redact ? { redact_credentials: true } : {}), waiting: [...waiting].map(k => ({ k })),
+    ...(far.gmail_history_id && far.gmail_backfill_done && !far.gmail_gap_open ? { gmail: { history: far.gmail_history_id, since: far.gmail_backfill_cutoff_ms ?? since, read: far.gmail_newest_ms ?? 0 } } : {}),
+    contacts: { token: far.contacts_relisting ? null : far.contacts_sync_token ?? null, fields: far.contacts_person_fields ?? '', groups: far.contact_groups ?? {} },
+    ...(far.calendar_sync_token ? { calendar: { token: far.calendar_sync_token, id: calendar, since, ...(far.calendar_horizon_ms ? { horizon: far.calendar_horizon_ms } : {}) } } : {}),
+  } };
+}
+
+/** `gbrain sources add <id> --kind google`. The same again changes the settings. One that came with a moved brain keeps the settings it had, and goes on where that brain stopped. */
 export async function addGoogle(config: RustNextConfig, args: string[], sources: Array<{ id: string }>): Promise<void> {
   const { word, flags, json } = read('gbrain sources add', args, ['--kind', '--account', '--services', '--access', '--token-command', '--token-env', ...TUNING], ['--federated', '--no-federated', '--redact-credentials', '--json'], 1);
   if (flags.get('--kind') !== 'google') throw rustNextRefusal(`sources of the kind ${flags.get('--kind')}`);
   if (!word) throw usage('`gbrain sources add` needs the name of the new source.', 'Such as `gbrain sources add mail --kind google --account you@example.com`.');
   validId(word);
-  const account = (flags.get('--account') ?? '').trim().toLowerCase();
+  const known = googleSettings(config.dir, word);
+  const moved = !known && sources.some(s => s.id === word) ? await movedHere(config, word) : null;
+  const was = known ?? moved?.settings ?? null;
+  const old = moved && parseGoogleSourceConfig(moved.settings.config, '');
+  const account = (flags.get('--account') ?? old?.account ?? '').trim().toLowerCase();
   if (!account.includes('@')) throw usage('--kind google needs --account with the address of the Google account.', '`gbrain google status` shows the connected ones.');
   if (flags.has('--federated') && flags.has('--no-federated')) throw usage('--federated and --no-federated say opposite things.', 'Leave one of them out.');
   const services = flags.get('--services')?.split(',').map(s => s.trim().toLowerCase()).filter(Boolean) ?? null;
   if (services && (services.length === 0 || services.some(s => !(ALL_GOOGLE_SERVICES as readonly string[]).includes(s)))) throw usage('--services takes gmail, calendar and contacts, with commas between them.', 'Leave it out for all three.');
   const access = flags.get('--access');
   if (access === 'gbrainio') throw rustNextRefusal('access to mail through gbrain.io');
-  const was = googleSettings(config.dir, word);
   if (!was && sources.some(s => s.id === word)) throw usage(`${word} is a source already, and not one of Google's.`, 'Choose another name.');
-  if (was && was.config.g_account !== account) throw usage(`${word} is of the account ${String(was.config.g_account)} already.`, 'Choose another name for this account.');
-  const tuning = defaultGoogleAddTuning();
+  if (was && parseGoogleSourceConfig(was.config, '').account !== account) throw usage(`${word} is of the account ${String(was.config.g_account)} already.`, 'Choose another name for this account.');
+  const tuning = { ...defaultGoogleAddTuning(), ...(old ? { historyDays: old.historyDays, futureDays: old.futureDays, calendarId: old.calendarId, contactsDir: old.contactsDir } : {}) };
   for (const flag of TUNING) if (flags.has(flag)) parseGoogleAddFlag(flag, flags.get(flag), tuning);
-  await preflightGoogleAccess({ access, tokenCommand: flags.get('--token-command'), tokenEnv: flags.get('--token-env'), account, services, tuning });
+  const reads = old && !access ? { access: old.access, tokenCommand: old.tokenCommand, tokenEnv: old.tokenEnv } : { access, tokenCommand: flags.get('--token-command'), tokenEnv: flags.get('--token-env') };
+  const { g_access: _a, g_token_command: _c, g_token_env: _e, ...others } = moved?.settings.config ?? {};
+  const next: GoogleSettings = { ...was, config: {
+    ...others, g_account: account, g_services: (services ?? old?.services ?? ALL_GOOGLE_SERVICES).join(','), g_history_days: tuning.historyDays, ...googleTuningConfig(tuning),
+    ...(reads.access && reads.access !== 'vault' ? { g_access: reads.access } : {}), ...(reads.tokenCommand ? { g_token_command: reads.tokenCommand } : {}), ...(reads.tokenEnv ? { g_token_env: reads.tokenEnv } : {}),
+  }, ...(flags.has('--redact-credentials') || was?.redact_credentials ? { redact_credentials: true } : {}) };
+  const { services: all } = settled(word, next);
+  await preflightGoogleAccess({ ...reads, account, services: all, tuning });
   if (!sources.some(s => s.id === word)) {
     await newSource(config, word);
   }
   if (flags.has('--federated') || flags.has('--no-federated')) await ask(config, { op: 'change_source', source: word, open: flags.has('--federated') });
   const { open } = ((await ask(config, { op: 'sources' })).sources as Array<{ id: string; open: boolean }>).find(s => s.id === word)!;
-  keep(config.dir, word, { ...was, config: {
-    g_account: account, g_services: (services ?? ALL_GOOGLE_SERVICES).join(','), g_history_days: tuning.historyDays, ...googleTuningConfig(tuning),
-    ...(access && access !== 'vault' ? { g_access: access } : {}), ...(flags.has('--token-command') ? { g_token_command: flags.get('--token-command') } : {}), ...(flags.has('--token-env') ? { g_token_env: flags.get('--token-env') } : {}),
-  }, ...(flags.has('--redact-credentials') || was?.redact_credentials ? { redact_credentials: true } : {}) });
-  if (json) { await writeJsonDocument(JSON.stringify({ id: word, name: word, kind: 'google', account, services: services ?? ALL_GOOGLE_SERVICES, federated: open })); return; }
-  process.stdout.write(`${was ? 'Changed' : 'Added'} ${word}: ${(services ?? ALL_GOOGLE_SERVICES).join(', ')} of ${account}. ${open ? 'Everybody in this brain reads what isn\'t private in it.' : 'Only you read it.'}\n\`gbrain sync --source ${word}\` reads it now, the last ${tuning.historyDays} days first.\n`);
+  if (moved) {
+    mkdirSync(join(config.dir, 'google'), { recursive: true, mode: 0o700 });
+    atomicWriteFileSync(join(config.dir, 'google', `${word}.items`), moved.items.map(i => `${JSON.stringify(i)}\n`).join(''), { mode: 0o600 });
+  }
+  keep(config.dir, word, next);
+  if (json) { await writeJsonDocument(JSON.stringify({ id: word, name: word, kind: 'google', account, services: all, federated: open })); return; }
+  process.stdout.write(`${moved ? 'Took over' : was ? 'Changed' : 'Added'} ${word}: ${all.join(', ')} of ${account}. ${open ? 'Everybody in this brain reads what isn\'t private in it.' : 'Only you read it.'}\n\`gbrain sync --source ${word}\` reads ${moved ? 'what is new since the brain was moved' : `it now, the last ${tuning.historyDays} days first`}.\n`);
 }
