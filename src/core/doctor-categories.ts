@@ -439,6 +439,11 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'dream_write_deferred',
   'embedding_restamp_stalled',
   'connection',
+  // A brain on the opt-in rust-next engine (doctor/checks/rust-engine.ts).
+  'rust_saves',
+  'rust_files',
+  'rust_embeddings',
+  'rust_upkeep',
   'db_only_collector_collision',
   'federation_health',
   'google_file_modes',

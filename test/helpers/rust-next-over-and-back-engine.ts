@@ -357,7 +357,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     await e.executeRaw('CREATE TABLE spy.seen (what text)');
     await e.executeRaw(`CREATE FUNCTION spy.look() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
       IF TG_TABLE_NAME = 'pages' THEN INSERT INTO spy.seen SELECT source_id || '/' || slug FROM public.pages WHERE id = (to_jsonb(NEW)->>'id')::int AND deleted_at IS NULL AND (source_id, slug) IN (('default', 'notes/plan'), ('work', 'notes/origin1'), ('default', 'notes/torn'), ('default', 'notes/long'), ('work', 'notes/vault')) AND frontmatter->>'visibility' IS DISTINCT FROM 'private';
-      ELSE INSERT INTO spy.seen SELECT fact FROM public.facts WHERE id = (to_jsonb(NEW)->>'id')::bigint AND (fact LIKE '%to leave quietly' OR (fact = 'Lives in Rome' AND entity_slug = 'people/gil-example')) AND visibility = 'world' AND expired_at IS NULL; END IF;
+      ELSE INSERT INTO spy.seen SELECT fact FROM public.facts WHERE id = (to_jsonb(NEW)->>'id')::bigint AND ((fact LIKE '%to leave quietly' AND source_markdown_slug <> 'notes/loose') OR (fact = 'Lives in Rome' AND entity_slug = 'people/gil-example' AND source_markdown_slug <> 'memory/unattributed')) AND visibility = 'world' AND expired_at IS NULL; END IF;
       INSERT INTO spy.seen SELECT p.slug || ': ' || v.compiled_truth FROM public.page_versions v JOIN public.pages p ON p.id = v.page_id WHERE v.compiled_truth LIKE '%hushed%' AND NOT (p.slug = 'notes/opened' AND v.compiled_truth LIKE '%draft%') AND v.frontmatter->>'visibility' IS DISTINCT FROM 'private'
         AND p.deleted_at IS NULL AND p.frontmatter->>'visibility' IS DISTINCT FROM 'private' AND NOT p.frontmatter ? 'derived_from';
       RETURN NULL; END $$`);
@@ -434,7 +434,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     await edit('memory/unattributed', t => t.replace('people/dana-example', 'people/erin-example'));
     const inRome = (row: string, i: number, who: string) => row.replace(/\| \d+ \|/, `| ${i} |`).replace('Likes tea', 'Lives in Rome').replace('dana', who);
     const tea = /\| \d+ \| Likes tea .*dana-example \|\n/;
-    // One about Gil is private, and stays that although somebody writes it into the file for all.
+    // One about Gil is private, and stays that. Whoever writes the same into the file for all has a fact of his own.
     await on('remember', { source_id: 'default', entity: 'people/gil-example', fact: 'Lives in Rome', provenance: 'chat', visibility: 'private' });
     await edit('memory/unattributed', t => t.replace(tea, row => row + inRome(row, 8, 'hal') + inRome(row, 9, 'gil')));
     await on('remember', { source_id: 'default', fact: 'Somebody lives in Austin', provenance: 'chat' });
@@ -459,7 +459,8 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect(['default', 'work', 'desk'].map(source => page('notes/swap', source).text)).toEqual(['desk', 'default', 'work'].map(was => expect.stringContaining(`It began in ${was}.`)));
     expect([page('notes/onto'), page('notes/onto', 'desk')]).toEqual([undefined, expect.objectContaining({ deleted: false, text: expect.stringContaining('It goes to the desk.') })] as never);
     expect([page('notes/plan', 'hers'), page('notes/plan').visibility]).toEqual([undefined, 'private'] as never);
-    expect(await sql(home, "SELECT entity_slug AS who, fact, visibility FROM facts WHERE source_markdown_slug = 'memory/unattributed' AND expired_at IS NULL ORDER BY fact, who")).toEqual([['people/dana-example', 'Likes tea', 'world'], ['people/finn-example', 'Likes tea', 'private'], ['people/gil-example', 'Lives in Rome', 'private'], ['people/hal-example', 'Lives in Rome', 'world'], [null, 'Somebody lives in Austin', 'world'], ['people/erin-example', 'Works at Acme', 'world']].map(([who, fact, visibility]) => ({ who, fact, visibility })) as never);
+    expect(await sql(home, "SELECT entity_slug AS who, fact, visibility FROM facts WHERE source_markdown_slug = 'memory/unattributed' AND expired_at IS NULL ORDER BY fact, who")).toEqual([['people/dana-example', 'Likes tea', 'world'], ['people/finn-example', 'Likes tea', 'private'], ['people/gil-example', 'Lives in Rome', 'world'], ['people/hal-example', 'Lives in Rome', 'world'], [null, 'Somebody lives in Austin', 'world'], ['people/erin-example', 'Works at Acme', 'world']].map(([who, fact, visibility]) => ({ who, fact, visibility })) as never);
+    expect(await sql(home, "SELECT visibility FROM facts WHERE entity_slug = 'people/gil-example' AND source_markdown_slug <> 'memory/unattributed' AND expired_at IS NULL")).toEqual([{ visibility: 'private' }]);
     expect(await sql(home, "SELECT fact FROM facts WHERE source_markdown_slug = 'notes/club' AND expired_at IS NULL ORDER BY fact")).toEqual(['Meets in Paris', 'Meets on Tuesday'].map(fact => ({ fact })));
     expect(page('notes/club').text).not.toMatch(/Meets (in Austin|on Monday)/);
     expect(err).not.toMatch(/notes\/(club|depot)/);
@@ -549,6 +550,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     await remove('notes/shreds');
     await put('notes/loose', '# Loose\n\nNothing in it.\n');
     await on('remember', { source_id: 'default', entity: 'notes/loose', fact: 'Zoe plans to leave quietly', provenance: 'chat', visibility: 'private' });
+    // Another one says the same for all. That's his, and the private one stays private.
     await edit('notes/loose', x => x + table('Zoe plans to leave quietly', 'world', 'A line between.\n'));
     // It came with that private fact, and now a second table calls it open.
     await edit('notes/twice', x => `${x}\n<!-- timeline -->\n${table('Zoe plans to leave quietly', 'world')}`);
@@ -558,7 +560,8 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect(err).toContain("default/notes/torn: this brain doesn't take it");
     expect(await sql(home, 'SELECT DISTINCT what FROM spy.seen')).toEqual([]);
     expect(await sql(home, "SELECT source_id, frontmatter->>'visibility' AS visibility FROM pages WHERE slug IN ('notes/torn', 'notes/shreds')")).toEqual([1, 2].map(() => ({ source_id: 'default', visibility: 'private' })));
-    for (const slug of ['notes/loose', 'notes/twice']) expect(err).toContain(`default/${slug}: this brain doesn't take it: its facts table can't be read whole, and has a private fact`);
+    expect(err).toContain("default/notes/twice: this brain doesn't take it: its facts table can't be read whole, and has a private fact");
+    expect(err).toContain('default/notes/loose: its text differs');
     expect((await back(home, ['--discard'])).err).toContain('gbrain engine back had begun before');
     // It's still the brain in use, and what is saved now comes back too.
     await remove('notes/new', { purge: true, force: true });
@@ -569,7 +572,8 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     const list = readFileSync(join(home, '.gbrain', 'moved-back', 'held.md'), 'utf8');
     // A private fact about an open page stands on a private page of its own, and that one is taken.
     expect(await sql(home, "SELECT entity_slug, visibility FROM facts WHERE fact = 'Zoe looks for a flat' AND expired_at IS NULL")).toEqual([{ entity_slug: 'notes/nul', visibility: 'private' }]);
-    for (const slug of ['notes/nul', 'notes/torn', 'notes/loose', 'notes/twice']) expect([list, done.err].every(x => x.includes(`default/${slug}: this brain doesn't take it`)), slug).toBe(true);
+    expect(await sql(home, "SELECT visibility, source_markdown_slug = 'notes/loose' AS in_file FROM facts WHERE entity_slug = 'notes/loose' AND expired_at IS NULL ORDER BY 1")).toEqual([{ visibility: 'private', in_file: false }, { visibility: 'world', in_file: true }]);
+    for (const slug of ['notes/nul', 'notes/torn', 'notes/twice']) expect([list, done.err].every(x => x.includes(`default/${slug}: this brain doesn't take it`)), slug).toBe(true);
     const [nul, older] = ['nul.md', 'nul.before-1.md'].map(name => readFileSync(join(home, '.gbrain', 'moved-back', 'default', 'notes', name), 'utf8'));
     expect(nul).toContain('No folder of it either.');
     expect([older!.includes('Windows can\'t have'), older!.includes('No folder')]).toEqual([true, false]);

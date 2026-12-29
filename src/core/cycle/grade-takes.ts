@@ -39,6 +39,7 @@
 import { createHash } from 'node:crypto';
 import { BaseCyclePhase, effectivePhaseDeadlineMs, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
 import { hybridSearch } from '../search/hybrid.ts';
+import { embedSkippedByOwnerSql } from '../embed-skip.ts';
 import { withLiteralQueryOperators } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { dropHeldFenceRows } from '../eligibility/stamp.ts';
@@ -538,8 +539,11 @@ export async function defaultEvidenceRetriever(
   scope: ScopedReadOpts,
 ): Promise<string> {
   try {
+    // The question is the take: on a page its owner marked embed_skip it is looked up by its words, not sent to be embedded.
+    const [marked] = take.page_id ? await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.id = $1 AND ${embedSkippedByOwnerSql('p')}`, [take.page_id]) : [];
     const hits = await hybridSearch(engine, take.claim, withLiteralQueryOperators({
       ...INTERNAL_BREADTH_SEARCH_OPTS,
+      ...(marked ? { decide: { keywordOnly: true } } : {}),
       limit: EVIDENCE_SEARCH_LIMIT,
       expansion: false,
       ...(scope.sourceIds && scope.sourceIds.length > 0

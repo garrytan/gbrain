@@ -71,6 +71,20 @@ for (const backend of testBackends()) describe(`[${backend}] a classic sync and 
     expect(existsSync(join(repo, 'meetings/m1.md'))).toBe(false);
   }, 60_000);
 
+  test.each([[false, ''], [true, ''], [false, 'brain'], [true, 'brain']])('a note made private just before its folder leaves Git is read once more (full: %p, folder: %p)', async (full, folder) => {
+    const at = folder && `${folder}/`;
+    const { id, repo, sync } = await source({ [`${at}gbrain.yml`]: declare('meetings/'), [`${at}meetings/m1.md`]: note('M1'), [`${at}meetings/m2.md`]: note('M2') }, folder);
+    const texts = async () => Object.fromEntries((await engine.executeRaw<{ slug: string; text: string; visibility: string | null }>("SELECT slug, compiled_truth AS text, frontmatter->>'visibility' AS visibility FROM pages WHERE source_id = $1 AND deleted_at IS NULL", [id]))
+      .map(row => [row.slug.split('/').pop(), [row.text.trim(), row.visibility]]));
+    await engine.executeRaw("UPDATE pages SET compiled_truth = 'Only in the brain.' WHERE source_id = $1 AND slug LIKE '%m2'", [id]);
+    put(repo, { [`${at}meetings/m1.md`]: note('M1').replace('type: note', 'type: note\nvisibility: private').replace('The text', 'The new text') });
+    git(repo, 'commit', '-qam', 'private now');
+    put(repo, { '.gitignore': 'meetings/\n' });
+    git(repo, 'rm', '-rq', '--cached', `${at}meetings`); git(repo, 'add', '.gitignore'); git(repo, 'commit', '-qm', 'untrack');
+    await sync({ full });
+    expect(await texts()).toMatchObject({ m1: ['The new text of M1.', 'private'], m2: ['Only in the brain.', null] });
+  }, 60_000);
+
   test('the kept pages count neither as missing nor as present for the delete limits', async () => {
     const { repo, sync, live } = await source({ ...many('drafts', 40), ...many('people', 24) });
     put(repo, { 'gbrain.yml': declare('drafts/') }); commit(repo, 'declare');

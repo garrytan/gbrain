@@ -20,6 +20,7 @@
  * integrations-memorable convention: a disabled opt-in is never a warn).
  */
 
+import { isRustNext } from '../../../core/rust-next/kind.ts';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../../core/engine.ts';
@@ -391,6 +392,7 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
       // stop — the DB plane (the authoritative gate), audience, and counters
       // need a connection.
       const fileWb = resolveWritebackConfigFromFile(fileCfg);
+      if (isRustNext(fileCfg)) return { name: MEMORY_WRITEBACK_CHECK_NAME, status: 'ok', severity: 'info', readiness_state: 'not_applicable', message: 'The rust-next engine saves chats with `gbrain transcripts archive`, not from hooks' };
       return {
         name: MEMORY_WRITEBACK_CHECK_NAME,
         status: 'ok',

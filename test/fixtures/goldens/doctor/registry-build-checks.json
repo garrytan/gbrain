@@ -291,6 +291,22 @@
       },
       {
         "category": "ops",
+        "name": "rust_saves"
+      },
+      {
+        "category": "ops",
+        "name": "rust_files"
+      },
+      {
+        "category": "ops",
+        "name": "rust_embeddings"
+      },
+      {
+        "category": "ops",
+        "name": "rust_upkeep"
+      },
+      {
+        "category": "ops",
         "name": "connection"
       },
       {

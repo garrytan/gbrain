@@ -439,6 +439,11 @@ export function findEnvelopeExclusionSpans(text: string, opts?: EnvelopeScrubOpt
   return spans;
 }
 
+/** #13131: whether a turn is a slash command with text typed after it. Builds from 0.60.817.0 to 0.60.894.0 dropped that text. */
+export function holdsCommandText(text: string): boolean {
+  return findEnvelopeExclusionSpans(text).some((s) => text.slice(s.start, s.end).endsWith(COMMAND_ARGS_OPEN));
+}
+
 /** Remove sorted non-overlapping exclusion spans from text. Returns exact input on empty spans. */
 export function applyExclusionSpans(text: string, spans: readonly ExclusionSpan[]): string {
   if (spans.length === 0) return text;
