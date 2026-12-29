@@ -35,7 +35,7 @@ export interface Change {
   page?: { source: string; slug: string; deleted_at?: string; trust?: string; kept?: { rows?: Record<string, string[]> } };
   private?: boolean;
   file?: string | null;
-  versions?: Array<[number, { title?: string; kind?: string; frontmatter?: unknown; at?: string; reason?: string; truth?: string; timeline?: string }]>;
+  versions?: Array<[number, { title?: string; kind?: string; frontmatter?: Raw; at?: string; reason?: string; truth?: string; timeline?: string; open?: [string, string] }]>;
   facts?: Array<[number, Raw]>;
 }
 /** Reads the whole list from its beginning, as often as it's asked. */
@@ -253,7 +253,9 @@ async function keepVersions(engine: BrainEngine, page: { source: string; slug: s
     if (i === 0 && isCopied && old.size) continue;
     const at = s(v.at) || since, text = v.truth ?? '';
     if (old.has(`${at.slice(0, 19)} ${new Bun.CryptoHasher('md5').update(text).digest('hex')}`)) continue;
-    const fields = typeof v.frontmatter === 'string' ? v.frontmatter : JSON.stringify(v.frontmatter ?? {});
+    // Others get only a part of it there, and here a version is theirs or the owner's.
+    const isWhole = !v.open || (v.open[0] === text && v.open[1] === (v.timeline ?? ''));
+    const fields = JSON.stringify({ ...v.frontmatter, ...(isWhole ? {} : { visibility: 'private' }) });
     await engine.executeRaw(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type, snapshot_at, change_reason) VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, $7::timestamptz, $8)`,
       [there.id, text, v.timeline ?? '', fields, v.title ?? null, v.kind ?? null, at, v.reason ?? null]);
     kept++;
