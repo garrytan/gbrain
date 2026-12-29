@@ -375,7 +375,8 @@ export function matchesAnyGlob(path: string, patterns?: string[]): boolean {
  */
 function looseListPatterns(value: string): string[] {
   const pieces = value.split(/[\n,]/).map(p => p.replace(/^\s*\[?\s*"/, '').replace(/"\s*\]?\s*$/, ''));
-  const bare = pieces.flatMap(p => /^\s*\[*([^[\]]*)\]*\s*$/.exec(p)?.[1] ?? []);
+  const bare = pieces.map(p => p.trim()).flatMap(p => [p.replace(/^\[/, ''), p.replace(/\]$/, ''), p.replace(/^\[/, '').replace(/\]$/, '')])
+    .filter(p => p.split('[').length === p.split(']').length); // a name such as `[old]/` keeps its own
   const quoted = [...value.matchAll(/(?<=(?:^|[[,\n])\s*)(["'])((?:\\.|(?!\1)[^\\\n])*)\1(?=\s*(?:$|[\],\n]))/g)].map(([whole, quote, text]) => {
     try { return JSON.parse(quote === '"' ? whole : `"${text!.replace(/\\'/g, "'").replace(/"/g, '\\"')}"`) as string; } catch { return text!; }
   });

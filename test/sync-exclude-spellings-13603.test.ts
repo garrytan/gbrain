@@ -120,6 +120,7 @@ describe('sync.exclude spellings', () => {
     ['a comma in a name', '["a, b/","private/"],scans/big.md', ['a, b/x.md', 'private/x.md', 'scans/big.md']],
     ['quotes the shell took away', '[private/,drafts/],scans/big.md', ['private/x.md', 'drafts/x.md', 'scans/big.md']],
     ['one folder without its quotes', '[private/],scans/big.md', ['private/x.md', 'scans/big.md']],
+    ['brackets in a name without quotes', '[docs/[0-9]/,drafts/,scans/[a-c]]', ['docs/[0-9]/x.md', 'drafts/x.md', 'scans/[a-c]']],
     ['single quotes', "['private/','drafts/']", ['private/x.md', 'drafts/x.md']],
     ['single quotes, a comma and a path', "['a, b/','it\\'s/','drafts/'],scans/big.md", ['a, b/x.md', "it's/x.md", 'drafts/x.md', 'scans/big.md']],
     ['brackets in a name in single quotes', "['n[12]/','drafts/']", ['n[12]/x.md', 'drafts/x.md']],
