@@ -1,5 +1,4 @@
 /** `gbrain sources` and `gbrain sync` on the opt-in rust-next engine: the Git repositories a brain follows. The engine reads and lists them; this reads the arguments. */
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runAttach, runDetach } from '../../commands/sources-dry-run.ts';
@@ -12,6 +11,7 @@ import { opError, type OperationError } from '../../core/ops/contract.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { isValidSourceId } from '../../core/source-id.ts';
 import { resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
+import { execFileSync } from '../../core/spawn.ts';
 import { ask, rustNextConfig, type RustNextConfig } from './client.ts';
 import { embedLater } from './embed.ts';
 
@@ -153,9 +153,8 @@ async function add(gbrain: GBrainConfig, config: RustNextConfig, args: string[])
   let made = false;
   if (!path && !same) {
     if (url) {
-      const { url: from } = parseRemoteUrl(url);
       made = !existsSync(root);
-      cloneRepo(from, root, { depth: 0 });
+      try { cloneRepo(parseRemoteUrl(url).url, root, { depth: 0 }); } catch (e) { throw usage((e as Error).message.trim(), 'Check the address, and that git on this machine may read it. Nothing was added.'); }
     } else if (!existsSync(join(root, '.git'))) {
       made = !existsSync(root);
       mkdirSync(root, { recursive: true });
@@ -250,7 +249,7 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
   if (repo) {
     const at = existsSync(repo) ? realpathSync(repo) : resolve(repo);
     source = (await all(config)).find(s => s.path && (existsSync(s.path) ? realpathSync(s.path) : s.path) === at)?.id;
-    if (!source) throw opError('unknown_source', `No source is the folder ${at}.`, 'Add it first: `gbrain sources add <id> --path <folder>`.');
+    if (!source) throw opError('unknown_source', `No source is the folder ${at}.`, `Add it first, under a name of your choice: \`gbrain sources add team-notes --path ${at}\`.`);
   }
   const synced = (await ask(config, { op: 'sync', ...(source ? { source } : {}), pull: !flags.has('--no-pull') })).synced as Synced[];
   if (!flags.has('--no-embed') && !flags.has('--no-auto-embed')) embedLater(gbrain);

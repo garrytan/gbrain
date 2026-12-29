@@ -6,3 +6,5 @@
 
 ### Changed
 - A repository that can't be opened no longer keeps the Rust engine from starting. The others are read as before, and `gbrain sources status` and `gbrain sync` name the one that is gone.
+
+<!-- public-surface: no-behavior-change: only the opt-in rust-next engine answers these commands differently; it refused them before -->

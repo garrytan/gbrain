@@ -173,7 +173,7 @@ describe.skipIf(!PROGRAM)('sources with the real engine', () => {
     symlinkSync(at('team'), at('link'));
     for (const [args, says] of [
       [['--path', at('plain')], 'git init'], [['--path', at('nowhere')], 'no folder'], [['--path', join(at('team'), 'inside')], 'one inside the other'], [['--path', at('link')], 'one inside the other'],
-      [['--path', at('team'), '--force'], '--force'], [['--url', 'http://example.com/x.git'], 'https'], [['--kind', 'google'], '--kind'],
+      [['--path', at('team'), '--force'], '--force'], [['--url', 'http://example.com/x.git'], 'https'], [['--url', 'https://127.0.0.1:1/x.git'], 'Nothing was added'], [['--kind', 'google'], '--kind'],
     ] as Array<[string[], string]>) {
       const said = await gbrain(['sources', 'add', 'fresh', ...args]);
       expect(said.code, said.all).not.toBe(0);
