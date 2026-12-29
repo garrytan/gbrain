@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { RARE_TERM_CHUNK_CAP, buildRareTermPagesQuery } from '../../src/core/search/keyword-or-rarity.ts';
 import type { SearchOpts } from '../../src/core/types.ts';
 import { column, seedVectorWalkFixture, vec } from '../helpers/vector-index-walk-fixture.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -71,4 +72,22 @@ import { hasDatabase } from './helpers.ts';
       }, 60_000);
     }
   }
+
+  test('a common word is counted among the pages of a narrow filter, not by walking every chunk that holds it', async () => {
+    const dates = { afterDate: '2025-06-01' };
+    const inDates = await engine.executeRaw<{ page_id: number }>(`SELECT DISTINCT c.page_id FROM content_chunks c JOIN pages p ON p.id = c.page_id
+      WHERE p.deleted_at IS NULL AND COALESCE(p.effective_date, p.updated_at) > '2025-06-01' AND c.search_vector @@ websearch_to_tsquery('english', 'chunk') ORDER BY 1`);
+    expect(inDates.length).toBeGreaterThan(5);
+    for (const useChunkFts of [false, true]) {
+      const { sql, params } = buildRareTermPagesQuery('english', ['chunk', 'the', 'nosuchword'], RARE_TERM_CHUNK_CAP, dates, useChunkFts);
+      const [common, stopword, missing] = await engine.executeRaw<{ chunks: number; page_ids: number[]; is_word: boolean }>(sql, params);
+      expect(common!.page_ids.map(Number).sort((a, b) => a - b)).toEqual(inDates.map(row => Number(row.page_id)));
+      expect(stopword).toMatchObject({ chunks: 0, is_word: false });
+      expect(missing).toMatchObject({ chunks: 0, is_word: true });
+      const [plan] = await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
+      const loops = (node: Record<string, unknown>): number => Math.max(node['Relation Name'] === 'pages' ? Number(node['Actual Loops']) : 0,
+        ...((node.Plans as Array<Record<string, unknown>> | undefined) ?? []).map(loops));
+      expect(loops((plan!['QUERY PLAN'] as Array<{ Plan: Record<string, unknown> }>)[0]!.Plan)).toBeLessThan(inDates.length * 10);
+    }
+  }, 60_000);
 });
