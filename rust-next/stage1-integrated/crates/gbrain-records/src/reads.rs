@@ -5,6 +5,7 @@
 
 use crate::access::{Access, Caller, Rights};
 use crate::facts::names_of_subject;
+use crate::load::is_as_copied;
 use crate::rows::{Body, Chunk, Fact, Kept, Link, Page, Take, TimelineEntry, Version};
 use crate::saved::{Saved, State};
 use crate::store::{Called, ReadTables, Reader, Result, Snapshot};
@@ -71,6 +72,9 @@ pub struct Turn {
     /// The page that says so.
     #[serde(rename = "origin_page_id")]
     pub origin: Option<u64>,
+    /// Which of several links of this type it is about, if that's known.
+    #[serde(default)]
+    pub link_source: Option<String>,
 }
 
 /// What a fact says about where it is from. Whoever reads all it was made from may know that too.
@@ -523,11 +527,21 @@ impl Snapshot<'_> {
             if !look.on(page)? {
                 return Ok(out);
             }
-            let kept = self.reader.get::<Page>(page, 0)?.unwrap_or_default().kept;
-            let rows = kept["rows"]["link_transitions"].as_array();
+            let row = self.reader.get::<Page>(page, 0)?.unwrap_or_default();
+            let rows = row.kept["rows"]["link_transitions"].as_array();
+            // A line of its links table that is another one by now has its own days.
+            let mut links = Vec::new();
+            if rows.is_some() && !row.path.is_empty() {
+                links = self.reader.children::<Link>(page)?;
+            }
+            let holds = |t: &Turn| {
+                let is_line = !row.path.is_empty() && t.producer == "manual" && t.origin == Some(page);
+                let is_it = |l: &Link| (l.to, &l.kind) == (t.to, &t.link) && t.link_source.as_ref().is_none_or(|s| *s == l.source);
+                !is_line || links.iter().any(|(_, l)| is_it(l) && (l.stays || is_as_copied(&l.kept)))
+            };
             for row in rows.into_iter().flatten().filter_map(|r| r.as_str()) {
                 let turn: Turn = serde_json::from_str(row)?;
-                if look.on(turn.to)? && turn.origin.map_or(Ok(true), |o| look.on(o))? {
+                if holds(&turn) && look.on(turn.to)? && turn.origin.map_or(Ok(true), |o| look.on(o))? {
                     out.push(turn);
                 }
             }

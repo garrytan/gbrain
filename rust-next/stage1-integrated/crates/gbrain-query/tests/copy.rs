@@ -1,6 +1,7 @@
 //! A brain from another database: copied by the program, stopped in the middle, and compared row by row.
 
 use gbrain_query::brain::Brain;
+use gbrain_query::links;
 use gbrain_records::access::Caller;
 use gbrain_records::rows::{Link, Take};
 use serde_json::{Value, json};
@@ -829,6 +830,44 @@ fn what_is_written_next_to_a_copied_row_is_there_and_stays_when_that_goes() {
     let left = now.unchecked().children::<Take>(3).unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].1.kept["source"], "mail");
+}
+
+/// Postgres has the days in a table of their own, and a copied link has none.
+#[test]
+fn a_copied_link_ends_when_it_did_until_its_line_says_something_else() {
+    let line = |kind: &str, from: &str, until: &str| format!("| companies/acme-example | {kind} | manual | {from} | {until} | |\n");
+    let (works, board) = (line("works_at", "2020-02-01", "2025-06-30"), line("yc_partner", "", "2025-01-31"));
+    let text = format!("The plan.\n\n## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n{works}{board}<!--- gbrain:links:end -->");
+    let link = |id: u64, kind: &str| json!([id, { "to": 8, "kind": kind, "source": "manual", "origin": 3, "kept": { "postgres": format!("{{\"id\": {id}}}") } }]);
+    // The last one isn't in the file, and neither are its days.
+    let links = json!([link(4, "works_at"), link(5, "yc_partner"), [6, { "to": 8, "kind": "advises", "source": "manual", "kept": { "postgres": "{\"id\": 6}" } }]]);
+    let turn = |kind: &str, what: &str, on: &str, origin: Value| {
+        json!({ "to_page_id": 8, "link_type": kind, "kind": what, "occurred_on": on, "producer": "manual", "created_at": "2026-01-01", "origin_page_id": origin, "link_source": if origin.is_null() { Value::Null } else { "manual".into() } }).to_string()
+    };
+    let turns = [turn("works_at", "start", "2020-02-01", 3.into()), turn("works_at", "end", "2025-06-30", 3.into()), turn("yc_partner", "end", "2025-01-31", 3.into()), turn("advises", "end", "2024-12-31", Value::Null)];
+    let mut all = with_tables(&text, &text, Vec::new(), json!({ "links": links }));
+    all[5]["page"]["page"]["kept"]["rows"] = json!({ "link_transitions": turns });
+    all.insert(6, page(8, "companies/acme-example", false, "Acme."));
+    let dir = folder("ended");
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let stand = || {
+        let ask = links::Backlinks { slug: "companies/acme-example".into(), all: true, limit: 9, ..links::Backlinks::default() };
+        let told = b.links(Caller::local, &links::Ask::Backlinks(ask)).unwrap().1;
+        let one = |r: &Value| format!("{} {} {} {}", r["link_type"], r["status"], r["stints"][0]["from"], r["stints"][0]["until"]).replace('"', "");
+        told.rows.iter().map(one).collect::<Vec<_>>()
+    };
+    let rest = ["advises ended null 2024-12-31", "yc_partner ended null 2025-01-31"];
+    let ended = "works_at ended 2020-02-01 2025-06-30";
+    assert_eq!(stand(), [rest[0], ended, rest[1]]);
+    changes(&b, |t| t.replace("The plan.", "The new plan."));
+    assert_eq!(stand(), [rest[0], ended, rest[1]]);
+    // He came back, and the line has no end any more.
+    changes(&b, |t| t.replace(&works, &line("works_at", "2020-02-01", "")));
+    assert_eq!(stand(), [rest[0], "works_at live 2020-02-01 null", rest[1]]);
+    changes(&b, |t| t.replace(&board, ""));
+    assert_eq!(stand(), [rest[0], "works_at live 2020-02-01 null"]);
 }
 
 #[test]

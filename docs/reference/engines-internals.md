@@ -1292,7 +1292,7 @@ What it does differently from the PostgreSQL engine today:
 | A rule for a team that a member states is saved as his proposal, and the owner approves it with `gbrain rules approve` | The owner approves it by saving the same rule with `correct`; the proposal's answer has the whole call in `next` |
 | `memory_conversation_mode` with `brain` goes back to the setting of the brain | There is no such setting. `brain` is the same as `off`: only what the user asks to save |
 | `gbrain capture` streams a file that is larger than a page may be | It refuses it |
-| `capture` refuses the same text on the same day, and a page type that the schema pack doesn't have | It answers with the page that is there and `noop: true`, and takes any type |
+| `capture` refuses the same text on the same day, and a page type that the schema pack doesn't have | It answers with the page that is there and `noop: true` if the text is still on it, and takes any type |
 | A correction that is sent again without its `request_id` is refused, because the old fact is gone | It gets the same answer |
 | `search` takes `mode`, `cursor`, `salience`, `recency`, `where` and others | It refuses them by name |
 
@@ -1349,9 +1349,9 @@ behind them, have today's names and answers. They take fewer options, and refuse
   `source_id`. `forget` strikes the row out. The same words about the same page are then gone and refused, also after a rebuild,
   and capitals and punctuation make no difference: after "Margin is -5%" is forgotten, "Margin is 5%" is refused too. If the fact was attached to no page, that counts for everybody in the source, and the answer says so. If it's true after all, say it in other words. An open fact can't replace a private one or the other way round: save the new one, then forget the old one.
   A fact's id, such as `9c41d07e-3fa09c`, is new after a brain is rebuilt, and an old one is refused. It doesn't say how many facts were saved.
-- **A text is kept once.** `capture` saves what the user said as a page of its own, with the time in it, under a name made of the day and the text. The same text on the same day is one page, and the answer says `noop: true`. A name that
+- **A text is kept once.** `capture` saves what the user said as a page of its own, with the time in it, under a name made of the day and the text. The same text on the same day is one page, and the answer says `noop: true`. If the page was changed since and the text isn't on it any more, the call is refused with `revision_required`. A name that
   another page has is refused without `expected_revision` or `force`.
-- **Timelines.** `add_timeline_entry` puts one dated line where it belongs in the page's timeline, in the order that the timeline has, and changes no other byte. The same line is added once. Two people can add lines at the same time without a revision.
+- **Timelines.** `add_timeline_entry` puts one dated line where it belongs in the page's timeline, in the order that the timeline has, and changes no other byte. Text below an entry stays with that entry. The same line is added once. Two people can add lines at the same time without a revision.
 - **Corrections.** `correct` saves the user's rule as a page, `rules/me/…` or `rules/team/…`, and puts right the fact it corrects: `corrected_fact` replaces it, and without one it is struck out. The user's own rule goes into his own source and is private.
   A rule for everybody in a source is its owner's decision: from anybody else it is a proposal, and the fact stays as it is until the owner saves the same rule. Only the owner can change a rule's page or end it, with `status: retired`.
   Fact and rule are two saves, because one of them may be private. If the second one doesn't happen, the answer says `partial`, and the same call does only what is missing.

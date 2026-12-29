@@ -62,6 +62,10 @@ fn print(row: &impl Serialize) -> Result<Value> {
 pub(crate) fn still_says(kept: &Value, print: &Value) -> bool {
     is_copied(kept) && kept.get(SAID) == Some(print)
 }
+/// Whether it's still as it was copied, and the file says of it what it did then.
+pub(crate) fn is_as_copied(kept: &Value) -> bool {
+    is_copied(kept) && kept.get(SAID).is_some()
+}
 fn note(kept: &mut Value, print: Value) {
     if let Some(kept) = kept.as_object_mut() {
         kept.insert(SAID.into(), print);
@@ -159,8 +163,8 @@ on_page!(
     Link,
     true,
     |a, b| (a.to, &a.to_slug, &a.kind) == (b.to, &b.to_slug, &b.kind),
-    // The two don't call each kind the same.
-    FOUND.contains(&&*a.source) && (a.to, &a.to_slug) == (b.to, &b.to_slug),
+    // The two don't call each kind the same. What is in the table of links is there as it was written, and one from elsewhere names no page that says it.
+    if FOUND.contains(&&*a.source) { (a.to, &a.to_slug) == (b.to, &b.to_slug) } else { a.is(b) && a.source == b.source && a.origin != 0 },
     |_, _| None,
     // What somebody wrote into the table of links is always there.
     |a, b| a.is(b) && a.past == b.past && FOUND.contains(&&*b.source),

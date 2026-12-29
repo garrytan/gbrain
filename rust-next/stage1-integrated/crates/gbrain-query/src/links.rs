@@ -457,12 +457,7 @@ impl<'a> Reading<'a> {
         if let Some(known) = self.turns.borrow().get(&page) {
             return Ok(known.clone());
         }
-        let mut turns = self.snapshot.read_turns(self.caller, page)?;
-        // What its links table says is read from there, and may have changed since.
-        if self.head(page)?.is_some_and(|h| h.has_file) {
-            turns.retain(|t| t.producer != "manual");
-        }
-        let turns = Rc::new(turns);
+        let turns = Rc::new(self.snapshot.read_turns(self.caller, page)?);
         self.turns.borrow_mut().insert(page, turns.clone());
         Ok(turns)
     }
