@@ -8,4 +8,5 @@
 - To leave them out: `--no-gskills`, or `gbrain config set gskills.install off`.
 
 ### Changed
+- The next step `gbrain init` prints is now `gbrain setup claude-code` as in the guides, with its hooks. It said `--no-hooks`, which left out what brings your notes into each session. Where setup ran before, your own hooks choice stays.
 - Skill suggestions use `@gskills/core` 1.3.6: "Did my agent really finish what it said it finished?" now gets one. It was taken for a question about the agent's own progress.
