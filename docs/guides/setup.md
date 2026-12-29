@@ -88,7 +88,7 @@ and `--json` reports it as the `suggestion` marker next to `history`.
 when you ask: research, fact checks, saved web pages, book and meeting notes. On
 a new install, once gbrain is connected and checked, `gbrain setup claude-code`
 or `codex` adds them for that one program. They start nothing by themselves and
-block nothing.
+block nothing. `gskills more` lists further ones to add.
 
 - **It can't break setup.** Download and install together get 60 seconds, and
   Ctrl-C skips them. When it doesn't work, setup still succeeds and one line says

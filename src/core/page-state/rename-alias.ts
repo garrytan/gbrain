@@ -107,7 +107,7 @@ export async function moveSlugBindings(
   newSlug: string,
 ): Promise<void> {
   if (oldSlug === newSlug) return;
-  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug));
+  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug, [], true));
 }
 
 /**
@@ -123,7 +123,7 @@ export async function mergeSlugBindings(tx: BrainEngine, sourceId: string, oldSl
   });
 }
 
-async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string, staying: readonly number[] = []): Promise<void> {
+async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string, staying: readonly number[] = [], alone = false): Promise<void> {
   await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
   type Savepoint = Pick<BrainEngine, 'executeRaw'>;
   const sql = (text: string) => (savepoint: Savepoint) => savepoint.executeRaw(text, [sourceId, oldSlug, newSlug]);
@@ -153,12 +153,27 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
        AND page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3))`),
     savepoint => moveChronicleLedgerSlug(savepoint, sourceId, newSlug),
     savepoint => moveChronicleGenerations(savepoint, sourceId, oldSlug, newSlug),
+    // #13241: what else names the page by its slug alone; a purge of a page that takes the old name later would delete it. A page that joins another one hands these over in movePageIdReferences.
+    ...(alone ? [
+      sql('UPDATE open_loops SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2'),
+      sql(`UPDATE core_edit_notices SET slug = $3 WHERE source_id = $1 AND slug = $2
+         AND (page_id IS NULL OR page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3)))`),
+      sql(`UPDATE question_evidence SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2
+         AND (page_id IS NULL OR page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3)))`),
+      // An equal proposal an earlier rename left at the new name: the owner's decision stays, and a second decision is kept beside it.
+      sql(`DELETE FROM take_proposals t WHERE t.source_id = $1 AND t.page_slug IN ($2, $3) AND t.status = 'pending' AND EXISTS (SELECT 1 FROM take_proposals o
+         WHERE o.source_id = $1 AND o.content_hash = t.content_hash AND o.prompt_version = t.prompt_version AND md5(o.claim_text) = md5(t.claim_text)
+           AND o.page_slug IN ($2, $3) AND o.page_slug <> t.page_slug AND (o.status <> 'pending' OR t.page_slug = $3))`),
+      sql(`UPDATE take_proposals t SET content_hash = t.content_hash || ' (' || t.id || ')' WHERE t.source_id = $1 AND t.page_slug = $3 AND EXISTS (SELECT 1 FROM take_proposals o
+         WHERE o.source_id = $1 AND o.content_hash = t.content_hash AND o.prompt_version = t.prompt_version AND md5(o.claim_text) = md5(t.claim_text) AND o.page_slug = $2)`),
+      sql('UPDATE take_proposals SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2'),
+    ] : []),
   ];
   for (const statement of statements) {
     try {
       await tx.transaction(savepoint => statement(savepoint));
     } catch (error) {
-      if (!isMissingSchemaObject(error, 'table', ['facts', 'fact_purges', 'take_purges', 'access_pending_coverage', 'page_aliases', 'secret_store_occurrence', 'files', 'chronicle_page_state', 'derived_generations', 'derived_generation_items']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
+      if (!isMissingSchemaObject(error, 'table', ['facts', 'fact_purges', 'take_purges', 'access_pending_coverage', 'page_aliases', 'secret_store_occurrence', 'files', 'chronicle_page_state', 'derived_generations', 'derived_generation_items', 'open_loops', 'core_edit_notices', 'question_evidence', 'take_proposals']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
     }
   }
 }

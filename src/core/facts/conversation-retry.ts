@@ -1,3 +1,4 @@
+import { readSwitch } from '../config-switches.ts';
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
@@ -60,7 +61,7 @@ function makeContext(summary: Record<string, string | number | boolean | null>) 
 }
 
 export async function conversationFallbackModel(engine: BrainEngine) {
-  return await engine.getConfig('conversation_parser.llm_fallback_enabled') === 'true'
+  return await readSwitch(engine, 'conversation_parser.llm_fallback_enabled', false)
     ? resolveModel(engine, { tier: 'utility', fallback: resolveTierDefault('utility') }) : null;
 }
 
