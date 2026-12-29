@@ -1,5 +1,4 @@
 import type { BrainEngine } from '../engine.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
@@ -108,18 +107,7 @@ export async function moveSlugBindings(
   newSlug: string,
 ): Promise<void> {
   if (oldSlug === newSlug) return;
-  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug));
-  // #13241: what else names the page by its slug alone. A purge of a page that takes the old name later would delete it.
-  for (const [table, column, free] of [['open_loops', 'page_slug', ''], ['core_edit_notices', 'slug', ''], ['question_evidence', 'page_slug', ''],
-    ['take_proposals', 'page_slug', `AND NOT EXISTS (SELECT 1 FROM take_proposals o WHERE o.source_id = $1 AND o.page_slug = $3 AND o.content_hash = r.content_hash
-      AND o.prompt_version = r.prompt_version AND md5(o.claim_text) = md5(r.claim_text))`]] as const) {
-    try {
-      await tx.transaction(savepoint => savepoint.executeRaw(`UPDATE ${table} r SET ${column} = $3 WHERE r.source_id = $1 AND r.${column} = $2 ${free}`, [sourceId, oldSlug, newSlug]));
-    } catch (error) {
-      rethrowCapabilityRefusal(error);
-      if (!isMissingSchemaObject(error, 'table', table)) throw error;
-    }
-  }
+  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug, [], true));
 }
 
 /**
@@ -135,7 +123,7 @@ export async function mergeSlugBindings(tx: BrainEngine, sourceId: string, oldSl
   });
 }
 
-async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string, staying: readonly number[] = []): Promise<void> {
+async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string, staying: readonly number[] = [], alone = false): Promise<void> {
   await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
   type Savepoint = Pick<BrainEngine, 'executeRaw'>;
   const sql = (text: string) => (savepoint: Savepoint) => savepoint.executeRaw(text, [sourceId, oldSlug, newSlug]);
@@ -165,12 +153,20 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
        AND page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3))`),
     savepoint => moveChronicleLedgerSlug(savepoint, sourceId, newSlug),
     savepoint => moveChronicleGenerations(savepoint, sourceId, oldSlug, newSlug),
+    // #13241: what else names the page by its slug alone; a purge of a page that takes the old name later would delete it. A page that joins another one hands these over in movePageIdReferences.
+    ...(alone ? [
+      sql('UPDATE open_loops SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2'),
+      sql('UPDATE core_edit_notices SET slug = $3 WHERE source_id = $1 AND slug = $2'),
+      sql('UPDATE question_evidence SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2'),
+      sql(`UPDATE take_proposals r SET page_slug = $3 WHERE r.source_id = $1 AND r.page_slug = $2 AND NOT EXISTS (SELECT 1 FROM take_proposals o
+         WHERE o.source_id = $1 AND o.page_slug = $3 AND o.content_hash = r.content_hash AND o.prompt_version = r.prompt_version AND md5(o.claim_text) = md5(r.claim_text))`),
+    ] : []),
   ];
   for (const statement of statements) {
     try {
       await tx.transaction(savepoint => statement(savepoint));
     } catch (error) {
-      if (!isMissingSchemaObject(error, 'table', ['facts', 'fact_purges', 'take_purges', 'access_pending_coverage', 'page_aliases', 'secret_store_occurrence', 'files', 'chronicle_page_state', 'derived_generations', 'derived_generation_items']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
+      if (!isMissingSchemaObject(error, 'table', ['facts', 'fact_purges', 'take_purges', 'access_pending_coverage', 'page_aliases', 'secret_store_occurrence', 'files', 'chronicle_page_state', 'derived_generations', 'derived_generation_items', 'open_loops', 'core_edit_notices', 'question_evidence', 'take_proposals']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
     }
   }
 }
