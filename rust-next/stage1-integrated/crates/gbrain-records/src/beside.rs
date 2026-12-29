@@ -18,6 +18,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub const NAME: &str = "not-in-git";
+/// In the folder of a brain that was made from a copy: a name that no other one has. Another brain can go on from the same copy, or be the one that made
+/// it. By its number each of them is the same brain, and this tells whose a later copy is.
+pub const RESTORED_AS: &str = "restored-as";
+/// Empty for a brain that was never made from a copy.
+pub(crate) fn restored_as(dir: &Path) -> Result<String> {
+    match std::fs::read_to_string(dir.join(RESTORED_AS)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        name => Ok(name?),
+    }
+}
 const FORMAT: u64 = 1;
 
 /// Why Git's version of a file stays, and not the save's.
@@ -261,6 +271,9 @@ pub(crate) struct Beside {
     #[serde(default)]
     pub private_texts: Vec<PrivateTexts>,
     pub waiting: AllWaiting,
+    /// Of a copy: `restored_as` of the brain that made it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub line: String,
     /// Of a new brain that isn't whole yet, so there is nothing of it to lose.
     #[serde(default)]
     pub begun: bool,
@@ -281,6 +294,7 @@ impl Beside {
             names: Vec::new(),
             private_texts: Vec::new(),
             waiting: AllWaiting::new(),
+            line: String::new(),
             begun: false,
         }
     }

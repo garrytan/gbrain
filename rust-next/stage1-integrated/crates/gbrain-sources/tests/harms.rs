@@ -1688,3 +1688,128 @@ fn a_page_that_git_has_as_private_again_after_a_save_opened_it_is_known() {
         assert!(!t.sees("bob", "pay"));
     });
 }
+
+/// Two notes from one template. One goes and the other comes in the same commit, and Git takes that for a new name.
+#[test]
+fn a_purge_leaves_another_page_that_git_takes_for_the_same() {
+    let note = |day: &str| format!("Ann\nBen\nCleo\nDan\n\nThe plan for {day}.\n\nSame place, same time.\n");
+    for by_hand in [false, true] {
+        let mut t = start(&format!("harms-purge-template-{by_hand}"));
+        t.put("s1", "monday.md", Some(&note("Monday")));
+        t.commits();
+        if by_hand {
+            git(&t.repo(), &["rm", "-q", "monday.md"]);
+            t.by_hand("tuesday.md", Some(&note("Tuesday")));
+        } else {
+            t.put("s2", "monday.md", None);
+            t.put("s3", "tuesday.md", Some(&note("Tuesday")));
+        }
+        t.commits();
+        let purge = t.newer("p1", "tuesday.md", None);
+        t.purge("s", purge, Value::Null, &|_| Ok(())).unwrap();
+        t.commits();
+        t.by_hand("monday.md", Some(&note("Monday")));
+        t.by_hand("tuesday.md", Some(&note("Tuesday")));
+        t.commits();
+        for _ in 0..2 {
+            let monday = note("Monday");
+            assert_eq!(t.text("monday").as_deref(), Some(monday.trim_end()));
+            assert_eq!(t.text("tuesday"), None);
+            t.made_again();
+        }
+    }
+}
+
+/// Here it is a new name, and what the page said under the one before is purged with it.
+#[test]
+fn a_purge_takes_what_the_page_said_under_the_name_before() {
+    let text = "Ann\nBen\nCleo\nDan\n\nThe plan for Friday.\n\nSame place, same time.\n";
+    for by_hand in [false, true] {
+        for lost in [false, true] {
+            let mut t = start(&format!("harms-purge-moved-{by_hand}-{lost}"));
+            t.put("s1", "friday.md", Some(text));
+            t.commits();
+            if by_hand {
+                git(&t.repo(), &["mv", "friday.md", "saturday.md"]);
+                git(&t.repo(), &["commit", "-qm", "another day"]);
+            } else {
+                t.go(renamed(&t, "s2", "friday.md", "saturday.md", text)).unwrap();
+            }
+            t.commits();
+            if lost {
+                t.b = None;
+                std::fs::remove_dir_all(t.dir.at("brain")).unwrap();
+                t.open();
+            }
+            let purge = t.newer("p1", "saturday.md", None);
+            t.purge("s", purge, Value::Null, &|_| Ok(())).unwrap();
+            t.commits();
+            t.by_hand("friday.md", Some(text));
+            t.commits();
+            assert_eq!((t.text("friday"), t.text("saturday")), (None, None));
+        }
+    }
+}
+
+/// Git has another text of the same name, which somebody made who couldn't know of the private page. It's his, and is there for everybody once that is gone.
+#[test]
+fn a_file_with_the_name_of_a_private_page_is_there_once_that_is_gone() {
+    for how in ["purge", "delete"] {
+        for made_again in [false, true] {
+            let mut t = start(&format!("harms-same-name-{how}-{made_again}"));
+            t.put("s1", "pay.md", Some(SECRET));
+            t.commits();
+            t.by_hand("pay.md", Some("Everybody's.\n"));
+            t.commits();
+            t.by_hand("pay.md", Some(NOTES));
+            t.commits();
+            assert!(!t.sees("bob", "pay"));
+            assert_eq!(t.others_files("s", "pay.md").unwrap(), ["pay.md"]);
+            let gone = t.newer("p1", "pay.md", None);
+            if how == "purge" {
+                t.purge("s", gone, Value::Null, &|_| Ok(())).unwrap();
+            } else {
+                t.go(gone).unwrap();
+            }
+            t.commits();
+            if made_again {
+                t.made_again();
+            }
+            t.commits();
+            assert_eq!(t.in_git("pay.md").as_deref(), Some(NOTES), "{how}");
+            assert!(t.sees("bob", "pay") && t.text("pay").unwrap().contains("in May"), "{how}");
+            t.by_hand("pay.md", Some("Everybody's.\n"));
+            t.commits();
+            assert_eq!(t.text("pay").as_deref(), Some("Everybody's."), "{how}");
+            // What the private one said stays away after a purge, and private after a delete.
+            t.by_hand("pay.md", Some(BARE));
+            t.commits();
+            assert!(!t.sees("bob", "pay"), "{how}");
+            assert_eq!(t.text("pay").is_none(), how == "purge");
+        }
+    }
+}
+
+/// Git still has what an open page said before it became private, and somebody goes on with that. A purge takes it as well.
+#[test]
+fn a_purge_takes_what_somebody_made_of_the_open_text() {
+    for how in ["as it was", "changed"] {
+        let mut t = start(&format!("harms-open-before-{}", how.len()));
+        t.by_hand("pay.md", Some(NOTES));
+        t.commits();
+        t.put("s1", "pay.md", Some(SECRET));
+        t.commits();
+        if how == "changed" {
+            t.by_hand("pay.md", Some(&format!("{NOTES}\nAnd in June.\n")));
+            t.commits();
+        }
+        assert!(t.others_files("s", "pay.md").unwrap().is_empty());
+        t.purge("s", t.newer("p1", "pay.md", None), Value::Null, &|_| Ok(()))
+            .unwrap();
+        for _ in 0..2 {
+            t.commits();
+            assert_eq!((t.in_git("pay.md"), t.text("pay")), (None, None), "{how}");
+            t.made_again();
+        }
+    }
+}

@@ -377,13 +377,34 @@ impl Inner {
 
     /// Files that become pages now, because the one that had their name is gone.
     fn read_unread(&self, s: &Source, at: Option<&str>) -> Result<()> {
+        let source = &s.place.source;
         let v = self.engine.store.snapshot()?;
-        let paths = v.unchecked().can_be_read_now(&s.place.source)?;
+        let r = v.unchecked();
+        let mut paths = r.can_be_read_now(source)?;
+        let gone = self.engine.look(|all| beside::gone(all, source));
+        let gone = gone.into_iter().map(|g| g.path).collect();
+        // Once for each commit, because each time starts a program.
+        let now = (at.unwrap_or_default().to_string(), gone);
+        if *s.deleted.lock().unwrap() != now {
+            for path in &now.1 {
+                if let Some(slug) = self.pages.slug(path)
+                    && r.page_at(source, &slug)?.is_none()
+                {
+                    let there = self.of_others(s, at, path)?.into_iter().map(|f| f.0);
+                    paths.extend(there.filter(|p| p == path));
+                }
+            }
+        }
+        self.read_now(s, at, &paths)?;
+        *s.deleted.lock().unwrap() = now;
+        Ok(())
+    }
+    pub(crate) fn read_now(&self, s: &Source, at: Option<&str>, paths: &[String]) -> Result<()> {
         let Some(at) = at.filter(|_| !paths.is_empty()) else {
             return Ok(());
         };
         let mut h = s.head(None, at, Vec::new());
-        for (path, bytes) in paths.iter().zip(s.repo.read_all(at, &paths)?) {
+        for (path, bytes) in paths.iter().zip(s.repo.read_all(at, paths)?) {
             h.files.push(OnDisk {
                 bytes,
                 ..gone(path)

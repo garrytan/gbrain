@@ -167,6 +167,8 @@ pub(crate) struct Source {
     hides: Mutex<(SeenAt, BTreeMap<String, String>)>,
     /// Its folder is an older copy, and somebody said that it counts from this commit on.
     older: Mutex<Option<String>>,
+    /// The commit and the deleted private pages for which it's known that nobody else has a file of their names there.
+    deleted: Mutex<(String, Vec<String>)>,
 }
 #[derive(Default)]
 pub(crate) struct News {
@@ -297,6 +299,7 @@ impl Source {
             away: Mutex::default(),
             hides: Mutex::default(),
             older: Mutex::default(),
+            deleted: Mutex::default(),
         };
         source.now.lock().unwrap().push = source.find_remote().err();
         Ok(source)
@@ -1150,10 +1153,15 @@ impl Inner {
         let purges: Vec<String> = self
             .engine
             .look(|all| paths.flat_map(|p| names(all, source, p)).collect());
+        // Somebody else's stays where it is, and is a page from now on.
+        let mut stays = Vec::new();
+        for f in &save.files {
+            stays.extend(self.of_others(s, at.as_deref(), &f.path)?);
+        }
         save.files.clear();
-        if let Some(at) = at {
-            for (path, bytes) in purges.iter().zip(s.repo.read_all(&at, &purges)?) {
-                if bytes.is_some() {
+        if let Some(at) = &at {
+            for (path, bytes) in purges.iter().zip(s.repo.read_all(at, &purges)?) {
+                if bytes.is_some() && !stays.iter().any(|f| f.0 == *path) {
                     let base = Base::Commit(at.clone());
                     save.files.push(File {
                         path: path.clone(),
@@ -1164,7 +1172,7 @@ impl Inner {
                 }
             }
         }
-        self.write(
+        let done = self.write(
             &Saving {
                 purges,
                 purged: purged.into_iter().collect(),
@@ -1173,7 +1181,44 @@ impl Inner {
             },
             &[],
             check,
-        )
+        )?;
+        let stays: Vec<_> = stays.into_iter().map(|f| f.0).collect();
+        self.read_now(s, at.as_deref(), &stays)?;
+        Ok(done)
+    }
+
+    /// Files that somebody made in Git under a name of this private page, which had none there: each with what the page was made from. He couldn't know of
+    /// it, so they are his, and go on when the page is gone.
+    pub fn others_files(&self, source: &str, path: &str) -> Result<Vec<String>> {
+        let at = self.followed(source)?;
+        let all = self.of_others(&*self.source(source)?, at.as_deref(), path)?;
+        Ok(all.into_iter().map(|f| f.0).collect())
+    }
+    fn of_others(&self, s: &Source, at: Option<&str>, path: &str) -> Result<Vec<(String, Base)>> {
+        let source = &s.place.source;
+        let Some(at) = at.filter(|_| !self.for_private().contains(source)) else {
+            return Ok(Vec::new());
+        };
+        let (names, base) = self.engine.look(|all| {
+            let newest = newest_save(all, source, path);
+            if newest.is_none_or(|w| !beside::private(all, source).contains(&w.0)) {
+                return (Vec::new(), None);
+            }
+            let names = names(all, source, path);
+            let base = made_from(all, source, &names);
+            (names, base)
+        });
+        // What comes from a text that the page had before it was private is the page's still. A commit that is gone can't tell.
+        let Some(base) = base.filter(|b| !matches!(b, Base::Commit(c) if !s.repo.is_part_of(c, at))) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for (name, there) in names.iter().zip(s.repo.read_all(at, &names)?) {
+            if there.is_some() && self.read(s, &base, name)?.is_none() {
+                out.push((name.clone(), base.clone()));
+            }
+        }
+        Ok(out)
     }
 
     /// What a purge notes of all that Git ever had of these files, by every name that they had.
@@ -1189,6 +1234,7 @@ impl Inner {
             let Some(slug) = self.pages.slug(&f.path) else {
                 continue;
             };
+            let of_others = self.of_others(s, Some(&at), &f.path)?;
             let id = r.page_meant(source, &slug, true)?.unwrap_or(0);
             let page = r.get::<Page>(id, 0)?;
             let earlier: BTreeSet<String> = page
@@ -1199,7 +1245,13 @@ impl Inner {
             let was = |p: &str| self.pages.slug(p).is_some_and(|s| earlier.contains(&s));
             let names = self.engine.look(|all| names(all, source, &f.path));
             for now in names.iter().filter(|n| self.pages.slug(n).is_some()) {
-                let all = s.repo.versions(&at, now, was)?;
+                // What somebody else wrote under this name isn't the page's.
+                let until = match of_others.iter().find(|o| o.0 == *now) {
+                    Some((_, Base::Nothing)) => continue,
+                    Some((_, Base::Commit(c))) => c,
+                    _ => &at,
+                };
+                let all = s.repo.versions(until, now, was)?;
                 let mut called: BTreeSet<String> = all.iter().map(|v| v.0.clone()).collect();
                 called.extend(names.iter().cloned());
                 called.extend(earlier.iter().map(|s| format!("{s}.md")));
@@ -1211,7 +1263,9 @@ impl Inner {
                     }
                 }
                 for slug in called.iter().filter_map(|n| self.pages.slug(n)) {
-                    for k in r.said_now(source, &slug, id)? {
+                    // Git can take another page for this one under a new name. If that was deleted, it can still be restored.
+                    let is_its_own = names.iter().any(|n| self.pages.slug(n).as_ref() == Some(&slug));
+                    for k in r.said_by_others(source, &slug, id, !is_its_own)? {
                         out.remove(&k);
                     }
                 }

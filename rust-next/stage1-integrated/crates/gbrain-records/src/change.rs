@@ -93,15 +93,25 @@ impl<T: Tables> Reader<T> {
         }
         Ok(out)
     }
-    /// What a purge would note of the text that the live page of this name has, unless it's `except`. Of a page made from another one, the other can have
-    /// that one's first name and text.
-    pub fn said_now(&self, source: &str, slug: &str, except: u64) -> Result<Vec<Vec<u8>>> {
-        let Some(id) = self.page_at(source, slug)?.filter(|p| *p != except) else {
-            return Ok(Vec::new());
-        };
-        let page = self.get::<Page>(id, 0)?.unwrap_or_default();
-        let body = self.get::<Body>(id, 0)?.unwrap_or_default();
-        Ok(purged_text(&self.names, &page, &body.truth, &body.timeline))
+    /// What a purge would note of the text that the page of this name has, unless it's `except`. Of a page made from another one, the other can have that
+    /// one's first name and text. `also_deleted`: the same of those that had the name when they were deleted, since they can still be restored.
+    pub fn said_by_others(
+        &self,
+        source: &str,
+        slug: &str,
+        except: u64,
+        also_deleted: bool,
+    ) -> Result<Vec<Vec<u8>>> {
+        let mut out = Vec::new();
+        for (id, how) in self.called(source, slug)? {
+            if id != except && (how == Called::Now || also_deleted && how == Called::Deleted) {
+                let page = self.get::<Page>(id, 0)?.unwrap_or_default();
+                let body = self.get::<Body>(id, 0)?.unwrap_or_default();
+                let said = purged_text(&self.names, &page, &body.truth, &body.timeline);
+                out.extend(said);
+            }
+        }
+        Ok(out)
     }
     /// Whether `load_withdrawn` or a withdrawal here has noted these words for this subject. `*` is everybody.
     pub fn is_noted_withdrawn(&self, source: &str, subject: &str, print: &str) -> Result<bool> {
@@ -748,7 +758,7 @@ impl Writer<'_> {
             texts.extend(purged_text(&self.r.names, &was, &v.truth, &v.timeline));
         }
         for slug in names_of(page) {
-            let said = self.r.said_now(&page.source, slug, id)?;
+            let said = self.r.said_by_others(&page.source, slug, id, false)?;
             texts.retain(|k| !said.contains(k));
         }
         texts.iter().try_for_each(|k| self.note(k, lsn))
