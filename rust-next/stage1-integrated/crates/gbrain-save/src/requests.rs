@@ -94,10 +94,13 @@ impl Ask<'_> {
         let answer = json!({ "status": "cancelled", "cancelled": known.id });
         self.to_cancel(&known.id).save(|| {
             let access = self.access();
-            let is_his = known
-                .save
-                .as_ref()
-                .is_some_and(|s| s.who.name == self.person(&access).name);
+            // Git names the owner for a connection that names nobody, which can only show that it made the save by its own number.
+            let is_his = known.id == self.number(request)
+                || !self.is_unnamed()
+                    && known
+                        .save
+                        .as_ref()
+                        .is_some_and(|s| s.who.name == self.person(&access).name);
             if !is_his && !self.owns(&access, &known.source) {
                 return refuse(
                     "permission_denied",

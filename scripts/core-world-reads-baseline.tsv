@@ -107,6 +107,7 @@ src/core/background-work.ts	module_collection	2	W6: per-engine state, or mark as
 src/core/background-work.ts	process_env	1	W6: settings plane out of the core
 src/core/backoff.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/archive.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/backup/beside-the-database.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/coverage.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/preflight.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/private-path.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -296,6 +297,7 @@ src/core/context/load-warning.ts	module_collection	1	W6: per-engine state, or ma
 src/core/context/openclaw-core.ts	load_config	1	W6: settings plane out of the core
 src/core/context/openclaw-core.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/context/openclaw-core.ts	process_env	4	W6: settings plane out of the core
+src/core/context/own-session.ts	process_env	1	W6: settings plane out of the core (whether OpenClaw started this command)
 src/core/context/pressure.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/context/pressure.ts	process_env	2	W6: settings plane out of the core
 src/core/context/proactive-brief.ts	module_collection	2	W6: per-engine state, or mark as a constant table
@@ -402,6 +404,7 @@ src/core/embed-concurrency.ts	process_env	2	W6: settings plane out of the core
 src/core/embed-consent.ts	process_env	1	W6: settings plane out of the core
 src/core/embed-overlength-heal.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/embed-overlength-heal.ts	process_env	1	W6: settings plane out of the core
+src/core/embed-run-breaker.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (#12514: what one import or sync run learned about its embedding provider)
 src/core/embed-stale-images.ts	process_env	1	W6: settings plane out of the core
 src/core/embed-stale-images.ts	process_global	1	W7: process-wide effects move to src/cli
 src/core/embed-stale-images.ts	spawn_import	1	W7: process-wide effects move to src/cli
@@ -539,6 +542,8 @@ src/core/git/remote-copies.ts	fs_import	1	W7: filesystem boundary moves to the l
 src/core/git/skipped-paths.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-2767 moved commit-push's skipped-path checks here unchanged
 src/core/git/untrack-admission.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-2964 moved commit-push's untrack admission here unchanged in kind: its readFileSync of the source's gbrain.yml and its lstatSync symlink checks left src/core/git/commit-push.ts, whose fs_import row stays 1 because this lint counts one node:fs import per file and commit-push.ts still imports node:fs for its own reads; no new filesystem read beyond the brain-recorded source root's gbrain.yml and a realpath of that root
 src/core/git/upstream-history.ts	fs_import	1	W7: filesystem boundary moves to the local app; reads the tail of the checkout reflog to tell a rewritten upstream from a fast-forward (lifted out of worktree-refresh.ts)
+src/core/git/user-hooks.ts	fs_import	1	W7: filesystem boundary moves to the local app; #295631 reads the user's hook file and what it printed, and keeps the page files it may change
+src/core/git/user-hooks.ts	spawn_import	1	W7: process-wide effects move to src/cli; #295631 runs the user's own pre-commit and pre-push hooks as git would
 src/core/github-app-token.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/github-source.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/github-source.ts	load_config	1	W6: settings plane out of the core
@@ -708,6 +713,8 @@ src/core/page-state/transactions.ts	fs_import	1	the transaction handle's file() 
 src/core/paid-calls-off.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (mcp.paid_calls_off: the connection one dispatched call belongs to)
 src/core/payments/store.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted card and the receipts are files on this machine)
 src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
+src/core/persistence/checkout-copy.ts	fs_import	1	W5: repo-less persistence for hosts
+src/core/persistence/checkout-copy.ts	module_collection	1	W6: per-engine state; when a folder that failed its check may be read again
 src/core/persistence/checkout-local-work.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/persistence/checkout-local-work.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/persistence/claimed-sync.ts	fs_import	1	W5: repo-less persistence for hosts
@@ -828,7 +835,7 @@ src/core/persistence/index-lock-reclaim.ts	fs_import	1	W5: repo-less persistence
 src/core/persistence/ipc.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/ipc.ts	process_env	1	W6: settings plane out of the core (G8: the serve advertises its read-affecting env so a CLI with other settings keeps its own read)
 src/core/persistence/journal.ts	module_collection	1	W6: per-engine state, or mark as a constant table
-src/core/persistence/journal.ts	process_env	2	W6: settings plane out of the core
+src/core/persistence/journal.ts	process_env	1	W6: settings plane out of the core
 src/core/persistence/large-file.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/limits.ts	module_collection	1	W6: per-engine state (the forecast rates recordForecastRates keeps per engine for a minute, GST-2107)
 src/core/persistence/links-preparation.ts	module_collection	1	W6: per-engine state, or mark as a constant table
@@ -974,6 +981,7 @@ src/core/pglite-lock.ts	fs_import	1	W7: filesystem boundary moves to the local a
 src/core/pglite-lock.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/pglite-lock.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/pglite-repair-consent.ts	load_config	1	W6: settings plane out of the core
+src/core/pglite-repair-rebuild.ts	fs_import	1	W7: same filesystem boundary as pglite-repair.ts: the marker in the data dir
 src/core/pglite-repair.ts	fs_import	2	W7: filesystem boundary moves to the local app
 src/core/pglite-repair.ts	process_env	2	W6: settings plane out of the core
 src/core/pglite-resetwal.ts	fs_import	2	W7: filesystem boundary moves to the local app
@@ -1113,6 +1121,7 @@ src/core/secret-store/backup.ts	fs_import	1	W7: filesystem boundary moves to the
 src/core/secret-store/backup.ts	load_config	1	W6: settings plane out of the core (reads the configured storage backend for the secret store backup)
 src/core/secret-store/keyring.ts	fs_import	1	W7: filesystem boundary moves to the local app (the secret store key file lives on the machine)
 src/core/secret-store/keyring.ts	process_env	1	W6: settings plane out of the core (GBRAIN_SECRET_STORE_KEY override)
+src/core/secret-store/restore-files.ts	fs_import	1	W7: filesystem boundary moves to the local app (a restore rewrites page files in the checkout on this machine)
 src/core/secret-store/spool.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted spool lives on the machine)
 src/core/self-upgrade-recovery.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/self-upgrade-recovery.ts	load_config	1	W6: settings plane out of the core
@@ -1255,7 +1264,7 @@ src/core/stall-env.ts	process_env	1	W6: settings plane out of the core
 src/core/statement-deadline.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/statement-deadline.ts	module_collection	2	W6: per-engine state, or mark as a constant table
 src/core/storage-config.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/storage-config.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/storage-config.ts	module_collection	2	W6: per-engine state, or mark as a constant table; +1: the slug prefixes of the folder names in gbrain.yml, a pure function of each name
 src/core/storage.ts	fs_import	2	W7: filesystem boundary moves to the local app
 src/core/storage/local.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/storage/s3.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -1342,7 +1351,7 @@ src/core/wakeshift/config.ts	process_env	2	stays: an explicit env argument is co
 src/core/wakeshift/spool.ts	fs_import	1	stays: the cron-run spool is a 0600 host file under the brain's own gbrain home that emit writes while the PGLite brain is held, read by the drainer (docs/guides/wakeshift.md)
 src/core/wakeshift-env-key.ts	process_env	2	stays: WAKESHIFT_API_KEY is taken out of the process environment whenever config loads, so child processes do not inherit the signing key
 src/core/workspace-push.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/workspace-push.ts	process_env	2	W6: settings plane out of the core
+src/core/workspace-push.ts	process_env	3	W6: settings plane out of the core; #295631 reads whether a session started this push by itself, so a commit the user's hook refused is not brought to it again
 src/core/workspace-push.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/write-through.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/write-through.ts	module_collection	1	W6: per-engine state, or mark as a constant table

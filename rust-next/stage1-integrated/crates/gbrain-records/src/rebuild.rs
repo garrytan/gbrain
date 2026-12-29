@@ -39,6 +39,10 @@ fn put(all: &mut Vec<Logged>, bodies: Vec<log::Logged>) -> Result<()> {
 }
 
 impl Rebuild {
+    /// Whether there is a store, whole or not.
+    pub fn has_store(dir: &Path) -> bool {
+        rows_in(dir).exists()
+    }
     /// `None` if the store is whole.
     pub fn begin(dir: &Path, o: &Options) -> Result<Option<Self>> {
         let Some(pages) = o.pages.clone() else {
@@ -64,13 +68,13 @@ impl Rebuild {
             }
             (Some(_), _) => {
                 return refuse(format!(
-                    "log_missing: {} has a brain without its log, and the last saves may be only there. Put saves-a and saves-b back, or go on without them by restoring {NAME} into an empty folder",
+                    "log_missing: {} has a brain without its log, and the last saves may be only there. Put saves-a and saves-b back, or go on without them: `gbrain-engine restore` makes the brain in an empty folder from the repositories and this {NAME}, or a newer backup",
                     dir.display()
                 ));
             }
             (None, _) => {
                 return refuse(format!(
-                    "{NAME}_missing: {} has a brain's log without it. Put it back, or restore a copy into an empty folder",
+                    "{NAME}_missing: {} has a brain's log without it. Put it back, or make the brain in an empty folder from a backup with `gbrain-engine restore`",
                     dir.display()
                 ));
             }

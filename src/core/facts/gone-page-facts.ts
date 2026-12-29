@@ -16,7 +16,10 @@
  */
 import { ownerHeldSql } from '../trust/tier.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from './audit-sources.ts';
-import type { BrainEngine } from '../engine.ts';/**
+import type { BrainEngine } from '../engine.ts';
+import { RENAMES } from './rename-records-sql.ts';
+
+/**
  * The facts a page takes with it when a retention purge removes its row for good. Facts have no foreign key to pages,
  * so left active they would come back for every reader once the tombstone that hid them is gone, and a new page at the
  * slug would pick them up. They are expired (kept, never deleted):
@@ -39,14 +42,22 @@ export const PAGE_EXTRACTION_SOURCE_LIST = ['mcp:put_page', 'sync:import', 'file
  * #8859: true when the fact `alias` was extracted from the page whose slug is the SQL expression `slug` and is filed on
  * no page: recordedPageSlug (subject-infer.ts) in SQL. Before #5831 atom pages produced such rows by the thousand.
  * One a person confirmed is not the page's any more (#13276).
+ * One another page may have left at the slug by a rename isn't either (#13977).
  */
 export function extractedFromPageSql(alias: string, slug: string): string {
-  return `(${readFromPageAloneSql(alias, slug)} AND NOT (${alias}.expired_at IS NULL AND ${ownerHeldSql(alias)}))`;
+  return `(${readFromPageAloneSql(alias, slug)} AND NOT (${alias}.expired_at IS NULL AND ${ownerHeldSql(alias)}) AND NOT ${leftByRenameSql(alias, slug)})`;
 }
+
+/**
+ * #13977: a page left the name `slug` by a rename after the fact `alias` was written, so the fact may be that page's, which
+ * lives on under another name. A page renamed back to the name doesn't count.
+ */
+export const leftByRenameSql = (alias: string, slug: string): string =>
+  `EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id=${alias}.source_id AND e.old_slug=${slug} AND e.new_slug<>${slug} AND e.at>=${alias}.created_at)`;
 
 /** What a purge of the page takes: the facts filed on it and those extracted from it and filed on none. A confirmed one that is about the page itself has no other page, so it goes too. */
 export const ownPageFactsSql = (alias: string, slug: string): string =>
-  `(${alias}.source_markdown_slug=${slug} OR ${extractedFromPageSql(alias, slug)} OR (${alias}.entity_slug=${slug} AND ${readFromPageAloneSql(alias, slug)}))`;
+  `(${alias}.source_markdown_slug=${slug} OR ${extractedFromPageSql(alias, slug)} OR (${alias}.entity_slug=${slug} AND ${readFromPageAloneSql(alias, slug)} AND NOT ${leftByRenameSql(alias, slug)}))`;
 
 /** The fact was read from a page or a conversation, confirmed since or not. */
 export const readFromAnyPageSql = (alias: string): string =>

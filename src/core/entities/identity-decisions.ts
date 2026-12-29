@@ -20,6 +20,7 @@
  * dedupe_decision_store_mismatch instead of writing a decision only the database would hold.
  */
 import { createHash } from 'node:crypto';
+import { pagePrint } from './duplicates.ts';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
@@ -306,7 +307,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
         const landed = committedAll(root, files);
         if (landed === null) throw e;
         if (landed && e instanceof OperationError && (e.code === 'push_unconfirmed' || e.code === 'push_credential_refused'
-          || e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable')) {
+          || e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable' || e.code === 'git_hook_refused')) {
           return { outcome: 'committed_not_pushed', commit: null, paths: files.map(f => f.path), note: `Committed locally; nothing was pushed. ${e.code}: ${e.message}` };
         }
         if (!landed) for (const [abs, text] of before) if (text === null) rmSync(abs, { force: true }); else writeFileSync(abs, text);
@@ -698,7 +699,8 @@ export function decidedSets(read: IdentityDecisionsRead): { apart: IdentityMembe
   const idOf = new Map(decisions.filter(d => d.verdict === 'different').map(d => [apartNow(d), d.decision_id]));
   return {
     apart: [...idOf.keys()], idOf, heldIds: new Set(read.decisions.flatMap(d => [d.group_id, d.entity_id]).filter((id): id is string => !!id)),
-    apartEvidence: decisions.filter(d => d.verdict === 'different' && d.evidence?.length).map(d => d.evidence!),
+    apartEvidence: decisions.filter(d => d.verdict === 'different' && d.evidence?.length).map(d =>
+      d.evidence!.length < d.members.length ? [...d.evidence!, ...apartNow(d).map(pagePrint)] : d.evidence!),
     confirmed: [...decisions.filter(d => d.verdict === 'same').reduce((byEntity, d) => {
       const key = d.entity_id ?? d.decision_id;
       return byEntity.set(key, [...(byEntity.get(key) ?? []), ...membersNow(d)]);

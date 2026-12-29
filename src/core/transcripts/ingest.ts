@@ -56,6 +56,7 @@ import { mayHaveLibrary } from '../engine-sql/libraries.ts';
 import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
 import { strictest } from '../connectors/owner-labels.ts';
+import { purgedPageOfChat } from '../connectors/purged-item.ts';
 import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
@@ -153,8 +154,9 @@ export interface IngestSessionOutcome {
   code?: string;
   /** Request ids of accepted writes still publishing: the session lands on a later run without a new admission. */
   pending?: string[];
-  /** C-19: a session with no timestamps is skipped (never fabricated), not errored. */
-  skipped?: 'no_timestamp';
+  /** C-19: a session with no timestamps is skipped (never fabricated), not errored. `purged`: its owner purged a page of it (`purgedSlug`), so nothing of it is written until the purge is taken back. */
+  skipped?: 'no_timestamp' | 'purged';
+  purgedSlug?: string;
 }
 
 export interface IngestFileOutcome {
@@ -198,6 +200,8 @@ export interface TranscriptsIngestResult {
   sessionsPending: number;
   /** Sessions with no timestamps at all: reported, not imported, not an error (C-19). */
   sessionsSkippedNoTimestamp: number;
+  /** Sessions with a purged page: left out, not an error. */
+  sessionsSkippedPurged?: number;
   redactions: number;
   imperatives: number;
   /** Turns kept on saved pages whose chat file no longer holds them (#13414). */
@@ -373,6 +377,14 @@ export async function runTranscriptsIngest(
           continue;
         }
 
+        const purgedSlug = opts.dryRun ? null : await purgedPageOfChat(engine, opts.sourceId ?? 'default', transcriptPartId(session.meta, 1, opts.provider));
+        if (purgedSlug) {
+          Object.assign(outcome, { skipped: 'purged', code: 'purged_content', purgedSlug });
+          result.sessionsSkippedPurged = (result.sessionsSkippedPurged ?? 0) + 1;
+          step = await gen.next();
+          continue;
+        }
+
         // Asked again each time: a library can be attached while a long import runs.
         if (session.unchecked && (session.unchecked.always || await mayHaveLibrary(engine))) {
           outcome.error = "not saved: the file doesn't show clearly what a gbrain tool returned, so gbrain can't check the conversation for text from a reference library";
@@ -390,7 +402,7 @@ export async function runTranscriptsIngest(
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, savedSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
           const secrets = opts.dryRun ? null : await redactAgain(engine, { lane: 'import', sourceId: opts.sourceId ?? 'default', harness: opts.provider ?? session.meta.harness, id: transcriptFullId(session.meta.sessionId, opts.provider) },
-            session, redact, { write: true });
+            session, redact, { write: true, pages: async () => (stored.savedSlug ? [(await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), [], [], { undated: !fileHasTimes(session) }))?.turns ?? []] : []) });
           let redacted = secrets?.redacted ?? redact(session);
           const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), redacted.session.messages, session.messages, { undated: !fileHasTimes(session) }) : null;
           outcome.redactions = redacted.redactionCount;

@@ -29,6 +29,7 @@
       "INGEST_LOG_MARKED_INDEX": "1099f19af7873878974239a9a6f1a627827221eebd75aea01896246e0809e91c",
       "INGEST_LOG_UNMARKED_INDEX": "c94e6b009f830527d2f1d6af1683bee94189474e8e67aa4c60165ab4abbd8726",
       "ISSUANCE_CLOCK_SLACK_SECONDS": "8f36c80392df6f9b9c754826289b63969d9d41ca8955213291e4413d614dce35",
+      "IndexBuildTimeoutError": "b56b2b91649b9d7f34897157e40d9ca7a1268c8be2851bc67b7b8a0038247a74",
       "LEGACY_TITLE_BTREE_INDEX": "e686c5cb1a0f1773e0f925e35f477f20f7709e745b0e0e41092c4301bd1b65ea",
       "LINKS_SUPERSEDES_INDEX": "a1353995111ef65c1347f295081cf8336dd5da955db7e0e330558d34fd21a4c6",
       "LINK_TRANSITIONS_IDENTITY_INDEX": "2d5e1c6cc9cf17721591e55a364017be841c85022d300e8dbc3e4109353ebf96",
@@ -74,6 +75,7 @@
       "SPELLING_KEY_INDEX": "b628f88d0108db25686d3d4f2c9ac694d4e65c015b771831162e60889e876ab1",
       "SPELLING_KEY_INDEX_SQL": "33d4476063b14d9b8df54b55b659242f622ab796cc7f262549f1dff4907f5ae5",
       "TABLES": "3fc77a0fccb525f9b791098f9eae27b19adaa3f5dadbabcff2a719137cbc3ef8",
+      "TAKES_EMBEDDING_INDEX": "f71fa61ae5fa9f3430a03965babb4acccdd022575603dae817f545928d6ab421",
       "TOKEN_TTL_MAX_SECONDS": "f4a45bec6ec0bacc859dc57732ceb76cec7eb72f242b5a6c89d47190d0525ab4",
       "TOKEN_TTL_MIN_SECONDS": "441d8ce6bd21f753de90abd3013eaa9992a469ea60c590f1005533618199aa25",
       "WITHDRAWAL_DISCOVERY_INDEXES": "ab91a185efcdb68dda6ef9073a83ca1a5a090a216546e47ed8ac1787a57f3f5a",
@@ -85,7 +87,7 @@
       "backfillChunkVectors": "1c8cc09a28aa3e906fe2f112b71cd3aa61f750a99984e35a029cff9458272aa1",
       "backfillPageVectors": "a325a5eee3bab49723af311f21b38a1ee4a0eaff1fb3c7e1539aa4dcb287ed66",
       "buildHashIndex": "c34dfce66c3ac9d323ba298220dcad7c507a9481c663053f4833dbe158dfabe5",
-      "buildIndexOnline": "ab36881682c3dbda20fb7a389875d80a41ca91981fde5707562e7ac6f86a3826",
+      "buildIndexOnline": "20981d769e4d1bdc1d13ba37873ed516ecad1adbe986a9bcdc65c6095844ac5d",
       "buildIndexesOnlineOrStop": "8b9d34a66df76195713ec0976263a741d710d4854ece1632f6067c8942a6ca18",
       "buildOriginIndexIfClean": "8883d0f776e81c1ea0451fe8c049f99c819a2bc2aefcc7fba7d1c1967d683773",
       "buildPersonKeysIndex": "fdfa19833879256880030edb1325c62a11f469aa1158f2b4a06cdbe447953cf5",
@@ -121,8 +123,10 @@
       "relationsWithoutRls": "1350afca7865e0a915bfd4c6c2614361705090fca4905f25ac3b38312065c99c",
       "repairLegacyClientGrants": "c1dc6b1d0c4933c041583aa1c4eacaefc0ff0ae2a67f56cfad7534f87a5ab309",
       "repairLegacyTimelineSourceRows": "405d4ae158482c020b029b93aff1ae4ac6854e6948cafaf82dbef473e6e5552e",
+      "resizeTakesEmbedding": "38cb1d807683d674d1f494530b946c7a574e1f1bfcd6135ca1e6e08f4c96c85b",
       "resolveSchemaLockTimeoutMs": "b7187e99386ce814858351b95e8aad81b9abe40b35c6590efd054b9743de28f9",
       "runMigrationStatement": "84ba969e61fe8e898dd50cf96e1643d237e521e04cd92b5ef43c5d6be75940c1",
+      "runOnIndexBuildConnection": "ec984a225ee598e34bad817a7b79f33c329f21efcde95a4985047a486d3dc175",
       "schemaLockBlockedError": "fcb368711708ca5535507b34fb296d8cdeda8b9977138d2c1cdb1f117e3abd26",
       "seedConnectorDispatchAttempts": "2395a3995a6bf78776d37e72ce79b0dd15f6c6fa7f81c40612a744cb74ab01a5",
       "serverEncoding": "c62a0c43b24be561fbdfd43466bf42132b86c5ea3c5fb1eb37fb73f3eb3a8cfc",
@@ -2193,9 +2197,29 @@
         "handler": {
           "form": "arrow",
           "helpers": [
-            "hnswMaxDimsForType"
+            "IndexBuildTimeoutError",
+            "PLANNER_REPAIR_TABLES",
+            "TAKES_EMBEDDING_INDEX",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "hnswMaxDimsForType",
+            "indexBuildingError",
+            "isLockTimeoutError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "migrationStatementTimeoutMs",
+            "quietMigrationNotices",
+            "resizeTakesEmbedding",
+            "resolveSchemaLockTimeoutMs",
+            "runOnIndexBuildConnection",
+            "schemaLockBlockedError",
+            "tableRows"
           ],
-          "sha256": "f5a35e2d7171eb5d7241e33efe083b456ca6f7ceafcbce043e0d7a99f5b53569"
+          "sha256": "85f3d608aaaa9cde3fb6d3cda35d1913a64170e6e3b74cd18db756242135b491"
         },
         "idempotent": true,
         "name": "takes_embedding_dimension_matches_config",
@@ -2225,9 +2249,29 @@
         "handler": {
           "form": "arrow",
           "helpers": [
-            "hnswMaxDimsForType"
+            "IndexBuildTimeoutError",
+            "PLANNER_REPAIR_TABLES",
+            "TAKES_EMBEDDING_INDEX",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "hnswMaxDimsForType",
+            "indexBuildingError",
+            "isLockTimeoutError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "migrationStatementTimeoutMs",
+            "quietMigrationNotices",
+            "resizeTakesEmbedding",
+            "resolveSchemaLockTimeoutMs",
+            "runOnIndexBuildConnection",
+            "schemaLockBlockedError",
+            "tableRows"
           ],
-          "sha256": "7460967662667d789d270cfb23111f1aebb07cf187f9292ccc3b85e56b4da021"
+          "sha256": "cb290550223d9f180575099b3e216bb2893f2d3846d940046f61c9e784fe9905"
         },
         "idempotent": true,
         "name": "open_loops",
@@ -2757,6 +2801,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PERSISTENCE_SYNC_RUN_INDEXES",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -2768,6 +2813,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "7e7a8d3d5494a28590a5cc062f05cd090a735bf35aadb8a56c5f3cbb2687c8a1"
@@ -3353,6 +3399,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PAGES_RECONCILE_NAME_INDEXES",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -3364,6 +3411,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "307c6ea0c0366c8664ee6bf04782a136d9e07daf3d88606ce168d30a0e20bf81"
@@ -3409,6 +3457,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PERSISTENCE_COMMITTED_WATERMARK_INDEX",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -3420,6 +3469,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "2c85f48116c5262f6ddff8e57665135247fc5867480c069d70c835e3c27e837d"
@@ -3439,6 +3489,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PERSISTENCE_COMPACTABLE_INDEX",
             "PERSISTENCE_SYNC_WATERMARK_INDEX",
             "PLANNER_REPAIR_TABLES",
@@ -3451,6 +3502,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "f7130a17b685dfd2443826ec7959856c9195334273870f1233a8fb1547c1e5b2"
@@ -3571,6 +3623,7 @@
           "helpers": [
             "FACT_PURGES_ALL_SUBJECTS_INDEX",
             "FACT_PURGES_SUBJECT_INDEX",
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
             "analyzeDeferred",
@@ -3581,6 +3634,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "13e51e81b20b251087af7c0e7b59f1dac434dbde7eedebc0f8312b346932f3f6"
@@ -3684,6 +3738,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "OPEN_LOOPS_COUNTERPARTY_SOURCE_INDEX",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -3695,6 +3750,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "a9803cb770c09bf6fd1bb6a71cffb9059312aa46aeb42283a4108547942ba778"
@@ -3714,6 +3770,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
             "analyzeDeferred",
@@ -3726,6 +3783,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "a12195bd1365d15b7ace35de35648a71abb4cf2774893823b97941d91c956b2e"
@@ -3771,6 +3829,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PAGES_NAME_LOOKUP_INDEXES",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -3782,6 +3841,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "476ec7dc4afa4da607d46eb7edbbd3c3bb68de4115722582eb14eab300e73e79"
@@ -3801,6 +3861,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PERSISTENCE_REQUEST_SLUG_INTENT_INDEX",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -3812,6 +3873,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "5239bc4332339df6f5d39e58b0785e7e508d013d842338082406055fca2560b0"
@@ -3923,6 +3985,7 @@
           "form": "arrow",
           "helpers": [
             "CONTENT_CHUNKS_OCCURRENCE_INDEX",
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
             "analyzeDeferred",
@@ -3933,6 +3996,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "f534fe8c1c2a21a072644ff97155d6298e87245cf293fbf25b94c0713f6f4a66"
@@ -3962,6 +4026,7 @@
           "form": "arrow",
           "helpers": [
             "BELIEF_FACTS_STREAM_INDEX",
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
             "analyzeDeferred",
@@ -3972,6 +4037,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "48c7bc5cb1a62090ed3b9f4e3426a3314453ee34e1fbaea990e7a87c929fb923"
@@ -3991,6 +4057,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PERSISTENCE_REQUEST_ID_INDEX",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -4002,6 +4069,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "58a55290a23bae9e57c04871a1d470402ef4846361802e4d9fa53f827e34815b"
@@ -4035,6 +4103,7 @@
           "form": "arrow",
           "helpers": [
             "CONTENT_CHUNKS_GENERATION_INDEX",
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
             "analyzeDeferred",
@@ -4045,6 +4114,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "604e3a9c174d9044d7bc0bcbda4be6676aa71838578a04b35ae75428664c4067"
@@ -4078,6 +4148,7 @@
           "form": "arrow",
           "helpers": [
             "INGEST_LOG_UNMARKED_INDEX",
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
             "analyzeDeferred",
@@ -4088,6 +4159,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "b866693f397acc867b33c646f818d985a4b44cac584b0a7d2848113686edf51c"
@@ -4121,6 +4193,7 @@
           "form": "arrow",
           "helpers": [
             "CONTENT_CHUNKS_OCCURRENCE_GENERATION_INDEX",
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
             "analyzeDeferred",
@@ -4131,6 +4204,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "8745c346ffcacab52acb30d4c1fb6b78d5af2c48a69d0d71a23713b782e92800"
@@ -4186,6 +4260,7 @@
           "form": "arrow",
           "helpers": [
             "INGEST_LOG_MARKED_INDEX",
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
             "analyzeDeferred",
@@ -4196,6 +4271,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "0d85538d5d8481866342b45c8872e889d1f0c8dcffe114ab833c9209effc42dc"
@@ -4215,6 +4291,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PAGES_SEGMENTED_BODY_BYTES_INDEX",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -4226,6 +4303,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "35f2cceeba8abac07df01b2da479d76e6594ccc62b62a760a3cc7f3c846a73e9"
@@ -4323,6 +4401,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PAGES_TITLE_SEARCH_INDEX",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -4334,6 +4413,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "08f633af1c107eb453085b9027b8cad8d2ba1595147c44acf4296aa4e5410b3d"
@@ -4366,6 +4446,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "LINKS_SUPERSEDES_INDEX",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -4377,6 +4458,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "e7d77bcf13643b56d3b80e2d5cea59a1e35f94e47ede80dbb9bad76dd04cf4fc"
@@ -4396,6 +4478,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PAGES_SOURCE_CREATED_INDEX",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -4407,6 +4490,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "61bbcf074ff9a40f227b7836eb1b4fefb5cc3ec22c4845c556c9e1f4e3e92b3b"
@@ -4427,6 +4511,7 @@
           "form": "arrow",
           "helpers": [
             "FACTS_SUPERSEDED_BY_INDEX",
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
             "analyzeDeferred",
@@ -4437,6 +4522,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "da2e5f805da6de37f972aa014bc83ce70e66c6f2d7f0485497efef6ae16f656b"
@@ -4530,6 +4616,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PERSISTENCE_FOREGROUND_COMMITTED_INDEX",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -4541,6 +4628,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "6216cb939d9e686a3386b406051d172d78e86f55edb629f7672b9602926d0484"
@@ -4664,6 +4752,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PAGES_FOLDER_RULE_IDS_INDEX",
             "PAGES_PAGE_READERS_INDEX",
             "PLANNER_REPAIR_TABLES",
@@ -4676,6 +4765,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "23a4395ab195e12db78bf63b05213617ae553bbb5af02c23393b1c8ed205af71"
@@ -4773,6 +4863,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PERSISTENCE_REQUEST_REPLAY_ID_INDEX",
             "PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX",
             "PLANNER_REPAIR_TABLES",
@@ -4785,6 +4876,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "8b1e45df596f4bc7afcace9328cb586f6020cce7819fee175cd315982e8b8a25"
@@ -4804,6 +4896,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PERSISTENCE_OPEN_INDEX",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -4817,6 +4910,7 @@
             "migrationStatementTimeoutMs",
             "quietMigrationNotices",
             "runMigrationStatement",
+            "runOnIndexBuildConnection",
             "tableRows",
             "withSchemaLockTimeout"
           ],
@@ -4963,6 +5057,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "LINK_TRANSITIONS_IDENTITY_INDEX",
             "LINK_TRANSITIONS_IDENTITY_NEXT_INDEX",
             "PLANNER_REPAIR_TABLES",
@@ -4981,6 +5076,7 @@
             "quietMigrationNotices",
             "resolveSchemaLockTimeoutMs",
             "runMigrationStatement",
+            "runOnIndexBuildConnection",
             "schemaLockBlockedError",
             "swapIdentityIndex",
             "tableRows",
@@ -5160,6 +5256,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
             "analyzeDeferred",
@@ -5170,6 +5267,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "fc5b4d215592b0754cf07f8622fc2631e6dc4064d68bc3e49a6aaf1eb6fbf690"
@@ -5189,6 +5287,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
             "analyzeDeferred",
@@ -5199,6 +5298,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "20e9ffa5e24ca7daff6ac6d7117a56854b18dd1c836161bb7dd37df29bb4b2b6"
@@ -5219,6 +5319,7 @@
           "form": "arrow",
           "helpers": [
             "ACTIVATION_SERVED_REVISION",
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
             "analyzeDeferred",
@@ -5229,6 +5330,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "247e56b25c60144716ebde796118016cc9e24c1a17e338d47df750101917e8a7"
@@ -5370,6 +5472,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "LEGACY_TITLE_BTREE_INDEX",
             "PAGES_NAME_LOOKUP_INDEXES",
             "PLANNER_REPAIR_TABLES",
@@ -5385,6 +5488,7 @@
             "migrationStatementTimeoutMs",
             "quietMigrationNotices",
             "runMigrationStatement",
+            "runOnIndexBuildConnection",
             "tableRows",
             "withSchemaLockTimeout"
           ],
@@ -5509,6 +5613,7 @@
         "handler": {
           "form": "identifier",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "SPELLING_KEY_INDEX",
             "SPELLING_KEY_INDEX_SQL",
@@ -5522,6 +5627,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "serverEncoding",
             "tableRows"
           ],
@@ -5646,6 +5752,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PERSISTENCE_COMMITTED_SEEN_INDEX",
             "PERSISTENCE_REQUEST_CREATED_INDEX",
             "PLANNER_REPAIR_TABLES",
@@ -5659,6 +5766,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "22742017a97994efe9de44d78e60e2feeaeb46e6ed6c6ecd26c27eed0990b8c9"
@@ -5678,6 +5786,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "MANAGED_ATOM_PAGE_CHECKPOINT_INDEX",
             "MANAGED_READ_INDEXES",
             "PERSISTENCE_REQUEST_ATOM_RUN_INDEX",
@@ -5693,6 +5802,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "26556cdc8ad4313f84c200cf4d16224395c7bea6e6e4973ce34ec0dcb7d2eebe"
@@ -5751,6 +5861,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PERSISTENCE_EFFECT_UNFINISHED_INDEX",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -5763,6 +5874,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "fac8da7d9631b7a3e4701d09828f894c699a9fa1b1a1be47dea5b0cb0a91e5b2"
@@ -5836,6 +5948,7 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PAGES_SOURCE_LOWER_PATH_INDEX",
             "PLANNER_REPAIR_TABLES",
             "analyzeAfterIndexBuild",
@@ -5848,6 +5961,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "8ab3995260f11e63f0f336d3c4ca8dac037e4a73d482ba4dfd5218366c020dd7"
@@ -5926,6 +6040,7 @@
           "form": "arrow",
           "helpers": [
             "ALTER_TABLE_ATOMIC_SQL",
+            "IndexBuildTimeoutError",
             "PAGE_EXTRACTION_STATE_AUTHORITY_REQ_INDEX",
             "PAGE_EXTRACTION_STATE_DUE_INDEX",
             "PLANNER_REPAIR_TABLES",
@@ -5943,6 +6058,7 @@
             "migrationStatementTimeoutMs",
             "quietMigrationNotices",
             "runMigrationStatement",
+            "runOnIndexBuildConnection",
             "tableRows",
             "withSchemaLockTimeout"
           ],
@@ -6021,6 +6137,7 @@
         "handler": {
           "form": "identifier",
           "helpers": [
+            "IndexBuildTimeoutError",
             "PERSON_KEYS_FUNCTION_SQL",
             "PERSON_KEYS_INDEX",
             "PERSON_KEYS_INDEX_SQL",
@@ -6035,6 +6152,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "serverEncoding",
             "tableRows"
           ],
@@ -6056,6 +6174,7 @@
           "form": "arrow",
           "helpers": [
             "FACT_WITHDRAWALS_HASH_INDEX",
+            "IndexBuildTimeoutError",
             "PLANNER_REPAIR_TABLES",
             "WITHDRAWAL_DISCOVERY_INDEXES",
             "analyzeAfterIndexBuild",
@@ -6068,6 +6187,7 @@
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
+            "runOnIndexBuildConnection",
             "tableRows"
           ],
           "sha256": "c38e36be7ca1836c39303eec7977be574454f64e3828afa3b1aa657b477b03cb"

@@ -1,5 +1,6 @@
-import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
-import { isAbsolute, join } from 'path';
+import { onOffWord, switchWord } from './config-switches.ts';
+import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, realpathSync, renameSync, rmSync } from 'fs';
+import { basename, dirname, isAbsolute, join } from 'path';
 import { homedir } from 'os';
 import { GBrainError, type EngineConfig, type EmbeddingColumnConfig } from './types.ts';
 import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db-merge.ts';
@@ -45,6 +46,8 @@ export interface GBrainConfig {
   hooks?: { stop_push_debounce_min?: number | string };
   /** GST-2988: what a publish does with secrets in unpushed commits (file plane: engine-free publishers read it); default redact. */
   secrets?: { on_push?: 'redact' | 'refuse'; on_write?: 'off' | 'redact' | 'block' };
+  /** Whether gbrain adds or offers GSkills by itself (file plane: setup and post-upgrade read it engine-free; commands/setup-gskills.ts). */
+  gskills?: { install?: 'on' | 'off' };
   /** #7242 terminal hook (minions/terminal-hook.ts): file plane only, read by `gbrain jobs work`. */
   minions?: { terminal_hook?: string[] | { argv: string[]; timeout_ms?: number } };
   /** The user's spending hook (spend-hook/setting.ts): file plane only, asked before every paid model call this machine makes. */
@@ -285,6 +288,11 @@ export interface GBrainConfig {
     cjk_keyword_deadline_ms?: number;
     /** #6495 Postgres keyword/title statement_timeout in ms (postgres-engine/keyword-statement-timeout.ts); file > DB, resolved per connection. */
     keyword_statement_timeout_ms?: number;
+    /** On the rust-next engine only (core/rust-next/search-settings.ts). The other engines keep these in the brain's config table. */
+    mode?: string;
+    reranker?: { enabled?: boolean; model?: string; top_n_in?: number; timeout_ms?: number };
+    contextual_retrieval?: string;
+    contextual_retrieval_disabled?: boolean;
   };
 
   /**
@@ -374,7 +382,7 @@ export interface GBrainConfig {
   retrieval_reflex_volunteer?: boolean;
   /** OpenClaw D1 context folding + unfold(id) (GST-5100, default on; file-plane / env GBRAIN_CONTEXT_FOLDING / pluginConfig). */
   context_folding?: boolean | { enabled?: boolean; target_ratio?: number; keep_steps?: number; min_chars?: number; unfold_cap?: number; dir?: string };
-  context?: { prompt_cache_mode?: 'legacy' | 'tail_ephemeral' };
+  context?: { prompt_cache_mode?: 'legacy' | 'tail_ephemeral'; private_notes?: boolean };
   embedding_image_ocr?: boolean;
   embedding_image_ocr_model?: string;
 
@@ -618,7 +626,7 @@ export interface GBrainConfig {
  * that is unset or empty is NOT "disabled" — callers gate on presence first.
  */
 export function isEnvDisabled(value: string): boolean {
-  return /^(false|0|off|no)$/i.test(value.trim());
+  return onOffWord(value) === false;
 }
 
 export function isThinClient(config: GBrainConfig | null): boolean {
@@ -674,6 +682,12 @@ export function loadConfigFileOnly(): GBrainConfig | null {
   } catch {
     return null;
   }
+}
+
+/** loadConfigFileOnly() for a caller that saves the result: a file that exists but cannot be read throws (#12139) instead of reading as no settings. */
+export function loadConfigFileForSave(): GBrainConfig | null {
+  const parsed = readConfigFileStrict(getConfigPath, { emptyIsAbsent: true });
+  return parsed && migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig;
 }
 
 /**
@@ -735,6 +749,28 @@ export function envShadowDetected(dir: string = process.cwd()): boolean {
   return url !== '' && effectiveEnvDatabaseUrl(dir) === undefined;
 }
 
+/**
+ * The database beside the config file, when the recorded absolute `database_path` is gone and this directory is the one it
+ * lay in, now at another path: `persistence/host.json` was made at that old place. A path on another disk never matches.
+ */
+function databaseBesideConfig(config: GBrainConfig): string | undefined {
+  const recorded = config.database_path;
+  if (typeof recorded !== 'string' || !isAbsolute(recorded) || basename(dirname(recorded)) !== basename(getConfigDir()) || existsSync(recorded)) return undefined;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- basename of the path in the user's own config, below GBrain's own directory
+  const beside = join(getConfigDir(), basename(recorded));
+  if (!existsSync(beside)) return undefined;
+  try {
+    const made = JSON.parse(readFileSync(join(getConfigDir(), 'persistence', 'host.json'), 'utf8'))?.minted_under;
+    const home = made?.gbrain_home?.trim() || made?.home;
+    return typeof home === 'string' && join(home, basename(getConfigDir())) === dirname(recorded) ? beside : undefined;
+  } catch { return undefined; } // silent-read-ok: without a readable host identity nothing shows that this directory moved
+}
+
+/** A local PGLite config file with no `database_path` at all names `<home>/.gbrain/brain.pglite` (#12401), never an in-memory brain; an empty or null value stays an invalid path. */
+export function namesDefaultPglitePath(file: Partial<GBrainConfig> | null | undefined): boolean {
+  return file?.engine === 'pglite' && file.database_path === undefined && !file.database_url && !file.remote_mcp;
+}
+
 export function loadConfig(): GBrainConfig | null {
   // #3893 (reimplemented from @y2688): fill process.env from the
   // operator-owned ~/.gbrain/.env BEFORE the env-over-file merge below, so
@@ -764,12 +800,17 @@ export function loadConfig(): GBrainConfig | null {
     ? 'postgres'
     : fileConfig?.engine || (fileConfig?.database_path ? 'pglite' : 'postgres');
 
+  // A brain whose whole directory was copied to another path (a new computer, another user name) still names its old database
+  // path; opening that would create an empty brain there and save into it. The database beside this config is the one it means.
+  const movedDatabase = fileConfig ? databaseBesideConfig(fileConfig) : undefined;
+
   // Merge: env vars override config file. READ only — never mutate process.env.
   const merged = {
     ...fileConfig,
     engine: inferredEngine,
+    ...(movedDatabase ? { database_path: movedDatabase } : {}),
     ...(dbUrl ? { database_url: dbUrl } : {}),
-    ...(dbUrl ? { database_path: undefined } : {}),
+    ...(dbUrl ? { database_path: undefined } : namesDefaultPglitePath(fileConfig) ? { database_path: gbrainPath('brain.pglite') } : {}),
     ...(process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {}),
     ...(process.env.ANTHROPIC_API_KEY ? { anthropic_api_key: process.env.ANTHROPIC_API_KEY } : {}),
     ...(process.env.OPENROUTER_API_KEY ? { openrouter_api_key: process.env.OPENROUTER_API_KEY } : {}),
@@ -867,13 +908,13 @@ export { DB_MERGED_PROVIDER_KEY_FIELDS } from './config-db-merge.ts';
 async function mergeSearchScanKnobs(
   mergedSearch: NonNullable<GBrainConfig['search']>,
   dbStr: (key: string) => Promise<string | undefined>,
-  dbBoolStrict: (key: string) => Promise<boolean | undefined>,
+  dbBool: (key: string) => Promise<boolean | undefined>,
 ): Promise<void> {
-  const dbVectorLegacyGuard = await dbBoolStrict('search.vector_legacy_guard');
+  const dbVectorLegacyGuard = await dbBool('search.vector_legacy_guard');
   if (mergedSearch.vector_legacy_guard === undefined && dbVectorLegacyGuard !== undefined) mergedSearch.vector_legacy_guard = dbVectorLegacyGuard;
   const dbHnswIterativeScan = await dbStr('search.hnsw_iterative_scan');
   if (mergedSearch.hnsw_iterative_scan === undefined && dbHnswIterativeScan !== undefined) mergedSearch.hnsw_iterative_scan = dbHnswIterativeScan;
-  const dbHalfvecIndex = await dbBoolStrict('search.vector_halfvec_index');
+  const dbHalfvecIndex = await dbBool('search.vector_halfvec_index');
   if (mergedSearch.vector_halfvec_index === undefined && dbHalfvecIndex !== undefined) mergedSearch.vector_halfvec_index = dbHalfvecIndex;
   const dbCjkDeadline = Number(await dbStr('search.cjk_keyword_deadline_ms'));
   if (mergedSearch.cjk_keyword_deadline_ms === undefined && Number.isFinite(dbCjkDeadline) && dbCjkDeadline > 0) mergedSearch.cjk_keyword_deadline_ms = dbCjkDeadline;
@@ -931,9 +972,7 @@ export async function loadConfigWithEngine(
   }
   async function dbBool(key: string): Promise<boolean | undefined> {
     try {
-      const v = await dbRaw(key);
-      if (v === undefined || v === null || v === '') return undefined;
-      return v === 'true';
+      return switchWord(key, (await dbRaw(key)) || undefined);
     } catch {
       return undefined;
     }
@@ -1175,32 +1214,9 @@ export async function loadConfigWithEngine(
   // documented opt-out for a brain that has CONTRIBUTOR_MODE exported, and
   // eval.scrub_pii=false is an explicit privacy decision. dbBool already
   // distinguishes them ('' / null / undefined → undefined).
-  // Strict, not `dbBool`. `dbBool` maps every non-empty value other than the
-  // exact string 'true' to FALSE, and `config set` stores whatever it is given
-  // — so `gbrain config set eval.scrub_pii TRUE` (or `1`, or a typo like
-  // `tru`) would arrive here as `false` and silently DISABLE PII scrubbing.
-  // Measured: 'true'→true, 'false'→false, and 'tru' / 'TRUE' / '1' / 'yes' all
-  // →false under dbBool. Before this merge existed those values were inert, so
-  // adopting dbBool here would newly activate that footgun on a privacy knob.
-  // An unrecognised value is treated as unset, which falls back to the
-  // documented default (scrub on, capture per CONTRIBUTOR_MODE) — fail-safe.
-  //
-  // Deliberately scoped to the two keys this change introduces. The same
-  // looseness applies to the other dbBool keys, but tightening those is a
-  // behavior change for existing brains and belongs in its own PR.
-  async function dbBoolStrict(key: string): Promise<boolean | undefined> {
-    try {
-      const v = await dbRaw(key);
-      if (v === 'true') return true;
-      if (v === 'false') return false;
-      return undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  const dbEvalCapture = await dbBoolStrict('eval.capture');
-  const dbEvalScrubPii = await dbBoolStrict('eval.scrub_pii');
+  // A word that is neither on nor off counts as unset, so a typo never turns PII scrubbing off.
+  const dbEvalCapture = await dbBool('eval.capture');
+  const dbEvalScrubPii = await dbBool('eval.scrub_pii');
 
   const mergedEval: NonNullable<GBrainConfig['eval']> = { ...(merged.eval ?? {}) };
   if (mergedEval.capture === undefined && dbEvalCapture !== undefined) {
@@ -1223,7 +1239,7 @@ export async function loadConfigWithEngine(
   // row was accepted, echoed by `config get`, and never read. Strict bool;
   // caps must be finite numbers (return-policy clamps); file > DB; no empty container.
   const mergedSearch: NonNullable<GBrainConfig['search']> = { ...(merged.search ?? {}) };
-  const dbAdaptiveReturn = await dbBoolStrict('search.adaptive_return');
+  const dbAdaptiveReturn = await dbBool('search.adaptive_return');
   if (mergedSearch.adaptive_return === undefined && dbAdaptiveReturn !== undefined) {
     mergedSearch.adaptive_return = dbAdaptiveReturn;
   }
@@ -1232,7 +1248,7 @@ export async function loadConfigWithEngine(
     const n = Number(await dbStr(`search.${cap}`));
     if (Number.isFinite(n)) mergedSearch[cap] = n;
   }
-  await mergeSearchScanKnobs(mergedSearch, dbStr, dbBoolStrict);
+  await mergeSearchScanKnobs(mergedSearch, dbStr, dbBool);
   if (Object.keys(mergedSearch).length > 0) {
     merged.search = mergedSearch;
   }
@@ -1473,7 +1489,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.return_budget_conversation',
   'search.return_budget_max_remote',
   'search.auto_packing',
-  'search.long_page_unit', 'search.long_page_min_chars', // F2: delivery unit for long (rendered body >= min_chars, default 20000) non-conversation hits under an implied auto: off | window | section (default) | page (search/evidence-delivery.ts)
+  'search.long_page_unit', 'search.long_page_min_chars', // F2: delivery unit for long (rendered body >= min_chars, default 20000) non-conversation hits under an implied auto: unset shows matching passages; off | window | section | page (search/evidence-delivery.ts)
   'search.evidence_date_header', // C1: one-line date header per delivered block (default on; explicit false/off/0/no opts out; search/evidence-date.ts)
   'search.evidence_titles', 'search.query_budget_unit', // GBRA-205, default off: titles on page date headers and think <page> tags (search/evidence-date.ts); query token_budget as the delivery hard cap, chunk | auto (search/evidence-packing.ts)
   'search.evidence_tail_trim', // GBRA-156: protected top-3 tail trim of auto conversation blocks (default off; search/evidence-tail-trim.ts)
@@ -1662,12 +1678,13 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // #4348: IANA timezone that owns the dream-cycle calendar day (summary
   // bucketing). Unset → host timezone → UTC. Validated at set time.
   'cycle.timezone',
-  'cycle.consolidate.enabled', // #6667: default on; read in cycle/phases/consolidate.ts
-  'cycle.consolidate.cluster_threshold', // #5363: (0, 1], default 0.85; read + validated in cycle/phases/consolidate.ts
+  'cycle.consolidate.enabled', // no effect: the consolidate phase is gone; scripts that turn it off keep working
+  'cycle.consolidate.cluster_threshold', // no effect, like the line above
   // A11: IANA timezone for offset-less frontmatter datetimes in effective_date.
   // Unset → UTC (date-only values are always UTC calendar dates). Validated at set time.
   'brain.timezone',
   'rules.session_start', // C2 (opt-in, off until the cross-harness eval passes): the session-start standing-rules section
+  'context.private_notes', // context/own-session.ts: the owner's own sessions get private notes in context_pack, delta and the hook blocks, on unless off
   'context.at_risk', // three-features PR 1: the at_risk session-start block, on unless off (household/at-risk.ts)
   // A12 (opt-in, default off): undated new pages in git-backed sources take the
   // file's git first-commit date as their effective-date fallback on full import.
@@ -1710,6 +1727,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // WP3 — unknown tool-call argument posture ('warn' default | 'reject').
   // Read dual-plane by src/mcp/validate-params.ts (DB > file > 'warn').
   'mcp.strict_params',
+  'mcp.answer_bytes', // how large a search/query/recall answer to an agent gets (default 24000, 0 = never cut); src/core/search/answer-size.ts
   'mcp.result_rows', // C1 row shape, read dual-plane by src/mcp/result-rows.ts
   'mcp.allow_session_widen', // stdio request_tools session widening (default on), read dual-plane by src/mcp/surface.ts
   'entity.name_variants', // #7160 entity card name-variant arm and possible_duplicates (default on; verbs/entity-variants.ts)
@@ -1719,6 +1737,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'skillpack.nag_disabled',
   'skills.save_dir', // gskills G5: file plane, engine-free (core/setup/skill-resolver-config.ts runSkillSaveDirConfigKey); where agent-saved skills go when no tier above it answers
   'skills.follow.enabled', 'skills.follow.publish', 'skills.follow.source', // GST-4236 G2: per-machine personal skill follow and auto-publish switches (file plane, engine-free)
+  'gskills.install', // on | off: whether setup adds or offers GSkills by itself (commands/setup-gskills.ts)
   // Self-upgrade (v0.42; file plane, read on the hot path)
   'self_upgrade.mode',
   'self_upgrade.channel',
@@ -1867,7 +1886,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'persistence.limits.principal_terminal_bytes', 'persistence.limits.brain_terminal_bytes',
   'persistence.limits.brain_recovery_bytes', 'persistence.limits.worktree_recovery_bytes', 'persistence.limits.principal_staged_bytes', 'persistence.limits.brain_staged_bytes', 'persistence.limits.principal_uploads', 'persistence.limits.upload_idle_seconds', 'persistence.limits.upload_max_seconds',
   'persistence.receipt_retention_days', 'persistence.housekeeping.receipt_target_bytes', 'persistence.unbound_write', 'persistence.max_claim_ms', // #5254: persistence/unbound-source.ts; #6176: persistence/claim-phase.ts
-  'persistence.sync_preparation_ms', 'persistence.maintenance_preparation_ms', 'persistence.preparation_ceiling_ms', 'persistence.max_preparation_attempts', 'persistence.preparation_deadlines', 'persistence.max_transient_retries', // #6278: persistence/preparation-budget.ts, switches.ts; transient-retry.ts
+  'persistence.sync_preparation_ms', 'persistence.maintenance_preparation_ms', 'persistence.preparation_ceiling_ms', 'persistence.max_preparation_attempts', 'persistence.preparation_deadlines', 'persistence.refresh_barrier', 'persistence.refresh_barrier_max_wait_ms', 'persistence.refresh_barrier_max_deferred', 'persistence.max_transient_retries', // #6278: persistence/preparation-budget.ts, switches.ts; refresh-barrier.ts; transient-retry.ts
   'persistence.publication_ceiling_ms', 'persistence.terminal_failures.window_days', 'persistence.terminal_failures.spike_factor', 'persistence.terminal_failures.spike_min', // #6405: persistence/sync-drain.ts (in-pass publication ceiling); #6650: persistence/terminal-failures.ts
   'persistence.capacity.warn_days', 'persistence.capacity.fail_days', 'persistence.capacity.background_pause_pct', // #6696: persistence/capacity-forecast.ts, admission-origin.ts
   'persistence.maintenance.compaction_stale_hours', // #6696 (A11): persistence/compaction-pass.ts, doctor persistence_compaction
@@ -1935,20 +1954,25 @@ export const KNOWN_CONFIG_KEY_PREFIXES: readonly string[] = [
  * string — is false, so an unset or garbled value fails closed.
  */
 export function isConfigTruthy(raw: unknown): boolean {
-  return typeof raw === 'string'
-    && ['true', '1', 'yes', 'on'].includes(raw.trim().toLowerCase());
+  return typeof raw === 'string' && onOffWord(raw) === true;
 }
 
 export function saveConfig(config: GBrainConfig): void {
   assertValidGbrainHomeForWrite();
+  // #12139: the rename below replaces even a file this process cannot read, so a config that exists but cannot be read throws here.
+  readConfigFileStrict(getConfigPath, { emptyIsAbsent: true });
   mkdirSync(getConfigDir(), { recursive: true });
   // Atomic write (tmp + rename): long-lived workers re-read this file per job
   // (gateway env refresh, keyed/keyless classification) — a truncate-then-write
   // here could be read torn, making a keyed install classify as keyless and
   // calmly consume work it should retry.
-  const tmp = `${getConfigPath()}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
-  renameSync(tmp, getConfigPath());
+  // A linked config.json (a dotfiles repository) is updated where it lives.
+  const target = existsSync(getConfigPath()) ? realpathSync(getConfigPath()) : getConfigPath();
+  const tmp = `${target}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+    renameSync(tmp, target);
+  } catch (error) { rmSync(tmp, { force: true }); throw error; }
   try {
     chmodSync(getConfigPath(), 0o600);
   } catch {
@@ -2066,7 +2090,7 @@ export function getDbUrlSource(): DbUrlSource {
     const raw = readFileSync(cfgPath, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<GBrainConfig>;
     if (parsed.database_url) return 'config-file';
-    if (parsed.database_path) return 'config-file-path';
+    if (parsed.database_path || namesDefaultPglitePath(parsed)) return 'config-file-path';
     return null;
   } catch {
     // Config file exists but is unreadable/malformed — treat as null source.

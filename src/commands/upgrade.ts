@@ -13,6 +13,7 @@ import { forwardProgressPast, hostWorkOwedForVersion, hostWorkOwedMessage, index
 import { loadCompletedMigrations } from '../core/preferences.ts';
 import { MIGRATIONS_RUNNING_EXIT_CODE, readMigrationLockHolder } from '../core/migration-orchestration-lock.ts';
 import { isThinClient, loadConfig, gbrainPath } from '../core/config.ts';
+import { isRustNext } from '../core/rust-next/kind.ts';
 import { clearSnooze, clearUpdateCache, currentReleaseChannel, writeJustUpgraded, writeSwapReceipt, type ReleaseChannel } from '../core/self-upgrade.ts';
 import { handleRestartOnly, preflightHostRestart, stopMcpForMigrations } from './upgrade-restart.ts';
 import { finishedCloneUpgrade, installClonePackages, unfinishedCloneUpgrade, upgradeClone, type CloneUpgrade } from './upgrade-clone.ts';
@@ -952,10 +953,26 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
 
   (await import('../core/setup/brain-first-upgrade-notice.ts')).printBrainFirstUpgradeNotice(); // GBRA-188: the command that writes a missing brain-first block
   await (await import('../core/setup/hook-launcher-refresh.ts')).refreshHookLaunchers(); // #8424: hooks that start gbrain in the session's directory move onto the launcher
+  (await import('../core/setup/codex-plugin-source.ts')).moveCodexPluginSource(); // GBRA-2357: a Codex plugin that could never update gets a source that can
   (await import('../core/post-upgrade-notice.ts')).writePostUpgradeCliNotice(); // F7: safety notice ([AGENT] block for agents)
   const rustWarning = (await import('./rust-addon-upgrade.ts')).warnRustEngineRetiredAfterUpgrade(); // Rust brain or shadow on only
   if (rustWarning) report.warnings.push(rustWarning);
-  const brainCanOpen = loadConfig()?.engine !== 'rust';
+  const configNow = loadConfig();
+  const rustNext = isRustNext(configNow);
+  const brainCanOpen = configNow?.engine !== 'rust' && !rustNext;
+  if (rustNext) {
+    // Its folder has no database to migrate. The engine of this release takes over at the next command, so that one needn't wait for it or need the network.
+    report.schema = 'not_needed';
+    try {
+      const { engineProgram } = await import('../core/rust-next/program.ts');
+      report.rust_engine = await engineProgram(configNow);
+      console.log(`  The Rust engine is ready: ${report.rust_engine}`);
+    } catch (e) {
+      const msg = [(e as Error).message, (e as { suggestion?: string }).suggestion].filter(Boolean).join(' ');
+      console.warn(`\n${msg}`);
+      report.warnings.push(msg);
+    }
+  }
   // Mechanical: run every outstanding migration. Idempotent; exits 0 quickly
   // when nothing is pending. Stays inside the same process so a long Phase F
   // (autopilot install) doesn't hit a subprocess boundary.
@@ -1165,6 +1182,8 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     // Best-effort cosmetic surface; never block post-upgrade.
   }
 
+  const gskills = (await import('./setup-gskills.ts')).gskillsUpgradeOffer();
+  if (gskills) { console.log(`\n${gskills.message}`); report.gskills = gskills; }
   // v0.36 DX: skillpack reference sweep. After an upgrade, the gbrain bundle
   // may have shipped changes to scaffolded skills the host already has on
   // disk. Run `reference --all` automatically and print a one-line-per-skill
@@ -1182,7 +1201,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   // doesn't engine-connect (lightweight TTY check only). The actual
   // recommendations need engine access via `gbrain onboard --check`;
   // the banner just nudges the user to run it.
-  try {
+  if (!rustNext) try {
     const { runUpgradeBanner } = await import('../core/onboard/init-nudge.ts');
     // The banner doesn't actually use the engine today; passing null-equivalent
     // would require a type widening. Skip the engine arg and let the banner
@@ -1192,7 +1211,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     // Fail-open per A18: never crash post-upgrade from the banner.
   }
   // #6317 (I2): the supervisor's step; bare, so the check inherits its default window.
-  (json ? console.error : console.log)(`Next: ${MOVEMENT_SUPERVISOR_STEP}`);
+  if (!rustNext) (json ? console.error : console.log)(`Next: ${MOVEMENT_SUPERVISOR_STEP}`);
   if (report.status === 'failed') setCliExitVerdict(finishPostUpgrade(json, report, 1, opError('migration_failed', `The database migrations did not finish: ${report.warnings.at(-1)}`, 'Fix the cause, then run `gbrain post-upgrade` again.')));
   else if (json) await writeJsonDocument(JSON.stringify(report));
 }
@@ -1206,7 +1225,10 @@ async function printSearchModeBanner(json = false): Promise<void> {
 interface PostUpgradeReport {
   status: 'ok' | 'failed';
   apply_migrations?: { exit_code: number };
-  schema?: 'up_to_date' | 'skipped' | 'skipped_thin_client';
+  /** `not_needed`: a brain on the opt-in Rust engine, whose program `rust_engine` is. */
+  schema?: 'up_to_date' | 'skipped' | 'skipped_thin_client' | 'not_needed';
+  rust_engine?: string;
+  gskills?: import('./setup-gskills.ts').GskillsOutcome;
   warnings: string[];
 }
 

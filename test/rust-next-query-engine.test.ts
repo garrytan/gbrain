@@ -61,6 +61,8 @@ const homes: string[] = [];
 let models: { port: number; stop(force?: boolean): void };
 /** Every passage the reranker was given. */
 let reranked: string[] = [];
+/** What happens while the reranker reads. */
+let meanwhile: (() => Promise<void>) | undefined;
 /** How often an embedding model was asked. */
 let embedded = 0;
 
@@ -143,6 +145,9 @@ describe.skipIf(!PROGRAM)('gbrain query with the real engine', () => {
       const body = await request.json() as { input?: string | string[]; documents?: string[] };
       if (body.documents) {
         reranked.push(...body.documents);
+        const happens = meanwhile;
+        meanwhile = undefined;
+        await happens?.();
         return Response.json({ results: body.documents.map((text, index) => ({ index, relevance_score: parseInt(sha256(text).slice(0, 6), 16) / 2 ** 24 })) });
       }
       embedded++;
@@ -193,6 +198,32 @@ describe.skipIf(!PROGRAM)('gbrain query with the real engine', () => {
     expect(await everything(among)).toEqual(owner);
     expect(reranked.filter(t => t.includes('Secret') || t.includes('lunch'))).toEqual([]);
   }, 600_000);
+
+  test('a page that is closed, or changed, while the reranker reads it isn\'t shown for that', async () => {
+    const home = await brain([...open, lunch]);
+    const url = `http://127.0.0.1:${models.port}/v1`;
+    const ask = async (who: string) => {
+      reranked = [];
+      const { out } = await run(['bun', '--no-env-file', 'src/cli.ts', 'query', 'batteries over lunch in Lisbon', '--as', who, '--limit', '50', '--json', '--timings'], { GBRAIN_HOME: home, LLAMA_SERVER_BASE_URL: url, GBRAIN_SEARCH_RERANK: 'llama-server-reranker:tiny', LLAMA_SERVER_RERANKER_BASE_URL: url });
+      const reply = JSON.parse(out);
+      expect(reply._meta.retrieval.rerank).toMatchObject({ state: 'done' });
+      return { slugs: reply.results.map((r: { slug: string }) => r.slug) as string[], text: out };
+    };
+    const before = await ask('alice');
+    expect(before.slugs).toContain('notes/lunch');
+    const changed = { ...lunch, slug: 'notes/dinner', title: 'Dinner', text: 'In Lisbon we had batteries for lunch, again.' };
+    meanwhile = () => load(home, [makePrivate('notes/lunch'), page(changed)], [changed]);
+    const during = await ask('alice');
+    expect(meanwhile).toBeUndefined();
+    expect(reranked.some(t => t.includes('Lix Example over lunch'))).toBe(true);
+    expect(during.text).not.toContain('over lunch');
+    expect(during.text).not.toContain('over dinner');
+    expect([...during.slugs, 'notes/lunch'].sort()).toEqual([...before.slugs].sort());
+    const after = await ask('alice');
+    expect(after.slugs).not.toContain('notes/lunch');
+    expect(reranked.filter(t => t.includes('over lunch'))).toEqual([]);
+    expect((await ask('bob')).slugs).toContain('notes/lunch');
+  }, 120_000);
 
   test('everybody reads what they were given and what is private to them, from the next question on in every session', async () => {
     const home = await brain([...secret.slice(0, 3), ...open, lunch, team]);

@@ -323,23 +323,50 @@ export const isTrouble = (lines: string[]): boolean => lines.some(line => { cons
 /** Whether a line answers the payment, and isn't only about what stands in the card fields. */
 export const isAnswer = (line: string): boolean => verdict([line]) === 'thanks' || isRefusal([line]);
 
+/** Every kind of digit as the plain one, so that no way to write a number is missed. A digit in a circle that has no plain form is a dot. */
+const readable = (text: string): string => text.normalize('NFKC').replace(/\p{Nd}/gu, digit => {
+  let before = 0;
+  while (/\p{Nd}/u.test(String.fromCodePoint(digit.codePointAt(0)! - 1 - before))) before++;
+  return String(before % 10);
+}).replace(/(?![\d〇])\p{N}/gu, '•');
+
 /**
- * The part of these lines that matters most, for the owner to read. Null when there is nothing, or when more than four
- * digits in a row of the card number stand in it.
+ * Every word of the shop's page goes through here before it leaves the browser: the part of these lines that matters most.
+ * With the card at hand it is null when more than four digits in a row of its number stand in it, whatever is between them,
+ * or its first four, since GBrain itself tells the last four. Without the card, as in a later look, there is nothing to compare with, so no digit is left.
  */
-export function forOwner(lines: string[], number: string, cvc: string): string | null {
-  // NFKC makes wide digits plain. Arabic and Persian ones stay as they are, so they come after it.
-  const readable = (text: string): string => text.normalize('NFKC').replace(/[\u0660-\u0669\u06f0-\u06f9]/g, digit => String(digit.charCodeAt(0) & 15));
-  const digits = readable(lines.join('\n')).replace(/\D/g, '');
-  for (let at = 0; at + 5 <= number.length; at++) if (digits.includes(number.slice(at, at + 5))) return null;
-  const from = Math.max(0, lines.findIndex(line => verdict([line]) !== null) - 1);
-  return readable(lines.slice(from).join('\n')).replace(/\d+/g, digits => digits === cvc ? '•'.repeat(cvc.length) : digits).slice(0, 600).trim() || null;
+export function forOwner(lines: string[], number: string | null, cvc: string | null): string | null {
+  if (number) {
+    const digits = readable(lines.join('\n')).replace(/\D/g, ''), [first, last] = [number.slice(0, 4), number.slice(-4)], begins = digits.indexOf(first);
+    for (let at = 0; at + 5 <= number.length; at++) if (digits.includes(number.slice(at, at + 5))) return null;
+    if (begins >= 0 && (first !== last || digits.includes(last, begins + 4))) return null;
+  }
+  const from = Math.max(0, lines.findIndex(line => verdict([line]) !== null) - 1), text = readable(lines.slice(from).join('\n'));
+  const code = cvc && compile(`(?<!\\d)${[...cvc].join('[\\s\\p{Cf}\\p{M}\\p{Pd}]{0,3}')}(?!\\d)`, 'gu');
+  return [...(number ? code ? text.replace(code, '•'.repeat(cvc.length)) : text : text.replace(/\p{N}/gu, '•'))].slice(0, 600).join('').trim() || null;
 }
 
 /** The shop's own word for the order, to be quoted: its sentence and the number it gave the order. */
 export interface Confirmation { says: string | null; order_number: string | null }
-const NUMBER = compile(`(?:${Object.values(LANGUAGES).map(({ order }) => order).join('|')}|bestell|auftrags?)\\p{L}{0,8}[ .-]{0,2}(?:number|no|nr|id|ref(?:erence)?|nummer|num[ée]ro|número|n[°º]|番号|[编編]?[号號]码?|번호)?(?: (?:is|lautet|est|es|è|é))?[ .:：#№\\n-]{0,4}(?<number>(?=[a-z\\d-]*\\d{3})(?!\\d{4}-\\d\\d-\\d\\d)[a-z\\d][a-z\\d-]{2,29})(?![\\p{L}\\d]|[.,/:]\\d|\\s?\\p{Sc})`, 'iu');
-export function confirmation(lines: string[]): Confirmation {
-  const tidy = (text: string): string => text.normalize('NFKC').replace(/[\p{C}\s]+/gu, ' ').trim();
-  return { says: tidy(lines.find(line => verdict([line]) === 'thanks') ?? '') || null, order_number: NUMBER.exec(lines.map(tidy).join('\n'))?.groups!.number ?? null };
+const NUMBER = compile(`(?:${Object.values(LANGUAGES).map(({ order }) => order).join('|')}|bestell|auftrags?)(?:(?!xx)\\p{L}){0,8}(?:[ .-]{0,2}(?:number|no|nr|id|ref(?:erence)?|nummer|num[ée]ro|número|n[°º]|番号|[编編]?[号號]码?|번호))?(?: (?:is|lautet|est|es|è|é)(?=[ :：#№\\n]))?(?<gap>[ .:：#№\\n-]{0,6})(?<number>(?=[a-z\\d-]{0,27}\\d{3})(?!\\d{4}-\\d\\d-\\d\\d)[a-z\\d][a-z\\d-]{1,28}[a-z\\d])(?![\\p{L}\\d]|[.,/:]\\d|\\s?\\p{Sc}|-+[\\p{L}\\d])`, 'iu');
+const tidy = (text: string): string => text.normalize('NFKC').replace(/[\p{C}\s]+/gu, ' ').trim();
+/** The number the shop gave the order, what stands between it and the word for it, and the rest of its line. */
+function orderIn(lines: string[]): { order: string; gap: string; rest: string } | null {
+  const text = lines.map(tidy).join('\n'), found = NUMBER.exec(text);
+  return found && { order: found.groups!.number!, gap: found.groups!.gap!, rest: text.slice(found.index + found[0].length).split('\n', 1)[0]! };
+}
+export const confirmation = (lines: string[]): Confirmation => ({ says: tidy(lines.find(line => verdict([line]) === 'thanks') ?? '') || null, order_number: orderIn(lines)?.order ?? null });
+
+/** What may stand around an order number for it to be quoted without the card: before it one ":" or "#", after it nothing, a word, a small count or a date. Anything else could be the rest of a card number, or the signs that hide it. */
+const LEADS_IN = /^\.?\s*[:：-]?\s*[#№]?\s*$/u, STANDS_ALONE = /^(?:[.,;:!)]?$| ?[.,;:!)|\p{Pd}]? ?(?:\(?(?:\d\d? )?(?!x+(?!\p{L}))\p{L}|(?:20\d\d([./-])(?:0?[1-9]|1[0-2])\1[0-3]?\d|[0-3]?\d([./-])[0-3]?\d\2 ?20\d\d)(?!\d)))/iu;
+/**
+ * The shop's sentence and the order number from these lines as they may leave the browser. The number and the code are null
+ * when the card isn't known any more: then an order number is only quoted when it is shorter than a card number and
+ * nothing in or around it looks like the rest of one.
+ */
+export function quoted(lines: string[], number: string | null, cvc: string | null): { shop_says?: string; order_number?: string } {
+  const { says } = confirmation(lines), sentence = says && forOwner([says], number, cvc), found = orderIn(lines);
+  const alone = found && (number ? forOwner([found.order + found.rest], number, cvc) : found.order.replace(/\D/g, '').length < 12 && !/x-*x|--/i.test(found.order) && LEADS_IN.test(found.gap) && STANDS_ALONE.test(found.rest));
+  const order = alone ? number ? forOwner([found.order], number, cvc) : found.order : null;
+  return { ...(sentence ? { shop_says: [...sentence].slice(0, 200).join('') } : {}), ...(order ? { order_number: order } : {}) };
 }

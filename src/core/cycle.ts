@@ -75,7 +75,7 @@ export type CyclePhase =
   | 'content_repair' // #6377: the rest of the content-repair lane (slug conflicts and later kinds), right after fence_repair
   | 'unindexed_files' // #6865: committed files with no page and no hold, scheduled for a re-screen on the next sync
   | 'resolve_symbol_edges'
-  | 'patterns' | 'recompute_emotional_weight' | 'consolidate'
+  | 'patterns' | 'recompute_emotional_weight'
   // v0.36.1.0 Hindsight calibration wave:
   //  - propose_takes: LLM scans markdown prose, proposes gradeable claims
   //    to a review queue. User accepts/rejects via `gbrain takes propose`.
@@ -166,16 +166,7 @@ export const ALL_PHASES: CyclePhase[] = [
   // v0.29 — runs AFTER extract + synthesize so it sees the union of
   // sync-touched + synthesize-written pages with fresh tag + take state.
   'recompute_emotional_weight',
-  // v0.31: cluster unconsolidated facts per (source_id, entity_slug);
-  // Sonnet-synthesize one take per cluster; INSERT into takes(kind='fact');
-  // mark facts consolidated_at + consolidated_into. Never DELETE — facts
-  // stay as audit trail. Placed AFTER patterns (graph-fresh) and BEFORE
-  // embed (so the new takes get embedded same-cycle).
-  'consolidate',
   // v0.36.1.0 Hindsight calibration wave. Ordering rationale:
-  //   - propose_takes AFTER consolidate so the proposal LLM sees the
-  //     freshly-consolidated takes when deciding what's NOT yet captured
-  //     (F2 fence-dedup).
   //   - grade_takes AFTER propose so newly-accepted proposals from the
   //     queue are eligible for grading on the next cycle (manual accept
   //     can land between cycle runs; auto-accept is intentionally NOT a
@@ -206,7 +197,7 @@ export const ALL_PHASES: CyclePhase[] = [
   'conversation_facts_backfill',
   // v0.41.20.0 SkillOpt — self-evolving skills phase. Dispatch order
   // places it AFTER the main graph-mutating cluster (extract, patterns,
-  // consolidate, calibration, conversation-facts) so any skill that
+  // calibration, conversation-facts) so any skill that
   // depends on cross-session themes gets optimized against the freshest
   // state — strictly fresher than "right after patterns" since downstream
   // phases also mutate state the optimizer reads. Default OFF; opt-in via
@@ -331,8 +322,7 @@ export const LAST_GLOBAL_AT_KEY = 'autopilot.last_global_at';
  * coordinate via the cycle lock. Only orphans is truly read-only
  * and skips the lock. patterns mutates DB (writes pattern pages) so
  * it acquires the lock; synthesize too. v0.26.5 adds purge (DELETE-cascade
- * across pages and sources). v0.31 adds consolidate (writes takes rows
- * + facts UPDATEs).
+ * across pages and sources).
  */
 const NEEDS_LOCK_PHASES: ReadonlySet<CyclePhase> = new Set([
   'lint',
@@ -350,7 +340,6 @@ const NEEDS_LOCK_PHASES: ReadonlySet<CyclePhase> = new Set([
   'patterns',
   // v0.29 — writes pages.emotional_weight column.
   'recompute_emotional_weight',
-  'consolidate',
   // v0.36.1.0 — propose_takes / grade_takes / calibration_profile all
   // mutate DB state (take_proposals, take_grade_cache, calibration_profiles)
   // so they coordinate via the cycle lock.
@@ -474,29 +463,11 @@ export interface CycleReport {
     purged_sources_count: number;
     /** v0.26.5: number of page rows hard-deleted by the purge phase. */
     purged_pages_count: number;
-    /** v0.31: number of facts promoted to takes by the consolidate phase. */
+    /** Always 0: the consolidate phase and the stray-page merge are gone; the keys stay for readers of this report. */
     facts_consolidated: number;
-    /** v0.31: number of new takes created by the consolidate phase. */
     consolidate_takes_written: number;
-    /**
-     * v0.35.5: number of phantom unprefixed entity pages (e.g. `alice.md`)
-     * redirected to their canonical prefixed slugs (`people/alice-example`)
-     * by the phantom-redirect pre-pass inside `extract_facts`. Capped per
-     * cycle by `GBRAIN_PHANTOM_REDIRECT_LIMIT` (default 50).
-     */
     phantoms_redirected: number;
-    /**
-     * v0.35.5: number of phantom pages skipped because their canonical
-     * resolved to multiple candidates. Operator must triage manually via
-     * the `~/.gbrain/audit/phantoms-YYYY-Www.jsonl` audit log.
-     */
     phantoms_ambiguous: number;
-    /**
-     * v0.35.5: number of phantom pages skipped because the disk fence and
-     * DB body disagreed on the parsed fact row set, OR because the redirect
-     * commit phase failed mid-way and surfaces as drift on retry. Audit log
-     * records the specific reason.
-     */
     phantoms_skipped_drift: number;
   };
   /** #6696 (A4): `write_capacity_low` / `write_capacity_backpressure` when a cumulative write cap needs attention (every cycle, unthrottled). */
@@ -506,12 +477,6 @@ export interface CycleReport {
 export interface CycleOpts {
   /** If true, no writes to filesystem or DB. All phases honor this. */
   dryRun?: boolean;
-  /**
-   * #6023: caller trust for the consolidate dry-run preview. Only the local
-   * CLI (`remote: false`) sees private fact text in `details.clusters`;
-   * minion handlers and anything else leave it unset (fail-closed).
-   */
-  remote?: boolean;
   /** Defaults to ALL_PHASES. Pass a subset for --phase lint etc. */
   phases?: CyclePhase[];
   /**
@@ -558,6 +523,8 @@ export interface CycleOpts {
    * loop bug (codex finding #3).
    */
   synthBypassDreamGuard?: boolean;
+  /** #13355: the one concept page synthesize_concepts refreshes, over somebody's edit of it. */
+  replaceEditedConcept?: string;
   /**
    * Force the orphans phase to scan brain-wide even when `brainDir` resolves to
    * a source. Used by autopilot global maintenance, whose phase set is
@@ -615,7 +582,7 @@ export interface CycleOpts {
    * Never reads or writes config — the phase still evaluates its config
    * gate every call; this only overrides the boolean OUTCOME for that one
    * call. Applies to: patterns, synthesize, conversation_facts_backfill,
-   * skillopt, lint, consolidate (the phases that gate on a `.enabled` config
+   * skillopt, lint (the phases that gate on a `.enabled` config
    * key read inside the phase's own module). Does NOT apply to
    * extract_atoms / synthesize_concepts — those are pack-gated via
    * `packDeclaresPhase`, a different mechanism with its own existing
@@ -1310,8 +1277,9 @@ async function runPhaseSync(
     // GST-3337: config.syncEnabled=false keeps every unattended sync (dream, the autopilot cycle) off the source; only an explicit gbrain sync --source runs it.
     if (sourceId && isSyncDisabledConfig((await engine.getSource(sourceId))?.config)) return { phase: 'sync', status: 'skipped', duration_ms: 0, details: { reason: 'sync_disabled', source_id: sourceId },
       summary: `automatic sync is off for source ${sourceId} (config.syncEnabled=false); only an explicit gbrain sync --source ${sourceId} syncs it` };
-    // #7630: with no matching source, a relative default local_path would leave this sync on the global anchors; refuse like sync does.
-    if (!sourceId) await (await import('./sync-applicability.ts')).assertSyncAnchorAbsolute(engine, { sourceId: 'default' });
+    // No active source matches the folder: this sync names no source, so it leaves out what registered checkouts hold (with #7630's anchor check).
+    const unscoped = sourceId !== undefined ? {} : await (await import('./cycle/unscoped-sync.ts')).planUnscopedSync(engine, brainDir);
+    if (unscoped.held) return unscoped.held;
     // #5255: managed sync refuses `git pull`; a cycle syncs local HEAD and reports it (explicit sync keeps refusing).
     const managedPullSkipped = pull && await isManagedBrain(engine);
     const result = await performSync(engine, {
@@ -1324,6 +1292,7 @@ async function runPhaseSync(
                                            // If extract isn't scheduled (e.g. `gbrain dream --phase sync`),
                                            // sync's inline extract still runs to preserve prior behavior.
       drainHolder: { kind: 'cycle', id: null }, // #6712 PR 1: a busy drain lease skips like a busy sync lock
+      ...(unscoped.exclude ? { exclude: unscoped.exclude } : {}),
       onProgress: cycleSyncProgress(progress), ...(signal ? { signal } : {}),
     });
     const syncedCount = result.added + result.modified;
@@ -1368,7 +1337,7 @@ async function runPhaseSync(
         ...(result.reason ? { syncReason: result.reason } : {}),
         ...(result.uncommitted ? { uncommitted: result.uncommitted } : {}),
         ...(pullBlock ? { pull_blocked: { code: pullBlock.code, paths: pullBlock.paths, fix: pullBlock.fix } } : {}),
-        dryRun,
+        ...(unscoped.exclude ? { left_out: unscoped.exclude } : {}), dryRun,
       },
       pagesAffected: result.pagesAffected,
     };
@@ -1526,7 +1495,6 @@ async function runPhaseExtract(
 
 async function runPhaseExtractFacts(
   engine: BrainEngine,
-  brainDir: string | null,
   sourceId: string,
   dryRun: boolean,
   changedSlugs?: string[],
@@ -1540,21 +1508,10 @@ async function runPhaseExtractFacts(
       drain: {},
       dryRun,
       sourceId,
-      brainDir: brainDir ?? undefined,
       signal,
       ...(deferEmbedding ? { deferEmbedding } : {}),
     });
 
-    // v0.35.5: phantom-redirect counters bubble up alongside the existing
-    // fact-reconcile counts. We summarize the phantom counters in the
-    // human-readable summary line when any non-zero phantom work happened
-    // so the daily cycle report makes the cleanup visible.
-    const phantomSummary = (result.phantomsRedirected
-      || result.phantomsAmbiguous
-      || result.phantomsSkippedDrift
-      || result.phantomsHeldLegacyRows)
-      ? `, ${result.phantomsRedirected} phantom(s) redirected (${result.phantomsAmbiguous} ambiguous, ${result.phantomsSkippedDrift} drift-skipped${result.phantomsHeldLegacyRows ? `, ${result.phantomsHeldLegacyRows} held for unfenced fact rows` : ''})`
-      : '';
     // #1928: a reconcile that deletes far more facts than it reinserts is the
     // signature of the conversation-facts wipe (factsDeleted 1829, inserted 0
     // read as a no-op "ok" before this guard). Surface net deletion above a
@@ -1583,7 +1540,7 @@ async function runPhaseExtractFacts(
       phase: 'extract_facts',
       status: result.warnings.length > 0 ? 'warn' : 'ok',
       duration_ms: 0,
-      summary: `${result.factsInserted} fact(s) reconciled across ${result.pagesScanned} page(s)${phantomSummary}` + guardSummary +
+      summary: `${result.factsInserted} fact(s) reconciled across ${result.pagesScanned} page(s)` + guardSummary +
         (result.warnings.length > 0 ? ` (${result.warnings.length} warning(s))` : ''),
       details: {
         pagesScanned: result.pagesScanned,
@@ -1595,16 +1552,6 @@ async function runPhaseExtractFacts(
         legacyPages: result.legacyPages,
         pagesFailed: result.pagesFailed,
         warnings: result.guardTriggered ? result.warnings : result.warnings.slice(0, 5),
-        // v0.35.5: phantom counters surfaced so extractTotals() can lift
-        // them to CycleReport.totals and the daily report makes the
-        // cleanup visible.
-        phantoms_scanned: result.phantomsScanned,
-        phantoms_redirected: result.phantomsRedirected,
-        phantoms_ambiguous: result.phantomsAmbiguous,
-        phantoms_skipped_drift: result.phantomsSkippedDrift,
-        phantoms_held_legacy_rows: result.phantomsHeldLegacyRows,
-        phantoms_lock_busy: result.phantomsLockBusy,
-        phantoms_more_pending: result.phantomsMorePending,
         ...(decideConflict ? { decide_conflict: decideConflict } : {}),
       },
     };
@@ -1689,7 +1636,7 @@ async function runPhaseResolveSymbolEdges(
 
 async function runPhaseEmbed(engine: BrainEngine, dryRun: boolean, signal?: AbortSignal): Promise<PhaseResult> {
   try {
-    if (!dryRun && (loadConfig()?.embedding_disabled === true || await engine.getConfig('embedding_disabled') === 'true')) {
+    if (!dryRun && (loadConfig()?.embedding_disabled === true || await (await import('./config-switches.ts')).readSwitch(engine, 'embedding_disabled', false))) {
       return { phase: 'embed', status: 'skipped', duration_ms: 0, summary: 'embeddings disabled; no provider call made', details: { reason: 'embedding_disabled' } };
     }
     const [{ runEmbedCore }, restamp] = await Promise.all([import('../commands/embed.ts'), dryRun ? null : import('./embedding-restamp.ts').then(m => m.restampCycleSignatures(engine, signal))]);
@@ -2175,9 +2122,9 @@ async function runCycleUnscoped(
       };
   let lockStolenAbort = false;
   // Raced variant for the long phases (synthesize / extract_atoms / patterns
-  // / synthesize_concepts / recompute_emotional_weight / consolidate): even
+  // / synthesize_concepts / recompute_emotional_weight): even
   // where their opts now carry the signal (#4077 synthesize/patterns,
-  // consolidate, #4797 recompute), a steal must be able to
+  // #4797 recompute), a steal must be able to
   // stop the WAIT while the phase unwinds cooperatively; extract_atoms and
   // synthesize_concepts still can't carry one (W6). Steal-free cycles behave
   // byte-identically to timePhase.
@@ -2403,12 +2350,8 @@ async function runCycleUnscoped(
         });
       } else {
         progress.start('cycle.extract_facts');
-        // v0.35.5 (codex #10): thread sourceId so multi-source brains route
-        // the phantom-redirect pass to the right source, and brainDir so
-        // the redirect handler can read/write disk fences. brainDir is the
-        // already-resolved cycle scope; sourceId defaults to 'default' when
-        // the sources table doesn't recognize this brainDir (pre-multi-
-        // source installs).
+        // sourceId defaults to 'default' when the sources table doesn't
+        // recognize this brainDir (pre-multi-source installs).
         const xfSourceId = cycleSourceId ?? 'default';
         // #1928: extract_facts is DESTRUCTIVE (wipe-and-reinsert per page). It
         // must NOT inherit the "sync failed ⇒ undefined ⇒ full walk" fallback
@@ -2425,7 +2368,7 @@ async function runCycleUnscoped(
         const syncRanButFailed = syncAttempted && syncPagesAffected === undefined;
         const xfSlugs = syncRanButFailed ? [] : (sourceWindow?.slugs ?? syncPagesAffected);
         const { result, duration_ms } = await timePhase(() =>
-          runPhaseExtractFacts(engine, brainDir, xfSourceId, dryRun, xfSlugs, cycleSignal, opts.deferFactEmbedding), 'extract_facts');
+          runPhaseExtractFacts(engine, xfSourceId, dryRun, xfSlugs, cycleSignal, opts.deferFactEmbedding), 'extract_facts');
         result.duration_ms = duration_ms;
         phaseResults.push(result);
         progress.finish();
@@ -2609,7 +2552,7 @@ async function runCycleUnscoped(
           // v0.41.19.0 (T3): closure refreshes cycle lock + fires outer hook.
           yieldDuringPhase: buildYieldDuringPhase(lock, opts.yieldDuringPhase, onStolen),
           // v0.41.19.0 (T4): pass same reporter (not a child).
-          progress, signal: scSignal?.signal,
+          progress, signal: scSignal?.signal, replaceEdited: opts.replaceEditedConcept,
         }), 'synthesize_concepts').finally(() => scSignal?.dispose());
         result.duration_ms = duration_ms;
         phaseResults.push(result);
@@ -2639,7 +2582,7 @@ async function runCycleUnscoped(
         // cycle, do incremental over their union. If neither phase ran (e.g.,
         // user passed `--phase recompute_emotional_weight`), do full walk.
         const incremental = unionSlugSets(syncPagesAffected, synthesizeWrittenSlugs, sourceWindow?.slugs);
-        // #4797: raced + signal + lock-refresh + progress, like consolidate —
+        // #4797: raced + signal + lock-refresh + progress —
         // the full-brain write is sliced inside the phase; these hooks fire
         // between slices so a long first run stays observable and abortable.
         const { result, duration_ms } = await racedTimePhase(() =>
@@ -2658,43 +2601,8 @@ async function runCycleUnscoped(
       await safeYield(opts.yieldBetweenPhases);
     }
 
-    // ── Phase 8 (v0.31): consolidate facts → takes ──────────────
-    // Cluster unconsolidated facts per entity, Sonnet-synthesize one take
-    // per cluster, INSERT into takes(kind='fact'), mark facts as
-    // consolidated_into. Never DELETE — facts are the audit trail.
-    if (phases.includes('consolidate')) {
-      checkAborted(cycleSignal);
-      if (!engine) {
-        phaseResults.push({
-          phase: 'consolidate',
-          status: 'skipped',
-          duration_ms: 0,
-          summary: 'no database connected',
-          details: { reason: 'no_database' },
-        });
-      } else {
-        progress.start('cycle.consolidate');
-        const { runPhaseConsolidate } = await import('./cycle/phases/consolidate.ts');
-        const { result, duration_ms } = await racedTimePhase(() => runPhaseConsolidate(engine, {
-          dryRun, once: opts.onceForPhase === 'consolidate',
-          remote: opts.remote,
-          sourceId: cycleSourceId,
-          // W0 (Tier-1 #1): wrap the caller hook so this phase ALSO refreshes
-          // the cycle lock (pre-fix these sites passed the raw — in production
-          // always-undefined — hook, so long phases never refreshed).
-          yieldDuringPhase: buildYieldDuringPhase(lock, opts.yieldDuringPhase, onStolen),
-          signal: cycleSignal,
-        }), 'consolidate');
-        result.duration_ms = duration_ms;
-        phaseResults.push(result);
-        progress.finish();
-      }
-      await safeYield(opts.yieldBetweenPhases);
-    }
-
     // ── v0.36.1.0 calibration phases (propose_takes → grade_takes →
-    //    calibration_profile). These run AFTER consolidate so the proposal
-    //    LLM sees newly-promoted facts, AFTER any take resolutions made
+    //    calibration_profile). These run AFTER any take resolutions made
     //    earlier in the cycle, and BEFORE embed so the calibration
     //    narrative is available for downstream surfaces.
     //
@@ -3252,16 +3160,6 @@ function extractTotals(phases: PhaseResult[]): CycleReport['totals'] {
     } else if (p.phase === 'purge' && p.details) {
       t.purged_sources_count = Number(p.details.purged_sources_count ?? 0);
       t.purged_pages_count = Number(p.details.purged_pages_count ?? 0);
-    } else if (p.phase === 'consolidate' && p.details) {
-      t.facts_consolidated = Number(p.details.facts_consolidated ?? 0);
-      t.consolidate_takes_written = Number(p.details.takes_written ?? 0);
-    } else if (p.phase === 'extract_facts' && p.details) {
-      // v0.35.5: phantom-redirect counters live inside the extract_facts
-      // phase's details block (the pre-pass runs before the main reconcile
-      // loop and stamps its counts in the same phase result).
-      t.phantoms_redirected = Number(p.details.phantoms_redirected ?? 0);
-      t.phantoms_ambiguous = Number(p.details.phantoms_ambiguous ?? 0);
-      t.phantoms_skipped_drift = Number(p.details.phantoms_skipped_drift ?? 0);
     }
   }
   return t;

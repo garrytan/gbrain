@@ -33,7 +33,11 @@ export interface SyncManifest {
 }
 
 /** #6729: why an inexact Git rename did not keep its page identity (see `confirmRenameIdentities`). */
-export type RenameDowngradeReason = 'id_conflict' | 'id_shared' | 'id_one_side' | 'title_not_unique' | 'slug_not_unique' | 'no_identity_signal';
+export type RenameDowngradeReason = 'id_conflict' | 'id_shared' | 'id_one_side' | 'title_not_unique' | 'slug_not_unique' | 'no_identity_signal'
+  /** #13241: the new name was a live page with other readers, so the old page's records stay on it. */
+  | 'access_differs'
+  /** #13241: the file at the new name was not imported into the live page there, or its text is not on one file and one old page alone: the old page's records stay on it. */
+  | 'target_not_imported' | 'several_files';
 /** Where a rename side's frontmatter was read: a committed blob, or the file on disk (the dirty-tree manifest's target side). */
 export type RenameSideSource = 'commit' | 'working_tree';
 export interface DowngradedRename { from: string; to: string; similarity: number; reason: RenameDowngradeReason;
@@ -284,7 +288,7 @@ export function isImageFilePath(path: string): boolean {
 }
 
 export function isMarkdownFilePath(path: string): boolean {
-  return path.endsWith('.md') || path.endsWith('.mdx');
+  return /\.mdx?$/i.test(path);
 }
 
 /** The image side of the brain is on: the sync walker admits images, managed sync imports them (#6529) and `embed --stale` sweeps them. */
@@ -369,13 +373,29 @@ export function matchesAnyGlob(path: string, patterns?: string[]): boolean {
 }
 
 /**
+ * Every reading of a list that isn't clean JSON: the pieces between commas and lines, the same without a list's brackets
+ * (`[private/`, `drafts/]`), and each whole quoted string (`"caf\\u00e9/"`, `"a, b/"`, `'private/'`). A reading that is
+ * wrong matches nothing; one that is missing lets an excluded folder in.
+ */
+function looseListPatterns(value: string): string[] {
+  const pieces = value.split(/[\n,]/).map(p => p.replace(/^\s*\[?\s*"/, '').replace(/"\s*\]?\s*$/, ''));
+  const bare = pieces.map(p => p.trim()).flatMap(p => [p.replace(/^\[/, ''), p.replace(/\]$/, ''), p.replace(/^\[/, '').replace(/\]$/, '')])
+    .filter(p => p.split('[').length === p.split(']').length); // a name such as `[old]/` keeps its own
+  const quoted = [...value.matchAll(/(?<=(?:^|[[,\n])\s*)(["'])((?:\\.|(?!\1)[^\\\n])*)\1(?=\s*(?:$|[\],\n]))/g)].map(([whole, quote, text]) => {
+    try { return JSON.parse(quote === '"' ? whole : `"${text!.replace(/\\'/g, "'").replace(/"/g, '\\"')}"`) as string; } catch { return text!; }
+  });
+  return [...pieces, ...bare, ...quoted];
+}
+
+/**
  * The globs of a stored `sync.exclude` (commas, lines or a JSON list, also one with a path added behind it) and a run's
  * `--exclude`, ready to match against a path relative to the source root: a leading `/` or `./` means that root, and a folder (`raw/`) means everything in it (#13603).
  */
 export function excludeGlobs(stored: string | null | undefined, extra: readonly string[] = []): string[] {
+  const value = stored ?? '';
   let listed: unknown;
-  try { listed = JSON.parse(stored ?? ''); } catch { /* not a JSON list */ }
-  const patterns = Array.isArray(listed) && listed.every(p => typeof p === 'string') ? listed as string[] : (stored ?? '').split(/[\n,]/).map(p => p.replace(/^\s*\[?\s*"/, '').replace(/"\s*\]?\s*$/, ''));
+  try { listed = JSON.parse(value); } catch { /* not a JSON list */ }
+  const patterns = Array.isArray(listed) && listed.every(p => typeof p === 'string') ? listed as string[] : looseListPatterns(value);
   return [...new Set([...extra, ...patterns].map(p => p.trim().replace(/^(?:\.?\/)+/, '')).filter(Boolean)
     .map(p => (p.endsWith('/') ? `${p}**` : p)))];
 }

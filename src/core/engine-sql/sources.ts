@@ -14,6 +14,7 @@ import type { RawQuery } from './executor.ts';
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { renderFragment } from './fragment.ts';
 import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
+import { dropSourceFromGrants } from '../grants/removed-source.ts';
 import { scrubCapturedSource } from '../persistence/capture-scrub.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 
@@ -298,7 +299,8 @@ export interface DefaultSourceSplit { defaultPages: number; nonDefaultPages: num
  * context_volunteer_events rows, and each eval candidate's captured slugs that no other source the candidate covers
  * still has a page for (retrieval_weights and mention_gazetteer_entries cascade from sources). #9146: also the
  * source's core_edit_notices and write_gate_holds with the holds' receipts (take_proposals, open_loops, page_aliases,
- * slug_aliases and slug_rename_history cascade from sources). Every removal runs
+ * slug_aliases and slug_rename_history cascade from sources). #12599: also its pinned_questions and their
+ * question_evidence, which the standing_questions phase kept paying to answer. Every removal runs
  * them in the statement that deletes the sources row (gated on that delete), so the source and those rows go
  * together, then again in a later statement: that statement reads past a feedback write or eval capture that held one
  * of the source's page rows while the delete waited for it (a later one finds no page).
@@ -311,6 +313,8 @@ export function removedSourceScrubCtes(sourceId: string, gate: SqlFragment): Sql
        scrub_retrieval_feedback AS (DELETE FROM retrieval_feedback WHERE source_id = ${sourceId} AND ${gate}),
        scrub_context_volunteer_events AS (DELETE FROM context_volunteer_events WHERE source_id = ${sourceId} AND ${gate}),
        scrub_core_edit_notices AS (DELETE FROM core_edit_notices WHERE source_id = ${sourceId} AND ${gate}),
+       scrub_pinned_questions AS (DELETE FROM pinned_questions WHERE source_id = ${sourceId} AND ${gate}),
+       scrub_question_evidence AS (DELETE FROM question_evidence WHERE source_id = ${sourceId} AND ${gate}),
        scrub_write_gate_holds AS (DELETE FROM write_gate_holds WHERE source_id = ${sourceId} AND ${gate} RETURNING id::text AS id),
        scrub_write_gate_receipts AS (DELETE FROM write_gate_receipts r USING scrub_write_gate_holds h WHERE r.target_table = 'write_gate_holds' AND r.target_id = h.id),
        scrub_eval_candidates AS (UPDATE eval_candidates c
@@ -449,6 +453,7 @@ export async function deleteSourceRecord(exec: SqlExecutor, id: string, opts: { 
      UNION ALL SELECT NULL, n FROM stranded WHERE n > 0 AND EXISTS (SELECT 1 FROM sources WHERE id = ${id} ${expired})`);
     stranded = Number(rows.find(row => row.id === null)?.stranded ?? 0);
     if (stranded || !rows.length) throw kept;
+    await dropSourceFromGrants(tx, id);
     return true;
   }).catch(error => { if (error !== kept) throw error; return false; });
   if (!deleted) return { deleted, stranded };

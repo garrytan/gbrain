@@ -12,9 +12,9 @@ import { HANDS_OFF_BRAIN_FILES, inspectPgliteDataDir, type RepairFailedMarker } 
 
 export const WAL_REPAIR_BACKUP_SUFFIX = '.wal-repair-backup-';
 
-export const WAL_REPAIR_RISK = 'Data files are preserved; transactions not checkpointed before the corruption may be lost, and indexes are '
-  + 'not rebuilt (run gbrain reindex --vectors afterwards). Before the reset the current pg_wal and postmaster.pid are moved, '
-  + `and pg_control copied, into a sibling <data-dir>${WAL_REPAIR_BACKUP_SUFFIX}<timestamp> folder; nothing is deleted.`;
+export const WAL_REPAIR_RISK = 'Data files are preserved; transactions not checkpointed before the corruption may be lost. Before the reset the whole folder '
+  + `is copied into a sibling <data-dir>${WAL_REPAIR_BACKUP_SUFFIX}<timestamp> folder, and nothing is deleted. The next open rebuilds the indexes from the rows and names any row it `
+  + 'can\'t read, which takes a few minutes on a large brain. The vector indexes are not rebuilt: run gbrain reindex --vectors afterwards.';
 
 export { HANDS_OFF_BRAIN_FILES } from './pglite-repair.ts';
 

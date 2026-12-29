@@ -6,6 +6,7 @@
 use crate::beside::{self, Held};
 use crate::change::{date_and_time, purged_text, stay_private};
 use crate::follow::{Commit, Content, File, Followed, Outcome, Since};
+use crate::goes_along::Place;
 use crate::rows::{
     Before, Body, Chunk, Link, Older, Page, Saving, TimelineEntry, Unread, Withdrawal,
 };
@@ -91,6 +92,9 @@ pub struct OnDisk {
     pub was: Option<String>,
     /// The file it was moved from said in Git that it's private.
     pub was_private: bool,
+    /// When it was first and last changed, in seconds since 1970, as far as Git's commits or the save say. Otherwise it's from when it is read. A store that
+    /// only goes on to a newer commit takes the time when it does so for the last.
+    pub times: Option<(u64, u64)>,
 }
 /// How many older texts of a file are kept in mind, and for how many days.
 const OLDER: (usize, u64) = (10, 7);
@@ -141,13 +145,28 @@ pub(crate) fn read(pages: &dyn Pages, source: &str, files: &[OnDisk]) -> Vec<Rea
         Some(Read {
             withdrawal,
             slug: pages.slug(&f.path)?,
-            now: (f.bytes.as_ref()).and_then(|b| pages.read(source, &f.path, b).transpose()),
+            now: (f.bytes.as_ref()).and_then(|b| {
+                let mut now = pages.read(source, &f.path, b).transpose();
+                if let (Some(Ok(t)), Some((first, last))) = (&mut now, f.times) {
+                    t.content.page.created_at = date_and_time(first);
+                    t.content.page.updated_at = date_and_time(last);
+                }
+                now
+            }),
             path: f.path.clone(),
             from: f.from.clone(),
             was_private: f.was_private,
         })
     };
     files.iter().filter_map(one).collect()
+}
+/// What a pull brings is new to whoever asks what has changed here, however old its commits are. Asked once nobody else can write, so that nothing older comes
+/// after it.
+pub(crate) fn come_now(read: &mut [Read]) {
+    let now = date_and_time(crate::engine::now());
+    for t in read.iter_mut().filter_map(|r| r.now.as_mut()?.as_mut().ok()) {
+        t.content.page.updated_at.clone_from(&now);
+    }
 }
 fn days_ago() -> String {
     date_and_time(crate::engine::now().saturating_sub(OLDER.1 * 86_400))
@@ -157,6 +176,7 @@ pub(crate) fn on_disk(s: &Saving) -> Vec<OnDisk> {
         path: f.path.clone(),
         bytes: f.bytes.as_ref().map(|b| b.0.clone()),
         from: f.from.clone(),
+        times: (s.save.at != 0).then_some((s.save.at, s.save.at)),
         ..OnDisk::default()
     };
     let left = s.save.files.iter().filter_map(|f| f.from.clone());
@@ -262,17 +282,36 @@ impl Writer<'_> {
         }
         if !s.after.is_empty() {
             for path in &s.opens {
-                self.leaves(&s.source, path, pages)?;
+                self.leaves(&s.source, path, None, pages, lsn)?;
             }
         }
         let read = read(pages, &s.source, &on_disk(s));
         let mut files = self.as_pages(&s.source, read, |_| lsn, !self.again)?;
         if let Some((source, path)) = &s.moved_from {
-            let page = self.leaves(source, path, pages)?;
+            let was = pages.slug(path).map(|slug| self.r.page_from(source, &slug, path));
+            let made = was.transpose()?.flatten().map(|(_, p)| p.created_at);
+            let new = s.save.files.first().map(|f| &*f.path).unwrap_or_default();
+            let new_slug = pages.slug(new);
+            let to = new_slug.as_ref().map(|slug| Place {
+                source: &s.source,
+                slug,
+                path: new,
+                is_private: files
+                    .iter()
+                    .any(|f| f.now.as_ref().is_some_and(|n| n.page.is_private())),
+                says: (files.iter().find(|f| f.slug == *slug)).and_then(|f| f.now.as_ref()),
+                is_back: false,
+            });
+            let page = self.leaves(source, path, to, pages, lsn)?;
             if page == 0 && !self.again {
                 return refuse(format!("changed_meanwhile: {path}"));
             }
-            files.iter_mut().for_each(|f| f.number = page);
+            for f in &mut files {
+                f.number = page;
+                if let (Some(now), Some(made)) = (&mut f.now, &made) {
+                    now.page.created_at.clone_from(made);
+                }
+            }
             let is_private = |f: &&File| f.now.as_ref().is_some_and(|n| n.page.is_private());
             if let Some(slug) = pages.slug(path) {
                 for f in files.iter().filter(is_private) {
@@ -338,7 +377,14 @@ impl Writer<'_> {
     }
 
     /// The page of this file is in another source from now on. Gives its number, or 0 if there is none.
-    fn leaves(&mut self, source: &str, path: &str, pages: &dyn Pages) -> Result<u64> {
+    fn leaves(
+        &mut self,
+        source: &str,
+        path: &str,
+        to: Option<Place>,
+        pages: &dyn Pages,
+        lsn: u64,
+    ) -> Result<u64> {
         let Some(slug) = pages.slug(path) else {
             return Ok(0);
         };
@@ -346,8 +392,38 @@ impl Writer<'_> {
         let Some((page, row)) = self.r.page_from(source, &slug, path)? else {
             return Ok(0);
         };
-        self.take_out(page, &row, true)?;
+        match to {
+            Some(to) if self.r.is_from_a_copy(page, &row)? => {
+                self.goes_along(page, &row, to, lsn)?
+            }
+            _ => self.take_out(page, &row, true)?,
+        }
         Ok(page)
+    }
+    /// Git didn't take the move. The page's file is back, and what the file doesn't say goes back to it.
+    pub(crate) fn comes_back(&mut self, s: &Saving, pages: &dyn Pages, lsn: u64) -> Result<()> {
+        let (Some((source, path)), Some(file)) = (&s.moved_from, s.save.files.first()) else {
+            return Ok(());
+        };
+        let (Some(slug), Some(now)) = (pages.slug(path), pages.slug(&file.path)) else {
+            return Ok(());
+        };
+        let there = self.r.page_from(&s.source, &now, &file.path)?;
+        if let Some((page, row)) = there
+            && self.r.is_from_a_copy(page, &row)?
+            && self.r.page_at(source, &slug)?.is_none()
+        {
+            let to = Place {
+                source,
+                slug: &slug,
+                path,
+                is_private: false,
+                says: None,
+                is_back: true,
+            };
+            self.goes_along(page, &row, to, lsn)?;
+        }
+        Ok(())
     }
     /// Words that were purged and are saved again on purpose may come from Git too from now on.
     pub(crate) fn said_again(&mut self, now: &Content) -> Result<()> {
@@ -370,6 +446,10 @@ impl Writer<'_> {
         self.answer(&s.save.id, &payload, lsn, &answer)
     }
 
+    /// For one that was never asked for here.
+    pub(crate) fn waits_for_git_as(&mut self, id: &str) -> Result<()> {
+        self.note(&self.r.waits_key(id), Held::number(None))
+    }
     /// The save doesn't wait any more.
     pub(crate) fn lands(&mut self, id: &str) -> Result<()> {
         self.unnote(&self.r.waits_key(id))

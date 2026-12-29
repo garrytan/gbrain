@@ -1,6 +1,6 @@
 /**
  * Phase-wrapper Minion job handlers (built-in; registered by registerBuiltinHandlers in
- * src/commands/jobs.ts for synthesize, patterns, consolidate, extract_facts,
+ * src/commands/jobs.ts for synthesize, patterns, extract_facts,
  * resolve_symbol_edges and recompute_emotional_weight).
  */
 import { isAbsolute } from 'node:path';

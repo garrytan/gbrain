@@ -6,7 +6,8 @@
 export const RENAMES = `(SELECT source_id, old_slug, new_slug, created_at AS at FROM slug_rename_history
   UNION ALL SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases a WHERE a.notes = 'rename'
     AND NOT EXISTS (SELECT 1 FROM slug_rename_history h WHERE h.source_id = a.source_id AND h.old_slug = a.alias_slug AND h.new_slug = a.canonical_slug AND h.created_at >= a.created_at))`;
-export const record = (which: string) => `EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND ${which})`;
+/** `OFFSET 0` makes Postgres look the names up by index for each fact. Joined to the facts instead, it read every rename of the brain once per fact. */
+export const record = (which: string) => `EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND ${which} OFFSET 0)`;
 /** Another page left the name `old` after fact `f` was written and before `left`, when page `led` first did, so that other page had it. */
 export const heldByEarlier = (old: string, led: string, left: string, after = '>=') => record(`e.old_slug = ${old} AND e.new_slug NOT IN (${old}, ${led}) AND e.at ${after} f.created_at AND e.at < ${left}`);
 /**

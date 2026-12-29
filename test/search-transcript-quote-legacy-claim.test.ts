@@ -59,11 +59,11 @@ for (const backend of testBackends()) {
     test('before the claim: both legacy pages are unverified and quoted for a remote reader; doctor names the pages and the fix', async () => {
       const res = await dispatchToolCall(engine, 'get_page', { slug: OWNER.slug, include_content: true }, remote);
       readBeforeClaim = JSON.parse(res.content[0]!.text);
-      expect(readBeforeClaim.content).toContain(MARKER(OWNER.slug) + '\n```text\n');
+      expect(readBeforeClaim.content).toContain(MARKER(OWNER.slug) + '\n`````text\n');
       for (const p of [OWNER, AGENT]) {
         const read = await page(p.slug);
         expect([p.slug, read.trust_tier, read.quoted]).toEqual([p.slug, 'unknown', 'transcript']);
-        expect(read.compiled_truth).toBe(MARKER(p.slug) + '\n```text\n' + p.body + '\n```');
+        expect(read.compiled_truth).toBe(MARKER(p.slug) + '\n`````text\n' + p.body + '\n`````');
       }
       const tiers = (await trustTiersEntry.run({ engine } as unknown as DoctorContext) as Check[])[0]!;
       expect(tiers.message).toContain('Remote MCP readers see the 2 unverified-origin page(s) quoted as source material');
@@ -83,7 +83,7 @@ for (const backend of testBackends()) {
       expect([owner.trust_tier, owner.quoted, owner.compiled_truth]).toEqual(['operator_curated', undefined, OWNER.body]);
       const agent = await page(AGENT.slug);
       expect([agent.trust_tier, agent.quoted]).toEqual(['agent_written', 'transcript']);
-      expect(agent.compiled_truth).toBe(MARKER(AGENT.slug) + '\n```text\n' + AGENT.body + '\n```');
+      expect(agent.compiled_truth).toBe(MARKER(AGENT.slug) + '\n`````text\n' + AGENT.body + '\n`````');
       const tiers = (await trustTiersEntry.run({ engine } as unknown as DoctorContext) as Check[])[0]!;
       expect(tiers.message).not.toContain('Remote MCP readers see');
       expect((await trustSourcesUnclaimedEntry.run({ engine } as unknown as DoctorContext) as Check[])[0]!.status).toBe('ok');

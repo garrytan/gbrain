@@ -34,7 +34,8 @@ import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { stageBatchBytes } from '../page-body/limits.ts';
 import { readEntryState } from '../page-body/entry-state.ts';
 import { hiddenBefore, openSegmentedBody, projectedLayout, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
-import { storedWriterReadsHeld } from './page-visibility.ts';
+import { pageNotVisibleError, storedWriterReadsHeld } from './page-visibility.ts';
+import { pageTrustForRead } from '../ops/get-page-projection.ts';
 import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
@@ -48,7 +49,7 @@ import {
   type ScanSectionsResult,
 } from '../markdown-sections.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
-import type { WriteRequest } from './model.ts';
+import type { WriteAuthority, WriteRequest } from './model.ts';
 import { assertSplicedTablesKeepTheirKind } from './hidden-text.ts';
 import { assertToolCallsKept, storedBodyChunks } from './read-quote-guard.ts';
 import { keepSplicedSecrets } from './secret-placeholders.ts';
@@ -288,6 +289,24 @@ export function isUnpinnedSectionAdd(params: Record<string, unknown> | undefined
   const section = params?.section as Partial<PageSectionEdit> | null | undefined;
   return (params?.expected_revision ?? '') === '' && section != null && typeof section === 'object'
     && (section.mode === 'append' || section.mode === 'prepend') && section.occurrence == null;
+}
+
+/**
+ * Whether a remote edit's page is below its connection's read floor (`authority.readFloor`), where get_page answers as for a missing page.
+ * Only a section add without a revision goes through, as append_page does, and nothing it answers shows the page. Every other edit is
+ * checked against what the page holds, so it gets get_page's answer, also on a page the connection wrote to itself.
+ */
+export async function editsBelowReadFloor(engine: BrainEngine, authority: WriteAuthority, pageId: number | string | null, params: Record<string, unknown> | undefined | null): Promise<boolean> {
+  if (!authority.readFloor || pageId === null || await pageTrustForRead({ engine }, { id: Number(pageId) }, authority.readFloor)) return false;
+  if (!isUnpinnedSectionAdd(params)) throw pageNotVisibleError();
+  return true;
+}
+
+/** An edit's refusal without what it tells of the page: its headings, and how many sections match. */
+export function withoutPageText(error: unknown, slug: string): unknown {
+  if (!(error instanceof OperationError) || !EDIT_REFUSAL_CODES.has(error.code)) return error;
+  return editError('edit_no_match', `The text could not be added under that heading on page ${slug}, which this connection cannot read. Nothing was written.`,
+    'Set create_if_missing: true to add the section when the page has none of that name, or add the text at the end of the page with append_page.');
 }
 
 /** parseEditTarget, plus the two fields that depend on each other: every edit names `expected_revision`, or is an unpinned section add with a `request_id`. */

@@ -210,7 +210,8 @@ row of `test.yml` runs the stale-socket test natively.
 | --- | --- |
 | Full PGLite database: pages, DB-only facts, jobs, settings, authentication state, and other tables | Runtime packages, Bun, caches, Git metadata, previous backups |
 | Files under the receipt's managed data paths, subject to the exclusions below; fresh setup uses `memory/` and `instructions/` | Remote object storage contents |
-| Every other source's folder as it is on disk, also files Git has not committed, does not track or ignores; and a local attachment store | Git history, `node_modules`, caches, browser profiles, links, and a source whose folder is on another machine |
+| The brain's own schema packs (`.gbrain/schema-packs`), up to 4 MiB together | The [secret store](secret-store.md) key and originals still waiting to be stored; the output names both |
+| Every other source's folder as it is on disk, and the notes folder in `sync.repo_path`, also files Git has not committed, does not track or ignores; and a local attachment store | Git history, `node_modules`, caches, browser profiles, links, and a source whose folder is on another machine |
 | Config with recognized credential fields removed, source/path inventory, and install metadata; the [encrypted](credential-vault.md#encryption) `.gbrain/credentials.json`, without the key that opens it | A `.gbrain/credentials.json` that isn't encrypted. Known standalone credential files such as `credentials.json`, `auth.json`, `token.txt`, and `.env*`; `.gbrain/credential-deliveries`; known cache, browser-profile, and backup directories |
 | File hashes, package/schema versions, and explicit omitted-item inventory | Native app accounts, installed skills, routines, and platform state |
 
@@ -306,6 +307,11 @@ cancels every unfinished background job in one transaction, preserving its
 previous status for inspection. Completed history remains. No worker, connector,
 sync, native routine, or paid operation starts.
 
+A backup made by an older GBrain restores too: the restored copy is upgraded to the
+database schema of the GBrain you restore with, and the archive stays as it was. An
+older GBrain can't open that copy afterwards. If the copy can't be upgraded, the restore stops with
+`backup_schema_upgrade_failed` before anything is published and names the version to restore with.
+
 A restore leaves out archived settings that you should choose on this machine:
 commands, addresses, provider keys, approvals given in advance and instructions for
 agents. Settings that only limit something come back, and so does every tool your own
@@ -326,7 +332,12 @@ Archive paths are portable forward-slash names; traversal, reserved Windows
 names and ambiguous case or normalization collisions are rejected. Recognized
 nested paths are rebased using the recorded platform's path rules. Unrecognized
 legacy absolute page origins remain unchanged and appear in the reconnect
-inventory for review before sync. Remembered text is never rewritten to replace
+inventory for review before sync.
+
+A save that was accepted but not finished when the backup was made is cancelled. The
+output names it, and its text is in `.gbrain/restore-detached.json` under
+`unfinished_saves`: save it again if you still want it. If something that was purged after
+the backup may have been in it, its text is not brought back, and the output says so. Remembered text is never rewritten to replace
 old paths, and restoration is not a promise that every historical origin is
 portable.
 
@@ -335,8 +346,9 @@ their live connector configuration is quarantined and sync is disabled. The
 prior configuration is retained in the private `.gbrain/restore-detached.json`
 inventory and an inert database record. Google token commands, GitHub
 materializers, and remote clone settings cannot reactivate merely because
-someone runs `sync --source ... --repo ...`. A detached source keeps `owner_only`
-and an `extract_atoms` opt-out. Chat connector auto-sync is switched
+someone runs `sync --source ... --repo ...`. A detached source keeps what
+you decided about it, such as `owner_only`, `mirror-readonly`, a Git-canonical source and
+an `extract_atoms` opt-out. The output names every setting it loses. Chat connector auto-sync is switched
 off, remote storage is detached, and an `autopilot-paused` marker holds the
 daemon until an operator explicitly resumes it. Keep that pause when using
 the recommended finite CLI commands and native harness routines.
@@ -375,6 +387,10 @@ For a source called `notes`, with `GBRAIN_HOME` set to the new root:
 
 Either way a page that is only in the database stays.
 
+Automatic sync stays off for the source, so notes you edit by hand arrive only when you run
+`gbrain sync --source notes`. To let them arrive on their own again, run
+`gbrain sources set-sync notes on`.
+
 A successful `restore-receipt.json` says `state: ready`, `launcher_ready: false`,
 and `setup_required: true`. Reinstall the runtime at the new root:
 
@@ -405,6 +421,26 @@ its schedule. Treat the private inventory as sensitive, like the full backup.
 If restoration fails or is interrupted, keep that destination for inspection
 and retry into another absent root. An incomplete restore receipt blocks setup.
 Do not rename partial database directories into an active installation.
+
+<a id="read-a-backup-that-a-restore-refuses"></a>
+### Read a backup that a restore refuses
+
+`restore_recovery_required` means that the archive was made while a file change was
+interrupted. If the original brain still exists, finish the change there
+(`gbrain repair stuck-recovery`) and make a new backup. If it is lost, the pages are
+still in the copy the refused restore unpacked, in the hidden `.restore-…` folder
+under `--into`. Copy it into a separate gbrain home and export the pages:
+
+```bash
+mkdir -p /srv/read/.gbrain
+cp -r /srv/restored/.restore-*/restored/.gbrain/brain.pglite /srv/read/.gbrain/
+printf '{"engine":"pglite","database_path":"/srv/read/.gbrain/brain.pglite"}' > /srv/read/.gbrain/config.json
+GBRAIN_HOME=/srv/read gbrain export --brain host --dir /srv/pages
+```
+
+Use that copy only for reading. It has the identity and the access of the original,
+and an export holds the pages, not the members, tokens or facts kept only in the database.
+Run these commands without `GBRAIN_DATABASE_URL` and `DATABASE_URL`.
 
 ## Repair, upgrade, and remove
 

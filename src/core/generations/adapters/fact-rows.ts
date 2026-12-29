@@ -7,20 +7,20 @@
  *   publication's projection, extract_facts, the deleted-page expiry) asks `publishFenceGeneration` first and records each
  *   retired row's before-state; a restore transplants the earlier fence block (generations/repair.ts) and re-attaches the
  *   retired rows of that block by id instead of inserting copies.
- * - `consolidation`: the dream consolidate phase closes the older members of a cluster at the next member's
- *   `valid_from` (`valid_until`) and marks them consolidated. A cluster whose members are not in strict chronological
- *   order is held (`tie`, #6023); a strict chain records each member's `valid_until`, `consolidated_at` and
- *   `consolidated_into` before it changes them, and `gbrain repair generations --kind consolidation --mode restore` puts
+ * - `consolidation`: the dream consolidate phase, now gone, closed the older members of a cluster at the next member's
+ *   `valid_from` (`valid_until`) and marked them consolidated, after it recorded each member's `valid_until`,
+ *   `consolidated_at` and `consolidated_into`. `gbrain repair generations --kind consolidation --mode restore` still puts
  *   them back.
  */
 import type { BrainEngine } from '../../engine.ts';
 import { digest } from '../../persistence/digest.ts';
-import { readGenerationsConfig } from '../config.ts';
 import type { GenerationAdapter, GenerationKey, ItemRow } from '../contract.ts';
 import { factRowIdentity, fenceRowKey, FACT_FENCE_KIND, publishFenceGeneration, type FenceGenerationOutcome, type FenceItem, type FenceRead } from '../fence.ts';
-import { activateGeneration, generationKeyLock, itemSetHash, readLiveGeneration, recordHeld } from '../publish.ts';
-import { factsFenceHeld } from '../fence-evidence.ts';
+import { factsFenceHeld, fenceRefKey } from '../fence-evidence.ts';
+import { addedFactIds } from '../../facts/filed-facts.ts';
+import { FENCE_SOURCE_DEFAULT } from '../../facts/extract-from-fence.ts';
 import { openedFactRowSql } from '../../persistence/context.ts';
+import { unbackedEntitySql, withdrawalCoversRowSql } from '../../facts/withdrawal-schema.ts';
 
 export const CONSOLIDATION_KIND = 'consolidation';
 
@@ -64,13 +64,18 @@ export async function factPreimages(db: BrainEngine, sourceId: string, ids: read
  * page held, or whose claim the incoming fence states, retires (fence-evidence.ts); a row the fence never held is `kept`
  * active, since no fence edit withdrew it. #8194: a row `gbrain repair open-facts` opens in place (persistence/context.ts
  * openedFactRowSql) is neither retired nor kept: fence-guard moves it to world with its id.
+ * With `keepUnseen` (a file was written) a fact someone added that the file's previous version did not hold is no deletion:
+ * it is `unseen`, and the caller takes its row number so the unfenced-facts pass writes it back into the table.
+ * `retireGone` gets the rows read here before anything is decided and returns the ids it retired itself, which are then left out;
+ * `goneFacts` names those to retire here with their before-state, whether a fence held them or not.
  * Held: the caller expires nothing. The rows are locked here, so what the caller asks next (fence-guard.ts) sees a delete of
  * a page they came from that committed while this waited.
  */
 export async function projectFactFenceGeneration(tx: BrainEngine, input: { sourceId: string; slug: string; read: FenceRead; incoming: string;
-  rows: ReadonlyArray<{ row_num: number; fact: string; visibility?: string | null }>; writer: string; prior?: ReadonlySet<string> | null }):
-  Promise<FenceGenerationOutcome & { retiring: number; retireIds: number[]; kept: number[] }> {
-  const candidates = (await tx.executeRaw<{ preimage: FactPreimage }>(`SELECT ${FACT_PREIMAGE_SQL} AS preimage FROM facts f
+  rows: ReadonlyArray<{ row_num: number; fact: string; visibility?: string | null; source?: string | null }>; writer: string; prior?: ReadonlySet<string> | null; keepUnseen?: boolean;
+  retireGone?(rows: readonly FactPreimage[]): Promise<ReadonlySet<number>>; goneFacts?(rows: readonly FactPreimage[]): Promise<ReadonlySet<number>> }):
+  Promise<FenceGenerationOutcome & { retiring: number; retireIds: number[]; kept: number[]; unseen: number[]; /** Retired with the text they came from: no guard detaches them first. */ gone: number[] }> {
+  const attached = (await tx.executeRaw<{ preimage: FactPreimage }>(`SELECT ${FACT_PREIMAGE_SQL} AS preimage FROM facts f
       WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.row_num IS NOT NULL
         AND (COALESCE(f.source,'') NOT LIKE 'cli:extract-conversation-facts%'
           OR EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS c(row_num integer) WHERE c.row_num=f.row_num))
@@ -79,14 +84,20 @@ export async function projectFactFenceGeneration(tx: BrainEngine, input: { sourc
         AND NOT ${openedFactRowSql('f', '$3')}
       ORDER BY f.id FOR UPDATE`, [input.sourceId, input.slug, input.incoming])).map(row => row.preimage)
     .sort((a, b) => Number(a.row_num) - Number(b.row_num) || Number(a.id) - Number(b.id));
+  const gone = await input.retireGone?.(attached), candidates = gone?.size ? attached.filter(row => !gone.has(Number(row.id))) : attached;
   const extractor = (row: FactPreimage) => (row.source ?? '').startsWith('cli:extract-conversation-facts');
   const { held } = await factsFenceHeld(tx, { sourceId: input.sourceId, slug: input.slug, rows: candidates.filter(row => !extractor(row)), prior: input.prior });
   const claims = new Set(input.rows.map(row => row.fact));
-  const retire = candidates.filter(row => extractor(row) || held.has(Number(row.id)) || claims.has(row.fact));
+  const missing = input.keepUnseen && input.prior ? candidates.filter(row => (extractor(row) || held.has(Number(row.id)))
+    && !input.rows.some(mine => mine.fact === row.fact && (mine.source ?? FENCE_SOURCE_DEFAULT) === row.source)
+    && !input.prior!.has(fenceRefKey(row))).map(row => Number(row.id)) : [];
+  const unseen = missing.length ? await addedFactIds(tx, input.sourceId, input.slug, missing) : [];
+  const lost = await input.goneFacts?.(candidates);
+  const retire = candidates.filter(row => !unseen.includes(Number(row.id)) && (extractor(row) || lost?.has(Number(row.id)) || held.has(Number(row.id)) || claims.has(row.fact)));
   const outcome = await publishFenceGeneration(tx, { kind: FACT_FENCE_KIND, sourceId: input.sourceId, slug: input.slug, read: input.read,
     items: factFenceItems(input.rows), retire: retire.map(factRetireItem), writer: input.writer });
-  return { ...outcome, retiring: retire.length, retireIds: retire.map(row => Number(row.id)),
-    kept: candidates.filter(row => !retire.includes(row)).map(row => Number(row.id)) };
+  return { ...outcome, unseen, gone: [...lost ?? []], retiring: retire.length, retireIds: retire.map(row => Number(row.id)),
+    kept: candidates.filter(row => !retire.includes(row) && !unseen.includes(Number(row.id))).map(row => Number(row.id)) };
 }
 
 /**
@@ -96,7 +107,8 @@ export async function projectFactFenceGeneration(tx: BrainEngine, input: { sourc
  */
 export async function restoreFactRow(tx: BrainEngine, sourceId: string, preimage: Record<string, unknown>): Promise<boolean> {
   const p = preimage as unknown as FactPreimage;
-  const rows = await tx.executeRaw<{ id: number }>(`UPDATE facts f SET expired_at=$4::timestamptz, valid_until=$5::timestamptz, superseded_by=$6::bigint,
+  // `fact` is written back unchanged so that the purge guard, which fires on that column, judges the row as well.
+  const rows = await tx.executeRaw<{ id: number }>(`UPDATE facts f SET fact=f.fact, expired_at=$4::timestamptz, valid_until=$5::timestamptz, superseded_by=$6::bigint,
       consolidated_at=$7::timestamptz, consolidated_into=$8::bigint,
       row_num=CASE WHEN $9::integer IS NULL OR f.row_num IS NOT DISTINCT FROM $9::integer THEN f.row_num
         WHEN NOT EXISTS (SELECT 1 FROM facts o WHERE o.source_id=f.source_id AND o.source_markdown_slug=f.source_markdown_slug AND o.row_num=$9::integer AND o.id<>f.id)
@@ -104,6 +116,17 @@ export async function restoreFactRow(tx: BrainEngine, sourceId: string, preimage
     WHERE f.source_id=$1 AND f.id=$2::bigint AND f.fact=$3 AND f.visibility=$10 RETURNING f.id`,
   [sourceId, p.id, p.fact, p.expired_at, p.valid_until, p.superseded_by, p.consolidated_at, p.consolidated_into, p.row_num, p.visibility]);
   return rows.length === 1;
+}
+
+/** Of the facts `ids`, those whose claim a withdrawal or a purge covers (the rule of the two guards on `facts`), with which of the two. */
+async function forgottenFacts(db: BrainEngine, sourceId: string, ids: readonly number[]): Promise<Map<number, 'withdrawn' | 'purged'>> {
+  const rows = await db.executeRaw<{ id: number; purged: boolean }>(`SELECT * FROM (SELECT f.id,
+      EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=f.source_id AND p.visibility=f.visibility AND p.fact_hash=gbrain_fact_fingerprint(f.fact)
+        AND (p.subject='*' OR p.subject=f.entity_slug OR ${unbackedEntitySql('f')})) AS purged,
+      EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility
+        AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversRowSql('w', 'f')}) AS withdrawn
+    FROM facts f WHERE f.source_id=$1 AND f.id=ANY($2::bigint[])) covered WHERE purged OR withdrawn`, [sourceId, [...ids]]);
+  return new Map(rows.map(row => [Number(row.id), row.purged ? 'purged' : 'withdrawn']));
 }
 
 /** One consolidation chain's identity: a member's id, its claim and the close it carries. */
@@ -114,60 +137,6 @@ const memberIdentity = (row: { id: number; fact: string; valid_until: string | n
 export const consolidationOwnerKey = (entitySlug: string, ids: readonly number[]) => `entity:${entitySlug}:cluster:${[...ids].map(Number).sort((a, b) => a - b).join(',')}`;
 const clusterIds = (ownerKey: string) => (ownerKey.split(':cluster:')[1] ?? '').split(',').filter(Boolean).map(Number);
 
-const memberKey = (id: number) => `fact:${Number(id)}`;
-
-/**
- * After the consolidate phase closed a strict chain (`valid_until` and the consolidation marks of `before`'s members, in
- * the caller's transaction): records it as the cluster's live generation, each member at its new identity with its
- * `before` state as preimage. A cluster with no generation yet first records its members as they were (the baseline a
- * restore returns to).
- */
-export async function recordConsolidationGeneration(tx: BrainEngine, sourceId: string, entitySlug: string, before: readonly FactPreimage[], runId?: string): Promise<void> {
-  if (!before.length) return;
-  const ids = before.map(row => Number(row.id));
-  const key: GenerationKey = { kind: CONSOLIDATION_KIND, sourceId, ownerKey: consolidationOwnerKey(entitySlug, ids) };
-  await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [generationKeyLock(key)]);
-  const after = await factPreimages(tx, sourceId, ids);
-  if (after.every((row, i) => memberIdentity(row) === memberIdentity(before[i]!))) return;
-  const input = { pin: digest(['consolidation-input-v1', before.map(row => [row.id, row.fact])]), size: before.length };
-  let live = await readLiveGeneration(tx, key);
-  if (!live) {
-    const baseline = before.map(row => ({ key: memberKey(row.id), identityHash: memberIdentity(row) }));
-    await activateGeneration(tx, key, null, { operationId: digest(['consolidation-baseline-v1', key, baseline]), runId, input, setHash: itemSetHash(baseline),
-      completeness: { complete: true, writer: 'consolidate', baseline: true } }, baseline.map(item => ({ ...item, action: 'kept' as const })));
-    live = await readLiveGeneration(tx, key);
-  }
-  const prior = new Map(before.map(row => [Number(row.id), row]));
-  const items = after.map(row => ({ key: memberKey(row.id), identityHash: memberIdentity(row) }));
-  await activateGeneration(tx, key, live, { operationId: digest(['consolidation-v1', key, items]), runId, input, setHash: itemSetHash(items),
-    completeness: { complete: true, writer: 'consolidate' } }, items.map(item => {
-    const json = prior.get(Number(item.key.slice('fact:'.length))) as unknown as Record<string, unknown>;
-    return { ...item, action: 'published' as const, preimage: { json, bytes: JSON.stringify(json).length } };
-  }));
-}
-
-/** A cluster the consolidate phase will not close because its members tie (#6023): held `tie`, nothing written. */
-export async function holdConsolidationTie(tx: BrainEngine, sourceId: string, entitySlug: string, ids: readonly number[], context: Record<string, unknown>): Promise<void> {
-  const key: GenerationKey = { kind: CONSOLIDATION_KIND, sourceId, ownerKey: consolidationOwnerKey(entitySlug, ids) };
-  await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [generationKeyLock(key)]);
-  const items = [...ids].map(id => ({ key: memberKey(id), content: '', identityHash: memberKey(id) }));
-  await recordHeld(tx, key, await readGenerationsConfig(tx), { key, items, input: null }, itemSetHash(items), 'tie', { members: ids.length, ...context });
-}
-
-/** Whether the operator restored this cluster's chain (`repair generations --kind consolidation --mode restore`): the consolidate phase leaves it open. */
-export async function consolidationRestored(db: BrainEngine, sourceId: string, entitySlug: string, ids: readonly number[]): Promise<boolean> {
-  const [row] = await db.executeRaw<{ restored: boolean }>(`SELECT restore_of IS NOT NULL AS restored FROM derived_generations
-    WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='live'`, [sourceId, CONSOLIDATION_KIND, consolidationOwnerKey(entitySlug, ids)]);
-  return row?.restored === true;
-}
-
-/** Clears the entity's `tie` holds before a consolidate pass re-records the ties it still finds. */
-export async function clearConsolidationTies(db: BrainEngine, sourceId: string, entitySlug: string): Promise<void> {
-  const prefix = `entity:${entitySlug}:cluster:`;
-  await db.executeRaw(`DELETE FROM derived_generations WHERE source_id=$1 AND kind=$2 AND state='held' AND held_reason='tie' AND starts_with(owner_key, $3)`,
-    [sourceId, CONSOLIDATION_KIND, prefix]);
-}
-
 /** The consolidation adapter: items are the cluster's member facts; a restore writes each member's before-state back. */
 export const consolidationAdapter: GenerationAdapter<undefined> = {
   kind: CONSOLIDATION_KIND,
@@ -175,7 +144,8 @@ export const consolidationAdapter: GenerationAdapter<undefined> = {
   modelProduced: false,
   strictOrder: true,
   replacesOnly: true,
-  lockKeys: () => [],
+  databaseOnly: true,
+  lockKeys: key => [{ sourceId: key.sourceId, slug: key.ownerKey.slice('entity:'.length, key.ownerKey.lastIndexOf(':cluster:')) }],
   async readInput(engine, key) {
     const ids = clusterIds(key.ownerKey);
     const rows = await factPreimages(engine, key.sourceId, ids);
@@ -187,11 +157,17 @@ export const consolidationAdapter: GenerationAdapter<undefined> = {
     return new Map(rows.map(row => [`fact:${row.id}`, { key: `fact:${row.id}`, identityHash: memberIdentity(row), live: row.expired_at === null, owned: true, segmented: false,
       preimage: () => ({ json: row as unknown as Record<string, unknown>, bytes: JSON.stringify(row).length }) } satisfies ItemRow]));
   },
+  async refuseRestore(db, key, itemKeys) {
+    const forgotten = await forgottenFacts(db, key.sourceId, itemKeys.map(itemKey => Number(itemKey.replace(/^fact:/, ''))));
+    return new Map([...forgotten].map(([id, why]) => [`fact:${id}`, why]));
+  },
   legacyEvidence: async () => new Set(),
-  publishItems: async () => { throw new Error('consolidation members publish through the consolidate phase'); },
+  publishItems: async () => { throw new Error('consolidation members are only restored'); },
   retireItems: async () => {},
   async restoreItem(tx: BrainEngine, key: GenerationKey, _itemKey: string, preimage: Record<string, unknown>) {
-    if (!await restoreFactRow(tx, key.sourceId, preimage)) throw new Error(`consolidation member ${String(preimage.id)} changed; nothing restored`);
+    // A forget that landed after the plan was read must win: the restore writes the before-state, `expired_at` included.
+    const [live] = await tx.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND id=$2::bigint AND expired_at IS NULL FOR UPDATE', [key.sourceId, preimage.id]);
+    if (!live || !await restoreFactRow(tx, key.sourceId, preimage)) throw new Error(`consolidation member ${String(preimage.id)} changed; nothing restored`);
   },
   preimageIdentity: preimage => memberIdentity(preimage as unknown as FactPreimage),
 };

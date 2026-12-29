@@ -18,6 +18,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import type { TrustTier } from '../trust/tier.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { readOldSlugs } from '../engine-sql/old-slug-facts.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -64,10 +65,11 @@ export interface IdentitySiblings {
 /**
  * The identity siblings of one page. Fail-soft: a read error returns no
  * siblings. `excludePrivate` applies the private-page predicate to every
- * candidate (untrusted callers).
+ * candidate (untrusted callers); `minTrust` and `suppressFlagged` the
+ * caller's floor, so a page he can't read neither joins a group nor breaks one.
  */
 export async function readIdentitySiblings(engine: BrainEngine, sourceId: string, page: { slug: string; title: string | null },
-  opts: { excludePrivate: boolean; excludeQuarantined?: boolean; policy?: MentionPolicy; pack?: PackTypes | null; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<IdentitySiblings> {
+  opts: { excludePrivate: boolean; excludeQuarantined?: boolean; minTrust?: TrustTier; suppressFlagged?: boolean; policy?: MentionPolicy; pack?: PackTypes | null; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<IdentitySiblings> {
   if (!opts.beforeDate && lacksRawSql(engine)) return { pages: [], capped: false };
   const subject = normalizeAlias(titleName(page.title ?? ''));
   if (!subject) return { pages: [], capped: false, verdict: 'subject_mismatch' };
@@ -78,6 +80,7 @@ export async function readIdentitySiblings(engine: BrainEngine, sourceId: string
     const types = linkableTypesFor(pack, policy);
     const { privatePagesFilterForCaller } = await import('../search/private-visibility.ts');
     const { quarantineFilterFragment } = await import('../quarantine.ts');
+    const { pageEligibleSql } = await import('../eligibility/sql.ts');
     const params: unknown[] = [sourceId, types, subject, `%: ${subject.replace(/[\\%_]/g, m => `\\${m}`)}`];
     let cutoffSql = '';
     if (opts.beforeDate) {
@@ -85,7 +88,8 @@ export async function readIdentitySiblings(engine: BrainEngine, sourceId: string
       cutoffSql = ` AND COALESCE(pages.effective_date, pages.updated_at, pages.created_at) ${opts.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
     }
     const privacy = (opts.excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '')
-      + (opts.excludeQuarantined ? ` AND ${quarantineFilterFragment('pages')}` : '');
+      + (opts.excludeQuarantined ? ` AND ${quarantineFilterFragment('pages')}` : '')
+      + ` AND ${pageEligibleSql('pages', { floor: opts.minTrust, suppressFlagged: opts.suppressFlagged })}`;
     const rows = await engine.executeRaw<{ slug: string; title: string | null; type: string | null; identity: unknown }>(
       `SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
         WHERE source_id = $1 AND deleted_at IS NULL AND type = ANY($2::text[])
@@ -164,7 +168,8 @@ export async function factEntitySlugs(engine: BrainEngine, sourceId: string, slu
     });
   const cutoff = opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : undefined;
   const folded = await unheldFoldedSlug(engine, sourceId, slug, cutoff);
-  if (!page) return [...new Set([slug, ...(folded ? [folded] : []), ...named])];
+  // A page this caller may not read counts as no page: its title and its siblings must not decide what they get (#13356).
+  if (!page || page.readable === false) return [...new Set([slug, ...(folded ? [folded] : []), ...named])];
   const siblings = await readIdentitySiblings(engine, sourceId, { slug, title: page.title }, { excludePrivate: opts.excludePrivate ?? true, ...cutoff });
   const { slugify } = await import('../entities/resolve.ts');
   const subject = slugify(titleName(page.title ?? ''));

@@ -826,9 +826,13 @@ between the commit it tested and the release commit.
   run id>`), which gates the same commit; otherwise land the repair and open
   the next release.
 - **Cancelled or skipped run:** nothing is published and the job fails with
-  `gh run rerun <id>`. Master push runs are keyed by commit, so a newer push
-  no longer cancels them; and between releases many master commits share one
-  VERSION, so the gate never follows to a later commit.
+  `gh run rerun <id>`. Between releases many master commits share one VERSION,
+  so the gate never follows to a later commit.
+- **Title the release pull request `v<VERSION> release`.** `Test` and
+  `E2E Tests` run one at a time on `master` pushes: one run finishes, one more
+  waits, and a newer push replaces the waiting one. A commit whose subject
+  starts with `v0.`, `v1.` or `Release v` is keyed by its own SHA, so nothing
+  replaces its runs. So is a re-run.
 - **Backfill:** `gh workflow run release.yml --ref master` gates and publishes
   master HEAD's VERSION only while HEAD is the release commit (the
   first-parent commit that last changed VERSION): between releases a later
@@ -877,6 +881,13 @@ before this guard landed still run the older unconditional pushes and must be
 repaired with an asset-only `gh release upload` instead of re-running the
 workflow.
 
+The plugin job pushes two branches in one atomic push: `codex-plugin`, the
+plugin tree Claude Code clones, and `codex-plugin-git`, the same tree as a git
+repository made of plain files (`scripts/assemble-plugin-git.sh`), which Codex
+clones from raw.githubusercontent.com. The checks above read `codex-plugin`;
+the other branch only moves with it. Never delete `codex-plugin-git`: every
+Codex plugin updates from it.
+
 `latest-stable` is the alpha channel's ref: the alpha update check follows it,
 and so does anyone who pins it by hand. New users start on the `stable` tag
 instead ([Stable channel promotion](#stable-channel-promotion)): the README paste
@@ -911,7 +922,8 @@ notes with a short summary of the behaviour changes since the previous stable
 (`upgradeSummary()` in `src/core/upgrade-summary.ts`, the same summary
 `gbrain post-upgrade` prints, left out when it alone would not fit), then every
 CHANGELOG entry since it, newest first; the oldest entries drop with a link to the full CHANGELOG once the notes would pass
-GitHub's 125,000-character limit. A rollback keeps the notes.
+GitHub's 125,000-character limit. When the newest entry alone is too
+long, its beginning stays and the link leads to the rest. A rollback keeps the notes.
 
 A forward promotion never moves Latest to an older release than the one it
 marks now, because binaries released before this rule download

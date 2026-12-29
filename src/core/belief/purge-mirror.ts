@@ -58,7 +58,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { buildSegmentedProjection, hasStaleChunks, liveOccurrenceIds, STALE_CHUNKS_SQL } from '../page-body/projection.ts';
 import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';
 import { rebuildPendingPageProjections, type ProjectionRebuildFailure } from '../page-state/projections.ts';
-import { redactRequestIntents, sweepRequestsForGroups, type IntentRedactionTarget } from '../persistence/intent-redaction.ts';
+import { CANCELLED_BY_RESTORE, findRequestsForSlugs, redactRequestIntents, sweepRequestsForGroups, type IntentRedactionTarget } from '../persistence/intent-redaction.ts';
 import { dropKeptLinkedEntries, keptClaimTexts, redactKeptClaims } from '../persistence/kept-claims.ts';
 import { closeKeptDerived, dropReplayedCopies } from '../persistence/kept-pages.ts';
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
@@ -592,6 +592,12 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
   let inputs: DerivationRef[] = [];
   let inputsTruncated = false;
   let removeRows = async () => {}, unclearIds: number[] = [];
+  // Accepted before the backup and published after it, so no row of this backup shows what the purge took: a save to the purged page, or any
+  // save of the source when the purged fact is not here either.
+  if (intent.fresh && run.present.has('persistence_requests') && (onPage ? !onPage.page : fact && !fact.own.length && !fact.takes.length)) {
+    await redactRequestIntents(tx, onPage ? await findRequestsForSlugs(tx, src, [intent.slug!]) : await tx.executeRaw<IntentRedactionTarget>(`SELECT id::text AS id, principal_kind, principal_id FROM persistence_requests
+      WHERE source_id=$1 AND intent IS NOT NULL AND ${CANCELLED_BY_RESTORE}`, [src]), intent.request, { skipPending: true });
+  }
   let sharedFacts: readonly number[] = [];
   if (onPage) {
     const restored = onPage.page;
@@ -937,6 +943,17 @@ export function purgeReplayNotes(result: PurgeReplayResult, backup?: string): st
 
 /** Set once the owner confirmed at a terminal that a record without its marker holds every purge. */
 const RECORD_CONFIRMED_KEY = 'purge_replay.record_confirmed';
+
+/**
+ * The incarnation each source of an archive goes by in the purges made after it, for an archive from before sources had one:
+ * the first that a purge names, since a source added again later has another.
+ */
+export function laterIncarnations(lines: PurgeMirrorLine[] | null, archivedAt: string): Array<{ id: string; incarnation: string }> {
+  const named = new Map<string, string>();
+  const intents = (lines ?? []).filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && l.recorded_at > archivedAt && !!l.source_incarnation);
+  for (const l of intents.sort((a, b) => a.recorded_at < b.recorded_at ? -1 : 1)) if (!named.has(l.source_id)) named.set(l.source_id, l.source_incarnation);
+  return [...named].map(([id, incarnation]) => ({ id, incarnation }));
+}
 
 /**
  * Replays the purges newer than `archivedAt` for the restored database's sources, in

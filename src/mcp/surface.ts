@@ -378,6 +378,7 @@ const WINDOW = 'A window or part of the same page body that get_page already ret
 const NARROW = 'Only narrows the read to sources the grant already reads, as search\'s listed source_ids does.';
 const LIST_FILTER = 'The starter list_pages description names it; it only filters pages the caller can already list.';
 const FULL_ROWS = 'The starter tool description and the lean-row contract name fields: "full" to restore every row field.';
+const NEXT_PART = 'The "Next part" line after a cut answer names it; it only reads on in the rows of the same call.';
 const THIN_SOURCE = 'gbrain\'s thin client maps GBRAIN_SOURCE, .gbrain-source or --source onto it; a source outside the grant is refused.';
 const REFUSE_LOWERING = 'Opt-in safety guard refusing writes that would lower a page\'s trust tier; narrows writes without widening access or starter schema bytes.';
 const WRITE_WAIT = 'Only sets how long the reply waits for the commit, as put_page\'s listed wait_ms does; it is not part of the write.';
@@ -409,8 +410,12 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
   },
   forget: { wait_ms: WRITE_WAIT },
   recall: {
+    cursor: NEXT_PART,
     grep: 'A substring filter that only narrows the facts returned; gbrain\'s connection check passes it.',
     limit: 'Caps rows per arm at 100; gbrain\'s connection check passes it.',
+    include_undated: 'gbrain recall --today and --since-last-run send it from a thin client; it only keeps facts with no event date, which a recall without since already returns.',
+    since_by: 'gbrain recall --since-last-run sends it from a thin client; it picks which date of a fact the since window is measured on, and keeps a value that a later one ended, with its end date, so no page skips it; the fact passes every other filter.',
+    after_fact_id: 'gbrain recall --since-last-run sends back the resume_after of a since_by page; it only skips facts of that window.',
     source_ids: NARROW,
     max_chars: 'Only cuts the reply to whole facts and results within the cap, so a client with a response size limit can bound it; it reads nothing more.',
     libraries: 'Narrows recall reference-library evidence to specific authorized attached library slugs.',
@@ -432,6 +437,7 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
   },
   query: {
     fields: FULL_ROWS,
+    cursor: NEXT_PART,
     libraries: 'Narrows query reference-library evidence to specific authorized attached library slugs.',
     include_libraries: 'Opt out (false) or explicitly include attached reference libraries on query without widening personal scope.',
     library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',

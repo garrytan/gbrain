@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
@@ -35,8 +36,9 @@ import { pipelined, transactionMemo } from '../page-state/transactions.ts';
 import { prepareCanonicalProjections } from './canonical-projections.ts';
 import { sliceMemo } from './slice-memo.ts';
 import { foreignCheckout } from './git-durability-policy.ts';
+import { sealAfterTagsLost, tagsFileLost, takeLostTags } from './removed-tags.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
-import { keptImportFile, lacksTag, secretOnlyInRawText, withCheckoutLineEndings } from './kept-import-file.ts';
+import { keptImportFile, lacksTag, secretOnlyInRawText, withCheckoutLineEndings, type KeptImport } from './kept-import-file.ts';
 import { recordImportedFile } from './plain-directory-drift.ts';
 import { digest, sha256 } from './digest.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
@@ -70,12 +72,15 @@ import { readConvergedWatermark } from './sync-pass-batch.ts';
 import { foldPassCheckpoint, type PassFold } from './sync-pass-fold.ts';
 import { frontmatterSlugConflictMessage } from './verb-errors.ts';
 import { chunkerStamp } from '../chunkers/code.ts';
-import { addFencesNormalized, clearGitHold, clearGitHoldRetryPaths, countGitHolds, recordSyncImportProvenance, type FencesTally, syncDiskProvenance, syncImportParser, syncImportParserFor, type SyncImportProvenanceBase } from './sync-holds.ts';
+import { addFencesNormalized, clearGitHold, clearGitHoldRetryPaths, countGitHolds, readSyncImportProvenance, recordSyncImportProvenance, type FencesTally, syncDiskProvenance, syncImportParser, syncImportParserFor, type SyncImportProvenanceBase } from './sync-holds.ts';
 import { settledDeletionHolds, type DeletionCandidate } from './sync-hold-delete.ts';
 import { clearSyncSlice, writeSyncSlice, type SyncSliceState } from './sync-slices.ts';
 import { CHECKPOINT_MOVED_MESSAGE, emptySyncScope, pinnedSlugModeMismatch, slugModeMismatchCause } from './sync-slug-mode.ts';
 import { readPagePurgeTombstones } from './page-purge.ts';
 import { recordSyncDeleteTombstone } from './sync-delete-tombstones.ts';
+import { sameReaders } from './same-readers.ts';
+import { markMovedOn } from './moved-on.ts';
+import { carryPageRecords } from '../page-state/carry-records.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
 import { recordSyncRunTrend } from '../fence-repair/census-store.ts';
 import { fencesNormalizeEnabled } from '../fence-repair/config.ts';
@@ -102,6 +107,8 @@ export interface SyncIntent extends Record<string, unknown> {
   unownedDeletion?: boolean;
   /** #13015: delete of a live page superseded by an undone rename; automatic purge holds it even with a live content twin. */
   keepWithTwin?: boolean;
+  /** #13241: Git renamed the deleted file onto the name of this live page, which gets everything that hangs on the deleted one. */
+  movedTo?: { slug: string; pageId: number; sourcePath: string; blobOid: string };
   /** GBRA-133: a held committed deletion `sync.apply_held_deletions` proved: the deleting commit and the blob the page equals. */
   heldDeletion?: { commit: string; blob_oid: string };
   /** G3: a strict source's import or deletion, frozen from its commit alone: publication does not compare the working tree. */
@@ -646,7 +653,7 @@ function fenceTrendRows(engine: Pick<BrainEngine, 'executeRaw'>, scope: { worktr
     : open.length ? '(sequence > $3::bigint OR sequence = ANY($4::text::bigint[]))' : 'sequence > $3::bigint';
   return engine.executeRaw<{ path: string | null; fences: Array<{ class: string }>; sequence?: string }>(`SELECT intent->>'path' AS path, outcome->'fences_normalized' AS fences${upTo === null ? '' : ', sequence::text AS sequence'}
     FROM persistence_requests WHERE worktree_id=$1::uuid AND source_id=$2 AND ${range} AND state='committed'
-      AND intent->>'kind'='managed_sync_import' AND intent->>'passId' IS NOT NULL AND jsonb_typeof(outcome->'fences_normalized')='array' ORDER BY sequence`,
+      AND intent->>'kind'='managed_sync_import' AND intent->>'passId' IS NOT NULL AND jsonb_typeof(outcome->'fences_normalized')='array' ORDER BY persistence_requests.sequence`,
   upTo !== null ? [scope.worktreeId, scope.sourceId, after, upTo] : open.length ? [scope.worktreeId, scope.sourceId, after, `{${open.join(',')}}`] : [scope.worktreeId, scope.sourceId, after]);
 }
 
@@ -666,7 +673,7 @@ export async function readFenceTrendPrefix(engine: Pick<BrainEngine, 'executeRaw
   // The worktree's open requests are few, and persistence_requests_open indexes exactly them by sequence.
   const open = through > floor ? (await engine.executeRaw<{ sequence: string }>(`SELECT sequence::text AS sequence FROM persistence_requests
     WHERE worktree_id=$1::uuid AND sequence > $2::bigint AND sequence <= $3::bigint AND state IN ('queued','deferred','running','recovering')
-      AND source_id=$4 AND intent->>'kind'='managed_sync_import' ORDER BY sequence`, [scope.worktreeId, String(floor), String(through), scope.sourceId])).map(row => row.sequence) : [];
+      AND source_id=$4 AND intent->>'kind'='managed_sync_import' ORDER BY persistence_requests.sequence`, [scope.worktreeId, String(floor), String(through), scope.sourceId])).map(row => row.sequence) : [];
   const skip = new Set(open);
   let tally: FencesTally | undefined;
   for (let low = floor; low < through; low += BigInt(FENCE_TREND_PAGE)) {
@@ -788,6 +795,20 @@ function assertHeldDeletionHeadUnmoved(root: string, row: WriteRequest, p: SyncI
 async function householdOwnerOf(engine: BrainEngine, authority: WriteRequest['authority'], frontmatters: Array<Record<string, unknown> | null | undefined>): Promise<() => Promise<boolean>> {
   const owner = frontmatters.some(fm => fm?.household_role !== undefined) && await storedWriterReadsHeld(engine, authority);
   return async () => owner;
+}
+
+/** Whether nothing on this host commits the checkout (foreignCheckout), and the page's tags its file lost there (#13300). */
+async function foreignAndLostTags(unbounded: BrainEngine, engine: BrainEngine, row: WriteRequest, binding: Awaited<ReturnType<typeof getWorktreeBinding>>,
+  at: { root: string; path: string; commit: string; base: Snapshot; fileTags: readonly string[] }): Promise<{ foreign: boolean; lost: string[]; checked: boolean }> {
+  const { base } = at, foreign = await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding));
+  return { foreign, ...(foreign && base ? await tagsFileLost(engine, { ...at, base, sourceId: row.source_id, incarnation: row.source_incarnation }) : { lost: [], checked: foreign }) };
+}
+
+/** #13398: the note keeps its bytes; only what the page alone holds is added. An uncommitted file with a secret only its raw text shows stays for its owner to commit. #11623: a file that is not UTF-8 is imported as it reads and never rewritten. */
+function importedFile(p: SyncIntent, file: string, content: string, input: KeptImport, rendered: Page): { kept: ReturnType<typeof keptImportFile>; canonicalFile: string | null } {
+  const kept = keptImportFile(Buffer.from(content), input);
+  if (typeof kept !== 'string' || lossyRewriteRefusal(file, kept) || (p.working && secretOnlyInRawText(kept, serializePageToMarkdown(rendered, input.tags)))) return { kept, canonicalFile: null };
+  return { kept, canonicalFile: p.lineEndingOnly ? withCheckoutLineEndings(kept, content, p.rawHash, input) : kept };
 }
 
 async function validateCompanyApproval(tx: BrainEngine, row: WriteRequest, p: SyncIntent): Promise<void> {
@@ -919,10 +940,18 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       `A canonical file now occupies the path of page ${row.slug}, written while ${row.source_id} was unbound; neither copy was overwritten. Rename or remove the file and commit, or copy what you need into the page first.`);
   }
   if (p.kind === 'managed_sync_delete') return { observedRevision: snapshot?.revision ?? null, noop: !snapshot || snapshot.page.deleted_at != null,
+    ...(p.movedTo ? { additionalPageKeys: [{ sourceId: row.source_id, slug: p.movedTo.slug }] } : {}),
     trust: await ownerImportTrust(engine, row, snapshot?.page.frontmatter, p.sourcePath), validate, apply: async (tx, preimage) => {
       if (snapshot && snapshot.page.deleted_at == null) {
-        await tx.createVersion(row.slug, preimage ? { ...source, preimage } : source); await tx.softDeletePage(row.slug, source);
-        await recordSyncDeleteTombstone(tx, row, p); // #7130: the automatic purge holds this tombstone
+        await tx.createVersion(row.slug, preimage ? { ...source, preimage } : source);
+        // The page at the new name can be gone, have other readers, or not hold what the file says because its import is held: then everything stays here.
+        const onto = p.movedTo && await tx.readPageSnapshot(p.movedTo.slug, source), imported = onto && await readSyncImportProvenance(tx, row.source_id, row.source_incarnation, p.movedTo!.pageId);
+        const joins = onto && imported && Number(onto.page.id) === p.movedTo!.pageId && imported.revision === onto.revision && imported.origin === p.movedTo!.sourcePath
+          && [imported.blob_oid, imported.disk_blob_oid].includes(p.movedTo!.blobOid) && await sameReaders(tx, snapshot.page.id, p.movedTo!.pageId);
+        const moved = joins ? await carryPageRecords(tx, row.source_id, row.slug, p.movedTo!.slug) : undefined;
+        await tx.softDeletePage(row.slug, source);
+        if (moved) await markMovedOn(tx, moved.from, moved.to);
+        await recordSyncDeleteTombstone(tx, row, p.movedTo && !moved ? { ...p, keepWithTwin: true } : p); // #7130: the automatic purge holds this tombstone
       }
       await releaseHold(tx);
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
@@ -990,11 +1019,14 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     }
   }
   let prepared: PreparedContentImport | undefined;
+  // A new page without a date is dated by its file, as an import and a streamed sync date it (effective-date.ts).
+  const file = statSync(join(root, p.path), { throwIfNoEntry: false });
   enterClaimStep(clock, 'import_content', undefined, 'db');
   // #6188: the import reuses this screen's fence verdict for the same bytes (one fence scan per file at prepare).
-  const importOptions = { ...source, noEmbed: true, remote: row.authority.remote, householdOwner: await householdOwnerOf(engine, row.authority, [parsedInput.frontmatter, base?.page.frontmatter]), preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, activePack, coordinated: true, fences: 'coordinated' as const, boundedChunkWrites: true as const, writeGate: await ownerGateInput(engine, row, parsedInput.frontmatter, p.sourcePath),
+  const importOptions = { ...source, restoreCodePages: !p.companyApproval, noEmbed: true, remote: row.authority.remote, householdOwner: await householdOwnerOf(engine, row.authority, [parsedInput.frontmatter, base?.page.frontmatter]), preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, activePack, coordinated: true, fences: 'coordinated' as const, boundedChunkWrites: true as const, writeGate: await ownerGateInput(engine, row, parsedInput.frontmatter, p.sourcePath),
     ...(importContent === p.content && screen.status === 'importable' ? { fenceScreen: screen.fences ?? null } : {}),
     filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), sourcePath: p.sourcePath, allowEmptyOverwrite: true, history,
+    ...(file ? { fileTimes: { birthtime: file.birthtime, mtime: file.mtime } } : {}),
     segmentedOwner: { kind: 'sync' as const, principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: base?.revision ?? null } };
   const result = await importFromContent(engine, renamed?.slug ?? row.slug, importContent, { ...importOptions, screening: !!screening,
     prepare: async value => { prepared = value; return value.result; } }).catch(error => {
@@ -1017,7 +1049,9 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     parsed.compiled_truth = carried.body; parsed.timeline = carried.tail;
   }
   keepStoredStamps(parsed, base?.page);
-  const tags = [...new Set([...(base?.tags ?? []), ...ready.parsedPage.tags])].sort();
+  const { foreign, lost: lostTags, checked: tagsChecked } = await foreignAndLostTags(unbounded, engine, row, binding, { root, path: p.path, commit: p.target, base, fileTags: ready.parsedPage.tags });
+  const noop = ready.noop && !lostTags.length;
+  const tags = [...new Set([...(base?.tags ?? []), ...ready.parsedPage.tags])].filter(tag => !lostTags.includes(tag)).sort();
   const renderedPage = { ...(base ? withoutBody(base.page) : { id: 0, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage } as Page;
   if (renamed && parsedInput.typeExplicit !== true) renderedPage.type = parsedInput.type;
   const canonical = (page: Pick<typeof parsed, 'type' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter'>, tags: string[]) => ({ type: page.type, title: page.title, body: page.compiled_truth,
@@ -1029,24 +1063,21 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   if (overlay && p.companyApproval) throw companyWritebackRefusal(row, p, fenceFixes);
   // #5409: a read-only mirror keeps its canonical metadata in the database only; its checkout stays the remote's bytes. GST-3743: so does every import of a checkout nothing on this host commits (foreignCheckout).
   enterClaimStep(clock, 'mirror_check', undefined, 'db');
-  const databaseOnlyReason = overlay && dbOnly ? 'db_only' as const : overlay && await sourceMirrorReadOnly(engine, row.source_id) ? 'mirror_read_only' as const : await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding)) ? 'foreign_checkout' as const : undefined;
-  // #13398: the note keeps its bytes; only what the page alone holds is added. An uncommitted file with a secret only its raw text shows stays for its owner to commit.
-  const kept = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? keptImportFile(Buffer.from(p.content), { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage, beforeOverlay: ready.beforeOverlay, tags, snapshot: base, activePack, infers: false }) : null;
-  const canonicalFile = typeof kept !== 'string' || (p.working && secretOnlyInRawText(kept, serializePageToMarkdown(renderedPage, tags))) ? null
-    : p.lineEndingOnly ? withCheckoutLineEndings(kept, p.content, p.rawHash, { sourcePath: p.sourcePath, slug: row.slug }) : kept;
+  const databaseOnlyReason = overlay && dbOnly ? 'db_only' as const : overlay && await sourceMirrorReadOnly(engine, row.source_id) ? 'mirror_read_only' as const : foreign ? 'foreign_checkout' as const : undefined;
+  const { kept, canonicalFile } = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? importedFile(p, join(root, p.path), p.content, { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage, beforeOverlay: ready.beforeOverlay, tags, snapshot: base, activePack, infers: false }, renderedPage) : { kept: null, canonicalFile: null };
   const writeback = canonicalWritebackNeeded(row, p, p.content, canonicalFile);
   // A rename projects against the moved page (same id), so its pinned timeline rows carry over.
   enterClaimStep(clock, 'canonical_projections', undefined, 'db');
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, base, p.companyApproval ? 'immutable' : 'file');
   const importProvenance: SyncImportProvenanceBase = { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath!, raw_sha256: sha256(p.content!),
     ...(p.blobOid ? { blob_oid: p.blobOid } : {}), working: p.working === true, gbrain_version: VERSION, ...(recovery?.length ? { recovery } : {}), parser: syncImportParser(pack?.identity ?? null),
-    ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}) };
+    ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}), ...(tagsChecked ? { file_tags: [...ready.parsedPage.tags] } : {}) };
   // afterCommit follows the import that published: a rename publishes its re-preparation at the new slug.
   let published = ready;
   const preparedImport: SyncPreparedMutation = { observedRevision: snapshot?.revision ?? null, trust: await ownerImportTrust(engine, row, ready.parsedPage.frontmatter, p.sourcePath), importProvenance,
     // Tells the #5470 screen the content is unchanged; publication still queues its effects.
-    contentUnchanged: ready.noop && !moved && !writeback,
-    pageUnchanged: ready.noop && !moved,
+    contentUnchanged: noop && !moved && !writeback,
+    pageUnchanged: noop && !moved,
     ...(renamed ? { additionalPageKeys: renamePageKeys(row.source_id, row.slug, renamed, snapshot) } : {}),
     validate: async tx => { await validate(tx); await ready.validate(tx); },
     deferEmbedding: p.processingOptions?.noEmbed || p.embedDeferred === true, ...(!(p.processingOptions?.noEmbed || p.embedDeferred === true) && ready.noop && !moved && snapshot && await chunksEmbeddedAsIs(engine, snapshot.page.id) ? { embeddingCurrent: true } : {}),
@@ -1076,6 +1107,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       published = applied;
       // A moved page is versioned from its own (rename source) read.
       const installed = await applied.apply(tx, renamed ? undefined : preimage);
+      if (lostTags.length) await takeLostTags(tx, row, lostTags, applied.noop, renamed ? undefined : preimage);
       // Hash no-ops still repair a missing physical origin under the same guard (a page write records it itself).
       if (applied.noop && p.sourcePath) await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath: p.sourcePath, scope: originScope });
       // #6536: the page now records this file as its origin, so it is no longer a #5254 database-only page.
@@ -1090,7 +1122,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       await pipelined(tx, [
         async () => { if (!applied.noop || p.companyApproval) await project(tx, final?.page.id); },
         async () => {
-          if (applied.noop) return;
+          if (applied.noop) return lostTags.length ? sealAfterTagsLost(tx, row, base, live) : undefined;
           if (installed?.segmented) { if (live) await sealAppliedPage(tx, Number(live.page.id), installed.segmented); }
           else if (installed?.chunkerSeal !== undefined) await sealImportedPage(tx, row.slug, row.source_id, live, installed.chunkerSeal, installed.pageId);
           else if (live && !installed?.projectionPending) await sealPageTextProjection(tx, row.slug, row.source_id, live);
@@ -1102,8 +1134,8 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       ]);
       preparedImport.postimage = final;
       const writeState = applied.noop ? {} : await syncWriteState(tx, row, live?.page, installed?.segmented, applied.parsedPage?.frontmatter);
-      return { status: moved ? 'renamed' : applied.noop ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
-        chunks: applied.result.chunks, noop: applied.noop && !moved, imported_file: true, ...(moved ? { renamed_from: moved.slug } : {}), ...writeState,
+      return { status: moved ? 'renamed' : noop ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
+        chunks: applied.result.chunks, noop: noop && !moved, imported_file: true, ...(moved ? { renamed_from: moved.slug } : {}), ...writeState,
         ...(recovery?.length ? { recovered_frontmatter: true } : {}), ...(commentValue ? { comment_value: true } : {}),
         ...(fenceFixes.length ? { fences_normalized: fenceFixesWire(fenceFixes), ...(writeback ? {} : { fences_database_only: true }) } : {}) };
     } };

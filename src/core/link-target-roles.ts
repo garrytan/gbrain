@@ -54,11 +54,13 @@ export function targetTakesVerb(verb: string, targetSlug?: string, targetType?: 
   return targetType ? !types.includes(targetType) : !prefixes.some(p => targetSlug?.startsWith(p));
 }
 
+export const isPerson = (slug?: string, type?: string | null): boolean => type ? type === 'person' : !!slug?.startsWith('people/');
+
 export function edgeTakesVerb(sourceType: string | null | undefined, verb: string, targetSlug?: string, targetType?: string | null, sourceSlug?: string): boolean {
   if (!subjectTakesVerb(verb, sourceType, sourceSlug ?? activePageSlug)) return false;
   if (!targetTakesVerb(verb, targetSlug, targetType)) return false;
   if (!ROLE_VERBS.has(verb)) return true;
-  const isPersonTarget = targetType ? targetType === 'person' : !!targetSlug?.startsWith('people/');
+  const isPersonTarget = isPerson(targetSlug, targetType);
   const isOrgSource = !!sourceType && ORG_SOURCE_TYPES.has(sourceType);
   if (verb === 'works_at' && isOrgSource) return false;
   if (verb === 'invested_in' && isPersonTarget) return false;

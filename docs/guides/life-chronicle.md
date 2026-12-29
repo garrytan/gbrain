@@ -106,6 +106,8 @@ who, what and the source page, so re-extracting the same content updates the
 same page.
 
 When sync recognizes a rename, the page keeps its events and timeline entries.
+If an earlier release renamed the page, the first nightly run after the upgrade
+moves its events to the new name before it removes anything.
 The event pages keep the source slug they were written with. The next complete
 extraction writes new event pages under the new slug and retires the old ones. A
 partial extraction, for example of a page too long to read whole, can add events
@@ -204,8 +206,11 @@ gbrain chronicle-backfill --since 2026-09-01 --limit 50 --dry-run
 gbrain chronicle-backfill --since 2026-09-01 --limit 50 --yes
 ```
 
-`--since` filters on the page's last update, not its own date, and its day starts
-at midnight UTC. Re-running is safe: content already extracted is not paid for again.
+`--since` filters on the page's last update, and its day starts at midnight UTC;
+`--dated-since` filters on the page's own date. Both take `YYYY-MM-DD`, a time or
+an age such as `7d`; a date gbrain can't read, or a blank one, is refused before
+anything is queued. Re-running is safe: content
+already extracted is not paid for again.
 
 ### Bound the spend with `--max-usd`
 

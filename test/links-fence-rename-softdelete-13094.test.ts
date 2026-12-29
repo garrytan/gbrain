@@ -1229,7 +1229,8 @@ for (const backend of testBackends()) {
 
         const THIRD = 'companies/third-zebra-example';
         await reuse('Third Zebra');
-        expect(await addLink.handler(ctxFor(engine), { from: ALICE, to: ZEBRA, link_type: 'works_at', valid_from: '2022-05-06', context: 'third company' })).toEqual({ status: 'ok' });
+        expect(await addLink.handler(ctxFor(engine), { from: ALICE, to: ZEBRA, link_type: 'works_at', valid_from: '2022-05-06', context: 'third company' }))
+          .toEqual({ status: 'ok', replaced_dates: { valid_from: '2021-03-04' }, message: expect.stringContaining('valid_from 2021-03-04') });
         await settleManagedGitEffects(engine);
         git('mv', `${ZEBRA}.md`, `${THIRD}.md`);
         git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'rename the third page of the name');

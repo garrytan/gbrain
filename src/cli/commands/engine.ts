@@ -14,7 +14,7 @@ export async function run(args: string[]): Promise<void> {
     return;
   }
   if (args[0] === 'install') {
-    // Refuses: the first Rust engine is retired (retired-rust-engine.ts). Opens no brain.
+    // Fetches the opt-in Rust engine's program, or refuses the retired first one (retired-rust-engine.ts). Opens no brain.
     const { runEngineInstall } = await import('../../commands/engine-install.ts');
     setCliExitVerdict(await runEngineInstall(args.slice(1)));
     return;
@@ -22,6 +22,11 @@ export async function run(args: string[]): Promise<void> {
   if (args[0] === 'swap') {
     const { refuseRetiredEngineCommand } = await import('../../commands/engine-install.ts');
     setCliExitVerdict(refuseRetiredEngineCommand('engine swap', args, { out: console.log, err: console.error }));
+    return;
+  }
+  if (args[0] === 'copy' || args[0] === 'compare') {
+    const { runEngineCopy } = await import('../../commands/engine-copy.ts');
+    setCliExitVerdict(await runEngineCopy(args[0], args.slice(1)));
     return;
   }
   const { runEngineStatus } = await import('../../commands/engine-status.ts');

@@ -75,6 +75,12 @@ describe('gbrain telemetry client: off by default', () => {
     expect(readdirSync(telemetryDir()).filter(f => !f.endsWith('.lock'))).toEqual(['settings.json']);
   }));
 
+  it('0, false and no in GBRAIN_TELEMETRY are a no too, and a tier or nothing in it is none', async () => {
+    setTier('community');
+    for (const no of ['0', 'false', 'No', ' off ']) await withEnv({ GBRAIN_TELEMETRY: no }, () => { expect([no, telemetryStatus().tier]).toEqual([no, 'off']); });
+    for (const other of ['community', '1', '']) await withEnv({ GBRAIN_TELEMETRY: other }, () => { expect([other, telemetryStatus().tier]).toEqual([other, 'community']); });
+  });
+
   it('GBRAIN_TELEMETRY=off forces off over a community answer', async () => {
     setTier('community');
     const before = queue().length;

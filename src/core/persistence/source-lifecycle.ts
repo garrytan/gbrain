@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
+import { dropSourceFromGrants } from '../grants/removed-source.ts';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -27,10 +28,11 @@ import { principalAttribution } from './attribution.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, nativeFilesystemPath } from './root-registry.ts';
 import { flushTopologyDirectory } from './topology-filesystem.ts';
+import { confirmCopiedCheckout, type FolderCheck } from './checkout-copy.ts';
 import { claimPhysicalRoot, foreignPhysicalRootRefusalFor, hasForeignPhysicalRoot, movedPhysicalRootRefusal } from './physical-root.ts';
 import { foreignPhysicalRootError, inspectRelocatedPhysicalRoot, physicalRootMovedError, relocatePhysicalRoot } from './physical-root-record.ts';
 import { sourceCheckoutMissingRefusal } from './verb-errors.ts';
-import { assertWriterAdminState, WRITER_INSPECTION_HINT } from './admin-intent.ts';
+import { assertWriterAdminState } from './admin-intent.ts';
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { rebindContentReceipts } from '../shared-skills/receipt-root.ts';
 import { sqlContentReceiptStore } from '../engine-sql/writer-admin.ts';
@@ -129,7 +131,7 @@ function missingCheckoutError(sourceId:string,path:string,state?:{pages:number;m
   return catalogueError('source_checkout_missing',
     `The canonical checkout ${path} of source '${sourceId}' is missing; restore its verified manifest first.`+(state
       ?` Only a source with no pages that is its checkout's sole member can be retired without it (pages: ${state.pages}, other sources on the checkout: ${state.members}).`:''),
-    `Restore the checkout at ${path} and retry, or switch the brain to classic mode with gbrain sources writer deactivate --dry-run (then the printed apply_command) and retire the source there with gbrain sources archive ${sourceId}.`);
+    `If the folder moved, run gbrain sources set-path ${sourceId} <folder> with its new place. Otherwise restore the checkout at ${path} and retry, or switch the brain to classic mode with gbrain sources writer deactivate --dry-run (then the printed apply_command) and retire the source there with gbrain sources archive ${sourceId}.`);
 }
 async function assertRetirableWithoutCheckout(tx:BrainEngine,sourceId:string,path:string):Promise<void>{
   const [state]=await tx.executeRaw<{pages:number;members:number}>(`SELECT (SELECT count(*)::int FROM pages WHERE source_id=$1) AS pages,
@@ -223,6 +225,43 @@ async function runManagedSourceDryRun(
   return { dry_run: true, operation: input.operation, source_id: input.sourceId, source_incarnation: before?.incarnation ?? null, path: root?.source ?? before?.local_path ?? null, manifest_required: manifestRequired, ...addPreview, ...epPreview, ...(duplicateImport ? { duplicate_import: duplicateImport.entries, ...(duplicateImport.truncated_sources ? { duplicate_import_truncated: duplicateImport.truncated_sources } : {}) } : {}) };
 }
 
+/** #8625: the real rebind hashes the recorded checkout first, so its dry run refuses a missing one before anything else. */
+async function assertRebindCheckoutPresent(engine:BrainEngine,worktree:string,exit:{sourceId:string;operation:'add'|'claim'|'rebind'}):Promise<void>{
+  const own=await getWorktreeBinding(engine,exit.sourceId);
+  if(own?.local_path&&own.owner_host_id===hostIdFor(engine)&&own.coordination_path&&!existsSync(own.local_path))
+    throw await movedPhysicalRootRefusal(engine,worktree,exit,hostIdFor(engine),own.local_path)??missingCheckoutError(exit.sourceId,own.local_path);
+}
+/** `set-path` without a folder means the recorded one. */
+async function atRecordedFolder(engine:BrainEngine,input:SourceLifecycleInput):Promise<SourceLifecycleInput>{
+  const own=await getWorktreeBinding(engine,input.sourceId);
+  if(!own?.local_path) return input;
+  if(!existsSync(own.local_path)) throw missingCheckoutError(input.sourceId,own.local_path);
+  return {...input,path:join(own.local_path,own.relative_path)};
+}
+/** What `set-path` found in the folder, in words the owner can act on. */
+function folderCheckReport(sourceId:string,check:FolderCheck):Record<string,unknown>{
+  if(!check.first) return {agrees:true};
+  const kept=check.kept.length, sample=check.kept.slice(0,10).map(page=>page.slug), them=kept===1?'it':'them';
+  return {agrees:false,first_difference:check.first,
+    ...(kept?{pages_kept:kept,sample:sample.map(slug=>slug.slice(0,120)),
+      note:`GBrain holds other text for ${kept===1?'this page':'these pages'} than the folder and keeps its own; no sync replaces it. To write GBrain's text back into the folder, preview ${them} with gbrain repair file-drift --source ${sourceId} ${sample.map(slug=>`--slug ${slug}`).join(' ')} --prefer database; --prefer file takes the folder's text instead.${kept>sample.length?' Only the newest ten are listed.':''}`}:{}),
+    ...(check.newer?{newer_in_folder:check.newer}:{}),...(check.unread.length?{not_compared:check.unread.length}:{}),
+    ...(check.returned.length?{deleted_pages_with_a_file:check.returned.length}:{})};
+}
+/** `set-path` on a copied or moved checkout: the owner's word that this folder is the right one; null when it is neither. */
+async function confirmCopy(engine:BrainEngine,input:SourceLifecycleInput,root:{worktree:string;source:string},before:SourceState,principal:string,requestId:string,intent:Record<string,unknown>):Promise<Record<string,unknown>|null>{
+  const copied=await confirmCopiedCheckout(engine,input.sourceId,root,principalAttribution({kind:'local_cli',id:principal}),input.dryRun===true);
+  if(!copied) return null;
+  const confirmed={operation:input.operation,source_id:input.sourceId,source_incarnation:before.incarnation,local_path:root.source,previous_worktree_path:copied.from,
+    folder_check:folderCheckReport(input.sourceId,copied.check)};
+  if(input.dryRun) return {dry_run:true,...confirmed};
+  return topologyTransaction(engine,async tx=>{
+    await lockTopologyPrincipal(tx,principal);
+    const bound=await getWorktreeBinding(tx,input.sourceId);
+    return topologyReceipt(await recordTopologyChange(tx,{principal,requestId,intent,operation:input.operation,sourceId:input.sourceId,incarnation:before.incarnation,worktrees:bound?[bound.worktree_id]:[]},confirmed));
+  });
+}
+
 /** One source transition; shared-root members are fenced and invalidated together. */
 export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceLifecycleInput, admission?: {
   before(tx: BrainEngine): Promise<void>;
@@ -256,6 +295,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     const {runManagedSourceClone}=await import('./topology-clone.ts');
     return runManagedSourceClone(engine,input,principal,requestId,intent);
   }
+  if(input.operation==='rebind'&&!input.path) input=await atRecordedFolder(engine,input);
   const root=input.path?localRoot(input.path,input.operation==='add'&&input.createDirectory):undefined;
   if(['rebind','claim'].includes(input.operation)&&!root) throw opError('invalid_params','The source operation requires its canonical path.',
     `Pass the canonical directory for '${input.sourceId}' (the one the command in fix reports, or its verified successor), then rerun the ${input.operation}.`,
@@ -283,6 +323,8 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     `Source '${input.sourceId}' was removed and re-added after expected_incarnation was read, so nothing was changed. Read its current incarnation with the command in fix and confirm the ${input.operation} still applies before running it again.`,
     {fix:ownerStatusFix(input.sourceId)});
 
+  const confirmed=input.operation==='rebind'&&before&&!before.archived?await confirmCopy(engine,input,root!,before,principal,requestId,intent):null;
+  if(confirmed) return confirmed;
   // #5200 (W14 P1.4): only an operation that compares or records checkout bytes hashes the manifest (add at an existing
   // root, claim, rebind, restore; reclone hashes in topology-clone.ts). Retiring a source (archive, remove, purge) compares
   // nothing, so when every binding already carries a verified digest it skips the walk and refreshes the stored manifest's
@@ -294,12 +336,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     `SELECT w.manifest->>'digest' AS digest FROM persistence_source_bindings b JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE b.source_id=$1`,[input.sourceId])).some(row=>!row.digest);
   // #8625: the operation a moved checkout's exit names; restore, archive and the others pass no path.
   const exit={sourceId:input.sourceId,operation:input.operation as 'add'|'claim'|'rebind'};
-  if(input.dryRun&&input.operation==='rebind'&&root){
-    // #8625: the real rebind hashes the recorded checkout first, so a missing one refuses before anything else.
-    const own=await getWorktreeBinding(engine,input.sourceId);
-    if(own?.local_path&&own.owner_host_id===hostIdFor(engine)&&own.coordination_path&&!existsSync(own.local_path))
-      throw await movedPhysicalRootRefusal(engine,root.worktree,exit,hostIdFor(engine),own.local_path)??missingCheckoutError(input.sourceId,own.local_path);
-  }
+  if(input.dryRun&&input.operation==='rebind'&&root) await assertRebindCheckoutPresent(engine,root.worktree,exit);
   const rootOptions = { relocation: input.operation === 'rebind', operation: input.operation, requestedPath: root?.source, automaticClaim: input.automaticClaim };
   if(input.dryRun) return runManagedSourceDryRun(engine,input,root,before,manifestRequired,duplicateImport);
   const cleanupClaim = await acquireManagedEpisodeCleanupClaim(engine, input, requestId, before);
@@ -311,6 +348,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     // connection checked out. The final transaction rejects new pending mirrors.
     const manifests=new Map<string,WorktreeManifest>();
     let missingCheckout:string|undefined;
+    let changedGrants:string[]=[];
     const currentBinding=bindings.find(binding=>binding.source_id===input.sourceId);
     const sameBinding=!!root&&!!currentBinding?.local_path&&containsPath(currentBinding.local_path,root.worktree)
       &&nativeFilesystemPath(join(currentBinding.local_path,currentBinding.relative_path))===nativeFilesystemPath(root.source);
@@ -427,8 +465,8 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     let relocated:ReturnType<typeof inspectRelocatedPhysicalRoot>|undefined;
     if(input.operation==='rebind'){
       const binding=bindings.find(value=>value.source_id===input.sourceId);
-      if(!binding&&source?.local_path===null)throw new OperationError('writer_registration_required','This source has no canonical filesystem binding.',
-        WRITER_INSPECTION_HINT);
+      if(!binding&&source?.local_path===null)throw new OperationError('writer_registration_required','This source has no folder in this brain yet, so there is none to move.',
+        `Nothing changed. To give it one, preview it with gbrain sources writer claim ${input.sourceId} --path <directory> --dry-run.`);
       if(!binding?.local_path || !existsSync(binding.local_path)) throw opError('recovery_required','The original checkout is unavailable; recover its last verified manifest before rebinding.',
         `Nothing was rebound. Restore the original checkout of '${input.sourceId}' at the path the command in fix reports, with its last verified contents, then rerun set-path.`,
         {fix:ownerStatusFix(input.sourceId)});
@@ -480,6 +518,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         pagesDeleted+=Number(impact.count);
         await keepFactReadersWithoutPages(tx,{leaving:input.sourceId});
         await tx.executeRaw(`WITH gone AS (DELETE FROM sources WHERE id=$1 AND incarnation=$2::uuid RETURNING id),${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')} SELECT 1`,[input.sourceId,incarnation]);
+        changedGrants=await dropSourceFromGrants(tx,input.sourceId);
         await tx.executeRaw(`WITH ${removedSourceScrubCtes('true')} SELECT 1`,[input.sourceId]);
         await dropKeptFromSource(tx,input.sourceId);
         await scrubCapturedSource(tx,input.sourceId); // images of pages deleted before the purge, which no batch returned, hold their bodies too
@@ -508,6 +547,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     return topologyReceipt(row);
     });
     await refreshManagedFilesystemRoots(engine,managedFilesystemDatastorePath(engine)).catch(()=>{});
+    for(const line of changedGrants) console.error(`[gbrain] ${line}`);
     return receipt;
     }catch(error){
       if(retiredPages&&error instanceof OperationError&&!error.suggestion?.startsWith('Only the'))

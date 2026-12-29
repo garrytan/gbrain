@@ -154,20 +154,66 @@
             "via": "unsafe"
           },
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 2,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
             },
             "via": "unsafe"
           },
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 4,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -205,11 +251,34 @@
             "via": "unsafe"
           },
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 9,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -265,11 +334,34 @@
             "via": "unsafe"
           },
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 2,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -461,7 +553,7 @@
             "paramCount": 1,
             "unsafeOptions": {
               "cancelFence": false,
-              "prepare": true,
+              "prepare": false,
               "simple": false
             },
             "via": "unsafe"
@@ -490,7 +582,7 @@
             "paramCount": 2,
             "unsafeOptions": {
               "cancelFence": false,
-              "prepare": true,
+              "prepare": false,
               "simple": false
             },
             "via": "unsafe"
@@ -2004,7 +2096,7 @@
         ],
         "embedding": [
           {
-            "paramCount": 6,
+            "paramCount": 7,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -2186,7 +2278,7 @@
             "via": "unsafe"
           },
           {
-            "paramCount": 20,
+            "paramCount": 21,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -2647,11 +2739,34 @@
         ],
         "sourceIds+excludePrivate": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 1,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -2671,11 +2786,34 @@
         ],
         "excludePrivate": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 1,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -2717,11 +2855,34 @@
         ],
         "excludePrivate": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 1,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -3147,11 +3308,34 @@
         ],
         "excludePrivate": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 4,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -3217,11 +3401,34 @@
         ],
         "both+sourceIds+excludePrivate": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 15,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -3265,20 +3472,66 @@
       "countPagesBy": {
         "grouped+since+remote": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 2,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
             },
             "via": "unsafe"
           },
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 4,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -3533,11 +3786,34 @@
       "findPages": {
         "glob+types+sourceIds+remote": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 5,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -3647,11 +3923,34 @@
         ],
         "excludePrivate": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 1,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -3785,11 +4084,34 @@
         ],
         "remote": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 2,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -3831,11 +4153,34 @@
         ],
         "excludePrivate": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 2,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -4422,11 +4767,34 @@
         ],
         "excludePrivate": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 3,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -4446,20 +4814,66 @@
         ],
         "excludePrivate": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 1,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
             },
             "via": "unsafe"
           },
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 3,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -4927,7 +5341,7 @@
             "via": "unsafe"
           },
           {
-            "paramCount": 3,
+            "paramCount": 4,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -4936,7 +5350,7 @@
             "via": "unsafe"
           },
           {
-            "paramCount": 3,
+            "paramCount": 4,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -4945,7 +5359,7 @@
             "via": "unsafe"
           },
           {
-            "paramCount": 3,
+            "paramCount": 4,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -4954,7 +5368,16 @@
             "via": "unsafe"
           },
           {
-            "paramCount": 3,
+            "paramCount": 4,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 4,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -5054,6 +5477,60 @@
           },
           {
             "paramCount": 2,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 3,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 3,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 3,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 3,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 3,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 3,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -5212,38 +5689,130 @@
         ],
         "sourceId": [
           {
-            "paramCount": 8,
+            "paramCount": 0,
             "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           },
           {
             "paramCount": 8,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
             },
             "via": "unsafe"
           },
           {
-            "paramCount": 3,
+            "paramCount": 0,
             "unsafeOptions": {
-              "cancelFence": false,
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 8,
+            "unsafeOptions": {
               "prepare": true,
               "simple": false
             },
             "via": "unsafe"
           },
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 3,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 3,
+            "unsafeOptions": {
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -5301,11 +5870,34 @@
         ],
         "slugPrefix+sourceId+recency": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 5,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -5707,11 +6299,34 @@
         ],
         "excludePrivate+liveOnly": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 2,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -5802,6 +6417,15 @@
               "simple": false
             },
             "via": "unsafe"
+          },
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
           }
         ]
       },
@@ -5821,11 +6445,34 @@
       "getCalibrationCurve": {
         "allFilters": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 7,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -5869,11 +6516,34 @@
       "getScorecard": {
         "allFilters": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 6,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -5976,11 +6646,34 @@
         ],
         "sourceIds+excludePrivate": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 26,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -6059,11 +6752,34 @@
         ],
         "sourceIds+excludePrivate": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 6,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -6094,11 +6810,34 @@
         ],
         "sourceIds+excludePrivate": [
           {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 6,
             "unsafeOptions": {
-              "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": true
             },
             "via": "unsafe"
           }

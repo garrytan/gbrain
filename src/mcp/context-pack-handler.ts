@@ -7,14 +7,15 @@
  * The RUNTIME owns the intelligence — entity resolution (request entities +
  * window extraction + the session row's banked set), the since-cursor, and
  * cursor advancement — the hook just fires the event and injects stdout.
- * World-only ALWAYS (the push path never widens; include_private is a
- * pull-verb affordance). Fail-open: session-state trouble degrades to a
- * stateless pack, never an error.
+ * The brain owner's own Claude Code and Codex sessions get the owner's private
+ * notes (own-session.ts); every other request, OpenClaw's included, is
+ * world-only, because other people can read along there. Fail-open:
+ * session-state trouble degrades to a stateless pack, never an error.
  */
 
 import { readPressureGate } from '../core/context/pressure.ts';
 import { existsSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import type { ContextPackHandler } from '../core/context/resolve-ipc.ts';
@@ -27,7 +28,8 @@ import {
   upsertSessionContextState,
 } from '../core/context/session-state.ts';
 import { scheduleCheckpointHarvest, type HarvestAck } from '../core/context/checkpoint-harvest.ts';
-import { corpusSpoolDir, parseWbFileName } from '../core/context/corpus-segments.ts';
+import { corpusSpoolDir, parseWbFileName, sessionSourceFileName } from '../core/context/corpus-segments.ts';
+import { sessionCorpusDirs } from '../core/context/session-corpus-dirs.ts';
 import { freezeSessionSource, resolveCorpusFileSource } from '../core/context/corpus-source.ts';
 import { loadCoreBlock } from '../core/core-memory.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -37,10 +39,12 @@ import { attachBrief, briefEnabled, resetBriefLedger, sessionStartBrief, SESSION
 import { proactiveEligibility } from '../core/eligibility/registry.ts';
 import { fitSessionStartSections, type SessionStartSection } from '../core/context/session-start-sections.ts';
 import type { FirstSessionLane } from '../core/onboard/first-session.ts';
+import { ownSessionNote, privateNotesEnabled, withHookSession } from '../core/context/own-session.ts';
+import { OWN_SESSION_CUE } from '../core/context/turn-context-envelope.ts';
 
 /** The at_risk session-start section for the local (owner's) hook, or null when it is off or nothing needs the user. */
-async function atRiskSessionSection(engine: BrainEngine, sourceId: string): Promise<SessionStartSection | null> {
-  const rendered = await (await import('../core/household/at-risk.ts')).atRiskOwnerSection(engine, sourceId);
+async function atRiskSessionSection(engine: BrainEngine, sourceId: string, own: boolean): Promise<SessionStartSection | null> {
+  const rendered = await (await import('../core/household/at-risk.ts')).atRiskOwnerSection(engine, sourceId, { ownSession: own });
   return rendered ? { name: 'at_risk', text: rendered.text, fallback: rendered.fallback } : null;
 }
 
@@ -51,23 +55,16 @@ export const PUSH_PACK_MAX_ENTITIES = 4;
 /** Segment basenames only: no separators, no traversal, `.txt` suffix. */
 const SAFE_CORPUS_BASENAME = /^[A-Za-z0-9._-]{1,240}\.txt$/;
 
-/** Corpus dir resolved the SERVE way (sweep.ts precedent) — the hook resolves
- * its own from file config; under a misconfigured split a flushed basename
- * may not exist here, answered with a typed not_found skip (the sweep
- * backstop covers wherever the hook actually wrote). */
-async function serveCorpusDir(engine: BrainEngine): Promise<string> {
-  const configured = await engine.getConfig('dream.synthesize.session_corpus_dir');
-  // isAbsolute parity with the hook/engine resolvers (pre-landing review):
-  // a relative config value must never resolve against the serve cwd.
-  if (configured && isAbsolute(configured)) return configured;
-  const { configDir } = await import('../core/config.ts');
-  return join(configDir(), 'transcripts', 'corpus');
+/** The corpus folder holding `name`, in its spool or at its top level: the setting's folder, or the one the hook writes to (#13376). The first folder when neither has it, null when this brain has no folder. */
+async function serveCorpusDir(engine: BrainEngine, name: string): Promise<string | null> {
+  const dirs = await sessionCorpusDirs(engine);
+  return dirs.find(dir => existsSync(join(corpusSpoolDir(dir), name)) || existsSync(join(dir, name))) ?? dirs[0] ?? null;
 }
 
 /** The session's core block for the push path; null on any failure (fail-open, never blocks a pack). */
-async function coreForSession(engine: BrainEngine, sourceId: string): Promise<TurnContextResult['core'] | null> {
+async function coreForSession(engine: BrainEngine, sourceId: string, own = false): Promise<TurnContextResult['core'] | null> {
   try {
-    const block = await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true });
+    const block = await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true, ...(own ? { forCaller: true, remote: true } : {}) });
     return { text: block.text, revision: block.revision, chars_used: block.chars_used, chars_limit: block.chars_limit, truncated: block.truncated, pages: block.pages.map((p) => ({ source_id: p.source_id, slug: p.slug, chars: p.chars })) };
   } catch {
     return null;
@@ -97,9 +94,10 @@ export function makeContextPackIpcHandler(
   defaultSource: string,
   opts: { firstSessionLane?: FirstSessionLane; deadlineMs?: number; stdioMember?: string } = {},
 ): ContextPackHandler {
-  const scoped = (fn: ContextPackHandler): ContextPackHandler =>
-    (req, progress) => withEngineScope(engine, () => fn(req, progress));
-  return scoped(async (req, progress) => {
+  const assembles = (req: Parameters<ContextPackHandler>[0]) => !req.librarySlugsOnly && !req.coreOnly && !req.manifestOnly && !req.bankOnly;
+  const scoped = (fn: (own: boolean, unsure: boolean, worldTools: boolean, ...args: Parameters<ContextPackHandler>) => ReturnType<ContextPackHandler>): ContextPackHandler =>
+    (req, progress) => withEngineScope(engine, async () => withHookSession(engine, assembles(req) && req.ownSession, opts.firstSessionLane, async (own, unsure, worldTools) => fn(own, unsure, worldTools, req, progress)));
+  return scoped(async (own, unsure, worldTools, req, progress) => {
     const startedAt = Date.now();
     const sessionId =
       typeof req.sessionId === 'string' && req.sessionId.trim() ? req.sessionId : null;
@@ -184,7 +182,10 @@ export function makeContextPackIpcHandler(
     // binding; an UNRESOLVED corpus record it already wrote is frozen to it,
     // so its unresolved-stamped files follow the source this lane serves.
     if (sessionId && !req.sourceId) {
-      try { freezeSessionSource(await serveCorpusDir(engine), sessionId, sessionSource, 'serve', { onlyExisting: true }); } catch { /* best effort */ }
+      try {
+        const dir = await serveCorpusDir(engine, sessionSourceFileName(sessionId));
+        if (dir) freezeSessionSource(dir, sessionId, sessionSource, 'serve', { onlyExisting: true });
+      } catch { /* best effort */ }
     }
     if (req.bankOnly === true) {
       const bankState = sessionId
@@ -211,12 +212,11 @@ export function makeContextPackIpcHandler(
         } else if (!sessionId) {
           checkpointFlush = { status: 'skipped', reason: 'no_session' };
         } else {
-          const dir = await serveCorpusDir(engine);
+          const dir = await serveCorpusDir(engine, base);
           // #6268: stamped files live in the spool; a pre-stamp hook flushes a top-level name.
-          const spool = corpusSpoolDir(dir);
-          const location = existsSync(join(spool, base)) ? 'spool' as const : existsSync(join(dir, base)) ? 'legacy' as const : null;
-          const fileSource = location ? await resolveCorpusFileSource(engine, dir, base, location).catch(() => null) : null;
-          if (!location) {
+          const location = !dir ? null : existsSync(join(corpusSpoolDir(dir), base)) ? 'spool' as const : existsSync(join(dir, base)) ? 'legacy' as const : null;
+          const fileSource = dir && location ? await resolveCorpusFileSource(engine, dir, base, location).catch(() => null) : null;
+          if (!dir || !location) {
             checkpointFlush = { status: 'skipped', reason: 'not_found' };
           } else if (!fileSource || !fileSource.ok) {
             checkpointFlush = { status: 'skipped', reason: fileSource ? fileSource.reason : 'corpus_source_error' };
@@ -235,7 +235,7 @@ export function makeContextPackIpcHandler(
             const lane = parseWbFileName(base) !== null ? ('writeback' as const) : ('compact' as const);
             checkpointFlush = scheduleCheckpointHarvest({
               engine, sourceId: fileSource.sourceId, sourceIncarnation: fileSource.incarnation, sessionId,
-              corpusDir: location === 'spool' ? spool : dir, file: base, lane,
+              corpusDir: location === 'spool' ? corpusSpoolDir(dir) : dir, file: base, lane,
             });
           }
         }
@@ -283,7 +283,7 @@ export function makeContextPackIpcHandler(
       // #8377 (decision A): injected into a model's context, so hot and entity facts below the owner's tier are quoted.
       untrusted: true,
       ...(typeof req.project === 'string' && req.project.trim() ? { project: req.project.trim() } : {}),
-      // includePrivate NEVER set on the push path (D2=A).
+      ownSession: own,
       // Cathedral 5: banked checkpoint links ride the assembled pack so the
       // post-compaction SessionStart renders them (fail-open []; links that
       // missed this pack surface on the next boundary — at-least-once).
@@ -293,6 +293,8 @@ export function makeContextPackIpcHandler(
       if (progress && !progress.timedOut) progress.assembled = result;
       return result;
     }
+    if (isSessionStart && (unsure || (req.ownSessionUnsure === true && await privateNotesEnabled(engine)))) result.ownSessionNote = ownSessionNote(req.harness, unsure && opts.firstSessionLane === 'owner');
+    if (worldTools && result.text) result.text += `\n\n${OWN_SESSION_CUE.replaceAll('below', 'above')}`;
     if (first) {
       result.sections = firstSections;
       result.firstSession = first.state;
@@ -307,7 +309,7 @@ export function makeContextPackIpcHandler(
     // Run independent post-pack session-state persistence and session-start section reads in parallel
     // so remote Postgres pays 1 wave instead of 5 serial waves without starving assembleContextPack.
     const corePromise = isSessionStart
-      ? coreForSession(engine, sessionSource).then((core) => {
+      ? coreForSession(engine, sessionSource, own).then((core) => {
           if (core && !progress?.timedOut) result.core = core;
           return core;
         })
@@ -331,11 +333,11 @@ export function makeContextPackIpcHandler(
       ? learnedLineFromEngine(engine, sessionSource)
       : Promise.resolve(null);
     // Three-features PR 1: what needs the user this week (on unless context.at_risk is off). Only the owner's lane gets it
-    // (a member-bound, read-only or HTTP binding gets nothing pushed, as with first_session); the push path is world-only
-    // (no private pages), reads only the session's source and the proactive trust floor, and every counted item is read
+    // (a member-bound, read-only or HTTP binding gets nothing pushed, as with first_session); private records come only
+    // with the owner's own session; it reads only the session's source and the proactive trust floor, and every counted item is read
     // again before it is shown.
     const atRiskPromise = wantsSections && req.sections!.includes('at_risk') && opts.firstSessionLane === 'owner'
-      ? atRiskSessionSection(engine, sessionSource).catch(() => null)
+      ? atRiskSessionSection(engine, sessionSource, own).catch(() => null)
       : Promise.resolve(null);
     // C2: confirmed standing rules, only while the owner switched them on (rules.session_start, off until the eval passes).
     const rulesPromise = wantsSections && req.sections!.includes('standing_rules')

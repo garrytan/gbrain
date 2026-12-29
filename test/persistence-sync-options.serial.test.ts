@@ -14,6 +14,7 @@ import { localHostId, registerLocalWriter, revokeLocalWriter, withVerifiedLocalR
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { prepareManagedSyncMutation, type SyncIntent } from '../src/core/persistence/sync-prepare.ts';
+import { PHYSICAL_ROOT_MARKER } from '../src/core/persistence/physical-root-record.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { currentSourceFilesystemSignal, withSourceFilesystemLock } from '../src/core/minions/source-filesystem.ts';
@@ -350,6 +351,8 @@ async function changeBoundary(engine: BrainEngine, f: Awaited<ReturnType<typeof 
   if (change === 'physical-root-replaced') {
     const original = `${f.root}-original`;
     renameSync(f.root, original); cpSync(original, f.root, { recursive: true });
+    // A copy that agrees with the database is taken over (test/checkout-copy.test.ts). Without its stamp, and with no page to compare, nothing says this folder is the brain's.
+    rmSync(join(f.root, PHYSICAL_ROOT_MARKER));
     return async () => { rmSync(f.root, { recursive: true, force: true }); renameSync(original, f.root); };
   }
   if (change === 'wrong-owner-epoch') {

@@ -39,6 +39,7 @@ import { parseTakesFenceBlocks, type StreamedTakes } from '../page-body/segment-
 import type { BodyStorage } from '../page-body/types.ts';
 import { walkEngineMarkdownFiles } from '../../commands/extract-tree.ts';
 import { takesPreparation } from '../takes-write.ts';
+import { movePromotedTakes, unlistedPromotedTakes } from '../engine-sql/promoted-takes.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { derivedWriteTrust, recordTaintEdges } from '../trust/taint.ts';
 import { storedTrustTier, type TrustTier } from '../trust/tier.ts';
@@ -142,16 +143,21 @@ async function unheldTakes(db: BrainEngine, pageId: number, where: string, param
  * and a page without a takes marker keeps whatever the index holds. GBRA-161 PR 2: the deletions, and the takes the upsert
  * will replace at their row number (B-19), go through the take generation first, which records each full row; a fence
  * that is not read whole (a marker only in code, a segmented page) holds and nothing is deleted or upserted. Returns
- * false when held. `inTx`: `db` is the caller's transaction; otherwise the deletes run in their own.
+ * false when held. A take the old `consolidate` step promoted and the section never listed is neither deleted nor
+ * replaced (engine-sql/promoted-takes.ts). `inTx`: `db` is the caller's transaction; otherwise the deletes run in their own.
  */
 async function reconcileTakesGeneration(db: BrainEngine, inTx: boolean, page: { id: number; slug: string; source_id: string }, read: FenceRead, takes: ParsedTake[],
   warnings: string[], rebuild: boolean, dryRun: boolean, hasBegin: boolean, result: ExtractTakesResult): Promise<boolean> {
-  if (dryRun || warnings.length > 0) return true;
+  if (dryRun || (warnings.length > 0 && !hasBegin)) return true;
   const prune = async (tx: BrainEngine): Promise<boolean> => {
-    const ids = hasBegin ? [...new Set([...await unheldTakes(tx, page.id, 'NOT (row_num = ANY($2::integer[]))', [takes.map(t => t.rowNum)], 'removed'),
+    const promoted = hasBegin ? await unlistedPromotedTakes(tx, page, takes) : [];
+    await movePromotedTakes(tx, page.id, promoted, takes.map(t => t.rowNum));
+    if (warnings.length > 0) return true;
+    const kept = promoted.map(t => t.id);
+    const ids = hasBegin ? [...new Set([...await unheldTakes(tx, page.id, 'NOT (row_num = ANY($2::integer[])) AND NOT (id = ANY($3::bigint[]))', [takes.map(t => t.rowNum), kept], 'removed'),
       ...(rebuild ? await unheldTakes(tx, page.id, `NOT EXISTS (
-        SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) AS f(row_num int, claim text) WHERE f.row_num = takes.row_num AND f.claim = takes.claim)`,
-      [JSON.stringify(takes.map(t => ({ row_num: t.rowNum, claim: t.claim })))], 'replaced') : [])])] : [];
+        SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) AS f(row_num int, claim text) WHERE f.row_num = takes.row_num AND f.claim = takes.claim) AND NOT (id = ANY($3::bigint[]))`,
+      [JSON.stringify(takes.map(t => ({ row_num: t.rowNum, claim: t.claim }))), kept], 'replaced') : [])])] : [];
     const before = await takePreimages(tx, page.id, ids, takes);
     const outcome = await publishFenceGeneration(tx, { kind: TAKE_FENCE_KIND, sourceId: page.source_id, slug: page.slug, read, items: takeFenceItems(takes),
       retire: before.gone.map(row => takeItem(row)), overwrite: before.replaced.map(row => takeItem(row, takeFenceItems(takes.filter(t => t.rowNum === Number(row.row_num)))[0]?.key)),
@@ -409,15 +415,17 @@ async function reconcilePageTakes(
 export const TAKES_REEXTRACT_INTENT = 'managed_maintenance_takes_reextract';
 
 /** The page's takes reconcile as it stands: what a write would prune, rebuild and upsert. */
-async function plannedTakes(db: BrainEngine, page: { id: number }, read: StreamedTakes, rebuild: boolean) {
+async function plannedTakes(db: BrainEngine, page: { id: number; slug: string; source_id: string }, read: StreamedTakes, rebuild: boolean) {
   const { takes, warnings } = read.parsed;
   const { rows } = buildTakeRows(takes.map(t => takesPreparation.toCanonicalBatchInput(page.id, t)));
   const stored = await db.executeRaw<{ row_num: number; claim: string; kind: string; holder: string; weight: number | string; since_date: string | null;
     until_date: string | null; source: string | null; superseded_by: number | null; active: boolean }>(
     'SELECT row_num, claim, kind, holder, weight, since_date, until_date, source, superseded_by, active FROM takes WHERE page_id = $1', [page.id]);
   const byRow = new Map(stored.map(r => [Number(r.row_num), r]));
-  const prunes = warnings.length === 0 && read.hasBegin && stored.some(r => !takes.some(t => t.rowNum === Number(r.row_num)));
-  const diverged = rebuild && stored.some(r => !takes.some(t => t.rowNum === Number(r.row_num) && t.claim === r.claim));
+  const kept = new Set((read.hasBegin ? await unlistedPromotedTakes(db, page, takes) : []).map(t => t.row_num));
+  const owned = stored.filter(r => !kept.has(Number(r.row_num)));
+  const prunes = warnings.length === 0 && read.hasBegin && owned.some(r => !takes.some(t => t.rowNum === Number(r.row_num)));
+  const diverged = rebuild && owned.some(r => !takes.some(t => t.rowNum === Number(r.row_num) && t.claim === r.claim));
   const upserts = rows.some(row => {
     const s = byRow.get(row.row_num);
     return !s || s.claim !== row.claim || s.kind !== row.kind || s.holder !== row.holder
@@ -435,8 +443,8 @@ async function plannedTakes(db: BrainEngine, page: { id: number }, read: Streame
  * canonical publication projects (the shared
  * `takesPreparation.toCanonicalBatchInput`), so a page it already projected
  * keeps the same values and admits nothing. Resolution columns stay
- * untouched, as on the unmanaged path: some resolutions live only in the
- * database.
+ * untouched unless the claim changed, as on the unmanaged path: some
+ * resolutions live only in the database.
  */
 async function reextractCoordinated(
   engine: BrainEngine,

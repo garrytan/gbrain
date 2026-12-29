@@ -23,11 +23,26 @@ test('the offsets give the same local day as the time zone itself', () => {
   }
 });
 
-test('a reranker is off until a model is named, and a wrong name is refused', () => {
-  expect(rerankOf({ engine: 'rust-next' } as never, {})).toBeUndefined();
-  expect(rerankOf({ search_rerank: 'none' } as never, {})).toBeUndefined();
-  const config = { search_rerank: 'llama-server-reranker:tiny', provider_base_urls: { 'llama-server-reranker': 'http://127.0.0.1:9000/v1/' } };
-  expect(rerankOf(config as never, {})).toMatchObject({ url: 'http://127.0.0.1:9000/v1/rerank', name: 'tiny' });
-  expect(rerankOf(config as never, { LLAMA_SERVER_RERANKER_BASE_URL: 'http://192.0.2.1:8081/v1' })).toMatchObject({ url: 'http://192.0.2.1:8081/v1/rerank' });
-  for (const name of ['tiny', 'llama-server-reranker:', 'voyage:rerank-2.5']) expect(() => rerankOf({ search_rerank: name } as never, {})).toThrow('search_rerank must be');
+test('the reranker follows the search settings, as on the other engines', () => {
+  const settings = (search: object, more: object = {}) => config({ search, ...more });
+  expect(rerankOf(config(), 10, {})).toEqual({ model: 'voyage:rerank-3-lite', topNIn: 25, timeoutMs: 5000 });
+  expect(rerankOf(config(), 40, {})?.topNIn).toBe(40);
+  expect(rerankOf(config(), 100, {})?.topNIn).toBe(50);
+  expect(rerankOf(settings({ mode: 'tokenmax' }), 10, {})?.topNIn).toBe(50);
+  expect(rerankOf(settings({ mode: 'conservative' }), 10, {})).toBeUndefined();
+  expect(rerankOf(settings({ mode: 'conservative', reranker: { enabled: true } }), 10, {})?.model).toBe('voyage:rerank-3-lite');
+  for (const off of [false, 'false', 'off', '0']) expect(rerankOf(settings({ reranker: { enabled: off } }), 10, {})).toBeUndefined();
+  expect(rerankOf(settings({ reranker: { model: 'voyage:rerank-2.5', top_n_in: 7, timeout_ms: 900 } }), 40, {})).toEqual({ model: 'voyage:rerank-2.5', topNIn: 7, timeoutMs: 900 });
+  for (const wrong of [{ enabled: 'of' }, { enabled: '' }, { model: 'voyage:' }, { model: 'rerank-2.5' }, { model: 'openai:gpt-5' }, { top_n_in: 0 }, { top_n_in: '7x' }, { timeout_ms: -1 }]) {
+    expect(() => rerankOf(settings({ reranker: wrong }), 10, {})).toThrow('search.reranker.');
+  }
+  expect(() => rerankOf(settings({ mode: 'max' }), 10, {})).toThrow('search.mode');
+});
+
+test('search_rerank stands above the settings', () => {
+  const off = config({ search: { reranker: { enabled: false } }, search_rerank: 'llama-server-reranker:tiny' });
+  // A model on the user's own machine gets the time that Postgres gives it.
+  expect(rerankOf(off, 10, {})).toEqual({ model: 'llama-server-reranker:tiny', topNIn: 25, timeoutMs: 30_000 });
+  expect(rerankOf(off, 10, { GBRAIN_SEARCH_RERANK: 'none' })).toBeUndefined();
+  for (const name of ['tiny', 'llama-server-reranker:', 'openai:gpt-5', 7]) expect(() => rerankOf(config({ search_rerank: name }), 10, {})).toThrow('search_rerank must be');
 });

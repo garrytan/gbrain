@@ -51,6 +51,7 @@
  * 0600 set before readiness is announced) — no network surface.
  */
 
+import type { OwnSessionClaim } from './own-session.ts';
 import net from 'node:net';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
@@ -199,6 +200,8 @@ export interface TurnContextRequest {
    * pre-feedback-loop status quo).
    */
   channel?: string;
+  /** Additive: the hook's claim that this is the brain owner's own session (own-session.ts); the serve decides. An older serve ignores it. */
+  ownSession?: OwnSessionClaim;
 }
 
 /**
@@ -210,8 +213,8 @@ export interface TurnContextRequest {
  *   - bankOnly: PreCompact banking — extract entities from `window`, merge
  *     them into the session row's standing set, return an empty block. The
  *     post-compaction SessionStart (source=compact) then serves a warm pack.
- * Same secret + source-binding posture as turn_context. World-only ALWAYS
- * (the push path never widens — include_private is a pull-verb affordance).
+ * Same secret + source-binding posture as turn_context. World-only unless the
+ * hook claims the brain owner's own session (`ownSession`) and the serve agrees.
  */
 export interface ContextPackRequest {
   kind: 'context_pack';
@@ -277,6 +280,10 @@ export interface ContextPackRequest {
   sections?: string[];
   /** Onboarding PR 2 (additive): the harness whose hook asks (claude-code, codex), for the import the section names. */
   harness?: string;
+  /** Additive: the hook's claim that this is the brain owner's own session (own-session.ts); the serve decides. An older serve ignores it. */
+  ownSession?: OwnSessionClaim;
+  /** Additive: the hook can't tell whose session this is, so a session start says that private notes were left out. */
+  ownSessionUnsure?: boolean;
   /**
    * Onboarding PR 2 (additive, bankOnly companion): the emission receipt for a section the hook's final payload
    * still held after trimming and wrote. An older serve ignores it.

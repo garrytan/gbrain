@@ -1083,6 +1083,10 @@
       },
       {
         "category": "brain",
+        "name": "backup_still_on"
+      },
+      {
+        "category": "brain",
         "name": "foreign_writers"
       },
       {
@@ -1140,6 +1144,10 @@
       {
         "category": "brain",
         "name": "auto_chronicle_default_on"
+      },
+      {
+        "category": "brain",
+        "name": "config_switch_words"
       },
       {
         "category": "brain",

@@ -209,7 +209,7 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     const long = 'x'.repeat(2000);
     const got = drive(b, [
       { event: email({ to: ['alice-example@example.com', 'bob-example@example.com', 'carol-example@example.com'], body: 'Use token ' + secret + ' then ' + long, subject: long }), ctx: user(OWNER), resolve: 'deny' },
-      { event: { toolName: 'stripe__create_payment', params: { amount: '49.99', currency: 'eur', merchant: 'acme-example' } }, ctx: user(OWNER), resolve: 'allow-once' },
+      { event: { toolName: 'stripe__create_payment', params: { amount: '4999.99', currency: 'eur', merchant: 'acme-example' } }, ctx: user(OWNER), resolve: 'allow-once' },
       { event: { toolName: 'x__post_tweet', params: { text: 'hello' } }, ctx: user(OWNER), resolve: 'timeout' },
       { event: { toolName: 'drive__delete_file-2', params: { id: 'f1' } }, ctx: user(OWNER), resolve: 'cancelled' },
       { event: email(), ctx: user(OWNER), resolve: 'something-else' },
@@ -227,7 +227,7 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     expect(send).toMatchObject({ severity: 'warning', scope: { kind: 'message-send', target: 'gmail', recipientCount: 3, audience: 'external' } });
     expect(send.title).toStartWith('Send: gmail__send_email to alice-example@example.com');
     expect(send.description).toContain('Preview: "Use token [redacted]');
-    expect(spend).toMatchObject({ severity: 'critical', scope: { kind: 'payment', amount: '49.99', currency: 'EUR', target: 'acme-example' } });
+    expect(spend).toMatchObject({ severity: 'critical', scope: { kind: 'payment', amount: '4999.99', currency: 'EUR', target: 'acme-example' } });
     expect(post).toMatchObject({ severity: 'warning', scope: { kind: 'external-post', target: 'x', visibility: 'public' } });
     expect(del.scope).toBeUndefined();
     expect(del.title).toStartWith('Delete: drive__delete_file-2');
@@ -239,7 +239,7 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
       ['gmail__send_email', 'send', 'ask', 'asked'], ['gmail__send_email', 'send', 'ask', 'no-route'],
     ]);
     const text = JSON.stringify(got.logs);
-    for (const leak of [OWNER, 'alice-example', 'Hello', 'quarterly', secret, '49.99']) expect(text).not.toContain(leak);
+    for (const leak of [OWNER, 'alice-example', 'Hello', 'quarterly', secret, '4999.99']) expect(text).not.toContain(leak);
     expect(got.logs[0]).toEqual(expect.objectContaining({ guard: 'send', agent: 'main', owner_sender: true, list: SEND_GUARD_LIST.version, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION) }));
   });
 

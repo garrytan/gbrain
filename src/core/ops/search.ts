@@ -1,3 +1,4 @@
+import { readSwitch, switchWord } from '../config-switches.ts';
 import { searchAnswerFeedback } from '../feedback/record.ts';
 import { readSourceFreshness } from '../notifier/status.ts';
 import { recordRecallOutcome } from '../funnel.ts';
@@ -38,6 +39,10 @@ import { fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, qu
 import { scoresFollowRank } from '../search/score-contract.ts';
 import { attachLibraryEvidenceToMeta, LIBRARY_QUERY_PARAMS, searchAttachedLibrariesForOp } from './libraries.ts';
 import { hasRedactionMarker, redactQueryForDiagnostics, redactRetrievalOutput } from '../search/output-redaction.ts';
+import { challengedAmong } from '../facts/disagreeing.ts';
+import { refuseUnknownCursor, ROWS_CURSOR_PARAM } from './rows-cursor.ts';
+import { fittedBudget } from '../search/answer-size.ts';
+import { SEARCH_PASSAGES } from '../search/question-passages.ts';
 import { leanRowsKeepId, projectRows, resultRowsFor } from '../search/lean-rows.ts';
 import { INCLUDE_META_PARAM, includeFullMeta, leanRetrievalMeta } from '../lean-meta.ts';
 import { buildScoreDetails } from '../search/explain-formatter.ts';
@@ -50,7 +55,7 @@ import { keepFrontmatterMatches } from '../search/frontmatter-where.ts';
 import { WHERE_PARAM, whereOpParam } from './where-param.ts';
 import { searchFilterHint } from '../search/filter-hint.ts';
 import { TargetTrace, diagnoseProbe, diagnoseTrace, probeTarget, type ExplainTargetDiagnosis } from '../search/explain-target.ts';
-import { assembleEvidenceForHits, capDeliveredSnippets, capEvidenceToBudget, countEvidenceTokens, deliverEvidence, pagePlanHits, queryBudgetUsesAuto, resolveEvidencePlan, selectLongPages, unsupportedDelivery, withLongPagePolicy, type DeliveryMeta, type DeliveryScope, type EvidencePlan, type FrozenHit, type ReturnUnit } from '../search/evidence-delivery.ts';
+import { assembleEvidenceForHits, capDeliveredSnippets, capEvidenceToBudget, countEvidenceTokens, deliverEvidence, pagePlanHits, queryBudgetUsesAuto, resolveEvidencePlan, selectLongPages, showMatchingPassages, unsupportedDelivery, withLongPagePolicy, type DeliveryMeta, type DeliveryScope, type EvidencePlan, type FrozenHit, type ReturnUnit } from '../search/evidence-delivery.ts';
 import { attachChunkDateHeaders, chunkDateHeaderMeta, readAssembleDateMeta, readPrefetchedPageDateRows } from '../search/evidence-date.ts';
 import { appliesRemoteReadPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, chunkManifestReads } from '../search/safe-chunks.ts';
@@ -215,6 +220,7 @@ async function evidencePlanFor(ctx: OperationContext, p: Record<string, unknown>
     snippetChars: p.snippet_chars,
     snippetCap,
     op,
+    fitted: await fittedBudget(ctx, p),
   }));
 }
 
@@ -227,9 +233,12 @@ async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, r
   scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean } }> {
   const deliveryScope = { ...scope, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote) };
   const { plan: applied, longPages } = await selectLongPages(ctx.engine, plan, results, deliveryScope);
-  if (!applied) return { rows: results };
   const q = operators ? operators.cleanQuery : (typeof p.query === 'string' ? p.query : undefined);
-  const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, { liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(q ? { query: q } : {}) });
+  let passages: ReadonlySet<number> | undefined;
+  // `snippet_chars: 0` asks for the whole chunk.
+  if (plan?.passages && p.snippet_chars !== 0) ({ results, passages } = await showMatchingPassages(ctx.engine, results, q, deliveryScope, SEARCH_PASSAGES, { maxChars: typeof p.snippet_chars === 'number' ? p.snippet_chars : undefined, fitted: plan.answerTokens !== undefined, summarizeCalls: true }));
+  if (!applied) return { rows: results };
+  const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, { liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(passages ? { passages } : {}), ...(q ? { query: q } : {}) });
   // When keepEnumerated is true (match:"keyword"), dropping an excluded expanded row here causes
   // keepEnumeratedRows() to preserve the enumerated hit with chunk_text='' and evidence_omitted:true.
   const rows = operators?.hasExclusions ? filterExcludedRows(d.results, operators, d.delivery.date_header === true) : d.results;
@@ -365,7 +374,7 @@ export class DeclarationMemo {
  * notice when the resolved entity's source is not fully indexed yet (its
  * aliases may be incomplete until the catch-up sweep finishes).
  */
-async function emitFanoutNotices(ctx: OperationContext, fanout: FanoutMeta | undefined, scope: SourceScope & { beforeDate?: string }): Promise<void> {
+export async function emitFanoutNotices(ctx: OperationContext, fanout: FanoutMeta | undefined, scope: SourceScope & { beforeDate?: string }): Promise<void> {
   if (!fanout) return;
   if (fanout.truncated) {
     const notice: Notice = { code: 'alias_fanout', kind: 'info',
@@ -383,7 +392,7 @@ async function emitFanoutNotices(ctx: OperationContext, fanout: FanoutMeta | und
  * handlers start it before the search; withAliasFanOut awaits it with its own
  * error handling (the catch here only covers a search that throws first).
  */
-function startEntityResolution(ctx: OperationContext, queryText: string, scope: SourceScope & { excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<ResolvedEntity | null> {
+export function startEntityResolution(ctx: OperationContext, queryText: string, scope: SourceScope & { excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<ResolvedEntity | null> {
   const resolving = resolveQueryEntity(ctx.engine, queryText, scope);
   resolving.catch(() => {});
   return resolving;
@@ -480,10 +489,15 @@ async function buildRetrievalResponseMeta(
     visible = kept;
   }
   // #8042: a lookup failure withholds saved_facts (degraded stage below) rather than return third-party text unquoted.
-  const quotedFacts = await quoteFacts(ctx.engine, visible, remoteRead).catch(() => null);
+  // The facts that match the question lead: the reply cuts its list from the end, and an entity's other facts, however new, hid the one that was asked for.
+  const matchedIds = new Set(matched.facts.map(m => m.id));
+  const matches = (f: { id: number; collapsed_ids?: number[] }) => (f.collapsed_ids ?? [f.id]).some(id => matchedIds.has(id));
+  visible = [...visible.filter(matches), ...visible.filter(f => !matches(f))];
+  const [quotedFacts, challenged] = await Promise.all([quoteFacts(ctx.engine, visible, remoteRead).catch(() => null), challengedAmong(ctx.engine, visible.map(f => f.id))]);
   const labelled = (quotedFacts ?? []).map(f => {
     const by = correctors(f).map(id => shownAs.get(id)).find(id => id !== undefined && id !== f.id);
-    return stripCollapseColumns(by === undefined ? f : { ...f, corrected_by: by });
+    const newer = challenged.get(f.id);
+    return stripCollapseColumns(by !== undefined ? { ...f, corrected_by: by } : newer !== undefined ? { ...f, challenged_by: newer } : f);
   });
   // A corrected fact follows its corrector, as the matcher orders them: the reply's "corrected by a newer saved fact
   // above" stays true, and its budget, which cuts from the end, never keeps a corrected fact without its corrector.
@@ -790,7 +804,7 @@ const search: Operation = {
     // T4/D17 — escape hatch: keyword-only when the operator opts out of the
     // hybrid `search` contract (privacy/cost: no query text to an embedding
     // provider). Defaults to cheap-hybrid (D4/D15).
-    const keywordOnly = (await setup(() => ctx.engine.getConfig('search.mcp_keyword_only'))) === 'true';
+    const keywordOnly = await setup(() => readSwitch(ctx.engine, 'search.mcp_keyword_only', false));
     const readOpts = { excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote), ...scope, ...(where ? { where } : {}), ...dateBounds };
 
     if (keywordOnly || paging.match === 'keyword') {
@@ -869,12 +883,13 @@ const search: Operation = {
     }).finally(searchDone.resolve);
     const opStages = async (hits: SearchResult[], first: boolean) => {
       const capped = capVectorOnlyPages(hits, pageCap);
+      if (first && pageCap !== null) explainPrep?.trace?.observe('page_cap', capped.rows);
       const primary = capped.rows;
       const declarations = new DeclarationMemo();
       const requireSafeChunks = appliesRemoteReadPolicy(ctx.remote);
       const fanned = offset === 0
         ? await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primary, ops.cleanQuery, { ...scope, excludePrivate, ...cutoff },
-          { excludePrivate, requireSafeChunks, ...(types ? { types } : {}), ...scope, ...dateBounds }, () => declarations.scan(primary, ops.cleanQuery), resolving))
+          { excludePrivate, requireSafeChunks, ...(types ? { types } : {}), ...scope, ...dateBounds }, top => declarations.scan(top, ops.cleanQuery), resolving))
         : { results: primary };
       let results = filterExcludedRows(fanned.results.map(r => ({ ...r })), ops);
       if (first) await emitFanoutNotices(ctx, fanned.fanout, { ...scope, ...cutoff });
@@ -897,15 +912,16 @@ const search: Operation = {
 };
 
 /** GST-2762: the query op's stages after retrieval, run over the rows without the keyless fill (first, with its notices) and again with them (queryFillPage). */
-function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryText: string, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators, dateBounds }: { pageCap: Parameters<typeof capVectorOnlyPages>[1];
+function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryText: string, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators, dateBounds, trace }: { pageCap: Parameters<typeof capVectorOnlyPages>[1]; trace?: TargetTrace;
   timings: SearchTimings; querySourceScope: SourceScope; excludePrivate: boolean; types?: string[]; where?: ReturnType<typeof whereOpParam>; plan: EvidencePlan | null; queryEmbedding: Float32Array | null; resolving: ReturnType<typeof startEntityResolution>; operators: ParsedQueryOperators; dateBounds: DateBounds }) {
   const cutoff = dateBounds.beforeDate ? { beforeDate: dateBounds.beforeDate, beforeDateInclusive: dateBounds.beforeDateInclusive } : {}, matched = {};
   return async (hits: SearchResult[], first: boolean) => {
     const { rows: primaryRows, meta: pageCapMeta } = capVectorOnlyPages(hits, pageCap);
+    if (first && pageCap !== null) trace?.observe('page_cap', primaryRows);
     const declarations = new DeclarationMemo();
     const remoteRead = appliesRemoteReadPolicy(ctx.remote);
     const fanned = await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primaryRows, queryText, { ...querySourceScope, excludePrivate, ...cutoff },
-      { excludePrivate, requireSafeChunks: remoteRead, ...(types ? { types } : {}), ...querySourceScope, ...dateBounds }, () => declarations.scan(primaryRows, queryText), resolving));
+      { excludePrivate, requireSafeChunks: remoteRead, ...(types ? { types } : {}), ...querySourceScope, ...dateBounds }, top => declarations.scan(top, queryText), resolving));
     if (first) await emitFanoutNotices(ctx, fanned.fanout, { ...querySourceScope, ...cutoff });
     const results = await applyQueryArms(ctx.engine, p, queryText, filterExcludedRows(fanned.results, operators), { ...querySourceScope, excludePrivate, requireSafeChunks: remoteRead, filtered: !!types || !!where, evidencePlan: !!plan, evidenceBudget: plan?.budgetTokens, remote: remoteRead, queryEmbedding, rowCap: () => resolveEffectiveLimit(ctx, p), timer: timings, operators, matched });
     return { pageCapMeta, declarations, fanned, results, grade: gradeRetrievalConfidence(results, { query: queryText }) };
@@ -947,6 +963,7 @@ const query: Operation = {
     // in this op that didn't honor conservative/balanced/tokenmax).
     limit: { type: 'number', description: 'Default 10/25/50 by search mode.' },
     offset: { type: 'number', description: 'Rows to skip.' },
+    cursor: ROWS_CURSOR_PARAM,
     // #3985: multi-type filter (plumbing shipped v0.33; exposed here).
     types: { type: 'array', items: { type: 'string' }, description: TYPES_PARAM_DESCRIPTION },
     where: WHERE_PARAM,
@@ -983,6 +1000,7 @@ const query: Operation = {
     ...EXPLAIN_PARAMS,
   },
   handler: async (ctx, p) => {
+    refuseUnknownCursor(ctx, 'query', p);
     const startedAt = Date.now();
     const timings = new SearchTimings();
     const setup = <T>(work: () => Promise<T>) => timings.stage('setup', work);
@@ -1152,7 +1170,7 @@ const query: Operation = {
       relationalRetrieval: typeof p.relational === 'boolean' ? (p.relational as boolean) : undefined,
       explain: p.explain === true, explainTarget: explainPrep?.trace, _timings: timings,
     }).finally(searchDone.resolve);
-    const opStages = queryOpStages(ctx, p, ops.cleanQuery, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators: ops, dateBounds });
+    const opStages = queryOpStages(ctx, p, ops.cleanQuery, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators: ops, dateBounds, trace: explainPrep?.trace });
     const reference = await opStages(withoutFill(found), true);
     let { results, pageCapMeta } = reference;
     const queryShape = classifyQueryShape(ops.cleanQuery);
@@ -1176,7 +1194,7 @@ const query: Operation = {
       // opt-out, or an expander that produced nothing)
       // can still escalate.
       if (shouldEscalateRetrieval(grade, {
-        enabled: escalationCfg === 'true',
+        enabled: switchWord('search.crag_escalation', escalationCfg) === true,
         alreadyEscalated: false,
         callerExpanded: (capturedMeta as HybridSearchMeta | null)?.expansion_applied === true,
       })) {
@@ -1233,7 +1251,7 @@ const query: Operation = {
         // only when the operator opted in AND the caller is trusted-local
         // (spend + privacy: think synthesizes with the configured LLM).
         if (!dateBounds.beforeDate) crag.escalate_to_think = true;
-        if (thinkCfg === 'true' && !appliesRemoteReadPolicy(ctx.remote) && !ops.hasOperators && !dateBounds.beforeDate) {
+        if (switchWord('search.crag_think', thinkCfg) === true && !appliesRemoteReadPolicy(ctx.remote) && !ops.hasOperators && !dateBounds.beforeDate) {
           try {
             const { runThink } = await import('../think/index.ts');
             const { embedQueryWithPrefix } = await import('../search/query-prefix.ts');

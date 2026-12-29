@@ -17,7 +17,7 @@ pub fn is_id(s: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Caller {
-    /// The command line on the brain's own machine. Reads everything.
+    /// The command line on the brain's own machine. Reads everything, or all of `sources` if there are any.
     pub local: bool,
     /// The member the credential belongs to.
     pub member: Option<String>,
@@ -27,6 +27,10 @@ pub struct Caller {
     pub acting_for: Option<Vec<String>>,
     /// Sources the credential covers. It never opens one that its member may not read. `None` is all, but a credential that belongs to no member has to name them.
     pub sources: Option<BTreeSet<String>>,
+    /// He doesn't want to hear of what is marked private, not even of what is his: the answer goes where others may see it.
+    pub open: bool,
+    /// With `open`: the brain's owner hears of it all the same.
+    pub but_the_owner: bool,
 }
 impl Caller {
     pub fn local() -> Self {
@@ -41,12 +45,28 @@ impl Caller {
             ..Self::default()
         }
     }
+    /// The same caller, who wants to hear of nothing that is marked private.
+    pub fn open(self) -> Self {
+        Self { open: true, ..self }
+    }
+    /// The same caller, who wants to hear of these sources alone. It opens none that he couldn't read before.
+    pub fn only(mut self, these: &BTreeSet<String>) -> Self {
+        // Whoever reads nothing would be somebody with a list.
+        if self.local || self.member.is_some() || self.sources.is_some() {
+            let his = self.sources.take();
+            let both = |his: BTreeSet<String>| his.intersection(these).cloned().collect();
+            self.sources = Some(his.map_or_else(|| these.clone(), both));
+        }
+        self
+    }
 }
 
 /// What a caller may read under the members of one moment. Ask for it anew with each question, so that a change counts from the next one on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rights {
     local: bool,
+    /// Nothing that is marked private.
+    open: bool,
     /// Everybody who gets the answer. A text has to be open to each of them.
     who: Vec<Person>,
     /// Those the credential covers.
@@ -54,7 +74,7 @@ pub struct Rights {
 }
 impl Rights {
     pub(crate) fn is_local(&self) -> bool {
-        self.local
+        self.local && !self.open
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -79,6 +99,8 @@ impl Access {
         if caller.local {
             return Some(Rights {
                 local: true,
+                open: caller.open && !caller.but_the_owner,
+                sources: caller.sources.clone(),
                 ..Rights::default()
             });
         }
@@ -112,23 +134,33 @@ impl Access {
         if caller.acting_for.as_ref().is_some_and(Vec::is_empty) {
             return None;
         }
-        Some(Rights {
+        let mut rights = Rights {
             local: false,
+            open: caller.open,
             who,
             sources: caller.sources.clone(),
-        })
+        };
+        rights.open &= !(caller.but_the_owner && self.is_for_the_owner(&rights));
+        Some(rights)
     }
 
     /// Whether a caller with these rights reads the pages of this source that aren't private.
     pub fn reads(&self, r: &Rights, source: &str) -> bool {
         self.may_read(r, source, false)
     }
+    /// Also those that are.
+    pub fn reads_private(&self, r: &Rights, source: &str) -> bool {
+        self.may_read(r, source, true)
+    }
     pub(crate) fn may_read(&self, r: &Rights, source: &str, private: bool) -> bool {
-        r.local
-            || r.sources.as_ref().is_none_or(|s| s.contains(source))
-                && r.who.iter().all(|p| self.covers(p, source))
-                && (!private && self.private_to(source).is_none()
-                    || r.who.iter().all(|p| self.owns(p, source)))
+        // For the owner, a source that one person reads is private too. A member's own one is what he works with.
+        let closed = || private || self.is_for_the_owner(r) && self.read_by_one(source).is_some();
+        !(r.open && closed())
+            && r.sources.as_ref().is_none_or(|s| s.contains(source))
+            && (r.local
+                || r.who.iter().all(|p| self.covers(p, source))
+                    && (!private && self.private_to(source).is_none()
+                        || r.who.iter().all(|p| self.owns(p, source))))
     }
     /// Only the brain's owner gets the answer.
     pub(crate) fn is_for_the_owner(&self, r: &Rights) -> bool {
@@ -143,9 +175,25 @@ impl Access {
             members => members,
         }
     }
-    /// Whether it belongs to no member.
+    /// Whether it belongs to no member and is shared with none.
     pub fn is_everybodys(&self, source: &str) -> bool {
-        self.bound_to(source).is_empty()
+        self.bound_to(source).is_empty() && self.readers_of(source).is_empty()
+    }
+    /// Those it is shared with. They read and write what isn't private there.
+    pub fn readers_of(&self, source: &str) -> &[String] {
+        match self.source(source) {
+            Some(s) if s.private_to.is_empty() => &s.readers,
+            _ => &[],
+        }
+    }
+    /// Whether everything that is saved there has to be marked private.
+    pub fn is_all_private(&self, source: &str) -> bool {
+        self.source(source).is_some_and(|s| s.all_private)
+    }
+    /// Whether anybody besides its owner has a name in this brain.
+    pub fn is_shared(&self) -> bool {
+        let owner = &self.settings.owner;
+        self.members.values().any(|m| !m.disabled && m.id != *owner)
     }
     pub fn is_archived(&self, source: &str) -> bool {
         self.source(source).is_some_and(|s| s.archived)
@@ -165,8 +213,10 @@ impl Access {
             && (self.is_owner(p)
                 || !owner_only
                     && (named == Some(true)
-                        || self.bound_to(source).is_empty()
-                        || self.owns(p, source)))
+                        || self.is_everybodys(source)
+                        || self.owns(p, source)
+                        || (p.member.as_ref())
+                            .is_some_and(|id| self.readers_of(source).contains(id))))
     }
     fn is_owner(&self, p: &Person) -> bool {
         p.member.as_ref() == Some(&self.settings.owner)
@@ -185,6 +235,12 @@ impl Access {
             "owner" => Some(&self.settings.owner),
             _ => Some(who),
         }
+    }
+    /// The one person who reads this source, whether it's private or for the brain's owner only. Nothing in it needs a mark to be closed to others.
+    pub fn read_by_one(&self, source: &str) -> Option<&String> {
+        let owner_only = self.source(source).is_some_and(|s| s.owner_only);
+        self.private_to(source)
+            .or(owner_only.then_some(&self.settings.owner))
     }
     /// Whether it's for one person alone.
     pub(crate) fn is_private(&self, source: &str) -> bool {

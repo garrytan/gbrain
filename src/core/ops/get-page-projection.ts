@@ -12,7 +12,7 @@ import { outsidePageNote, type SavedClaims } from '../eligibility/saved-claims.t
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { admitsTrust } from '../trust/tier.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { fenceTranscriptText, isQuotedPageType, isUnfencedFrontmatterScalar, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
+import { fencePageText, fenceTranscriptText, isQuotedPageType, isUnfencedFrontmatterScalar, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingPage } from '../search/operator-meetings.ts';
 
 /**
@@ -161,6 +161,8 @@ export interface GetPageProjectionOpts {
    */
   neutralize?: boolean;
   readingContent?: boolean;
+  /** The full shape with `content` leaves compiled_truth and timeline out: `content` already holds both, and an agent reads (and pays for) every copy. */
+  bodyOnce?: boolean;
   /** Strip host local file: source_uri from remote get_page projections so local paths never leak over MCP. */
   remote?: boolean;
 }
@@ -175,12 +177,14 @@ export interface GetPageProjectionOpts {
  * and revision included, so the write goes back to the page that was read), without
  * the duplicate compiled_truth / timeline / frontmatter the full shape carries
  * next to `content` (a 30 KB page otherwise comes back as ~62 KB).
+ * `bodyOnce` (an agent's read, `answersFit`) keeps the full shape's metadata but leaves compiled_truth and timeline
+ * out next to `content`; gbrain's thin client, `mcp.result_rows: full` hosts and local reads keep both.
  * Both shapes carry `chars` (#7180): the characters of page text the response
  * holds (compiled_truth, timeline and `content`), so a caller can budget.
  */
 export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
   const { revision, tags, resolved_slug, content_flag, quarantined } = o;
-  const fence = (text: string) => (text ? fenceTranscriptText(text, stored.slug) : text);
+  const fence = (text: string) => (text ? fencePageText(text, stored.slug) : text);
   const summarize = o.neutralize === true && (!o.includeContent || o.readingContent === true);
   const plain = summarize ? { ...stored, compiled_truth: stored.compiled_truth && neutralizeToolCalls(stored.compiled_truth), timeline: stored.timeline && neutralizeToolCalls(stored.timeline) } : stored;
   const { tags: shownTags, ...meta } = quotedPageMeta(stored, o.quote === true, tags);
@@ -215,16 +219,18 @@ export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
     };
   }
   const text = o.includeContent && !omitted ? content() : undefined;
+  const { compiled_truth, timeline, ...withoutBody } = visibleBody;
+  const once = o.bodyOnce === true && text !== undefined;
   const redactFileUri = o.remote === true && typeof visibleBody.source_uri === 'string' && /^file:/i.test(visibleBody.source_uri.trim());
   return {
     ...(o.trust?.from_outside && !omitted ? { from_outside: o.trust.from_outside } : {}),
     ...(o.saved_claims && !omitted ? { saved_claims: o.saved_claims } : {}),
-    ...visibleBody,
+    ...(once ? withoutBody : visibleBody),
     ...(redactFileUri ? { source_uri: null } : {}),
     revision,
     tags: shownTags,
     ...(text === undefined ? {} : { content: text }),
-    chars: (visibleBody.compiled_truth ?? '').length + (visibleBody.timeline ?? '').length + (text?.length ?? 0),
+    chars: (once ? 0 : (compiled_truth ?? '').length + (timeline ?? '').length) + (text?.length ?? 0),
     // #5575 A6: the reading shape carries the page's trust; the content_only round-trip shape stays minimal.
     ...(o.trust ?? {}),
     ...extras,

@@ -133,6 +133,12 @@ async function writerStatusMovement(engine: BrainEngine, sourceId: string | unde
       fix: readFix('Reads source movement on its own, read-only.', { argv: ['gbrain', 'sources', 'writer', 'movement', ...(sourceId === undefined ? [] : [sourceId]), '--json'] }) }));
 }
 
+/** A source connected to its folder again after a backup restore still has automatic sync off; the answer names the command. */
+async function syncOffNotice(engine: BrainEngine, sourceId: string): Promise<{ automatic_sync?: string }> {
+  const line = (await import('../sync-policy.ts')).automaticSyncLine(sourceId, (await engine.readSourceRow(sourceId))?.config);
+  return line ? { automatic_sync: line } : {};
+}
+
 async function writerClaim(engine: BrainEngine, params: Record<string, unknown>): Promise<Record<string, unknown>> {
   keys(params, ['source_id', 'path', 'dry_run', 'admin_intent', 'expected_state']);
   const sourceId = source(params.source_id), root = path(params.path);
@@ -145,7 +151,7 @@ async function writerClaim(engine: BrainEngine, params: Record<string, unknown>)
     return { dry_run: true, action: 'writer_claim', source_id: sourceId, path: root, current: await getWorktreeBinding(engine, sourceId, existingHostIdFor(engine)), ...notice };
   }
   const expectedState = await requireWriterAdminIntent(engine, 'writer_claim', params);
-  try { return { claimed: true, binding: await claimWorktree(engine, sourceId, root, undefined, expectedState), ...notice }; }
+  try { return { claimed: true, binding: await claimWorktree(engine, sourceId, root, undefined, expectedState), ...notice, ...await syncOffNotice(engine, sourceId) }; }
   catch (error) {
     if (worktree && error instanceof OperationError && error.detail === 'foreign_ownership_marker' && !error.fix)
       throw await foreignPhysicalRootRefusalFor(engine, worktree, { sourceId, operation: 'claim', requestedPath: root }) ?? error;
@@ -312,7 +318,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       refederate:params.refederate as boolean|undefined,confirmDestructive:params.confirm_destructive as boolean|undefined,dryRun:params.dry_run===true,
       remoteUrl:params.remote_url as string|undefined,createDirectory:params.create_directory as boolean|undefined,expiredOnly:params.expired_only as boolean|undefined});
     // #8982: a restore that re-federates names the remote-written pages without readers it makes no-grant readable.
-    if (params.action !== 'restore' || params.dry_run === true || result.noop === true || params.source_id === 'default') return result;
+    if (params.action !== 'restore' || params.dry_run === true || result.noop === true || params.source_id === 'default') return { ...result, ...params.action === 'rebind' && params.dry_run !== true && await syncOffNotice(engine, source(params.source_id)) };
     const [restored] = await engine.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id=$1', [source(params.source_id)]);
     const exposed = await (await import('../access/federation-exposure.ts')).remotePagesFederationExposesOrWarn(engine, source(params.source_id),
       (await import('../sources-load.ts')).isSourceFederated(restored?.config));
@@ -399,6 +405,10 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     return { ...await activatePersistence(engine, { confirmQuiesced: true, dryRun: params.dry_run === true, expectedState, cleanupDeadLocalLocks: params.cleanup_dead_local_locks === true }),
       unsupported_maintenance: [...UNSUPPORTED_MANAGED_BULK_WRITERS],
       ...(params.dry_run ? { dry_run: true, action: operation } : {}) };
+  }
+  if (operation === 'writer_release') {
+    keys(params, ['dry_run', 'admin_intent', 'expected_state', 'lost_owner']);
+    return { ...await (await import('./lost-owner.ts')).runLostOwnerRelease(engine, params, config), ...(params.dry_run ? { dry_run: true } : {}) };
   }
   if (operation === 'writer_deactivate') {
     if (params.source_id !== undefined) throw invalid('Deactivate is brain-wide: it converts every source of this brain back to classic mode. Omit the <source> argument.',

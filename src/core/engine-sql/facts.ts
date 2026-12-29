@@ -149,7 +149,7 @@ export async function insertFact(
           ) VALUES (
             ${ctx.source_id}, ${entitySlug}, ${input.fact}, ${kind}, ${visibility}, ${notability}, ${context},
             ${validFrom}, ${validUntil}, ${input.source}, ${sourceSession}, ${confidence},
-            ${embedLit === null ? null : trustedSql(vectorLiteralSql(embedLit, castSuffix))}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
+            ${vectorParam(embedLit, castSuffix)}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
             ${claimMetric}, ${claimValue}, ${claimUnit}, ${claimPeriod}, ${input.attributed_to ?? null}
           ) RETURNING id
         `)).rows;
@@ -178,7 +178,7 @@ export async function insertFact(
         ) VALUES (
           ${ctx.source_id}, ${entitySlug}, ${input.fact}, ${kind}, ${visibility}, ${notability}, ${context},
           ${validFrom}, ${validUntil}, ${input.source}, ${sourceSession}, ${confidence},
-          ${embedLit === null ? null : trustedSql(vectorLiteralSql(embedLit, castSuffix))}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
+          ${vectorParam(embedLit, castSuffix)}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
           ${claimMetric}, ${claimValue}, ${claimUnit}, ${claimPeriod}, ${input.attributed_to ?? null}
         ) RETURNING id
       `)).rows;
@@ -624,7 +624,7 @@ export async function listSupersessions(
 
 export async function countUnconsolidatedFacts(exec: LegacyUnscopedRead, source_id: string): Promise<number> {
     // Audit checkpoint rows never set consolidated_at, so without the source
-    // exclusion each one counts as forever-pending consolidation backlog.
+    // exclusion each one counts as a fact without a take.
     // Validity-lapsed rows are excluded too: the consolidator reads via
     // listFactsByEntity(activeOnly), which filters them at read time — counting
     // them here would report a backlog the consolidator can never drain.
@@ -676,7 +676,7 @@ export async function findCandidateDuplicates(
       const lit = toPgVectorLiteral(opts.embedding);
       const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
         WITH candidates AS MATERIALIZED (
-          SELECT facts.*, embedding <=> ${trustedSql(vectorLiteralSql(lit, '::vector'))} AS distance FROM facts
+          SELECT facts.*, embedding <=> ${vectorParam(lit, '::vector')} AS distance FROM facts
           WHERE source_id = ${source_id}
             AND entity_slug = ${entitySlug}
             AND expired_at IS NULL
@@ -990,14 +990,12 @@ export function rowToFact(raw: FactRowSqlShape): FactRow {
 }
 
 /**
- * The inlined vector literal master used (`'[0.1,...]'::vector`): kept as
- * literal text, not a bound param, so the planner sees a constant (HNSW
- * ordering). Registered in scripts/check-engine-sql-dynamic.ts VETTED_BUILDERS:
- * `literal` is always toPgVectorLiteral output (numbers joined by commas) and
- * `cast` one of two constants.
+ * #12211: an embedding is bound, never written into the text: a text per embedding is a prepared statement per call that
+ * the driver and the server keep for the connection's life. No index orders by it here (the duplicate lookup sorts one
+ * entity's materialized rows), so the planner loses nothing.
  */
-function vectorLiteralSql(literal: string, cast: EmbeddingCast): string {
-  return `'${literal}'${cast}`;
+function vectorParam(literal: string | null, cast: EmbeddingCast): SqlFragment {
+  return sqlFragment`${literal}${cast === '::halfvec' ? trustedSql('::halfvec') : trustedSql('::vector')}`;
 }
 
 function toPgVectorLiteral(v: Float32Array | number[]): string {

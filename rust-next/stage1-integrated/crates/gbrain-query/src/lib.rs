@@ -5,13 +5,20 @@
 #![forbid(unsafe_code)]
 
 pub mod brain;
+pub mod cards;
+pub mod catalog;
+pub mod copy;
 pub mod embed;
+mod filed;
 pub mod fuse;
 pub mod gate;
+pub mod links;
 pub mod list;
 pub mod lookup;
+pub mod recall;
 pub mod records;
 pub mod rerank;
+pub mod sources;
 pub mod steps;
 
 use fuse::{Arm, Entry, Ranked, Vote, alike, fuse};
@@ -39,6 +46,8 @@ const REPLACED: usize = 5;
 const OFFSET_MOST: usize = 10 * LIMIT_MOST;
 /// How often a question is asked while what it reads changes under it. After that the answer is empty, and says why.
 const TRIES: usize = 4;
+/// The most pages with one title that come first when the question is that title.
+const ONE_TITLE: usize = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,8 +83,8 @@ pub struct Ask {
     pub zone: Zone,
     /// The stages that may run, of `steps::STAGES`. None is all of them.
     pub stages: Option<Vec<String>>,
-    /// The model that reads the first results again. None is none.
-    pub rerank: Option<rerank::Model>,
+    /// The host has a model that reads the first results again. None is none.
+    pub rerank: Option<rerank::Rerank>,
 }
 
 impl Ask {
@@ -117,7 +126,9 @@ pub struct Answer {
     /// The other names that were searched too, with the page that has both.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<Called>,
-    pub rerank: rerank::Reranking,
+    /// What the model that `Ask::rerank` is about has to read. Empty if no order of them would change this answer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub passages: Vec<rerank::Passage>,
     /// The last save the answer was read at, and the last one it was checked against before it left. For the host only: how far they moved
     /// tells a caller about saves it may not see.
     #[serde(skip)]
@@ -134,6 +145,8 @@ pub struct Row {
     pub title: String,
     #[serde(rename = "type")]
     pub kind: String,
+    /// Whose word the page is.
+    pub trust_tier: String,
     pub text: String,
     /// From 0 to 1, by rank. The best page has 1.
     pub score: f64,
@@ -251,7 +264,7 @@ impl<'a> Search<'a> {
     /// Answers whoever `who` says is asking. It says so again before the answer leaves, because the sources of a caller that nobody named are looked
     /// up before the question: if one of them isn't open to him any more, the question starts over.
     pub fn query_as(&self, who: impl Fn() -> Caller, ask: &Ask) -> Result<(Caller, Answer)> {
-        if ask.limit == 0 || ask.limit > LIMIT_MOST || ask.offset > OFFSET_MOST {
+        if ask.limit == 0 || ask.limit > LIMIT_MOST || ask.offset > OFFSET_MOST || ask.rerank.as_ref().is_some_and(|r| r.first > OFFSET_MOST) {
             return Err(Error::Refused("limit_out_of_range".into()));
         }
         if ask.lists() && ask.kinds.is_empty() && ask.since.is_none() && ask.until.is_none() {
@@ -283,7 +296,7 @@ impl<'a> Search<'a> {
         self.at(Step::Admitted);
         let names = steps::names(ask.stages.as_deref())?;
         let (within, listed) = self.set(gate, ask)?;
-        let pool = POOL_LEAST.max(2 * ask.limit);
+        let pool = POOL_LEAST.max(2 * ask.limit).max(ask.rerank.as_ref().map_or(0, |r| r.first));
         let mut pages = HashMap::new();
         let mut titles = Pages::new();
         if ask.lists() {
@@ -304,9 +317,23 @@ impl<'a> Search<'a> {
                 Err(_) => answer.failed("names_failed", "provider_error"),
             }
         }
+        let mut titles_alone = 0;
+        if let Some(seen) = &seen {
+            match self.titled(seen, gate, ask, &within) {
+                Ok(titled) => {
+                    alone.retain(|page| !titled.contains(page));
+                    titles_alone = titled.len();
+                    alone.splice(0..0, titled);
+                }
+                Err(_) => answer.failed("names_failed", "provider_error"),
+            }
+        }
         let mut ranked = fuse::beside(fuse(&lists, pool), fuse(&other, pool));
-        rerank::rerank(gate, &ask.text, ask.rerank.as_ref(), &mut ranked, &mut answer)?;
-        // Another name typed alone finds its page, also where the text never says it.
+        if let Some(asked) = ask.rerank.as_ref().filter(|r| ask.offset < r.first + alone.len()) {
+            answer.passages = rerank::rerank(gate, asked, &mut ranked, &pages)?;
+        }
+        // A title or another name typed alone finds its page, also where the text never says it. Pages with one title stay in the order search gave them.
+        alone[..titles_alone].sort_by_key(|page| ranked.iter().position(|e| e.page == *page).unwrap_or(usize::MAX));
         for page in alone.into_iter().rev().filter(|p| within.contains(*p)) {
             let first = match ranked.iter().position(|e| e.page == page) {
                 Some(at) => ranked.remove(at),
@@ -355,12 +382,27 @@ impl<'a> Search<'a> {
         }
         let rows = self.rows(gate, ask, &ranked, &pages, &Pages::new())?;
         answer.results = replaced(gate, rows.into_iter().skip(ask.offset).collect())?;
-        answer.rerank.state = "off";
         answer.settle(listed, ask);
         self.at(Step::Read);
         let checked_at = gate.unchanged()?;
         answer.checked_at = checked_at.unwrap_or_default();
         Ok((answer, checked_at.is_none()))
+    }
+
+    /// The pages whose title is the whole question, without those that a newer page replaced. None if it is the title of too many: then it says
+    /// nothing about which of them is meant.
+    fn titled(&self, seen: &Seen, gate: &Gate, ask: &Ask, within: &Pages) -> Result<Vec<u32>> {
+        let mut out = Vec::new();
+        for page in called::titled(seen, &ask.text)?.into_iter().filter(|p| within.contains(*p)) {
+            if gate.superseded(page)? {
+                continue;
+            }
+            if out.len() == ONE_TITLE {
+                return Ok(vec![]);
+            }
+            out.push(page);
+        }
+        Ok(out)
     }
 
     /// Searches again for what the question names, among the pages that use another name for it: with the question's embedding, and with its
@@ -566,6 +608,7 @@ impl<'a> Search<'a> {
                 },
                 title: page.title.clone(),
                 kind: page.kind.clone(),
+                trust_tier: if page.trust.is_empty() { "unknown".into() } else { page.trust.clone() },
                 text: text.to_owned(),
                 score: e.score,
                 votes: e.votes.clone(),
@@ -590,7 +633,7 @@ impl Answer {
             degraded: Vec::new(),
             results: Vec::new(),
             names: Vec::new(),
-            rerank: rerank::Reranking::default(),
+            passages: Vec::new(),
             read_at: gate.read_at(),
             checked_at: 0,
             took: Took::default(),

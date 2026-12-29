@@ -12,6 +12,12 @@
 # lead (boundedBodyPrefixSql), body_bytes or content_hash instead.
 # docs/ci-guards.md#page-body-readers
 src/commands/pages-kept.ts	runPagesKept	field	STREAM	prints a kept copy, whose body is JSON text: a segmented page's from its copied segments, any other page's from its copied row
+src/core/brain-copy/read-postgres.ts	fileOf	call:serializePageToMarkdown	STREAM	a page's file for the copy, from the whole text that pages has already put together
+src/core/brain-copy/read-postgres.ts	fileOf	field	STREAM	gets the row after pages has filled it from its segments
+src/core/brain-copy/read-postgres.ts	nextPages	sql	META	octet_length/body_bytes add up what the next pages weigh; no body is read
+src/core/brain-copy/read-postgres.ts	pages	field	STREAM	a segmented page's or version's body is put together from its segments first (pieces), and one with a missing segment stops the copy
+src/core/brain-copy/read-postgres.ts	pages	sql	STREAM	the whole-brain copy; a segmented row's empty body columns are filled from its segments before anything is sent
+src/core/brain-copy/read-postgres.ts	pieces	field	STREAM	the segment reader of the copy: joins a body's segments and checks their length against body_bytes
 src/core/engine-sql/belief-purge-ledger.ts	listPageVersionFenceBodies	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body and the caller keeps scanning events
 src/core/engine-sql/belief-purge-ledger.ts	listPurgeCarrierVersions	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body to the carrier scan
 src/core/engine-sql/chronicle-executor.ts	CHRONICLE_EXECUTOR_SQL	sql	STREAM	the chronicle executor's discovery batch; a segmented page answers its truth_lead, and the whole-body column still waits for the segment reader
@@ -32,13 +38,16 @@ src/core/engine-sql/timeline-repair-reads.ts	listTimelineHistoryPages	sql	INLINE
 src/core/engine-sql/timeline-repair-reads.ts	readTimelineVersionBody	sql	INLINE	pure move; caller reads a version body only after its inline witness check
 src/core/engine-sql/write-guards.ts	readInlinePageRegions	sql	INLINE	pure move; caller only uses the stored inline page path
 src/core/engine-sql/writer-release.ts	AUDIT_PAGES_SQL	sql	META	pure move; octet_length calculates audit bytes without reading page body text
+src/core/facts/filed-facts.ts	prose	field	INLINE	tells whether the text an automatic fact came from is gone; goneAutomaticFacts returns before it when either body was not read whole (bodyUnread), so a segmented page retires no fact
 src/core/google/own-text.ts	lastRender	field	SEGW	the saved version with the connector's last render; a segmented one is read with materializeSegmentedBody
 src/core/google/own-text.ts	lastRender	sql	SEGW	the saved version with the connector's last render; body_storage and body_generation come along, and a segmented one is read with materializeSegmentedBody
 src/core/google/own-text.ts	renderBelow	sql	META	only hashes of the page and its saved versions, to find the one a revert went back to; a segmented one counts as different from all others
 src/core/google/own-text.ts	ownTextOf	field	SEGW	the stored page a render replaces; a segmented one is read with materializeSegmentedBody
-src/core/google/sweep-shared.ts	importRendered	call:serializePageToMarkdown	INLINE	writes a parsed render with its notes section; refuses a stored segmented page first (assertInlineBody)
-src/core/google/sweep-shared.ts	importRendered	field	INLINE	the body of the parsed render, never a stored page's; refuses a stored segmented page first (assertInlineBody)
+src/core/google/own-text.ts	renderWithOwnText	call:serializePageToMarkdown	INLINE	the body of the parsed render with its notes, never the stored body; ownTextOf reads a stored segmented page with materializeSegmentedBody
+src/core/google/own-text.ts	renderWithOwnText	field	INLINE	the body of the parsed render with its notes, never the stored body; ownTextOf reads a stored segmented page with materializeSegmentedBody
 src/core/links-fence-projection.ts	lastReadableLinksFence	field	SEGW	saved versions with a links fence; stops at a segmented version before reading its body
+src/core/persistence/kept-frontmatter.ts	keepFrontmatter	call:serializePageToMarkdown	INLINE	#13043: prints only the head, with an empty body, of the page parsed from the file text it was given, to see whether gbrain printed that head; no stored page is read
+src/core/persistence/kept-frontmatter.ts	keepFrontmatter	field	INLINE	inline page only: parses the file text and the rendering it was handed; a segmented page is published as a stream and never reaches it
 src/core/persistence/kept-pages.ts	putKeptPageBack	call:contentHash	META	rehashes an inline page put back from a copy; rehashSegments hashes a segmented page again, sixteen segments at a time
 src/cli/enforced-member.ts	checkEnforcedWrite	field	INLINE	the stored page comes from storedPage, which refuses a segmented page (assertInlineBody)
 src/cli/enforced-member.ts	markdownLabels	field	NONE	not a stored page body: the parsed markdown a put or a committed file submits
@@ -101,6 +110,7 @@ src/commands/sync/finalize.ts	backstopAffectedPageFacts	field	STREAM
 src/commands/sync/full-renames.ts	followUnchangedText	field	INLINE	compares a page whose file is gone with new files (#13399); a segmented page has no string body and is left to the delete reconcile
 src/commands/sync/holds.ts	markUndoneRenames	field	INLINE	undone held rename check (#12406): a segmented page is skipped, so its rename stays pending
 src/commands/sync/holds.ts	pageFacts	field	NONE	the text parsed from a file on disk, not a stored page body
+src/commands/sync/stale-page-origins.ts	pagesWithTextOf	call:contentHash	META	#13778: hashes the text of a file in Git (never a stored page) to compare it with the page's content_hash; a segmented page has the same hash
 src/core/ai/decide/review-lane.ts	pagePairAnchor	field	LEAD	bounded prefix row
 src/core/ai/decide/review-lane.ts	pagePairAnchor	sql	LEAD	boundedBodyPrefixSql (truth_lead for segmented), sliced to PAGE_TEXT_LIMIT
 src/core/attendance-repair.ts	prepareOrigin	field	META	
@@ -135,6 +145,7 @@ src/core/connectors/api-source.ts	markdownContentHash	call:contentHash	INLINE	GS
 src/core/connectors/api-source.ts	publishConnectorPage	call:serializePageToMarkdown	INLINE	GST-5495: staged unmanaged-Git publish reads a segmented page back whole (storedConnectorPage) before preserving private/readable_by frontmatter into an inline DB-only page
 src/core/connectors/api-source.ts	publishConnectorPage	field	INLINE	GST-5495: staged unmanaged-Git publish reads a segmented page back whole (storedConnectorPage) before scanning existing compiled_truth/timeline for private fences
 src/core/connectors/owner-labels.ts	setLabels	call:serializePageToMarkdown	INLINE	serializes the text a connector just rendered (never a stored page) when its header cannot be edited line by line
+src/core/connectors/fence-carry.ts	carryItemAdditions	call:serializePageToMarkdown	INLINE	writes the parsed render with the tags of the page the item leaves, never that page's body; it comes whole from storedConnectorPage
 src/core/connectors/fence-carry.ts	carryStoredFences	call:serializePageToMarkdown	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/connectors/fence-carry.ts	carryStoredFences	field	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/connectors/fence-carry.ts	canHandOver	field	INLINE	reads both pages through storedConnectorPage, which returns the whole body of a segmented page as strings
@@ -153,6 +164,10 @@ src/core/core-memory.ts	listCorePages	field	INLINE
 src/core/core-memory.ts	listCorePages	sql	INLINE	
 src/core/core-memory.ts	renderCorePage	field	INLINE	
 src/core/cycle/chronicle.ts	discover	sql	STREAM	
+src/core/cycle/concept-edited.ts	conceptNarrativeState	field	INLINE	returns before the read for a segmented page
+src/core/cycle/concept-edited.ts	conceptNarrativeState	sql	INLINE	returns before the read for a segmented page
+src/core/cycle/concept-edited.ts	publishedNarrativeHash	call:serializeMarkdown	INLINE	the narrative about to be published, not a stored page
+src/core/cycle/concept-edited.ts	publishedNarrativeHash	field	INLINE	the narrative about to be published, not a stored page
 src/core/cycle/concept-publication.ts	composeConceptRepublication	call:serializeMarkdown	INLINE	
 src/core/cycle/concept-publication.ts	composeConceptRepublication	field	INLINE	
 src/core/cycle/concept-publication.ts	conceptPreservationHold	field	INLINE	
@@ -351,13 +366,11 @@ src/core/facts/file-body-guard.ts	storedBodyUnchanged	field	SEGW	compares the in
 src/core/facts/forget.ts	forgetFactInFence	call:contentHash	META	inline pages only
 src/core/facts/forget.ts	forgetFactInFence	call:refreshPageBody	SEGW	assertInlineBody first
 src/core/facts/forget.ts	forgetFactInFence	field	SEGW	assertInlineBody before the DB strike/mirror (best-effort: the withdrawal record stays authoritative)
-src/core/facts/proposal-supersede.ts	acceptUnmanaged	field	SEGW	mirrorBody refuses a segmented page before the file publish
 src/core/facts/proposal-supersede.ts	mirrorBody	call:contentHash	META	inline pages only
 src/core/facts/proposal-supersede.ts	mirrorBody	call:refreshPageBody	SEGW	assertInlineBody first
 src/core/facts/proposal-supersede.ts	mirrorBody	field	SEGW	assertInlineBody before refreshPageBody (inside the transaction, before the file publish)
 src/core/facts/proposal-supersede.ts	prepareProposalMutation	call:serializePageToMarkdown	SEGW	spread of a segmented page throws
 src/core/facts/proposal-supersede.ts	prepareProposalMutation	field	SEGW	segmented page: getter throws page_body_segmented in preparation (nothing written)
-src/core/facts/proposal-supersede.ts	undoUnmanaged	field	SEGW	segmented page: getter throws page_body_segmented
 src/core/facts/purge.ts	rewritePageBodies	call:contentHash	META	inline pages only (see sql row)
 src/core/facts/purge.ts	rewritePageBodies	field	SEGW	segmented page: getter throws page_body_segmented
 src/core/facts/purge.ts	rewritePageBodies	sql	SEGW	refuses a segmented target with page_body_segmented before rewriting (segment purge in PR 2)
@@ -368,7 +381,6 @@ src/core/facts/purge.ts	unstoredTableRows	sql	INLINE	the purge preview's table r
 src/core/facts/reconcile-watermark.ts	readFactsReconcileBacklog	sql	STREAM	
 src/core/facts/relink-publish.ts	prepareRelinkMutation	call:serializePageToMarkdown	SEGW	
 src/core/facts/relink-publish.ts	prepareRelinkMutation	field	SEGW	
-src/core/facts/retire.ts	retireFactsFromPage	field	INLINE	a segmented page is skipped (its rows counted failed) before its body is read
 src/core/facts/subject-infer-write.ts	targetFenceClean	field	INLINE	the body materializedSnapshot read back within PAGE_MAX_BYTES on the managed path; a segmented page over the ceiling or on the unmanaged path is refused before any read
 src/core/facts/unfenced-facts.ts	auditUnadoptableFacts	call:serializePageToMarkdown	SEGW	
 src/core/facts/unfenced-facts.ts	fenceDatabaseOnlyPage	call:serializePageToMarkdown	SEGW	
@@ -434,6 +446,8 @@ src/core/identity/speaker-backfill-proof.ts	proveStoredSpeakerOwner	field	INLINE
 src/core/identity/speaker-backfill.ts	markedHash	call:contentHash	INLINE	GST-3216 PR 2b: computes the marked content_hash only for inline connector pages proven by proveStoredSpeakerOwner (segmented pages skip with segmented_unsupported)
 src/core/identity/speaker-backfill.ts	markedHash	field	INLINE	GST-3216 PR 2b: reads compiled_truth/timeline only for inline connector pages proven by proveStoredSpeakerOwner (segmented pages skip with segmented_unsupported)
 src/core/identity/speaker-backfill.ts	storedSelect	sql	INLINE	GST-3216 PR 2b: selects body_storage alongside inline columns so proveStoredSpeakerOwner skips segmented pages before reading body text
+src/core/exported-code-page.ts	codeIndexOf	field	INLINE	a segmented stored page answers no before its body is read; an inline body is compared with the text the import just parsed
+src/core/exported-code-page.ts	exportedCodeFile	field	INLINE	the page is the text an import just parsed, never a stored row; codeIndexOf answers no for a segmented stored page
 src/core/import-file.ts	applyImportTransaction	call:putPage	SEGW	lane 1d file (streaming ingest); code/image pages inline
 src/core/import-file.ts	importCodeFile	call:putPage	SEGW	lane 1d file (streaming ingest); code/image pages inline
 src/core/import-file.ts	importFromContent	call:contentHash	META	lane 1d file
@@ -550,6 +564,7 @@ src/core/page-state/snapshot.ts	overlayCanonicalBodies	field	STREAM	overlays a c
 src/core/page-state/snapshot.ts	overlayCanonicalBodies	sql	STREAM	normalizes the caller-supplied body
 src/core/page-state/snapshot.ts	readSnapshotStatement	field	STREAM	withdrawal overlay runs on inline pages only; segmented page skips it (per-window overlay in PR 2)
 src/core/page-state/snapshot.ts	readSnapshotStatement	sql	STREAM	p.* feeds rowToPage (projects body_storage/body_bytes); the fingerprint over a NULL body is empty
+src/core/page-state/snapshot.ts	strikeWithdrawnFacts	field	STREAM	inline pages only (readEvidencePages leaves a segmented page out): the same withdrawal overlay as readSnapshotStatement, over a body already read
 src/core/page-state/text-seal.ts	sealPageTextProjection	field	STREAM	moved from projections.ts unchanged; BrainEngine.sealChunks reuses it after refusing a segmented page
 src/core/page-state/versions.ts	createPageVersion	field	SEGW	lane 1e file: segmented versions reference a generation
 src/core/page-state/versions.ts	createPageVersion	sql	SEGW	lane 1e file: segmented versions reference a generation
@@ -623,7 +638,6 @@ src/core/persistence/links-preparation.ts	prepareFinishedLinks	field	STREAM	read
 src/core/persistence/local-edit-adoption.ts	staleEditorSave	field	INLINE	#8755 stale editor save: adoptionIntent refuses a segmented page before and assertInlineBody asserts it; the equality with earlier versions is an md5 match in SQL, and the row check needs the whole current body and the newest inline version (rows can sit anywhere, and inline versions carry no content_hash)
 src/core/persistence/local-edit-adoption.ts	staleEditorSave	sql	INLINE	#8755 stale editor save: adoptionIntent refuses a segmented page before and assertInlineBody asserts it; the equality with earlier versions is an md5 match in SQL, and the row check needs the whole current body and the newest inline version (rows can sit anywhere, and inline versions carry no content_hash)
 src/core/persistence/loop-fact-retirement.ts	prepareLoopFactRetirement	call:serializePageToMarkdown	SEGW	
-src/core/persistence/loop-fact-retirement.ts	prepareLoopFactRetirement	field	SEGW	
 src/core/persistence/manual-links.ts	prepareManualLinkMutation	call:serializePageToMarkdown	SEGW	wholeBodySnapshot first: a segmented page within 24 MiB is read back whole, a larger one refuses
 src/core/persistence/memory-mutations.ts	planRememberTarget	call:serializePageToMarkdown	SEGW	
 src/core/persistence/memory-mutations.ts	planRememberTarget	field	STREAM	
@@ -640,6 +654,7 @@ src/core/persistence/page-append.ts	prepareAppendMutation	field	SEGW	inline appe
 src/core/persistence/page-append.ts	prepareAppendMutation	sql	META	body_bytes, else octet_length of an inline page's regions, after the write
 src/core/persistence/page-append.ts	regionTail	field	INLINE	inline branch; a segmented page reads its tail segments (segmentedRegionTail)
 src/core/persistence/page-append.ts	splicedPageFile	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body; the body streams from the segments
+src/core/persistence/page-append.ts	splicedPageFile	field	NONE	#12500: scan.timeline is the scanned file's region offsets (body-scan.ts); no page body is read
 src/core/persistence/page-edit.ts	applyPageEdits	call:serializePageToMarkdown	SEGW	within's stored-offset mapping on the materialized snapshot, as pageSegments; a segmented page takes prepareSegmentedEditMutation first
 src/core/persistence/page-edit.ts	applyPageEdits	field	SEGW	within's stored-offset mapping on the materialized snapshot, as pageSegments; a segmented page takes prepareSegmentedEditMutation first
 src/core/persistence/page-edit.ts	applyPageSectionEdit	field	SEGW	inline section edit on materialized snapshot; segmented pages take prepareSegmentedEditMutation -> locateSegmentedSectionEdit first
@@ -678,17 +693,21 @@ src/core/persistence/reconcile-prepare.ts	prepareReconcileResult	call:serializeP
 src/core/persistence/reconcile-prepare.ts	prepareReconcileResult	field	INLINE	
 src/core/persistence/reconcile-state.ts	readReconcileState	sql	INLINE	
 src/core/persistence/reconcile.ts	runReconcilePreview	call:serializePageToMarkdown	SEGW	
+src/core/persistence/rendered-body.ts	holdsRenderedBody	field	NONE	#12500: the body fields of a parsed frontmatter head, empty; the stored body streams from the segments through segmentedExportMarkdown
+src/core/persistence/revert-rows.ts	revertKeepingRows	field	INLINE	revert_version only: segmentedRevertRefusal refuses a segmented page or version before it is called
 src/core/persistence/segmented-apply.ts	demoteSegmentedPage	sql	INLINE	demotion: the row turns inline with an empty body that the inline write in the same transaction fills
 src/core/persistence/segmented-apply.ts	materializedSnapshot	field	INLINE	the body materializedPage read back within PAGE_MAX_BYTES (a page over the ceiling comes back unchanged and is never read), overlaid with the snapshot withdrawals as readPageSnapshot overlays an inline body
 src/core/persistence/segmented-apply.ts	stageSegmentedImport	field	INLINE	input.page is the parsed incoming write (strings within PAGE_MAX_BYTES), never a stored segmented row
 src/core/persistence/semantic-pages.ts	prepareSemanticPageMutation	call:serializePageToMarkdown	SEGW	assertInlineBody first
 src/core/persistence/semantic-pages.ts	prepareSemanticPageMutation	field	SEGW	assertInlineBody after the identity check (tag and timeline writes refuse)
 src/core/persistence/sync-delete-tombstones.ts	syncDeleteKeepWithTwin	sql	INLINE	segmented versions compare content_hash or fail closed to keep the tombstone from purge; compiled_truth and timeline are compared only when both rows are inline without content_hash
+src/core/persistence/sync-prepare.ts	importedFile	call:serializePageToMarkdown	SEGW	lane 1d file: moved here from prepareSyncMutation
 src/core/persistence/sync-prepare.ts	prepareManagedSyncCode	field	INLINE	code pages are never segmented
 src/core/persistence/sync-prepare.ts	prepareSyncMutation	call:serializePageToMarkdown	SEGW	lane 1d file
 src/core/persistence/sync-prepare.ts	prepareSyncMutation	field	SEGW	lane 1d file: preserveProtectedTakes over fenceBody (an unread body is fence-free)
 src/core/persistence/sync-undone-rename.ts	undoesRename	sql	INLINE	segmented versions compare content_hash directly (insertSegmentedVersion stores content_hash); compiled_truth and timeline fallback runs only when both rows are inline without content_hash
 src/core/persistence/takes-prepare.ts	prepare	call:serializePageToMarkdown	SEGW	
+src/core/persistence/unimported-file.ts	pageCameFromBytes	field	INLINE	asked only with the text of an inline page: the caller passes null for a segmented one, which answers false first
 src/core/persistence/valid-time-advisory.ts	bodyKey	field	INLINE	text compare for inline pages only; a segmented page compares content_hash, which also covers frontmatter, so its date-only edit reads as a body change
 src/core/persistence/valid-time-advisory.ts	withValidTimeAdvisory	sql	INLINE	reads the written page's body columns, NULL for a segmented page (bodyKey then compares content_hash)
 src/core/persistence/writer-guard-schema.ts	MANAGED_WRITER_GUARD_FUNCTION_SQL	sql	STREAM	managed-writer guard tuple (lane 1a adds body_generation)
@@ -699,7 +718,11 @@ src/core/post-upgrade-reembed.ts	computeReembedEstimate	sql	META
 src/core/postgres-engine.ts	PostgresEngine.putPage	call:putPage	SEGW	delegation to engine-sql putPage
 src/core/postgres-engine.ts	PostgresEngine.refreshPageBody	call:refreshPageBody	SEGW	delegation to engine-sql refreshPageBody
 src/core/published-works/transcript-fence.ts	carryOwnerTranscriptFence	call:serializePageToMarkdown	INLINE	GST-5495: skips segmented pages (isSegmentedPage) before carrying owner-attached transcript fence into an inline catalog page re-render
-src/core/published-works/sync.ts	storedProviderTranscript	field	INLINE	GST-5495: checks !isSegmentedPage(page) before carrying existing provider captions into a re-render
+src/core/published-works/saved-text.ts	readSavedWorkPage	field	INLINE	after wholeBodySnapshot: a segmented body is loaded whole or refused
+src/core/published-works/saved-text.ts	renderedTextHash	field	NONE	the text rendered from a feed item, not a stored page body
+src/core/published-works/saved-text.ts	savedDescription	field	INLINE	the snapshot readSavedWorkPage returned
+src/core/published-works/saved-text.ts	textOwner	field	INLINE	#13360: hashes the inline versions of a saved work; a segmented version has no compiled_truth and is skipped
+src/core/published-works/sync.ts	stageOrPublishWorkItem	field	INLINE	the timeline of the snapshot readSavedWorkPage returned
 src/core/published-works/transcript-fence.ts	carryOwnerTranscriptFence	field	INLINE	GST-5495: skips segmented pages (isSegmentedPage) before reading existing compiled_truth for an owner-attached transcript fence
 src/core/published-works/works-ops.ts	worksAttachTranscript	call:serializePageToMarkdown	INLINE	GST-5495: asserts inline (assertInlineBody) before rewriting a catalog page with an owner-attached transcript fence
 src/core/published-works/works-ops.ts	worksAttachTranscript	field	INLINE	GST-5495: asserts inline (assertInlineBody) before reading existing compiled_truth to attach a local transcript fence
@@ -713,7 +736,6 @@ src/core/questions/freshness.ts	evaluateAnswer	sql	INLINE	GST-4444: cited bodies
 src/core/questions/pages.ts	readQuestionPage	field	INLINE	see sql row
 src/core/questions/pages.ts	readQuestionPage	sql	INLINE	question pages are inline by construction; assertInlineBody refuses a segmented one
 src/core/questions/pages.ts	renderPage	call:serializePageToMarkdown	INLINE	
-src/core/questions/pages.ts	syncQuestionPage	field	INLINE	
 src/core/questions/refresh.ts	refreshPin	field	INLINE	owner claims of the question page (readQuestionPage asserts inline)
 src/core/questions/refresh.ts	retrieveEvidence	field	LEAD	inline candidates only
 src/core/questions/refresh.ts	retrieveEvidence	sql	LEAD	segmented candidate pages excluded in SQL (skip): their excerpt and laundering check need the body
@@ -822,7 +844,6 @@ src/core/search-vector-backfill.ts	backfillPageVectors	field	LEAD
 src/core/search-vector-backfill.ts	backfillPageVectors	sql	LEAD	
 src/core/search/chunk-windows.ts	mapChunkWindowRows	field	STREAM	
 src/core/search/entity-anchor.ts	entityAnchoredPages	sql	STREAM	
-src/core/search/evidence-delivery.ts	deliverEvidence	field	STREAM	inline pages: the fence overlay over the whole body; a segmented page (no body) skips it and is planned from windows (search/segmented-evidence.ts)
 src/core/search/long-page-sizes-types6a.ts	longPageSizeStatement	sql	META	sizes a segmented page from its NULL body (0), so it is never selected as a long page; moves to body_bytes
 src/core/search/exact-scan.ts	buildExactBatchStatement	sql	META	#7191: octet_length of the body columns (stored size, never the body) decides an unreadable page
 src/core/search/operator-meetings.ts	meetingBody	field	INLINE	GST-4961: the operator-authored meeting check reads an inline body only; a segmented or unread body (body_storage, bodyUnread) answers null before any field is read, so that page stays quoted
@@ -834,6 +855,7 @@ src/core/search/safe-chunks.ts	bodyWriteChunkVersion	sql	SEGW	spliced into inlin
 src/core/search/safe-chunks.ts	protectedBodyFilter	sql	META	segmented page: body_flags.has_protected decides, missing flag counts as protected (fail closed)
 src/core/search/safe-chunks.ts	protectedTakesFilter	sql	META	segmented page: body_flags.has_protected decides, missing flag counts as protected (fail closed)
 src/core/secret-store/marker-sql.ts	pageHoldsSql	sql	INLINE	presence check on inline columns in SQL; a segmented body is not read here, and restore reads its segments through readSegmentedBody
+src/core/secret-store/restore-files.ts	asPageMarks	field	INLINE	reads the markers of a snapshot whose segmented body materializedSnapshot already made a string
 src/core/secret-store/restore.ts	previewRestore	sql	INLINE	presence check on inline columns in SQL; a segmented page counts as a hit and the apply reads it whole
 src/core/shared-skills/migration-export.ts	exportInventory	call:serializeMarkdown	INLINE	
 src/core/shared-skills/migration-export.ts	exportInventory	field	INLINE	
@@ -842,6 +864,7 @@ src/core/slack/slack-source.ts	runSlackSyncInner	call:serializePageToMarkdown	IN
 src/core/sweep.ts	runLinksTimelinePass	field	INLINE	inline arm; a segmented page streams its links (segment-links.ts) and timeline (bodyBlocks)
 src/core/sweep.ts	runMaintenanceSweep	sql	STREAM	LIKE over NULL never matches a segmented page (skip)
 src/core/sync-delete-baseline.ts	countMovedPages	sql	INLINE	moved-page check of the delete limits (#13107): a segmented page reads as no text, so it never counts as moved, which can only withhold more deletions
+src/core/sync-identity-downgrades.ts	bodyLines	field	SEGW	its caller reads both pages whole (wholeBodySnapshot), so a segmented one has its text
 src/core/think/gather.ts	renderPagesBlockDetailed	field	LEAD	segmented page: getter throws page_body_segmented
 src/core/think/gather.ts	runGather	field	LEAD	visibleLeads reads Page.compiled_truth from listPages/search: segmented page: getter throws page_body_segmented (lead source in PR 2)
 src/core/think/index.ts	composeExtractiveFallback	field	LEAD	
@@ -865,6 +888,8 @@ src/core/trust/held-removals.ts	heldRow	sql	SEGW	inline body only; acceptHeldRem
 src/core/trust/hidden-inputs.ts	quotesHiddenRows	field	INLINE	reads the inline text of the few pages one prompt quoted, only when it names a fence; a segmented page (compiled_truth NULL) is never read and counts as hidden when all of it or a fence marker was in the prompt
 src/core/trust/hidden-inputs.ts	quotesHiddenRows	sql	INLINE	reads the inline text of the few pages one prompt quoted, only when it names a fence; a segmented page (compiled_truth NULL) is never read and counts as hidden when all of it or a fence marker was in the prompt
 src/core/trust/label-lowerings.ts	listLabelLowerings	sql	INLINE	read-only listing compares inline bodies in SQL (no body leaves the database); a segmented page or version (compiled_truth NULL) is classed unreadable
+src/core/trust/page-handlers.ts	claimOriginMarkdown	call:serializePageToMarkdown	SEGW	reads the page through materializedPage; the import or maintenance publish stores it by body policy
+src/core/trust/page-handlers.ts	claimOriginMarkdown	field	SEGW	reads the page through materializedPage
 src/core/trust/page-handlers.ts	markdownWithoutMarker	call:serializeMarkdown	SEGW	
 src/core/trust/page-handlers.ts	markdownWithoutMarker	field	SEGW	
 src/core/trust/page-handlers.ts	plannedProvenanceRestore	call:serializeMarkdown	SEGW	refuses a segmented page (assertInlineBody); gbrain repair provenance lists segmented pages needs_review
@@ -891,6 +916,7 @@ src/eval/chronicle/harness.ts	seedChronicleEvalCorpus	call:putPage	SEGW
 src/eval/longmemeval/call-plan.ts	planPages	call:prepareMarkdownChunks	INLINE	
 src/eval/longmemeval/call-plan.ts	planPages	field	INLINE	
 src/core/repair/visibility.ts	readAtomLineageRows	sql	META	pure move from planLineage; length(compiled_truth) only, never returns body text
+src/core/search/evidence-delivery.ts	readEvidencePages	field	STREAM	moved from deliverEvidence, inline pages: the fence overlay over the whole body; a segmented page (no body) skips it and is planned from windows (search/segmented-evidence.ts)
 src/core/transcripts/saved-page.ts	keepAddedText	field	NONE	the body and timeline parsed from the checkout's day file, not a page row
 src/core/transcripts/saved-page.ts	readSavedParts	field	INLINE	segmented pages read block by block (bodyLines); the string branch runs only for inline pages
 src/core/transcripts/ingest.ts	purgedPart	call:contentHash	NONE	pages just rendered from the session file, not page rows

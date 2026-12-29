@@ -102,6 +102,15 @@
         "phase": "pre-connect",
         "preConnectRules": [
           {
+            "condition": "command === 'auth' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
+            "thinClientCheck": false,
+            "unconditionalFor": []
+          },
+          {
             "condition": "command === 'auth'",
             "connectsEngine": false,
             "refusesThinClient": false,
@@ -552,7 +561,17 @@
       "correct": {
         "hasSwitchCase": true,
         "phase": "post-connect",
-        "preConnectRules": [],
+        "preConnectRules": [
+          {
+            "condition": "command === 'correct' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": []
+          }
+        ],
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
@@ -1639,6 +1658,15 @@
             "terminates": true,
             "thinClientCheck": true,
             "unconditionalFor": []
+          },
+          {
+            "condition": "command === 'recall' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
+            "thinClientCheck": false,
+            "unconditionalFor": []
           }
         ],
         "thinClient": "none",
@@ -1874,6 +1902,15 @@
             "terminates": true,
             "thinClientCheck": true,
             "unconditionalFor": []
+          },
+          {
+            "condition": "command === 'salience' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
+            "thinClientCheck": false,
+            "unconditionalFor": []
           }
         ],
         "thinClient": "none",
@@ -1939,6 +1976,25 @@
           }
         ],
         "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
+      "services": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect",
+        "preConnectRules": [
+          {
+            "condition": "command === 'services'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "services"
+            ]
+          }
+        ],
+        "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
       "setup": {
@@ -2086,6 +2142,15 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
+            "condition": "(command === 'sources' || command === 'sync') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
+            "thinClientCheck": false,
+            "unconditionalFor": []
+          },
+          {
             "condition": "command === 'capture' || command === 'forget' || command === 'call' || command === 'sources' && ['writer', 'reconcile', 'add', 'remove', 'archive', 'restore', 'purge', 'set-path', 'reclone'].includes(args[0]) || command === 'takes' && ['add', 'update', 'supersede', 'resolve', 'remove', 'rebuild'].includes(args[0]) && !hasHelpFlag(args)",
             "connectsEngine": true,
             "refusesThinClient": false,
@@ -2181,6 +2246,15 @@
         "hasSwitchCase": true,
         "phase": "post-connect",
         "preConnectRules": [
+          {
+            "condition": "(command === 'sources' || command === 'sync') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
+            "thinClientCheck": false,
+            "unconditionalFor": []
+          },
           {
             "condition": "command === 'sync' && (args.includes('--help') || args.includes('-h'))",
             "connectsEngine": false,
@@ -2317,6 +2391,15 @@
             "refusesThinClient": false,
             "routesThinClient": false,
             "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": []
+          },
+          {
+            "condition": "command === 'transcripts' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
             "thinClientCheck": false,
             "unconditionalFor": []
           }
@@ -2643,6 +2726,18 @@
           "sources"
         ],
         "condition": "command === 'sources' && subArgs[0] === 'pull' && subArgs.includes('--path')",
+        "connectsEngine": false,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": true,
+        "thinClientCheck": false,
+        "unconditionalFor": []
+      },
+      {
+        "commands": [
+          "sources"
+        ],
+        "condition": "command === 'sources' && subArgs[0] === 'push' && subArgs.includes('--path') && !enforcedClass && !helpRequested",
         "connectsEngine": false,
         "refusesThinClient": false,
         "routesThinClient": false,

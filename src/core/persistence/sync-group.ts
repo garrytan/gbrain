@@ -10,6 +10,7 @@
  * over the committed prefix, so a failed or still-pending member is handled
  * exactly like a single pending entry.
  */
+import { onOffWord, readSwitch } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -42,13 +43,13 @@ export async function resolveBulkSettings(engine: BrainEngine, noBulk: boolean |
 }
 async function resolveGrouping(engine: BrainEngine, noBulk: boolean | undefined): Promise<BulkSettings> {
   const env = process.env.GBRAIN_SYNC_BULK;
-  const configured = await engine.getConfig('sync.bulk').catch(() => null);
+  const configured = await readSwitch(engine, 'sync.bulk', true).catch(() => true);
   const size = await whole(engine, 'GBRAIN_SYNC_BULK_SIZE', 'sync.bulk_size', 16, 1, 64);
   // #6712 PR 2: `sync.bulk_max_txn_ms` retired; only its environment variable tunes the budget (RETIRED_SYNC_KEYS).
   const maxTxnMs = envWhole('GBRAIN_SYNC_BULK_MAX_TXN_MS', 15_000, 100, 300_000);
   const maxTxnExplicit = !!process.env.GBRAIN_SYNC_BULK_MAX_TXN_MS?.trim();
-  const reason = noBulk ? 'disabled by --no-bulk' : env === '0' || env === 'false' ? 'disabled by GBRAIN_SYNC_BULK=0'
-    : env === undefined || env === '' ? (configured === 'false' || configured === '0' ? 'disabled by config sync.bulk=false' : null) : null;
+  const reason = noBulk ? 'disabled by --no-bulk' : onOffWord(env) === false ? 'disabled by GBRAIN_SYNC_BULK=0'
+    : env === undefined || env === '' ? (!configured ? 'disabled by config sync.bulk=false' : null) : null;
   if (reason) return { enabled: false, reason, size, maxTxnMs, maxTxnExplicit };
   if (engine.kind !== 'postgres') return { enabled: false, reason: 'PGLite publishes without network round trips; bulk applies to Postgres', size, maxTxnMs, maxTxnExplicit };
   return { enabled: true, reason: null, size, maxTxnMs, maxTxnExplicit };
@@ -90,11 +91,11 @@ async function whole(engine: BrainEngine, env: string, key: string, fallback: nu
 }
 
 /**
- * Entries a group may carry: plain page imports and deletes; renames, company plans, streamed pages (Wave B), the checkpoint
+ * Entries a group may carry: plain page imports and deletes; renames (also a delete whose page's records move), company plans, streamed pages (Wave B), the checkpoint
  * and a pass's last import carrying its folded stamp (#6926, folded into 4b: its proof admits its own page alone) stay single.
  */
 export function groupableIntent(intent: SyncIntent): boolean {
-  return (intent.kind === 'managed_sync_import' || intent.kind === 'managed_sync_delete') && !intent.renameFrom && !intent.companyApproval && !intent.body_ref && !intent.stamp;
+  return (intent.kind === 'managed_sync_import' || intent.kind === 'managed_sync_delete') && !intent.renameFrom && !intent.movedTo && !intent.companyApproval && !intent.body_ref && !intent.stamp;
 }
 
 /** Apply budgets for a lane group: normally, and while a foreground write on the worktree is queued or just committed. */

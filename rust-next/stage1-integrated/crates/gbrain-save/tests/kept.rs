@@ -5,6 +5,7 @@ mod common;
 use common::{Test, local, member, new_page, with};
 use gbrain_records::access::Caller;
 use gbrain_records::files::Pages;
+use gbrain_records::rows::{Change, Source};
 use gbrain_save::commands::Who;
 use serde_json::{Value, json};
 
@@ -111,6 +112,73 @@ fn a_page_keeps_its_facts_and_takes_whoever_saves_it_without_them() {
         remember(&b, &who, source, "sails", json!({}));
         assert_eq!(known(&b, source).0.len(), 3, "{name}");
     }
+}
+
+#[test]
+fn a_private_page_never_opens_with_rows_that_the_new_text_leaves_out() {
+    let b = Test::new("kept-opened");
+    let olga = member("olga", "team");
+    let marked = |text: &str, who: &str| {
+        text.replacen("---\n", &format!("---\nvisibility: {who}\n"), 1)
+    };
+    let first = marked(&format!("{HARBOR}\n{TAKES}"), "private");
+    b.write("team", "people/alice", &first);
+    remember(&b, &olga, "team", "owes 40,000", json!({}));
+    let (had, open) = (known(&b, "team"), marked(SHED, "world"));
+    let empty = |kind: &str| {
+        format!("\n<!--- gbrain:{kind}:begin -->\n<!--- gbrain:{kind}:end -->\n")
+    };
+    for (n, text) in [
+        open.clone(),
+        format!("{open}\n{TAKES}"),
+        open.clone() + &empty("facts"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for who in [&olga, &local()] {
+            let code = b.code(who, "put_page", save("team", &text, &format!("r{n}")));
+            assert_eq!(code, "visibility_not_applied", "{text}");
+        }
+    }
+    assert_eq!(known(&b, "team"), had);
+    b.commit("team");
+    let history = b.git("team", &["log", "-p", "--all"]);
+    assert!(!history.contains("40,000"), "{history}");
+
+    // Without the mark it stays private, and keeps them as before.
+    let told = b.ok(&olga, "put_page", save("team", SHED, "kept"));
+    assert_eq!(
+        codes(&told),
+        ["facts_kept", "takes_kept", "visibility_kept"]
+    );
+    // The tables that he sends count: here the takes, and no fact.
+    let sent = format!("{open}\n{TAKES}{}", empty("facts"));
+    let told = b.ok(&olga, "put_page", save("team", &sent, "sent"));
+    assert_eq!((codes(&told).len(), &told["visibility"]), (0, &json!("world")));
+    assert_eq!(known(&b, "team"), (vec![], 1));
+    // From now on it's open, and keeps its tables like any other.
+    let boats = SHED.replace("shed", "boats");
+    let told = b.ok(&olga, "put_page", save("team", &boats, "open"));
+    assert_eq!(codes(&told), ["takes_kept"]);
+}
+
+#[test]
+fn in_a_source_that_is_all_private_a_page_keeps_its_rows_also_with_the_mark_of_an_open_one() {
+    let b = Test::new("kept-his");
+    b.set(&Change::PutSource(Source {
+        id: "bob".into(),
+        private_to: "bob".into(),
+        ..Source::default()
+    }));
+    let first = format!("{HARBOR}\n{TAKES}").replacen("---\n", "---\nvisibility: private\n", 1);
+    b.write("bob", "people/alice", &first);
+    let open = SHED.replacen("---\n", "---\nvisibility: world\n", 1);
+    let told = b.ok(&member("bob", "bob"), "put_page", save("bob", &open, "r"));
+    assert_eq!(
+        (codes(&told), &told["visibility"]),
+        (vec!["takes_kept"], &json!("private"))
+    );
 }
 
 #[test]

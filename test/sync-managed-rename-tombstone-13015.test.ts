@@ -40,6 +40,7 @@ import { gitHoldFix, readGitSourceHolds } from '../src/core/persistence/sync-hol
 import { readRevisionAttestations } from '../src/core/persistence/sync-pass.ts';
 import { settleCarried } from '../src/core/persistence/sync-pass-carried.ts';
 import { tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
+import { __runPhantomRequestsForTests } from '../src/core/persistence/prepared-maintenance.ts';
 import { isPhantomResidueTombstone } from '../src/core/engine-sql/phantom-residue.ts';
 import { recordRenameAlias } from '../src/core/page-state/rename-alias.ts';
 import { tombstoneAccessRuleMessage, vacateTombstoneForRename } from '../src/core/persistence/sync-rename-tombstone.ts';
@@ -59,6 +60,9 @@ import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.t
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+
+beforeAll(() => { __runPhantomRequestsForTests(true); });
+afterAll(() => { __runPhantomRequestsForTests(false); });
 
 const SOURCE = 'default';
 const SYNC_OPTS = { sourceId: SOURCE, noPull: true, noEmbed: true, noExtract: true };

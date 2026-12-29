@@ -51,6 +51,7 @@
  * reconciliation.
  */
 
+import { isEmbedSkippedByOwner } from '../embed-skip.ts';
 import { withUnmanagedBeliefs } from '../belief/projection-point.ts';
 import { capabilityMissing } from '../engine-capability-errors.ts';
 import { isQuarantined } from '../quarantine.ts';
@@ -70,6 +71,7 @@ import { heldWidenings } from '../trust/fence-guard.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
+import { claimOriginTrust, stampClaimOrigins } from '../trust/claim-origin-rows.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally, mergeGateTally, type GateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
@@ -100,6 +102,7 @@ import { writeReceipt } from '../extract/receipt-writer.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
 import { pendingLegacyRows } from '../facts/pending-legacy-rows.ts';
+import { waitingFactPages } from '../trust/deleted-lines.ts';
 import { listReusedSlugPages } from '../engine-sql/old-slug-facts.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
 import { factsFenceView } from '../facts-fence.ts';
@@ -114,11 +117,6 @@ import {
   FACT_DATE_SOURCES,
   type FenceExtractedFact,
 } from '../facts/extract-from-fence.ts';
-import {
-  runPhantomRedirectPass,
-  emptyPhantomPassResult,
-  type PhantomPassResult,
-} from './phantom-redirect.ts';
 import { embed, getEmbeddingDimensions, getEmbeddingModel, isAvailable } from '../ai/gateway.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { isAborted } from '../abort-check.ts';
@@ -250,17 +248,18 @@ async function refuseDestructiveReconcileOnStaleCache(
  * write_gate_holds, rejected rows are skipped; inserted rows get input edges
  * and flag receipts.
  */
-type ReconcileRow = Parameters<BrainEngine['insertFacts']>[0][number];
+type ReconcileRow = Parameters<BrainEngine['insertFacts']>[0][number] & Pick<FenceExtractedFact, 'claim_origin'>;
 async function insertReconciledFacts<F extends ReconcileRow>(
   tx: BrainEngine, sourceId: string, slug: string, inserts: F[], derivation: Awaited<ReturnType<typeof deriveTrust>>, tally: GateTally,
 ): Promise<{ inserted: { inserted: number; ids: number[] }; allowed: F[] }> {
   const cfg = inserts.length ? await derivedGateConfig(tx) : null;
-  const decisions = inserts.map(f => decideFactWrite(f, { sourceId, slug, payload: { ...(f as ReconcileRow), embedding: null }, input: derivedGateInput(derivation.trust), cfg: cfg! }));
+  const decisions = inserts.map(f => decideFactWrite(f, { sourceId, slug, payload: { ...(f as ReconcileRow), embedding: null }, input: derivedGateInput(claimOriginTrust(derivation.trust, f.claim_origin)), cfg: cfg! }));
   for (const d of decisions) if (d.action !== 'insert') await applyGateDecision(tx, d, { table: 'facts', sourceId }, async () => null, tally);
   const allowed = inserts.filter((_, i) => decisions[i].action === 'insert');
   const flags = decisions.filter(d => d.action === 'insert');
   const inserted = allowed.length === 0 ? { inserted: 0, ids: [] as number[] }
     : await tx.insertFacts(allowed.map(f => ({ ...f, superseded_by_row: undefined })), { source_id: sourceId }); // gbrain-allow-direct-insert: extract_facts cycle phase reconciles fence → DB
+  await stampClaimOrigins(tx, inserted.ids, allowed, () => derivation.trust);
   for (const [i, id] of inserted.ids.entries()) {
     await recordTaintEdges(tx, { table: 'facts', id, sourceId }, derivation.inputs);
     if (inserted.ids.length === allowed.length && await recordFlaggedRow(tx, flags[i], { table: 'facts', id, sourceId }) !== null) tally.flagged++;
@@ -886,18 +885,8 @@ export interface ExtractFactsOpts {
   /** Optional source_id override for multi-source brains. Default 'default'. */
   sourceId?: string;
   /**
-   * v0.35.5 (codex #10): brain directory for the phantom-redirect pre-pass.
-   * The phantom handler needs disk access to append migrated fence rows
-   * to canonical pages and to unlink phantom `.md` files. When omitted,
-   * the phantom-redirect pass is skipped (callers like `gbrain dream`
-   * that don't have a brainDir, e.g. headless eval runs, still get the
-   * standard fence-reconcile loop).
-   */
-  brainDir?: string;
-  /**
-   * #1972: cooperative-abort signal. Checked at the top of the per-page loop,
-   * threaded into the phantom-redirect pass's lock-retry + phantom loop, and
-   * forwarded to the per-page batch embed — so a long extract_facts bails well
+   * #1972: cooperative-abort signal. Checked at the top of the per-page loop
+   * and forwarded to the per-page batch embed — so a long extract_facts bails well
    * under the worker's 30s force-evict instead of running to completion.
    */
   signal?: AbortSignal;
@@ -937,15 +926,6 @@ export interface ExtractFactsResult {
   warnings: string[];
   /** #5575 B3: new fence rows the write gate flagged, held or rejected; present only when it did any. */
   writeGate?: GateTally;
-  /** v0.35.5: phantom-redirect pre-pass counts. */
-  phantomsScanned: number;
-  phantomsRedirected: number;
-  phantomsAmbiguous: number;
-  phantomsSkippedDrift: number;
-  /** #6650: phantoms held because they own legacy (unfenced) fact rows. */
-  phantomsHeldLegacyRows: number;
-  phantomsLockBusy: boolean;
-  phantomsMorePending: boolean;
 }
 
 /** Pages between macrotask yields in the reconcile walk (about 10 ms of work on PGLite). */
@@ -971,13 +951,6 @@ function emptyExtractFactsResult(): ExtractFactsResult {
     pagesFailed: 0,
     guardTriggered: false,
     warnings: [],
-    phantomsScanned: 0,
-    phantomsRedirected: 0,
-    phantomsAmbiguous: 0,
-    phantomsSkippedDrift: 0,
-    phantomsHeldLegacyRows: 0,
-    phantomsLockBusy: false,
-    phantomsMorePending: false,
   };
 }
 
@@ -1039,8 +1012,10 @@ export async function runExtractFacts(
   // #6946, #7098: so do the database-only rows of a clone gbrain owns or a read-only mirror, which is never fenced.
   const reused = await listReusedSlugPages(engine, [sourceId]);
   const pending = await pendingLegacyRows(engine, sourceId, reused.flatMap(page => page.ids));
-  const legacySlugs = new Set(pending.keys());
-  const gating = await readOnlyCheckout(engine, sourceId) ? [] : [...pending].filter(([slug]) => !unboundRefused.has(slug));
+  // Facts the owner deleted in a page's file and hasn't decided on keep that page out of reconciliation too, without a warning.
+  const waiting = await waitingFactPages(engine, sourceId);
+  const legacySlugs = new Set([...pending.keys(), ...waiting.keys()]);
+  const gating = await readOnlyCheckout(engine, sourceId) ? [] : [...pending].map(([slug, n]) => [slug, n - (waiting.get(slug) ?? 0)] as const).filter(([slug, n]) => n > 0 && !unboundRefused.has(slug));
   const legacyCount = gating.reduce((sum, [, n]) => sum + n, 0);
   result.legacyRowsPending = legacyCount;
   result.legacyPages = gating.map(([slug]) => slug).sort();
@@ -1053,59 +1028,10 @@ export async function runExtractFacts(
         : 'could not be fenced this run, so those pages keep their fact index and skip reconciliation while the other pages reconcile. ' +
           'The FACTS_FENCE_FAILED warnings name each page and why; ' +
           'a page whose recorded canonical file does not exist on this host is fenced by the cycle on the host that holds the file; ' +
-          'a row the fence codec cannot render stays active and searchable (doctor fence_integrity lists it); the phantom-redirect pass holds only the phantoms that own such rows. ' +
+          'a row the fence codec cannot render stays active and searchable (doctor fence_integrity lists it). ' +
           'Individual rows can instead be drained via `forget_fact`.'),
     );
   }
-
-  // ── v0.35.5: phantom-redirect pre-pass ──────────────────────────
-  //
-  // Runs BEFORE the main reconcile loop so canonical pages are consistent
-  // (compiled_truth + DB facts + content_hash) by the time the loop visits
-  // them. Skipped when brainDir is undefined — the redirect handler needs
-  // disk access to write canonical fences and unlink phantom `.md` files.
-  // Idempotency-by-construction: phantom predicate filters out `deleted_at
-  // IS NOT NULL` so a half-redirected page (soft-deleted, .md still on
-  // disk) won't be re-redirected.
-  // #6278: the pass moves rows by their fence position and would strand a
-  // legacy row (no position) on a deleted phantom. #6650: only the phantoms
-  // that own legacy rows are held, so one unadoptable row no longer stops
-  // the pass for the whole source. A phantom that is the provenance page of
-  // an ontology observation is held too: the move would rewrite the
-  // observation's subject and expire it.
-  let phantomResult: PhantomPassResult = emptyPhantomPassResult();
-  if (opts.brainDir) {
-    const holdSlugs = new Set([...legacySlugs, ...reused.map(page => page.slug), ...(await engine.executeRaw<{ slug: string }>(
-      `SELECT DISTINCT source_markdown_slug AS slug FROM facts
-        WHERE source_id = $1 AND dimension IS NOT NULL AND expired_at IS NULL AND source_markdown_slug NOT LIKE '%/%'`,
-      [sourceId])).map(row => row.slug)]);
-    try {
-      phantomResult = await runPhantomRedirectPass(
-        engine,
-        opts.brainDir,
-        sourceId,
-        opts.dryRun ?? false,
-        opts.signal,
-        holdSlugs,
-      );
-    } catch (e) {
-      // The pass owns its own per-phantom try/catch; reaching this catch
-      // means the lock acquisition or the over-arching SQL query failed.
-      // Surface as a warning, leave counters zero — main reconcile continues.
-      const msg = e instanceof Error ? e.message : String(e);
-      result.warnings.push(`phantom_redirect_pass_failed: ${msg.slice(0, 200)}`);
-    }
-  }
-  result.phantomsScanned = phantomResult.scanned;
-  result.phantomsRedirected = phantomResult.redirected;
-  result.phantomsAmbiguous = phantomResult.ambiguous;
-  result.phantomsSkippedDrift = phantomResult.skipped_drift;
-  result.phantomsHeldLegacyRows = phantomResult.held_legacy_rows;
-  result.phantomsLockBusy = phantomResult.lock_busy;
-  result.phantomsMorePending = phantomResult.more_pending;
-  for (const held of phantomResult.held) result.warnings.push(`phantom_redirect_held: ${held}`);
-  for (const f of phantomResult.failures) result.warnings.push(`phantom_redirect_failed: ${f.key} (${f.code}); retry: ${(f.fix.argv ?? []).join(' ')}`);
-  if (phantomResult.stopped) result.warnings.push(`phantom_redirect_stopped: ${phantomResult.stopped.message.slice(0, 300)}`);
 
   // ── Facts of soft-deleted pages ────────────────────────────────
   // Deleting a page removes the fence that is the facts' system of record,
@@ -1146,14 +1072,7 @@ export async function runExtractFacts(
     const allSlugs = await engine.getAllSlugs({ sourceId });
     slugs = Array.from(allSlugs);
   }
-  // v0.35.5: union the canonicals touched by the phantom-redirect pass
-  // so their DB facts get reconciled from the just-merged disk fence.
-  // Without this, an incremental-mode cycle with phantom-but-not-canonical
-  // in opts.slugs would leave canonical's DB facts stale until next full
-  // walk (codex A1 — the round-14 risk specialized to scenario B).
-  if (phantomResult.touched_canonicals.length > 0 || fencedSlugs.length > 0) {
-    slugs = Array.from(new Set([...slugs, ...phantomResult.touched_canonicals, ...fencedSlugs]));
-  }
+  if (fencedSlugs.length > 0) slugs = Array.from(new Set([...slugs, ...fencedSlugs]));
   const watermark = !managed && !opts.dryRun;
   const explicit = new Set(slugs);
   if (watermark && opts.drain && opts.slugs !== undefined) {
@@ -1199,10 +1118,11 @@ export async function runExtractFacts(
     const { toInsert } = plan;
 
     // v0.35.4 (D-CDX-3) — batch-embed new rows before insert so
-    // consolidate's cosine clustering and find_trajectory's drift_score see
-    // them. Rows updated in place keep their vectors: the claim text is
+    // vector recall and find_trajectory's drift_score see them. Rows updated in place keep their vectors: the claim text is
     // unchanged. Falls open without an embedding provider, with a warning.
-    if (toInsert.length > 0 && !opts.deferEmbedding) {
+    // #13533: the facts of a page the owner marked `embed_skip` never get a vector, so nothing waits for one.
+    const vectorless = opts.deferEmbedding === true || isEmbedSkippedByOwner(page.frontmatter);
+    if (toInsert.length > 0 && !vectorless) {
       if (isAvailable('embedding') && !await embeddingSendBlocked(engine)) {
         try {
           const texts = toInsert.map(e => e.fact);
@@ -1229,7 +1149,7 @@ export async function runExtractFacts(
       } else {
         // #2821: same fail-open contract, never silently.
         result.warnings.push(
-          `${slug}: embedding gateway unavailable — ${toInsert.length} fact(s) need embeddings (NULL embeddings won't cluster in consolidate until re-embedded)`,
+          `${slug}: embedding gateway unavailable — ${toInsert.length} fact(s) need embeddings (NULL embeddings: vector recall misses them until re-embedded)`,
         );
       }
     }
@@ -1239,7 +1159,7 @@ export async function runExtractFacts(
       return 'stop';
     }
 
-    const writes = reconcileWrites(plan, opts.deferEmbedding === true);
+    const writes = reconcileWrites(plan, vectorless);
     const { detach, expireInPlace, deferInserts } = writes;
     if (deferInserts) {
       result.warnings.push(`${slug}: destructive fact reconciliation deferred; existing vectors preserved until embedding succeeds`);
@@ -1248,7 +1168,7 @@ export async function runExtractFacts(
     type Written = { inserted: number; updated: number; warnings: string[]; deleted?: number; deferred?: boolean; write_gate?: GateTally };
     const apply = async (): Promise<Written | null> => {
       const authority = await managedAuthority();
-      if (authority) return publishFenceReconcile(engine, authority, page, slug, toInsert, opts.deferEmbedding === true, opts.signal);
+      if (authority) return publishFenceReconcile(engine, authority, page, slug, toInsert, vectorless, opts.signal);
       try {
         return await withUnmanagedBeliefs(engine, sourceId, [slug], 'extract_facts', run => maintenanceTransaction(engine, tx => run(tx, async () => {
           opts.signal?.throwIfAborted();

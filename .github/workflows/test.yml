@@ -68,11 +68,15 @@ permissions:
 # replay never cancels another or a full run.
 # Event parity (docs/TESTING.md#event-parity): the event suffixes only separate
 # runs that must not cancel each other; they change no job, matrix or parameter.
-# A push to master is keyed by its commit, so a newer push never cancels it: the Release gate
-# (scripts/release-gate.ts) publishes only the release commit's own green runs.
+# Pushes to master run one at a time: a running run finishes, one more waits, and a newer push
+# replaces the waiting one. A replaced run shows as cancelled with no jobs and means "not run",
+# never red; the next run that starts tests a tree containing its commit.
+# Two kinds of push are keyed by commit instead, so nothing replaces them: a release commit
+# (titled `v<version> release`), because the Release gate (scripts/release-gate.ts) publishes only
+# that commit's own green runs, and a re-run, so it never takes the newest commit's waiting place.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.native_only == true && '-native-only' || '' }}${{ github.event_name == 'workflow_dispatch' && (inputs.race_hunt == true || inputs.stress_files != '' || inputs.stress_base != '') && format('-diagnostic-{0}', github.run_id) || '' }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && ((startsWith(github.event.head_commit.message, 'v0.') || startsWith(github.event.head_commit.message, 'v1.') || startsWith(github.event.head_commit.message, 'Release v') || github.run_attempt != 1) && github.sha || 'master-full')) || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.native_only == true && '-native-only' || '' }}${{ github.event_name == 'workflow_dispatch' && (inputs.race_hunt == true || inputs.stress_files != '' || inputs.stress_base != '') && format('-diagnostic-{0}', github.run_id) || '' }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   # Trunk Dynamic CI filter (docs/ci-event-parity.md#trunk-dynamic-ci). It asks Trunk
@@ -145,6 +149,7 @@ jobs:
         continue-on-error: true
         with:
           sparse-checkout: |
+            .github/actions
             scripts/ci-native-scope.sh
             scripts/ci-manifest-diff.sh
             scripts/ci-convergence-scope.sh
@@ -160,6 +165,7 @@ jobs:
         timeout-minutes: 3
         with:
           sparse-checkout: |
+            .github/actions
             scripts/ci-native-scope.sh
             scripts/ci-manifest-diff.sh
             scripts/ci-convergence-scope.sh
@@ -183,7 +189,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/ci-reuse.ts --workflow test --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" --record "$RUNNER_TEMP/reuse.json"
       - if: steps.reuse.outputs.reuse == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: reused-full-suite
           path: ${{ runner.temp }}/reuse.json
@@ -318,7 +324,7 @@ jobs:
           mkdir -p .context/shard-weights
           : > .context/shard-weights/.frozen
       - name: Upload frozen shard weights
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: shard-weights
           path: |
@@ -529,7 +535,8 @@ jobs:
       - name: Verify scanner detects secrets outside exact fixture exceptions
         run: bash scripts/test-gitleaks-config.sh
       # Event parity (docs/TESTING.md#event-parity): every event scans the commit
-      # range it introduces.
+      # range it introduces. A master push also scans back to the last release tag:
+      # the run waiting for an earlier push may have been replaced (concurrency above).
       - name: Scan for secrets (gitleaks CLI, .gitleaks.toml)
         run: |
           set -euo pipefail
@@ -537,6 +544,8 @@ jobs:
             RANGE="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
           elif [ "${{ github.event_name }}" = "merge_group" ]; then
             RANGE="${{ github.event.merge_group.base_sha }}..${{ github.event.merge_group.head_sha }}"
+          elif [ "${{ github.event_name }}" = "push" ] && BASE=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${{ github.sha }}~1" 2>/dev/null); then
+            RANGE="${BASE}..${{ github.sha }}"
           else
             BEFORE="${{ github.event.before }}"
             case "$BEFORE" in
@@ -771,7 +780,7 @@ jobs:
           GBRAIN_VERIFY_LOG_DIR: ${{ runner.temp }}/verify-logs
       - name: Upload verify logs
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: verify-logs
           path: ${{ runner.temp }}/verify-logs
@@ -821,7 +830,7 @@ jobs:
         run: bun run test:agent-voice
       - name: Upload receipts
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: receipts-verify
           path: ${{ runner.temp }}/receipts
@@ -942,7 +951,7 @@ jobs:
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
       - name: Download frozen shard weights
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        uses: ./.github/actions/download-artifact
         with:
           name: shard-weights
           path: ${{ runner.temp }}/shard-weights
@@ -1014,7 +1023,7 @@ jobs:
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
       - name: Download frozen shard weights
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        uses: ./.github/actions/download-artifact
         with:
           name: shard-weights
           path: ${{ runner.temp }}/shard-weights
@@ -1026,7 +1035,7 @@ jobs:
           GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
       - name: Upload receipts
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: receipts-serial-${{ matrix.shard }}
           path: ${{ runner.temp }}/receipts
@@ -1035,7 +1044,7 @@ jobs:
           overwrite: true
       - name: Upload coverage (serial lane)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: coverage-serial-${{ matrix.shard }}
           path: ${{ runner.temp }}/coverage
@@ -1052,7 +1061,8 @@ jobs:
           key: ${{ steps.snapshot-cache.outputs.cache-primary-key }}
       - name: Upload serial timings
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        continue-on-error: true
+        uses: ./.github/actions/upload-artifact
         with:
           name: timings-serial-${{ matrix.shard }}
           path: |
@@ -1134,7 +1144,7 @@ jobs:
             > "$RUNNER_TEMP/coverage/lane-manifest.json"
       - name: Upload receipts
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: receipts-slow-brainbench
           path: ${{ runner.temp }}/receipts
@@ -1143,7 +1153,7 @@ jobs:
           overwrite: true
       - name: Upload coverage (slow-brainbench lane)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: coverage-slowbrainbench
           path: ${{ runner.temp }}/coverage
@@ -1221,7 +1231,7 @@ jobs:
     # matrix (see scripts/test-shard.sh) so a single 159s atom doesn't
     # dominate a shard's wallclock. Runs in parallel with the matrix.
     runs-on: ubicloud-standard-4-ubuntu-2404
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1282,7 +1292,7 @@ jobs:
             > "$RUNNER_TEMP/coverage/lane-manifest.json"
       - name: Upload receipts
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: receipts-slow-perf
           path: ${{ runner.temp }}/receipts
@@ -1291,7 +1301,7 @@ jobs:
           overwrite: true
       - name: Upload coverage (slow-perf lane)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: coverage-slowperf
           path: ${{ runner.temp }}/coverage
@@ -1409,7 +1419,7 @@ jobs:
           grep -m1 'Model name' < <(lscpu)
           (while true; do free -m | awk '/^Mem:/{print $3, $7}' >> "$RUNNER_TEMP/mem.log"; sleep 5; done) > /dev/null 2>&1 &
       - name: Download frozen shard weights
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        uses: ./.github/actions/download-artifact
         with:
           name: shard-weights
           path: ${{ runner.temp }}/shards/weights
@@ -1429,7 +1439,7 @@ jobs:
           echo "memory MB: peak used $(sort -n -k1 "$RUNNER_TEMP/mem.log" | tail -1 | cut -d' ' -f1), least available $(sort -n -k2 "$RUNNER_TEMP/mem.log" | head -1 | cut -d' ' -f2), total $(free -m | awk '/^Mem:/{print $2}')"
       - name: Upload receipts (shard ${{ matrix.shards[0] }})
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: receipts-unit-${{ matrix.shards[0] }}
           path: ${{ runner.temp }}/shards/${{ matrix.shards[0] }}/receipts
@@ -1438,7 +1448,7 @@ jobs:
           overwrite: true
       - name: Upload coverage (shard lane ${{ matrix.shards[0] }})
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: coverage-shard-${{ matrix.shards[0] }}
           path: ${{ runner.temp }}/shards/${{ matrix.shards[0] }}/coverage
@@ -1447,7 +1457,8 @@ jobs:
           overwrite: true
       - name: Upload unit timing log (shard ${{ matrix.shards[0] }})
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        continue-on-error: true
+        uses: ./.github/actions/upload-artifact
         with:
           name: timings-unit-${{ matrix.shards[0] }}
           path: ${{ runner.temp }}/shards/${{ matrix.shards[0] }}/unit.log
@@ -1455,7 +1466,7 @@ jobs:
           overwrite: true
       - name: Upload receipts (shard ${{ matrix.shards[1] }})
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: receipts-unit-${{ matrix.shards[1] }}
           path: ${{ runner.temp }}/shards/${{ matrix.shards[1] }}/receipts
@@ -1464,7 +1475,7 @@ jobs:
           overwrite: true
       - name: Upload coverage (shard lane ${{ matrix.shards[1] }})
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: coverage-shard-${{ matrix.shards[1] }}
           path: ${{ runner.temp }}/shards/${{ matrix.shards[1] }}/coverage
@@ -1473,7 +1484,8 @@ jobs:
           overwrite: true
       - name: Upload unit timing log (shard ${{ matrix.shards[1] }})
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        continue-on-error: true
+        uses: ./.github/actions/upload-artifact
         with:
           name: timings-unit-${{ matrix.shards[1] }}
           path: ${{ runner.temp }}/shards/${{ matrix.shards[1] }}/unit.log
@@ -1526,7 +1538,7 @@ jobs:
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
       - name: Download per-lane coverage artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        uses: ./.github/actions/download-artifact
         with:
           pattern: coverage-*
           path: ${{ runner.temp }}/coverage-artifacts
@@ -1556,7 +1568,7 @@ jobs:
         run: bun scripts/coverage-baseline-gate.ts --summary "$RUNNER_TEMP/coverage-merged/summary.json" --corpus prCorpus | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload merged coverage
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: coverage-merged
           path: ${{ runner.temp }}/coverage-merged
@@ -1702,7 +1714,7 @@ jobs:
         run: bun run test:admin
       - name: Retain browser failure evidence
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: admin-browser-failures
           path: .context/admin-browser-results
@@ -1742,7 +1754,7 @@ jobs:
         run: bash scripts/run-with-receipt.sh shared-skills old-binary -- bun test --timeout 180000 test/persistence-skill-old-binary.slow.test.ts
       - name: Upload receipts
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: receipts-shared-skills
           path: ${{ runner.temp }}/receipts
@@ -1766,6 +1778,7 @@ jobs:
         continue-on-error: true
         with:
           sparse-checkout: |
+            .github/actions
             scripts/ci-executed-counts.ts
             scripts/ci-manifest.ts
             docs/test-audit/2026-10-04/expected-deltas.tsv
@@ -1776,6 +1789,7 @@ jobs:
         timeout-minutes: 3
         with:
           sparse-checkout: |
+            .github/actions
             scripts/ci-executed-counts.ts
             scripts/ci-manifest.ts
             docs/test-audit/2026-10-04/expected-deltas.tsv
@@ -1785,7 +1799,7 @@ jobs:
           bun-version: 1.4.4
       - name: Download receipts
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        uses: ./.github/actions/download-artifact
         with:
           pattern: receipts-*
           path: ${{ runner.temp }}/receipts
@@ -1797,7 +1811,7 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY" --json "$RUNNER_TEMP/executed-identities.json" > /dev/null
       - name: Upload identity ledger
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: executed-identities
           path: ${{ runner.temp }}/executed-identities.json
@@ -1812,7 +1826,7 @@ jobs:
         run: bun scripts/ci-manifest.ts --receipts-dir "$RUNNER_TEMP/receipts" --out "$RUNNER_TEMP/ci-manifest.json" --summary "$GITHUB_STEP_SUMMARY"
       - name: Upload failure manifest
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: ci-manifest
           path: ${{ runner.temp }}/ci-manifest.json
@@ -1890,7 +1904,9 @@ jobs:
         continue-on-error: true
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci-full-suite-tree.sh
+          sparse-checkout: |
+            scripts/ci-full-suite-tree.sh
+            .github/actions
           sparse-checkout-cone-mode: false
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
@@ -1898,13 +1914,15 @@ jobs:
         timeout-minutes: 3
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci-full-suite-tree.sh
+          sparse-checkout: |
+            scripts/ci-full-suite-tree.sh
+            .github/actions
           sparse-checkout-cone-mode: false
       # The executed-file list in tree.json (run evidence, docs/ci-event-parity.md#remote-gate-reuse)
       # comes from this run's manifest; without it the record carries no files.
       - name: Download the execution manifest
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        uses: ./.github/actions/download-artifact
         with:
           name: ci-manifest
           path: ${{ runner.temp }}/ci-manifest
@@ -1918,7 +1936,7 @@ jobs:
           WORKFLOW: ${{ github.workflow }}
           EVENT: ${{ github.event_name }}
         run: bash scripts/ci-full-suite-tree.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: ./.github/actions/upload-artifact
         with:
           name: full-suite-tree
           path: ${{ runner.temp }}/full-suite/tree.json
@@ -2100,13 +2118,13 @@ jobs:
             shard-weights-v1-serial-
       - name: Download unit timing logs
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        uses: ./.github/actions/download-artifact
         with:
           pattern: timings-unit-*
           path: ${{ runner.temp }}/timings-unit
       - name: Download serial timings
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        uses: ./.github/actions/download-artifact
         with:
           pattern: timings-serial-*
           path: ${{ runner.temp }}/timings-serial

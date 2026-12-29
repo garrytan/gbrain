@@ -23,7 +23,7 @@ GBrain keeps outbound provider credentials in one provider-agnostic vault at `~/
 
 The owner can do the same in a browser, save website logins, and look at what is saved, on the dashboard's [Credentials page](../mcp/ADMIN.md#credentials-on-the-dashboard). `gbrain creds` itself never prints a key.
 
-Provider-specific OAuth flows remain in their own commands (for example `gbrain google connect`).
+Provider-specific OAuth flows remain in their own commands (for example `gbrain google connect`, or `gbrain services login` for a [connected service](connected-services.md)).
 
 ## Storing credentials (`gbrain creds set`)
 
@@ -159,21 +159,21 @@ Readiness values:
 
 - **Exit code:** `2`
 - **Meaning:** The environment variable named by `--from-env <VAR>` is not set in this process; nothing stored.
-- **Fix:** Export a non-empty value into the named variable and re-run `gbrain creds set <provider> --from-env <VAR>`, or pipe it with `--stdin`.
+- **Fix:** Export a non-empty value into the named variable and re-run the same `gbrain creds set` command, or pipe the value with `--stdin`.
 
 <a id="creds_secret_empty"></a>
 ### `creds_secret_empty`
 
 - **Exit code:** `2`
 - **Meaning:** The value read from `--from-env` or `--stdin` is empty, whitespace-only, multi-line, or contains control characters; nothing stored.
-- **Fix:** Supply a single-line non-empty secret via `--from-env <VAR>` or piped `--stdin` and re-run `gbrain creds set`.
+- **Fix:** Supply a single-line non-empty secret via `--from-env <VAR>` or piped `--stdin` and re-run the same `gbrain creds set` command.
 
 <a id="creds_stdin_tty"></a>
 ### `creds_stdin_tty`
 
 - **Exit code:** `2`
 - **Meaning:** `gbrain creds set --stdin` was run on an interactive TTY and refused before blocking; nothing stored.
-- **Fix:** Pipe the value on stdin (`printf '%s' "$VAR" | gbrain creds set <provider> --stdin`) or use `--from-env <VAR>`.
+- **Fix:** Pipe the value into the same command (`printf '%s' "$VAR" | gbrain creds set <provider> --account <account> --stdin`) or use `--from-env <VAR>`.
 
 <a id="creds_input_invalid"></a>
 ### `creds_input_invalid`
@@ -187,7 +187,7 @@ Readiness values:
 
 - **Exit code:** `2`
 - **Meaning:** A credential already exists for `<provider>:<account>` and `--replace` was not passed; nothing stored.
-- **Fix:** Re-run with `--replace` to overwrite the stored credential, bump `grant_generation`, and revoke synced device copies on next sync.
+- **Fix:** Re-run the same command with `--replace`, and with `--account` if you used it, because without it the command writes `<provider>:default`. It overwrites the stored credential, bumps `grant_generation`, and revokes synced device copies on next sync.
 
 <a id="vault_tracked_by_git"></a>
 ### `vault_tracked_by_git`
@@ -222,7 +222,7 @@ Readiness values:
 
 - **Exit code:** `1`
 - **Meaning:** Another process modified or removed the same credential while this write was in flight, so the compare-and-swap commit refused instead of clobbering the newer state.
-- **Fix:** Inspect `gbrain creds status --json` and re-run `gbrain creds set` (with `--replace` if overwriting).
+- **Fix:** Inspect `gbrain creds status --json` and re-run the same `gbrain creds set` command (with `--replace` if overwriting).
 
 <a id="vault_lock_busy"></a>
 ### `vault_lock_busy`

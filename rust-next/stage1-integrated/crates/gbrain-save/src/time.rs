@@ -22,8 +22,8 @@ pub fn today(now: u64) -> String {
     Day(i32::try_from(now / DAY as u64).unwrap_or(i32::MAX)).to_string()
 }
 
-/// `2026-03-01`, or with `T10:30`, seconds and a zone. Without a zone it's UTC.
-fn instant(text: &str) -> Option<i64> {
+/// Seconds since 1970 of `2026-03-01`, or with `T10:30`, seconds and a zone. Without a zone it's UTC.
+pub fn instant(text: &str) -> Option<i64> {
     let day = Day::parse(text).filter(|_| text.is_char_boundary(10))?;
     let start = i64::from(day.0) * DAY;
     let Some(rest) = text[10..].strip_prefix(['T', 't', ' ']) else {
@@ -75,9 +75,42 @@ pub fn is_after(a: &str, b: &str) -> bool {
     instant(a) > instant(b)
 }
 
+/// When a fact ended that another replaced: when that one began, if it was after its own beginning and before its end or now.
+/// Otherwise it ended today or earlier, and never before it began.
+pub fn replaced(from: &str, until: &str, begins: &str, now: u64) -> String {
+    let now = i64::try_from(now).unwrap_or(i64::MAX);
+    let (from, until) = (instant(from), instant(until));
+    let begun = instant(begins).filter(|b| from.is_none_or(|f| *b > f) && *b < until.unwrap_or(now));
+    let end = until.filter(|u| *u < now).unwrap_or(now - now.rem_euclid(DAY));
+    let end = begun.unwrap_or_else(|| match from {
+        // It began today, or it never held.
+        Some(f) if f > end => f.max(now),
+        _ => end,
+    });
+    written(end).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replaced_fact_ends_when_the_new_one_begins() {
+        let end = |from, until, begins| replaced(from, until, begins, 1_796_140_800); // 2026-12-01T16:00:00Z
+        assert_eq!(end("2021-05-05", "", "2023-05-05"), "2023-05-05");
+        assert_eq!(end("", "", "2023-05-05"), "2023-05-05");
+        assert_eq!(end("2021-05-05", "", ""), "2026-12-01");
+        assert_eq!(end("2021-05-05", "", "2020-01-01"), "2026-12-01");
+        assert_eq!(end("2021-05-05", "2022-01-01", "2023-05-05"), "2022-01-01");
+        assert_eq!(end("2021-05-05", "2030-01-01", "2023-05-05"), "2023-05-05");
+        assert_eq!(end("2021-05-05", "2030-01-01", ""), "2026-12-01");
+        assert_eq!(end("2021-05-05", "2030-01-01", "2027-01-01"), "2027-01-01");
+        assert_eq!(end("2027-02-02", "", ""), "2027-02-02");
+        assert_eq!(end("2026-01-01", "", "2027-01-01"), "2026-12-01");
+        assert_eq!(end("2026-12-01T09:00:00Z", "", "2026-12-01T14:30:00Z"), "2026-12-01T14:30:00Z");
+        assert_eq!(end("2026-12-01T09:00:00Z", "", ""), "2026-12-01T16:00:00Z");
+        assert_eq!(end("2026-05-05T00:00:00.1|2Z", "", "2026-05-05"), "2026-12-01");
+    }
 
     #[test]
     fn moments_are_written_as_today() {

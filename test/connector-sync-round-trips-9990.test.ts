@@ -9,10 +9,13 @@
  * again next run.
  *
  * Protects: two numbers, statement counts (deterministic, unlike timings): the extra statements an unchanged re-run and
- * a first sync spend per extra contact, measured as the difference between an 18-contact and a 6-contact source so
+ * a first sync spend per extra contact, measured as the difference between a 54-contact and a 6-contact source so
  * fixed run costs cancel. Measured after the fix: about 40 per unchanged contact (52 before) and 195 per first write.
  * PGLite's WAL probe is left out: it runs by the clock, so a slow machine sends more of them for the same contacts (#14623
- * and that probe put `master` one over the budget). The unchanged budget is about 10% over its measurement and well under the old count.
+ * and that probe put `master` one over the budget). The background consumer sometimes needs one more round for the
+ * same writes, about 22 statements, so a first sync counts as the smaller of two, and the difference is taken over 48
+ * contacts: over 12, one such round in one window moved the per-contact number by 1.8, more than the budget's room.
+ * The unchanged budget is about 10% over its measurement and well under the old count.
  * Fails when: a run-wide read starts going to the database more than once per connector call again.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -25,14 +28,14 @@ import { completeBaselineSweep, contact, createConnectorFixture, googleConfig, j
 const UNCHANGED_PER_CONTACT_BUDGET = 44;
 const FIRST_WRITE_PER_CONTACT_BUDGET = 199;
 const SMALL = 6;
-const LARGE = 18;
+const LARGE = 54;
 
 const { engines, env, boundSource, setup, teardown } = createConnectorFixture();
 beforeAll(setup, 120_000);
 afterAll(teardown);
 
-/** A bound contacts source of `total` contacts: the statements of its first sync (until settled) and of one unchanged re-run. */
-async function sweepStatements(engine: PGLiteEngine, total: number) {
+/** The first sync (until settled) of a new bound contacts source of `total` contacts, and its statements. */
+async function firstSync(engine: PGLiteEngine, total: number) {
   const f = await boundSource(engine, googleConfig);
   const cfg = parseGoogleSourceConfig(googleConfig, f.dir);
   const fetcher = async (url: string) => {
@@ -40,21 +43,29 @@ async function sweepStatements(engine: PGLiteEngine, total: number) {
     return json({ connections: Array.from({ length: total }, (_, i) => contact(`c${i}`, `Person ${i} Example`)), nextSyncToken: 'ppl-1' });
   };
   const run = () => runGoogleSync(engine, f.id, cfg, { ...options }, withGoogleAccount(fetcher, cfg.account));
-  const count = (records: StatementRecord[]) => records.filter(record => !record.sql.includes('pg_control_checkpoint()')).length;
-  let counter = countPgliteStatements(engine);
+  const counter = countPgliteStatements(engine);
   await completeBaselineSweep(engine, f.id, run);
   const first = count(counter.stop());
   const [pages] = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug LIKE 'people/%'", [f.id]);
   expect(pages!.n).toBe(total);
+  return { first, run };
+}
+
+const count = (records: StatementRecord[]) => records.filter(record => !record.sql.includes('pg_control_checkpoint()')).length;
+
+/** The statements of a first sync of `total` contacts (the smaller of two) and of one unchanged re-run. */
+async function sweepStatements(engine: PGLiteEngine, total: number) {
+  const { first: other } = await firstSync(engine, total);
+  const { first, run } = await firstSync(engine, total);
   // Background consumer upkeep can add a few statements to any one measured window; the cleanest unchanged re-run is the run-wide cost.
   let again = Number.POSITIVE_INFINITY;
   for (let pass = 0; pass < 3; pass++) {
-    counter = countPgliteStatements(engine);
+    const counter = countPgliteStatements(engine);
     const result = await run();
     expect(result.status).toBe('up_to_date');
     again = Math.min(again, count(counter.stop()));
   }
-  return { first, again };
+  return { first: Math.min(first, other), again };
 }
 
 test('#9990: a managed contacts sweep reads each run-wide row once per call, so an unchanged contact costs about 40 statements', async () => withEnv(env, async () => {

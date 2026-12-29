@@ -21,7 +21,7 @@ export interface UncommittedDiskWriteRow {
 
 export interface CheckoutRebindDbState {
   brainId: string | null;
-  worktree: { owner_host_id: string | null; state: string } | null;
+  worktree: { owner_host_id: string | null; owner_epoch: string; state: string } | null;
   hostBinding: { local_path: string; coordination_path: string; git_durability: 'enabled' | 'disabled' | null } | null;
   activeRefresh: boolean;
   recoveringTopology: boolean;
@@ -38,8 +38,8 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
   const [brain] = await tx.executeRaw<{ brain_id: string }>(
     'SELECT brain_id::text AS brain_id FROM persistence_brain WHERE singleton=1',
   );
-  const [worktree] = await tx.executeRaw<{ owner_host_id: string | null; state: string }>(
-    'SELECT owner_host_id::text AS owner_host_id, state FROM persistence_worktrees WHERE id=$1::uuid FOR UPDATE',
+  const [worktree] = await tx.executeRaw<{ owner_host_id: string | null; owner_epoch: string; state: string }>(
+    'SELECT owner_host_id::text AS owner_host_id, owner_epoch::text AS owner_epoch, state FROM persistence_worktrees WHERE id=$1::uuid FOR UPDATE',
     [worktreeId],
   );
   const [hostBinding] = await tx.executeRaw<{ local_path: string; coordination_path: string; git_durability: 'enabled' | 'disabled' | null }>(

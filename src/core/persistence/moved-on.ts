@@ -8,6 +8,8 @@
  * went. That mark names exactly one deletion: the page by number and source, and its `deleted_at`. A page that was
  * restored and deleted again doesn't match, and its copy belongs to nobody else.
  */
+import type { Notice } from '../agent-output.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
@@ -73,4 +75,30 @@ async function anyKept(tx: Raw): Promise<boolean> {
 export async function readMovedOn(tx: Raw, ids: readonly number[]): Promise<Map<number, number>> {
   return new Map((await tx.executeRaw<{ id: number; to: string }>(`SELECT p.id, o.completed_keys->0->>'to' AS to FROM pages p JOIN op_checkpoints o ON o.op = '${PAGE_MOVED_ON_OP}' AND o.fingerprint = p.id::text WHERE p.id = ANY($1::int[])
     AND o.completed_keys->0->>'source_id' = p.source_id AND (o.completed_keys->0->>'deleted_at')::timestamptz = p.deleted_at`, [[...ids]])).map(row => [Number(row.id), Number(row.to)]));
+}
+
+/** Whether GBrain moved the records of page `from`, which may be live again since, to page `to`. */
+export async function tookRecordsOf(tx: Raw, to: number, from: number): Promise<boolean> {
+  return (await tx.executeRaw(`SELECT 1 FROM op_checkpoints WHERE op = '${PAGE_MOVED_ON_OP}' AND fingerprint = $1 AND completed_keys->0->>'to' = $2`, [String(from), String(to)])).length > 0;
+}
+
+/**
+ * What a sync says once about each page that is live again while the page that took its records is live too: a
+ * `git revert` of a rename over another page brings both files back. The records stay where they are, because rows of
+ * two joined pages can't be told apart.
+ */
+export async function backWithoutRecordsNotice(engine: BrainEngine, sourceId: string): Promise<Notice | null> {
+  try {
+    const pairs = await engine.executeRaw<{ back: string; has: string }>(`UPDATE op_checkpoints o SET completed_keys = jsonb_set(o.completed_keys, '{0,told}', 'true') FROM pages b, pages h
+      WHERE o.op = '${PAGE_MOVED_ON_OP}' AND o.fingerprint = b.id::text AND o.completed_keys->0->>'to' = h.id::text AND o.completed_keys->0->'told' IS NULL
+        AND b.source_id = $1 AND b.deleted_at IS NULL AND h.deleted_at IS NULL AND h.id <> b.id RETURNING b.slug AS back, h.slug AS has`, [sourceId]);
+    if (!pairs.length) return null;
+    const one = pairs.length === 1, named = pairs.map(pair => `${pair.back} (now on ${pair.has})`).sort();
+    return { code: 'page_back_without_records', kind: 'info',
+      why: `${named.slice(0, 5).join(', ')}${named.length > 5 ? ` and ${named.length - 5} more` : ''} ${one ? 'is' : 'are'} back, but what gbrain had saved about ${one ? 'it' : 'them'} outside the file stays on the other page: `
+        + `facts, predictions, timeline and saved versions were joined there when the ${one ? 'page' : 'pages'} went away, and gbrain can't tell them apart any more. Nothing was deleted.` };
+  } catch (error) { // silent-read-ok: nothing is lost without the notice, and the next sync says it
+    rethrowCapabilityRefusal(error);
+    return null;
+  }
 }

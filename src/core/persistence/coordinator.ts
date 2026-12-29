@@ -87,7 +87,7 @@ interface PreparedMutationBase {
   /** #7866: a content no-op whose chunks all hold a vector for their text: publication queues no embedding effect (`embedding_state: current`). */
   embeddingCurrent?: boolean;
   /** Why a page write bound to a worktree publishes no file (receipt `write_through.skipped`). */
-  databaseOnlyReason?: 'db_only' | 'connector_page' | 'unbound_source' | 'mirror_read_only' | 'sync_excluded' | 'shared_origin' | 'origin_twin' | 'detached' | 'committed_file' | 'restored_file' | 'foreign_checkout';
+  databaseOnlyReason?: 'db_only' | 'connector_page' | 'private_origin' | 'unbound_source' | 'mirror_read_only' | 'sync_excluded' | 'shared_origin' | 'origin_twin' | 'detached' | 'committed_file' | 'restored_file' | 'foreign_checkout';
   /** #6517: the receipt's `write_through.warning` for a database-only publication, set by `validate` under the publication guards. */
   databaseOnlyWarning?: string;
   /**
@@ -166,6 +166,8 @@ export interface PublicationHooks {
    * write without this hook, awaits afterCommit before the publication returns.
    */
   projectionPending?(done: WriteRequest, afterCommit: () => Promise<void>): void;
+  /** #295631: the user's Git hook already refused this very write in its group of one; it is not asked twice about one save. */
+  hookRefusal?: OperationError;
 }
 /** SHA-256 of the file at `path` read in pieces (large-file.ts), null when absent. */
 const fileHash = hashFile;
@@ -190,6 +192,10 @@ function unexpectedRecoveryBytes(message: string, row: WriteRequest, when: strin
     { fix: ownerStatusFix(row.source_id) });
 }
 /** Creates the file's parent directories, confined to its source root. */
+/** The checkout moved after the files were prepared (checkout-copy.ts followed it): the write is prepared again for the new place. */
+export function preparedElsewhere(files: ReadonlyArray<{ root: string }>, binding: Pick<WorktreeBinding, 'local_path'>): boolean {
+  return files.some(file => !isWriteTargetContained(file.root, binding.local_path!));
+}
 function prepareParent(file: Pick<PageMutationFile, 'path' | 'root' | 'publishMode'>): void {
   if (!isWriteTargetContained(file.path, file.root)) throw opError('storage_error', 'Canonical file target escapes its source root.',
     `The file path resolves outside its source's canonical root (a symlinked directory or a moved checkout), so the file was not written. ${confinementCheck}`,
@@ -650,8 +656,8 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         WHERE worktree_id=$1::uuid AND id<>$2::uuid AND recovery IS NOT NULL
         UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL LIMIT 1`,
       [row.worktree_id, row.id]);
-      if (blocked.length) {
-        await releaseUnpublishedClaim(engine, row, 'recovery_required');
+      if (blocked.length || preparedElsewhere(files, binding)) {
+        await releaseUnpublishedClaim(engine, row, blocked.length ? 'recovery_required' : 'writer_busy');
         return (await getWriteRequestById(engine, row.id))!;
       }
     }
@@ -827,6 +833,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       decoratePublicationOutcome(row, prepared, outcome, final, files.length, skill);
       await recordPublicationFenceTrend(tx, row, outcome);
       // G2: a strict source's file is committed before its row; its Git effect only pushes.
+      if (door && hooks.hookRefusal) throw hooks.hookRefusal;
       if (door) Object.assign(outcome.persistence as object, { git_state: 'committed', git_commit: await commitThroughDoor(door.root,
         doorFiles.map((record, index) => {
           const f = files[index] as PageMutationFile | undefined;

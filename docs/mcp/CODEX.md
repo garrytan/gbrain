@@ -56,22 +56,53 @@ sometimes lists no gbrain tools. Codex 0.147 to 0.150 have no such setting and
 ignore the key, except that `codex exec --strict-config` refuses to load a
 config that has it; upgrade Codex to 0.151 or newer to get the longer wait.
 
+Codex 0.180 and newer start a local MCP server only when a session first calls
+one of its tools. gbrain's hooks ask that server for the context they add, so
+until then a session got none. Setup therefore also sets
+`mcp_lazy_stdio_startup = false` under `[features]`, and Codex starts every
+local MCP server in that config with the session, as older versions do. An
+existing install gets the line from `gbrain post-upgrade` or by running
+`gbrain setup codex` again. Set it to `true` to undo that: setup keeps a value
+you set, and `--remove` deletes only its own `false`. If your `features` are
+written as an inline table or dotted keys, setup leaves them alone and says so.
+Codex before 0.169 doesn't know the setting: it warns at every start, and
+`--strict-config` stops it. It starts every server with the session anyway, so
+setup doesn't write the line there, and `gbrain setup codex` or
+`gbrain post-upgrade` takes out one that setup wrote. After you update such a
+Codex to 0.180 or newer, run `gbrain setup codex` once to get the line.
+With the plugin or `codex mcp add` alone, add the line yourself.
+
 ## Install as a Codex plugin (recommended)
 
 gbrain ships as a native Codex plugin — MCP server + a curated brain-first
 skill set in two commands:
 
 ```bash
-codex plugin marketplace add garrytan/gbrain@codex-plugin   # slim dist branch
+codex plugin marketplace add https://raw.githubusercontent.com/garrytan/gbrain/codex-plugin-git/gbrain.git
 codex plugin add gbrain@gbrain
 ```
 
-The `@codex-plugin` ref is the release-published plugin dist (force-advanced
-each release, like `latest-stable`). The bare `garrytan/gbrain` form also
-works but downloads the full development repo and tracks master tip — use it
-only for from-source installs. Refresh a snapshot with
-`codex plugin marketplace upgrade`; remove with `codex plugin remove
-gbrain@gbrain` + `codex plugin marketplace remove gbrain`.
+That address is a small git repository with nothing but the plugin, published
+with each release. Codex looks there at every start and installs the newest
+version by itself; `codex plugin marketplace upgrade` does it at once. Remove
+with `codex plugin remove gbrain@gbrain` + `codex plugin marketplace remove gbrain`.
+
+**Installed from `garrytan/gbrain@codex-plugin`?** That plugin never updates.
+Codex downloads a marketplace's whole repository, every branch included, and
+stops after 30 seconds; this one takes minutes. The Codex log then says
+`git clone marketplace source timed out after 30s`. `gbrain upgrade` changes
+the source in Codex's `config.toml` for you, and Codex gets the new plugin at
+its next start. Without it, or for a marketplace added in another way, such as
+`garrytan/gbrain` or a release tag, run:
+
+```bash
+codex plugin marketplace remove gbrain
+codex plugin marketplace add https://raw.githubusercontent.com/garrytan/gbrain/codex-plugin-git/gbrain.git
+codex plugin add gbrain@gbrain
+```
+
+The bare `garrytan/gbrain` form has the same limit and tracks master tip; to
+work from source, add a local checkout's folder instead.
 
 **Persona variants (Claude-lane only, for now).** The `gbrain-coding` /
 `gbrain-daily` curated variants ship in the Claude Code marketplace; the
@@ -136,9 +167,12 @@ double-registration. A plugin being ENABLED is a config signal, not a health
 signal — if its server isn't working, fix the binary, or remove the plugin.
 
 **Upgrading** has two halves: `codex plugin marketplace upgrade` refreshes
-the plugin snapshot (skills + manifests); the `gbrain-upgrade` skill or a
-`bun install -g github:garrytan/gbrain#stable` re-run refreshes the
-binary the launcher resolves.
+the plugin snapshot (skills + manifests), and `gbrain upgrade` the binary the
+launcher resolves. The old plugin works with a newer binary, so upgrade the
+binary first. If the version doesn't change, see
+[An old version that stays put](../guides/upgrades-auto-update.md#old-version-stays).
+If only the plugin stays old, see
+[which source it came from](#install-as-a-codex-plugin-recommended).
 
 ## Connect without the plugin
 
@@ -328,6 +362,6 @@ codex mcp remove gbrain
   the pull path: at the start of a topical thread and after a compaction, call
   `context_pack(entities, budget_tokens)` to warm the standing entities; on a
   periodic wake call `delta(session_id, budget_tokens)` for "what changed since
-  my last wake" (deduped per session). Both are zero-LLM, sub-second, world-only
-  by default, and on every surface, `--surface verbs` included. See
+  my last wake" (deduped per session). Both are zero-LLM, sub-second, with
+  private notes for the brain owner only, and on every surface, `--surface verbs` included. See
   [ambient recall](../guides/ambient-recall.md) for the placement frontier.

@@ -1,3 +1,4 @@
+import type { SettledPageFacts } from './facts/page-save-facts.ts';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { factsFenceView, FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, replaceOrInsertFactsFence, type FactsFenceParseResult, type ParsedFact } from './facts-fence.ts';
@@ -128,22 +129,24 @@ function mergeHiddenFactRowsIntoBody(
   extraReferenced?: ReadonlySet<number>,
   ownerRemoteWriter = false,
   existingDeleted = false,
+  settled?: SettledPageFacts | null,
 ): string {
   if (!existingBody) return incomingBody;
   const incomingFacts = parseFactsFenceFor(incomingBody, { slug });
   const existingFacts = parseAllFactsFencesFor(existingBody, { slug });
+  if (settled?.gone.size) existingFacts.facts = existingFacts.facts.filter(f => !settled.gone.has(f.rowNum));
   const location = { fence: 'facts' as const, section, rows: [], columns: [], line: null };
   if (repeated) {
     if (fenceRewriteWarnings(existingFacts).length) throw targetFenceRefusal({ ...location, reason: 'repeated_marker' }, slug, sourceId);
     if (fenceRewriteWarnings(incomingFacts).length || hasRepeatedFactsFenceMarker(incomingBody)) {
       throw fenceOperationError({ ...location, reason: fenceRewriteWarnings(incomingFacts).length ? 'unparseable' : 'repeated_marker' }, slug, sourceId);
     }
-    const settled = settleRepeatedHiddenRows(incomingFacts.facts, existingFacts.facts, { held, minNextRowNum: rowCounter?.max, edits: true, extraReferenced });
-    if ('refused' in settled || (settled.moved > 0 && !isInt4RowRef(settled.max))) {
+    const distinct = settleRepeatedHiddenRows(incomingFacts.facts, existingFacts.facts, { held, minNextRowNum: rowCounter?.max, edits: true, extraReferenced });
+    if ('refused' in distinct || (distinct.moved > 0 && !isInt4RowRef(distinct.max))) {
       throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
     }
-    existingFacts.facts = settled.facts;
-    if (rowCounter) rowCounter.max = settled.max;
+    existingFacts.facts = distinct.facts;
+    if (rowCounter) rowCounter.max = distinct.max;
   } else if (legacyPage) {
     if (fenceRewriteWarnings(existingFacts).length) throw targetFenceRefusal({ ...location, reason: 'unparseable' }, slug, sourceId);
     if ((incomingFacts.rewriteWarnings?.length ?? 0) > 0
@@ -180,7 +183,7 @@ function mergeHiddenFactRowsIntoBody(
     && (existingFacts.rewriteWarnings?.length ?? 0) > 0 && (incomingFacts.rewriteWarnings?.length ?? 0) === 0
     ? { facts: existingFacts.facts, warnings: existingFacts.warnings }
     : existingFacts;
-  const merge = restoreHiddenFactRows(incomingFacts, existingForRestore, held, rowCounter?.max ?? 0);
+  const merge = restoreHiddenFactRows(incomingFacts, existingForRestore, held, rowCounter?.max ?? 0, settled?.apart);
   if (merge && merge.renumbered.some(r => !isInt4RowRef(r.to))) {
     throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
   }
@@ -229,10 +232,11 @@ export async function holdsHiddenFactRows(engine: BrainEngine, page: Page, resto
  * `restoreHeld` (GST-2891: the writer's fact reads were world-only) the world rows held from it are restored too.
  * A page over the size read back as strings is refused when it holds a row this would restore.
  * `sent` is the content before the import normalized its fences, so a stored fence sent back unchanged is recognized.
+ * `settled` names the rows not to restore and those to keep apart from the writer's (facts/page-save-facts.ts).
  * Returns the private rows kept as stored (left out or reworded) and the reworded rows renumbered beside them (GST-3064).
  */
 export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, parsed: { compiled_truth: string; timeline: string }, existing: Page,
-  restoreHeld?: boolean, ownerRemoteWriter = false, sent: { compiled_truth: string; timeline: string } = { ...parsed }): Promise<{ count: number; renumbered: number }> {
+  restoreHeld?: boolean, ownerRemoteWriter = false, sent: { compiled_truth: string; timeline: string } = { ...parsed }, settled?: SettledPageFacts | null): Promise<{ count: number; renumbered: number }> {
   const kept = { count: 0, renumbered: 0 };
   if (bodyUnread(existing)) {
     if (await holdsHiddenFactRows(engine, existing, restoreHeld)) throw pageBodyOverCeilingError(existing, 'save');
@@ -261,7 +265,7 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
   for (let i = 0; i < columns.length; i++) {
     const column = columns[i]!;
     parsed[column] = mergeHiddenFactRowsIntoBody(slug, existing.source_id, column === 'timeline' ? 'timeline' : 'body',
-      parsed[column], sent[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced, ownerRemoteWriter, existingDeleted);
+      parsed[column], sent[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced, ownerRemoteWriter, existingDeleted, settled);
   }
   if (legacy) {
     const seenRowNums = new Set<number>();

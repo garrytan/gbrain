@@ -25,6 +25,114 @@ var __esm = (fn, res, err) => () => {
   return res;
 };
 
+// src/core/config-switches.ts
+function onOffWord(raw) {
+  if (typeof raw === "boolean")
+    return raw;
+  if (typeof raw !== "string")
+    return;
+  const word = raw.trim().toLowerCase();
+  return ON_WORDS.includes(word) ? true : OFF_WORDS.includes(word) ? false : undefined;
+}
+function configSwitch(key) {
+  return Object.hasOwn(CONFIG_SWITCHES, key) ? CONFIG_SWITCHES[key] : SWITCH_FAMILIES.find(([family]) => family.test(key))?.[1];
+}
+function switchWord(key, raw) {
+  const word = onOffWord(raw);
+  const entry = configSwitch(key);
+  if (raw == null || word === false || !entry?.stored_on)
+    return word;
+  const lower = raw.toLowerCase();
+  if (entry.stored_on.includes(entry.any_case === "trimmed" ? lower.trim() : entry.any_case ? lower : raw))
+    return true;
+  return entry.held === "unset" ? undefined : false;
+}
+async function readSwitch(engine, key, fallback) {
+  return switchWord(key, await engine.getConfig(key)) ?? fallback;
+}
+var ON_WORDS, OFF_WORDS, ON_OFF, TRUE_ONLY, SEARCH_WORDS, plain = (...keys) => Object.fromEntries(keys.map((key) => [key, {}])), paid = (costs, more = {}) => ({ costs, ...more }), REMOTE_PRIVACY, CONFIG_SWITCHES, SWITCH_FAMILIES;
+var init_config_switches = __esm(() => {
+  ON_WORDS = ["true", "1", "yes", "on"];
+  OFF_WORDS = ["false", "0", "no", "off"];
+  ON_OFF = { spelling: ["on", "off"] };
+  TRUE_ONLY = { stored_on: ["true"] };
+  SEARCH_WORDS = { stored_on: ["true", "1"], any_case: true };
+  REMOTE_PRIVACY = [
+    ["search.remote_private_pages", { stored_on: ["visible", "true", "1"], spelling: ["visible", "private"] }]
+  ];
+  CONFIG_SWITCHES = {
+    "autopilot.auto_drain.enabled": paid("autopilot pays your chat model to extract atoms from new pages, up to its daily cap"),
+    "cycle.standing_questions.enabled": paid("the nightly cycle pays your chat model to answer pinned questions again"),
+    "cycle.propose_takes.enabled": paid("the nightly cycle pays your chat model to propose takes"),
+    "facts.extraction_enabled": paid("saved pages and conversations are sent to your chat model to extract facts"),
+    "loops.extraction_enabled": paid("each new email thread is sent to your chat model to find open loops"),
+    "maintenance.embed": paid("nightly upkeep embeds new text with your embedding provider"),
+    "cycle.grade_takes.enabled": paid("the nightly cycle pays your chat model to grade takes"),
+    "cycle.calibration_profile.enabled": paid("the nightly cycle pays your chat model to write calibration notes"),
+    "cycle.standing_questions.refresh": paid("the nightly cycle pays your chat model to answer pinned questions again when their sources change"),
+    "cycle.extract_atoms.enabled": paid("the nightly cycle pays your chat model to extract atoms", TRUE_ONLY),
+    "dream.triage.enabled": paid("each night your chat model sorts new conversations"),
+    "takes.auto_embed": paid("new takes are embedded with your embedding provider"),
+    "dream.synthesize.enabled": paid("each night your chat model writes pages from new transcripts", { ...TRUE_ONLY, held: "unset" }),
+    "dream.synthesize.conversation_pages": paid("imported conversations are also given to nightly synthesis, which pays your chat model", { ...TRUE_ONLY, any_case: "trimmed", held: "unset" }),
+    "dream.patterns.enabled": paid("the nightly cycle pays your chat model to look for patterns", TRUE_ONLY),
+    "dream.drift.enabled": paid("the nightly cycle pays your chat model to recheck takes", TRUE_ONLY),
+    "dream.auto_think.enabled": paid("the nightly cycle pays your chat model to answer your saved questions", TRUE_ONLY),
+    "cycle.synthesize_concepts.enabled": paid("the nightly cycle pays your chat model to write concept pages", TRUE_ONLY),
+    "cycle.skillopt.enabled": paid("the nightly cycle pays your chat model to try skill changes", TRUE_ONLY),
+    "cycle.synthesize_people.enabled": paid("the nightly cycle pays your chat model to label people", TRUE_ONLY),
+    "cycle.conversation_facts_backfill.enabled": paid("the nightly cycle pays your chat model to extract facts from older conversations"),
+    "conversation_parser.llm_fallback_enabled": paid("conversations the parser cannot read are sent to your chat model", TRUE_ONLY),
+    "autopilot.nightly_quality_probe.enabled": paid("autopilot runs a paid quality test each night", TRUE_ONLY),
+    "autopilot.conversation_parser_probe.enabled": paid("autopilot runs a paid parser test each night", TRUE_ONLY),
+    "takes.bootstrap_enabled": paid("a takes bootstrap run sends your pages to your chat model", { stored_on: ["true", "1"] }),
+    "dedupe.exa": paid("gbrain dedupe with Exa on pays for web searches", { stored_on: ["on"], any_case: "trimmed", spelling: ["on", "off"] }),
+    embedding_image_ocr: paid("text in imported images is read by a paid model", TRUE_ONLY),
+    embedding_multimodal: paid("imported images are embedded with your multimodal provider", TRUE_ONLY),
+    "search.reranker.enabled": paid("searches send their results to your reranker", SEARCH_WORDS),
+    "search.expansion": paid("searches ask your expansion model for other wordings", SEARCH_WORDS),
+    "search.cross_modal.llm_intent": paid("searches ask your expansion model whether an image is meant", SEARCH_WORDS),
+    "search.unified_multimodal": paid("searches are embedded with your multimodal provider", SEARCH_WORDS),
+    "search.unified_multimodal_only": paid("searches are embedded only with your multimodal provider", SEARCH_WORDS),
+    "search.crag_escalation": paid("a weak search is run again with query expansion", TRUE_ONLY),
+    "search.crag_think": paid("a weak search may ask your chat model for an answer", TRUE_ONLY),
+    "cycle.standing_questions.allow_unpriced": paid("pinned questions may use a model with no known price, which no spending cap covers", TRUE_ONLY),
+    "dream.budget.allow_unpriced": paid("nightly phases may use a model with no known price, which no spending cap covers"),
+    "fences.repair.llm": paid("fence repair may ask your chat model, up to its daily cap"),
+    chat_fallback_on_refusal: paid("a request your chat model refuses is also sent to the next model of your chain", { ...TRUE_ONLY, held: "unset" }),
+    "access.owner_reads_restricted": { stored_on: ["1"], spelling: ["1", "0"] },
+    "access.members_read_lineage": { stored_on: ["1"], spelling: ["1", "0"] },
+    ...Object.fromEntries(REMOTE_PRIVACY),
+    "mcp.publish_skills": TRUE_ONLY,
+    "mcp.publish_advisor": TRUE_ONLY,
+    "mcp.publish_episodes": TRUE_ONLY,
+    "mcp.publish_memory_settings": TRUE_ONLY,
+    "apple_contacts.destructive_writes": { stored_on: ["on"], any_case: "trimmed", spelling: ["on", "off"] },
+    "apple_contacts.enrich.create_cards": { stored_on: ["true", "on"], any_case: "trimmed" },
+    "dream.auto_think.allow_unpriced": TRUE_ONLY,
+    "dream.auto_think.auto_commit": TRUE_ONLY,
+    "dream.drift.auto_update": TRUE_ONLY,
+    "sync.apply_held_deletions": { stored_on: ["true"], any_case: "trimmed" },
+    "context.at_risk": ON_OFF,
+    "graph.edge_validity": ON_OFF,
+    "google_contacts.identity_links": ON_OFF,
+    "pages.segmented_storage": ON_OFF,
+    "recall.confidence_weighting": ON_OFF,
+    "recall.group_by_entity": ON_OFF,
+    "rules.session_start": ON_OFF,
+    "search.use_chunk_fts": ON_OFF,
+    ...plain("backup.check_enabled", "migrate.graduation", "push.allow_unverified_remote"),
+    ...plain("access.requester_scope_enforce", "agent.use_gateway_loop", "auto_chronicle", "auto_link", "auto_timeline", "autopilot.fanout_clamp_to_concurrency", "autopilot.git_pull", "autopilot.incremental_extract_include_frontmatter", "content_sanity.disabled", "content_sanity.junk_patterns_enabled", "content_sanity.prose_check_enabled", "context.hot_memory.session_only", "context.private_notes", "context.proactive_brief", "cycle.consolidate.enabled", "cycle.conversation_facts_backfill.require_parseable_flag", "cycle.extract_atoms.connector_pages", "cycle.extract_atoms.write_through", "cycle.grade_takes.auto_resolve.enabled", "cycle.lint.enabled", "cycle.lint_fix", "cycle.synthesize_concepts.write_through", "doctor.background_refresh", "dream.attribution_checks", "dream.propose_takes.attribution_rules", "dream.quote_verify", "dream.synthesize.attribution_rules", "dream.synthesize.link_manifest", "dream.synthesize.quote_verify", "dream.synthesize.summary_file_write", "dream.write_deferral.enabled", "embed.restamp.enabled", "embedding_disabled", "entity.name_variants", "entity.names_references", "entity.row_page_status", "entity_identity.union", "episodes.personal_default.enabled", "episodes.personal_default.project", "eval.capture", "eval.scrub_pii", "extraction.date_grounding", "facts.attribution", "facts.entity_inference", "facts.extraction_junk_filter", "facts.unbacked_entity_keys", "feedback.enabled", "feedback.implicit", "feedback.influence", "feedback.learn", "feedback.rating_prompt", "fences.normalize", "fences.repair.enabled", "generations.synthesis.retire_previous", "google.gmail.redact_credentials", "import.require_configured_root", "learning.note.push", "ledger.owner_only", "libraries.default_search", "line_grammar.allow_undeclared_types", "line_grammar.effective_ranges", "line_grammar.enabled", "link_resolution.cross_source", "link_resolution.global_basename", "loops.updates_require_reciprocity", "maintenance.auto", "mcp.allow_session_widen", "mcp.remote_auto_links", "memory.core.enabled", "memory.pressure.enabled", "memory_moment.bounded_response", "memory_moment.pre_action_check", "memory_moment.rule_resolution", "memory_moment.select_or_silent", "mentions.auto_link", "mentions.multiword_aliases", "mentions.newer_on_cards", "mentions.sibling_merge", "persistence.drift_classifier_shadow", "persistence.fast_import_ahead", "persistence.preadmit_cache", "persistence.preparation_deadlines", "persistence.refresh_barrier", "persistence.single_consumer", "persistence.single_write_group", "persistence.three_way_head_fence", "persistence.uncommitted_precheck", "planner.auto_analyze", "put_page.similar_pages", "schema.type_warnings", "search.adaptive_return", "search.autocut", "search.cache.enabled", "search.collapse", "search.contextual_retrieval_disabled", "search.demote_generated", "search.entity_anchoring", "search.evidence_date_header", "search.evidence_tail_trim", "search.evidence_titles", "search.fact_source_pages", "search.graph_signals", "search.intentWeighting", "search.keywordOrFallback", "search.keyword_phrase", "search.mcp_keyword_only", "search.qualified_aliases", "search.query_facts_arm", "search.query_facts_block", "search.rank_priors", "search.relational_orient_onehop", "search.relational_planner", "search.relational_retrieval", "search.saved_facts_supersede", "search.supersession_promote", "search.temporal_fact_reserve", "search.title_qualified", "search.track_retrieval", "search.vector_halfvec_index", "search.vector_legacy_guard", "serve.cli_socket", "serve.vector_prewarm", "shared_skills.migration.enabled", "skillopt.capture_enabled", "skillopt.models_strict", "sources.refresh_publish_diverged", "storage.git_lfs", "sync.bulk", "sync.federated_v2", "sync.foreground_priority", "sync.git_first_commit_dates", "sync.include_working_tree", "sync.job_drain", "sync.level_reuse", "sync.on_commit", "sync.origin_twins.auto_resolve", "sync.slug_conflicts.auto_remove", "sync.waive_batch", "sync.write_through", "think.quote_verify", "think.trajectory_enabled", "transcripts.archive.enabled", "transcripts.codex.include_guardian", "visibility.honor_aliases", "wanted_pages.enabled", "wanted_pages.remote", "write_gate.orphan_sweep", "writer.lint_on_put_page")
+  };
+  SWITCH_FAMILIES = [
+    [/^connectors\.[^.]+\.auto_sync$/, {}],
+    [/^minions\.coalesce_params\..+$/, {}],
+    [/^persistence\.adopt_local_edits\.source\..+$/, {}],
+    [/^sources\.auto_reconcile\.source\..+$/, {}],
+    [/^sync\.apply_held_deletions\.source\..+$/, { stored_on: ["true"], any_case: "trimmed" }]
+  ];
+});
+
 // src/core/types.ts
 var RANKING_ONLY_DEGRADED_STAGES, GBrainError;
 var init_types = __esm(() => {
@@ -166,9 +274,9 @@ async function applyDbPlaneReadSideMerge(merged, engine) {
     }
   }
   if (merged.chat_fallback_on_refusal === undefined) {
-    const rawOnRefusal = values.get("chat_fallback_on_refusal");
-    if (rawOnRefusal === "true" || rawOnRefusal === "false")
-      merged.chat_fallback_on_refusal = rawOnRefusal === "true";
+    const onRefusal = switchWord("chat_fallback_on_refusal", values.get("chat_fallback_on_refusal"));
+    if (onRefusal !== undefined)
+      merged.chat_fallback_on_refusal = onRefusal;
   }
   const dbCycle = {};
   for (const key of [...values.keys()].sort()) {
@@ -221,6 +329,7 @@ async function applyDbPlaneReadSideMerge(merged, engine) {
 }
 var DB_MERGED_PROVIDER_KEY_FIELDS, DB_MERGED_SCALAR_KEYS, CYCLE_PREFIX = "cycle.", CHAT_OPTIONS_PREFIX = "provider_chat_options.", UNSAFE_KEYS, DB_MERGE_MEMO_TTL_MS = 30000, dbMergeMemo, nowFn;
 var init_config_db_merge = __esm(() => {
+  init_config_switches();
   DB_MERGED_PROVIDER_KEY_FIELDS = [
     "openai_api_key",
     "anthropic_api_key",
@@ -735,7 +844,7 @@ async function realpathOrResolveAsync(p) {
 var init_path_confine = () => {};
 
 // src/core/gbrain-home-guard.ts
-import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
+import { existsSync as existsSync3, lstatSync as lstatSync2, readFileSync as readFileSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute2, join as join4, resolve } from "node:path";
 function looksLikeGbrainConfigDir(homePath) {
@@ -795,7 +904,7 @@ function assertValidGbrainHomeForWrite(env) {
     throw new GBrainError(diag.message, "Invalid GBRAIN_HOME configuration", diag.suggestion, undefined, diag.reason);
   }
 }
-function readConfigFileStrict(resolveConfigPath) {
+function readConfigFileStrict(resolveConfigPath, opts = {}) {
   let cfgPath;
   try {
     cfgPath = resolveConfigPath();
@@ -813,10 +922,15 @@ function readConfigFileStrict(resolveConfigPath) {
       const diag = diagnoseInvalidGbrainHome();
       if (diag)
         throw new GBrainError(diag.message, "Invalid GBRAIN_HOME configuration", diag.suggestion, undefined, diag.reason);
+      if (lstatSync2(cfgPath, { throwIfNoEntry: false })) {
+        throw new GBrainError(`Configuration file ${cfgPath} is a link to a file that is not there.`, "Unreadable gbrain config.json", `Reconnect the drive or restore the file ${cfgPath} points to before continuing.`, undefined, "config_unreadable");
+      }
       return null;
     }
     throw new GBrainError(`Configuration file ${cfgPath} could not be read (${err instanceof Error ? err.message : String(err)}).`, "Unreadable gbrain config.json", `Check permissions or repair ${cfgPath} before continuing.`, undefined, "config_unreadable");
   }
+  if (opts.emptyIsAbsent && !raw.trim())
+    return null;
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -880,8 +994,33 @@ function redactDisplayDatabasePath(value) {
   }
   return stripUrlSecrets(redactUrlsInText(value));
 }
-var ANY_URL_SCHEME_RE, CLEAN_HOST_AND_PATH_RE;
+var PG_SHOWN_PARAMS, ANY_URL_SCHEME_RE, CLEAN_HOST_AND_PATH_RE;
 var init_url_redact = __esm(() => {
+  PG_SHOWN_PARAMS = new Set([
+    "application_name",
+    "channel_binding",
+    "connect_timeout",
+    "connection_limit",
+    "gssencmode",
+    "host",
+    "keepalives",
+    "keepalives_idle",
+    "max_pipeline",
+    "pgbouncer",
+    "pool_mode",
+    "pool_timeout",
+    "port",
+    "prepare",
+    "schema",
+    "search_path",
+    "sslcert",
+    "sslmode",
+    "sslrootcert",
+    "sslsni",
+    "statement_timeout",
+    "target_session_attrs",
+    "uselibpqcompat"
+  ]);
   ANY_URL_SCHEME_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
   CLEAN_HOST_AND_PATH_RE = /^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9._-]+)(?::\d+)?(?:\/[^\s?#&=]*)?$/;
 });
@@ -1834,6 +1973,7 @@ function viewedEngine(engine) {
 }
 var WRITE_SWITCHES, WRITE_SWITCH_KEYS, snapshots, SNAPSHOT_KEYS, views;
 var init_switches = __esm(() => {
+  init_config_switches();
   init_preparation_budget();
   init_config_values();
   init_read_deadline();
@@ -5350,6 +5490,12 @@ function parsePlainNumberCell(raw) {
   const n = Number(trimmed);
   return Number.isFinite(n) ? n : undefined;
 }
+function plainDecimal(cell) {
+  const number = /^(?:\+|(-))?0*(\d*)(?:\.(\d*?)0*)?$/.exec(cell.trim());
+  if (!number || !/\d/.test(cell))
+    return cell.trim();
+  return `${number[1] ?? ""}${number[2] || "0"}${number[3] ? `.${number[3]}` : ""}`;
+}
 function escapeFenceCell(s) {
   return encodeFenceMarkers(s.replace(/\|/g, "\\|").replace(/\r\n?|\n/g, "<br>"));
 }
@@ -5646,6 +5792,28 @@ var init_page_slug_grammar = __esm(() => {
   OP_PAGE_SLUG_RE = new RegExp(`^${OP_PAGE_SLUG_SEG}(\\/${OP_PAGE_SLUG_SEG})*$`, "iu");
 });
 
+// src/core/facts/claim-origin.ts
+function splitClaimOrigin(cell) {
+  if (!cell)
+    return { context: cell };
+  const at = cell.lastIndexOf(SEPARATOR);
+  const last = at === -1 ? cell : cell.slice(at + SEPARATOR.length);
+  const origin = ORIGINS.find((o) => CLAIM_ORIGIN_NOTES[o] === last);
+  return origin ? { context: at === -1 ? undefined : cell.slice(0, at), origin } : { context: cell };
+}
+function joinClaimOrigin(context, origin) {
+  return origin ? [context, CLAIM_ORIGIN_NOTES[origin]].filter(Boolean).join(SEPARATOR) : context ?? "";
+}
+var CLAIM_ORIGIN_NOTES, ORIGINS, SEPARATOR = " | ", claimOriginTier = (origin) => origin === "outside" ? "external_untrusted" : "agent_written";
+var init_claim_origin = __esm(() => {
+  CLAIM_ORIGIN_NOTES = Object.freeze({
+    outside: "origin: outside text",
+    agent: "origin: agent",
+    user_said: "origin: user, told to an agent"
+  });
+  ORIGINS = Object.keys(CLAIM_ORIGIN_NOTES);
+});
+
 // src/core/facts-fence.ts
 function parseNumericCell(raw) {
   const trimmed = raw.trim();
@@ -5830,7 +5998,7 @@ function parseFactsTable(inner, opts) {
       continue;
     }
     const { text: claimText, struck } = stripStrikethrough(claimRaw);
-    const context = parseStringCell(contextRaw);
+    const { context, origin } = splitClaimOrigin(parseStringCell(contextRaw));
     const supersededBy = struck ? parseSupersededByFromContext(context) : undefined;
     const forgotten = struck && parseForgottenFromContext(context);
     facts.push({
@@ -5844,6 +6012,7 @@ function parseFactsTable(inner, opts) {
       validUntil: parseStringCell(validUntilRaw),
       source: parseStringCell(sourceRaw),
       context,
+      ...origin ? { origin } : {},
       active: !struck,
       supersededBy,
       forgotten,
@@ -5852,7 +6021,9 @@ function parseFactsTable(inner, opts) {
       claimUnit: parseStringCell(claimUnitRaw),
       claimPeriod: parseStringCell(claimPeriodRaw),
       ...attributedTo ? { attributedTo } : {},
-      ...entity ? { entity } : {}
+      ...entity ? { entity } : {},
+      ...plainDecimal(formatConfidence(confidence)) === plainDecimal(confidenceRaw) ? {} : { writtenConfidence: confidenceRaw.trim() },
+      ...claimValue === undefined || String(claimValue) === claimValueRaw.trim() ? {} : { writtenClaimValue: claimValueRaw.trim() }
     });
   }
   if (!sawHeader && facts.length === 0 && lines.some((l) => l.trim().startsWith("|"))) {
@@ -5865,7 +6036,7 @@ function formatConfidence(c) {
     return c.toFixed(1);
   return String(parseFloat(c.toFixed(2)));
 }
-function renderFactsTable(facts) {
+function renderFactsTable(facts, opts = {}) {
   const anyTyped = facts.some((f) => f.claimMetric !== undefined || f.claimValue !== undefined || f.claimUnit !== undefined || f.claimPeriod !== undefined);
   const anyEntity = facts.some((f) => f.entity !== undefined);
   const anyAttributed = anyEntity || facts.some((f) => f.attributedTo !== undefined);
@@ -5874,10 +6045,11 @@ function renderFactsTable(facts) {
   const separator = wide ? `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|--------------|-------------|------------|--------------|${anyAttributed ? "---------------|" : ""}${anyEntity ? "--------|" : ""}` : `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|`;
   const rows = facts.map((f) => {
     const claimCell = f.active ? f.claim : `~~${f.claim}~~`;
-    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${formatConfidence(f.confidence)} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? "")} | ${escapeFenceCell(f.validUntil ?? "")} | ${escapeFenceCell(f.source ?? "")} | ${escapeFenceCell(f.context ?? "")} |`;
+    const confidenceCell = !opts.plainNumbers && f.writtenConfidence && parsePlainNumberCell(f.writtenConfidence) === f.confidence ? escapeFenceCell(f.writtenConfidence) : formatConfidence(f.confidence);
+    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${confidenceCell} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? "")} | ${escapeFenceCell(f.validUntil ?? "")} | ${escapeFenceCell(f.source ?? "")} | ${escapeFenceCell(joinClaimOrigin(f.context, f.origin))} |`;
     if (!wide)
       return base;
-    const valueCell = f.claimValue === undefined ? "" : String(f.claimValue);
+    const valueCell = f.claimValue === undefined ? "" : !opts.plainNumbers && f.writtenClaimValue && parseNumericCell(f.writtenClaimValue) === f.claimValue ? f.writtenClaimValue : String(f.claimValue);
     const typed = `${base} ${escapeFenceCell(f.claimMetric ?? "")} | ${escapeFenceCell(valueCell)} | ${escapeFenceCell(f.claimUnit ?? "")} | ${escapeFenceCell(f.claimPeriod ?? "")} |`;
     if (f.entity)
       return `${typed} ${f.attributedTo ?? ""} | ${escapeFenceCell(f.entity)} |`;
@@ -5911,6 +6083,7 @@ var init_facts_fence = __esm(() => {
   init_fence_shared();
   init_fence_scan();
   init_page_slug_grammar();
+  init_claim_origin();
   ATTRIBUTION_VALUES = new Set(["user", "assistant", "other"]);
   KIND_VALUES = new Set([
     "event",
@@ -6038,7 +6211,8 @@ function factKeyRuledSql(f, satisfiedArraySql) {
   const key = `${f}.entity_slug`;
   return `${ruled(key)} OR CASE WHEN ${isRenamedKeySql(key)} THEN ${ruled(oldKeySql(key))} ELSE FALSE END`;
 }
-var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
+var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, closedInputKeySql = (id) => `('~closed:' || ${id})`, cameFromClosedPageSql = (f) => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
+    WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`, sharedFromClosedPageSql = (f) => `(${f}.visibility = 'world' AND ${cameFromClosedPageSql(f)})`, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
 var init_provenance_slug_sql = __esm(() => {
   init_basename_dirs();
   PAGES_READABLE_SQL = tableReadableUnderRlsSql("pages", "elig_pg", { allowRestrictive: true });
@@ -6058,7 +6232,7 @@ var init_provenance_slug_sql = __esm(() => {
 function madeRows(closed) {
   const edge = `cl_d.derived_table || ':' || cl_d.derived_id`;
   const first = Object.entries(INPUT_SOURCES).map(([table, [join, source]]) => `SELECT ${edge} FROM derivation_inputs cl_d ${join}
-        WHERE cl_d.input_table = '${table}' AND (${source} IS NULL OR ${source} IN (${closed}))`);
+        WHERE cl_d.input_table = '${table}' AND NOT starts_with(cl_d.input_id, '~closed:') AND (${source} IS NULL OR ${source} IN (${closed}))`);
   return `WITH RECURSIVE cl_made(k) AS (SELECT cl_m.k FROM unnest(ARRAY(${first.join(`
         UNION ALL `)}
         UNION ALL SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table NOT IN ('${Object.keys(INPUT_SOURCES).join("', '")}'))) cl_m(k)
@@ -6464,6 +6638,7 @@ function remotePolicyFrom(config) {
 }
 var REMOTE_PRIVATE_PAGES_KEY = "search.remote_private_pages", OWNER_MEMBER_KEY = "access.owner_member", OWNER_READS_RESTRICTED_KEY = "access.owner_reads_restricted", MEMBERS_READ_LINEAGE_KEY = "access.members_read_lineage", textArraySql = (values) => values.length ? `ARRAY[${values.map((v) => `'${v}'`).join(", ")}]::text[]` : "ARRAY[]::text[]", callerAccessStore, appliesRemoteReadPolicy = (remote) => remote !== false || callerAccessStore.getStore()?.applyRemoteReadPolicy === true, CONCEPT_INPUTS_PRIVATE_SINCE = 311, PRIVACY_ALIASES, WeakObjectSet, honorAliasEngines, aliasOptOutEngines, degradedRecoveryWatched, embeddedPolicy, cache, exposeEngines, strictEngines, ACCESS_RESTRICTIONS_KEY = "access.restrictions_present", SERVES_KEY = "access.serves", SERVES_DERIVED_KEY = "access.serves_derived", SERVES_SINCE_KEY = "access.serves_since", REQUESTER_SCOPE_ENFORCE_KEY = "access.requester_scope_enforce", SCHEMA_VERSION_KEY = "version";
 var init_private_visibility = __esm(() => {
+  init_config_switches();
   init_degraded_marker();
   init_engine_key();
   init_engine_scope_store();
@@ -6731,13 +6906,15 @@ __export(exports_config, {
   isEnvDisabled: () => isEnvDisabled,
   isThinClient: () => isThinClient,
   loadConfig: () => loadConfig,
+  loadConfigFileForSave: () => loadConfigFileForSave,
   loadConfigFileOnly: () => loadConfigFileOnly,
   loadConfigWithEngine: () => loadConfigWithEngine,
+  namesDefaultPglitePath: () => namesDefaultPglitePath,
   saveConfig: () => saveConfig,
   toEngineConfig: () => toEngineConfig
 });
-import { readFileSync as readFileSync4, writeFileSync, mkdirSync, chmodSync, existsSync as existsSync4, renameSync } from "fs";
-import { isAbsolute as isAbsolute3, join as join6 } from "path";
+import { readFileSync as readFileSync4, writeFileSync, mkdirSync, chmodSync, existsSync as existsSync4, realpathSync as realpathSync2, renameSync, rmSync } from "fs";
+import { basename as basename3, dirname as dirname3, isAbsolute as isAbsolute3, join as join6 } from "path";
 import { homedir as homedir3 } from "os";
 function getConfigDir() {
   return configDir();
@@ -6746,7 +6923,7 @@ function getConfigPath() {
   return configPath();
 }
 function isEnvDisabled(value) {
-  return /^(false|0|off|no)$/i.test(value.trim());
+  return onOffWord(value) === false;
 }
 function isThinClient(config) {
   return !!config?.remote_mcp;
@@ -6775,6 +6952,10 @@ function loadConfigFileOnly() {
     return null;
   }
 }
+function loadConfigFileForSave() {
+  const parsed = readConfigFileStrict(getConfigPath, { emptyIsAbsent: true });
+  return parsed && migrateLegacyEmbeddingConfig(parsed);
+}
 function effectiveEnvDatabaseUrl(dir = process.cwd()) {
   if (process.env.GBRAIN_DATABASE_URL)
     return process.env.GBRAIN_DATABASE_URL;
@@ -6798,6 +6979,24 @@ function envShadowDetected(dir = process.cwd()) {
     return dotenvValuesForKey("DATABASE_URL", dir).size > 0;
   return url !== "" && effectiveEnvDatabaseUrl(dir) === undefined;
 }
+function databaseBesideConfig(config) {
+  const recorded = config.database_path;
+  if (typeof recorded !== "string" || !isAbsolute3(recorded) || basename3(dirname3(recorded)) !== basename3(getConfigDir()) || existsSync4(recorded))
+    return;
+  const beside = join6(getConfigDir(), basename3(recorded));
+  if (!existsSync4(beside))
+    return;
+  try {
+    const made = JSON.parse(readFileSync4(join6(getConfigDir(), "persistence", "host.json"), "utf8"))?.minted_under;
+    const home = made?.gbrain_home?.trim() || made?.home;
+    return typeof home === "string" && join6(home, basename3(getConfigDir())) === dirname3(recorded) ? beside : undefined;
+  } catch {
+    return;
+  }
+}
+function namesDefaultPglitePath(file) {
+  return file?.engine === "pglite" && file.database_path === undefined && !file.database_url && !file.remote_mcp;
+}
 function loadConfig() {
   loadGbrainEnvFile(getConfigDir);
   const parsed = readConfigFileStrict(getConfigPath);
@@ -6808,11 +7007,13 @@ function loadConfig() {
   if (!dbUrl && fileConfig && Object.keys(fileConfig).every((k) => k === "skills" || k === "secrets"))
     return null;
   const inferredEngine = dbUrl ? "postgres" : fileConfig?.engine || (fileConfig?.database_path ? "pglite" : "postgres");
+  const movedDatabase = fileConfig ? databaseBesideConfig(fileConfig) : undefined;
   const merged = {
     ...fileConfig,
     engine: inferredEngine,
+    ...movedDatabase ? { database_path: movedDatabase } : {},
     ...dbUrl ? { database_url: dbUrl } : {},
-    ...dbUrl ? { database_path: undefined } : {},
+    ...dbUrl ? { database_path: undefined } : namesDefaultPglitePath(fileConfig) ? { database_path: gbrainPath("brain.pglite") } : {},
     ...process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {},
     ...process.env.ANTHROPIC_API_KEY ? { anthropic_api_key: process.env.ANTHROPIC_API_KEY } : {},
     ...process.env.OPENROUTER_API_KEY ? { openrouter_api_key: process.env.OPENROUTER_API_KEY } : {},
@@ -6866,14 +7067,14 @@ function loadConfig() {
   }
   return merged;
 }
-async function mergeSearchScanKnobs(mergedSearch, dbStr, dbBoolStrict) {
-  const dbVectorLegacyGuard = await dbBoolStrict("search.vector_legacy_guard");
+async function mergeSearchScanKnobs(mergedSearch, dbStr, dbBool) {
+  const dbVectorLegacyGuard = await dbBool("search.vector_legacy_guard");
   if (mergedSearch.vector_legacy_guard === undefined && dbVectorLegacyGuard !== undefined)
     mergedSearch.vector_legacy_guard = dbVectorLegacyGuard;
   const dbHnswIterativeScan = await dbStr("search.hnsw_iterative_scan");
   if (mergedSearch.hnsw_iterative_scan === undefined && dbHnswIterativeScan !== undefined)
     mergedSearch.hnsw_iterative_scan = dbHnswIterativeScan;
-  const dbHalfvecIndex = await dbBoolStrict("search.vector_halfvec_index");
+  const dbHalfvecIndex = await dbBool("search.vector_halfvec_index");
   if (mergedSearch.vector_halfvec_index === undefined && dbHalfvecIndex !== undefined)
     mergedSearch.vector_halfvec_index = dbHalfvecIndex;
   const dbCjkDeadline = Number(await dbStr("search.cjk_keyword_deadline_ms"));
@@ -6893,10 +7094,7 @@ async function loadConfigWithEngine(engine, base) {
   }
   async function dbBool(key) {
     try {
-      const v = await dbRaw(key);
-      if (v === undefined || v === null || v === "")
-        return;
-      return v === "true";
+      return switchWord(key, await dbRaw(key) || undefined);
     } catch {
       return;
     }
@@ -7099,20 +7297,8 @@ async function loadConfigWithEngine(engine, base) {
       mergedDream.patterns = mergedPatterns;
     merged.dream = mergedDream;
   }
-  async function dbBoolStrict(key) {
-    try {
-      const v = await dbRaw(key);
-      if (v === "true")
-        return true;
-      if (v === "false")
-        return false;
-      return;
-    } catch {
-      return;
-    }
-  }
-  const dbEvalCapture = await dbBoolStrict("eval.capture");
-  const dbEvalScrubPii = await dbBoolStrict("eval.scrub_pii");
+  const dbEvalCapture = await dbBool("eval.capture");
+  const dbEvalScrubPii = await dbBool("eval.scrub_pii");
   const mergedEval = { ...merged.eval ?? {} };
   if (mergedEval.capture === undefined && dbEvalCapture !== undefined) {
     mergedEval.capture = dbEvalCapture;
@@ -7124,7 +7310,7 @@ async function loadConfigWithEngine(engine, base) {
     merged.eval = mergedEval;
   }
   const mergedSearch = { ...merged.search ?? {} };
-  const dbAdaptiveReturn = await dbBoolStrict("search.adaptive_return");
+  const dbAdaptiveReturn = await dbBool("search.adaptive_return");
   if (mergedSearch.adaptive_return === undefined && dbAdaptiveReturn !== undefined) {
     mergedSearch.adaptive_return = dbAdaptiveReturn;
   }
@@ -7135,7 +7321,7 @@ async function loadConfigWithEngine(engine, base) {
     if (Number.isFinite(n))
       mergedSearch[cap] = n;
   }
-  await mergeSearchScanKnobs(mergedSearch, dbStr, dbBoolStrict);
+  await mergeSearchScanKnobs(mergedSearch, dbStr, dbBool);
   if (Object.keys(mergedSearch).length > 0) {
     merged.search = mergedSearch;
   }
@@ -7146,15 +7332,22 @@ async function loadConfigWithEngine(engine, base) {
   return mergeServeVectorPrewarm(mergeServeCliSocket(merged, snapshot), snapshot);
 }
 function isConfigTruthy(raw) {
-  return typeof raw === "string" && ["true", "1", "yes", "on"].includes(raw.trim().toLowerCase());
+  return typeof raw === "string" && onOffWord(raw) === true;
 }
 function saveConfig(config) {
   assertValidGbrainHomeForWrite();
+  readConfigFileStrict(getConfigPath, { emptyIsAbsent: true });
   mkdirSync(getConfigDir(), { recursive: true });
-  const tmp = `${getConfigPath()}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(config, null, 2) + `
+  const target = existsSync4(getConfigPath()) ? realpathSync2(getConfigPath()) : getConfigPath();
+  const tmp = `${target}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(config, null, 2) + `
 `, { mode: 384 });
-  renameSync(tmp, getConfigPath());
+    renameSync(tmp, target);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
   try {
     chmodSync(getConfigPath(), 384);
   } catch {}
@@ -7223,7 +7416,7 @@ function getDbUrlSource() {
     const parsed = JSON.parse(raw);
     if (parsed.database_url)
       return "config-file";
-    if (parsed.database_path)
+    if (parsed.database_path || namesDefaultPglitePath(parsed))
       return "config-file-path";
     return null;
   } catch {
@@ -7232,6 +7425,7 @@ function getDbUrlSource() {
 }
 var warnedCwdEnvDbUrlIgnored = false, KNOWN_CONFIG_KEYS, KNOWN_CONFIG_KEY_PREFIXES;
 var init_config = __esm(() => {
+  init_config_switches();
   init_types();
   init_config_db_merge();
   init_config_snapshot();
@@ -7549,6 +7743,7 @@ var init_config = __esm(() => {
     "cycle.consolidate.cluster_threshold",
     "brain.timezone",
     "rules.session_start",
+    "context.private_notes",
     "context.at_risk",
     "sync.git_first_commit_dates",
     "cycle.grade_takes.write_gstack_learnings",
@@ -7576,6 +7771,7 @@ var init_config = __esm(() => {
     "mcp.publish_memory_settings",
     "mcp.publish_episodes",
     "mcp.strict_params",
+    "mcp.answer_bytes",
     "mcp.result_rows",
     "mcp.allow_session_widen",
     "entity.name_variants",
@@ -7588,6 +7784,7 @@ var init_config = __esm(() => {
     "skills.follow.enabled",
     "skills.follow.publish",
     "skills.follow.source",
+    "gskills.install",
     "self_upgrade.mode",
     "self_upgrade.channel",
     "self_upgrade.mode_prompted",
@@ -7711,6 +7908,9 @@ var init_config = __esm(() => {
     "persistence.preparation_ceiling_ms",
     "persistence.max_preparation_attempts",
     "persistence.preparation_deadlines",
+    "persistence.refresh_barrier",
+    "persistence.refresh_barrier_max_wait_ms",
+    "persistence.refresh_barrier_max_deferred",
     "persistence.max_transient_retries",
     "persistence.publication_ceiling_ms",
     "persistence.terminal_failures.window_days",
@@ -8090,6 +8290,12 @@ var init_registry = __esm(() => {
   init_policy();
 });
 
+// src/core/search/word-vote.ts
+var WORD_VOTE;
+var init_word_vote = __esm(() => {
+  WORD_VOTE = Symbol("gbrain.word_vote");
+});
+
 // src/core/quarantine.ts
 function quarantineFilterFragment(pageAlias) {
   return `NOT (COALESCE(${pageAlias}.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')`;
@@ -8262,6 +8468,7 @@ function isMissingSchemaObject(error, kind, names) {
 }
 var storedSlugScope, ATOMS_SCAN_HASH_KEY = "atoms_scan_hash", HASH_EPHEMERAL_FRONTMATTER_KEYS, _warnedKeys, _warnedLast;
 var init_utils = __esm(() => {
+  init_word_vote();
   init_quarantine();
   init_embed_skip();
   init_page_shape();
@@ -9158,6 +9365,9 @@ function factWithdrawnArmSql(alias) {
 function factWithdrawnClauseSql(alias) {
   return `(NOT ${ANY_WITHDRAWAL_SQL} OR ${alias}.expired_at IS NOT NULL OR NOT EXISTS (${factWithdrawnArmSql(alias)}))`;
 }
+function withdrawnFactHiddenSql(alias) {
+  return `(${WITHDRAWALS_READABLE_SQL} AND ${factWithdrawnClauseSql(alias)})`;
+}
 function factQuarantineExtraArmsSql(alias) {
   const prov = factProvenanceSlugSql(alias);
   const cond = `elig_qx.deleted_at IS NULL AND (elig_qx.frontmatter ? '${QUARANTINE_KEY}')`;
@@ -9193,7 +9403,11 @@ function deletedPageProjectionHiddenSql(table, alias) {
   if (table === "facts") {
     return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND ${factDeletedClauseSql(alias)})`;
   }
-  return `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.id = ${alias}.page_id AND elig_dp.deleted_at IS NOT NULL)`;
+  const ownPage = `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.id = ${alias}.page_id AND elig_dp.deleted_at IS NOT NULL)`;
+  return table === "timeline_entries" ? `(${ownPage} AND ${deletedEventHiddenSql(alias)})` : ownPage;
+}
+function deletedEventHiddenSql(alias) {
+  return `(${alias}.event_page_id IS NULL OR (SELECT elig_de.deleted_at IS NULL FROM pages elig_de WHERE elig_de.id = ${alias}.event_page_id) IS TRUE)`;
 }
 function activationSuppressedSql(table, alias) {
   return `(${trustRankSql(`${alias}.trust_tier`)} <= ${TRUST_TIER_RANK[ACTIVATION_TIER_CEILING]}
@@ -9341,7 +9555,7 @@ var init_sync_failure_ledger = __esm(() => {
 });
 
 // src/core/sync.ts
-import { existsSync as existsSync5, statSync, realpathSync as realpathSync2 } from "fs";
+import { existsSync as existsSync5, statSync, realpathSync as realpathSync3 } from "fs";
 import { join as pathJoin, resolve as pathResolve } from "path";
 function pruneDir(name, parentDir) {
   if (!name)
@@ -9436,6 +9650,255 @@ var init_sync = __esm(() => {
 });
 
 // src/core/takes-fence.ts
+function reservationRow(rowNum) {
+  return { rowNum, claim: TAKE_RESERVATION_CLAIM, kind: "take", holder: "world", weight: 0, source: TAKE_RESERVATION_SOURCE, active: false };
+}
+function isValidHolder(holder) {
+  return HOLDER_REGEX.test(holder);
+}
+function takesHeaderRewriteWarnings(headerCells) {
+  const out = [];
+  const lower = headerCells.map((c) => c.trim().toLowerCase());
+  if (lower.length < TAKES_REQUIRED_BASE_COUNT) {
+    out.push(`TAKES_HEADER_NON_CANONICAL: takes header has ${lower.length} columns ` + `(expected at least ${TAKES_REQUIRED_BASE_COUNT}: ${TAKES_BASE_COLUMNS.slice(0, TAKES_REQUIRED_BASE_COUNT).join(" | ")})`);
+  }
+  const baseCount = Math.min(lower.length, TAKES_BASE_COLUMNS.length);
+  for (let pos = 0;pos < baseCount; pos++) {
+    const canonical = TAKES_BASE_COLUMNS[pos];
+    const ok = lower[pos] === canonical || pos === 3 && lower[pos] === "holder";
+    if (!ok) {
+      out.push(`TAKES_HEADER_NON_CANONICAL: takes header column ${pos + 1} does not match canonical "${canonical}"`);
+    }
+  }
+  const seenExtra = new Set;
+  for (let pos = TAKES_BASE_COLUMNS.length;pos < lower.length; pos++) {
+    const col = lower[pos];
+    if (!RESOLUTION_HEADER_SET.has(col)) {
+      out.push(`TAKES_HEADER_NON_CANONICAL: takes header has unsupported column at position ${pos + 1}`);
+    } else if (seenExtra.has(col)) {
+      out.push(`TAKES_HEADER_NON_CANONICAL: takes header repeats resolution column "${col}" at position ${pos + 1}`);
+    } else {
+      seenExtra.add(col);
+    }
+  }
+  return out;
+}
+function parseQualityCell(raw) {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed)
+    return;
+  if (QUALITY_VALUES.has(trimmed))
+    return trimmed;
+  return;
+}
+function parseFloatCell(raw) {
+  return parsePlainNumberCell(raw);
+}
+function parseStringCell2(raw) {
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : undefined;
+}
+function parseWeightCell(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed.endsWith("%"))
+    return parsePlainNumberCell(trimmed);
+  const percent = parsePlainNumberCell(trimmed.slice(0, -1));
+  return percent === undefined ? undefined : percent / 100;
+}
+function parseSinceCell(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed)
+    return {};
+  const rangeMatch = trimmed.match(/^(.+?)\s*(?:→|->)\s*(.+)$/);
+  if (rangeMatch) {
+    return { since: rangeMatch[1].trim(), until: rangeMatch[2].trim() };
+  }
+  return { since: trimmed };
+}
+function parseTakesFence(body) {
+  const { beginIdx, endIdx } = locateOutsideCode(body, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
+  const warnings = [];
+  if (beginIdx === -1 && endIdx === -1) {
+    if (indexOfOutsideCode(body, "gbrain:takes:begin") !== -1) {
+      warnings.push('TAKES_FENCE_NEAR_MISS: found "gbrain:takes:begin" but not the exact ' + `marker "${TAKES_FENCE_BEGIN}" — use the three-dash comment form`);
+    }
+    return { takes: [], warnings, reservedRowNums: [] };
+  }
+  if (beginIdx === -1 || endIdx === -1) {
+    warnings.push("TAKES_FENCE_UNBALANCED: missing begin or end marker");
+    return { takes: [], warnings, reservedRowNums: [] };
+  }
+  if (endIdx < beginIdx) {
+    warnings.push("TAKES_FENCE_UNBALANCED: end marker before begin");
+    return { takes: [], warnings, reservedRowNums: [] };
+  }
+  const inner = body.slice(beginIdx + TAKES_FENCE_BEGIN.length, endIdx);
+  const lines = inner.split(`
+`);
+  const takes = [];
+  const reservedRowNums = [];
+  const rewriteWarnings = [];
+  let sawHeader = false;
+  let headerWidth = 0;
+  const resolutionColIdx = {};
+  const seenRowNums = new Set;
+  for (let i = 0;i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim())
+      continue;
+    const cells = parseRowCells(line);
+    if (!cells) {
+      rewriteWarnings.push(`TAKES_FENCE_NON_TABLE_LINE: non-table line inside takes fence (line ${i + 1})`);
+      continue;
+    }
+    if (!sawHeader) {
+      const lower = cells.map((c) => c.toLowerCase());
+      if (lower.includes("claim") && lower.includes("kind")) {
+        sawHeader = true;
+        headerWidth = cells.length;
+        rewriteWarnings.push(...takesHeaderRewriteWarnings(cells));
+        for (const tok of RESOLUTION_HEADER_TOKENS) {
+          const idx = lower.indexOf(tok, TAKES_BASE_COLUMNS.length);
+          if (idx !== -1)
+            resolutionColIdx[tok] = idx;
+        }
+        continue;
+      }
+      warnings.push(`TAKES_TABLE_MALFORMED: row before header: "${line.trim()}"`);
+      continue;
+    }
+    if (isSeparatorRow(cells))
+      continue;
+    if (cells.length < 6) {
+      warnings.push(`TAKES_TABLE_MALFORMED: only ${cells.length} cells in row "${line.trim()}"`);
+      continue;
+    }
+    const [rowNumStr, claimRaw, kindRaw, holderRaw, weightRaw, sinceRaw, sourceRaw = ""] = cells;
+    const rowNum = parseInt(rowNumStr, 10);
+    if (!Number.isFinite(rowNum) || rowNum <= 0) {
+      warnings.push(`TAKES_TABLE_MALFORMED: invalid row_num "${rowNumStr}"`);
+      continue;
+    }
+    if (seenRowNums.has(rowNum)) {
+      warnings.push(`TAKES_ROW_NUM_COLLISION: duplicate row_num ${rowNum}`);
+      continue;
+    }
+    seenRowNums.add(rowNum);
+    const kind = kindRaw.trim().toLowerCase();
+    if (!TAKE_KIND_VALUES.has(kind)) {
+      warnings.push(`TAKES_TABLE_MALFORMED: unknown kind "${kindRaw}" (expected fact|take|bet|hunch)`);
+      continue;
+    }
+    const holderTrimmed = holderRaw.trim();
+    if (!isValidHolder(holderTrimmed)) {
+      warnings.push(`TAKES_HOLDER_INVALID: "${holderTrimmed}" in row ${rowNumStr} (expected: world | brain | people/<slug> | companies/<slug>)`);
+    }
+    const weight = parseWeightCell(weightRaw);
+    if (weight === undefined) {
+      warnings.push(`TAKES_TABLE_MALFORMED: non-numeric weight "${weightRaw}"`);
+      continue;
+    }
+    const usualWeight = formatWeight(weight), percentWeight = /^(.*)%$/.exec(weightRaw.trim())?.[1];
+    const usual = percentWeight === undefined ? plainDecimal(usualWeight) === plainDecimal(weightRaw) : plainDecimal((Number(usualWeight) * 100).toFixed(0)) === plainDecimal(percentWeight);
+    const writtenWeight = usual ? undefined : weightRaw.trim();
+    const { text: claimText, struck } = stripStrikethrough(claimRaw);
+    if (struck && claimText === TAKE_RESERVATION_CLAIM && sourceRaw.trim() === TAKE_RESERVATION_SOURCE) {
+      reservedRowNums.push(rowNum);
+      const reset = kindRaw.trim() === "take" && holderRaw.trim() === "world" && weight === 0;
+      if (!reset || [sinceRaw, ...cells.slice(TAKES_BASE_COLUMNS.length)].some((c) => c.trim())) {
+        rewriteWarnings.push(`TAKES_RESERVATION_TEXT: row ${rowNum} keeps a removed take's number and also holds other values`);
+      }
+      continue;
+    }
+    if (cells.length > headerWidth && cells.slice(headerWidth).some((c) => c.trim())) {
+      rewriteWarnings.push(`TAKES_TABLE_EXTRA_CELLS: row ${rowNum} has ${cells.length} cells, more than its ${headerWidth} columns`);
+    }
+    const { since, until } = parseSinceCell(sinceRaw);
+    const cellAt = (col) => {
+      const idx = resolutionColIdx[col];
+      if (idx === undefined)
+        return;
+      return idx < cells.length ? cells[idx] : undefined;
+    };
+    const resolvedAt = cellAt("resolved");
+    const qualityRaw = cellAt("quality");
+    const evidenceRaw = cellAt("evidence");
+    const valueRaw = cellAt("value");
+    const unitRaw = cellAt("unit");
+    const byRaw = cellAt("by");
+    const resolvedQuality = qualityRaw !== undefined ? parseQualityCell(qualityRaw) : undefined;
+    if (qualityRaw !== undefined && qualityRaw.trim() !== "" && resolvedQuality === undefined) {
+      rewriteWarnings.push(`TAKES_QUALITY_UNRECOGNIZED: row ${rowNum} has an unrecognized quality value (expected correct|incorrect|partial|unresolvable)`);
+    }
+    const resolvedValue = valueRaw !== undefined ? parseFloatCell(valueRaw) : undefined;
+    if (valueRaw !== undefined && valueRaw.trim() !== "" && resolvedValue === undefined) {
+      rewriteWarnings.push(`TAKES_VALUE_NON_CANONICAL: row ${rowNum} has a non-numeric value cell (expected a plain number)`);
+    }
+    const resolvedOutcome = resolvedQuality === "correct" ? true : resolvedQuality === "incorrect" ? false : undefined;
+    takes.push({
+      rowNum,
+      claim: claimText,
+      kind,
+      holder: holderRaw.trim(),
+      weight,
+      sinceDate: since,
+      untilDate: until,
+      source: sourceRaw.trim() || undefined,
+      active: !struck,
+      resolvedAt: resolvedAt ? parseStringCell2(resolvedAt) : undefined,
+      resolvedQuality,
+      resolvedOutcome,
+      resolvedEvidence: evidenceRaw ? parseStringCell2(evidenceRaw) : undefined,
+      resolvedValue,
+      resolvedUnit: unitRaw ? parseStringCell2(unitRaw) : undefined,
+      resolvedBy: byRaw ? parseStringCell2(byRaw) : undefined,
+      ...writtenWeight ? { writtenWeight } : {}
+    });
+  }
+  if (!sawHeader && takes.length === 0 && lines.some((l) => l.trim().startsWith("|"))) {
+    warnings.push("TAKES_TABLE_MALFORMED: pipe-rows present but no recognizable header");
+  }
+  return { takes, warnings, reservedRowNums, ...rewriteWarnings.length ? { rewriteWarnings } : {} };
+}
+function renderTakesFence(takes, reservedRowNums = []) {
+  const hasAnyResolution = takes.some((t) => t.resolvedQuality !== undefined || t.resolvedAt !== undefined || t.resolvedEvidence !== undefined || t.resolvedValue !== undefined || t.resolvedUnit !== undefined || t.resolvedBy !== undefined);
+  const header = hasAnyResolution ? `| # | claim | kind | who | weight | since | source | resolved | quality | evidence | value | unit | by |` : `| # | claim | kind | who | weight | since | source |`;
+  const separator = hasAnyResolution ? `|---|-------|------|-----|--------|-------|--------|----------|---------|----------|-------|------|----|` : `|---|-------|------|-----|--------|-------|--------|`;
+  const live = new Set(takes.map((t) => t.rowNum));
+  const reserved = [...new Set(reservedRowNums)].filter((n) => !live.has(n)).sort((a, b) => a - b);
+  const ordered = [];
+  for (const t of takes) {
+    while (reserved.length && reserved[0] < t.rowNum)
+      ordered.push(reservationRow(reserved.shift()));
+    ordered.push(t);
+  }
+  ordered.push(...reserved.map(reservationRow));
+  const rows = ordered.map((t) => {
+    const claimCell = t.active ? t.claim : `~~${t.claim}~~`;
+    const sinceCell = t.untilDate ? `${t.sinceDate ?? ""} → ${t.untilDate}` : t.sinceDate ?? "";
+    const w = t.writtenWeight && parseWeightCell(t.writtenWeight) === t.weight ? escapeFenceCell(t.writtenWeight) : formatWeight(t.weight);
+    const source = t.source ?? "";
+    const safe = escapeFenceCell;
+    const baseCells = `| ${t.rowNum} | ${safe(claimCell)} | ${t.kind} | ${safe(t.holder)} | ${w} | ${safe(sinceCell)} | ${safe(source)} |`;
+    if (!hasAnyResolution)
+      return baseCells;
+    const resolved = t.resolvedAt ? safe(t.resolvedAt) : "";
+    const quality = t.resolvedQuality ?? "";
+    const evidence = t.resolvedEvidence ? safe(t.resolvedEvidence) : "";
+    const value = t.resolvedValue !== undefined ? String(t.resolvedValue) : "";
+    const unit = t.resolvedUnit ? safe(t.resolvedUnit) : "";
+    const by = t.resolvedBy ? safe(t.resolvedBy) : "";
+    return `${baseCells} ${resolved} | ${quality} | ${evidence} | ${value} | ${unit} | ${by} |`;
+  });
+  const inner = ["", "", header, separator, ...rows, ""].join(`
+`);
+  return `${TAKES_FENCE_BEGIN}${inner}${TAKES_FENCE_END}`;
+}
+function formatWeight(w) {
+  if (Number.isInteger(w))
+    return w.toFixed(1);
+  return String(parseFloat(w.toFixed(2)));
+}
 function stripTakesFence(body) {
   if (typeof body !== "string")
     return body;
@@ -9450,7 +9913,7 @@ function stripTakesFence(body) {
   }
   return out + (truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt));
 }
-var TAKES_FENCE_BEGIN = "<!--- gbrain:takes:begin -->", TAKES_FENCE_END = "<!--- gbrain:takes:end -->", HOLDER_REGEX, TAKE_KIND_VALUES, QUALITY_VALUES, RESOLUTION_HEADER_TOKENS, RESOLUTION_HEADER_SET, TAKES_PAIR;
+var TAKE_RESERVATION_CLAIM = "(removed)", TAKE_RESERVATION_SOURCE = "removed", TAKES_FENCE_BEGIN = "<!--- gbrain:takes:begin -->", TAKES_FENCE_END = "<!--- gbrain:takes:end -->", HOLDER_REGEX, TAKE_KIND_VALUES, QUALITY_VALUES, TAKES_BASE_COLUMNS, RESOLUTION_HEADER_TOKENS, RESOLUTION_HEADER_SET, TAKES_REQUIRED_BASE_COUNT = 6, TAKES_PAIR;
 var init_takes_fence = __esm(() => {
   init_sync();
   init_fence_shared();
@@ -9458,6 +9921,7 @@ var init_takes_fence = __esm(() => {
   HOLDER_REGEX = new RegExp(`^(?:world|brain|(?:people|companies)/${SLUG_SEGMENT_PATTERN.source}|${SLUG_SEGMENT_PATTERN.source})$`, "u");
   TAKE_KIND_VALUES = new Set(["fact", "take", "bet", "hunch"]);
   QUALITY_VALUES = new Set(["correct", "incorrect", "partial", "unresolvable"]);
+  TAKES_BASE_COLUMNS = ["#", "claim", "kind", "who", "weight", "since", "source"];
   RESOLUTION_HEADER_TOKENS = ["resolved", "quality", "evidence", "value", "unit", "by"];
   RESOLUTION_HEADER_SET = new Set(RESOLUTION_HEADER_TOKENS);
   TAKES_PAIR = [{ begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END }];
@@ -9507,7 +9971,41 @@ var init_safe_chunks = __esm(() => {
 });
 
 // src/core/search/source-boost.ts
-var init_source_boost = () => {};
+var FOLDER_STANDING, DEFAULT_SOURCE_BOOSTS;
+var init_source_boost = __esm(() => {
+  FOLDER_STANDING = {
+    "originals/": 1.5,
+    "concepts/": 1.3,
+    "writing/": 1.4,
+    "people/": 1.2,
+    "companies/": 1.2,
+    "deals/": 1.2,
+    "meetings/": 1.1,
+    "media/articles/": 1.1,
+    "media/repos/": 1.1,
+    "yc/": 1,
+    "civic/": 1,
+    "daily/": 0.8,
+    "media/x/": 0.7,
+    "openclaw/chat/": 0.5,
+    "archive/": 0.5,
+    "extracts/": 0.3,
+    "actions/": 0.3
+  };
+  DEFAULT_SOURCE_BOOSTS = {
+    ...FOLDER_STANDING,
+    "originals/": 1.1,
+    "writing/": 1.08,
+    "concepts/": 1.06,
+    "people/": 1.04,
+    "companies/": 1.04,
+    "deals/": 1.04,
+    "meetings/": 1.02,
+    "media/articles/": 1.02,
+    "media/repos/": 1.02,
+    "daily/": 0.95
+  };
+});
 
 // src/core/search/sql-ranking.ts
 function escapeLikePattern(s) {
@@ -10919,14 +11417,14 @@ function scanInternal(text, opts) {
     const spans = { all: [] };
     let escaped;
     let taken = null;
-    const claim = (pattern, value, start, from) => {
+    const claim = (pattern, value, start, from, part = false) => {
       if (work)
         work.claims++;
       taken.fill(1, start, start + value.length);
       if (pem.length > 0 && insideClaim(pem, lineStart + start, lineStart + start + value.length))
         return;
       spans.all.push({ pattern, value, start });
-      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans });
+      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans, ...part ? { part } : {} });
     };
     for (const p of patterns) {
       if (p.continuation && p.continuation !== dangling)
@@ -10981,7 +11479,7 @@ function scanInternal(text, opts) {
             if (k < end && !taken[k])
               continue;
             if (a < k)
-              claim(p.name, line.slice(a, k), a, m.index);
+              claim(p.name, line.slice(a, k), a, m.index, true);
             a = k + 1;
           }
           continue;
@@ -11001,7 +11499,7 @@ function scanInternal(text, opts) {
           if (k < end && !taken[k])
             continue;
           if (a < k)
-            claim("cookie_header", line.slice(a, k), a, c.from);
+            claim("cookie_header", line.slice(a, k), a, c.from, k - a < c.value.length);
           a = k + 1;
         }
       }
@@ -11105,7 +11603,7 @@ function scanTextSpans(text, opts = {}) {
   const allowlist = opts.allowlist ?? [];
   return scanInternal(text, opts).map((hit) => {
     const fullHex = sha256Hex(hit.value);
-    return { start: hit.abs, end: hit.abs + hit.value.length, from: hit.from, finding: valueAllowlisted(fullHex, allowlist) ? null : toFinding(hit, fullHex) };
+    return { start: hit.abs, end: hit.abs + hit.value.length, from: hit.from, part: hit.part === true, finding: valueAllowlisted(fullHex, allowlist) ? null : toFinding(hit, fullHex) };
   });
 }
 function looksBinaryBuffer(buf) {
@@ -11180,7 +11678,7 @@ function planRedaction(text, opts = {}) {
     if (valueAllowlisted(fullHex, allowlist))
       continue;
     redactions.push(toFinding(hit, fullHex));
-    claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern });
+    claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern, ...hit.part ? { part: true } : {} });
     addEchoValue(echoValues, hit.pattern, hit.value);
   }
   claimed.sort((a, b) => a.abs - b.abs);
@@ -11759,6 +12257,8 @@ function sanitizeRemoteBody(body, opts = {}) {
         output.push(text);
     } else if (region.pair === 0)
       output.push(renderFactsRegion(text, opts.includeWithdrawn, opts.omitRows));
+    else if (opts.openTakes?.size)
+      output.push(renderOpenTakes(text, opts.openTakes));
   }
   output.push(truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt));
   return output.join("");
@@ -11770,6 +12270,11 @@ function renderFactsRegion(region, includeWithdrawn = false, omitRows) {
       return renderFactsTable(parsed.facts.filter((row) => row.visibility === "world" && (includeWithdrawn || !row.forgotten) && !omitRows?.has(row.rowNum)));
   } catch {}
   return "";
+}
+function renderOpenTakes(region, open) {
+  const { takes, warnings } = parseTakesFence(region);
+  const shown = warnings.length ? [] : takes.filter((t) => t.holder === "world" && open.has(t.rowNum));
+  return shown.length ? renderTakesFence(shown) : "";
 }
 var PROTECTED_PAIRS;
 var init_remote_body = __esm(() => {
@@ -11905,7 +12410,7 @@ function fenceClaimHashes(normalizedTexts) {
 function dropFactsFenceRows(fence, rowNums) {
   return FACTS_FENCE_BEGIN + editTableRows(fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length), rowNums, (header) => header.findIndex((cell) => cell.trim() === "#")) + FACTS_FENCE_END;
 }
-function strikeFactsFenceRows(blockText, strikeRows) {
+function strikeFactsFenceRows(blockText, strikeRows, keepActive = false) {
   const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
   const lines = inner.split(`
 `);
@@ -11983,13 +12488,13 @@ function strikeFactsFenceRows(blockText, strikeRows) {
     const cr = line.endsWith("\r") ? "\r" : "";
     const before = cells.map((c) => escapeFenceCell(c)), escaped = [...before];
     if (claimCol >= 0 && claimCol < escaped.length)
-      escaped[claimCol] = `~~${escapeFenceCell(struck.claim)}~~`;
+      escaped[claimCol] = keepActive && struck.active ? escapeFenceCell(struck.claim) : `~~${escapeFenceCell(struck.claim)}~~`;
     if (validUntilCol >= 0 && validUntilCol < escaped.length)
       escaped[validUntilCol] = escapeFenceCell(struck.validUntil ?? "");
-    if (contextCol >= 0 && struck.context !== undefined) {
+    if (contextCol >= 0 && (struck.context !== undefined || keepActive && struck.active)) {
       while (escaped.length <= contextCol)
         escaped.push("");
-      escaped[contextCol] = escapeFenceCell(struck.context);
+      escaped[contextCol] = escapeFenceCell(joinClaimOrigin(struck.context, struck.origin));
     }
     kept.push(escaped.length === before.length && escaped.every((cell, at) => cell === before[at]) ? line : `| ${escaped.join(" | ")} |${cr}`);
   }
@@ -12040,6 +12545,7 @@ var init_withdrawal_overlay = __esm(() => {
   init_fence_shared();
   init_contract();
   init_withdrawal_schema();
+  init_claim_origin();
   WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 1e4, batch: 128, smallSourceChunks: 20000, matchRows: 16384, matchBytes: 8 * 1024 * 1024 };
   READER = { reader: true };
 });
@@ -14731,9 +15237,9 @@ function factOriginGoneSql(f) {
   const prov = `(${factProvenanceSlugSql(f)})`;
   return `(${prov} IS NOT NULL AND NOT ${livePage(f, prov, "op")}) OR ${factInputGoneSql(f)}`;
 }
-function factInputGoneSql(f) {
+function factInputGoneSql(f, counts) {
   return `(NOT ${INPUTS_READ_COMPLETE_SQL} OR (${factDerivationInputPagesExistSql("odm_any")}
-    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, "odm", "odmp", { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id))))`;
+    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, "odm", "odmp", { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id)${counts ? ` AND ${counts("odm")}` : ""})))`;
 }
 function factPageReasons(f) {
   const prov = `(${factProvenanceSlugSql(f)})`;
@@ -14755,8 +15261,7 @@ function factPagesOpenSql(f) {
   return `NOT COALESCE(${factOnMemberPageSql(f)} OR ${factPageReasons(f).map(([, condition]) => `(${condition})`).join(" OR ")}, false)`;
 }
 var transcriptLanesSql = (f) => `(${f}.source LIKE 'cli:extract-conversation-facts%' OR ${f}.source IN ('hook:writeback', 'hook:compact', 'sweep:corpus')
-  OR ${f}.source LIKE 'transcript:%' OR ${f}.source LIKE 'connector:%')`, unpagedFactSql = (f) => `(${f}.source_markdown_slug IS NULL OR ${transcriptLanesSql(f)})`, anyPrivatePage = (f, slug, alias) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${derivationPrivateSql(alias)})`, livePage = (f, slug, alias, extra = "true") => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${alias}.deleted_at IS NULL AND ${extra})`, INPUTS_READ_COMPLETE_SQL, endedWithoutInputSql = (f, states) => `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`, cameFromClosedPageSql = (f) => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
-    WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`;
+  OR ${f}.source LIKE 'transcript:%' OR ${f}.source LIKE 'connector:%')`, unpagedFactSql = (f) => `(${f}.source_markdown_slug IS NULL OR ${transcriptLanesSql(f)})`, anyPrivatePage = (f, slug, alias) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${derivationPrivateSql(alias)})`, livePage = (f, slug, alias, extra = "true") => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${alias}.deleted_at IS NULL AND ${extra})`, INPUTS_READ_COMPLETE_SQL, endedWithoutInputSql = (f, states) => `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`;
 var init_private_fact_pages = __esm(() => {
   init_principals();
   init_quarantine();
@@ -14824,7 +15329,7 @@ function factOriginAllowedOnTargetSql(f, t, opts) {
     `SELECT 1 FROM slug_aliases fo_rna WHERE EXISTS (SELECT 1 FROM slug_aliases fo_rna_any LIMIT 1) AND fo_rna.source_id = ${f}.source_id AND fo_rna.alias_slug = ${prov} AND ${purgedSlugClosed("fo_rna.canonical_slug")}`,
     `SELECT 1 FROM slug_rename_history fo_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history fo_rnh_any LIMIT 1) AND fo_rnh.source_id = ${f}.source_id AND fo_rnh.old_slug = ${prov} AND ${purgedSlugClosed("fo_rnh.new_slug")}`
   ];
-  return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND ${ACCESS_TABLES_READABLE_SQL} AND NOT (SELECT gbrain_access_state_unreadable())${targetNonPrivate} AND ${factWithinPageReadersSql(f, t, false, prospective, skipOwnerOnly)} AND NOT EXISTS (SELECT 1 FROM (${originPageArms.join(" UNION ALL ")}) fact_page WHERE NOT ${pageOk("fact_page")})` + ` AND NOT EXISTS (${renamedPurgedArms.join(" UNION ALL ")})` + ` AND NOT ${purgedSlugClosed(prov)}` + ` AND NOT ${purgedSlugClosed(`${f}.source_markdown_slug`)}${entityWithinTarget})`;
+  return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND ${ACCESS_TABLES_READABLE_SQL} AND NOT (SELECT gbrain_access_state_unreadable())${targetNonPrivate} AND ${factWithinPageReadersSql(f, t, false, prospective, skipOwnerOnly)} AND NOT EXISTS (SELECT 1 FROM (${originPageArms.join(" UNION ALL ")}) fact_page WHERE NOT ${pageOk("fact_page")})` + ` AND NOT EXISTS (${renamedPurgedArms.join(" UNION ALL ")})${skipOwnerOnly ? "" : ` AND NOT ${sharedFromClosedPageSql(f)}`}` + ` AND NOT ${purgedSlugClosed(prov)}` + ` AND NOT ${purgedSlugClosed(`${f}.source_markdown_slug`)}${entityWithinTarget})`;
 }
 function factOriginAllowedInSourceSql(f, opts) {
   return `EXISTS (SELECT 1 FROM (SELECT -1::integer AS id, ${f}.source_id, ''::text AS slug, 'note'::text AS type, NULL::text[] AS page_readers, '{}'::jsonb AS frontmatter, NULL::text[] AS folder_rule_ids) fo_src WHERE ${factOriginAllowedOnTargetSql(f, "fo_src", { prospective: true, requireEntityWithinTarget: opts?.requireUnrestrictedEntity })})`;
@@ -14912,6 +15417,7 @@ async function loadFenceChunkOverlay(engine, page, opts = {}) {
   const found = await engine.readFenceOverlayRows({ sourceId: page.sourceId, slug: page.slug }, incoming, { hideHeld: opts.hideHeld === true });
   const pending = pendingRows.getStore();
   const pendingHere = pending && pending.sourceId === page.sourceId && pending.slug === page.slug ? new Set(pending.rowNums) : null;
+  const noted = new Map(rows.flatMap((row) => row.origin ? [[row.rowNum, claimOriginTier(row.origin)]] : []));
   const omit = new Set;
   const demote = new Map;
   const unconfirmed = new Set;
@@ -14924,11 +15430,9 @@ async function loadFenceChunkOverlay(engine, page, opts = {}) {
       omit.add(rowNum);
       continue;
     }
-    if (!isTrustTier(row.page_tier))
-      continue;
     const isPending = pendingHere?.has(rowNum) === true;
-    const rowTier = isPending ? pending.tier : isTrustTier(row.row_tier) ? row.row_tier : null;
-    if (!rowTier || compareTrust(rowTier, row.page_tier) >= 0)
+    const rowTier = isPending && isTrustTier(row.page_tier) ? pending.tier : isTrustTier(row.row_tier) ? row.row_tier : noted.get(rowNum) ?? null;
+    if (!rowTier || isTrustTier(row.page_tier) && compareTrust(rowTier, row.page_tier) >= 0)
       continue;
     demote.set(rowNum, rowTier);
     if (isPending ? pending.unconfirmed === true : row.row_flagged === true)
@@ -14955,6 +15459,7 @@ var FENCE_TRUST_ORIGIN = "facts-fence", MARKERS, pendingRows, gateHoldFingerprin
   FROM incoming`, OVERLAY_SQL_WITH_HOLDS, OVERLAY_SQL_WITHOUT_HOLDS, BODY_EXCERPT_LINK_SOURCES;
 var init_fence_overlay = __esm(() => {
   init_facts_fence();
+  init_claim_origin();
   init_purge_overlay();
   init_withdrawal_overlay();
   init_tier();
@@ -15787,10 +16292,10 @@ function renderPointerBlock(pointers) {
   return lines.join(`
 `);
 }
-function renderPointerLine(p) {
+function renderPointerLine(p, openFirst = true) {
   const trusted = p.trust_tier ? ` ${renderTrustedInline(p.synopsis, { trust_tier: p.trust_tier, origin: p.origin ?? "legacy", ...p.unconfirmed ? { unconfirmed: true } : {} })}` : "";
   const syn = p.trust_tier ? trusted ? ` —${trusted}` : "" : p.synopsis ? ` — ${p.synopsis}` : "";
-  return `- **${p.display}** → \`${p.slug}\`${syn} (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)`;
+  return `- **${p.display}** → \`${p.slug}\`${syn}${openFirst ? ` (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)` : ""}`;
 }
 function logDeliveredReflexPointers(engine, pointers) {
   if (!pointers.length)
@@ -15941,9 +16446,9 @@ function windowsPipeName(path) {
 
 // src/core/context/ipc-path.ts
 import { createHash as createHash4 } from "node:crypto";
-import { accessSync, chmodSync as chmodSync2, constants, lstatSync as lstatSync2, mkdirSync as mkdirSync2, realpathSync as realpathSync3 } from "node:fs";
+import { accessSync, chmodSync as chmodSync2, constants, lstatSync as lstatSync3, mkdirSync as mkdirSync2, realpathSync as realpathSync4 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { basename as basename3, dirname as dirname3, join as join10, resolve as resolve2, win32 } from "node:path";
+import { basename as basename4, dirname as dirname4, join as join10, resolve as resolve2, win32 } from "node:path";
 function pipe(path) {
   return process.platform === "win32" && PIPE_PREFIX.test(path);
 }
@@ -15957,16 +16462,16 @@ function uid() {
   return value;
 }
 function canonicalPath(path) {
-  let parent = resolve2(dirname3(path));
-  const suffix = [basename3(path)];
+  let parent = resolve2(dirname4(path));
+  const suffix = [basename4(path)];
   for (;; ) {
     try {
-      return join10(realpathSync3(parent), ...suffix);
+      return join10(realpathSync4(parent), ...suffix);
     } catch (error) {
-      if (error.code !== "ENOENT" || dirname3(parent) === parent)
+      if (error.code !== "ENOENT" || dirname4(parent) === parent)
         throw error;
-      suffix.unshift(basename3(parent));
-      parent = dirname3(parent);
+      suffix.unshift(basename4(parent));
+      parent = dirname4(parent);
     }
   }
 }
@@ -16001,7 +16506,7 @@ function windowsLocalIpcSocketPath(legacyPath, profileDir, canonical) {
   return win32.join(profileDir, ".gbrain", "run", `${kind}-${key}.sock`);
 }
 function fallback(path) {
-  return process.platform !== "win32" && [systemRoot(), ...process.platform === "darwin" ? ["/tmp"] : []].includes(dirname3(dirname3(path))) && /^gbi-\d+-[a-f0-9]{64}$/.test(basename3(dirname3(path))) && basename3(path) === "s";
+  return process.platform !== "win32" && [systemRoot(), ...process.platform === "darwin" ? ["/tmp"] : []].includes(dirname4(dirname4(path))) && /^gbi-\d+-[a-f0-9]{64}$/.test(basename4(dirname4(path))) && basename4(path) === "s";
 }
 function missing(error) {
   return error.code === "ENOENT";
@@ -16012,16 +16517,16 @@ function prepareLocalIpcPath(legacyPath, createParent = false, probe = false) {
     return windowsPipeName(path);
   if (!fallback(path)) {
     if (createParent) {
-      mkdirSync2(dirname3(path), { recursive: true, mode: 448 });
+      mkdirSync2(dirname4(path), { recursive: true, mode: 448 });
       if (process.platform !== "win32")
-        chmodSync2(dirname3(path), 448);
+        chmodSync2(dirname4(path), 448);
     }
     return path;
   }
-  const root = lstatSync2(systemRoot());
+  const root = lstatSync3(systemRoot());
   if (!root.isDirectory() || root.isSymbolicLink() || root.uid !== 0 || (root.mode & 18) !== 0 && (root.mode & 512) === 0)
     throw new Error("Unsafe system directory for local IPC.");
-  const parent = dirname3(path);
+  const parent = dirname4(path);
   if (createParent) {
     try {
       mkdirSync2(parent, { mode: 448 });
@@ -16031,7 +16536,7 @@ function prepareLocalIpcPath(legacyPath, createParent = false, probe = false) {
     }
   }
   try {
-    const directory = lstatSync2(parent);
+    const directory = lstatSync3(parent);
     if (!directory.isDirectory() || directory.isSymbolicLink() || directory.uid !== uid() || (directory.mode & 511) !== 448)
       throw new Error("Unsafe private directory for local IPC.");
   } catch (error) {
@@ -16040,7 +16545,7 @@ function prepareLocalIpcPath(legacyPath, createParent = false, probe = false) {
     throw error;
   }
   try {
-    const socket = lstatSync2(path);
+    const socket = lstatSync3(path);
     if (!socket.isSocket() || socket.isSymbolicLink() || socket.uid !== uid() || !createParent && !probe && (socket.mode & 511) !== 384)
       throw new Error("Unsafe local IPC socket.");
   } catch (error) {
@@ -16067,7 +16572,7 @@ function isWindowsIpcPipe(path) {
 }
 function unixSocketProbeState(path) {
   try {
-    if (!lstatSync2(path).isSocket())
+    if (!lstatSync3(path).isSocket())
       return "other";
   } catch (error) {
     return missing(error) ? "missing" : "unknown";
@@ -16140,7 +16645,7 @@ import {
   readFileSync as readFileSync9,
   writeFileSync as writeFileSync2
 } from "node:fs";
-import { join as join11, dirname as dirname4 } from "node:path";
+import { join as join11, dirname as dirname5 } from "node:path";
 function resolveSocketPath(dataDir) {
   return localIpcSocketPath(join11(assertValidPgliteDatabasePathForConfig(dataDir), SOCK_NAME));
 }
@@ -16300,7 +16805,7 @@ function ensureIpcSecretAtPath(p) {
     }
   } catch {}
   const secret = randomBytes(32).toString("hex");
-  mkdirSync3(dirname4(p), { recursive: true, mode: 448 });
+  mkdirSync3(dirname5(p), { recursive: true, mode: 448 });
   writeFileSync2(p, secret + `
 `, { mode: 384 });
   try {
@@ -16948,9 +17453,7 @@ var init_executor = __esm(() => {
 // src/core/facts/rename-records-sql.ts
 var RENAMES = `(SELECT source_id, old_slug, new_slug, created_at AS at FROM slug_rename_history
   UNION ALL SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases a WHERE a.notes = 'rename'
-    AND NOT EXISTS (SELECT 1 FROM slug_rename_history h WHERE h.source_id = a.source_id AND h.old_slug = a.alias_slug AND h.new_slug = a.canonical_slug AND h.created_at >= a.created_at))`, record = (which) => `EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND ${which})`, heldByEarlier = (old, led, left, after = ">=") => record(`e.old_slug = ${old} AND e.new_slug NOT IN (${old}, ${led}) AND e.at ${after} f.created_at AND e.at < ${left}`), HELD_BY_LATER, writtenUnderAnotherPageSql = (name) => `EXISTS (SELECT 1 FROM (SELECT d.source_id, d.old_slug, d.new_slug, min(d.at) AS at FROM ${RENAMES} d
-    WHERE d.source_id = f.source_id AND d.old_slug = ${name} AND d.new_slug = p.slug GROUP BY d.source_id, d.old_slug, d.new_slug) r
-  WHERE ${heldByEarlier("r.old_slug", "r.new_slug", "r.at", ">")} OR (r.at < f.created_at AND NOT ${record("e.old_slug = p.slug AND e.new_slug = p.slug")} AND ${HELD_BY_LATER}))`;
+    AND NOT EXISTS (SELECT 1 FROM slug_rename_history h WHERE h.source_id = a.source_id AND h.old_slug = a.alias_slug AND h.new_slug = a.canonical_slug AND h.created_at >= a.created_at))`, record = (which) => `EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND ${which} OFFSET 0)`, HELD_BY_LATER;
 var init_rename_records_sql = __esm(() => {
   HELD_BY_LATER = `r.at <= f.created_at AND EXISTS (SELECT 1 FROM pages q CROSS JOIN LATERAL (SELECT 'infinity'::timestamptz AS at WHERE q.slug = r.old_slug
     UNION ALL SELECT e.at FROM ${RENAMES} e WHERE e.source_id = q.source_id AND e.old_slug = r.old_slug AND e.new_slug = q.slug AND e.at >= f.created_at) gone
@@ -16964,8 +17467,8 @@ var init_rename_records_sql = __esm(() => {
 var PAGE_READER_TABLES, GUARD_TABLES, readsCompleteSql = (tables) => `NOT EXISTS (
   SELECT 1 FROM pg_catalog.unnest(ARRAY[${tables.map((t) => `'public.${t}'`).join(",")}]::text[]) AS guard(rel)
    WHERE pg_catalog.to_regclass(guard.rel) IS NULL
-      OR NOT (${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass(guard.rel)", "'r'")}))`, FACTS_NARROWABLE_SQL, nameKeySql = (slug) => `(CASE WHEN split_part(${slug}, '/', 1) IN (${NAME_KEY_PAGE_DIRS.map((dir) => `'${dir}'`).join(", ")}) AND split_part(${slug}, '/', 3) = '' THEN split_part(${slug}, '/', 2) END)`, FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL, FACTS_DERIVED_FROM_GONE_SQL = `SELECT d.derived_id AS id, g.id AS page FROM gone g CROSS JOIN LATERAL (VALUES (g.id::text), (g.source_id || ':' || g.slug)) k(key)
-      JOIN derivation_inputs d ON d.input_table = 'pages' AND d.input_id = k.key AND d.derived_table = 'facts'`, FACTS_JUDGED_BY_GONE_SQL;
+      OR NOT (${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass(guard.rel)", "'r'")}))`, FACTS_NARROWABLE_SQL, LEFT_UNBACKED_SQL = `COALESCE(strpos(f.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages b WHERE b.source_id = f.source_id AND b.slug = f.entity_slug AND b.deleted_at IS NULL
+      AND NOT COALESCE(b.id = ANY($5::bigint[]), false)), false)`, NARROW_SQL, LEFT_SHARED_KEY_SQL;
 var init_gone_page_readers = __esm(() => {
   init_owner_only();
   init_principals();
@@ -16995,18 +17498,23 @@ var init_gone_page_readers = __esm(() => {
   GUARD_TABLES = [...PAGE_READER_TABLES, "takes", "timeline_entries"];
   FACTS_NARROWABLE_SQL = `(${readsCompleteSql(["facts", "sources", "derivation_inputs", "needs_rederive", "fact_withdrawals", "fact_purges"])}
   AND COALESCE(${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass('public.facts')", "'w'")}, false))`;
-  FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL = `SELECT e.id::text AS id, g.id AS page FROM (SELECT DISTINCT n.source_id, n.entity_slug FROM facts n WHERE n.source_id IN (SELECT source_id FROM gone) AND ${isRenamedKeySql("n.entity_slug")}) name
-      CROSS JOIN LATERAL unnest(${nameKeyPagesSql("name.entity_slug")}) AS about(slug)
-      JOIN gone g ON g.source_id = name.source_id AND g.slug = about.slug
-      JOIN facts e ON e.source_id = name.source_id AND e.entity_slug = name.entity_slug`;
-  FACTS_JUDGED_BY_GONE_SQL = `${FACTS_DERIVED_FROM_GONE_SQL}
-    UNION SELECT h.id::text, g.id FROM gone g JOIN facts h ON h.source_id = g.source_id AND h.source_markdown_slug = g.slug
-    UNION SELECT e.id::text, g.id FROM gone g CROSS JOIN LATERAL (VALUES (g.slug), (${nameKeySql("g.slug")})) n(name) JOIN facts e ON e.source_id = g.source_id AND e.entity_slug = n.name
-    UNION ${FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL}
-    UNION SELECT f.id::text, p.id FROM gone p JOIN facts f ON f.source_id = p.source_id AND ${factProvenanceSlugSql("f")} = p.slug
-    UNION SELECT f.id::text, p.id FROM gone p CROSS JOIN LATERAL (SELECT a.alias_slug FROM slug_aliases a WHERE a.source_id = p.source_id AND a.canonical_slug = p.slug
-        UNION SELECT r.old_slug FROM slug_rename_history r WHERE r.source_id = p.source_id AND r.new_slug = p.slug) earlier(name)
-      JOIN facts f ON f.source_id = p.source_id AND ${factProvenanceSlugSql("f")} = earlier.name WHERE NOT ${writtenUnderAnotherPageSql("earlier.name")}`;
+  NARROW_SQL = `WITH claims AS MATERIALIZED (SELECT * FROM unnest($1::text[]::bigint[], $2::text[], $3::text[], $4::text[]) AS c(id, source_id, hash, hash_v1)),
+    records AS MATERIALIZED (SELECT p.source_id, p.fact_hash AS hash, p.subject, 'purged' AS kind FROM fact_purges p WHERE p.source_id = ANY($2::text[]) AND p.visibility = 'private' AND p.fact_hash = ANY($3::text[])
+      UNION ALL SELECT w.source_id, w.fact_hash, w.subject, CASE w.visibility WHEN 'private' THEN 'withdrawn' ELSE 'shared' END FROM fact_withdrawals w WHERE w.source_id = ANY($2::text[]) AND w.fact_hash = ANY($3::text[] || $4::text[])),
+    met AS MATERIALIZED (SELECT c.id, r.subject, r.hash, r.kind FROM records r JOIN claims c ON c.source_id = r.source_id AND r.hash IN (c.hash, c.hash_v1)),
+    settled AS MATERIALIZED (SELECT DISTINCT f.id FROM met w JOIN facts f ON f.id = w.id
+      WHERE CASE w.kind WHEN 'purged' THEN w.hash = gbrain_fact_fingerprint(f.fact) AND (w.subject = '*' OR w.subject = f.entity_slug OR ${unbackedEntitySql("f")})
+        WHEN 'withdrawn' THEN f.expired_at IS NULL AND ${withdrawalCoversRowSql("w", "f", LEFT_UNBACKED_SQL)} ELSE NOT ${withdrawnFactHiddenSql("f")} END),
+    narrowed AS (UPDATE facts SET visibility = 'private' WHERE id = ANY($1::text[]::bigint[]) AND visibility = 'world' AND id NOT IN (SELECT id FROM settled))
+    SELECT 1`;
+  LEFT_SHARED_KEY_SQL = `SELECT ${closedInputKeySql("j.page::text")} WHERE f.visibility = 'world' AND NOT starts_with(COALESCE(f.source_markdown_slug, ''), '${MEMBER_PAGE_PREFIX}')`;
+});
+
+// src/core/grants/removed-source.ts
+var init_removed_source = __esm(() => {
+  init_actor_model();
+  init_legacy_token_scope();
+  init_model();
 });
 // src/core/engine-sql/sources.ts
 async function listActiveSourceConfigs(exec) {
@@ -17066,6 +17574,7 @@ var init_sources = __esm(() => {
   init_fragment();
   init_fragment();
   init_gone_page_readers();
+  init_removed_source();
   init_quarantine();
   init_owner_only_sources();
   ADVANCE_SYNC_CHECKPOINT_SQL = [
@@ -17183,7 +17692,7 @@ var init_git_env = __esm(() => {
 });
 
 // src/core/bun-start-flags.ts
-import { dirname as dirname5, isAbsolute as isAbsolute5, normalize, resolve as resolve3, sep as sep3 } from "path";
+import { dirname as dirname6, isAbsolute as isAbsolute5, normalize, resolve as resolve3, sep as sep3 } from "path";
 import { fileURLToPath } from "node:url";
 function isOwnScript(file) {
   if (typeof file !== "string" || !isAbsolute5(file))
@@ -17214,7 +17723,7 @@ function withBunStartFlags(argv) {
     return [...argv];
   return [...argv.slice(0, at + 1), ...bunStartArgs(argv.slice(at + 1, script)), ...argv.slice(script)];
 }
-var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file), nameOf = (arg) => arg === "-c" ? "--config" : arg.split("=")[0];
+var BUN_START_FLAGS, srcRoot = () => resolve3(dirname6(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file), nameOf = (arg) => arg === "-c" ? "--config" : arg.split("=")[0];
 var init_bun_start_flags = __esm(() => {
   BUN_START_FLAGS = sep3 === "\\" ? ["--no-env-file", "--config=C:/Windows/NUL", "--tsconfig-override=C:/Windows/NUL"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
 });
@@ -17375,13 +17884,13 @@ var init_hardened_git = __esm(() => {
   LOG_SHAPES = [REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS, [...HISTORY_LOG_OPTIONS, "--stdin"]];
   ALLOWED_OPTIONS = new Map([
     ["rev-parse", new Set(["--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--verify", "--quiet", "--show-object-format"])],
-    ["ls-files", new Set(["-s", "--stage", "--eol", "-z", "--cached", "--others", "--exclude-standard"])],
+    ["ls-files", new Set(["-s", "--stage", "-v", "--eol", "-z", "--cached", "--others", "--exclude-standard"])],
     ["ls-tree", new Set(["-r", "-l", "-z", "--full-tree"])],
     ["cat-file", new Set(["--batch", "--batch-check"])],
     ["hash-object", new Set(["--no-filters", "--stdin-paths"])],
     ["check-attr", new Set(["-z", "--stdin"])],
     ["check-ignore", new Set(["-z", "--stdin"])],
-    ["diff-index", new Set(["--cached", "--quiet", "-z"])],
+    ["diff-index", new Set(["--cached", "--quiet", "-z", "-M"])],
     ["diff-tree", new Set(["-r", "-z", "--no-renames"])],
     ["rev-list", new Set(["-1", "--stdin", "--not"])],
     ["for-each-ref", new Set(["--format"])],
@@ -17400,8 +17909,8 @@ var init_hardened_git = __esm(() => {
 
 // src/core/persistence/root-registry.ts
 import { createHash as createHash6, randomUUID } from "node:crypto";
-import { chmodSync as chmodSync4, closeSync, constants as constants2, existsSync as existsSync11, fstatSync, fsyncSync, lstatSync as lstatSync3, mkdirSync as mkdirSync4, openSync, readdirSync, readFileSync as readFileSync10, readSync, realpathSync as realpathSync4, renameSync as renameSync2, statSync as statSync3, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { basename as basename4, dirname as dirname6, isAbsolute as isAbsolute6, join as join12, posix as posix2, relative as relative3, resolve as resolve4, sep as sep4 } from "node:path";
+import { chmodSync as chmodSync4, closeSync, constants as constants2, existsSync as existsSync11, fstatSync, fsyncSync, lstatSync as lstatSync4, mkdirSync as mkdirSync4, openSync, readdirSync, readFileSync as readFileSync10, readSync, realpathSync as realpathSync5, renameSync as renameSync2, statSync as statSync3, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { basename as basename5, dirname as dirname7, isAbsolute as isAbsolute6, join as join12, posix as posix2, relative as relative3, resolve as resolve4, sep as sep4 } from "node:path";
 function registryDirectory() {
   return join12(configDir(), "persistence", "managed-roots");
 }
@@ -17420,7 +17929,7 @@ function enclosingGitMetadata(root) {
     const metadata = gitMetadataDirectory(current);
     if (metadata)
       return metadata;
-    const parent = dirname6(current);
+    const parent = dirname7(current);
     if (parent === current)
       return null;
     current = parent;
@@ -17430,7 +17939,7 @@ function checkoutGitMetadata(root) {
   const own = gitMetadataDirectory(root);
   if (own && isGitDirectory(own))
     return own;
-  const enclosing = enclosingGitMetadata(dirname6(root));
+  const enclosing = enclosingGitMetadata(dirname7(root));
   if (!enclosing)
     return null;
   try {
@@ -17445,7 +17954,7 @@ function checkoutGitMetadata(root) {
 }
 function hasSymlinkedDotGit(dir) {
   try {
-    return lstatSync3(join12(dir, ".git")).isSymbolicLink();
+    return lstatSync4(join12(dir, ".git")).isSymbolicLink();
   } catch {
     return false;
   }
@@ -17453,7 +17962,7 @@ function hasSymlinkedDotGit(dir) {
 function isLinkedGitWorktree(top) {
   try {
     const dotGit = join12(top, ".git");
-    if (!lstatSync3(dotGit).isFile())
+    if (!lstatSync4(dotGit).isFile())
       return false;
     const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync10(dotGit, "utf8"));
     if (!match)
@@ -17475,7 +17984,7 @@ function isGitDirectory(metadata) {
 }
 function markerExists(path) {
   try {
-    lstatSync3(path);
+    lstatSync4(path);
     return true;
   } catch (error) {
     if (error.code === "ENOENT")
@@ -17490,7 +17999,7 @@ function managedRootMarkerFor(path) {
 function* coveringRootMarkers(path) {
   let current = canonicalFilesystemPath(path);
   for (;; ) {
-    const reservation = join12(dirname6(current), `.gbrain-owner-${createHash6("sha256").update(current).digest("hex")}.json`);
+    const reservation = join12(dirname7(current), `.gbrain-owner-${createHash6("sha256").update(current).digest("hex")}.json`);
     if (markerExists(reservation))
       yield { root: current, marker: reservation, kind: "reservation" };
     if (existsSync11(current) && statSync3(current).isDirectory()) {
@@ -17503,14 +18012,14 @@ function* coveringRootMarkers(path) {
       if (metadata && markerExists(join12(metadata, "gbrain-managed.json")))
         yield { root: current, marker: join12(metadata, "gbrain-managed.json"), kind: "managed" };
     }
-    const parent = dirname6(current);
+    const parent = dirname7(current);
     if (parent === current)
       return;
     current = parent;
   }
 }
 function readVerifiedRecord(file, privateMode) {
-  if (!lstatSync3(file).isFile() || constants2.O_NOFOLLOW === undefined)
+  if (!lstatSync4(file).isFile() || constants2.O_NOFOLLOW === undefined)
     throw new Error("Not a verifiable regular file");
   const fd = openSync(file, constants2.O_RDONLY | constants2.O_NOFOLLOW | constants2.O_NONBLOCK);
   try {
@@ -17535,7 +18044,7 @@ function readVerifiedRecord(file, privateMode) {
   }
 }
 function canonicalFilesystemPath(path) {
-  return resolveFilesystemPath(path, realpathSync4);
+  return resolveFilesystemPath(path, realpathSync5);
 }
 function resolveFilesystemPath(path, realpath) {
   let current = resolve4(path);
@@ -17546,10 +18055,10 @@ function resolveFilesystemPath(path, realpath) {
     } catch (error) {
       if (error.code !== "ENOENT")
         throw error;
-      const parent = dirname6(current);
+      const parent = dirname7(current);
       if (parent === current)
         throw error;
-      missing.push(basename4(current));
+      missing.push(basename5(current));
       current = parent;
     }
   }
@@ -18014,8 +18523,8 @@ __export(exports_source_resolver, {
   resolveSourceWithTier: () => resolveSourceWithTier,
   sourceGuardBlocksWrite: () => sourceGuardBlocksWrite
 });
-import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync4 } from "fs";
-import { join as join13, dirname as dirname7, isAbsolute as isAbsolute8, resolve as resolve6, sep as sep6 } from "path";
+import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync5 } from "fs";
+import { join as join13, dirname as dirname8, isAbsolute as isAbsolute8, resolve as resolve6, sep as sep6 } from "path";
 function ambientSourceEnv(opts) {
   return Object.hasOwn(opts, "env") ? opts.env : process.env.GBRAIN_SOURCE;
 }
@@ -18025,7 +18534,7 @@ function readDotfileWalk(startDir) {
     const candidate = join13(dir, DOTFILE);
     let st = null;
     try {
-      st = lstatSync4(candidate);
+      st = lstatSync5(candidate);
     } catch {
       st = null;
     }
@@ -18037,7 +18546,7 @@ function readDotfileWalk(startDir) {
           return content;
       } catch {}
     }
-    const parent = dirname7(dir);
+    const parent = dirname8(dir);
     if (parent === dir)
       break;
     dir = parent;
@@ -18532,7 +19041,7 @@ function hasGitAncestor(startDir) {
   for (;; ) {
     if (existsSync12(join13(cur, ".git")))
       return true;
-    const parent = dirname7(cur);
+    const parent = dirname8(cur);
     if (parent === cur)
       return false;
     cur = parent;
@@ -25138,7 +25647,7 @@ __export(exports_push, {
 async function learnedPushLine(engine, sourceId, now = new Date) {
   if (!hasCapability(engine, "raw_sql"))
     return null;
-  if ((await engine.getConfig(LEARNING_PUSH_KEY))?.trim().toLowerCase() === "false")
+  if (!await readSwitch(engine, LEARNING_PUSH_KEY, true))
     return null;
   if (!await learningTablePresent(engine))
     return null;
@@ -25178,6 +25687,7 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
 var LEARNING_PUSH_KEY = "learning.note.push", list2 = (values) => values.map((v) => `'${v}'`).join(", "), liveFact = (alias) => `${alias}.expired_at IS NULL AND (${alias}.valid_until IS NULL OR ${alias}.valid_until > now())
   AND ${projectionEligibleSql("facts", alias, undefined)}`;
 var init_push = __esm(() => {
+  init_config_switches();
   init_engine_capabilities();
   init_sql();
   init_kinds();
@@ -25514,10 +26024,10 @@ var init_contract2 = __esm(() => {
 
 // src/core/context/corpus-marks.ts
 import { createHash as createHash16, randomInt } from "node:crypto";
-import { constants as constants3, copyFileSync, lstatSync as lstatSync6, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
+import { constants as constants3, copyFileSync, lstatSync as lstatSync7, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync5, writeFileSync as writeFileSync7 } from "node:fs";
 function isOwnMark(path) {
   try {
-    if (!lstatSync6(path).isFile())
+    if (!lstatSync7(path).isFile())
       return false;
     const text = readFileSync16(path, "utf8").trim();
     return !text || marks().find(([suffix]) => path.endsWith(suffix))?.[1](text) === true;
@@ -25532,7 +26042,7 @@ function replaceFile(path, text, lastLook) {
     lastLook?.();
     renameSync5(staged, path);
   } catch (e) {
-    rmSync4(staged, { force: true });
+    rmSync5(staged, { force: true });
     throw e;
   }
 }
@@ -25541,7 +26051,7 @@ function breakStaleLock(path) {
     return false;
   if (!readFileSync16(path, "utf8").startsWith("gbrain "))
     keepCopy(path, "stale");
-  rmSync4(path, { force: true });
+  rmSync5(path, { force: true });
   return true;
 }
 function copyToFreeName(file, copy) {
@@ -25561,7 +26071,7 @@ function keepCopy(file, label) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
     if (copyToFreeName(file, copy))
       return;
-    if (lstatSync6(copy).isFile() && readFileSync16(copy).equals(bytes))
+    if (lstatSync7(copy).isFile() && readFileSync16(copy).equals(bytes))
       return;
   }
 }
@@ -25690,7 +26200,7 @@ var init_claude_code_user_inputs = __esm(() => {
 });
 
 // src/core/bootstrap/host-specs.ts
-import { basename as basename5, dirname as dirname9, join as join19 } from "node:path";
+import { basename as basename6, dirname as dirname10, join as join19 } from "node:path";
 var CLAUDE_CODE_SPEC_ID = "claude-code-2026-08", CODEX_SPEC_ID = "codex-2026-08", OPENCODE_SPEC_ID = "opencode-2026-08", TARGETS, CLAUDE_SETTINGS_FILE_RELPATH, CLAUDE_COMMITTED_SETTINGS_FILE_RELPATH, GBRAIN_HARNESS_MARKER_VALUE = "bootstrap-harness-v1", CODEX_TOML_BLOCK_BEGIN, CODEX_TOML_BLOCK_END;
 var init_host_specs = __esm(() => {
   TARGETS = {
@@ -25880,7 +26390,7 @@ var init_write_promise_ops = __esm(() => {
 });
 
 // src/libraries/transcript-side-reads.ts
-import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync17, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "node:fs";
+import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync17, readSync as readSync2, realpathSync as realpathSync6, statSync as statSync6 } from "node:fs";
 function observeSkippedRange(path, from, to, tracker) {
   if (to <= from || tracker.marked)
     return;
@@ -26505,6 +27015,13 @@ function findEnvelopeExclusionSpans(text, opts) {
     if (!match || match.end <= pos)
       break;
     const spanStart = spans.length === 0 && probe > 0 ? 0 : pos;
+    if (text.startsWith(COMMAND_ARGS_OPEN, pos)) {
+      const argsStart = pos + COMMAND_ARGS_OPEN.length, argsEnd = text.indexOf(COMMAND_ARGS_CLOSE, argsStart);
+      if (argsEnd > argsStart && text.slice(argsStart, argsEnd).trim()) {
+        spans.push({ start: spanStart, end: argsStart, kind: match.kind }, { start: argsEnd, end: match.end < text.length ? argsEnd + COMMAND_ARGS_CLOSE.length : match.end, kind: match.kind });
+        break;
+      }
+    }
     spans.push({ start: spanStart, end: match.end, kind: match.kind });
     pos = match.end;
   }
@@ -26610,7 +27127,7 @@ function classifyNoiseTurn(text, opts) {
   }
   return { noise: false, reason: null, spans: pre.spans, scrubbed: pre.text, hasSurvivingText };
 }
-var MAX_ENVELOPE_CHARS = 16384, MAX_ENVELOPE_LINES = 128, MAX_ENVELOPE_JSON_DEPTH = 4, MAX_MEDIA_ATTACHED_CHARS = 512, MAX_IMAGE_BOILERPLATE_CHARS = 2048, MAX_POST_COMPACTION_CHARS = 4096, MAX_HARNESS_TAG_CHARS = 16384, MAX_ASSISTANT_BOILERPLATE_CHARS = 280, MAX_PRE_COMPACTION_FLUSH_CHARS = 600, FENCE_JSON = "```json", FENCE_CLOSE = "```", ENVELOPE_HEADERS, KNOWN_OPENCLAW_ENVELOPE_KEYS, CLAUDE_HARNESS_TAGS, IMAGE_BOILERPLATE_PREFIX = "To send an image back, prefer the message tool", IMAGE_BOILERPLATE_END = "Keep caption in the text body.", POST_COMPACTION_END = "after memory compaction.", HEARTBEAT_SENTINEL_RE, STANDALONE_CURRENT_TIME_RE, OPENCLAW_SYSTEM_NOTICE_RE, PRE_COMPACTION_FLUSH_RE, ASSISTANT_BOILERPLATE_CLAUSE_RE, META_GROUP_A, SUBSTANTIVE_CLAUSE_BREAK_RE, META_GROUP_B, META_GROUP_C;
+var MAX_ENVELOPE_CHARS = 16384, MAX_ENVELOPE_LINES = 128, MAX_ENVELOPE_JSON_DEPTH = 4, MAX_MEDIA_ATTACHED_CHARS = 512, MAX_IMAGE_BOILERPLATE_CHARS = 2048, MAX_POST_COMPACTION_CHARS = 4096, MAX_HARNESS_TAG_CHARS = 16384, MAX_ASSISTANT_BOILERPLATE_CHARS = 280, MAX_PRE_COMPACTION_FLUSH_CHARS = 600, FENCE_JSON = "```json", FENCE_CLOSE = "```", ENVELOPE_HEADERS, KNOWN_OPENCLAW_ENVELOPE_KEYS, CLAUDE_HARNESS_TAGS, COMMAND_ARGS_OPEN = "<command-args>", COMMAND_ARGS_CLOSE = "</command-args>", IMAGE_BOILERPLATE_PREFIX = "To send an image back, prefer the message tool", IMAGE_BOILERPLATE_END = "Keep caption in the text body.", POST_COMPACTION_END = "after memory compaction.", HEARTBEAT_SENTINEL_RE, STANDALONE_CURRENT_TIME_RE, OPENCLAW_SYSTEM_NOTICE_RE, PRE_COMPACTION_FLUSH_RE, ASSISTANT_BOILERPLATE_CLAUSE_RE, META_GROUP_A, SUBSTANTIVE_CLAUSE_BREAK_RE, META_GROUP_B, META_GROUP_C;
 var init_agent_noise_scrubber = __esm(() => {
   ENVELOPE_HEADERS = [
     { header: "Conversation info (untrusted metadata):", kind: "openclaw_conversation_info" },
@@ -26744,8 +27261,8 @@ __export(exports_corpus_segments, {
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
 import { createHash as createHash18 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
-import { basename as basename6, join as join20 } from "node:path";
+import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync6, statSync as statSync7 } from "node:fs";
+import { basename as basename7, join as join20 } from "node:path";
 function safeIdComponent(id) {
   const s = String(id).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
   return s && !/^\.+$/.test(s) ? s : "unknown";
@@ -26994,7 +27511,7 @@ function corpusFileSessionId(name) {
   return parseSegmentFileName(name)?.sessionId ?? parseWbFileName(name)?.sessionId ?? parseSessionCorpusFileName(name)?.sessionId ?? name.replace(/\.txt$/, "");
 }
 function corpusTextForExtraction(path, text, opts) {
-  const isWb = Boolean(parseWbFileName(basename6(path)));
+  const isWb = Boolean(parseWbFileName(basename7(path)));
   const pasteStripped = isWb ? stripPastedContent(text).text : stripPastedContentFromCorpus(text);
   if (opts?.scrubberMode !== "on")
     return pasteStripped;
@@ -27074,7 +27591,7 @@ async function bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes,
       return { segment: "empty_window" };
     if (opts.remainingMs() < opts.minWriteMs)
       return { segment: "deadline_write" };
-    opts.beforeWrite?.(join20(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text);
+    opts.beforeWrite?.(join20(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text, windowTurns);
     const w = writeSegment(dir, sessionId, rendered.text, opts.stamp);
     const ordinal = appendSegmentLedger(dir, sessionId, w.hash);
     return {
@@ -27282,7 +27799,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
           continue;
         const last = statSync7(p);
         if (last.ino === checked.ino && last.size === checked.size && last.mtimeMs === checked.mtimeMs)
-          rmSync5(p, { force: true });
+          rmSync6(p, { force: true });
       } catch {}
     }
   } catch {}
@@ -27304,29 +27821,29 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
         const perSession = [SEAT_SIDECAR_SUFFIX, SPEAKER_SIDECAR_SUFFIX, SESSION_SOURCE_SUFFIX].find((suffix) => name.endsWith(suffix));
         if (perSession) {
           if (!liveSessions.has(name.slice(0, -perSession.length)) && statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS) {
-            rmSync5(p, { force: true });
+            rmSync6(p, { force: true });
           }
           continue;
         }
         if (name.endsWith(SESSION_SOURCE_LOCK_SUFFIX)) {
           if (statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
-            rmSync5(p, { force: true });
+            rmSync6(p, { force: true });
           continue;
         }
         const offAt = name.endsWith(".json") ? name.lastIndexOf(CAPTURE_OFF_INFIX) : -1;
         if (offAt > 0) {
           if (!existsSync16(join20(dir, name.slice(0, offAt))) && statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
-            rmSync5(p, { force: true });
+            rmSync6(p, { force: true });
           continue;
         }
         if (name.endsWith(".ledger.json")) {
           if (statSync7(p).mtimeMs < cutoff)
-            rmSync5(p, { force: true });
+            rmSync6(p, { force: true });
           continue;
         }
         if (/\.tmp-\d+$/.test(name)) {
           if (statSync7(p).mtimeMs < cutoff)
-            rmSync5(p, { force: true });
+            rmSync6(p, { force: true });
           continue;
         }
         for (const suffix of sidecarSuffixes) {
@@ -27334,7 +27851,7 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
             continue;
           const base = p.slice(0, -suffix.length);
           if (!existsSync16(base))
-            rmSync5(p, { force: true });
+            rmSync6(p, { force: true });
           break;
         }
       } catch {}
@@ -27369,7 +27886,7 @@ __export(exports_corpus_source, {
   readSessionSource: () => readSessionSource,
   resolveCorpusFileSource: () => resolveCorpusFileSource
 });
-import { existsSync as existsSync17, mkdirSync as mkdirSync11, readFileSync as readFileSync19, readdirSync as readdirSync5, realpathSync as realpathSync6, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
+import { existsSync as existsSync17, mkdirSync as mkdirSync11, readFileSync as readFileSync19, readdirSync as readdirSync5, realpathSync as realpathSync7, rmSync as rmSync7, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join21 } from "node:path";
 function recordPath(spoolDir, sessionId) {
   return join21(spoolDir, sessionSourceFileName(sessionId));
@@ -27437,7 +27954,7 @@ function updateSessionSource(spoolDir, sessionId, next) {
   } catch {
     return readSessionSource(spoolDir, sessionId);
   } finally {
-    rmSync6(lock, { force: true });
+    rmSync7(lock, { force: true });
   }
 }
 function freshRecord(sessionId, cwd, harness) {
@@ -27571,7 +28088,7 @@ function isOwnCorpusFolder(corpusDir, gbrainHome) {
 }
 function isOwnFolder(dir, gbrainHome, path) {
   try {
-    return realpathSync6(dir) === join21(realpathSync6(gbrainHome), path);
+    return realpathSync7(dir) === join21(realpathSync7(gbrainHome), path);
   } catch {
     return false;
   }
@@ -27641,9 +28158,9 @@ var init_corpus_source = __esm(() => {
 
 // src/core/context/seat.ts
 import { createHash as createHash19 } from "node:crypto";
-import { readFileSync as readFileSync20, realpathSync as realpathSync7 } from "node:fs";
+import { readFileSync as readFileSync20, realpathSync as realpathSync8 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve9 } from "node:path";
+import { basename as basename8, dirname as dirname11, join as join22, resolve as resolve9 } from "node:path";
 function seatReasonHint(reason) {
   return reason !== undefined && Object.hasOwn(SEAT_REASON_HINTS, reason) ? SEAT_REASON_HINTS[reason] : undefined;
 }
@@ -27654,11 +28171,11 @@ function normalizeSeatLabel(raw) {
   return SEAT_LABEL_RE.test(label) ? label : null;
 }
 function parentOfNearestAncestor(path, name) {
-  let dir = dirname10(resolve9(path));
+  let dir = dirname11(resolve9(path));
   for (;; ) {
-    if (basename7(dir) === name)
-      return dirname10(dir);
-    const up = dirname10(dir);
+    if (basename8(dir) === name)
+      return dirname11(dir);
+    const up = dirname11(dir);
     if (up === dir)
       return null;
     dir = up;
@@ -27677,7 +28194,7 @@ function harnessHome(opts) {
 function homeSeat(dir) {
   let real;
   try {
-    real = realpathSync7(dir);
+    real = realpathSync8(dir);
   } catch {
     real = resolve9(dir);
   }
@@ -27741,7 +28258,7 @@ var init_seat = __esm(() => {
 
 // src/core/context/hook-heartbeat.ts
 import { createHash as createHash20 } from "node:crypto";
-import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants4, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync21, readSync as readSync4, renameSync as renameSync6, rmSync as rmSync7, statSync as statSync9, writeFileSync as writeFileSync9 } from "node:fs";
+import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants4, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync21, readSync as readSync4, renameSync as renameSync6, rmSync as rmSync8, statSync as statSync9, writeFileSync as writeFileSync9 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { delimiter, join as join23 } from "node:path";
 function relayRefusalHeartbeat(hit) {
@@ -28169,6 +28686,29 @@ var init_unused_dynamic_stub = __esm(() => {
   unused_dynamic_stub_default = {};
 });
 
+// src/core/transcripts/codex.ts
+var CODEX_HEAD_WINDOW_BYTES, CODEX_SPEC_TARGET, UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", RESUMED_ROLLOUT_RE;
+var init_codex = __esm(() => {
+  init_archive_message_id();
+  init_types3();
+  init_session_mark();
+  init_transcript_side_reads();
+  CODEX_HEAD_WINDOW_BYTES = 256 * 1024;
+  CODEX_SPEC_TARGET = {
+    id: "codex-rollout-2026-10",
+    status: "verified",
+    verifiedAt: "2026-10-05",
+    references: [
+      "local ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl (codex CLI, live sample 2026-08-14)",
+      "codex-cli 0.154.0 and 0.159.3 rollout line shapes quoted in garrytan/gbrain#5163 (observed 2026-10-05)",
+      "test/fixtures/transcripts/codex-rollout.jsonl",
+      "test/fixtures/transcripts/codex-rollout-0154.jsonl"
+    ],
+    note: "One JSON object per line: {timestamp: ISO, type, payload}; 0.159 adds " + "ordinal/started_at_ms/completed_at_ms, ignored. type " + "'session_meta' header carries payload.{id, session_id, cwd, timestamp, " + "cli_version, source}; identity = payload.id (per-thread; session_id is the root " + "session shared by forked/subagent threads), first header wins. payload.source is a string ('cli', 'exec', ...) " + "or {subagent: ...} for a sub-agent thread, whose task arrives only as injected context. The app-server writes 'vscode' " + "for every client, whose name is in payload.originator (openai/codex bdb67be, 2026-12-22). User turns: type 'event_msg' with payload.type " + "'user_message' (payload.message = typed text) through 0.152; from 0.153 " + "type 'event_msg' with payload.type 'item_completed' and " + "payload.item.{type:'UserMessage', content:[{type:'text', text}]} (other " + "item types, AgentMessage included, skipped; non-text blocks skipped; " + "both shapes for one turn kept once). Assistant turns: type " + "'response_item' with payload.{type:'message', role:'assistant', " + "content:[{type:'output_text', text}]}. response_item rows with role " + "user/developer are injected context and are skipped. reasoning, " + "custom_tool_call*, function_call*, token_count, world_state, " + "turn_context, compacted: all skipped. Unknown fields tolerated."
+  };
+  RESUMED_ROLLOUT_RE = new RegExp(`-(${UUID})_(${UUID})\\.jsonl$`, "i");
+});
+
 // src/core/context/session-speaker.ts
 var exports_session_speaker = {};
 __export(exports_session_speaker, {
@@ -28176,8 +28716,8 @@ __export(exports_session_speaker, {
   bankAsSpeaker: () => bankAsSpeaker,
   speakerOf: () => speakerOf
 });
-import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
-import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
+import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readlinkSync as readlinkSync2, readSync as readSync5, statSync as statSync10 } from "node:fs";
+import { basename as basename9, dirname as dirname12, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {
     const parsed = JSON.parse(readFileSync22(join24(dir, speakerFileName(sessionId)), "utf8"));
@@ -28197,7 +28737,7 @@ function writeSpeakerSidecar(dir, sessionId, speaker, harness) {
 `);
 }
 function corpusFileSpeaker(full) {
-  const sidecar = readSpeakerSidecar(dirname11(full), corpusFileSessionId(basename8(full)));
+  const sidecar = readSpeakerSidecar(dirname12(full), corpusFileSessionId(basename9(full)));
   return sidecar ? { principal: sidecar.principal } : undefined;
 }
 function speakerOf(full) {
@@ -28234,6 +28774,7 @@ var DETECTED_PRINCIPAL = "agent-launched", LABEL_RE, RESERVED, ANCESTRY_SNAPSHOT
 var init_session_speaker = __esm(() => {
   init_spawn();
   init_corpus_marks();
+  init_codex();
   init_corpus_segments();
   LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
   RESERVED = new Set(["off", "owner"]);
@@ -28812,14 +29353,14 @@ __export(exports_capture_consent, {
   recordCaptureIfOff: () => recordCaptureIfOff
 });
 import { createHash as createHash22 } from "node:crypto";
-import { readFileSync as readFileSync23, realpathSync as realpathSync8 } from "node:fs";
+import { readFileSync as readFileSync23, readdirSync as readdirSync7, realpathSync as realpathSync9 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { basename as basename9 } from "node:path";
+import { basename as basename10, dirname as dirname13, join as join25 } from "node:path";
 function brainIdentity() {
   const dir = configDir();
   let resolved = dir;
   try {
-    resolved = realpathSync8(dir);
+    resolved = realpathSync9(dir);
   } catch {}
   return createHash22("sha256").update(resolved).digest("hex").slice(0, 24);
 }
@@ -28847,18 +29388,55 @@ function offTurns(file, brain) {
     return "unreadable";
   return [...own?.turns ?? [], ...legacy && legacy.brain === brain ? legacy.turns : []];
 }
-function recordCaptureIfOff(cfg, file, text, source) {
-  if (!fileCaptureIsOff(cfg))
-    return false;
+function sessionOffTurns(file, brain) {
+  const dir = dirname13(file);
+  const session = corpusFileSessionId(basename10(file));
+  let names;
+  try {
+    names = readdirSync7(dir);
+  } catch (e) {
+    if (e.code === "ENOENT")
+      return new Set;
+    throw e;
+  }
+  const files = new Set(names.filter((name) => name.startsWith(session) && name.includes(".txt")).map((name) => name.slice(0, name.indexOf(".txt") + 4)));
+  const off = new Set;
+  for (const name of files) {
+    if (corpusFileSessionId(name) !== session)
+      continue;
+    const turns = offTurns(join25(dir, name), brain);
+    if (turns === "unreadable")
+      return turns;
+    for (const turn of turns)
+      off.add(turn);
+  }
+  return off;
+}
+function recordCaptureIfOff(cfg, file, text, source, said = []) {
   const brain = brainIdentity();
   const path = captureOffRecordPath(file, brain);
+  const saved = parseCorpusTurns(text).map((t) => t.sha256);
+  const spoken = said.map((t) => createHash22("sha256").update(toCorpusText([t]).trimEnd()).digest("hex"));
+  let captured = [...saved, ...spoken];
+  if (!fileCaptureIsOff(cfg)) {
+    const off = sessionOffTurns(file, brain);
+    if (off !== "unreadable") {
+      const paired = saved.length === spoken.length;
+      if (paired)
+        captured = saved.flatMap((turn, i) => off.has(turn) || off.has(spoken[i]) ? [turn, spoken[i]] : []);
+      else if (!spoken.some((turn) => off.has(turn)))
+        captured = saved.filter((turn) => off.has(turn));
+    }
+    if (captured.length === 0)
+      return false;
+  }
   const prior = offTurns(file, brain);
-  if (prior === "unreadable")
-    throw new Error(`capture-off record for ${basename9(file)} is unreadable; nothing was banked`);
-  const turns = new Set(prior);
-  for (const t of parseCorpusTurns(text))
-    turns.add(t.sha256);
-  const record = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...turns] };
+  if (prior === "unreadable") {
+    if (!fileCaptureIsOff(cfg))
+      return false;
+    throw new Error(`capture-off record for ${basename10(file)} is unreadable; nothing was banked`);
+  }
+  const record = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...new Set([...prior, ...captured])] };
   replaceFile(path, JSON.stringify(record) + `
 `);
   return true;
@@ -28875,7 +29453,7 @@ async function resolveCaptureGate(engine) {
 async function applyCaptureGate(full, decision) {
   if (decision.action === "hold")
     return decision;
-  const name = basename9(full);
+  const name = basename10(full);
   await Promise.resolve().then(() => init_unused_dynamic_stub());
   if (decision.action === "retire") {
     if (parseWbFileName(name)) {
@@ -28905,6 +29483,7 @@ var init_capture_consent = __esm(() => {
   init_corpus_turns();
   init_corpus_segments();
   init_corpus_marks();
+  init_claude_code_jsonl();
 });
 
 // gbrain-openclaw-slim-stub:sweep-defer
@@ -28914,20 +29493,20 @@ async function acquireCorpusClaim() {
 var deferInlineExtraction = true, CORPUS_CLAIM_SUFFIX = ".in-progress", CORPUS_INGESTED_SUFFIX = ".ingested";
 
 // src/openclaw-context-engine.ts
-import { lstatSync as lstatSync8 } from "node:fs";
+import { lstatSync as lstatSync9 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
-import { isAbsolute as isAbsolute10, join as join26 } from "node:path";
+import { isAbsolute as isAbsolute10, join as join27 } from "node:path";
 
 // src/core/context-engine.ts
-import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
-import { join as join25 } from "path";
+import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync8, statSync as statSync11 } from "fs";
+import { join as join26 } from "path";
 
 // src/libraries/openclaw-library-gate.ts
 init_config();
 init_reflex();
 init_resolve_ipc();
 import { createHash as createHash8 } from "node:crypto";
-import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync6, readdirSync as readdirSync2, readFileSync as readFileSync12, rmSync, statSync as statSync4, utimesSync, writeFileSync as writeFileSync4 } from "node:fs";
+import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync6, readdirSync as readdirSync2, readFileSync as readFileSync12, rmSync as rmSync2, statSync as statSync4, utimesSync, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join15 } from "node:path";
 
 // src/core/engine-sql/libraries.ts
@@ -29495,7 +30074,7 @@ function createLibraryPromptGate(deps = {}) {
       const folder = sessionDir(sessionId);
       for (const name of readdirSync2(folder))
         if (name.startsWith(`${slug}.lost.`))
-          rmSync(join15(folder, name), { force: true });
+          rmSync2(join15(folder, name), { force: true });
     } catch (err) {
       console.warn(`[gbrain-context] could not save which reference libraries this session used: ${err.message}`);
     }
@@ -29636,7 +30215,7 @@ function pruneRecords(dir, olderThan) {
   for (const name of readdirSync2(dir)) {
     const file = join15(dir, name);
     if ((statSync4(file, { throwIfNoEntry: false })?.mtimeMs ?? Number.POSITIVE_INFINITY) < olderThan)
-      rmSync(file, { force: true, recursive: true });
+      rmSync2(file, { force: true, recursive: true });
   }
 }
 
@@ -29644,7 +30223,7 @@ function pruneRecords(dir, olderThan) {
 init_reflex();
 
 // src/core/backup/status-file.ts
-import { existsSync as existsSync13, mkdirSync as mkdirSync7, readFileSync as readFileSync13, renameSync as renameSync3, rmSync as rmSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync13, mkdirSync as mkdirSync7, readFileSync as readFileSync13, renameSync as renameSync3, rmSync as rmSync3, writeFileSync as writeFileSync5 } from "node:fs";
 init_config();
 
 // src/core/skillpack/nag-state.ts
@@ -30261,7 +30840,7 @@ function resetMemoForNewSegment(memo, hash) {
 init_config();
 init_gbrain_home();
 import { randomBytes as randomBytes3 } from "node:crypto";
-import { chmodSync as chmodSync6, lstatSync as lstatSync5, mkdirSync as mkdirSync9, readdirSync as readdirSync3, readFileSync as readFileSync15, renameSync as renameSync4, rmSync as rmSync3, statSync as statSync5, unlinkSync as unlinkSync3, utimesSync as utimesSync2, writeFileSync as writeFileSync6 } from "node:fs";
+import { chmodSync as chmodSync6, lstatSync as lstatSync6, mkdirSync as mkdirSync9, readdirSync as readdirSync3, readFileSync as readFileSync15, renameSync as renameSync4, rmSync as rmSync4, statSync as statSync5, unlinkSync as unlinkSync3, utimesSync as utimesSync2, writeFileSync as writeFileSync6 } from "node:fs";
 import { join as join17 } from "node:path";
 init_envelope_markers();
 init_session_mark();
@@ -30689,7 +31268,7 @@ function resolveContextFoldingConfig(opts, cfg) {
 }
 function isRegularFileSafe(filePath) {
   try {
-    const st = lstatSync5(filePath);
+    const st = lstatSync6(filePath);
     return st.isFile() && !st.isSymbolicLink();
   } catch {
     return false;
@@ -30697,7 +31276,7 @@ function isRegularFileSafe(filePath) {
 }
 function isOwnedSessionDir(dir) {
   try {
-    const st = lstatSync5(dir);
+    const st = lstatSync6(dir);
     return st.isDirectory() && !st.isSymbolicLink() && isRegularFileSafe(join17(dir, SESSION_MARKER_FILE));
   } catch {
     return false;
@@ -30706,7 +31285,7 @@ function isOwnedSessionDir(dir) {
 function ensureStoreRootSafe(dir) {
   let existed = false;
   try {
-    const st = lstatSync5(dir);
+    const st = lstatSync6(dir);
     if (st.isSymbolicLink() || !st.isDirectory()) {
       throw new Error("fold store root must be a non-symlink directory");
     }
@@ -30739,7 +31318,7 @@ function atomicWriteOwnerFile(filePath, content) {
 }
 function claimOwnedSessionDir(sessionDir) {
   try {
-    const st = lstatSync5(sessionDir);
+    const st = lstatSync6(sessionDir);
     if (st.isSymbolicLink() || !st.isDirectory() || !isRegularFileSafe(join17(sessionDir, SESSION_MARKER_FILE))) {
       throw new Error("refusing to adopt unmarked or symlink session directory");
     }
@@ -30782,9 +31361,9 @@ function withSessionLock(sessionDir, fn) {
       if (err?.code !== "EEXIST")
         return null;
       try {
-        const st = lstatSync5(lockDir);
+        const st = lstatSync6(lockDir);
         if (!st.isSymbolicLink() && Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-          rmSync3(lockDir, { recursive: true, force: true });
+          rmSync4(lockDir, { recursive: true, force: true });
           continue;
         }
       } catch {
@@ -30799,7 +31378,7 @@ function withSessionLock(sessionDir, fn) {
     return fn();
   } finally {
     try {
-      rmSync3(lockDir, { recursive: true, force: true });
+      rmSync4(lockDir, { recursive: true, force: true });
     } catch {}
   }
 }
@@ -30907,7 +31486,7 @@ class ContextFoldStore {
   readIndexDiskState(dirKey) {
     const dir = this.sessionPath(dirKey);
     try {
-      const dirSt = lstatSync5(dir);
+      const dirSt = lstatSync6(dir);
       if (dirSt.isSymbolicLink() || !dirSt.isDirectory())
         return { kind: "invalid" };
     } catch (err) {
@@ -30919,7 +31498,7 @@ class ContextFoldStore {
       return { kind: "invalid" };
     const indexPath = join17(dir, "index.json");
     try {
-      const st = lstatSync5(indexPath, { bigint: true });
+      const st = lstatSync6(indexPath, { bigint: true });
       if (!st.isFile() || st.isSymbolicLink())
         return { kind: "invalid" };
       return { kind: "present", sig: `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}` };
@@ -31094,7 +31673,7 @@ class ContextFoldStore {
         return "removed";
       if (this.readLivePendingInDir(full) !== null)
         return "protected";
-      rmSync3(full, { recursive: true, force: true });
+      rmSync4(full, { recursive: true, force: true });
       return "removed";
     });
     if (result === "removed") {
@@ -34914,7 +35493,7 @@ async function assembleTurn(input) {
   return buildLegacy(0);
 }
 // src/core/continuity/turn1-reader.ts
-import { dirname as dirname8, join as join18, resolve as resolve8 } from "node:path";
+import { dirname as dirname9, join as join18, resolve as resolve8 } from "node:path";
 var CONTINUITY_TURN1_LEAF_SCHEMA = "gbrain.continuity.turn1.v1";
 var DOTFILE_SOURCE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 function resolveDotfileSourceIdFromFs(startDir, io) {
@@ -34932,7 +35511,7 @@ function resolveDotfileSourceIdFromFs(startDir, io) {
           return line;
       }
     } catch {}
-    const parent = dirname8(dir);
+    const parent = dirname9(dir);
     if (parent === dir)
       break;
     dir = parent;
@@ -35295,8 +35874,8 @@ function resolveActivity(cache, nowMs) {
 var MAX_TASKS_MD_BYTES = 1e6;
 function resolveTodayTasks(workspaceDir) {
   try {
-    const path = join25(workspaceDir, "ops", "tasks.md");
-    if (statSync10(path).size > MAX_TASKS_MD_BYTES)
+    const path = join26(workspaceDir, "ops", "tasks.md");
+    if (statSync11(path).size > MAX_TASKS_MD_BYTES)
       return [];
     const raw = readFileSync24(path, "utf8");
     const todayMatch = raw.match(/^##\s+(?:P\d\s*[—–-]\s*)?Today\b[\s\S]*?(?=\n##\s|$(?![\s\S]))/m);
@@ -35316,9 +35895,9 @@ function resolveTodayTasks(workspaceDir) {
   }
 }
 function generateLiveContext(workspaceDir) {
-  const hb = loadJsonFile(join25(workspaceDir, "memory", "heartbeat-state.json"));
-  const flights = loadJsonFile(join25(workspaceDir, "memory", "upcoming-flights.json"));
-  const calendarCache = loadJsonFile(join25(workspaceDir, "memory", "calendar-cache.json"));
+  const hb = loadJsonFile(join26(workspaceDir, "memory", "heartbeat-state.json"));
+  const flights = loadJsonFile(join26(workspaceDir, "memory", "upcoming-flights.json"));
+  const calendarCache = loadJsonFile(join26(workspaceDir, "memory", "calendar-cache.json"));
   const location = resolveLocation(hb, flights);
   const homeLocation = resolveHomeLocation(hb);
   const nowMs = Date.now();
@@ -35685,7 +36264,7 @@ function createGBrainContextEngine(ctx) {
         return { status: "skipped", reason: marked.reason };
     }
     await recordOpenclawSeat(dir, sessionId, sessionFile ?? target?.storePath ?? null);
-    (await Promise.resolve().then(() => (init_capture_consent(), exports_capture_consent))).recordCaptureIfOff(cfg, `${dir}/${segName(segmentHash(rendered.text))}`, rendered.text, source);
+    (await Promise.resolve().then(() => (init_capture_consent(), exports_capture_consent))).recordCaptureIfOff(cfg, `${dir}/${segName(segmentHash(rendered.text))}`, rendered.text, source, windowTurns);
     const w = writeSegment(dir, sessionId, rendered.text, stamp);
     const ordinal = appendSegmentLedger(dir, sessionId, w.hash, tail.turnKeys.slice(-windowTurns.length));
     const memo = checkpointMemo.get(sessionId) ?? { links: [], polls: 0, expectSeg: null, settled: false };
@@ -35877,7 +36456,7 @@ function createGBrainContextEngine(ctx) {
         lastCoreIdentityBySession,
         buildLiveContextBlock: () => {
           const base = formatContextBlock(generateLiveContext(workspaceDir));
-          const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync: lstatSync7, readFileSync: readFileSync24 }) ?? undefined;
+          const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync: lstatSync8, readFileSync: readFileSync24 }) ?? undefined;
           const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync: existsSync20, readFileSync: readFileSync24 }, { sourceId: effSrc });
           return c ? `${base}
 
@@ -36023,7 +36602,7 @@ function hasDisabledSentinel(workspaceDir) {
     return false;
   }
   try {
-    lstatSync8(join26(workspaceDir, CONTEXT_DISABLED_SENTINEL));
+    lstatSync9(join27(workspaceDir, CONTEXT_DISABLED_SENTINEL));
     return true;
   } catch (err) {
     const code = err?.code;
@@ -36315,7 +36894,7 @@ function register(api) {
     const hostResolver = typeof ctx.resolveEntities === "function" ? ctx.resolveEntities : typeof ctx.brainQuery === "function" ? ctx.brainQuery : undefined;
     return createGBrainContextEngine({
       workspaceDir,
-      gbrainHome: typeof process !== "undefined" && process.env.GBRAIN_HOME?.trim() ? join26(process.env.GBRAIN_HOME.trim(), ".gbrain") : join26(homedir7(), ".gbrain"),
+      gbrainHome: typeof process !== "undefined" && process.env.GBRAIN_HOME?.trim() ? join27(process.env.GBRAIN_HOME.trim(), ".gbrain") : join27(homedir7(), ".gbrain"),
       sourceId: typeof process !== "undefined" && process.env.GBRAIN_SOURCE?.trim() ? process.env.GBRAIN_SOURCE.trim() : undefined,
       resolveEntities: hostResolver,
       contextFolding: foldingOpts,

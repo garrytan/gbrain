@@ -112,6 +112,7 @@ dependencies = [
 name = "gbrain-query"
 version = "0.1.0"
 dependencies = [
+ "gbrain-git",
  "gbrain-pages",
  "gbrain-records",
  "gbrain-save",

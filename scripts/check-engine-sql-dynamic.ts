@@ -67,6 +67,7 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
 };
 
 const VETTED_BUILDERS: Record<string, string> = {
+  embedSkippedByOwnerSql: 'src/core/embed-skip.ts: constant embed_skip predicate over a caller alias; no values',
   factVisibilityCandidateSql: 'src/core/access/member-facts.ts: own-column visibility predicate over a caller alias; the member id (ACCESS_ID_RE) and source ids (isValidSourceId) carry no quote',
   trustFloorSql: 'src/core/eligibility/sql.ts: trust_tier IN list over a caller alias, built from the code-constant TRUST_TIERS; the floor is checked by isTrustTier, which throws on anything else',
   callerAccessAllowedSql: 'src/core/search/private-visibility.ts: mandatory member-access predicate used by privatePagesFilterForCaller; identities and rules follow the same validated and escaped construction',
@@ -103,6 +104,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   vectorCastSuffix: 'src/core/search/embedding-column.ts: constant ::vector / ::halfvec cast suffix from the resolved column type',
   safeChunksFilter: 'src/core/search/safe-chunks.ts: constant safe-chunk predicate over a caller alias',
   pageBodyBytesSql: 'src/core/page-size-policy.ts: constant body size expression over a caller page alias; no values',
+  embeddablePageFilter: 'src/core/page-size-policy.ts: constant embed_skip and pageBudgetLimitedFilter predicate over a caller page alias; no values',
   pageBudgetLimitedFilter: 'src/core/page-size-policy.ts: constant held-or-capped budget predicate over a caller page alias; no values',
   movableChunkSql: 'src/core/search/safe-chunks.ts: constant vector-matches-its-text predicate over a caller-quoted embedding column; no values',
   bodyWriteChunkVersion: 'src/core/search/safe-chunks.ts: constant chunker-version CASE over caller column expressions (or master\'s literal $1/$2 bind reuse); no values',
@@ -117,6 +119,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   pageHasMarkedTakeSql: 'src/core/eligibility/sql.ts: constant takes/needs_rederive EXISTS predicate over a caller page alias; no values',
   deletedPageProjectionHiddenSql: 'src/core/eligibility/sql.ts: constant soft-deleted-page NOT EXISTS predicate over a literal table name and caller alias; no values',
   quarantinedProjectionHiddenSql: 'src/core/eligibility/sql.ts: constant quarantined-page NOT EXISTS predicate over a literal table name and caller alias; no values',
+  deletedEventHiddenSql: 'src/core/eligibility/sql.ts: constant read of the event page (timeline_entries.event_page_id) deleted_at over a caller timeline alias; no values',
   withdrawnFactHiddenSql: 'src/core/eligibility/sql.ts: constant fact_withdrawals NOT EXISTS predicate over a caller facts alias using canonical withdrawalCoversRowSplitSql; no values',
   privateFactFilterForCaller: 'src/core/search/private-visibility.ts: privateProvenanceFilterFragment ANDed with privateEntityFilterForCaller (the caller page policy over a constant entity-page alias); no values',
   privateProvenanceFilterFragment: 'src/core/search/private-visibility.ts: constant fact-provenance visibility predicate over a caller alias',
@@ -144,7 +147,6 @@ const VETTED_BUILDERS: Record<string, string> = {
   isRenamedKeySql: 'src/core/entities/basename-dirs.ts: GST-7207 constant is-a-file-name-or-signed-key predicate over a caller column expression; no values',
   oldKeySql: 'src/core/entities/basename-dirs.ts: GST-7207 constant regexp_replace of a caller column expression to the key its name had before; no values',
   retiredPageSql: 'src/core/entities/resolve.ts: constant retired-page frontmatter predicate over a caller alias; no values',
-  vectorLiteralSql: 'src/core/engine-sql/facts.ts: master\'s inlined vector literal; toPgVectorLiteral output (numbers joined by commas) + a ::vector/::halfvec constant',
   temporalLinkJoinSql: 'src/core/link-validity.ts: constant LEFT JOIN onto link_relationships over a caller alias; scope is one of two literals',
   projectionEligibleSql: 'src/core/eligibility/sql.ts: read-eligibility predicate over a caller alias; splices only closed tier and reason-family vocabularies (no values)',
   pageEligibleSql: 'src/core/eligibility/sql.ts: page trust-floor and activation predicate over a caller alias; closed vocabularies only',

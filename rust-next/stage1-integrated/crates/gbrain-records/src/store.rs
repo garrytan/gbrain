@@ -6,7 +6,7 @@ use crate::files::Pages;
 use crate::follow::{Commit, File as InGit, Followed};
 use crate::log;
 use crate::rows::{
-    Body, Change, Chunk, Link, Loading, Member, OtherNames, Page, Row, Settings, Source,
+    Body, Change, Chunk, Fact, Link, Loading, Member, OtherNames, Page, Row, Settings, Source,
     TimelineEntry,
 };
 use crate::saved::{self, Saved, State};
@@ -65,7 +65,9 @@ pub(crate) const HAS_NAMES: u8 = 16;
 /// The store itself, as the owner of rows. Pages and facts are numbered from 1.
 pub(crate) const STORE: u64 = 0;
 /// Goes up with every change that an older program mustn't meet: here, in the log, in `not-in-git` or in the indexes. It's looked at first.
-pub(crate) const FORMAT: u64 = 10;
+pub(crate) const FORMAT: u64 = 11;
+/// The same without `created_at` and `updated_at` of pages. It's opened, and those are empty.
+const WITHOUT_TIMES: u64 = 10;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
@@ -679,6 +681,8 @@ pub struct Store {
     newest: RwLock<Newest>,
     /// Pages whose text, names or fields have changed since the search indexes last took them.
     pub changed: Mutex<RoaringBitmap>,
+    /// The same for facts. A number in it can also be a page's.
+    pub changed_facts: Mutex<RoaringBitmap>,
     /// The same access as in `newest`, and its version. A read that holds `newest` can ask for it without waiting for a save.
     access: Mutex<(u64, Arc<Access>)>,
     pub(crate) writer: Mutex<()>,
@@ -765,6 +769,10 @@ impl Snapshot<'_> {
     pub fn unchecked(&self) -> &Reader<ReadTables> {
         &self.reader
     }
+    pub(crate) fn counter(&self, name: &str) -> Result<u64> {
+        let counters = self.tx.open_table(COUNTERS)?;
+        Ok(counters.get(name)?.map_or(0, |v| v.value()))
+    }
     pub(crate) fn access(&self) -> Result<Arc<Access>> {
         let (version, access) = self.store.access.lock().unwrap().clone();
         if version == self.access_version {
@@ -782,6 +790,7 @@ pub struct Writer<'t> {
     pub(crate) access: Arc<Access>,
     pub(crate) access_changed: bool,
     pub(crate) changed: RoaringBitmap,
+    changed_facts: RoaringBitmap,
     pub(crate) moved: Vec<Moved>,
     /// Something has been written since this was last set to false.
     pub(crate) wrote: bool,
@@ -816,13 +825,20 @@ impl Writer<'_> {
     pub(crate) fn put<R: Row>(&mut self, owner: u64, id: u64, row: &R) -> Result<()> {
         let (at, row) = (row_key(R::KIND, owner, id), pack(row)?);
         self.wrote = true;
+        self.note_fact::<R>(owner);
         self.r.t.rows.insert(&at[..], &row[..])?;
         Ok(())
+    }
+    fn note_fact<R: Row>(&mut self, id: u64) {
+        if R::KIND == Fact::KIND {
+            self.changed_facts.insert(small(id));
+        }
     }
     /// Whether it was there.
     pub(crate) fn drop_row<R: Row>(&mut self, owner: u64, id: u64) -> Result<bool> {
         let at = row_key(R::KIND, owner, id);
         self.wrote = true;
+        self.note_fact::<R>(owner);
         let was_there = self.r.t.rows.remove(&at[..])?.is_some();
         Ok(was_there)
     }
@@ -834,6 +850,7 @@ impl Writer<'_> {
             rows.retain_in(&from[..]..&after(&from)[..], |_, _| false)?;
         }
         self.wrote = true;
+        self.note_fact::<Fact>(owner);
         Ok(())
     }
     pub(crate) fn note(&mut self, at: &[u8], value: u64) -> Result<()> {
@@ -933,8 +950,16 @@ impl Store {
         }
         Ok(store)
     }
+    /// What `rebuild` began, whichever brain it's for.
+    pub fn open_begun(dir: &Path, cache_bytes: usize) -> Result<Self> {
+        let store = Self::open_any(dir, cache_bytes, Arc::default(), None)?;
+        if store.snapshot()?.reader.get::<Loading>(STORE, 0)?.is_none() {
+            return refuse("a_brain_is_there: only one that was begun is rebuilt");
+        }
+        Ok(store)
+    }
     /// Whether making the store was begun and not finished.
-    pub(crate) fn is_begun(dir: &Path, cache_bytes: usize) -> Result<bool> {
+    pub fn is_begun(dir: &Path, cache_bytes: usize) -> Result<bool> {
         let store = Self::open_any(dir, cache_bytes, Arc::default(), None)?;
         let v = store.snapshot()?;
         Ok(v.reader.get::<Loading>(STORE, 0)?.is_some())
@@ -1010,7 +1035,7 @@ impl Store {
                 "brain_newer: a newer version of GBrain wrote this brain (format {format}, and this one reads {FORMAT}). Nothing was changed. Open it with that version or a later one"
             ));
         }
-        if format != FORMAT {
+        if format != FORMAT && format != WITHOUT_TIMES {
             return refuse(format!(
                 "other_format: this brain's file has format {format}, and this version reads {FORMAT}"
             ));
@@ -1032,6 +1057,12 @@ impl Store {
         let version = counters.get("access")?.map_or(0, |v| v.value());
         let newest = load(&reader)?;
         drop((identity, counters, reader, tx));
+        if format == WITHOUT_TIMES {
+            // An older version would leave out the times when it saves a page.
+            let tx = db.begin_write()?;
+            tx.open_table(COUNTERS)?.insert("format", FORMAT)?;
+            tx.commit()?;
+        }
         Ok(Self {
             db,
             file: file.0,
@@ -1044,6 +1075,7 @@ impl Store {
             access: Mutex::new((version, newest.access.clone())),
             newest: RwLock::new(newest),
             changed: Mutex::default(),
+            changed_facts: Mutex::default(),
             writer: Mutex::default(),
             _only: only,
         })
@@ -1092,6 +1124,12 @@ impl Store {
         })
     }
 
+    /// While no transaction is open that writes.
+    pub(crate) fn between_saves<T>(&self, look: impl FnOnce() -> T) -> T {
+        let _one = self.writer.lock().unwrap();
+        look()
+    }
+
     /// One transaction. `Durability::None` shows it to readers at once and leaves it to the next checkpoint to reach the disk.
     pub fn write<T>(
         &self,
@@ -1124,6 +1162,7 @@ impl Store {
             access: self.access.lock().unwrap().1.clone(),
             access_changed: false,
             changed: RoaringBitmap::new(),
+            changed_facts: RoaringBitmap::new(),
             moved: Vec::new(),
             wrote: false,
             saving: false,
@@ -1138,6 +1177,7 @@ impl Store {
         };
         let moved = std::mem::take(&mut w.moved);
         let changed = std::mem::take(&mut w.changed);
+        let changed_facts = std::mem::take(&mut w.changed_facts);
         drop(w);
         tx.commit()?;
         // The next writer waits for this, and this change isn't confirmed until it is done, so no confirmed change is missing from a search.
@@ -1146,6 +1186,9 @@ impl Store {
         }
         if !changed.is_empty() {
             *self.changed.lock().unwrap() |= changed;
+        }
+        if !changed_facts.is_empty() {
+            *self.changed_facts.lock().unwrap() |= changed_facts;
         }
         Ok(out)
     }
@@ -1238,7 +1281,7 @@ fn load(r: &Reader<ReadTables>) -> Result<Newest> {
     Ok(newest)
 }
 
-pub use crate::reads::{Part, Replaced, Way};
+pub use crate::reads::{Part, Remembered, Replaced, Way};
 
 #[cfg(test)]
 mod tests {
@@ -1261,6 +1304,37 @@ mod tests {
         let done = s.io.syncs.load(Relaxed);
         s.file.finish().unwrap();
         assert!(done > before && s.io.syncs.load(Relaxed) == done);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_brain_from_before_pages_had_times_is_opened_and_then_closed_to_older_versions() {
+        let d = std::env::temp_dir().join(format!("format-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let says = |s: &Store| {
+            let tx = s.db.begin_read().unwrap();
+            let counters = tx.open_table(COUNTERS).unwrap();
+            counters.get("format").unwrap().unwrap().value()
+        };
+        let set = |s: &Store, format: u64| {
+            let tx = s.db.begin_write().unwrap();
+            tx.open_table(COUNTERS).unwrap().insert("format", format).unwrap();
+            tx.commit().unwrap();
+        };
+        let s = Store::open(&d, 16 << 20).unwrap();
+        assert_eq!(says(&s), FORMAT);
+        set(&s, WITHOUT_TIMES);
+        drop(s);
+        let s = Store::open(&d, 16 << 20).unwrap();
+        assert_eq!(says(&s), FORMAT);
+        for (other, why) in [(FORMAT + 1, "brain_newer"), (WITHOUT_TIMES - 1, "other_format")] {
+            let d = d.join(why);
+            let s = Store::open(&d, 16 << 20).unwrap();
+            set(&s, other);
+            drop(s);
+            assert!(Store::open(&d, 16 << 20).err().unwrap().to_string().contains(why));
+        }
+        drop(s);
         std::fs::remove_dir_all(d).unwrap();
     }
 }

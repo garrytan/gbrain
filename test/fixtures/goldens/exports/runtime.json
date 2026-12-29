@@ -1282,6 +1282,7 @@
         "approveAccessPolicyRevision",
         "archiveSource",
         "attachSourcePath",
+        "autocommit",
         "autocommitSql",
         "backfillSearchVectors",
         "batchLoadEmotionalInputs",
@@ -2656,8 +2657,10 @@
         "isEnvDisabled",
         "isThinClient",
         "loadConfig",
+        "loadConfigFileForSave",
         "loadConfigFileOnly",
         "loadConfigWithEngine",
+        "namesDefaultPglitePath",
         "saveConfig",
         "toEngineConfig"
       ],
@@ -3029,6 +3032,7 @@
         "resolveEvidencePlan",
         "resolveFrozenHits",
         "selectLongPages",
+        "showMatchingPassages",
         "splitPieces",
         "unsupportedDelivery",
         "withLongPagePolicy"
@@ -3109,16 +3113,22 @@
       ],
       "./think": [
         "__thinkAdapter",
+        "answerReadsHidden",
+        "askThinkModel",
         "classifyLlmCallFailure",
         "composeExtractiveFallback",
         "composeFromEvidenceCards",
+        "groundAnswer",
+        "inferIntent",
         "looksLikeJsonEnvelope",
         "maxOutputTokensFor",
         "persistSynthesis",
         "renderEvidenceCardsBlock",
         "runThink",
         "salvageThinkEnvelope",
-        "stripGapsSection"
+        "stampCitationSources",
+        "stripGapsSection",
+        "tryBuildGatewayClient"
       ],
       "./transcription": [
         "transcribe"

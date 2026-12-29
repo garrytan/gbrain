@@ -908,6 +908,7 @@ describe('purgeExpiredSources — clone cleanup containment', () => {
       executeRaw: async (sql: string) => {
         if (sql.includes('FROM persistence_brain')) return [{ enabled: false }]; // #6482: one well-formed unmanaged row
         if (sql.trimStart().startsWith('SELECT')) {
+          if (sql.includes('oauth_clients')) return []; // no key names the source
           return [{ id, config: { kind: 'github', gh_managed: true }, local_path: localPath }];
         }
         return [{ id }];

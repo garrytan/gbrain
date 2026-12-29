@@ -17,9 +17,8 @@
  *
  *   1. the legacy page records the file as its origin, keeping its id, slug, links, timeline, versions and aliases;
  *   2. the shared twin merge (#6948, persistence/twin-merge.ts `mergeTwinInto`, the one `gbrain repair origin-twins`
- *      uses) moves the twin's links in every role and their dated transitions (links between the pair stay), timeline
- *      rows, raw data, file attachments, user-added tags, slug aliases and facts other pages assert about it to the
- *      legacy page, and the twin's slug becomes a `slug_aliases` row for it. A twin row that would land on a legacy row
+ *      uses) moves everything that hangs on the twin (links, facts, takes, open loops, timeline, files, saved
+ *      versions and the rest) to the legacy page, and the twin's slug becomes a `slug_aliases` row for it. A twin row that would land on a legacy row
  *      saying something different is a decision (`twin_evidence_conflicts`), never dropped;
  *   3. the twin's sync import record moves to the legacy page with its post-write revision, so the next sync sees
  *      the file and the page both unchanged (the classifier's `matched`) instead of an unproven drift;
@@ -29,9 +28,8 @@
  *      refusing it forever as a page whose file another live page records; a pair whose twin slug path holds a
  *      file is a decision, so that purge has no file to compare or remove.
  *
- * Kept on the twin (they go with it when it is purged, and come back if it is restored): its import-owned tags, chunks and
- * embeddings, page versions, the facts and takes its own body projects and its derived per-page state. Both pages
- * hold the same content, so the legacy page already has the same projections.
+ * Kept on the twin (they go with it when it is purged, and come back if it is restored): its own text, import-owned tags,
+ * chunks, embeddings and derived per-page state. Both pages hold the same content, so the legacy page already has them.
  *
  * Apply re-checks each pair against the approved one (ids, slugs, revisions, recorded path, owner, same content,
  * the file still agreeing with the twin) and skips a moved pair `changed_since_preview`. Refuses off the owner
@@ -60,6 +58,7 @@ import { maintenancePreflight, submitMaintenanceIntent } from '../persistence/pr
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { readSyncImportProvenance, recordSyncImportProvenance } from '../persistence/sync-holds.ts';
 import { bindOrigin } from '../persistence/origin-guard.ts';
+import { sameReaders } from '../persistence/same-readers.ts';
 import { mergeTwinInto, twinMergeConflicts } from '../persistence/twin-merge.ts';
 import { MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, massReconcileAllowed } from '../sync-reconcile.ts';
 import type { GhostOwner } from '../ghost-pages.ts';
@@ -77,7 +76,7 @@ const DOCS = 'docs/guides/repair.md#legacy-twins';
 export interface TwinPage { page_id: number; slug: string; revision: string }
 export interface LegacyTwinPair { source_id: string; legacy: TwinPage; twin: TwinPage; path: string; import_record: boolean }
 export type TwinDecisionReason = 'content_differs' | 'several_legacy' | 'file_missing' | 'file_drift' | 'file_unverified' | 'twin_slug_path_occupied'
-  | 'legacy_records_file_uri' | 'twin_has_withdrawals' | 'twin_slug_unwritable' | 'twin_evidence_conflicts';
+  | 'legacy_records_file_uri' | 'twin_has_withdrawals' | 'twin_slug_unwritable' | 'twin_evidence_conflicts' | 'access_differs';
 export interface LegacyTwinDecision { source_id: string; reason: TwinDecisionReason; twin: TwinPage; legacy: TwinPage[]; path: string; commands: string[] }
 
 interface ApprovedPair extends LegacyTwinPair { owner: GhostOwner; selection: string[] }
@@ -95,7 +94,7 @@ const writerStatusFix = (sourceId: string) => readFix('Shows the source\'s canon
 export const LEGACY_TWINS_CONSENT_TEXT = {
   what: 'Merge each previewed legacy twin pair onto its legacy page and soft-delete the twin',
   why: 'The preview listed each pair with both pages, their revisions and the file the twin records; both pages hold the same content, so the legacy page (its id, links, timeline and history) takes over the file and the twin stops duplicating it.',
-  risk: `The legacy page records the file; the twin's links, timeline rows and aliases move to it and the twin's slug becomes an alias of it. The twin is soft-deleted (the file stays) and purged by the autopilot purge phase ${LEGACY_TWINS_PURGE_FUSE_HOURS} h later. Restoring the twin brings back a page that records no file; its moved rows stay on the legacy page.`,
+  risk: `The legacy page records the file; everything that hangs on the twin (links, facts, takes, open loops, timeline, saved versions) moves to it and the twin's slug becomes an alias of it. The twin is soft-deleted (the file stays) and purged by the autopilot purge phase ${LEGACY_TWINS_PURGE_FUSE_HOURS} h later. Restoring the twin brings back a page that records no file; its moved rows stay on the legacy page.`,
   user_message: `Merge the previewed legacy twin pairs onto their legacy pages? Each twin is soft-deleted (its file stays) and purged after ${LEGACY_TWINS_PURGE_FUSE_HOURS} h`,
 };
 
@@ -155,6 +154,7 @@ function decisionCommands(sourceId: string, reason: TwinDecisionReason, twin: Tw
     case 'twin_has_withdrawals': return [...show, `Claims were forgotten on ${twin.slug}: forget the same claims on '${legacy[0]!.slug}' (gbrain forget), or soft-delete the twin by hand, then run ${preview}.`];
     case 'twin_slug_unwritable': return show;
     case 'twin_evidence_conflicts': return [...show, `The twin holds a link, relationship date, timeline entry or raw data row the legacy page holds differently, which the merge would lose: make them agree (or soft-delete the twin by hand), then run ${preview}.`];
+    case 'access_differs': return [...show, `The two pages differ in who may read them (readable_by, a folder rule or the privacy label), so what the twin holds would get the legacy page's readers: give both pages the same readers, then run ${preview}.`];
   }
 }
 
@@ -165,6 +165,7 @@ async function pairVerdict(engine: BrainEngine, root: string, sourceId: string, 
   if (!isOpPageSlug(twin.slug)) return 'twin_slug_unwritable';
   if (only.source_uri?.startsWith('file:')) return 'legacy_records_file_uri';
   if (!twin.content_hash || twin.content_hash !== only.content_hash) return 'content_differs';
+  if (!await sameReaders(engine, Number(only.id), Number(twin.id))) return 'access_differs';
   const drift = await liveFileDrift(engine, sourceId, twin.slug);
   if (drift.reason === 'canonical_file_missing') return 'file_missing';
   if (drift.reason === 'file_database_drift') return 'file_drift';
@@ -349,7 +350,7 @@ async function pairLocked(tx: BrainEngine, pair: LegacyTwinPair): Promise<string
 
 /**
  * The merge itself, inside the caller's transaction with both page keys held: the shared twin merge (#6948,
- * persistence/twin-merge.ts) moves what other pages and the twin's own rows say about the twin to the legacy page and
+ * persistence/twin-merge.ts) moves everything that hangs on the twin to the legacy page and
  * soft-deletes the twin with its recorded origin cleared; then the legacy page records the file and the twin's import
  * record follows with the legacy page's post-write revision.
  */

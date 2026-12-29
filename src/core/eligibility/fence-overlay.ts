@@ -27,6 +27,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import { claimOriginTier } from '../facts/claim-origin.ts';
 import { dropFactFenceRowsByNumber } from '../facts/purge-overlay.ts';
 import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
 import { compareTrust, isTrustTier, minTrust, TRUST_TIERS, type TrustTier } from '../trust/tier.ts';
@@ -128,6 +129,11 @@ export function splitFenceOverlay(text: string, overlay: FenceChunkOverlay | nul
   const { omit, demote } = overlay!;
   const main = dropFactFenceRowsByNumber(text, row => !omit.has(row.rowNum) && !demote.has(row.rowNum));
   return { main, lowTier: renderFenceLowTier(fenceLowTierRows(text, overlay)) };
+}
+
+/** The same page without the rows below its tier: `splitFenceOverlay` then renders only the page's own text and rows. */
+export function ownRowsOverlay(overlay: FenceChunkOverlay | undefined): FenceChunkOverlay | undefined {
+  return overlay?.demote.size ? { ...overlay, omit: new Set([...overlay.omit, ...overlay.demote.keys()]), demote: new Map() } : overlay;
 }
 
 /** A visible world fence row of a body whose tier is below the page tier, with that tier, in body order. */
@@ -301,7 +307,7 @@ export interface LoadFenceOverlayOpts {
 /**
  * The overlay for one page's body, one query. No query runs (and the overlay
  * is empty) when the body has no world fence rows. A row with no facts row
- * and no pending declaration is treated as the page's own tier (the import
+ * and no pending declaration is labeled as its cell's note says (facts/claim-origin.ts), else treated as the page's own tier (the import
  * that publishes it inserts it at the writer's tier, which is the page's).
  */
 export async function loadFenceChunkOverlay(
@@ -317,6 +323,8 @@ export async function loadFenceChunkOverlay(
   const found = await engine.readFenceOverlayRows({ sourceId: page.sourceId, slug: page.slug }, incoming, { hideHeld: opts.hideHeld === true });
   const pending = pendingRows.getStore();
   const pendingHere = pending && pending.sourceId === page.sourceId && pending.slug === page.slug ? new Set(pending.rowNums) : null;
+  // A row its page's import has yet to insert is labeled as its cell says (facts/claim-origin.ts).
+  const noted = new Map(rows.flatMap(row => row.origin ? [[row.rowNum, claimOriginTier(row.origin)] as const] : []));
   const omit = new Set<number>();
   const demote = new Map<number, TrustTier>();
   const unconfirmed = new Set<number>();
@@ -325,10 +333,10 @@ export async function loadFenceChunkOverlay(
     const rowNum = Number(row.row_num);
     if (row.narrower === true) held.add(rowNum);
     if (row.narrower === true || row.purged === true || row.held === true) { omit.add(rowNum); continue; }
-    if (!isTrustTier(row.page_tier)) continue;
     const isPending = pendingHere?.has(rowNum) === true;
-    const rowTier = isPending ? pending!.tier : isTrustTier(row.row_tier) ? row.row_tier : null;
-    if (!rowTier || compareTrust(rowTier, row.page_tier) >= 0) continue;
+    // A page being imported for the first time has no tier yet: only what a cell says itself labels its row.
+    const rowTier = isPending && isTrustTier(row.page_tier) ? pending!.tier : isTrustTier(row.row_tier) ? row.row_tier : noted.get(rowNum) ?? null;
+    if (!rowTier || isTrustTier(row.page_tier) && compareTrust(rowTier, row.page_tier) >= 0) continue;
     demote.set(rowNum, rowTier);
     if (isPending ? pending!.unconfirmed === true : row.row_flagged === true) unconfirmed.add(rowNum);
   }

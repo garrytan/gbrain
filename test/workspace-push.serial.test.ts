@@ -600,6 +600,59 @@ describe('a remote that is, or might be, public gets the backup and one warning'
       await refused();
     }, T);
 
+    test('also when a merged branch had added them and taken them out again', async () => {
+      hostedOrigin(ON_GITHUB, 'false');
+      git(work, 'checkout', '-q', '-b', 'phone');
+      addChat();
+      git(work, 'add', '-A'); git(work, 'commit', '-qm', 'import');
+      git(work, 'rm', '-rq', 'brain'); git(work, 'commit', '-qm', 'not here');
+      git(work, 'commit', '-q', '--allow-empty', '-m', 'plan');
+      git(work, 'checkout', '-q', 'main');
+      git(work, 'merge', '-q', '--no-ff', '-m', 'merge phone', 'phone');
+      await refused();
+    }, T);
+
+    test('also when main took them out and then moved up to a branch that merged main in', async () => {
+      hostedOrigin(ON_GITHUB, 'false');
+      git(work, 'branch', 'feature');
+      addChat();
+      git(work, 'add', '-A'); git(work, 'commit', '-qm', 'import');
+      git(work, 'rm', '-rq', 'brain'); git(work, 'commit', '-qm', 'not here');
+      git(work, 'checkout', '-q', 'feature');
+      writeFileSync(join(work, 'feature.md'), 'feature\n');
+      git(work, 'add', '-A'); git(work, 'commit', '-qm', 'feature');
+      git(work, 'merge', '-q', '-m', 'main into feature', 'main');
+      git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', 'feature');
+      await refused();
+    }, T);
+
+    test('also when they came in with a merge commit, on a branch merged with -s ours', async () => {
+      hostedOrigin(ON_GITHUB, 'false');
+      git(work, 'checkout', '-q', '-b', 'side'); git(work, 'commit', '-q', '--allow-empty', '-m', 'side');
+      git(work, 'checkout', '-q', '-b', 'phone', 'main'); git(work, 'commit', '-q', '--allow-empty', '-m', 'phone');
+      git(work, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+      addChat();
+      git(work, 'add', '-A'); git(work, 'commit', '-qm', 'merge side');
+      git(work, 'checkout', '-q', 'main'); git(work, 'commit', '-q', '--allow-empty', '-m', 'later');
+      git(work, 'merge', '-q', '-s', 'ours', '-m', 'merge phone', 'phone');
+      await refused();
+    }, T);
+
+    test('but a branch older than chats that are already there merges and goes', async () => {
+      git(work, 'branch', 'older');
+      addChat();
+      hostedOrigin(ON_GITHUB, 'true');
+      expect(await run()).toBeNull(); // still private
+      git(work, 'checkout', '-q', 'older');
+      writeFileSync(join(work, 'older.md'), 'older\n');
+      git(work, 'add', '-A'); git(work, 'commit', '-qm', 'older');
+      git(work, 'checkout', '-q', 'main');
+      git(work, 'merge', '-q', '--no-ff', '-m', 'merge older', 'older');
+      rmSync(visibilityCachePath(), { force: true });
+      hostedOrigin(ON_GITHUB, 'false');
+      expect(await run()).toContain('is a public repository');
+    }, T);
+
     test('also when only the push URL is public', async () => {
       hostedOrigin(ON_GITHUB, 'false');
       git(work, 'remote', 'set-url', 'origin', bare);
@@ -834,5 +887,82 @@ describe('per-root masking [D13]', () => {
     rmSync(ghost, { recursive: true, force: true });
     const { failing } = summarizePushStatuses(readPushStatuses());
     expect(failing).toHaveLength(0);
+  }, T);
+});
+
+describe('an unfinished Git operation is left to the user (#13741)', () => {
+  /** `work` and another computer change the same two files; the other computer's versions are on origin. */
+  function diverge(): void {
+    const other = join(root, 'other');
+    writeFileSync(join(work, 'MEMORY.md'), 'Meeting day: Monday.\n');
+    writeFileSync(join(work, 'photo.bin'), Buffer.from([0, 1, 2]));
+    git(work, 'add', '.');
+    git(work, 'commit', '-qm', 'base');
+    git(work, 'push', '-q', 'origin', 'main');
+    git(root, 'clone', '-q', bare, other);
+    git(other, 'config', 'user.email', 'o@t.t');
+    git(other, 'config', 'user.name', 'other');
+    for (const [dir, day, byte] of [[other, 'Tuesday', 7], [work, 'Friday', 9]] as const) {
+      writeFileSync(join(dir, 'MEMORY.md'), `Meeting day: ${day}.\n`);
+      writeFileSync(join(dir, 'photo.bin'), Buffer.from([0, byte]));
+      git(dir, 'commit', '-qam', day);
+    }
+    git(other, 'push', '-q', 'origin', 'main');
+    git(work, 'fetch', '-q', 'origin');
+  }
+  /** Runs a git command that stops on the conflict. */
+  function stops(...args: string[]): void {
+    expect(spawnSync('git', ['-C', work, ...args], { env: { ...process.env, GIT_EDITOR: 'true' }, stdio: 'ignore' }).status).not.toBe(0);
+  }
+  const cases: [string, string, () => void][] = [
+    ['a merge stopped on a conflict', 'git_operation_in_progress', () => stops('merge', 'origin/main')],
+    ['a rebase stopped on a conflict', 'git_operation_in_progress', () => stops('rebase', 'origin/main')],
+    ['a cherry-pick stopped on a conflict', 'git_operation_in_progress', () => stops('cherry-pick', 'origin/main')],
+    ['a stash pop stopped on a conflict', 'commit_paths_unmerged', () => {
+      git(work, 'reset', '-q', '--soft', 'HEAD~1');
+      git(work, 'stash');
+      git(work, 'merge', '-q', '--ff-only', 'origin/main');
+      stops('stash', 'pop');
+    }],
+    ['a merge resolved but not committed', 'git_operation_in_progress', () => {
+      stops('merge', 'origin/main');
+      writeFileSync(join(work, 'MEMORY.md'), 'Meeting day: Friday.\n');
+      git(work, 'add', '.');
+    }],
+  ];
+  for (const [what, code, start] of cases) {
+    test(`${what}: nothing is staged, committed or pushed, and the status names it`, async () => {
+      diverge();
+      start();
+      writeFileSync(join(work, 'note.md'), 'written during the conflict\n');
+      const state = () => [git(work, 'ls-files', '-s'), git(work, 'status', '--porcelain'), git(work, 'rev-parse', 'HEAD'), originHead(bare), readFileSync(join(work, 'MEMORY.md'), 'utf8')];
+      const before = state();
+      const r = await push();
+      expect(r).toMatchObject({ ok: false, status: 'error', code });
+      expect(r.reason).toContain(work);
+      expect(r.reason).not.toContain('\n');
+      expect(state()).toEqual(before);
+      expect(readPushStatusForRoot(work)).toMatchObject({ ok: false, code });
+    }, T);
+  }
+
+  test('an index git cannot read is reported as a failed push', async () => {
+    writeFileSync(join(work, '.git', 'index'), 'garbage');
+    const r = await push();
+    expect(r).toMatchObject({ ok: false, status: 'error', code: 'git_unavailable' });
+    expect(readPushStatusForRoot(work)).toMatchObject({ ok: false, code: 'git_unavailable' });
+  }, T);
+
+  test('the next push after the merge is finished goes through', async () => {
+    diverge();
+    stops('merge', 'origin/main');
+    expect((await push()).ok).toBe(false);
+    writeFileSync(join(work, 'MEMORY.md'), 'Meeting day: Friday.\n');
+    git(work, 'add', '.');
+    git(work, 'commit', '-qm', 'resolved');
+    writeFileSync(join(work, 'note.md'), 'written afterwards\n');
+    expect((await push()).status).toBe('pushed');
+    expect(git(bare, 'show', 'main:MEMORY.md')).toBe('Meeting day: Friday.');
+    expect(readPushStatusForRoot(work)?.ok).toBe(true);
   }, T);
 });

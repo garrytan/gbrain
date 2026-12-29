@@ -10,7 +10,7 @@ src/cli/commands/notability-eval.ts#run	catch_empty	1
 src/cli/enforced-member.ts#ownEnforcedReceipt	catch_empty	1
 src/cli/enforced-member.ts#recordEnforcedReceipts	catch_empty	1
 src/cli/fix-routing-provider.ts#cliRoutingProvider<anon@1>	catch_empty	2
-src/cli/main.ts#connectCliOnlyEngine<anon@2>	catch_empty	1
+src/cli/main.ts#connectCliOnlyEngine<anon@4>	catch_empty	1
 src/cli/main.ts#connectEngine	catch_empty	1
 src/cli/main.ts#dbMarkerBrainId	catch_empty	1
 src/cli/main.ts#main	promise_catch_empty	1
@@ -225,7 +225,6 @@ src/commands/doctor/checks/memory-writeback.ts#buildMemoryWritebackCheck	capabil
 src/commands/doctor/checks/memory-writeback.ts#buildMemoryWritebackCheck	catch_empty	7
 src/commands/doctor/checks/memory-writeback.ts#buildMemoryWritebackCheck	promise_catch_empty	1
 src/commands/doctor/checks/memory-writeback.ts#remoteFactReaders	catch_empty	2
-src/commands/doctor/checks/memory-writeback.ts#sessionCorpusDir	promise_catch_empty	1
 src/commands/doctor/checks/missing-recorded-files.ts#runMissingRecordedFiles	capability_refusal_swallowed	1
 src/commands/doctor/checks/ontology-facts.ts#ontologyFactsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/origin-twins.ts#runOriginTwins	capability_refusal_swallowed	1
@@ -407,7 +406,6 @@ src/commands/mcp-expose.ts#runPublish	catch_empty	1
 src/commands/migrate-embeddings.ts#executeMigrationFlow	capability_refusal_swallowed	1
 src/commands/migrate-embeddings.ts#planMigrationFlow	capability_refusal_swallowed	1
 src/commands/migrate-embeddings.ts#planMigrationFlow	catch_empty	6
-src/commands/migrate-embeddings.ts#runMigrateEmbeddings	catch_empty	1
 src/commands/migrate-engine.ts#copyMigrationSimpleTable	capability_refusal_swallowed	2
 src/commands/migrate-engine.ts#copyMigrationSimpleTable	catch_empty	1
 src/commands/migrate-engine.ts#copyPageLinksToTarget	capability_refusal_swallowed	1
@@ -476,7 +474,6 @@ src/commands/setup-serves.ts#isScript	catch_empty	1
 src/commands/shared-exposure-local.ts#claudeCodeChannelPlugins	catch_empty	1
 src/commands/skillify-check.ts#recentlyModified	catch_empty	1
 src/commands/skillify-check.ts#runSkillifyCheckTarget	catch_empty	1
-src/commands/skillpack.ts#cmdRegistry	catch_empty	1
 src/commands/skillpack/harness.ts#dualPlaneConfig	catch_empty	1
 src/commands/skillpack/health.ts#skillHealthFor	catch_empty	1
 src/commands/skillpack/scaffold.ts#cmdScaffold	catch_empty	1
@@ -698,7 +695,6 @@ src/core/bootstrap/verify.ts#checkInertSkills<anon@1>	catch_empty	1
 src/core/bootstrap/verify.ts#persistVerifyRun	catch_empty	1
 src/core/bootstrap/verify.ts#removeProbes	capability_refusal_swallowed	1
 src/core/bootstrap/verify.ts#removeProbes	catch_empty	1
-src/core/bootstrap/verify.ts#resolveSourceIdCollision	capability_refusal_swallowed	1
 src/core/bootstrap/verify.ts#runRoundtrip	capability_refusal_swallowed	1
 src/core/bootstrap/verify.ts#verifyWorkspace	capability_refusal_swallowed	1
 src/core/brain-repo-durability.ts#appendPushLog	catch_empty	1
@@ -889,7 +885,6 @@ src/core/cycle/grounding-decide.ts#embedWindows	catch_empty	1
 src/core/cycle/inline-drain.ts#drainLoop	capability_refusal_swallowed	1
 src/core/cycle/link-manifest.ts#buildLinkManifest	catch_empty	1
 src/core/cycle/lint-fix-setting.ts#cycleLintExcludes	promise_catch_empty	1
-src/core/cycle/lint-fix-setting.ts#cycleLintFixEnabled	promise_catch_empty	1
 src/core/cycle/lint-fix-setting.ts#cycleLintPhaseEnabled	promise_catch_empty	1
 src/core/cycle/nightly-quality-probe.ts#sha8File	catch_empty	1
 src/core/cycle/pack-phase-gate.ts#resolvePackPhaseGate	promise_catch_empty	1
@@ -898,8 +893,6 @@ src/core/cycle/patterns-plan.ts#readPatternsLastRun	catch_empty	1
 src/core/cycle/patterns.ts#runPhasePatterns	capability_refusal_swallowed	1
 src/core/cycle/phantom-redirect.ts#fenceDbDrift	catch_empty	1
 src/core/cycle/phase-config-values.ts#readPhaseConfigNumber	catch_empty	1
-src/core/cycle/phases/consolidate.ts#disabledSkip	promise_catch_empty	1
-src/core/cycle/phases/consolidate.ts#runPhaseConsolidate	capability_refusal_swallowed	1
 src/core/cycle/propose-takes.ts#ProposeTakesPhase.process	catch_empty	2
 src/core/cycle/propose-takes.ts#proposeTakesTypes	promise_catch_empty	1
 src/core/cycle/propose-takes.ts#takesPromptFlags	promise_catch_empty	1
@@ -1184,7 +1177,7 @@ src/core/minions/handlers/subagent-persistence.ts#finalizeWriteAccounting	capabi
 src/core/minions/handlers/subagent.ts#makeSubagentHandler>subagentHandlerInner	promise_catch_empty	3
 src/core/minions/handlers/supervisor-audit.ts#readSupervisorEvents	catch_empty	1
 src/core/minions/handlers/sync-job-drain.ts#planJobDrain	capability_refusal_swallowed	1
-src/core/minions/handlers/sync-job-drain.ts#planJobDrain	promise_catch_empty	2
+src/core/minions/handlers/sync-job-drain.ts#planJobDrain	promise_catch_empty	1
 src/core/minions/handlers/sync.ts#makeSyncHandler<anon@1>	capability_refusal_swallowed	3
 src/core/minions/handlers/sync.ts#makeSyncHandler<anon@1>	catch_empty	2
 src/core/minions/handlers/sync.ts#makeSyncHandler<anon@1>	promise_catch_empty	3
@@ -1248,7 +1241,7 @@ src/core/op-checkpoint.ts#loadOpCheckpoint	capability_refusal_swallowed	1
 src/core/op-checkpoint.ts#purgeStaleCheckpoints	capability_refusal_swallowed	1
 src/core/ops/backlinks-paged.ts#readLinkPageStatus	promise_catch_empty	1
 src/core/ops/chronicle.ts#chronicle_backfill.handler	catch_empty	1
-src/core/ops/facts.ts#context_pack.handler	promise_catch_empty	2
+src/core/ops/facts.ts#context_pack.handler<anon@1>	promise_catch_empty	2	same two reads, now inside the withPackPrivacy wrapper
 src/core/ops/facts.ts#withProvenance	capability_refusal_swallowed	1
 src/core/ops/facts.ts#withProvenance	promise_catch_empty	1
 src/core/ops/get-page-body.ts#inlineBodyBytes	catch_empty	1
@@ -1364,7 +1357,7 @@ src/core/persistence/engine-graduation.ts#quiesceFresh	capability_refusal_swallo
 src/core/persistence/engine-graduation.ts#splitBrainSides	capability_refusal_swallowed	3
 src/core/persistence/engine-graduation.ts#splitBrainSides	catch_empty	1
 src/core/persistence/engine-graduation.ts#splitBrainSides	promise_catch_empty	2
-src/core/persistence/facts-maintenance.ts#readmitRefusedFacts	promise_catch_empty	1
+src/core/persistence/facts-maintenance.ts#fileRefusal	promise_catch_empty	1
 src/core/persistence/file-repair.ts#repairScreenConfig	promise_catch_empty	1
 src/core/persistence/git-conversion.ts#diskBytes	catch_empty	1
 src/core/persistence/git-conversion.ts#strictPass	promise_catch_empty	1
@@ -1393,6 +1386,7 @@ src/core/persistence/index-lock-reclaim.ts#owner	catch_empty	1
 src/core/persistence/index-lock-reclaim.ts#readIndexLockReclaims	catch_empty	1
 src/core/persistence/journal.ts#writeHealthFacts	capability_refusal_swallowed	1
 src/core/persistence/journal.ts#writeHealthFacts	promise_catch_empty	1
+src/core/persistence/kept-frontmatter.ts#keyBlocks	catch_empty	1
 src/core/persistence/label-edit.ts#withStoredLabels	catch_empty	1
 src/core/persistence/links-preparation.ts#prepareFinishedLinks	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#adoptLocalEditsOn	promise_catch_empty	1
@@ -1456,7 +1450,6 @@ src/core/persistence/sync-ghosts.ts#startScan<anon@2>	capability_refusal_swallow
 src/core/persistence/sync-git-stream.ts#loadCleanProbes	catch_empty	1
 src/core/persistence/sync-git-stream.ts#probeDirtiness	catch_empty	1
 src/core/persistence/sync-git-stream.ts#racyFloor	catch_empty	1
-src/core/persistence/sync-group.ts#resolveGrouping	promise_catch_empty	1
 src/core/persistence/sync-group.ts#whole	promise_catch_empty	1
 src/core/persistence/sync-held-deletions.ts#proveHeldDeletions	promise_catch_empty	2
 src/core/persistence/sync-holds.ts#readSyncHoldPolicy	promise_catch_empty	1
@@ -1541,7 +1534,6 @@ src/core/pglite-repair-consent.ts#pathArgs	catch_empty	1
 src/core/pglite-repair.ts#closeRepairEpisodeIfOpen	catch_empty	1
 src/core/pglite-repair.ts#inspectPgliteDataDir	catch_empty	3
 src/core/pglite-repair.ts#listRepairBackups	catch_empty	1
-src/core/pglite-repair.ts#repairPgliteWal>pruneEmptyBackup	catch_empty	1
 src/core/pglite-repair.ts#validateWalRepairTarget	catch_empty	1
 src/core/pid1-reaper.ts#scanZombieChildren	catch_empty	2
 src/core/planner-stats.ts#plannerAutoAnalyzeEnabled	catch_empty	1
@@ -1559,7 +1551,6 @@ src/core/postgres-engine/schema-lock-timeout.ts#withSchemaLockTimeout	promise_ca
 src/core/postgres-engine/search-settings.ts#withSearchSettings	promise_catch_empty	1
 src/core/questions/auto-think-migration.ts#migrateAutoThinkToPins>read	promise_catch_empty	1
 src/core/questions/phase.ts#numberConfig	promise_catch_empty	1
-src/core/questions/phase.ts#runPhaseStandingQuestions	promise_catch_empty	1
 src/core/questions/receipt.ts#scheduledRefreshAvailable	catch_empty	1
 src/core/questions/receipt.ts#scheduledRefreshAvailable	promise_catch_empty	1
 src/core/questions/refresh.ts#refreshPin	capability_refusal_swallowed	1
@@ -1718,7 +1709,6 @@ src/core/secret-store/keyring.ts#currentId	catch_empty	1
 src/core/secret-store/keyring.ts#escrowExported	catch_empty	1
 src/core/secret-store/keyring.ts#keyringStatus	catch_empty	1
 src/core/secret-store/keyring.ts#readKeyFile	catch_empty	1
-src/core/secret-store/spool.ts#allowedLocally	catch_empty	1
 src/core/secret-store/spool.ts#readSpool	catch_empty	1
 src/core/secret-store/spool.ts#readSpool<anon@2>	catch_empty	1
 src/core/self-upgrade-recovery.ts#readLastUpgrade	catch_empty	1
@@ -1853,7 +1843,7 @@ src/core/sync-cost-gate.ts#runInlineCostGate	catch_empty	3
 src/core/sync-cost-gate.ts#runInlineCostGate	promise_catch_empty	1
 src/core/sync-git.ts#resolveSlugByPathOrSourcePath	catch_empty	1
 src/core/sync-git.ts#resolveSlugsForRemovedPaths	capability_refusal_swallowed	3
-src/core/sync-git.ts#resolveSlugsForRemovedPaths	catch_empty	4
+src/core/sync-git.ts#resolveSlugsForRemovedPaths	catch_empty	3
 src/core/sync-identity-downgrades.ts#identityRemedyParts	capability_refusal_swallowed	1
 src/core/sync-identity-downgrades.ts#identityRemedyParts	promise_catch_empty	1
 src/core/sync-metafile-pages.ts#diskMetafileHeads<anon@1>	catch_empty	1

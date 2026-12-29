@@ -35,7 +35,9 @@ const REVIEWED: Record<string, { count: number; why: string }> = {
   'src/core/transcripts/ingest.ts': { count: 1, why: 'unmanaged brains only; a managed brain deletes stale parts through the coordinator' },
   'src/core/transcripts/archive.ts': { count: 1, why: 'repo-less database mode only; a managed brain deletes stale day parts through the coordinator and a repo brain removes the files and syncs' },
   'src/core/persistence/purge-deleted.ts': { count: 1, why: 'unmanaged retention (expireRecordedTombstones); a managed brain purges through delete_page --purge' },
-  'src/commands/migrate-engine.ts': { count: 1, why: 'engine migration copy, outside any source write' },
+  'src/commands/migrate-force.ts': { count: 1, why: 'migrate --force empties the copy target after keeping a copy of it, outside any source write' },
+  'src/commands/migrate-access.ts': { count: 1, why: 'engine migration copy: a page purged on the source while it was copied to the target' },
+  'src/commands/migrate-takes.ts': { count: 1, why: 'engine migration retry: a page the earlier run copied into the trash of the target and the source has purged since' },
   'src/core/persistence/source-lifecycle.ts': { count: 1, why: 'managed remove/purge retire batches (#7702/#8905): the whole source is being removed under its topology locks, and the final transaction deletes its row and bindings, ending the incarnation every deletion marker (op_checkpoints, keyed on source, incarnation and origin, with no cascade) is scoped to; the single-transaction cascade these batches split wrote no markers either, and a page an interrupted run left behind is re-imported at worst until the rerun finishes the removal' },
   'src/core/engine-sql/topology-store.ts': { count: 1, why: 'the source-lifecycle topology store removes a whole retiring source under its topology locks, then scrubs captured page images; as with source-lifecycle.ts, this ends the incarnation rather than deleting one origin that must receive an origin-deleted marker' },
 };

@@ -1,4 +1,4 @@
-import { closeSync, createReadStream, existsSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -280,6 +280,8 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const image = isImageFilePath(p.sourcePath);
   const dbOnly = !code && !image && isSourceDbOnlySlug(root, row.slug, 'not_db_only');
   let merge: ReturnType<typeof mergeFolderImport> | undefined;
+  // A new page without a date is dated by its file, as an unmanaged import dates it (effective-date.ts).
+  const file = statSync(p.inputPath, { throwIfNoEntry: false });
   const imageBytes = image ? Buffer.from(content, 'base64') : undefined;
   const ownFile = realpathOrResolve(p.inputPath) === realpathOrResolve(path);
   const externalOriginUri = !ownFile
@@ -290,10 +292,11 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     ? await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare }, externalOriginUri))
     : code
     ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
-    : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true,
+    : await importFromContent(engine, row.slug, content, { ...source, restoreCodePages: true, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true,
       prepareFrontmatter: page => { merge = mergeFolderImport(page, snapshot, p.inputHash, p.folder, parseMarkdown(content, row.slug), dbOnly, part => folderImportRefusal(row.slug, row.source_id, p.inputPath, { part })); },
       writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
       coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
+      ...(file ? { fileTimes: { birthtime: file.birthtime, mtime: file.mtime } } : {}),
       ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
       segmentedOwner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } });
   if (!prepared && result.refusal?.code === 'invalid_fence') throw managedImportRefusal(result.refusal, p.sourcePath);

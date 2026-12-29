@@ -6,9 +6,10 @@ use gbrain_records::rows::Page;
 use gbrain_search::Pages;
 use gbrain_steps::day::{Day, Span, Zone};
 use gbrain_steps::name_key;
+use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{PoisonError, RwLock};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, PoisonError, RwLock};
 
 #[derive(Default)]
 pub struct Lookup(RwLock<Held>);
@@ -20,11 +21,23 @@ struct Held {
     /// Pages that are never to be embedded.
     words_only: Pages,
     /// Every source that has had a page.
-    sources: BTreeSet<String>,
+    sources: BTreeSet<Arc<str>>,
     never_searched: Pages,
-    /// Each page's names, and its day with the date as written.
-    of: HashMap<u32, (Vec<String>, Option<Dated>)>,
+    of: HashMap<u32, Of>,
 }
+
+struct Of {
+    names: Vec<String>,
+    /// Its day, with the date as written.
+    day: Option<Dated>,
+    slug: Box<str>,
+    source: Arc<str>,
+    /// When it was made and last changed, in microseconds since 1970. `UNKNOWN` if nobody knows.
+    made: i64,
+    changed: i64,
+}
+/// Before every other moment, so such a page is the oldest.
+pub const UNKNOWN: i64 = i64::MIN;
 
 type Dated = (Day, String);
 
@@ -51,11 +64,109 @@ pub fn never_embedded(page: &Page) -> bool {
     page.frontmatter.get("embed_skip").is_some()
 }
 
+/// The same, set by the owner and not by GBrain because the page is too long. No reranker gets its text either.
+pub fn stays_here(page: &Page) -> bool {
+    never_embedded(page) && page.frontmatter["embed_skip"]["reason"] != "oversized"
+}
+
 /// The day a page says it is about. The day it was saved isn't one.
 pub fn date(page: &Page) -> Option<&str> {
-    let field = |name| page.frontmatter.get(name).and_then(Value::as_str).filter(|d| Day::parse(d).is_some());
+    dated(page).map(|d| d.1)
+}
+/// The same, with where the page says it.
+pub fn dated(page: &Page) -> Option<(&'static str, &str)> {
+    let field = |name| page.frontmatter.get(name).and_then(Value::as_str).filter(|d| Day::parse(d).is_some()).map(|d| (name, d));
     let ending = page.slug.rsplit('/').next().unwrap_or_default();
-    ["event_date", "date", "published"].into_iter().find_map(field).or_else(|| ending.get(..10).filter(|d| Day::parse(ending).is_some() && d.len() == 10))
+    let in_name = || ending.get(..10).filter(|d| Day::parse(ending).is_some() && d.len() == 10).map(|d| ("filename", d));
+    ["event_date", "date", "published"].into_iter().find_map(field).or_else(in_name)
+}
+
+/// A moment as the store writes it, in microseconds since 1970.
+pub(crate) fn micros(text: &str) -> Option<i64> {
+    let day = Day::parse(text)?;
+    let (time, part) = text.get(11..)?.strip_suffix('Z')?.split_at_checked(8)?;
+    let of = |n: usize| time.get(n..n + 2)?.parse::<i64>().ok();
+    let part = format!("{:0<6.6}", part.strip_prefix('.').unwrap_or_default()).parse::<i64>().ok()?;
+    Some(((i64::from(day.0) * 86_400 + of(0)? * 3600 + of(3)? * 60 + of(6)?) * 1_000_000) + part)
+}
+
+/// In which order pages are listed. Of two that are alike, slug and source say which is first, so that a list can go on where it stopped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    #[default]
+    UpdatedDesc,
+    UpdatedAsc,
+    CreatedDesc,
+    Slug,
+}
+/// Only what was changed after this moment, or after this page in the order of `UpdatedAsc`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct After {
+    pub at: i64,
+    pub slug: Option<String>,
+    pub source: Option<String>,
+}
+impl After {
+    fn comes_before(&self, page: &Of) -> bool {
+        let same = || match (&self.slug, &self.source) {
+            (Some(slug), Some(source)) => (&*page.slug, &*page.source) > (slug, source),
+            (Some(slug), None) => *page.slug > **slug,
+            _ => false,
+        };
+        page.changed > self.at || page.changed == self.at && same()
+    }
+}
+
+/// The threes of characters in a name, each word with two spaces before it and one after it, as `pg_trgm` takes them. What starts alike counts more.
+fn threes(key: &str, mut each: impl FnMut(u64)) {
+    for word in key.split(' ').filter(|w| !w.is_empty()) {
+        let (mut a, mut b) = (' ', ' ');
+        for c in word.chars().chain([' ']) {
+            each((a as u64) << 42 | (b as u64) << 21 | c as u64);
+            (a, b) = (b, c);
+        }
+    }
+}
+/// A name that has less than this share of all threes in common with what is asked for isn't like it.
+const LIKE_LEAST: f32 = 0.3;
+
+/// What somebody remembers of a name.
+struct Partial {
+    key: String,
+    threes: HashSet<u64>,
+    /// Which threes it can have, to see fast that a name has nothing of it.
+    some: Box<[u64; 1024]>,
+}
+impl Partial {
+    fn new(key: String) -> Self {
+        let (mut all, mut some) = (HashSet::new(), Box::new([0; 1024]));
+        threes(&key, |t| {
+            all.insert(t);
+            some[Self::at(t).0] |= Self::at(t).1;
+        });
+        Self { key, threes: all, some }
+    }
+    fn at(three: u64) -> (usize, u64) {
+        let n = three.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48;
+        ((n >> 6) as usize, 1 << (n & 63))
+    }
+    /// How much a name is like it, from 0 to 1. None if it isn't, and doesn't have it in it either.
+    fn like(&self, name: &str) -> Option<f32> {
+        let mut hits = 0;
+        threes(name, |t| hits += usize::from(self.some[Self::at(t).0] & Self::at(t).1 != 0));
+        let mut share = 0.0;
+        if hits as f32 >= LIKE_LEAST * self.threes.len() as f32 {
+            let mut its = HashSet::new();
+            threes(name, |t| {
+                its.insert(t);
+            });
+            let both = its.intersection(&self.threes).count();
+            share = both as f32 / (its.len() + self.threes.len() - both).max(1) as f32;
+        }
+        (share >= LIKE_LEAST || name.contains(&self.key)).then_some(share)
+    }
 }
 
 impl Lookup {
@@ -75,13 +186,13 @@ impl Lookup {
         if never_embedded(page) {
             held.words_only.insert(number);
         }
-        if !held.sources.contains(&page.source) {
-            held.sources.insert(page.source.clone());
-        }
+        let source: Arc<str> = held.sources.get(&*page.source).cloned().unwrap_or_else(|| page.source.as_str().into());
+        held.sources.insert(source.clone());
         if crate::never_searched(page) {
             held.never_searched.insert(number);
         }
-        held.of.insert(number, (keys, day));
+        let [made, changed] = [&page.created_at, &page.updated_at].map(|t| micros(t).unwrap_or(UNKNOWN));
+        held.of.insert(number, Of { names: keys, day, slug: page.slug.as_str().into(), source, made, changed });
     }
 
     pub fn forget(&self, number: u32) {
@@ -89,11 +200,47 @@ impl Lookup {
     }
 
     pub fn sources(&self) -> BTreeSet<String> {
-        self.0.read().unwrap_or_else(PoisonError::into_inner).sources.clone()
+        self.0.read().unwrap_or_else(PoisonError::into_inner).sources.iter().map(|s| String::from(&**s)).collect()
+    }
+
+    /// The first `most` pages in this order. With `prefixes`, only those whose slug begins with one of them.
+    pub fn listed(&self, within: &Pages, sort: Sort, prefixes: &[String], after: Option<&After>, most: usize) -> Vec<u32> {
+        let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let fits = |p: &Of| (prefixes.is_empty() || prefixes.iter().any(|x| p.slug.starts_with(&**x))) && after.is_none_or(|a| a.comes_before(p));
+        let mut all: Vec<(&Of, u32)> = within.iter().filter_map(|n| Some((held.of.get(&n)?, n))).filter(|(p, _)| fits(p)).collect();
+        let name = |a: &Of, b: &Of| (&a.slug, &a.source).cmp(&(&b.slug, &b.source));
+        let order = |(a, _): &(&Of, u32), (b, _): &(&Of, u32)| match sort {
+            Sort::Slug => name(a, b),
+            Sort::UpdatedAsc => a.changed.cmp(&b.changed).then_with(|| name(a, b)),
+            Sort::UpdatedDesc => b.changed.cmp(&a.changed).then_with(|| name(b, a)),
+            Sort::CreatedDesc => b.made.cmp(&a.made).then_with(|| name(b, a)),
+        };
+        if most < all.len() {
+            all.select_nth_unstable_by(most, order);
+            all.truncate(most);
+        }
+        all.sort_unstable_by(order);
+        all.into_iter().map(|p| p.1).collect()
     }
 
     pub fn named(&self, key: &str, within: &Pages) -> Pages {
         self.0.read().unwrap_or_else(PoisonError::into_inner).names.get(key).map_or_else(Pages::new, |p| p & within)
+    }
+
+    /// The `count` pages with the names most like this one, or that have it in them, and how much alike they are. Of those that are as much alike as the
+    /// last one, all are here: only a slug can say which is first.
+    pub fn like(&self, partial: &str, within: &Pages, count: usize) -> Vec<(u32, f32)> {
+        let asked = Partial::new(name_key(partial));
+        if asked.key.is_empty() {
+            return Vec::new();
+        }
+        let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let best = |page: u32| held.of.get(&page)?.names.iter().filter_map(|name| asked.like(name)).reduce(f32::max);
+        let mut all: Vec<(u32, f32)> = within.iter().filter_map(|p| Some((p, best(p)?))).collect();
+        all.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let last = all.get(count.saturating_sub(1)).map_or(0.0, |a| a.1);
+        all.retain(|a| a.1 >= last);
+        all
     }
 
     pub fn words_only(&self, within: &Pages) -> Pages {
@@ -114,7 +261,7 @@ impl Lookup {
             }
             let pages = pages & within;
             left -= &pages;
-            let mut day: Vec<(&str, u32)> = pages.iter().map(|p| (held.of[&p].1.as_ref().map_or("", |(_, d)| d), p)).collect();
+            let mut day: Vec<(&str, u32)> = pages.iter().map(|p| (held.of[&p].day.as_ref().map_or("", |(_, d)| d), p)).collect();
             day.sort_unstable_by(|a, b| b.cmp(a));
             out.extend(day.into_iter().map(|(_, p)| p));
         }
@@ -138,7 +285,7 @@ impl Lookup {
                 out |= pages;
                 continue;
             }
-            let here = |page: &u32| held.of.get(page).and_then(|(_, d)| zone.day(&d.as_ref()?.1)).is_some_and(|d| span.holds(&Span::of(d, d)));
+            let here = |page: &u32| held.of.get(page).and_then(|p| zone.day(&p.day.as_ref()?.1)).is_some_and(|d| span.holds(&Span::of(d, d)));
             out.extend(pages.iter().filter(here));
         }
         out
@@ -150,8 +297,8 @@ impl Held {
         for set in [&mut self.words_only, &mut self.never_searched] {
             set.remove(number);
         }
-        let Some((keys, day)) = self.of.remove(&number) else { return };
-        for key in keys {
+        let Some(Of { names, day, .. }) = self.of.remove(&number) else { return };
+        for key in names {
             if let Some(pages) = self.names.get_mut(&key) {
                 pages.remove(number);
                 if pages.is_empty() {

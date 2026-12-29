@@ -6,13 +6,14 @@
  * 2. Fails when: a request can name its caller or its key, a repeated save has another id, a key that only reads is shown more than that, or a
  *    refusal of the engine doesn't reach the caller as it is.
  * 3. What a save does is tested in rust-next/stage1-integrated/crates/gbrain-save, and with the real engine in rust-next-save-engine.test.ts.
- * 4. No production seam: the commands run as their own processes.
+ * 4. No production seam: the commands run as their own processes. Only the engine that is slow to start is waited for in this one, with a shorter wait.
  */
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { hold } from '../src/cli/rust-next/client.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'rs-'));
 const brain = join(root, 'b');
@@ -25,8 +26,8 @@ let dies = false;
 let reply: object | ((request: any) => object);
 let listener: { stop(force?: boolean): void };
 
-const listen = () => {
-  listener = Bun.listen<{ text: string }>({ unix: join(brain, 'engine.sock'), socket: {
+const listen = (dir = brain) => {
+  listener = Bun.listen<{ text: string }>({ unix: join(dir, 'engine.sock'), socket: {
     open(socket) { socket.data = { text: '' }; },
     data(socket, part) {
       socket.data.text += part.toString();
@@ -110,6 +111,46 @@ test('its id is given out too if the engine is gone and doesn\'t start again', a
   } finally { dies = false; listen(); }
 }, 60_000);
 
+test('an engine that needs long to start is left alone, and the caller is told to ask again', async () => {
+  const dir = mkdtempSync(join(root, 'slow-')), bin = join(dir, 'engine');
+  writeFileSync(bin, `#!/bin/sh\necho $$ >> ${join(dir, 'started')}\nexec sleep 30\n`, { mode: 0o755 });
+  const started = () => readFileSync(join(dir, 'started'), 'utf8').trim().split('\n').map(Number);
+  const said = await hold({ dir, bin }, 1500).then(() => null, e => e);
+  try {
+    expect([said.code, said.suggestion.includes('again')]).toEqual(['rust_engine_starting', true]);
+    expect(started()).toHaveLength(1);
+    expect(process.kill(started()[0]!, 0)).toBe(true);
+    // The next caller finds the brain taken by it.
+    writeFileSync(join(dir, 'taken'), '#!/bin/sh\necho \'{"error":{"code":"brain_in_use","message":"another process has this brain open"}}\' >&2\nexit 75\n', { mode: 0o755 });
+    expect((await hold({ dir, bin: join(dir, 'taken') }, 500).then(() => null, e => e)).code).toBe('rust_engine_starting');
+  } finally { process.kill(started()[0]!, 'SIGKILL'); }
+}, 60_000);
+
+test('a server is there before its engine is, and a tool that was called early gets its answer', async () => {
+  const dir = mkdtempSync(join(root, 'late-')), bin = join(dir, 'engine'), here = listener;
+  writeFileSync(bin, `#!/bin/sh\necho $$ > ${join(dir, 'started')}\nexec sleep 50\n`, { mode: 0o755 });
+  config({ database_path: dir, rust_next_bin: bin });
+  const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_RUST_NEXT_BIN: _c, ...rest } = process.env as Record<string, string>;
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve'], { env: { ...rest, GBRAIN_HOME: root }, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+  try {
+    for (const l of [hello, rpc(2, 'tools/call', { name: 'put_page', arguments: { slug: 'a', content: 'x' } }), rpc(3, 'tools/list', {})]) p.stdin.write(`${JSON.stringify(l)}\n`);
+    let said = '';
+    const ids = () => said.split('\n').slice(0, -1).map(l => JSON.parse(l).id);
+    const texts = p.stdout.pipeThrough(new TextDecoderStream()).getReader();
+    const until = async (id: number) => { while (!ids().includes(id)) { const { value, done } = await texts.read(); if (done) throw new Error('the server ended'); said += value; } };
+    await until(3);
+    expect([ids(), requests]).toEqual([[1, 3], []]);
+    listen(dir);
+    await until(2);
+    expect(requests.map(r => r.params.slug)).toEqual(['a']);
+    expect(JSON.parse(said.trim().split('\n').at(-1)!).result.isError).toBeUndefined();
+  } finally {
+    p.kill(); await p.exited;
+    if (listener !== here) { listener.stop(true); listener = here; }
+    process.kill(Number(readFileSync(join(dir, 'started'), 'utf8')), 'SIGKILL');
+  }
+}, 40_000);
+
 test('a command for another brain doesn\'t reach this one', async () => {
   for (const [args, more] of [[['--brain', 'work'], {}], [[], { GBRAIN_BRAIN_ID: 'work' }]] as const) {
     for (const command of [['forget', '812-3fa09c'], ['get', 'notes/kettle']]) expect((await gbrain([...args, ...command], more)).code).not.toBe(0);
@@ -143,10 +184,14 @@ test('over stdio the caller, the source and the right to save come from how it w
   await stdio(['--stdio-member', 'alice', '--save-to', 'mine'], [put]);
   await stdio([], [put]);
   expect(requests.map(r => [r.caller, r.key])).toEqual([[{ member: 'alice' }, { program: 'codex', source: 'mine', read_only: false }], [{}, { program: 'codex', read_only: false }]]);
+  requests = [];
+  await stdio([], [put], { GBRAIN_SOURCE: 'pinned' });
+  await stdio(['--save-to', 'mine'], [put], { GBRAIN_SOURCE: 'pinned' });
+  expect(requests.map(r => r.key.source)).toEqual(['pinned', 'mine']);
   const [all, reads] = await Promise.all([[], ['--access', 'read-only']].map(args => stdio(args, [rpc(2, 'tools/list', {})])));
   const names = (r: any[]) => r[0].result.tools.map((t: any) => t.name);
-  expect(names(reads!)).toEqual(['query', 'get_page', 'get_write_request', 'list_write_conflicts']);
-  expect(names(all!)).toEqual(['query', 'get_page', 'put_page', 'edit_page', 'delete_page', 'restore_page', 'remember', 'forget', 'get_write_request', 'list_write_conflicts', 'cancel_write_request']);
+  expect(names(reads!)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'context_pack', 'delta', 'synthesize', 'whoami', 'get_page', 'get_write_request', 'list_write_conflicts']);
+  expect(names(all!)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'context_pack', 'delta', 'synthesize', 'whoami', 'get_page', 'put_page', 'capture', 'add_timeline_entry', 'edit_page', 'delete_page', 'restore_page', 'remember', 'correct', 'memory_conversation_mode', 'forget', 'get_write_request', 'list_write_conflicts', 'cancel_write_request']);
 }, 60_000);
 
 test('over HTTP they come from the entry of the token, as it is in config.json then', async () => {
@@ -164,10 +209,12 @@ test('over HTTP they come from the entry of the token, as it is in config.json t
     config(entry({ read_only: true }));
     await post(put);
     expect(requests.map(r => [r.caller, r.key])).toEqual([undefined, true].map(read_only => [{ member: 'alice' }, { name: 'Alice\'s phone', source: 'mine', ...(read_only ? { read_only } : {}) }]));
-    expect((await post(rpc(3, 'tools/list', {}))).tools).toHaveLength(4);
+    expect((await post(rpc(3, 'tools/list', {}))).tools).toHaveLength(17);
+    reply = { answer: { member: 'alice', is_owner: false, shared: true, write_source: 'mine', read_sources: ['mine', 'team'] } };
+    expect(JSON.parse((await post(rpc(4, 'tools/call', { name: 'whoami', arguments: {} }))).content[0].text)).toMatchObject({ transport: 'legacy', token_name: 'Alice\'s phone', scopes: ['read'], write_source: null, read_sources: ['mine', 'team'], access: { member: 'alice', bound_by: 'credential' } });
     config(entry({ readOnly: true }));
     expect(await post(put)).toBeUndefined();
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(3);
   } finally { p.kill(); await p.exited; }
 }, 60_000);
 

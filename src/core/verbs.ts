@@ -28,6 +28,7 @@
 import { recordFunnelEvent, recordRememberOutcome } from './funnel.ts';
 import { appliesRemoteReadPolicy } from './search/private-visibility.ts';
 import type { Operation } from './operations.ts';
+import type { ThinkResult } from './think/index.ts';
 import { WRITE_RECEIPT_SCHEMA, WRITE_REQUEST_PARAM, WRITE_WAIT_PARAM, PAGE_MUTATION_PARAMS, CONTENT_ORIGIN_PARAM } from './persistence/params.ts';
 import { WRITE_ERROR_CODES } from './persistence/types.ts';
 import { isStrictIsoDateTime } from './utils.ts';
@@ -390,6 +391,103 @@ const SYNTHESIS_FAILURE_CODES: Record<string, string> = {
   no_llm: 'NO_ANTHROPIC_API_KEY',
 };
 
+/** What an answer of `synthesize` is made from. */
+export type SynthesisResult = Pick<ThinkResult, 'answer' | 'answer_raw' | 'quote_check' | 'unverified_quotes' | 'citations' | 'gaps' | 'pagesGathered' | 'takesGathered' | 'modelUsed' | 'warnings' | 'synthesis_status' | 'extractive' | 'evidence_truncated' | 'usage'>;
+
+/** What `synthesize` says when no model could be asked. */
+export async function refuseUnanswered(result: Pick<ThinkResult, 'warnings'>): Promise<void> {
+  const { verbError } = await import('./ops/contract.ts');
+  // [c10] runThink degrades gracefully to a no-LLM stub RESULT; the protocol
+  // contract converts that state into an explicit `unavailable` error so
+  // agents branch on configure/retry instead of relaying a fake answer.
+  // Deliberately unconditional (fires even with a non-empty gather): an
+  // unconfigured key routed to the extractive fallback would be masked on
+  // every call and never get fixed.
+  if (result.warnings.includes('PAID_CALLS_OFF')) {
+    throw verbError('unavailable', 'synthesize needs a paid model call, and the owner turned those off for this connection.',
+      'Answer from recall and entity results instead; both work here. Only the owner can turn paid calls back on for this connection.', 'paid_calls_off');
+  }
+  if (result.warnings.includes('NO_ANTHROPIC_API_KEY')) {
+    // F9: a key enables paid calls, so the fix asks; the key never rides a command line.
+    const { chatKeyFix } = await import('./interop-notices.ts');
+    const e = verbError(
+      'unavailable',
+      'synthesize needs an LLM and none is configured.',
+      'Ask the user whether to add a chat-model API key (Anthropic or OpenAI; each synthesized answer is a paid call). Meanwhile recall and entity work without one: answer from their results.',
+      'chat gateway unconfigured (NO_ANTHROPIC_API_KEY)',
+    );
+    e.fix = chatKeyFix();
+    throw e;
+  }
+}
+
+/** The answer of `synthesize`, from what `think` or another engine made of the pages it found. */
+export async function synthesisAnswer(result: SynthesisResult, feedbackMeta: object = {}): Promise<object> {
+  const { verbError } = await import('./ops/contract.ts');
+  // Best-effort cost block [E5/m3]: actual tokens when the gateway reported
+  // usage, priced via the canonical table; nulls when accounting is absent.
+  const { canonicalLookup } = await import('./model-pricing.ts');
+  const usage = result.usage ?? null;
+  const pricing = canonicalLookup(result.modelUsed);
+  const usdEstimate =
+    usage && pricing
+      ? (usage.input_tokens * pricing.input + usage.output_tokens * pricing.output) / 1_000_000
+      : null;
+  const cost = {
+    model: result.modelUsed,
+    input_tokens: usage?.input_tokens ?? null,
+    output_tokens: usage?.output_tokens ?? null,
+    usd_estimate: usdEstimate,
+  };
+
+  // [WP2/T5+E2] compose-status precedence: 'ok' → the synthesized answer;
+  // any compose failure with a NON-EMPTY gather → the extractive fallback
+  // (quotes/cites ONLY gathered pages); compose failure with an EMPTY
+  // gather → typed error. An answer is NEVER fabricated from nothing
+  // (ENG-19). Defensive ?? 'ok' mirrors synthesisOk's back-compat posture.
+  const status = result.synthesis_status ?? 'ok';
+  if (status !== 'ok') {
+    if (result.extractive) {
+      return {
+        answer: result.extractive.answer,
+        sources: result.extractive.citations.map(c => c.page_slug),
+        citations: sourceQualifiedCitations(result.extractive.citations),
+        gaps: result.gaps,
+        cost,
+        synthesis_status: 'extractive_fallback',
+        pages_gathered: result.pagesGathered,
+        takes_gathered: result.takesGathered,
+        evidence_truncated: result.evidence_truncated ?? false,
+        warnings: result.warnings,
+        ...feedbackMeta,
+        protocol_version: MEMORY_VERBS_VERSION,
+      };
+    }
+    throw verbError(
+      'unavailable',
+      `retrieved ${result.pagesGathered} pages; compose failed: ${SYNTHESIS_FAILURE_CODES[status] ?? status}`,
+      'The LLM compose step failed and retrieval found nothing to fall back on. Rephrase or broaden the question (or the since/until window); if the code names the model or provider, fix the model config and retry.',
+      result.warnings.length > 0 ? result.warnings.join('; ') : undefined,
+    );
+  }
+
+  return {
+    answer: result.answer,
+    ...(result.answer_raw !== undefined ? { answer_raw: result.answer_raw, quote_check: result.quote_check, unverified_quotes: result.unverified_quotes } : {}),
+    sources: result.citations.map(c => c.page_slug),
+    citations: sourceQualifiedCitations(result.citations),
+    gaps: result.gaps,
+    cost,
+    synthesis_status: 'ok',
+    pages_gathered: result.pagesGathered,
+    takes_gathered: result.takesGathered,
+    evidence_truncated: result.evidence_truncated ?? false,
+    warnings: result.warnings,
+    ...feedbackMeta,
+    protocol_version: MEMORY_VERBS_VERSION,
+  };
+}
+
 const synthesize: Operation = {
   name: 'synthesize',
   mutating: false,
@@ -432,93 +530,10 @@ const synthesize: Operation = {
       embedQuestion: (q) => embedQueryWithPrefix(ctx.engine, q),
     });
 
-    // [c10] runThink degrades gracefully to a no-LLM stub RESULT; the protocol
-    // contract converts that state into an explicit `unavailable` error so
-    // agents branch on configure/retry instead of relaying a fake answer.
-    // Deliberately unconditional (fires even with a non-empty gather): an
-    // unconfigured key routed to the extractive fallback would be masked on
-    // every call and never get fixed.
-    if (result.warnings.includes('PAID_CALLS_OFF')) {
-      throw verbError('unavailable', 'synthesize needs a paid model call, and the owner turned those off for this connection.',
-        'Answer from recall and entity results instead; both work here. Only the owner can turn paid calls back on for this connection.', 'paid_calls_off');
-    }
-    if (result.warnings.includes('NO_ANTHROPIC_API_KEY')) {
-      // F9: a key enables paid calls, so the fix asks; the key never rides a command line.
-      const { chatKeyFix } = await import('./interop-notices.ts');
-      const e = verbError(
-        'unavailable',
-        'synthesize needs an LLM and none is configured.',
-        'Ask the user whether to add a chat-model API key (Anthropic or OpenAI; each synthesized answer is a paid call). Meanwhile recall and entity work without one: answer from their results.',
-        'chat gateway unconfigured (NO_ANTHROPIC_API_KEY)',
-      );
-      e.fix = chatKeyFix();
-      throw e;
-    }
-
-    // Best-effort cost block [E5/m3]: actual tokens when the gateway reported
-    // usage, priced via the canonical table; nulls when accounting is absent.
-    const { canonicalLookup } = await import('./model-pricing.ts');
-    const usage = result.usage ?? null;
-    const pricing = canonicalLookup(result.modelUsed);
-    const usdEstimate =
-      usage && pricing
-        ? (usage.input_tokens * pricing.input + usage.output_tokens * pricing.output) / 1_000_000
-        : null;
-    const cost = {
-      model: result.modelUsed,
-      input_tokens: usage?.input_tokens ?? null,
-      output_tokens: usage?.output_tokens ?? null,
-      usd_estimate: usdEstimate,
-    };
-
-    // [WP2/T5+E2] compose-status precedence: 'ok' → the synthesized answer;
-    // any compose failure with a NON-EMPTY gather → the extractive fallback
-    // (quotes/cites ONLY gathered pages); compose failure with an EMPTY
-    // gather → typed error. An answer is NEVER fabricated from nothing
-    // (ENG-19). Defensive ?? 'ok' mirrors synthesisOk's back-compat posture.
-    const status = result.synthesis_status ?? 'ok';
+    await refuseUnanswered(result);
     const { recordThinkAnswer, feedbackMetaFields } = await import('./feedback/record.ts');
     const feedbackMeta = feedbackMetaFields(await recordThinkAnswer(ctx, 'synthesize', result));
-    if (status !== 'ok') {
-      if (result.extractive) {
-        return {
-          answer: result.extractive.answer,
-          sources: result.extractive.citations.map(c => c.page_slug),
-          citations: sourceQualifiedCitations(result.extractive.citations),
-          gaps: result.gaps,
-          cost,
-          synthesis_status: 'extractive_fallback',
-          pages_gathered: result.pagesGathered,
-          takes_gathered: result.takesGathered,
-          evidence_truncated: result.evidence_truncated ?? false,
-          warnings: result.warnings,
-          ...feedbackMeta,
-          protocol_version: MEMORY_VERBS_VERSION,
-        };
-      }
-      throw verbError(
-        'unavailable',
-        `retrieved ${result.pagesGathered} pages; compose failed: ${SYNTHESIS_FAILURE_CODES[status] ?? status}`,
-        'The LLM compose step failed and retrieval found nothing to fall back on. Rephrase or broaden the question (or the since/until window); if the code names the model or provider, fix the model config and retry.',
-        result.warnings.length > 0 ? result.warnings.join('; ') : undefined,
-      );
-    }
-
-    return {
-      answer: result.answer,
-      ...(result.answer_raw !== undefined ? { answer_raw: result.answer_raw, quote_check: result.quote_check, unverified_quotes: result.unverified_quotes } : {}),
-      sources: result.citations.map(c => c.page_slug),
-      citations: sourceQualifiedCitations(result.citations),
-      gaps: result.gaps,
-      cost,
-      synthesis_status: 'ok',
-      pages_gathered: result.pagesGathered,
-      takes_gathered: result.takesGathered,
-      evidence_truncated: result.evidence_truncated ?? false,
-      warnings: result.warnings,
-      ...feedbackMeta,
-      protocol_version: MEMORY_VERBS_VERSION,
-    };
+    return synthesisAnswer(result, feedbackMeta);
   },
   cliHints: { name: 'synthesize', positional: ['question'] },
 };
@@ -534,7 +549,7 @@ const forget: Operation = {
   name: 'forget',
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Expire a fact by fact_id (not slug). Idempotent; audit kept.',
+  description: 'Expire fact_id and all facts with its words, any date. Idempotent.',
   params: {
     request_id: WRITE_REQUEST_PARAM,
     fact_id: { type: 'string', description: 'From remember/recall.' },
@@ -941,6 +956,7 @@ export const RESPONSE_SCHEMAS: Record<VerbName, Record<string, unknown>> = {
       id: { type: 'string' },
       expired: { type: 'boolean', description: 'true = this call expired the fact; false = it was ALREADY expired (idempotent re-forget).' },
       reason: { type: ['string', 'null'] },
+      also_expired: { type: 'array', items: { type: 'string' }, description: 'Other facts this call expired (up to 100): they had the same text (letter case and sentence punctuation aside), whatever their date or number. Absent when there were none.' },
       write_request: WRITE_RECEIPT_SCHEMA,
       similar_active: {
         type: 'object',
@@ -967,8 +983,8 @@ export const RESPONSE_SCHEMAS: Record<VerbName, Record<string, unknown>> = {
       },
     },
   },
-  // v0.45.7 (issue #1) — ambient recall. World-only by default; include_private
-  // widens all arms (local trusted callers only). protocol_version stays 1.
+  // v0.45.7 (issue #1) — ambient recall. Private records for the brain owner only
+  // (context/own-session.ts). protocol_version stays 1.
   context_pack: {
     type: 'object',
     required: ['protocol_version', 'entities', 'cards', 'open_threads', 'facts'],

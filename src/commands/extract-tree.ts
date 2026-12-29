@@ -15,7 +15,11 @@ import { listSkipWorktreePaths } from '../core/sync-reconcile.ts';
 import { readGitSourceHolds } from '../core/persistence/sync-holds.ts';
 import { readSlugRootMode } from '../core/sync-anchor.ts';
 import { discoverGitRoot } from '../core/sync-git.ts';
-import { relativeEscapesRoot } from '../core/path-confine.ts';
+import { resolveSourceId, SourceTargetError } from '../core/source-resolver.ts';
+import { ALL_SOURCES } from '../core/source-id.ts';
+import { otherSourceOwning } from '../core/write-through.ts';
+import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
+import { isHostAbsolutePath, msysToNativePath, relativeEscapesRoot } from '../core/path-confine.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, isPrunedUnreadableDir, isSubtreeExcludedDir, type UncheckablePath } from './sync/uncheckable.ts';
@@ -166,7 +170,7 @@ function* markdownWalkDir(
       const relDir = relative(dir, full).split(sep).join('/');
       if (!(includeHidden && includeHidden.length > 0) && isRetiredAtomPath(rootRelative ? rootRelative(relDir) : relDir)) continue;
       yield* markdownWalkDir(dir, full, emit, metafilePages, metafilePage, onUnreadable, rootRelative, includeHidden);
-    } else if (st.isFile() && entry.endsWith('.md') && !entry.startsWith('_')) {
+    } else if (st.isFile() && /\.md$/i.test(entry) && !entry.startsWith('_')) {
       const rel = relative(dir, full);
       if (!isSyncable(rel, { strategy: 'markdown', metafilePage, includeHidden, scopeRel: rootRelative })) continue;
       emit({ path: full, relPath: rel });
@@ -482,4 +486,27 @@ export async function withEndpointPageTypes<T>(repoPath: string, tree: MarkdownT
       catch { types.set(slug, 'unknown'); }
     }
   }
+}
+
+/**
+ * #13503: the source an extraction without --dir works on, and the folder of that same source. The two used to be looked up
+ * apart, so the files of one source could replace the links of another. `sync.repo_path` is the folder of `default` only, and
+ * not even that when it lies in another source's folder. A managed brain reads the pages of `all` and `timeline` from the
+ * database, so a source named there needs no folder.
+ */
+export async function extractRoot(engine: BrainEngine, opts: { sourceId?: string; mode: string; dryRun: boolean }): Promise<{ dir: string; sourceId: string } | { refusal: string }> {
+  let sourceId: string;
+  try { sourceId = await resolveSourceId(engine, opts.sourceId); }
+  catch (error) { if (error instanceof SourceTargetError) return { refusal: error.message }; throw error; }
+  if (sourceId === ALL_SOURCES) return { refusal: `gbrain extract ${opts.mode} reads the folder of one source. Name it with --source-id <id>, or read the synced pages of every source with --source db.` };
+  const own = (await engine.readSourceRow(sourceId))?.local_path?.trim();
+  const legacy = own || sourceId !== 'default' ? undefined : (await engine.getConfig('sync.repo_path'))?.trim();
+  const dir = msysToNativePath(own || legacy || '');
+  const owner = legacy ? await otherSourceOwning(engine, sourceId, dir, false) : null;
+  if (dir && isHostAbsolutePath(dir) && !owner) return { dir, sourceId };
+  if (!dir && opts.sourceId !== undefined && opts.mode !== 'links' && !opts.dryRun && await managedPersistenceEnabled(engine)) return { dir: '.', sourceId };
+  const why = owner ? `Source "${sourceId}" has no folder of its own: sync.repo_path is in the folder of source "${owner}".`
+    : dir ? `The folder saved for source "${sourceId}" (${dir}) isn't an absolute path, so it could be any folder.`
+    : `No brain directory configured: source "${sourceId}" has no folder.`;
+  return { refusal: `${why} Read its synced pages with gbrain extract ${opts.mode} --source db --source-id ${sourceId}, or pass --dir <path>.` };
 }

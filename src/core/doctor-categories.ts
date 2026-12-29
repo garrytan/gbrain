@@ -154,6 +154,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'auto_chronicle_default_on',
   'chronicle_config_invalid',
   'chronicle_duplicate_events',
+  // #13349: an on/off setting whose stored word does not do what it says.
+  'config_switch_words',
   'facts_drain',
   'fact_take_vectors',
   'code_chunk_metadata',
@@ -283,6 +285,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'dirty_age',
   'commits_outside_source_root',
   'quarantined_changes',
+  // #13111: a removed, unhardened or moved source whose repository still pushes (doctor/checks/backup-still-on.ts).
+  'backup_still_on',
   // PR B: commits in a source checkout that gbrain's commit ledger does not name, and page files left uncommitted (doctor/checks/foreign-writers.ts).
   'foreign_writers',
   'takes_count',

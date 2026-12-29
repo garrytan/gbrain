@@ -7,21 +7,28 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { VERSION } from '../../version.ts';
 import { PGLiteEngine } from '../pglite-engine.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
-import { configDir, type GBrainConfig } from '../config.ts';
+import { RESTORE_HOLD_PREFIX } from '../autopilot-paths.ts';
+import { configDir, getDbUrlSource, namesDefaultPglitePath, type GBrainConfig } from '../config.ts';
+import { loadGbrainEnvFile } from '../gbrain-env-file.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { backupDumpFailed, sweepStaleRuntimeArtefacts } from './runtime-artefacts.ts';
 import { AgentInstallError, checkedManagedPaths, checkedRoot, confinedPath, privateWrite, readFileConfigState, readInstallReceipt, syncDirectory, type AgentInstallReceipt, sha256 } from '../agent-install/state.ts';
 import { rustEngineRetired, rustEngineRetiredHere } from '../retired-rust-engine.ts';
 import { extractPgliteDump, hashFile, isBackupArchiveFile, readBackupArchive, readBackupManifest, writeBackupArchive, type ArchiveManifest } from './archive.ts';
-import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, type RestoreQuarantine } from './quarantine.ts';
+import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, savesCancelledByRestore, type RestoreQuarantine } from './quarantine.ts';
 import { withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
+import { checkedSchemaPacks, collectSchemaPacks, restoreSchemaPacks, secretStoreLeftOut, type ArchivedSchemaPack } from './beside-the-database.ts';
 import { checkedSourceNames, collectOutsideFiles, giveBackNames, publishWithOutside, recordRestoredSources, restoredSourceLines, type ArchivedSource, type SourceFileOptions } from './source-files.ts';
-import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
+import { hasUnfinishedRecovery, holdsSharedSkillAuthority, quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
+import { isMissingSchemaObject } from '../utils.ts';
+import { suppressConnectRootRefresh } from '../persistence/filesystem-guard.ts';
 import { protectNewBackupPath } from './private-path.ts';
+import { recordFullBackup } from './status-file.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
-import { finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurgesInRestore, purgeLinesFromDatabase, startPurgeRecord, markExistingRecord, type PurgeMirrorLine, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
+import { adoptSourceIncarnations } from '../engine-sql/facts-purge.ts';
+import { finalizeReplayedPurgeRestore, laterIncarnations, PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurgesInRestore, purgeLinesFromDatabase, startPurgeRecord, markExistingRecord, type PurgeMirrorLine, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
 import { inspectLockHolder } from '../pglite-lock.ts';
 import { sealedForBackup } from '../creds/vault-seal.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
@@ -43,6 +50,8 @@ interface BackupMetadata {
   installation: AgentInstallReceipt | null;
   /** The encrypted `.gbrain/credentials.json`, without the part that the machine key opens. Here and not among the files, because an older gbrain refuses an archive with a file outside the managed paths. */
   saved_keys?: { file: string; sha256: string };
+  /** Absent from an archive made before packs were archived. */
+  schema_packs?: ArchivedSchemaPack[];
 }
 
 const MAX_SAVED_KEYS_CHARS = 4 * 1024 * 1024;
@@ -159,7 +168,25 @@ export function rebaseManagedConfig(config: GBrainConfig, originalRoot: string, 
   return result;
 }
 
-export async function createPgliteBackup(options: { output: string; root?: string } & SourceFileOptions): Promise<{ archive: string; manifest: ArchiveManifest; kept_pages?: number }> {
+const UNFINISHED_RECOVERY = 'This archive would not restore (restore_recovery_required): this brain holds a file change that was interrupted and never finished. '
+  + 'Run gbrain repair stuck-recovery to see what it waits for (if that lists nothing, gbrain sources writer status does), finish it, then make a new backup.';
+
+/** What a restore would refuse this archive for. A warning only: the archive still holds every page. A schema from before the recovery columns has nothing to finish. */
+async function restoreBlockers(engine: PGLiteEngine): Promise<string[]> {
+  const pending = await hasUnfinishedRecovery(engine).catch((error: unknown) => {
+    if (isMissingSchemaObject(error, 'table', ['persistence_requests', 'persistence_effects', 'persistence_topology_changes', 'persistence_worktrees'])
+      || isMissingSchemaObject(error, 'column', ['recovery', 'recovery_bytes', 'publication_started'])) return false;
+    throw error;
+  });
+  return pending ? [UNFINISHED_RECOVERY] : [];
+}
+
+export async function createPgliteBackup(options: { output: string; root?: string } & SourceFileOptions): Promise<{ archive: string; manifest: ArchiveManifest; restore_blockers: string[]; kept_pages?: number }> {
+  if (options.root === undefined) {
+    loadGbrainEnvFile(configDir);
+    const from = getDbUrlSource();
+    if (from?.startsWith('env:')) throw postgresBackupRefusal(from.slice('env:'.length));
+  }
   const root = checkedRoot(options.root ?? dirname(configDir()));
   if (!isAbsolute(options.output)) throw new AgentInstallError('absolute_output_required', 'Backup output must be an absolute path.');
   const output = resolve(options.output);
@@ -171,7 +198,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     if (state.kind === 'present' && !state.config.remote_mcp && (state.config.engine === 'postgres' || state.config.database_url)) throw postgresBackupRefusal();
     throw new AgentInstallError('pglite_required', 'Full local snapshots require an existing file-configured PGLite brain.');
   }
-  const dbPath = state.config.database_path;
+  const dbPath = namesDefaultPglitePath(state.config) ? join(root, '.gbrain', 'brain.pglite') : state.config.database_path;
   if (typeof dbPath !== 'string' || !existsSync(dbPath)) {
     throw new AgentInstallError('unmanaged_database_path', 'This recovery format requires .gbrain/brain.pglite within the selected root.');
   }
@@ -189,6 +216,8 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     const receipt = readInstallReceipt(root);
     // The engine holds its real PGLite writer lock until publication completes.
     await engine.connect({ engine: 'pglite', database_path: dbPath });
+    const restore_blockers = await restoreBlockers(engine);
+    const brainId = await engine.readPersistenceBrainId().catch(() => null); // silent-read-ok: an older schema has no brain id; the backup is whole, only the check can't count it
     // A record from before there were markers gets its own now, while the database that knows every purge is open.
     await markExistingRecord(engine, join(root, '.gbrain'));
     const rows = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources ORDER BY id');
@@ -209,7 +238,8 @@ export async function createPgliteBackup(options: { output: string; root?: strin
       throw new AgentInstallError('writers_active', 'Managed files or configuration changed during backup. Pause writers and retry.');
     }
     const kept = await countKeptPages(engine);
-    const outside = collectOutsideFiles({ root, work, sources, managedPaths, config: state.config, used: [{ path: 'database.tar', size: dump.size }, ...inventoryBefore], skip: options.skipSources, onSize: options.onSize });
+    const outside = collectOutsideFiles({ root, work, sources, managedPaths, config: state.config, syncRepoPath: await engine.getConfig('sync.repo_path'), used: [{ path: 'database.tar', size: dump.size }, ...inventoryBefore], skip: options.skipSources, onSize: options.onSize });
+    const schemaPacks = collectSchemaPacks(join(root, '.gbrain')), secretStore = await secretStoreLeftOut(engine, join(root, '.gbrain'));
     const savedKeys = savedKeysIn(root); // one read of a file that is only ever replaced whole
     const manifest = await publishWithOutside(outside, work, state.config, async outside => {
       const archivedPaths = [...managedPaths, ...outside.managed];
@@ -225,8 +255,9 @@ export async function createPgliteBackup(options: { output: string; root?: strin
         managed_paths: archivedPaths, source_names: outside.names, source_files_left_out: outside.leftOut, installation: receipt,
         credential_references: credentialReferences,
         ...(savedKeys.saved_keys ? { saved_keys: savedKeys.saved_keys } : {}),
+        schema_packs: schemaPacks.packs,
         omitted: [
-          ...savedKeys.said,
+          ...savedKeys.said, ...secretStore, ...schemaPacks.omitted,
           'Runtime packages and Bun; reinstall with gbrain-setup.',
           'Known standalone credential/environment filenames and cache/browser/backup directories are excluded from managed trees; their paths are inventoried. Other memory files may contain secrets.',
           'Unmanaged files, including .gbrain/credential-deliveries, browser sessions, git metadata, caches and prior backups outside managed data paths, are not included.',
@@ -245,7 +276,8 @@ export async function createPgliteBackup(options: { output: string; root?: strin
         ...outside.files,
       ]);
     });
-    return { archive: output, manifest, ...(kept ? { kept_pages: kept } : {}) };
+    if (brainId && !restore_blockers.length) recordFullBackup(root, { brain_id: brainId, created_at: (manifest as unknown as BackupMetadata).created_at, archive: output });
+    return { archive: output, manifest, restore_blockers, ...(kept ? { kept_pages: kept } : {}) };
   } finally {
     try { await engine.disconnect(); } finally {
       try { if (work) rmSync(work, { recursive: true, force: true }); } finally { lock.release(); }
@@ -291,6 +323,26 @@ function isRetiredRustArchive(archive: string): boolean {
   try { return readBackupManifest(archive).kind === 'gbrain-rust'; }
   // silent-read-ok: the restore below reads the same archive and reports what is wrong with it
   catch { return false; }
+}
+
+/**
+ * An archive keeps the schema of the GBrain that made it, and the quarantine and the purge replay read today's tables and
+ * columns, so the staged copy is upgraded first, as its first normal open would do. It still carries the original brain's
+ * id and folders: nothing about them is recorded on this machine. `sources`: what a source from before sources had an
+ * incarnation is called in the purges made since, which would not find it under a new one.
+ */
+async function upgradeStagedCopy(engine: PGLiteEngine, config: GBrainConfig, sources: ReadonlyArray<{ id: string; incarnation: string }>): Promise<void> {
+  suppressConnectRootRefresh(engine);
+  await adoptSourceIncarnations((sql, params) => engine.executeRaw(sql, params), sources);
+  const { embedding_dimensions: dimensions, embedding_model: model } = config;
+  await engine.initSchema(dimensions && model ? { embedding: { dimensions, model } } : {});
+}
+
+/** The refusal of an archive whose database could not be upgraded. Nothing is published, and the archive stays as it is. */
+function schemaUpgradeFailed(metadata: BackupMetadata, cause: unknown): AgentInstallError {
+  // A backup made as the first command after an update names the new version, while its database is still the old one.
+  const maker = metadata.gbrain_version === VERSION ? null : metadata.gbrain_version;
+  return new AgentInstallError('backup_schema_upgrade_failed', `The database in this archive has schema ${metadata.schema_version}${maker ? `, from gbrain ${maker},` : ''} and could not be upgraded to the current one: ${cause instanceof Error ? cause.message : String(cause)}. The archive is unchanged. Restore it with ${maker ? `gbrain ${maker} (bun install -g github:garrytan/gbrain#v${maker})` : 'the gbrain version you used before the last update'}, then update gbrain and open the restored brain.`);
 }
 
 /**
@@ -340,7 +392,13 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     if (!Number.isInteger(databaseSchema) || databaseSchema !== metadata.schema_version) {
       throw new AgentInstallError('backup_schema_mismatch', 'The archived database schema does not match the backup inventory. Preserve the archive and use a verified backup.');
     }
-    // No initSchema, migration, sync, provider request, or worker is run here.
+    const mirror = options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE);
+    // A brain whose embedding model is unknown can't be upgraded before its owner migrates the embeddings: it restores as it is.
+    if (databaseSchema < LATEST_VERSION && (await engine.getConfig('embedding_model'))?.trim()) {
+      await holdsSharedSkillAuthority(engine, mode);
+      await upgradeStagedCopy(engine, state.config, laterIncarnations(readPurgeMirror(mirror), metadata.created_at)).catch(cause => { throw schemaUpgradeFailed(metadata, cause); });
+    }
+    // No sync, provider request, or worker is run here.
     // Restore changes are committed in ONE database transaction.
     let quarantined = 0;
     let execution: RestoreQuarantine;
@@ -349,7 +407,9 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     let rebuiltDerived: Map<string, ReplayedPurgeSourceRebuild> | undefined;
     let deferredCoverage: DeferredCoverageRestored | undefined;
     const live = await originalPurges(metadata.original_root, stage);
+    let restoredAt = '';
     await engine.transaction(async tx => {
+      restoredAt = (await tx.executeRaw<{ at: string }>('SELECT now()::text AS at'))[0]!.at;
       sharedSkills = await quarantineSharedSkillRestore(tx, restoreId, options);
       await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
       execution = await quarantineRestoredExecution(tx, { sources: metadata.sources, originalRoot: metadata.original_root, root, managedPaths: metadata.managed_paths, restoreId });
@@ -358,7 +418,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
       // W1 (BELIEF_LEDGER.md 8): purges made after the archive are replayed before the root is published; coverage.restored names the archive time.
       const mirror = options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE);
       purgeReplay = await replayPurgesInRestore(tx, {
-        lines: readPurgeMirror(mirror),
+        lines: readPurgeMirror(mirror), // read again: the original brain may have purged something during the upgrade
         record: readPurgeRecord(mirror),
         confirmed: options.recordConfirmed,
         ...(live ? { live } : {}),
@@ -382,6 +442,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     // #6696 (A1): the restore failed every pending effect; their requests give back their unused reservations.
     await trueUpRequests(engine, (await engine.executeRaw<{ request_id: string }>(
       "SELECT DISTINCT request_id FROM persistence_effects WHERE error_code IN ('restore_recovery','restore_new_brain')")).map(row => row.request_id));
+    const cancelled = sharedSkills ? await savesCancelledByRestore(engine, restoredAt) : { saves: [], notices: [] };
     await engine.executeRaw('CHECKPOINT');
     const restoredDatabase = engine.db;
     await engine.disconnect();
@@ -395,10 +456,11 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     if (metadata.saved_keys !== undefined) privateWrite(join(home, 'credentials.json'), metadata.saved_keys.file);
     delete config.database_url;
     privateWrite(join(home, 'config.json'), JSON.stringify(config, null, 2) + '\n');
-    privateWrite(join(home, 'restore-detached.json'), JSON.stringify({ restore_id: restoreId, ...execution! }, null, 2) + '\n');
+    privateWrite(join(home, 'restore-detached.json'), JSON.stringify({ restore_id: restoreId, ...execution!, ...(cancelled.saves.length ? { unfinished_saves: cancelled.saves } : {}) }, null, 2) + '\n');
+    restoreSchemaPacks(home, checkedSchemaPacks(metadata.schema_packs));
     recordRestoredSources(home, metadata.sources, keptFiles.managed);
     startPurgeRecord(home);
-    privateWrite(join(home, 'autopilot-paused'), `Paused by backup restore ${restoreId}. Review the reconnect inventory before explicitly resuming automation.\n`);
+    privateWrite(join(home, 'autopilot-paused'), `${RESTORE_HOLD_PREFIX}${restoreId}. Review the reconnect inventory before explicitly resuming automation.\n`);
     if (sharedSkills) for (const entry of manifest.entries) {
       if (!entry.path.startsWith('files/') || !isPhysicalRootMetadata(basename(entry.path)) || !existsSync(confinedPath(payload, entry.path))) continue;
       const destination = confinedPath(home, `restore-ownership/${entry.path.slice(6)}`);
@@ -438,7 +500,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     const replayWarning = !unlisted && !unapplied.length ? [] : [unlisted
       ? `This backup can't show what was purged after it was made. Purges made after the archive (${metadata.created_at}) were not replayed: no purge mirror could be read under ${metadata.original_root}, so GBrain cannot tell whether there were any. Restore again into a new root with the original brain's .gbrain/${PURGE_MIRROR_FILE} in place, or name a copy of it with gbrain backup restore --purge-mirror <absolute path>; otherwise what was purged after that time may be back: purge it again (gbrain forget <id> --purge for a fact, gbrain delete <slug> --purge --dry-run for a page).`
       : `Purge replay is ${purgeReplay.state} for request(s) ${unapplied.map(r => `${r.request_id} (${r.outcome})`).join(', ')}: review them and run those purges again if the content is still present.`];
-    const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...named.notices, ...keptFiles.notices, ...detachedConfig, ...execution!.reconnect,
+    const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...named.notices, ...keptFiles.notices, ...detachedConfig, ...execution!.reconnect, ...cancelled.notices,
       ...restoredSourceLines(metadata.sources, keptFiles.managed, root, purgeReplay.replays.length > 0), ...replayWarning, ...purgeReplayNotes(purgeReplay, metadata.created_at), 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
     privateWrite(receiptPath, JSON.stringify({ format_version: 1, restore_id: restoreId, state: 'ready', original_root: metadata.original_root, shared_skills: sharedSkills, quarantined_jobs: quarantined, reconnect_required: reconnect, purge_replay: purgeReplay, launcher_ready: false, setup_required: true, native_automation_started: false }, null, 2) + '\n');
     syncDirectory(root);

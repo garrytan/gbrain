@@ -1199,7 +1199,7 @@ later stale turn leaves it alone; a `--from-json -` catalog, which only its
 adapter rebuilds, never gets one); the rebuild runs from
 `gbrain skills index build` (which prints the exact command in
 `skills index status`). For a `--dir` or `--claude-plugins` catalog the turn
-checks file sizes and mtimes, at most 1,024 per turn and a full sweep at most
+checks file sizes and mtimes, at most 512 per turn and a full sweep at most
 once a minute;
 `skills index status` re-reads the source and re-hashes the index. A bundled
 catalog is stale after a gbrain upgrade; a `--from-json` catalog is never
@@ -1543,7 +1543,9 @@ no owner-only suggestions, and before version 18 it does not record skill
 activations in `skill-activated.json`, and before version 23 it can restart its
 worker while that is still loading, which delays suggestions after a start on a
 busy machine, and before version 24 the first turn after a gateway start is
-slower and may get no suggestions. This happens when only the state was refreshed
+slower and may get no suggestions, and before version 25 a turn OpenClaw retries
+after its first skill lookup failed can carry the session-start brief or the
+suggestions twice. This happens when only the state was refreshed
 (`--skills-index-only`, which the plugin runs on its own after a gbrain
 upgrade), or when the files are new but the gateway has not restarted since
 (doctor reads the version each logged turn ran). Rerun the `gbrain setup

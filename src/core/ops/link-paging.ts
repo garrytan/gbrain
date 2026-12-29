@@ -33,9 +33,10 @@ const CURSOR_PREFIX = 'lk1.';
 /** Params that select the listing: a cursor is bound to them, and a continuation carries them. */
 const LISTING_PARAMS = ['slug', 'link_type', 'status', 'as_of', 'during', 'source_id', 'all_sources', 'type'] as const;
 
-export interface LinkListing {
+/** Where a page of rows ends: a link's id, or what an engine without ids to show puts in its place. */
+export interface LinkListing<Place = number> {
   limit: number;
-  afterId?: number;
+  afterId?: Place;
   all: boolean;
   binding: string;
 }
@@ -45,7 +46,7 @@ const commandOf = (opName: LinkOp) => (opName === 'get_links' ? 'links' : 'backl
 export const linkId = (l: Link): number => Number((l as PagedLink).link_id);
 
 function listingArgs(p: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(LISTING_PARAMS.filter(k => p[k] !== undefined).map(k => [k, p[k]]));
+  return Object.fromEntries([...LISTING_PARAMS, 'group'].filter(k => p[k] !== undefined).map(k => [k, p[k]]));
 }
 
 function cliArgs(args: Record<string, unknown>): string[] {
@@ -73,23 +74,27 @@ function bindingOf(opName: LinkOp, p: Record<string, unknown>, policy: PageReadP
   return createHash('sha256').update(JSON.stringify([opName, ...LISTING_PARAMS.map(k => p[k] ?? null), ...scope])).digest('hex').slice(0, 16);
 }
 
-function decodeCursor(raw: unknown, binding: string): number | null {
+const isLinkId = (i: unknown): i is number => typeof i === 'number' && Number.isSafeInteger(i) && i >= 0;
+
+function decodeCursor<Place>(raw: unknown, binding: string, isPlace: (i: unknown) => i is Place): Place | null {
   if (typeof raw !== 'string' || !raw.startsWith(CURSOR_PREFIX)) return null;
   try {
     const payload = raw.slice(CURSOR_PREFIX.length);
     const bytes = Buffer.from(payload, 'base64url');
     if (bytes.length === 0 || bytes.toString('base64url') !== payload) return null;
     const c = JSON.parse(bytes.toString('utf8')) as { i?: unknown; b?: unknown };
-    return c.b === binding && typeof c.i === 'number' && Number.isSafeInteger(c.i) && c.i >= 0 ? c.i : null;
+    return c.b === binding && isPlace(c.i) ? c.i : null;
   } catch {
     return null;
   }
 }
 
-const encodeCursor = (id: number, binding: string) => CURSOR_PREFIX + Buffer.from(JSON.stringify({ i: id, b: binding })).toString('base64url');
+const encodeCursor = (id: unknown, binding: string) => CURSOR_PREFIX + Buffer.from(JSON.stringify({ i: id, b: binding })).toString('base64url');
 
 /** Validate limit / cursor / all for one link listing. */
-export function parseLinkListing(ctx: OperationContext, opName: LinkOp, p: Record<string, unknown>, policy: PageReadPolicy): LinkListing {
+export function parseLinkListing(ctx: OperationContext, opName: LinkOp, p: Record<string, unknown>, policy: PageReadPolicy): LinkListing;
+export function parseLinkListing<Place>(ctx: OperationContext, opName: LinkOp, p: Record<string, unknown>, policy: PageReadPolicy, isPlace: (i: unknown) => i is Place): LinkListing<Place>;
+export function parseLinkListing(ctx: OperationContext, opName: LinkOp, p: Record<string, unknown>, policy: PageReadPolicy, isPlace: (i: unknown) => i is unknown = isLinkId): LinkListing<unknown> {
   let limit = LINK_READ_DEFAULT_LIMIT;
   if (p.limit !== undefined && p.limit !== null) {
     const n = typeof p.limit === 'string' ? Number(p.limit) : p.limit;
@@ -104,7 +109,7 @@ export function parseLinkListing(ctx: OperationContext, opName: LinkOp, p: Recor
   }
   const binding = bindingOf(opName, p, policy);
   if (p.cursor === undefined || p.cursor === null) return { limit, all: p.all === true, binding };
-  const afterId = decodeCursor(p.cursor, binding);
+  const afterId = decodeCursor(p.cursor, binding, isPlace);
   if (afterId === null) {
     throw opError('link_cursor_invalid',
       `${opName}: cursor is not one this listing returned (another slug, direction, source scope or filter, or not a cursor).`,
@@ -128,7 +133,7 @@ export function cutLinkPage(streams: Link[][], merged: Link[], limit: number): {
 }
 
 /** Pagination meta, the remote notice or the local stderr line; returns the next cursor when the listing continues. */
-export function reportLinkPage(ctx: OperationContext, opName: LinkOp, p: Record<string, unknown>, listing: LinkListing, page: { returned: number; nextId?: number }): string | undefined {
+export function reportLinkPage<Place>(ctx: OperationContext, opName: LinkOp, p: Record<string, unknown>, listing: LinkListing<Place>, page: { returned: number; nextId?: Place }): string | undefined {
   const next = page.nextId === undefined ? undefined : encodeCursor(page.nextId, listing.binding);
   ctx.emitResponseMeta?.('pagination', { limit: listing.limit, returned: page.returned, truncated: next !== undefined, ...(next ? { next_cursor: next } : {}) });
   if (!next) return undefined;
