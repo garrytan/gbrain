@@ -279,8 +279,8 @@ function codexClient(transcript: string | undefined): { name?: string; thread?: 
     const buf = Buffer.alloc(64 * 1024);
     const header = buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0)).split('\n')[0]!;
     if (!header.includes('"session_meta"')) return {};
-    const field = (name: string) => new RegExp(`"${name}"\\s*:\\s*"([^"\\\\]*)"`).exec(header)?.[1];
-    return { name: field('originator'), ...(/"source"\s*:\s*\{/.test(header) || (field('thread_source') ?? 'user') !== 'user' ? { thread: true } : {}) };
+    const thread = /"thread_source"\s*:\s*"([^"\\]*)"/.exec(header)?.[1] ?? 'user';
+    return { name: /"originator"\s*:\s*"([^"\\]*)"/.exec(header)?.[1], ...(/"source"\s*:\s*\{/.test(header) || thread !== 'user' ? { thread: true } : {}) };
   } catch { // silent-read-ok: a rollout that cannot be read names no client
     return {};
   } finally { if (fd !== undefined) closeSync(fd); }
