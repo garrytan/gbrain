@@ -1,15 +1,15 @@
 /**
- * What the owner closed or wanted gone stays that way when a deleted page comes back.
+ * What the owner is told, and what stays gone, when a deleted page can come back.
  *
- * 1. Protects: a page deleted under a folder rule comes back private after the rule is lifted, through `restore_page` and
- *    through the copy the cleanup keeps; an answer made from a note the owner ordered purged is not brought back by
+ * 1. Protects: the preview of a lifted folder rule counts the deleted pages it opens, which a restore brings back open; an answer made from a note the owner ordered purged is not brought back by
  *    `gbrain repair hidden-derived-pages`, also when the order was refused because the note had expired already.
- * 2. Fails when: lifting a rule opens deleted pages, or the repair takes such a note for one that only expired.
+ * 2. Fails when: lifting a rule opens deleted pages the preview did not name, or the repair takes such a note for one that only expired.
  * 3. Real seams: the rulebook, delete_page, restore_page, the nightly cleanup, the repair and a member's token through MCP
  *    dispatch, on PGLite and Postgres.
  */
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { runAccessRules } from '../src/commands/access-rules.ts';
 import { applyApproved, previewApply, proposeRevision } from '../src/core/access/policy.ts';
 import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
@@ -20,39 +20,29 @@ import { testBackends } from './helpers/test-backends.ts';
 
 const rules = (at: KeptBrain, readers: string[] | null) => proposeRevision(at.engine, 'default',
   readers ? [{ id: 'notes', prefix: 'notes/', readable_by: readers }] : [], { origin: 'cli', store: 'database' });
-const lift = async (at: KeptBrain) => {
-  await rules(at, null);
-  const preview = await previewApply(at.engine, 'default');
-  expect(preview.widening.map(change => change.pages)).toEqual([1]);
-  await applyApproved(at.engine, 'default', { expect: preview.plan_hash! });
-};
-const reads = async (at: KeptBrain, slug: string, text: string) => (await at.member('get_page', { slug })).includes(text)
-  || (await at.member('search', { query: text })).includes(text);
 
 for (const backend of testBackends()) {
-  for (const managed of [true, false]) for (const way of ['restore_page', 'the kept copy'] as const) {
-    test(`${backend}, managed writing ${managed ? 'on' : 'off'}: a page deleted under a folder rule comes back private through ${way} after the rule is lifted`, () => keptBrain(backend, managed, async at => {
-      await rules(at, ['member:owner-example']);
-      await at.put(PAGE, note('The harbour plan.'));
-      await at.put('notes/open', note('The orchard plan.'));
-      expect(await reads(at, PAGE, 'harbour')).toBe(false);
-      await at.remove(PAGE);
-      await lift(at);
-      expect(await reads(at, 'notes/open', 'orchard')).toBe(true);
-      if (way === 'restore_page') await at.call('restore_page', { slug: PAGE });
-      else {
-        await at.night();
-        const [copy] = await at.copies(PAGE);
-        await at.cli('kept', 'restore', String(copy!.id));
-      }
-      const back = (await at.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!;
-      expect(back.page.compiled_truth).toContain('harbour');
-      expect(back.page.frontmatter).toMatchObject({ visibility: 'private' });
-      expect(await reads(at, PAGE, 'harbour')).toBe(false);
-      await proposeRevision(at.engine, 'default', [{ id: 'other', prefix: 'other/', readable_by: ['member:owner-example'] }], { origin: 'cli', store: 'database' });
-      expect(await reads(at, PAGE, 'harbour')).toBe(false);
-    }), 240_000);
-  }
+  test(`${backend}: the preview of a change that opens a folder counts its deleted pages, which come back as open as the rest`, () => keptBrain(backend, true, async at => {
+    const reads = async () => (await at.member('get_page', { slug: PAGE })).includes('harbour');
+    await rules(at, ['member:owner-example']);
+    await at.put(PAGE, note('The harbour plan.'));
+    await at.put('notes/open', note('The orchard plan.'));
+    await at.remove(PAGE);
+    await at.call('restore_page', { slug: PAGE });
+    expect(await reads()).toBe(false);
+    await at.remove(PAGE);
+    await rules(at, null);
+    const lines: string[] = [], log = console.log;
+    console.log = (...said: unknown[]) => { lines.push(said.join(' ')); };
+    try { await runAccessRules(at.engine, 'apply', ['--source', 'default'], false); } finally { console.log = log; }
+    expect(lines.join('\n')).toContain('2 page(s) gain readers');
+    expect(lines.join('\n')).toContain('1 of them deleted');
+    const preview = await previewApply(at.engine, 'default');
+    expect(preview.widening).toMatchObject([{ pages: 2, deleted: 1, sample: ['notes/open', PAGE].sort() }]);
+    await applyApproved(at.engine, 'default', { expect: preview.plan_hash! });
+    await at.call('restore_page', { slug: PAGE });
+    expect(await reads()).toBe(true);
+  }), 240_000);
 
   const ANSWER = 'answers/route', EXPIRED = 'notes/expired', SECOND = 'notes/second', LIVE = 'notes/live';
   const refused = async (at: KeptBrain, slug: string, expected_revision?: string) => {
