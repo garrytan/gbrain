@@ -64,7 +64,7 @@
   "conventions/regex-discipline.md": "b75901b28c4cc4849bc8a3806b79307ba0610f33a7e66e2f3f5d7c777aa84985",
   "conventions/salience-and-recency.md": "0ee7f0216f36a5e321673740d148cb0f1113268df19301bb2473a48a728a500b",
   "conventions/schema-evolution.md": "24028e39facb22fd9abbfeea047e2a2538470d0681461b69d3ed64fe59341233",
-  "conventions/search-modes.md": "aa000be5550a43d720425b8634eee62cbf2479bce9a29b8e964aaad446c6cd20",
+  "conventions/search-modes.md": "f61b0ef879d82c691ddc6b58389fd09e175797003363a9db683da2d3a9c9dbb9",
   "conventions/subagent-routing.md": "8b8830b815a9a8581a12b489f966c0b0a39eb9b5f66e905a691a03653eef348d",
   "conventions/test-before-bulk.md": "6b2c52cda9e2cd5f04c15152b3d92aeb7187ab193a15082be0f8a3991a6a5725",
   "conventions/untrusted-content.md": "be8bcf7841e0579e36d066342479d168743b9e9a196b78a4c01b51f0d13657e0",
