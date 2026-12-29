@@ -107,6 +107,25 @@ describe('which row add_link dates belong to', () => {
     expect(rowsAfter([first, ['2024-01-01', '2025-01-01'], third])).toEqual(['manual 2020-01-01..2022-01-01', 'manual-2 2024-01-01..2025-01-01', 'manual-3 2026-01-01..2026-06-01']);
     expect(rowsAfter([[...first, 'crm-2'], [...third, 'crm-2']])).toEqual(['crm-2 2020-01-01..2022-01-01', 'crm-2-2 2026-01-01..2026-06-01']);
   });
+  test('rows under an old name of a renamed target count as its periods', () => {
+    const row = (to: string, source: string, validFrom?: string, validUntil?: string, context = '') => ({ to, type: 'works_at', source, context, ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) });
+    const old = 'companies/old-acme-example', write = (body: string, ...more: Parameters<typeof row>) => upsertLinksFenceRow(body, row(...more), [old]).body;
+    const once = upsertLinksFenceRow('Text.', row(old, 'manual', ...first, 'first stint')).body;
+    const kept = row(old, 'manual', ...first, 'first stint');
+    const rejoined = write(once, ACME, 'manual', '2024-01-01');
+    expect(parseLinksFence(rejoined).rows).toEqual([row(ACME, 'manual', '2024-01-01'), kept]);
+    expect(parseLinksFence(write(rejoined, ACME, 'manual', undefined, '2025-01-01')).rows).toEqual([row(ACME, 'manual', '2024-01-01', '2025-01-01'), kept]);
+    // The first period said again takes the current name, beside the row that has the plain source.
+    const again = write(rejoined, ACME, 'manual', ...first);
+    expect(parseLinksFence(again).rows).toEqual([row(ACME, 'manual', '2024-01-01'), row(ACME, 'manual-2', ...first, 'first stint')]);
+    expect(write(again, ACME, 'manual', ...first)).toBe(again);
+    const both = upsertLinksFenceRow(once, row(old, 'manual', '2024-01-01')).body;
+    expect(parseLinksFence(write(both, ACME, 'manual', undefined, '2025-01-01')).rows).toEqual([row(ACME, 'manual-2', '2024-01-01', '2025-01-01'), kept]);
+  });
+  test('a second day of an event is a row of its own, also beside a row that only has an end', () => {
+    const invest = (body: string, dates: object) => upsertLinksFenceRow(body, { to: ACME, type: 'invested_in', source: 'manual', context: '', ...dates }, [], () => true, true).body;
+    expect(parseLinksFence(invest(invest('Text.', { validUntil: '2021-01-01' }), { validFrom: '2023-02-01' })).rows.map(r => r.source)).toEqual(['manual', 'manual-2']);
+  });
   test('an open period with a later start is still corrected in place', () => {
     expect(rowsAfter([['2020-01-01'], ['2021-01-01']])).toEqual(['manual 2021-01-01..']);
   });
