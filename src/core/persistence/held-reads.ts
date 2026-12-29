@@ -249,6 +249,13 @@ const HOLD_PAGE_JOIN = `FROM op_checkpoints h
       LEFT JOIN pages p ON p.id=(h.completed_keys->0->>'page_id')::int`;
 
 /**
+ * A `file_drift` hold keeps its page, with text the search read like any other, so it touches an answer when that page is
+ * returned. Counting it for a result of the same type, or a query word in its name, put the notice on every answer of a
+ * brain with thousands of them. The other holds, and a held file whose page is gone, may hide text no search could read.
+ */
+const KEEPS_ITS_PAGE_SQL = `(h.completed_keys->0->>'code'='file_drift' AND p.id IS NOT NULL AND p.deleted_at IS NULL)`;
+
+/**
  * Stamps `stale` on hits whose page's newer file is held and returns the
  * per-source coverage of the read scope with (#7165) how many held files could
  * affect this query (retrieval-coverage.ts; every one for an empty result). One
@@ -280,8 +287,8 @@ export async function stampHeldHits(engine: Exec, hits: Array<{ page_id?: number
       UNION ALL
       SELECT NULL, NULL, (SELECT count(*)::int FROM (SELECT 1 ${HOLD_PAGE_JOIN}
         WHERE h.op=$1 AND s.archived IS NOT TRUE AND s.id=ANY($3::text[])${cutoffClause}
-          AND ((h.completed_keys->0->>'page_id')=ANY($2::text[]) OR p.type=ANY($4::text[])
-            OR lower(concat_ws(' ', h.completed_keys->0->>'path', h.completed_keys->0->>'slug', p.title)) ~ ANY($5::text[]))
+          AND ((h.completed_keys->0->>'page_id')=ANY($2::text[]) OR (NOT ${KEEPS_ITS_PAGE_SQL} AND (p.type=ANY($4::text[])
+            OR lower(concat_ws(' ', h.completed_keys->0->>'path', h.completed_keys->0->>'slug', p.title)) ~ ANY($5::text[]))))
         LIMIT ${COVERAGE_COUNT_CAP}) x)`, params);
   } catch (err) {
     if (scope.beforeDate) rethrowCapabilityRefusal(err);
