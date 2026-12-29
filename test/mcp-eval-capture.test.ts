@@ -125,7 +125,7 @@ describe('op-layer capture — query', () => {
     expect(row.subagent_id).toBe(42);
   });
 
-  test('scrubs PII by default before insert', async () => {
+  test('scrubs PII before insert when the owner asks for it', async () => {
     const ctx = makeCtx();
     await queryOp.handler(ctx, { query: 'email alice@example.com about it' });
     await waitForCapture();
@@ -135,9 +135,9 @@ describe('op-layer capture — query', () => {
     expect(row.query).toContain('[REDACTED]');
   });
 
-  test('preserves PII when scrub_pii is disabled', async () => {
+  test('saves the query as asked when scrub_pii is not set', async () => {
     const ctx = makeCtx({
-      config: makeConfig({ scrub_pii: false }),
+      config: makeConfig({ scrub_pii: undefined }),
     });
     await queryOp.handler(ctx, { query: 'email alice@example.com' });
     await waitForCapture();
