@@ -651,8 +651,8 @@ export function safeSynopsis(
 ): string {
   // v0.45.7 ambient recall: world-only by default (the injected-context posture).
   // The ONLY widening caller is the entity-card builder for a trusted-local
-  // include_private pack (entity-card.ts) — the pointer/volunteer arms always
-  // run world-only (turn mode never widens).
+  // pack (entity-card.ts); the pointer and volunteer arms render world rows of a
+  // page's facts and takes.
   const keepVisibility = opts.keepVisibility ?? ['world'];
   const maxLen = opts.maxLen ?? SYNOPSIS_MAX;
   // Redact the whole source field before collapse/clip: a cut or
@@ -717,10 +717,10 @@ export function renderPointerBlock(pointers: ReflexPointer[]): string {
  * trust label before the synopsis (an external page's synopsis is wrapped
  * inline as data); an unlabeled one renders as before.
  */
-export function renderPointerLine(p: Pick<ReflexPointer, 'display' | 'slug' | 'synopsis' | 'trust_tier' | 'origin' | 'unconfirmed'>): string {
+export function renderPointerLine(p: Pick<ReflexPointer, 'display' | 'slug' | 'synopsis' | 'trust_tier' | 'origin' | 'unconfirmed'>, openFirst = true): string {
   const trusted = p.trust_tier ? ` ${renderTrustedInline(p.synopsis, { trust_tier: p.trust_tier, origin: p.origin ?? 'legacy', ...(p.unconfirmed ? { unconfirmed: true as const } : {}) })}` : '';
   const syn = p.trust_tier ? (trusted ? ` —${trusted}` : '') : p.synopsis ? ` — ${p.synopsis}` : '';
-  return `- **${p.display}** → \`${p.slug}\`${syn} (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)`;
+  return `- **${p.display}** → \`${p.slug}\`${syn}${openFirst ? ` (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)` : ''}`;
 }
 
 /**

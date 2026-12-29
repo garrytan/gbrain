@@ -195,10 +195,9 @@ history with regressions flagged inline; `gbrain founder scorecard
 direction, red flags) into a stable JSON contract. MCP op
 `find_trajectory` (read scope, visibility-filtered for remote callers)
 exposes the same data to agents. The probe's `temporal_supersession`
-verdict and the consolidate phase's `valid_until` writeback both
-preserve the `auto-supersession.ts` "NEVER auto-applies" invariant
-— the probe only emits paste-ready commands; only `consolidate`
-writes `valid_until` (a grep guard pins this).
+verdict keeps the `auto-supersession.ts` "NEVER auto-applies" invariant:
+the probe only emits paste-ready commands and never writes `valid_until`
+(a grep guard pins this).
 
 ## See also
 

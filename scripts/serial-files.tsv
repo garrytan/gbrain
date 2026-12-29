@@ -2,6 +2,7 @@
 # class: R1 (process.env mutation) | R2 (mock.module) | global-state (other process-wide state) | exclusive (EXCLUSIVE_FILES in scripts/run-serial-tests.sh).
 # Before adding a row, run: bash scripts/check-test-isolation.sh --as-parallel <file>  (docs/TESTING.md#when-to-quarantine-instead-of-fix)
 path	class	reason
+test/cloud-session-push.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME, PATH and the cloud sandbox signals for the real hooks, bootstrap attach and the CLI push child
 test/fts-language-stamp.serial.test.ts	global-state	global-state: the search language is process-wide state (resetFtsLanguageCache); a real gbrain CLI child opens one on-disk PGLite brain in a temp GBRAIN_HOME
 test/git-gap-path-history-8693.serial.test.ts	global-state	global-state: spyOn hardenedGitStream export to count the bytes a real Git history walk streams; restored in finally
 test/query-expansion-deadline.serial.test.ts	global-state	global-state: configureGateway/resetGateway and the generateObject/generateText transport overrides are process-wide
@@ -565,3 +566,4 @@ test/keep-ignored-files.serial.test.ts	global-state	global-state: replaces conso
 test/hook-long-sessions.serial.test.ts	R1	R1: the hooks read GBRAIN_HOME, GBRAIN_SOURCE and the database variables from process.env, and the chat transport override is process-wide
 test/typed-cost-cap-13605.serial.test.ts	R2	R2: mock.module(../src/core/skillopt/orchestrator.ts) replaces modules for every file in the process
 test/migrate-after-backup-restore.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (init, backup, migrate) that each open one on-disk PGLite brain, and moves it into its own Postgres database
+test/own-session-server-turn.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME); starts serve --http on a local port and ends it with process.emit(SIGINT)
