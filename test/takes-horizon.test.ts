@@ -68,6 +68,18 @@ describe('parseStatedHorizon', () => {
     ['Bluefin-example will open a Berlin office within 18 months', null, null],
     ['Cobalt-example has the strongest team in its market', '2023-03-01', null],
     ['Hollow-example will raise by Q2 2024 and list before 2026', null, null],
+    // #14774: an exact day is the deadline itself, and a year that runs on is never read as the end of that year.
+    ['Basil-example will flower by 2027-03-15.', null, { date: '2027-03-15', basis: 'stated' }],
+    ['Mint-example will flower before 2027-03-15.', null, { date: '2027-03-14', basis: 'stated' }],
+    ['Sage-example will flower before 2027-01-01', null, { date: '2026-12-31', basis: 'stated' }],
+    ['Dill-example will flower by 2027-02-30', null, null],
+    ['Dill-example will flower by 2027-02-30 or by 2028', null, null],
+    ['Fern-example will flower by 2027/03/15', null, null],
+    ['Fern-example will flower before 2027.03.15', null, null],
+    ['Fern-example will flower by the end of 2027-03', null, null],
+    ['Moss-example will win before 2027-28', null, null],
+    ['Moss-example will win by 2027 Q1', null, null],
+    ['Moss-example, runner-up of 2024-25, will win by 2027', null, { date: '2027-12-31', basis: 'stated' }],
   ];
   for (const [claim, since, want] of cases) {
     test(`${claim} (since ${since ?? 'unknown'})`, () => {
@@ -153,5 +165,29 @@ describe('the journal stays private', () => {
     const without = await snapshot();
     expect(withHorizons).toBe(without);
     expect(withHorizons).not.toContain('horizon');
+  });
+});
+
+describe('#14774: horizons an earlier version read as the end of the year', () => {
+  test('the scan lists each with its right day or its removal, and --apply puts them right; an owner horizon and an edited claim stay', async () => {
+    const claims = ['Basil-example will flower by 2027-03-15', 'Mint-example will flower before 2027-03-15', 'Fern-example will flower by 2027/03/15', 'Moss-example will win by 2027/28', 'Sage-example will flower by 2027-04-01'];
+    const [basil, mint, fern, owned, edited] = await Promise.all(claims.map((claim, i) => takeOn(`notes/garden-${i}-example`, 1, claim, '2026-12-01')));
+    for (const id of [basil!, fern!, edited!]) await setTakeHorizon(engine, id, '2027-12-31', 'stated');
+    await setTakeHorizon(engine, mint!, '2026-12-31', 'stated');
+    await setTakeHorizon(engine, owned!, '2027-06-30', 'owner');
+    await engine.executeRaw("UPDATE takes SET claim = 'Sage-example will flower' WHERE id = $1", [edited]);
+    const dates = async () => Object.fromEntries([...await readTakeHorizons(engine, [basil!, mint!, fern!, owned!, edited!])].map(([id, h]) => [id, h.horizon_date]));
+    const before = await dates();
+
+    const preview = await scanStatedHorizons(engine, { apply: false });
+    expect(preview.proposed.filter(p => p.take_id === basil || p.take_id === mint).map(p => [p.horizon_date, p.replaces])).toEqual([['2027-03-15', '2027-12-31'], ['2027-03-14', '2026-12-31']]);
+    expect(preview.retracted).toEqual([{ take_id: fern!, claim: claims[2]!, horizon_date: '2027-12-31' }]);
+    expect(await dates()).toEqual(before);
+
+    const applied = await scanStatedHorizons(engine, { apply: true });
+    expect(applied.cleared).toBe(1);
+    expect(await dates()).toEqual({ [basil!]: '2027-03-15', [mint!]: '2027-03-14', [owned!]: '2027-06-30', [edited!]: '2027-12-31' });
+    const again = await scanStatedHorizons(engine, { apply: false });
+    expect([again.proposed, again.retracted]).toEqual([[], []]);
   });
 });
