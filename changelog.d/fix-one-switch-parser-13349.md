@@ -5,6 +5,7 @@ Four jobs that cost money stopped only for the exact word `false`: after `gbrain
 ### Fixed
 - `true`, `on`, `yes` and `1` mean on, and `false`, `off`, `no` and `0` mean off, in any case, for every on/off setting. This includes nightly synthesis, pinned questions, imported conversations, automatic atom extraction, email open loops and the search switches (#13349).
 - `gbrain config set` refuses any other word for an on/off setting and writes nothing. It used to store the word and print `Set`.
+- `gbrain config set persistence.refresh_barrier true`, which the guides tell you to run, is accepted instead of refused as an unknown key.
 - When you turn on something that costs money, `gbrain config set` says so and prints the command that turns it off.
 
 ### Changed

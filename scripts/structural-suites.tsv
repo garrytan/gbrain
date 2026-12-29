@@ -379,6 +379,7 @@ test/scripts/check-shown.test.ts	the marker	1	readFileSync
 test/scripts/check-test-discriminates.test.ts	(file-level)	7	exec-scan
 test/scripts/check-test-expiry-clocks.test.ts	(file-level)	18	exec-scan
 test/scripts/chunk-visibility-ratchet.test.ts	check-chunk-visibility.ts	6	readFileSync
+test/scripts/ci-artifact-retries.test.ts	a dropped connection to the artifact service does not fail a job whose tests passed	4	readFileSync
 test/scripts/ci-bounded-run.test.ts	(file-level)	7	readFileSync
 test/scripts/ci-doc-deletion-guard.test.ts	workflow contract (.github/workflows/fix-wave-gate.yml)	3	readFileSync
 test/scripts/ci-executed-counts.test.ts	CLI	2	readFileSync
