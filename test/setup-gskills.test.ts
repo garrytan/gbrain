@@ -226,9 +226,14 @@ describe('somebody who had gbrain already', () => {
 
 describe('what GSkills or the network can do wrong', () => {
   const only = (b: Box, vars: Vars) => cli(b, ['setup', 'claude-code', '--gskills', '--json'], vars);
+  const withBrain = async () => {
+    const b = box();
+    expect((await cli(b, ['init', '--pglite', '--no-embedding'])).code).toBe(0);
+    return b;
+  };
 
   test('a changed byte, no archive, a slow download and no network run nothing', async () => {
-    const b = box();
+    const b = await withBrain();
     served = 'changed';
     expect((await only(b, {})).doc.gskills).toMatchObject({ status: 'failed', reason: 'checksum_mismatch' });
     served = 'missing';
@@ -243,7 +248,7 @@ describe('what GSkills or the network can do wrong', () => {
   }, 120_000);
 
   test('every answer, and no readable one', async () => {
-    const b = box();
+    const b = await withBrain();
     for (const [mode, code, want] of [
       ['silent', 1, { status: 'failed', reason: 'no_answer', detail: 'disk full' }], ['text', 1, { status: 'failed', reason: 'no_answer' }], ['exit', 1, { status: 'failed', reason: 'no_answer' }],
       ['failed', 1, { status: 'failed', reason: 'GSKILLS_X', message: "GSkills wasn't added (No space left). GBrain works without it. Try again: gbrain setup claude-code --gskills" }],
@@ -258,7 +263,7 @@ describe('what GSkills or the network can do wrong', () => {
   }, 120_000);
 
   test('Ctrl-C stops GSkills and its processes, and gbrain still answers', async () => {
-    const b = box();
+    const b = await withBrain();
     const running = only(b, { GSKILLS_MODE: 'hang', limits: '{"kill":500}' });
     while (!existsSync(join(b.home, 'leftover'))) await Bun.sleep(50);
     const pid = spawnSync('pgrep', ['-f', `${b.bin.replace('/bin/gbrain', '')}|setup claude-code --gskills --json`], { encoding: 'utf8' }).stdout.trim().split('\n').map(Number);
