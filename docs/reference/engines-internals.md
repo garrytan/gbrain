@@ -1168,7 +1168,7 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain context-pack`, `gbrain delta`, `gbrain synthesize`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
@@ -1227,6 +1227,9 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 - **Links.** `resolve_slugs` finds a page by a part of its name. `get_backlinks` says what links to it: now, on a day (`as_of`), or ever, with the dates (`status: "all"`). `traverse_graph` follows links step by step. `list_pages` gives the pages that changed last, or all of them by name or time.
   `entity` is the card of somebody or something: how its page begins, what is open, its relationships with their dates, its newest facts and the pages that link to it. It takes a name, an alias or a slug, or up to 50 of them. `entity_timeline` tells what happened to it, the oldest first, and `get_recent_salience` (`gbrain salience`) which pages changed lately.
   A link counts only if the caller may read the pages at both ends and the one that says it, and no count, type or notice tells of others. `whoami` says who the caller is to the brain, what he can read and where his saves go.
+- **Sessions.** `context_pack` is the brief at the start of one: the cards of up to 8 people or things, what is open with them, five facts about each, and the ten newest facts of all. `delta` gives the pages and facts that came since a time, a cursor, or the last call with the same `session_id`. Neither has anything that is marked private,
+  because their text goes into a model's context as it is; `gbrain context-pack --include-private` does, on the brain's own machine. Where a session was is in a small file in `~/.gbrain/delta-sessions/`, not in the brain, and goes after a week.
+- **Broad questions.** `synthesize` finds up to 40 passages and 20 saved facts that the caller may read, and the chat model that is set up (`chat_model` in the config, or `GBRAIN_MODEL`) answers from them with the page of each claim. Each answer costs money. Without a model it refuses, and nothing is searched.
 - **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
   `[{"sha256": "…", "member": "alice", "name": "Alice's laptop", "source": "team", "read_only": false}]`. The last three are optional: a name for Git, the source it saves to, and whether it only
   reads. It is read again for each request.
@@ -1284,6 +1287,10 @@ What it does differently from the PostgreSQL engine today:
 | `last_retrieved_at` says when a page was last read | It is `null`: reading a page writes nothing |
 | `entity_timeline` has the paragraph and the number of each entry, and entries of every page that names somebody | `paragraph_id`, `anchor` and `timeline_id` are `null`. An entry on another page counts if it names him and one of the two pages links to the other |
 | `get_recent_salience` has an `emotional_weight` that a nightly job works out, and `recency_bias: "on"` | The weight is always 0, and only `flat` is taken. Pages are ranked by how lately they changed and how many takes they have |
+| `context_pack` looks for a name's words if no page has it, and takes `min_trust`, `include_quarantined`, `counterparty`, `intent`, `profile` and `include_rules`. With `memory.core.enabled` a pack begins with the core memory | It says which names it didn't find and what is most alike (`entity_not_found`), and refuses those arguments by name. There is no core memory. Facts have a `fact_id`, and no number |
+| `delta` takes `since_slug`, `at_risk`, `project` and `beliefs`, says in `cursor_arms` how far it read, and keeps a session's place in the database | It refuses them by name, and has no `cursor_arms`. A cursor is good on this engine only: after a move, pass `since` once |
+| `synthesize` also reads takes and what a metric did over time, and keeps the answer for `gbrain feedback` | It reads pages and saved facts. Nothing of the question or the answer is kept |
+| `synthesize` finds its pages with several searches and by the names in a question | With one, the same as `query`, and with `recall` for the facts |
 | `whoami` lists every capability that needs setting up, and has the features `room` and `known_names_v1` | Embeddings only, and neither feature |
 | `correct` takes `checks` and `resume`, asks at the terminal for a short code, and puts approved rules in front of a session. `gbrain correct` has `--scoped`, `explain` and `--question` | It refuses them by name. A rule is a page that `query` finds, and no session starts with it yet. The answer says so |
 | A rule for a team that a member states is saved as his proposal, and the owner approves it with `gbrain rules approve` | The owner approves it by saving the same rule with `correct`; the proposal's answer has the whole call in `next` |

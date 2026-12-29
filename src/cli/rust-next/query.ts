@@ -27,7 +27,7 @@ const PARAMS = ['query', 'limit', 'offset', 'types', 'since', 'until', 'fields',
 interface Vote { arm: 'vector' | 'keyword'; /** The other name of what the question names, if the page was found by that. */ called?: string; [k: string]: unknown }
 interface Row {
   citation: { source: string; slug: string; revision: string; content_hash: string; chunk: number; part: string | null; bytes: { start: number; end: number } | null };
-  title: string; type: string; text: string; score: number; votes: Vote[]; title_matched: boolean;
+  title: string; type: string; trust_tier: string; text: string; score: number; votes: Vote[]; title_matched: boolean;
   /** The day or moment the page is about, as written. */
   date?: string;
   /** Saved facts of the page that another one replaced, with the one that holds now. */
@@ -284,7 +284,7 @@ export async function runRustNextQuery(config: GBrainConfig, given: Caller, para
   let rows: QueryRow[] = answer.results.map(r => {
     const alias = r.votes.every(v => v.called) ? r.votes[0]?.called : undefined;
     return {
-      slug: r.citation.slug, title: r.title, type: r.type, chunk_text: r.text, score: r.score, source_id: r.citation.source, ...(r.date ? { effective_date: r.date } : {}),
+      slug: r.citation.slug, title: r.title, type: r.type, chunk_text: r.text, score: r.score, source_id: r.citation.source, trust_tier: r.trust_tier, origin: 'unrecorded', ...(r.date ? { effective_date: r.date } : {}),
       citation: { source: r.citation.source, slug: r.citation.slug, revision: r.citation.revision, chunk: r.citation.chunk, part: r.citation.part, bytes: r.citation.bytes ? [r.citation.bytes.start, r.citation.bytes.end] : null },
       ...(p.full ? { chunk_index: r.citation.chunk, content_hash: r.citation.content_hash, title_matched: r.title_matched } : {}),
       ...(alias ? { matched_alias: alias } : {}),

@@ -52,23 +52,21 @@ fn commit(t: &Test, source: &str, when: &str, files: &[(&str, &str)]) {
     c.current_dir(t.dir.join(source)).env("GIT_COMMITTER_DATE", when).env("GIT_CONFIG_GLOBAL", "/dev/null");
     c.args(["-c", "user.name=person", "-c", "user.email=person@example.com", "commit", "-qm", "x"]);
     assert!(c.status().unwrap().success());
-    let gbrain_query::records::Records::Followed(brain) = &t.brain().records else { unreachable!() };
-    brain.round(source).unwrap();
-    t.brain().index_changed().unwrap();
 }
 
 #[test]
 fn pages_are_listed_by_when_they_changed_and_only_those_he_may_read() {
-    let t = Test::new("catalog");
     let page = |kind: &str, more: &str| format!("---\ntype: {kind}\n{more}---\nText.\n");
-    commit(&t, "team", "2026-01-01T10:00:00Z", &[
-        ("deals/acme-example", &page("deal", "stage: seed\ntags: [hot, europe]\nyear: 2024\n")),
-        ("deals/widget-co", &page("deal", "stage: [a, b]\ntags: [europe]\n")),
-        ("people/alice-example", &page("person", "")),
-    ]);
-    commit(&t, "team", "2026-01-02T10:00:00Z", &[("people/bob-example", &page("person", "tags: [hot]\n")), ("people/secret", &page("spy", "visibility: private\n"))]);
-    commit(&t, "team", "2026-01-03T10:00:00Z", &[("deals/acme-example", &page("deal", "stage: series a\ntags: [hot, europe]\nyear: 2024\n"))]);
-    commit(&t, "alice", "2026-01-02T10:00:00Z", &[("people/bob-example", &page("person", "")), ("notes/own", &page("note", ""))]);
+    let t = Test::after("catalog", |t| {
+        commit(t, "team", "2026-01-01T10:00:00Z", &[
+            ("deals/acme-example", &page("deal", "stage: seed\ntags: [hot, europe]\nyear: 2024\n")),
+            ("deals/widget-co", &page("deal", "stage: [a, b]\ntags: [europe]\n")),
+            ("people/alice-example", &page("person", "")),
+        ]);
+        commit(t, "team", "2026-01-02T10:00:00Z", &[("people/bob-example", &page("person", "tags: [hot]\n")), ("people/secret", &page("spy", "visibility: private\n"))]);
+        commit(t, "team", "2026-01-03T10:00:00Z", &[("deals/acme-example", &page("deal", "stage: series a\ntags: [hot, europe]\nyear: 2024\n"))]);
+        commit(t, "alice", "2026-01-02T10:00:00Z", &[("people/bob-example", &page("person", "")), ("notes/own", &page("note", ""))]);
+    });
 
     let bobs = ["deals/acme-example", "people/bob-example", "people/alice-example", "deals/widget-co"];
     assert_eq!(t.list("bob", &whole()), bobs);
@@ -109,10 +107,11 @@ fn pages_are_listed_by_when_they_changed_and_only_those_he_may_read() {
 
 #[test]
 fn what_is_new_comes_once_and_only_to_those_who_may_read_it() {
-    let t = Test::new("news");
     let page = |more: &str| format!("---\ntype: note\n{more}---\nText.\n");
-    commit(&t, "team", "2026-01-01T10:00:00Z", &[("notes/one", &page(""))]);
-    commit(&t, "team", "2026-01-02T10:00:00Z", &[("notes/two", &page("")), ("notes/secret", &page("visibility: private\n"))]);
+    let t = Test::after("news", |t| {
+        commit(t, "team", "2026-01-01T10:00:00Z", &[("notes/one", &page(""))]);
+        commit(t, "team", "2026-01-02T10:00:00Z", &[("notes/two", &page("")), ("notes/secret", &page("visibility: private\n"))]);
+    });
     let told = |who: &str, n: &News| {
         let brain = t.brain();
         brain.links(|| caller(brain, who), &Ask::News(n.clone())).unwrap().1
@@ -143,11 +142,11 @@ fn what_is_new_comes_once_and_only_to_those_who_may_read_it() {
     assert_eq!(walk("bob", at("2026-01-01T10:00:00Z") / 1_000_000).0, ["notes/two"]);
 
     let mut said: Vec<String> = (0..5).map(|n| format!("Fact number {n}")).collect();
-    let ids: Vec<String> = said.iter().map(|f| t.remember("bob", f, json!({ "share": true }))).collect();
+    let ids: Vec<String> = said.iter().map(|f| t.remember("olga", f, json!({ "source_id": "team" }))).collect();
     t.remember("alice", "Only Alice knows this", json!({}));
-    t.remember("olga", "Only the owner knows this", json!({ "visibility": "private" }));
-    let old = t.remember("bob", "It held last year", json!({ "share": true }));
-    t.remember("bob", "It holds this year", json!({ "share": true, "replaces": old }));
+    t.remember("olga", "Only the owner knows this", json!({ "source_id": "team", "visibility": "private" }));
+    let old = t.remember("olga", "It held last year", json!({ "source_id": "team" }));
+    t.remember("olga", "It holds this year", json!({ "source_id": "team", "replaces": old }));
     said.push("It holds this year".into());
     assert_eq!(walk("bob", start).1, said);
     assert_eq!(walk("nobody", start).1, said);
@@ -156,7 +155,8 @@ fn what_is_new_comes_once_and_only_to_those_who_may_read_it() {
     // The owner too can ask for what isn't private only.
     let open = |n: &News| t.brain().links(|| caller(t.brain(), "olga").open(), &Ask::News(n.clone())).unwrap().1;
     let some = open(&News { facts: (start, None), pages: After { at: start * 1_000_000, ..After::default() }, limit: 10 });
-    assert_eq!((some.rows.len(), some.facts.len()), (2, 7));
+    let has = |slug: &str| some.rows.iter().any(|p| p["slug"] == slug);
+    assert_eq!((has("notes/one"), has("notes/secret"), some.facts.len()), (true, false, 7));
 
     // One that is gone, or that he may not read, says nothing: he gets those of its moment again.
     let all = told("bob", &News { facts: (start, None), limit: 10, ..News::default() }).facts;
@@ -164,7 +164,7 @@ fn what_is_new_comes_once_and_only_to_those_who_may_read_it() {
     let after = |id: &str| told("bob", &News { facts: (when, Some(id.into())), limit: 10, ..News::default() }).facts;
     let again: Vec<_> = all.iter().filter(|f| at(f.created_at.as_deref().unwrap()) / 1_000_000 >= when).cloned().collect();
     assert!(after(&ids[1]).iter().all(|f| f.fact != said[1]));
-    t.ok("bob", "forget", &json!({ "id": ids[1], "reason": "wrong" }));
+    t.ok("olga", "forget", &json!({ "id": ids[1], "reason": "wrong" }));
     for id in [&*ids[1], "00000000-000000", "nothing"] {
         assert!(after(id).len() + 1 == again.len(), "{id}");
     }

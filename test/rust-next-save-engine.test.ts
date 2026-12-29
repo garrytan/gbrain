@@ -62,7 +62,7 @@ async function session(member: string | undefined, source?: string, more: string
 
 const SOURCES = ['team', 'default', 'alice', 'bob'];
 /** The tools that the engine answers without a command of its own for each. */
-const LINKS = ['list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience'];
+const LINKS = ['list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'context_pack', 'delta', 'synthesize'];
 const READS = ['query', 'search', 'recall', ...LINKS];
 const repo = (source: string) => join(home, 'pages', source);
 const git = (source: string, ...args: string[]) => {
@@ -415,7 +415,7 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
       cards: (await each(['uma example', 'zorg', 'Umma Exampel', 'plans/zorg-sale'], name => who.call('entity', { name, include_meta: true }))).map(({ latency_ms: _, ...said }: any) => said),
       names: (await who.call('entity', { names: ['zorg', 'Uma Example', 'plans/zorg-sale'] })).results,
       told: await each(['people/uma-example', 'companies/zorg-example', 'plans/zorg-sale'], slug => who.call('entity_timeline', { slug })),
-      lately: (await who.call('get_recent_salience', { slugPrefix: 'plans/' })).map((r: any) => r.slug),
+      lately: (await who.call('get_recent_salience', { slugPrefix: 'plans/zorg' })).map((r: any) => r.slug),
     });
     const before = await reads(agent);
     const [uma, zorg, near, none] = before.cards;
@@ -491,6 +491,91 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     expect(none.out).toBe('No pages found.\n');
     await Promise.all([bob.end(), olga.end()]);
   }, 60_000);
+
+  test('a session starts with a brief, later gets what is new once, and neither has anything private', async () => {
+    const [bob, olga] = await Promise.all([session('bob', 'team'), session('olga', 'team')]);
+    const put = async (who: typeof bob, slug: string, content: string, more = {}) => expect({ slug, ...(await who.call('put_page', { slug, content, ...more })) }).toMatchObject({ slug, status: 'created_or_updated' });
+    await put(bob, 'people/vera-example', '---\ntitle: Vera Example\ntype: person\n---\n# Vera\n\nVera paints boats.\n');
+    const remember = (who: typeof bob, fact: string, more: object) => who.call('remember', { fact, entity: 'people/vera-example', provenance: 'a talk', source_id: 'team', ...more });
+    await remember(bob, 'Vera owes a sketch', { kind: 'commitment', valid_from: '2026-02-01', visibility: 'world' });
+    await remember(olga, 'Vera is broke', { kind: 'fact', visibility: 'private' });
+
+    const brief = await olga.call('context_pack', { entities: ['Vera Example', 'nobody at all'] });
+    expect(validateAgainstSchema(brief, RESPONSE_SCHEMAS.context_pack)).toEqual([]);
+    expect(brief).toMatchObject({ entities: ['Vera Example', 'nobody at all'], cards: [{ slug: 'people/vera-example', source_id: 'team', summary: 'Vera paints boats.' }], open_threads: [{ kind: 'commitment', text: 'Vera owes a sketch' }], entity_facts: [{ fact: 'Vera owes a sketch', slug: 'people/vera-example' }] });
+    expect(brief.facts.length).toBeLessThanOrEqual(10);
+    expect(brief.text).toContain('Vera paints boats.');
+    expect(JSON.stringify(brief)).not.toContain('broke');
+    expect((await olga.call('context_pack', { entities: ['Vera Example'], include_private: true })).entity_facts).toHaveLength(1);
+    expect((await gbrain(['context-pack', '--entities', 'people/vera-example', '--source', 'team'])).out).not.toContain('broke');
+    expect((await gbrain(['context-pack', '--entities', 'people/vera-example', '--source', 'team', '--include-private'])).out).toContain('broke');
+    const small = await bob.call('context_pack', { entities: ['Vera Example'], budget_tokens: 60 });
+    expect(small.budget_used).toBeLessThanOrEqual(60);
+    expect(small.dropped_count).toBeGreaterThan(0);
+
+    // The first call only says where the session starts.
+    const since = (await bob.call('delta', { session_id: 'one' })).since;
+    expect(Math.abs(Date.parse(since) - Date.now())).toBeLessThan(10_000);
+    await put(bob, 'people/wilma-example', '---\ntitle: Wilma Example\ntype: person\n---\nWilma sails.\n');
+    await remember(bob, 'Vera sold a boat', { kind: 'event', visibility: 'world' });
+    await put(olga, 'plans/secret-boat', '---\ntitle: Secret boat\nvisibility: private\n---\nBuy it.\n');
+    await remember(olga, 'Vera lies', { kind: 'fact', visibility: 'private' });
+    const has = (d: any) => [d.pages.some((r: any) => r.slug === 'people/wilma-example'), d.facts.some((r: any) => r.fact === 'Vera sold a boat')];
+    for (const who of [bob, olga]) {
+      const all = await who.call('delta', { since });
+      expect(validateAgainstSchema(all, RESPONSE_SCHEMAS.delta)).toEqual([]);
+      expect(has(all)).toEqual([true, true]);
+      expect(JSON.stringify(all)).not.toMatch(/secret-boat|Vera lies/);
+    }
+    // One at a time brings each of them, and none twice.
+    let cursor = (await bob.call('delta', { since })).next_cursor.cursor;
+    const empty = await soon(async () => { const d = await bob.call('delta', { cursor }); cursor = d.next_cursor.cursor; return d; }, d => d.pages.length + d.facts.length === 0);
+    expect([empty.pages, empty.facts, empty.has_more]).toEqual([[], [], false]);
+    expect((await bob.call('delta', { cursor })).next_cursor.cursor).toBe(cursor);
+    // The session goes on where it was, also after a restart, and nobody else is in it.
+    expect(has(await bob.call('delta', { session_id: 'one' }))).toEqual([true, true]);
+    const again = await session('bob', 'team');
+    expect(has(await again.call('delta', { session_id: 'one' }))).toEqual([false, false]);
+    expect((await olga.call('delta', { session_id: 'one' })).pages).toEqual([]);
+    expect((await gbrain(['delta', '--since', since, '--source', 'team'])).out).toContain('people/wilma-example');
+    for (const args of [{}, { cursor: 'x' }, { since: 'monday' }, { since, counterparty: 'vera' }]) expect((await bob.call('delta', args)).refused).toBe('invalid_params');
+    expect((await bob.call('context_pack', { entities: 7 })).refused).toBe('invalid_params');
+    await Promise.all([bob.end(), olga.end(), again.end()]);
+  }, 90_000);
+
+  test('a broad question is answered from the pages and facts that the caller may read, and never without a model', async () => {
+    const asked: string[] = [];
+    let says = JSON.stringify({ answer: 'Xaver builds kites [people/xaver-example] and likes wind [people/xaver-example].', citations: [{ page_slug: 'people/xaver-example', row_num: null, citation_index: 1 }], gaps: ['Where he lives'] });
+    const model = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: async r => {
+      asked.push(await r.text());
+      return Response.json({ id: 'x', object: 'chat.completion', created: 1, model: 'tiny', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: says } }], usage: { prompt_tokens: 7, completion_tokens: 5, total_tokens: 12 } });
+    } });
+    const none = { ANTHROPIC_API_KEY: '', OPENAI_API_KEY: '', GEMINI_API_KEY: '', VOYAGE_API_KEY: '', GOOGLE_GENERATIVE_AI_API_KEY: '' };
+    const vars = { ...none, GBRAIN_MODEL: 'litellm:tiny', LITELLM_BASE_URL: `http://127.0.0.1:${model.port}/v1`, LITELLM_API_KEY: 'x' };
+    const [bob, olga, bare] = [await session('bob', 'team', [], vars), await session('olga', 'team', [], vars), await session('bob', 'team', [], none)];
+    await bob.call('put_page', { slug: 'people/xaver-example', content: '---\ntitle: Xaver Example\ntype: person\n---\nXaver builds kites.\n' });
+    await bob.call('remember', { fact: 'Xaver likes strong wind for kites', entity: 'people/xaver-example', provenance: 'a talk', visibility: 'world', source_id: 'team' });
+    await olga.call('put_page', { slug: 'plans/kites', content: '---\ntitle: Kites\nvisibility: private\n---\nXaver builds kites that nobody wants.\n' });
+    const question = 'What do we know about Xaver and kites?';
+    const said = await bob.call('synthesize', { question });
+    expect(validateAgainstSchema(said, RESPONSE_SCHEMAS.synthesize)).toEqual([]);
+    expect(said).toMatchObject({ sources: ['people/xaver-example'], citations: [{ slug: 'people/xaver-example', source_id: 'team' }], gaps: ['Where he lives'], synthesis_status: 'ok', cost: { model: 'litellm:tiny', input_tokens: 7, output_tokens: 5 } });
+    expect(said.answer).toContain('Xaver builds kites');
+    expect(asked).toHaveLength(1);
+    expect([asked[0]!.includes('Xaver builds kites.'), asked[0]!.includes('Xaver likes strong wind'), asked[0]!.includes('nobody wants')]).toEqual([true, true, false]);
+    // Her answer is hers alone, so what only she may read is in it.
+    await olga.call('synthesize', { question });
+    expect(asked[1]).toContain('nobody wants');
+    says = 'no envelope';
+    expect(await bob.call('synthesize', { question })).toMatchObject({ synthesis_status: 'extractive_fallback', sources: expect.arrayContaining(['people/xaver-example']) });
+    expect((await bob.call('synthesize', { question: ' ' })).refused).toBe('invalid_params');
+    expect((await bob.call('synthesize', { question, since: 'spring' })).refused).toBe('invalid_params');
+    const refused = await bare.call('synthesize', { question });
+    expect(refused.refused).toBe('unavailable');
+    expect(asked).toHaveLength(3);
+    await Promise.all([bob.end(), olga.end(), bare.end()]);
+    model.stop(true);
+  }, 90_000);
 
   test('a text is kept once, however often it is sent, and never over another page', async () => {
     const [carol, bob] = await Promise.all([session('carol', 'team'), session('bob', 'team')]);

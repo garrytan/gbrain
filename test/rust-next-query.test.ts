@@ -278,7 +278,7 @@ describe('gbrain serve', () => {
     expect(got.get(2).content.slice(1)).toEqual([{ type: 'text', text: expect.stringMatching(/^\[gbrain degraded: embed_unavailable\]/) }]);
     expect(got.get(3).isError).toBe(true);
     expect(got.get(3).content[0].text).toContain('member');
-    expect(got.get(4).tools.map((t: { name: string }) => t.name)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'whoami', 'get_page', 'get_write_request', 'list_write_conflicts']);
+    expect(got.get(4).tools.map((t: { name: string }) => t.name)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'context_pack', 'delta', 'synthesize', 'whoami', 'get_page', 'get_write_request', 'list_write_conflicts']);
     expect(got.get(5).content[0].text).toContain('engine_capability_missing');
     requests = [];
     await run([]);

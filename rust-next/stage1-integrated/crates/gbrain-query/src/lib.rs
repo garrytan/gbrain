@@ -139,6 +139,8 @@ pub struct Row {
     pub title: String,
     #[serde(rename = "type")]
     pub kind: String,
+    /// Whose word the page is.
+    pub trust_tier: String,
     pub text: String,
     /// From 0 to 1, by rank. The best page has 1.
     pub score: f64,
@@ -571,6 +573,7 @@ impl<'a> Search<'a> {
                 },
                 title: page.title.clone(),
                 kind: page.kind.clone(),
+                trust_tier: if page.trust.is_empty() { "unknown".into() } else { page.trust.clone() },
                 text: text.to_owned(),
                 score: e.score,
                 votes: e.votes.clone(),

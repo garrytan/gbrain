@@ -338,7 +338,7 @@ export function maxOutputTokensFor(modelStr: string): number {
   return DEFAULT_MAX_OUTPUT_TOKENS;
 }
 
-function inferIntent(question: string, anchor?: string): string {
+export function inferIntent(question: string, anchor?: string): string {
   if (anchor) return 'entity';
   const q = question.toLowerCase();
   if (/\b(when|history|over time|evolved|since|before|after)\b/.test(q)) return 'temporal';

@@ -143,6 +143,12 @@ const TOOLS = [
     budget_tokens: { type: 'integer', description: 'Most tokens of the text. What has no room comes with the next call.' },
     source_id: SOURCES.source_id,
   }),
+  reads('synthesize', 'An answer to a broad question, made from many pages and saved facts by a model, with the page of each claim. Slow, and each answer costs money. For one name or fact use entity or recall.', {
+    question: { type: 'string', description: 'The question.' },
+    since: { type: 'string', description: 'Only what is from this day on: 2026-08-11.' },
+    until: { type: 'string', description: 'Only what is up to this day.' },
+    source_id: SOURCES.source_id,
+  }, ['question']),
   reads('whoami', 'Who you are to this brain, where your saves go and what you can read.', {}),
 ];
 

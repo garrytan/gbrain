@@ -1,4 +1,4 @@
-/** `list_pages`, `resolve_slugs`, `get_backlinks`, `traverse_graph` and `whoami`, and the way to those in cards.ts and session.ts, on the opt-in Rust engine, with the names, arguments and answers that they have on the others. */
+/** `list_pages`, `resolve_slugs`, `get_backlinks`, `traverse_graph` and `whoami`, and the way to those in cards.ts, session.ts and synthesize.ts, on the opt-in Rust engine, with the names, arguments and answers that they have on the others. */
 import type { GBrainConfig } from '../../core/config.ts';
 import type { Notice, Transport } from '../../core/agent-output.ts';
 import type { Link } from '../../core/types.ts';
@@ -172,8 +172,8 @@ async function list(c: Call): Promise<void> {
 
 const PARAMS = { list_pages: ['type', 'tag', 'limit', 'offset', 'updated_after', 'updated_after_slug', 'updated_after_source_id', 'sort', 'slug_prefix', 'where', 'source_ids'], resolve_slugs: ['partial'], get_backlinks: ['slug', 'status', 'as_of', 'type', 'group', 'limit', 'cursor', 'all'], traverse_graph: ['slug', 'depth', 'link_type', 'direction'],
   entity: ['name', 'names', 'include_meta', 'prefer_source_id', 'variants'], entity_timeline: ['slug', 'after', 'before', 'limit'], get_recent_salience: ['days', 'limit', 'slugPrefix', 'recency_bias'],
-  context_pack: ['entities', 'entity_refs', 'budget_tokens', 'since', 'session_id', 'include_private', 'prefer_source_id'], delta: ['since', 'cursor', 'session_id', 'entities', 'budget_tokens', 'include_private'] };
-const RUNS = { list_pages: list, resolve_slugs: slugs, get_backlinks: backlinks, traverse_graph: graph, entity, entity_timeline: timeline, get_recent_salience: salience, context_pack: pack, delta };
+  context_pack: ['entities', 'entity_refs', 'budget_tokens', 'since', 'session_id', 'include_private', 'prefer_source_id'], delta: ['since', 'cursor', 'session_id', 'entities', 'budget_tokens', 'include_private'], synthesize: ['question', 'since', 'until'] };
+const RUNS = { list_pages: list, resolve_slugs: slugs, get_backlinks: backlinks, traverse_graph: graph, entity, entity_timeline: timeline, get_recent_salience: salience, context_pack: pack, delta, synthesize: async (c: Call) => (await import('./synthesize.ts')).synthesize(c) };
 /** They take a graph's `all_sources` too. */
 const ALL = ['get_backlinks', 'traverse_graph'];
 export type LinksOp = keyof typeof RUNS;
