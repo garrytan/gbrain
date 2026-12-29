@@ -11,6 +11,7 @@
  *    still resolves a rank, a repeat accept rewrites the stored estimate, a brief carries a title or page text, or a
  *    mute, drop or unrelated loop counts as progress.
  */
+import { withEnv } from './helpers/with-env.ts';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -305,13 +306,9 @@ describe('priced job proposals and answers (repo-less PGLite)', () => {
       const zoneless = new Date(at).toISOString().slice(0, -1);
       await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{start}', to_jsonb($1::text)) WHERE slug = $2`, [zoneless, meeting.slug]);
       await engine.executeRaw(`UPDATE pages SET created_at = $1::timestamptz WHERE slug = 'notes/sync-prep'`, [new Date(at - 3_600_000).toISOString()]);
-      const hostZone = process.env.TZ;
-      process.env.TZ = 'Asia/Tokyo';
-      try {
+      await withEnv({ TZ: 'Asia/Tokyo' }, async () => {
         expect(await measured()).toMatchObject({ status: 'measured', done: 1, of: 1 });
-      } finally {
-        if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone;
-      }
+      });
     } finally {
       await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/sync-prep'`, []);
       await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{start}', to_jsonb($1::text)) WHERE slug = $2`, [start, meeting.slug]);

@@ -4,6 +4,7 @@
  * telemetry rows, and the default-off guarantee (with the key unset every
  * surface answers exactly as before). Synthetic data only.
  */
+import { withEnv } from './helpers/with-env.ts';
 import { describe, test, expect, beforeAll, afterAll, beforeEach, spyOn } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -204,16 +205,13 @@ describe('gate precision (UserPromptSubmit)', () => {
     expect((await prompt('What do I know about Alice Example?'))?.trigger).toBe('calendar');
   });
 
-  test('a zone-less stored start is read from its own fields, not in the host zone', async () => {
-    const hostZone = process.env.TZ;
-    process.env.TZ = 'Asia/Tokyo'; // read in the host zone, the start would be 9 hours earlier, so already past
-    try {
+  test('a zone-less stored start is read as UTC, as the old Z text was, not in the host zone', async () => {
+    // Read in the host zone, the start would be 9 hours earlier, so already past.
+    await withEnv({ TZ: 'Asia/Tokyo' }, async () => {
       await fact('Moved to Acme Example as CFO.', 'people/alice-example');
       await meeting('calendar/2026/10/sync-zoneless', 2 * HOUR, ['alice@example.com', 'owner@example.com'], { zoneless: true });
       expect((await prompt('What do I know about Alice Example?'))?.trigger).toBe('calendar');
-    } finally {
-      if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone;
-    }
+    });
   });
 
   test('a meeting past the window, on a stale calendar, or on a private page does not fire', async () => {

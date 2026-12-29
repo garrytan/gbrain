@@ -11,6 +11,7 @@
  * PGLite in-memory ($0).
  */
 
+import { withEnv } from './helpers/with-env.ts';
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -135,10 +136,8 @@ describe('a zone-less midnight valid_from still dates its edition', () => {
 describe('readers of the stored text do not move it by the host zone', () => {
   // `new Date('2026-03-01T00:00:00.000')` reads a zone-less datetime in the host's zone. The stored text holds the
   // author's wall-clock reading in its UTC fields, as the Date the YAML parser built did; before this change it was stored with a Z.
-  test('chronicle page dates and meeting starts read it as they read the old Z text, on a host west of UTC', () => {
-    const hostZone = process.env.TZ;
-    process.env.TZ = 'America/Los_Angeles';
-    try {
+  test('chronicle page dates and meeting starts read it as they read the old Z text, on a host west of UTC', async () => {
+    await withEnv({ TZ: 'America/Los_Angeles' }, async () => {
       const { data } = parseDataFrontmatter('---\ntype: meeting\nstart: 2026-03-01 00:00:00\n---\n');
       const stored = JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
       expect(stored.start).toBe('2026-03-01T00:00:00.000');
@@ -154,8 +153,6 @@ describe('readers of the stored text do not move it by the host zone', () => {
       expect(storedInstant('2026-03-02T09:30:00+09:00')?.toISOString()).toBe('2026-03-02T00:30:00.000Z');
       expect(storedInstant('2026-03-02')?.toISOString()).toBe('2026-03-02T00:00:00.000Z');
       expect(storedInstant('not a date')).toBeNull();
-    } finally {
-      if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone;
-    }
+    });
   });
 });
