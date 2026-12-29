@@ -17,7 +17,7 @@
  * takes a free-text query, so `search prewarm` would be a search.
  */
 import { existsSync } from 'node:fs';
-import { getDbUrlSource, isThinClient, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
+import { effectiveEnvDatabaseUrl, gbrainPath, getDbUrlSource, isThinClient, loadConfig, loadConfigFileOnly, namesDefaultPglitePath, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import { assertNotForeignDatabase } from '../core/foreign-database-guard.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -105,7 +105,7 @@ function parseEnableArgs(args: string[]): EnableOpts {
 }
 
 function targetConfig(host: GBrainConfig, brainId: string): GBrainConfig {
-  if (brainId === 'host') return host;
+  if (brainId === 'host') return namesDefaultPglitePath(host) && !effectiveEnvDatabaseUrl() ? { ...host, database_path: gbrainPath('brain.pglite') } : host;
   const mount = loadMounts().find(m => m.id === brainId || m.alias === brainId);
   if (!mount || mount.enabled === false) {
     throw opError('not_found', `Brain '${brainId}' is not an enabled mount.`, 'Run `gbrain mounts list` to see mounted brains.');

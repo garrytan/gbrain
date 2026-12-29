@@ -36,6 +36,10 @@ export async function sourcePaths(config: GBrainConfig | null, open: OpenEngine 
     const { loadMounts } = await import('../brain-registry.ts');
     const { maybeDelegateLocalAdministration, persistenceConfigForBrain } = await import('../persistence/local-client.ts');
     const brain = resolveBrainId(getCliOptions().brain, process.cwd());
+    const { connectWouldCreate, openedBrainIsGone } = await import('../opened-datastores.ts');
+    // A local brain that was never made has no sources; asking it would create it.
+    const local = brain === 'host' && !config.database_url ? config.database_path : undefined;
+    if (local && connectWouldCreate(local) && !openedBrainIsGone(local)) return [];
     const chosen = persistenceConfigForBrain(config, brain, brain === 'host' ? [] : loadMounts());
     if (chosen) {
       const asked = await maybeDelegateLocalAdministration('source_paths', {}, chosen);

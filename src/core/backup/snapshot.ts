@@ -8,7 +8,7 @@ import { VERSION } from '../../version.ts';
 import { PGLiteEngine } from '../pglite-engine.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
 import { RESTORE_HOLD_PREFIX } from '../autopilot-paths.ts';
-import { configDir, getDbUrlSource, type GBrainConfig } from '../config.ts';
+import { configDir, getDbUrlSource, namesDefaultPglitePath, type GBrainConfig } from '../config.ts';
 import { loadGbrainEnvFile } from '../gbrain-env-file.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { backupDumpFailed, sweepStaleRuntimeArtefacts } from './runtime-artefacts.ts';
@@ -198,7 +198,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     if (state.kind === 'present' && !state.config.remote_mcp && (state.config.engine === 'postgres' || state.config.database_url)) throw postgresBackupRefusal();
     throw new AgentInstallError('pglite_required', 'Full local snapshots require an existing file-configured PGLite brain.');
   }
-  const dbPath = state.config.database_path;
+  const dbPath = namesDefaultPglitePath(state.config) ? join(root, '.gbrain', 'brain.pglite') : state.config.database_path;
   if (typeof dbPath !== 'string' || !existsSync(dbPath)) {
     throw new AgentInstallError('unmanaged_database_path', 'This recovery format requires .gbrain/brain.pglite within the selected root.');
   }

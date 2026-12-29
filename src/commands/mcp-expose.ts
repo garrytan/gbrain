@@ -22,6 +22,7 @@ import { promptLineStderr } from '../core/cli-util.ts';
 import { isHumanTerminal, isInteractive } from '../core/interaction.ts';
 import { isConsentRefusal, renderConsentRefusal, requireConsent } from '../core/consent.ts';
 import type { Effect } from '../core/agent-output.ts';
+import { hostOnlyRefusal } from '../core/brain-resolver.ts';
 import { gbrainPath, isThinClient, loadConfig, type GBrainConfig } from '../core/config.ts';
 import { detectExecutionEnvironment, type ExecutionEnvironment } from '../core/execution-env.ts';
 import { validateHarnessArguments } from '../core/harness/arguments.ts';
@@ -598,6 +599,12 @@ export async function runMcpExpose(args: string[], deps: McpExposeDeps = {}): Pr
     return 1;
   }
   if (opts.help) { d.out(MCP_EXPOSE_HELP); return 0; }
+  const refusal = opts.status || opts.remove ? null : hostOnlyRefusal('gbrain mcp expose');
+  if (refusal) {
+    if (opts.json) d.out(JSON.stringify({ status: 'error', reason: 'invalid_arguments', message: refusal, checks: [], next_actions: [], receipt: null }));
+    d.err(refusal);
+    return 1;
+  }
   const s = new Session(d, opts.json);
   try {
     if (opts.status) return await runStatus(d, s, opts);
