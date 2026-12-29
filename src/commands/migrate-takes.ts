@@ -72,7 +72,7 @@ export async function purgeCount(source: BrainEngine): Promise<string> {
  * The first statement of a transaction that waits for a lock and then checks. With another isolation level as the database's
  * default, the check would still see the rows as they were before the wait, and miss what the lock waited for.
  */
-async function readCommitted(tx: BrainEngine): Promise<void> {
+export async function readCommitted(tx: BrainEngine): Promise<void> {
   await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
 }
 
@@ -127,7 +127,7 @@ export async function emptyRefilledTables(source: BrainEngine, target: BrainEngi
       const here = new Set(has.size > 0 ? await rows(source) : []);
       const own = (await rows(tx)).filter(r => !here.has(r)).length;
       if (own > 0) throw new Error(`The new database's ${table} table has ${own} row${own === 1 ? '' : 's'} that this brain doesn't have, and copying the table again would delete ${own === 1 ? 'it' : 'them'}. `
-        + 'Nothing there was replaced, and this brain stays in use. Save what you need from the new database, then run the migration with --force, which starts over and discards what is there.');
+        + 'Nothing there was replaced, and this brain stays in use. Save what you need from the new database, then run the migration with --force, which starts over and replaces what is there, after keeping a copy of it.');
     }
     for (const { table } of REFILLED) await tx.executeRaw(`DELETE FROM ${table}`);
   });
@@ -167,7 +167,7 @@ export async function assertCopyUnchanged(source: BrainEngine, tx: BrainEngine, 
   await tx.executeRaw('LOCK TABLE tags, raw_data, timeline_entries IN SHARE ROW EXCLUSIVE MODE');
   const now = await pageDigest(tx, page);
   if (now === left || now === await pageDigest(source, page)) return;
-  throw new Error('the copy in the new database changed too, and copying the page again would lose that change. `--force` starts over and discards what is there');
+  throw new Error('the copy in the new database changed too, and copying the page again would lose that change. `--force` starts over and replaces what is there, after keeping a copy of it');
 }
 
 /**
