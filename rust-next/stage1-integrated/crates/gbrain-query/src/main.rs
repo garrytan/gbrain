@@ -70,11 +70,15 @@ struct Who {
     member: Option<String>,
     /// He wants to hear of these sources alone.
     only: Option<BTreeSet<String>>,
+    /// Nothing that is marked private, not even what is his.
+    open: bool,
+    /// With `open`: the brain's owner gets it all the same.
+    but_the_owner: bool,
 }
 
 impl Who {
     fn caller(&self, brain: &Brain) -> Caller {
-        let he = self.whoever(brain);
+        let he = Caller { open: self.open, but_the_owner: self.but_the_owner, ..self.whoever(brain) };
         match &self.only {
             Some(only) => he.only(only),
             None => he,
@@ -678,6 +682,7 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
             said
         }
         Request::Knows { caller } => {
+            caller.check(brain)?;
             json!({ "caller_known": gate::knows(brain.records.store(), &caller.caller(brain)) })
         }
         Request::Save { change, embeddings } => {

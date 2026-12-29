@@ -115,13 +115,25 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
 
   test('goes over and back, and its files say what its pages say', async () => {
     const home = await brain();
+    const set = (key: string, value: string) => done(home, ['config', 'set', key, value]);
+    await set('search.reranker.enabled', 'false');
+    await set('search.mode', 'conservative');
+    await set('search.reranker.top_n_in', '7');
+    const before = configOf(home);
     const there = await over(home);
     expect([there.code, there.err]).toEqual([0, expect.any(String)]);
     expect(configOf(home).engine).toBe('rust-next');
+    expect(configOf(home).search).toMatchObject({ mode: 'conservative', reranker: { enabled: false, top_n_in: 7 } });
+    await set('search.mode', 'tokenmax');
+    await set('context.private_notes', 'false');
+    await done(home, ['config', 'unset', 'search.reranker.top_n_in']);
     await work(home);
     const back = await gbrain(home, ['engine', 'back']);
     expect([back.code, back.out, back.err]).toEqual([0, expect.stringContaining('is in this brain'), expect.any(String)]);
     await expectTheWork(home);
+    const said = await inOld(home, async e => Promise.all(['search.reranker.enabled', 'search.mode', 'search.reranker.top_n_in', 'context.private_notes'].map(key => e.getConfig(key))));
+    expect(said).toEqual(['false', 'tokenmax', null, 'false']);
+    expect([configOf(home).engine, configOf(home).search?.mode, configOf(home).context?.private_notes]).toEqual([before.engine, undefined, undefined]);
     // Every file is as gbrain left it, so the next save takes it.
     for (const slug of ['same', 'changes', 'closes', 'opens', 'arrives', 'returns']) await put(home, `notes/${slug}`, `# ${slug}\n\nSaved again.\n`);
     await done(home, ['restore', 'notes/gone', '--force', '--source', 'default']);

@@ -11,6 +11,7 @@ import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import { heldRowsForCaller, worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { privateSourceOwner } from '../access/private-source.ts';
 import { ownerOnlySourceSql } from '../access/owner-only.ts';
+import { PRIVATE_NOTES, SEARCH_SETTINGS } from '../rust-next/search-settings.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { noteSchemaVersion } from '../migrate-pending.ts';
 import { opError } from '../ops/contract.ts';
@@ -47,6 +48,8 @@ export interface Survey {
   notNeeded: Array<{ table: string; rows: number }>;
   /** Settings by name. Their values can be keys, so nobody prints them. */
   settings: string[];
+  /** Those that a rust-next brain has too, with their values. Yes or no is what Postgres makes of it: anything but `true` and `1` is no. */
+  searchSettings: Record<string, string>;
   /** Things the owner should know, each with a count. */
   notes: Record<string, number>;
   highestPage: number;
@@ -166,12 +169,24 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
     from: { ...brain, rows: copied, leave_out: [...leaveOut].sort(), format: 3 },
     columns: model ? { [columnName(model, dims)]: dims } : {},
     rows, leftOut: [...left].map(([kind, there]) => ({ kind, what: what(kind), rows: there })), notNeeded, settings: [...said.keys()],
+    searchSettings: searchSettingsOf(key => said.get(key)),
     notes: {
       'embeddings of facts and takes, which are made again from their text': await count('facts WHERE embedding IS NOT NULL') + await count('takes WHERE embedding IS NOT NULL'),
       'chunks of older texts, which no search reads': await count(`content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE NOT ${chunkGenerationFilter('p', 'cc')}`),
     },
     highestPage: n(brain?.pages), factsAfter: n(brain?.pages), column: { name: active.name, dims, model },
   };
+}
+
+/** What this brain's config table says about searching, in the words of the Rust engine. */
+export function searchSettingsOf(said: (key: string) => string | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of SEARCH_SETTINGS) {
+    const value = said(key);
+    if (value == null) continue;
+    out[key] = key === PRIVATE_NOTES ? String(!['off', 'false', '0', 'no'].includes(value.trim().toLowerCase())) : /abled$/.test(key) ? String(value === '1' || value.toLowerCase() === 'true') : value;
+  }
+  return out;
 }
 
 /** How many of each kind the other side has to have, counted by the database alone. */

@@ -17,12 +17,12 @@ const LIMIT_MOST = 100;
 const PARAMS = ['entity', 'question', 'query', 'since', 'until', 'include_undated', 'include_expired', 'grep', 'limit', 'budget_tokens', 'budget_policy', 'max_chars', 'source_id', 'source_ids', 'include_meta'];
 
 /** A fact as the engine tells it. What it says about where it is from is there only for whoever may read all that it was made from. */
-interface Told {
-  fact_id: string; fact: string; kind: string; source_id: string; entity_slug: string | null; page: string | null; visibility: string; confidence: number;
+export interface Fact {
+  fact_id: string; fact: string; kind: string; source_id: string; entity_slug: string | null; page: string | null; visibility: string; confidence: number; trust_tier: string;
   valid_from: string | null; valid_until: string | null; expired_at: string | null; created_at: string | null; superseded_by: string | null;
   said: { source?: string; context?: string; notability?: string; attributed_to?: string } | null; relevance?: number;
 }
-interface Recalled { facts: Told[]; could_be?: Array<{ source_id: string; entity_slug: string }>; no_words?: boolean }
+interface Recalled { facts: Fact[]; could_be?: Array<{ source_id: string; entity_slug: string }>; no_words?: boolean }
 
 export interface RecallAnswer { answer: Record<string, unknown> & { facts: ReturnType<typeof shown>[] }; notices: string[]; meta?: Record<string, unknown> }
 
@@ -33,7 +33,7 @@ export function iso(text: string | null): string | null {
   return Number.isNaN(at.getTime()) ? text : at.toISOString();
 }
 
-function shown({ said, valid_from, valid_until, expired_at, created_at, ...f }: Told) {
+function shown({ said, valid_from, valid_until, expired_at, created_at, ...f }: Fact) {
   const source = said?.source ?? null;
   return {
     id: f.fact_id, ...f, notability: said?.notability ?? null, valid_from: iso(valid_from), valid_until: iso(valid_until), expired_at: iso(expired_at), created_at: iso(created_at),

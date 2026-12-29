@@ -15,7 +15,7 @@ gbrain engine move --to ~/brain-rust
    what was left out.
 2. It closes the old brain for saves, and finishes those that were accepted. Reading goes on. Whoever saves meanwhile, also from a `gbrain serve` that has been running for days, is told that nothing was saved, and why.
 3. It copies everything into the new folder and compares both, row by row.
-4. If they are the same, `config.json` names the new brain. If they aren't, or if anything fails, the old one takes saves again.
+4. If they are the same, `config.json` names the new brain. The settings for searching, such as a reranker you turned off, go along. If they aren't, or if anything fails, the old one takes saves again.
 
 Then restart every `gbrain serve` and every agent. Nobody can save while it runs: about five minutes for 20,000 pages. The end says how long it was.
 
@@ -33,7 +33,7 @@ It doesn't move yet:
 gbrain engine back
 ```
 
-First it marks everything private that is private in one of the two brains, so nothing private is open even if it stops halfway. Then it saves into the old brain what isn't as it was copied: new and changed pages, those that were moved to another source, deleted, restored or purged, private marks, facts, takes, timeline entries, and the older versions
+First it marks everything private that is private in one of the two brains, so nothing private is open even if it stops halfway. Then it saves into the old brain what isn't as it was copied: new and changed pages, those that were moved to another source, deleted, restored or purged, private marks, settings for searching, facts, takes, timeline entries, and the older versions
 that were made since. A purged page is purged there too. Then it compares, opens the old brain and changes `config.json` back. Pages nobody touched stay exactly as they were.
 The files in the old brain's own folder follow its pages. If you changed one of those files by hand in the meantime, the page wins, and your text is kept in `~/.gbrain/moved-back` and named. If gbrain was upgraded since the move, it upgrades the old brain first.
 

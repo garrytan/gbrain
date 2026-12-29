@@ -288,6 +288,11 @@ export interface GBrainConfig {
     cjk_keyword_deadline_ms?: number;
     /** #6495 Postgres keyword/title statement_timeout in ms (postgres-engine/keyword-statement-timeout.ts); file > DB, resolved per connection. */
     keyword_statement_timeout_ms?: number;
+    /** On the rust-next engine only (core/rust-next/search-settings.ts). The other engines keep these in the brain's config table. */
+    mode?: string;
+    reranker?: { enabled?: boolean; model?: string; top_n_in?: number; timeout_ms?: number };
+    contextual_retrieval?: string;
+    contextual_retrieval_disabled?: boolean;
   };
 
   /**
@@ -377,7 +382,7 @@ export interface GBrainConfig {
   retrieval_reflex_volunteer?: boolean;
   /** OpenClaw D1 context folding + unfold(id) (GST-5100, default on; file-plane / env GBRAIN_CONTEXT_FOLDING / pluginConfig). */
   context_folding?: boolean | { enabled?: boolean; target_ratio?: number; keep_steps?: number; min_chars?: number; unfold_cap?: number; dir?: string };
-  context?: { prompt_cache_mode?: 'legacy' | 'tail_ephemeral' };
+  context?: { prompt_cache_mode?: 'legacy' | 'tail_ephemeral'; private_notes?: boolean };
   embedding_image_ocr?: boolean;
   embedding_image_ocr_model?: string;
 
