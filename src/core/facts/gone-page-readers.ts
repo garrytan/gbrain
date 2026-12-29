@@ -42,9 +42,12 @@ export const EDGES = "pg_catalog.to_regclass('public.derivation_inputs')";
 /** The schema has the function and this role may call it. */
 export const callableSql = (fn: string) => `COALESCE(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('${fn}'), 'EXECUTE'), false)`;
 
+/** Page row `p` is private or limited to some readers: by its own mark, its readers, a folder rule, its origins, or as a member's own page. Owner-only data is judged apart. */
+export const limitedPageSql = (p: string) => `(${derivationPrivateSql(p)} OR NOT ${privacyPartSql(p)} OR NOT ${originAllowedSql(p)} OR ${p}.page_readers IS NOT NULL
+    OR starts_with(${p}.slug, '${MEMBER_PAGE_PREFIX}'))`;
+
 /** No label, privacy or access rule of page row `p`, its origins included, keeps a fact derived from it from any reader. Owner-only data is judged apart. */
-export const openToEveryReaderSql = (p: string) => `(NOT ${derivationPrivateSql(p)} AND ${privacyPartSql(p)} AND ${originAllowedSql(p)} AND ${p}.page_readers IS NULL
-    AND NOT starts_with(${p}.slug, '${MEMBER_PAGE_PREFIX}') AND NOT COALESCE(${p}.frontmatter ? 'quarantine', false)
+export const openToEveryReaderSql = (p: string) => `(NOT ${limitedPageSql(p)} AND NOT COALESCE(${p}.frontmatter ? 'quarantine', false)
     AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = ${p}.id::text))`;
 
 /** A page that goes, with the slug its facts name it by. */
