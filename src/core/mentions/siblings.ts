@@ -168,7 +168,8 @@ export async function factEntitySlugs(engine: BrainEngine, sourceId: string, slu
     });
   const cutoff = opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : undefined;
   const folded = await unheldFoldedSlug(engine, sourceId, slug, cutoff);
-  if (!page) return [...new Set([slug, ...(folded ? [folded] : []), ...named])];
+  // A page this caller may not read counts as no page: its title and its siblings must not decide what they get (#13356).
+  if (!page || page.readable === false) return [...new Set([slug, ...(folded ? [folded] : []), ...named])];
   const siblings = await readIdentitySiblings(engine, sourceId, { slug, title: page.title }, { excludePrivate: opts.excludePrivate ?? true, ...cutoff });
   const { slugify } = await import('../entities/resolve.ts');
   const subject = slugify(titleName(page.title ?? ''));
