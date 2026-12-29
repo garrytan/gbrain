@@ -1220,7 +1220,8 @@ async function fitAnswer(name: string, result: unknown, params: Record<string, u
   const { retrieval } = meta;
   const question = typeof params.query === 'string' ? params.query : undefined;
   const whole = { body: result, blocks: (r: unknown) => retrievalNoticeBlocks(result, r, name, question) };
-  if (!FITTED_TOOLS.has(name)) return whole;
+  // A since_by "saved" page ends in resume_after, which counts all its facts as read, so none may be cut (#13356).
+  if (!FITTED_TOOLS.has(name) || (name === 'recall' && params.since_by === 'saved')) return whole;
   const maxBytes = await answerBytes(ctx, params);
   if (name === 'recall') {
     if (maxBytes === null && !at) return whole;
