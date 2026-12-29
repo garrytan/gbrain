@@ -135,13 +135,13 @@ for (const kind of testBackends()) {
     /** The owner-only canaries `who` sees on each read path, in every source its grant names. */
     async function seenBy(who: string, ch: { header?: string; actor?: string } = {}): Promise<Record<string, string[]>> {
       const out: Record<string, string[]> = {};
-      for (const sourceId of [OPEN_SRC, IMSG, FLAGGED]) {
+      await Promise.all([OPEN_SRC, IMSG, FLAGGED].map(async sourceId => {
         for (const [label, op, params] of reads()) {
           const { text } = await call(who, op, { ...params, ...(op === 'get_page' || op === 'get_timeline' ? {} : { source_id: sourceId }) }, ch);
           const seen = ALL_CANARIES.filter(c => text.includes(c));
           if (seen.length) out[label] = [...new Set([...(out[label] ?? []), ...seen])].sort();
         }
-      }
+      }));
       return out;
     }
 
