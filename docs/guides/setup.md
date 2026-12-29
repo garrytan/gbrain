@@ -170,7 +170,9 @@ table with its `trusted_hash`, otherwise Codex lists it and silently skips it.
   A value you set is kept, and `--remove` deletes the key only while it is still setup's `0`;
 - `mcp_lazy_stdio_startup = false` under `[features]`, by the same rules, so
   Codex 0.180 and newer start gbrain with the session and its hooks can answer
-  the first prompt.
+  the first prompt. Setup asks the installed `codex` for its version first:
+  Codex before 0.169 doesn't know the setting, so setup leaves it out there and
+  takes its own line out again.
 
 Each of these entries is owned by its sha256 fingerprint (canonical JSON of the
 exact parsed entry), stored per entry in

@@ -19,7 +19,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
-import { gitHoldDocs, readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP, gitHoldDocs, readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { CODES } from '../src/core/error-registry.ts';
 import type { SyncOpts } from '../src/commands/sync.ts';
 import { gitHeldFilesCheck } from '../src/commands/doctor/checks/git-holds.ts';
@@ -169,6 +169,15 @@ test('holds and repairable files: the plan says explicit_kind_required with the 
   const escalated = await withEnv({ GBRAIN_SYNC_HOLD_ESCALATE_COUNT: '1' }, () => gitHeldFilesCheck(engine));
   expect(escalated.status).toBe('fail');
   expect(escalated.message).toContain(`Escalated: ${s.id} hold more than 1 files`);
+
+  expect(held.message).not.toContain('by cause');
+  await engine.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,code}','\"file_drift\"') WHERE op=$1 AND completed_keys->0->>'path'='notes/held-two.md'", [GIT_HOLD_OP]);
+  await engine.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,drift}','1') WHERE op=$1 AND fingerprint LIKE $2 || ':%'", [GIT_HOLD_SUMMARY_OP, s.id]);
+  const mixed = await withEnv({ GBRAIN_SYNC_HOLD_ESCALATE_COUNT: '0' }, () => gitHeldFilesCheck(engine));
+  expect(mixed).toMatchObject({ status: 'fail', details: { sources: [{ by_code: { file_drift: 1, invalid_frontmatter: 1 } }] } });
+  expect(mixed.message).toMatch(/by cause (file_drift 1, invalid_frontmatter 1|invalid_frontmatter 1, file_drift 1), first:/);
+  expect(mixed.message).toContain('hold more than 0 files besides the file_drift ones, which wait for a choice and never escalate');
+  expect(mixed.message).toContain('No maintenance run repairs these by itself');
 }), 240_000);
 
 test('a deadline-partial frontmatter scan reports pending, never clean or explicit', () => {

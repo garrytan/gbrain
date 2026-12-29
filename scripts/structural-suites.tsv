@@ -114,7 +114,7 @@ test/context-audit-skill.test.ts	#4988 context-audit skill token estimate	2	read
 test/contextual-retrieval-service-pure.test.ts	inline import contextual synopsis containment	1	readFileSync
 test/converters/capture-import-admission.test.ts	Pillar 2 — Managed git-backed brain converted-document admission	1	readFileSync
 test/coordinated-write-census.test.ts	(file-level)	2	readFileSync
-test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	8	readFileSync
+test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	10	readFileSync
 test/custody-guide-script.test.ts	(file-level)	19	readFileSync
 test/custody-kept-safe.test.ts	listing the storage	4	readFileSync
 test/cycle-abort.test.ts	#1972 — complete cooperative-abort coverage	3	readFileSync
@@ -424,6 +424,7 @@ test/scripts/macos-runner-events.test.ts	macOS jobs by event (GST-2926, GST-4289
 test/scripts/macos-runner-events.test.ts	scripts/ci-macos-scope.sh	6	readFileSync
 test/scripts/macos-runner-events.test.ts	the macos-scope job (GST-4399)	6	readFileSync
 test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: which events start the macOS jobs	2	readFileSync
+test/scripts/master-push-concurrency.test.ts	gitleaks commit range	2	readFileSync
 test/scripts/native-lock-prebuilds.test.ts	native lock distribution integrity	2	readFileSync
 test/scripts/native-setup-toolchain.test.ts	scripts/native/setup-toolchain.ts download budget	4	readFileSync
 test/scripts/nightly-e2e.test.ts	full E2E shard classification (#6040)	2	readFileSync

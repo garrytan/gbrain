@@ -30,9 +30,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { formatBackup } from '../core/backup-still-on.ts';
 
 import { VERSION } from '../version.ts';
 import { configPath, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
+import { hostOnlyRefusal } from '../core/brain-resolver.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { resolveGbrainHome } from '../core/gbrain-home.ts';
@@ -1720,6 +1722,11 @@ async function runHarness(rest: string[], home: string, runner: ExecRunner, dete
     console.error(flags.error);
     return 2;
   }
+  const refusal = flags.status || flags.remove || flags.refreshSkills ? null : hostOnlyRefusal('gbrain bootstrap harness');
+  if (refusal) {
+    console.error(refusal);
+    return 2;
+  }
   const deps: HarnessDeps = {
     runner,
     gbrainHome: home,
@@ -1928,7 +1935,10 @@ async function runUninstall(ws: string, rest: string[], home: string, runner: Ex
     // helper script and AGENTS.md rules stay (repo content is the user's).
     try {
       const { unhardenBrainRepo } = await import('../core/brain-repo-durability.ts');
-      const steps = await unhardenBrainRepo({ repoPath: ws, sourceId: durabilitySourceId });
+      const steps = await unhardenBrainRepo({
+        repoPath: ws, sourceId: durabilitySourceId, ownFolders: [join(ws, 'brain')],
+        onBackup: b => console.log(formatBackup(b)),
+      });
       const acted = steps.filter((s) => s.status === 'fixed');
       if (acted.length > 0) {
         console.log(`durability wiring removed: ${acted.map((s) => s.step).join(', ')} (committed helper + AGENTS rules stay — repo content is yours)`);

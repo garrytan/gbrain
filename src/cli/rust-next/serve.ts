@@ -168,7 +168,7 @@ function current(config: GBrainConfig): GBrainConfig {
   return now ? { ...config, search: now.search, context: now.context } : config;
 }
 
-function server(started: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned }: { transport: Transport; header?: string; pinned?: string }): Server {
+function server(started: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned, keyed }: { transport: Transport; header?: string; pinned?: string; keyed?: string }): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOLS, ...commandTools(key)] }));
   mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
@@ -201,7 +201,7 @@ function server(started: GBrainConfig, caller: Caller, key: Key, { transport, he
         return { content: [{ type: 'text' as const, text: JSON.stringify(await runRustNextWhoami(config, caller, key, params.arguments ?? {}, transport)) }] };
       }
       if (isLinksOp(params.name)) {
-        const { answer, notices, meta } = await runRustNextLinks(config, caller, params.name, params.arguments ?? {}, transport, pinned, key.source);
+        const { answer, notices, meta } = await runRustNextLinks(config, caller, params.name, params.arguments ?? {}, transport, pinned, { source: key.source, keyed });
         const result = toolResultWithNotices(answer, notices, { transport, isCallable: name => TOOLS.some(t => t.name === name), preapproved: () => false });
         return { ...result, _meta: { ...result._meta, ...meta } };
       }
@@ -236,7 +236,7 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
       if (!token) { res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' }).end('{"error":"invalid_token"}'); return; }
       if (req.url?.split('?')[0] !== '/mcp') { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
-      const mcp = server(config, token.caller, token.key, { transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers) });
+      const mcp = server(config, token.caller, token.key, { transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers), keyed: token.hash.toString('hex') });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void mcp.close(); });
       await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);

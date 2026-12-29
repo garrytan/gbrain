@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGoogleSourceConfig } from '../google/source-config.ts';
+import type { GoogleService } from '../google/types.ts';
 import { opError } from '../ops/contract.ts';
 
 /** `t:` a thread, `c:` a contact, `e:` an event, each with Google's own id. */
@@ -15,6 +16,8 @@ export interface GoogleSettings {
   contacts?: { token: string | null; fields: string; groups?: Record<string, string> };
   /** `since`: how far back it was listed. */
   calendar?: { token: string | null; id: string; since: number; horizon?: number };
+  /** Those whose pages have to be compared with a complete list again, because too many would have gone. */
+  again?: GoogleService[];
   waiting?: Waiting[];
   last?: GoogleRun;
 }

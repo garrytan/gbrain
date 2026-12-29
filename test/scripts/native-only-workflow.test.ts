@@ -9,7 +9,7 @@ import { load } from 'js-yaml';
 type Job = { if?: string; name?: string; needs?: string[]; uses?: string; steps?: Array<{ name: string; run?: string }> };
 const workflow = load(readFileSync(join(import.meta.dir, '../../.github/workflows/test.yml'), 'utf8')) as {
   on: { workflow_dispatch: { inputs: Record<string, { type: string; default: boolean | string }> } };
-  concurrency: { group: string; 'cancel-in-progress': boolean }; jobs: Record<string, Job>;
+  concurrency: { group: string; 'cancel-in-progress': boolean | string }; jobs: Record<string, Job>;
 };
 type Diagnostic = { race_hunt?: boolean; stress_files?: string; stress_base?: string };
 // test.yml `changes` outputs a pull request's diff selectors; the default
@@ -18,7 +18,7 @@ type Changes = { 'native-scope'?: string; convergence?: string; reuse?: string }
 function context(event: string, flag?: boolean, diagnostic: Diagnostic = {}, changes: Changes = {}) {
   // Dispatch inputs carry their declared defaults; other events have no inputs.
   const inputs = event === 'workflow_dispatch' ? { native_only: flag, race_hunt: false, stress_files: '', stress_base: '', stress_head: '', ...diagnostic } : {};
-  return { format: (f: string, ...a: unknown[]) => f.replace(/\{(\d+)\}/g, (_, i) => String(a[Number(i)])), github: { workflow: 'Test', event_name: event, ref: 'refs/heads/example', run_id: '77', event: { pull_request: event === 'pull_request' ? { number: 123 } : {} } },
+  return { format: (f: string, ...a: unknown[]) => f.replace(/\{(\d+)\}/g, (_, i) => String(a[Number(i)])), startsWith: (s: string | undefined, prefix: string) => (s ?? '').startsWith(prefix), github: { workflow: 'Test', event_name: event, ref: 'refs/heads/example', run_id: '77', run_attempt: '1', event: { pull_request: event === 'pull_request' ? { number: 123 } : {}, head_commit: {} } },
     inputs, always: () => true, cancelled: () => false,
     needs: { changes: { result: 'success', outputs: { 'native-scope': 'full', convergence: 'run', ...changes } }, 'dynamic-ci': { outputs: {} },
       'macos-scope': { result: event === 'workflow_dispatch' ? 'success' : 'skipped', outputs: { macos: event === 'workflow_dispatch' ? 'run' : '' } } } };
@@ -112,8 +112,9 @@ describe('native-only CI remains separate from full validation', () => {
     expect(native).not.toBe(full);
     expect(native).toBe('Test-refs/heads/example-native-only');
     expect(template(workflow.concurrency.group, 'pull_request', true)).toBe('Test-123');
-    expect(template(workflow.concurrency.group, 'push', true)).toBe(full);
-    expect(workflow.concurrency['cancel-in-progress']).toBe(true);
+    // A master push has its own group (test/scripts/master-push-concurrency.test.ts).
+    expect(template(workflow.concurrency.group, 'push', true)).toBe('Test-master-full');
+    expect(workflow.concurrency['cancel-in-progress']).toBe("${{ github.event_name != 'push' }}");
     expect(template(workflow.jobs['test-status'].name!, 'workflow_dispatch', false)).toBe('test-status');
     expect(template(workflow.jobs['test-status'].name!, 'workflow_dispatch', true)).not.toBe('test-status');
     expect(workflow.jobs['native-only-status'].needs).toEqual(['native-locks']);

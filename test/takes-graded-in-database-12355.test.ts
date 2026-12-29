@@ -21,6 +21,7 @@ import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { decideTrustProposal } from '../src/core/trust/decide.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import postgres from '#postgres';
 import { testBackends } from './helpers/test-backends.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
@@ -37,12 +38,17 @@ const WRITES: Array<[operation: string, params: Record<string, unknown>]> = [
 for (const backend of testBackends()) describe(`a take graded only in the database (${backend})`, () => {
   let engine: BrainEngine;
   let close: () => Promise<void>;
+  /** Its own connection: the writes under test may hold every connection of the engine's pool while they wait for this look. */
+  let lookout: ReturnType<typeof postgres> | undefined;
   let repo: string;
   let writers: { cli: LocalRegistration; stdio: LocalRegistration };
 
   beforeAll(async () => {
-    if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
-    else {
+    if (backend === 'postgres') {
+      const isolated = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+      ({ engine, close } = isolated);
+      lookout = postgres(isolated.databaseUrl, { max: 1, prepare: false });
+    } else {
       const pglite = new PGLiteEngine();
       await pglite.connect({});
       await pglite.initSchema();
@@ -58,6 +64,7 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
   afterEach(() => { installFaultHook(undefined); });
   afterAll(async () => {
     await disposePersistenceConsumer(engine);
+    await lookout?.end();
     await close();
     rmSync(repo, { recursive: true, force: true });
   });
@@ -99,7 +106,7 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
   const grade = (pageId: number) => engine.resolveTake(pageId, 1, { quality: 'correct', resolvedBy: 'gbrain:grade_takes' });
   async function untilLockWait(failure: string) {
     const deadline = Date.now() + 20_000;
-    while (!(await engine.executeRaw(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).length) {
+    while (!(await lookout!`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).length) {
       if (Date.now() > deadline) throw new Error(failure);
       await Bun.sleep(20);
     }

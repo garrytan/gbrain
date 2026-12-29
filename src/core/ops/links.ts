@@ -165,7 +165,8 @@ const add_link: Operation = {
       const result = await submitPageMutation(ctx, { operation: 'add_link', params: { ...(p.request_id !== undefined ? { request_id: p.request_id } : {}),
         slug: p.from, to: p.to, link_type: linkType, link_source: linkSource, context: (p.context as string) || '',
         ...(dates?.validFrom ? { valid_from: dates.validFrom } : {}), ...(dates?.validUntil ? { valid_until: dates.validUntil } : {}) } });
-      return { status: 'ok', ...(typeof result.link_source === 'string' ? { link_source: result.link_source, message: result.period_message } : {}) };
+      return { status: 'ok', ...(typeof result.link_source === 'string' ? { link_source: result.link_source } : {}),
+        ...(result.replaced_dates ? { replaced_dates: result.replaced_dates } : {}), ...(typeof result.period_message === 'string' ? { message: result.period_message } : {}) };
     }
     try {
       if (!dates) await ctx.engine.addLink( // gbrain-allow-direct-insert: add_link MCP op is the explicit canonical surface for manual link creation; auto-link reconciliation runs separately via auto_link post-hook

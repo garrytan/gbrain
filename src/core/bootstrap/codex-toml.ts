@@ -815,6 +815,15 @@ function readTomlText(configPath: string): { text: string; write: (next: string)
   return { text: raw.replace(/\r\n/g, '\n'), write: (next) => atomicWriteTextFile(configPath, crlf ? next.replace(/\n/g, '\r\n') : next, { freshMode: 0o600 }) };
 }
 
+/** Set string keys in a table the file already has. `unlocatable` when the edit would change anything else; the file is then left as it was. */
+export function setCodexTomlTableKeys(configPath: string, path: string[], values: Record<string, string>): 'written' | 'unlocatable' {
+  const file = readTomlText(configPath);
+  const next = syncTableKeysText(file.text, path, new Set(Object.keys(values)), values);
+  if (next === 'unlocatable') return 'unlocatable';
+  file.write(next);
+  return 'written';
+}
+
 export interface SubtableSyncSpec {
   /** Subtable key under `path` (e.g. `'env'`) whose managed keys are synced in place instead of emitting an inline table. */
   key: string;
