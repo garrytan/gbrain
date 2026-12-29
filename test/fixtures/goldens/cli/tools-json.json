@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 375514,
-    "stdoutSha256": "9ff8bd5c4cfca63c054c3c6b3cd413ceb5b54195d577a99fa018e7ce51599976",
+    "stdoutBytes": 375592,
+    "stdoutSha256": "55b29aa780fc5400ac6a797ccb4b06f38b68195c505141deaadece26b5f67d5a",
     "toolNames": [
       "remember",
       "entity",
@@ -2782,7 +2782,7 @@
               "type": "string"
             },
             "valid_from": {
-              "description": "When the relationship started (YYYY-MM-DD), for dated relations such as works_at or invested_in.",
+              "description": "When the relationship started (YYYY-MM-DD), for dated relations such as works_at or invested_in. Dates of another period (left and rejoined) are kept beside the earlier ones.",
               "type": "string"
             },
             "valid_until": {
