@@ -168,12 +168,20 @@ async function isKnown(engine: BrainEngine, source: string, root: string, last: 
     if (!blob || page?.state !== 'declared_database_only') return false;
     privately.push({ path, page, blob });
   }
-  if (!privately.length) return true;
+  return areEqual(engine, source, root, privately, async some => { const texts = await readBlobs(root, some.map(f => f.blob)); return some.map(f => texts?.get(f.blob.oid)); }, (_, isEqual) => isEqual);
+}
+
+/** Holds pages against the text of a file each, some at a time, until `goOn` doesn't want more. Whether it wanted all. */
+async function areEqual<T extends { path: string; page: GitGapPage }>(engine: BrainEngine, source: string, root: string, all: readonly T[], read: (some: readonly T[]) => Promise<Array<Buffer | undefined>>, goOn: (one: T, isEqual: boolean) => boolean): Promise<boolean> {
+  if (!all.length) return true;
   const withdrawals = await readExportWithdrawals(engine, source), mode = await scannerSlugRootMode(engine, source, root);
-  for (let at = 0; at < privately.length; at += 100) {
-    const some = privately.slice(at, at + 100), texts = await readBlobs(root, some.map(f => f.blob));
+  for (let at = 0; at < all.length; at += 100) {
+    const some = all.slice(at, at + 100), texts = await read(some);
     const pages = await readExportPages(engine, some.map(f => ({ id: String(f.page.id), source_id: source, slug: f.page.slug })), withdrawals);
-    if (!texts || some.some((f, i) => compareInlineExportFile(texts.get(f.blob.oid)!, scannerSourcePath(root, join(root, f.path), mode), pages[i]!).state !== 'equal')) return false;
+    for (const [i, f] of some.entries()) {
+      const text = texts[i], page = pages[i];
+      if (!goOn(f, text !== undefined && page !== undefined && compareInlineExportFile(text, scannerSourcePath(root, join(root, f.path), mode), page).state === 'equal')) return false;
+    }
   }
   return true;
 }
@@ -188,7 +196,7 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     if (!tree) throw opError('storage_error', `Git couldn't list the files of ${commit} in ${root}.`, `Run git -C ${shellQuote([root])} fsck. Nothing was changed.`);
     say(`Holding the pages of ${source} against ${tree.blobs.size} files in ${root}.`);
     const isForOne = await isPrivateSource(engine, source);
-    const uncommitted: string[] = [], unnamed: string[] = [], unread: string[] = [], beside: string[] = [], taken = new Map<string, GitGapPage>();
+    const uncommitted: string[] = [], unnamed: string[] = [], unread: string[] = [], beside: string[] = [], taken = new Map<string, GitGapPage>(), left: Array<{ path: string; page: GitGapPage }> = [];
     const place = (p: GitGapPage): OwnPage | undefined => {
       const name = `${source}/${p.slug}`, fits = p.path !== null && isMarkdownFilePath(p.path) && slugifyPath(p.path).toLowerCase() === p.slug;
       const blob = p.path === null ? undefined : tree.blobs.get(p.path);
@@ -198,7 +206,7 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
         if (blob) found.stillInGit.push(name);
         if (isForOne) beside.push(name);
         const path = fits ? p.path! : `${p.slug}.md`, there = tree.blobs.get(path), file = join(root, path);
-        if (!there && lstatSync(file, { throwIfNoEntry: false })?.isFile()) checkout.left[path] = sha256(readFileSync(file));
+        if (!there && lstatSync(file, { throwIfNoEntry: false })?.isFile()) left.push({ path, page: p });
         return { path, how: 'beside', blob: there };
       }
       if (p.state === 'worktree_only' || (blob && p.worktree !== 'clean')) { uncommitted.push(p.path!); return undefined; }
@@ -217,6 +225,10 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
       problems.push({ what: `${source}: ${behind.get(source) ? 'its repository has commits that this brain hasn\'t read yet, or lost some that it had read.' : 'this brain never read its repository.'}`, names: [], todo: `Run gbrain sync --source ${source} first.` });
       continue;
     }
+    // The Rust engine may write over what this brain wrote, but not over what somebody changed in it by hand.
+    const texts = new Map<string, Buffer>();
+    await areEqual(engine, source, root, left, async some => { texts.clear(); for (const { path } of some) texts.set(path, readFileSync(join(root, path))); return some.map(({ path }) => texts.get(path)!); },
+      ({ path }, isEqual) => { if (isEqual) checkout.left[path] = sha256(texts.get(path)!); return true; });
     const gone: string[] = [];
     for (const path of tree.blobs.keys()) {
       if (taken.has(path) || !isMarkdownFilePath(path)) continue;

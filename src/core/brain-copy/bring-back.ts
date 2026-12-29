@@ -44,6 +44,8 @@ export interface Change {
   private?: boolean;
   /** Whether its name means this page there. */
   current?: boolean;
+  /** Whether what it says is in Git's newest commit there. */
+  in_git?: boolean;
   file?: string | null;
   /** Text and timeline of one whose name another page has now. */
   said?: [string, string] | null;
@@ -95,6 +97,8 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   };
   // A page that became private there has an older file in Git. Here it gets one that says so, as this brain does with every private page.
   const isFiled = (page: { id?: number; source: string; slug: string }) => {
+    // It only passes through this place, and the file there is another page's by now.
+    if (page.id !== undefined && isCopied(page.id) && pageOf.get(nameOf(page)) !== page.id && git.has(page)) return true;
     const known = page.id !== undefined && isCopied(page.id) ? light.get(page.id) : undefined, at = known?.current ? known : page;
     return git.has(at) && !light.get(pageOf.get(nameOf(at))!)?.private;
   };
@@ -228,8 +232,9 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   brought.moved = await moveAll(engine, reading, seen, copied, light, save, folders);
   for await (const c of pages()) if (!copied.has(c.number)) await bring(c, await named(c.page) ?? c.page);
   await folders.finish(page => pageOf.has(nameOf(page)));
+  // A page whose save still waited there says something newer than its file. If the file changes, the next sync asks which of the two counts.
   const filed: Array<{ source: string; slug: string }> = [];
-  for await (const c of pages()) if (!c.private && !c.page.deleted_at && git.has(c.page) && !refused.has(nameOf(c.page))) filed.push({ source: c.page.source, slug: c.page.slug });
+  for await (const c of pages()) if (c.in_git && !c.private && !c.page.deleted_at && git.has(c.page) && !refused.has(nameOf(c.page))) filed.push({ source: c.page.source, slug: c.page.slug });
   await git.note(engine, filed);
   for await (const c of changes()) if (c.page) brought.versions += await keepVersions(engine, reading, c as never, since, isCopied(c.number));
 

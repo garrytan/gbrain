@@ -6,6 +6,7 @@ use crate::records::Records;
 use gbrain_records::load::{Now, is_copied};
 use gbrain_records::rows::{Body, Fact, Page, Version};
 use gbrain_records::store::{Called, Error, Reader, Result, Tables};
+use gbrain_sources::State;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -65,12 +66,16 @@ pub fn changed(brain: &Brain, after: u64, most: usize) -> Result<Value> {
             Now::Gone => json!({ "number": number, "gone": true }),
             Now::Fact(fact) => json!({ "number": number, "fact": fact }),
             Now::Page(page) => {
+                let mut in_git = false;
                 let file = if page.path.is_empty() {
                     None
                 } else if page.deleted_at.is_some() {
                     text(files.last(&page.source, &page.path)?, &page)?
                 } else {
-                    text(files.file(&page.source, &page.path)?.bytes, &page)?
+                    let it = files.file(&page.source, &page.path)?;
+                    // Not a save that waits, or that stays out of Git, though a file of that name is there.
+                    in_git = matches!(it.state, State::InGit { .. });
+                    text(it.bytes, &page)?
                 };
                 let versions = now.unchecked().children::<Version>(number)?;
                 let is_open = |v: &Version| {
@@ -88,7 +93,7 @@ pub fn changed(brain: &Brain, after: u64, most: usize) -> Result<Value> {
                 for id in now.unchecked().facts_of(number)? {
                     facts.extend(now.unchecked().get::<Fact>(id, 0)?.filter(|f| f.page == number).map(|f| (id, f)));
                 }
-                json!({ "number": number, "page": page, "current": current, "private": page.is_private(), "file": file.filter(|_| current), "said": said.map(|b| (b.truth, b.timeline)), "versions": new, "open_versions": open, "facts": facts })
+                json!({ "number": number, "page": page, "current": current, "private": page.is_private(), "in_git": in_git, "file": file.filter(|_| current), "said": said.map(|b| (b.truth, b.timeline)), "versions": new, "open_versions": open, "facts": facts })
             }
         });
     }

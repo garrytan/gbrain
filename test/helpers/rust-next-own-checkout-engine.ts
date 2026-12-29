@@ -204,6 +204,49 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect([await pagesOf(home), repository(home)]).toEqual([pages, before]);
   }, 300_000);
 
+  test('leaves a file alone that another page has by now, when the one before was made private', async () => {
+    const home = await brain();
+    await moves(home);
+    const said = async (slug: string, text: string) => { for (let i = 0; i < 50 && !(await gbrain(home, ['get', slug, '--source', 'vault'])).out.includes(text); i++) await Bun.sleep(200); expect(await get(home, slug)).toContain(text); };
+    git(home, 'mv', 'notes/goes.md', 'notes/went.md');
+    git(home, 'commit', '-qm', 'Another name');
+    await said('notes/went', 'It will be deleted.');
+    write(home, 'notes/goes.md', '# Goes\n\nAnother page has this name.\n');
+    commit(home, 'notes/goes.md');
+    await said('notes/goes', 'Another page');
+    await put(home, 'notes/went', '---\nvisibility: private\n---\n# Went\n\nNow only one person reads this.\n');
+    const before = repository(home);
+    await returns(home);
+    expect(readFileSync(join(notes(home), 'notes/goes.md'), 'utf8')).toBe('# Goes\n\nAnother page has this name.\n');
+    const now = repository(home);
+    expect(now).toEqual({ ...before, status: ` M notes/went.md\n${before.status}` });
+    const pages = await pagesOf(home), one = (slug: string) => { const p = pages.find(p => p.slug === slug)!; return [p.text, p.private === true]; };
+    expect([one('notes/goes'), one('notes/went')]).toEqual([[expect.stringContaining('Another page'), false], [expect.stringContaining('only one person'), true]]);
+    await sync(home);
+    expect([await pagesOf(home), repository(home)]).toEqual([pages, now]);
+  }, 300_000);
+
+  test('never writes over a file that somebody changed by hand, and asks which counts when a save waited for it', async () => {
+    const home = await brain(), file = (path: string) => readFileSync(join(notes(home), path), 'utf8');
+    write(home, 'notes/opens.md', `${SECRET}\nThe owner added this and saved it nowhere.\n`);
+    await moves(home);
+    write(home, 'notes/plain.md', '# Plain\n\nThe owner is still writing this.\n');
+    await put(home, 'notes/opens', '---\nvisibility: world\n---\n# Opens\n\nEverybody reads this.\n');
+    await put(home, 'notes/plain', '# Plain\n\nSaved on the Rust engine.\n');
+    await put(home, 'notes/new', '# New\n\nA new one.\n');
+    await soon(home, () => git(home, 'ls-files').includes('notes/new.md'));
+    expect([file('notes/opens.md'), file('notes/plain.md')]).toEqual([expect.stringContaining('saved it nowhere'), expect.stringContaining('still writing')]);
+    const { out, err } = await back(home);
+    expect(file('notes/plain.md')).toContain('still writing');
+    // This brain writes a file for that page, and keeps what was in it.
+    const kept = /\S*moved-back\/vault\/notes\/opens\S*/.exec(out + err)?.[0];
+    expect(readFileSync(kept!, 'utf8')).toContain('saved it nowhere');
+    commit(home, 'notes/plain.md');
+    const said = await gbrain(home, ['sync', '--source', 'vault']);
+    expect(said.out + said.err).toContain('Held ');
+    expect((await pagesOf(home)).find(p => p.slug === 'notes/plain')!.text).toContain('Saved on the Rust engine.');
+  }, 300_000);
+
   test('goes on pushing when the old brain pushed', async () => {
     const home = await brain();
     const { admin_state: state } = JSON.parse(await done(home, ['sources', 'writer', 'status', 'vault', '--json'])) as { admin_state: string };
