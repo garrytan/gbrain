@@ -38,12 +38,13 @@ describe('a dropped connection to the artifact service does not fail a job whose
     }
   });
 
-  test('timings only make a later run faster, so losing one never fails a job; the frozen weights every shard needs still do', () => {
+  test('timings only make a later run faster, so losing one fails no job but selected-e2e; the frozen weights every shard needs still do', () => {
     const uploads = jobs.flatMap(({ steps }) => steps).filter(step => step.uses === './.github/actions/upload-artifact');
     const names = (skippable: boolean) => uploads.filter(step => (step['continue-on-error'] ?? false) === skippable).map(step => step.with!.name!);
     expect(names(true).length).toBeGreaterThan(0);
     expect(names(true).filter(name => !name.startsWith('timings-'))).toEqual([]);
-    expect(names(false).filter(name => name.startsWith('timings-'))).toEqual([]);
+    // selected-e2e lets no step hide a failure (test/scripts/e2e-wiring.test.ts), so its timings get the three tries only.
+    expect(names(false).filter(name => name.startsWith('timings-'))).toEqual(['timings-e2e-${{ matrix.shard }}']);
     expect(names(false)).toContain('shard-weights');
   });
 });

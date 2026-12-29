@@ -378,7 +378,6 @@ jobs:
           overwrite: true
       - name: Upload E2E timing log
         if: always()
-        continue-on-error: true
         uses: ./.github/actions/upload-artifact
         with:
           name: timings-e2e-${{ matrix.shard }}
