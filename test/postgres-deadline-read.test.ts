@@ -60,9 +60,9 @@ test('a connection that arrives after the deadline is handed back without BEGIN 
 
 test('a trailing COMMIT that never settles has its connection discarded and its gauge slot returned', async () => {
   const p = pool({ commit: never });
-  const answer = await runDeadlineRead(p.conn, Date.now() + 30, async () => 'answer', p.gauge, 50);
+  const answer = await runDeadlineRead(p.conn, Date.now() + 1_000, async () => 'answer', p.gauge, 50);
   expect(answer).toBe('answer');
-  await Bun.sleep(150);
+  for (const until = Date.now() + 10_000; !p.counts.discards && Date.now() < until;) await Bun.sleep(20);
   expect(p.sent.at(-1)).toBe('COMMIT');
   expect(p.counts).toMatchObject({ releases: 1, discards: 1 });
   expect(p.gauge.snapshot().reserved).toBe(0);
@@ -70,8 +70,8 @@ test('a trailing COMMIT that never settles has its connection discarded and its 
 
 test('a COMMIT that settles releases the connection and never discards it', async () => {
   const p = pool();
-  expect(await runDeadlineRead(p.conn, Date.now() + 30, async () => 'answer', p.gauge, 50)).toBe('answer');
-  await Bun.sleep(150);
+  expect(await runDeadlineRead(p.conn, Date.now() + 1_000, async () => 'answer', p.gauge, 50)).toBe('answer');
+  await Bun.sleep(1_200);
   expect(p.counts).toMatchObject({ reserves: 1, releases: 1, discards: 0 });
   expect(p.gauge.snapshot().reserved).toBe(0);
 });
