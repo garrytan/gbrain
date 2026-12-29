@@ -851,6 +851,7 @@ test/lint-unattended-keeps-words.test.ts
 test/list-jobs-row-bound.test.ts
 test/list-pages-empty-type-notice-gbra449.test.ts
 test/loop-members-request-abort.test.ts
+test/lost-clone-deleted-notes.test.ts
 test/lost-owner-release.test.ts
 test/lower-tier-label-hold.test.ts
 test/mail-fact-not-saved-13337.test.ts
