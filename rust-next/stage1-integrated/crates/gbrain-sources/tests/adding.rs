@@ -191,6 +191,14 @@ fn an_older_copy_takes_nothing_out_of_the_brain_unless_somebody_says_so() {
         is_older(t.sync("n", false).unwrap_err());
         assert!(find(&t, slug));
         t.goes_on_from_older("n").unwrap();
+        // It counts for that copy alone.
+        let other = t.dir.at("another");
+        std::fs::rename(&copy, &other).unwrap();
+        git(&other, &["clone", "-q", ".", copy.to_str().unwrap()]);
+        git(&copy, &["reset", "-q", "--hard", "HEAD~1"]);
+        is_older(t.sync("n", false).unwrap_err());
+        std::fs::remove_dir_all(&copy).unwrap();
+        std::fs::rename(&other, &copy).unwrap();
         t.sync("n", false).unwrap();
         assert!(!find(&t, slug) && find(&t, "d"));
     }

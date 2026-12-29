@@ -1091,8 +1091,13 @@ impl Repo {
         c.args(["merge-base", "--is-ancestor", commit, to]);
         run(&mut c, b"").is_ok_and(|r| r.0)
     }
+    /// Whether this commit is there, or was once the newest one here. Then it was taken out, or a power cut has damaged it.
+    pub fn has_had(&self, commit: &str) -> Result<bool> {
+        let log = fs::read(self.shared.join("logs").join(&self.branch)).unwrap_or_default();
+        Ok(self.has(commit)? || log.windows(commit.len()).any(|w| w == commit.as_bytes()))
+    }
     /// Whether this commit is there and whole.
-    pub fn has(&self, commit: &str) -> Result<bool> {
+    pub(crate) fn has(&self, commit: &str) -> Result<bool> {
         Ok(run(self.git().args(["cat-file", "commit", commit]), b"")?.0)
     }
     /// Texts by their ids. `None` if there is none any more.

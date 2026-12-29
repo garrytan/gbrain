@@ -24,7 +24,6 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -166,8 +165,8 @@ pub(crate) struct Source {
     away: Mutex<()>,
     /// What `hides` found last, for which commit and saves.
     hides: Mutex<(SeenAt, BTreeMap<String, String>)>,
-    /// Somebody said that its folder is an older copy and counts all the same.
-    is_older: AtomicBool,
+    /// Its folder is an older copy, and somebody said that it counts from this commit on.
+    older: Mutex<Option<String>>,
 }
 #[derive(Default)]
 pub(crate) struct News {
@@ -265,9 +264,13 @@ fn names(all: &AllWaiting, source: &str, path: &str) -> Vec<String> {
 
 impl Source {
     /// A backup, or a copy that was made earlier, lacks what was saved since. That was never taken out by anybody, so it doesn't go from the brain unless
-    /// somebody says so. What `git reset` takes out is still in the repository.
+    /// somebody says so. What `git reset` takes out was once here.
     fn knows(&self, commit: &str) -> Result<()> {
-        if self.is_older.load(Ordering::Relaxed) || self.repo.has(commit)? {
+        if self.repo.has_had(commit)? {
+            return Ok(());
+        }
+        let older = self.older.lock().unwrap().clone();
+        if older.is_some_and(|o| self.repo.is_part_of(&o, &self.place.branch)) {
             return Ok(());
         }
         refuse(format!(
@@ -291,7 +294,7 @@ impl Source {
             one: Mutex::default(),
             away: Mutex::default(),
             hides: Mutex::default(),
-            is_older: AtomicBool::new(false),
+            older: Mutex::default(),
         };
         source.now.lock().unwrap().push = source.find_remote().err();
         Ok(source)
@@ -397,7 +400,9 @@ impl Brain {
     pub fn ready(&self, p: &Place, is_older: bool) -> Result<Ready> {
         let new = Source::at(p, &self.step)?;
         self.fits(&self.inner.sources.read().unwrap(), &new)?;
-        new.is_older.store(is_older, Ordering::Relaxed);
+        if is_older {
+            *new.older.lock().unwrap() = new.repo.head()?;
+        }
         if let Some(at) = self.followed(&p.source)? {
             new.knows(&at)?;
         }
@@ -405,7 +410,8 @@ impl Brain {
     }
     /// This source's folder is an older copy, and the brain goes on from there: pages that it doesn't have go away.
     pub fn goes_on_from_older(&self, source: &str) -> Result<()> {
-        self.source(source)?.is_older.store(true, Ordering::Relaxed);
+        let s = self.source(source)?;
+        *s.older.lock().unwrap() = s.repo.head()?;
         Ok(())
     }
     pub fn follow(&self, Ready(new): Ready) -> Result<()> {

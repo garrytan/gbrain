@@ -11,7 +11,6 @@ use gbrain_records::store::{Error, Result};
 use gbrain_records::withdrawals::FOLDER;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
@@ -259,7 +258,7 @@ impl Inner {
             }
             self.follow(s, at.as_deref(), head)?;
         }
-        s.is_older.store(false, Ordering::Relaxed);
+        *s.older.lock().unwrap() = None;
         self.free(s)?;
         Ok(head)
     }
