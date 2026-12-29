@@ -1168,7 +1168,7 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain context-pack`, `gbrain delta`, `gbrain synthesize`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain context-pack`, `gbrain delta`, `gbrain synthesize`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain auth`, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
@@ -1242,9 +1242,10 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 - **Sessions.** `context_pack` is the brief at the start of one: the cards of up to 8 people or things, what is open with them, five facts about each, and the ten newest facts of all. `delta` gives the pages and facts that came since a time, a cursor, or the last call with the same `session_id`. The brain's owner gets his private notes in both,
   with his own token and on the brain's machine; `include_private: false` leaves them out of one call, and `gbrain config set context.private_notes false` out of all. Then nothing comes from a source that he alone reads either. A command that OpenClaw runs gets none, because other people read along there. Nobody else gets anything that is marked private, not even what is his; what isn't marked in a source of his own is in his brief. Where a session was is in a small file in `~/.gbrain/delta-sessions/`, not in the brain, and goes after a week.
 - **Broad questions.** `synthesize` finds up to 40 passages and 20 saved facts that the caller may read, and the chat model that is set up (`chat_model` in the config, or `GBRAIN_MODEL`) answers from them with the page of each claim. Each answer costs money. Without a model it refuses, and nothing is searched.
-- **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
-  `[{"sha256": "…", "member": "alice", "name": "Alice's laptop", "source": "team", "read_only": false}]`. The last three are optional: a name for Git, the source it saves to, and whether it only
-  reads. It is read again for each request.
+- **HTTP, with a key for each agent.** `gbrain serve --http` answers on 127.0.0.1. `gbrain auth create <name>` makes a key and shows it once. With `--member <id>` it reads and saves as that member; without, it reads and saves only what isn't private, as plain
+  `gbrain serve` over stdio does. `--source <id>` is where it saves if a call names no source, and with `--scopes read` it can't save. The key's name is in Git with everything it saves. `gbrain auth list` shows them, and after `gbrain auth revoke <name>` the next request
+  with it gets 401. Each stands by its SHA-256 in a file of its own, `http-keys/<name>.json` beside `config.json`. A key written by hand can stand in `config.json` instead: `"http_tokens": [{"sha256": "…", "member": "alice", "name": "alice-laptop", "source": "team", "read_only": false}]`, with `"member": null` for nobody's. Both are read again for each request.
+  `/health` answers without a key and says nothing about the brain. Signing in with OAuth, the admin page and keys that read only some sources aren't there.
 - **Who gets nothing.** An unknown or disabled member, also in a session that is already open: the error is `access_member_disabled`, and the question goes to no embedding model. A token that isn't listed gets 401. A request that names
   other people or a room (`on_behalf_of`, `room`, `guest`) is refused.
 - **What changes meanwhile.** If a page the caller could read is made private, taken away or purged while a question is answered, or anything the answer rests on is
