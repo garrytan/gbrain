@@ -8,7 +8,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 import { saveConfig, loadConfig, loadConfigFileForSave, loadConfigFileOnly, toEngineConfig, gbrainPath, configPath, isThinClient, effectiveEnvDatabaseUrl, type GBrainConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
-import { recordOpenedDatastore } from '../core/opened-datastores.ts';
+import { forgetOpenedDatastore, recordOpenedDatastore } from '../core/opened-datastores.ts';
 import { discoverOAuth, mintClientCredentialsToken, smokeTestMcp } from '../core/remote-mcp-probe.ts';
 import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { PgliteBusyError } from '../core/pglite-lock.ts';
@@ -1120,7 +1120,7 @@ export async function initPGLite(opts: {
   content?: SharedContentOptions;
 }) {
   const dbPath = prepareInitPglitePath(opts.customPath || gbrainPath('brain.pglite'), opts.jsonOutput)!;
-  if (!opts.asked) await refuseReplacingGoneBrain(dbPath, opts.jsonOutput);
+  if (opts.asked) forgetOpenedDatastore(dbPath); else await refuseReplacingGoneBrain(dbPath, opts.jsonOutput);
   console.log(`Setting up local brain with PGLite (no server needed)...`);
 
   // v0.37.10.0 T6 (D11): preflight schema dim BEFORE any DB write or schema

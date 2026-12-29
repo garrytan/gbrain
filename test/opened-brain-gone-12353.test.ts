@@ -34,7 +34,7 @@ describe('#12353 a brain that was there and is gone', () => {
     renameSync(drive, join(home, 'unmounted'));
     for (const emptyMountPoint of [false, true]) {
       if (emptyMountPoint) mkdirSync(drive);
-      for (const [args, stdin] of [[put, PAGE], [['get', 'people/alice-example']], [['init', '--no-embedding']], [['init', '--non-interactive', '--no-embedding']]] as const) {
+      for (const [args, stdin] of [[put, PAGE], [['get', 'people/alice-example']], [['auth', 'list']], [['cache', 'stats']], [['init', '--no-embedding']], [['init', '--non-interactive', '--no-embedding']]] as const) {
         const run = await cli([...args], stdin);
         expect(run.exitCode, run.stdout + run.stderr).not.toBe(0);
         expect(run.stdout + run.stderr).toContain('brain_missing');
@@ -70,6 +70,10 @@ describe('#12353 a brain that was there and is gone', () => {
     const gone = await cli(['--brain', 'team', 'stats']);
     expect(gone.exitCode).not.toBe(0);
     expect(gone.stdout + gone.stderr).toContain('mount `team`');
+    expect(existsSync(join(home, 'team.pglite'))).toBe(false);
+    const auth = await cli(['--brain', 'team', 'auth', 'list']); // opens the brain without the shared connector
+    expect(auth.exitCode).not.toBe(0);
+    expect(auth.stdout + auth.stderr).toContain('is not there');
     expect(existsSync(join(home, 'team.pglite'))).toBe(false);
     expect((await cli(['stats'])).exitCode).toBe(0);
   }, 600_000);

@@ -13,7 +13,7 @@ import { opError } from '../core/ops/contract.ts';
 import { sqlEngineKind } from '../core/sql-engine-kind.ts';
 import { ItemRun } from '../core/item-failure.ts';
 import { createEngine } from '../core/engine-factory.ts';
-import { recordOpenedDatastore } from '../core/opened-datastores.ts';
+import { forgetOpenedDatastore, recordOpenedDatastore } from '../core/opened-datastores.ts';
 import { loadConfig, loadConfigFileForSave, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, getDbUrlSource, type GBrainConfig } from '../core/config.ts';
 import { clearLegacyMigrationReceipt, stampLegacyMigrationReceiptAfterClose } from '../core/pglite-leftovers-check.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -1049,7 +1049,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       return;
     }
   } else {
-    targetConfig.database_path = opts.targetPath !== undefined ? (await import('../core/pglite-path-guard.ts')).resolvePgliteDatabasePath(opts.targetPath) : gbrainPath('brain.pglite');
+    targetConfig.database_path = opts.targetPath !== undefined ? (await import('../core/pglite-path-guard.ts')).resolvePgliteDatabasePath(opts.targetPath) : gbrainPath('brain.pglite'); forgetOpenedDatastore(targetConfig.database_path);
   }
   const targetId = migrationTargetId(targetConfig);
 

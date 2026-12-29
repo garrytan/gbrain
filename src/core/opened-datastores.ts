@@ -4,9 +4,10 @@
  * brain and saves would land in it. The record lives in the home, so a drive that goes away cannot take it along.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { gbrainPath } from './config.ts';
+import { opError } from './ops/contract.ts';
 
 const recordPath = (dir: string): string => gbrainPath('opened-datastores', createHash('sha256').update(resolve(dir.trim())).digest('hex').slice(0, 32));
 
@@ -35,4 +36,22 @@ export function recordOpenedDatastore(dir: string): void {
     mkdirSync(gbrainPath('opened-datastores'), { recursive: true, mode: 0o700 });
     writeFileSync(record, `${resolve(dir.trim())}\n`, { mode: 0o600 });
   } catch { /* silent-read-ok: a home this user cannot write keeps no record; the open itself succeeded */ }
+}
+
+/** The user asked for a new brain at `dir` (`init --pglite`, a `migrate` target), so the one that was there no longer holds the place. */
+export function forgetOpenedDatastore(dir: string): void {
+  if (connectWouldCreate(dir.trim())) rmSync(recordPath(dir), { force: true });
+}
+
+/** The engine's own check, before it locks or creates anything: whichever command connects, a gone brain is refused. */
+export function assertOpenedBrainNotGone(dir: string): void {
+  if (!openedBrainIsGone(dir)) return;
+  const user_message = `Your gbrain brain was at ${dir}, but nothing is there right now. Is it on a drive that needs mounting, or did it move?`;
+  throw opError('brain_missing', `The brain at ${dir} is not there (an unmounted drive or a moved folder?). Nothing was created there.`,
+    'Mount or move the brain back, or point the config at where it lives now.', {
+      reason: 'missing_brain',
+      fix: { argv: ['gbrain', 'doctor', '--only', 'connection', '--json'], actor: 'user', ask_user: true, consent: [], requires_exclusive: false, user_message,
+        why: `Mount or reconnect the drive that holds ${dir}, or point the config at where the brain lives now. A new empty brain is only ever created on the user's say-so.`,
+        verify: { argv: ['gbrain', 'doctor', '--only', 'connection', '--json'] } },
+    });
 }
