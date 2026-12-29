@@ -29,7 +29,8 @@ function oneSource({ source, ...params }: Record<string, unknown>): Record<strin
 
 /** One of the commands in save.ts. `--source` counts for this call alone, GBRAIN_SOURCE and .gbrain-source say which source is the usual one. */
 async function runCommand(name: string, config: GBrainConfig, given: Record<string, unknown>, as: string | undefined, format: Format): Promise<void> {
-  const { json, ...params } = oneSource(given);
+  // The `--source` of an entry in a timeline says from whom it is.
+  const { json, ...params } = name === 'add_timeline_entry' ? given : oneSource(given);
   if (as !== undefined && !isRead(name)) throw opError('invalid_params', '--as shows what a member reads. It saves nothing in his name.', 'Leave out --as.');
   // A page that is printed whole is printed as its file is, so that it can be changed and put back.
   const whole = name === 'get_page' && !['lines', 'around_chunk_id'].some(k => k in params) && !/#line=/.test(String(params.slug));
@@ -41,6 +42,14 @@ async function runCommand(name: string, config: GBrainConfig, given: Record<stri
   }
   await writeStdoutFinal(format(name, answer, given));
   if (!isRead(name)) embedLater(config);
+}
+
+/** `gbrain correct`. */
+export async function runRustNextCorrect(config: GBrainConfig, params: Record<string, unknown>, o: { as?: string; room?: string }): Promise<Record<string, unknown>> {
+  if (process.env.GBRAIN_ENFORCED_MEMBER !== undefined) throw rustNextRefusal('GBRAIN_ENFORCED_MEMBER');
+  if (o.room !== undefined) throw rustNextRefusal('--room');
+  if (o.as !== undefined) throw opError('invalid_params', '--as shows what a member reads. It saves nothing in his name.', 'Leave out --as.');
+  return runRustNextCommand(config, { local: true }, { program: 'gbrain', source: pinnedSource() }, 'correct', params);
 }
 
 async function runLinks(name: LinksOp | 'whoami', config: GBrainConfig, given: Record<string, unknown>, as: string | undefined, format: Format): Promise<void> {
