@@ -217,6 +217,25 @@ export function brainCopyCases(get: () => BrainEngine): void {
     await look();
   });
 
+  test('leaves tables that gbrain didn\'t make where they are, once somebody says so', async () => {
+    for (const table of ['tweets', 'My "own" table']) {
+      const name = `"${table.replaceAll('"', '""')}"`;
+      await get().executeRaw(`CREATE TABLE ${name} (id int)`);
+      await get().executeRaw(`INSERT INTO ${name} VALUES (1), (2)`);
+    }
+    try {
+      const kinds = Object.keys(LEFT_OUT);
+      const refusal = await look(...kinds).then(() => '', e => `${e.message} ${e.suggestion}`);
+      for (const part of ['tweets (2 rows): this version', 'My "own" table (2 rows): this version', `--leave-out ${kinds.join(',')},other-tables.`]) expect(refusal).toContain(part);
+      expect(refusal).not.toContain('other-tables (4 rows)');
+      const seen = await look(...kinds, 'other-tables');
+      expect(seen.leftOut.find(l => l.kind === 'other-tables')).toEqual({ kind: 'other-tables', what: 'tables that gbrain didn\'t make: My "own" table, tweets', rows: 4 });
+      expect(Object.keys(seen.from.rows as object)).not.toContain('tweets');
+    } finally {
+      await get().executeRaw('DROP TABLE IF EXISTS tweets, "My ""own"" table"');
+    }
+  });
+
   test('what is limited to certain readers is for the owner alone in the copy, and only if he says so', async () => {
     const run = (sql: string, params: unknown[] = []) => get().executeRaw<{ id: number }>(sql, params);
     const page = async (slug: string, type: string, text: string, fields: object) => {

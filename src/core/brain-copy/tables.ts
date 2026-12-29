@@ -58,8 +58,9 @@ export const ONLY_OURS: Readonly<Record<string, string>> = {
   episodes: `NOT EXISTS (SELECT 1 FROM episode_evidence) AND NOT EXISTS (SELECT 1 FROM episode_replay_seals)
     AND NOT EXISTS (SELECT 1 FROM episode_enrollments WHERE state->>'personal_default' IS DISTINCT FROM 'true')`,
 };
-/** Kinds that are columns, not tables. */
+/** Kinds without a list of tables: columns, and tables that no gbrain made. */
 export const LEFT_OUT_COLUMNS = {
+  'other-tables': 'tables that gbrain didn\'t make',
   'image-embeddings': 'embeddings of images',
   'other-embeddings': 'embeddings of another model or length than search uses',
 } as const;

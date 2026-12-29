@@ -56,6 +56,7 @@ stays beside its page, fact or source as the row it was, for the brain's owner o
 - **Kinds the engine can't hold yet**, such as tasks, attached files, sign-ins or shared skills. The few skills that gbrain
   itself put into the brain don't count, nor does its empty list of episodes. If your brain has any of these kinds, the command stops before it writes, and names each kind
   with its number of rows. To copy the rest, name them: `--leave-out tasks,connections`.
+- **Tables that gbrain didn't make**, such as those of another program in the same database. The command stops and names each one. With `--leave-out other-tables` they stay where they are, and the end lists them.
 - **Pages, folders or members limited to certain readers.** Such a brain is refused, because the copy knows open pages and private ones, nothing between. With `--limited-as-private` it is copied, and
   what is limited becomes private there: only the brain's owner reads such a page, what was made from it, and its facts. A member who reads only pages that name him is disabled in the copy. The folder rules are kept for the owner
   and close nothing there, so a page saved into such a folder later is open unless you mark it private. In Postgres nothing changes. A folder that is being closed right now, or an unfinished handover, is always refused.
