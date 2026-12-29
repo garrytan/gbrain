@@ -172,7 +172,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         const atoms = await b.atoms();
         expect(atoms).toHaveLength(2);
         expect({ status: phase.status, codes: phase.failed.map(f => f.code), paths: phase.failed.flatMap(f => f.paths).length })
-          .toEqual({ status: 'warn', codes: ['git_unavailable'], paths: 2 });
+          .toEqual({ status: 'warn', codes: ['git_hook_refused'], paths: 2 });
         expect({ head: b.git('rev-parse', 'HEAD'), dirty: dirty(b), staged: b.git('diff', '--cached', '--name-only'),
           files: atoms.map(a => existsSync(b.path(a.slug))), bound: atoms.map(a => a.source_path) })
           .toEqual({ head, dirty: '', staged: '', files: [false, false], bound: [null, null] });
@@ -358,7 +358,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
           const atoms = await b.atoms();
           expect({ codes: phase.failed.map(f => f.code), head: b.git('rev-parse', 'HEAD'), dirty: dirty(b),
             files: atoms.map(a => existsSync(b.path(a.slug))), bound: atoms.map(a => a.source_path) })
-            .toEqual({ codes: ['git_unavailable'], head, dirty: '', files: [false], bound: [null] });
+            .toEqual({ codes: ['git_hook_refused'], head, dirty: '', files: [false], bound: [null] });
         } finally { holder.kill('SIGKILL'); }
       });
     }, 180_000);

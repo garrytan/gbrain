@@ -53,6 +53,7 @@ export async function readParkedGroups(engine: Pick<BrainEngine, 'executeRaw'>, 
     const settle = `gbrain sources writer settle-effects ${row.source_id} --parked-code ${row.code} --dry-run`;
     const next = row.code === 'git_target_ignored'
       ? `Git ignores these files${rule ? ` (${rule})` : ''}, so a retry parks them again while the rule stands. Change the rule and commit it, then preview ${command.join(' ')} and rerun it without --dry-run; or keep the files out of Git and leave them parked (their pages are committed in the database).`
+      : row.code === 'git_hook_refused' ? `The user's own Git hook refused these${rule ? ` (${rule})` : ''}, and gbrain does not ask it again by itself. Ask the user whether the content or the hook changes, then preview ${command.join(' ')} and rerun it without --dry-run.`
       : `Fix the cause, then preview ${command.join(' ')} and rerun it without --dry-run to authorize one more attempt per target. A target that can never succeed (now declared db_only) settles on proof instead: preview ${settle}.`;
     return { ...row, ...(rule ? { rule } : {}), command, next };
   });

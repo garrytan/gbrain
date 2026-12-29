@@ -113,6 +113,7 @@ import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import {
   livePushStatuses,
   readPushStatuses,
+  PUSH_UNSEEN_ENV,
   readPushStatusForRoot,
   sanitizePushReason,
   summarizePushStatuses,
@@ -890,7 +891,8 @@ function spawnDetachedPush(root: string): void {
   // Explicit env: a child spawned without one does not see the parent's
   // cwd-.env quarantine deletions (core/env-trust.ts).
   // GBRAIN_PUSH_UNSEEN: nobody reads this child's output, so its public-remote warning stays due for the next prompt.
-  const child = spawn(exec, argv, { detached: true, stdio: 'ignore', env: { ...process.env, GBRAIN_PUSH_UNSEEN: '1' } });
+  // It also keeps a commit the user's own Git hook refused from being brought to that hook again (#295631).
+  const child = spawn(exec, argv, { detached: true, stdio: 'ignore', env: { ...process.env, [PUSH_UNSEEN_ENV]: '1' } });
   child.unref();
 }
 

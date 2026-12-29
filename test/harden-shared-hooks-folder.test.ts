@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hardenBrainRepo, teardownDeletedSourceDurability, unhardenBrainRepo } from '../src/core/brain-repo-durability.ts';
+import { backupStillOn, hardenBrainRepo, isDurabilityHardened, teardownDeletedSourceDurability, unhardenBrainRepo } from '../src/core/brain-repo-durability.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -76,7 +76,7 @@ test('the same push typed by hand works in any repository', async () => {
   expect(onRemote('by-hand')).toEqual(['draft', 'main']);
 }, 60_000);
 
-test.each(['unhardened', 'removed'])('a brain that was %s is not pushed when another brain brings the shared hook back, and harden takes it up again', async (how) => {
+test.each(['unhardened', 'removed'])('a brain that was %s is not pushed by the shared hook, also when another brain sets it up again, and harden takes it up again', async (how) => {
   const mine = repo(how), sourceId = `was-${how}`;
   const run = <T>(fn: () => Promise<T>) => withEnv({ HOME: home, GBRAIN_HOME: home, XDG_CONFIG_HOME: undefined, GIT_CONFIG_GLOBAL: undefined }, fn);
   const harden = (repoPath: string, id: string) => run(async () => { await hardenBrainRepo({ repoPath, sourceId: id, installCron: false, verify: false }); });
@@ -84,6 +84,10 @@ test.each(['unhardened', 'removed'])('a brain that was %s is not pushed when ano
   expect(git(mine, 'status', '--porcelain')).toContain('scripts/');
   git(mine, 'add', '-A'); git(mine, 'commit', '-qm', 'helper');
   await run(async () => { if (how === 'removed') await teardownDeletedSourceDurability(sourceId, mine); else await unhardenBrainRepo({ repoPath: mine, sourceId }); });
+  // The shared hook stays for the other brain, and what gbrain says about this one is what the hook does.
+  expect(readFileSync(join(shared, 'post-commit'), 'utf8')).toContain('--push-only --require-clean');
+  expect(await run(async () => [backupStillOn(mine, sourceId), isDurabilityHardened(mine), isDurabilityHardened(brain)])).toEqual([null, false, true]);
+  expect((await hookPush(mine, '--scan-secrets')).exitCode).toBe(1);
   await harden(brain, 'notes');
   expect(readFileSync(join(shared, 'post-commit'), 'utf8')).toContain('--push-only --require-clean');
   const result = await hookPush(mine, '--scan-secrets');
