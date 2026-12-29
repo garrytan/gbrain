@@ -522,8 +522,9 @@ const RELAY_TRIM_TARGET_BYTES = 512 * 1024;
 const RELAY_TRIM_STALE_MS = 60_000;
 
 /** Keep the newest complete lines under a byte budget (always at least the
- * newest one, even alone over budget) and tmp+rename the result into place —
- * THE one trim implementation for the relay file and the receipts file. */
+ * newest one, even alone over budget) and tmp+rename the result into place:
+ * THE one trim implementation for the heartbeat, correction-shadow, relay and
+ * receipts files. */
 function trimJsonlToNewest(p: string, lines: string[], opts: { targetBytes: number; maxLines?: number }): void {
   const kept: string[] = [];
   let bytes = 0;
