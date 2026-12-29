@@ -881,6 +881,13 @@ before this guard landed still run the older unconditional pushes and must be
 repaired with an asset-only `gh release upload` instead of re-running the
 workflow.
 
+The plugin job pushes two branches in one atomic push: `codex-plugin`, the
+plugin tree Claude Code clones, and `codex-plugin-git`, the same tree as a git
+repository made of plain files (`scripts/assemble-plugin-git.sh`), which Codex
+clones from raw.githubusercontent.com. The checks above read `codex-plugin`;
+the other branch only moves with it. Never delete `codex-plugin-git`: every
+Codex plugin updates from it.
+
 `latest-stable` is the alpha channel's ref: the alpha update check follows it,
 and so does anyone who pins it by hand. New users start on the `stable` tag
 instead ([Stable channel promotion](#stable-channel-promotion)): the README paste
