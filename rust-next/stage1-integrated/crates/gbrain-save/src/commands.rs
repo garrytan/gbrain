@@ -544,7 +544,9 @@ impl Ask<'_> {
             let mut all = self.host.sources();
             // Whoever has no name isn't told by a missing answer that there are more than he can read.
             if !self.who.caller.local {
-                all.retain(|s| access.is_everybodys(s) && !access.is_archived(s));
+                let rights = access.rights(&self.who.caller);
+                let reads = |s: &str| rights.as_ref().is_some_and(|r| access.reads(r, s));
+                all.retain(|s| reads(s) && access.is_everybodys(s) && !access.is_archived(s));
             }
             return usual
                 .or_else(|| all.iter().find(|s| *s == "default").cloned())
