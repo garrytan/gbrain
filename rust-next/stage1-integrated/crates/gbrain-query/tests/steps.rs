@@ -481,7 +481,7 @@ fn replaced_facts_of_the_results_come_with_what_holds_now() {
     let list = Ask { kinds: vec!["note".into()], ..ask("", Mode::Hybrid, None) };
     let listed = t.brain.search().query(&Caller::member("alice"), &list).unwrap();
     assert_eq!(listed.results.iter().map(|r| r.replaced.len()).sum::<usize>(), 2);
-    assert_eq!(listed.rerank.state, "off");
+    assert!(listed.passages.is_empty());
     assert!(!serde_json::to_string(&a).unwrap().contains("It is old"));
 
     for n in 0..5 {

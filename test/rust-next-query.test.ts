@@ -26,6 +26,8 @@ let listener: { stop(force?: boolean): void };
 
 function answer(request: any): object {
   if (request.op === 'knows') return { caller_known: request.caller.member !== 'unknown' };
+  if (request.op === 'left') return { left: { passages: 0, bytes: 0 } };
+  if (request.op === 'unembedded') return { passages: [] };
   requests.push(request);
   if (request.op === 'recall') return { engine: ENGINE, caller_known: request.caller.member !== 'unknown', recalled };
   const degraded = request.ask.vector_missing ? [{ stage: 'embed_unavailable', reason: request.ask.vector_missing }] : [];
@@ -180,6 +182,133 @@ describe('gbrain query', () => {
   }, 60_000);
 });
 
+describe('reranking', () => {
+  const texts = ['Passage one', 'Passage two', 'Passage three'];
+  const passages = texts.map((text, i) => ({ id: `s\nnotes/${i}\nr${i}\n0`, title: `Note ${i}`, text, date: null }));
+  /** What the provider was sent, and what it does. */
+  let sent: any[] = [];
+  let provider: (documents: string[]) => Response | Promise<Response>;
+  let server: { port: number; stop(force?: boolean): void };
+  const best = (documents: string[]) => Response.json({ data: documents.map((d, index) => ({ index, relevance_score: d.includes('three') ? 0.9 : d.includes('one') ? 0.5 : 0.1 })), usage: { total_tokens: 1 } });
+  beforeAll(() => { server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(r) {
+    const [body, path] = [await r.json() as { documents: string[] }, new URL(r.url).pathname];
+    if (path.endsWith('/embeddings')) return Response.json({ data: [{ index: 0, embedding: Array(1024).fill(0.03) }], usage: { total_tokens: 1 } });
+    sent.push({ path, ...body });
+    return provider(body.documents);
+  } }) as unknown as typeof server; });
+  afterAll(() => server.stop(true));
+  beforeEach(() => { sent = []; provider = best; more = { mode: 'hybrid', passages }; });
+  const KEY = { VOYAGE_API_KEY: 'not-a-key' };
+  const EMBEDS = { embedding_model: 'voyage:voyage-4-large', embedding_dimensions: 1024 };
+  const setup = (search?: object, other: object = EMBEDS) => config({ ...other, provider_base_urls: { voyage: `http://127.0.0.1:${server.port}/v1` }, ...(search ? { search } : {}) });
+  const ask = async (args: string[] = [], more: Record<string, string> = KEY, command = 'query') => {
+    [requests, sent] = [[], []];
+    const { out, err, code } = await gbrain([command, 'kettle', '--json', '--timings', ...args], more);
+    expect({ err, code }).toEqual({ err: expect.any(String), code: 0 });
+    const { results, _meta: { retrieval: { rerank, degraded } } } = JSON.parse(out);
+    return { found: results.length, rerank, failed: degraded.filter((d: { stage: string }) => d.stage.startsWith('rerank')), asked: requests.map(r => r.ask.rerank), sent: sent.length };
+  };
+
+  test('with a key and nothing else set, the first passages are sorted as on Postgres, and the engine puts them in that order', async () => {
+    setup();
+    const order = [2, 0, 1].map(i => passages[i]!.id);
+    const model = 'voyage:rerank-3-lite';
+    expect(await ask()).toEqual({ found: 1, rerank: { state: 'done', model, read: 3 }, failed: [], asked: [{ first: 25 }, { first: 25, order }], sent: 1 });
+    expect(sent[0]).toMatchObject({ path: '/v1/rerank', model: 'rerank-3-lite', query: 'kettle', documents: texts });
+    // The same question both times: the caller, the page and the rest of it.
+    const [first, second] = requests.map(r => ({ ...r, ask: { ...r.ask, rerank: undefined } }));
+    expect(second).toEqual(first);
+    expect((await ask(['--limit', '40'])).asked[0]).toEqual({ first: 40 });
+    setup({ mode: 'tokenmax', reranker: { model: 'voyage:rerank-2.5' } });
+    expect((await ask()).asked[0]).toEqual({ first: 50 });
+    expect(sent[0].model).toBe('rerank-2.5');
+  }, 60_000);
+
+  test('nothing is sent if it is off, without its key, for a search by words, for a list, or for somebody the brain does not know', async () => {
+    const nothing = { failed: [], asked: [undefined], sent: 0 };
+    for (const search of [{ reranker: { enabled: false } }, { mode: 'conservative' }]) {
+      setup(search);
+      expect(await ask()).toMatchObject({ ...nothing, rerank: { state: 'off' } });
+    }
+    for (const none of [{ ...EMBEDS, embedding_disabled: true }, {}]) {
+      setup(undefined, none);
+      expect(await ask()).toMatchObject({ ...nothing, rerank: { state: 'off' } });
+      expect(await ask([], { ...KEY, GBRAIN_SEARCH_ARMS: 'keyword' })).toMatchObject({ ...nothing, rerank: { state: 'off' } });
+    }
+    setup();
+    expect(await ask([], {})).toMatchObject({ ...nothing, rerank: { state: 'off', why: 'no_key', model: 'voyage:rerank-3-lite' } });
+    expect(await ask([], { ...KEY, GBRAIN_SEARCH_RERANK: 'none' })).toMatchObject({ ...nothing, rerank: { state: 'off' } });
+    expect(await ask(['--match', 'keyword'], KEY, 'search')).toMatchObject({ ...nothing, rerank: { state: 'off' } });
+    [requests, sent] = [[], []];
+    expect((await gbrain(['query', '--types', '["note"]', '--json'], KEY)).code).toBe(0);
+    expect((await gbrain(['query', 'kettle', '--as', 'unknown', '--json'], KEY)).code).not.toBe(0);
+    expect({ asked: requests.map(r => r.ask.rerank), sent }).toEqual({ asked: [undefined], sent: [] });
+    more = { passages: passages.slice(0, 1) };
+    expect(await ask()).toMatchObject({ asked: [{ first: 25 }], sent: 0, rerank: { state: 'kept', why: 'too_few' } });
+  }, 120_000);
+
+  test('a server that runs already keeps to it when it is turned off', async () => {
+    setup();
+    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve'], { env: env(KEY), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+    const parts = p.stdout.pipeThrough(new TextDecoderStream()).getReader();
+    const send = async (id: number, method: string, params: object) => {
+      p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      p.stdin.flush();
+      let line = '';
+      while (!line.endsWith('\n')) line += (await parts.read()).value ?? '\n';
+      return JSON.parse(line).result;
+    };
+    await send(0, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+    const state = async (id: number) => (await send(id, 'tools/call', { name: 'query', arguments: { query: 'kettle' } }))._meta.retrieval.rerank.state;
+    expect(await state(1)).toBe('done');
+    setup({ reranker: { enabled: false } });
+    expect([await state(2), sent.length]).toEqual(['off', 1]);
+    p.stdin.end();
+    await p.exited;
+  }, 60_000);
+
+  test('a provider that is dead, slow, refuses or talks nonsense costs only the sorting', async () => {
+    setup({ reranker: { timeout_ms: 700 } });
+    const kept = (stage: string, reason: string) => ({ found: 1, asked: [{ first: 25 }], failed: [{ stage, reason }], rerank: { state: 'kept', why: reason, model: 'voyage:rerank-3-lite' } });
+    provider = async () => { await Bun.sleep(5_000); return best(texts); };
+    expect(await ask()).toMatchObject(kept('rerank_failed', 'timeout'));
+    for (const [status, reason] of [[401, 'auth'], [429, 'rate_limited'], [500, 'provider_error']] as const) {
+      provider = () => Response.json({ detail: 'no' }, { status });
+      expect(await ask()).toMatchObject(kept('rerank_failed', reason));
+    }
+    // One index is no index, one comes twice, one is too high, and the first passage gets none: it comes last.
+    provider = () => Response.json({ data: [{ index: 0.5, relevance_score: 1 }, { index: 7, relevance_score: 1 }, { index: 1, relevance_score: 0.2 }, { index: 2, relevance_score: 0.8 }, { index: 2, relevance_score: 0.1 }] });
+    expect(await ask()).toMatchObject({ found: 1, asked: [{ first: 25 }, { first: 25, order: [2, 1, 0].map(i => passages[i]!.id) }], failed: [], rerank: { state: 'done' } });
+    provider = () => Response.json({ data: [] });
+    expect(await ask()).toMatchObject(kept('rerank_passthrough', 'empty_result_set'));
+    config({ ...EMBEDS, provider_base_urls: { voyage: 'http://127.0.0.1:1/v1' } });
+    expect(await ask()).toMatchObject(kept('rerank_failed', 'unreachable'));
+  }, 120_000);
+
+  test('the settings are set, shown and taken out with gbrain config, and a wrong one is an error', async () => {
+    const file = join(root, '.gbrain', 'config.json');
+    const search = () => JSON.parse(readFileSync(file, 'utf8')).search;
+    expect(await gbrain(['config', 'set', 'search.reranker.enabled', 'off'])).toMatchObject({ code: 0, out: 'Set search.reranker.enabled = false\n' });
+    expect((await gbrain(['config', 'set', 'search.reranker.top_n_in', '30'])).code).toBe(0);
+    expect(search()).toEqual({ reranker: { enabled: false, top_n_in: 30 } });
+    expect((await gbrain(['config', 'get', 'search.reranker.enabled'])).out).toBe('false\n');
+    expect((await gbrain(['config', 'get', 'search.mode'])).out).toBe('balanced\n');
+    for (const args of [['search.reranker.enabled', 'of'], ['search.reranker.model', 'voyage:nothing'], ['search.mode', 'max'], ['search.reranker.enabled']]) {
+      const { code, err } = await gbrain(['config', 'set', ...args]);
+      expect({ args, refused: code !== 0, said: err.includes(args[0]!) }).toEqual({ args, refused: true, said: true });
+    }
+    expect((await gbrain(['config', 'set', 'search.reranker.enabled', 'true', '--dry-run'])).code).not.toBe(0);
+    expect((await gbrain(['config', 'set', 'search.cache.enabled', 'true'])).err).toContain('engine_capability_missing');
+    expect(search()).toEqual({ reranker: { enabled: false, top_n_in: 30 } });
+    expect((await gbrain(['config', 'unset', 'search.reranker.enabled'])).code).toBe(0);
+    expect((await gbrain(['config', 'unset', 'search.reranker.enabled'])).code).toBe(1);
+    expect(search()).toEqual({ reranker: { top_n_in: 30 } });
+    config({ search: { reranker: { enabled: 'of' } } });
+    expect((await gbrain(['query', 'kettle'], KEY)).err).toContain('gbrain config set search.reranker.enabled false');
+    expect(sent).toEqual([]);
+  }, 120_000);
+});
+
 describe('a single source asked for by GBRAIN_SOURCE or a .gbrain-source file', () => {
   test('is the only one that is asked, unless the request names others', async () => {
     const work = join(root, 'work');
@@ -278,7 +407,7 @@ describe('gbrain serve', () => {
     expect(got.get(2).content.slice(1)).toEqual([{ type: 'text', text: expect.stringMatching(/^\[gbrain degraded: embed_unavailable\]/) }]);
     expect(got.get(3).isError).toBe(true);
     expect(got.get(3).content[0].text).toContain('member');
-    expect(got.get(4).tools.map((t: { name: string }) => t.name)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'whoami', 'get_page', 'get_write_request', 'list_write_conflicts']);
+    expect(got.get(4).tools.map((t: { name: string }) => t.name)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'context_pack', 'delta', 'synthesize', 'whoami', 'get_page', 'get_write_request', 'list_write_conflicts']);
     expect(got.get(5).content[0].text).toContain('engine_capability_missing');
     requests = [];
     await run([]);
