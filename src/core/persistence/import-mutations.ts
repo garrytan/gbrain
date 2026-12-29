@@ -107,6 +107,9 @@ export async function importManagedFile(engine: BrainEngine, filePath: string, s
   return settled!.value;
 }
 
+const nullBytesInImport = (path: string, content: string) => opError('content_null_bytes', `${path} holds a NUL byte (U+0000) on line ${content.slice(0, content.indexOf('\u0000')).split('\n').length}, so it was not imported. The other files were.`,
+  'Save a UTF-16 file (a Windows "Unicode" save) as UTF-8, or remove the NUL bytes, then import it again. Leave a binary file out.');
+
 /**
  * Imports files through the source's canonical owner. Every file keeps its own
  * durable intent (op_checkpoints), request, receipt and result; a batch admits
@@ -158,6 +161,8 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
       const streamed = await managedStreamedIdentity(sourcePath, inputPath, target, bodyPolicy, sourceId);
       const bytes = streamed ? null : readImportBytes(inputPath);
       const { slug, content, frontmatter_recovery } = streamed ? { slug: streamed.slug, content: undefined, frontmatter_recovery: undefined } : managedImportContent(sourcePath, bytes!, opts.activePack);
+      // #11622: Postgres refuses the whole batch for one such text.
+      if (content?.includes('\u0000')) throw nullBytesInImport(path, content);
       if (slugs.has(slug)) { rest = i; break; }
       slugs.add(slug);
       planned.push({ i, slug, content, ...(frontmatter_recovery ? { frontmatter_recovery } : {}), ...(streamed ? { bodyRef: streamed.bodyRef } : {}), sourcePath, path, inputPath,

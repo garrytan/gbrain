@@ -112,6 +112,7 @@ import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
 import { isTrustTier, minTrust, type TrustTier } from '../trust/tier.ts';
 import { waitingFactSql } from '../trust/deleted-lines.ts';
 import type { SegmentedPageMeta } from '../page-body/types.ts';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
 
 export interface UnfencedFactRow {
   id: string;
@@ -784,6 +785,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
     if (fence.assignments.length === 0) return;
     const durable = isDurabilityHardened(writeRoot);
     const prewrite = durable ? gitPathState(writeRoot, filePath) : 'clean';
+    if (lossyRewriteRefusal(filePath, fence.body)) { outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before')); return; }
     const tmpPath = `${filePath}.tmp`;
     let staged: SegmentedImport | null = null;
     let segCtx: { mode: string; corpusGeneration: string | null } | null = null;
