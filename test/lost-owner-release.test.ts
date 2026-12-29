@@ -7,7 +7,7 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
@@ -19,7 +19,6 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { liveFileDrift } from '../src/core/persistence/drift-conflicts.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
@@ -109,7 +108,7 @@ for (const backend of testBackends()) {
       expect(await engine.executeRaw('SELECT owner_host_id::text AS host FROM persistence_worktrees')).toEqual([{ host: lost }]);
     });
 
-    brain('a page saved before its folder is connected gets its file with the next save', async lab => {
+    brain('a page saved before its folder is connected can still be edited, and no save writes it into the folder', async lab => {
       const { engine, ctx, root } = lab;
       await put(ctx, 'notes/kept', 'Kept.');
       await put(ctx, 'notes/deleted', 'Its file goes in a commit.');
@@ -118,31 +117,23 @@ for (const backend of testBackends()) {
       git(root, 'commit', '-q', '-m', 'the notes');
       const lost = await loseComputer(lab);
       await release(engine, { lost_owner: lost });
-      for (const slug of ['notes/new', 'notes/hidden', 'notes/deleted']) await save(ctx, slug, `First text of ${slug}.`);
+      for (const slug of ['notes/new', 'people/alice-example', 'notes/deleted']) await save(ctx, slug, `First text of ${slug}.`);
       // A brain from before files were recorded: the page names no file, and a commit removed the one it had.
       await protocol(engine, "UPDATE pages SET source_path=NULL WHERE slug='notes/deleted'");
       const folder = join(root, '..', 'restored');
       git(root, 'clone', '-q', root, folder);
       git(folder, 'rm', '-q', 'notes/deleted.md');
+      git(folder, 'commit', '-q', '-m', 'remove one');
       await settled(engine);
-      writeFileSync(join(folder, '.gitignore'), 'notes/hidden.md\n');
-      git(folder, 'add', '.gitignore');
-      git(folder, 'commit', '-q', '-m', 'remove one, ignore one');
       await claimWorktree(engine, 'default', folder, undefined, await writerAdminState(engine));
 
-      expect(existsSync(join(folder, 'notes/new.md'))).toBe(false);
-      expect(await liveFileDrift(engine, 'default', 'notes/new')).toMatchObject({ reason: 'canonical_file_missing' }); // doctor still names it, with the repair that writes the file
-      await save(ctx, 'notes/new', 'Second text.');
-      expect(readFileSync(join(folder, 'notes/new.md'), 'utf8')).toContain('Second text.');
-      expect(await engine.executeRaw("SELECT source_path FROM pages WHERE slug='notes/new'")).toEqual([{ source_path: 'notes/new.md' }]);
-      await save(ctx, 'notes/hidden', 'Second text.');
-      expect(await body(engine, 'notes/hidden')).toContain('Second text.');
-      expect(existsSync(join(folder, 'notes/hidden.md'))).toBe(false);
+      for (const slug of ['notes/new', 'people/alice-example']) {
+        for (const text of ['Second text.', 'Third text.']) await save(ctx, slug, text);
+        expect(await body(engine, slug)).toContain('Third text.');
+        expect(existsSync(join(folder, `${slug}.md`))).toBe(false); // it may be a page kept out of the folder on purpose
+        expect(await engine.executeRaw('SELECT source_path FROM pages WHERE slug=$1', [slug])).toEqual([{ source_path: null }]);
+      }
       await expect(save(ctx, 'notes/deleted', 'Second text.')).rejects.toMatchObject({ code: 'source_changed', message: expect.stringContaining('was removed outside') });
-      await settled(engine);
-      // From then on a file that goes missing is missed.
-      rmSync(join(folder, 'notes/new.md'));
-      await expect(save(ctx, 'notes/new', 'Third text.')).rejects.toMatchObject({ code: 'source_changed' });
     }, root => { git(root, 'init', '-q'); });
 
     brain('the same in a folder without Git', async lab => {
@@ -155,7 +146,8 @@ for (const backend of testBackends()) {
       mkdirSync(folder);
       await claimWorktree(engine, 'default', folder, undefined, await writerAdminState(engine));
       await save(ctx, 'notes/new', 'Second text.');
-      expect(readFileSync(join(folder, 'notes/new.md'), 'utf8')).toContain('Second text.');
+      expect(await body(engine, 'notes/new')).toContain('Second text.');
+      expect(existsSync(join(folder, 'notes/new.md'))).toBe(false);
     });
   });
 }

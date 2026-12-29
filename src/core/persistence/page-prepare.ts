@@ -630,12 +630,10 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     }
     // #14041: sync kept this page although a commit removed its file, so there is no file left to delete.
     if (options.deleting === true && content === null && await keptWithoutFile(engine, row, root, path)) return undefined;
-    // #13854: a page saved while its source had no folder has no file yet, so its next save writes it, unless Git ignores
-    // the path. A page whose file a commit once held was deleted, and is still refused.
-    if (options.deleting !== true && content !== null && await waitingOnWhile(options.clock, 'git', () => neverFiled(snapshot, root, path))) {
-      if (await waitingOnWhile(options.clock, 'git', () => gitIgnoresUntracked(root, relative(root, path).split(sep).join('/')))) return undefined;
-      return { path, root, content, expectedBeforeHash: null };
-    }
+    // #13854: a page that never had a file, such as one saved while its source had no folder, is only in the database, and
+    // its next save goes there too. No file is written for it here: it may be a page kept out of the folder on purpose. A
+    // Git-canonical source still refuses, because Git would not hold the save.
+    if (options.deleting !== true && content !== null && binding.canonical_git !== true && await waitingOnWhile(options.clock, 'git', () => neverFiled(snapshot, root, path))) return undefined;
     await observeShadowDriftReason(engine, { row, reason: 'canonical_file_missing' });
     // #6696 (A12): tagged, so a producer can refuse this before admission and the receipt says which refusal it was.
     throw opError('source_changed', 'The canonical file was removed outside coordinated publication.',
@@ -750,7 +748,7 @@ async function heldFileRefusal(engine: BrainEngine, row: Pick<WriteRequest, 'sou
 /**
  * Receipt reason for a page write that publishes no file. Invariant: for a
  * bound row, prepareFileTarget returns no target only for a live declared
- * db_only page whose file is absent, a page that never had a file and whose path Git ignores (#13854), a page of a read-only mirror source
+ * db_only page whose file is absent, a page that never had a file (#13854), a page of a read-only mirror source
  * (#5409), a page written while its source was unbound (#5254) in any state, or a page merged into its duplicate (#6948);
  * every other case returns a target or throws.
  */

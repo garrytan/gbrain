@@ -469,8 +469,8 @@ Tell gbrain that it is gone:
    with the `admin_state` that `gbrain sources writer status --json` shows, and `gbrain sync --source <source>`.
 5. **If the files are older than the database,** a save to such a page is refused until you choose a
    side. `gbrain repair file-drift --source <source> --all-drifted --prefer database` previews
-   writing the database's text into the files. A page you saved before you connected the folder gets
-   its file with its next save.
+   writing the database's text into the files. A page you saved before you connected the folder has
+   no file. It stays in the database only, and you can read, search and edit it there.
 
 Only do this when the computer won't come back. gbrain refuses while that computer runs gbrain, but
 one that is only switched off looks the same as a lost one. If it does come back, it changes no
