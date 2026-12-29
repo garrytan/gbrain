@@ -150,7 +150,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   // A page is as private as there before it goes to a place where others may read it.
   const copied = new Map((await here()).filter(p => isCopied(p.id)).map(p => [p.id, p]));
   for await (const c of pages()) { const at = copied.get(c.number); if (at) await bring(c, at); }
-  brought.moved = await moveAll(engine, copied, light, save);
+  brought.moved = await moveAll(engine, reading, copied, light, save);
   for await (const c of pages()) if (!copied.has(c.number)) await bring(c, await named(c.page) ?? c.page);
   for await (const c of changes()) if (c.page) brought.versions += await keepVersions(engine, reading, c as never, since, isCopied(c.number));
 
@@ -226,10 +226,15 @@ async function carryAll(engine: BrainEngine, origins: Here[], save: Save): Promi
 }
 
 /** Every copied page gets the place that it has there. */
-async function moveAll(engine: BrainEngine, copied: Map<number, Here>, light: Map<number, { source: string; current: boolean }>, save: Save): Promise<number> {
+async function moveAll(engine: BrainEngine, reading: Reading, copied: Map<number, Here>, light: Map<number, { source: string; current: boolean; private: boolean }>, save: Save): Promise<number> {
   const goes = (id: number) => { const [at, to] = [copied.get(id), light.get(id)]; return at && to!.current && to!.source !== at.source ? to!.source : undefined; };
   let left = [...copied.values()].filter(p => goes(p.id) !== undefined);
   const count = left.length;
+  // One whose text this brain didn't take has no mark yet, when only its source kept it from others.
+  for (const p of left) {
+    const [now] = light.get(p.id)!.private ? await reading(tx => pagesNamed(tx, [p])) : [];
+    if (now?.open && !now.deleted) await markPagePrivate(engine, { id: p.id, source_id: p.source, slug: p.slug }, BATCH);
+  }
   while (left.length) {
     const stuck: Here[] = [];
     for (const page of left) {
