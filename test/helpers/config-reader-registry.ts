@@ -29,6 +29,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'dedupe.exa_cache.', prefix: true, reason: 'one cached Exa answer per query hash (entities/evidence/exa.ts), so a query is never paid for twice' },
   { key: 'dedupe.auto.', prefix: true, reason: 'the per-class switch gbrain dedupe auto --off/--on writes (entities/evidence/auto.ts, dedupe.auto.c2 and dedupe.auto.c7); planAutoLinks reads it' },
   { key: 'version', reason: 'schema version stamp written by migrate.ts' },
+  { key: 'code_graph.pending.', prefix: true, reason: 'one mark per stored code page whose call graph the database refused (core/code-chunks.ts), so the next import writes the graph; written and removed only by imports and repair-jsonb' },
   { key: 'correct.lease.', prefix: true, reason: 'the per-rule and per-connection leases correct, gbrain rules approve and retire hold while they write (rules/correct.ts); a lease older than five minutes is taken over' },
   { key: 'rules.confirmed.approval.', prefix: true, reason: 'the owner\'s approval of a correction that has not finished yet (rules/confirm.ts), under the reserved rules.confirmed. prefix; written only by gbrain rules approve, refused to config set' },
   { key: 'correct.receipt.', prefix: true, reason: 'one receipt per correction (rules/correct.ts): which step a correct call reached and what is next; written only by correct, gbrain rules approve and retire' },
