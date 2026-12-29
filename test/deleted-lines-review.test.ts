@@ -277,6 +277,30 @@ onEach('a fact reworded in the file does not come back in its old words while it
   expect(b.read()).toContain('She likes zebras');
 });
 
+onEach('a deleted line typed again as struck out is not that fact', async b => {
+  await deleteAndRetype(b, '| 1 | ~~She likes tea~~ | fact | 1.0 | world | high | 2026-01-01 |  | me |  |');
+  expect((await saved(b)).filter(f => /tea/.test(f.fact)).map(f => [f.fact, f.visibility])).toEqual([['She likes tea', 'world']]);
+  expect(await b.kept()).toEqual(['facts']);
+});
+
+onEach('a deleted line typed again as private turns its fact private beside an old line that is struck out', async b => {
+  await deleteAndRetype(b, '| 1 | She likes tea | fact | 1.0 | private | high | 2026-01-01 |  | me |  |\n| 3 | ~~she likes tea.~~ | fact | 1.0 | world | high | 2026-01-01 |  | me |  |');
+  expect((await saved(b)).filter(f => /tea/.test(f.fact)).map(f => [f.fact, f.visibility])).toEqual([['She likes tea', 'private']]);
+});
+
+onEach('the same words about somebody else are another fact', async b => {
+  const file = join(b.root, 'memory/unattributed.md'), row = (n: number, visibility: string, entity: string) => `| ${n} | Prefers mornings | fact | 1.0 | ${visibility} | high | 2026-01-01 |  | me |  | ${entity} |`;
+  const note = (...rows: string[]) => `---\ntitle: Unattributed\ntype: note\n---\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | entity |\n|---|---|---|---|---|---|---|---|---|---|---|\n${rows.map(r => `${r}\n`).join('')}<!--- gbrain:facts:end -->\n`;
+  const save = async (...rows: string[]) => { mkdirSync(join(b.root, 'memory'), { recursive: true }); Bun.sleepSync(1001 - Date.now() % 1000); writeFileSync(file, note(...rows)); git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'my edit'); await b.sync(); };
+  const mornings = () => b.engine.executeRaw<{ fact: string; entity_slug: string | null; visibility: string }>(`SELECT entity_slug, visibility FROM facts WHERE fact = 'Prefers mornings' AND expired_at IS NULL ORDER BY id`);
+  await save(row(1, 'world', ''));
+  await confirmAll(b);
+  await save();
+  expect(await mornings()).toEqual([{ entity_slug: null, visibility: 'world' }] as never);
+  await save(row(1, 'private', 'people/charlie-example'));
+  expect(await mornings()).toEqual([{ entity_slug: null, visibility: 'world' }, { entity_slug: 'people/charlie-example', visibility: 'private' }] as never);
+});
+
 onEach('a line reworded in the file and then put back is the same fact, and accepting its item afterwards does not lose it', async b => {
   await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
   await b.settle();

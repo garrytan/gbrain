@@ -142,7 +142,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // #6574: every guarded row moves in one statement; each starts detached (row_num NULL), so no move collides with another.
   if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
     WHERE f.id = m.id`, [JSON.stringify(moves)]);
-  const back = taken.some(r => r.lost) ? await rejoinLostRows(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), incoming) : new Set<number>();
+  const back = taken.some(r => r.lost) ? await rejoinLostRows(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), input.rows) : new Set<number>();
   for (const rowNum of back) occupied.add(rowNum);
   if (back.size) rows = rows.filter(r => !back.has(r.row_num));
   // #14735: a fact saved before its page existed is the fact a new row states; it takes the row instead of a second copy.
@@ -230,14 +230,15 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
  * claim, in any spelling with its fingerprint, the page states only as private turns private too, so the line's new
  * visibility holds for the old copy. Returns the rows taken.
  */
-async function rejoinLostRows(tx: BrainEngine, sourceId: string, slug: string, free: readonly FenceFact[], incoming: string): Promise<Set<number>> {
-  const lost = await tx.executeRaw<{ id: number; fact: string; visibility: string; waits: boolean; narrowed: boolean }>(`SELECT f.id, f.fact, f.visibility, ${waitingFactSql('f')} AS waits,
-      f.visibility = 'world' AND COALESCE((SELECT bool_and(n.visibility = 'private') FROM jsonb_to_recordset($3::text::jsonb) AS n(fact text, visibility text)
-        WHERE n.fact = f.fact OR gbrain_fact_fingerprint(n.fact) = gbrain_fact_fingerprint(f.fact)), false) AS narrowed
-    FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NULL AND f.expired_at IS NULL ORDER BY f.id FOR UPDATE`, [sourceId, slug, incoming]);
+async function rejoinLostRows(tx: BrainEngine, sourceId: string, slug: string, free: readonly FenceFact[], lines: readonly FenceFact[]): Promise<Set<number>> {
+  const live = JSON.stringify(lines.filter(r => r.expired_at == null).map(r => ({ fact: r.fact, visibility: r.visibility, entity: r.entity_slug ?? null })));
+  const lost = await tx.executeRaw<{ id: number; fact: string; visibility: string; entity_slug: string | null; waits: boolean; narrowed: boolean }>(`SELECT f.id, f.fact, f.visibility, f.entity_slug, ${waitingFactSql('f')} AS waits,
+      f.visibility = 'world' AND COALESCE((SELECT bool_and(n.visibility = 'private') FROM jsonb_to_recordset($3::text::jsonb) AS n(fact text, visibility text, entity text)
+        WHERE n.entity IS NOT DISTINCT FROM f.entity_slug AND (n.fact = f.fact OR gbrain_fact_fingerprint(n.fact) = gbrain_fact_fingerprint(f.fact))), false) AS narrowed
+    FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NULL AND f.expired_at IS NULL ORDER BY f.id FOR UPDATE`, [sourceId, slug, live]);
   const taken = new Set<number>();
   const moves = lost.flatMap(f => {
-    const same = f.waits ? free.filter(r => r.fact === f.fact && !taken.has(r.row_num)) : [];
+    const same = f.waits ? free.filter(r => r.fact === f.fact && r.expired_at == null && (r.entity_slug ?? null) === f.entity_slug && !taken.has(r.row_num)) : [];
     const row = same.find(r => r.visibility === f.visibility) ?? (f.narrowed ? same[0] : undefined);
     if (row) taken.add(row.row_num);
     return row || f.narrowed ? [{ id: Number(f.id), row_num: row?.row_num ?? null, visibility: f.narrowed ? 'private' : f.visibility }] : [];
