@@ -98,6 +98,7 @@ test/chronicle-rename-bindings-13022.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts
+test/classic-sync-keeps-db-only-pages.test.ts
 test/claude-cli-output-cap.test.ts
 test/cleanup-keeps-files.test.ts
 test/cli-page-writes.test.ts
