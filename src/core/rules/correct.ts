@@ -216,7 +216,7 @@ function receiptPrincipal(p: { kind: string; id: string }): string {
 }
 
 /** A receipt of another member behind the same principal, as when several members use one machine over stdio. */
-const isOtherMembers = (r: CorrectReceipt) => r.author.member != null && r.author.member !== callerMember();
+const isOtherMembers = (r: CorrectReceipt, ctx: OperationContext) => (r.author.member != null || ctx.stdioMember !== undefined) && (r.author.member ?? null) !== callerMember();
 
 /** Caller text on one line with no control characters, so nothing it holds can redraw the owner's approval prompt. */
 export const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -855,9 +855,9 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
   let receiptId = `cr-${digestOf([key, input.request_id ?? intentOf(input, scoped)]).slice(0, 16)}`;
   const intent = intentOf(input, scoped);
   let prior = await readReceipt(ctx.engine, receiptId);
-  if (prior && !input.request_id && (prior.state === 'committed' || prior.state === 'conflicted' || (remote && isOtherMembers(prior)))) { receiptId = `cr-${randomBytes(8).toString('hex')}`; prior = null; }
+  if (prior && !input.request_id && (prior.state === 'committed' || prior.state === 'conflicted' || (remote && isOtherMembers(prior, ctx)))) { receiptId = `cr-${randomBytes(8).toString('hex')}`; prior = null; }
   if (prior) {
-    if (prior.intent !== intent || (remote && isOtherMembers(prior))) throw opError('idempotency_conflict', 'The request_id already belongs to a different correction, so nothing was written.', 'Use a new request_id for a new correction.');
+    if (prior.intent !== intent || (remote && isOtherMembers(prior, ctx))) throw opError('idempotency_conflict', 'The request_id already belongs to a different correction, so nothing was written.', 'Use a new request_id for a new correction.');
     return receiptView(prior.state === 'conflicted' ? prior : await continueReceipt(ctx, prior), remote);
   }
   const entity = input.fact_id
@@ -895,7 +895,7 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
     : await claimReceipt(ctx.engine, receipt);
   if (!claimed) {
     const held = await readReceipt(ctx.engine, receiptId);
-    if (!held || held.intent !== intent) throw opError('idempotency_conflict', 'The request_id already belongs to a different correction, so nothing was written.', 'Use a new request_id for a new correction.');
+    if (!held || held.intent !== intent || (remote && isOtherMembers(held, ctx))) throw opError('idempotency_conflict', 'The request_id already belongs to a different correction, so nothing was written.', 'Use a new request_id for a new correction.');
     return receiptView(held, remote);
   }
   await __correctFaults.claimed?.(receipt);
@@ -918,7 +918,7 @@ async function ownReceipt(ctx: OperationContext, id: string): Promise<CorrectRec
   if (!r) throw receiptNotFound(id);
   if (ctx.remote === false) return r;
   refuseGuestCall(ctx);
-  if (r.principal !== receiptPrincipal(await requestPrincipalForContext(ctx)) || isOtherMembers(r)) throw receiptNotFound(id);
+  if (r.principal !== receiptPrincipal(await requestPrincipalForContext(ctx)) || isOtherMembers(r, ctx)) throw receiptNotFound(id);
   return r;
 }
 

@@ -8,7 +8,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -70,6 +70,18 @@ for (const kind of testBackends()) describe(`[${kind}] a limited page without a 
     write('people/dora-example.md', note()); commit();
     expect(await sync()).toMatchObject({ added: 1 });
     await engine.executeRaw('DELETE FROM pages WHERE source_id = $1', [id]);
+  }, 60_000);
+
+  test.each([false, true])('stays when the file with its name cannot be read or has a first line gbrain does not know, and the other files are synced (full: %p)', async full => {
+    for (const [i, broken] of ['--- draft\n\nAlice runs the design team.\n', null].entries()) {
+      const { id, write, commit, page, sync } = await world('visibility: private\n', { 'people/bob-example.md': note(), 'folder/readme.md': note() });
+      await sync();
+      if (broken) write(`${NAME}.md`, broken);
+      else symlinkSync('../folder', join(home, id, `${NAME}.md`));
+      write('people/dora-example.md', note()); commit();
+      await sync({ full });
+      expect([i, await text(page()), await text(page('people/dora-example'))]).toEqual([i, 'Alice is leaving in May.', 'Alice runs the design team.']);
+    }
   }, 60_000);
 
   test('is there before the folder: the first sync holds the file too, and imports it once the page is gone', async () => {
