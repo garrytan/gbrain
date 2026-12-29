@@ -86,7 +86,7 @@ var init_config_switches = __esm(() => {
     "autopilot.nightly_quality_probe.enabled": paid("autopilot runs a paid quality test each night", TRUE_ONLY),
     "autopilot.conversation_parser_probe.enabled": paid("autopilot runs a paid parser test each night", TRUE_ONLY),
     "takes.bootstrap_enabled": paid("a takes bootstrap run sends your pages to your chat model", { stored_on: ["true", "1"] }),
-    "dedupe.exa": paid("gbrain dedupe --exa pays Exa for web searches", { stored_on: ["on"], any_case: "trimmed", spelling: ["on", "off"] }),
+    "dedupe.exa": paid("gbrain dedupe with Exa on pays for web searches", { stored_on: ["on"], any_case: "trimmed", spelling: ["on", "off"] }),
     embedding_image_ocr: paid("text in imported images is read by a paid model", TRUE_ONLY),
     embedding_multimodal: paid("imported images are embedded with your multimodal provider", TRUE_ONLY),
     "search.reranker.enabled": paid("searches send their results to your reranker", SEARCH_WORDS),
