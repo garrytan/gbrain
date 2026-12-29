@@ -14,6 +14,6 @@ export function splitDbOnly<T>(items: readonly T[], verdict: (item: T) => boolea
   const named = (list: T[]) => list.slice(0, 5).map(item => sanitizePathForDisplay(name(item))).join(', ') + (list.length > 5 ? `, ... (+${list.length - 5} more)` : '');
   if (kept.length) serr(`  Kept ${kept.length} page(s) of storage.db_only folders whose file is gone: ${named(kept)}.`);
   if (unknown.length) serr(`\n  WARNING: kept ${unknown.length} page(s) whose file is gone: ${named(unknown)}. gbrain.yml can't be read as written, so any of them could be database-only. ` +
-    `See gbrain storage status, fix gbrain.yml, then run gbrain sync --full to delete the pages that are not.`);
+    'Fix what `gbrain storage status` names. Then `gbrain sync --full` deletes the pages that are not.');
   return { gone, kept: [...kept, ...unknown] };
 }
