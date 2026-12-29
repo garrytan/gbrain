@@ -106,7 +106,9 @@ function exchange(socket: Socket, request: object): Promise<Record<string, unkno
 
 /** Why a folder can't be followed, or its readers can't change, and what to do instead. */
 const FOLDER: Record<string, string> = {
-  source_exists: 'Choose another name.', same_source_twice: 'Choose another name.', overlapping_path: 'Name a folder that is outside of the others.',
+  source_exists: 'Choose another name. To push its commits or keep them here, stop the engine with `gbrain-engine stop <dir>` and set `push` in its sources.json to `usual` or `never`.',
+  repository_shared: 'Put the pages into a repository of their own, and add that one.', push_differs: 'Add it with --push if the other one is pushed, and without it if the other one isn\'t.',
+  same_source_twice: 'Choose another name.', overlapping_path: 'Name a folder that is outside of the others.',
   limited_source: 'Nothing was changed.', no_sources: 'Make a brain with `gbrain-engine create <dir> --columns <...> --sources <file>`, or move your brain with `gbrain-engine copy`.',
   git: 'Correct that in the folder, then ask the same again.',
 };

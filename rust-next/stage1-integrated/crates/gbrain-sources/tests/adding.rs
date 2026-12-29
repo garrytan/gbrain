@@ -159,3 +159,59 @@ fn a_new_folder_with_a_remote_is_pushed_only_where_its_place_says() {
     t.sync("n", true).unwrap();
     assert_eq!(git(&at, &["show", "main:c.md"]), "changed here\n");
 }
+
+#[test]
+fn a_folder_of_a_source_that_is_gone_or_somebodys_own_is_no_other_source() {
+    let mut t = Test::new("own");
+    let all = other(&t, "all", "vault/c.md", "text c\n");
+    commit(&all, "team/d.md", "text d\n");
+    t.places.push(place("vault", &all.join("vault")));
+    t.open();
+    t.source("vault", "alice");
+    let refused = |t: &Test, p: &gbrain_sources::Place| t.add(p).unwrap_err().to_string();
+    // Beside it in the same repository, and in another checkout of it.
+    assert!(refused(&t, &place("n", &all.join("team"))).contains("repository_shared"));
+    let tree = t.dir.at("tree");
+    git(&all, &["worktree", "add", "-q", "-b", "side", tree.to_str().unwrap()]);
+    let side = gbrain_sources::Place { branch: "side".into(), ..place("n", &tree) };
+    assert!(refused(&t, &side).contains("repository_shared"));
+
+    let away = t.dir.at("away");
+    std::fs::rename(all.join("vault"), &away).unwrap();
+    t.open();
+    assert!(t.gone().contains_key("vault"));
+    std::fs::rename(&away, all.join("vault")).unwrap();
+    assert!(refused(&t, &place("n", &all)).contains("overlapping_path"));
+    assert!(refused(&t, &place("n", &all.join("vault"))).contains("overlapping_path"));
+    assert!(refused(&t, &place("n", &all.join("team"))).contains("repository_shared"));
+    t.is_there("vault").unwrap();
+}
+
+#[test]
+fn a_private_save_waits_for_no_folder_that_is_gone_from_its_repository() {
+    let mut t = Test::new("shared");
+    let all = other(&t, "all", "vault/c.md", "text c\n");
+    commit(&all, "team/d.md", "text d\n");
+    t.places.push(place("vault", &all.join("vault")));
+    t.places.push(place("team", &all.join("team")));
+    t.open();
+    t.source("vault", "alice");
+    t.source("team", "");
+    std::fs::rename(all.join("team"), t.dir.at("away")).unwrap();
+    t.open();
+    let save = common::save("one", "new.md", gbrain_git::Base::Nothing, Some("hers alone\n"));
+    let why = t.save("vault", save, serde_json::Value::Null, &|_| Ok(())).unwrap_err();
+    assert!(why.to_string().contains("repository_shared"));
+}
+
+#[test]
+fn two_sources_on_one_branch_are_pushed_together_or_not_at_all() {
+    let t = Test::new("together");
+    let all = other(&t, "all", "one/c.md", "text c\n");
+    commit(&all, "two/d.md", "text d\n");
+    t.add(&place("one", &all.join("one"))).unwrap();
+    let two = place("two", &all.join("two"));
+    let pushed = gbrain_sources::Place { push: Push::Usual, ..two.clone() };
+    assert!(t.add(&pushed).unwrap_err().to_string().contains("push_differs"));
+    t.add(&two).unwrap();
+}

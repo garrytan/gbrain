@@ -371,33 +371,71 @@ impl Brain {
             self.threads.lock().unwrap().extend(two);
         }
     }
-    /// Follows another repository from now on, without a new start. Its pages are read by the next round, or by `sync`. Refuses one that a source here has
-    /// already, because its pages would be there twice. A source whose repository was gone has this one from now on.
+    /// Follows another repository from now on, without a new start. Its pages are read by the next round, or by `sync`. A source whose repository was gone
+    /// has this one from now on.
     pub fn add(&self, p: &Place) -> Result<()> {
-        let source = Source::at(p, &self.step)?;
-        let root = |p: &Place| p.root.canonicalize().map_err(Error::Io);
+        self.follow(self.ready(p)?)
+    }
+    /// Whether this one can be followed. Nothing has changed yet, so the host can put it in its own list first.
+    pub fn ready(&self, p: &Place) -> Result<Ready> {
+        let new = Source::at(p, &self.step)?;
+        self.fits(&self.inner.sources.read().unwrap(), &new)?;
+        Ok(Ready(new))
+    }
+    pub fn follow(&self, Ready(new): Ready) -> Result<()> {
+        let name = new.place.source.clone();
         let mut all = self.inner.sources.write().unwrap();
-        if all.contains_key(&p.source) {
-            return refuse(format!("same_source_twice: {}", p.source));
+        self.fits(&all, &new)?;
+        all.insert(name.clone(), Arc::new(new));
+        self.gone.lock().unwrap().remove(&name);
+        drop(all);
+        self.start(&name);
+        Ok(())
+    }
+    /// Its pages would be there twice if a source here has its folder, and what is one person's alone or stays on this machine would go along with a
+    /// repository or a branch that isn't.
+    fn fits(&self, all: &BTreeMap<String, Arc<Source>>, new: &Source) -> Result<()> {
+        let name = &new.place.source;
+        if all.contains_key(name) {
+            return refuse(format!("same_source_twice: {name}"));
         }
-        let new = root(p)?;
-        for s in all.values() {
-            let there = root(&s.place)?;
-            if there.starts_with(&new) || new.starts_with(&there) {
+        let gone = self.gone();
+        let gone = gone.values().map(|(p, _)| p).filter(|p| p.source != *name);
+        let ours = real(&new.place.root);
+        for p in all.values().map(|s| &s.place).chain(gone) {
+            let there = real(&p.root);
+            if there.starts_with(&ours) || ours.starts_with(&there) {
                 return refuse(format!(
                     "overlapping_path: {} and the folder of the source {}, {}, are one inside the other, so their pages would be there twice",
-                    new.display(),
-                    s.place.source,
+                    ours.display(),
+                    p.source,
                     there.display()
                 ));
             }
         }
-        all.insert(p.source.clone(), Arc::new(source));
-        self.gone.lock().unwrap().remove(&p.source);
-        drop(all);
-        self.start(&p.source);
-        Ok(())
+        self.apart(all, new, false)?;
+        let beside = |s: &&Arc<Source>| {
+            let is_same = s.repo.repository() == new.repo.repository() && s.place.branch == new.place.branch;
+            is_same && s.place.push != new.place.push
+        };
+        match all.values().find(beside) {
+            None => Ok(()),
+            Some(s) => refuse(format!(
+                "push_differs: {name} and {} are on the same branch of one repository, so their commits are pushed together or not at all",
+                s.place.source
+            )),
+        }
     }
+}
+/// One that can be followed.
+pub struct Ready(Source);
+
+/// The folder without links. Of one that isn't there, as much as is there is without them.
+fn real(root: &Path) -> PathBuf {
+    root.canonicalize().unwrap_or_else(|_| match (root.parent(), root.file_name()) {
+        (Some(above), Some(name)) => real(above).join(name),
+        _ => root.into(),
+    })
 }
 
 impl Inner {
@@ -434,22 +472,29 @@ impl Inner {
     }
     /// A source that is for one person alone puts private pages into its repository. So nobody else's source may be in there.
     fn has_its_own(&self, s: &Source) -> Result<()> {
+        self.apart(&self.sources.read().unwrap(), s, true)
+    }
+    /// `only_ours`: it counts only if this one is for one person alone, and not if the other is.
+    fn apart(&self, all: &BTreeMap<String, Arc<Source>>, s: &Source, only_ours: bool) -> Result<()> {
         let access = self.engine.store.newest().access.clone();
-        let whose = |s: &Source| {
-            let mut all = access.sources.iter();
-            let it = all.find(|a| a.id == s.place.source);
-            it.map_or("", |a| &a.private_to)
-        };
-        let ours = whose(s);
-        let is_there = |o: &&Arc<Source>| {
-            o.repo.repository() == s.repo.repository() && !ours.is_empty() && whose(o) != ours
-        };
-        match self.sources.read().unwrap().values().find(is_there) {
+        let whose = |name: &str| access.private_to(name).map_or("", |w| w);
+        let ours = whose(&s.place.source);
+        if only_ours && ours.is_empty() {
+            return Ok(());
+        }
+        // Where a folder that is gone belongs can only be told from its place.
+        let gone = self.gone();
+        let gone = gone.values().map(|(p, _)| &*p.source).filter(|name| real(&gone[*name].0.root).starts_with(s.repo.checkout()));
+        let here = all.values().filter(|o| o.repo.repository() == s.repo.repository());
+        let other = here.map(|o| &*o.place.source).chain(gone).find(|name| *name != s.place.source && whose(name) != ours);
+        match other {
             None => Ok(()),
-            Some(o) => refuse(format!(
-                "repository_shared: {} is for one person alone, and its repository is that of {} too. Give it one of its own",
-                s.place.source, o.place.source
-            )),
+            Some(other) => {
+                let (alone, with) = if ours.is_empty() { (other, &*s.place.source) } else { (&*s.place.source, other) };
+                refuse(format!(
+                    "repository_shared: {alone} is for one person alone, and its repository is that of {with} too. Give it one of its own"
+                ))
+            }
         }
     }
     /// Before anything else, so that whoever may not save learns nothing from the answer.

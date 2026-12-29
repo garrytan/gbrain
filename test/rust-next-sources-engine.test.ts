@@ -63,7 +63,7 @@ describe.skipIf(!PROGRAM)('sources with the real engine', () => {
     repository('team', { 'older.md': '# Older\n\nThe quagswick kettle\n' });
     writeFileSync(join(home, 'sources.json'), JSON.stringify([{ source: 'team', root: at('team'), branch: 'main' }]));
     expect(await Bun.spawn([PROGRAM, 'create', dir, '--columns', '{"tiny_4":4}', '--sources', join(home, 'sources.json')], { stdout: 'ignore' }).exited).toBe(0);
-    const changes = [{ PutSettings: { owner: 'olga' } }, ...['olga', 'alice'].map(id => ({ PutMember: { id, email: `${id}@example.com` } })), { PutSource: { id: 'team' } }];
+    const changes = [{ PutSettings: { owner: 'olga' } }, ...['olga', 'alice'].map(id => ({ PutMember: { id, email: `${id}@example.com` } })), { PutSource: { id: 'team' } }, { PutSource: { id: 'hers', owners: ['alice'], owner_only: true } }];
     writeFileSync(join(home, 'changes.jsonl'), changes.map(c => `${JSON.stringify({ change: c })}\n`).join(''));
     writeFileSync(join(home, 'vectors.jsonl'), '');
     expect(await Bun.spawn([PROGRAM, 'load', dir, '--changes', join(home, 'changes.jsonl'), '--vectors', join(home, 'vectors.jsonl')], { stdout: 'ignore' }).exited).toBe(0);
@@ -166,6 +166,35 @@ describe.skipIf(!PROGRAM)('sources with the real engine', () => {
     expect((await gbrain(['sync', '--source', 'notes'])).code).toBe(0);
   }, 60_000);
 
+  test('a source that is moved is pushed only if that is said again', async () => {
+    renameSync(at('sent'), at('moved'));
+    await stop();
+    expect((await gbrain(['sources', 'add', 'sent', '--path', at('moved')])).code).toBe(0);
+    await stop();
+    expect((await gbrain(['sources', 'status', 'sent', '--json'])).json().sources[0]).toMatchObject({ local_path: at('moved'), pushes: false });
+    // To push it now has to be asked for where it's kept, and isn't done silently.
+    const push = await gbrain(['sources', 'add', 'sent', '--path', at('moved'), '--push']);
+    expect([push.code === 0, push.all]).toEqual([false, expect.stringContaining('sources.json')]);
+  }, 60_000);
+
+  test('what the next start would not know is not followed, and two that add the same one both keep it', async () => {
+    const list = join(dir, 'sources.json');
+    const was = readFileSync(list);
+    repository('later', { 'a.md': 'The dribblewick stool\n' });
+    writeFileSync(list, 'not a list');
+    expect((await gbrain(['sources', 'add', 'later', '--path', at('later')])).code).not.toBe(0);
+    writeFileSync(list, was);
+    expect((await listed()).later?.local_path ?? null).toBe(null);
+    expect((await gbrain(['sources', 'add', 'later', '--path', at('later')])).code).toBe(0);
+    expect(await found('dribblewick')).toEqual(['a']);
+
+    const both = await Promise.all([1, 2, 3].map(() => gbrain(['sources', 'add', 'twin'])));
+    expect(both.some(b => b.code === 0), both.map(b => b.all).join()).toBe(true);
+    expect((await gbrain(['put', 'a-page', '--source', 'twin'], {}, 'The dribblewick bench\n')).code).toBe(0);
+    expect((await gbrain(['sync', '--source', 'twin'])).code).toBe(0);
+    expect(git(join(dir, 'files', 'twin'), 'show', 'main:a-page.md')).toContain('bench');
+  }, 60_000);
+
   test('what can\'t be followed is refused with what to do, and leaves nothing behind', async () => {
     const before = await listed();
     mkdirSync(at('plain'), { recursive: true });
@@ -181,7 +210,7 @@ describe.skipIf(!PROGRAM)('sources with the real engine', () => {
     }
     for (const [args, says] of [
       [['sync', '--source', 'nobody'], 'nobody'], [['sync', '--dry-run'], '--dry-run'], [['sync', '--watch'], '--watch'], [['sync', '--source', 'team', '--all'], '--all'], [['sources', 'remove', 'team'], 'remove'],
-      [['sources', 'archive', 'nobody'], 'nobody'], [['sources', 'add', 'No_Name'], 'No_Name'], [['sources', 'federate', 'team', '--as', 'alice'], '--as'],
+      [['sources', 'archive', 'nobody'], 'nobody'], [['sources', 'federate', 'hers'], 'who reads it'], [['sources', 'add', 'No_Name'], 'No_Name'], [['sources', 'federate', 'team', '--as', 'alice'], '--as'],
     ] as Array<[string[], string]>) {
       const said = await gbrain(args);
       expect(said.code, said.all).not.toBe(0);

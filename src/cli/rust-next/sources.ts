@@ -1,6 +1,6 @@
 /** `gbrain sources` and `gbrain sync` on the opt-in rust-next engine: the Git repositories a brain follows. The engine reads and lists them; this reads the arguments. */
 import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { runAttach, runDetach } from '../../commands/sources-dry-run.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
 import { getCliOptions } from '../../core/cli-options.ts';
@@ -137,6 +137,21 @@ function branchOf(path: string): string {
   return branch;
 }
 
+const NOT_CLONED = 'Check the address, and that git on this machine may read it. Nothing was added.';
+function parsed(url: string): string {
+  try { return parseRemoteUrl(url).url; } catch (e) { throw usage((e as Error).message.trim(), NOT_CLONED); }
+}
+/** Makes the folder. Of two that make the same one, only one has made it, and only that one may take it away again. */
+function isNew(folder: string): boolean {
+  mkdirSync(dirname(folder), { recursive: true });
+  try { mkdirSync(folder); return true; } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw e;
+  }
+}
+/** The engine says these before it follows or writes down anything. */
+const NOT_FOLLOWED = new Set(['same_source_twice', 'overlapping_path', 'source_exists', 'invalid_source', 'relative_path', 'no_sources', 'repository_shared', 'push_differs']);
+
 async function add(gbrain: GBrainConfig, config: RustNextConfig, args: string[]) {
   const { word, flags, json } = read('gbrain sources add', args, ['--path', '--url', '--clone-dir'], ['--federated', '--no-federated', '--push', '--no-harden', '--json'], 1);
   const id = named('gbrain sources add', word);
@@ -151,22 +166,24 @@ async function add(gbrain: GBrainConfig, config: RustNextConfig, args: string[])
   // One whose folder is gone can get another: that's how it's said that the folder was moved.
   if (real(there?.path) && !same) throw usage(`The source ${id} is ${there!.path} already.`, 'Choose another name.');
   let made = false;
+  const undo = () => { if (made) rmSync(root, { recursive: true, force: true }); };
   if (!path && !same) {
-    if (url) {
-      made = !existsSync(root);
-      try { cloneRepo(parseRemoteUrl(url).url, root, { depth: 0 }); } catch (e) { throw usage((e as Error).message.trim(), 'Check the address, and that git on this machine may read it. Nothing was added.'); }
-    } else if (!existsSync(join(root, '.git'))) {
-      made = !existsSync(root);
-      mkdirSync(root, { recursive: true });
-      git(root, 'init', '-q', '-b', 'main');
+    const address = url && parsed(url);
+    if (address || !existsSync(join(root, '.git'))) made = isNew(root);
+    try {
+      if (address) cloneRepo(address, root, { depth: 0 });
+      else if (!existsSync(join(root, '.git'))) git(root, 'init', '-q', '-b', 'main');
+    } catch (e) {
+      undo();
+      throw usage((e as Error).message.trim(), url ? NOT_CLONED : `Check that git can write to ${root}. Nothing was added.`);
     }
   }
   let added: { added: boolean; open: boolean };
   try {
     added = await ask(config, { op: 'add_source', place: { source: id, root, branch: same && there?.branch ? there.branch : branchOf(root), push: flags.has('--push') ? 'usual' : 'never' }, open }) as typeof added;
   } catch (e) {
-    // Only what this made, and only once the engine has said that it doesn't have it.
-    if (made && (e as OperationError).contractVersion === 1 && (e as OperationError).reason !== undefined) rmSync(root, { recursive: true, force: true });
+    // After any other error the engine may have it.
+    if (NOT_FOLLOWED.has((e as OperationError).reason ?? '')) undo();
     throw e;
   }
   const [done] = (await ask(config, { op: 'sync', source: id, pull: false })).synced as Synced[];

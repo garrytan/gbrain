@@ -5,7 +5,7 @@ use crate::records::Records;
 use gbrain_records::access::is_id;
 use gbrain_records::rows::{Change, Source};
 use gbrain_records::store::{Error, Result};
-use gbrain_sources::Place;
+use gbrain_sources::{Place, Push};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -51,22 +51,28 @@ impl Brain {
         if let Some(there) = &there {
             let is_same = there.root.canonicalize()? == place.root.canonicalize()? && there.branch == place.branch && there.push == place.push;
             if !is_same {
-                return refuse(format!("source_exists: {id} is the branch {} of {} already", there.branch, there.root.display()));
+                let sent = if there.push == Push::Never { "stay on this machine" } else { "are pushed" };
+                return refuse(format!("source_exists: {id} is the branch {} of {} already, and its commits {sent}", there.branch, there.root.display()));
             }
-        } else {
-            brain.add(place)?;
         }
+        // What can't be followed is refused before anything is written down.
+        let new = if there.is_none() { Some(brain.ready(place)?) } else { None };
         // Until it's known who reads them, only the command line on this machine reads its pages.
         if self.row(id).is_none() {
             self.save(&Change::PutSource(Source { id: id.clone(), owner_only: !open, ..Source::default() }), &BTreeMap::new())?;
         }
-        // Last, so that the same again goes on where a crash or a full disk stopped it. A copy has the folders inside its own by their short names there.
+        // A copy has the folders inside its own by their short names there.
         let mut all: Vec<Place> = listed(SOURCES, &std::fs::read(dir.join(SOURCES))?)?;
         let root = |p: &Place| dir.join(&p.root).canonicalize().ok();
-        if all.iter().find(|p| p.source == *id).is_none_or(|p| root(p) != root(place)) {
+        let is_listed = |p: &Place| p.source == *id && root(p) == root(place) && p.branch == place.branch && p.push == place.push;
+        if !all.iter().any(is_listed) {
             all.retain(|p| p.source != *id);
             all.push(place.clone());
             keep(dir, SOURCES, &serde_json::to_vec_pretty(&all)?)?;
+        }
+        // Last: nobody saves into a source that the next start wouldn't know.
+        if let Some(new) = new {
+            brain.follow(new)?;
         }
         Ok(json!({ "added": there.is_none(), "open": self.is_open(id) }))
     }
@@ -78,7 +84,7 @@ impl Brain {
         let Some(was) = self.row(source) else {
             return refuse(format!("source_not_found: there is no source {source}"));
         };
-        if open.is_some() && (!was.private_to.is_empty() || !was.readers.is_empty() || was.all_private) {
+        if open.is_some() && (!was.private_to.is_empty() || !was.owners.is_empty() || !was.readers.is_empty() || was.all_private) {
             return refuse(format!("limited_source: somebody set for {source} who reads it, by name or all of it as private, and that stays"));
         }
         let is = Source { archived: archived.unwrap_or(was.archived), owner_only: open.map_or(was.owner_only, |o| !o), ..was.clone() };

@@ -292,6 +292,11 @@ impl Repo {
         &self.shared
     }
 
+    /// The whole checkout that the source's folder is in.
+    pub fn checkout(&self) -> &Path {
+        &self.files.top
+    }
+
     pub(crate) fn git(&self) -> Command {
         git(&self.files.top)
     }
