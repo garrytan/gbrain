@@ -638,6 +638,28 @@ describe('a remote that is, or might be, public gets the backup and one warning'
       await refused();
     }, T);
 
+    test('also when git replace hides the commits that had them', async () => {
+      hostedOrigin(ON_GITHUB, 'false');
+      addChat();
+      git(work, 'add', '-A'); git(work, 'commit', '-qm', 'import');
+      git(work, 'rm', '-rq', 'brain'); git(work, 'commit', '-qm', 'not here');
+      git(work, 'commit', '-q', '--allow-empty', '-m', 'later');
+      git(work, 'replace', '--graft', 'HEAD');
+      expect(git(work, 'log', '--full-history', '--format=%s', '--', 'brain')).toBe('');
+      await refused();
+    }, T);
+
+    test('a commit with chats that lands while the host is asked stays here; the checked one goes', async () => {
+      hostedOrigin(ON_GITHUB, 'false');
+      const gh = join(process.env.PATH!.split(':')[0]!, 'gh'), chats = join(work, '.gbrain-owned');
+      writeFileSync(gh, `#!/bin/sh\n[ -e '${chats}' ] || { mkdir '${chats}'; echo 'See you at noon.' > '${chats}/day.md'; git -C '${work}' add -A; git -C '${work}' commit -qm import; } >/dev/null 2>&1\necho false\n`, { mode: 0o755 });
+      writeFileSync(join(work, 'note.md'), 'n\n');
+      expect(await push({ allowUnverifiedRemote: false })).toMatchObject({ ok: true, status: 'pushed', ahead: 1 });
+      expect(git(work, 'log', '-1', '--format=%s').trim()).toBe('import');
+      expect(git(bare, 'rev-parse', 'main').trim()).toBe(git(work, 'rev-parse', 'HEAD~1').trim());
+      await refused();
+    }, T);
+
     test('but a branch older than chats that are already there merges and goes', async () => {
       git(work, 'branch', 'older');
       addChat();

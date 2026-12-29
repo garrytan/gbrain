@@ -46,7 +46,7 @@ import {
 } from '../budget/chat-usage.ts';
 import { estimateTokens } from '../search/token-budget.ts';
 import { DEFAULT_CYCLES_NONTTY } from '../eval/cycle-default.ts';
-import { TIER_DEFAULTS } from '../model-config.ts';
+import { frontierModel } from '../eval/frontier-models.ts';
 
 /**
  * Three distinct providers (uncorrelated judge blind spots). Every entry MUST
@@ -103,11 +103,10 @@ export function judgeCallCostUsd(modelId: string, overrides?: PricingOverrides, 
 }
 
 // Matches gbrain eval cross-modal's 3-provider frontier panel (Google,
-// Anthropic, DeepSeek) so replacing openai:gpt-6.2-sol with
-// google:gemini-4-neon keeps three distinct provider families.
+// Anthropic, DeepSeek): three distinct provider families.
 export const DEFAULT_MODEL_PANEL = [
-  'google:gemini-4-neon',
-  TIER_DEFAULTS.deep,
+  frontierModel('google/frontier'),
+  frontierModel('anthropic/opus'),
   'deepseek:deepseek-v4-pro',
 ] as const;
 

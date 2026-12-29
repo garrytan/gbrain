@@ -21,6 +21,7 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runEmbedCore } from '../src/commands/embed.ts';
 import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { defaultEvidenceRetriever } from '../src/core/cycle/grade-takes.ts';
 import { embedStaleFacts } from '../src/core/embed-facts.ts';
 import { embedStaleTakes } from '../src/core/embed-takes.ts';
 import { extractFactsFromTurnWithOutcome } from '../src/core/facts/extract.ts';
@@ -172,6 +173,22 @@ for (const backend of testBackends()) {
         expect(sent).toEqual([]);
         await turn(PLAIN);
         expect(sent).toEqual(['Example drinks oolong.']);
+      });
+    }, 120_000);
+
+    test('grading a take looks for evidence by its words when its page is marked, and still finds it', async () => {
+      await world(databaseUrl, async engine => {
+        await load(engine, MARKED, '---\ntype: person\ntitle: Alice Example\nembed_skip: true\n---\n\nWords.\n');
+        await load(engine, PLAIN, '---\ntype: person\ntitle: Charlie Example\n---\n\nWords.\n');
+        const evidence = async (slug: string, claim: string) => defaultEvidenceRetriever(engine, { id: 1, page_slug: slug, claim, since_date: '2024-01-01',
+          page_id: (await engine.getPage(slug, { sourceId: 'default' }))!.id } as Parameters<typeof defaultEvidenceRetriever>[1], { sourceId: 'default' });
+        const won = databaseUrl ? 'won' : 'lost'; // the search remembers a question's vector, so each engine asks its own
+        await load(engine, 'notes/regatta', `---\ntype: note\ntitle: Regatta\n---\n\nThe markedboat ${won} the regatta.\n`);
+        sent.length = 0;
+        expect(await evidence(MARKED, `markedboat ${won} the regatta`)).toContain('notes/regatta');
+        expect(sent).toEqual([]);
+        await evidence(PLAIN, `plainboat ${won} the regatta`);
+        expect(sent).toEqual([`plainboat ${won} the regatta`]);
       });
     }, 120_000);
 

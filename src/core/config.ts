@@ -441,9 +441,10 @@ export interface GBrainConfig {
      *  loud stderr per page but lets everything through. Default: false.
      *  Env override: `GBRAIN_NO_SANITY=1` flips to true. */
     disabled?: boolean;
-    /** Disposition for high-confidence junk (Cloudflare/CAPTCHA pattern or
-     *  operator literal). `quarantine` (default) = page lands hidden +
-     *  reviewable; `reject` = hard-block (throw → sync-failure). Issue #1699.
+    /** What happens to junk. Unset: a hit on the operator's own list hides the page
+     *  and the built-in patterns (Cloudflare/CAPTCHA/error titles) don't run.
+     *  `quarantine` = both hide the page (it lands, reviewable); `reject` = both
+     *  hard-block (throw → sync-failure). Issue #1699.
      *  No env override (a destructive flip belongs in explicit config). */
     junk_disposition?: 'quarantine' | 'reject';
     /** Max markup:total ratio before the fuzzy markup-heavy FLAG fires

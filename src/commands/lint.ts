@@ -25,6 +25,7 @@ import { parseMarkdown, type ParseValidationCode } from '../core/markdown.ts';
 import { parseDateLoose } from '../core/effective-date.ts';
 import {
   assessContentSanity,
+  skippedJunkPatterns,
   type OperatorLiteral,
   DEFAULT_BYTES_WARN,
 } from '../core/content-sanity.ts';
@@ -166,6 +167,7 @@ export interface LintContentOpts {
     bytes_warn?: number;
     bytes_block?: number;
     junk_patterns_enabled?: boolean;
+    junk_disposition?: 'quarantine' | 'reject';
     disabled?: boolean;
     max_markup_ratio?: number;
     prose_check_enabled?: boolean;
@@ -375,9 +377,7 @@ export function lintContent(content: string, filePath: string, opts: LintContent
       // #4702: same resolution as import — lint and import disagreeing about
       // which patterns are live would make lint report a page as junk that
       // import is configured to let through.
-      disabled_patterns: Array.isArray(cs.disabled_patterns)
-        ? cs.disabled_patterns
-        : undefined,
+      disabled_patterns: skippedJunkPatterns(cs),
     });
     // Rule: huge-page fires for both oversize_warn (over warn threshold)
     // AND oversize_block (over block threshold). Operator sees the same

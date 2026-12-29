@@ -115,7 +115,7 @@ describe('the other readers of a storage folder', () => {
     for (const [slug, tier] of [['notes/x/card', 'db_only'], ['clips/old/card', 'db_only'], ['plans/card', 'unspecified']] as const) expect(getStorageTier(slug, config)).toBe(tier);
   });
 
-  test('sync tells about every folder on disk that holds the pages of a db_only folder, and keeps gbrain\'s own name for it out of Git', () => {
+  test('sync keeps every folder on disk that holds the pages of a db_only folder out of Git, and tells what a rule of yours lets through', () => {
     const root = mkdtempSync(join(tmpdir(), 'gbrain-db-only-'));
     const at = (path: string) => { mkdirSync(join(root, path, '..'), { recursive: true }); writeFileSync(join(root, path), note(path)); };
     try {
@@ -124,14 +124,17 @@ describe('the other readers of a storage folder', () => {
       writeFileSync(join(root, '.gitignore'), '#inbox/x/\n');
       for (const path of ['Meeting Notes/card.md', 'meeting-notes/new.md', 'Library/card.md', 'elsewhere/card.md', 'Code/card.md', '#inbox/x/card.md']) at(path);
       symlinkSync('elsewhere', join(root, 'linked'));
-      expect(reports(() => manageGitignoreAtGitRoot(root))).toEqual([expect.stringContaining('Git does not ignore Library/ (library/ in gbrain.yml),')]);
+      expect(reports(() => manageGitignoreAtGitRoot(root))).toEqual([]);
       git(root, 'add', '-A');
-      expect(git(root, 'ls-files').trim().split('\n').sort()).toEqual(['.gitignore', 'Code/card.md', 'Library/card.md', 'elsewhere/card.md', 'gbrain.yml', 'linked']);
+      expect(git(root, 'ls-files').trim().split('\n').sort()).toEqual(['.gitignore', 'Code/card.md', 'elsewhere/card.md', 'gbrain.yml', 'linked']);
       // A rule that lets only Markdown back in is told too, and so are the tracked files.
-      writeFileSync(join(root, '.gitignore'), `${readFileSync(join(root, '.gitignore'), 'utf8')}/Library/*\n!/Library/*.md\n`);
+      const rules = `${readFileSync(join(root, '.gitignore'), 'utf8').replace('/Library/\n', '')}/Library/*\n!/Library/*.md\n`;
+      writeFileSync(join(root, '.gitignore'), rules);
+      git(root, 'add', '-A');
       const [open, tracked] = reports(() => manageGitignoreAtGitRoot(root));
       expect(open).toContain('Git does not ignore Library/ (library/ in gbrain.yml),');
       expect(tracked).toContain('for example Library/card.md');
+      expect(readFileSync(join(root, '.gitignore'), 'utf8')).toBe(rules);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -141,6 +144,17 @@ describe('the other readers of a storage folder', () => {
       git(root, 'init', '-q');
       writeFileSync(join(root, 'gbrain.yml'), "storage:\n  db_only:\n    - 'Meeting Notes/'\n");
       for (const dir of ['Meeting Notes', 'meeting-notes', 'Plans']) { mkdirSync(join(root, dir)); writeFileSync(join(root, dir, 'card.md'), note(dir)); }
+      createSyncBaselineCommit(root);
+      expect(git(root, 'ls-files').trim().split('\n').sort()).toEqual(['Plans/card.md', 'gbrain.yml']);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('the first commit gbrain makes leaves out every folder that holds the pages of a db_only folder', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-db-only-'));
+    try {
+      git(root, 'init', '-q');
+      writeFileSync(join(root, 'gbrain.yml'), "storage:\n  db_only:\n    - media/\n    - drafts/**\n");
+      for (const dir of ['Media', 'drafts', 'Plans']) { mkdirSync(join(root, dir)); writeFileSync(join(root, dir, 'card.md'), note(dir)); }
       createSyncBaselineCommit(root);
       expect(git(root, 'ls-files').trim().split('\n').sort()).toEqual(['Plans/card.md', 'gbrain.yml']);
     } finally { rmSync(root, { recursive: true, force: true }); }

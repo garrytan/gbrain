@@ -13,8 +13,8 @@ export function brainCopyCases(get: () => BrainEngine): void {
   let ids: Record<string, number>;
   const atOnce = <T>(run: (tx: BrainEngine) => Promise<T>) => get().transaction(tx => withEngineScope(tx, async () => { await atOneMoment(tx); return run(tx); }), { readOnly: true });
   const look = (...leaveOut: string[]) => atOnce(tx => survey(tx, column, leaveOut));
-  const read = () => atOnce(async tx => {
-    const seen: Survey = await survey(tx, column, []);
+  const read = (limitedAsPrivate = false) => atOnce(async tx => {
+    const seen: Survey = await survey(tx, column, [], limitedAsPrivate);
     const sent: Sent = nothingSent();
     const lines: Line[] = [];
     for await (const line of readBrain(tx, seen, 0, sent)) lines.push(JSON.parse(line) as Line);
@@ -215,6 +215,54 @@ export function brainCopyCases(get: () => BrainEngine): void {
     await expect(look(...all)).rejects.toThrow(/something_new \(1 rows\): this version doesn't know/);
     await get().executeRaw('DROP TABLE something_new');
     await look();
+  });
+
+  test('what is limited to certain readers is for the owner alone in the copy, and only if he says so', async () => {
+    const run = (sql: string, params: unknown[] = []) => get().executeRaw<{ id: number }>(sql, params);
+    const page = async (slug: string, type: string, text: string, fields: object) => {
+      const [{ id }] = await run(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter, chunker_version) VALUES ('desk', $1, $2, $1, $3, '', $4::text::jsonb, 4) RETURNING id`, [slug, type, text, JSON.stringify(fields)]) as [{ id: number }];
+      await run("INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source) VALUES ($1, 0, $2, 'compiled_truth')", [id, text]);
+      return Number(id);
+    };
+    await run("INSERT INTO access_policy_state (source_id) VALUES ('desk')");
+    await run("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('desk', 'board', 'board/', ARRAY['member:bob'], 1)");
+    await run("UPDATE access_members SET labelled_only = true WHERE id = 'bob'");
+    const under = await page('board/minutes', 'note', 'The board sells the zeppelin.', {});
+    const named = await page('notes/for-bob', 'note', 'Bob inherits the zeppelin.', { readable_by: ['member:bob'] });
+    const limited = [under, named, await page('atoms/a', 'atom', 'An atom of the zeppelin.', { source_slug: 'board/minutes' }),
+      await page('notes/told', 'note', 'Retold: the zeppelin.', { derived_from: ['notes/for-bob'] }), await page('events/e', 'event', 'The zeppelin was sold.', { captured_via: 'life-chronicle:1', event: { depth: 'board/minutes' } })];
+    const open = await page('notes/open', 'note', 'Anybody at the desk reads this.', {});
+    await run("INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id) VALUES ($1, '2026-01-02', 'test', 'Zeppelin meeting.', '', $2)", [open, under]);
+    await run("INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id) VALUES ($1, $2, 'met', 'over a zeppelin', 'markdown', $3)", [open, under, named]);
+    await run("INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type) VALUES ($1, 'Once about the zeppelin.', '', '{\"readable_by\": [\"member:bob\"]}', 'Open', 'note')", [open]);
+    for (const [on, about] of [['board/minutes', 'notes/open'], ['notes/open', 'board/minutes']]) await run("INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug) VALUES ('desk', $2, 'It has a zeppelin', 'fact', 'world', 'test', $1)", [on, about]);
+    try {
+      await run("INSERT INTO access_pending_coverage (source_id, prefix, reason) VALUES ('desk', 'soon/', 'pending')");
+      const refusal = await look().then(() => '', e => `${e.message} ${e.suggestion}`);
+      for (const part of ['access_rules (1 rows)', '2 pages that name who may read them', '1 members who may read only pages that name them', '--limited-as-private']) expect(refusal).toContain(part);
+      await expect(atOnce(tx => survey(tx, column, [], true))).rejects.toThrow(/access_pending_coverage/);
+      await run('DELETE FROM access_pending_coverage');
+
+      const { lines, seen } = await read(true);
+      expect(seen.from.limited_as_private).toBe(true);
+      const sent = (id: number) => lines.find(l => l.page?.id === id)!.page as Line;
+      expect(limited.map(id => [sent(id).private, sent(id).open])).toEqual(limited.map(() => [true, false]));
+      for (const id of limited) expect(sent(id).file).toContain('visibility: private');
+      expect([sent(open).private, sent(open).open]).toEqual([false, true]);
+      // On the page that others read nothing says it, but in what only the owner gets, or marked as private.
+      const withoutKept = (key: string, value: unknown) => (key === 'kept' ? undefined : value);
+      expect(JSON.stringify({ ...sent(open), versions: sent(open).versions.filter((v: [number, boolean]) => !v[1]) }, withoutKept).toLowerCase()).not.toContain('zeppelin');
+      expect(sent(open).page.kept.rows.timeline_entries[0]).toContain('Zeppelin');
+      expect(lines.filter(l => l.fact?.fact.text === 'It has a zeppelin').map(l => [l.fact.open, l.fact.fact.visibility])).toEqual([[false, 'private'], [false, 'private']]);
+      expect(lines.filter(l => l.member).map(l => [l.member.id, l.member.disabled === true])).toEqual([['alice', false], ['bob', true], ['charlie-example', true], ['owner', false]]);
+      expect(lines.find(l => l.source?.id === 'desk')!.source.kept.rows.access_rules).toEqual([expect.stringContaining('"prefix": "board/"')]);
+    } finally {
+      await run('DELETE FROM access_pending_coverage');
+      await run("DELETE FROM facts WHERE source_id = 'desk' AND fact = 'It has a zeppelin'");
+      await run('DELETE FROM pages WHERE id = ANY($1::int[])', [[...limited, open]]);
+      await run("DELETE FROM access_policy_state WHERE source_id = 'desk'");
+      await run("UPDATE access_members SET labelled_only = false WHERE id = 'bob'");
+    }
   });
 
   test('can\'t write to the brain it reads', async () => {

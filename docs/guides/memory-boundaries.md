@@ -56,6 +56,8 @@ false`.
 `gbrain config set facts.page_write_notability_filter medium-and-up` keeps
 only high- and medium-notability facts from page writes (`high-only` keeps the
 high tier, as sync does; `all`, the default, keeps every tier). Image OCR, when turned on (`embedding_image_ocr`), runs before the save.
+Text that comes from an image isn't checked like other imported text; image
+import is off by default (`embedding_multimodal`).
 Set `GBRAIN_AI_CALL_LOG=<path>` to record every model call a process makes (kind,
 model, tokens, duration, and the write request, job or cycle phase it served; no
 prompt or response text).

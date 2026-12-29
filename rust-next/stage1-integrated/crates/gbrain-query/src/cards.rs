@@ -38,6 +38,8 @@ pub struct Cards {
     pub first: Option<String>,
     /// Only who it is and how the page begins.
     pub brief: bool,
+    /// For a name that nothing has: no pages that are called nearly so.
+    pub exact: bool,
     /// Also the pages that link to it.
     pub linked: bool,
     /// How many of the facts about it.
@@ -109,7 +111,7 @@ impl Reading<'_> {
                 Some(page) => self.card(page, ask, now)?,
                 None => None,
             };
-            let others: Vec<(u64, Option<f32>)> = if row.is_some() { pages.take(OTHERS).map(|p| (p, None)).collect() } else { self.near(name)? };
+            let others: Vec<(u64, Option<f32>)> = if row.is_some() { pages.take(OTHERS).map(|p| (p, None)).collect() } else if ask.exact { Vec::new() } else { self.near(name)? };
             let mut near = Vec::new();
             for (page, share) in others {
                 near.extend(self.head(page)?.map(|h| json!({ "slug": h.slug, "title": h.title, "source_id": h.source, "share": share })));

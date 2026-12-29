@@ -24,6 +24,8 @@ export interface BackupProbe {
   credentialUsers: string[];
   /** A free name next to the hook for the copy the user keeps. */
   hookCopy: string | null;
+  /** The hook leaves a repository alone that `gbrain sources unharden` marked. */
+  obeysMark: boolean;
   why?: string;
 }
 

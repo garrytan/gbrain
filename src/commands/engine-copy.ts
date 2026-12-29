@@ -21,11 +21,12 @@ const NAMED_WITHOUT_FILE = 100;
 const HELP = [
   A_COPY,
   '',
-  'Usage: gbrain engine copy --to <folder> [--leave-out <kinds>] [--json]',
-  '       gbrain engine compare --to <folder> [--leave-out <kinds>] [--json]',
+  'Usage: gbrain engine copy --to <folder> [--leave-out <kinds>] [--limited-as-private] [--json]',
+  '       gbrain engine compare --to <folder> [--leave-out <kinds>] [--limited-as-private] [--json]',
   '',
   'copy reads this Postgres brain and writes all of it into a new folder of the opt-in Rust engine. Then it compares both, row by row.',
   'It refuses what the copy can\'t hold, and names it. To copy the rest, name those kinds with --leave-out, separated by commas.',
+  'It refuses a brain in which pages, folders or members are limited to certain readers. With --limited-as-private each such page is private in the copy, for the brain\'s owner alone, and a member who reads only pages that name him is disabled there.',
   'Each page becomes a file in the copy\'s own Git repositories, one for each source. A private page gets a file too, and no commit has it unless its whole source is for one person.',
   'If it was stopped, run the same command again and it goes on. If the brain has changed since, start again with an empty folder.',
   'compare does the second half alone. A brain that has changed since the copy shows as different.',
@@ -108,11 +109,13 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
   if (args.includes('--help') || args.includes('-h')) { out(HELP); return 0; }
   let to: string | undefined;
   let leaveOut: string[] = [];
+  let limitedAsPrivate = false;
   let json = false;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]!;
     if (flag === '--json') json = true;
     else if (flag === '--to') to = args[++i];
+    else if (flag === '--limited-as-private') limitedAsPrivate = true;
     else if (flag === '--leave-out') leaveOut = (args[++i] ?? '').split(',').map(k => k.trim()).filter(Boolean);
     else { err(`engine ${command}: unknown argument ${args[i]}.\n\n${HELP}`); return 2; }
   }
@@ -122,7 +125,7 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
   try {
     const bin = deps.bin ?? await engineProgram(loadConfig());
     engine = await (deps.open ?? openPostgres)();
-    const all = await copyBrain(engine, bin, dir, leaveOut, json ? () => undefined : err, command);
+    const all = await copyBrain(engine, bin, dir, leaveOut, json ? () => undefined : err, command, limitedAsPrivate);
     return report(all, json, out, A_COPY) ? 0 : 1;
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
@@ -136,10 +139,10 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
 
 export interface Copied { counted: Record<string, number>; seen: Survey; sent: Sent; found: Compared }
 /** Copies the brain, or goes on with it, and compares both. All of it sees one moment of the brain. */
-export async function copyBrain(engine: BrainEngine, bin: string, dir: string, leaveOut: readonly string[], say: (line: string) => void, command: 'copy' | 'compare' = 'copy'): Promise<Copied> {
+export async function copyBrain(engine: BrainEngine, bin: string, dir: string, leaveOut: readonly string[], say: (line: string) => void, command: 'copy' | 'compare' = 'copy', limitedAsPrivate = false): Promise<Copied> {
   return engine.transaction(tx => withEngineScope(tx, async () => {
     await atOneMoment(tx);
-    const seen = await survey(tx, columnOf, leaveOut);
+    const seen = await survey(tx, columnOf, leaveOut, limitedAsPrivate);
     const begin = { from: seen.from, columns: seen.columns };
     if (command === 'copy') {
       await converse(bin, 'copy', dir, begin, first => {
