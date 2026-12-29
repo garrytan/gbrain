@@ -1,0 +1,152 @@
+/** `resolve_slugs`, `get_backlinks`, `traverse_graph` and `whoami` on the opt-in Rust engine, with the names, arguments and answers that they have on the others. */
+import type { GBrainConfig } from '../../core/config.ts';
+import type { Notice, Transport } from '../../core/agent-output.ts';
+import type { Link } from '../../core/types.ts';
+import { opError, type OperationContext } from '../../core/ops/contract.ts';
+import { finishLinkPage, parseLinkListing, reportLinkPage } from '../../core/ops/link-paging.ts';
+import { reportTemporal } from '../../core/ops/edge-temporal.ts';
+import { parseTemporalParams } from '../../core/link-validity.ts';
+import { ALL_SOURCES } from '../../core/source-resolver.ts';
+import { ask, rustNextConfig } from './client.ts';
+import { checkKnown, invalid, keptTo, type Caller } from './query.ts';
+import { runRustNextCommand, type Key } from './save.ts';
+import { iso } from './recall.ts';
+
+const DEPTH_MOST = 10;
+const PAGES_DEFAULT = 50;
+const PAGES_MOST = 500;
+const LINKS_MOST = 5000;
+const TYPES_NAMED = 20;
+
+export interface LinksAnswer { answer: unknown; notices: Notice[]; meta: Record<string, unknown>; /** What a person at the terminal reads beside it. */ lines: string[] }
+interface Told { rows: unknown[]; hidden?: number; total?: number; next?: string[]; cut?: boolean; /** Types of the pages that link there, and of all that he can read. */ kinds?: [string[], string[]] }
+interface Call { config: GBrainConfig; caller: Caller; params: Record<string, unknown>; ctx: OperationContext; out: LinksAnswer; tell: (ask: object) => Promise<Told> }
+
+/** The last row, as the engine names it. */
+const isPlace = (names: number) => (i: unknown): i is string[] => Array.isArray(i) && i.length === names && i.every(s => typeof s === 'string');
+
+/** What was given, if it is all known. */
+function known(name: string, params: Record<string, unknown>, names: string[]): Record<string, unknown> {
+  const given = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null));
+  const unknown = Object.keys(given).filter(k => !names.includes(k));
+  if (unknown.length > 0) throw invalid(`The rust-next engine doesn't support ${unknown.join(', ')} in ${name} yet.`, `Leave it out. Supported: ${names.join(', ')}.`);
+  return given;
+}
+function text(name: string, value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw invalid(`${name} must be text.`, `Correct ${name}.`);
+  return value;
+}
+
+async function slugs(c: Call): Promise<void> {
+  c.out.answer = (await c.tell({ names: { partial: text('partial', c.params.partial) } })).rows;
+}
+
+async function backlinks(c: Call): Promise<void> {
+  const { ctx, params: p, out } = c;
+  const { status, as_of, type } = p;
+  if (status !== undefined && status !== 'live' && status !== 'all') throw invalid('get_backlinks: status must be one of live, all.', 'Pass status: "all" to see former relationships too, each with its dates.');
+  const time = parseTemporalParams({ status, as_of });
+  if (!time.ok) throw invalid(`get_backlinks: ${time.message}`, 'Pass as_of like "2022-06-30"; omit it for what is true today.');
+  if (p.group !== undefined && p.group !== 'page') throw invalid('get_backlinks: group must be "page".', 'Pass group: "page" for one row per referring page, or omit group for link rows.');
+  if (type !== undefined) text('type', type);
+  const byPage = p.group === 'page';
+  if (byPage && Number(p.limit ?? 1) > PAGES_MOST) throw invalid(`get_backlinks: limit must be an integer from 1 to ${PAGES_MOST}.`, 'Page through the rest with the returned cursor.');
+  // A cursor goes on in the same list, asked for by the same kind of caller.
+  const listing = parseLinkListing(ctx, 'get_backlinks', p, { sourceIds: c.caller.only, excludePrivate: !('local' in c.caller) }, isPlace(byPage ? 3 : 8));
+  const limit = byPage && p.limit === undefined ? PAGES_DEFAULT : listing.limit;
+  const asked = { slug: text('slug', p.slug), all: status === 'all', by_page: byPage, limit: listing.all && !byPage ? LINKS_MOST : limit, ...(as_of ? { as_of } : {}), ...(type ? { kind: type } : {}) };
+  let told = await c.tell({ backlinks: { ...asked, ...(listing.afterId ? { after: listing.afterId } : {}) } });
+  const rows = told.rows as Link[];
+  while (listing.all && told.next) {
+    told = await c.tell({ backlinks: { ...asked, after: told.next } });
+    rows.push(...told.rows as Link[]);
+  }
+  if (told.kinds && type !== 'untyped') {
+    const [here, anywhere] = told.kinds;
+    const has = here.join(', ') || 'none yet';
+    if (!anywhere.includes(type as string)) {
+      const valid = [...new Set([...here, ...anywhere.slice(0, TYPES_NAMED), 'untyped'])].sort();
+      throw opError('invalid_params', `get_backlinks: unknown type "${String(type)}".`, `Use a type this page's referrers have (${has}), another page type in this brain or untyped; valid values: ${valid.join(', ')}.`, { detail: JSON.stringify({ valid_types: valid, referrer_types: here }) });
+    }
+    ctx.emitNotice?.({ code: 'empty_retrieval', kind: 'info', why: `No page linking to ${asked.slug} has type "${String(type)}"; its referrers' types are ${has}.` });
+  }
+  const next = reportLinkPage(ctx, 'get_backlinks', p, { ...listing, limit }, { returned: rows.length, nextId: told.next });
+  if (!byPage) {
+    reportTemporal(ctx, 'get_backlinks', p, time.opts, told.hidden ?? 0);
+    out.answer = finishLinkPage(rows, next);
+    return;
+  }
+  // The pages that only name it aren't found through links here.
+  ctx.emitNotice?.({ code: 'mention_index', kind: 'degraded', why: 'Only pages with a link are listed, not pages that name this one without a link: query finds those.' });
+  out.answer = {
+    rows: rows.map(r => { const { date, ...row } = r as unknown as { date: string | null }; return { ...row, date: iso(date)?.replace(/\.(\d{3})Z$/, '.$1000Z') ?? null, origin: 'unrecorded' }; }),
+    total: told.total ?? 0, truncated: next !== undefined, cursor: next ?? null, coverage: { state: 'disabled', pending_pages: 0, last_pass_at: null, degraded: true },
+  };
+}
+
+async function graph(c: Call): Promise<void> {
+  const { ctx, params: p, out } = c;
+  const { direction, link_type } = p;
+  if (direction !== undefined && !['in', 'out', 'both'].includes(direction as string)) throw invalid('traverse_graph: direction must be in, out or both.', 'Correct direction, or leave it out.');
+  if (link_type !== undefined) text('link_type', link_type);
+  if (p.depth !== undefined && !Number.isFinite(p.depth)) throw invalid('traverse_graph: depth must be a number.', `Pass depth from 1 to ${DEPTH_MOST}, or leave it out.`);
+  const slug = text('slug', p.slug);
+  const isRemote = ctx.remote !== false;
+  const way = direction ?? (isRemote ? 'both' : 'out');
+  const pages = !isRemote && direction === undefined && link_type === undefined;
+  const asked = Number(p.depth) > 0 ? Math.ceil(Number(p.depth)) : isRemote && direction === undefined ? 2 : 5;
+  const depth = Math.min(asked, DEPTH_MOST);
+  if (asked > DEPTH_MOST) ctx.logger.warn(`[gbrain] traverse_graph depth clamped from ${asked} to ${DEPTH_MOST}`);
+  const told = await c.tell({ graph: { slug, depth, way, pages, ...(link_type ? { kind: link_type } : {}) } });
+  reportTemporal(ctx, 'traverse_graph', p, {}, null);
+  if (told.cut) {
+    const why = 'The walk stopped after 5,000 links or 20,000 pages, nearest first, so farther ones are missing. Walk one level shallower or narrow with link_type or direction for a complete walk.';
+    const { depth: _, ...rest } = p;
+    ctx.emitNotice?.({ code: 'graph_walk_truncated', kind: 'degraded', why, ...(depth > 1 ? { fix: { mcp: { tool: 'traverse_graph', arguments: { ...rest, slug, direction: way, depth: depth - 1 } }, consent: [], actor: 'agent' as const, requires_exclusive: false, why } } : {}) });
+  }
+  out.answer = told.rows;
+}
+
+const PARAMS = { resolve_slugs: ['partial'], get_backlinks: ['slug', 'status', 'as_of', 'type', 'group', 'limit', 'cursor', 'all'], traverse_graph: ['slug', 'depth', 'link_type', 'direction'] };
+const RUNS = { resolve_slugs: slugs, get_backlinks: backlinks, traverse_graph: graph };
+export type LinksOp = keyof typeof RUNS;
+export const isLinksOp = (name: string): name is LinksOp => name in RUNS;
+
+/** `transport` is `cli` for a command on the brain's own machine: it has today's defaults of the local commands. */
+export async function runRustNextLinks(config: GBrainConfig, given: Caller, name: LinksOp, asked: Record<string, unknown>, transport: Transport, pinned?: string): Promise<LinksAnswer> {
+  const params = known(name, asked, [...PARAMS[name], 'source_id', ...(name === 'resolve_slugs' ? [] : ['all_sources'])]);
+  if (params.all_sources !== undefined && typeof params.all_sources !== 'boolean') throw invalid('all_sources must be true or false.', 'Correct all_sources.');
+  if (params.all_sources === true && params.source_id !== undefined) throw invalid(`${name}: pass source_id or all_sources, not both.`, 'Drop one of them.');
+  const caller = keptTo(given, params.all_sources === true ? { source_id: ALL_SOURCES } : params, pinned);
+  const out: LinksAnswer = { answer: null, notices: [], meta: {}, lines: [] };
+  const say = (line: string) => { out.lines.push(line); };
+  const ctx = {
+    config, transport, remote: transport !== 'cli', dryRun: false, logger: { info: say, warn: say, error: say },
+    emitNotice: (n: Notice) => { out.notices.push(n); }, emitResponseMeta: (key: string, value: unknown) => { out.meta[key] = value; },
+  } as unknown as OperationContext;
+  const tell = async (ask_: object) => {
+    const reply = await ask(rustNextConfig(config), { op: 'links', caller, ask: ask_ });
+    checkKnown(caller, reply);
+    return reply.told as Told;
+  };
+  await RUNS[name]({ config, caller, params, ctx, out, tell });
+  return out;
+}
+
+/** Who the caller is to this brain, in the shape that `whoami` has for a command, a stdio server or a token. */
+export async function runRustNextWhoami(config: GBrainConfig, caller: Caller, key: Key, params: Record<string, unknown>, transport: Transport): Promise<Record<string, unknown>> {
+  const { member, shared, own_source, write_source, read_sources } = await runRustNextCommand(config, caller, key, 'whoami', params) as { member: string | null; is_owner: boolean; shared: boolean; own_source: string | null; write_source: string | null; read_sources: string[] };
+  // `remember` puts a fact into a source of his own, whatever this session is kept to.
+  const facts = own_source !== null && own_source !== write_source ? { facts_source: own_source } : {};
+  const { configReadiness, readinessHttpView } = await import('../../core/readiness.ts');
+  // The rest of what it checks, and how it would put it right, belongs to the other engines.
+  const checks = configReadiness(config, { transport }).entries.filter(e => e.capability === 'embeddings').map(({ fix: _, ...e }) => e);
+  const features = { room: false, known_names_v1: false };
+  const note = member ? undefined : transport === 'cli' ? 'The local CLI reads every page; pass --as <member> to preview what a member can read.' : 'Bound to no member: this caller reads and writes what isn\'t private, and a not_found may be a private page.';
+  const access = { member, groups: [], may_act_for: null, bound_by: !member ? 'none' : transport === 'cli' ? 'as' : transport === 'stdio' ? 'stdio_registration' : 'credential', ...(note ? { note } : {}) };
+  const scopes = key.read_only ? ['read'] : ['read', 'write'];
+  const sources = { write_source: key.read_only ? null : write_source, ...(key.read_only ? {} : facts), read_sources };
+  if (transport === 'cli') return { transport: 'local', scopes: [], features, shared, access, readiness: checks };
+  if (transport === 'stdio') return { transport: 'stdio', scopes, features, shared, ...sources, access, readiness: checks };
+  return { transport: 'legacy', features, shared, token_name: key.name ?? member, scopes, expires_at: null, ...sources, access, readiness: readinessHttpView(checks) };
+}

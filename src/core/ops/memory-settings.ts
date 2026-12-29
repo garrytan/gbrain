@@ -25,7 +25,7 @@ import {
 } from '../facts/writeback-settings.ts';
 
 export const MEMORY_SETTINGS_GATE_KEY = 'mcp.publish_memory_settings' as const;
-const CONVERSATION_MODES = ['brain', 'off', 'salient', 'all'] as const;
+export const CONVERSATION_MODES = ['brain', 'off', 'salient', 'all'] as const;
 const SET_OP = { name: 'set_memory_writeback', scope: 'admin', mutating: true } as const;
 const REMEMBER_OP = { name: 'remember', scope: 'write', mutating: true } as const;
 const EXTRACT_FACTS_OP = { name: 'extract_facts', scope: 'write', mutating: true } as const;
@@ -44,10 +44,13 @@ const TAKES_EFFECT = {
   conversation_switch: 'immediately, for the rest of the conversation that called it',
 };
 
-const EXPLICIT_ONLY_RULE =
+export const EXPLICIT_ONLY_RULE =
   'Memory for the rest of this conversation (the user asked): save only what the user explicitly asks you to keep, with remember and concise provenance. ' +
   'Do not save anything unprompted, even if this brain would otherwise ask you to. ' +
   'This does not stop background capture the brain host runs from session hooks; if the user asks whether this conversation is off the record, say so.';
+
+/** What `memory_conversation_mode` says next to the rule. */
+export const THIS_CONVERSATION = 'Follow rule_text for the rest of this conversation. Nothing was stored: a new conversation starts from the brain\'s mode, and if the conversation is compacted, call this again.';
 
 /** May this caller run `op`? Same predicates dispatch applies: trusted CLI, stdio read-only, token scopes, bound-client fence. */
 function callerCan(ctx: OperationContext, op: { name: string; scope: string; mutating: boolean }): boolean {
@@ -233,7 +236,7 @@ const memory_conversation_mode: Operation = {
       persisted: false,
       rule_text: rule,
       background_capture_unchanged: true,
-      note: 'Follow rule_text for the rest of this conversation. Nothing was stored: a new conversation starts from the brain\'s mode, and if the conversation is compacted, call this again.',
+      note: THIS_CONVERSATION,
       ...(note ? { degraded_note: note } : {}),
     };
   },
