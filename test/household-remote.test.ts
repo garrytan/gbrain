@@ -296,12 +296,20 @@ describe('household privacy over remote MCP', () => {
     expect(await engine.getPage('people/alice-example')).not.toBeNull();
   });
 
-  test('a full account or card number in a record\'s body is refused on a remote put_page (outside#3)', async () => {
+  test('a number in a record\'s body is saved on a remote put_page, and who may read the record stays the same', async () => {
     const slug = slugs.get('Water filter')!;
+    const before = (await engine.getPage(slug))!;
     const put = await rewrite(ADULT, slug, fm => fm, 'Card on file 4111 1111 1111 1111.');
-    expect(put.isError).toBe(true);
-    expect(put.text).toContain('account_number_key');
-    expect((await engine.getPage(slug))!.compiled_truth).not.toContain('4111');
+    expect(put.isError).toBe(false);
+    const after = (await engine.getPage(slug))!;
+    expect(after.compiled_truth).toContain('Card on file 4111 1111 1111 1111.');
+    expect(after.frontmatter.readable_by).toEqual(before.frontmatter.readable_by);
+    expect(after.frontmatter.household_audience).toEqual(before.frontmatter.household_audience);
+    const bill = slugs.get('Water bill')!;
+    expect((await rewrite(ADULT, bill, fm => fm, 'Pay from acct 000123456789.')).isError).toBe(false);
+    const helper = await remote(HELPER, 'get_page', { slug: bill });
+    expect(helper.isError).toBe(true);
+    expect(helper.text).not.toContain('000123456789');
   });
 
   test('a record with no reader list on a brain that serves several people is left out of household_due, with a notice (final review item 1)', async () => {

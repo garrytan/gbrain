@@ -56,7 +56,8 @@ created: 2026-05-24
 describe('#4702 importFromContent — content_sanity.disabled_patterns (DB plane end-to-end)', () => {
   test('gbrain config set content_sanity.disabled_patterns actually reaches the import gate', async () => {
     await withIsolatedHome(async () => {
-      // Line-anchored access_denied body match: quarantined by default…
+      // Line-anchored access_denied body match: quarantined where the operator chose to hide junk…
+      await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
       const content = FRONTMATTER + 'Access Denied when I open the staging dashboard.\n\nDiscussion of the error follows.';
       const before = await importFromContent(engine, 'test/ad-default', content, { noEmbed: true });
       expect(before.quarantined).toBe(true);
@@ -71,12 +72,34 @@ describe('#4702 importFromContent — content_sanity.disabled_patterns (DB plane
         expect(isQuarantined(page!.frontmatter as Record<string, unknown>)).toBe(false);
       } finally {
         await engine.unsetConfig('content_sanity.disabled_patterns');
+        await engine.unsetConfig('content_sanity.junk_disposition');
       }
     });
   });
 });
 
-describe('importFromContent — junk quarantine (v0.42 default disposition)', () => {
+describe('importFromContent — junk pattern (default: saved and searchable)', () => {
+  test.each([
+    ['Attention Required! | Cloudflare', 'Body.'],
+    ['404', 'My notes on the building called 404.'],
+    ['Re: staging access', 'Access Denied when I open the staging dashboard.'],
+  ])('title %j keeps its chunks and carries no marker', async (title, body) => {
+    await withIsolatedHome(async () => {
+      const result = await importFromContent(engine, 'test/junk-default', `---\ntitle: '${title}'\ntype: note\n---\n\n${body}`, { noEmbed: true });
+      expect(result.status).toBe('imported');
+      expect(result.flagged).toBeUndefined();
+      expect(result.quarantined).toBeUndefined();
+      const page = await engine.getPage('test/junk-default');
+      expect(isQuarantined(page!.frontmatter as Record<string, unknown>)).toBe(false);
+      expect(getContentFlag(page!.frontmatter as Record<string, unknown>)).toBeNull();
+      expect((await engine.getChunks('test/junk-default')).length).toBeGreaterThan(0);
+    });
+  });
+});
+
+describe('importFromContent — junk quarantine (junk_disposition=quarantine)', () => {
+  beforeEach(async () => { await engine.setConfig('content_sanity.junk_disposition', 'quarantine'); });
+
   test('Cloudflare junk title → page LANDS quarantined (hidden), does NOT throw', async () => {
     await withIsolatedHome(async () => {
       const content = `---
@@ -87,7 +110,6 @@ created: 2026-05-24
 
 Body.`;
       const result = await importFromContent(engine, 'test/junk', content, { noEmbed: true });
-      // v0.42: default is quarantine, not throw.
       expect(result.status).toBe('imported');
       expect(result.quarantined).toBe(true);
       const page = await engine.getPage('test/junk');
@@ -407,6 +429,7 @@ describe('importFromContent — gate markers excluded from content_hash (no re-s
 
   test('re-importing identical junk content is SKIPPED (quarantine marker not in hash)', async () => {
     await withIsolatedHome(async () => {
+      await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
       const content = FRONTMATTER + 'Cloudflare Ray ID: stable. body.';
       const first = await importFromContent(engine, 'notes/jk', content, { noEmbed: true });
       expect(first.quarantined).toBe(true);

@@ -1683,7 +1683,7 @@ async function runAudit(engine: BrainEngine, args: string[]): Promise<void> {
     await import('fs');
   const { join: pathJoin } = await import('path');
   const { pruneDir } = await import('../core/sync.ts');
-  const { assessContentSanity } = await import('../core/content-sanity.ts');
+  const { assessContentSanity, skippedJunkPatterns } = await import('../core/content-sanity.ts');
   const { loadOperatorLiterals } = await import('../core/content-sanity-literals.ts');
   const { parseMarkdown } = await import('../core/markdown.ts');
 
@@ -1770,6 +1770,7 @@ async function runAudit(engine: BrainEngine, args: string[]): Promise<void> {
       prose_check_enabled: _csAudit.prose_check_enabled,
       page_kind: parsed.type,
       extra_literals: literals,
+      disabled_patterns: skippedJunkPatterns(_csAudit),
     });
     sizes.push(sanity.bytes);
     if (sanity.shouldQuarantine) {
