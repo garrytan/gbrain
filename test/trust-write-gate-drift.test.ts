@@ -46,6 +46,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/facts/proposal-supersede.ts': 'checked supersede of existing rows (lifecycle)',
   'src/core/facts/purge.ts': 'purge deletes rows',
   'src/core/page-state/materialize.ts': 'writes stored timeline rows back into the page body; no new text',
+  'src/core/page-state/page-facts.ts': 'two pages become one: settles row numbers, visibility and lifecycle of facts both pages already store, under the caller\'s withTrustKeep; no new text',
   'src/core/page-state/rename-alias.ts': 'slug alias (placement only)',
   'src/core/page-state/versions.ts': 'page_versions snapshots copy the live row',
   'src/core/persistence/connector-google-receipts.ts': 'connector delivery receipts; the connector page publication is gated (connector-sync.ts)',
