@@ -8,7 +8,7 @@ import { markPrivate } from '../../core/context/own-notes.ts';
 import { ownSessionNote, type OwnSessionClaim } from '../../core/context/own-session.ts';
 import { ensureIpcSecretForConfig, resolveSocketPathForConfig, startResolveIpcServer, type ContextPackRequest, type IpcPathConfig, type TurnContextRequest } from '../../core/context/resolve-ipc.ts';
 import { DEFAULT_MAX_POINTERS, renderPointerLine, type ReflexPointer } from '../../core/context/retrieval-reflex.ts';
-import { PACK_DEFAULT_MAX_ENTITIES, renderPack, TURN_CONTEXT_ENVELOPE, type TurnContextResult } from '../../core/context/turn-context.ts';
+import { PACK_DEFAULT_MAX_ENTITIES, renderFactLine, renderPack, TURN_CONTEXT_ENVELOPE, type TurnContextResult } from '../../core/context/turn-context.ts';
 import { privateNotes } from '../../core/rust-next/search-settings.ts';
 import { normalizeAlias } from '../../core/search/alias-normalize.ts';
 import { ask, rustNextConfig } from './client.ts';
@@ -85,7 +85,7 @@ async function brief(config: GBrainConfig, req: ContextPackRequest): Promise<Tur
   }
   if (!req.trigger?.startsWith('session-start')) return NOTHING;
   const caller = callerOf(req.ownSession);
-  type Answer = { text: string; since: string; pages: Array<{ source_id: string; slug: string }>; facts: Array<{ fact_id: string }> };
+  type Answer = { text: string; since: string; pages: object[]; facts: object[] };
   const call = async (name: 'context_pack' | 'delta', params: object, who: Caller = caller) => (await runRustNextLinks(config, who, name, { ...params }, 'stdio')).answer as Answer;
   const everybodys = async (name: 'context_pack' | 'delta', params: object) => (caller.member === undefined ? null : call(name, { ...params, include_private: false }, {}).catch(() => 'unknown' as const));
   const names = (session && about.get(session)) || [];
@@ -98,8 +98,8 @@ async function brief(config: GBrainConfig, req: ContextPackRequest): Promise<Tur
       checkKnown(as, reply);
       return (reply.recalled as { facts: Fact[] }).facts;
     }));
-    const open = new Set(all!.map(f => f.fact_id));
-    return renderPack([], [], mine!.filter(f => open.has(f.fact_id)).map(forText), undefined, undefined, [], true);
+    const open = new Set(all!.map(f => renderFactLine(forText(f))));
+    return renderPack([], [], mine!.filter(f => open.has(renderFactLine(forText(f)))).map(forText), undefined, undefined, [], true);
   };
   const packed = async () => {
     const [mine, open] = await Promise.all([call('context_pack', topics), everybodys('context_pack', topics)]);
@@ -113,8 +113,9 @@ async function brief(config: GBrainConfig, req: ContextPackRequest): Promise<Tur
     const open = await everybodys('delta', { since: mine.since });
     if (open === 'unknown') isPrivate = true;
     else if (open) {
-      const has = new Set([...open.pages.map(p => `${p.source_id}\n${p.slug}`), ...open.facts.map(f => f.fact_id)]);
-      if (![...mine.pages.map(p => `${p.source_id}\n${p.slug}`), ...mine.facts.map(f => f.fact_id)].every(k => has.has(k))) isPrivate = true;
+      // By line: a fact that everybody gets names its page only to who may know of it.
+      const has = new Set(open.text.split('\n'));
+      if (!mine.text.split('\n').every(line => has.has(line))) isPrivate = true;
     }
     return mine.text;
   };

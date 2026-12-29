@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DELTA_COMMIT_LAG_MS } from '../src/core/context/delta-cursor.ts';
 import { PRIVATE_NOTES_MARK_TEXT as SHOWN } from '../src/core/context/turn-context-envelope.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
@@ -119,6 +120,8 @@ describe.skipIf(!PROGRAM)('hooks on the rust-next engine', () => {
   }, 120_000);
 
   test('a session starts with the newest facts, and says what is new when it goes on', async () => {
+    // What was saved a moment before a session starts counts as new in it.
+    await Bun.sleep(DELTA_COMMIT_LAG_MS + 1500);
     const first = await begin('s-new', 'olga');
     expect(first).toContain('The kettle is descaled on Mondays');
     expect(first).not.toMatch(/key is under/);
@@ -130,6 +133,12 @@ describe.skipIf(!PROGRAM)('hooks on the rust-next engine', () => {
     const on = await begin('s-new', 'olga', 'resume');
     expect(on).toContain('notes/lamp');
     expect(on).toContain(SHOWN);
+    // A fact that everybody gets says to the owner alone that it's about a private page.
+    await gbrain(['remember', 'The meeting is on Friday', '--provenance', 'she said so', '--source', 'team', '--entity', 'Dana Example']);
+    const about = await begin('s-new', 'olga', 'resume');
+    expect(about).toContain('The meeting is on Friday');
+    expect(about).toContain('dana-example');
+    expect(about).toContain(SHOWN);
     await begin('s-other', null);
     await save('team', 'notes/kettle-three', '# Kettle three\n\nA third kettle\n');
     await save('olga', 'notes/lamp-two', '# Second lamp of olga\n\nA lamp\n');
