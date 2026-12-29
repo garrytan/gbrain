@@ -63,9 +63,11 @@ export async function synthesize(c: Call): Promise<void> {
   const time = windowOf(question, p.since, p.until);
   if (time?.source === 'question') warnings.push('WINDOW_FROM_QUESTION');
   const shared = {};
+  // A month is a window too, and a search takes days.
+  const day = (name: 'since' | 'until', at: number | null) => (at === null ? {} : { [name]: new Date(at).toISOString().slice(0, 10) });
   const search = (more: object) => runRustNextQuery(c.config, c.caller, { query: question, ...more }, undefined, undefined, shared);
   const [within, all, recalled] = await Promise.all([
-    time ? search({ limit: PAGES, ...(time.since ? { since: time.since } : {}), ...(time.until ? { until: time.until } : {}) }) : undefined,
+    time ? search({ limit: PAGES, ...day('since', time.window.startMs), ...day('until', time.window.endMs) }) : undefined,
     search({ limit: time ? SEARCHED_MOST : PAGES }),
     ask(rustNextConfig(c.config), { op: 'recall', caller: c.caller, ask: { question, limit: FACTS } }),
   ]);

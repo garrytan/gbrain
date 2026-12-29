@@ -464,7 +464,7 @@ impl Ask<'_> {
         let today = time::today(self.who.now);
         all.iter().try_fold(file.to_owned(), |text, f| {
             let end = match new {
-                Some((_, begins)) => time::replaced(&f.valid_from, &f.valid_until, begins, &today),
+                Some((_, begins)) => time::replaced(&f.valid_from, &f.valid_until, begins, self.who.now),
                 None if f.valid_until.is_empty() => today.clone(),
                 None => f.valid_until.clone(),
             };

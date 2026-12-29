@@ -265,8 +265,8 @@ export async function runRustNextQuery(config: GBrainConfig, given: Caller, para
   const days = daysOf(config, params);
   const lists = !p.text.trim();
   const rerank = rerankOf(config);
-  // Nothing is sent to an embedding model for somebody who isn't in the brain.
-  if ('member' in caller && caller.member !== undefined) checkKnown(caller, await ask(engine, { op: 'knows', caller }));
+  // Nothing is sent to an embedding model for somebody who isn't in the brain, or for a source that he can't read.
+  if (caller.only || 'member' in caller && caller.member !== undefined) checkKnown(caller, await ask(engine, { op: 'knows', caller }));
   const embedAt = performance.now();
   const question: Embedded = arms === 'keyword' || lists ? { column: '' } : await (shared.question ??= embedded(config, p.text));
   const embeddedAt = performance.now();

@@ -348,7 +348,7 @@ pub fn struck(file: &str, row_number: u64, until: &str, why: &str) -> Result<Str
         ("context", written(&context)),
     ];
     if !until.is_empty() && found.get("valid_until") != until {
-        changes.push(("valid_until", until.to_owned()));
+        changes.push(("valid_until", written(until)));
     }
     let mut line = file[found.line.clone()].to_owned();
     let mut missing = std::collections::BTreeMap::new();

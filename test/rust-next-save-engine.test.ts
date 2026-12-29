@@ -566,7 +566,7 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     expect(said).toMatchObject({ sources: ['people/xaver-example'], citations: [{ slug: 'people/xaver-example', source_id: 'team' }], gaps: ['Where he lives'], synthesis_status: 'ok', cost: { model: 'litellm:tiny', input_tokens: 7, output_tokens: 5 } });
     expect(said.answer).toContain('Xaver builds kites');
     expect(asked).toHaveLength(1);
-    expect([asked[0]!.includes('Xaver builds kites.'), asked[0]!.includes('Xaver likes strong wind'), asked[0]!.includes('[observed 2026-03-04]'), asked[0]!.includes('nobody wants')]).toEqual([true, true, true, false]);
+    expect([asked[0]!.includes('Xaver builds kites.'), asked[0]!.includes('Xaver likes strong wind'), asked[0]!.includes('date=\\"2026-03-04\\"'), asked[0]!.includes('nobody wants')]).toEqual([true, true, true, false]);
     // Her answer is hers alone, so what only she may read is in it.
     await olga.call('synthesize', { question });
     expect(asked[1]).toContain('nobody wants');
@@ -574,6 +574,12 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     expect(await bob.call('synthesize', { question })).toMatchObject({ synthesis_status: 'extractive_fallback', sources: expect.arrayContaining(['people/xaver-example']) });
     expect((await bob.call('synthesize', { question: ' ' })).refused).toBe('invalid_params');
     expect((await bob.call('synthesize', { question, since: 'spring' })).refused).toBe('invalid_params');
+    // A month in the question is a window, and so is one that is passed.
+    expect((await bob.call('synthesize', { question: 'What did Xaver build in March 2026?' })).warnings).toContain('WINDOW_FROM_QUESTION');
+    expect(asked.pop()).toContain('Xaver builds kites.');
+    expect((await bob.call('synthesize', { question, since: '2026-04', until: '2026-05' })).warnings).toContain('WINDOW_EXCLUDED_1_PAGES');
+    expect(asked.pop()).not.toContain('Xaver builds kites.');
+    expect((await bob.call('synthesize', { question, source_id: 'olga' })).refused).toBe('unknown_source');
     const refused = await bare.call('synthesize', { question });
     expect(refused.refused).toBe('unavailable');
     expect(asked).toHaveLength(3);

@@ -75,19 +75,19 @@ pub fn is_after(a: &str, b: &str) -> bool {
     instant(a) > instant(b)
 }
 
-/// When a fact ended that another replaced: when that one began, if it was after its own beginning and before its end.
+/// When a fact ended that another replaced: when that one began, if it was after its own beginning and before its end or now.
 /// Otherwise it ended today or earlier, and never before it began.
-pub fn replaced(from: &str, until: &str, begins: &str, today: &str) -> String {
-    let end = if instant(until).is_none() || is_after(until, today) { today } else { until };
-    let known = if instant(until).is_none() { today } else { until };
-    let text = if instant(begins).is_some() && is_after(begins, from) && is_after(known, begins) {
-        begins
-    } else if is_after(from, end) {
-        from
-    } else {
-        end
-    };
-    text.to_owned()
+pub fn replaced(from: &str, until: &str, begins: &str, now: u64) -> String {
+    let now = i64::try_from(now).unwrap_or(i64::MAX);
+    let (from, until) = (instant(from), instant(until));
+    let begun = instant(begins).filter(|b| from.is_none_or(|f| *b > f) && *b < until.unwrap_or(now));
+    let end = until.filter(|u| *u < now).unwrap_or(now - now.rem_euclid(DAY));
+    let end = begun.unwrap_or_else(|| match from {
+        // It began today, or it never held.
+        Some(f) if f > end => f.max(now),
+        _ => end,
+    });
+    written(end).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn a_replaced_fact_ends_when_the_new_one_begins() {
-        let end = |from, until, begins| replaced(from, until, begins, "2026-12-01");
+        let end = |from, until, begins| replaced(from, until, begins, 1_796_140_800); // 2026-12-01T16:00:00Z
         assert_eq!(end("2021-05-05", "", "2023-05-05"), "2023-05-05");
         assert_eq!(end("", "", "2023-05-05"), "2023-05-05");
         assert_eq!(end("2021-05-05", "", ""), "2026-12-01");
@@ -106,6 +106,10 @@ mod tests {
         assert_eq!(end("2021-05-05", "2030-01-01", ""), "2026-12-01");
         assert_eq!(end("2021-05-05", "2030-01-01", "2027-01-01"), "2027-01-01");
         assert_eq!(end("2027-02-02", "", ""), "2027-02-02");
+        assert_eq!(end("2026-01-01", "", "2027-01-01"), "2026-12-01");
+        assert_eq!(end("2026-12-01T09:00:00Z", "", "2026-12-01T14:30:00Z"), "2026-12-01T14:30:00Z");
+        assert_eq!(end("2026-12-01T09:00:00Z", "", ""), "2026-12-01T16:00:00Z");
+        assert_eq!(end("2026-05-05T00:00:00.1|2Z", "", "2026-05-05"), "2026-12-01");
     }
 
     #[test]

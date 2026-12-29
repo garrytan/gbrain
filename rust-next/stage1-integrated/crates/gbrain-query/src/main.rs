@@ -646,6 +646,7 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
             said
         }
         Request::Knows { caller } => {
+            caller.check(brain)?;
             json!({ "caller_known": gate::knows(brain.records.store(), &caller.caller(brain)) })
         }
         Request::Save { change, embeddings } => {

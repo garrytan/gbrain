@@ -116,14 +116,19 @@ impl Look<'_> {
             *row.kept() = serde_json::Value::Null;
         }
         if let Some(from) = row.taken_from().filter(|_| !self.rights.is_local()) {
-            let mut may = Vec::new();
+            let (mut may, mut hides) = (Vec::new(), false);
             for o in std::mem::take(from) {
                 let page = self.now.page_meant(&o.source, &o.slug, false)?;
                 if page.map_or(Ok(false), |p| self.page(p))? {
                     may.push(o);
+                } else {
+                    hides = true;
                 }
             }
             *from = may;
+            if hides {
+                *row.kept() = serde_json::Value::Null;
+            }
         }
         Ok(row)
     }
