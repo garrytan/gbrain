@@ -7,7 +7,7 @@
  * veto concept in `thedotmack/claude-mem` @ `b1887292`
  * (`src/services/dedup/idfVeto.ts`, `nearDuplicate.ts`, `idf.ts`).
  * Implemented cleanly in gbrain-native TypeScript for GBrain's cosine dedup,
- * untyped consolidation, and shadow-measurement lanes.
+ * and shadow-measurement lanes.
  */
 
 export const DEDUP_VETO_KEY = 'facts.dedup_veto';
@@ -20,17 +20,6 @@ export interface DedupVetoResult {
   vetoed: boolean;
   reason: DedupVetoReason | null;
   tokens: string[];
-}
-
-export interface DedupVetoReasonCounts {
-  symbol: number;
-  structural: number;
-  proper_noun: number;
-  rare_word: number;
-}
-
-export function emptyDedupVetoReasonCounts(): DedupVetoReasonCounts {
-  return { symbol: 0, structural: 0, proper_noun: 0, rare_word: 0 };
 }
 
 export interface CorpusDfLookup {

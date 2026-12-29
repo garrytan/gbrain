@@ -19,6 +19,8 @@ import { OperationError } from './ops/contract.ts';
  *   1. resolve the repo ROOT via `git rev-parse --show-toplevel` [CX2-3] —
  *      a workspace layout registers `repo/brain` as the source dir while the
  *      enclosing repo owns `.git`; push always operates on the root.
+ *      An unfinished merge, rebase, cherry-pick or stash pop refuses here,
+ *      before anything is staged (#13741).
  *   2. deny-glob backstop [G6]: a TRACKED file matching the deny list
  *      (`*.pglite`, `.env*`, `*.pem`, `*.key`, `.gbrain/**`) HARD-FAILS the
  *      push regardless of .gitignore state (a truncated .gitignore can't
@@ -960,6 +962,24 @@ function pushScannedHead(root: string, branch: string, log: (line: string) => vo
   }
 }
 
+/**
+ * One line naming the merge, rebase, cherry-pick or stash pop that isn't finished in `root`, or null (#13741). `git add -A` would
+ * mark its conflicts resolved as they stand, and the push would publish them. Same checks as `gbrain git commit-push`; ending
+ * the operation is up to the agent's harness and the user.
+ */
+async function unfinishedGitOperation(root: string): Promise<Required<Pick<WorkspacePushResult, 'code' | 'reason'>> | null> {
+  const [{ assertNoOperationInProgress }, { unmergedPaths }] = await Promise.all([import('./git/commit-push.ts'), import('./git/skipped-paths.ts')]);
+  try {
+    assertNoOperationInProgress(root);
+    return unmergedPaths(root, []).length // no paths named: the whole index
+      ? { code: 'commit_paths_unmerged', reason: `commit_paths_unmerged: A git merge or stash pop has unresolved conflicts in ${root}. Nothing was committed or pushed.` }
+      : null;
+  } catch (e) {
+    if (!(e instanceof OperationError)) throw e;
+    return { code: e.code, reason: `${e.code}: ${e.message} Nothing was committed or pushed.` };
+  }
+}
+
 export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspacePushResult> {
   const log = (line: string) => opts.logger?.(line);
 
@@ -1029,6 +1049,12 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
 
   try {
     if (opts.holdLockMs && opts.holdLockMs > 0) await sleep(opts.holdLockMs);
+
+    const unfinished = await unfinishedGitOperation(root);
+    if (unfinished) {
+      log(`PUSH BLOCKED: ${unfinished.reason}`);
+      return finish({ ok: false, status: 'error', ...unfinished, repoRoot: root, branch });
+    }
 
     // 2. deny-glob inputs: tracked + untracked listings. `--others` deliberately WITHOUT
     // --exclude-standard: a gitignored deny match (brain.pglite behind a

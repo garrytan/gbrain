@@ -6,7 +6,6 @@ import { rewriteBeliefEventFields } from '../src/core/engine-sql/belief-purge-le
 import { clearTieHeldGenerationRows } from '../src/core/engine-sql/derived-generations.ts';
 import { listPageTimelineReceipts } from '../src/core/engine-sql/page-purge-sweep.ts';
 import { applyRetrievalRatings } from '../src/core/engine-sql/retrieval-feedback.ts';
-import { clearConsolidationTies } from '../src/core/generations/adapters/fact-rows.ts';
 import { redactExpiredPageJournal } from '../src/core/persistence/page-purge.ts';
 
 const databases: PGlite[] = [];
@@ -92,7 +91,7 @@ test('retrieval ratings use the first duplicate target and retain other targets'
   ]);
 });
 
-test('Unicode owner prefixes clear matching held ties in direct and original cleanup paths', async () => {
+test('Unicode owner prefixes clear matching held ties', async () => {
   const db = await open();
   await db.exec(`CREATE TABLE derived_generations (
     source_id text, kind text, state text, held_reason text, owner_key text
@@ -103,7 +102,7 @@ test('Unicode owner prefixes clear matching held ties in direct and original cle
     ('default','consolidation','held','no_proof','entity:𠮷:cluster:3')`);
   const prefix = 'entity:𠮷:cluster:';
   await clearTieHeldGenerationRows(raw(db).executeRaw, 'default', 'consolidation', prefix);
-  await clearConsolidationTies(raw(db) as never, 'default', '𠮶');
+  await clearTieHeldGenerationRows(raw(db).executeRaw, 'default', 'consolidation', 'entity:𠮶:cluster:');
   expect((await db.query(`SELECT owner_key FROM derived_generations ORDER BY owner_key`)).rows).toEqual([
     { owner_key: 'entity:other:cluster:2' }, { owner_key: 'entity:𠮷:cluster:3' },
   ]);
