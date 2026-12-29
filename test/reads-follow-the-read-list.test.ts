@@ -7,6 +7,7 @@
  * 4. Real seams: an OAuth client and a token verified by the serve --http verifier, dispatched through MCP dispatch.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { CORE_CONFIG_KEYS } from '../src/core/core-memory.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { getBrainHotMemoryMeta } from '../src/core/facts/meta-hook.ts';
@@ -70,6 +71,12 @@ for (const backend of testBackends()) {
           expect([auths[who]!.sourceId, auths[who]!.allowedSources]).toEqual(['default', [...list]]);
         }
         const wiki = await mintLegacyToken(engine, { name: 'wiki-token', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['wiki'] });
+        await engine.setConfig(CORE_CONFIG_KEYS.enabled, 'true');
+        await page('default', 'companies/core-example', 'Zebra Core', 'always_load: true\n');
+        const one = await mintLegacyToken(engine, { name: 'one-source', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['wiki'] });
+        await engine.executeRaw(`UPDATE access_tokens SET source_grant = 'scalar', federated_read = NULL, permissions = permissions || '{"source_id":"wiki"}'::jsonb WHERE id = $1::uuid`, [one.id]);
+        auths.one = await provider.verifyAccessToken(one.token) as unknown as AuthInfo;
+        expect([auths.one.sourceId, auths.one.allowedSources]).toEqual(['wiki', undefined]);
         auths.wiki = await provider.verifyAccessToken(wiki.token) as unknown as AuthInfo;
       });
     }, 120_000);
@@ -91,6 +98,11 @@ for (const backend of testBackends()) {
       }), 60_000);
     }
 
+    test('context_pack opens with the always-loaded pages of a source the connection reads', () => withEnv({ GBRAIN_HOME: home }, async () => {
+      const seen = Object.fromEntries(await Promise.all(['one', 'wiki', 'list-only', 'both'].map(async who => [who, (await call(who, 'context_pack', { entities: ['companies/widget-co'] })).includes('Zebra Core')])));
+      expect(seen).toEqual({ one: false, wiki: false, 'list-only': false, both: true });
+    }), 60_000);
+
     for (const op of ['think', 'synthesize']) {
       test(`${op} finds the names of a question in the listed sources only`, () => withEnv({ GBRAIN_HOME: home, ANTHROPIC_API_KEY: 'test-fake-key' }, async () => {
         const entities = async (question: string) => {
@@ -107,7 +119,7 @@ for (const backend of testBackends()) {
     test('an ingest row shows a remote reader no part of a local path', () => withEnv({ GBRAIN_HOME: home }, async () => {
       const refs = ['/home/Alice Example/My Notes/a.md', 'D:\\Profiles\\Alice Example\\brain\\a.md', '~/Library/Mobile Documents/brain/a.md', 'file:///home/Alice Example/a.md',
         'export: /home/Alice Example/a.md'];
-      const kept = ['https://example.com/a/b?c=d', 'message 1234 from the inbox'];
+      const kept = ['https://example.com/a/b?c=d', 'message 1234 from the inbox', 'Q3 / Q4 roadmap sync', 'notes of alice-example ~ / draft'];
       for (const source_ref of [...refs, ...kept]) await dispatchToolCall(engine, 'log_ingest', { source_type: 'file', source_ref, pages_updated: [], summary: 's' }, { remote: false, sourceId: 'wiki' } as never);
       const seen = await call('wiki', 'get_ingest_log', { limit: 50 });
       for (const part of ['Alice', 'Example', 'Notes', 'Documents', 'Profiles']) expect(seen).not.toContain(part);
