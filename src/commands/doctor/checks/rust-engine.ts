@@ -1,6 +1,6 @@
 /**
- * What `gbrain doctor` says about a brain on the opt-in rust-next engine, instead of the database checks: whether the engine answers, whether every save
- * reached its folder, which files aren't read, what lacks an embedding, and whether the timer, Google and the chats keep up. On other engines it's silent.
+ * What `gbrain doctor` says about a brain on the opt-in rust-next engine, beside the `connection` check: whether every save reached its folder,
+ * which files aren't read, what lacks an embedding, and whether the timer, Google and the chats keep up. On other engines it's silent.
  * It reads what `gbrain sources status` shows and the files that the commands leave in the brain's folder, and changes nothing.
  */
 import type { Check } from '../../doctor.ts';
@@ -15,7 +15,7 @@ const STILL_MS = 3 * 3_600_000;
 const SHOWN = 5;
 
 /** The brain's config if it is a rust-next one that this run is about. */
-export function rustNextDoctorConfig(ctx: Pick<DoctorContext, 'engine' | 'connectError'>): GBrainConfig | null {
+function rustNextDoctorConfig(ctx: Pick<DoctorContext, 'engine' | 'connectError'>): GBrainConfig | null {
   if (ctx.engine || ctx.connectError !== undefined) return null;
   // silent-read-ok: a config that can't be read is reported by the connection check of every engine.
   try { const config = loadConfig(); return isRustNext(config) ? config : null; } catch { return null; }
@@ -27,11 +27,8 @@ const statusFix = (check: string) => agentFix(['gbrain', 'sources', 'status'], '
 async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   const config = rustNextDoctorConfig(ctx);
-  if (!config) return checks;
-  if (ctx.fastMode) {
-    checks.push({ name: 'connection', status: 'warn', message: 'The rust-next engine wasn\'t asked (--fast).', readiness_state: 'unknown', fix: agentFix(['gbrain', 'doctor', '--json'], 'Asks the engine too.', 'connection') });
-    return checks;
-  }
+  // The `connection` check says it when the engine wasn't asked or doesn't answer.
+  if (!config || ctx.fastMode) return checks;
   const [{ rustNextConfig, converse }, { all: allSources, uncommitted, troubles }, { modelOf, lastRun }, { lastRounds }, { archiveState }, { googleSettings, linkedGoogle }] = await Promise.all([
     import('../../../cli/rust-next/client.ts'), import('../../../cli/rust-next/sources.ts'), import('../../../cli/rust-next/embed.ts'), import('../../../cli/rust-next/autopilot.ts'), import('../../../cli/rust-next/archive.ts'), import('../../../core/rust-next/google-settings.ts'),
   ]);
@@ -40,13 +37,8 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
   try {
     const at = rustNextConfig(config);
     [dir, all] = [at.dir, await allSources(at)];
-  } catch (e) {
-    const { message, suggestion } = e as Error & { suggestion?: string };
-    checks.push({ name: 'connection', status: 'fail', message: `${message}${suggestion ? ` ${suggestion}` : ''}`, readiness_state: 'unknown', fix_unavailable_reason: 'no_safe_automatic_fix' });
-    return checks;
-  }
+  } catch { return checks; } // silent-read-ok: the connection check reports it.
   const sources = all.filter(s => !s.archived);
-  checks.push({ name: 'connection', status: 'ok', message: `Connected, ${all.reduce((n, s) => n + s.pages, 0)} pages (rust-next)`, details: { engine: 'rust-next' } });
 
   const stuck = sources.flatMap(s => troubles({ ...s, unread: undefined, not_pushed_because: null }).map(t => `${s.id}: ${t}`));
   checks.push(stuck.length === 0
@@ -103,6 +95,6 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
 
 export const rustEngineEntry: DoctorEntry = {
   name: 'rust_saves',
-  emits: ['connection', 'rust_saves', 'rust_files', 'rust_embeddings', 'rust_upkeep'],
+  emits: ['rust_saves', 'rust_files', 'rust_embeddings', 'rust_upkeep'],
   run: runRustEngine,
 };

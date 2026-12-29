@@ -696,9 +696,6 @@ export const PAGE_CHECK_LEVELS: ReadonlyMap<string, 'warn' | 'fail'> = new Map([
   ['dream_write_deferred', 'warn'],
   ['embedding_restamp_stalled', 'warn'],
   ['extract_health', 'fail'],
-  ['rust_saves', 'fail'],
 ]);
 
-/** The page class of a brain on the rust-next engine; the other names there have nothing to check. */
-export const RUST_PAGE_CHECK_NAMES: ReadonlySet<string> = new Set(['connection', 'rust_saves']);
 export const PAGE_CHECK_NAMES: ReadonlySet<string> = new Set(PAGE_CHECK_LEVELS.keys());

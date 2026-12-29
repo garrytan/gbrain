@@ -47,7 +47,7 @@ describe.skipIf(!PROGRAM)('doctor on the rust-next engine', () => {
   test('a healthy brain is healthy, and nothing says that it lacks a database', async () => {
     const all = await checks();
     expect(Object.fromEntries(Object.entries(all).map(([name, [status]]) => [name, status]))).toEqual({ connection: 'ok', rust_saves: 'ok', rust_files: 'ok', rust_embeddings: 'ok', rust_upkeep: 'ok' });
-    expect(all.connection![1]).toBe('Connected, 1 pages (rust-next)');
+    expect(all.connection![1]).toContain('with 1 pages');
     expect((await doctor('--alert')).code).toBe(0);
     expect((await doctor()).out).not.toMatch(/No database configured|database unreachable/);
     expect((await doctor('--remediate', '--json')).err).toContain("doesn't have `gbrain doctor --remediate`");

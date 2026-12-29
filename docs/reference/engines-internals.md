@@ -1175,7 +1175,7 @@ about GBrain changes: PostgreSQL and PGLite stay the engines, and every other co
 > **Not fully separate.** Pages a caller can't read are never shown or counted, but how long a search takes can depend on them. Keep what other people
 > must not even suspect in a brain of its own.
 
-Build the program from a checkout of this repository, then name it in the config:
+`gbrain engine install rust-next` fetches the program of your release, for Mac and Linux, on Intel and ARM. Any command that needs it does the same. To use one that you built from a checkout of this repository, name it in the config:
 
 ```bash
 cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo.toml -p gbrain-query --bin gbrain-engine
@@ -1195,6 +1195,10 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   the folder can open. GBrain starts it when a question needs it, and it stops after a minute without use. If it isn't ready after 50 seconds, the command
   says `rust_engine_starting` and the engine goes on. `gbrain serve` answers after 3 seconds at the latest, and its tools wait or say the same until the engine is ready. A brain of a million pages opens in 10 to 30 seconds, and takes about 20 minutes when its database has to be made again from Git. `gbrain-engine create`, `load`, `serve`
   and `stop` do the same by hand. `load` also works while the brain is being served.
+- **Where the program comes from.** It isn't in the gbrain download. Without `rust_next_bin` (or `GBRAIN_RUST_NEXT_BIN`) gbrain uses `~/.gbrain/engines/<release>/gbrain-engine`, and fetches it if it isn't there: about 3 MB, from its own
+  release on GitHub. Before anything of it is unpacked or started, GBrain checks the file against GitHub's record of what our release workflow built, as `gbrain upgrade` does for gbrain itself. Offline, a program that is there is enough.
+  After an upgrade, `gbrain post-upgrade` or the first command fetches the new one, and an engine of the earlier release that still runs is stopped and replaced. If the new one can't be fetched, that one goes on. The program of the release before stays, older ones are deleted. A program that you named is never replaced.
+- **What it says of itself.** `gbrain doctor` and `gbrain engine status` name the engine, its folder and its program. `gbrain init` leaves such a brain as it is, and `gbrain post-upgrade` has no database to migrate.
 - **From Postgres.** `gbrain engine copy --to <folder>` fills a new folder from a Postgres brain and compares both, row by row ([guide](../guides/copy-to-rust-engine.md)).
   Each page that can have one gets a file: `files/<source>` is a repository without a remote, and what is private stays out of its commits, as below. The files are written and committed after the last row is saved, in one step that starts
   again if it was cut short, and nothing opens the folder before that. Each row that came with a page remembers what the page's file said of it, so a later change to the file leaves it alone unless it changes just that line.
@@ -1390,8 +1394,8 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **Hooks.** `gbrain hook` for Claude Code and Codex gets its answers from a running `gbrain serve`, over a socket in `~/.gbrain/run`; if several run, one answers, and another takes over within 30 seconds once that one ends. A session starts with the ten newest
   facts and, when it goes on, with what is new since then; after its text was shortened it gets the pages it was about. A prompt brings up to three pages that it names, by an exact name. The owner's private notes come only into his own session (`context.private_notes`). The hooks
   save no copy of the chat: `gbrain transcripts archive` reads the logs. OpenClaw's own context plugin gets nothing from this engine yet, and neither does a prompt whose connection goes to a server over HTTP.
-- **Doctor.** `gbrain doctor` has five checks for this engine in place of the ones for a database. `connection` says whether the engine answers. `rust_saves` fails when a save can't get into its folder, or the folder is gone. `rust_files` names pages that aren't read and why, `rust_embeddings`
-  counts the passages without one, and `rust_upkeep` says what failed the last time in `gbrain sync`, Google or the chats, and whether the timer stands still. Of these, only the first two make `--alert` page. `--remediate`, `--remediation-plan` and `--locks` aren't there.
+- **Doctor.** `gbrain doctor` has four checks for this engine beside `connection`. `rust_saves` fails when a save can't get into its folder, or the folder is gone. `rust_files` names pages that aren't read and why, `rust_embeddings`
+  counts the passages without one, and `rust_upkeep` says what failed the last time in `gbrain sync`, Google or the chats, and whether the timer stands still. Of these, only `rust_saves` makes `--alert` page. `--remediate`, `--remediation-plan` and `--locks` aren't there.
 - **Gmail, contacts and calendar.** `gbrain google connect` connects an account as [on the other engines](../guides/google-connect.md), and `gbrain sources add <id> --kind google --account <email>` makes a source for it that only the brain's owner reads; the same command again changes its settings. `gbrain sync` then keeps a page for each
   thread, contact and event, with the same layout and names. An item keeps the address of its first page, also when an event moves to another day or a contact gets a new name. A page nobody has changed is written again when its item changes. On any other page your own text, tags, dated entries and private mark stay. A page that goes because its item went (trashed,
   cancelled, out of range) comes back with it. One that you deleted or purged isn't made again. `--full` lists everything again, which is the only way to notice an item whose going Google didn't report; when more than 200 pages of one kind would go, none do unless `GBRAIN_ALLOW_MASS_RECONCILE=1` is set. An item that fails is tried again the next time, after five times once a

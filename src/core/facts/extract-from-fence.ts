@@ -57,6 +57,7 @@ import { saysAllOf } from './restatement.ts';
 import { isExtractedSource } from './audit-sources.ts';
 export { METRIC_NORMALIZATION_MAP, normalizeMetricLabel } from './typed-claim.ts';
 import { MEMBER_PAGE_PREFIX, RESERVED_OWNER_SLUG } from '../access/principals.ts';
+import type { ClaimOrigin } from './claim-origin.ts';
 
 export const FACT_DATE_SOURCES: ReadonlySet<string> = new Set(['event_date', 'date', 'published', 'filename']);
 
@@ -85,6 +86,8 @@ export type FenceExtractedFact = NewFact & {
    * a supersession.
    */
   superseded_by_row?: number;
+  /** Who made the claim, as its cell says (claim-origin.ts): a row new to the database is trusted no more than that. */
+  claim_origin?: ClaimOrigin;
 };
 
 /**
@@ -272,6 +275,7 @@ export function extractFactsFromFenceText(
       claim_unit:   f.claimUnit ?? null,
       claim_period: f.claimPeriod ?? null,
       attributed_to: f.attributedTo ?? null,
+      ...(f.origin ? { claim_origin: f.origin } : {}),
     };
     return row;
   });

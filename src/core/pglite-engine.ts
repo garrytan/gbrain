@@ -191,7 +191,8 @@ import { assertPgliteGraduationOpenable } from './persistence/graduation-custody
 import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
-import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, recordFailedAutoRepair, repairFailedMarkerForOpen, type WalRepairReceipt } from './pglite-repair.ts';
+import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, cutShortRepairBackup, recordFailedAutoRepair, repairFailedMarkerForOpen, type WalRepairReceipt } from './pglite-repair.ts';
+import { finishWalRepair } from './pglite-repair-rebuild.ts';
 import { getFtsLanguage } from './fts-language.ts'; import { adoptBrainFtsLanguage } from './fts-language-stamp.ts'; import { markFtsReindexBeforeReplay } from './fts-replay-marker.ts';
 import { splitEmbeddingSignature, currentSpaceChunkPredicate, lockEmbeddingSources } from './embedding-invalidation.ts';
 import type {
@@ -697,8 +698,8 @@ function repairContextLine(ctx: PgliteInitRepairContext): string {
       return '  Auto-repair ran, PGLite still failed to start, AND the automatic restore\n' +
         '  itself failed — the data dir is currently in a RESET state. Your\n' +
         `  pre-repair files are intact in the backup at ${ctx.backupPath ?? '<dataDir>.wal-repair-backup-*'};\n` +
-        '  restore manually: move the backup\'s `pg_wal` dir back to `<dataDir>/pg_wal`\n' +
-        '  and its `pg_control` file back to `<dataDir>/global/pg_control`.' +
+        '  it is a copy of the whole folder. Restore manually, with gbrain stopped:\n' +
+        '  move the data dir aside and move the backup to its place.' +
         (ctx.detail ? `\n  Detail: ${ctx.detail}` : '');
     case 'not-attempted':
     default:
@@ -786,10 +787,10 @@ export function buildWalRepairNotice(receipt: WalRepairReceipt): string {
     '⚠️  gbrain repaired this brain\'s PGLite WAL in place.',
     `    Data dir: ${receipt.dataDir}`,
     `    Cause: torn WAL/checkpoint state from an unclean shutdown (issue #223 class).`,
-    `    Transactions not checkpointed before the corruption may be lost, and`,
+    `    Changes from just before the crash may be lost. The vector`,
     `    indexes are not rebuilt: pages written just before the crash can be`,
     `    missing from vector search while keyword search still finds them.`,
-    `    Pre-repair backup: ${receipt.backupPath}`,
+    `    The old folder, complete: ${receipt.backupPath}`,
     `    Next: rebuild the vector indexes with \`gbrain reindex --vectors\`,`,
     `    then run \`gbrain doctor\` to verify brain integrity.`,
     `    Disable auto-repair with GBRAIN_PGLITE_WAL_REPAIR=off.`,
@@ -989,6 +990,7 @@ export class PGLiteEngine implements BrainEngine {
     const opening = this._connectInternal(normalizedConfig, keepRepairEpisode).then(async () => {
       try {
         const openedPath = this._savedConfig?.database_path || normalizedPath;
+        if (openedPath) await finishWalRepair(openedPath, this.db);
         await configurePgliteCodecs(this.db);
         if (registerRoots && openedPath) clearLegacyMigrationReceipt(openedPath);
         if (registerRoots) await registerManagedFilesystemEngine(this, openedPath);
@@ -1102,6 +1104,7 @@ export class PGLiteEngine implements BrainEngine {
     const embedded = withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers);
     try {
       if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
+      if (canonicalDir && cutShortRepairBackup(canonicalDir)) throw new Error('Aborted(): a repair of this brain was cut short, and has to be done again from its copy');
       this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
       if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir, pglite_wal_repair: undefined };
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
@@ -1671,10 +1674,10 @@ export class PGLiteEngine implements BrainEngine {
     // got reimported). Same param shape as Postgres engine.
     if (opts?.afterDate) {
       params.push(opts.afterDate);
-      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
     const beforeDateParam = opts?.beforeDate ? `$${params.push(opts.beforeDate)}::text::timestamptz` : undefined;
-    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
+    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
     // v0.34.1 (#861 — P0 leak seal): source-isolation. Array wins over scalar.
     if (opts?.sourceIds && opts.sourceIds.length > 0) {
       params.push(opts.sourceIds);
@@ -1846,10 +1849,10 @@ export class PGLiteEngine implements BrainEngine {
     // v0.29.1 since/until parity (codex pass-1 #10).
     if (opts?.afterDate) {
       params.push(opts.afterDate);
-      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
     const beforeDateParam = opts?.beforeDate ? `$${params.push(opts.beforeDate)}::text::timestamptz` : undefined;
-    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
+    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
     // v0.34.1 (#861 — P0 leak seal): source-isolation for the chunk-grain
     // anchor primitive. Layer 7 two-pass walks from these anchors so a
     // foreign-source anchor would let the walk leak into foreign neighbors.

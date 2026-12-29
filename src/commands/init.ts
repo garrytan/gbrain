@@ -21,7 +21,8 @@ import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResu
 import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
 import { noteDatabaseWasEmpty, saveUsageCounts, SHOWN_BY_SETUP, showUsageCounts, usageCounts } from './usage-counts.ts';
 import { takeFirstRunNote } from '../core/telemetry/new-install.ts';
-import { keptEngineConfig, refuseKeptRustBrain } from './init-existing-engine.ts';
+import { keepRustNextBrain, keptEngineConfig, refuseKeptRustBrain } from './init-existing-engine.ts';
+import { isRustNext } from '../core/rust-next/kind.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
@@ -121,6 +122,7 @@ async function runInitBranches(args: string[]) {
   // trigger env-detection / picker / fail-loud paths designed for fresh
   // installs.
   if (isMigrateOnly) {
+    if (existing && isRustNext(existing)) return keepRustNextBrain(existing, jsonOutput);
     return initMigrateOnly({ jsonOutput });
   }
 
@@ -128,6 +130,7 @@ async function runInitBranches(args: string[]) {
   // is refused and left unchanged; --non-interactive routing for a kept local config is split out.
   const kept = keptEngineConfig(fileState, isPGLite || isSupabase || !!manualUrl || args.includes('--prefer-postgres'));
   if (kept?.engine === 'rust') return refuseKeptRustBrain(jsonOutput);
+  if (kept && isRustNext(kept)) return keepRustNextBrain(kept, jsonOutput);
 
   // v0.14: AI provider selection.
   // --embedding-model PROVIDER:MODEL (verbose) or --model PROVIDER (shorthand, picks recipe default)

@@ -291,10 +291,6 @@
       },
       {
         "category": "ops",
-        "name": "connection"
-      },
-      {
-        "category": "ops",
         "name": "rust_saves"
       },
       {
@@ -308,6 +304,10 @@
       {
         "category": "ops",
         "name": "rust_upkeep"
+      },
+      {
+        "category": "ops",
+        "name": "connection"
       },
       {
         "category": "ops",
