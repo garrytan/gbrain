@@ -30,7 +30,7 @@ const SEQUENCES_SQL = `SELECT s.oid::regclass::text AS name, t.oid::regclass::te
 const LOST_VALUES = 1024 * 1024;
 
 /** Reads every value of a table, long ones too; when that fails, block by block and row by row, and returns what can't be read. */
-const UNREADABLE_SQL = `CREATE OR REPLACE FUNCTION pg_temp.gbrain_unreadable(tab regclass) RETURNS text[] LANGUAGE plpgsql AS $$
+const UNREADABLE_SQL = `CREATE OR REPLACE FUNCTION pg_temp.gbrain_unreadable(tab regclass) RETURNS text[] LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE found text[] := '{}'; read_row text; ident text; label text; block bigint; line int; here tid;
 BEGIN
   SELECT 'count(' || coalesce(string_agg(CASE WHEN t.typname IN ('vector', 'halfvec') THEN format('vector_dims(%I)', a.attname) WHEN t.typname = 'bytea' THEN format('md5(%I)', a.attname) ELSE format('hashtext(%I::text)', a.attname) END, ') + count('), '*') || ')'
@@ -52,7 +52,7 @@ BEGIN
   END LOOP;
   RETURN found;
 END $$`;
-const READS_SQL = `CREATE OR REPLACE FUNCTION pg_temp.gbrain_reads(query text) RETURNS boolean LANGUAGE plpgsql AS $$
+const READS_SQL = `CREATE OR REPLACE FUNCTION pg_temp.gbrain_reads(query text) RETURNS boolean LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN EXECUTE query; RETURN true; EXCEPTION WHEN OTHERS THEN RETURN false; END $$`;
 
 const reason = (error: unknown): string => {
