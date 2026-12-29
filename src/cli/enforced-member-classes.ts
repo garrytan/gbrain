@@ -74,6 +74,8 @@ const REFUSED_OPS = [
   'submit_job', 'wait_job', 'chronicle_backfill', 'file_list', 'file_register', 'file_upload', 'file_url', 'file_verify',
   'get_skill_retention', 'import_skill_proposal', 'prune_skill_revisions', 'retain_skill_revision', 'get_agent_job',
   'submit_agent', 'storage_register', 'storage_update',
+  // external executor: executor-scoped maintenance and outbox ops
+  'list_maintenance_phases', 'run_maintenance', 'plan_maintenance', 'submit_maintenance_result', 'list_events',
 ] as const;
 
 export const OPERATION_CLASSES: Readonly<Record<string, EnforcedClass>> = Object.freeze(Object.fromEntries([

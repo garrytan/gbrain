@@ -897,6 +897,19 @@ describe('deadlineAtMs threading through the phase (#4168)', () => {
     expect(captured.filter((c) => c.sql.includes('INSERT INTO take_proposals'))).toHaveLength(0);
   });
 
+  test('slice: runs under a short job deadline, bounds each call and stops before one it cannot finish', async () => {
+    const pages = ['wiki/s1', 'wiki/s2', 'wiki/s3'].map(slug => buildPage({ slug, body: `prose of ${slug}` }));
+    const { engine } = buildMockEngine({ pages });
+    let clock = 1_000_000;
+    const bounds: Array<number | undefined> = [];
+    const extractor: ProposeTakesExtractor = async input => { bounds.push(input.callBoundMs); clock += 30_000; return []; };
+    const result = await runPhaseProposeTakes(buildCtx(engine), {
+      extractor, now: () => clock, deadlineAtMs: clock + 80_000, slice: { budgetMs: 75_000, minCallMs: 25_000 },
+    });
+    expect(bounds).toEqual([75_000, 45_000]); // 15 s left: the third page waits for the next slice
+    expect(result.details as Record<string, unknown>).toMatchObject({ deadline_hit: true, cache_misses: 2 });
+  });
+
   test('explicit opts.deadlineMs still wins over deadlineAtMs (test-override precedence)', async () => {
     const pages = [
       buildPage({ slug: 'wiki/prec-a', body: 'page a' }),

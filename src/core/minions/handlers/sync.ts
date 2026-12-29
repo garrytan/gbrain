@@ -213,6 +213,8 @@ export function makeSyncHandler(engine: BrainEngine): MinionHandler {
           } else if (submission.status === 'embedding_disabled') {
             embedSkipReason = submission.status;
             if (submission.notice) embedNotice = reportKeylessNotice(submission.notice);
+          } else if (submission.status === 'signalled') {
+            embedSkipReason = submission.status;
           } else {
             submission satisfies never;
           }

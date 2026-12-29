@@ -54,6 +54,9 @@ export async function runJobsWork({ args, engine, queue }: JobsCommandContext): 
   // opt-in AFTER preflight. Read sites keep checking the env var.
   if (hasFlag(args, '--allow-shell-jobs')) process.env.GBRAIN_ALLOW_SHELL_JOBS = '1';
 
+  // Executor port: an executor that runs jobs elsewhere refuses a worker here (minions never does).
+  await (await import('../executor-start-guard.ts')).exitIfExecutorRefusesStart(engine, 'worker');
+
   const queueName = parseFlag(args, '--queue') ?? 'default';
   if (engine.kind === 'pglite') {
     await drainPgliteQueue(engine, queue, queueName, registerBuiltinHandlers);

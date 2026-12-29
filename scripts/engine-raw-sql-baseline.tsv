@@ -67,6 +67,7 @@ src/commands/doctor/checks/embed-backfill-stalled.ts	execute_raw	2
 src/commands/doctor/checks/embedding-health.ts	execute_raw	4
 src/commands/doctor/checks/embedding-identity.ts	execute_raw	1
 src/commands/doctor/checks/entity-duplicates.ts	execute_raw	3
+src/commands/doctor/checks/external-executor.ts	execute_raw	3	external executor: outbox, maintenance and agentic-phase tables have no typed engine methods yet; moves behind engine-sql with the executor storage domain
 src/commands/doctor/checks/extraction-input.ts	execute_raw	2
 src/commands/doctor/checks/extraction-sync.ts	execute_raw	12
 src/commands/doctor/checks/extractor-facts.ts	execute_raw	1
@@ -271,7 +272,7 @@ src/commands/sources-sync-enabled.ts	execute_raw	1
 src/commands/sources-trust.ts	execute_raw	2
 src/commands/sources-writers.ts	execute_raw	1
 src/commands/sources.ts	execute_raw	14
-src/commands/status.ts	execute_raw	7
+src/commands/status.ts	execute_raw	8	+1 external executor: outbox event count for the status line
 src/commands/storage.ts	execute_raw	1
 src/commands/sweep.ts	execute_raw	2
 src/commands/sync/full.ts	execute_raw	2
@@ -481,6 +482,9 @@ src/core/entity-identity.ts	execute_raw	6
 src/core/entity-views.ts	execute_raw	7	GST-4444: the zero-LLM Conflict and Timeline views read pages, facts and timeline rows under the caller read gates; no typed engine methods for these derived views yet; the timeline reads each cited page body once
 src/core/episodes/personal-default.ts	execute_raw	1	one read of access_members, access_tokens and oauth_clients: whether another person holds access, not counting audience members with no credential; it replaces the brainServes member read here and moves with the access area
 src/core/eval-contradictions/cost-prompt.ts	execute_raw	1
+src/core/executor/external/agentic-phases.ts	execute_raw	7	external executor: outbox, maintenance and agentic-phase tables have no typed engine methods yet; moves behind engine-sql with the executor storage domain
+src/core/executor/external/maintenance.ts	execute_raw	4	external executor: outbox, maintenance and agentic-phase tables have no typed engine methods yet; moves behind engine-sql with the executor storage domain
+src/core/executor/external/outbox.ts	execute_raw	5	external executor: outbox, maintenance and agentic-phase tables have no typed engine methods yet; moves behind engine-sql with the executor storage domain
 src/core/export-publish.ts	driver_call	3
 src/core/export-stage.ts	driver_call	3
 src/core/extract-ner.ts	execute_raw	1
@@ -716,6 +720,7 @@ src/core/ops/attribution.ts	execute_raw	8
 src/core/ops/backlinks-paged.ts	execute_raw	3
 src/core/ops/chronicle.ts	execute_raw	1
 src/core/ops/context.ts	execute_raw	1
+src/core/ops/executor.ts	execute_raw	1	external executor: outbox, maintenance and agentic-phase tables have no typed engine methods yet; moves behind engine-sql with the executor storage domain
 src/core/ops/extraction.ts	execute_raw	1
 src/core/ops/facts.ts	execute_raw	1
 src/core/ops/files.ts	execute_raw	10

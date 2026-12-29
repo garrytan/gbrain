@@ -73,7 +73,7 @@ describe('dispatch refuses what the list hides on the dispatch-enforced axes', (
     for (const transport of ['stdio', 'http'] as const) {
       test(`${transport} ${surface}: unknown_tool ⇔ not callable on surface/locality`, async () => {
         const allowed = surface === 'full' ? undefined : new Set(filterOpsForSurface(operations, surface).map(o => o.name));
-        const allScopes = ['admin', 'agent', ...new Set(operations.flatMap(o => o.requiredScopes ?? []))];
+        const allScopes = ['admin', 'agent', 'executor', ...new Set(operations.flatMap(o => o.requiredScopes ?? []))];
         const ctx: CallableContext = { transport, surface, scopes: allScopes, publishGates: ALL_GATES_ON };
         const mismatches: string[] = [];
         for (const op of operations) {

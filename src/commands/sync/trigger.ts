@@ -104,14 +104,27 @@ export async function runSyncTrigger(engine: BrainEngine, args: string[]): Promi
   }
   const { marker, managed } = recorded;
   const base = { source_id: marker.source_id, intent: marker.intent, wanted_head: marker.wanted_head, marker_generation: marker.generation };
-  const { MinionQueue } = await import('../../core/minions/queue.ts');
-  const job = await new MinionQueue(engine).add('sync', {
+  // Executor port: minions queues the single-flight sync; another executor records a source_changed signal.
+  const { workSignalFor } = await import('../../core/executor/registry.ts');
+  const receipt = await (await workSignalFor(engine)).emit({
+    type: 'source_changed',
     sourceId: marker.source_id,
-    ...(managed || marker.intent === 'freshness' ? { noPull: true } : {}),
-    noExtract: false,
-    auto_embed_backfill: true,
-    embed_reason: 'sync_trigger',
-  }, { priority, maxPending: 1 });
+    payload: { head: marker.wanted_head ?? null, intent: marker.intent, marker_generation: marker.generation, requested_by: 'sync_trigger' },
+    idempotencyKey: `source_changed:${marker.source_id}:${marker.generation}`,
+    job: { name: 'sync', data: {
+      sourceId: marker.source_id,
+      ...(managed || marker.intent === 'freshness' ? { noPull: true } : {}),
+      noExtract: false,
+      auto_embed_backfill: true,
+      embed_reason: 'sync_trigger',
+    }, opts: { priority, maxPending: 1 } },
+  });
+  if (receipt.kind === 'event') {
+    if (json) console.log(JSON.stringify({ action: receipt.duplicate ? 'coalesced' : 'signalled', ...base, event_id: receipt.eventId, event_cursor: receipt.cursor }));
+    else console.log(`Sync signalled for ${marker.source_id} (event ${receipt.eventId}); the external executor runs it.`);
+    return;
+  }
+  const job = receipt.job;
   const { attachMarkerJob } = await import('../../core/notifier/store.ts');
   await attachMarkerJob(engine, marker.source_id, marker.intent, marker.generation, job.id);
   const { readNotifierBlock } = await import('../../core/notifier/status.ts');

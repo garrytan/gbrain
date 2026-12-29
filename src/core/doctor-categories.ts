@@ -535,6 +535,8 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   // GBRA-438: free unattended upkeep (maintenance.last_run) overdue or failing.
   'unattended_maintenance',
   'embed_backfill_stalled',
+  // jobs.executor = external (doctor/checks/external-executor.ts).
+  'external_executor',
   // #7117: the content-drift sweep's latest batch failed.
   'content_drift_sweep',
   'connector_account_mismatch',

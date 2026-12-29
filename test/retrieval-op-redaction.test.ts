@@ -133,6 +133,8 @@ type Row = { args: Record<string, unknown>; content?: false; remote?: false } | 
 const SWEEP: Record<string, Row> = {
   // retrieval — read
   entity: { args: { name: 'people/alice-example' } },
+  list_maintenance_phases: { args: {} },
+  plan_maintenance: { skip: 'executor-scope op (source-bound external executor grant); agentic plans are exercised by test/external-executor.test.ts' },
   synthesize: { skip: 'LLM-backed; keyless test env returns no composition. Wrapper coverage is the registration test below.' },
   list_pages: { args: { limit: 100 } },
   find_pages: { args: { pattern: '*', limit: 100 } },

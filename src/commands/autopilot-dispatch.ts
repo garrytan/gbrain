@@ -13,7 +13,7 @@ import { SLACK_DEFAULT_SYNC_INTERVAL_MIN } from '../core/slack/types.ts';
 import { IMESSAGE_DEFAULT_SYNC_INTERVAL_MIN } from '../core/imessage/types.ts';
 import { APPLE_CONTACTS_DEFAULT_SYNC_INTERVAL_MIN } from '../core/apple-contacts/types.ts';
 import { PUBLISHED_WORKS_DEFAULT_SYNC_INTERVAL_MIN } from '../core/published-works/types.ts';
-import type { MinionQueue } from '../core/minions/queue.ts';
+import type { JobSubmitter } from '../core/executor/types.ts';
 import { loadAllSources, parseSourceConfig, sourceConfigHasRemoteUrl, sourceLocalPathSkipWarning, type SourceRow } from '../core/sources-load.ts';
 import { isConnectorSourceKind } from '../core/persistence/connector-identity.ts';
 import { attemptedConnectorSourceIds, type ConnectorAccountMismatch } from '../core/persistence/connector-state.ts';
@@ -109,8 +109,8 @@ export async function dispatchAutopilotTick(
   // the two closes the silent-stale-source bug class on
   // poll-only deployments.
   try {
-    const { MinionQueue } = await import('../core/minions/queue.ts');
-    const queue = new MinionQueue(engine);
+    // Executor port: autopilot submits through the configured executor (minions: MinionQueue.add).
+    const queue = await (await import('../core/executor/registry.ts')).jobExecutorFor(engine);
     const slotMs = Math.floor(Date.now() / (baseInterval * 1000)) * baseInterval * 1000;
     const slot = new Date(slotMs).toISOString();
     const timeoutMs = resolveAutopilotDispatchTimeoutMs(baseInterval, false);
@@ -418,7 +418,7 @@ function skipRefusedSync(holds: ReadonlyMap<string, SyncRefusalHold>, sourceId: 
 
 export async function dispatchFreshnessSyncs(
   engine: BrainEngine,
-  queue: MinionQueue,
+  queue: JobSubmitter,
   { baseInterval, slot, timeoutMs, jsonMode, freshnessHeads = new Map(), onlySourceIds }: { baseInterval: number; slot: string; timeoutMs: number; jsonMode: boolean;
     freshnessHeads?: Map<string, string>; onlySourceIds?: ReadonlySet<string> },
 ): Promise<FreshnessDecision[]> {
@@ -585,9 +585,9 @@ export async function sleepWatchingHeads(
         if (head && !head.operation && head.head !== src.last_commit && head.head !== state.freshnessHeads.get(src.id)) moved.set(src.id, head.head);
       }
       if (!moved.size) continue;
-      const { MinionQueue } = await import('../core/minions/queue.ts');
+      const { jobExecutorFor } = await import('../core/executor/registry.ts');
       const slotMs = Math.floor(now() / (baseInterval * 1000)) * baseInterval * 1000;
-      const decisions = await dispatch(engine, new MinionQueue(engine), { baseInterval, slot: new Date(slotMs).toISOString(),
+      const decisions = await dispatch(engine, await jobExecutorFor(engine), { baseInterval, slot: new Date(slotMs).toISOString(),
         timeoutMs: resolveAutopilotDispatchTimeoutMs(baseInterval, false), jsonMode, freshnessHeads: state.freshnessHeads, onlySourceIds: new Set(moved.keys()) });
       // A source the dispatch skipped or found fresh keeps the HEAD decided, so a skipped source is not re-run every probe;
       // a live sync job or a failed submit leaves it undecided and the next probe tries again.
@@ -644,7 +644,7 @@ export async function readConnectorRateLimits(engine: BrainEngine, now: number):
 }
 
 async function dispatchConnectorFreshnessSync(
-  queue: MinionQueue,
+  queue: JobSubmitter,
   src: SourceRow,
   attempted: Set<string> | null,
   activationPending: Awaited<ReturnType<typeof loadActivationPendingSourceIds>>,
@@ -692,7 +692,7 @@ async function dispatchConnectorFreshnessSync(
 /** #1685 GAP D: bounded, daily-capped extract_atoms drain per source (Postgres only). */
 async function dispatchAutoDrain(
   engine: BrainEngine,
-  queue: MinionQueue,
+  queue: JobSubmitter,
   opts: { timeoutMs: number; jsonMode: boolean },
 ): Promise<void> {
   // Postgres-only — PGLite has no multi-process worker to run the job.
@@ -733,7 +733,7 @@ async function autoDrainUnitsToday(engine: BrainEngine, utcDay: string): Promise
  */
 export async function submitAutoDrains(
   engine: BrainEngine,
-  queue: MinionQueue,
+  queue: JobSubmitter,
   { timeoutMs, jsonMode, now = Date.now }: { timeoutMs: number; jsonMode: boolean; now?: () => number },
 ): Promise<void> {
   if (await paidStepOff(engine, EXTRACT_ATOMS_SWITCH)) return;

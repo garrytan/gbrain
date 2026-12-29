@@ -4,7 +4,7 @@ import { NO_SOURCES, isValidSourceId } from '../source-id.ts';
 import { isMcpSurface } from '../mcp-surface-names.ts';
 import { pgArray } from './encoding.ts';
 
-export const GRANT_PROFILES = ['memory-reader', 'memory-writer', 'coding-agent', 'operator', 'delegating-agent', 'full'] as const;
+export const GRANT_PROFILES = ['memory-reader', 'memory-writer', 'coding-agent', 'operator', 'delegating-agent', 'full', 'executor'] as const;
 export type GrantProfileId = typeof GRANT_PROFILES[number];
 export type GrantSurface = 'verbs' | 'core' | 'starter' | 'full';
 /**

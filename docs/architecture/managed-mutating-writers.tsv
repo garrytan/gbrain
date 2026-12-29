@@ -115,3 +115,6 @@ cli	src/commands/sources-refresh.ts	coordinator	gbrain sources refresh drains an
 cli	src/commands/rules.ts	coordinator	gbrain rules approve and retire write the rule page through submitPageMutation; approve runs the receipt's fact step through the remember or forget verb.
 op	learned_keep	no_canonical_write	Marks learning_items ledger rows kept; no page, fact, link, loop or canonical file is written.
 op	learned_undo	coordinator	Runs forget, loops_close or revert_version as the caller, each through its own coordinated mutation; a local conflict undo only moves a decide_proposals row to rejected.
+op	run_maintenance	coordinator	Runs one maintenance phase slice through runCycle, which keeps the maintenance preflight and the coordinated writes each phase already uses.
+op	plan_maintenance	no_canonical_write	Records plan rows in gbrain_maintenance_items only; it writes no page, fact or file.
+op	submit_maintenance_result	engine_guard	Writes derived pages through engine.putPage, which the managed writer trigger refuses on a managed brain.

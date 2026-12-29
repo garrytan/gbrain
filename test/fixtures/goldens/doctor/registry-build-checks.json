@@ -963,6 +963,10 @@
       },
       {
         "category": "ops",
+        "name": "external_executor"
+      },
+      {
+        "category": "ops",
         "name": "content_drift_sweep"
       },
       {

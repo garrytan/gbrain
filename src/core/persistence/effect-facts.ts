@@ -4,7 +4,6 @@ import { factsAbsorbWriteKey } from '../facts/dead-absorb-retry.ts';
 import { isFactsBackstopEligible } from '../facts/eligibility.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { resolvePageWriteNotabilityFilter } from '../facts/notability-filter.ts';
-import { MinionQueue } from '../minions/queue.ts';
 import type { MinionJobStatus } from '../minions/types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -212,7 +211,13 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
     const notabilityFilter = await resolvePageWriteNotabilityFilter(tx);
     // #9552: a connector page keeps the connector path's session (its facts are retired with the item) and its high-only filter.
     const connector = row!.operation !== 'capture' && isConnectorIntentKind(row!.intent?.kind);
-    const job = await new MinionQueue(tx).add('facts-absorb', {
+    // Executor port: the facts-absorb row is a durable work item under every executor (drained by a worker or by the
+    // facts_drain phase); an executor without an in-process worker also records a facts_pending signal, in this transaction.
+    const { workSignalFor } = await import('../executor/registry.ts');
+    const receipt = await (await workSignalFor(tx)).emit({
+      type: 'facts_pending', sourceId: effect.source_id, payload: { count: 1 },
+      idempotencyKey: `facts_pending:${bucketMinutes(5)}`, durable: true,
+      job: { name: 'facts-absorb', data: {
       // #6333: a stable per-page session (mirrors sync's `sync:<slug>`) so a re-extraction feeds the same-page shadow counter.
       slug: effect.data.slug, sourceId: effect.source_id, source: connector ? 'sync:import' : 'mcp:put_page',
       sessionId: connector ? connectorFactsSession(effect.source_id, effect.data.slug!) : `put_page:${effect.data.slug}`,
@@ -222,7 +227,14 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
       // A remote write's job runs as a remote caller (facts-absorb handler): the owner socket sends none of its writes. Set
       // only to narrow, so a local write's job data stays as it was.
       ...(row!.authority?.remote !== false ? { remote_write: true } : {}),
-    }, { queue: 'default', idempotency_key: factsAbsorbWriteKey(effect.request_id), max_attempts: 5, backoff_delay: 60_000 });
-    await completeEffect(tx, effect, { facts: 'queued', job_id: job.id });
+    }, opts: { queue: 'default', idempotency_key: factsAbsorbWriteKey(effect.request_id), max_attempts: 5, backoff_delay: 60_000 } } });
+    if (receipt.kind !== 'job') throw new Error('facts-absorb work item was not stored');
+    await completeEffect(tx, effect, { facts: 'queued', job_id: receipt.job.id });
   });
+}
+
+/** The current N-minute bucket (ISO start), so one signal stands for every pending write in the bucket. */
+function bucketMinutes(n: number): string {
+  const ms = n * 60_000;
+  return new Date(Math.floor(Date.now() / ms) * ms).toISOString();
 }

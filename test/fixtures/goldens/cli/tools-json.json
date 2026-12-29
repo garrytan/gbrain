@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 375592,
-    "stdoutSha256": "55b29aa780fc5400ac6a797ccb4b06f38b68195c505141deaadece26b5f67d5a",
+    "stdoutBytes": 381433,
+    "stdoutSha256": "733cd4e4e876c6e3925b00fb8c700d2b22e5485dd8186a490fc9d7973f074bc7",
     "toolNames": [
       "remember",
       "entity",
@@ -138,6 +138,11 @@
       "accept_wakeshift_terms",
       "list_watches",
       "unwatch",
+      "list_maintenance_phases",
+      "run_maintenance",
+      "plan_maintenance",
+      "submit_maintenance_result",
+      "list_events",
       "find_orphans",
       "rank_entities",
       "get_calibration_profile",
@@ -6678,6 +6683,191 @@
           "type": "object"
         },
         "scope": "write"
+      },
+      {
+        "description": "Maintenance phases an external executor can run: kind inline (run in bounded slices) or agentic (planned items an agent completes and submits back), whether a phase needs a source, and whether it spends on a model.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "list_maintenance_phases",
+        "parameters": {},
+        "required_scopes": [],
+        "schema": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Run one bounded slice (about 60 s) of an inline maintenance phase under the brain cycle lock. Resume with next_cursor until done; the same idempotency_key and cursor return the stored result. A held lock answers maintenance_busy with retry_after_ms.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": true,
+        "name": "run_maintenance",
+        "parameters": {
+          "cursor": "string?",
+          "dry_run": "boolean?",
+          "idempotency_key": "string?",
+          "max_items": "number?",
+          "max_usd": "number?",
+          "phase": "string",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "cursor": {
+              "description": "next_cursor of the previous slice; omit to start.",
+              "type": "string"
+            },
+            "dry_run": {
+              "description": "Report what would run without writing.",
+              "type": "boolean"
+            },
+            "idempotency_key": {
+              "description": "Repeat-safe key; the same key and cursor return the first result.",
+              "type": "string"
+            },
+            "max_items": {
+              "description": "Upper bound on items this slice handles, where the phase counts items.",
+              "type": "number"
+            },
+            "max_usd": {
+              "description": "Spend ceiling for this slice; phases also keep their own configured budgets.",
+              "type": "number"
+            },
+            "phase": {
+              "description": "An inline phase from list_maintenance_phases.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Source to run a source-scoped phase on; defaults to the grant's source.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "phase"
+          ],
+          "type": "object"
+        },
+        "scope": "executor"
+      },
+      {
+        "description": "Plan work items for an agentic maintenance phase (synthesize, patterns, drift). Each item carries instructions, context, the slug prefixes its result may write, the read operations its agent may use, and a spend cap.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": true,
+        "name": "plan_maintenance",
+        "parameters": {
+          "cursor": "string?",
+          "max_items": "number?",
+          "phase": "string",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "cursor": {
+              "description": "next_cursor of the previous page.",
+              "type": "string"
+            },
+            "max_items": {
+              "description": "Items per page (default 5, at most 25).",
+              "type": "number"
+            },
+            "phase": {
+              "description": "An agentic phase from list_maintenance_phases.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Source to plan for; defaults to the grant's source.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "phase"
+          ],
+          "type": "object"
+        },
+        "scope": "executor"
+      },
+      {
+        "description": "Submit the result of one planned agentic maintenance item. gbrain validates it, writes it under the item's slug prefixes with derived-write trust caps, and accepts each item once (the same idempotency_key returns the first outcome).",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": true,
+        "name": "submit_maintenance_result",
+        "parameters": {
+          "idempotency_key": "string",
+          "item_id": "string",
+          "phase": "string",
+          "result": "object"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "idempotency_key": {
+              "description": "Repeat-safe key for this submission.",
+              "type": "string"
+            },
+            "item_id": {
+              "description": "item_id from plan_maintenance.",
+              "type": "string"
+            },
+            "phase": {
+              "description": "The item's phase.",
+              "type": "string"
+            },
+            "result": {
+              "description": "The phase's result object, shaped as the item's instructions say.",
+              "type": "object"
+            }
+          },
+          "required": [
+            "phase",
+            "item_id",
+            "result",
+            "idempotency_key"
+          ],
+          "type": "object"
+        },
+        "scope": "executor"
+      },
+      {
+        "description": "Read work signals from the brain's outbox (source_changed, ingest_received, github_webhook, facts_pending, embed_backlog), oldest first, after a cursor. Events are kept 7 days; the executor keeps its own cursor.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "list_events",
+        "parameters": {
+          "after": "string?",
+          "limit": "number?",
+          "types": "array?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "after": {
+              "description": "next_cursor of the previous call; omit to read from the oldest retained event.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Events per call (default 100, at most 500).",
+              "type": "number"
+            },
+            "types": {
+              "description": "Only these event types.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "executor"
       },
       {
         "description": "Find disconnected pages. Default mode \"islanded\" (no live inbound AND no outbound link) matches get_health.orphan_pages; mode \"inbound\" is the legacy no-inbound-only view. Essential for content enrichment cycles.",

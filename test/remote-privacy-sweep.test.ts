@@ -389,6 +389,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   get_usage: 'ok',
   get_write_attribution: 'ok',
   get_job_stats: 'ok',
+  list_maintenance_phases: 'ok', // static phase catalogue
+  list_events: 'ok', // outbox metadata (ids, hashes, counts), source-filtered
   list_jobs: 'ok', // base unused — per-shape override in EXPECTED_BY_SHAPE (above)
   quarantine_list: 'ok',
   run_doctor: 'ok',
@@ -509,6 +511,10 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   sources_remove: 'error',
   submit_job: 'error',
   get_job: 'error',
+  // external executor: the generic invocation names no phase / item, so each refuses before any read.
+  run_maintenance: 'error',
+  plan_maintenance: 'error',
+  submit_maintenance_result: 'error',
   wait_job: 'error',
   // Wakeshift is off in the sweep brain: each watch op refuses wakeshift_not_enabled before any read.
   watch_job: 'error',

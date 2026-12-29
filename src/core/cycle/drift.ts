@@ -203,7 +203,7 @@ export async function defaultDriftJudge(input: {
  * evidence on the same page MAY have drifted. Surface them; the LLM judge
  * decides.
  */
-async function findDriftCandidates(
+export async function findDriftCandidates(
   engine: BrainEngine,
   lookbackDays: number,
   cycleDate?: string,
@@ -243,7 +243,7 @@ async function findDriftCandidates(
 }
 
 /** Format the candidate page's recent timeline entries as judge evidence, with the ids of the rows it quotes. */
-async function loadEvidence(
+export async function loadEvidence(
   engine: BrainEngine,
   pageId: number,
   cutoffIso: string,

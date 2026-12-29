@@ -61,6 +61,7 @@ import { withReadMeta } from '../core/read-heartbeat.ts';
 import { embeddingsDisabled } from '../core/embedding-disabled.ts';
 import { readDreamFullCycle } from '../core/dream-last-cycle.ts';
 import { parseSourceConfig } from '../core/sources-load.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 
 const SCHEMA_VERSION = 1 as const;
 
@@ -179,6 +180,8 @@ export interface StatusReport {
   autopilot?: AutopilotStatus | { local_only_remote: true };
   /** GBRA-284: held QM proposals awaiting the owner (local mode, full snapshot; counts only, never the proposed text). */
   memory_proposals?: { pending: number; oldest_hours: number | null };
+  /** Executor ports: which executor runs background work (present only when it is not the default minions). */
+  executor?: { kind: string; outbox_events?: number };
   warnings?: string[];
   /** #1984: true when a --deadline-ms budget elided one or more sections. */
   partial?: boolean;
@@ -605,6 +608,13 @@ async function buildLocalReport(
     } catch (err) {
       warnings.push(`memory proposals read failed: ${(err as Error).message}`);
     }
+    try {
+      const kind = await (await import('../core/executor/config.ts')).readConfiguredExecutorKind(engine);
+      if (kind !== 'minions') report.executor = { kind, ...(kind === 'external' ? { outbox_events: Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM gbrain_events', []))[0]?.n ?? 0) } : {}) };
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      warnings.push(`executor read failed: ${(err as Error).message}`);
+    }
   }
   if (want('locks')) {
     report.locks = await withSectionDeadline(buildLocks(engine), remaining(), () => markStale('locks'));
@@ -860,6 +870,10 @@ export function renderHuman(report: StatusReport): string {
     lines.push('');
   }
 
+  if (report.executor) {
+    lines.push(`Executor: ${report.executor.kind} (no local worker, supervisor or autopilot${report.executor.outbox_events !== undefined ? `; ${report.executor.outbox_events} outbox event(s)` : ''}; see the external_executor doctor check)`);
+    lines.push('');
+  }
   if (report.memory_proposals?.pending) {
     const { pending, oldest_hours: oldest } = report.memory_proposals;
     lines.push(`Memory proposals: ${pending} awaiting the owner${oldest === null ? '' : ` (oldest ${oldest}h)`} (review: gbrain memory-proposals list)`);

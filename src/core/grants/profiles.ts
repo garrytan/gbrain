@@ -34,6 +34,9 @@ export function catalogProvenance(): CatalogProvenance {
   return { version: 1, gbrain_version: VERSION, operations: [...grantCatalog().operationNames].sort() };
 }
 
+/** The executor profile's read operations: its explicit snapshot is these plus every executor-scoped op. */
+export const EXECUTOR_READ_OPERATIONS: ReadonlySet<string> = new Set(['list_maintenance_phases', 'search', 'query', 'get_page', 'get_backlinks', 'sources_list']);
+
 /**
  * Explicit profile application is a regrant; ordinary repair does not call this.
  * For an existing client, `heldLimits` is what it is limited to on memory (`heldMemoryLimits`), null when unknown.
@@ -54,6 +57,7 @@ export function resolveGrantProfile(opts: {
     'memory-reader': ['read'], 'memory-writer': ['read', 'write'],
     'coding-agent': ['read', 'write'], operator: ['admin'],
     'delegating-agent': ['read', 'write', 'agent'], full: ['admin', 'agent'],
+    executor: ['read', 'executor'], // an external executor (docs/guides/external-executor.md)
   }[opts.profile];
   if (!scopes) throw new GrantError('invalid_grant', `Unknown profile: ${opts.profile}`);
   const delegated = scopes.includes('agent');
@@ -67,7 +71,8 @@ export function resolveGrantProfile(opts: {
   const allowedOperations = operations.filter(op => !op.localOnly
     && operationScopesAllowed(scopes, op)
     && (!addedOnlyByName(op.name) || !!opts.existing?.allowedOperations?.includes(op.name))
-    && opAllowedForBoundClient({ boundSlugPrefixes: directPrefixes ?? undefined }, op)).map(op => op.name).sort();
+    && opAllowedForBoundClient({ boundSlugPrefixes: directPrefixes ?? undefined }, op)
+    && (opts.profile !== 'executor' || op.scope === 'executor' || EXECUTOR_READ_OPERATIONS.has(op.name))).map(op => op.name).sort();
   const grant: GrantPatch = {
     profile: opts.profile, scopes, sourceId,
     federatedRead: opts.federatedRead ?? opts.existing?.federatedRead ?? [sourceId],

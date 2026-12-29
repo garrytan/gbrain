@@ -104,6 +104,9 @@ export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
   // --- Non-destructive: routine versioned/additive memory & page writes, discovery, enrichment, non-deleting workflows ---
   remember: false,
   put_page: false,
+  run_maintenance: false, // external executor: bounded slice of a routine maintenance phase
+  plan_maintenance: false,
+  submit_maintenance_result: false, // additive, versioned derived pages under the item's prefixes
   put_pages: false,
   capture: false,
   edit_page: false,
