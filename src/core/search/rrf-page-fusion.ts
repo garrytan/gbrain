@@ -62,7 +62,7 @@ export type RrfEntry = { result: SearchResult; score: number; own: number; keywo
  * first-seen order; each page's lead scores the page total, the rest their
  * own vote.
  */
-export function accumulateRrf(lists: ReadonlyArray<{ list: SearchResult[]; k: number; weight?: number; arm?: string }>): RrfEntry[] {
+export function accumulateRrf(lists: ReadonlyArray<{ list: SearchResult[]; k: number; weight?: number; rowWeight?: (row: SearchResult) => number; arm?: string }>): RrfEntry[] {
   const chunks = new Map<string, RrfEntry>();
   const pages = new Map<string, number>();
   // Graph evidence is page-level: the relational arm may surface a page's
@@ -70,13 +70,14 @@ export function accumulateRrf(lists: ReadonlyArray<{ list: SearchResult[]; k: nu
   // so the evidence rides on whichever of the page's rows survives.
   const graphEvidence = new Map<string, Partial<SearchResult>>();
   const pageVotes = new Map<string, RrfArmVote[]>();
+  const pagesWithRow = new Set<string>();
   for (let li = 0; li < lists.length; li++) {
-    const { list, k, weight } = lists[li];
+    const { list, k, weight, rowWeight } = lists[li];
     const arm = lists[li].arm ?? `list#${li + 1}`;
-    const w = weight ?? 1;
     const votedPages = new Set<string>();
     for (let rank = 0; rank < list.length; rank++) {
       const r = list[rank];
+      const w = (weight ?? 1) * (rowWeight ? rowWeight(r) : 1);
       const rrfScore = w / (k + rank);
       const page = rrfPageKey(r);
       const vote: RrfArmVote = { arm, rank, k, weight: w, contribution: rrfScore, vote: 'chunk' };
@@ -98,14 +99,19 @@ export function accumulateRrf(lists: ReadonlyArray<{ list: SearchResult[]; k: nu
         // #3783 — OR-propagate lexical-arm membership: a row that fusion
         // first saw via a vector list must still read keyword_hit when the
         // keyword arm ALSO surfaced it.
-        if (r.keyword_hit === true) existing.keywordHit = true;
+        // A row found by meaning and by some of the words is no word match of the whole question.
+        const relaxed = r.keyword_relaxed === true, wasRelaxed = existing.result.keyword_relaxed === true;
+        if (r.keyword_hit === true && (!relaxed || wasRelaxed)) existing.keywordHit = true;
         // A strict appearance in any list outranks the OR-relaxed fallback:
         // the fused row is relaxed only when every list that held it was.
-        if (existing.result.keyword_relaxed === true && r.keyword_relaxed !== true) {
-          const { keyword_relaxed: _relaxed, ...strict } = existing.result;
+        if (wasRelaxed && !relaxed) {
+          const { keyword_relaxed: _relaxed, keyword_hit: _hit, ...strict } = existing.result;
           existing.result = strict;
+          existing.keywordHit = r.keyword_hit === true;
         }
-      } else {
+      } else if (!(rowWeight && r.keyword_relaxed === true && pagesWithRow.has(page))) {
+        // Some of the words in another passage strengthen a page that has a row; a second row would take a place from another page.
+        pagesWithRow.add(page);
         chunks.set(key, { result: r, score: 0, own: rrfScore, keywordHit: r.keyword_hit === true, arms: [vote] });
       }
     }

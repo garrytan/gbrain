@@ -26,9 +26,14 @@ const setup = ({ root }: { root: string }) => {
   writeFileSync(join(root, FILE), pageBody(350_000, 'Big Example', 'note'));
   git(root, 'add', '-A'); git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'notes');
 };
-const code = (ctx: OperationContext, name: string, params: Record<string, unknown>) =>
-  operationsByName[name]!.handler(ctx, { slug: SLUG, request_id: randomUUID(), wait_ms: 30_000, ...params })
-    .then(() => 'ok', error => (error as { code?: string }).code ?? String(error));
+/** One write; a slow machine can need longer than the 30 s a reply may wait, so a pending request is asked again under its own id. */
+const code = async (ctx: OperationContext, name: string, params: Record<string, unknown>) => {
+  const request = { slug: SLUG, request_id: randomUUID(), wait_ms: 30_000, ...params };
+  for (;;) {
+    const answer = await operationsByName[name]!.handler(ctx, { ...request }).then(() => 'ok', error => (error as { code?: string }).code ?? String(error));
+    if (answer !== 'write_pending') return answer;
+  }
+};
 
 for (const kind of testBackends()) {
   const databaseUrl = kind === 'postgres' ? requirePostgresTestDatabase() : undefined;

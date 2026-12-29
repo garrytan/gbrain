@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+Search on a brain with embeddings now also returns pages that hold most of a question's words but not all of them; before, such a page was dropped unless its meaning was close too. A lower-case "or" inside a question of more than four words is a word, not the search operator (upper-case OR still is). The default folder weights in search are much smaller (originals/ 1.1 instead of 1.5, people/ 1.04 instead of 1.2, daily/ 0.95 instead of 0.8), so they settle near-ties and no longer hide a better match; archive/, chat transcripts and machine-written pages keep their lower weight. Weights set in search.source_boosts are unchanged; to get the old ones back, run gbrain config set search.source_boosts "originals/:1.5,writing/:1.4,concepts/:1.3,people/:1.2,companies/:1.2,deals/:1.2,meetings/:1.1,media/articles/:1.1,media/repos/:1.1,daily/:0.8".

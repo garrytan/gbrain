@@ -76,6 +76,13 @@ export async function recordSyncDeleteTombstone(tx: Pick<BrainEngine, 'executeRa
   [SYNC_DELETE_TOMBSTONE_OP, row.source_incarnation ?? null, p.passId ?? null, p.runId ?? null, row.request_id ?? null, row.source_id, [row.slug].flat(), JSON.stringify(extra)]);
 }
 
+/** Which of these pages went with their records still on them, past the automatic purge. */
+export async function keptWithTwin(engine: Pick<BrainEngine, 'executeRaw'>, pageIds: number[]): Promise<Set<number>> {
+  const rows = await engine.executeRaw<{ id: string }>("SELECT fingerprint AS id FROM op_checkpoints WHERE op = $1 AND fingerprint = ANY($2::text[]) AND completed_keys->0->>'keep_with_twin' = 'true'",
+    [SYNC_DELETE_TOMBSTONE_OP, pageIds.map(String)]);
+  return new Set(rows.map(row => Number(row.id)));
+}
+
 /**
  * SQL: the tombstone `alias` (a soft-deleted `pages` row) was made by a managed sync deletion: its open record, or the
  * uncompacted committed `managed_sync_delete` receipt that deleted it (completed at or after its `deleted_at`).
