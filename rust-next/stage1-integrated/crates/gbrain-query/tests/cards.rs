@@ -193,10 +193,10 @@ fn what_he_cannot_read_changes_nothing_that_he_is_told() {
     ada(&format!("{rows}| 3 | Ada is ill | fact | 1.0 | private | medium | 2025-05-01 | | chat | |\n"));
     assert_eq!((told("bob"), oslo("olga").len()), (before.clone(), 3));
     // What was saved as private stays it, also if a file calls it open, and whatever else its row says then.
-    for more in ["", "from her sister"] {
+    for (bergen, more) in [("private", ""), ("world", ""), ("world", "from her sister")] {
         std::thread::sleep(std::time::Duration::from_millis(1100));
-        ada(&format!("{}| 3 | Ada is ill | fact | 1.0 | world | medium | 2025-05-01 | | chat | {more} |\n", rows.replace("private", "world")));
-        assert_eq!((told("bob"), oslo("olga").len()), (before.clone(), 3), "{more}");
+        ada(&format!("{}| 3 | Ada is ill | fact | 1.0 | world | medium | 2025-05-01 | | chat | {more} |\n", rows.replace("private", bergen)));
+        assert_eq!((told("bob"), oslo("olga").len()), (before.clone(), 3), "{bergen} {more}");
     }
     assert!(!oslo("bob").iter().any(|r| r.contains("superseded") || r.contains("Bergen")), "{:?}", oslo("bob"));
 }
