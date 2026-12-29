@@ -192,6 +192,7 @@ import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPglite
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
 import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, recordFailedAutoRepair, repairFailedMarkerForOpen, type WalRepairReceipt } from './pglite-repair.ts';
+import { finishWalRepair } from './pglite-repair-rebuild.ts';
 import { getFtsLanguage } from './fts-language.ts'; import { adoptBrainFtsLanguage } from './fts-language-stamp.ts'; import { markFtsReindexBeforeReplay } from './fts-replay-marker.ts';
 import { splitEmbeddingSignature, currentSpaceChunkPredicate, lockEmbeddingSources } from './embedding-invalidation.ts';
 import type {
@@ -696,8 +697,8 @@ function repairContextLine(ctx: PgliteInitRepairContext): string {
       return '  Auto-repair ran, PGLite still failed to start, AND the automatic restore\n' +
         '  itself failed — the data dir is currently in a RESET state. Your\n' +
         `  pre-repair files are intact in the backup at ${ctx.backupPath ?? '<dataDir>.wal-repair-backup-*'};\n` +
-        '  restore manually: move the backup\'s `pg_wal` dir back to `<dataDir>/pg_wal`\n' +
-        '  and its `pg_control` file back to `<dataDir>/global/pg_control`.' +
+        '  it is a copy of the whole folder. To go back, move the data dir aside\n' +
+        '  and move the backup to its place, with gbrain stopped.' +
         (ctx.detail ? `\n  Detail: ${ctx.detail}` : '');
     case 'not-attempted':
     default:
@@ -785,10 +786,10 @@ export function buildWalRepairNotice(receipt: WalRepairReceipt): string {
     '⚠️  gbrain repaired this brain\'s PGLite WAL in place.',
     `    Data dir: ${receipt.dataDir}`,
     `    Cause: torn WAL/checkpoint state from an unclean shutdown (issue #223 class).`,
-    `    Transactions not checkpointed before the corruption may be lost, and`,
+    `    Changes from just before the crash may be lost. The vector`,
     `    indexes are not rebuilt: pages written just before the crash can be`,
     `    missing from vector search while keyword search still finds them.`,
-    `    Pre-repair backup: ${receipt.backupPath}`,
+    `    The old folder, complete: ${receipt.backupPath}`,
     `    Next: rebuild the vector indexes with \`gbrain reindex --vectors\`,`,
     `    then run \`gbrain doctor\` to verify brain integrity.`,
     `    Disable auto-repair with GBRAIN_PGLITE_WAL_REPAIR=off.`,
@@ -988,6 +989,7 @@ export class PGLiteEngine implements BrainEngine {
     const opening = this._connectInternal(normalizedConfig, keepRepairEpisode).then(async () => {
       try {
         const openedPath = this._savedConfig?.database_path || normalizedPath;
+        if (openedPath) await finishWalRepair(openedPath, this.db);
         await configurePgliteCodecs(this.db);
         if (registerRoots && openedPath) clearLegacyMigrationReceipt(openedPath);
         if (registerRoots) await registerManagedFilesystemEngine(this, openedPath);
