@@ -1275,8 +1275,9 @@ async function runPhaseSync(
     // GST-3337: config.syncEnabled=false keeps every unattended sync (dream, the autopilot cycle) off the source; only an explicit gbrain sync --source runs it.
     if (sourceId && isSyncDisabledConfig((await engine.getSource(sourceId))?.config)) return { phase: 'sync', status: 'skipped', duration_ms: 0, details: { reason: 'sync_disabled', source_id: sourceId },
       summary: `automatic sync is off for source ${sourceId} (config.syncEnabled=false); only an explicit gbrain sync --source ${sourceId} syncs it` };
-    // #7630: with no matching source, a relative default local_path would leave this sync on the global anchors; refuse like sync does.
-    if (!sourceId) await (await import('./sync-applicability.ts')).assertSyncAnchorAbsolute(engine, { sourceId: 'default' });
+    // No active source matches the folder: this sync names no source, so it leaves out what registered checkouts hold (with #7630's anchor check).
+    const unscoped = sourceId !== undefined ? {} : await (await import('./cycle/unscoped-sync.ts')).planUnscopedSync(engine, brainDir);
+    if (unscoped.held) return unscoped.held;
     // #5255: managed sync refuses `git pull`; a cycle syncs local HEAD and reports it (explicit sync keeps refusing).
     const managedPullSkipped = pull && await isManagedBrain(engine);
     const result = await performSync(engine, {
@@ -1289,6 +1290,7 @@ async function runPhaseSync(
                                            // If extract isn't scheduled (e.g. `gbrain dream --phase sync`),
                                            // sync's inline extract still runs to preserve prior behavior.
       drainHolder: { kind: 'cycle', id: null }, // #6712 PR 1: a busy drain lease skips like a busy sync lock
+      ...(unscoped.exclude ? { exclude: unscoped.exclude } : {}),
       onProgress: cycleSyncProgress(progress), ...(signal ? { signal } : {}),
     });
     const syncedCount = result.added + result.modified;
@@ -1333,7 +1335,7 @@ async function runPhaseSync(
         ...(result.reason ? { syncReason: result.reason } : {}),
         ...(result.uncommitted ? { uncommitted: result.uncommitted } : {}),
         ...(pullBlock ? { pull_blocked: { code: pullBlock.code, paths: pullBlock.paths, fix: pullBlock.fix } } : {}),
-        dryRun,
+        ...(unscoped.exclude ? { left_out: unscoped.exclude } : {}), dryRun,
       },
       pagesAffected: result.pagesAffected,
     };

@@ -15,7 +15,7 @@
  */
 
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
-import { mkdirSync } from 'fs';
+import { mkdirSync, readdirSync } from 'fs';
 import { join } from 'path';
 
 import { logSkillpackEvent } from './audit.ts';
@@ -39,7 +39,8 @@ export interface PackPublishResult {
   pack_name: string;
   pack_version: string;
   doctor: DoctorResult | null;
-  tarball: (TarballPackResult & { tier_eligibility: string }) | null;
+  /** `left_out`: names of the pack folder's hidden files and folders, which are not in the tarball. */
+  tarball: (TarballPackResult & { tier_eligibility: string; left_out: string[] }) | null;
   refused_reason: string | null;
 }
 
@@ -105,12 +106,13 @@ export async function runPackPublish(opts: PackPublishOptions): Promise<PackPubl
   mkdirSync(outDir, { recursive: true });
   const outPath = join(outDir, `${manifest.name}-${manifest.version}.tgz`);
 
+  const leftOut = hiddenNames(opts.packRoot);
   let tarball: TarballPackResult;
   try {
     tarball = packTarball({
       sourceDir: opts.packRoot,
       outPath,
-      exclude: ['node_modules', '.git', '.DS_Store', '*.tgz'],
+      exclude: ['node_modules', '.git', '.DS_Store', '*.tgz', ...leftOut.map(name => name.replace(/[\\*?[\]]/g, '\\$&'))],
     });
   } catch (err) {
     throw new PackPublishError(
@@ -137,7 +139,21 @@ export async function runPackPublish(opts: PackPublishOptions): Promise<PackPubl
     pack_name: manifest.name,
     pack_version: manifest.version,
     doctor,
-    tarball: { ...tarball, tier_eligibility: doctor?.tier_eligibility ?? 'unknown' },
+    tarball: { ...tarball, tier_eligibility: doctor?.tier_eligibility ?? 'unknown', left_out: leftOut },
     refused_reason: null,
   };
+}
+
+/** Names of hidden files and folders at any depth (`.env`, `.npmrc`, drafts, editor state). They stay out of the tarball; `.gitignore`, which `skillpack init` writes, goes in. */
+function hiddenNames(packRoot: string): string[] {
+  const names = new Set<string>();
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (['node_modules', '.git', '.DS_Store'].includes(entry.name) || (entry.name === '.gitignore' && !entry.isDirectory())) continue;
+      if (entry.name.startsWith('.')) names.add(entry.name);
+      else if (entry.isDirectory()) walk(join(dir, entry.name)); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a name readdir gave inside the pack
+    }
+  };
+  walk(packRoot);
+  return [...names].sort();
 }
