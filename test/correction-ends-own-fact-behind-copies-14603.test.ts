@@ -1,8 +1,8 @@
 /**
  * A save looks at the five nearest facts about a person. Repeated copies of one claim are equally near (conversation
  * extraction before #7043 stored one for each session), and copies on other pages or of another visibility can't be ended
- * by the save. Fails when they take the places and the person's own older fact stays current beside the correction,
- * whichever was saved first. Managed writes on and off. PGLite; Postgres when DATABASE_URL is set.
+ * by the save. Fails when they take the places, so the save doesn't name the person's own older fact, or when the
+ * correction that names it leaves it current, whichever was saved first. Managed writes on and off. PGLite; Postgres when DATABASE_URL is set.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -32,7 +32,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
     await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ [`${MODEL}@${dims}`]: 0.95 }));
     const ctx = { ...base, config: { engine: engine.kind, embedding_model: MODEL, embedding_dimensions: dims } } as OperationContext;
     const call = (name: string, params: Record<string, unknown>, as = ctx) => operationsByName[name]!.handler(as, params) as Promise<Record<string, any>>;
-    const say = async (city: string) => (await call('remember', { fact: works(city), entity: ALICE, provenance: 'chat', content_origin: 'user_said', visibility: 'world', request_id: randomUUID() })).status;
+    const say = (city: string, more = {}) => call('remember', { fact: works(city), entity: ALICE, provenance: 'chat', content_origin: 'user_said', visibility: 'world', request_id: randomUUID(), ...more });
     const addCopies = () => engine.transaction(async tx => {
       await tx.executeRaw('SET LOCAL session_replication_role = replica');
       await tx.executeRaw(`INSERT INTO facts (source_id, entity_slug, source_markdown_slug, visibility, fact, kind, source, valid_from, embedding, embedding_model, embedded_text_hash, embedded_at)
@@ -41,9 +41,13 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
     });
     await call('put_page', { slug: ALICE, content: '# Alice\n\nA friend.\n', request_id: randomUUID() });
     if (first === 'the copies') await addCopies();
-    expect(await say('Lisbon')).toBe('inserted');
+    const lisbon = await say('Lisbon');
+    expect(lisbon.status).toBe('inserted');
     if (first === 'her fact') await addCopies();
-    expect(await say('Porto')).toBe('superseded');
+    // #14809: gbrain can't tell a correction from a second true fact, so the save names her older fact and the agent ends it.
+    const porto = await say('Porto');
+    expect(porto).toMatchObject({ status: 'inserted', similar_fact_ids: [lisbon.id] });
+    expect((await say('Porto', { replaces: lisbon.id })).status).toBe('superseded');
     const own = await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())', [ALICE]);
     expect(own.map(row => row.fact)).toEqual([works('Porto')]);
     const [left] = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM facts WHERE source='cli:extract-conversation-facts' AND expired_at IS NULL");
