@@ -640,6 +640,7 @@ async function reconcileFullSyncDeletes(
       const { importFile } = await import('../../core/import-file.ts');
       const paths = dbOnlyRows.map(row => row.source_path.replace(/\\/g, '/'));
       for (const path of editedBeforeLeavingGit(gitContextRoot, previousCommit, headCommit, paths, p => slugRoot || !scopeGitPath ? p : `${scopeGitPath}/${p}`)) {
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- isPathSafe holds the file inside the repository before importFile reads it
         const file = join(rowRoot, path);
         const imported = isPathSafe(file, gitContextRoot) ? await importFile(engine, file, path, { noEmbed: opts.noEmbed, sourceId: opts.sourceId, activePack: syncActivePack }) : null;
         if (!imported || imported.error) serr(`  WARNING: ${sanitizePathForDisplay(path)} changed before it left Git, and its new text could not be read${imported?.error ? ` (${imported.error})` : ''}. The page still has the older one. Fix the file and run gbrain sync --include-gitignored.`);
