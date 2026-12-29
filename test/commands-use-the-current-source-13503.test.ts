@@ -22,6 +22,8 @@ import { runRules } from '../src/commands/rules.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { makeExtractHandler } from '../src/core/minions/handlers/extract.ts';
+import { approveRule } from '../src/core/rules/correct.ts';
+import { CONFIRM_CODE_LENGTH, type TerminalProbe } from '../src/core/policy/authority.ts';
 import { listRulePages } from '../src/core/rules/section.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -156,6 +158,15 @@ for (const kind of testBackends()) describe(`commands use the current source (${
       expect(await links()).toEqual(BOTH);
     }), 120_000);
 
+    test('--dir reads a folder for the source whose folder it is, not for the one in GBRAIN_SOURCE', () => withEnv(env, async () => {
+      await sources(false);
+      expect((await cli(runExtract, ['links', '--dir', personal], { GBRAIN_SOURCE: current })).exit).toBe(0);
+      expect(await links()).toEqual(BOTH);
+      await engine.executeRaw('DELETE FROM links WHERE from_page_id IN (SELECT id FROM pages WHERE source_id=$1)', [current]);
+      await cli(runExtract, ['links', '--dir', folder], { GBRAIN_SOURCE: mine });
+      expect(await links()).toEqual(BOTH);
+    }), 120_000);
+
     test('a queued job reads the folder of the source it names', () => withEnv(env, async () => {
       await sources(false);
       await engine.setConfig('sync.repo_path', personal);
@@ -243,6 +254,20 @@ for (const kind of testBackends()) describe(`commands use the current source (${
       expect((await cli(runRules, ['retire', id])).text).toContain(`It still applies in default: gbrain rules retire ${id} --source default`);
       expect((await cli(runRules, ['retire', id, '--source', 'default'])).text).toContain(`Retired ${id}`);
       expect((await cli(runRules, ['retire', id])).text).not.toContain('still applies');
+    }, 60_000);
+
+    test('rules check without --source checks the confirmed rules of every source', async () => {
+      await cli(runCorrectCli, [`Rule nobody finds ${run}.`, '--source', 'default']);
+      const saved = (await listRulePages(engine, 'default')).find(r => r.rule.text === `Rule nobody finds ${run}.`)!;
+      const owner: TerminalProbe = { env: {}, stdinIsTTY: true, stderrIsTTY: true, readAnswer: async prompt => /Type ([0-9a-f]+) /.exec(prompt)![1]!.slice(0, CONFIRM_CODE_LENGTH) };
+      expect(await approveRule(engine, `${saved.rule.id}@${saved.revision}`, { probe: owner })).toMatchObject({ approved: true });
+      await engine.executeRaw('DELETE FROM content_chunks WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)', ['default', saved.rule.slug]);
+      const flagged = `default:${saved.rule.id}: neither the rule nor`;
+      for (const args of [['check'], ['check', saved.rule.id]]) expect((await cli(runRules, args)).text).toContain(flagged);
+      expect((await cli(runRules, ['check', '--source', current])).text).toContain('No confirmed active rules to check.');
+      expect((await cli(runRules, ['check', 'me/no-such-rule'])).text).toContain('No standing rule');
+      await cli(runCorrectCli, [`Rule nobody finds ${run}.`]);
+      expect((await cli(runRules, ['check', saved.rule.id])).text).toContain(flagged);
     }, 60_000);
 
     test('a second clone of a source is refused, as with gbrain call', async () => {

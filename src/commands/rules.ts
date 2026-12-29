@@ -16,7 +16,7 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { ROUTERS, subcommandHelpRequested } from '../cli/subcommands.ts';
 import { listRulePages } from '../core/rules/section.ts';
 import { approveRule, retireRule } from '../core/rules/correct.ts';
-import { runRulesCheck } from '../core/rules/check.ts';
+import { runRulesCheck, type RulesCheckReport } from '../core/rules/check.ts';
 import { readRule, ruleSlugOf } from '../core/rules/record.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { ALL_SOURCES } from '../core/source-id.ts';
@@ -61,6 +61,18 @@ const orElsewhere = (sourceId: string, commands: string) => (error: unknown): ne
   throw new OperationError(error.code, `${error.message} That is source ${sourceId}.`, `If you mean the rule in another source, run ${commands}.`);
 };
 
+/** `rules check` without `--source`: the rules of every source, as doctor checks them, so a failing rule never goes unseen. */
+async function checkEverySource(engine: BrainEngine, sourceId: string, id: string | undefined): Promise<RulesCheckReport> {
+  const elsewhere = id === undefined ? (await engine.listAllSources()).map(source => source.id).filter(other => other !== sourceId) : await sourcesWithRule(engine, id, sourceId);
+  const slug = id === undefined ? null : ruleSlugOf(id);
+  const here = !elsewhere.length || id === undefined || (slug !== null && await engine.getPage(slug, { sourceId }) !== null);
+  const reports: RulesCheckReport[] = [];
+  for (const source of here ? [sourceId, ...elsewhere] : elsewhere) reports.push(await runRulesCheck(engine, { sourceId: source, id }));
+  const results = reports.flatMap(report => report.results);
+  const notChecked = reports.find(report => report.not_checked)?.not_checked;
+  return { checked: results.length, failed: results.filter(result => !result.pass).length, results, ...(notChecked && !results.length ? { not_checked: notChecked } : {}) };
+}
+
 export async function runRules(engine: BrainEngine, args: string[]): Promise<void> {
   const [sub, ...rest] = args;
   const json = args.includes('--json');
@@ -102,9 +114,9 @@ export async function runRules(engine: BrainEngine, args: string[]): Promise<voi
       return;
     }
     if (sub === 'check') {
-      const r = await runRulesCheck(engine, { sourceId, ...(words[0] ? { id: words[0] } : {}) });
+      const r = named ? await runRulesCheck(engine, { sourceId, id: words[0] }) : await checkEverySource(engine, sourceId, words[0]);
       print(r, r.not_checked ? `Not checked: ${r.not_checked.rule_id}: ${r.not_checked.why}.`
-        : r.checked ? [`Checked ${r.checked}, failed ${r.failed}.`, ...r.results.filter(x => !x.pass).map(x => `  ${x.rule_id}: ${x.problems.join('; ')}`)].join('\n') : 'No confirmed active rules to check.');
+        : r.checked ? [`Checked ${r.checked}, failed ${r.failed}.`, ...r.results.filter(x => !x.pass).map(x => `  ${!named && x.source_id !== sourceId ? `${x.source_id}:` : ''}${x.rule_id}: ${x.problems.join('; ')}`)].join('\n') : 'No confirmed active rules to check.');
       if (r.failed || r.not_checked) setCliExitVerdict(1);
       return;
     }
