@@ -30,7 +30,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/core/secret-scan.ts", "0e5356dbb55214689ce88c442a7f698318e3f34be7b2412fb47f95e08a816a5e"],
   ["src/core/spawn.ts", "bb35b596339f6ccc0961d317545736f6214bf88831c411725e26902ccc0c54e7"],
   ["src/core/timing-safe.ts", "a65016895a03bde189321233737790a784a03c142972963a9800661abc930fba"],
-  ["src/core/url-redact.ts", "abc36966654bd63bbb014781f97583957a47f4e788b0f35dc68a844152e1e5b6"],
+  ["src/core/url-redact.ts", "b8c768178fd98e5fffb89e049b4129ba8d24191bb4127136a1b850dc291adf74"],
   ["src/mcp/rate-limit.ts", "ef731ee873f48fa86981884d225b24325e0a6bbc7b21d26928156c054adb6410"],
   ["src/relay-session/approvals.ts", "3d209767ebfe8ff0395593ce03ee336e8cc13cd36082efb16cc9277d82597936"],
   ["src/relay-session/auth.ts", "7580be43984cb3aeacc7656ddc1d9a41160584c32a62efa58c87342b239465c2"],
