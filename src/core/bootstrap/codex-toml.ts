@@ -955,3 +955,60 @@ export function removeCodexTomlTopLevelInt(configPath: string, key: string, valu
   if (!opts.dryRun) atomicWriteTextFile(configPath, bom + (crlf ? next.replace(/\n/g, '\r\n') : next), { freshMode: 0o600 });
   return 'removed';
 }
+
+const FEATURES = ['features'];
+
+/**
+ * Set `key = false` in `[features]`: under the header when the file has one, else as a new table at EOF. `unlocatable`
+ * when `features` is written as an inline table or dotted keys, or the edit would change anything but that key; the
+ * file is then left as it was. The caller checks that the key is unset.
+ */
+export function setCodexFeatureOff(configPath: string, key: string, comment: string, opts: { dryRun?: boolean } = {}): 'written' | 'unlocatable' {
+  const file = readTomlText(configPath);
+  const before = parseToml(file.text);
+  const lines = file.text.split('\n');
+  const header = lines.findIndex((l) => isTableHeaderLine(l, FEATURES));
+  const added = [`# ${comment}`, `${tomlKey(key)} = false`];
+  const body = file.text.replace(/\n*$/, '');
+  const next = header >= 0
+    ? [...lines.slice(0, header + 1), ...added, ...lines.slice(header + 1)].join('\n')
+    : `${body ? `${body}\n\n` : ''}${[added[0], codexTomlHeader(FEATURES), added[1]].join('\n')}\n`;
+  const features = tableAt(before, FEATURES);
+  if (features !== undefined && !isTable(features)) return 'unlocatable';
+  try { if (canonicalJson(parseToml(next)) !== canonicalJson({ ...before, features: { ...(features ?? {}), [key]: false } })) return 'unlocatable'; } catch { return 'unlocatable'; }
+  if (!opts.dryRun) file.write(next);
+  return 'written';
+}
+
+/** Undo setCodexFeatureOff: the `key = false` line, setup's comment on it, and the `[features]` header when setup added it and nothing else is under it. */
+export function removeCodexFeatureOff(configPath: string, key: string, opts: { dryRun?: boolean } = {}): 'removed' | 'absent' | 'unlocatable' {
+  if (!existsSync(configPath)) return 'absent';
+  const file = readTomlText(configPath);
+  const before = parseToml(file.text);
+  if (tableAt(before, [...FEATURES, key]) === undefined) return 'absent';
+  const lines = file.text.split('\n');
+  const header = lines.findIndex((l) => isTableHeaderLine(l, FEATURES));
+  if (header < 0) return 'unlocatable';
+  let end = lines.findIndex((l, i) => i > header && /^\s*\[/.test(l));
+  if (end < 0) end = lines.length;
+  const at = lines.findIndex((l, i) => i > header && i < end && assignmentKeyOf(l) === key);
+  if (at < 0) return 'unlocatable';
+  const ours = (i: number) => i >= 0 && lines[i]!.startsWith('# gbrain setup');
+  const drop = new Set([at]);
+  if (ours(at - 1)) drop.add(at - 1);
+  if (ours(header - 1)) {
+    drop.add(header - 1);
+    if (lines.slice(header + 1, end).every((l, i) => drop.has(header + 1 + i) || /^\s*(#.*)?$/.test(l))) {
+      drop.add(header);
+      if (header > 1 && lines[header - 2]!.trim() === '') drop.add(header - 2);
+    }
+  }
+  const next = lines.filter((_l, i) => !drop.has(i)).join('\n');
+  const want = withoutPath(before, [...FEATURES, key]);
+  try {
+    const after = parseToml(next);
+    if (canonicalJson({ ...after, features: after.features ?? {} }) !== canonicalJson({ ...want, features: want.features ?? {} })) return 'unlocatable';
+  } catch { return 'unlocatable'; }
+  if (!opts.dryRun) file.write(next);
+  return 'removed';
+}

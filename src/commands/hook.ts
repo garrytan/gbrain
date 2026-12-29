@@ -107,6 +107,7 @@ import { claudeCodePressure } from '../core/context/pressure.ts';
 import { readManifest, readReceipt, type InstallReceipt } from '../core/bootstrap/format.ts';
 import { movedWorkspaceNotice } from '../core/bootstrap/moved-workspace.ts';
 import { duePublicRemoteNotices, githubOwnerRepoString } from '../core/repo-visibility.ts';
+import { cloudPushOffBanner, cloudPushOffNote } from './cloud-push.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import {
   livePushStatuses,
@@ -598,6 +599,8 @@ async function hookSessionStart(io: HookIo): Promise<number> {
           reason = reasonCode(dirty.reason);
         }
       }
+      const pushOff = await cloudPushOffNote(ws, CLOUD_PUSH_PROBES, { atStart: true });
+      if (pushOff) blocks.push({ key: 'health:push_off', priority: 10, text: pushOff, kind: 'atomic' });
 
       // 6. v0.45.7 ambient recall — boundary context pack over IPC.
       try {
@@ -804,7 +807,7 @@ function tryExecAsync(bin: string, args: string[], timeoutMs = HOOK_GIT_TIMEOUT_
  * `ws`, which must be the install receipt's workspace_dir (checked before any
  * git runs, #8427) and hold an `initialized` agent.json manifest. The gate
  * is the security boundary — `gbrain hook <event>` run in an arbitrary repo
- * must never commit or push it. Shared by session-start and session-end.
+ * must never commit or push it. Shared by session-start, stop and session-end.
  */
 async function resolveBootstrapWorkspaceRoot(ws: string): Promise<string | null> {
   // #8427: only the receipt's workspace runs git; a checkout can supply its own initialized agent.json and .git/config.
@@ -818,6 +821,8 @@ async function resolveBootstrapWorkspaceRoot(ws: string): Promise<string | null>
   if (manifest.state !== 'initialized') return null; // not a bootstrap workspace
   return root;
 }
+
+const CLOUD_PUSH_PROBES = { exec: tryExecAsync, repoPhaseComplete };
 
 /** owner/name from a github https/ssh remote URL, or null. Canonical parser
  * (repo-visibility.ts is engine-free, so the hook contract holds). */
@@ -906,7 +911,8 @@ async function dirtyTreePush(
     // (create-repo-first race). Only fires when work actually exists (P2-1).
     if (!(await repoPhaseComplete(root))) {
       return {
-        note: 'Unpushed work detected; will push after the repo phase completes (`gbrain bootstrap repo`).',
+        // In a cloud session `bootstrap repo` is refused; cloudPushOffNote names what works there.
+        note: detectExecutionEnvironment() === 'cloud-sandbox' ? undefined : 'Unpushed work detected; will push after the repo phase completes (`gbrain bootstrap repo`).',
         reason: 'push_deferred_repo_pending',
       };
     }
@@ -1083,8 +1089,8 @@ function pendingPushFailureBanner(): { text: string; record: () => void } | null
     const more = due.length > 1 ? ` (+${due.length - 1} more workspace(s))` : '';
     const text = (
       `NOTICE: the background workspace push for ${which} is FAILING ` +
-      `(${sanitizePushReason(first.reason)})${more} — work is committed locally ` +
-      'but NOT on GitHub. Run gbrain doctor.'
+      `(${sanitizePushReason(first.reason)})${more} — recent work is ` +
+      'NOT on GitHub. Run gbrain doctor.'
     ).slice(0, PUSH_BANNER_MAX_CHARS);
     const record = () => {
       for (const e of due) {
@@ -1210,7 +1216,8 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     if (typeof j?.prompt === 'string' && (/^\s*<task-notification[\s>]/.test(j.prompt) || isRelayedMessageText(j.prompt))) { turnRule = null; return { outcome: 'ok', reason: 'harness_prompt' }; }
     // The turn-rule lane's connection may reach another brain, so it never reads this machine's context or banners.
     if (process.env.GBRAIN_HOOK_LANE === TURN_RULE_LANE) return { outcome: 'ok', reason: 'rule_only' };
-    banner = io.disablePushBanner ? null : (pendingPushFailureBanner() ?? pendingPublicRemoteBanner() ?? pendingBackupBanner());
+    const ws = io.cwd ?? (typeof j?.cwd === 'string' ? j.cwd : hookSessionCwd());
+    banner = io.disablePushBanner ? null : (await cloudPushOffBanner(ws, CLOUD_PUSH_PROBES, PUSH_ANNOUNCE_REFIRE_MS) ?? pendingPushFailureBanner() ?? pendingPublicRemoteBanner() ?? pendingBackupBanner());
     if (!j) return { outcome: 'degraded', reason: 'no_stdin' };
 
     // S3#8: transcript_path is untrusted input. A present-but-unconfined

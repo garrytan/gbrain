@@ -313,7 +313,12 @@ export async function admitPageMutation(ctx: OperationContext, input: PageMutati
   // Phase 4.2: pre-admission reads that admission rechecks come from this process's cache; a refusal the
   // cache could explain drops it and prepares the write once more, uncached, so it ends as it would without it.
   const cached = await preadmitReads(ctx.engine);
-  let prepared = await preparePageAdmission(cached ? { ...ctx, engine: cached } : ctx, { ...input, params });
+  let prepared = await preparePageAdmission(cached ? { ...ctx, engine: cached } : ctx, { ...input, params }).catch(error => {
+    // A source let go of a lost computer has no folder any more, and the cached row may still name it.
+    if (!cached || (error as OperationError).detail !== 'unbound_source') throw error;
+    dropPreadmitCache(ctx.engine);
+    return preparePageAdmission(ctx, { ...input, params });
+  });
   // A replay returns its stored receipt without the locked admission recheck, so it is authorized again uncached:
   // a writer revoked since the cache was filled is refused, as without the cache.
   const isInternalPut = input.operation === 'put_page'

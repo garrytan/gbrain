@@ -385,14 +385,14 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       const reason = everybody && !v.private && (v.successor_pruned === true || older[i + 1]?.private === true) ? null : v.change_reason;
       its.push([n(v.id), v.private === true, { ...filled({ revision: v.revision, title: v.title, kind: v.type, content_hash: v.content_hash, at: v.at, reason, ...text, open }), frontmatter: s(v.frontmatter) || '{}', kept: kept(v.row) }]);
     }
-    let edges = links.get(id) ?? [];
-    if (everybody) {
-      const shown: Raw[] = [];
-      for (let at = 0; at < edges.length; at += LINKS_AT_ONCE) {
-        shown.push(...await worldLinkContexts(tx, true, edges.slice(at, at + LINKS_AT_ONCE) as Array<Raw & { context: string }>, l => ({ from: { sourceId: s(l.from_source_id), slug: s(l.from_slug) }, to: { sourceId: s(l.to_source_id), slug: s(l.to_slug) }, linkType: s(l.link_type) })));
-      }
-      edges = shown;
+    // What Postgres would show only the owner on a page others may read says so, for the day they may read this one.
+    const forOwner = (row: Raw, isOpen: boolean) => ({ ...kept(row.row), ...(isOpen ? {} : { private: true }) });
+    let edges: Raw[] = links.get(id) ?? [];
+    const shown: Raw[] = [];
+    for (let at = 0; at < edges.length; at += LINKS_AT_ONCE) {
+      shown.push(...await worldLinkContexts(tx, true, edges.slice(at, at + LINKS_AT_ONCE) as Array<Raw & { context: string }>, l => ({ from: { sourceId: s(l.from_source_id), slug: s(l.from_slug) }, to: { sourceId: s(l.to_source_id), slug: s(l.to_slug) }, linkType: s(l.link_type) })));
     }
+    edges = everybody ? shown : edges.map((l, i) => ({ ...l, for_owner: s(shown[i]?.context) !== s(l.context) }));
     // The other side hides an entry only with its page. What Postgres shows nobody else, such as one from a private meeting or somebody's own take, stays beside an open page, where only the owner sees it. So does what it shows nobody at all.
     const mayGo = (table: string, row: Raw) => {
       if (row.shown === true && (!everybody || row.open === true)) return true;
@@ -411,9 +411,9 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       chunks: passages.map(c => ({ ...filled({ text: c.shown, source: c.chunk_source }), kept: kept(c.row, c.shown === s(c.chunk_text) ? undefined : { chunk_text: [s(c.chunk_text)] }) })),
       vectors: vectors.length ? Object.fromEntries(Object.keys(seen.columns).map(name => [name, vectors])) : {},
       versions: its,
-      links: edges.map(l => [n(l.id), { ...filled({ to: n(l.to_page_id), kind: l.link_type, context: l.context, source: l.link_source, form: l.link_kind, created_at: l.created_at, past: l.assertion_tense === 'past', origin: n(l.origin_page_id) }), kept: kept(l.row) }]),
-      entries: dated.map(t => [n(t.id), { ...filled({ date: t.date, source: t.source, summary: t.summary, detail: t.detail, created_at: t.created_at, event_page: n(t.event_page_id) }), kept: kept(t.row) }]),
-      takes: claims.map(t => [n(t.id), { ...filled({ claim: t.claim, kind: t.kind, holder: t.holder, active: t.active, created_at: t.created_at, since: t.since_date, until: t.until_date, replaced_by: n(t.replaced_by) }), weight: n(t.weight), kept: kept(t.row) }]),
+      links: edges.map(l => [n(l.id), { ...filled({ to: n(l.to_page_id), kind: l.link_type, context: l.context, source: l.link_source, form: l.link_kind, created_at: l.created_at, past: l.assertion_tense === 'past', origin: n(l.origin_page_id) }), kept: forOwner(l, l.for_owner !== true) }]),
+      entries: dated.map(t => [n(t.id), { ...filled({ date: t.date, source: t.source, summary: t.summary, detail: t.detail, created_at: t.created_at, event_page: n(t.event_page_id) }), kept: forOwner(t, t.open === true) }]),
+      takes: claims.map(t => [n(t.id), { ...filled({ claim: t.claim, kind: t.kind, holder: t.holder, active: t.active, created_at: t.created_at, since: t.since_date, until: t.until_date, replaced_by: n(t.replaced_by) }), weight: n(t.weight), kept: forOwner(t, t.open === true) }]),
     });
   }
   return all;
