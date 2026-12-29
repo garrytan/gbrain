@@ -53,6 +53,7 @@ let served: Awaited<ReturnType<typeof run>>;
 
 beforeAll(async () => {
   expect((await cli(['init', '--pglite', '--no-embedding'])).exitCode).toBe(0);
+  expect((await cli(['config', 'set', 'content_sanity.junk_disposition', 'quarantine'])).exitCode).toBe(0);
   mkdirSync(notes);
   writeFileSync(join(notes, 'readme.md'), '# Notes\n');
   const git = (...args: string[]) => execFileSync('git', ['-C', notes, '-c', 'user.name=Alice Example', '-c', 'user.email=alice@example.com', ...args], { stdio: 'ignore' });
