@@ -145,7 +145,7 @@ export async function anyEmbedSkippedByOwner(engine: Pick<BrainEngine, 'readStor
 
 /** A write that may not set gate-owned markers (put_page, edit_page, remember) keeps the owner's marker of the page it replaces. */
 export function keepOwnerEmbedSkip(frontmatter: Record<string, unknown>, stored: Record<string, unknown> | null | undefined): void {
-  if (!isEmbedSkipped(frontmatter) && isEmbedSkippedByOwner(stored)) frontmatter[EMBED_SKIP_KEY] = stored![EMBED_SKIP_KEY];
+  if (!isEmbedSkippedByOwner(frontmatter) && isEmbedSkippedByOwner(stored)) frontmatter[EMBED_SKIP_KEY] = stored![EMBED_SKIP_KEY];
 }
 
 /** JS-side filter for arrays of in-memory page objects. Returns a new

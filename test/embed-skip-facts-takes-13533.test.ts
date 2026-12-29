@@ -214,6 +214,10 @@ for (const backend of testBackends()) {
           await operationsByName.remember!.handler(ctx(remote), { fact: `A rememberedcanary fact ${remote} ${line.length}`, entity: MARKED, provenance: 'test' });
           expect(await marker(MARKED)).toBe(true);
         }
+        await engine.setConfig('content_sanity.bytes_block', '2000');
+        await operationsByName.put_page!.handler(ctx(true), { slug: MARKED, content: `---\ntype: person\ntitle: Example\n---\n\n${'Longcanary words. '.repeat(200)}\n`, expected_revision: await revision(MARKED) });
+        expect(await marker(MARKED)).toBe(true);
+        await engine.unsetConfig('content_sanity.bytes_block');
         await operationsByName.put_page!.handler(ctx(true), { slug: 'notes/agent', content: '---\ntype: note\ntitle: Agent\nembed_skip: true\n---\n\nAn agent cannot mark a page.\n' });
         expect(await marker('notes/agent')).toBeUndefined();
         await runEmbedCore(engine, { stale: true });
