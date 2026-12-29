@@ -254,7 +254,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "forget",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Expire a fact by fact_id (not slug). Idempotent; audit kept.",
+    "description": "Expire fact_id and all facts with its words, any date. Idempotent.",
     "params": {
       "request_id": {
         "type": "string",

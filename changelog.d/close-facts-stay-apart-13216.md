@@ -12,5 +12,5 @@ important: data-loss
 
 ### Good to know
 - Some duplicates will stay: a fact said again in other words is kept beside the first. `gbrain config set facts.dedup_veto off` brings the old merging back, with its losses.
-- `forget` still ignores signs, as before: forgetting "margin was -12%" also ends "margin was 12%", and that text can't be saved again. The reply lists what else it ended in `also_expired`. To correct a sign, use `remember` with `replaces`.
+- `forget` still ignores signs, as before: forgetting "margin was -12%" also ends "margin was 12%", and that text can't be saved again. The same goes for a fact told in the same words for another date. The tool now says so to the agent before the call, and the reply lists what else it ended in `also_expired`. To correct a sign, use `remember` with `replaces`.
 - A fact that a page save dropped was never stored. The next edit of that page reads it again.
