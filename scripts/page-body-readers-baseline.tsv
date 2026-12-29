@@ -38,6 +38,7 @@ src/core/engine-sql/timeline-repair-reads.ts	listTimelineHistoryPages	sql	INLINE
 src/core/engine-sql/timeline-repair-reads.ts	readTimelineVersionBody	sql	INLINE	pure move; caller reads a version body only after its inline witness check
 src/core/engine-sql/write-guards.ts	readInlinePageRegions	sql	INLINE	pure move; caller only uses the stored inline page path
 src/core/engine-sql/writer-release.ts	AUDIT_PAGES_SQL	sql	META	pure move; octet_length calculates audit bytes without reading page body text
+src/core/facts/filed-facts.ts	prose	field	INLINE	tells whether the text an automatic fact came from is gone; goneAutomaticFacts returns before it when either body was not read whole (bodyUnread), so a segmented page retires no fact
 src/core/google/own-text.ts	lastRender	field	SEGW	the saved version with the connector's last render; a segmented one is read with materializeSegmentedBody
 src/core/google/own-text.ts	lastRender	sql	SEGW	the saved version with the connector's last render; body_storage and body_generation come along, and a segmented one is read with materializeSegmentedBody
 src/core/google/own-text.ts	renderBelow	sql	META	only hashes of the page and its saved versions, to find the one a revert went back to; a segmented one counts as different from all others
