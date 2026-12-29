@@ -5026,7 +5026,7 @@
           "chat_model?: string | undefined",
           "consent?: { preapprove?: { paid?: { max_usd_per_run?: number; }; persistent_install?: boolean; }; } | undefined",
           "content_sanity?: { bytes_warn?: number; bytes_block?: number; junk_patterns_enabled?: boolean; disabled_patterns?: string[]; disabled?: boolean; junk_disposition?: \"quarantine\" | \"reject\"; max_markup_ratio?: number; prose_check_enabled?: boolean; } | undefined",
-          "context?: { prompt_cache_mode?: \"legacy\" | \"tail_ephemeral\"; } | undefined",
+          "context?: { prompt_cache_mode?: \"legacy\" | \"tail_ephemeral\"; private_notes?: boolean; } | undefined",
           "context_folding?: boolean | { enabled?: boolean; target_ratio?: number; keep_steps?: number; min_chars?: number; unfold_cap?: number; dir?: string; } | undefined",
           "cycle?: Record<string, string> | undefined",
           "dashscope_api_key?: string | undefined",
@@ -5074,7 +5074,7 @@
           "retrieval_reflex_volunteer?: boolean | undefined",
           "retrieval_reflex_window_turns?: number | undefined",
           "schema_pack?: string | undefined",
-          "search?: { adaptive_return?: boolean; adaptive_return_entity_max?: number; adaptive_return_other_max?: number; adaptive_return_min_keep?: number; vector_legacy_guard?: boolean; hnsw_iterative_scan?: string; vector_halfvec_index?: boolean; cjk_keyword_deadline_ms?: number; keyword_statement_timeout_ms?: number; } | undefined",
+          "search?: { adaptive_return?: boolean; adaptive_return_entity_max?: number; adaptive_return_other_max?: number; adaptive_return_min_keep?: number; vector_legacy_guard?: boolean; hnsw_iterative_scan?: string; vector_halfvec_index?: boolean; cjk_keyword_deadline_ms?: number; keyword_statement_timeout_ms?: number; mode?: string; reranker?: { enabled?: boolean; model?: string; top_n_in?: number; timeout_ms?: number; }; contextual_retrieval?: string; contextual_retrieval_disabled?: boolean; } | undefined",
           "search_embedding_column?: string | undefined",
           "secrets?: { on_push?: \"redact\" | \"refuse\"; on_write?: \"off\" | \"redact\" | \"block\"; } | undefined",
           "self_upgrade?: { mode?: \"auto\" | \"notify\" | \"off\"; channel?: \"stable\" | \"alpha\" | \"latest\"; mode_prompted?: boolean; quiet_hours?: { start?: number; end?: number; tz?: string; }; failed_versions?: string[]; attempting_version?: string; last_check_ts?: number; last_applied_version?: string; autopilot_launcher?: \"external\"; serve_launcher?: \"external\"; worker_launcher?: \"external\"; } | undefined",
@@ -5194,6 +5194,13 @@
       },
       {
         "kind": "function",
+        "name": "loadConfigFileForSave",
+        "signature": [
+          "() => GBrainConfig | null"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "loadConfigFileOnly",
         "signature": [
           "() => GBrainConfig | null"
@@ -5204,6 +5211,13 @@
         "name": "loadConfigWithEngine",
         "signature": [
           "(engine: DbPlaneEngineReader, base?: GBrainConfig | null) => Promise<GBrainConfig | null>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "namesDefaultPglitePath",
+        "signature": [
+          "(file: Partial<GBrainConfig> | null | undefined) => boolean"
         ]
       },
       {
@@ -14085,6 +14099,13 @@
       },
       {
         "kind": "function",
+        "name": "askThinkModel",
+        "signature": [
+          "(client: ThinkLLMClient, ask: { model: string; system: string; user: string; modelExplicit?: boolean; }, warnings: string[]) => Promise<{ response: ThinkResponse; status: ThinkSynthesisStatus; usage: { input_tokens: number; output_tokens: number; } | null; fallback?: { answered_by: string; reason?: string; }; }>"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "classifyLlmCallFailure",
         "signature": [
           "(e: unknown) => LlmCallFailureClass"
@@ -14102,6 +14123,20 @@
         "name": "composeFromEvidenceCards",
         "signature": [
           "(cards: readonly EvidenceCard[], question: string, opts?: ComposeFromCardsOpts) => Promise<ComposeFromCardsResult>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "groundAnswer",
+        "signature": [
+          "(answer: string, blocks: string[], warnings: string[]) => Promise<Partial<Pick<ThinkResult, \"answer\" | \"answer_raw\" | \"persist\" | \"quote_check\" | \"unverified_quotes\">>>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "inferIntent",
+        "signature": [
+          "(question: string, anchor?: string) => string"
         ]
       },
       {
@@ -14148,9 +14183,23 @@
       },
       {
         "kind": "function",
+        "name": "stampCitationSources",
+        "signature": [
+          "(citations: ParsedCitation[], pages: SearchResult[]) => void"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "stripGapsSection",
         "signature": [
           "(answer: string) => string"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "tryBuildGatewayClient",
+        "signature": [
+          "(modelUsed: string, opts?: { explicitModel?: boolean; allowFallback?: boolean; }) => Promise<ThinkLLMClient | null>"
         ]
       }
     ],

@@ -52,7 +52,7 @@ stays beside its page, fact or source as the row it was, for the brain's owner o
   brains need `--leave-out skills` at least. If your brain has any of these kinds, the command stops before it writes, and names each kind
   with its number of rows. To copy the rest, name them: `--leave-out tasks,connections`.
 - **Pages, folders or members limited to certain readers.** Such a brain is always refused, because the copy would show those pages to more people.
-- **Logs, jobs, caches and settings.** Only Postgres needs them. The end lists them by name.
+- **Logs, jobs, caches and settings.** Only Postgres needs them. The end lists them by name, and gives the search settings that the copy knows too, such as the search mode and the reranker, as `gbrain config set` commands to run with the copy's home. Without them a reranker you turned off is on in the copy once its key is there.
 
 Some things are different in the copy, and the end counts them where there are any. None of them shows anybody more than Postgres does:
 

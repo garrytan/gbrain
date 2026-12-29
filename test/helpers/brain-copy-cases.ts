@@ -185,6 +185,17 @@ export function brainCopyCases(get: () => BrainEngine): void {
     }
   });
 
+  test('names the search settings that its owner has to set again, with what Postgres makes of them', async () => {
+    const given = { 'search.mode': 'tokenmax', 'search.reranker.enabled': 'on', 'search.reranker.model': 'voyage:rerank-2.5' };
+    try {
+      for (const [key, value] of Object.entries(given)) await get().setConfig(key, value);
+      // Postgres reads `on` as no.
+      expect((await look()).searchSettings).toEqual({ ...given, 'search.reranker.enabled': 'false' });
+    } finally {
+      for (const key of Object.keys(given)) await get().unsetConfig(key);
+    }
+  });
+
   test('embeddings nobody can say the model of aren\'t left behind without a word', async () => {
     await expect(get().transaction(async tx => {
       await tx.executeRaw("DELETE FROM config WHERE key = 'embedding_model'");

@@ -109,7 +109,7 @@ const add_link: Operation = {
     link_type: { type: 'string', description: 'Link type (e.g., invested_in, works_at). When the active schema pack declares a link vocabulary, an explicit link_type must be one of its declared verbs (undeclared verbs are rejected, also under dry_run). Omitted = untyped edge.' },
     context: { type: 'string', description: 'Context for the link' },
     link_source: { type: 'string', description: "Provenance tag (kebab-case, e.g. 'citation-graph'). Defaults to 'manual'. Reconciliation-managed built-ins (markdown/frontmatter/mentions/wikilink-resolved) are rejected." },
-    valid_from: { type: 'string', description: 'When the relationship started (YYYY-MM-DD), for dated relations such as works_at or invested_in.' },
+    valid_from: { type: 'string', description: 'When the relationship started (YYYY-MM-DD), for dated relations such as works_at or invested_in. Dates of another period (left and rejoined) are kept beside the earlier ones.' },
     valid_until: { type: 'string', description: 'When it ended (YYYY-MM-DD, exclusive). Re-run add_link with valid_until to record that a relationship ended.' },
   },
   mutating: true,
@@ -162,10 +162,11 @@ const add_link: Operation = {
     await requireWritablePage(ctx, p.to as string, 'add_link', 'to');
     // G5: on a managed brain the edge is a row of the from page's links fence, written through the page-mutation door.
     if (await managedPersistenceEnabled(ctx.engine)) {
-      await submitPageMutation(ctx, { operation: 'add_link', params: { ...(p.request_id !== undefined ? { request_id: p.request_id } : {}),
+      const result = await submitPageMutation(ctx, { operation: 'add_link', params: { ...(p.request_id !== undefined ? { request_id: p.request_id } : {}),
         slug: p.from, to: p.to, link_type: linkType, link_source: linkSource, context: (p.context as string) || '',
         ...(dates?.validFrom ? { valid_from: dates.validFrom } : {}), ...(dates?.validUntil ? { valid_until: dates.validUntil } : {}) } });
-      return { status: 'ok' };
+      return { status: 'ok', ...(typeof result.link_source === 'string' ? { link_source: result.link_source } : {}),
+        ...(result.replaced_dates ? { replaced_dates: result.replaced_dates } : {}), ...(typeof result.period_message === 'string' ? { message: result.period_message } : {}) };
     }
     try {
       if (!dates) await ctx.engine.addLink( // gbrain-allow-direct-insert: add_link MCP op is the explicit canonical surface for manual link creation; auto-link reconciliation runs separately via auto_link post-hook

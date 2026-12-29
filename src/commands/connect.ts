@@ -55,6 +55,9 @@ import {
   reconcileOpencodeSiblingGlobal,
   writeOpencodeMcpEntry,
 } from '../core/bootstrap/opencode-json.ts';
+import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
+import { resolveBrainId } from '../core/brain-resolver.ts';
+import { getCliOptions } from '../core/cli-options.ts';
 import { promptLine } from '../core/cli-util.ts';
 import { consentGateOrExit } from '../core/consent-cli.ts';
 import {
@@ -483,9 +486,11 @@ function defaultRunBinary(binary: string, argv: string[]): { code: number; stdou
   }
 }
 
-/** Mint an OAuth client by shelling to the host's `gbrain auth register-client`. */
+/** Mint an OAuth client by shelling to `gbrain auth register-client`, on the brain this command selects. */
 function defaultRegisterOAuthClient(name: string, scopes: string): RegisterResult {
+  const brain = resolveBrainId(getCliOptions().brain);
   const r = defaultRunBinary('gbrain', [
+    ...(brain === HOST_BRAIN_ID ? [] : ['--brain', brain]),
     'auth', 'register-client', name,
     '--grant-types', 'client_credentials',
     '--scopes', scopes,

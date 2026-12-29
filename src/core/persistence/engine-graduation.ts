@@ -22,7 +22,7 @@ import { spawnSync } from 'node:child_process';
 import { BUN_START_FLAGS } from '../bun-start-flags.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { EngineConfig } from '../types.ts';
-import { configDir, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts';
+import { configDir, loadConfigFileForSave, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts';
 import { noBrainError } from '../engine-connect.ts';
 import { liveServeOwner } from '../exclusive-fix.ts';
 import { getFtsLanguage } from '../fts-language.ts';
@@ -60,6 +60,7 @@ import { CHUNK_FTS_SEED_CONFIG_KEYS } from '../search/chunk-fts-config.ts';
 import { VECTOR_HALFVEC_SEED_CONFIG_KEYS } from '../search/vector-halfvec-index.ts';
 import { kickoffPostGraduationChunkFtsBuild, resetChunkFtsStateForGraduation } from '../postgres-engine/chunk-fts-builder.ts';
 import { digestTable } from './graduation-digest.ts';
+import { forcedWipes, keepThenWipe, tableCounts, unknownRelations } from './graduation-kept-copy.ts';
 import { verifyGraduation } from './graduation-verify.ts';
 import {
   assertTargetReachable, chooseTriggerBypass, connectTargetEngines, crossCheckRoutes, probeTarget, resolveTargetRoutes, sourceEmbeddingLayout,
@@ -92,6 +93,7 @@ type Routes = TargetRoutes & { mainUrl: string; ddlUrl: string };
 export interface GraduationDeps {
   inventory: Inventory;
   assertRelationSet: typeof assertRelationSet;
+  unknownRelations: typeof unknownRelations;
   copyOrder: typeof copyOrder;
   fkClosure: typeof fkClosure;
   digestTable: typeof digestTable;
@@ -129,7 +131,7 @@ export interface GraduationDeps {
 export function defaultGraduationDeps(): GraduationDeps {
   return {
     inventory: GRADUATION_INVENTORY,
-    assertRelationSet, copyOrder, fkClosure, digestTable, verifyGraduation,
+    assertRelationSet, unknownRelations, copyOrder, fkClosure, digestTable, verifyGraduation,
     resolveTargetRoutes, targetIdentity, probeTarget, crossCheckRoutes,
     graduationBlockers, drainForGraduation, freezeSource,
     detectTriggerBypass, copyTable, copySequences, deferIndexes, buildDeferredIndexes, reenableTriggers,
@@ -488,6 +490,11 @@ async function assemblePlan(deps: GraduationDeps, input: PlanInputs, source: Bra
   const layout = source ? await sourceEmbeddingLayout(source) : { columns: [] };
   const userConfig = main && probe.gbrainSchema && !targetOurs ? await userConfigKeys(main) : [];
   const targetAcceptable = targetOurs || (probe.empty && !userConfig.length);
+  const unknown = main ? await deps.unknownRelations(main, deps.inventory) : [];
+  if (unknown.length) {
+    blockers.push({ kind: 'target_unsupported', id: 'other_tables', needsUser: true, argv: planArgvFor(input),
+      detail: `it also holds tables this gbrain doesn't know, another program's or a newer gbrain's: ${unknown.slice(0, 10).join(', ')}${unknown.length > 10 ? ` and ${unknown.length - 10} more` : ''}` });
+  }
   for (const blocker of targetProbeBlockers(probe, input.routes, layout.columns)) {
     if (blocker.kind === 'target_not_empty' && (targetOurs || input.force)) continue;
     blockers.push(blocker);
@@ -508,6 +515,11 @@ async function assemblePlan(deps: GraduationDeps, input: PlanInputs, source: Bra
       if (present?.ok) forceSnapshot.push([entry.relation, (await deps.digestTable(main, entry)).rootSha256]);
     }
   }
+  const wipes = forceSnapshot ? await forcedWipes(main!, probe.nonEmptyTables, userConfig.length) : [];
+  if (wipes.length && !probe.createPrivilege.database) {
+    blockers.push({ kind: 'target_unsupported', id: 'kept_copy_privilege', needsUser: true, argv: planArgvFor(input),
+      detail: '--force first copies what the database holds into a schema of its own, and this role may not create one' });
+  }
   const planHash = planHashOf({
     v: 1, source: { dataDir, hostId }, target: input.target.id, inventory: deps.inventory.version, schema: LATEST_VERSION,
     classes: deps.inventory.entries.map(e => `${e.relation}:${e.class}`).sort(),
@@ -521,7 +533,7 @@ async function assemblePlan(deps: GraduationDeps, input: PlanInputs, source: Bra
   const doctor = 30;
   return {
     planHash, source: { dataDir, brainId, hostId }, target: input.target, routes: { main: input.routes.main, ddl: input.routes.ddl, ...(input.routes.urlEnv ? { urlEnv: input.routes.urlEnv } : {}) },
-    triggerBypass, tables, blockers, estimateSeconds: { copy, verify, doctor, total: copy + verify + doctor },
+    triggerBypass, tables, blockers, ...(wipes.length ? { wipes } : {}), estimateSeconds: { copy, verify, doctor, total: copy + verify + doctor },
     sourceMeasured: source ? 'now' : 'at_run_start',
     nextArgv: runArgvOf({ to: input.invokedAs, ...(input.routes.urlEnv ? { urlEnv: input.routes.urlEnv } : {}) }, planHash, hatchArgs(input)),
   };
@@ -580,7 +592,7 @@ function blockerRefusal(blocker: GraduationBlocker, run: { m: GraduationManifest
     case 'foreign_host_binding':
       return foreignHostBindingError({ sourceId: blocker.argv?.at(-1) ?? blocker.id, ownerHost: /host ([0-9a-f-]+)/.exec(blocker.detail)?.[1] ?? 'another host', spelling });
     case 'target_not_empty':
-      return targetNotEmptyError({ host, tables: (probe?.nonEmptyTables ?? [blocker.id]).map(relation => ({ relation, rows: -1 })), spelling });
+      return targetNotEmptyError({ host, tables: (probe?.nonEmptyTables ?? /rows in (.+)$/.exec(blocker.detail)?.[1]?.split(', ') ?? [blocker.id]).map(relation => ({ relation })), spelling });
     case 'unsupported_platform':
       return unsupportedPlatformError({ platform: process.platform });
     case 'embedding_dimension': {
@@ -777,46 +789,27 @@ async function stepFenceTarget(run: Run, opts: { force?: boolean }): Promise<voi
     if (existing && !reuse) throw notEmpty(run, [{ relation: `persistence_graduation (run ${existing.run_id}, ${existing.state})`, rows: 1 }]);
     if (!existing) {
       const probe = await run.deps.probeTarget(routes);
-      if (!probeTargetEmpty(probe) && !opts.force) throw notEmpty(run, await tableCounts(main!, probe.nonEmptyTables));
+      if (!probeTargetEmpty(probe) && !opts.force) throw notEmpty(run, await tableCounts(main!, probe.nonEmptyTables.slice(0, 10)));
     }
     await run.deps.initTargetSchema(ddl!, run.source!);
+    await run.deps.assertRelationSet(main!, 'postgres', run.deps.inventory);
     await withGraduationRun(main!, existing?.run_id ?? run.m.runId, tx => setTargetState(tx, run.m.runId, 'copying', { sourceBrainId: run.m.source.brainId || null, sourceDataDir: run.dataDir, triggerBypass: run.m.triggerBypass }, { reuse }));
     await installGraduationFence(ddl!, run.m.runId);
     if (!opts.force) {
       const probe = await run.deps.probeTarget(routes);
-      if (!probeTargetEmpty(probe)) throw notEmpty(run, await tableCounts(main!, probe.nonEmptyTables));
+      if (!probeTargetEmpty(probe)) throw notEmpty(run, await tableCounts(main!, probe.nonEmptyTables.slice(0, 10)));
     }
-    if (opts.force) await wipeUncopiedTables(run);
-    await boundary(run, 'target_fenced');
-    return;
+  } else if ((await graduationFenceStatus(ddl!)).unfenced.length && existing!.state !== 'authoritative') await installGraduationFence(ddl!, run.m.runId);
+  if (opts.force && !run.m.keptCopy && STATE_RANK[run.m.state] <= STATE_RANK.draining) {
+    run.m.keptCopy = await keepThenWipe(main!, run.m.runId, run.deps.inventory, async () =>
+      !probeTargetEmpty(await run.deps.probeTarget(recordedRoutes(run))) || (await userConfigKeys(main!)).length > 0);
+    save(run);
   }
-  if ((await graduationFenceStatus(ddl!)).unfenced.length && existing!.state !== 'authoritative') await installGraduationFence(ddl!, run.m.runId);
-}
-
-/** `--force`: clear the tables the copy does not replace (rebuild and discard classes); carried tables are replaced by the copy. */
-async function wipeUncopiedTables(run: Run): Promise<void> {
-  const relations = run.deps.inventory.entries.filter(e => (e.class === 'rebuild' || e.class === 'discard') && e.engines.postgres && e.kind === 'table').map(e => e.relation);
-  await withGraduationRun(run.main!, run.m.runId, async tx => {
-    const present = await tx.executeRaw<{ q: string }>(`SELECT quote_ident(c.relname) AS q FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = current_schema() AND c.relkind = 'r' AND c.relname = ANY($1::text[])`, [relations]);
-    if (present.length) await tx.executeRaw(`TRUNCATE ${present.map(r => r.q).join(', ')}`);
-    await resetChunkFtsStateForGraduation(tx);
-  });
+  if (!ours) await boundary(run, 'target_fenced');
 }
 
 function notEmpty(run: Run, tables: readonly { relation: string; rows: number }[]): OperationError {
   return targetNotEmptyError({ host: run.m.routes.main, tables, spelling: spellingOf(run) });
-}
-
-async function tableCounts(engine: BrainEngine, relations: readonly string[]): Promise<Array<{ relation: string; rows: number }>> {
-  const out: Array<{ relation: string; rows: number }> = [];
-  for (const relation of relations.slice(0, 10)) {
-    const [q] = await engine.executeRaw<{ q: string | null }>('SELECT CASE WHEN to_regclass($1) IS NULL THEN NULL ELSE quote_ident($1) END AS q', [relation]);
-    if (!q?.q) continue;
-    const [n] = await engine.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${q.q}`);
-    out.push({ relation, rows: Number(n?.n ?? 0) });
-  }
-  return out;
 }
 
 /** Step 5: per-table copy with manifest checkpoints, then sequences, deferred indexes and trigger re-enable. */
@@ -988,7 +981,7 @@ async function stepAuthority(run: Run): Promise<void> {
 /** Step 8: routing flip, registry/mount rewrite, manifest `graduated`, then the caller releases lock and pause marker. */
 async function stepFlip(run: Run): Promise<void> {
   phase(run, 'flip');
-  const file = loadConfigFileOnly() ?? run.opts.config ?? ({ engine: 'pglite' } as GBrainConfig);
+  const file = loadConfigFileForSave() ?? run.opts.config ?? ({ engine: 'pglite' } as GBrainConfig);
   const next = { ...file, engine: 'postgres' as const, database_url: run.m.targetUrls!.main };
   delete (next as { database_path?: string }).database_path;
   saveConfig(next as GBrainConfig);
@@ -1018,7 +1011,7 @@ async function receiptOf(run: Run): Promise<GraduationReceipt> {
   const doctor = (row?.doctor ?? {}) as { source?: readonly string[]; target?: readonly string[]; exempted?: readonly string[] };
   return { runId: run.m.runId, state: (row?.state ?? 'authoritative') as GraduationReceipt['state'], tables: row?.table_receipts ?? [],
     triggerBypass: run.m.triggerBypass, replay: row?.replay_probe ?? { status: 'not_available', reason: 'no_uncompacted_request' }, timings: run.m.timings,
-    targetDisplayUrl: run.m.routes.main, retainedPath: graduatedPath(run.dataDir, run.m.runId), serveHandoff: run.serveHandoff,
+    targetDisplayUrl: run.m.routes.main, retainedPath: graduatedPath(run.dataDir, run.m.runId), ...(run.m.keptCopy ? { keptCopy: run.m.keptCopy } : {}), serveHandoff: run.serveHandoff,
     doctor: { source: doctor.source ?? [], target: doctor.target ?? [], exempted: doctor.exempted ?? [] } };
 }
 
@@ -1240,6 +1233,12 @@ export async function reconcileGraduation(opts: RunOptions = {}): Promise<Reconc
  */
 export async function rollbackGraduation(opts: RunOptions = {}): Promise<GraduationRollbackResult> {
   const run = loadRun(opts);
+  const kept = run.m.keptCopy;
+  const result = await rollbackRun(run, opts);
+  return kept ? { ...result, keptCopy: kept } : result;
+}
+
+async function rollbackRun(run: Run, opts: RunOptions): Promise<GraduationRollbackResult> {
   try {
     phase(run, 'rollback');
     await reconcileRun(run);
@@ -1458,7 +1457,7 @@ export async function graduationStatus(opts: Pick<GraduationInternals, 'manifest
   const receipt: GraduationReceipt | null = ours?.table_receipts ? {
     runId: m.runId, state: ours.state as GraduationReceipt['state'], tables: ours.table_receipts, triggerBypass: m.triggerBypass,
     replay: ours.replay_probe ?? { status: 'not_available', reason: 'no_uncompacted_request' }, timings: m.timings,
-    targetDisplayUrl: m.routes.main, retainedPath: graduatedPath(m.source.dataDir, m.runId),
+    targetDisplayUrl: m.routes.main, retainedPath: graduatedPath(m.source.dataDir, m.runId), ...(m.keptCopy ? { keptCopy: m.keptCopy } : {}),
   } : null;
   const to = m.invokedAs ?? 'postgres';
   const missingTombstone = m.state === 'graduated' && path?.state === 'interrupted' && !path.tombstone && Boolean(path.movedTo) && ours?.state === 'authoritative';
@@ -1469,7 +1468,7 @@ export async function graduationStatus(opts: Pick<GraduationInternals, 'manifest
   return {
     schema_version: 1, state: m.state, runId: m.runId, to, source: m.source, sourcePath: path,
     target: { identity: m.target, displayUrl: m.routes.main, row: (ours?.state ?? null) as TargetRowState | null, reachable },
-    receipt, liveRun, tables: m.tables,
+    receipt, liveRun, tables: m.tables, ...(m.keptCopy ? { keptCopy: m.keptCopy } : {}),
     ...(path?.state === 'split_brain' ? { splitBrain: await splitBrainSides(deps, path, m) } : {}),
     nextArgv,
   };

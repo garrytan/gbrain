@@ -1168,7 +1168,7 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain context-pack`, `gbrain delta`, `gbrain synthesize`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain auth`, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). `gbrain engine move` [switches a brain over](../guides/rust-engine.md), and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
@@ -1234,9 +1234,13 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 - **Links.** `resolve_slugs` finds a page by a part of its name. `get_backlinks` says what links to it: now, on a day (`as_of`), or ever, with the dates (`status: "all"`). `traverse_graph` follows links step by step. `list_pages` gives the pages that changed last, or all of them by name or time.
   `entity` is the card of somebody or something: how its page begins, what is open, its relationships with their dates, its newest facts and the pages that link to it. It takes a name, an alias or a slug, or up to 50 of them. `entity_timeline` tells what happened to it, the oldest first, and `get_recent_salience` (`gbrain salience`) which pages changed lately.
   A link counts only if the caller may read the pages at both ends and the one that says it, and no count, type or notice tells of others. `whoami` says who the caller is to the brain, what he can read and where his saves go; `facts_source` is where `remember` puts facts, if that is another source.
-- **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
-  `[{"sha256": "…", "member": "alice", "name": "Alice's laptop", "source": "team", "read_only": false}]`. The last three are optional: a name for Git, the source it saves to, and whether it only
-  reads. It is read again for each request.
+- **Sessions.** `context_pack` is the brief at the start of one: the cards of up to 8 people or things, what is open with them, five facts about each, and the ten newest facts of all. `delta` gives the pages and facts that came since a time, a cursor, or the last call with the same `session_id`. The brain's owner gets his private notes in both,
+  with his own token and on the brain's machine; `include_private: false` leaves them out of one call, and `gbrain config set context.private_notes false` out of all. Then nothing comes from a source that he alone reads either. A command that OpenClaw runs gets none, because other people read along there. Nobody else gets anything that is marked private, not even what is his; what isn't marked in a source of his own is in his brief. Where a session was is in a small file in `~/.gbrain/delta-sessions/`, not in the brain, and goes after a week.
+- **Broad questions.** `synthesize` finds up to 40 passages and 20 saved facts that the caller may read, and the chat model that is set up (`chat_model` in the config, or `GBRAIN_MODEL`) answers from them with the page of each claim. Each answer costs money. Without a model it refuses, and nothing is searched.
+- **HTTP, with a key for each agent.** `gbrain serve --http` answers on 127.0.0.1. `gbrain auth create <name>` makes a key and shows it once. With `--member <id>` it reads and saves as that member; without, it reads and saves only what isn't private, as plain
+  `gbrain serve` over stdio does. `--source <id>` is where it saves if a call names no source, and with `--scopes read` it can't save. The key's name is in Git with everything it saves. `gbrain auth list` shows them, and after `gbrain auth revoke <name>` the next request
+  with it gets 401. Each stands by its SHA-256 in a file of its own, `http-keys/<name>.json` beside `config.json`. A key written by hand can stand in `config.json` instead: `"http_tokens": [{"sha256": "…", "member": "alice", "name": "alice-laptop", "source": "team", "read_only": false}]`, with `"member": null` for nobody's. Both are read again for each request.
+  `/health` answers without a key and says nothing about the brain. Signing in with OAuth, the admin page and keys that read only some sources aren't there.
 - **Who gets nothing.** An unknown or disabled member, also in a session that is already open: the error is `access_member_disabled`, and the question goes to no embedding model. A token that isn't listed gets 401. A request that names
   other people or a room (`on_behalf_of`, `room`, `guest`) is refused.
 - **What changes meanwhile.** If a page the caller could read is made private, taken away or purged while a question is answered, or anything the answer rests on is
@@ -1259,9 +1263,14 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   replaced which is what was saved, never read from wording: two notes that disagree aren't recognised as a change. A fact that was only ended isn't
   listed, nor one whose replacement the caller can't read. `query` and `search` don't look for a question's words in saved facts; `recall` does.
 - **Switching a search off.** `GBRAIN_SEARCH_ARMS` or `search_arms` in the config: `hybrid`, `keyword` or `vector`.
-- **Reranking, off unless it is named.** `GBRAIN_SEARCH_RERANK` or `search_rerank`: `llama-server-reranker:<model>`. The model reads the first 25 passages
-  again. It runs at `LLAMA_SERVER_RERANKER_BASE_URL`, on this machine or another; the address must start with `http://`, because the engine has no TLS yet. If it fails, the order stays as it was and
-  `_meta.retrieval.rerank` says why.
+- **Reranking.** A model reads the first passages again and sorts them, with the same settings, providers and time limit as on Postgres: on in `balanced` and `tokenmax` once the
+  model's key is there (`voyage:rerank-3-lite` unless you name another), off in `conservative`. It gets the question and the first 25 passages (50 in `tokenmax`, and up to 50 for a higher `limit`), and only
+  what this caller's search found, so for the owner private pages too, but no page that you marked `embed_skip`: that one keeps its place. A provider that is down, slow or refuses costs only the sorting: the answer keeps its order, and `degraded` and
+  `_meta.retrieval.rerank` say why. A page that is closed or changed meanwhile isn't shown for its old text. `search` with `match: keyword`, lists and a brain without embeddings send nothing. Results that are there for another name keep their places
+  between the others.
+- **Search settings.** They have the names they have on Postgres and are in config.json, set with `gbrain config set`: `search.mode`, `search.reranker.enabled`, `search.reranker.model`, `search.reranker.top_n_in`,
+  `search.reranker.timeout_ms`, `search.contextual_retrieval` and `search.contextual_retrieval_disabled`. A value that means nothing is an error, never a default. `GBRAIN_SEARCH_RERANK` or `search_rerank`
+  stands above them: `none`, or a model such as `llama-server-reranker:<model>`. `gbrain engine copy` says which of them your Postgres brain has. A running `gbrain serve` keeps to a changed one from the next call on.
 
 What it does differently from the PostgreSQL engine today:
 
@@ -1271,6 +1280,8 @@ What it does differently from the PostgreSQL engine today:
 | Titles are searched on their own, as a list beside keywords and vectors | Every passage is found by the words of its page's title too, and the title alone is one more entry in the keyword list. A result says when it matched |
 | Ranks are added up, and mixed with the cosine (0.7 and 0.3) | How well a page fits is added up, not its rank: where its score lies between that of any page and the best one. Keyword points only count for the share of the question's words that the passage has |
 | Title, backlink, salience, recency and intent boosts | None yet |
+| The reranker also gets more passages of the same conversation and of rare words, and `search.reranker.top_n_out` can cut the answer after it | It gets the first passages as they are, and `top_n_out` isn't there: with `offset` every result would no longer come exactly once |
+| In `tokenmax`, a passage is embedded with its page's title and an outline that a model writes for it | With the title only, also in `balanced`; no call is paid for an outline. Embeddings that are there stay as they are: a new title alone embeds nothing again |
 | At most 60% of the results from one page type | No such limit, for lists or anything else |
 | Rows carry `page_id` and `chunk_id` | They don't: gaps in the numbers would tell a caller about pages it can't see |
 | `recall` ranks facts for a question by words and by meaning | By words only: a fact needs more than a third of the question's words, so two of three or four. Its `facts_degraded` says `keyword_only` |
@@ -1287,10 +1298,17 @@ What it does differently from the PostgreSQL engine today:
 | `traverse_graph` takes `hops`. A walk is as long as it has to be | It refuses `hops`. A walk stops after 5,000 links or 20,000 pages, nearest first, and says so (`graph_walk_truncated`) |
 | A page type that no page has is accepted if the schema pack has it | Only types of pages that the caller can read |
 | `entity` gives `aka` in small letters, and with `include_meta` also `aka_sources`, `identity_excerpt`, `identity_siblings`, `possible_duplicates`, `records` and `text_mentions` | Names as they are written, and none of the others. If other pages have the name too, or none has it and some are called nearly so, they are in `suggestions` |
+| `entity` lists in `newer_mentions` what other pages said since the page last changed | It doesn't. `get_backlinks` has them, and `delta` what changed since a time |
+| A fact's `confidence` in `context_pack` falls with its age | It is what was saved |
+| Over MCP, text that an agent wrote comes back between lines that call it source material | It comes back as it is. `trust_tier` says who wrote it |
 | `entity` with `variants` guesses other spellings of a name | It refuses `variants: true`. The three names that are most alike are in `suggestions` |
 | `last_retrieved_at` says when a page was last read | It is `null`: reading a page writes nothing |
 | `entity_timeline` has the paragraph and the number of each entry, and entries of every page that names somebody | `paragraph_id`, `anchor` and `timeline_id` are `null`. An entry on another page counts if it names him and one of the two pages links to the other |
 | `get_recent_salience` has an `emotional_weight` that a nightly job works out, and `recency_bias: "on"` | The weight is always 0, and only `flat` is taken. Pages are ranked by how lately they changed and how many takes they have |
+| `context_pack` looks for a name's words if no page has it, and takes `min_trust`, `include_quarantined`, `counterparty`, `intent`, `profile`, `include_rules` and, from a prompt hook, `window`. With `memory.core.enabled` a pack begins with the core memory | It says which names it didn't find and what is most alike (`entity_not_found`), and refuses those arguments by name. There is no core memory. Facts have a `fact_id`, and no number |
+| `delta` takes `since_slug`, `at_risk`, `project` and `beliefs`, says in `cursor_arms` how far it read, and keeps a session's place in the database | It refuses them by name, and has no `cursor_arms`. A cursor is good on this engine only: after a move, pass `since` once |
+| `synthesize` also reads takes and what a metric did over time, and keeps the answer for `gbrain feedback` | It reads pages and saved facts. Nothing of the question or the answer is kept |
+| `synthesize` finds its pages with several searches and by the names in a question | With one, the same as `query`, and with `recall` for the facts |
 | `whoami` lists every capability that needs setting up, and has the features `room` and `known_names_v1` | Embeddings only, and neither feature |
 | `correct` takes `checks` and `resume`, asks at the terminal for a short code, and puts approved rules in front of a session. `gbrain correct` has `--scoped`, `explain` and `--question` | It refuses them by name. A rule is a page that `query` finds, and no session starts with it yet. The answer says so |
 | A rule for a team that a member states is saved as his proposal, and the owner approves it with `gbrain rules approve` | The owner approves it by saving the same rule with `correct`; the proposal's answer has the whole call in `next` |
@@ -1328,7 +1346,7 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **Pushing is up to you.** Commits stay on this machine unless the source's `push` in `sources.json` is `"usual"` (the repository's own remote; `gbrain sources add --push` sets it) or `{"to": "name"}`. Until then every answer about a committed save says
   that it's only on this machine, and why if a push fails. `gbrain-engine status <dir>` says it for each source, with what waits for a person and which of the repository's hooks don't run for these commits.
 - **Found by meaning.** A save never waits for the embedding model and never fails because of it: until its embedding is there, a page is found by its words, and a search that lacks any says `[gbrain degraded: …]`.
-  GBrain then has the passages embedded with the `embedding_model` of the config: after a save on the command line in a process of its own, and in `gbrain serve` as it runs, once a minute at least. An edit pays only for the passages it changed, and one GBrain at a time
+  GBrain then has the passages embedded with the `embedding_model` of the config, each with its page's title before it: after a save on the command line in a process of its own, and in `gbrain serve` as it runs, once a minute at least. An edit pays only for the passages it changed, and one GBrain at a time
   does it. All passages go to that model, those of private pages too, except pages with `embed_skip: true` between the `---` lines. If the model doesn't answer, everything stays as it is and is tried again.
   `gbrain embed` does it now, `gbrain embed --dry-run` says what is missing, what it would cost at most, why the last try failed and which passages the model refuses. Above $0.50, or 10,000 passages at an unknown price, nothing starts by itself: `gbrain embed` asks,
   and `--yes` answers. The brain must have been made with a column for this model: its name and width in small letters with `_` between them, as in `voyage_voyage_4_2048` for 2048 numbers from `voyage:voyage-4`. `gbrain embed` says which ones it has.

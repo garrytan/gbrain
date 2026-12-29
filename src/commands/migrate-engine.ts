@@ -13,7 +13,8 @@ import { opError } from '../core/ops/contract.ts';
 import { sqlEngineKind } from '../core/sql-engine-kind.ts';
 import { ItemRun } from '../core/item-failure.ts';
 import { createEngine } from '../core/engine-factory.ts';
-import { loadConfig, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, getDbUrlSource, type GBrainConfig } from '../core/config.ts';
+import { forgetOpenedDatastore, recordOpenedDatastore } from '../core/opened-datastores.ts';
+import { loadConfig, loadConfigFileForSave, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, getDbUrlSource, type GBrainConfig } from '../core/config.ts';
 import { clearLegacyMigrationReceipt, stampLegacyMigrationReceiptAfterClose } from '../core/pglite-leftovers-check.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EffectiveDateSource, EngineConfig, Page, PageKind } from '../core/types.ts';
@@ -38,7 +39,8 @@ import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { readClosedSources } from '../core/belief/closed-sources.ts';
 import { copyPurgedFactIds, skipPurgedFactIds } from '../core/facts/purge-places.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
-import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { clearTargetKeepingCopy } from './migrate-force.ts';
 import {
   copyMigrationFiles,
   countMigrationFiles,
@@ -1047,7 +1049,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       return;
     }
   } else {
-    targetConfig.database_path = opts.targetPath !== undefined ? (await import('../core/pglite-path-guard.ts')).resolvePgliteDatabasePath(opts.targetPath) : gbrainPath('brain.pglite');
+    targetConfig.database_path = opts.targetPath !== undefined ? (await import('../core/pglite-path-guard.ts')).resolvePgliteDatabasePath(opts.targetPath) : gbrainPath('brain.pglite'); forgetOpenedDatastore(targetConfig.database_path);
   }
   const targetId = migrationTargetId(targetConfig);
 
@@ -1092,10 +1094,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     if (opts.force) {
       console.log('--force: wiping target brain...');
       clearManifest(); // A wipe that fails must not leave a manifest calling the wiped pages copied.
-      await targetEngine.transaction(async tx => {
-        await tx.executeRaw('DELETE FROM pages');
-        await clearForcedTarget(tx);
-      });
+      await clearTargetKeepingCopy(targetEngine, targetConfig);
       manifest = null;
     } else if (conflict && conflict !== 'other') {
       nonEmptyMessage = conflict.why;
@@ -1113,7 +1112,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   }
   if (nonEmptyMessage) {
     console.error(nonEmptyMessage);
-    console.error('Run with --force to overwrite, or migrate to an empty brain.');
+    console.error('Run with --force to replace it (gbrain keeps and names a copy first), or migrate to an empty brain.');
     try { await targetEngine.disconnect(); } finally { resumeAutopilot(); }
     setCliExitVerdict(1);
     return;
@@ -1310,15 +1309,16 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     }
     // #13003: takes go last, so a run that fails anywhere before leaves none on the target for the next one to replace.
     if (restLanded && projectionsFailed === 0) {
-      const existingFile = (await import('../core/config.ts')).loadConfigFileOnly() ?? ({} as GBrainConfig);
-      const newConfig: GBrainConfig = {
-        ...existingFile,
+      // Read again at the switch, so a setting another command saves while the takes copy is kept. A config nobody can read stops the run here, before them.
+      const before = loadConfigFileForSave();
+      const switchedConfig = (): GBrainConfig => ({
+        ...(loadConfigFileForSave() ?? before),
         engine: opts.targetEngine,
         ...(opts.targetEngine === 'postgres'
           ? { database_url: targetConfig.database_url, database_path: undefined }
           : { database_path: targetConfig.database_path, database_url: undefined }),
-      };
-      takesResult = await copyTakesAndSwitch(sourceEngine, targetEngine, { run, purge_count: manifest.purge_count }, () => { saveConfig(newConfig); configSwitched = true; }, progress);
+      });
+      takesResult = await copyTakesAndSwitch(sourceEngine, targetEngine, { run, purge_count: manifest.purge_count }, () => { saveConfig(switchedConfig()); configSwitched = true; if (targetConfig.database_path) recordOpenedDatastore(targetConfig.database_path); }, progress);
     }
     if (configSwitched) {
       // An exported connection-string env var overrides the file config for
