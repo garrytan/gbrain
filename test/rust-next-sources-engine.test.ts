@@ -182,13 +182,14 @@ describe.skipIf(!PROGRAM)('sources with the real engine', () => {
     const was = readFileSync(list);
     repository('later', { 'a.md': 'The dribblewick stool\n' });
     writeFileSync(list, 'not a list');
-    expect((await gbrain(['sources', 'add', 'later', '--path', at('later')])).code).not.toBe(0);
+    expect((await gbrain(['sources', 'add', 'later', '--path', at('later'), '--federated'])).code).not.toBe(0);
     writeFileSync(list, was);
     expect((await listed()).later?.local_path ?? null).toBe(null);
     expect((await gbrain(['sources', 'add', 'later', '--path', at('later')])).code).toBe(0);
     expect(await found('dribblewick')).toEqual(['a']);
+    expect(await found('dribblewick', 'alice')).toEqual([]);
 
-    const both = await Promise.all([1, 2, 3].map(() => gbrain(['sources', 'add', 'twin'])));
+    const both = await Promise.all([[], [], ['--push']].map(push => gbrain(['sources', 'add', 'twin', ...push])));
     expect(both.some(b => b.code === 0), both.map(b => b.all).join()).toBe(true);
     expect((await gbrain(['put', 'a-page', '--source', 'twin'], {}, 'The dribblewick bench\n')).code).toBe(0);
     expect((await gbrain(['sync', '--source', 'twin'])).code).toBe(0);

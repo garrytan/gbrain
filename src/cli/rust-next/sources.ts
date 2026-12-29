@@ -1,5 +1,5 @@
 /** `gbrain sources` and `gbrain sync` on the opt-in rust-next engine: the Git repositories a brain follows. The engine reads and lists them; this reads the arguments. */
-import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { runAttach, runDetach } from '../../commands/sources-dry-run.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
@@ -7,7 +7,7 @@ import { getCliOptions } from '../../core/cli-options.ts';
 import type { GBrainConfig } from '../../core/config.ts';
 import { gitChildEnv } from '../../core/git-env.ts';
 import { cloneRepo, parseRemoteUrl } from '../../core/git-remote.ts';
-import { opError, type OperationError } from '../../core/ops/contract.ts';
+import { opError } from '../../core/ops/contract.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { isValidSourceId } from '../../core/source-id.ts';
 import { resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
@@ -137,20 +137,20 @@ function branchOf(path: string): string {
   return branch;
 }
 
-const NOT_CLONED = 'Check the address, and that git on this machine may read it. Nothing was added.';
-function parsed(url: string): string {
-  try { return parseRemoteUrl(url).url; } catch (e) { throw usage((e as Error).message.trim(), NOT_CLONED); }
+/** Makes a repository beside its place and moves it there at once, so nobody finds half of one, and what somebody else has made there meanwhile stays. */
+function make(root: string, fill: (at: string) => void) {
+  mkdirSync(dirname(root), { recursive: true });
+  const beside = mkdtempSync(join(dirname(root), '.new-'));
+  try {
+    const at = join(beside, 'files');
+    mkdirSync(at);
+    fill(at);
+    try { renameSync(at, root); } catch (e) {
+      if (!existsSync(root)) throw e;
+      throw new Error(`There is something in ${root} already.`);
+    }
+  } finally { rmSync(beside, { recursive: true, force: true }); }
 }
-/** Makes the folder. Of two that make the same one, only one has made it, and only that one may take it away again. */
-function isNew(folder: string): boolean {
-  mkdirSync(dirname(folder), { recursive: true });
-  try { mkdirSync(folder); return true; } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    throw e;
-  }
-}
-/** The engine says these before it follows or writes down anything. */
-const NOT_FOLLOWED = new Set(['same_source_twice', 'overlapping_path', 'source_exists', 'invalid_source', 'relative_path', 'no_sources', 'repository_shared', 'push_differs']);
 
 async function add(gbrain: GBrainConfig, config: RustNextConfig, args: string[]) {
   const { word, flags, json } = read('gbrain sources add', args, ['--path', '--url', '--clone-dir'], ['--federated', '--no-federated', '--push', '--no-harden', '--json'], 1);
@@ -165,27 +165,14 @@ async function add(gbrain: GBrainConfig, config: RustNextConfig, args: string[])
   const same = !!there?.path && real(there.path) === real(root) && real(root) !== undefined;
   // One whose folder is gone can get another: that's how it's said that the folder was moved.
   if (real(there?.path) && !same) throw usage(`The source ${id} is ${there!.path} already.`, 'Choose another name.');
-  let made = false;
-  const undo = () => { if (made) rmSync(root, { recursive: true, force: true }); };
-  if (!path && !same) {
-    const address = url && parsed(url);
-    if (address || !existsSync(join(root, '.git'))) made = isNew(root);
-    try {
-      if (address) cloneRepo(address, root, { depth: 0 });
-      else if (!existsSync(join(root, '.git'))) git(root, 'init', '-q', '-b', 'main');
-    } catch (e) {
-      undo();
-      throw usage((e as Error).message.trim(), url ? NOT_CLONED : `Check that git can write to ${root}. Nothing was added.`);
+  if (!path && !same && (url || !existsSync(join(root, '.git')))) {
+    const fill = (at: string) => { if (url) cloneRepo(parseRemoteUrl(url).url, at, { depth: 0 }); else git(at, 'init', '-q', '-b', 'main'); };
+    try { make(root, fill); } catch (e) {
+      // Without an address, one that somebody has made meanwhile does as well.
+      if (url || !existsSync(join(root, '.git'))) throw usage((e as Error).message.trim(), existsSync(root) ? `Nothing was added. If you want what is there, name it with --path ${root}.` : `Nothing was added. Check ${url ? 'the address, and that git on this machine may read it' : 'that git can write there'}.`);
     }
   }
-  let added: { added: boolean; open: boolean };
-  try {
-    added = await ask(config, { op: 'add_source', place: { source: id, root, branch: same && there?.branch ? there.branch : branchOf(root), push: flags.has('--push') ? 'usual' : 'never' }, open }) as typeof added;
-  } catch (e) {
-    // After any other error the engine may have it.
-    if (NOT_FOLLOWED.has((e as OperationError).reason ?? '')) undo();
-    throw e;
-  }
+  const added = await ask(config, { op: 'add_source', place: { source: id, root, branch: same && there?.branch ? there.branch : branchOf(root), push: flags.has('--push') ? 'usual' : 'never' }, open }) as { added: boolean; open: boolean };
   const [done] = (await ask(config, { op: 'sync', source: id, pull: false })).synced as Synced[];
   embedLater(gbrain);
   const pages = (await all(config)).find(s => s.id === id)!;
@@ -196,7 +183,7 @@ async function add(gbrain: GBrainConfig, config: RustNextConfig, args: string[])
     say(added.open ? 'Everybody in this brain reads what isn\'t private in it.' : `Only you read it. \`gbrain sources federate ${id}\` lets everybody in this brain read what isn't private in it.`);
     say(pages.pushes ? 'What is saved there is pushed to its remote.' : 'What is saved there is committed and stays on this machine.');
   }
-  if (added.open !== open && !added.added) note(`Who reads ${id} was set before, and stays as it was.`);
+  if (added.open !== open) note(`Who reads ${id} was set before, and stays as it was.`);
   for (const line of troubles(done!)) note(`  ${line}`);
   if (left) note(`  not committed, so not read: ${plural(left, 'page')}. Commit them, and they're read by themselves.`);
   if (done!.error) { note(`  ${done!.error}`); setCliExitVerdict(1); }

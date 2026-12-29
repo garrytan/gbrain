@@ -3,6 +3,7 @@
 mod common;
 use common::{Test, git, place, repository, edit};
 use gbrain_records::access::Caller;
+use gbrain_records::rows::{Change, Settings};
 use gbrain_sources::Push;
 use std::path::PathBuf;
 
@@ -214,4 +215,54 @@ fn two_sources_on_one_branch_are_pushed_together_or_not_at_all() {
     let pushed = gbrain_sources::Place { push: Push::Usual, ..two.clone() };
     assert!(t.add(&pushed).unwrap_err().to_string().contains("push_differs"));
     t.add(&two).unwrap();
+}
+
+#[test]
+fn a_folder_that_is_gone_from_the_main_checkout_counts_for_every_other_checkout() {
+    let mut t = Test::new("checkouts");
+    let all = other(&t, "all", "vault/c.md", "text c\n");
+    let tree = t.dir.at("tree");
+    git(&all, &["worktree", "add", "-q", "-b", "side", tree.to_str().unwrap()]);
+    t.places.push(place("vault", &all.join("vault")));
+    t.open();
+    // Also in a brain that doesn't say who its owner is.
+    t.commit(&Change::PutSettings(Settings { owner: String::new() }));
+    t.source("vault", "owner");
+    let side = gbrain_sources::Place { branch: "side".into(), ..place("n", &tree.join("vault")) };
+    assert!(t.add(&side).unwrap_err().to_string().contains("repository_shared"));
+    std::fs::rename(all.join("vault"), t.dir.at("away")).unwrap();
+    t.open();
+    assert!(t.gone().contains_key("vault"));
+    assert!(t.add(&side).unwrap_err().to_string().contains("repository_shared"));
+}
+
+#[test]
+fn nothing_is_pushed_from_a_branch_whose_other_source_stays_here() {
+    let mut t = Test::new("stays");
+    let all = other(&t, "all", "one/c.md", "text c\n");
+    commit(&all, "two/d.md", "text d\n");
+    let there = t.dir.at("there");
+    git(&t.dir.at("."), &["clone", "-q", "--bare", all.to_str().unwrap(), there.to_str().unwrap()]);
+    git(&all, &["remote", "add", "origin", there.to_str().unwrap()]);
+    git(&all, &["fetch", "-q"]);
+    git(&all, &["branch", "-q", "-u", "origin/main"]);
+    let was = git(&there, &["rev-parse", "main"]);
+    // Somebody wrote it into the list by hand.
+    t.places.push(gbrain_sources::Place { push: Push::Usual, ..place("one", &all.join("one")) });
+    t.places.push(place("two", &all.join("two")));
+    t.open();
+    commit(&all, "two/e.md", "text e\n");
+    t.push("one").unwrap();
+    assert!(t.now("one").unwrap().push.unwrap().contains("push_differs"));
+    assert_eq!(git(&there, &["rev-parse", "main"]), was);
+
+    std::fs::rename(all.join("two"), t.dir.at("away")).unwrap();
+    t.open();
+    assert!(t.gone().contains_key("two"));
+    t.push("one").unwrap();
+    assert_eq!(git(&there, &["rev-parse", "main"]), was);
+    t.places.pop();
+    t.open();
+    t.push("one").unwrap();
+    assert_ne!(git(&there, &["rev-parse", "main"]), was);
 }

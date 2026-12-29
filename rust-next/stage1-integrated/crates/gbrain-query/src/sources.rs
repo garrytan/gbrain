@@ -57,10 +57,6 @@ impl Brain {
         }
         // What can't be followed is refused before anything is written down.
         let new = if there.is_none() { Some(brain.ready(place)?) } else { None };
-        // Until it's known who reads them, only the command line on this machine reads its pages.
-        if self.row(id).is_none() {
-            self.save(&Change::PutSource(Source { id: id.clone(), owner_only: !open, ..Source::default() }), &BTreeMap::new())?;
-        }
         // A copy has the folders inside its own by their short names there.
         let mut all: Vec<Place> = listed(SOURCES, &std::fs::read(dir.join(SOURCES))?)?;
         let root = |p: &Place| dir.join(&p.root).canonicalize().ok();
@@ -69,6 +65,10 @@ impl Brain {
             all.retain(|p| p.source != *id);
             all.push(place.clone());
             keep(dir, SOURCES, &serde_json::to_vec_pretty(&all)?)?;
+        }
+        // Until it's known who reads them, only the command line on this machine reads its pages.
+        if self.row(id).is_none() {
+            self.save(&Change::PutSource(Source { id: id.clone(), owner_only: !open, ..Source::default() }), &BTreeMap::new())?;
         }
         // Last: nobody saves into a source that the next start wouldn't know.
         if let Some(new) = new {

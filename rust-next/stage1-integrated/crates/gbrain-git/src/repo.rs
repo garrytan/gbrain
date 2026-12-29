@@ -237,6 +237,12 @@ fn is_file(mode: &str) -> bool {
     matches!(mode, "100644" | "100755")
 }
 
+/// Git's folder of the repository that this one would be in, also if it isn't there.
+pub fn repository_of(folder: &Path) -> Option<PathBuf> {
+    let there = folder.ancestors().find(|f| f.is_dir())?;
+    line(git(there).args(["rev-parse", "--path-format=absolute", "--git-common-dir"])).ok().map(PathBuf::from)
+}
+
 impl Repo {
     /// The repository that `root` is in, or is a folder of. `branch` is the one saves go to, such as `main`.
     pub fn open(root: &Path, branch: &str, step: Step) -> Result<Self> {
@@ -290,11 +296,6 @@ impl Repo {
     /// Git's folder. Two sources with the same one are in one repository.
     pub fn repository(&self) -> &Path {
         &self.shared
-    }
-
-    /// The whole checkout that the source's folder is in.
-    pub fn checkout(&self) -> &Path {
-        &self.files.top
     }
 
     pub(crate) fn git(&self) -> Command {

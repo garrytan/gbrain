@@ -943,8 +943,11 @@ impl Inner {
         let mut why = match s.find_remote() {
             Ok(None) => None,
             Err(why) => Some(why),
-            Ok(Some(remote)) => match s.repo.push(&remote) {
-                Ok(done) => not_there(&remote, done).err(),
+            Ok(Some(remote)) => match self.pushed_alike(&self.sources.read().unwrap().clone(), s) {
+                Ok(()) => match s.repo.push(&remote) {
+                    Ok(done) => not_there(&remote, done).err(),
+                    Err(e) => Some(e.to_string()),
+                },
                 Err(e) => Some(e.to_string()),
             },
         };

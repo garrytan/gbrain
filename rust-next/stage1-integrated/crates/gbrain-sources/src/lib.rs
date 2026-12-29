@@ -414,17 +414,7 @@ impl Brain {
             }
         }
         self.apart(all, new, false)?;
-        let beside = |s: &&Arc<Source>| {
-            let is_same = s.repo.repository() == new.repo.repository() && s.place.branch == new.place.branch;
-            is_same && s.place.push != new.place.push
-        };
-        match all.values().find(beside) {
-            None => Ok(()),
-            Some(s) => refuse(format!(
-                "push_differs: {name} and {} are on the same branch of one repository, so their commits are pushed together or not at all",
-                s.place.source
-            )),
-        }
+        self.pushed_alike(all, new)
     }
 }
 /// One that can be followed.
@@ -477,25 +467,38 @@ impl Inner {
     /// `only_ours`: it counts only if this one is for one person alone, and not if the other is.
     fn apart(&self, all: &BTreeMap<String, Arc<Source>>, s: &Source, only_ours: bool) -> Result<()> {
         let access = self.engine.store.newest().access.clone();
-        let whose = |name: &str| access.private_to(name).map_or("", |w| w);
-        let ours = whose(&s.place.source);
+        let whose = |name: &str| {
+            let it = access.sources.iter().find(|a| a.id == name);
+            it.map_or("", |a| &a.private_to)
+        };
+        let name = &*s.place.source;
+        let ours = whose(name);
         if only_ours && ours.is_empty() {
             return Ok(());
         }
-        // Where a folder that is gone belongs can only be told from its place.
-        let gone = self.gone();
-        let gone = gone.values().map(|(p, _)| &*p.source).filter(|name| real(&gone[*name].0.root).starts_with(s.repo.checkout()));
-        let here = all.values().filter(|o| o.repo.repository() == s.repo.repository());
-        let other = here.map(|o| &*o.place.source).chain(gone).find(|name| *name != s.place.source && whose(name) != ours);
-        match other {
+        let beside = self.beside(all, s);
+        let Some(other) = beside.iter().map(|p| &*p.source).find(|o| whose(o) != ours) else { return Ok(()) };
+        let (alone, with) = if ours.is_empty() { (other, name) } else { (name, other) };
+        refuse(format!("repository_shared: {alone} is for one person alone, and its repository is that of {with} too. Give it one of its own"))
+    }
+    /// A branch is pushed as a whole. So one source's commits would go along with another's that is pushed.
+    fn pushed_alike(&self, all: &BTreeMap<String, Arc<Source>>, s: &Source) -> Result<()> {
+        let is_unlike = |p: &&Place| p.branch == s.place.branch && p.push != s.place.push;
+        match self.beside(all, s).iter().find(is_unlike) {
             None => Ok(()),
-            Some(other) => {
-                let (alone, with) = if ours.is_empty() { (other, &*s.place.source) } else { (&*s.place.source, other) };
-                refuse(format!(
-                    "repository_shared: {alone} is for one person alone, and its repository is that of {with} too. Give it one of its own"
-                ))
-            }
+            Some(p) => refuse(format!(
+                "push_differs: {} and {} are on the same branch of one repository, so their commits are pushed together or not at all",
+                s.place.source, p.source
+            )),
         }
+    }
+    /// The other sources in this one's repository, also those that are gone.
+    fn beside(&self, all: &BTreeMap<String, Arc<Source>>, s: &Source) -> Vec<Place> {
+        let is_same = |repository: &Path| repository == s.repo.repository();
+        let here = all.values().filter(|o| is_same(o.repo.repository())).map(|o| o.place.clone());
+        let gone = self.gone().into_values().map(|(p, _)| p);
+        let gone = gone.filter(|p| gbrain_git::repository_of(&p.root).is_some_and(|r| is_same(&r)));
+        here.chain(gone).filter(|p| p.source != s.place.source).collect()
     }
     /// Before anything else, so that whoever may not save learns nothing from the answer.
     fn ask(&self, check: &dyn Fn(&Access) -> Result<()>) -> Result<()> {
