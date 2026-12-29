@@ -219,6 +219,7 @@ async function narrowerFenceLines(engine: HeldExec, rows: readonly PageRef[], pe
   if (keys.length) try {
     const found = await engine.listHeldFenceCells(keys);
     held = new Set(found.map(f => `${f.source_id}\u0000${f.slug}\u0000${Number(f.row_num)}\u0000${f.claim}`));
+  // silent-read-ok: no answer holds every such line, which hides more and never less
   } catch { held = null; }
   return rows.map((row, i) => perRow[i]!
     .filter(l => !held || row.source_id == null || held.has(`${row.source_id}\u0000${row.slug}\u0000${l.rowNum}\u0000${l.claim}`)).map(l => l.line));
