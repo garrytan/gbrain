@@ -6,8 +6,9 @@
  *     (meeting, calendar event, media, image, transcript), nor a document
  *     (conversation, email, source, note, inbox);
  *   - `founded` / `invested_in` / `advises` never point at a temporal or
- *     media page nor a document (#9727; people found, invest and advise
- *     together, so a person target keeps them).
+ *     media page nor a document (#9727);
+ *   - `founded` / `invested_in` never point at a person (#14749: "[[people/x]]
+ *     is a co-founder" says what x is, not what the subject founded).
  * With no target type, the slug's directory decides (`people/`, `meetings/`,
  * `calendar/`, `cal/`, `emails/`, ...). Every other target is allowed, so
  * pack-defined organization types keep working.
@@ -62,7 +63,8 @@ export function edgeTakesVerb(sourceType: string | null | undefined, verb: strin
   const isOrgSource = !!sourceType && ORG_SOURCE_TYPES.has(sourceType);
   if (verb === 'works_at' && isOrgSource) return false;
   if (verb === 'invested_in' && isPersonTarget) return false;
-  if ((verb === 'founded' || verb === 'advises') && isOrgSource && isPersonTarget) return false;
+  if (verb === 'founded' && isPersonTarget) return false;
+  if (verb === 'advises' && isOrgSource && isPersonTarget) return false;
   return true;
 }
 
