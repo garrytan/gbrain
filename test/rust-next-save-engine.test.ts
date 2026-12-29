@@ -391,6 +391,107 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     await Promise.all([bob.end(), alice.end(), agent.end(), olga.end()]);
   }, 60_000);
 
+  test('a text is kept once, however often it is sent, and never over another page', async () => {
+    const [carol, bob] = await Promise.all([session('carol', 'team'), session('bob', 'team')]);
+    const note = { content: 'The snorble pump leaks.\n\nSee [[people/alice-example]].', request_id: 'c1' };
+    const kept = await carol.call('capture', note);
+    expect(kept.slug).toMatch(/^inbox\/\d{4}-\d\d-\d\d-[0-9a-f]{8}$/);
+    expect(kept).toMatchObject({ source_id: 'team', state: 'committed', channel: 'capture', request_id: 'c1' });
+    const [page, whole] = [await carol.call('get_page', { slug: kept.slug }), await carol.call('get_page', { slug: kept.slug, include_content: true })];
+    expect({ type: page.type, at: page.frontmatter.captured_at, via: page.frontmatter.captured_via, words: whole.content.includes(note.content) }).toEqual({ type: 'note', at: expect.any(String), via: 'capture-mcp', words: true });
+    // The time in it is another one by now, and it is the same call.
+    expect((await carol.call('capture', note)).revision).toBe(kept.revision);
+    expect((await carol.call('capture', { ...note, content: 'Another' })).refused).toBe('idempotency_conflict');
+    expect(await bob.call('capture', { content: note.content })).toMatchObject({ slug: kept.slug, revision: kept.revision, noop: true });
+    expect((await bob.call('capture', { content: 'Mine', slug: 'older' })).refused).toBe('revision_required');
+    expect((await bob.call('capture', { content: ' \n ' })).refused).toBe('invalid_params');
+    const event = await bob.call('capture', { content: 'We met.', slug: 'events/met', type: 'event', who: 'people/alice-example, people/bob-example', where: 'Lisbon' });
+    expect((await bob.call('get_page', { slug: event.slug })).type).toBe('event');
+    const own = await bob.call('capture', { content: '---\nvisibility: private\n---\nThe grommish letter', source_id: 'bob' });
+    expect(own.visibility).toBe('private');
+    expect((await carol.call('get_page', { slug: own.slug, source_id: 'bob' })).refused).toBe('page_not_found');
+    const typed = await gbrain(['capture', 'The flimwick valve', '--source', 'team', '--quiet']);
+    expect({ code: typed.code, out: typed.out }).toEqual({ code: 0, out: expect.stringMatching(/^inbox\/\S+\n$/) });
+    expect((await carol.call('query', { query: 'flimwick' }))[0].slug).toBe(typed.out.trim());
+    const piped = await gbrain(['capture', '--stdin', '--slug', 'notes/piped', '--source', 'team', '--json'], '# Piped\n');
+    expect(piped.json()).toMatchObject({ slug: 'notes/piped', status: 'created_or_updated', source_kind: 'capture-cli', revision: expect.any(String), source_id: 'team' });
+    expect((await gbrain(['capture', 'x', '--slug', 'notes/piped', '--source', 'team'])).code).not.toBe(0);
+    await Promise.all([carol.end(), bob.end()]);
+  }, 60_000);
+
+  test('a line is added to a timeline in its place, once, and the rest of the page stays', async () => {
+    const carol = await session('carol', 'team');
+    const body = '# Dana\n\nLikes  tea.\n\n## Timeline\n\n- **2026-03-01** | chat — Joined\n';
+    await carol.call('put_page', { slug: 'people/dana-example', content: body });
+    const entry = { slug: 'people/dana-example', date: '2026-04-02', summary: 'Moved to Porto', source: 'chat with Dana' };
+    const added = await carol.call('add_timeline_entry', entry);
+    expect(added).toMatchObject({ status: 'ok', state: 'committed', bullet: '- **2026-04-02** | chat with Dana — Moved to Porto' });
+    expect(await carol.call('add_timeline_entry', entry)).toMatchObject({ status: 'skipped', reason: 'duplicate' });
+    const text = (await carol.call('get_page', { slug: entry.slug, include_content: true })).content as string;
+    expect(text.replace(`${added.bullet}\n`, '').endsWith(body)).toBe(true);
+    expect(await carol.call('add_timeline_entry', { ...entry, date: '2026-02-30' })).toMatchObject({ refused: 'invalid_params' });
+    expect((await carol.call('add_timeline_entry', { ...entry, slug: 'people/nobody-example' })).refused).toBe('page_not_found');
+    // --source says from whom it is, and names no source of the brain.
+    const typed = await gbrain(['timeline-add', entry.slug, '2026-05-01', 'Bought a boat', '--source', 'a letter'], '', { GBRAIN_SOURCE: 'team' });
+    expect({ code: typed.code, err: typed.err }).toMatchObject({ code: 0 });
+    expect((await carol.call('get_page', { slug: entry.slug, include_content: true })).content).toContain('- **2026-05-01** | a letter — Bought a boat');
+    await carol.end();
+  }, 60_000);
+
+  test('a correction puts the fact right and keeps the rule, and only the owner decides for everybody', async () => {
+    const [alice, carol, olga] = await Promise.all([session('alice', 'team'), session('carol', 'team'), session('olga', 'team')]);
+    const facts = async (who: typeof alice, entity: string) => (await who.call('recall', { entity })).facts.map((f: { fact: string }) => f.fact);
+    const about = { provenance: 'chat', content_origin: 'user_said' };
+    // Her own.
+    const wrong = await alice.call('remember', { ...about, fact: 'Erin is the CTO', entity: 'people/erin-example' });
+    const mine = { rule: 'Never call Erin the CTO.', fact_id: String(wrong.id), corrected_fact: 'Erin is VP Engineering', request_id: 'r1' };
+    const done = await alice.call('correct', mine);
+    expect(done).toMatchObject({ state: 'committed', scope: 'me', source_id: 'alice', effect: { rule: 'active', fact: 'replaced', standing: false }, next: null });
+    expect(await facts(alice, 'people/erin-example')).toEqual(['Erin is VP Engineering']);
+    const again = await alice.call('correct', mine);
+    expect({ ...again, note: done.note }).toEqual(done);
+    expect(await alice.call('correct', { receipt_id: done.receipt_id })).toEqual(done);
+    expect((await alice.call('correct', { rule: mine.rule })).refused).toBe('rule_exists');
+    const rule = await alice.call('get_page', { slug: `rules/${done.rule_id}`, source_id: 'alice' });
+    expect(rule).toMatchObject({ type: 'rule', visibility: 'private', frontmatter: { status: 'active', rule: mine.rule, receipt: done.receipt_id } });
+    for (const other of [carol, olga]) {
+      expect((await other.call('get_page', { slug: `rules/${done.rule_id}`, source_id: 'alice' })).refused).toBe('page_not_found');
+      expect((await other.call('correct', { receipt_id: done.receipt_id })).refused).toBe('correct_receipt_not_found');
+    }
+    // For everybody: a member proposes it.
+    const shared = await carol.call('remember', { ...about, fact: 'Frank left', entity: 'people/frank-example', share: true });
+    const ours = { rule: 'Never say that Frank left.', fact_id: String(shared.id), scope: 'team' };
+    const asked = await carol.call('correct', ours);
+    expect(asked).toMatchObject({ state: 'proposed', effect: { rule: 'proposed', fact: 'unchanged' }, next: { who: 'owner', mcp: { tool: 'correct', arguments: { ...ours, source_id: 'team' } } } });
+    expect(await facts(carol, 'people/frank-example')).toEqual(['Frank left']);
+    const slug = `rules/${asked.rule_id}`;
+    const proposed = await carol.call('get_page', { slug, include_content: true });
+    expect(await carol.call('put_page', { slug, content: proposed.content.replace('status: proposed', 'status: active'), expected_revision: proposed.revision })).toMatchObject({ refused: 'rule_owner_only' });
+    expect((await carol.call('delete_page', { slug, expected_revision: proposed.revision })).refused).toBe('rule_owner_only');
+    expect((await carol.call('correct', { rule: 'Only for me' })).refused).toBe('rule_owner_only');
+    const agreed = await olga.call(asked.next.mcp.tool, asked.next.mcp.arguments);
+    expect(agreed).toMatchObject({ state: 'committed', effect: { rule: 'active', fact: 'withdrawn' } });
+    expect(await facts(carol, 'people/frank-example')).toEqual([]);
+    expect((await carol.call('get_page', { slug })).frontmatter).toMatchObject({ status: 'active', attribution: expect.stringMatching(/carol|codex.*approved/) });
+    // At the terminal it is the owner.
+    const typed = await gbrain(['correct', 'Write dates as 2026-03-01.', '--scope', 'team', '--source', 'team', '--json']);
+    expect(typed.json()).toMatchObject({ state: 'committed', effect: { rule: 'active', fact: 'unchanged' } });
+    expect((await gbrain(['correct', 'status', typed.json().receipt_id])).out).toContain('is active');
+    expect((await gbrain(['correct', '--scoped', 'Drafts only', '--json'])).json().code).toBe('engine_capability_missing');
+    await Promise.all([alice.end(), carol.end(), olga.end()]);
+  }, 60_000);
+
+  test('how much is remembered in a conversation is said, and nothing is saved', async () => {
+    const [alice, reader] = await Promise.all([session('alice', 'team'), session('alice', 'team', ['--access', 'read-only'])]);
+    const said = [];
+    for (const mode of ['off', 'salient', 'all', 'brain']) said.push(await alice.call('memory_conversation_mode', { mode }));
+    expect(said.map(r => [r.mode, r.effective_mode, r.persisted])).toEqual([['off', 'off', false], ['salient', 'salient', false], ['all', 'all', false], ['brain', 'off', false]]);
+    expect(new Set(said.map(r => r.rule_text)).size).toBe(3);
+    expect((await alice.call('memory_conversation_mode', { mode: 'loud' })).refused).toBe('invalid_params');
+    expect((await reader.call('memory_conversation_mode', { mode: 'all' })).refused).toBe('permission_denied');
+    await Promise.all([alice.end(), reader.end()]);
+  }, 60_000);
+
   test('the engine takes every argument that a tool shows', async () => {
     const agent = await session(undefined, 'team');
     for (const { name, inputSchema } of (await agent.tools()).filter(t => !READS.includes(t.name))) {

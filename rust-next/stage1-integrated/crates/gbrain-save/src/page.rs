@@ -209,7 +209,7 @@ fn guarded(file: &str) -> Vec<Range<usize>> {
     out
 }
 
-fn no_markers(text: &str) -> Result<()> {
+pub(crate) fn no_markers(text: &str) -> Result<()> {
     if MARKERS.iter().any(|m| text.contains(m)) {
         return refuse(
             "edit_protected_span",

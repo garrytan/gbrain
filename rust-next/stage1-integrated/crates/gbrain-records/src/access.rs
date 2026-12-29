@@ -162,6 +162,11 @@ impl Access {
     pub fn is_everybodys(&self, source: &str) -> bool {
         self.bound_to(source).is_empty()
     }
+    /// Whether anybody besides its owner has a name in this brain.
+    pub fn is_shared(&self) -> bool {
+        let owner = &self.settings.owner;
+        self.members.values().any(|m| !m.disabled && m.id != *owner)
+    }
     pub fn is_archived(&self, source: &str) -> bool {
         self.source(source).is_some_and(|s| s.archived)
     }

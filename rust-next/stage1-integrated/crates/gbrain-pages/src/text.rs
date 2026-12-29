@@ -112,7 +112,7 @@ pub fn without_code(text: &str, sure: bool) -> Cow<'_, str> {
 }
 
 /// `## Timeline` or `## History`, and what comes after the word.
-fn timeline_heading(line: &str) -> Option<&str> {
+pub fn timeline_heading(line: &str) -> Option<&str> {
     let line = trim(line).strip_prefix("##")?;
     let word = line.trim_start_matches(space);
     let rest = after(word, "timeline").or_else(|| after(word, "history"))?;

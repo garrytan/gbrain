@@ -211,6 +211,6 @@ fn what_cannot_be_asked_is_refused() {
 fn everybody_can_ask_who_he_is() {
     let t = Test::new("whoami");
     let who = |who: &str| t.run(who, "whoami", &json!({}))["answer"].clone();
-    assert_eq!(who("bob"), json!({ "member": "bob", "is_owner": false, "shared": true, "write_source": "bob", "read_sources": ["bob", "team"] }));
-    assert_eq!(who("olga"), json!({ "member": "olga", "is_owner": true, "shared": true, "write_source": "team", "read_sources": ["alice", "bob", "team"] }));
+    assert_eq!(who("bob"), json!({ "member": "bob", "is_owner": false, "shared": true, "own_source": "bob", "owns": ["bob"], "write_source": "bob", "read_sources": ["bob", "team"] }));
+    assert_eq!(who("olga"), json!({ "member": "olga", "is_owner": true, "shared": true, "own_source": "team", "owns": ["team"], "write_source": "team", "read_sources": ["alice", "bob", "team"] }));
 }
