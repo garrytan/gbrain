@@ -918,6 +918,10 @@ export function factValues({ writtenConfidence: _confidence, writtenClaimValue: 
   return values;
 }
 
+/** #10055: SQL for whether context cell `cell` is only what `replacedFact` wrote over the saved `context`: the reference, and that context after it. */
+export const onlySupersededMarkerSql = (cell: string, context: string): string =>
+  `(${cell} ~* '^superseded by #[0-9]+$' OR regexp_replace(${cell},'^superseded by #[0-9]+ [|] ','','i') IS DISTINCT FROM ${cell} AND regexp_replace(${cell},'^superseded by #[0-9]+ [|] ','','i')=btrim(${context}))`;
+
 /** A row replaced by row `by` (null when the replacing fact has no row on this page): struck, keeping what its context said beside the reference (#13567). */
 export function replacedFact(fact: ParsedFact, by: number | null, validUntil?: string): ParsedFact {
   const marker = by === null ? 'superseded' : `superseded by #${by}`;
