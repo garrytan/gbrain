@@ -20,6 +20,7 @@ import type { OperationContext, AuthInfo } from '../core/operations.ts';
 import { asSegmentedWriteRefusal } from '../core/page-body/page-shape.ts';
 import type { Operation, OperationMeta } from '../core/ops/contract.ts';
 import { withRequestConfigSnapshot, withoutRequestConfigSnapshot } from '../core/config-snapshot.ts';
+import { withPackPrivacy } from '../core/context/own-session.ts';
 import { currentCallerAccess, withCallerAccess } from '../core/search/private-visibility.ts';
 import { appliedAccessSummary, boundIdentity, identityLookupUnavailable, remoteCallerAccess, requireStdioMember, stdioBindingUnread } from '../core/access/caller.ts';
 import { credentialScopeFor, requesterScopeGate, requesterScopeRefuses, requiresRequesterScope, withServesReread, type RequesterScopeNotice } from '../core/access/requester-scope.ts';
@@ -1462,7 +1463,10 @@ async function dispatchResolvedCall(
     // #5575 CEO-18: a floored connection only reaches read ops that enforce its floor.
     enforceReadTrustFloor(ctx.auth, op);
     // GBRA-156: a read op does not change what the hook reads, so it runs beside the handler (a degraded engine's reconnect stays the handler's).
-    const metaHook = namesOwnSources(safeParams, readHomeSource(ctx)) ? undefined : opts.metaHook;
+    const hotMemory = namesOwnSources(safeParams, readHomeSource(ctx)) ? undefined : opts.metaHook;
+    // The facts beside a pack leave out what the pack leaves out (`include_private`, `context.private_notes`).
+    const metaHook: typeof hotMemory = !hotMemory || (name !== 'context_pack' && name !== 'delta') ? hotMemory
+      : (op, own) => withPackPrivacy(own, safeParams.include_private, async () => hotMemory(op, own));
     const earlyMeta = metaHook && op.mutating === false && !isEngineDegraded(engine) ? runMetaHook(metaHook, name, ctx) : undefined;
     const sharedStdio = ctx.transport === 'stdio' && !ctx.auth &&
       (op.requiredScopes?.length || ['list_skills', 'get_skill', 'get_skill_asset', 'list_brain_skillpack'].includes(name));

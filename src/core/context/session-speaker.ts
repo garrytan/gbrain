@@ -39,6 +39,7 @@ import { spawnSync } from '../spawn.ts';
 import { basename, dirname, join } from 'node:path';
 import { isOwnMark, replaceFile } from './corpus-marks.ts';
 import { isOtherCodexClient } from '../transcripts/codex.ts';
+import { terminalHost } from './terminal-host.ts';
 import { corpusFileSessionId, SPEAKER_SIDECAR_SUFFIX, speakerFileName } from './corpus-segments.ts';
 
 export const SESSION_AGENT_ENV = 'GBRAIN_SESSION_AGENT';
@@ -78,7 +79,7 @@ export interface SpeakerSidecar {
 }
 
 /** One process in the hook's ancestry, nearest first: its pid, its argv and whether it writes to a terminal. */
-export interface AncestorProcess { pid: number; args: string[]; terminal?: boolean }
+export interface AncestorProcess { pid: number; args: string[]; terminal?: boolean; /** The init process of a container whose own programs aren't below it: the walk left the container instead. */ entered?: true }
 
 type Env = Record<string, string | undefined>;
 
@@ -158,7 +159,7 @@ export function readProcessAncestry(startPid: number = process.ppid): AncestorPr
 }
 
 /** `whole` is true only when the walk read every ancestor up to the init process. */
-function walkAncestry(startPid: number): { out: AncestorProcess[]; whole: boolean } {
+function walkAncestry(startPid: number): { out: AncestorProcess[]; whole: boolean; entered: boolean } {
   const out: AncestorProcess[] = [];
   const deadline = Date.now() + ANCESTRY_BUDGET_MS;
   const procfs = existsSync('/proc/self/stat');
@@ -171,16 +172,16 @@ function walkAncestry(startPid: number): { out: AncestorProcess[]; whole: boolea
       pid = p.ppid;
     }
   } catch { /* unreadable: what was read stands */ }
-  return { out, whole: pid <= 1 };
+  return { out, whole: pid <= 1, entered: pid === 0 };
 }
 
 /** Every ancestor, the init process included (a container may run its agent there), or null when one could not be read. */
 function wholeAncestry(): AncestorProcess[] | null {
-  const { out, whole } = walkAncestry(process.ppid);
+  const { out, whole, entered } = walkAncestry(process.ppid);
   if (!whole) return null;
   try {
     const init = existsSync('/proc/self/stat') ? linuxParent(1) : psParent(1, ANCESTRY_BUDGET_MS);
-    return init ? [...out, { pid: 1, args: init.args }] : null;
+    return init ? [...out, { pid: 1, args: init.args, ...(entered ? { entered: true as const } : {}) }] : null;
   } catch { // silent-read-ok: an ancestor that cannot be read is not known to be the owner's
     return null;
   }
@@ -200,13 +201,6 @@ const OWNER_TYPED_HOSTS: Record<string, RegExp> = {
 /** A program that stands between a harness and the hook it runs: a shell, or gbrain's own launcher. */
 const startsHook = (args: readonly string[]) => /^-?(ba|da|z|fi|k)?sh$/.test(base(args[0] ?? '')) || /^gbrain/.test(base(args[0] ?? '')) || (/^(bun|node)$/.test(base(args[0] ?? '')) && /gbrain/.test(args[1] ?? ''));
 const flagged = (args: readonly string[], ...flags: string[]) => args.some((a) => flags.some((f) => a === f || a.startsWith(`${f}=`)));
-
-/** What a program in a harness's ancestry stands for: a shell passes the terminal on, a multiplexer keeps it open, a script runtime opened it itself. */
-const SHELL_LIKE = /^-?((ba|da|z|fi|k)?sh|login|sudo|su|env)$/;
-const MULTIPLEXER = /^(tmux|screen)\b/i;
-const SCRIPT_RUNTIME = /^(node|bun|deno|python[\d.]*|ruby|perl|php|java|expect|script|unbuffer|socat|ttyd)$/i;
-/** Terminals that run in such a runtime themselves: the VS Code server's and two written in Python. */
-const RUNTIME_TERMINAL = /--type=ptyHost\b|\/(terminator|guake)(\s|$)/;
 
 /** Whether someone is attached to the tmux or screen session the hook runs in; false when that cannot be read. */
 function multiplexerAttached(env: Env): boolean {
@@ -230,10 +224,10 @@ interface SessionOwnerQuery {
  * Whose session the hook runs in; only `owner` brings private notes into its context (own-session.ts). `owner`: it runs in
  * a terminal, in the editor or desktop app, or is hosted by remote control. `other`: a program started it, a chat channel
  * feeds it, it is a named agent, under OpenClaw, or an enforced member runs it. `unsure`: the ancestry cannot be read or
- * holds a program GBrain doesn't know, a script opened the terminal, or nobody is attached to its tmux or screen. A
- * Codex session that an app-server runs goes by the client its rollout (`transcript`) names (appServerSession). A
- * compiled program that types into a terminal it opened looks like the owner: its author names it with
- * GBRAIN_SESSION_AGENT.
+ * holds a program GBrain doesn't know, no terminal, editor or login GBrain knows opened the terminal (terminal-host.ts), or
+ * nobody is attached to its tmux or screen. A Codex session that an app-server runs goes by the client its rollout
+ * (`transcript`) names (appServerSession). A script that logs in with a terminal of its own (`ssh -tt`) or types into a container's
+ * shell (`docker exec -it`) looks like the owner: its author names it with GBRAIN_SESSION_AGENT.
  */
 export function whoseSession(opts: SessionOwnerQuery): SessionOwner {
   const { env } = opts;
@@ -317,7 +311,9 @@ function codexTerminals(): CodexTerminal[] {
   return [...processes.values()].filter((p) => p.uid === uid && harnessOfArgs(p.args.slice(0, 1)) === 'codex' && !NO_TERMINAL_CODEX(p.args)).map((p) => {
     const ancestry: AncestorProcess[] = [];
     for (let at: typeof p | undefined = p; at && ancestry.length < 64; at = processes.get(at.ppid)) ancestry.push(at);
-    return { ancestry, env: environment(p.pid, p.line) };
+    // One that can't be followed up to the init process, or out of its container, can't be placed.
+    const top = ancestry.at(-1)! as typeof p;
+    return { ancestry, env: top.ppid === 0 ? environment(p.pid, p.line) : null };
   });
 }
 
@@ -338,10 +334,10 @@ function appServerSession(opts: SessionOwnerQuery): SessionOwner {
 
 /** `owner` when a person can be typing into the terminal the harness runs in, by the program that opened it. */
 function typedInto(above: readonly AncestorProcess[], opts: { env: Env; attached?: (env: Env) => boolean }): SessionOwner {
-  const host = above.find((p) => !SHELL_LIKE.test(base(p.args[0] ?? '')));
-  const name = base(host?.args[0] ?? '');
-  if (MULTIPLEXER.test(name)) return (opts.attached ?? multiplexerAttached)(opts.env) ? 'owner' : 'unsure';
-  return SCRIPT_RUNTIME.test(name) && !RUNTIME_TERMINAL.test(host!.args.join(' ')) ? 'unsure' : 'owner';
+  const host = terminalHost(above);
+  // A person who names himself the owner vouches for a terminal GBrain doesn't know.
+  if (host === 'unknown') return opts.env[SESSION_AGENT_ENV]?.trim().toLowerCase() === 'owner' ? 'owner' : 'unsure';
+  return host === 'typed' || (host === 'multiplexer' && (opts.attached ?? multiplexerAttached)(opts.env)) ? 'owner' : 'unsure';
 }
 
 /** The ancestry the hook's shell recorded in `GBRAIN_HOOK_ANCESTRY` before it detached, else the live one. */
