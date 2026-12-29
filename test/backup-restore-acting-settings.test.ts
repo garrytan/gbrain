@@ -53,6 +53,7 @@ const cli = (home: string, args: string[], extra: Record<string, string> = {}) =
 const ADDRESS = 'https://user-part.example.invalid/path-part?query-part=1';
 const FILE_SETTINGS = {
   minions: { terminal_hook: ['/bin/sh', '/srv/hook-part.sh'], coalesce: true },
+  spend: { hook: ['/bin/sh', '/srv/hook-part.sh'] },
   provider_base_urls: { openai: ADDRESS, voyage: ADDRESS },
   azure_openai_endpoint: ADDRESS, azure_openai_use_entra: '1', azure_openai_deployment: 'kept-deployment',
   skills: { resolver: { router: true, router_base_url: ADDRESS, router_api_key_env: 'SOME_KEY', pins: { catalog: ['instruction-part'] }, per_harness: {
@@ -148,7 +149,7 @@ describe('a restored pglite brain', () => {
   test('has none of the acting settings in its config file, and every other one', () => {
     const config = readConfig(into);
     expect(Object.fromEntries(Object.keys(FILE_SETTINGS).map(key => [key, config[key]]))).toEqual({ minions: { coalesce: true }, azure_openai_deployment: 'kept-deployment', skills: { resolver: { router: true, per_harness: { codex: { top_k: 2 }, hermes: { owner_sender_ids: ['owner-1'] }, openclaw: { router: false } } } },
-      google: { broker_joint_probe: 5 }, mcp: { publish_skills: false }, memory: { visibility_posture: 'private' }, wakeshift: {}, push: {}, consent: {} });
+      google: { broker_joint_probe: 5 }, mcp: { publish_skills: false }, memory: { visibility_posture: 'private' }, wakeshift: {}, push: {}, consent: {}, spend: {} });
     for (const { key } of ACTING_SETTINGS) expect({ key, value: key.split('.').reduce<any>((v, k) => v?.[k], config) }).toEqual({ key, value: undefined });
   });
 
@@ -182,6 +183,7 @@ describe('a restored pglite brain', () => {
 
   test('names each one, and shows only the host of an address', () => {
     for (const { key } of ACTING_SETTINGS) expect(output).toContain(`Removed setting ${key.replace('*', 'codex')}`);
+    expect(output).toContain('gbrain config set spend.hook');
     expect(output).toContain('provider_base_urls.openai (user-part.example.invalid)');
     const receipt = readFileSync(join(into, 'restore-receipt.json'), 'utf8');
     for (const part of ['path-part', 'query-part', 'hook-part', 'SOME_KEY', 'instruction-part', 'key-part']) { expect(output).not.toContain(part); expect(receipt).not.toContain(part); }
