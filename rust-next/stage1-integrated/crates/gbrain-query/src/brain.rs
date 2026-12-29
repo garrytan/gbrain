@@ -93,7 +93,7 @@ pub struct Brain {
     pub(crate) saving: Mutex<()>,
     pub(crate) embedding: Mutex<()>,
     /// It's a copy of another brain.
-    is_copy: bool,
+    pub(crate) is_copy: bool,
     /// Saves since the last flush.
     pub unflushed: AtomicU64,
 }
@@ -104,8 +104,17 @@ pub fn indexed<'a>(title: &str, chunks: impl IntoIterator<Item = &'a str>) -> Ve
     with_title.chain([(TITLE, title.to_owned())]).collect()
 }
 
+/// Writes one of the brain's own lists, whole or not at all.
+pub(crate) fn keep(dir: &Path, name: &str, what: &[u8]) -> std::io::Result<()> {
+    let part = dir.join(format!("{name}.new"));
+    std::fs::write(&part, what)?;
+    std::fs::File::open(&part)?.sync_all()?;
+    std::fs::rename(&part, dir.join(name))?;
+    std::fs::File::open(dir)?.sync_all()
+}
+
 /// One of the brain's own lists.
-fn listed<T: serde::de::DeserializeOwned>(name: &str, kept: &[u8]) -> Result<T> {
+pub(crate) fn listed<T: serde::de::DeserializeOwned>(name: &str, kept: &[u8]) -> Result<T> {
     serde_json::from_slice(kept).map_err(|e| {
         Error::Refused(format!("list_unreadable: {name} in the brain's folder is damaged, or a newer version of GBrain wrote it: {e}. Nothing was changed"))
     })
@@ -149,12 +158,7 @@ impl Brain {
         }
         std::fs::create_dir_all(dir)?;
         std::fs::set_permissions(dir, Permissions::from_mode(0o700))?;
-        let keep = |name: &str, what: Vec<u8>| {
-            let part = dir.join(format!("{name}.new"));
-            std::fs::write(&part, what)?;
-            std::fs::File::open(&part)?.sync_all()?;
-            std::fs::rename(&part, dir.join(name))
-        };
+        let keep = |name: &str, what: Vec<u8>| keep(dir, name, &what);
         if let Some(places) = places {
             keep(SOURCES, serde_json::to_vec_pretty(places)?)?;
         }

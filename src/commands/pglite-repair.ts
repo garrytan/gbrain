@@ -29,6 +29,7 @@ import { consentGate } from '../core/consent-cli.ts';
 import { loadConfig, gbrainPath } from '../core/config.ts';
 import { acquireLock, releaseLock, LiveServeLockError, msSinceLastReap } from '../core/pglite-lock.ts';
 import {
+  BackupCopyError,
   clearRepairFailedMarker,
   inspectPgliteDataDir,
   readRepairFailedMarker,
@@ -85,9 +86,11 @@ The default gbrain engine (PGLite) can fail to open after an unclean shutdown
 (commonly a macOS-upgrade reboot) with "RuntimeError: Aborted()". The cause is
 torn WAL/checkpoint state on disk, not a macOS WASM bug. This command resets
 the WAL in place (pg_resetwal semantics): data files are preserved;
-transactions not checkpointed before the corruption may be lost, and indexes
-are not rebuilt, so run \`gbrain reindex --vectors\` afterwards. The
-pre-repair pg_wal + pg_control are kept in a sibling backup directory.
+transactions not checkpointed before the corruption may be lost. A copy of the
+whole folder is made first, in a sibling backup directory; without room for it
+nothing is changed. The next open rebuilds the indexes from the rows and names
+any row it can't read. Then run \`gbrain reindex --vectors\`: the vector
+indexes are not rebuilt.
 
 Usage:
   gbrain pglite-repair --dry-run [--json] [--path <dir>]   diagnose only
@@ -132,13 +135,9 @@ function emitError(jsonOutput: boolean, code: string, message: string): void {
 const BACKUP_SUFFIX = WAL_REPAIR_BACKUP_SUFFIX;
 const REPAIR_RISK = WAL_REPAIR_RISK;
 
-/** The exact undo of a WAL reset: the reset pg_wal set aside, the backed-up pg_wal and pg_control put back (run with gbrain stopped). */
+/** The exact undo of a repair, with gbrain stopped: the repaired folder set aside, the copy of the old one in its place. */
 export function restoreCommand(dataDir: string, backupPath: string): string {
-  return [
-    ['mv', join(dataDir, 'pg_wal'), join(backupPath, 'pg_wal.reset-aside')],
-    ['mv', join(backupPath, 'pg_wal'), join(dataDir, 'pg_wal')],
-    ['cp', join(backupPath, 'pg_control'), join(dataDir, 'global', 'pg_control')],
-  ].map(argv => shellQuote(argv)).join(' && ');
+  return [['mv', dataDir, `${dataDir}.repaired`], ['mv', backupPath, dataDir]].map(argv => shellQuote(argv)).join(' && ');
 }
 
 const repairPlan = walRepairPlan;
@@ -266,7 +265,7 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
     why: `The brain does not open cleanly (${diagnosis.verdict}: ${diagnosis.detail}); a WAL reset (pg_resetwal semantics) lets it open with its data files intact.`,
     risk: `${REPAIR_RISK} Undo, with gbrain stopped: ${restoreCommand(dataDir, `${dataDir}${BACKUP_SUFFIX}<timestamp>`)} (the run prints the exact backup path and restore command).`,
     user_message: `Your brain at ${dataDir} cannot open cleanly. Reset its write-ahead log now? Pages and facts on disk are kept, `
-      + 'but changes from just before the crash may be lost; the old log is kept in a backup folder.',
+      + 'but changes from just before the crash may be lost; a copy of the whole old folder is kept beside it.',
     argv: ['gbrain', 'pglite-repair', ...(opts.customPath ? ['--path', opts.customPath] : []), ...(opts.jsonOutput ? ['--json'] : [])],
     preview_argv: ['gbrain', 'pglite-repair', ...(opts.customPath ? ['--path', opts.customPath] : []), '--dry-run', '--json'],
     plan_hash: plan.plan_hash,
@@ -337,7 +336,7 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
         );
         return 1;
       }
-      recordRepairAttempt(dataDir, 'failed', null);
+      if (!(err instanceof BackupCopyError)) recordRepairAttempt(dataDir, 'failed', null);
       emitError(opts.jsonOutput, 'repair_failed', String((err as Error)?.message ?? err));
       return 1;
     }
@@ -372,9 +371,9 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
       console.log(`  Data dir:      ${receipt.dataDir}`);
       console.log(`  Backup:        ${receipt.backupPath}`);
       console.log(`  Reset segment: ${receipt.resetSegment} (timeline ${receipt.timelineId}, ${receipt.walSegSize / (1024 * 1024)}MB segments)`);
-      console.log('  Un-checkpointed transactions may be lost, and indexes are not rebuilt.');
+      console.log('  Un-checkpointed transactions may be lost. The next command that opens the brain rebuilds its indexes from the rows and names any row it can\'t read.');
       console.log(`  Undo (with gbrain stopped): ${restoreCommand(receipt.dataDir, receipt.backupPath)}`);
-      console.log('  Next: rebuild the vector indexes with `gbrain reindex --vectors` (it reopens the brain), then run `gbrain doctor`.');
+      console.log('  Next: rebuild the vector indexes too, with `gbrain reindex --vectors` (it opens the brain), then run `gbrain doctor`.');
     }
     return 0;
   } finally {
