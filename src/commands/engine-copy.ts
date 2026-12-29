@@ -3,7 +3,7 @@
  * `gbrain engine compare --to <folder>`: the proof alone. Postgres is only read, in one read-only transaction, so both see one moment of it.
  */
 import { existsSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../core/brain-copy/read-postgres.ts';
 import { loadConfig, toEngineConfig } from '../core/config.ts';
@@ -11,6 +11,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { constructEngine } from '../core/engine-construct.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
+import { engineProgram } from '../core/rust-next/program.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
 
@@ -29,7 +30,7 @@ const HELP = [
   'If it was stopped, run the same command again and it goes on. If the brain has changed since, start again with an empty folder.',
   'compare does the second half alone. A brain that has changed since the copy shows as different.',
   '',
-  'The Postgres brain is only read. The program gbrain-engine is needed: set GBRAIN_RUST_NEXT_BIN, or rust_next_bin in config.json, to its absolute path.',
+  'The Postgres brain is only read. The engine\'s program is fetched if it isn\'t here yet: gbrain engine install rust-next.',
   'Exit codes: 0 everything is there, 1 something differs or the command failed, 2 usage error.',
 ].join('\n');
 
@@ -40,7 +41,7 @@ interface Compared { compared: Record<string, number>; here: Record<string, numb
 
 /** Sends the lines to the program, which answers in lines. `from` gets its answer to the first one and says what comes next, or nothing. */
 async function converse(bin: string, what: string, dir: string, begin: unknown, from: (first: Record<string, unknown>) => AsyncIterable<string> | null, heard: (said: Record<string, unknown>) => void): Promise<Record<string, unknown>> {
-  const cannotStart = (e: unknown) => opError('config_error', `${bin} couldn't be started: ${(e as Error).message}`, 'Set GBRAIN_RUST_NEXT_BIN, or rust_next_bin in config.json, to the absolute path of a built gbrain-engine.');
+  const cannotStart = (e: unknown) => opError('config_error', `${bin} couldn't be started: ${(e as Error).message}`, 'If GBRAIN_RUST_NEXT_BIN or rust_next_bin in config.json names it, correct that, or remove it, and gbrain fetches the program of its own release.');
   // One that still answers questions from this copy has it open. The next question starts it again.
   if (existsSync(dir)) spawnSync(bin, ['stop', dir], { stdio: 'ignore' });
   const child = spawn(bin, [what, dir], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -93,11 +94,6 @@ function reason(errors: string): { code: string; message: string } {
   } catch { return { code: '', message: line || 'it said nothing' }; }
 }
 
-function program(): string {
-  const bin = process.env.GBRAIN_RUST_NEXT_BIN || (loadConfig() as { rust_next_bin?: string } | null)?.rust_next_bin;
-  if (!bin || !isAbsolute(bin)) throw opError('config_error', 'This command needs the absolute path of the gbrain-engine program.', 'Set GBRAIN_RUST_NEXT_BIN, or rust_next_bin in config.json.');
-  return bin;
-}
 async function openPostgres(): Promise<BrainEngine> {
   const config = loadConfig();
   if (!config || config.engine !== 'postgres') throw opError('config_error', `Only a Postgres brain can be copied, and this one is ${config ? `on ${config.engine}` : 'not set up'}.`, 'Run it where config.json names the Postgres brain.');
@@ -124,7 +120,7 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
   const dir = resolve(to);
   let engine: BrainEngine | undefined;
   try {
-    const bin = deps.bin ?? program();
+    const bin = deps.bin ?? await engineProgram(loadConfig());
     engine = await (deps.open ?? openPostgres)();
     return await engine.transaction(tx => withEngineScope(tx, async () => {
       await atOneMoment(tx);
