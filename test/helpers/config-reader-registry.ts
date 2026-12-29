@@ -141,6 +141,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/commands/doctor/skill-checks.ts', expr: 'key', why: P },
   { file: 'src/commands/init-mode-picker.ts', expr: 'k', why: P },
   { file: 'src/commands/models.ts', expr: 'overrideKey', why: 'per-task model override key from the model-tier table (models.* prefix)' },
+  { file: 'src/commands/search.ts', expr: 'k', why: 'search modes --reset prints the old value of each mode override it removes (SEARCH_MODE_CONFIG_KEYS, search.*)' },
   { file: 'src/commands/search.ts', expr: 'parts[3]', why: 'search tune --apply re-reads the key its recommendation just wrote, to reconcile a thrown write (search.* knobs from tune-recommendations.ts apply_command)' },
   { file: 'src/commands/skillpack/harness.ts', expr: 'key', why: P },
   { file: 'src/core/advisor/collect-setup-smells.ts', expr: 'key', why: P },
