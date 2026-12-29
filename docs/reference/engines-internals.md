@@ -1201,6 +1201,11 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   A row the file never had stays beside the page. `src/core/brain-copy/` reads Postgres and knows nothing about the
   engine. It sends one JSON line per page, with its file, versions, links, entries and takes, and one per fact, source and member, to `gbrain-engine copy` and then to `gbrain-engine compare`.
   A new table must be put in one list of `src/core/brain-copy/tables.ts`: until then a brain with rows in it is refused.
+- **Moving there and back.** `gbrain engine move --to <folder>` closes the old brain for saves, copies, compares and changes `config.json`; `gbrain engine back` brings back what was saved since ([guide](../guides/move-to-rust-engine.md)).
+  A copy notes the number of every page and fact that isn't as it was copied, in the transaction that changes it. `gbrain-engine back <folder>` answers on its input and output with those, and with who reads what.
+  `src/core/brain-copy/closed.ts` is the lock: triggers in the old brain that name the state (`closing`, `moved`, `returning`) in the comment of their function. `bring-back.ts` saves each noted page with `put_page` as the owner, in the database alone, then reads all of them again
+  and compares. Its rule: a difference is `lost` (missing, or private there and open here), which always stops, or `text`, which the owner may accept. `bring-access.ts` narrows what was narrowed and only names what was opened.
+- **The format of the folder.** An engine opens the formats named in `gbrain-records/src/store.rs` (`OLDEST` to `FORMAT`) and raises an older one at once, in one transaction. An older engine refuses a newer folder (`brain_newer`) and changes nothing.
 - **Purging.** A `purge` line in a file for `load` erases the page of that name, or if there is none, the deleted ones that had it (`were_deleted` says how many), without asking
   again. Pages the brain had made from its words are deleted for good with it, and are in no answer and no index from then on. `load` names them
   (`deleted_for_good`), because their own text stays in `records.redb` until they are purged by name too. Facts, takes, links and timeline entries taken from the purged page go from every other page

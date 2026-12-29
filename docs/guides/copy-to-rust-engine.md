@@ -1,7 +1,7 @@
 # Copy a Postgres brain into the new Rust engine
 
 > **This is a copy, not a moved brain.** You can search it, open and change its pages and save facts in it, and nothing you change there
-> reaches the Postgres brain. Keep that one, and keep saving there.
+> reaches the Postgres brain. Keep that one, and keep saving there. To go on with the new one, and be able to return, [move the brain](move-to-rust-engine.md).
 
 `gbrain engine copy` reads a whole Postgres brain, writes it into a new folder of the [opt-in Rust engine](../reference/engines-internals.md#the-rust-next-engine-a-preview),
 and then compares both sides, row by row. It is for trying the new engine on what you really have. Postgres stays your engine, and the
