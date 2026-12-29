@@ -46,6 +46,10 @@ fn an_entry_is_added_once_and_the_rest_of_the_page_stays() {
     let other = with(&add, json!({ "request_id": "r3", "detail": "Short talk" }));
     assert_eq!(b.code(&olga, "add_timeline_entry", other), "invalid_params");
     assert_eq!(b.text("team", "people/alice").unwrap(), now);
+    // Code is read back as it is.
+    let code = json!({ "slug": "people/alice", "date": "2026-02-01", "summary": "Ran `bun test`", "source": "`ci`", "detail": "```\nok 1 - a\n```", "request_id": "r5" });
+    assert_eq!(b.ok(&olga, "add_timeline_entry", code.clone())["status"], "ok");
+    assert_eq!(b.ok(&olga, "add_timeline_entry", with(&code, json!({ "request_id": "r6" })))["status"], "skipped");
     // Somebody who doesn't see every fact on the page takes none away.
     let table = "\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Tea | fact | 1.0 | private | medium |  |  | x |  |\n<!--- gbrain:facts:end -->\n";
     b.write("team", "people/dora", &format!("# Dora\n{table}"));
@@ -68,6 +72,11 @@ fn what_is_no_entry_of_a_page_he_may_change_is_refused() {
         (json!({ "summary": " \n " }), "invalid_params"),
         (json!({ "source": "x".repeat(2649) }), "invalid_params"),
         (json!({ "detail": "- **2026-04-01** | y — Another" }), "invalid_params"),
+        (json!({ "detail": "Long\n<!-- timeline -->\nmore" }), "invalid_params"),
+        (json!({ "detail": "Long\n--- Timeline ---" }), "invalid_params"),
+        (json!({ "detail": "Long\n<!-- gbrain:materialized v1 x -->\nmore" }), "invalid_params"),
+        (json!({ "detail": "Long\n```\nmore" }), "invalid_params"),
+        (json!({ "source": "chat - Alice" }), "invalid_params"),
         (json!({ "detail": "<!--- gbrain:facts:begin -->" }), "edit_protected_span"),
         (json!({ "slug": "people/nobody" }), "page_not_found"),
         (json!({ "slug": "people/secret" }), "page_not_found"),
@@ -103,6 +112,7 @@ fn only_its_owner_changes_a_rule_that_others_follow() {
             ("put_page", new_page("rules/team/new", RULE, "")),
             ("put_page", new_page("Rules/Team/New", RULE, "")),
             ("put_page", new_page("rules/me/new", RULE, "")),
+            ("put_page", new_page("rules/me/new", &proposed, "")),
             ("put_page", with(&new_page("rules/team/please", &proposed, ""), over.clone())),
             ("put_page", with(&new_page("rules/team/thanks", RULE, ""), over.clone())),
             ("edit_page", json!({ "slug": "rules/team/thanks", "expected_revision": revision("rules/team/thanks"), "edits": [{ "old_text": "proposed", "new_text": "active" }] })),

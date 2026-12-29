@@ -75,9 +75,15 @@ fn with_entry(file: &str, day: &str, entry: &str) -> String {
         }
         return put(all[n].0);
     }
-    let goes_on = |l: &str| l.starts_with([' ', '\t']) && !trim(l).is_empty();
-    let after = (last.0 + 1..all.len()).find(|n| !goes_on(all[*n].1));
-    put(end(after.unwrap_or(all.len())))
+    // Its further lines are indented. They're looked at as they are, because there can be code among them.
+    let line = |n: usize| &file[all[n].0..end(n + 1)];
+    let mut after = last.0 + 1;
+    while let Some(next) = (after..all.len()).find(|n| !trim(line(*n)).is_empty())
+        && line(next).starts_with([' ', '\t'])
+    {
+        after = next + 1;
+    }
+    put(end(after))
 }
 
 fn one_line(text: &str) -> String {
@@ -106,19 +112,21 @@ impl Ask<'_> {
             );
         }
         let from = if from.is_empty() { BY_HAND } else { &from };
+        let detail = self.p.detail.as_deref().unwrap_or_default().lines().map(trim);
+        let detail: Vec<&str> = detail.filter(|l| !l.is_empty()).collect();
         let mut text = format!("- **{day}** | {from} — {summary}");
-        for line in self.p.detail.as_deref().unwrap_or_default().lines() {
-            if !trim(line).is_empty() {
-                text += &format!("\n  {}", trim(line));
-            }
+        for line in &detail {
+            text += &format!("\n  {line}");
         }
         no_markers(&text)?;
+        let is_closed = !trim(without_code(&format!("{text}\nEnd"), false).lines().last().unwrap_or_default()).is_empty();
+        let is_same = |e: &TimelineEntry| (&*e.date, &*e.source, &e.summary, &e.detail) == (day, from, &summary, &detail.join(" "));
         match <[TimelineEntry; 1]>::try_from(entries(&text)) {
-            Ok([e]) if e.date == day => Ok((text, e)),
+            Ok([e]) if is_same(&e) && is_closed && timeline(&text) == text.len() => Ok((text, e)),
             _ => refuse(
                 "invalid_params",
-                "This wouldn't be read back as one entry of that day. Nothing was saved.",
-                "Pass one line as summary, and as detail lines that don't begin with a date or a heading.",
+                "This wouldn't be read back from the page as it is. Nothing was saved.",
+                "Pass a source without a dash between spaces, one line as summary, and a detail without dates at the start of a line, timeline marks and blocks of code that aren't closed.",
             ),
         }
     }
@@ -173,7 +181,8 @@ impl Ask<'_> {
             }
             let bytes = file.bytes.as_ref().map_or(&[][..], |b| &b.0);
             let new = Files.read(&plan.source, &file.path, bytes).ok().flatten();
-            let is_proposed = new.is_some_and(|p| p.content.page.frontmatter["status"] == "proposed");
+            let is_proposed = slug.starts_with("rules/team/")
+                && new.is_some_and(|p| p.content.page.frontmatter["status"] == "proposed");
             if !is_proposed || !matches!(file.base, Base::Nothing) {
                 return refuse(
                     "rule_owner_only",
@@ -224,6 +233,11 @@ mod tests {
                     format!("{top}{after}{rest}")
                 );
             }
+        }
+        // What is indented belongs to the entry above, also if it's code.
+        for more in ["  `bun test`\n", "  ```\n  a\n\n  b\n  ```\n", "\n  More of it.\n"] {
+            let top = format!("## Timeline\n\n{b}{more}");
+            assert_eq!(put(&format!("{top}{rest}"), "2026-03-01"), format!("{top}{new}{rest}"));
         }
         // An empty one.
         assert_eq!(

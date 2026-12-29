@@ -147,6 +147,12 @@ async function correct(run: Engine, params: Params, caller: Caller, key: Key): P
   }
   if (there && !isRepeat && was === 'active') throw opError('rule_exists', `The source ${source} has this rule already. Nothing was saved.`, 'To put a fact right, call remember with replaces. To change the rule, use edit_page.');
 
+  if (request_id !== undefined) {
+    const [before, put] = [await saved(run, `${receipt}.rule`), isOwner ? await saved(run, `${receipt}.fact`) : undefined];
+    const isOther = before && (before.slug !== slug || before.source_id !== source || (isOwner && (put === undefined) !== (fact_id === undefined)));
+    if (isOther) throw opError('idempotency_conflict', 'This request_id was used for another correction. Nothing was saved.', 'Pass a new request_id, or repeat the call with the same arguments as before.');
+  }
+
   let fact: Params | undefined;
   if (isOwner && fact_id !== undefined) {
     const old = await run('fact', { fact_id }) as { source_id: string; about: string; visibility: string; is_private: boolean };

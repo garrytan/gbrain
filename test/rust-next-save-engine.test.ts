@@ -459,6 +459,16 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     const again = await alice.call('correct', mine);
     expect({ ...again, note: done.note }).toEqual(done);
     expect(await alice.call('correct', { receipt_id: done.receipt_id })).toEqual(done);
+    // The same request_id with something else changes nothing, also if the first call had no fact.
+    const other_fact = await alice.call('remember', { fact: 'Erin lives in Bergen', provenance: 'chat' });
+    const plain = { rule: 'Write short mails.', request_id: 'r2' };
+    expect((await alice.call('correct', plain)).state).toBe('committed');
+    for (const reused of [
+      { ...plain, fact_id: String(other_fact.id) }, { ...plain, fact_id: String(other_fact.id), corrected_fact: 'Erin lives in Oslo' },
+      { ...plain, rule: 'Write long mails.', fact_id: String(other_fact.id) }, { rule: mine.rule, request_id: 'r1' }, { ...mine, rule: 'Call Erin the VP.' },
+    ]) expect((await alice.call('correct', reused)).refused).toBe('idempotency_conflict');
+    expect((await alice.call('remember', { fact: 'Erin moved to Oslo', provenance: 'chat', replaces: String(other_fact.id) })).refused).toBeUndefined();
+    expect((await alice.call('correct', plain)).state).toBe('committed');
     expect((await alice.call('correct', { rule: mine.rule })).refused).toBe('rule_exists');
     const rule = await alice.call('get_page', { slug: `rules/${done.rule_id}`, source_id: 'alice' });
     expect(rule).toMatchObject({ type: 'rule', visibility: 'private', frontmatter: { status: 'active', rule: mine.rule, receipt: done.receipt_id } });
