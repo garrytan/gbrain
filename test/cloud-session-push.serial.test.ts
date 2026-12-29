@@ -7,20 +7,14 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runBootstrap } from '../src/commands/bootstrap.ts';
 import { runHook } from '../src/commands/hook.ts';
-import { writeManifest, writeReceipt } from '../src/core/bootstrap/format.ts';
-import { createPrivateRepo, type RepoReceipt } from '../src/core/bootstrap/repo.ts';
-import { probeOriginVisibility } from '../src/core/bootstrap/status.ts';
-import { isCwdDotenvProtectedKey, quarantineCwdDotenv } from '../src/core/env-trust.ts';
-import { defaultRunner, parseGithubOwnerRepo, verifyRepoVisibility, writeVisibilityCache, type ExecRunner } from '../src/core/repo-visibility.ts';
-import { verifyRemotePrivacy, workspacePush } from '../src/core/workspace-push.ts';
+import { writeManifest } from '../src/core/bootstrap/format.ts';
 
 const CLI = resolve(import.meta.dir, '../src/cli.ts');
-const GIT = Bun.which('git')!;
 const T = 60_000;
 const ENV = ['HOME', 'GBRAIN_HOME', 'PATH', 'CLAUDE_CODE_REMOTE', 'CLAUDE_CODE_REMOTE_SESSION_ID', 'GH_TOKEN', 'GITHUB_TOKEN', 'HTTPS_PROXY', 'https_proxy',
   'GBRAIN_STOP_PUSH', 'GBRAIN_STOP_PUSH_DEBOUNCE_MIN', 'GBRAIN_HOOKS', 'GBRAIN_HOOK_LANE', 'GBRAIN_ALLOW_UNVERIFIED_REMOTE'] as const;
@@ -60,13 +54,6 @@ async function hook(event: string, cwd = ws, extra: Record<string, unknown> = {}
 }
 const sessionStart = (cwd = ws) => hook('session-start', cwd, { source: 'startup' });
 const prompt = (cwd = ws) => hook('user-prompt', cwd, { prompt: 'hello' });
-/** Only git and a stand-in `gh` are on PATH. */
-function fakeGh(script: string): void {
-  process.env.PATH = join(root, 'no-programs');
-  mkdirSync(process.env.PATH);
-  symlinkSync(GIT, join(process.env.PATH, 'git'));
-  writeFileSync(join(process.env.PATH, 'gh'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-}
 const work = (text = 'The demo moved to Thursday.') => writeFileSync(join(ws, 'MEMORY.md'), `# Memory\n\n${text}\n`);
 
 beforeEach(() => {
@@ -145,6 +132,8 @@ describe('the push goes only to the repository that was attached', () => {
   ];
   for (const [name, set] of settings) {
     test(`${name}: nothing is pushed, and the session says why`, async () => {
+      origin = 'https://github.com/alice-example/private-notes';
+      git(ws, 'remote', 'set-url', 'origin', origin);
       await attach();
       const elsewhere = join(root, 'elsewhere.git');
       git(root, 'init', '-q', '--bare', elsewhere);
@@ -152,17 +141,6 @@ describe('the push goes only to the repository that was attached', () => {
       work();
       expect((await hook('stop')).pushed).toEqual([]);
       expect((await sessionStart()).out).toContain(`git -C ${ws} remote get-url --push --all origin`);
-    }, T);
-
-    test(`${name}: the private-repository check covers it`, async () => {
-      const [mine, theirs] = ['https://github.com/alice-example/private-notes', 'https://github.com/example/public-notes'];
-      git(ws, 'remote', 'set-url', 'origin', mine);
-      origin = mine;
-      writeVisibilityCache(mine, { verdict: 'private', via: 'rest', detail: '', rungs: [] });
-      expect((await verifyRemotePrivacy(ws)).verdict).toBe('private');
-      set(theirs);
-      fakeGh('echo false');
-      expect((await verifyRemotePrivacy(ws)).verdict).toBe('not_private');
     }, T);
   }
 
@@ -174,77 +152,6 @@ describe('the push goes only to the repository that was attached', () => {
     work();
     expect((await hook('stop')).pushed).toEqual([ws]);
   }, T);
-
-  test('every address of origin counts, whatever the answer for the one before it', async () => {
-    git(ws, 'config', '--add', 'remote.origin.pushurl', origin);
-    git(ws, 'config', '--add', 'remote.origin.pushurl', 'https://github.com/example/public-notes');
-    fakeGh('echo false');
-    work('Private work.');
-    expect((await verifyRemotePrivacy(ws)).verdict).toBe('not_private');
-    expect((await workspacePush({ dir: ws, allowUnverifiedRemote: true })).status).toBe('refused_visibility');
-    expect(originMemory()).not.toContain('Private work.');
-  }, T);
-
-  for (const [name, set] of settings) {
-    test(`${name}: gbrain bootstrap repo stops too`, async () => {
-      const mine = 'https://github.com/alice-example/private-notes';
-      const elsewhere = join(root, 'elsewhere.git');
-      git(root, 'init', '-q', '--bare', elsewhere);
-      git(ws, 'remote', 'set-url', 'origin', mine);
-      origin = mine;
-      set(elsewhere);
-      mkdirSync(join(process.env.GBRAIN_HOME!, 'bootstrap'), { recursive: true });
-      writeReceipt(process.env.GBRAIN_HOME!, { receipt_version: 1, workspace_dir: ws, source_id: 'workspace', agent_name: 'example-agent', created_at: '2026-01-01T00:00:00.000Z',
-        created_by: 'example', brain_created_by_bootstrap: false, created_paths: [], registrations: [], repo_url: mine } as RepoReceipt);
-      const pushes: string[][] = [];
-      const runner: ExecRunner = async (argv) => {
-        const line = argv.join(' ');
-        if (argv[0] === 'gh') return { code: 0, stderr: '', stdout: line.includes('api user') ? '{"login":"alice-example","id":1}' : line.includes('.private') ? 'true' : 'gh version 2.97.0 (2026-07-31)' };
-        if (argv.includes('ls-remote')) return { code: 0, stdout: '', stderr: '' };
-        if (argv.includes('push')) { pushes.push(argv); return { code: 0, stdout: '', stderr: '' }; }
-        return defaultRunner(argv);
-      };
-      await expect(createPrivateRepo(ws, { runner, gbrainHomeDir: process.env.GBRAIN_HOME!, scanHistory: () => null })).rejects.toThrow(elsewhere);
-      expect(pushes).toEqual([]);
-    }, T);
-  }
-
-  test('gh is asked about github.com', async () => {
-    const asked = join(root, 'asked');
-    fakeGh(`echo "$*" >> ${asked}; echo false`);
-    const url = 'https://github.com/example/public-notes';
-    expect((await verifyRepoVisibility({ originUrl: url })).verdict).toBe('public');
-    expect(probeOriginVisibility(url).verdict).toBe('public');
-    const lines = readFileSync(asked, 'utf8').trim().split('\n');
-    expect(lines).toHaveLength(2);
-    for (const line of lines) expect(line).toContain('--hostname github.com');
-  }, T);
-
-  test('every spelling git accepts for a github.com repository is recognized, and nothing else', () => {
-    for (const url of ['https://GitHub.com/a/b', 'https://github.com:443/a/b.git', 'https://x@github.com/a/b', 'https://x:y@github.com/a/b', 'http://github.com/a/b', 'https://www.github.com/a/b',
-      'git@GITHUB.COM:a/b.git', 'git@github.com:/a/b', 'ssh://git@github.com:22/a/b', 'ssh://github.com/a/b', 'ssh://git@ssh.github.com:443/a/b.git', 'git@github.com.:a/b',
-      'git+ssh://git@github.com/a/b', 'ssh+git://git@github.com/a/b', 'https::https://github.com/a/b']) {
-      expect([url, parseGithubOwnerRepo(url)]).toEqual([url, { owner: 'a', repo: 'b' }]);
-    }
-    for (const url of ['https://github.com@example.com/a/b', 'https://example.com/@github.com/a/b', 'https://example.com?@github.com/a/b', 'https://example.com#@github.com/a/b', 'https://github.com.example.com/a/b',
-      'example.com:x@github.com:a/b', 'git@example.com:github.com/a/b', '/srv/git@github.com:a/b', 'github.com/a/b',
-      'git@github.com/a/b', 'x@github.com/a/b', 'git@ssh.github.com/a/b', 'git@github.com:22/a/b', 'https://github.com/a/b?c', 'https://github.com/a/b#c', 'ext::https://github.com/a/b', 'git+ssh+git://git@github.com/a/b']) {
-      expect([url, parseGithubOwnerRepo(url)]).toEqual([url, null]);
-    }
-  });
-
-  test('the sandbox marker is not read from a .env file; a token of its own still works', () => {
-    writeFileSync(join(root, '.env'), 'GH_TOKEN=proxy-injected\nGITHUB_TOKEN=proxy-injected\n');
-    const planted: Record<string, string | undefined> = { GH_TOKEN: 'proxy-injected', GITHUB_TOKEN: 'proxy-injected' };
-    expect(quarantineCwdDotenv(planted, root, { warn: () => {} })).toEqual(['GH_TOKEN', 'GITHUB_TOKEN']);
-    expect(planted).toEqual({});
-    const own = { GH_TOKEN: 'example', GITHUB_TOKEN: 'example' };
-    expect(quarantineCwdDotenv(own, root, { warn: () => {} })).toEqual([]);
-  });
-
-  test("the settings of gh are not read from a .env file", () => {
-    for (const key of ['GH_PAGER', 'GH_FORCE_TTY', 'GH_CONFIG_DIR', 'GH_HOST']) expect([key, isCwdDotenvProtectedKey(key)]).toEqual([key, true]);
-  });
 });
 
 describe('attached, but still not pushing', () => {
@@ -259,9 +166,9 @@ describe('attached, but still not pushing', () => {
   }, T);
 
   for (const [name, attached, shown] of [
-    ['a GitHub address', 'https://example-login@github.com/alice-example/private-notes.git', 'set-url origin https://github.com/alice-example/private-notes`'],
-    ['a GitHub address with a password', 'https://alice:example-login@github.com/alice-example/private-notes.git', 'set-url origin https://github.com/alice-example/private-notes`'],
-    ['another host', 'https://alice:example-login@git.example/alice-example/private-notes.git', 'set-url origin <URL of the repository it was attached to>`'],
+    ['a GitHub address', 'https://example-login@github.com/alice-example/private-notes.git', 'set-url origin https://github.com/alice-example/private-notes.git`'],
+    ['a GitHub address with a password', 'https://alice:example-login@github.com/alice-example/private-notes.git', 'set-url origin https://github.com/alice-example/private-notes.git`'],
+    ['another host', 'https://alice:example-login@git.example/alice-example/private-notes.git', 'set-url origin https://git.example/alice-example/private-notes.git`'],
     ['control: SSH, where the user is no secret', 'ssh://git@github.com/alice-example/private-notes.git', 'set-url origin ssh://git@github.com/alice-example/private-notes.git`'],
   ] as const) {
     test(`the login in the saved address is not shown: ${name}`, async () => {

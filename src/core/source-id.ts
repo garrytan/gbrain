@@ -53,6 +53,12 @@ export const ALL_SOURCES = '__all__';
  */
 export const NO_SOURCES = '__none__';
 
+/** The source an op reads when the call names none: the connection's own, or the first of its read list when the list leaves that one out. */
+export function readHomeSource(ctx: { sourceId?: string; auth?: { allowedSources?: readonly string[] } }): string {
+  const own = ctx.sourceId ?? 'default', listed = ctx.auth?.allowedSources;
+  return listed?.length && !listed.includes(own) ? listed[0]! : own;
+}
+
 /** Returns true if the string matches the canonical source_id regex. */
 export function isValidSourceId(s: unknown): s is string {
   return typeof s === 'string' && SOURCE_ID_RE.test(s);

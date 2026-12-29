@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { shellQuote } from '../core/shell-quote.ts';
 import { githubOwnerRepoString } from '../core/repo-visibility.ts';
+import { stripUrlSecrets } from '../core/url-redact.ts';
 import { readManifest, readReceiptState } from '../core/bootstrap/format.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { realpathOrResolve } from '../core/path-confine.ts';
@@ -55,9 +56,8 @@ export async function cloudPushOffNote(ws: string, { exec, repoPhaseComplete }: 
       if (origin === attached || (githubOwnerRepoString(attached) !== null && githubOwnerRepoString(origin) === githubOwnerRepoString(attached))) {
         return `${lost} Git would push it to another address than the repository it was attached to: \`git -C ${dir} remote get-url --push --all origin\` lists them. Remove the setting that adds it, usually with \`git -C ${dir} config --unset-all remote.origin.pushurl\`.`;
       }
-      const repo = githubOwnerRepoString(attached);
       const holdsLogin = /https?:\/\/[^/]*@|:\/\/[^/@]*:[^/]*@/i.test(attached); // over SSH a user alone is no secret
-      const url = !holdsLogin ? shellQuote(attached) : repo ? shellQuote(`https://github.com/${repo}`) : '<URL of the repository it was attached to>';
+      const url = shellQuote(holdsLogin ? stripUrlSecrets(attached) : attached);
       return `${lost} Its origin is not the repository it was attached to: run \`git -C ${dir} remote set-url origin ${url}\`.`;
     }
     if (opts.atStart && process.env.GBRAIN_STOP_PUSH === '0') {

@@ -20,6 +20,9 @@
  *   (`storage.git_lfs`, default off) and the checkout configures the LFS filter itself; the door's `hash-object -w` applies
  *   that clean filter and commits the pointer.
  *
+ * In a private source (`sources.config.private_to`) the privacy classes do not apply: its repository is one person's, so
+ * a private page is committed like any other.
+ *
  * Nothing here runs for a source without the flag or for an unbound write (a database-only source is its own class).
  */
 import { promisify } from 'node:util';
@@ -27,8 +30,10 @@ import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { gitChildEnv } from '../git-env.ts';
 import type { Action } from '../agent-output.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { execFile } from '../spawn.ts';
+import { isPrivateSource } from '../access/private-source.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage, privacyPartSql, readHonorAliases } from '../search/private-visibility.ts';
 import { isNeverFiledDerivedPage, keepsCanonicalFile, type RecordedFile } from '../storage-config.ts';
 export { isNeverFiledDerivedPage, keepsCanonicalFile, type RecordedFile };
@@ -36,6 +41,7 @@ import type { PageSnapshot } from '../page-state/types.ts';
 import type { PageMutationFile } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import type { WorktreeBinding } from './ownership.ts';
+import { sourceCanonicalGit } from './git-door.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { gitIgnoresUntracked } from './sync-origin-evidence.ts';
 import { isStreamedContent, type StreamedFileContent } from './large-file.ts';
@@ -49,7 +55,8 @@ export const DECLARED_REASONS = ['private', 'alias_private', 'lineage_private', 
 export type DeclaredReason = typeof DECLARED_REASONS[number];
 export type PrivacyClass = 'private' | 'alias_private' | 'lineage_private';
 export type StrictClass = PrivacyClass | 'db_only_prefix' | 'derive_folder' | 'git_ignored' | 'database_only';
-const PRIVACY: ReadonlySet<string> = new Set<PrivacyClass>(['private', 'alias_private', 'lineage_private']);
+export const PRIVACY_CLASSES: readonly PrivacyClass[] = ['private', 'alias_private', 'lineage_private'];
+const PRIVACY: ReadonlySet<string> = new Set(PRIVACY_CLASSES);
 /** A reason a publication or page already carries that declares it database-only (detached pages, origin twins, mirrors...): any but the generic `db_only` and G7a's own. */
 const legacyReason = (value: string | null | undefined) => value != null && value !== 'db_only' && !isDeclaredReason(value);
 
@@ -74,9 +81,15 @@ export function declaredPathClass(root: string, slug: string, page: RecordedFile
  * Why a page is private, or null: its own fields (`visibility`, a pinned question, the derived-type default), a privacy
  * alias (with `visibility.honor_aliases` read first), or its declared lineage and derived origin, read with the privacy
  * part of the SQL remote reads use (`privacyPartSql`) over the page's own values, so an unwritten page is judged too.
- * Member and folder access do not decide where a page lives, so they are not read here.
+ * Member and folder access do not decide where a page lives, so they are not read here. In a private source
+ * (access/private-source.ts) a private page lives in Git like any other, so the answer there is always null.
  */
 export async function privacyClass(engine: BrainEngine, sourceId: string, page: { id?: number | null; slug: string; type?: string | null; frontmatter?: unknown }): Promise<PrivacyClass | null> {
+  return await isPrivateSource(engine, sourceId) ? null : privacyClassOf(engine, sourceId, page);
+}
+
+/** `privacyClass` by the page alone, also in a private source. */
+export async function privacyClassOf(engine: BrainEngine, sourceId: string, page: { id?: number | null; slug: string; type?: string | null; frontmatter?: unknown }): Promise<PrivacyClass | null> {
   await readHonorAliases(engine);
   if (isPrivacyPrivatePage(page)) return 'private';
   if (isPrivacyDerivationPrivate(page)) return 'alias_private';
@@ -86,6 +99,25 @@ export async function privacyClass(engine: BrainEngine, sourceId: string, page: 
     FROM (SELECT $1::text AS source_id, $2::text AS slug, $3::text AS type, $4::text::jsonb AS frontmatter, $5::bigint AS id) p`,
   [sourceId, page.slug, page.type ?? null, JSON.stringify(frontmatter), page.id ?? null]);
   return row?.lineage === true ? 'lineage_private' : null;
+}
+
+/** Does `sourceId` keep private pages out of its files: a strict source that is not someone's private source. */
+export async function withholdsPrivatePages(engine: BrainEngine, sourceId: string): Promise<boolean> {
+  return await sourceCanonicalGit(engine, sourceId) && !await isPrivateSource(engine, sourceId);
+}
+
+/**
+ * Whether a page that text was taken from (`inputs`, the recorded page inputs) is kept out of Git for its privacy in a source
+ * that keeps private pages out of its files, so the text belongs in no file either. A page with no row counts: it may have been private.
+ */
+export async function takenFromPrivatePage(engine: BrainEngine, sourceId: string, inputs: ReadonlyArray<{ table: string; id: number | string }>): Promise<boolean> {
+  const ids = [...new Set(inputs.filter(input => input.table === 'pages').map(input => String(input.id)))];
+  if (!ids.length || !await withholdsPrivatePages(engine, sourceId)) return false;
+  const pages = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; type: string | null; frontmatter: unknown }>(
+    'SELECT id, source_id, slug, type, frontmatter FROM pages WHERE id::text = ANY($1::text[])', [ids]);
+  if (pages.length < ids.length) return true;
+  for (const page of pages) if (await privacyClass(engine, page.source_id, { ...page, id: Number(page.id) })) return true;
+  return false;
 }
 
 /** The declared class a strict page belongs to by its slug, its prior file and its content, or null when it belongs in Git. */
@@ -201,6 +233,10 @@ export function privateCommitRefused(row: Pick<WriteRequest, 'source_id' | 'slug
       verify: { argv: ['gbrain', 'sources', 'git-gap', row.source_id, '--json'] } } });
 }
 
+/** The publication saved or retired a database fact about the page and left the page, and any file it has, as it was. */
+export const leavesPageAsIs = (prepared: { file?: unknown; databaseOnlyReason?: string } | null | undefined): boolean =>
+  !prepared?.file && (prepared?.databaseOnlyReason === 'connector_page' || prepared?.databaseOnlyReason === 'private_origin');
+
 /** What the publication checks read of a prepared publication: its file target, noop flag and database-only reason. */
 type StrictPublication = { noop?: boolean; databaseOnlyReason?: string; file?: Pick<PageMutationFile, 'content'> };
 
@@ -214,7 +250,11 @@ const syncRow = (row: Pick<WriteRequest, 'operation' | 'intent'>) => row.operati
 export async function assertNoPrivateCommit(tx: BrainEngine, row: WriteRequest, prepared: StrictPublication, snapshot: PageSnapshot | null,
   binding: Pick<WorktreeBinding, 'canonical_git'> | null | undefined): Promise<void> {
   if (binding?.canonical_git !== true || !row.worktree_id || prepared.noop || !prepared.file || prepared.file.content === null || syncRow(row)) return;
-  const privacy = await privacyClass(tx, row.source_id, renderedPageForClass(row.slug, prepared.file.content, snapshot));
+  const renameSlug = snapshot?.page.deleted_at != null ? (row.intent as { renameFrom?: { slug?: unknown } } | null)?.renameFrom?.slug : undefined;
+  const effectiveSnapshot = typeof renameSlug === 'string' && renameSlug && renameSlug !== row.slug
+    ? (await tx.readPageSnapshot(renameSlug, { sourceId: row.source_id, includeDeleted: true })) ?? snapshot
+    : snapshot;
+  const privacy = await privacyClass(tx, row.source_id, renderedPageForClass(row.slug, prepared.file.content, effectiveSnapshot));
   if (privacy) throw privateCommitRefused(row, privacy, row.authority?.remote === true);
 }
 
@@ -238,13 +278,18 @@ export async function declareStrictPublication(tx: BrainEngine, row: WriteReques
   if (syncRow(row)) return;
   // GBRA-190 G4: a withdrawal writes no page content of its own; the files it strikes are its Git home (forget-prepare.ts).
   if ((row.operation === 'forget' || row.operation === 'forget_fact') && !prepared.file) return;
+  // A fact about a page a connector writes has its home in the database. Saving, linking or retiring one leaves the page
+  // as it was, so there is nothing to declare and the page keeps the class it is stamped with. So does a fact taken from a private page.
+  if (prepared.databaseOnlyReason === 'private_origin' && leavesPageAsIs(prepared) && before?.revision === final.revision) return;
+  if (!prepared.file && before?.revision === final.revision && await isConnectorPage(tx, row.source_id, row.slug)) return;
   const [stored] = await tx.executeRaw<{ reason: string | null }>('SELECT database_only_reason AS reason FROM pages WHERE id=$1', [final.page.id]);
   const reason = stored?.reason ?? null;
   const root = join(binding.local_path, binding.relative_path ?? '');
   const page = final.page;
   const remote = row.authority?.remote === true;
+  const effectiveBefore = before?.page.deleted_at != null && before.page.id !== page.id ? page : before?.page ?? null;
   if (prepared.file && prepared.file.content !== null) {
-    const declared = await strictPageClass(tx, row.source_id, root, page, before?.page ?? null);
+    const declared = await strictPageClass(tx, row.source_id, root, page, effectiveBefore);
     if (isPrivacyClass(declared)) throw privateCommitRefused(row, declared, remote);
     if (declared) throw gitHomeRequired(row, 'declared_target', remote, declared);
     await tx.executeRaw(`UPDATE pages SET withheld_source_path=NULL,

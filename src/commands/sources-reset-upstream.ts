@@ -12,7 +12,8 @@
  * on the upstream (not reachable from the new upstream, the recorded upstream
  * baseline or the tracking ref's reflog), naming them and the backup ref it
  * would create. Otherwise it records the old HEAD under
- * `refs/gbrain/backup/<UTC stamp>-<sha>`, runs `git reset --keep <upstream>`,
+ * `refs/gbrain/backup/<UTC stamp>-<sha>`, moves the branch and its files to the upstream (`git checkout --no-overwrite-ignore -B`, which
+ * refuses rather than replace a file only this machine has),
  * verifies HEAD is the expected upstream, records it as the source's upstream
  * baseline and clears the upstream observation. It never fetches; the next
  * `gbrain sync --source <id>` imports the upstream commits. `--dry-run` runs
@@ -22,6 +23,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import type { Action } from '../core/agent-output.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { acquireCommitLock, assertNoOperationInProgress, checkoutRoot } from '../core/git/commit-push.ts';
+import { blockedFiles, blockedNextStep, blockedReason, moveKeepingLocalFiles, nameFiles } from '../core/git/fast-forward.ts';
+import { withIndexRetry } from '../core/git/index-restore.ts';
 import { gitChildEnv } from '../core/git-env.ts';
 import { GIT_ENV } from '../core/git-transport.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
@@ -81,7 +84,7 @@ function parse(args: string[]): Parsed {
 
 const lines = (out: string | null) => (out ? out.split('\n').filter(Boolean) : []);
 
-function refused(reason: 'expect_mismatch' | 'dirty_tree' | 'local_commits' | 'no_upstream', message: string, suggestion: string, fix: Action, detail?: unknown): OperationError {
+function refused(reason: 'expect_mismatch' | 'dirty_tree' | 'local_commits' | 'local_files' | 'no_upstream', message: string, suggestion: string, fix: Action, detail?: unknown): OperationError {
   return opError('reset_upstream_refused', message, suggestion, { reason, fix, docs: UPSTREAM_DOCS, ...(detail === undefined ? {} : { detail: JSON.stringify(detail) }) });
 }
 
@@ -134,7 +137,7 @@ export async function resetUpstream(engine: BrainEngine, opts: { sourceId: strin
     if (localOnly.length) {
       const named = localOnly.slice(0, LIST_CAP).map(sha => gitRead(root, ['log', '-1', '--format=%h %s', sha]) ?? sha.slice(0, 12));
       throw refused('local_commits', `${localOnly.length} local commit(s) were never on the upstream and a reset would drop them: ${named.join('; ')}. Nothing was changed; a reset would keep them under ${backupRef}.`,
-        `Push or re-apply them after the reset (git cherry-pick from the backup ref), or, if they should go, back them up and reset by hand: git update-ref ${backupRef} ${state.head} && git reset --keep ${state.upstream}.`,
+        `Push or re-apply them after the reset (git cherry-pick from the backup ref), or, if they should go, back them up and reset by hand: git update-ref ${backupRef} ${state.head} && git checkout --no-overwrite-ignore -B ${state.branch} ${state.upstream}.`,
         { ...askAgain, user_message: `Source ${sourceId}'s checkout has ${localOnly.length} commit(s) that were never pushed (${named.join('; ')}). Keep them (push or re-apply after the reset) or drop them?` },
         { local_commits: localOnly.slice(0, LIST_CAP), backup_ref: backupRef });
     }
@@ -148,8 +151,18 @@ export async function resetUpstream(engine: BrainEngine, opts: { sourceId: strin
     if (opts.dryRun) return { ...receipt, status: 'would_reset' };
     const write = (args: string[]) => execFileSync('git', ['-C', root, ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: gitChildEnv({ ...GIT_ENV, LC_ALL: 'C' }) });
     write(['update-ref', '-m', 'gbrain sources reset-upstream backup', backupRef, state.head, '']);
-    try { write(['reset', '--keep', state.upstream]); } catch (e) {
-      throw opError('git_unavailable', `git reset --keep ${state.upstream} failed in ${root}: ${String((e as { stderr?: unknown }).stderr ?? (e as Error).message).trim().slice(0, 300)}`,
+    const move = ['-c', 'core.hooksPath=/dev/null', 'checkout', '--no-overwrite-ignore', '-q', '-B', state.branch!, state.upstream];
+    const moved = moveKeepingLocalFiles(root, state.upstream, () => withIndexRetry(root, move, 'reset-upstream'));
+    if (moved.code !== 0) {
+      const blocked = blockedFiles(root, moved.stderr, state.upstream);
+      if (blocked) {
+        write(['update-ref', '-d', backupRef, state.head]);
+        const paths = [...blocked.local_only, ...blocked.edited].slice(0, LIST_CAP);
+        throw refused('local_files', `The checkout ${root} was not reset: ${blockedReason(blocked)}. HEAD is still ${state.head}.`,
+          `${blockedNextStep(blocked)} Then run the same reset-upstream command again.`,
+          { ...askAgain, user_message: `Resetting source ${sourceId} to its upstream would replace files that exist only on this machine: ${nameFiles(paths)}. Move or rename them first?` }, { paths, blocked_files: blocked });
+      }
+      throw opError('git_unavailable', `Moving ${root} to ${state.upstream} failed: ${moved.stderr.trim().slice(0, 300) || `exit ${moved.code}`}`,
         `The old HEAD is kept under ${backupRef}. Run git status in ${root}, fix what git reports, then rerun the same reset-upstream command.`);
     }
     const after = gitRead(root, ['rev-parse', 'HEAD']);

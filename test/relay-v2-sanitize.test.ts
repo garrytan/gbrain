@@ -162,6 +162,46 @@ describe('relayV2Sanitize & buildEnvSecretNeedles', () => {
   });
 });
 
+describe('text that only looks like a key', () => {
+  const lookalikes: Record<string, unknown> = {
+    'vendor key': { text: 'use ' + ['ghp', 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'].join('_') },
+    'signed token': { text: makeLargeJwt(200) },
+    'URL with a password': { text: ['postgres://', 'app', ':', 'example-pass-1234', '@db.acme-example.test/app'].join('') },
+    'cookie header': { text: 'Cookie: sid=sampleopaque1234567890' },
+    'password field': { password: ['hunter', '2', 'prod', 'secret', '999'].join('_') },
+  };
+  for (const [name, value] of Object.entries(lookalikes)) {
+    test(`${name}: passes unchanged between the owner's own sessions, blocked with blockLikelyKeys`, () => {
+      expect(relayV2Sanitize(value, { env: {} })).toEqual({ ok: true, value });
+      expect(relayV2Sanitize(value, { env: {}, blockLikelyKeys: true })).toEqual({ ok: false, reason: 'secret_blocked' });
+    });
+  }
+
+  test('a turn that prints such a text streams to the end instead of going silent', () => {
+    const streamer = new RelayV2StreamSanitizer({ env: {} });
+    const full = `${'Wrote the config.\n'.repeat(1_200)}${makeLargeJwt(9_000)}\n${'Then ran the tests.\n'.repeat(1_200)}`;
+    let out = '';
+    for (let i = 0; i < full.length; i += 700) {
+      const r = streamer.push(full.slice(i, i + 700));
+      expect(r.redacted).toBe(false);
+      out += r.emit;
+    }
+    expect(out + streamer.finish().emit).toBe(full);
+  });
+
+  test("GBrain's own server tokens are blocked without blockLikelyKeys", () => {
+    for (const kind of ['at_', 'rt_', 'cs_', 'code_', '']) {
+      expect(relayV2Sanitize({ text: `token: gbrain_${kind}${SAMPLE_HEX_64}` }, { env: {} }).ok, kind).toBe(false);
+    }
+  });
+
+  test('a secret of this host is still blocked in the same text', () => {
+    const own = ['host', 'secret', 'value', '1234'].join('-');
+    const text = `${makeLargeJwt(200)} ${own}`;
+    expect(relayV2Sanitize({ text }, { env: { SERVICE_API_KEY: own } }).ok).toBe(false);
+  });
+});
+
 describe('RelayV2StreamSanitizer 16 KiB hold-back buffer', () => {
   test('split 12 KiB JWT + >= 2s idle pause emits inert notice and leaks ZERO 8-char secret substrings', () => {
     const jwt = makeLargeJwt(9_000);
@@ -169,7 +209,7 @@ describe('RelayV2StreamSanitizer 16 KiB hold-back buffer', () => {
     expect(jwt.length).toBeLessThan(RELAY_V2_STREAM_HOLD_BACK_BYTES);
 
     const streamer = new RelayV2StreamSanitizer({
-      env: {},
+      env: { WORKER_AUTH_TOKEN: jwt },
       holdBackBytes: RELAY_V2_STREAM_HOLD_BACK_BYTES,
       idleStallMs: 2_000,
     });
@@ -262,7 +302,7 @@ describe('RelayV2StreamSanitizer 16 KiB hold-back buffer', () => {
     const wsPay = Buffer.from('  ' + JSON.stringify({ sub: 'alice-example', pad: 'z'.repeat(9000) })).toString('base64url');
     expect(wsPay.startsWith('eyJ')).toBe(false);
     const sig = Buffer.from('k'.repeat(64)).toString('base64url');
-    expect(relayV2Sanitize({ tok: hdr + '.' + wsPay + '.' + sig }, { env: {} }).ok).toBe(false);
+    expect(relayV2Sanitize({ tok: hdr + '.' + wsPay + '.' + sig }, { env: {}, blockLikelyKeys: true }).ok).toBe(false);
 
     const customHome = '/var/lib/custom-gbrain';
     const shadowed = 'worktree=' + customHome + '/relay-worktrees/sess_1 secret=' + customHome + '/relay/operator-v2.token';
@@ -334,7 +374,7 @@ describe('RelayV2StreamSanitizer 16 KiB hold-back buffer', () => {
     // Structured object key:value labeled-credential context preserved
     const structuredSecret = relayV2Sanitize(
       { password: ['hunter', '2', 'prod', 'secret', '999'].join('_') },
-      { env: {} },
+      { env: {}, blockLikelyKeys: true },
     );
     expect(structuredSecret.ok).toBe(false);
     // Benign structured coding keys still pass
@@ -376,7 +416,7 @@ describe('RelayV2StreamSanitizer 16 KiB hold-back buffer', () => {
     }
 
     // Transcript rules enabled: Cookie header blocked
-    const cookieRes = relayV2Sanitize('Cookie: sid=sampleopaque1234567890', { env: {} });
+    const cookieRes = relayV2Sanitize('Cookie: sid=sampleopaque1234567890', { env: {}, blockLikelyKeys: true });
     expect(cookieRes.ok).toBe(false);
 
     // Long whitespace-free minified JSON streams progressively without hitting maxPendingBytes or silent drops
@@ -402,7 +442,7 @@ describe('RelayV2StreamSanitizer 16 KiB hold-back buffer', () => {
 
     // Whitespace-free stream containing a split secret still redacts with zero leaked bytes
     const secStream = new RelayV2StreamSanitizer({ env: {} });
-    const rawSecret = ['ghp', '0123456789abcdef0123456789abcdef0123'].join('_');
+    const rawSecret = ['gbrain_rs', '0123456789abcdef'.repeat(4)].join('_');
     const secOut: string[] = [];
     for (let i = 0; i < 12; i++) {
       const r = secStream.push(`{"i":${i},"p":"${'x'.repeat(2000)}"},`);
@@ -432,7 +472,7 @@ describe('RelayV2StreamSanitizer 16 KiB hold-back buffer', () => {
     const bigJwt = `${bigHdr}.${bigPay}.${bigSig}`;
     expect(bigJwt.length).toBeGreaterThan(16_384);
     expect(bigJwt.length).toBeLessThan(24_578);
-    const smallHoldStream = new RelayV2StreamSanitizer({ env: {}, holdBackBytes: 64 });
+    const smallHoldStream = new RelayV2StreamSanitizer({ env: {}, holdBackBytes: 64, extraNeedles: [bigJwt] });
     const jwtOut: string[] = [];
     for (let off = 0; off < bigJwt.length; off += 1024) {
       const r = smallHoldStream.push(bigJwt.slice(off, off + 1024));

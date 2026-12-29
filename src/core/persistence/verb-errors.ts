@@ -2,25 +2,26 @@ import { markNotAdmitted, provesNotAdmitted, verbError, opError, OperationError 
 import type { Action } from '../agent-output.ts';
 import { isTerminalWriteState, isWriteErrorCode, type WriteErrorCode, type WriteReceipt } from './types.ts';
 import { pendingWriteHint } from './health.ts';
+import { wireWaitLeft } from './write-wait.ts';
 import { UNBOUND_COLLISION_MESSAGE, UNBOUND_PUBLICATION_MESSAGE } from './unbound-source.ts';
 import { isFrontmatterHoldMessage } from '../markdown.ts';
 import { fenceLocationFromMessage, fenceWhere } from '../fence-repair/refusal.ts';
 import { FACT_WITHDRAWN_SUGGESTION } from '../facts/withdrawal.ts';
+import { FORGET_TIME_LIMIT, WITHDRAWAL_TIME_LIMIT } from '../facts/withdrawal-discovery.ts';
 import { CHECKPOINT_MOVED_MESSAGE } from './sync-slug-mode.ts';
 import { PAGE_CHANGED_AFTER_READ_MESSAGE, PAGE_CHANGED_DURING_PREPARATION_MESSAGE } from '../page-state/types.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { readsPageInPieces } from '../page-body/page-shape.ts';
 import { codeEntry, ERROR_CATALOGUE } from '../error-catalogue.ts';
-import { SOURCE_CHECKOUT_MISSING, type CheckoutRefusalOrigin } from './publication-failure.ts';
-import { ownershipRecordNotPrivateError, physicalRootDirectoryChangedError, PHYSICAL_ROOT_MOVED_MESSAGE } from './physical-root-record.ts';
+import { CHECKOUT_REFUSAL_ORIGINS, SOURCE_CHECKOUT_MISSING, type CheckoutRefusalOrigin } from './publication-failure.ts';
+import { confirmFolderFix, ownershipRecordNotPrivateError, physicalRootDirectoryChangedError, PHYSICAL_ROOT_MOVED_MESSAGE } from './physical-root-record.ts';
 import { OWNERSHIP_RESERVATION_MISSING_MESSAGE, ownershipReservationMissingError } from './owner-marker.ts';
 
 /** GST-465: a page write to a source whose canonical checkout is missing on this host. The path is left to the read-only fix, which a remote caller cannot run. */
 export function sourceCheckoutMissingRefusal(sourceId: string, slug: string | null): OperationError {
-  return opError('recovery_required', `The canonical checkout of source '${sourceId}' is missing on this host, so ${slug ? `the file of ${slug}` : 'the page file'} was not written.`,
-    'Nothing was written. Restore the checkout at the path the command in fix shows (from a backup or the machine it came from), then submit again with a new request_id; an empty directory recreated there does not help. How to recover the source is the user\'s decision.',
-    { detail: SOURCE_CHECKOUT_MISSING, docs: ERROR_CATALOGUE.source_checkout_missing.docs,
-      fix: readFix(`Shows source ${sourceId}'s canonical binding and the checkout path this host registered for it, read-only.`, { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'] }) });
+  return opError('recovery_required', `The folder of source '${sourceId}' is not where GBrain last saw it, so ${slug ? `${slug} was not saved` : 'nothing was saved'}.`,
+    `Nothing was saved. If you moved or restored the folder, run gbrain sources set-path ${sourceId} <folder> on the brain's computer with the folder's new place, then save again. If it is gone, restore it from a backup first; an empty folder does not help.`,
+    { detail: SOURCE_CHECKOUT_MISSING, docs: ERROR_CATALOGUE.source_checkout_missing.docs, fix: confirmFolderFix(sourceId, '<folder>') });
 }
 
 /**
@@ -40,16 +41,7 @@ export function storedCheckoutRefusal(origin: unknown, sourceId: string, slug: s
   if (origin === ('ownership_reservation_missing' satisfies CheckoutRefusalOrigin)) return Object.assign(ownershipReservationMissingError(sourceId), {
     suggestion: 'Nothing was written. The brain host\'s owner re-creates the reservation with the self-transfer in fix (without --confirm-relocated-root), then you submit again with a new request_id. Never move, copy or delete the ownership stamp.' });
   if (origin !== ('physical_root_directory_changed' satisfies CheckoutRefusalOrigin)) return undefined;
-  const state = { name: 'admin_state', how: `admin_state from gbrain sources writer status ${sourceId} --json on the brain host, read again before each phase` };
-  const intent = (phase: string) => ['--self-transfer', '--confirm-relocated-root', '--admin-intent', `writer_transfer_${phase}`, '--expected-state', '<admin_state>'];
-  return Object.assign(physicalRootDirectoryChangedError(), {
-    suggestion: 'Nothing was written. Only if the checkout was restored, copied or recreated at its recorded path on purpose, the brain host\'s owner re-stamps it with the relocated-root self-transfer in fix, then you submit again with a new request_id. Never remove the ownership records to get past this.',
-    docs: 'docs/guides/write-refusals.md#recreated-root',
-    fix: { argv: ['gbrain', 'sources', 'writer', 'transfer', 'prepare', sourceId, ...intent('prepare')], inputs: [state], consent: [], actor: 'user', requires_exclusive: false,
-      why: 'Owner only, after confirming the move was deliberate: records the manifest of the directory now at the recorded path. The identity check exists to catch a swapped checkout.',
-      then: { argv: ['gbrain', 'sources', 'writer', 'transfer', 'accept', sourceId, '--path', '<checkout root>', '--expected-epoch', '<owner_epoch>', '--manifest', '<manifest digest printed by prepare>', ...intent('accept')],
-        inputs: [state, { name: 'checkout root', how: 'the local_path writer status prints for the source' }, { name: 'owner_epoch', how: 'the owner_epoch prepare printed' }],
-        consent: [], actor: 'user', requires_exclusive: false, why: 'Re-stamps the checkout identity at the same path; page writes publish again after it.' } } satisfies Action });
+  return physicalRootDirectoryChangedError(sourceId);
 }
 
 /** The refusal of a fact-batch completion request whose per-entity requests did not all commit (facts-prepare.ts). */
@@ -224,6 +216,9 @@ export function writeFailureDiagnostic(code: string, message?: string | null): {
   const memory = code === 'invalid_params' ? MEMORY_REFUSAL.exec(message ?? '') : null;
   if (memory) return { reason: code, message: message!, suggestion: MEMORY_REFUSAL_SUGGESTION[/, extracted from that conversation page\.$/.test(message!) ? 'replaces_cross_page_derived' : memory[1]!]! };
   const reason = isWriteErrorCode(code) ? code : 'storage_error';
+  // #13271: a forget whose search timed out inside its publication reads the same as one refused before it.
+  const limit = [FORGET_TIME_LIMIT, WITHDRAWAL_TIME_LIMIT].find(l => l.message === message);
+  if (limit) return { reason, message: limit.message, suggestion: limit.suggestion };
   return { reason, message: `The write did not commit: it ended with ${reason}, and nothing was saved.`,
     suggestion: 'Resolve the reported write failure before starting a corrected attempt.' };
 }
@@ -278,6 +273,14 @@ const MEMORY_REFUSAL_SUGGESTION: Record<string, string> = {
   replaces_duplicate: 'Forget the replaced fact if it is no longer true; the existing fact named here already says the new claim.',
 };
 
+/** A memory verb's `wait_ms` (wireWaitLeft), refused in the frozen v1 vocabulary. */
+export function memoryWaitLeft(value: unknown): (() => number) | undefined {
+  try { return wireWaitLeft(value); } catch (error) {
+    if (!(error instanceof OperationError)) throw error;
+    throw Object.assign(verbError('invalid_params', error.message, error.suggestion ?? ''), { canonical: 'invalid_write_wait', docs: error.docs });
+  }
+}
+
 /** Apply the frozen contract at the verb boundary for CLI and every transport. */
 export async function runMemoryWrite<T>(run: () => Promise<T>): Promise<T> {
   try { return await run(); } catch (error) {
@@ -289,6 +292,9 @@ export async function runMemoryWrite<T>(run: () => Promise<T>): Promise<T> {
       if (error.canonicalCode === 'invalid_fence') Object.assign(frozen, { reason: error.reason, fence: error.fence, fenceIssues: error.fenceIssues });
       if (error.withdrawn) frozen.withdrawn = error.withdrawn;
       // GBRA-133: a pending import keeps its read-only status fix (a remember's renders `next: wait`), additively.
+      // A folder GBrain does not write into names its own cause and the one command that puts it right.
+      if (error.writeError === 'recovery_required' && (CHECKOUT_REFUSAL_ORIGINS as readonly unknown[]).includes(error.detail))
+        Object.assign(frozen, { message: error.message, suggestion: error.suggestion, detail: error.detail, docs: error.docs, fix: error.fix });
       if (frozen.detail === 'pending_import' && error.fix) Object.assign(frozen, { docs: error.docs, fix: error.fix });
       if (error.reason === 'uncommitted_local_edit') Object.assign(frozen, { reason: 'uncommitted_local_edit', retryable: false, docs: error.docs ?? 'docs/guides/write-refusals.md#uncommitted_local_edit' });
       throw frozen;
@@ -338,6 +344,12 @@ export async function runMemoryWrite<T>(run: () => Promise<T>): Promise<T> {
       const secret = verbError('invalid_params', error.message, error.suggestion ?? 'Remove the secret and send the write again with a new request_id.');
       Object.assign(secret, { canonical: 'secret_in_write', docs: error.docs, why: error.why, detail: error.detail });
       throw secret;
+    }
+    // A withdrawal that needs the owner's typed code keeps the frozen scope_denied; the canonical code and the owner's step ride along.
+    if (error.code === 'policy_confirm_required') {
+      const owner = verbError('scope_denied', error.message, error.suggestion ?? 'Ask the owner; do not retry.', error.detail);
+      Object.assign(owner, { canonical: 'policy_confirm_required', reason: error.reason, docs: error.docs, fix: error.fix });
+      throw markNotAdmitted(owner);
     }
     // GBRA-585: an entity page this connection cannot read or write keeps the frozen code; page_not_found is the canonical
     // code (a caller refusal, not an outage, so no doctor step), and the next step is the save this connection can make.

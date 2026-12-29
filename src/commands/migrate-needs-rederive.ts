@@ -1,16 +1,17 @@
 import type { BrainEngine, TakeBatchInput } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import { notPurgedMirrorSql } from '../core/engine-sql/timeline.ts';
 import { rederiveOwnerSql, rederiveRowIdSql } from '../core/facts/purge-schema.ts';
 
 /**
  * Copies the `needs_rederive` marks to the target after every page, timeline row and fact has landed, so a row a purge
  * or a trust lowering hid on the source stays hidden on the target. Page, timeline and take ids are reassigned by the
- * copy, so those marks are matched by the row's identity (marked takes are seeded on the target by `(page_id, row_num)`
- * so a later `extract-takes` upserts in place and keeps the hold); fact ids travel unchanged. Each mark lands under the
+ * copy, so those marks are matched by the row's identity (a marked take missing from the target is seeded by
+ * `(page_id, row_num)`, so a later `extract-takes` upserts in place and keeps the hold); fact ids travel unchanged. Each mark lands under the
  * source of the row it names (#10924: an older release filed a cross-source mark under the purged input's source), and a
- * `derived_id` that is not a row id never reaches a bigint cast. Returns the marks written.
+ * `derived_id` that is not a row id never reaches a bigint cast. `only` copies the marks on takes, or all the others. Returns the marks written.
  */
-export async function copyMigrationNeedsRederive(source: BrainEngine, target: BrainEngine): Promise<number> {
+export async function copyMigrationNeedsRederive(source: BrainEngine, target: BrainEngine, only?: 'takes' | 'others'): Promise<number> {
   let rows: Array<{
     derived_table: string; derived_id: string; source_id: string | null;
     request_id: string | null; reason: string; marked_at: string;
@@ -37,7 +38,7 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
          LEFT JOIN timeline_entries te ON n.derived_table = 'timeline_entries' AND te.id = n.row_id
          LEFT JOIN pages tep ON tep.id = te.page_id
          LEFT JOIN takes t ON n.derived_table = 'takes' AND t.id = n.row_id
-         LEFT JOIN pages tp ON tp.id = t.page_id AND tp.deleted_at IS NULL`,
+         LEFT JOIN pages tp ON tp.id = t.page_id AND tp.deleted_at IS NULL${only ? ` WHERE (n.derived_table = 'takes') = ${only === 'takes'}` : ''}`,
     );
   } catch (err) { // silent-read-ok: older pre-needs_rederive schema has no table to copy; real read errors still throw
     rethrowCapabilityRefusal(err);
@@ -82,7 +83,11 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
         affectedPages.set(key, { slug: tp.slug, source_id: tp.source_id });
       }
       if (batch.size > 0) {
-        await tx.addTakesBatch([...batch.values()]);
+        // A take the copy already brought over keeps its grade and trust; only a missing one is seeded.
+        for (const t of await tx.executeRaw<{ page_id: number; row_num: number }>('SELECT page_id, row_num FROM takes WHERE page_id = ANY($1::int[])', [[...new Set([...batch.values()].map(t => t.page_id))]])) {
+          batch.delete(`${t.page_id}:${t.row_num}`);
+        }
+        if (batch.size > 0) await tx.addTakesBatch([...batch.values()]);
         if (typeof tx.setEmotionalWeightBatch === 'function') {
           await tx.setEmotionalWeightBatch([...affectedPages.values()].map(p => ({ ...p, weight: 0 })));
         }
@@ -222,6 +227,7 @@ export async function copyMigrationEventTimeline(source: BrainEngine, target: Br
          SELECT p.id, k.date::date, k.source, k.summary, COALESCE(k.detail, ''), NULL
            FROM jsonb_to_recordset($1::text::jsonb) AS k(page_slug text, page_source_id text, date text, source text, summary text, detail text)
            JOIN pages p ON p.slug = k.page_slug AND p.source_id = k.page_source_id
+          WHERE ${notPurgedMirrorSql('k.detail', 'p.source_id')}
          ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING`,
         [JSON.stringify(copyablePlainPrefixed)],
       );
@@ -234,6 +240,7 @@ export async function copyMigrationEventTimeline(source: BrainEngine, target: Br
                                                       date text, source text, summary text, detail text)
          JOIN pages p ON p.slug = r.page_slug AND p.source_id = r.page_source_id
          JOIN pages ep ON ep.slug = r.event_slug AND ep.source_id = r.event_source_id
+        WHERE ${notPurgedMirrorSql('r.detail', 'p.source_id')}
        ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL
        DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail, page_id = EXCLUDED.page_id, source = EXCLUDED.source
        RETURNING id`,

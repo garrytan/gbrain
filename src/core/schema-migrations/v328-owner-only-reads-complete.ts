@@ -1,5 +1,6 @@
 import type { Migration } from './types.ts';
 import { OWNER_ONLY_LINEAGE_FN, OWNER_ONLY_READ_MODE_FN } from '../access/owner-only.ts';
+import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
 
 // Applied by src/core/migrate.ts on the next initSchema(); see docs/ENGINES.md
 // ("Canonical schema sources") for when schema.sql or a TS fragment also changes.
@@ -31,19 +32,6 @@ const ownerOnlySource = (alias: string) => `${alias}.config->>'kind' IN ('imessa
 const LINEAGE_TABLES = ['sources', 'facts', 'derivation_inputs', 'links', 'pages', 'takes', 'timeline_entries'];
 const openSourceMissing = (alias: string) => `NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = ${alias}.source_id AND NOT coalesce((${ownerOnlySource('s')}), false))`;
 const complete = (table: string) => `gbrain_owner_only_reads_complete('public.${table}', 'r')`;
-
-/**
- * The test `gbrain_owner_only_reads_complete(rel, cmd)` runs, as an expression over `rel` (a regclass expression) and
- * `cmd` (a text expression: 'a' for an add, anything else a read). The function below and a caller that cannot rely on
- * the function being at v328 (the seed asks it of every table it reads) use the same text.
- */
-export const ownerOnlyReadsCompleteExpr = (rel: string, cmd: string): string => `pg_catalog.has_table_privilege(${rel}, CASE ${cmd} WHEN 'a' THEN 'INSERT' ELSE 'SELECT' END)
-    AND (NOT pg_catalog.row_security_active(${rel}) OR (
-      EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = ${rel} AND p.polpermissive AND p.polcmd::text IN ('*', ${cmd})
-        AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE'))
-        AND pg_catalog.pg_get_expr(CASE ${cmd} WHEN 'a' THEN coalesce(p.polwithcheck, p.polqual) ELSE p.polqual END, p.polrelid) = 'true')
-      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = ${rel} AND NOT p.polpermissive AND p.polcmd::text IN ('*', ${cmd})
-        AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')))))`;
 
 export const v328: Migration = {
   version: 328,

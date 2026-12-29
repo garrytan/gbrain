@@ -150,6 +150,9 @@ describe('addSource — Q4 pre-flight collision', () => {
       } catch (e) {
         expect(e).toBeInstanceOf(SourceOpError);
         expect((e as SourceOpError).code).toBe('source_id_taken');
+        expect((e as SourceOpError).message).toContain("'gbrain sources set-…'");
+        expect((e as SourceOpError).message).toContain('permanently deletes every page');
+        expect((e as SourceOpError).message).not.toContain('sources remove');
       }
     });
   });

@@ -6,8 +6,7 @@
  *   locks. persistence/admin-intent.ts hashes its text. Source ids and lock ids sort in byte order (`COLLATE "C"`), so
  *   the digest does not depend on the server's locale.
  * - `writerAdminTransaction` (over `BrainEngine.writerAdminStore`) runs the operator lock (persistence/admin-lock.ts) and transfer prepare,
- *   accept and cancel (persistence/ownership.ts) through a store, so the checks and the error texts stay in those files and a Rust brain
- *   hands them the same store over its own records (src/core/rust-engine/store-members/writer-admin.ts).
+ *   accept and cancel (persistence/ownership.ts) through a store, so the checks and the error texts stay in those files.
  * - `readWorktreeManifest` is the prepared manifest an accept reads before its transaction, to hash the successor in the
  *   scope the owner recorded.
  * - `sqlContentReceiptStore` is the content-receipt half of the store (shared-skills/receipt-root.ts), for a caller
@@ -25,8 +24,7 @@ import type { HostBindingInsert } from './worktree-claim.ts';
 export interface WriterAdminStateOptions {
   /**
    * Lock the brain row and the topology tables (SHARE ROW EXCLUSIVE) before the read, so the state cannot change
-   * before the transaction commits. Only inside a transaction. A Rust brain runs one write transaction at a time and
-   * ignores it.
+   * before the transaction commits. Only inside a transaction.
    */
   lock?: boolean;
 }
@@ -86,7 +84,8 @@ export type WriterAdminBody<T> = (store: WriterAdminStore, tx: BrainEngine) => P
 
 type RawSql = Pick<BrainEngine, 'executeRaw'>;
 
-const WRITER_ADMIN_STATE_SQL = `SELECT jsonb_build_object(
+/** `claim_origins` (persistence/claim-origins.ts) is in it only when recorded: a person claiming a folder a save had claimed changes nothing else. */
+const WRITER_ADMIN_STATE_SQL = `SELECT (jsonb_build_object(
     'brain', (SELECT jsonb_build_object('id',brain_id,'enabled',enabled,
       'skill_bundles_enabled',to_jsonb(persistence_brain)->'skill_bundles_enabled',
       'writer_protocol_floor',to_jsonb(persistence_brain)->'writer_protocol_floor',
@@ -98,7 +97,7 @@ const WRITER_ADMIN_STATE_SQL = `SELECT jsonb_build_object(
     'hosts', (SELECT jsonb_agg(jsonb_build_array(worktree_id,host_id,local_path,coordination_path,git_durability) ORDER BY worktree_id,host_id) FROM persistence_host_bindings),
     'legacy_locks', (SELECT jsonb_agg(jsonb_build_array(id,holder_pid,holder_host,acquisition_token,acquired_at) ORDER BY id COLLATE "C") FROM gbrain_cycle_locks
       WHERE NOT starts_with(id, $1))
-  )::text AS state`;
+  ) || COALESCE((SELECT jsonb_build_object('claim_origins', value) FROM config WHERE key='persistence.claim_origins'), '{}'::jsonb))::text AS state`;
 
 /** The worktree's recorded manifest; null when it has none or the worktree is missing. */
 export async function readWorktreeManifest(engine: RawSql, worktreeId: string): Promise<StoredWorktreeManifest | null> {

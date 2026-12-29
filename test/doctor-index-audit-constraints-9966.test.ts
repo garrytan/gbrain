@@ -34,12 +34,11 @@ for (const kind of testBackends()) describe(`index_audit and constraint indexes 
   }, 120_000);
   afterAll(async () => { await close?.(); });
 
-  test('healthy zero-scan plain indexes report ok advisory and omit primary key / unique constraints', async () => {
-    if (kind === 'pglite') {
-      const [check] = await audit(engine);
-      expect(check).toMatchObject({ name: 'index_audit', status: 'ok' });
-      return;
-    }
+  test.skipIf(kind !== 'pglite')('PGLite has no index statistics: the check says it was skipped', async () => {
+    expect(await audit(engine)).toEqual([{ name: 'index_audit', status: 'ok', message: expect.stringMatching(/^Skipped \(PGLite/) }]);
+  });
+
+  test.skipIf(kind !== 'postgres')('healthy zero-scan plain indexes report ok advisory and omit primary key / unique constraints', async () => {
     await engine.executeRaw(`CREATE TABLE constraint_fixture (k integer PRIMARY KEY, label text UNIQUE, note text)`);
     await engine.executeRaw(`INSERT INTO constraint_fixture SELECT n, 'sample-' || n, repeat('n', 40) || n FROM generate_series(1, 32000) AS n`);
     await engine.executeRaw(`CREATE INDEX constraint_fixture_note_idx ON constraint_fixture (note)`);

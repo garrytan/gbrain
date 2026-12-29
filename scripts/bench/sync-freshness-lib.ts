@@ -21,6 +21,18 @@ export function pct(xs: number[], p: number): number | null {
   const lo = Math.floor(rank), hi = Math.ceil(rank);
   return round1(s[lo]! + (s[hi]! - s[lo]!) * (rank - lo));
 }
+/** One gate measurement (sync-freshness-gate.ts): the p50 of the counted reps, or why there is none. */
+export interface Measurement { p50_ms: number | null; counted: Array<number | null>; warmup_ms: number | null; reason?: string }
+/** The gate's verdict on a cell: the median of `runs` may be at most `margin` times the median of `baseline`, both measured on the same machine. */
+export function compareCell(runs: Measurement[], baseline: Measurement[], margin: number): { p50_ms: number | null; baseline_ms: number | null; ratio: number | null; pass: boolean; reason?: string } {
+  const median = (of: Measurement[]) => of.length && of.every(m => m.p50_ms !== null) ? pct(of.map(m => m.p50_ms!), 50) : null;
+  const p50_ms = median(runs), baseline_ms = median(baseline);
+  const missing = (who: string, of: Measurement[]) => `${who}: ${of.find(m => m.p50_ms === null)?.reason ?? 'no measurement'}`;
+  if (p50_ms === null) return { p50_ms, baseline_ms, ratio: null, pass: false, reason: missing('this commit', runs) };
+  if (!baseline_ms) return { p50_ms, baseline_ms, ratio: null, pass: false, reason: missing('baseline commit', baseline) };
+  const ratio = Math.round(p50_ms / baseline_ms * 1000) / 1000, pass = p50_ms <= baseline_ms * margin;
+  return { p50_ms, baseline_ms, ratio, pass, ...(pass ? {} : { reason: `p50 ${p50_ms} ms is ${ratio} times the baseline commit's ${baseline_ms} ms (limit ${margin})` }) };
+}
 export interface Stats { n: number; p50: number | null; p95: number | null; max: number | null; min: number | null; mean: number | null; cv: number | null }
 export function stats(xs: number[]): Stats {
   const n = xs.length;

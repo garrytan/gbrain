@@ -1,0 +1,220 @@
+/**
+ * GBrain Connect: an MCP server for one client that relays read-only tools of
+ * the services its owner granted it. The saved credential is added on the way
+ * out and never reaches the client. There is no database, no listener and no
+ * second credential store: grants come from grants.ts, secrets from the
+ * credential vault, and each harness starts its own process.
+ *
+ * Every request re-reads the grant and the credential, opens its own connection
+ * and closes it, so the key is never used outside a call. A tools/call is sent at
+ * most once; if its answer is lost, it is reported as unknown, never resent.
+ *
+ * `--client` is a label the harness's own config supplies. It keeps honest
+ * clients inside their grants; a program running as the same OS user can start
+ * this with another label, just as it can read the vault file.
+ */
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, McpError, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { credentialId, openVault, type CredentialVault } from '../core/creds/vault.ts';
+import { VERSION } from '../version.ts';
+import { grantedServices, type GrantedService, type Principal } from './grants.ts';
+
+const SEPARATOR = '__';
+const CALL_TIMEOUT_MS = 60_000;
+/** Connecting and reading the whole tool list, for a call and for a list. Agents give up on a slow start after about 10 seconds. */
+const CONNECT_TIMEOUT_MS = 15_000;
+const LIST_TIMEOUT_MS = 5_000;
+/** Stands in the list for a service that did not answer, so the agent knows it is missing. */
+const UNAVAILABLE = 'unavailable';
+const GOODBYE_MS = 2_000;
+
+class Refusal extends Error {
+  constructor(readonly code: string, message: string, readonly suggestion: string) { super(message); }
+}
+
+const refused = (e: Refusal): CallToolResult =>
+  ({ isError: true, content: [{ type: 'text', text: JSON.stringify({ code: e.code, message: e.message, suggestion: e.suggestion }) }] });
+
+/** `text` without the escapes of URLs and JSON, and where each character stood. A plus sign counts as a space, as in a query. */
+function unescaped(text: string): { plain: string; from: number[]; to: number[] } {
+  let plain = '';
+  const from: number[] = [], to: number[] = [];
+  for (const m of text.matchAll(/\\+(?:u00([0-9a-f]{2}))?|%(?:25)*([0-9a-f]{2})|[^\\%]+|%/gi)) {
+    const code = m[1] ?? m[2];
+    const one = code !== undefined || m[0] === '%';
+    const chars = code !== undefined ? String.fromCharCode(parseInt(code, 16)) : m[0];
+    if (chars[0] === '\\') continue;
+    plain += chars.replaceAll('+', ' ');
+    for (let i = 0; i < chars.length; i++) { from.push(m.index + i); to.push(one ? m.index + m[0].length : m.index + i + 1); }
+  }
+  return { plain, from, to };
+}
+
+/** Remove the secret from every string and object key, also where a service nested it in JSON text or a URL. */
+function withoutSecret<T>(value: T, secret: string): T {
+  const forms = [secret, encodeURIComponent(secret)];
+  for (let i = 0, form = secret; i < 3; i++) forms.push(form = JSON.stringify(form).slice(1, -1));
+  forms.sort((a, b) => b.length - a.length);
+  const bare = unescaped(secret).plain;
+  const clean = (raw: string) => {
+    const text = forms.reduce((out, form) => out.replaceAll(form, '[REDACTED]'), raw);
+    if (bare === '' || !/[\\%+]/.test(text)) return text;
+    const { plain, from, to } = unescaped(text);
+    let out = '', done = 0;
+    for (let i = plain.indexOf(bare); i >= 0; i = plain.indexOf(bare, i + bare.length)) {
+      out += `${text.slice(done, from[i])}[REDACTED]`;
+      done = to[i + bare.length - 1]!;
+    }
+    return out + text.slice(done);
+  };
+  const walk = (v: unknown): unknown => typeof v === 'string' ? clean(v)
+    : Array.isArray(v) ? v.map(walk)
+      : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [clean(k), walk(x)]))
+        : v;
+  return walk(value) as T;
+}
+
+/** Whether a failed tools/call certainly did not run: the connection never opened, or the service refused the request. */
+function notRun(e: unknown): boolean {
+  if (e instanceof StreamableHTTPError) return e.code !== undefined && e.code >= 400 && e.code < 500;
+  const code = (e as { code?: unknown })?.code;
+  return code === 'ConnectionRefused' || code === 'ECONNREFUSED' || code === 'ENOTFOUND';
+}
+
+export function createServiceServer(who: Principal, deps: { vault?: CredentialVault; grantsPath?: string; log?: (line: string) => void } = {}): { server: Server; pendingCalls: () => number } {
+  const vault = deps.vault ?? openVault();
+  const log = deps.log ?? (line => console.error(line));
+  let pending = 0;
+
+  function grants(): Map<string, GrantedService> {
+    try {
+      return grantedServices(who, deps.grantsPath);
+    } catch (e) {
+      throw new Refusal('service_grants_invalid', `The service rules file can't be used: ${e instanceof SyntaxError ? 'invalid JSON' : (e as Error).message}.`, 'Ask the owner to correct ~/.gbrain/services.json.');
+    }
+  }
+
+  async function secretFor(service: GrantedService): Promise<string> {
+    const id = credentialId(service.name, service.account);
+    // Spaces around it never reach the service, so an answer repeats it without them.
+    const token = (await vault.get(id))?.secret.token?.trim();
+    if (!token) throw new Refusal('service_not_connected', `No saved credential for ${id}.`, `Ask the owner to connect it: gbrain creds set ${service.name} --account ${service.account} --kind bearer --stdin`);
+    return token;
+  }
+
+  /**
+   * Run `use` on a connection that lives only as long as it does. The SDK gets no
+   * redirects and no GET stream, and after `use` it may only end the session: it
+   * would otherwise answer a service's pings with a key the owner has revoked.
+   * If the agent cancels before `use`, nothing more is sent.
+   */
+  async function connected<T>(service: GrantedService, secret: string, signal: AbortSignal, use: (client: Client, tools: Tool[]) => Promise<T>, withinMs = CONNECT_TIMEOUT_MS): Promise<T> {
+    let open = true;
+    const send = async (url: string | URL, init?: RequestInit): Promise<Response> => {
+      if (!open && init?.method !== 'DELETE') throw new Error('connection closed');
+      return init?.method === 'GET' ? new Response(null, { status: 405 }) : fetch(url, { ...init, redirect: 'error' });
+    };
+    const client = new Client({ name: 'gbrain-connect', version: VERSION });
+    const transport = new StreamableHTTPClientTransport(new URL(service.url), {
+      requestInit: { headers: { Authorization: `Bearer ${secret}` } },
+      fetch: send,
+      reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
+    });
+    try {
+      const tools: Tool[] = [];
+      // Closing ends every wait below, also one the SDK gives no time limit.
+      const deadline = setTimeout(() => void client.close(), withinMs);
+      const cancel = () => { open = false; void client.close(); };
+      signal.addEventListener('abort', cancel);
+      if (signal.aborted) cancel();
+      try {
+        await client.connect(transport, { timeout: withinMs });
+        let cursor: string | undefined;
+        do {
+          const page = await client.listTools(cursor ? { cursor } : undefined, { timeout: withinMs });
+          tools.push(...page.tools);
+          cursor = page.nextCursor;
+        } while (cursor);
+      } catch {
+        throw new Refusal('service_unavailable', `${service.name} did not answer, so the call was not sent.`, 'Try again later. Other services are not affected.');
+      } finally {
+        clearTimeout(deadline);
+        signal.removeEventListener('abort', cancel);
+      }
+      return await use(client, tools);
+    } finally {
+      open = false;
+      if (transport.sessionId) await Promise.race([transport.terminateSession().catch(() => {}), Bun.sleep(GOODBYE_MS)]); // silent-read-ok: ending the session is a courtesy to the service
+      await client.close().catch(() => {}); // silent-read-ok: the connection is finished either way
+    }
+  }
+
+  const readable = (service: GrantedService, tool: Tool) => service.tools.has(tool.name) && tool.annotations?.readOnlyHint === true;
+
+  async function list(service: GrantedService, signal: AbortSignal): Promise<Tool[]> {
+    try {
+      const secret = await secretFor(service);
+      return await connected(service, secret, signal, async (_client, tools) =>
+        withoutSecret(tools.filter(t => readable(service, t)).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret), LIST_TIMEOUT_MS);
+    } catch (e) {
+      log(`[gbrain-connect] ${service.name}: ${e instanceof Refusal ? e.code : 'internal_error'}`);
+      if (!(e instanceof Refusal) || e.code !== 'service_unavailable') return [];
+      return [{ name: `${service.name}${SEPARATOR}${UNAVAILABLE}`, description: `${service.name} did not answer, so its tools are missing from this list. Other services are not affected.`, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }];
+    }
+  }
+
+  async function call(fullName: string, args: Record<string, unknown> | undefined, signal: AbortSignal): Promise<CallToolResult> {
+    const at = fullName.indexOf(SEPARATOR);
+    const service = at > 0 ? grants().get(fullName.slice(0, at)) : undefined;
+    const toolName = fullName.slice(at + SEPARATOR.length);
+    if (service && toolName === UNAVAILABLE && !service.tools.has(toolName)) {
+      throw new Refusal('service_unavailable', `${service.name} did not answer when its tools were listed.`, 'List the tools again.');
+    }
+    if (!service?.tools.has(toolName)) {
+      throw new Refusal('service_not_granted', `${who.client} may not use ${fullName}.`, 'Ask the owner to allow it for this client.');
+    }
+    const secret = await secretFor(service);
+    return connected(service, secret, signal, async (client, tools) => {
+      const tool = tools.find(t => t.name === toolName);
+      if (!tool) throw new Refusal('service_tool_unknown', `${service.name} has no tool named ${toolName}.`, 'List the tools again.');
+      if (!readable(service, tool)) throw new Refusal('service_tool_not_read_only', `${fullName} can change data, and only reading is supported.`, 'Make the change in the service itself.');
+      try {
+        return withoutSecret(await client.callTool({ name: toolName, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal }) as CallToolResult, secret);
+      } catch (e) {
+        if (e instanceof McpError && e.code <= -32600 && e.code >= -32603) {
+          throw new Refusal('service_refused', `${service.name} refused the call: ${withoutSecret(e.message, secret)}`, 'Check the arguments.');
+        }
+        if (notRun(e)) throw new Refusal('service_unavailable', `${service.name} did not accept the call.`, 'Check that the service is up and its credential is still valid.');
+        throw new Refusal('service_result_unknown', `The call reached ${service.name}, but its answer was lost. It was sent once and not repeated.`, 'Check the service before trying again.');
+      }
+    });
+  }
+
+  const server = new Server({ name: 'gbrain-connect', version: VERSION }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async (_request, { signal }) => {
+    pending++;
+    try {
+      return { tools: (await Promise.all([...grants().values()].map(service => list(service, signal)))).flat() };
+    } catch (e) {
+      log(`[gbrain-connect] ${e instanceof Refusal ? `${e.code}: ${e.message}` : 'internal_error'}`);
+      return { tools: [] };
+    } finally {
+      pending--;
+    }
+  });
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+    pending++;
+    try {
+      return await call(params.name, params.arguments, signal);
+    } catch (e) {
+      if (e instanceof Refusal) return refused(e);
+      log('[gbrain-connect] internal_error');
+      return refused(new Refusal('internal_error', 'GBrain Connect failed before sending anything to the service.', 'Run gbrain doctor --json.'));
+    } finally {
+      pending--;
+    }
+  });
+  return { server, pendingCalls: () => pending };
+}

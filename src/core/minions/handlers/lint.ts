@@ -13,7 +13,7 @@ export function makeLintHandler(engine: BrainEngine): MinionHandler {
     // DB lift so it doesn't create + disconnect a competing engine.
     // #6134: honors cycle.lint_exclude like the cycle's lint phase.
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
-    const result = await runLintCore({ target, fix: !!job.data.fix, dryRun: !!job.data.dryRun, engine, sourceId, signal: job.signal, exclude: await cycleLintExcludes(engine) });
+    const result = await runLintCore({ target, fix: !!job.data.fix, dryRun: !!job.data.dryRun, engine, sourceId, signal: job.signal, unattended: true, exclude: await cycleLintExcludes(engine) });
     return result;
   };
 }

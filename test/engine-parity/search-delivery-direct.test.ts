@@ -9,11 +9,11 @@ import { chunk, installChunks } from './chunk-fixtures.ts';
 
 const { parityTest } = parityArms(testBackends());
 const page = (title: string, body: string) => ({ type: 'note', title, compiled_truth: body, timeline: '' });
-/** Valid source IDs where PostgreSQL's en_US locale order differs from PGLite and Rust byte order. */
+/** Valid source IDs where PostgreSQL's en_US locale order differs from PGLite's byte order. */
 const PROBE_ORDER_IDS = ['a-10', 'a-2', 'a0', 'a10', 'a2'];
 const POSTGRES_PROBE_ORDER_IDS = ['a0', 'a-10', 'a10', 'a-2', 'a2'];
 
-async function seed(engine: BrainEngine, backend: 'pglite' | 'postgres' | 'rust') {
+async function seed(engine: BrainEngine, backend: 'pglite' | 'postgres') {
   await createSource(engine, backend, 'other');
   await engine.putPage('notes/target', page('Default target', 'default delivery body'));
   await installChunks(engine, 'notes/target', [chunk(0, 'default first'), chunk(1, 'default second')]);

@@ -8,7 +8,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../src/core/engine-capability-errors.ts';
 import { ENGINE_CAPABILITIES, lacksRawSql, type Capability } from '../src/core/engine-capabilities.ts';
 import { cleanupRetiredManagedMarkers } from '../src/core/persistence/deactivation.ts';
 import { segmentedGateEvidence } from '../src/core/persistence/writer-versions.ts';

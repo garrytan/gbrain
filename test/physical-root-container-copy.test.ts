@@ -1,8 +1,7 @@
 /**
  * GBRA-789: a prebuilt brain copied into a container is a new directory at its recorded path on a new filesystem, so
- * its checkout has a new inode AND a new device. The refusal names the relocated-root self-transfer
- * (physical_root_directory_changed) instead of the generic recovery_required, and that self-transfer clears it, since
- * it never compares the device. A malformed device in the stamp is a damaged record and keeps the generic refusal.
+ * its checkout has a new inode AND a new device. One that misses a page file is refused physical_root_directory_changed
+ * naming set-path, and the relocated-root self-transfer clears it too, since it never compares the device. A malformed device in the stamp is a damaged record and keeps the generic refusal.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -49,12 +48,13 @@ for (const kind of testBackends()) describe(`brain copied into a container (${ki
     writeFileSync(reservationPath, JSON.stringify({ ...JSON.parse(readFileSync(reservationPath, 'utf8')), initialDevice: device }), { mode: 0o600 });
   };
 
-  test('a new inode and a new device names the relocated-root self-transfer, and that self-transfer clears it', () => fixture(async f => {
+  test('a new inode and a new device without a recorded page file refuses, and the relocated-root self-transfer clears it', () => fixture(async f => {
     recreateRoot(f.root, { keepStamp: true });
+    await engine.executeRaw("INSERT INTO pages(source_id,slug,type,title,compiled_truth,source_path) VALUES($1,'notes/missing','note','Missing','Example.','notes/missing.md')", [f.source]);
     const live = statSync(f.root, { bigint: true });
     recordDevice(f.root, (live.dev + 1n).toString());
     await expect(acquireWorktree(f.binding)).rejects.toMatchObject({ code: 'recovery_required', detail: 'physical_root_directory_changed',
-      suggestion: expect.stringContaining('a new directory on another filesystem device; owner token, brain, worktree and root match') });
+      suggestion: expect.stringContaining(`gbrain sources set-path ${f.source} ${f.root}`) });
 
     const prepared = await administer('writer_transfer_prepare', { source_id: f.source, self_transfer: true, confirm_relocated_root: true });
     await administer('writer_transfer_accept', { source_id: f.source, path: f.root, expected_epoch: prepared.owner_epoch, manifest: prepared.manifest.digest,

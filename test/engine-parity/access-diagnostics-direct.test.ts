@@ -1,19 +1,11 @@
 /** Contract: diagnostics distinguish live and removed members and stored feedback without changing them. */
 import { expect } from 'bun:test';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
-parityTest('access diagnostics report readable state and exclude removed members unless requested', {methods:['isAccessStateUnreadable','listAccessMemberRows']}, async (engine, backend) => {
-  if (backend === 'rust') {
-    const brain = (engine as RustEngine).openStore('listAccessMemberRows').brain;
-    await brain.insertAccessMember({ id: 'live-member', displayName: 'Live', email: null, kind: 'person', groups: [], bindTokenId: null });
-    await brain.insertAccessMember({ id: 'removed-member', displayName: 'Removed', email: null, kind: 'person', groups: [], bindTokenId: null });
-    await brain.tombstoneAccessMember('removed-member');
-  } else {
-    await engine.executeRaw("INSERT INTO access_members(id,display_name,kind) VALUES('live-member','Live','person'),('removed-member','Removed','person')");
-    await engine.executeRaw("UPDATE access_members SET tombstoned_at=now() WHERE id='removed-member'");
-  }
+parityTest('access diagnostics report readable state and exclude removed members unless requested', {methods:['isAccessStateUnreadable','listAccessMemberRows']}, async (engine) => {
+  await engine.executeRaw("INSERT INTO access_members(id,display_name,kind) VALUES('live-member','Live','person'),('removed-member','Removed','person')");
+  await engine.executeRaw("UPDATE access_members SET tombstoned_at=now() WHERE id='removed-member'");
   expect(await engine.isAccessStateUnreadable()).toBe(false);
   const live = await engine.listAccessMemberRows(false);
   const all = await engine.listAccessMemberRows(true);

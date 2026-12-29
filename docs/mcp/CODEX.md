@@ -258,6 +258,8 @@ This writes the default source's core block into a managed block in
 `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`), which Codex loads in
 every session. Rerun it after core changes (`gbrain doctor` names a stale copy);
 `gbrain compile-context --target codex-global --remove-core` takes it out.
+If your Codex folder lies in a git repository, ignore this `AGENTS.md` there first:
+gbrain doesn't write core memory into a file git could share.
 
 ## Verify
 

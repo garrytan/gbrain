@@ -88,6 +88,20 @@ for (const backend of testBackends()) {
         expect((await repair(engine)).affected).toBe(0);
       }, opts), 180_000);
 
+      test('two people hold the same claim: the take one of them lost is listed and restored', () => managedBrain(async ({ engine, ctx }) => {
+        const held = async () => (await engine.executeRaw<{ holder: string }>("SELECT t.holder FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id='default' AND p.slug=$1 AND t.claim=$2 ORDER BY t.row_num", [SLUG, TA])).map(r => r.holder);
+        const takes = (...rows: Array<[number, string]>) => `## Takes\n\n${renderTakesFence(rows.map(([rowNum, holder]) => ({ rowNum, claim: TA, kind: 'bet', holder, weight: 0.5, active: true })))}\n`;
+        await put(ctx, PAGE(`Alice v1.\n\n${takes([1, 'world'], [2, 'people/bob-example'])}`));
+        await put(ctx, PAGE('Alice v2, rewritten without its section.\n'));
+        for (const version of ['v2, rewritten without its section', 'v3, tagged']) await put(ctx, PAGE(`Alice ${version}.\n\n${takes([1, 'world'])}`));
+        expect(await held()).toEqual(['world']);
+        const preview = await repair(engine);
+        expect(preview.affected).toBe(1);
+        expect((await repair(engine, preview.preview_hash)).applied).toBe(1);
+        expect(await held()).toEqual(['world', 'people/bob-example']);
+        expect((await repair(engine)).affected).toBe(0);
+      }, opts), 180_000);
+
       test('a row removed by an edit inside a section that stayed is not listed', () => managedBrain(async ({ engine, ctx }) => {
         await put(ctx, PAGE(`Alice v1.\n\n${FACTS(ROW(1, A), ROW(2, B))}\n${TAKES([1, TA], [2, TB])}`));
         await put(ctx, PAGE(`Alice v2.\n\n${FACTS(ROW(2, B))}\n${TAKES([2, TB])}`));

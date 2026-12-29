@@ -2,10 +2,11 @@
  * byte-cap.ts — shared byte-size parser, upper ceiling, and format-aware cap
  * enforcement for transcript ingestion and conversation archiving (#4149, #10853).
  *
- * Keeps SQLite multi-session stores (Hermes state.db) separate from monolithic
- * single-file JSONL transcripts so raising `transcripts.archive.max_bytes` for a
- * large Hermes store never widens single-file JSONL RAM reads past
- * TRANSCRIPT_JSONL_HARD_CAP (50 MiB).
+ * Keeps SQLite multi-session stores (Hermes state.db) separate from single-file
+ * JSONL transcripts so raising `transcripts.archive.max_bytes` for a large Hermes
+ * store never widens the JSONL files that are read whole into RAM past
+ * TRANSCRIPT_JSONL_HARD_CAP (50 MiB). Claude Code and Codex files are read in
+ * pieces, so nothing limits their size unless the user sets a lower cap.
  */
 
 import { TRANSCRIPT_JSONL_HARD_CAP, type TranscriptFormat } from './types.ts';
@@ -85,14 +86,28 @@ export function isSqliteTranscriptFormat(format: TranscriptFormat): boolean {
   return format === 'hermes';
 }
 
+/** Formats whose session files are read in pieces (jsonlLines), so their size takes no memory and needs no limit. */
+export function isReadInPieces(format: string): boolean {
+  return format === 'claude-code' || format === 'codex';
+}
+
 /**
  * Resolve the effective archive byte cap for one format.
  * SQLite stores (Hermes) honor overrides up to TRANSCRIPT_MAX_BYTES_CEILING;
- * single-file JSONL formats stay strictly bounded at TRANSCRIPT_JSONL_HARD_CAP
+ * JSONL formats read whole stay strictly bounded at TRANSCRIPT_JSONL_HARD_CAP
  * so raising the archive cap for Hermes never causes monolithic JSONL RAM OOMs.
+ * A format read in pieces only honors a cap below that: a cap raised for Hermes
+ * must not leave out a longer Claude Code or Codex session.
  */
 export function effectiveArchiveMaxBytes(format: TranscriptFormat, maxBytes?: number): number | undefined {
   if (maxBytes === undefined) return undefined;
   if (isSqliteTranscriptFormat(format)) return maxBytes;
+  if (isReadInPieces(format) && maxBytes >= TRANSCRIPT_JSONL_HARD_CAP) return undefined;
   return Math.min(maxBytes, TRANSCRIPT_JSONL_HARD_CAP);
+}
+
+/** The size above which the archive does not read a session file completely; undefined when it always does. */
+export function archiveFileLimit(format: TranscriptFormat, maxBytes?: number): number | undefined {
+  if (isSqliteTranscriptFormat(format)) return undefined;
+  return effectiveArchiveMaxBytes(format, maxBytes) ?? (isReadInPieces(format) ? undefined : TRANSCRIPT_JSONL_HARD_CAP);
 }

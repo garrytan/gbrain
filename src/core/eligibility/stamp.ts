@@ -16,16 +16,23 @@ import { activationSuppressedSql, contestedRefSql } from './sql.ts';
 import { GUEST_ORIGIN, guestView, loadGuestMarks, unattributedGuest, type GuestStamp } from '../guests/marker.ts';
 import type { RowTrustLookup } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { isPrecedence } from './precedence.ts';
+import { isPrecedence, rowPrecedence } from './precedence.ts';
 import { LEADING_DATE_HEADER_LINE_RE, LEADING_DATE_HEADER_RE } from '../search/evidence-date.ts';
 
 const withFlag = (fields: TrustFields, flagged: unknown): TrustFields => (flagged === true ? { ...fields, unconfirmed: true } : fields);
+
+/**
+ * The facts-fence row numbers a cut of a page's text shows, set by the read that made the cut: a line from the middle of
+ * the table does not say it is one. A symbol, so copies of the row keep it and no answer carries it.
+ */
+export const SHOWN_FACT_ROWS = Symbol('gbrain.shownFactRows');
 
 interface PageRef {
   page_id?: number | null; source_id?: string | null; slug: string; chunk_text?: string | null;
   trust_tier?: string; origin?: string; unconfirmed?: true; contested?: Contested; guest?: GuestStamp; precedence?: string;
   /** A saved-fact row (search/facts-arm.ts): labeled with the fact's own tier, not a page's. */
   fact_row?: { id: number };
+  [SHOWN_FACT_ROWS]?: readonly number[];
 }
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -50,7 +57,7 @@ export async function loadPageTrust(engine: TrustExec, refs: readonly PageRef[],
   const marks = rows.some(r => r.guest === true) ? await loadGuestMarks(engine, rows.filter(r => r.guest === true).map(r => Number(r.id))) : null;
   for (const row of rows) {
     const labeled = withFlag(trustFields(row.trust_tier, row.write_origin), row.flagged);
-    const base: TrustFields = isPrecedence(row.precedence) ? { ...labeled, precedence: row.precedence } : labeled;
+    const base: TrustFields = isPrecedence(row.precedence) ? { ...labeled, precedence: rowPrecedence(row.precedence, labeled.trust_tier) } : labeled;
     const fields: TrustFields = row.guest === true
       ? { ...base, trust_tier: minTrust(base.trust_tier, 'external_untrusted'), origin: GUEST_ORIGIN, guest: guestView(marks?.get(Number(row.id)) ?? unattributedGuest(), opts.guestWriter === true) }
       : base;
@@ -90,7 +97,7 @@ export async function stampPageTrust<T extends PageRef>(engine: TrustExec, rows:
     row.origin = fields.guest ? GUEST_ORIGIN : lowered ? FENCE_TRUST_ORIGIN : fields.origin;
     if (fields.guest) row.guest = fields.guest;
     if (fields.unconfirmed) row.unconfirmed = true;
-    if (fields.precedence) row.precedence = fields.precedence;
+    if (fields.precedence) row.precedence = rowPrecedence(fields.precedence, row.trust_tier);
   }
   await applyFenceRowTrust(engine, pageRows, hasDateHeader);
   return floor ? rows.filter(row => admitsTrust(row.trust_tier as TrustTier, floor)) : rows;
@@ -196,7 +203,7 @@ const FENCE_ROW_SQL = `SELECT DISTINCT ON (f.source_id, f.source_markdown_slug, 
  * (`engine_capability_missing`) refuses the caller too.
  */
 async function applyFenceRowTrust<T extends PageRef>(engine: Exec, rows: T[], hasDateHeader = false): Promise<void> {
-  const perRow = rows.map(row => fenceRowNumbers(row.chunk_text));
+  const perRow = rows.map(row => [...new Set([...fenceRowNumbers(row.chunk_text), ...row[SHOWN_FACT_ROWS] ?? []])]);
   const keys: Array<[string, string, number]> = [];
   rows.forEach((row, i) => { for (const n of perRow[i]!) keys.push([row.source_id ?? 'default', row.slug, n]); });
   if (!keys.length) return;
@@ -208,7 +215,10 @@ async function applyFenceRowTrust<T extends PageRef>(engine: Exec, rows: T[], ha
     if (!facts.length) return;
     const before = storedTrustTier(row.trust_tier);
     const tier = minTrust(before, ...facts.map(f => storedTrustTier(f.trust_tier)));
-    if (compareTrust(tier, before) < 0) { row.trust_tier = tier; row.origin = FENCE_TRUST_ORIGIN; }
+    if (compareTrust(tier, before) < 0) {
+      row.trust_tier = tier; row.origin = FENCE_TRUST_ORIGIN;
+      if (isPrecedence(row.precedence)) row.precedence = rowPrecedence(row.precedence, tier);
+    }
     const unconfirmed = facts.some(f => f.flagged === true);
     if (unconfirmed) row.unconfirmed = true;
     const contested = facts.map(f => parseContested(f.contested)).find(c => c !== undefined);
@@ -247,7 +257,7 @@ export async function stampRowTrust<T extends object>(
     for (const row of await engine.readRowTrustRows({ table, ids })) {
       const labeled = withFlag(trustFields(row.trust_tier, row.write_origin), row.flagged);
       // C3: a fact's precedence is its source's class, or approved when it came from an allowed-claims page.
-      const fields: TrustFields = isPrecedence(row.precedence) ? { ...labeled, precedence: row.precedence } : labeled;
+      const fields: TrustFields = isPrecedence(row.precedence) ? { ...labeled, precedence: rowPrecedence(row.precedence, labeled.trust_tier) } : labeled;
       const c = parseContested(row.contested);
       byId.set(Number(row.id), c ? { ...fields, contested: c } : fields);
     }

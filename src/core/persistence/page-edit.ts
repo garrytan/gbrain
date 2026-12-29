@@ -16,10 +16,12 @@ import type { Page } from '../types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
-import { sanitizeRemoteBody } from '../remote-body.ts';
+import { PROTECTED_PAIRS, sanitizeRemoteBody } from '../remote-body.ts';
+import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, needsEmptyTimelineSentinel, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { insertNoNewlineMarkers, splitLines, unifiedDiff } from '../skillpack/diff-text.ts';
+import { credentialSafeProjection } from '../credential-projection.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { scanCanonicalFences, targetFenceRefusal } from '../fence-repair/refusal.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -47,6 +49,9 @@ import {
 } from '../markdown-sections.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { WriteRequest } from './model.ts';
+import { assertSplicedTablesKeepTheirKind } from './hidden-text.ts';
+import { assertToolCallsKept, storedBodyChunks } from './read-quote-guard.ts';
+import { keepSplicedSecrets } from './secret-placeholders.ts';
 import type { PreparedMutation } from './coordinator.ts';
 
 export const EDIT_PAGE_MAX_EDITS = 50;
@@ -84,14 +89,13 @@ export interface EditWithin { byte_start: number; byte_end: number; }
 interface Segment { canonical: string; view: string; editable: boolean; }
 
 const MARKERS = [FACTS_FENCE_BEGIN, FACTS_FENCE_END, TAKES_FENCE_BEGIN, TAKES_FENCE_END];
-const MARKER_PATTERN = new RegExp(MARKERS.map(m => m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
 const REMOTE_VIEW = { includeWithdrawn: true, keepMaterializedMarkers: true } as const;
 /** A segmented page's remote edit view, spliced or whole-body: as in its remote windows (read-range.ts), a withdrawn fact row is not shown. */
 const SEGMENTED_REMOTE_VIEW = { keepMaterializedMarkers: true } as const;
 
 const EDIT_REFUSAL_CODES = new Set(['edit_no_match', 'edit_ambiguous_match', 'edit_protected_span', 'edit_invalid', 'protected_fence_in_section']);
 
-function editError(code: string, message: string, suggestion: string, detail?: string): OperationError {
+export function editError(code: string, message: string, suggestion: string, detail?: string): OperationError {
   const error = new OperationError(code, message, suggestion, EDIT_PAGE_DOCS);
   if (detail !== undefined) error.detail = detail;
   return error;
@@ -275,6 +279,33 @@ export function parseEditTarget(params: Record<string, unknown> | undefined | nu
   return { kind: 'edits', edits: parsePageEdits(params!.edits), within: parseEditWithin(params!.within) };
 }
 
+/**
+ * A section append or prepend sent without `expected_revision`. It only adds text, so like append_page it lands on the
+ * page as it is when published, and one that meets a concurrent write prepares again (semantic.ts mayReprepare). A
+ * numbered `occurrence` can point at another section after a concurrent write, so it still needs the revision.
+ */
+export function isUnpinnedSectionAdd(params: Record<string, unknown> | undefined | null): boolean {
+  const section = params?.section as Partial<PageSectionEdit> | null | undefined;
+  return (params?.expected_revision ?? '') === '' && section != null && typeof section === 'object'
+    && (section.mode === 'append' || section.mode === 'prepend') && section.occurrence == null;
+}
+
+/** parseEditTarget, plus the two fields that depend on each other: every edit names `expected_revision`, or is an unpinned section add with a `request_id`. */
+export function parseEditInput(params: Record<string, unknown>, remote: boolean): ParsedEditTarget {
+  const target = parseEditTarget(params);
+  if (!isUnpinnedSectionAdd(params)) {
+    if (params.expected_revision !== undefined) return target;
+    const why = target.kind === 'edits' ? 'edits replace text' : target.section.mode === 'replace' ? 'section.mode "replace" replaces text' : 'section.occurrence counts sections';
+    throw new OperationError('invalid_params', `edit_page needs expected_revision here: ${why}, so the page must be the one you read.`,
+      'Read the page with get_page and pass its revision as expected_revision. Only section.mode "append" or "prepend" without occurrence may omit it.');
+  }
+  if (remote && (params.request_id ?? '') === '') {
+    throw new OperationError('invalid_params', 'edit_page needs request_id when expected_revision is omitted, so a retry never adds the text twice.',
+      'Pass a new UUID as request_id, and reuse it only to retry this same call.');
+  }
+  return target;
+}
+
 /** Validates `within`: integer stored-body offsets with byte_start < byte_end. */
 export function parseEditWithin(value: unknown): EditWithin | undefined {
   if (value === undefined || value === null) return undefined;
@@ -308,25 +339,21 @@ function bodySegments(body: string, remote: boolean, segmented: boolean, omitRow
     throw editError('edit_invalid', 'This page contains bytes the remote view cannot reproduce.',
       'Edit it from the brain host with put_page or the local CLI.');
   }
+  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
+  // #13053: a remote reader sees nothing past a marker quoted in code, so that tail is kept as it is and never matched.
+  const hiddenTail = truncatedAt !== -1 && remote && codeEndAt(scanMarkdownCode(body), truncatedAt) !== -1;
+  if (truncatedAt !== -1 && !hiddenTail) throw unrepairedFence();
   const segments: Segment[] = [];
   let cursor = 0;
-  let open: { start: number; end: string } | undefined;
-  for (const token of body.matchAll(MARKER_PATTERN)) {
-    const marker = token[0];
-    if (!open) {
-      if (marker !== FACTS_FENCE_BEGIN && marker !== TAKES_FENCE_BEGIN) continue;
-      if (token.index > cursor) segments.push(text(body.slice(cursor, token.index)));
-      open = { start: token.index, end: marker === FACTS_FENCE_BEGIN ? FACTS_FENCE_END : TAKES_FENCE_END };
-      continue;
-    }
-    if (marker !== open.end) throw unrepairedFence();
-    cursor = token.index + marker.length;
-    const fence = body.slice(open.start, cursor);
+  for (const { start, end } of regions) {
+    if (start > cursor) segments.push(text(body.slice(cursor, start)));
+    const fence = body.slice(start, end);
     segments.push({ canonical: fence, view: remote ? sanitizeRemoteBody(fence, { ...(segmented ? SEGMENTED_REMOTE_VIEW : REMOTE_VIEW), omitRows }) : fence, editable: false });
-    open = undefined;
+    cursor = end;
   }
-  if (open) throw unrepairedFence();
-  if (cursor < body.length) segments.push(text(body.slice(cursor)));
+  const end = hiddenTail ? truncatedAt : body.length;
+  if (cursor < end) segments.push(text(body.slice(cursor, end)));
+  if (hiddenTail) segments.push({ canonical: body.slice(truncatedAt), view: '', editable: false });
   return segments;
 }
 
@@ -763,7 +790,8 @@ export function boundedUnifiedDiff(
  * (boundedUnifiedDiff).
  */
 export function editDiff(slug: string, before: string, after: string, lineOffset = 0): { diff: string; diff_truncated?: true; diff_coarse?: true } {
-  const bounded = boundedUnifiedDiff(before, after, `a/${slug}.md`, `b/${slug}.md`);
+  // A removed line of a key would no longer read as part of one in the diff.
+  const bounded = boundedUnifiedDiff(credentialSafeProjection(before), credentialSafeProjection(after), `a/${slug}.md`, `b/${slug}.md`);
   const { coarse } = bounded;
   const diff = lineOffset === 0 ? bounded.diff : bounded.diff.replace(/^@@ -(\d+)((?:,\d+)?) \+(\d+)((?:,\d+)?) @@/gm,
     (_, a: string, b: string, c: string, d: string) => `@@ -${Number(a) + lineOffset}${b} +${Number(c) + lineOffset}${d} @@`);
@@ -1272,7 +1300,7 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
  * declines to the whole-body path (locateSegmentedEdits, or a splice that does not apply).
  */
 export async function prepareSegmentedEditMutation(engine: BrainEngine, row: WriteRequest, stored: PageSnapshot): Promise<PreparedMutation | null> {
-  assertEditRevision(stored.revision, row.intent?.expected_revision);
+  if (!isUnpinnedSectionAdd(row.intent)) assertEditRevision(stored.revision, row.intent?.expected_revision);
   const target = parseEditTarget(row.intent);
   const [{ prepareSegmentedSpliceMutation }, { snapshotLedger }] = await Promise.all([import('./page-append.ts'), import('./page-prepare.ts')]);
   const head = serializePageToMarkdown({ ...withoutBody(stored.page), compiled_truth: '', timeline: '' } as Page, stored.tags).slice(0, -1);
@@ -1284,6 +1312,12 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
     const located = target.kind === 'edits'
       ? await locateSegmentedEdits(engine, { sourceId: row.source_id, slug: row.slug, page, edits: target.edits, within: target.within, remote: row.authority.remote, head, ledger, omitRows })
       : await locateSegmentedSectionEdit(engine, { sourceId: row.source_id, slug: row.slug, page, section: target.section, remote: row.authority.remote, head, ledger, omitRows });
-    return located && { replacements: located.replacements, outcome: located.diff };
+    if (located && row.authority.remote && located.replacements.some(r => Buffer.from(r.bytes).includes(', arguments omitted]'))) {
+      await assertToolCallsKept(engine, row, stored.page, 'edit_page', () => storedBodyChunks(engine, stored.page, located.replacements));
+    }
+    if (located && row.authority.remote) await assertSplicedTablesKeepTheirKind(engine, row, stored.page, located.replacements, omitRows);
+    if (!located) return null;
+    const { replacements, kept } = await keepSplicedSecrets(engine, row, stored, located.replacements);
+    return { replacements, outcome: { ...located.diff, ...(kept ? { secrets_kept: kept } : {}) } };
   } });
 }

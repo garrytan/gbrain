@@ -51,7 +51,7 @@ const append_page: Operation = {
       ...(p.region !== undefined ? { region: p.region as AppendRegion } : {}),
       ...(p.separator !== undefined ? { separator: p.separator as AppendSeparator } : {}),
       ...(p.wait_ms !== undefined ? { wait_ms: p.wait_ms } : {}),
-      ...(p.refuse_lowering !== undefined ? { refuse_lowering: p.refuse_lowering as boolean } : {}) }, { includeDanglingLinks: true, unsourcedForkGuard: true }).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error));
+      ...(p.refuse_lowering !== undefined ? { refuse_lowering: p.refuse_lowering as boolean } : {}) }, { includeDanglingLinks: true, unsourcedForkGuard: true, sentText: {} }).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error));
     const outcome = (response.outcome ?? {}) as Record<string, unknown>;
     return copyWriteAdvisoryMarkers(ctx, response, { slug: outcome.slug ?? p.slug, revision: response.revision, body_bytes: outcome.body_bytes, appended_bytes: outcome.appended_bytes,
       chunks_new: outcome.chunks_new, ...(outcome.size_state !== undefined ? { size_state: outcome.size_state } : {}),

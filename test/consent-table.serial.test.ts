@@ -10,8 +10,8 @@
  * deliberate and listed in the behavior table.
  *
  * Part 2 pins the cap matrix against the real BudgetTracker (derived /
- * default / user cap × priced / unpriced model), the null-estimate default
- * cap, per-run preapproval, the `--non-interactive` mapping, and a library
+ * default / user cap × priced / unpriced model), a null estimate,
+ * per-run preapproval, the `--non-interactive` mapping, and a library
  * path (brainstorm) proceeding unattended under its printed cap.
  *
  * Serial: spawns the CLI and writes GBRAIN_HOME.
@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { BudgetExhausted, BudgetTracker } from '../src/core/budget/budget-tracker.ts';
-import { DEFAULT_PAID_CAP_USD, isConsentRefusal, requireConsent, type ConsentRequest } from '../src/core/consent.ts';
+import { isConsentRefusal, requireConsent, type ConsentRequest } from '../src/core/consent.ts';
 import { previewCostAndWait } from '../src/core/brainstorm/orchestrator.ts';
 import { fileURLToPath } from 'node:url';
 
@@ -31,6 +31,8 @@ let home: string;
 let brainPath: string;
 let notes: string;
 let chapters: string;
+/** #13323: reinit-pglite asks only about a brain it cannot read; the readable one is refused without a question. */
+let damaged: string;
 
 async function cli(args: string[], extraEnv: Record<string, string> = {}) {
   const base = Object.fromEntries(Object.entries(process.env)
@@ -82,16 +84,12 @@ interface Row {
 const ROWS: Row[] = [
   { name: 'reindex-frontmatter --json', argv: () => ['reindex-frontmatter', '--force', '--json'], effects: ['destructive'],
     today_non_tty: 'ran: --json skipped the prompt and rewrote every page\'s effective_date (exit 0)' },
-  { name: 'reindex-search-vector --json', argv: () => ['reindex-search-vector', '--json'], effects: ['destructive'],
-    today_non_tty: 'refused: ConfirmationRequired envelope, exit 2' },
-  { name: 'reinit-pglite', argv: () => ['reinit-pglite', '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--json'],
+  { name: 'reinit-pglite', argv: () => ['reinit-pglite', '--path', damaged, '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--json'],
     effects: ['destructive'], today_non_tty: 'refused: {status:error, reason:no_tty_no_yes}, exit 1' },
-  { name: 'reinit-pglite --yes (bare, not bound to the plan)', argv: () => ['reinit-pglite', '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--yes', '--json'],
+  { name: 'reinit-pglite --yes (bare, not bound to the plan)', argv: () => ['reinit-pglite', '--path', damaged, '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--yes', '--json'],
     effects: ['destructive'], today_non_tty: 'ran: moved the brain to .bak and re-initialized it (exit 0)' },
   { name: 'pglite-repair', argv: () => ['pglite-repair', '--path', brainPath, '--json'], effects: ['destructive'],
     today_non_tty: 'refused: {status:error, code:no_tty_no_yes}, exit 1' },
-  { name: 'enrich', argv: () => ['enrich', '--json'], env: { OPENAI_API_KEY: 'sk-test-not-used' }, effects: ['paid'],
-    today_non_tty: 'refused: "Refusing to spend without a cap in a non-interactive context", exit 1' },
   { name: 'book-mirror', argv: () => ['book-mirror', '--chapters-dir', chapters, '--slug', 'a-book'], effects: ['paid'],
     today_non_tty: 'refused: "refusing to spend … Pass --yes", exit 0 (nothing submitted)' },
   // D6 (#6114): the hard purge is brain-wide and irreversible; `idea` is soft-deleted in beforeAll.
@@ -117,6 +115,9 @@ beforeAll(async () => {
   const imported = await cli(['import', notes, '--no-embed']);
   expect(imported.exitCode).toBe(0);
   expect((await cli(['delete', 'idea', '--force'])).exitCode).toBe(0);
+  damaged = join(home, 'damaged', 'brain.pglite');
+  mkdirSync(damaged, { recursive: true });
+  writeFileSync(join(damaged, 'placeholder'), 'not a database');
   chapters = join(home, 'chapters');
   mkdirSync(chapters, { recursive: true });
   writeFileSync(join(chapters, '01.txt'), 'Chapter one text.');
@@ -147,12 +148,14 @@ const req = (effects: ConsentRequest['effects'], args: string[], extra: Partial<
 const quiet = { interactive: false, preapprovals: {}, note: () => {} };
 
 describe('C9 part 2: caps against the real BudgetTracker', () => {
-  test('--yes with an estimate → derived cap (x1.5, floor $0.25); a priced overrun stops the run', async () => {
+  test('--yes with an estimate → no cap: a run that costs more than estimated goes on; --max-usd stops it', async () => {
     const auth = await requireConsent(req(['paid'], ['--yes'], { est_usd: 0.4 }), quiet);
-    expect(auth).toMatchObject({ via: 'yes', cap_usd: 0.6, cap_source: 'derived' });
-    const tracker = new BudgetTracker({ label: 'table', maxCostUsd: auth.cap_usd!, capSource: auth.cap_source! });
-    expect(() => tracker.reserve({ modelId: 'anthropic:claude-sonnet-4-6', estimatedInputTokens: 2_000_000, maxOutputTokens: 0, kind: 'chat' }))
-      .toThrow(BudgetExhausted);
+    expect(auth).toMatchObject({ via: 'yes', cap_usd: null, cap_source: null });
+    const typed = await requireConsent(req(['paid'], ['--yes', '--max-usd', '0.60'], { est_usd: 0.4 }), quiet);
+    const reserve = (cap_usd: number | null) => new BudgetTracker({ label: 'table', maxCostUsd: cap_usd ?? undefined, capSource: 'user' })
+      .reserve({ modelId: 'anthropic:claude-sonnet-4-6', estimatedInputTokens: 2_000_000, maxOutputTokens: 0, kind: 'chat' });
+    expect(() => reserve(auth.cap_usd)).not.toThrow();
+    expect(() => reserve(typed.cap_usd)).toThrow(BudgetExhausted);
   });
 
   test('derived cap × unpriced model warns and runs; user cap × unpriced model refuses (no_pricing)', async () => {
@@ -162,11 +165,11 @@ describe('C9 part 2: caps against the real BudgetTracker', () => {
     expect(() => user.reserve({ modelId: 'example:unpriced-model-x', estimatedInputTokens: 1000, maxOutputTokens: 100, kind: 'chat' })).toThrow(BudgetExhausted);
   });
 
-  test('null estimate → the printed default cap; explicit --max-usd → user cap', async () => {
+  test('null estimate → no cap, and it says the cost is unknown; explicit --max-usd → user cap', async () => {
     const notes: string[] = [];
     const def = await requireConsent(req(['paid'], ['--yes'], { est_usd: null }), { ...quiet, note: l => notes.push(l) });
-    expect(def).toMatchObject({ cap_usd: DEFAULT_PAID_CAP_USD, cap_source: 'default' });
-    expect(notes.join('\n')).toContain('default');
+    expect(def).toMatchObject({ cap_usd: null, cap_source: null });
+    expect(notes.join('\n')).toContain('the cost is unknown in advance');
     expect(await requireConsent(req(['paid'], ['--max-usd', '2'], { est_usd: 1 }), quiet)).toMatchObject({ via: 'max_usd', cap_usd: 2, cap_source: 'user' });
   });
 

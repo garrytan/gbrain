@@ -226,14 +226,14 @@ describe('applyDbPlaneReadSideMerge — per-key fallback (no executeRaw)', () =>
     const { engine, counts } = makeFallbackEngine({
       anthropic_api_key: 'sk-ant-db-example',
       chat_fallback_chain: '["anthropic:claude-haiku-4-5"]',
-      'cycle.enrich_thin.enabled': 'true',
+      'cycle.skillopt.enabled': 'true',
     });
     const merged: GBrainConfig = { engine: 'pglite' };
     await applyDbPlaneReadSideMerge(merged, engine);
 
     expect(merged.anthropic_api_key).toBe('sk-ant-db-example');
     expect(merged.chat_fallback_chain).toEqual(['anthropic:claude-haiku-4-5']);
-    expect(merged.cycle?.['enrich_thin.enabled']).toBe('true');
+    expect(merged.cycle?.['skillopt.enabled']).toBe('true');
     expect(counts.executeRaw).toBe(0);
     expect(counts.getConfig).toBeGreaterThan(0);
     expect(counts.listConfigKeys).toBe(1);

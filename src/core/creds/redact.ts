@@ -34,7 +34,12 @@ const SECRET_SHAPES: readonly RegExp[] = [
   /\bGOCSPX-[A-Za-z0-9._-]{6,}/g,
   /(Authorization:\s*Bearer\s+|\bBearer\s+)[^\s'",;}{\]]+/gi,
   /(\bCookie:\s*)[^\r\n]+/gi,
-  /("(?:token|access_token|refresh_token|client_secret|api_key|secret|password|cookie)"\s*:\s*")([^"]*)(")/gi,
+  /("(?:token|access_token|refresh_token|client_secret|api_key|secret|password|cookie|secret_access_key|access_key_id)"\s*:\s*")([^"]*)(")/gi,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+  /(AWS4-HMAC-SHA256\s+[^\r\n]*?Credential=)([^,\s'"]+)()/gi,
+  /(AWS4-HMAC-SHA256\s+[^\r\n]*?Signature=)([0-9a-fA-F]{16,})()/gi,
+  /(\b(?:X-Amz-Security-Token|X-Amz-Signature|X-Amz-Credential|AWSAccessKeyId)[=:]\s*)([^&\s'",;}{\]<>]+)()/gi,
+  /(<(?:AWSAccessKeyId|StringToSign|SignatureProvided)>)([\s\S]*?)(<\/(?:AWSAccessKeyId|StringToSign|SignatureProvided)>)/gi,
 ];
 
 export type CredentialReadiness = 'ready' | 'expired' | 'missing';

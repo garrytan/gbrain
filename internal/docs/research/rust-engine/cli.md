@@ -1465,7 +1465,7 @@ Evidence labels: `[code]` = read in source, `[fixture]` = from a test fixture or
 
 - `frontmatter` is `pre-connect`, thin `none`, selfHelp. No `json` on the record, though `validate --json` exists (section 4.3).
 - Usage [code `src/commands/frontmatter.ts` header and usage block]:
-  - `gbrain frontmatter validate <path>... [--json] [--importable] [--fix [--include-ambiguous]] [--dry-run]`
+  - `gbrain frontmatter validate <path>... [--json] [--importable] [--fix [--include-ambiguous] [--yes]] [--dry-run]`
   - `gbrain frontmatter validate --stdin [--path <source-relative path>] [--importable] [--json]`
   - `gbrain frontmatter validate --staged [<path>...] [--importable] [--json]`
   - `gbrain frontmatter generate <path> [--fix] [--dry-run] [--json] [--include-catch-all]`

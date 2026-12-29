@@ -1,0 +1,119 @@
+//! The host's side of the store: opening it, saving, and going through every page to keep the indexes whole. Nothing here asks who may read, so
+//! nothing it returns may go to a caller. What a caller may see comes through `gate.rs`. Beside it, only `copy.rs` calls the store.
+
+use gbrain_records::engine::{Engine, Options};
+use gbrain_records::rebuild::Rebuild;
+use gbrain_records::rows::{Body, Change, Chunk, Fact, Page};
+use gbrain_records::store::{Error, Result, Snapshot, Store};
+use gbrain_sources::Place;
+use serde_json::Value;
+use std::path::Path;
+use std::sync::Arc;
+
+const CACHE_BYTES: usize = 256 << 20;
+
+pub enum Records {
+    /// Its pages were loaded, and nothing in Git has them.
+    Loaded(Engine),
+    /// Its pages are the files of these repositories.
+    Followed(gbrain_sources::Brain),
+}
+
+pub(crate) fn in_use(e: Error) -> Error {
+    match e {
+        Error::Refused(why) if why == "another process has this brain open" => {
+            Error::Refused(format!("brain_in_use: {why}"))
+        }
+        e => e,
+    }
+}
+
+fn options(follows: bool) -> Options {
+    let pages = follows.then(|| Arc::new(gbrain_pages::Files) as Arc<dyn gbrain_records::files::Pages>);
+    Options { cache_bytes: CACHE_BYTES, pages, ..Options::default() }
+}
+
+/// Puts a backup into a folder without a brain. Opening it with the repositories then makes the rest.
+pub fn put_back(backup: &Path, dir: &Path) -> Result<()> {
+    Rebuild::from_copy(backup, dir, &options(true))
+}
+
+impl Records {
+    pub fn open(dir: &Path, places: Option<&[Place]>) -> Result<Self> {
+        let engine = options(places.is_some());
+        let open = match places {
+            None => Engine::with(dir, &engine).map(Self::Loaded),
+            Some(places) => {
+                gbrain_sources::Brain::open(dir, places, &gbrain_sources::Options { engine, ..Default::default() }).map(Self::Followed)
+            }
+        };
+        open.map_err(in_use)
+    }
+
+    pub fn engine(&self) -> &Engine {
+        match self {
+            Self::Loaded(engine) => engine,
+            Self::Followed(brain) => brain.engine(),
+        }
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.engine().store
+    }
+
+    /// Whose the indexes beside it are.
+    pub fn of(&self) -> gbrain_search::Of {
+        let (brain, made) = (self.store().id(), self.store().made());
+        gbrain_search::Of { brain, made }
+    }
+
+    /// The save is on disk when this returns.
+    pub fn save(&self, change: &Change) -> Result<Value> {
+        self.engine().commit(change, None)
+    }
+
+    pub fn checkpoint(&self) -> Result<()> {
+        self.engine().checkpoint().map(drop)
+    }
+
+    /// Everything as it is now, for reads that belong together.
+    pub fn now(&self) -> Result<Now<'_>> {
+        self.store().snapshot().map(Now)
+    }
+}
+
+pub struct Now<'a>(Snapshot<'a>);
+
+impl Now<'_> {
+    pub fn page(&self, page: u64) -> Result<Option<Page>> {
+        self.0.unchecked().get(page, 0)
+    }
+
+    pub fn chunks(&self, page: u64) -> Result<Vec<Chunk>> {
+        Ok(self.0.unchecked().children(page)?.into_iter().map(|c| c.1).collect())
+    }
+
+    pub fn body(&self, page: u64) -> Result<Body> {
+        Ok(self.0.unchecked().get(page, 0)?.unwrap_or_default())
+    }
+
+    pub fn fact(&self, fact: u64) -> Result<Option<Fact>> {
+        self.0.unchecked().get(fact, 0)
+    }
+
+    /// Every fact, also those that no longer hold.
+    pub fn each_fact(&self, mut see: impl FnMut(u32, &Fact)) -> Result<()> {
+        self.0.unchecked().scan::<Fact>((0, 0), None, |fact, _, row| {
+            see(fact as u32, &row);
+            Ok(true)
+        })
+    }
+
+    /// Every page, the deleted ones too.
+    pub fn each_page(&self, mut see: impl FnMut(u32, Page) -> Result<()>) -> Result<()> {
+        self.0.unchecked().scan::<Page>((0, 0), None, |page, _, row| {
+            see(page as u32, row)?;
+            Ok(true)
+        })
+    }
+}

@@ -132,11 +132,11 @@ test('clearFenceHold freezes the immutable-master void result and reaches clearF
 test('setRowTier freezes the immutable-master same-tier result and reaches setRowTrustTier', async () => {
   const typed: unknown[][] = [];
   const engine = {
-    kind: 'rust', readManagedModeRows: async () => [{ enabled: false }],
+    kind: 'pglite',
     readTransactionSettings: async () => ['', '', ''], applyTransactionSettings: async () => {},
     transaction: async (run: (tx: never) => Promise<unknown>) => run(engine as never),
     lockPageKeys: async () => {}, readLedgerSource: async () => null,
-    executeRaw: async (text: string) => text.startsWith('SELECT COALESCE(source_markdown_slug') ? [{ slug: 'notes/caller-output' }] : text.startsWith('SELECT trust_tier') ? [{ trust_tier: 'private' }] : [],
+    executeRaw: async (text: string) => text.includes('persistence_brain') ? [{ enabled: false }] : text.startsWith('SELECT COALESCE(source_markdown_slug') ? [{ slug: 'notes/caller-output' }] : text.startsWith('SELECT trust_tier') ? [{ trust_tier: 'private' }] : [],
     setRowTrustTier: async (...args: unknown[]) => { typed.push(args); return [{ id: 8 }]; },
   } as never;
   const input = { table: 'facts' as const, id: 8, sourceId: 'synthetic-source', tier: 'private' as const, by: { kind: 'local_cli' as const, id: 'synthetic-writer' } };

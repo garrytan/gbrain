@@ -925,10 +925,10 @@ for (const backend of testBackends()) {
       expect(fmUpper.visibility).toBe('private');
       expect(fmUpper.access).toBe('private');
 
-      // Plain inherited visibility: private with no atom-level ACL/curation markers follows source declassification (GST-4020)
-      const fmDeclassified: Record<string, unknown> = { visibility: 'world' };
-      expect(preserveAtomFrontmatter(fmDeclassified, { visibility: 'private' })).toBe(false);
-      expect(fmDeclassified.visibility).toBe('world');
+      // A plain visibility: private stays: only a person or their agent opens an atom
+      const fmStored: Record<string, unknown> = { visibility: 'world' };
+      expect(preserveAtomFrontmatter(fmStored, { visibility: 'private' })).toBe(true);
+      expect(fmStored.visibility).toBe('private');
 
       // Monotonic readable_by
       const fmWiden: Record<string, unknown> = { visibility: 'world', readable_by: [OWNER, OTHER] };
@@ -2635,7 +2635,9 @@ for (const backend of testBackends()) {
           release: { holdId: 'test-hold-1', reason: 'shrunk' },
         });
         expect(relRes.state).toBe('published');
-        expect((await engine.getPage(txSlug, { sourceId: SRC }))!.compiled_truth).toContain('Released held transcript atom v1.');
+        // #13265: gbrain has no record of this atom, so it can't rule out an owner's edit: the release keeps it and names it.
+        expect(relRes).toMatchObject({ edited: [txSlug] });
+        expect((await engine.getPage(txSlug, { sourceId: SRC }))!.compiled_truth).toContain('Pre-ledger transcript atom v0.');
 
         // 2. publishManagedAtoms stamps retainedGenerationKey onto managed_atom_page intent, and retryManagedAtomBatch preserves requested_visibility + generationKey
         const retryOrigin = 'meetings/2026-07-13-managed-retry';

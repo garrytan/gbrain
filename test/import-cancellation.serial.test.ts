@@ -79,6 +79,7 @@ for (const unexpectedFailure of [false, true]) {
     // are simulated. No database URL in this fixture can reach a real server.
     const parent = new Proxy(engine, { get(target, prop) {
       if (prop === 'kind') return 'postgres';
+      if (prop === 'connectedDatabaseUrl') return 'postgresql://example.invalid/gbrain_test';
       const value = Reflect.get(target, prop); return typeof value === 'function' ? value.bind(target) : value;
     } }) as BrainEngine;
     let settled = false;

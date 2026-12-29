@@ -72,6 +72,8 @@ const CHANGELOG_ALLOWLIST = new Set([
   // `gbrain migrate --to <engine>` (migrate-engine.ts is the module name,
   // not the command).
   'migrate-engine',
+  // Removed after the release whose entry still names it (#13874).
+  'enrich',
 ]);
 
 function topChangelogEntry(): string {
@@ -112,7 +114,7 @@ function scanChangelogFragments(dir: string = CHANGELOG_FRAGMENTS_DIR, valid: Se
     if (entry === 'README.md' || !entry.endsWith('.md')) continue;
     const full = join(dir, entry);
     if (!statSync(full).isFile()) continue;
-    violations.push(...scanChangelogText(`changelog.d/${entry}`, readFileSync(full, 'utf-8'), valid));
+    violations.push(...scanChangelogText(`changelog.d/${entry}`, readFileSync(full, 'utf-8'), valid, CHANGELOG_ALLOWLIST));
   }
   return violations;
 }

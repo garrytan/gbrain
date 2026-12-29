@@ -160,6 +160,8 @@ export async function retireOriginDeletedMarker(tx: Exec, input: { sourceId: str
 
 /** The sample paths a withheld record keeps. */
 export const DELETES_WITHHELD_SAMPLES = 20;
+/** #14041: how many withheld paths a pass asks Git about to say how many moved (the set `repair moved-pages` previews at once). */
+export const MOVED_DELETES_READ = 1000;
 
 export interface DeletesWithheld {
   source_id: string;
@@ -169,6 +171,10 @@ export interface DeletesWithheld {
   count: number;
   /** The valve's denominator: live file-backed pages whose origin is eligible. */
   reconcilable: number;
+  /** #13107: the newest page there was before new files came in while the set was withheld (absent on an older record). */
+  newest_page?: number;
+  /** #13107: a pass over a narrower selection wrote it, so `reconcilable` counts only that selection's pages. */
+  scoped?: true;
   ratio: number;
   /** `deleteSetHash` of the withheld paths: the record matches a later trip only while the set is the same. */
   set_hash: string;
@@ -176,6 +182,8 @@ export interface DeletesWithheld {
   /** #7130: the limit the set went over (absent on a record written before the caps: the 50% valve). */
   trip?: SyncDeleteTrip;
   caps?: SyncDeleteCaps;
+  /** #14041: how many of the first `MOVED_DELETES_READ` paths are files that moved (absent on an older record). */
+  moved?: number;
   at: string;
 }
 
@@ -186,9 +194,11 @@ export function deleteSetHash(paths: Iterable<string>): string {
 
 /** Writes (or refreshes) the source's withheld mass-delete record inside `tx`; keeps the first `DELETES_WITHHELD_SAMPLES` samples. */
 export async function writeDeletesWithheld(tx: Exec, input: { sourceId: string; incarnation: string; target: string; count: number; reconcilable: number; ratio: number;
-  set_hash: string; samples: readonly string[]; trip?: SyncDeleteTrip; caps?: SyncDeleteCaps }): Promise<DeletesWithheld> {
+  set_hash: string; samples: readonly string[]; trip?: SyncDeleteTrip; caps?: SyncDeleteCaps; newest_page?: number; scoped?: boolean; moved?: number }): Promise<DeletesWithheld> {
   const value: DeletesWithheld = { source_id: input.sourceId, incarnation: input.incarnation, target: input.target, count: input.count, reconcilable: input.reconcilable,
-    ratio: input.ratio, set_hash: input.set_hash, samples: input.samples.slice(0, DELETES_WITHHELD_SAMPLES), ...(input.trip ? { trip: input.trip } : {}), ...(input.caps ? { caps: input.caps } : {}), at: new Date().toISOString() };
+    ratio: input.ratio, set_hash: input.set_hash, samples: input.samples.slice(0, DELETES_WITHHELD_SAMPLES), ...(input.trip ? { trip: input.trip } : {}), ...(input.caps ? { caps: input.caps } : {}),
+    ...(input.newest_page === undefined ? {} : { newest_page: input.newest_page }), ...(input.scoped ? { scoped: true as const } : {}),
+    ...(input.moved === undefined ? {} : { moved: input.moved }), at: new Date().toISOString() };
   await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now())
     ON CONFLICT (op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()`,
   [SYNC_DELETES_WITHHELD_OP, passFingerprint(input.sourceId, input.incarnation), JSON.stringify(value)]);

@@ -203,6 +203,7 @@ test('a held write whose import never lands ends pending_import_expired with not
   const out = await local(f, 'put_page', { slug: 'one', content: page('Alpha one', 'Never applied.') });
   const held = await requestRow(f, out.receipt.request_id);
   expect(held.state).toBe('deferred');
+  await disposePersistenceConsumer(f.engine);
   await f.engine.executeRaw("INSERT INTO config(key,value) VALUES('persistence.refresh_barrier_max_wait_ms','1') ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value");
   await new Promise(resolve => setTimeout(resolve, 20));
   const [{ owner }] = await f.engine.executeRaw<{ owner: string }>('SELECT owner_host_id::text AS owner FROM persistence_worktrees WHERE id=$1::uuid', [f.worktreeId]);
@@ -223,6 +224,7 @@ test('a held remember whose import has not landed in time is kept for the replay
   const out = await call(f, 'remember', { fact: 'alice-example likes tea', entity: 'people/alice-example', provenance: 'test' });
   const held = await requestRow(f, out.body.request_id);
   expect(held.state).toBe('deferred');
+  await disposePersistenceConsumer(f.engine);
   await maxWait(f, 1);
   try {
     await new Promise(resolve => setTimeout(resolve, 20));

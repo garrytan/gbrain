@@ -29,8 +29,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { Page } from '../../src/core/types.ts';
-import { createSource, parityArms, resetArm, rustArmTally, type ParityBackend } from './harness.ts';
-import { rustArmRequested } from './rust-arm.ts';
+import { createSource, parityArms, resetArm, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import {
   assessArmCompleteness,
@@ -42,7 +41,7 @@ import {
   PR1_SCENARIO,
   PR1_SOURCE_ID,
   PR1_TARGET_KEY,
-  REQUIRED_THREE_BACKENDS,
+  REQUIRED_BACKENDS,
   verifyObservedTranscript,
   type ListEntryView,
   type PageHistoryCommand,
@@ -895,28 +894,22 @@ describe('engine parity: independent page-history checker (PR1)', () => {
   });
 
   test('missing-arm completeness check marks any missing backend incomplete', () => {
-    expect(assessArmCompleteness(['pglite', 'postgres', 'rust'], REQUIRED_THREE_BACKENDS)).toEqual({
+    expect(assessArmCompleteness(['pglite', 'postgres'], REQUIRED_BACKENDS)).toEqual({
       status: 'complete',
-      required: ['pglite', 'postgres', 'rust'],
-      executed: ['pglite', 'postgres', 'rust'],
+      required: ['pglite', 'postgres'],
+      executed: ['pglite', 'postgres'],
       missing: [],
     });
-    expect(assessArmCompleteness(['pglite', 'postgres'], REQUIRED_THREE_BACKENDS)).toEqual({
+    expect(assessArmCompleteness(['pglite'], REQUIRED_BACKENDS)).toEqual({
       status: 'incomplete',
-      required: ['pglite', 'postgres', 'rust'],
-      executed: ['pglite', 'postgres'],
-      missing: ['rust'],
-    });
-    expect(assessArmCompleteness(['pglite', 'rust'], REQUIRED_THREE_BACKENDS)).toEqual({
-      status: 'incomplete',
-      required: ['pglite', 'postgres', 'rust'],
-      executed: ['pglite', 'rust'],
+      required: ['pglite', 'postgres'],
+      executed: ['pglite'],
       missing: ['postgres'],
     });
-    expect(assessArmCompleteness(['postgres', 'rust'], REQUIRED_THREE_BACKENDS)).toEqual({
+    expect(assessArmCompleteness(['postgres'], REQUIRED_BACKENDS)).toEqual({
       status: 'incomplete',
-      required: ['pglite', 'postgres', 'rust'],
-      executed: ['postgres', 'rust'],
+      required: ['pglite', 'postgres'],
+      executed: ['postgres'],
       missing: ['pglite'],
     });
   });
@@ -994,23 +987,16 @@ describe('engine parity: independent page-history checker (PR1)', () => {
     }
   });
 
-  test('confirms executed backends, zero Rust refusals/divergences, and strict completeness when required', () => {
+  test('confirms executed backends, and strict completeness when required', () => {
     const active = arms().map((a) => a.backend);
     expect(active.length).toBeGreaterThan(0);
     expect(PR1_METHODS).toHaveLength(7);
-    if (rustArmRequested()) {
-      expect(rustArmTally('test/engine-parity/page-history.test.ts')).toEqual({
-        compared: 1,
-        refused: 0,
-        diverged: 0,
-      });
-    }
-    const report = assessArmCompleteness(active, REQUIRED_THREE_BACKENDS);
+    const report = assessArmCompleteness(active, REQUIRED_BACKENDS);
     if (process.env.GBRAIN_TEST_PAGE_HISTORY_REQUIRE_ALL_ARMS === '1') {
       expect(report).toEqual({
         status: 'complete',
-        required: ['pglite', 'postgres', 'rust'],
-        executed: ['pglite', 'postgres', 'rust'],
+        required: ['pglite', 'postgres'],
+        executed: ['pglite', 'postgres'],
         missing: [],
       });
     }

@@ -32,6 +32,8 @@ writes_pages: false
 when_to_use: "Use when the user asks: \"fact check\", \"fact-check\", \"verify the facts\", \"check the claims\", \"is this accurate\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Fact-Check — Claim-by-Claim Verification Before Anything Ships
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md)
@@ -167,8 +169,6 @@ for any gbrain error `code`, exit code, `[AGENT]` block, or notice block:
 
 ## Anti-Patterns
 
-- Running hybrid `gbrain search` on private draft names before keyword-first
-  check and privacy consent.
 - Reading only the default 256 KB remote `body: "auto"` outline window
   (instead of `body: "full"` or `body: "window"` cursor pagination) when
   checking a `claims-ledger`.

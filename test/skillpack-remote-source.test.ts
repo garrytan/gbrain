@@ -6,7 +6,7 @@
  * and tested here.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -199,6 +199,20 @@ describe('resolveSource — tarball', () => {
     resolveSource(tgz, { cacheRoot });
     const r = resolveSource(tgz, { cacheRoot, noCache: true });
     expect(r.cache_hit).toBe(false);
+  });
+
+  // Known bug: with noCache the archive is extracted, thrown away, and the old cached copy returned. The fix turns this
+  // into a plain test.
+  (SKIP_NO_GNU ? test.skip : test.failing)('noCache=true returns the archive\'s content, not the cached copy', () => {
+    const src = join(tmp, 'nocache-content');
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, 'skillpack.json'), '{"name":"from-archive"}');
+    const tgz = join(tmp, 'nocache-content.tgz');
+    packTarball({ sourceDir: src, outPath: tgz });
+
+    writeFileSync(join(resolveSource(tgz, { cacheRoot }).path, 'skillpack.json'), '{"name":"stale-cache"}');
+    const r = resolveSource(tgz, { cacheRoot, noCache: true });
+    expect(readFileSync(join(r.path, 'skillpack.json'), 'utf8')).toBe('{"name":"from-archive"}');
   });
 
   test('rejects missing tarball file', () => {

@@ -1,0 +1,7 @@
+import { opError } from '../ops/contract.ts';
+
+/** What a command that this engine doesn't have gets. */
+export function rustNextRefusal(what: string) {
+  return opError('engine_capability_missing', `The rust-next engine doesn't have ${what} yet. It has \`gbrain query\`, \`search\`, \`recall\`, \`backlinks\`, \`graph\`, \`whoami\`, \`get\`, \`put\`, \`edit\`, \`delete\`, \`restore\`, \`remember\`, \`forget\`, \`embed\`, \`pages move\` and \`serve\`.`,
+    'Use a pglite or postgres brain for this, or set another engine in config.json.', { why: 'This brain uses the opt-in rust-next engine, which is being built one capability at a time. Nothing was read or written.' });
+}
