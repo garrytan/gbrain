@@ -957,16 +957,18 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     });
     this.active.add(task);
   }
-  /** #14194: once per process, before its first upkeep pass; the drain then commits and pushes what was queued. */
+  /** #14194: once per process, before its first upkeep pass (a pass that ran out of time leaves it to the next); the drain then commits and pushes what was queued. */
   private async catchUpGit(): Promise<void> {
     if (this.gitCaughtUp) return;
+    // Bounded like the projection pass: behind another session's table lock it gives its connection back, and stop() never waits for it.
+    const signal = this.engine.kind === 'postgres' ? AbortSignal.any([this.abort.signal, AbortSignal.timeout(this.opts.phaseMs ?? 5000)]) : undefined;
     try {
-      const queued = await catchUpEnabledWorktrees(this.engine, this.hostId);
+      const queued = await catchUpEnabledWorktrees(this.engine, this.hostId, signal);
       this.gitCaughtUp = true;
       if (!queued) return;
       if (this.opts.drainNotice) process.stderr.write(`[persistence] phase=git_catch_up queued=${queued}; writes saved while Git was off are committed now; status: gbrain sources writer status --json\n`);
       this.schedule(0);
-    } catch (error) { this.report(error); }
+    } catch (error) { if (!signal?.aborted) this.report(error); }
   }
 
   /**

@@ -96,7 +96,7 @@ export interface GitDurabilityCatchUpEffect { id: string; request_id: string; so
  * (`targets`) names no single path and counts by itself. Source scans and
  * recovered or claimed effects are not catch-up candidates.
  */
-export async function planGitDurabilityCatchUp(engine: SqlEngine, binding: Pick<WorktreeBinding, 'worktree_id'>): Promise<GitDurabilityCatchUpEffect[]> {
+export async function planGitDurabilityCatchUp(engine: SqlEngine, binding: Pick<WorktreeBinding, 'worktree_id'>, signal?: AbortSignal): Promise<GitDurabilityCatchUpEffect[]> {
   return engine.executeRaw<GitDurabilityCatchUpEffect>(`
     SELECT id,request_id,source_id,relative_path,slug FROM (
       SELECT DISTINCT ON (COALESCE(e.data->>'relative_path', 'effect:' || e.id::text))
@@ -113,7 +113,7 @@ export async function planGitDurabilityCatchUp(engine: SqlEngine, binding: Pick<
          AND COALESCE((e.data->>'source_scan')::boolean,false)=false
          AND (e.data->>'relative_path' IS NOT NULL OR COALESCE((e.data->>'skill_bundle')::boolean,false)=true OR jsonb_typeof(e.data->'targets')='array')
        ORDER BY COALESCE(e.data->>'relative_path', 'effect:' || e.id::text),e.id DESC) newest
-     WHERE skipped ORDER BY relative_path,id::bigint`, [binding.worktree_id, DURABILITY_NOT_ENABLED_REASON]);
+     WHERE skipped ORDER BY relative_path,id::bigint`, [binding.worktree_id, DURABILITY_NOT_ENABLED_REASON], { signal });
 }
 
 /**
@@ -143,14 +143,14 @@ export async function requeueGitDurabilityCatchUp(tx: SqlEngine & Pick<BrainEngi
  * process (consumer.ts). Only a checkout recorded as `enabled` on this host is read, so nothing is committed or pushed
  * where the user has not turned Git on. Returns how many effects were queued.
  */
-export async function catchUpEnabledWorktrees(engine: BrainEngine, hostId: string): Promise<number> {
+export async function catchUpEnabledWorktrees(engine: BrainEngine, hostId: string, signal?: AbortSignal): Promise<number> {
   const bindings = await engine.executeRaw<{ worktree_id: string; local_path: string; git_durability: 'enabled' }>(`
     SELECT h.worktree_id::text AS worktree_id,h.local_path,h.git_durability FROM persistence_host_bindings h JOIN persistence_worktrees w ON w.id=h.worktree_id
-     WHERE h.host_id=$1::uuid AND w.owner_host_id=$1::uuid AND w.state='active' AND h.git_durability='enabled'`, [hostId]);
+     WHERE h.host_id=$1::uuid AND w.owner_host_id=$1::uuid AND w.state='active' AND h.git_durability='enabled'`, [hostId], { signal });
   let queued = 0;
   for (const binding of bindings) {
     if (!(await gitDurabilityPolicy(binding, binding.local_path)).durable) continue;
-    const plan = await planGitDurabilityCatchUp(engine, binding);
+    const plan = await planGitDurabilityCatchUp(engine, binding, signal);
     if (!plan.length) continue;
     queued += await engine.transaction(async tx => {
       await declarePersistenceProtocol(tx); // the brain row before the binding, as the administration commands lock them
