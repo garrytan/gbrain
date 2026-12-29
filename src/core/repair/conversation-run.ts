@@ -305,7 +305,7 @@ export const conversationRunRepair: RepairHandler = {
     if (details.since) lines.push(`  Saved from ${details.since} until ${details.until}${details.model ? ` with ${details.model}` : ''}`);
     list('Models', details.models);
     list('Taken back', details.taken_back);
-    list('Still taken back (forgotten, or its conversation was read again)', details.left_taken_back);
+    list('Still taken back (the conversation was read or taken back again since)', details.left_taken_back);
     for (const { title, examples } of (details.examples ?? []) as Array<{ title: string; examples: string[] }>) lines.push(`  ${title}:`, ...examples.map(example => `    ${example}`));
     if (details.undo_command) lines.push(`  To undo this: ${details.undo_command}`);
     return lines;
@@ -366,8 +366,8 @@ async function planTakeBack(engine: BrainEngine, scope: RepairScope, window: Run
 }
 
 async function planUndo(engine: BrainEngine, scope: RepairScope, id: string, selection: string, hashOf: (steps: ApprovedStep[], seen: unknown) => string): Promise<RepairPlan> {
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; facts: number; marks: number; given_back: number; again: boolean }>(`
-    SELECT g.*, EXISTS (${readAgainSql('g.source_id', 'g.slug', 'g.at')}) AS again FROM (
+  const rows = await engine.executeRaw<{ source_id: string; slug: string; facts: number; marks: number; given_back: number; again: boolean; later: boolean }>(`
+    SELECT g.*, EXISTS (${readAgainSql('g.source_id', 'g.slug', 'g.at')}) AS again, EXISTS (${laterGroupSql('g.source_id', 'g.slug', '$2')}) AS later FROM (
       SELECT source_id, source_markdown_slug AS slug, count(*) FILTER (WHERE source=$3 AND NOT write_origin->'taken_back' ? 'was')::int AS facts, count(*) FILTER (WHERE source<>$3)::int AS marks,
              count(*) FILTER (WHERE write_origin->'taken_back' ? 'was')::int AS given_back, min(expired_at) AS at
         FROM facts WHERE source_id=ANY($1::text[]) AND source LIKE '${RUN_SOURCE}%' AND write_origin->'taken_back'->>'id'=$2 GROUP BY 1,2) g ORDER BY 1,2`, [scope.source_ids, id, RUN_SOURCE]);
@@ -379,19 +379,25 @@ async function planUndo(engine: BrainEngine, scope: RepairScope, id: string, sel
       WHERE source_id=ANY($1::text[]) AND source LIKE '${RUN_SOURCE}%' AND write_origin ? 'taken_back' AND expired_at IS NOT NULL GROUP BY 1 ORDER BY 2 DESC NULLS LAST LIMIT 10`, [scope.source_ids]);
     throw opError('invalid_params', `Nothing is left to undo under "${id}".`, known.length ? `Known: ${known.map(k => `${k.id} (${k.facts} facts, ${k.at})`).join('; ')}.` : 'No taken-back run is recorded here.');
   }
-  const waiting = rows.filter(row => !row.again);
+  const waiting = rows.filter(row => !row.again && !row.later);
+  const later = rows.filter(row => row.later).length;
   const steps = [...pageSteps(waiting.map(({ source_id, slug }) => ({ source_id, slug, facts: [] })), { op: 'undo', id, window: null }, selection), ...entitySteps(takes, { op: 'undo', id, window: null }, selection)];
   const hash = hashOf(steps, [rows, takes]);
   if (steps.length) await saveApprovedSet(engine, { command: COMMAND, hash }, steps);
   const sum = (key: 'facts' | 'marks' | 'given_back') => waiting.reduce((total, row) => total + row[key], 0);
   return { items: runItems(steps, hash), preview_hash: hash,
-    residuals: { facts: sum('facts'), conversations: waiting.length, done_marks: sum('marks'), older_facts_replaced_again: sum('given_back'), takes: takes.length, conversations_read_again: rows.length - waiting.length },
-    warnings: ['A conversation that was read again since keeps its new facts. A fact forgotten since stays forgotten.'], details: { id } };
+    residuals: { facts: sum('facts'), conversations: waiting.length, done_marks: sum('marks'), older_facts_replaced_again: sum('given_back'), takes: takes.length, conversations_read_again: rows.length - waiting.length - later, ...(later ? { conversations_taken_back_again: later } : {}) },
+    warnings: ['A conversation that was read again since keeps its new facts. A fact forgotten since stays forgotten.',
+      ...(later ? [`${later} conversation(s) were taken back again by a later run of this command. Undo that one first, then this one.`] : [])], details: { id } };
 }
 
 /** SQL: the page has extractor rows saved after `at`, so a later extraction already read it again. */
 const readAgainSql = (source: string, slug: string, at: string) => `SELECT 1 FROM facts n WHERE n.source_id=${source} AND n.source_markdown_slug=${slug} AND n.source LIKE '${RUN_SOURCE}%'
   AND n.expired_at IS NULL AND n.created_at > ${at}`;
+
+/** SQL: a later take-back of the page took back facts that group `id` had given back, so that one is undone first. */
+const laterGroupSql = (source: string, slug: string, id: string) => `SELECT 1 FROM facts n WHERE n.source_id=${source} AND n.source_markdown_slug=${slug} AND n.source LIKE '${RUN_SOURCE}%'
+  AND jsonb_path_exists(n.write_origin->'taken_back'->'prev', '$.**.id ? (@ == $id)', jsonb_build_object('id',${id}::text))`;
 
 const stepSlugs = (step: RunStep) => step.entity ? [step.entity.slug] : step.pages!.map(page => page.slug);
 
@@ -478,7 +484,7 @@ async function restorePage(tx: BrainEngine, sourceId: string, id: string, slug: 
     FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.write_origin->'taken_back'->>'id'=$3 ORDER BY f.id FOR UPDATE OF f`, [sourceId, slug, id]);
   if (!rows.length) return;
   const [again] = await tx.executeRaw(`SELECT 1 FROM (SELECT min(expired_at) AS at FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND write_origin->'taken_back'->>'id'=$3) g
-    WHERE EXISTS (${readAgainSql('$1', '$2', 'g.at')})`, [sourceId, slug, id]);
+    WHERE EXISTS (${readAgainSql('$1', '$2', 'g.at')}) OR EXISTS (${laterGroupSql('$1', '$2', '$3')})`, [sourceId, slug, id]);
   if (again) { counts.read_again++; return; }
   for (const row of rows.filter(r => r.given_back)) {
     await tx.executeRaw(`UPDATE facts SET expired_at=COALESCE(expired_at,(write_origin->'taken_back'->>'was')::timestamptz), write_origin=${unmarked}, ${NO_SLOT} WHERE id=$1`, [row.id]);
@@ -490,6 +496,8 @@ async function restorePage(tx: BrainEngine, sourceId: string, id: string, slug: 
     await tx.executeRaw(`UPDATE facts SET write_origin=${unmarked} WHERE id=$1`, [row.id]);
     if (row.source === RUN_SOURCE) counts.facts++; else counts.marks++;
   }
+  // A forgotten or corrected fact stays gone; it only leaves the group, so an earlier take-back can still be undone.
+  for (const row of rows.filter(r => !r.given_back && r.stays_gone)) await tx.executeRaw(`UPDATE facts SET write_origin=${unmarked} WHERE id=$1`, [row.id]);
   await bumpConversationPublicationSeq(tx, sourceId, slug);
 }
 

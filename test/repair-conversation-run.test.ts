@@ -27,6 +27,7 @@ import { renderFactsTable } from '../src/core/facts-fence.ts';
 import type { ExtractedFact } from '../src/core/facts/extract.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { databaseInstant } from '../src/core/repair/conversation-run.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
@@ -269,6 +270,61 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     await fixture(engine, () => setRowTier(engine, { table: 'facts', id: Number(row!.id), sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' }));
     await approve(w, preview);
     expect(await activeFacts(engine)).toEqual(text(CONFIRMED));
+  }), 120_000);
+
+  test('what was built on a fact or a take stays, and a page the run stopped in is read whole again', world(async w => {
+    const { engine } = w;
+    const [older] = await fixture(engine, async () => (await engine.insertFacts([{ fact: 'Alice-example prefers calls.', kind: 'fact', entity_slug: ALICE, visibility: 'world', source: 'mcp:remember', row_num: 910, source_markdown_slug: PLAN }], { source_id: 'default' })).ids);
+    const since = await databaseInstant(engine, { floor: true });
+    await extract(w, { [PLAN]: [LEAD, LATER, USED, revenue(20, '2026-02-01', 0.6)], [PRICE]: [revenue(30, '2026-03-01', 0.95)] });
+    await consolidate(w);
+    await fixture(engine, async () => {
+      await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) SELECT 'pages', p.id::text, 'facts', f.id::text FROM pages p, facts f WHERE p.slug=$1 AND f.fact=$2`, [ALICE, LATER.fact]);
+      await engine.executeRaw('UPDATE facts SET expired_at=now(), superseded_by=(SELECT id FROM facts WHERE fact=$2 AND expired_at IS NULL) WHERE id=$1', [older, USED.fact]);
+      await engine.executeRaw("UPDATE takes SET resolved_at=now(), resolved_outcome=true, resolved_quality='correct', resolved_by='owner'");
+      await engine.executeRaw(`INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state)
+        SELECT id, 'conversation_facts', 1, 1, decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 'done' FROM pages WHERE slug=$1`, [OTHER]);
+    });
+    const preview = await repair(w, ['--since', since]);
+    expect(preview.residuals).toMatchObject({ facts: 1, conversations: 3, kept: 4, kept_page_built_on_it: 1, kept_replaces_a_fact: 1, kept_take_decided: 2, takes_struck: 0 });
+    await approve(w, preview);
+    expect((await activeFacts(engine)).sort()).toEqual(text(LATER, USED, revenue(20, '2026-02-01', 1), revenue(30, '2026-03-01', 1)).sort());
+    expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: true }]);
+    expect(await engine.executeRaw("SELECT 1 FROM page_segment_derivations WHERE pipeline='conversation_facts'")).toEqual([]);
+  }), 120_000);
+
+  test('two take-backs are undone in reverse order, and saves of the owner in between stay', world(async w => {
+    const { engine } = w;
+    const first = await databaseInstant(engine, { floor: true });
+    await extract(w, { [PLAN]: [LEAD, USED, revenue(20, '2026-02-01', 0.6)], [PRICE]: [revenue(30, '2026-03-01', 0.95)] });
+    await consolidate(w);
+    const second = await databaseInstant(engine);
+    await Bun.sleep(5);
+    await extract(w, { [PLAN]: [LATER] }, { force: true });
+    expect((await activeFacts(engine)).sort()).toEqual(text(LATER, revenue(30, '2026-03-01', 1)).sort());
+    const newer = await approve(w, await repair(w, ['--since', second]));
+    expect((await activeFacts(engine)).sort()).toEqual(text(LEAD, USED, revenue(20, '2026-02-01', 1), revenue(30, '2026-03-01', 1)).sort());
+    const all = await approve(w, await repair(w, ['--since', first]));
+    expect(await activeFacts(engine)).toEqual([]);
+
+    // The owner saves both pages again and forgets one of the taken-back claims.
+    if (w.root) await settleManagedGitEffects(engine);
+    await put(w, PLAN, `${transcript('Plan')}\nMy own later note.\n`);
+    const { page } = (await engine.readPageSnapshot(ACME, { sourceId: 'default' }))!;
+    await put(w, ACME, serializePageToMarkdown({ ...page, compiled_truth: page.compiled_truth!.replace('* another one', '* another one, changed') }, []));
+    await operationsByName.remember!.handler(w.ctx, { fact: USED.fact, entity: ALICE, provenance: 'my notes' });
+    const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND expired_at IS NULL', [USED.fact]);
+    await operationsByName.forget_fact!.handler(w.ctx, { id: Number(id), reason: 'wrong' });
+
+    const early = await repair(w, ['--undo', newer.details!.id]);
+    expect(early).toMatchObject({ affected: 0, residuals: { conversations: 0, conversations_taken_back_again: 1 } });
+    await approve(w, await repair(w, ['--undo', all.details!.id]));
+    expect((await activeFacts(engine)).sort()).toEqual(text(LEAD, revenue(20, '2026-02-01', 1), revenue(30, '2026-03-01', 1)).sort());
+    expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: true }]);
+    expect(await pageText(engine, ACME)).toContain('* another one, changed');
+    if (w.root) expect(await pageText(engine, ACME)).toContain('| Acme-example has a monthly revenue of $30,000. |');
+    await approve(w, await repair(w, ['--undo', newer.details!.id]));
+    expect((await activeFacts(engine)).sort()).toEqual(text(LATER, revenue(30, '2026-03-01', 1)).sort());
   }), 120_000);
 
   test('only one model, and the command the extraction prints', world(async w => {
