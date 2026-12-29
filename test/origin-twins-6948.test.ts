@@ -148,7 +148,7 @@ for (const backend of testBackends()) describe(`[${backend}] #6948 mergeTwinInto
     expect((await engine.executeRaw<{ source: string }>('SELECT source FROM raw_data WHERE page_id=$1 ORDER BY source', [t.survivor.page_id])).map(r => r.source)).toEqual(['crm', 'web']);
     const tags = await engine.executeRaw<{ page_id: number; tag: string; tag_source: string }>('SELECT page_id, tag, tag_source FROM tags WHERE page_id=ANY($1::int[]) ORDER BY page_id, tag', [[t.survivor.page_id, t.twin.page_id]]);
     expect(tags.map(r => [Number(r.page_id) === t.survivor.page_id ? 'survivor' : 'twin', r.tag, r.tag_source]))
-      .toEqual([['survivor', 'alpha', 'added'], ['survivor', 'shared', 'added'], ['twin', 'fm-only', 'frontmatter'], ['twin', 'shared', 'added']].sort((a, b) => (a[0] + a[1]).localeCompare(b[0] + b[1])));
+      .toEqual([['survivor', 'alpha', 'added'], ['survivor', 'shared', 'added'], ['twin', 'fm-only', 'frontmatter']].sort((a, b) => (a[0] + a[1]).localeCompare(b[0] + b[1])));
     const [gone] = await engine.executeRaw<{ deleted_at: string | null; source_path: string | null; database_only_reason: string | null }>('SELECT deleted_at, source_path, database_only_reason FROM pages WHERE id=$1', [t.twin.page_id]);
     expect(gone!.deleted_at).not.toBeNull();
     expect(gone).toMatchObject({ source_path: null, database_only_reason: 'origin_twin' });

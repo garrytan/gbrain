@@ -1,37 +1,28 @@
 /**
  * One merge primitive for a duplicate page ("twin") that a surviving page replaces, used by `gbrain repair origin-twins`
- * and the sync-time heal (#6948). It runs inside the caller's write with both page keys held and moves what other pages
- * and the twin's own rows say about the twin to the survivor:
+ * and the sync-time heal (#6948). It runs inside the caller's write with both page keys held:
  *
- *   1. links in every role (from, to, origin) and dated link transitions, so manual and custom relationships the twin
- *      holds database-only survive it; links and transitions between the pair stay on the twin. The temporal
- *      relationship state of every touched key is recomputed;
- *   2. timeline rows and timeline events that name the twin, raw data, file attachments, user-added tags (a survivor tag
- *      the import owns becomes user-added when the twin's was), free-text page aliases and facts other pages assert
- *      about the twin;
- *   3. the twin's slug becomes a `slug_aliases` row for the survivor, so links written against it keep resolving;
- *   4. the twin forgets its recorded file (`source_path`, `source_uri` cleared, marked `origin_twin`) and is soft-deleted:
+ *   1. everything that hangs on the twin moves to the survivor, as after a rename onto a live page (page-state/carry-records.ts
+ *      `movePageRecords`; engine-sql/page-move.ts lists every table): links in every role, dates, facts, takes with their
+ *      outcomes, open loops, tags someone added, raw data, files, versions, held writes and the rest. A record both pages
+ *      hold stays one;
+ *   2. the twin's slug becomes a `slug_aliases` row for the survivor, so links written against it keep resolving;
+ *   3. the twin forgets its recorded file (`source_path`, `source_uri` cleared, marked `origin_twin`) and is soft-deleted:
  *      the file stays, the 72 h retention purge removes the twin database-only, and a restored twin writes or removes
  *      no file, so a restore can never claim the survivor's file again;
- *   5. the twin's sync import record is dropped: it describes what the file imported into the twin.
+ *   4. the twin's sync import record is dropped: it describes what the file imported into the twin.
  *
- * A row that lands on a survivor row with the same unique key is dropped only when it says the same thing (same payload)
- * or is re-derived from page bodies (body and frontmatter links, their transitions). Anything else is distinct evidence
- * the merge would lose, so `twinMergeConflicts` lists it and the merge refuses before writing (the group needs a person).
+ * The merge refuses before writing when a link, relationship date, dated entry or raw payload of the twin says something
+ * else than the survivor's under the same unique key (`twinMergeConflicts`; links and dates re-derived from page bodies
+ * do not count): the pages are then no plain duplicates, and the group needs a person.
  *
- * Kept on the twin (they go with it when it is purged and come back if it is restored): its import-owned tags, chunks,
- * embeddings, page versions and the projections of its own body. A page version of the twin is written first.
+ * Kept on the twin (they go with it when it is purged and come back if it is restored): its own text, its import-owned
+ * tags, chunks and embeddings. A page version of the twin is written first; it moves with the others.
  */
-import { carryContextFacts } from './context-facts.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
-import { noteBelief } from '../belief/ledger.ts';
-import { recordRenameAlias } from '../page-state/rename-alias.ts';
-import { renewSlugAlias } from '../engine-sql/links-fence-targets.ts';
+import { movePageRecords } from '../page-state/carry-records.ts';
 import { markMovedOn } from './moved-on.ts';
-import { keepFactReadersWithoutLinks } from '../facts/gone-page-readers.ts';
-import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
-import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
 import { ORIGIN_TWIN_REASON } from './origin-twins.ts';
 
@@ -41,7 +32,7 @@ export const DERIVED_LINK_SOURCES = ['markdown', 'frontmatter', 'mentions', 'wik
 const DERIVED_TRANSITION_PRODUCERS = ['timeline', 'frontmatter', 'inline', 'dream'];
 
 export interface TwinMergePage { page_id: number; slug: string }
-export interface TwinMergeResult { links_moved: number[]; facts_moved: number[]; transitions_moved: number; tags_moved: string[]; deduplicated: number }
+export interface TwinMergeResult { links_moved: number[]; facts_moved: number[]; transitions_moved: number; tags_moved: string[]; versions_moved: number; deduplicated: number }
 export interface TwinMergeConflict { table: 'links' | 'link_transitions' | 'timeline_entries' | 'raw_data'; id: number; detail: string }
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -89,11 +80,6 @@ export async function twinMergeConflicts(exec: Exec, survivorId: number, twinId:
   return [...links, ...transitions, ...timeline, ...raw];
 }
 
-async function relationshipKeys(exec: Exec, table: 'links' | 'link_transitions', pageIds: number[]): Promise<RelationshipKey[]> {
-  return (await exec.executeRaw<RelationshipKey>(`SELECT DISTINCT from_page_id, to_page_id, link_type FROM ${table}
-    WHERE from_page_id=ANY($1::int[]) OR to_page_id=ANY($1::int[])`, [pageIds])).map(row => ({ from_page_id: Number(row.from_page_id), to_page_id: Number(row.to_page_id), link_type: row.link_type }));
-}
-
 export async function mergeTwinInto(tx: BrainEngine, input: { sourceId: string; incarnation: string; survivor: TwinMergePage; twin: TwinMergePage }): Promise<TwinMergeResult> {
   const { sourceId, survivor, twin } = input;
   const params = [twin.page_id, survivor.page_id];
@@ -105,44 +91,20 @@ export async function mergeTwinInto(tx: BrainEngine, input: { sourceId: string; 
   }
   await tx.createVersion(twin.slug, { sourceId });
   await tx.executeRaw('UPDATE pages SET source_path=NULL, source_uri=NULL, database_only_reason=$2 WHERE id=$1', [twin.page_id, ORIGIN_TWIN_REASON]);
-  await keepFactReadersWithoutLinks(tx, twin.page_id);
-  const before = [...await relationshipKeys(tx, 'links', [twin.page_id]), ...await relationshipKeys(tx, 'link_transitions', [twin.page_id])];
-  const linkLosers = (await tx.executeRaw<{ id: number }>(LINK_LOSERS, params)).map(row => Number(row.id));
-  const transitionLosers = (await tx.executeRaw<{ id: number }>(TRANSITION_LOSERS, params)).map(row => Number(row.id));
-  if (linkLosers.length) await tx.executeRaw('DELETE FROM links WHERE id=ANY($1::int[])', [linkLosers]);
-  if (transitionLosers.length) await tx.executeRaw('DELETE FROM link_transitions WHERE id=ANY($1::bigint[])', [transitionLosers]);
-  const movedLinks = (await tx.executeRaw<{ id: number }>(`UPDATE links SET from_page_id=${MAP('from_page_id')}, to_page_id=${MAP('to_page_id')}, origin_page_id=${MAP('origin_page_id')}
-    WHERE ${MOVING} AND ${PAIR} RETURNING id`, params)).map(row => Number(row.id));
-  const movedTransitions = await tx.executeRaw(`UPDATE link_transitions SET from_page_id=${MAP('from_page_id')}, to_page_id=${MAP('to_page_id')}, origin_page_id=${MAP('origin_page_id')}
-    WHERE ${MOVING} AND ${PAIR} RETURNING id`, params);
-  const statements: Array<[string, unknown[]]> = [
-    [`DELETE FROM timeline_entries s WHERE s.page_id=$1 AND EXISTS (SELECT 1 FROM timeline_entries o WHERE o.page_id=$2 AND o.date=s.date
-        AND md5(o.summary)=md5(s.summary) AND o.source=s.source)`, params],
-    ['UPDATE timeline_entries SET page_id=$2 WHERE page_id=$1', params],
-    ['DELETE FROM timeline_entries s WHERE s.event_page_id=$1 AND EXISTS (SELECT 1 FROM timeline_entries o WHERE o.event_page_id=$2 AND o.date=s.date)', params],
-    ['UPDATE timeline_entries SET event_page_id=$2 WHERE event_page_id=$1', params],
-    ['UPDATE raw_data r SET page_id=$2 WHERE r.page_id=$1 AND NOT EXISTS (SELECT 1 FROM raw_data o WHERE o.page_id=$2 AND o.source=r.source)', params],
-    [`UPDATE tags o SET tag_source='added' WHERE o.page_id=$2 AND o.tag_source='frontmatter'
-        AND EXISTS (SELECT 1 FROM tags s WHERE s.page_id=$1 AND s.tag=o.tag AND s.tag_source='added')`, params],
-    ['UPDATE files SET page_id=$2, page_slug=$3 WHERE page_id=$1', [...params, survivor.slug]],
-    [`UPDATE page_aliases a SET slug=$3 WHERE a.source_id=$1 AND a.slug=$2
-        AND NOT EXISTS (SELECT 1 FROM page_aliases o WHERE o.source_id=$1 AND o.slug=$3 AND o.alias_norm=a.alias_norm AND o.origin=a.origin)`, [sourceId, twin.slug, survivor.slug]],
-  ];
-  for (const [sql, values] of statements) await tx.executeRaw(sql, values);
-  const tagsMoved = (await tx.executeRaw<{ tag: string }>(`UPDATE tags s SET page_id=$2 WHERE s.page_id=$1 AND s.tag_source IS DISTINCT FROM 'frontmatter'
-    AND NOT EXISTS (SELECT 1 FROM tags o WHERE o.page_id=$2 AND o.tag=s.tag) RETURNING tag`, params)).map(row => row.tag);
-  await dropRekeyDuplicates(tx, sourceId, { where: 'f.entity_slug = $2 AND f.source_markdown_slug IS DISTINCT FROM $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: [twin.slug, survivor.slug] });
-  const factIds = (await tx.executeRaw<{ id: number }>(`UPDATE facts SET entity_slug=$3 WHERE source_id=$1 AND entity_slug=$2
-    AND source_markdown_slug IS DISTINCT FROM $2 RETURNING id`, [sourceId, twin.slug, survivor.slug])).map(row => Number(row.id));
-  await carryContextFacts(tx, sourceId, twin.slug, survivor.slug);
-  await renewSlugAlias(tx, sourceId, twin.slug);
-  await recordRenameAlias(tx, sourceId, twin.slug, survivor.slug);
-  const after = [...await relationshipKeys(tx, 'links', [survivor.page_id]), ...await relationshipKeys(tx, 'link_transitions', [survivor.page_id])];
-  await refreshRelationships(tx, [...before, ...after]);
-  noteBelief({ kind: 'transferred', fromSlug: twin.slug, table: 'links', ids: movedLinks });
-  noteBelief({ kind: 'transferred', fromSlug: twin.slug, table: 'facts', ids: factIds });
+  const ids = async (sql: string, values: unknown[]) => (await tx.executeRaw<{ id: number | string }>(sql, values)).map(row => Number(row.id));
+  const touching = async (table: 'links' | 'link_transitions', pages: number[]) => await ids(`SELECT id FROM ${table} WHERE from_page_id=ANY($1::int[]) OR to_page_id=ANY($1::int[]) OR origin_page_id=ANY($1::int[])`, [pages]);
+  const both = async () => (await touching('links', params)).length + (await touching('link_transitions', params)).length;
+  const rowsBefore = await both(), dates = await touching('link_transitions', [twin.page_id]);
+  const facts = await ids('SELECT id FROM facts WHERE source_id=$1 AND (entity_slug=$2 OR source_markdown_slug=$2)', [sourceId, twin.slug]);
+  const versions = await ids('SELECT id FROM page_versions WHERE page_id=$1', [twin.page_id]);
+  const tags = await tx.executeRaw<{ tag: string }>(`SELECT s.tag FROM tags s WHERE s.page_id=$1 AND s.tag_source IS DISTINCT FROM 'frontmatter'
+    AND NOT EXISTS (SELECT 1 FROM tags o WHERE o.page_id=$2 AND o.tag=s.tag) ORDER BY s.tag`, params);
+  const { links } = await movePageRecords(tx, sourceId, { id: twin.page_id, slug: twin.slug }, { id: survivor.page_id, slug: survivor.slug });
+  const factsMoved = await ids('SELECT id FROM facts WHERE id=ANY($1::bigint[]) AND entity_slug IS DISTINCT FROM $2 AND source_markdown_slug IS DISTINCT FROM $2 ORDER BY id', [facts, twin.slug]);
+  const datesMoved = await ids('SELECT id FROM link_transitions WHERE id=ANY($1::bigint[])', [dates]);
+  const deduplicated = rowsBefore - await both();
   await tx.softDeletePage(twin.slug, { sourceId });
   await markMovedOn(tx, twin.page_id, survivor.page_id);
   await tx.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [SYNC_IMPORT_PROVENANCE_OP, `${sourceId}:${input.incarnation}:${twin.page_id}`]);
-  return { links_moved: movedLinks, facts_moved: factIds, transitions_moved: movedTransitions.length, tags_moved: tagsMoved, deduplicated: linkLosers.length + transitionLosers.length };
+  return { links_moved: links, facts_moved: factsMoved, transitions_moved: datesMoved.length, tags_moved: tags.map(row => row.tag), versions_moved: versions.length, deduplicated };
 }

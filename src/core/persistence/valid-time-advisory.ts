@@ -21,7 +21,7 @@ export function withValidTimeAdvisory(row: WriteRequest, prepared: PreparedMutat
   const apply = prepared.apply.bind(prepared);
   prepared.apply = async (tx, preimage) => {
     const outcome = await apply(tx, preimage);
-    if (prepared.noop) return outcome;
+    if (prepared.noop || outcome.diff_withheld) return outcome; // a page its writer cannot read: the advisory names the page's own date
     const [after] = await tx.executeRaw<BodyRow>(`SELECT frontmatter, compiled_truth, timeline, body_storage, content_hash FROM pages
       WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [row.source_id, row.slug]);
     if (!after) return outcome;
