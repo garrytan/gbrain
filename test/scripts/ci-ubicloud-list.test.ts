@@ -80,7 +80,7 @@ describe('ci-ubicloud.ts --list', () => {
     expect(lines.length).toBe(2);
     for (const line of lines) expect(line).toMatch(/bash scripts\/run-with-receipt\.sh reconciliation (postgres|pglite)-bun-\$\{\{ matrix\.bun \}\} -- bun --no-env-file test /);
     expect(runs[0]!.env!.GBRAIN_TEST_RECEIPT_DIR).toBe('${{ runner.temp }}/receipts');
-    const upload = job.steps!.find(s => s.uses?.startsWith('actions/upload-artifact@') && s.with?.name?.startsWith('receipts-'))!;
+    const upload = job.steps!.find(s => s.uses?.startsWith('./.github/actions/upload-artifact') && s.with?.name?.startsWith('receipts-'))!;
     expect(upload.with!.path).toBe('${{ runner.temp }}/receipts');
     const gate = list().stdout.split('\n').filter(f => f.includes('reconcile-crash'));
     expect(gate.length).toBeGreaterThan(0);

@@ -3208,6 +3208,7 @@ process.exit(0);
       expect(onRow?.router).toMatchObject({ by: 'picker' });
 
       // 3. Configured router_timeout_ms (300ms) with slow picker (800ms) falls back cleanly to lexical suggestions (fail-open).
+      // The live turn's own deadline would leave a loaded machine 150 ms for everything but the picker, so the turn may take longer here.
       writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
         skills: { resolver: { router_model: 'anthropic:claude-haiku-5-5', router_timeout_ms: 300, per_harness: { openclaw: { router: true } } } },
       }));
@@ -3215,7 +3216,7 @@ process.exit(0);
       const beforeTimeoutLogs = logLines(b).length;
       const fallbackOut = await driveAsync([
         ['turn', { text: 'deploy a service to production', session: 'agent:main:s-timeout' }],
-      ], { ...apiEnv, DRIVE_LOG_LINES: String(beforeTimeoutLogs + 1) });
+      ], { ...apiEnv, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '20000', DRIVE_LOG_LINES: String(beforeTimeoutLogs + 1) });
       expect(fallbackOut[0]?.appendContext).toContain('deploy-service');
       const fbRow = logLines(b).slice(beforeTimeoutLogs).find((r) => r.outcome === 'suggested');
       expect(fbRow?.router).toMatchObject({ by: 'words', code: 'timeout' });

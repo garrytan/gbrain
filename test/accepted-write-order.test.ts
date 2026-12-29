@@ -40,7 +40,7 @@ for (const backend of testBackends()) describe(`the order of accepted writes (${
     await registerLocalWriter(engine, 'cli');
     await activatePersistence(engine, { confirmQuiesced: true });
   }, 240_000);
-  afterEach(() => { installFaultHook(undefined); });
+  afterEach(async () => { installFaultHook(undefined); await disposePersistenceConsumer(engine); });
   afterAll(async () => { await disposePersistenceConsumer(engine); await close?.(); rmSync(home, { recursive: true, force: true }); });
 
   test('a page deleted and then saved under a new name is kept, also when the delete has to be tried again', async () => {
