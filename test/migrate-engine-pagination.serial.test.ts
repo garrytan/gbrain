@@ -97,8 +97,8 @@ async function migrate(afterListing?: (source: PGLiteEngine) => Promise<void>) {
 
     target = new PGLiteEngine();
     await target.connect({ database_path: targetDbPath });
-    const rows = await target.executeRaw<{ source_id: string; slug: string; compiled_truth: string }>(
-      `SELECT source_id, slug, compiled_truth FROM pages ORDER BY source_id, slug`,
+    const rows = await target.executeRaw<{ source_id: string; slug: string; compiled_truth: string; deleted: boolean }>(
+      `SELECT source_id, slug, compiled_truth, deleted_at IS NOT NULL AS deleted FROM pages ORDER BY source_id, slug`,
     );
     return { exitCode, log: logLines.join('\n'), rows };
   } finally {
@@ -128,14 +128,15 @@ describe('runMigrateEngine reads the whole page set (#5532)', () => {
     for (const r of rows) expect(r.compiled_truth).toContain(`body ${r.source_id}:${r.slug}`);
   }, 60000);
 
-  test('a page soft-deleted after the listing is skipped and every live page lands', async () => {
+  test('a page soft-deleted after the listing lands as deleted and every live page lands', async () => {
     const { exitCode, log, rows } = await migrate(async (source) => {
       await source.executeRaw(
         `UPDATE pages SET deleted_at = now() WHERE source_id = 'connector-a' AND slug = 'notes/p1'`,
       );
     });
     expect(exitCode).toBe(0);
-    expect(log).toContain('1 page(s) were deleted on the source during the copy and were not migrated.');
-    expect(rows.map((r) => `${r.source_id}:${r.slug}`)).toEqual(PAGES.filter((k) => k !== 'connector-a:notes/p1'));
+    expect(log).toContain('1 page(s) were deleted on the source during the copy. They move along as deleted pages.');
+    expect(rows.filter((r) => !r.deleted).map((r) => `${r.source_id}:${r.slug}`)).toEqual(PAGES.filter((k) => k !== 'connector-a:notes/p1'));
+    expect(rows.filter((r) => r.deleted).map((r) => `${r.source_id}:${r.slug}`)).toEqual(['connector-a:notes/p1']);
   }, 60000);
 });
