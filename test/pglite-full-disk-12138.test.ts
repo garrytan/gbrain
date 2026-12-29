@@ -2,7 +2,7 @@
  * #12138: a disk that stops taking writes must not get a healthy PGLite brain marked as damaged. Real brains under a
  * real file-size limit (`ulimit -f`, EFBIG): the WASM runtime aborts at open there exactly as it does on a torn WAL.
  *
- * .serial: PGLite cold starts, console patching and child processes.
+ * PGLite cold starts and child processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
