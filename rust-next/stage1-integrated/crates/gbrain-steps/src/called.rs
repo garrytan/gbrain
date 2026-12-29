@@ -3,7 +3,7 @@
 //! A name comes from a page's title or its `aliases`, never from what a sentence says. Both are read through the `View`, so a name that only a
 //! page the caller can't read gives is never used.
 
-use crate::names::{self, Meant, name_key};
+use crate::names::{self, Meant, name_key, plain_title};
 use crate::words::{Word, is_common, words as split};
 use crate::{Page, View};
 use serde::Serialize;
@@ -48,7 +48,7 @@ pub fn others(view: &dyn View, question: &str) -> io::Result<Vec<Called>> {
     Ok(out)
 }
 
-/// The pages whose other name is the whole question, in any spelling of capitals. A title needs no help: search finds it by its words.
+/// The pages whose other name is the whole question, in any spelling of capitals.
 pub fn alone(view: &dyn View, question: &str) -> io::Result<Vec<u32>> {
     let words = split(question);
     let ([first, .., last] | [first @ last]) = &words[..] else { return Ok(vec![]) };
@@ -58,6 +58,21 @@ pub fn alone(view: &dyn View, question: &str) -> io::Result<Vec<u32>> {
         Meant::Unknown => vec![],
     };
     Ok(all.into_iter().filter(|n| n.alias).map(|n| n.page).collect())
+}
+
+/// The pages whose title is the whole question.
+pub fn titled(view: &dyn View, question: &str) -> io::Result<Vec<u32>> {
+    let (key, asked) = (name_key(question), plain_title(question));
+    let mut out = Vec::new();
+    if key.is_empty() {
+        return Ok(out);
+    }
+    for name in view.named(&key)? {
+        if !out.contains(&name.page) && view.page(name.page)?.is_some_and(|p| plain_title(&p.title) == asked) {
+            out.push(name.page);
+        }
+    }
+    Ok(out)
 }
 
 /// The words in their plain form, with a space before and after each. "Lix's boat" has the word "lix".

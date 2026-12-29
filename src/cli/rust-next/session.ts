@@ -204,8 +204,8 @@ function microsOf(time: string): number {
 
 /** Where a session was is in a small file of its own, beside the brain and not in it: reading isn't a change to what the brain knows. */
 function sessionFile(c: Call, caller: Caller, session: string): string {
-  // With what is private it is a session of its own: its cursor can name a private page.
-  const name = createHash('sha256').update(JSON.stringify([rustNextConfig(c.config).dir, caller, session])).digest('hex');
+  // With what is private it is a session of its own: its cursor can name a private page. Two keys that call theirs the same don't take each other's news.
+  const name = createHash('sha256').update(JSON.stringify([rustNextConfig(c.config).dir, caller, session, c.keyed ?? null])).digest('hex');
   return join(gbrainPath('delta-sessions'), `${name}.json`);
 }
 async function placeOf(file: string): Promise<Place | null> {
