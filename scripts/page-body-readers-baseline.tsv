@@ -745,6 +745,7 @@ src/core/repair/conversation-labels.ts	classifyLabelFacts	sql	STREAM
 src/core/repair/conversation-labels.ts	countLabelFacts	sql	STREAM	
 src/core/repair/conversation-run.ts	editEntityPage	call:serializePageToMarkdown	INLINE	wholeBodySnapshot materializes a segmented page within PAGE_MAX_BYTES and refuses one over it before the read
 src/core/repair/conversation-run.ts	editEntityPage	field	INLINE	wholeBodySnapshot materializes a segmented page within PAGE_MAX_BYTES and refuses one over it before the read
+src/core/repair/conversation-run.ts	takeBackTakes	field	INLINE	wholeBodySnapshot materializes a segmented page within PAGE_MAX_BYTES and refuses one over it before the read
 src/core/repair/duplicate-facts.ts	strikeFencedCopies	call:serializePageToMarkdown	INLINE	inline pages only: a segmented page returns before the read, and its fenced copies stay active (listed as segmented_page)
 src/core/repair/duplicate-facts.ts	strikeFencedCopies	field	INLINE	inline pages only: a segmented page returns before the read, and its fenced copies stay active (listed as segmented_page)
 src/core/repair/extractor-facts.ts	restorePageFacts	field	STREAM	
