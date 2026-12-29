@@ -216,7 +216,14 @@ the file's claim and before any provider call:
    `dream.synthesize.corpus_retention_days` (30 by default), names the folder,
    and gives the command that reads them. For a file gbrain has started to
    read it also says what that one waits for, and how to delete it. Delete
-   files you don't need yourself. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
+   files you don't need yourself. gbrain 0.60.817.0 to 0.60.894.0 left out
+   what you typed after a slash command (`/note Alice moved to Acme`) and
+   still marked the session as read; such a file is kept too, whatever its
+   age, and also when capture is switched off. The conversation archive,
+   where it is on, has the same text word for word. To have such a file read
+   again (this costs one read of that session), delete its `.ingested` and
+   `.progress` files and leave the `.txt`. `GBRAIN_SWEEP=0` turns every serve
+   sweep and drain off.
    The drain writes its skip reasons and failures to serve's stderr.
 
    **Extraction that keeps failing stops costing money.** When a window's
