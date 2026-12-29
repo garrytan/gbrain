@@ -35,6 +35,7 @@ import { classifyPgAccessError } from '../../../core/pg-access-classify.ts';
 import { dbRepairRecurrenceCheck } from './engine-fit.ts';
 import { STOP_DOCTOR, connectedEngine, cheapTier, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { DoctorBudgetError, budgetUnknownCheck } from '../budget.ts';
+import { isRustNext } from '../../../core/rust-next/kind.ts';
 
 async function runPgliteDataDir(ctx: DoctorContext): Promise<Check[]> {
   const { args, engine, fastMode, progress } = ctx;
@@ -304,6 +305,8 @@ function probeFastModeConfigError(): unknown {
 async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
   const { connectError, dbSource, engine, fastMode } = ctx;
   const checks: Check[] = [];
+  const config = tryLoadConfig();
+  if (!engine && connectError === undefined && isRustNext(config)) return [await (await import('../../../cli/rust-next/status.ts')).rustNextConnection(config!, fastMode)];
 
   // --- DB checks (skip if --fast or no engine) ---
   if (!engine) {

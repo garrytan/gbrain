@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { VERSION } from '../src/version.ts';
 import { parseFactsFenceFor, renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
@@ -103,6 +104,11 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
       { PutSource: { id: 'team' } }, { PutSource: { id: 'default' } }, { PutSource: { id: 'alice', owners: ['alice'] } }, { PutSource: { id: 'bob', owners: ['bob'] } });
   }, 60_000);
   afterAll(async () => { await Bun.spawn([PROGRAM, 'stop', dir], { stdout: 'ignore' }).exited; rmSync(home, { recursive: true, force: true }); });
+
+  test('the doctor asks the engine itself', async () => {
+    const [check] = (await gbrain(['doctor', '--only', 'connection', '--json'])).json().checks;
+    expect(check).toMatchObject({ name: 'connection', status: 'ok', message: expect.stringContaining(`with 1 pages, and its program is of release ${VERSION} (you chose it`) });
+  }, 60_000);
 
   test('a page comes back as it was written, with who wrote it, and an edit changes only what it names', async () => {
     const saved = ALICE.replace('\n---\n#', '\ntrust_tier: agent_written\n---\n#');

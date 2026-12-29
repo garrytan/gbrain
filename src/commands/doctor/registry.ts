@@ -531,8 +531,11 @@ function selected(entry: DoctorEntry, only: ReadonlySet<string> | null | undefin
 function onlyResult(checks: Check[], only: ReadonlySet<string>, unrun: ReadonlySet<string>, stopped: boolean): Check[] {
   const missing = [...only].filter((n) => !checks.some((c) => c.name === n));
   const kept = checks.filter((c) => only.has(c.name) || (stopped && missing.length > 0 && c.name === 'connection'));
+  const rustNext = checks.some((c) => c.name === 'connection' && c.details?.engine === 'rust-next');
   for (const name of missing) {
-    if (stopped) {
+    if (rustNext) {
+      kept.push(infoCheck(name, 'This check is for a brain in a database. This one is on the opt-in Rust engine.', 'not_applicable'));
+    } else if (stopped) {
       kept.push({ name, status: 'warn', message: 'Not run: the database checks stopped early (see the connection check).', details: { health: 'unknown' }, fix_unavailable_reason: 'check_errored' });
     } else if (unrun.has(name)) {
       kept.push({ name, status: 'warn', message: 'Not run: no entry checked this name with the selected options.', details: { health: 'unknown', exact: false }, fix_unavailable_reason: 'check_errored' });
