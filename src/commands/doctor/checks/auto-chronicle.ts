@@ -78,7 +78,7 @@ async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
     const summary = { enabled: true, source: raw == null ? 'default' : 'explicit', daily_limit: settings.dailyLimit,
       job_budget_usd: settings.jobBudgetUsd, ledger_available: stats.available, pending: stats.pending,
       auto_calls_24h: stats.autoCalls24h, principals_24h: stats.principals24h, last_7d: stats.last7d, spend_7d: stats.spend7d,
-      chat_available: chat, dropped_pages: dropped.pages, run_now: [...CHRONICLE_RUN_NOW_ARGV] };
+      chat_available: chat, run_now: [...CHRONICLE_RUN_NOW_ARGV] };
     const failures = Object.entries(stats.last7d.failedReasons).filter(([reason]) => reason in CHRONICLE_REASONS);
     if (!chat && stats.pending > 0) {
       checks.push({ name: 'auto_chronicle', ...warn('judge_llm_unavailable',
@@ -100,7 +100,7 @@ async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
         `auto_chronicle is on; ${dropped.pages} page(s) saved in the last 30 days were never read for events: a tag, timeline entry or lint fix changed them before the ` +
         `nightly run, and an earlier release then dropped them (#14088). This release keeps such pages. Preview: \`${command(fix.preview_argv!)}\`; ` +
         `reading them is paid, so ask the user first. ${activity}`,
-        fix, { ...summary, readiness: 'degraded' }) });
+        fix, { ...summary, dropped_pages: dropped.pages, readiness: 'degraded' }) });
     } else {
       const limited = stats.pending > 0 && stats.autoCalls24h >= settings.dailyLimit
         ? ' The daily limit is used up, so pending pages wait for a free slot; raising chronicle.auto_daily_limit needs the user\'s agreement.' : '';
