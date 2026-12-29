@@ -5,6 +5,7 @@
  * grammar (src/core/line-grammar.ts) never reads a typed relation or a fact
  * line inside them: writers fill these sections with per-event references.
  */
+import { maskLinkNames } from './link-role-priors.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
 
 /**
@@ -64,7 +65,8 @@ export function rangeTester(ranges: ReadonlyArray<readonly [number, number]>): (
 
 /**
  * The text the page-role priors read their trigger from (#7882): `text` without its machine-written sections
- * (rolePriorSuppressedRanges), the sections whose links never receive the prior either. `open` are the headings
+ * (rolePriorSuppressedRanges), the sections whose links never receive the prior either, and without the names of
+ * the pages it links (maskLinkNames). `open` are the headings
  * still open before `text` (a segmented block, openHeadings), so a section that began in an earlier block still counts.
  */
 export function roleTriggerText(text: string, open: ReadonlyArray<string | null | undefined> = []): string {
@@ -76,5 +78,5 @@ export function roleTriggerText(text: string, open: ReadonlyArray<string | null 
     if (start - head.length > at) kept += `${text.slice(at, start - head.length)}\n`;
     at = end - head.length;
   }
-  return kept + text.slice(at);
+  return maskLinkNames(kept + text.slice(at));
 }
