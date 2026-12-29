@@ -1286,17 +1286,25 @@ fn a_private_row_opened_by_hand_shows_nothing_next_to_an_open_one() {
         ("world", "chat", 2),
         ("private", "chat", 2),
         ("world", "chat", 3),
+        // It had other marks, too.
+        ("world", "chat", 4),
     ];
     for (n, (other, from, number)) in all.into_iter().enumerate() {
         let mut b = Test::new(&format!("opened-next-{n}"));
         let page = |number: u64, readers: &str, more: &str| {
             let said = "Dan leaves in May";
-            let rows = table(&[(1, said, other), (2, said, readers)]);
+            let hers =
+                [said, "Dan leaves, in May!"][usize::from(number == 4 && readers == "private")];
+            let rows = table(&[(1, said, other), (2, hers, readers)]);
             let (first, second) = rows.split_once("| 2 |").unwrap();
             let hers = second.replacen("| chat |  |", &format!("| {from} | {HIDDEN} |"), 1);
             format!("{first}| {number} |{hers}{more}\n")
         };
-        b.write("team", "p", &page(2, "private", ""));
+        b.write(
+            "team",
+            "p",
+            &page(number, "private", "").replace("| 3 |", "| 2 |"),
+        );
         for more in ["", "Another line.", "made again"] {
             if more == "made again" {
                 b.rebuilt();
@@ -1310,5 +1318,44 @@ fn a_private_row_opened_by_hand_shows_nothing_next_to_an_open_one() {
             let seen = format!("{text}{before:?}");
             assert!(!seen.contains(HIDDEN), "{other} {from} {more}: {seen}");
         }
+    }
+}
+
+/// The same words about somebody else, twice, have nothing to do with a private row that goes.
+#[test]
+fn a_private_row_that_goes_closes_nobody_elses() {
+    let b = Test::new("goes-alone");
+    let page = |hers: bool| {
+        let rows = [
+            (1, "Likes tea", "world"),
+            (2, "Likes tea", "world"),
+            (3, "Likes tea", "private"),
+            (5, "Likes tea", "world"),
+        ];
+        let rows = table(&rows[..]);
+        let lines = rows.lines().filter(|l| hers || !l.starts_with("| 3 "));
+        let lines = lines.map(|l| match l.get(..4) {
+            Some("| # ") => format!("{l} entity |"),
+            Some("|--|") => format!("{l}--|"),
+            Some("| 1 " | "| 2 ") => format!("{l} people/alice |"),
+            Some("| 3 ") => format!("{l} people/bob |"),
+            Some("| 5 ") => l.replace("| chat |", "| mail |") + " people/bob |",
+            _ => l.into(),
+        });
+        lines.collect::<Vec<_>>().join("\n") + "\n"
+    };
+    let bob = member("bob", "team").caller;
+    for hers in [true, false] {
+        b.write("team", "memory/unattributed", &page(hers));
+        let now = b.brain().engine().store.snapshot().unwrap();
+        let p = now.unchecked().page_at("team", "memory/unattributed");
+        let text = now
+            .read_body(&bob, p.unwrap().unwrap())
+            .unwrap()
+            .unwrap()
+            .truth;
+        assert_eq!(text.matches("Likes tea").count(), 3, "{text}");
+        let all = (1..60).filter(|n| now.read_fact(&bob, *n).unwrap().is_some());
+        assert_eq!(all.count(), 2);
     }
 }

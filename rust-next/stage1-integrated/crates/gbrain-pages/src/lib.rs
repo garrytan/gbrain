@@ -438,15 +438,18 @@ fn rest(row: &Row, columns: &[(&str, &str)], number: u64) -> Value {
     kept
 }
 
-/// Their `superseded_by` is the number of a row. Each comes with the name of whom it is about. Then the open rows that say the same as an earlier one, by their
-/// numbers, with that one's.
+/// Their `superseded_by` is the number of a row. Each comes with the name of whom it is about. Then the open rows that say the same as an earlier
+/// one, with the number of that.
 fn facts(
     rows: &[Row],
     slug: &str,
     page_trust: &str,
     day: &str,
     skipped: &mut Vec<String>,
-) -> (Vec<(Fact, Option<String>)>, BTreeMap<u64, u64>) {
+) -> (
+    Vec<(Fact, Option<String>)>,
+    Vec<(Fact, Option<String>, u64)>,
+) {
     // `2024` and `2024-05` are the day they begin.
     let date = |text: &str| {
         let whole = format!(
@@ -462,7 +465,7 @@ fn facts(
             .to_string()
     };
     let (mut out, mut numbers) = (Vec::<(Fact, Option<String>)>::new(), BTreeSet::new());
-    let (mut saying, mut merged) = (BTreeMap::<String, Vec<usize>>::new(), BTreeMap::new());
+    let (mut saying, mut merged) = (BTreeMap::<String, Vec<usize>>::new(), Vec::new());
     for row in rows {
         let (claim, active) = row.claim();
         let kind = row.get("kind").to_lowercase();
@@ -555,12 +558,10 @@ fn facts(
         };
         let with_claim = saying.entry(claim.to_string()).or_default();
         // Private ones are never one, or nothing would tell later that one of them was opened.
-        let first = with_claim.iter().find(|at: &&usize| same(&out[**at]));
-        if let Some(at) = first.filter(|_| active && visibility == "world") {
-            merged.insert(number, out[*at].0.kept["row_num"].as_u64().unwrap_or(0));
-            continue;
-        }
-        with_claim.push(out.len());
+        let mut first = with_claim
+            .iter()
+            .filter(|_| active && visibility == "world");
+        let first = first.find(|at| same(&out[**at])).copied();
         let fact = Fact {
             text: claim.into(),
             kind,
@@ -580,6 +581,12 @@ fn facts(
             kept,
             ..Fact::default()
         };
+        if let Some(at) = first {
+            let first = out[at].0.kept["row_num"].as_u64();
+            merged.push((fact, about, first.unwrap_or_default()));
+            continue;
+        }
+        with_claim.push(out.len());
         out.push((fact, about));
     }
     let mut begun = BTreeMap::new();

@@ -485,9 +485,10 @@ impl Ask<'_> {
         let rows = self.unsaid(&page.source, facts(&page.file))?;
         let read = Files.read(&page.source, &page.path, page.file.as_bytes());
         let merged = read.ok().flatten().map(|t| t.content.merged).unwrap_or_default();
+        let first = |n: u64| merged.iter().find(|m| row_num(&m.0.kept) == Some(n)).map(|m| m.2);
         let is_it = |r: &Fact| {
             // An open row that says the same as an earlier one is one fact with that here.
-            let n = *merged.get(&r.row).unwrap_or(&r.row);
+            let n = first(r.row).unwrap_or(r.row);
             if has(n, &taken) || has(n, &left) {
                 return has(n, &taken);
             }
