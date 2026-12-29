@@ -33,6 +33,7 @@ import { performSyncInner } from './incremental.ts';
 import { syncIdentityDecisions } from '../../core/entities/identity-decisions.ts';
 import { syncWithdrawalFiles } from '../../core/facts/withdrawal-files.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
+import { backWithoutRecordsNotice } from '../../core/persistence/moved-on.ts';
 import { deletedLinesNotice } from '../../core/trust/deleted-lines.ts';
 import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
 import { withEmbedRunBreaker } from '../../core/embed-run-breaker.ts';
@@ -126,6 +127,8 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
     if (since && result.status !== 'up_to_date' && result.status !== 'dry_run') {
       const kept = await runTail(() => deletedLinesNotice(engine, sourceId, since));
       if (kept) result = { ...result, reason_notices: [...(result.reason_notices ?? []), kept] };
+      const back = await runTail(() => backWithoutRecordsNotice(engine, sourceId));
+      if (back) result = { ...result, reason_notices: [...(result.reason_notices ?? []), back] };
       if (stopped()) return result;
     }
     if (!since || result.privacy_label_notice || result.status === 'up_to_date' || result.status === 'dry_run') return result;
