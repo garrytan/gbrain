@@ -58,8 +58,12 @@ export interface Survey {
   /** The number of a fact there is this and its own number here, so what is said about it there can be brought back. A comparison takes the number the copy was made with, or one new page would make every fact another. */
   factsAfter: number;
   column: { name: string; dims: number; model: string };
+  /** What is limited to certain readers is for the brain's owner alone in the copy, because its owner said so. */
+  limitedAsPrivate: boolean;
 }
 
+/** The one of the refused tables that a copy can keep beside its source, once the pages under its rules are private. */
+const FOLDER_RULES = 'access_rules';
 const PAGES_AT_ONCE = 200;
 const BYTES_AT_ONCE = 16 << 20;
 const FACTS_AT_ONCE = 1000;
@@ -97,7 +101,7 @@ export async function atOneMoment(tx: Reader): Promise<void> {
 }
 
 /** Everything that is there, before anything is copied. Refuses what the copy can't hold and nobody named. */
-export async function survey(tx: Reader, columnName: (model: string, dims: number) => string, leaveOut: readonly string[]): Promise<Survey> {
+export async function survey(tx: Reader, columnName: (model: string, dims: number) => string, leaveOut: readonly string[], limitedAsPrivate = false): Promise<Survey> {
   const kinds = [...Object.keys(LEFT_OUT), ...Object.keys(LEFT_OUT_COLUMNS)];
   const odd = leaveOut.find(k => !kinds.includes(k));
   if (odd !== undefined) throw opError('invalid_params', `--leave-out has no kind ${odd}.`, `The kinds are ${kinds.join(', ')}.`);
@@ -121,6 +125,7 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
   for (const [table, there] of rows) {
     const fate = FATES.get(table);
     if (fate === undefined) refusals.push(`${table} (${there} rows): this version doesn't know what is in this table.`);
+    else if (fate === 'refused' && limitedAsPrivate && table === FOLDER_RULES) continue;
     else if (fate === 'refused') refusals.push(`${table} (${there} rows): ${REFUSED[table]}. A copy without them would show pages to people who may not read them.`);
     else if (fate === 'not_needed') notNeeded.push({ table, rows: there });
     else if (typeof fate === 'object') left.set(fate.leave_out, (left.get(fate.leave_out) ?? 0) + there);
@@ -132,9 +137,9 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
   }
   if (!rows.has('sources')) refusals.push('It has no source, so nothing in it belongs anywhere.');
   const readers = await count(`pages p WHERE ${namesReadersSql('p')} OR cardinality(p.page_readers) > 0 OR cardinality(p.folder_rule_ids) > 0`);
-  if (readers) refusals.push(`${readers} pages that name who may read them. The copy knows open pages and private ones, nothing between.`);
+  if (readers && !limitedAsPrivate) refusals.push(`${readers} pages that name who may read them. The copy knows open pages and private ones, nothing between.`);
   const labelled = await count('access_members WHERE labelled_only');
-  if (labelled) refusals.push(`${labelled} members who may read only pages that name them.`);
+  if (labelled && !limitedAsPrivate) refusals.push(`${labelled} members who may read only pages that name them.`);
 
   // The embeddings search uses, and any other there are.
   const active = await resolveActiveEmbeddingColumnFromEngine(tx);
@@ -157,8 +162,9 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
   const unnamed = [...left].filter(([kind]) => !leaveOut.includes(kind));
   refusals.push(...unnamed.map(([kind, there]) => `${kind} (${there} rows): ${what(kind)}. The copy has no place for them.`));
   if (refusals.length) {
+    const limited = !limitedAsPrivate && (readers || labelled || rows.has(FOLDER_RULES)) ? ' To make what is limited private in a copy, for the brain\'s owner alone, add --limited-as-private to gbrain engine copy.' : '';
     throw opError('invalid_params', `Nothing was copied, because the copy can't hold all of this brain:\n${refusals.map(r => `  - ${r}`).join('\n')}`,
-      unnamed.length ? `To copy the rest without these kinds, name them: --leave-out ${[...new Set([...leaveOut, ...unnamed.map(u => u[0])])].join(',')}. The brain itself keeps them.` : 'Keep this brain on Postgres.');
+      unnamed.length ? `To copy the rest without these kinds, name them: --leave-out ${[...new Set([...leaveOut, ...unnamed.map(u => u[0])])].join(',')}. The brain itself keeps them.${limited}` : `Keep this brain on Postgres.${limited}`);
   }
 
   // chunk-visibility-ok: counts and the highest number only, to know whether the brain is still the same
@@ -166,13 +172,16 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
     (SELECT max(id) FROM pages)::text AS pages, (SELECT max(updated_at) FROM pages)::text AS pages_at, (SELECT max(id) FROM facts)::text AS facts,
     (SELECT max(greatest(created_at, last_written_at, expired_at, embedded_at)) FROM facts)::text AS facts_at, (SELECT max(updated_at) FROM takes)::text AS takes_at,
     (SELECT max(id) FROM page_versions)::text AS versions, (SELECT max(id) FROM links)::text AS links, (SELECT max(id) FROM timeline_entries)::text AS entries, (SELECT max(id) FROM content_chunks)::text AS chunks`);
-  const copied = Object.fromEntries([...rows].filter(([t]) => FATES.get(t) === 'copied' || FATES.get(t) === 'kept'));
+  const copied = Object.fromEntries([...rows].filter(([t]) => FATES.get(t) === 'copied' || FATES.get(t) === 'kept' || (limitedAsPrivate && t === FOLDER_RULES)));
   return {
-    from: { ...brain, rows: copied, leave_out: [...leaveOut].sort(), format: 3 },
+    from: { ...brain, rows: copied, leave_out: [...leaveOut].sort(), format: 3, ...(limitedAsPrivate ? { limited_as_private: true } : {}) }, limitedAsPrivate,
     columns: model ? { [columnName(model, dims)]: dims } : {},
     rows, leftOut: [...left].map(([kind, there]) => ({ kind, what: what(kind), rows: there })), notNeeded, settings: [...said.keys()],
     searchSettings: searchSettingsOf(key => said.get(key)),
     notes: {
+      'pages are limited to certain readers in Postgres, and only for the owner in the copy': readers,
+      'folder rules are kept for the owner. No rule closes a page that is saved in the copy later': rows.get(FOLDER_RULES) ?? 0,
+      'members read only pages that name them in Postgres, and are disabled in the copy': labelled,
       'embeddings of facts and takes, which are made again from their text': await count('facts WHERE embedding IS NOT NULL') + await count('takes WHERE embedding IS NOT NULL'),
       'chunks of older texts, which no search reads': await count(`content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE NOT ${chunkGenerationFilter('p', 'cc')}`),
     },
@@ -214,7 +223,7 @@ export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: 
     if (source.owner_only) closed.add(s(source.id));
     yield line({ source });
   }
-  for (const member of await members(tx)) yield line({ member });
+  for (const member of await members(tx, seen.limitedAsPrivate)) yield line({ member });
   for (let last = after; last < seen.highestPage;) {
     const ids = await nextPages(tx, last);
     if (ids.length === 0) break;
@@ -229,8 +238,8 @@ export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: 
 }
 
 const ownerOf = async (tx: Reader) => s((await tx.executeRaw<{ value: string }>("SELECT value FROM config WHERE key = 'access.owner_member'"))[0]?.value);
-async function members(tx: Reader): Promise<Raw[]> {
-  return (await tx.executeRaw<Raw>(`SELECT m.id, COALESCE(m.email, '') AS email, m.disabled_at IS NOT NULL OR m.tombstoned_at IS NOT NULL AS disabled, to_jsonb(m)::text AS row,
+async function members(tx: Reader, limitedAsPrivate: boolean): Promise<Raw[]> {
+  return (await tx.executeRaw<Raw>(`SELECT m.id, COALESCE(m.email, '') AS email, m.disabled_at IS NOT NULL OR m.tombstoned_at IS NOT NULL OR (m.labelled_only AND ${limitedAsPrivate}) AS disabled, to_jsonb(m)::text AS row,
       ARRAY(SELECT group_id FROM access_group_members g WHERE g.member_id = m.id ORDER BY 1) AS groups FROM access_members m ORDER BY m.id`))
     .map(m => ({ ...filled({ id: m.id, email: m.email, groups: m.groups, disabled: m.disabled }), kept: kept(m.row) }));
 }
@@ -240,7 +249,7 @@ export const sameAccess = (a: Raw, b: Raw) => isDeepStrictEqual(filled({ ...a, k
 export async function readAccess(tx: Reader, seen: Survey): Promise<Access> {
   const all: Raw[] = [];
   for await (const source of sources(tx, seen)) all.push(source);
-  return { sources: all, members: await members(tx), owner: await ownerOf(tx) };
+  return { sources: all, members: await members(tx, seen.limitedAsPrivate), owner: await ownerOf(tx) };
 }
 
 /** The rows of `table` as text whose page or row isn't there any more, by the source they are kept beside. */
@@ -265,7 +274,7 @@ async function* sources(tx: Reader, seen: Survey): AsyncGenerator<Raw> {
       WHERE NOT (${[...there, `t.${on.table} = 'facts' AND EXISTS (SELECT 1 FROM facts r WHERE r.id::text = t.${on.id})`].join(' OR ')}) ORDER BY 1, 2`)) keep(table, r.source, r.row);
   }
   // The copy has less room for these than Postgres: a hash, a name.
-  for (const table of ['access_groups', 'access_group_members', 'access_member_sources', 'page_purges', 'fact_withdrawals', 'fact_purges']) {
+  for (const table of ['access_groups', 'access_group_members', 'access_member_sources', 'page_purges', 'fact_withdrawals', 'fact_purges', FOLDER_RULES]) {
     if (!seen.rows.has(table)) continue;
     for (const r of await tx.executeRaw<Raw>(`SELECT to_jsonb(t)->>'source_id' AS source, to_jsonb(t)::text AS row FROM ${table} t ORDER BY 1, 2`)) keep(table, r.source, r.row);
   }
