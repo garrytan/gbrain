@@ -8,3 +8,5 @@
 - `gbrain capture` of a file with Windows line ends gives the page a title without a stray line end, on every engine.
 
 What they do differently from PostgreSQL and PGLite is in the [engine reference](docs/reference/engines-internals.md#saving-on-the-rust-next-engine). Nothing changes for other brains.
+
+<!-- public-surface: no-behavior-change: the opt-in Rust engine refused these commands before -->
