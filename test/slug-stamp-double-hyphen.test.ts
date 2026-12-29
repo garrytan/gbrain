@@ -110,7 +110,7 @@ for (const kind of backends) describe(`repair frontmatter stamps a legacy unstam
       expect(details(preview).counts).toMatchObject({ safe: 1, interpretive: 0, needs_review: 0 });
       expect(details(preview).samples.safe!.diff).toContain('+slug: notes/a--b');
       expect(details(preview).diffs[0]!.fixes.join(' ')).toContain('notes/a-b');
-      const hash = preview.apply_command.split('--expect ')[1]!.split(' ')[0]!;
+      const hash = preview.apply_command!.split('--expect ')[1]!.split(' ')[0]!;
       const applier = await repairRunner(engine, { apply: true, noEmbed: true, logger: quiet });
       const applied = await applier.run('frontmatter', await resolveRepairScope(engine, id), { explicit: true, sourceFlag: id, expect: hash });
       expect(applied).toMatchObject({ applied: 1, outcomes: { repaired: 1 } });

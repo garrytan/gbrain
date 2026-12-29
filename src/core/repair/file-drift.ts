@@ -872,7 +872,8 @@ async function compareSelection(engine: BrainEngine, sourceId: string, opts: Rep
   const nextCursor = remaining > 0 && windowed > 0 ? heldCursor(held!.targets[windowed - 1]!.hold.path) : undefined;
   if (remaining > 0) residuals.after_window = remaining;
   const filesNewer = pages.filter(page => page.would === 'prefer_file').length;
-  const next = [...(filesNewer ? [mirror ? `${filesNewer} page(s) have a newer file; ${mirrorDriftRoute(sourceId, opts.side)}`
+  const agreed = [...new Set(pages.flatMap(page => page.would === 'release_hold' && page.side && page.side !== 'deleted' ? [page.side] : []))];
+  const next = [...agreed.map(side => `Pages held on side ${side} agree with their file. Preview their release: ${previewCommand(sourceId, { ...opts, side, prefer: 'file' })}`), ...(filesNewer ? [mirror ? `${filesNewer} page(s) have a newer file; ${mirrorDriftRoute(sourceId, opts.side)}`
       : `Preview the file side for the ${filesNewer} page(s) whose file is newer: ${previewCommand(sourceId, { ...opts, prefer: 'file' })} (pages newer than their file are left held, kept_newer_page)`] : []),
     ...(nextCursor ? [`Compare the next window: ${shellQuote(compareArgv(sourceId, { ...opts, cursor: nextCursor }).slice(0, -1))}`] : [])];
   return { items: [], residuals, listing, ...(held ? { complete: remaining === 0 } : {}), details: { compare: true, writes: 'none',

@@ -167,6 +167,8 @@ export interface GitHoldMeta {
   drift_version?: number;
   /** GST-3328 follow-up `file_drift`: the pass's history budget ran out before it read this file's earlier versions in full, so the next sync screens it again. */
   history_unread?: true;
+  /** #14544 `file_drift`: what sync read as different, frontmatter keys first, then title, type, tags, body and timeline; `error` when it could not compare. */
+  differs?: string[];
   /**
    * #6712 PR 4b `file_drift`: which side a Decision is about (design v3.2 §4): `both` (the file and the page moved), `unknown`
    * (no import record says which), `deleted` (one side is a deletion, named by `state`). Absent on holds an older gbrain
