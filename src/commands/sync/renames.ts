@@ -13,6 +13,7 @@ import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { carryPageRecords } from '../../core/page-state/carry-records.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
+import { sameReaders } from '../../core/persistence/same-readers.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
 import {
   refusedRemovedPathMessage,
@@ -420,7 +421,7 @@ async function holdUnexpectedReconcileFailure(engine: BrainEngine, holds: Legacy
  */
 async function reconcileRenameFallback(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'holds'>,
+  plan: Pick<SyncPlan, 'opts' | 'holds' | 'manifest' | 'modePath'>,
   ctx: Pick<RenameContext, 'slugLiveness' | 'renameOldSlugs' | 'renameSentinelAlreadyOpen'>,
   from: string,
   to: string,
@@ -561,14 +562,19 @@ async function reconcileRenameFallback(
             // #5431: the stale row is the renamed page's old identity; its
             // edges, timeline and versions move to the row that materialized
             // at the destination (deduplicated on the links key) before the
-            // row itself is soft-deleted.
-            const movedOn = await carryRenameIdentity(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, s, newSlug);
+            // row itself is soft-deleted. They stay on it, past the cleanup, when the two pages have different readers.
+            const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
+            const [stale, fresh] = [await engine.getPage(s, { sourceId }), await engine.getPage(newSlug, { sourceId })];
+            const apart = stale && fresh && !await sameReaders(engine, stale.id, fresh.id);
+            const movedOn = apart ? undefined : await carryRenameIdentity(engine, sourceId, s, newSlug);
             // #4587: soft-delete the stale claimant (72h recovery) —
             // candidates come from activeSlugsBySourcePath, so every s
             // is an ACTIVE row and the flip always applies. Same scope
             // fallback updateSlug/renameOpts use ('default' when the
             // caller threads no sourceId).
-            await softDeleteSyncPages(engine, [s], { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, movedOn });
+            await softDeleteSyncPages(engine, [s], { sourceId, movedOn, ...(apart ? { keep: true } : {}) });
+            const pair = apart ? plan.manifest.renamed.find(pair => plan.modePath(pair.from) === from && plan.modePath(pair.to) === to) : undefined;
+            if (pair) (plan.manifest.downgradedRenames ??= []).push({ from: pair.from, to: pair.to, similarity: pair.similarity ?? 100, reason: 'access_differs' });
             deletedSlugs.add(s); // never hand a deleted slug to auto-embed
             serr(`  [sync] rename reconciled: soft-deleted stale row ${s} (recoverable 72h; ${from} -> ${to} fell back to add).`);
           }
