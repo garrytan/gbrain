@@ -15,7 +15,7 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { fileWithoutPage, planPageFileRemovals, replaceableFileWithoutPage } from '../connectors/page-file-removal.ts';
-import { canHandOver, carryStoredFences, pageItemLeaves, storedConnectorPage, withStoredFactsFence } from '../connectors/fence-carry.ts';
+import { canHandOver, carryItemAdditions, keptApart, withStoredFactsFence } from '../connectors/fence-carry.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
@@ -26,7 +26,7 @@ import { hideGonePages } from '../persistence/sync-delete-tombstones.ts';
 import { purgedItemSkipped, purgedPageOfItem } from '../connectors/purged-item.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
-import { carryOwnText, markRendered } from './own-text.ts';
+import { markRendered, renderWithOwnText } from './own-text.ts';
 import type { Page } from '../types.ts';
 import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
 import type { IngestTier } from './ingest-tiers.ts';
@@ -36,8 +36,7 @@ import type { LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { parsePrivateSenders, type PrivateSenders } from './ingest-tiers.ts';
 import { CredentialError } from '../creds/errors.ts';
 import { jsonbSafeJson, truncateUtf8 } from '../text-safe.ts';
-import { CONNECTOR_AUTHOR_PREFIX, CONNECTOR_NOTES_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
-import { pagesLeftFor, withStoredLabels } from '../connectors/owner-labels.ts';
+import { withStoredLabels } from '../connectors/owner-labels.ts';
 
 export function googleStateFile(dir: string): string {
   return join(dir, '.google-source.json');
@@ -214,9 +213,6 @@ function assertContained(dir: string, path: string): void {
   }
 }
 
-export const keptApart = (slug: string, movedTo: string): string =>
-  `[google] ${slug} stays next to ${movedTo}: both are pages of one item, and each holds facts, takes or tags the other lacks`;
-
 /**
  * Write a page's temp file privately: a stale `.tmp` left by a crash is
  * removed first (never followed), then the temp file is created exclusively at
@@ -297,20 +293,9 @@ export async function importRendered(
     deps.log(`[google] ${purgedItemSkipped(deps.sourceId, slug, purged, 'google', false)}`);
     return null;
   }
-  const earlier = await pagesLeftFor(deps.engine, deps.sourceId, parseMarkdown(markdown, relPath).frontmatter, slug);
-  const leftFor = existing ? [] : earlier;
-  const leaves = await pageItemLeaves(deps.engine, deps.sourceId, slug, earlier, 'Google connector fence carry');
-  // A sync stopped between writing this page and hiding the earlier one leaves both: the tags go along again, so the earlier page can still be handed over.
-  const left = leaves === 'kept' || existing && leaves && !await canHandOver(deps.engine, deps.sourceId, leaves.page.slug, slug) ? null : leaves;
-  markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing ?? left?.page ?? (leaves === 'kept' ? null : await storedConnectorPage(deps.engine, deps.sourceId, slug, 'Google connector fence carry', true)), markdown, 'Google connector fence carry');
-  const parsed = parseMarkdown(markdown, relPath);
-  if (left?.tags.some(tag => !parsed.tags.includes(tag))) {
-    parsed.tags = [...new Set([...parsed.tags, ...left.tags])].sort();
-    markdown = serializePageToMarkdown({ ...left.page, ...parsed, type: parsed.typeExplicit ? parsed.type : left.page.type } as Page, parsed.tags);
-  }
-  const text = await carryOwnText(deps.engine, deps.sourceId, slug, existing, parsed, parsed.compiled_truth, leftFor);
-  const ownText = text !== parsed.compiled_truth;
-  if (ownText) markdown = serializePageToMarkdown({ ...existing, ...parsed, compiled_truth: text, type: parsed.typeExplicit || !existing ? parsed.type : existing.type } as Page, parsed.tags);
+  const carried = await carryItemAdditions(deps.engine, deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
+  const own = await renderWithOwnText(deps.engine, 'google', deps.sourceId, slug, relPath, existing, carried.markdown, carried.leftFor);
+  markdown = own.markdown;
   // #8644: content the owner purged is skipped before any file is touched, as the managed connector skips it (#6831).
   if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true, activePack })) {
     deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
@@ -338,7 +323,7 @@ export async function importRendered(
       noEmbed: true, // embeds handled by the size gate below, like sync
       sourceId: deps.sourceId,
       ...(activePack ? { activePack } : {}),
-      content_author: !ownText ? `${CONNECTOR_AUTHOR_PREFIX}google` : parseMarkdown(markdown, relPath).timeline?.trim() ? null : `${CONNECTOR_NOTES_AUTHOR_PREFIX}google`,
+      content_author: own.content_author,
     };
     const result = databaseOnly
       ? await importFromContent(deps.engine, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
@@ -346,7 +331,7 @@ export async function importRendered(
     if (result.status === 'error' || result.error) {
       throw new Error(result.error ?? `Import failed for ${relPath}`);
     }
-    if (result.status === 'imported') await markRendered(deps.engine, deps.sourceId, result.slug);
+    if (result.status === 'imported') await markRendered(deps.engine, 'google', deps.sourceId, result.slug);
     if (guard?.ok) {
       const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
       if (current !== guard.expectedFileBytes) throw drift();
@@ -377,7 +362,7 @@ export async function deletePageByRelPath(
     `SELECT slug, source_path FROM pages WHERE source_id = $1 AND (source_path = $2 OR $4::boolean AND source_path IS NULL AND slug = $3) AND deleted_at IS NULL`,
     [deps.sourceId, relPath, slugifyPath(relPath), !!deps.managed],
   );
-  if (movedTo) for (const row of rows) if (!await canHandOver(deps.engine, deps.sourceId, row.slug, movedTo)) { deps.log(keptApart(row.slug, movedTo)); return; }
+  if (movedTo) for (const row of rows) if (!await canHandOver(deps.engine, deps.sourceId, row.slug, movedTo)) { deps.log(keptApart('google', row.slug, movedTo)); return; }
   if (deps.managed) {
     for (const row of rows) if (await deps.managed.delete(row.slug, row.source_path, movedTo)) summary.deleted++;
     return;
