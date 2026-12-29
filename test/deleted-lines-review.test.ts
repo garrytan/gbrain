@@ -220,6 +220,23 @@ onEach("one note's confirmation covers neither its other items nor another note"
   expect((await proposals(b)).filter(p => p.status === 'accepted')).toHaveLength(3);
 });
 
+onEach('a fact reworded in the file does not come back in its old words while its item waits', async b => {
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  await b.settle();
+  b.edit(text => text.replace('She likes zebras', 'She likes okapis'));
+  await b.sync();
+  await b.night();
+  await b.agent('remember', { fact: 'Agent saved a giraffe', entity: SLUG, provenance: 'chat', visibility: 'world' });
+  await b.night();
+  expect(b.read()).toContain('She likes okapis');
+  expect(b.read()).not.toMatch(/zebras/);
+  expect((await b.rows()).facts.sort()).toEqual(['Agent saved a giraffe', 'She likes okapis', 'She likes tea', 'She likes zebras']);
+  const item = (await proposals(b)).find(p => p.status === 'pending' && p.target_table === 'facts');
+  await quietly(() => runTrustOwnerCommand(localTrustBackend(b.engine), 'drop', [`tp${item!.id}`]));
+  await b.night();
+  expect(b.read()).toContain('She likes zebras');
+});
+
 onEach('a dropped item keeps its line, and the nightly run may write it back', async b => {
   await deleteThree(b);
   for (const p of (await proposals(b)).filter(x => x.status === 'pending' && LINES.includes(x.target_table))) await quietly(() => runTrustOwnerCommand(localTrustBackend(b.engine), 'drop', [`tp${p.id}`]));

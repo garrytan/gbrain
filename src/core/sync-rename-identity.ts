@@ -39,6 +39,7 @@ import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from './hardened-git.ts';
 import { explicitMarkdownTitle } from './markdown.ts';
 import { isMarkdownFilePath, resolveSlugForPath, type DowngradedRename, type RenameDowngradeReason, type RenameSideSource, type SyncManifest } from './sync.ts';
 import { computeSyncDelta, type SyncDeltaResult } from './sync-delta.ts';
+import { withUnseenMoves } from './sync-unseen-moves.ts';
 
 const HEAD_BYTES = 64 * 1024;
 
@@ -423,8 +424,13 @@ export async function redecideHeldRename(engine: Pick<BrainEngine, 'executeRaw'>
   return decided.renamed.length ? 'confirmed' : 'downgraded';
 }
 
+/** `confirmRenameIdentities` of a commit range, with the moves only its commits name (sync-unseen-moves.ts). */
+export async function confirmRangeRenames(engine: Pick<BrainEngine, 'executeRaw'>, repo: string, from: string, to: string, manifest: SyncManifest, opts: ConfirmRenameOpts): Promise<ConfirmedManifest> {
+  return withUnseenMoves(engine, repo, from, to, await confirmRenameIdentities(engine, repo, from, to, manifest, opts), opts);
+}
+
 /** `computeSyncDelta` of a commit range with its renames confirmed (the commit-range half of every incremental sync). */
 export async function confirmedSyncDelta(engine: Pick<BrainEngine, 'executeRaw'>, repo: string, from: string, to: string, opts: ConfirmRenameOpts): Promise<Exclude<SyncDeltaResult, { status: 'ok' }> | { status: 'ok'; manifest: ConfirmedManifest }> {
   const delta = computeSyncDelta(repo, from, to);
-  return delta.status === 'ok' ? { status: 'ok', manifest: await confirmRenameIdentities(engine, repo, from, to, delta.manifest, opts) } : delta;
+  return delta.status === 'ok' ? { status: 'ok', manifest: await confirmRangeRenames(engine, repo, from, to, delta.manifest, opts) } : delta;
 }
