@@ -1017,8 +1017,8 @@
               "array<>",
               "array<>"
             ],
-            "sql": "UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug) WHERE f.source_id = g.source_id AND f.expired_at IS NULL AND ((f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(g.slug) AND split_part(f.context, ' — ', 1) = g.slug) AND NOT (f.expired_at IS NULL AND COALESCE(f.trust_tier, '') = 'user_confirmed'))",
-            "textSha256": "a5e15d2d02e1237c41269661abe9b64a8ad0cfb428ec37d42b612b8c5f6da981"
+            "sql": "UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug) WHERE f.source_id = g.source_id AND f.expired_at IS NULL AND ((f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(g.slug) AND split_part(f.context, ' — ', 1) = g.slug) AND NOT (f.expired_at IS NULL AND COALESCE(f.trust_tier, '') = 'user_confirmed') AND NOT EXISTS (SELECT 1 FROM (SELECT source_id, old_slug, new_slug, created_at AS at FROM slug_rename_history UNION ALL SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases a WHERE a.notes = 'rename' AND NOT EXISTS (SELECT 1 FROM slug_rename_history h WHERE h.source_id = a.source_id AND h.old_slug = a.alias_slug AND h.new_slug = a.canonical_slug AND h.created_at >= a.created_at)) e WHERE e.source_id=f.source_id AND e.old_slug=g.slug AND e.new_slug<>g.slug AND e.at>=f.created_at))",
+            "textSha256": "f2acd883b4bf003f98a454a65ca8854114d6fdc08e8fc9f6fca1f15d6ab62667"
           },
           {
             "lane": "tx",

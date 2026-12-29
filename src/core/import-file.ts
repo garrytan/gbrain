@@ -59,7 +59,7 @@ import { addPageTags } from './page-state/tags.ts';
 import { computeEffectiveDate, fallbackCreatedAt, isValidTimeZone } from './effective-date.ts';
 import { MARKDOWN_CHUNKER_VERSION } from './chunkers/recursive.ts';
 import { logSlugFallback } from './audit-slug-fallback.ts';
-import { isEmbedSkipped } from './embed-skip.ts';
+import { EMBED_SKIP_KEY, isEmbedSkipped, keepOwnerEmbedSkip } from './embed-skip.ts';
 import {
   buildContextualPrefix,
   modeRequiresSynopsis,
@@ -314,6 +314,8 @@ export async function importFromContent(
     remote?: boolean;
     /** GST-2891: with `remote`, `restoreHeldRows` restores held rows; `ownerRemoteWriter` allows owner raw-fence repair; `preserveStoredFactsVerbatim` marks server-constructed writes carrying stored facts verbatim. */
     restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean;
+    /** A whole-page save's facts settled with those filed on the page it replaces (facts/page-save-facts.ts), around the hidden-row merge. */
+    settleFacts?: (page: { compiled_truth: string; timeline: string }) => Promise<import('./facts/page-save-facts.ts').SettledPageFacts | null>;
     /** With `remote`: whether a stored remote write is the owner's own; set by the stored-write paths, which the household non-owner rule binds. */
     householdOwner?: () => Promise<boolean>;
     /**
@@ -441,6 +443,7 @@ export async function importFromContent(
     const existing = opts.prepare ? existingSnapshot?.page ?? null : await materializedPage(engine, await engine.getPage(slug, { sourceId: sourceId ?? 'default', includeDeleted: true }));
     if (opts.expectedBaseRevision !== undefined) assertPageRevision(existing ? { revision: existing.knowledge_revision! } : null, { expectedRevision: opts.expectedBaseRevision });
     if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
+    if (opts.preserveGateMarkers !== true) keepOwnerEmbedSkip(parsed.frontmatter, existing?.frontmatter);
     if (opts.preserveDbOnlyFences === true && existing && !existing.deleted_at) carryStoredDbOnlyLabels(parsed.frontmatter, existing.frontmatter);
 
     const collision = slugCollisionSkip(existing, slug, sourceId ?? 'default', opts.sourceRoot, opts.sourcePath);
@@ -469,8 +472,10 @@ export async function importFromContent(
     if (carried?.unbalancedKinds.length) return unbalancedStoredFenceRefusal(slug, carried.unbalancedKinds);
     if (carried) { parsed.compiled_truth = carried.body; parsed.timeline = carried.tail; }
     const beforeOverlay = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline };
+    const settled = await opts.settleFacts?.(parsed);
     const kept = opts.remote === true && existing && (!opts.preserveStoredFactsVerbatim || bodyUnread(existing)) && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
-      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, opts.ownerRemoteWriter, sent) : null;
+      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, opts.ownerRemoteWriter, sent, settled) : null;
+    await settled?.restore(parsed);
     if (opts.sourcePath !== undefined || opts.remote === true) await keepWithheldRows(engine, slug, parsed, existing);
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
     let purgedRows: PurgedRows = { facts: [], takes: [] };
@@ -1374,7 +1379,7 @@ export async function importCodeFile(
 
   // Embed only the new/changed chunks.
   let codeEmbeddingFailed = false;
-  if (!opts.noEmbed && needsEmbedIndexes.length > 0) {
+  if (!opts.noEmbed && !isEmbedSkipped(parsedPage.frontmatter) && needsEmbedIndexes.length > 0) {
     try {
       const textsToEmbed = needsEmbedIndexes.map((i) => chunks[i]!.chunk_text);
       const embeddings = await embedBatchWithBackoff(textsToEmbed);
@@ -1433,7 +1438,7 @@ export async function importCodeFile(
       // carrying old-model vectors). Mixed pages stay unstamped rather than
       // falsely marked current; `reindex --code --force` / `embed --stale`
       // handle the swap for those.
-      if (!opts.noEmbed && !codeEmbeddingFailed && needsEmbedIndexes.length === chunks.length) {
+      if (!opts.noEmbed && !codeEmbeddingFailed && !isEmbedSkipped(parsedPage.frontmatter) && needsEmbedIndexes.length === chunks.length) {
         // D9: no stamp without a gateway (wrong signature is worse than none).
         const codeSig = currentEmbeddingSignature();
         if (codeSig) {
@@ -1895,7 +1900,7 @@ export async function importImageFile(
       [sourceOpts.sourceId, imageSlug]);
     const ocrWanted = !opts.noEmbed && process.env.GBRAIN_EMBEDDING_IMAGE_OCR === 'true';
     const ocrDone = (existing.frontmatter as Record<string, unknown>)?.ocr_status === 'done' || existing.compiled_truth.trim() !== '';
-    const indexComplete = !!sealed[0] && (opts.noEmbed || sealed[0].has_visual) && (!ocrWanted || ocrDone);
+    const indexComplete = !!sealed[0] && (opts.noEmbed || sealed[0].has_visual || isEmbedSkipped(existing.frontmatter)) && (!ocrWanted || ocrDone);
     if (indexComplete && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {
       if (opts.prepare) return opts.prepare({ slug: imageSlug, observedRevision: existing.knowledge_revision ?? null, noop: true,
         result: { slug: imageSlug, status: 'skipped', chunks: 0 }, validate: async () => {}, apply: async () => {} });
@@ -1940,7 +1945,7 @@ export async function importImageFile(
 
   // Multimodal embed.
   let embedding: Float32Array | null = null;
-  if (!opts.noEmbed) {
+  if (!opts.noEmbed && !isEmbedSkipped(existing?.frontmatter)) {
     try {
       const [vec] = await embedMultimodal([
         { kind: 'image_base64', data: decoded.buf.toString('base64'), mime: decoded.mime },
@@ -1962,6 +1967,8 @@ export async function importImageFile(
     bytes: buf.byteLength,
     ...exif,
     ...(ocr.successful ? { ocr_status: 'done' } : {}),
+    // #13533: an image file can't hold the marker, so a re-import keeps the page's.
+    ...(isEmbedSkipped(existing?.frontmatter) ? { [EMBED_SKIP_KEY]: existing!.frontmatter[EMBED_SKIP_KEY] } : {}),
   };
 
   // Single chunk per image. chunk_text holds OCR text or filename so

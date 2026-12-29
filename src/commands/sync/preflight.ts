@@ -218,7 +218,9 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
           return { ...u, path: scopeRel(u.path) };
         })
       : workingTreeUncheckable;
-    planHoldRescreen(holds, { root: sourceRootMode ? syncScopeRoot : gitContextRoot, gitRoot: gitContextRoot, touched: new Set(), unreadableDirs: holdUnreadableDirs, selected: path => {
+    const holdRoot = sourceRootMode ? syncScopeRoot : gitContextRoot;
+    await markUndoneRenames(engine, holds, holdRoot, opts.dryRun);
+    planHoldRescreen(holds, { root: holdRoot, gitRoot: gitContextRoot, touched: new Set(), unreadableDirs: holdUnreadableDirs, selected: path => {
       const gitPath = sourceRootMode ? `${syncScopeRelPath}/${path}` : path;
       return inScope(gitPath) ? !excluded(gitPath) && isSelectedForRun(gitPath, syncOpts) : null;
     } });
@@ -346,7 +348,6 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   if (holds) {
     const touched = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to])]);
     for (let i = holds.rescreen.length - 1; i >= 0; i--) if (touched.has(holds.rescreen[i]!)) holds.rescreen.splice(i, 1);
-    await markUndoneRenames(engine, holds, syncImportRoot);
     // GBRA-133 S-51: a pair whose identity the database refused waits as a hold; one held earlier is decided again
     // once its file changes or a retry asks for it, before the hold replay turns it into a rename.
     if (!opts.dryRun) {

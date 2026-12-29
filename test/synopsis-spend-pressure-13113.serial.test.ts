@@ -233,6 +233,7 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
         .toMatchObject({ skip_reason: 'embed_skip', chunks_embedded: 0 });
       expect(fallbackCalls).toBe(0);
     } finally { configureGateway(GATEWAY); }
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/pi-example'`);
   }, 60_000);
 
   for (const capped of [true, false]) test(`a page deleted during its first embedding request sends no second one (${capped ? 'capped' : 'uncapped'})`, async () => {

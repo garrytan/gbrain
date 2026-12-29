@@ -1245,7 +1245,7 @@
           "upsertWriteGateHold: (input: WriteGateHoldRowInput) => Promise<number>",
           "upsertWriteGateReceipt: (input: WriteGateReceiptInput) => Promise<number>",
           "vacuumPurgedTables: (withQueryCache: boolean) => Promise<void>",
-          "withReservedConnection: <T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: \"ordinary\"; selfContained?: boolean; signal?: AbortSignal; }) => Promise<T>",
+          "withReservedConnection: <T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: \"ordinary\"; selfContained?: boolean; indexBuild?: boolean; signal?: AbortSignal; }) => Promise<T>",
           "wordLexemes: (words: string[]) => Promise<Map<string, string[]>>",
           "worktreeClaimStore: () => Promise<WorktreeClaimStore>",
           "writeAccessStoreConfig: (sourceId: string, store: string) => Promise<void>",
@@ -3389,7 +3389,7 @@
           "upsertWriteGateHold: (input: WriteGateHoldRowInput) => Promise<number>",
           "upsertWriteGateReceipt: (input: WriteGateReceiptInput) => Promise<number>",
           "vacuumPurgedTables: (withQueryCache: boolean) => Promise<void>",
-          "withReservedConnection: <T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: \"ordinary\"; selfContained?: boolean; signal?: AbortSignal; }) => Promise<T>",
+          "withReservedConnection: <T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: \"ordinary\"; selfContained?: boolean; indexBuild?: boolean; signal?: AbortSignal; }) => Promise<T>",
           "wordLexemes: (words: string[]) => Promise<Map<string, string[]>>",
           "worktreeClaimStore: () => Promise<WorktreeClaimStore>",
           "writeAccessStoreConfig: (sourceId: string, store: string) => Promise<void>",
@@ -5049,6 +5049,7 @@
           "facts?: { agent_noise_scrubber?: string; extract_cron_jobs?: string; } | undefined",
           "google?: { mint_socket?: boolean; broker_act?: boolean; broker_allow_root_gateway?: boolean; socket_peers?: number[]; broker_joint_probe?: number; } | undefined",
           "google_api_key?: string | undefined",
+          "gskills?: { install?: \"off\" | \"on\"; } | undefined",
           "hooks?: { stop_push_debounce_min?: number | string; } | undefined",
           "integrations?: { memorable?: { enabled?: boolean; }; } | undefined",
           "litellm_api_key?: string | undefined",
@@ -7100,7 +7101,7 @@
           "upsertWriteGateHold: (input: WriteGateHoldRowInput) => Promise<number>",
           "upsertWriteGateReceipt: (input: WriteGateReceiptInput) => Promise<number>",
           "vacuumPurgedTables: (withQueryCache: boolean) => Promise<void>",
-          "withReservedConnection: <T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: \"ordinary\"; selfContained?: boolean; signal?: AbortSignal; }) => Promise<T>",
+          "withReservedConnection: <T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: \"ordinary\"; selfContained?: boolean; indexBuild?: boolean; signal?: AbortSignal; }) => Promise<T>",
           "wordLexemes: (words: string[]) => Promise<Map<string, string[]>>",
           "worktreeClaimStore: () => Promise<WorktreeClaimStore>",
           "writeAccessStoreConfig: (sourceId: string, store: string) => Promise<void>",
@@ -7897,6 +7898,7 @@
           "beforeDateInclusive?: boolean | undefined",
           "eligibility?: ReadEligibility | undefined",
           "excludeDiary?: boolean | undefined",
+          "excludeFacts?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "holder?: string | undefined",
           "kind?: string | undefined",
@@ -8740,7 +8742,7 @@
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; screening?: boolean; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; replacesPage?: boolean; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string, unchanged?: boolean) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; screening?: boolean; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; replacesPage?: boolean; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; settleFacts?: (page: { compiled_truth: string; timeline: string; }) => Promise<SettledPageFacts | null>; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string, unchanged?: boolean) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
         ]
       },
       {
