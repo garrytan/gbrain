@@ -332,6 +332,31 @@ fn a_copy_killed_in_the_middle_goes_on() {
 }
 
 #[test]
+fn a_git_that_is_too_old_is_told_before_anything_is_copied() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = folder("old-git-bin");
+    std::fs::create_dir_all(&bin.0).unwrap();
+    let git = bin.0.join("git");
+    std::fs::write(&git, "#!/bin/sh\necho 'git version 2.39.5'\n").unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = folder("old-git");
+    let out = Command::new(PROGRAM)
+        .arg("copy")
+        .arg(&dir.0)
+        .env("PATH", &bin.0)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        said.contains("2.39.5 is too old, install 2.40 or newer"),
+        "{said}"
+    );
+    assert!(!dir.0.exists());
+}
+
+#[test]
 fn a_folder_with_something_else_is_left_alone() {
     let dir = folder("else");
     std::fs::create_dir_all(&dir.0).unwrap();
