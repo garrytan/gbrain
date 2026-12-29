@@ -70,6 +70,7 @@ export function accumulateRrf(lists: ReadonlyArray<{ list: SearchResult[]; k: nu
   // so the evidence rides on whichever of the page's rows survives.
   const graphEvidence = new Map<string, Partial<SearchResult>>();
   const pageVotes = new Map<string, RrfArmVote[]>();
+  const pagesWithRow = new Set<string>();
   for (let li = 0; li < lists.length; li++) {
     const { list, k, weight, rowWeight } = lists[li];
     const arm = lists[li].arm ?? `list#${li + 1}`;
@@ -108,7 +109,9 @@ export function accumulateRrf(lists: ReadonlyArray<{ list: SearchResult[]; k: nu
           existing.result = strict;
           existing.keywordHit = r.keyword_hit === true;
         }
-      } else {
+      } else if (!(rowWeight && r.keyword_relaxed === true && pagesWithRow.has(page))) {
+        // Some of the words in another passage strengthen a page that has a row; a second row would take a place from another page.
+        pagesWithRow.add(page);
         chunks.set(key, { result: r, score: 0, own: rrfScore, keywordHit: r.keyword_hit === true, arms: [vote] });
       }
     }
