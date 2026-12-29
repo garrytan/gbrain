@@ -1169,7 +1169,7 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 ## The rust-next engine: a preview
 
 `"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
-([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else
+([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). `gbrain engine move` [switches a brain over](../guides/rust-engine.md), and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
 > **Not fully separate.** Pages a caller can't read are never shown or counted, but how long a search takes can depend on them. Keep what other people

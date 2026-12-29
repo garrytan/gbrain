@@ -1,0 +1,48 @@
+# Use the Rust engine
+
+GBrain can keep a brain in a new engine of its own, written in Rust, instead of PGLite or Postgres. You switch it on yourself and can go back
+with one command. If you don't, nothing changes: GBrain neither downloads nor runs it.
+
+## Who it's for
+
+It's a preview, for people who want to try it and can do without the parts below. Expect about the same answers, sooner: with a reranker on both, search is about
+level with Postgres and about twice as fast, and it needs no database. If you use mail, calendars or the nightly upkeep, wait.
+
+It runs on Mac and Linux, on Intel and ARM. Linux needs glibc 2.28 or later (2018), so it doesn't run on Alpine. There is none for Windows.
+
+## What doesn't work yet
+
+- Mail, calendars, contacts and chats aren't fetched.
+- `gbrain dream` and `gbrain autopilot`, the nightly upkeep, do nothing.
+- Other commands that the engine doesn't have say `engine_capability_missing` and change nothing. [What it has](../reference/engines-internals.md#the-rust-next-engine-a-preview) is listed in the reference.
+
+## Switch it on
+
+Update GBrain first (`gbrain upgrade`), and make sure nothing important is being saved: the brain takes no saves while it moves.
+
+```bash
+gbrain engine move --to ~/brain-rust --leave-out skills
+gbrain doctor                          # says "Engine: rust-next"
+```
+
+`move` copies the brain into the new folder, compares both row by row, and switches only if nothing is missing. It names what it can't take, before it changes
+anything. Every new brain has a few shared skills of GBrain's own, which stay behind: that is what `--leave-out skills` agrees to. Your old brain stays where it is.
+Then restart every `gbrain serve` and every agent that uses the brain. [All of it, step by step](move-to-rust-engine.md).
+
+A new brain takes the same way: `gbrain init`, then the command above. To try the engine without switching, [make a copy](copy-to-rust-engine.md).
+
+## Go back
+
+```bash
+gbrain engine back
+```
+
+It brings what you saved in the meantime into the old brain, checks that it's all there, and uses that one again.
+
+## The engine's program
+
+GBrain downloads the program when it first needs it, about 3 MB from the same GitHub release as your GBrain, and checks that our release workflow built it before
+starting it. You need no Rust and no compiler. `gbrain engine install rust-next` does only that, for example before you go offline. An upgrade of GBrain brings the program that goes with it.
+It never opens a brain whose format it doesn't know: it says so and leaves it alone.
+
+`gbrain engine status` shows the program and the folder. To remove the engine after you went back, delete `~/.gbrain/engines` and the brain's folder.

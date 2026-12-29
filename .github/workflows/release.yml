@@ -362,6 +362,7 @@ jobs:
     needs: [version, ci-gate]
     if: always() && needs.version.result == 'success' && (inputs.dry_run || (needs.version.outputs.exists == 'false' && needs.ci-gate.outputs.publish == 'true'))
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: macos-26

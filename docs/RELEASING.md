@@ -835,12 +835,13 @@ between the commit it tested and the release commit.
   commit carries the same VERSION with unreleased changes, so the gate then
   refuses and names the re-run of the release commit's push Release run.
   Other refs are refused.
-- **Release dry run (gbrain binaries):**
+- **Release dry run (gbrain binaries, Rust engine):**
   `gh workflow run release.yml --ref <branch> -f dry_run=true` runs the `build`
-  job from that branch: the darwin-arm64 and linux-x64 gbrain binaries are
+  and `engine` jobs from that branch: the darwin-arm64 and linux-x64 gbrain binaries are
   compiled and pass every smoke step, then each runs from an empty directory
   with a fresh home, as a downloaded install does (`--version`,
-  `init --pglite --no-embedding`, `doctor --json`). It publishes nothing:
+  `init --pglite --no-embedding`, `doctor --json`). The Rust engine's four
+  programs are built and tried on their platforms. It publishes nothing:
   ci-gate and every publishing job are skipped, no attestation is made, and it
   runs in its own concurrency group. Without the input the dispatch is the
   backfill above.
@@ -1369,6 +1370,13 @@ Invariants:
   Adding a platform means updating BOTH plus the version job's completeness
   check (which lists the archives too); `test/release-workflow.test.ts` pins
   all of it.
+- **The Rust engine's programs.** `gbrain-engine-<platform>-<arch>.zst`, for Mac and
+  Linux on arm64 and x64, are what `src/core/rust-next/program.ts` fetches for whoever chose that
+  engine. The `engine` job builds each on its own platform (`scripts/release-engine-build.ts`, on
+  Linux in an image with glibc 2.28), makes a brain with it, moves that over and back
+  (`scripts/release-engine-smoke.ts`), and attests it. A release waits for all four. The Mac ones
+  are signed ad hoc, which is enough for a file that gbrain fetches: macOS only asks about files
+  that a browser marked. To offer them as a download in a browser, they would need an Apple Developer ID and notarization.
 - **Idempotent + self-repairing.** The version job skips when a release for
   `v<VERSION>` already exists with all expected assets (a subset check: an
   extra asset does not make it incomplete); a partial release
