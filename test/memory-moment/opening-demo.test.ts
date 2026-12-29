@@ -35,11 +35,11 @@ import {
 import {
   BOUNDED_MEMORY_SCHEMA_VERSION,
   classifyProposedBehavior,
-  createPreActionCheckHook,
+  createPreActionCheckHook as createLivePreActionCheckHook,
   isPreActionCheckEnabled,
   PRE_ACTION_CHECK_ENABLED_ENV,
   PRE_ACTION_CHECK_ENABLED_KEY,
-  preActionCheckAdapter,
+  preActionCheckAdapter as livePreActionCheckAdapter,
   type PreActionAdapterResponse,
   type ProposedActionDescriptor,
 } from '../../src/core/memory-moment/pre-action-check.ts';
@@ -47,6 +47,16 @@ import { installTripwire, type Tripwire } from '../helpers/ai-tripwire.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
+
+// A live check answers degraded_empty after 150 ms, which a busy test machine can pass. Only a test that sets its own
+// deadline is about time.
+const CHECK_WAIT_MS = 30_000;
+const preActionCheckAdapter: typeof livePreActionCheckAdapter = (engine, input, opts) =>
+  livePreActionCheckAdapter(engine, { ...input, deadline_at_ms: input.deadline_at_ms ?? Date.now() + CHECK_WAIT_MS }, opts);
+const createPreActionCheckHook: typeof createLivePreActionCheckHook = (engine, opts) => {
+  const hook = createLivePreActionCheckHook(engine, opts);
+  return input => hook({ ...input, deadline_at_ms: input.deadline_at_ms ?? Date.now() + CHECK_WAIT_MS });
+};
 
 interface IncomingEvent {
   event_id: string;
