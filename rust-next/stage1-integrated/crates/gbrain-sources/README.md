@@ -44,7 +44,7 @@ A brain whose pages are files in Git repositories, one for each source: a save i
 - Refused if the name is taken. If somebody makes a file of that name in Git meanwhile, both saves are held as `conflict` and the page is back where it was. If somebody changes the old file meanwhile, it stays, and `<id>:out` is held.
 - A link on the moved page that finds no page in its new private source finds one in the source it came from. Whoever may not read that page sees no link. A link in a source that others read too leads into no private source, for its owner neither.
 
-**A name is free again once its private page is gone.** Another text of that name in Git is another page, and as open as it says. What only the queue had of the deleted one is kept as `undone`.
+**A name is free again once its private page is gone.** Another text of that name in Git is another page, and as open as it says. What only the queue had of the deleted one is kept as `undone`. A purge leaves such a file in Git and names it in its answer.
 
 - What a private page of a name has said stays private there, also after the store was made again: a text without the mark that has at least half of its lines is private too, and a save of one is refused as `mark_missing`. With `visibility: world` its owner opens it.
 - A private page that saves have deleted and Git never had keeps its name in the queue until Git has another page of that name or its owner purges it, because the queue has the only copy. Until then, a save of another page is refused as `name_taken`.
