@@ -146,13 +146,16 @@ export async function serverTurn(io: HookSession, cwd: string, turn: { window: r
   const env = io.env ?? process.env;
   const all = await connections(harness, startFolders(cwd, env)).catch((): Connection[] => []); // silent-read-ok: an unreadable config names no server to ask
   if (turn.only && !all.every(overHttp)) return null;
-  const reach = new Map(all.filter((c) => c.own && overHttp(c)).flatMap(({ entry }) => {
+  const mine = all.filter((c) => c.own && overHttp(c));
+  const reach = new Map(mine.flatMap(({ entry }) => {
     const auth = authorization(entry as Record<string, unknown>, env);
     return auth ? [[`${String(entry!.url)} ${auth}`, { url: String(entry!.url), auth }] as const] : [];
   }));
-  if (!reach.size) return null;
+  if (!mine.length) return null;
   const whose = speaks(io, harness, env);
   if (whose === 'other' || (whose === 'unsure' && !turn.first)) return null;
+  const { ownSessionNote } = await import('../core/context/own-session.ts');
+  if (!reach.size) return { text: '', note: turn.first ? ownSessionNote(harness, false) : '' }; // the harness signs in another way (OAuth, a headers helper)
   const signal = AbortSignal.timeout(turn.timeoutMs);
   const answers = await Promise.all([...reach.values()].map(async ({ url, auth }): Promise<ServerAnswer> => {
     const session = (await askServer(url, auth, { window: 'user: hello', include_private: false }, signal))?.session;
@@ -162,5 +165,5 @@ export async function serverTurn(io: HookSession, cwd: string, turn: { window: r
   }));
   const is = (session: ConnectionOwner) => answers.some((a) => a.session === session);
   const unsure = turn.first && (whose === 'owner' ? is('unbound') && !is('owner') : is('unbound') || is('owner'));
-  return { text: answers.map((a) => a.text).filter(Boolean).join('\n\n'), note: unsure ? (await import('../core/context/own-session.ts')).ownSessionNote(harness, whose === 'owner' ? 'server' : false) : '' };
+  return { text: answers.map((a) => a.text).filter(Boolean).join('\n\n'), note: unsure ? ownSessionNote(harness, whose === 'owner' ? 'server' : false) : '' };
 }

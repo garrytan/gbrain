@@ -119,6 +119,8 @@ MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing en
 | `include_rules` | boolean | full only | true: add your confirmed standing rules (rules field). |
 | `at_risk` | boolean | full only | true: add what needs you this week at home and on your teams (at_risk field). |
 | `project` | string | full only | Authorized project scope for project-scoped bounded memory items. |
+| `window` | string | full only | For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is. |
+| `prior_context` | string | full only | With window: context already shown, not repeated. |
 
 ## `correct`
 

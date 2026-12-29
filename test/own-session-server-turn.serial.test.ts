@@ -48,7 +48,7 @@ const person = (title: string, canary: string, fm: string[]) =>
 
 type Harness = 'claude-code' | 'codex';
 const HARNESSES: Harness[] = ['claude-code', 'codex'];
-interface Session { url?: string; key?: string; worker?: boolean; later?: boolean; project?: boolean; lane?: string | undefined; prompt?: string; keyFrom?: 'variable' }
+interface Session { url?: string; key?: string; worker?: boolean; later?: boolean; project?: boolean; lane?: string | undefined; prompt?: string; keyFrom?: 'variable'; helper?: true }
 
 let home: string;
 const priorHome = process.env.GBRAIN_HOME;
@@ -68,8 +68,8 @@ async function added(harness: Harness, s: Session): Promise<string> {
   const cwd = join(dir, 'work');
   mkdirSync(join(cwd, '.codex'), { recursive: true });
   const bearer = s.keyFrom === 'variable' ? undefined : `Bearer ${s.key}`;
-  const entry = { type: 'http', url: s.url, headers: { Authorization: bearer ?? 'Bearer ${GBRAIN_EXAMPLE_KEY}' } };
-  const toml = `[mcp_servers.gbrain]\nurl = "${s.url}"\n${bearer ? `http_headers = { Authorization = "${bearer}" }` : 'bearer_token_env_var = "GBRAIN_EXAMPLE_KEY"'}\n`;
+  const entry = s.helper ? { type: 'http', url: s.url, headersHelper: 'gbrain connect headers-helper' } : { type: 'http', url: s.url, headers: { Authorization: bearer ?? 'Bearer ${GBRAIN_EXAMPLE_KEY}' } };
+  const toml = `[mcp_servers.gbrain]\nurl = "${s.url}"\n${s.helper ? 'http_headers_helper = "gbrain connect headers-helper"' : bearer ? `http_headers = { Authorization = "${bearer}" }` : 'bearer_token_env_var = "GBRAIN_EXAMPLE_KEY"'}\n`;
   const servers = JSON.stringify({ mcpServers: s.url ? { gbrain: entry } : {} });
   writeFileSync(join(dir, '.claude.json'), s.project ? '{}' : servers);
   if (s.project) { writeFileSync(join(cwd, '.mcp.json'), servers); writeFileSync(join(cwd, '.codex', 'config.toml'), toml); }
@@ -154,6 +154,18 @@ for (const kind of testBackends()) {
         expect(shown(await added(harness, { url, key: keys.unbound!, later: true }))).toEqual(NOTHING);
         expect(shown(await added(harness, { url, key: 'gbrain_wrong' }))).toEqual(NOTHING);
       }
+    }, 60_000);
+
+    test('a connection that signs in another way brings the line once and asks no server', async () => {
+      const fetched = spyOn(globalThis, 'fetch');
+      try {
+        for (const harness of HARNESSES) {
+          expect(shown(await added(harness, { url, helper: true }))).toEqual({ ...NOTHING, asks: true });
+          expect(shown(await added(harness, { url, helper: true, later: true }))).toEqual(NOTHING);
+          expect(shown(await added(harness, { url, helper: true, worker: true }))).toEqual(NOTHING);
+        }
+        expect(fetched).not.toHaveBeenCalled();
+      } finally { fetched.mockRestore(); }
     }, 60_000);
 
     test('the setting turns both the notes and the line off', async () => {

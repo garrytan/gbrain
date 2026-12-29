@@ -1136,6 +1136,16 @@ memory), so other facts can appear; `recall` with `entity` reads one entity
 strictly. `facts[]` here and in `delta` carry `fact_id` (what `forget` takes)
 and `provenance` (the stored source), never rendered into `text`.
 
+#### context_pack for one prompt: `window`, `prior_context` (additive)
+
+For a session hook whose harness reaches the brain over HTTP. `window` holds the
+last turns as `user:` and `assistant:` lines. The answer then has the usual arrays
+empty, `text` with the notes that fit the last prompt, and `session`: `owner`, `other` (another
+member's connection), `unbound` (nobody's) or `off` (`context.private_notes` is off).
+Only an `owner` answer carries `text`. With `include_private: false` nobody's does, so
+a hook can ask whose connection it is before it sends a prompt. `prior_context` is
+context the session already has; notes in it aren't repeated.
+
 #### context_pack sources: `source_id`, `entity_refs` (additive)
 
 `entities` resolve like `entity` names: across the caller's readable sources,

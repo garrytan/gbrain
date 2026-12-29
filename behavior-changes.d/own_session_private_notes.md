@@ -1,4 +1,4 @@
 ---
 kind: default
 ---
-Your own Claude Code and Codex sessions, and the local `gbrain context-pack` and `gbrain delta`, now include your private notes and facts; `gbrain config set context.private_notes off` switches that off.
+When you type in Claude Code or Codex, GBrain now shows the agent your private notes that fit, also over your own server with the owner's key; `gbrain context-pack` and `gbrain delta` include them too. `gbrain config set context.private_notes off` switches that off.

@@ -341,6 +341,14 @@
             "prefer_source_id": {
               "type": "string",
               "description": "Source to try first (thin clients send .gbrain-source here); never narrows."
+            },
+            "window": {
+              "type": "string",
+              "description": "For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is."
+            },
+            "prior_context": {
+              "type": "string",
+              "description": "With window: context already shown, not repeated."
             }
           },
           "required": []

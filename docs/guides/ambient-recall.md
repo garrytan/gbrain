@@ -64,7 +64,8 @@ the session is your own:
 | `gbrain context-pack` and `gbrain delta` on the brain's own machine | every note and fact in the brain |
 | A Claude Code or Codex session you type in, through its hooks | what your own credential reads: your private notes, never a page another member closed to you (the "at risk" block still names that member's household record unless it is also marked private) |
 | A remote call with the brain owner's credential (`gbrain access owner set <member>`) | the same; entity-card threads that come from open loops stay local |
-| Another member, a guest, an unbound token, a member-bound, read-only or HTTP serve | world-visible notes only |
+| A Claude Code or Codex session you type in that reaches your own server over HTTP, through its prompt hook | the private notes that fit each prompt, when the connection's key is the brain owner's; the session start stays as it was |
+| Another member, a guest, an unbound token, a member-bound or read-only serve | world-visible notes only |
 | OpenClaw, and a `gbrain` command it runs | world-visible notes only, because other people can read along in its chats; the command gets private notes when it passes `include_private: true` |
 
 A Claude Code or Codex session counts as your own when it runs in a terminal, in
@@ -72,7 +73,14 @@ the VS Code extension or the Claude desktop app, or through Claude's remote
 control. It doesn't when a program started it (`claude -p`, `codex exec`, an SDK,
 a bot reading its output), when a chat channel feeds it (`claude --channels`),
 under OpenClaw or `GBRAIN_ENFORCED_MEMBER`, or when `GBRAIN_SESSION_AGENT` names an
-agent. If GBrain can't read what started it, private notes stay out.
+agent.
+
+When GBrain can't tell whose session it is, it leaves the private notes out and says
+so in one line at the start. That is so for a tmux nobody is attached to, for
+Codex's own desktop, editor and phone apps, and whenever it can't read what started the
+session. Codex 0.180 and later runs all terminal sessions in one background process, so
+GBrain looks at every Codex terminal you have open then: beside one it can't
+place, such as a worker in a detached tmux, your own Codex session gets the line too.
 
 **If you run a bot that other people write to,** and it types into a terminal it
 opened itself (tmux, a pseudo-terminal), GBrain can't tell it from you. Start it
@@ -84,8 +92,17 @@ also be bound to the owner: name the owner, then run `gbrain setup claude-code -
 whose connection is bound to someone else, or to nobody, gets no private notes, even
 when your own session's server answers it. The same goes when your own and your
 project's configuration bind gbrain differently, or when the connection is named on
-the command line (`--mcp-config`, `-c mcp_servers…`) or goes to your own server over
-HTTP: the hook can't read whose key that is.
+the command line (`--mcp-config`, `-c mcp_servers…`).
+
+**Over HTTP** the prompt hook asks your server whose key the connection has, and sends
+it your prompt only when the answer is the brain's owner. It asks only servers your own
+configuration names, never one a repository's files name. The key must be bound to
+the owner (`gbrain auth rescope --token <name> --member <you>` on the server). A
+server that doesn't answer within 1.5 seconds adds nothing to that prompt.
+
+On a brain only one person uses, the connection may be bound to nobody. The hook
+then still gives your session your private notes, but the session's own tools can't
+open those pages, and the text tells the agent so.
 
 To leave them out:
 

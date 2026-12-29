@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 374489,
-    "stdoutSha256": "0538489e7a4fd6a5d47c467fa456edb530c87a69e647c8c838f52c8c97249801",
+    "stdoutBytes": 374918,
+    "stdoutSha256": "93d032baa9d753a53e383cff56e5a6da4b265676f5db8ba4dbbef60270ea10e3",
     "toolNames": [
       "remember",
       "entity",
@@ -8983,11 +8983,13 @@
           "intent": "string?",
           "min_trust": "string?",
           "prefer_source_id": "string?",
+          "prior_context": "string?",
           "profile": "boolean?",
           "project": "string?",
           "session_id": "string?",
           "since": "string?",
-          "source_id": "string?"
+          "source_id": "string?",
+          "window": "string?"
         },
         "required_scopes": [],
         "schema": {
@@ -9071,6 +9073,10 @@
               "description": "Source to try first (thin clients send .gbrain-source here); never narrows.",
               "type": "string"
             },
+            "prior_context": {
+              "description": "With window: context already shown, not repeated.",
+              "type": "string"
+            },
             "profile": {
               "description": "true: add your own profile (facets, constraints, relationships, preferences).",
               "type": "boolean"
@@ -9089,6 +9095,10 @@
             },
             "source_id": {
               "description": "Resolve entities in this source only. Default: your source first, then every source you can read.",
+              "type": "string"
+            },
+            "window": {
+              "description": "For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is.",
               "type": "string"
             }
           },

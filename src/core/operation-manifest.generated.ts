@@ -8350,6 +8350,16 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Authorized project scope for project-scoped bounded memory items.",
         "fullSurfaceOnly": true
+      },
+      "window": {
+        "type": "string",
+        "description": "For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is.",
+        "fullSurfaceOnly": true
+      },
+      "prior_context": {
+        "type": "string",
+        "description": "With window: context already shown, not repeated.",
+        "fullSurfaceOnly": true
       }
     },
     "scope": "read",

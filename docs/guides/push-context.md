@@ -144,7 +144,8 @@ with it.
 
 Silent tasks (no counterparty named and no meeting), unnamed counterparties,
 and Codex, OpenCode and thin-client harnesses are out of scope for v1. **On a
-thin client, push is unsupported**: use the pull form below.
+thin client, this brief is not pushed**: use the pull form below. (The notes that fit a
+prompt do reach [your own sessions over HTTP](ambient-recall.md#visibility--your-own-sessions-get-your-private-notes).)
 
 **What it pushes.** The newest open loop with the counterparty, the newest
 dated fact about them, the newest dated edit to their page, then further

@@ -16062,10 +16062,10 @@ function renderPointerBlock(pointers) {
   return lines.join(`
 `);
 }
-function renderPointerLine(p) {
+function renderPointerLine(p, openFirst = true) {
   const trusted = p.trust_tier ? ` ${renderTrustedInline(p.synopsis, { trust_tier: p.trust_tier, origin: p.origin ?? "legacy", ...p.unconfirmed ? { unconfirmed: true } : {} })}` : "";
   const syn = p.trust_tier ? trusted ? ` —${trusted}` : "" : p.synopsis ? ` — ${p.synopsis}` : "";
-  return `- **${p.display}** → \`${p.slug}\`${syn} (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)`;
+  return `- **${p.display}** → \`${p.slug}\`${syn}${openFirst ? ` (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)` : ""}`;
 }
 function logDeliveredReflexPointers(engine, pointers) {
   if (!pointers.length)
@@ -28444,6 +28444,29 @@ var init_unused_dynamic_stub = __esm(() => {
   unused_dynamic_stub_default = {};
 });
 
+// src/core/transcripts/codex.ts
+var CODEX_HEAD_WINDOW_BYTES, CODEX_SPEC_TARGET, UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", RESUMED_ROLLOUT_RE;
+var init_codex = __esm(() => {
+  init_archive_message_id();
+  init_types3();
+  init_session_mark();
+  init_transcript_side_reads();
+  CODEX_HEAD_WINDOW_BYTES = 256 * 1024;
+  CODEX_SPEC_TARGET = {
+    id: "codex-rollout-2026-10",
+    status: "verified",
+    verifiedAt: "2026-10-05",
+    references: [
+      "local ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl (codex CLI, live sample 2026-08-14)",
+      "codex-cli 0.154.0 and 0.159.3 rollout line shapes quoted in garrytan/gbrain#5163 (observed 2026-10-05)",
+      "test/fixtures/transcripts/codex-rollout.jsonl",
+      "test/fixtures/transcripts/codex-rollout-0154.jsonl"
+    ],
+    note: "One JSON object per line: {timestamp: ISO, type, payload}; 0.159 adds " + "ordinal/started_at_ms/completed_at_ms, ignored. type " + "'session_meta' header carries payload.{id, session_id, cwd, timestamp, " + "cli_version, source}; identity = payload.id (per-thread; session_id is the root " + "session shared by forked/subagent threads), first header wins. payload.source is a string ('cli', 'exec', ...) " + "or {subagent: ...} for a sub-agent thread, whose task arrives only as injected context. The app-server writes 'vscode' " + "for every client, whose name is in payload.originator (openai/codex bdb67be, 2026-12-22). User turns: type 'event_msg' with payload.type " + "'user_message' (payload.message = typed text) through 0.152; from 0.153 " + "type 'event_msg' with payload.type 'item_completed' and " + "payload.item.{type:'UserMessage', content:[{type:'text', text}]} (other " + "item types, AgentMessage included, skipped; non-text blocks skipped; " + "both shapes for one turn kept once). Assistant turns: type " + "'response_item' with payload.{type:'message', role:'assistant', " + "content:[{type:'output_text', text}]}. response_item rows with role " + "user/developer are injected context and are skipped. reasoning, " + "custom_tool_call*, function_call*, token_count, world_state, " + "turn_context, compacted: all skipped. Unknown fields tolerated."
+  };
+  RESUMED_ROLLOUT_RE = new RegExp(`-(${UUID})_(${UUID})\\.jsonl$`, "i");
+});
+
 // src/core/context/session-speaker.ts
 var exports_session_speaker = {};
 __export(exports_session_speaker, {
@@ -28451,7 +28474,7 @@ __export(exports_session_speaker, {
   bankAsSpeaker: () => bankAsSpeaker,
   speakerOf: () => speakerOf
 });
-import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readlinkSync as readlinkSync2, readSync as readSync5 } from "node:fs";
+import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readlinkSync as readlinkSync2, readSync as readSync5, statSync as statSync10 } from "node:fs";
 import { basename as basename9, dirname as dirname12, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {
@@ -28509,6 +28532,7 @@ var DETECTED_PRINCIPAL = "agent-launched", LABEL_RE, RESERVED, ANCESTRY_SNAPSHOT
 var init_session_speaker = __esm(() => {
   init_spawn();
   init_corpus_marks();
+  init_codex();
   init_corpus_segments();
   LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
   RESERVED = new Set(["off", "owner"]);
@@ -29194,7 +29218,7 @@ import { homedir as homedir7 } from "node:os";
 import { isAbsolute as isAbsolute10, join as join26 } from "node:path";
 
 // src/core/context-engine.ts
-import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
+import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync11 } from "fs";
 import { join as join25 } from "path";
 
 // src/libraries/openclaw-library-gate.ts
@@ -35571,7 +35595,7 @@ var MAX_TASKS_MD_BYTES = 1e6;
 function resolveTodayTasks(workspaceDir) {
   try {
     const path = join25(workspaceDir, "ops", "tasks.md");
-    if (statSync10(path).size > MAX_TASKS_MD_BYTES)
+    if (statSync11(path).size > MAX_TASKS_MD_BYTES)
       return [];
     const raw = readFileSync24(path, "utf8");
     const todayMatch = raw.match(/^##\s+(?:P\d\s*[—–-]\s*)?Today\b[\s\S]*?(?=\n##\s|$(?![\s\S]))/m);
