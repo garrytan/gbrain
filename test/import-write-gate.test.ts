@@ -120,6 +120,7 @@ describe('importFromContent with opts.writeGate', () => {
   });
 
   test('content sanity keeps its quarantine; the gate verdict is still receipted', async () => {
+    await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
     const junk = 'Attention Required! | Cloudflare\nPlease enable cookies. Cloudflare Ray ID: 8a1b2c3d4e5f6789\n' + ATTACK;
     const r = await importFromContent(engine, 'notes/both', page(junk), { sourceId: 'default', noEmbed: true, writeGate: { tier: 'agent_written' } });
     expect(r.quarantined).toBe(true);

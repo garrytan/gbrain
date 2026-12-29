@@ -56,7 +56,9 @@ stays beside its page, fact or source as the row it was, for the brain's owner o
 - **Kinds the engine can't hold yet**, such as tasks, attached files, sign-ins or shared skills. The few skills that gbrain
   itself put into the brain don't count, nor does its empty list of episodes. If your brain has any of these kinds, the command stops before it writes, and names each kind
   with its number of rows. To copy the rest, name them: `--leave-out tasks,connections`.
-- **Pages, folders or members limited to certain readers.** Such a brain is always refused, because the copy would show those pages to more people.
+- **Pages, folders or members limited to certain readers.** Such a brain is refused, because the copy knows open pages and private ones, nothing between. With `--limited-as-private` it is copied, and
+  what is limited becomes private there: only the brain's owner reads such a page, what was made from it, and its facts. A member who reads only pages that name him is disabled in the copy. The folder rules are kept for the owner
+  and close nothing there, so a page saved into such a folder later is open unless you mark it private. In Postgres nothing changes. A folder that is being closed right now, or an unfinished handover, is always refused.
 - **Logs, jobs, caches and settings.** Only Postgres needs them. The end lists them by name, and gives the search settings that the copy knows too, such as the search mode and the reranker, as `gbrain config set` commands to run with the copy's home. Without them a reranker you turned off is on in the copy once its key is there.
 
 Some things are different in the copy, and the end counts them where there are any. None of them shows anybody more than Postgres does:

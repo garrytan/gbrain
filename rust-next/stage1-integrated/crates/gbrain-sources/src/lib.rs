@@ -151,7 +151,7 @@ pub struct Now {
 }
 
 /// The commit, and the numbers of the saves that waited.
-type SeenAt = (String, Vec<u64>);
+type SeenAt = (String, Arc<BTreeSet<u64>>);
 
 pub(crate) struct Source {
     place: Place,
