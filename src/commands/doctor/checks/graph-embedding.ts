@@ -4,6 +4,7 @@
  * under its original name (tests and external callers import them from
  * doctor.ts) and buildChecks / doctorReportRemote consume them.
  */
+import { switchWord } from '../../../core/config-switches.ts';
 import { sqlEngineKind } from '../../../core/sql-engine-kind.ts';
 import { loadConfigFileOnly } from '../../../core/config.ts';
 import { DEFAULT_MAX_COST_USD, findUnpricedBrainstormChatModel } from '../../../core/brainstorm/cost-gate.ts';
@@ -47,15 +48,8 @@ export async function checkGraphSignalsCoverage(engine: BrainEngine, opts: { sou
     // Resolve the active graph_signals setting. Read the config key
     // explicitly; when unset, fall through to the mode bundle default.
     const cfgVal = await engine.getConfig('search.graph_signals');
-    let enabled: boolean;
-    if (cfgVal !== null && cfgVal !== undefined) {
-      // v0.40.4 codex F1 — case-insensitive + trim, parity with
-      // loadOverridesFromConfig in src/core/search/mode.ts. Without
-      // this, `gbrain config set search.graph_signals TRUE` enables
-      // the feature in production but doctor reports "disabled".
-      const v = cfgVal.trim().toLowerCase();
-      enabled = v === 'true' || v === '1';
-    } else {
+    let enabled = switchWord('search.graph_signals', cfgVal);
+    if (enabled === undefined) {
       // Mode bundle default. Read search.mode (case-insensitive + trim
       // parity with isSearchMode + DEFAULT_SEARCH_MODE fallback).
       const modeRaw = await engine.getConfig('search.mode');
