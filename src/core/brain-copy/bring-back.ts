@@ -404,8 +404,8 @@ async function keepVersions(engine: BrainEngine, reading: Reading, c: Change & {
 }
 async function addVersion(engine: BrainEngine, page: number, v: Version, at: string, isOpen: boolean): Promise<void> {
   const fields = JSON.stringify({ ...v.frontmatter, ...(isOpen ? {} : { visibility: 'private' }) });
-  await engine.executeRaw(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type, snapshot_at, change_reason) VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, COALESCE(NULLIF($7, '')::timestamptz, now()), $8)`,
-    [page, v.truth ?? '', v.timeline ?? '', fields, v.title ?? null, v.kind ?? null, at, v.reason ?? null]);
+  await writeRows(engine, tx => tx.executeRaw(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type, snapshot_at, change_reason) VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, COALESCE(NULLIF($7, '')::timestamptz, now()), $8)`,
+    [page, v.truth ?? '', v.timeline ?? '', fields, v.title ?? null, v.kind ?? null, at, v.reason ?? null]));
 }
 export type Reading = <T>(what: (tx: BrainEngine) => Promise<T>) => Promise<T>;
 export const hashOf = (truth: string, timeline: string) => new Bun.CryptoHasher('md5').update(`${truth}\n${timeline}`).digest('hex');

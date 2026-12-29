@@ -4,7 +4,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { hashOf, textsOf, type Change, type Difference, type Reading, type There } from './bring-back.ts';
-import { closeFacts, closePages } from './bring-close.ts';
+import { closeFacts, closePages, writeRows } from './bring-close.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import type { Page } from '../types.ts';
 import { openFacts, pagesNamed, versionsOf, type Survey } from './read-postgres.ts';
@@ -81,6 +81,6 @@ async function versionsAgainst(engine: BrainEngine, reading: Reading, c: Change 
   if (typeof c.file === 'string') { const { compiled_truth, timeline } = parseMarkdown(c.file); texts.add(hashOf(compiled_truth, timeline)); }
   const wrong = versions.filter(v => v.open && !copied.has(v.id) && !texts.has(v.text)).map(v => v.id);
   if (!wrong.length) return;
-  await engine.executeRaw(`UPDATE page_versions SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility": "private"}'::jsonb WHERE id = ANY($1::int[])`, [wrong]);
+  await writeRows(engine, tx => tx.executeRaw(`UPDATE page_versions SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility": "private"}'::jsonb WHERE id = ANY($1::int[])`, [wrong]));
   if ((await reading(tx => versionsOf(tx, now.id))).some(v => v.open && wrong.includes(v.id))) lost(name, 'something that it said before is private there and open here');
 }
