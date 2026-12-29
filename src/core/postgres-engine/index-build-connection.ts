@@ -1,7 +1,20 @@
 import type { ConnectionManager } from '../connection-manager.ts';
 import type { BrainEngine, ReservedConnection } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 type IndexBuildConnection = { run<T>(fn: (conn: ReservedConnection) => Promise<T>): Promise<T> };
+
+/** The build can still run on the pool, so say why it has no connection of its own and go on. */
+function notOpened(error: unknown): null {
+  rethrowCapabilityRefusal(error);
+  process.stderr.write(`  no separate connection for the index build (${String((error as { code?: unknown } | null)?.code ?? 'connection failed')}); it runs under the pool's time limit\n`);
+  return null;
+}
+
+async function closeQuietly(client: { close(): Promise<void> }): Promise<void> {
+  // silent-read-ok: closing a connection that is already gone reads nothing
+  try { await client.close(); } catch (error) { rethrowCapabilityRefusal(error); }
+}
 
 /**
  * The connection an online index build runs on (`withReservedConnection({ indexBuild: true })`): one of its own, without
@@ -15,10 +28,10 @@ type IndexBuildConnection = { run<T>(fn: (conn: ReservedConnection) => Promise<T
  */
 // engine-sql-ok: statement_timeout control on a Postgres-only DDL connection; no storage-domain SQL
 export async function openIndexBuildConnection(cm: ConnectionManager): Promise<IndexBuildConnection | null> {
-  const client = await cm.openDedicatedDdlClient({ statementTimeoutMs: 0 }).catch(() => null);
+  const client = await cm.openDedicatedDdlClient({ statementTimeoutMs: 0 }).catch(notOpened);
   if (!client) return null;
-  const reserved = await client.sql.reserve().catch(() => null);
-  if (!reserved) { await client.close().catch(() => {}); return null; }
+  const reserved = await client.sql.reserve().catch(notOpened);
+  if (!reserved) { await closeQuietly(client); return null; }
   const conn: ReservedConnection = {
     executeRaw: async <R = Record<string, unknown>>(sql: string, params?: unknown[]) => Array.from(await reserved.unsafe(sql, (params ?? []) as never[])) as R[],
   };
@@ -33,9 +46,13 @@ export async function openIndexBuildConnection(cm: ConnectionManager): Promise<I
         }
         return await fn(conn);
       } finally {
-        if (lifted) await conn.executeRaw('RESET statement_timeout').catch(() => {});
+        try {
+          if (lifted) await conn.executeRaw('RESET statement_timeout');
+        } catch (error) { // silent-read-ok: the session ends with the connection closed below
+          rethrowCapabilityRefusal(error);
+        }
         reserved.release();
-        await client.close().catch(() => {});
+        await closeQuietly(client);
       }
     },
   };
