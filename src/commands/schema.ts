@@ -412,7 +412,7 @@ function runUse(args: string[]): void {
 
 /** Changes `schema_pack` in the config file and nothing else: `loadConfig()` also holds this shell's database address and keys. */
 function saveSchemaPack(packName: string): string {
-  saveConfig({ ...(readConfigFileStrict(configPath) ?? { engine: 'pglite' }), schema_pack: packName } as GBrainConfig);
+  saveConfig({ ...readConfigFileStrict(configPath), schema_pack: packName } as GBrainConfig);
   return configPath();
 }
 

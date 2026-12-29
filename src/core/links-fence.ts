@@ -224,9 +224,9 @@ function periodRow(rows: readonly LinksFenceRow[], row: LinksFenceRow, toTarget:
  * current name, and is folded into the written row, as long as that row then states everything it did. One that states
  * another period or note stays as it is, beside the row this writes.
  * Dates of another period than the stored one go into a row of their own (`periodRow`); the returned row has its source.
- * An identical row leaves the body unchanged (`changed` false).
+ * An identical row leaves the body unchanged (`changed` false). `replaced` holds the stored dates the given ones took the place of.
  */
-export function upsertLinksFenceRow(body: string, given: LinksFenceRow, aliases: readonly string[] = [], sameLink: SameLink = () => true, event = false): { body: string; changed: boolean; row: LinksFenceRow } {
+export function upsertLinksFenceRow(body: string, given: LinksFenceRow, aliases: readonly string[] = [], sameLink: SameLink = () => true, event = false): { body: string; changed: boolean; row: LinksFenceRow; replaced?: Pick<LinksFenceRow, 'validFrom' | 'validUntil'> } {
   const rows = rewritableRows(body);
   const toTarget = (r: LinksFenceRow) => r.to === given.to || (aliases.includes(r.to) && sameLink(r));
   const existing = periodRow(rows, given, toTarget, event);
@@ -252,7 +252,9 @@ export function upsertLinksFenceRow(body: string, given: LinksFenceRow, aliases:
   }
   if (existing && !folded.size && renderLinksFence([existing]) === renderLinksFence([next])) return { body, changed: false, row: next };
   const updated = existing ? rows.flatMap(r => (r === existing ? [next] : folded.has(r) ? [] : [r])) : [...rows, next];
-  return { body: replaceOrInsertLinksFence(body, renderLinksFence(updated)), changed: true, row: next };
+  const replaced = { ...(existing?.validFrom && existing.validFrom !== next.validFrom ? { validFrom: existing.validFrom } : {}),
+    ...(existing?.validUntil && existing.validUntil !== next.validUntil ? { validUntil: existing.validUntil } : {}) };
+  return { body: replaceOrInsertLinksFence(body, renderLinksFence(updated)), changed: true, row: next, ...(Object.keys(replaced).length ? { replaced } : {}) };
 }
 
 /** Remove the rows to `to` (or its unshadowed `aliases`, optionally only one type and/or source). The fence stays, empty, when no row is left. */

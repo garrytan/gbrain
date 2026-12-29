@@ -955,6 +955,53 @@ describe('gbrain creds CLI subprocess end-to-end', () => {
     expect(JSON.parse(afterRemove.stdout).credentials['google:byo@example.com'].readiness).toBe('expired');
   });
 
+  it('#13947: the command printed for a duplicate replaces the account it was about and leaves the other keys alone', async () => {
+    const shim = join(home, 'gbrain');
+    writeFileSync(shim, `#!/bin/sh\nexec bun run ${REPO}/src/cli.ts "$@"\n`, { mode: 0o755 });
+    const vault = new FileVaultBackend(vaultPath);
+    const tokens = async (): Promise<Record<string, string | undefined>> => Object.fromEntries(await Promise.all(
+      ['default', 'reports', "it's;$home"].map(async a => [a, (await vault.get(`demo:${a}`))?.secret.token])));
+    const expected: Record<string, string> = {};
+    for (const account of ['default', 'reports', "it's;$HOME"]) {
+      expected[account.toLowerCase()] = synthVal(`first-${Object.keys(expected).length}`);
+      const saved = await runInProcess(['set', 'demo', '--account', account, '--from-env', 'V'], { env: { V: expected[account.toLowerCase()]! } });
+      expect(saved.exitCode).toBe(0);
+    }
+
+    for (const account of Object.keys(expected)) {
+      const refused = await runInProcess(['set', 'demo', ...(account === 'default' ? [] : ['--account', account]), '--from-env', 'V', '--json'], { env: { V: 'unused' } });
+      const { code, error } = JSON.parse(refused.stdout);
+      expect(code).toBe('creds_already_exists');
+      expect(await tokens()).toEqual(expected);
+
+      const printed = /gbrain creds set .*? --from-env <VAR>/.exec(error.fix)![0].replace('<provider>', 'demo').replace('<VAR>', 'NEXT_VALUE');
+      expected[account] = synthVal(`next-${Object.keys(expected).indexOf(account)}`);
+      const run = Bun.spawnSync(['sh', '-c', printed], {
+        cwd: home,
+        env: { PATH: `${home}:${process.env.PATH}`, HOME: home, GBRAIN_HOME: home, GBRAIN_NON_INTERACTIVE: '1', NEXT_VALUE: expected[account]! },
+        stderr: 'pipe',
+      });
+      expect(run.stderr.toString()).not.toContain('nothing stored');
+      expect(run.exitCode).toBe(0);
+      expect(await tokens()).toEqual(expected);
+    }
+  }, 60_000);
+
+  it('#13947: no other advice for a refused save names a command that would write another account', async () => {
+    const { CredentialError } = await import('../src/core/creds/errors.ts');
+    const { CODES } = await import('../src/core/error-registry.ts');
+    const advice = (['creds_already_exists', 'creds_env_missing', 'creds_secret_empty', 'creds_stdin_tty'] as const)
+      .flatMap(code => [new CredentialError(code).fix, CODES[code].suggestion ?? '']);
+    let example = '';
+    await runInProcess(['set', 'demo', '--account', 'reports', '--stdin'], {
+      readStdin: async e => { example = e; return { ok: false, reason: 'timeout', message: e }; },
+    });
+    expect(example).toContain('demo --account reports --stdin');
+    for (const text of [...advice, example]) {
+      for (const [command] of text.matchAll(/gbrain creds set (?:<|demo).*?--(?:stdin|from-env)/g)) expect(command).toContain('--account');
+    }
+  });
+
   it('every new creds_* CredentialError resolves its per-code doc_url anchor in docs/guides/credential-vault.md', () => {
     const guide = readFileSync(join(REPO, 'docs/guides/credential-vault.md'), 'utf-8');
     const codes = [

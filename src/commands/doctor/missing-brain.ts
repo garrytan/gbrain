@@ -6,7 +6,6 @@
  * status-only probe (`probeStatus`, src/mcp/status-mode.ts), file reads only,
  * so doctor and serve agree on what "missing" means.
  */
-import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { getMountsPath, loadMounts } from '../../core/brain-registry.ts';
 import { configPath, gbrainPath } from '../../core/config.ts';
@@ -14,21 +13,9 @@ import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { inspectPgliteDatabasePath } from '../../core/pglite-path-guard.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
 import { installPgliteCreateGuard } from '../../core/pglite-create-guard.ts';
+import { connectWouldCreate, openedBrainIsGone } from '../../core/opened-datastores.ts';
 import { pgliteLockDirFor } from '../../core/pglite-lock.ts';
 import { probeStatus, statusFix, type StatusModeState } from '../../mcp/status-mode.ts';
-
-/**
- * True when a PGLite connect to `dir` would build a new datastore: the path is absent, or a folder without
- * PGLite's own `PG_VERSION` marker (an empty mount point an unmounted drive leaves, or a folder holding only
- * stray files). A path that is a plain file (a graduated brain's tombstone) is not this check's to judge.
- */
-function connectWouldCreate(dir: string): boolean {
-  // One stat, no existence pre-test: a path that cannot be stat'ed (gone, or vanished mid-check as a drive unmounts) is
-  // refused as missing, never read as "the brain is there".
-  let st;
-  try { st = statSync(dir); } catch { return true; }
-  return st.isDirectory() && !existsSync(join(dir, 'PG_VERSION'));
-}
 
 /** The folder the connector opens for this engine config, or undefined when it opens no local folder (Postgres). A leftover `database_url` does not change that. */
 function localFolder(engine: string | undefined, databasePath: string | undefined, fallback?: string): string | undefined {
@@ -93,7 +80,12 @@ export function guardMissingBrainAtLock(brainId = 'host'): () => void {
   });
 }
 
-function refusalFor(found: MissingState): OperationError {
+/** #12353: refuse any other command that would build a new empty brain where this home opened one before. */
+export function assertOpenedBrainIsThere(brainPath: string, command: string, mount?: string): void {
+  if (openedBrainIsGone(brainPath)) throw refusalFor({ config_path: mount ? getMountsPath() : configPath(), brain_path: brainPath, ...(mount ? { mount } : {}) }, command);
+}
+
+function refusalFor(found: MissingState, command = 'doctor'): OperationError {
   const state = { reason: 'missing_brain' as const, config_path: found.config_path, brain_path: found.brain_path, checked_at: Date.now() };
   const where = state.brain_path ?? 'its configured path';
   const { fix } = statusFix({ ...state, recovered: false }, 'http');
@@ -103,7 +95,7 @@ function refusalFor(found: MissingState): OperationError {
     : `Creating a new empty brain is \`gbrain init --pglite --no-embedding --path ${where}\`, which is your decision (the old notes would not be in it).`;
   const subject = found.mount ? `The datastore of mount \`${found.mount}\`` : 'The brain';
   return opError('brain_missing',
-    `${subject} configured in ${state.config_path} is not at ${where} (an unmounted drive or a moved folder?), so doctor did not check it. Nothing was created there.`,
+    `${subject} configured in ${state.config_path} is not at ${where} (an unmounted drive or a moved folder?), so ${command === 'doctor' ? 'doctor did not check it' : `\`gbrain ${command}\` did not run`}. Nothing was created there.`,
     `Mount or move the brain back, or point \`database_path\` in ${state.config_path} at where it lives now. ${recreate}`,
     {
       reason: 'missing_brain',
@@ -111,7 +103,7 @@ function refusalFor(found: MissingState): OperationError {
         ...fix,
         // Only the user can bring the brain back; an agent must stop and ask, not rerun doctor.
         ask_user: true,
-        why: `Mount or reconnect the drive that holds ${where}, or point \`database_path\` in ${state.config_path} at where the brain lives now; then run the verify command. Doctor created nothing, and a new empty datastore is only ever created on the user's say-so.`,
+        why: `Mount or reconnect the drive that holds ${where}, or point \`database_path\` in ${state.config_path} at where the brain lives now; then run the verify command. Nothing was created, and a new empty datastore is only ever created on the user's say-so.`,
       },
     });
 }
