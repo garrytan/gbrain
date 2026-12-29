@@ -16,6 +16,8 @@ import { readExportPage, inlineExportMarkdown } from '../src/core/export-snapsho
 import { parseDataFrontmatter } from '../src/core/data-frontmatter.ts';
 import { validDate, validDateSql } from '../src/core/valid-time.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { chroniclePageDate } from '../src/core/chronicle/eligibility.ts';
+import { formatBrainDay } from '../src/core/effective-date.ts';
 
 const ZONE = 'America/Los_Angeles';
 
@@ -124,5 +126,31 @@ describe('a zone-less midnight valid_from still dates its edition', () => {
     expect(validDate('2026-03-01T09:00:00.000')).toBeNull();
     expect(validDate('2026-03-01T00:00:00+02:00')).toBeNull();
     expect(validDate('2026-02-30T00:00:00.000')).toBeNull();
+  });
+});
+
+describe('readers of the stored text do not move it by the host zone', () => {
+  // `new Date('2026-03-01T00:00:00.000')` reads a zone-less datetime in the host's zone. The stored text holds the
+  // author's wall-clock reading in its UTC fields, as the Date the YAML parser built did; master stored it with a Z.
+  test('chronicle page dates and day rendering read it as master read the Z text, on a host west of UTC', () => {
+    const hostZone = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      const { data } = parseDataFrontmatter('---\ntype: meeting\nstart: 2026-03-01 00:00:00\n---\n');
+      const stored = JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
+      expect(stored.start).toBe('2026-03-01T00:00:00.000');
+      const day = chroniclePageDate({ effectiveDate: null, effectiveDateSource: 'fallback', frontmatter: stored });
+      expect(day?.toISOString()).toBe('2026-03-01T00:00:00.000Z');
+      expect(chroniclePageDate({ effectiveDate: null, effectiveDateSource: 'fallback', frontmatter: { start: '2026-03-01T09:30:00.000' } })
+        ?.toISOString()).toBe('2026-03-01T09:30:00.000Z');
+      expect(formatBrainDay('2026-03-01T00:00:00.000')).toBe('2026-03-01');
+      expect(formatBrainDay('2026-03-01T23:30:00.000', 'UTC')).toBe('2026-03-01');
+      // A value with a zone, and a plain date, read as before.
+      expect(chroniclePageDate({ effectiveDate: null, effectiveDateSource: 'fallback', frontmatter: { start: '2026-03-01T01:00:00+02:00' } })
+        ?.toISOString()).toBe('2026-02-28T23:00:00.000Z');
+      expect(formatBrainDay('2026-03-01')).toBe('2026-03-01');
+    } finally {
+      if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone;
+    }
   });
 });

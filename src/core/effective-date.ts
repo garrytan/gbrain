@@ -147,6 +147,20 @@ export function dayInZone(instant: Date, timeZone: string): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(instant);
 }
 
+const ZONELESS_DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
+
+/**
+ * A stored frontmatter date as an instant, or null when missing or invalid. A
+ * zone-less datetime text (how a NAIVE_DATETIME is stored) is read from its
+ * UTC fields, like the Date the YAML parser built, not in the host's zone.
+ */
+export function storedInstant(value: unknown): Date | null {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const d = new Date(ZONELESS_DATETIME.test(value) ? `${value}Z` : value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 /**
  * The one rule for rendering a stored date as YYYY-MM-DD (think's `<page
  * date>`, C1 evidence headers): exactly midnight UTC is a day-only date and
@@ -156,9 +170,8 @@ export function dayInZone(instant: Date, timeZone: string): string {
  * caller's choice.
  */
 export function formatBrainDay(value: Date | string | null | undefined, timeZone?: string | null): string | null {
-  if (value === null || value === undefined || value === '') return null;
-  const d = value instanceof Date ? value : new Date(value);
-  if (!Number.isFinite(d.getTime())) return null;
+  const d = storedInstant(value);
+  if (!d) return null;
   const iso = d.toISOString();
   if (iso.endsWith('T00:00:00.000Z')) return iso.slice(0, 10);
   return dayInZone(d, timeZone && isValidTimeZone(timeZone) ? timeZone : 'UTC');

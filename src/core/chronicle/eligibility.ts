@@ -9,6 +9,7 @@
 // end, settle window) apply only when the caller passes the policy for them.
 import type { PageType } from '../types.ts';
 import { isRetiredPageFrontmatter } from '../entities/resolve.ts';
+import { storedInstant } from '../effective-date.ts';
 
 export type ChronicleEligibility =
   | { ok: true }
@@ -54,12 +55,7 @@ export function isChronicleShaped(type: string, slug: string): boolean {
   return (ELIGIBLE_TYPES as string[]).includes(type) || RESCUE_SLUG_PREFIXES.some((p) => slug.startsWith(p));
 }
 
-function toDate(value: unknown): Date | null {
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
-  if (typeof value !== 'string' || !value.trim()) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
+const toDate = storedInstant;
 
 /** The page's own date: an authored effective_date, else frontmatter `date`/`start`. null = undated. */
 export function chroniclePageDate(input: Pick<ChronicleEligibilityInput, 'effectiveDate' | 'effectiveDateSource' | 'frontmatter'>): Date | null {
