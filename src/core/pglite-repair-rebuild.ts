@@ -29,35 +29,42 @@ const SEQUENCES_SQL = `SELECT s.oid::regclass::text AS name, t.oid::regclass::te
 /** How far a sequence that fills no column moves: one that went back would make old cached answers look fresh. */
 const LOST_VALUES = 1024 * 1024;
 
-/** Reads every value of a table, long ones too; when that fails, block by block and row by row, and returns what can't be read. */
-const UNREADABLE_SQL = `CREATE OR REPLACE FUNCTION pg_temp.gbrain_unreadable(tab regclass) RETURNS text[] LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
-DECLARE found text[] := '{}'; read_row text; ident text; label text; block bigint; line int; here tid;
-BEGIN
-  SELECT 'count(' || coalesce(string_agg(CASE WHEN t.typname IN ('vector', 'halfvec') THEN format('vector_dims(%I)', a.attname) WHEN t.typname = 'bytea' THEN format('md5(%I)', a.attname) ELSE format('hashtext(%I::text)', a.attname) END, ') + count('), '*') || ')'
-    INTO read_row FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid WHERE a.attrelid = tab AND a.attnum > 0 AND NOT a.attisdropped AND a.attlen = -1;
-  BEGIN EXECUTE format('SELECT %s FROM %s', read_row, tab); RETURN found; EXCEPTION WHEN OTHERS THEN NULL; END;
-  SELECT string_agg(quote_ident(a.attname), ', ') INTO ident FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey) WHERE i.indrelid = tab AND i.indisprimary;
-  FOR block IN 0 .. pg_relation_size(tab) / current_setting('block_size')::int - 1 LOOP
-    CONTINUE WHEN pg_temp.gbrain_reads(format('SELECT %s FROM %s WHERE ctid >= ''(%s,0)'' AND ctid < ''(%s,0)''', read_row, tab, block, block + 1));
-    IF NOT pg_temp.gbrain_reads(format('SELECT count(*) FROM %s WHERE ctid >= ''(%s,0)'' AND ctid < ''(%s,0)''', tab, block, block + 1)) THEN
-      found := found || format('the rows of block %s', block); CONTINUE;
-    END IF;
-    FOR line IN 1 .. 291 LOOP
-      here := format('(%s,%s)', block, line)::tid;
-      CONTINUE WHEN pg_temp.gbrain_reads(format('SELECT %s FROM %s WHERE ctid = %L', read_row, tab, here));
-      label := NULL;
-      BEGIN EXECUTE format('SELECT concat_ws('' '', %s) FROM %s WHERE ctid = %L', coalesce(ident, 'NULL'), tab, here) INTO label; EXCEPTION WHEN OTHERS THEN NULL; END;
-      found := found || format('%s %s', coalesce(ident, 'ctid'), coalesce(nullif(label, ''), here::text));
-    END LOOP;
-  END LOOP;
-  RETURN found;
-END $$`;
-const READS_SQL = `CREATE OR REPLACE FUNCTION pg_temp.gbrain_reads(query text) RETURNS boolean LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
-BEGIN EXECUTE query; RETURN true; EXCEPTION WHEN OTHERS THEN RETURN false; END $$`;
+/** An expression that reads every value of a row, long ones too, and the columns that name a row. */
+const COLUMNS_SQL = `SELECT coalesce(string_agg(CASE WHEN t.typname IN ('vector', 'halfvec') THEN format('count(vector_dims(%I))', a.attname) WHEN t.typname = 'bytea' THEN format('count(md5(%I))', a.attname)
+      ELSE format('count(hashtext(%I::text))', a.attname) END, ' + ') FILTER (WHERE a.attlen = -1), 'count(*)') AS read_row,
+    string_agg(quote_ident(a.attname), ', ') FILTER (WHERE a.attnum = ANY (SELECT unnest(i.indkey) FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary)) AS id,
+    pg_relation_size($1::regclass) / current_setting('block_size')::int AS blocks
+  FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid WHERE a.attrelid = $1::regclass AND a.attnum > 0 AND NOT a.attisdropped`;
+/** The most rows a block of 8 KB holds. */
+const ROWS_PER_BLOCK = 291;
+
+/** Reads a whole table; when that fails, block by block and row by row, and returns the rows that can't be read. */
+async function unreadableRows(db: Database, table: string): Promise<string[]> {
+  const reads = async (what: string, where: string) => {
+    try { await db.query(`SELECT ${what} FROM ${table} WHERE ${where}`); return true; }
+    catch (error) { await db.query('SELECT 1').catch(() => { throw error; }); return false; }
+  };
+  const { rows: [columns] } = await db.query<{ read_row: string; id: string | null; blocks: string }>(COLUMNS_SQL, [table]);
+  const { read_row, id } = columns!;
+  if (await reads(read_row, 'true')) return [];
+  const found: string[] = [];
+  for (let block = 0; block < Number(columns!.blocks); block++) {
+    const inBlock = `ctid >= '(${block},0)' AND ctid < '(${block + 1},0)'`;
+    if (await reads(read_row, inBlock)) continue;
+    if (!await reads('count(*)', inBlock)) { found.push(`the rows of block ${block}`); continue; }
+    for (let line = 1; line <= ROWS_PER_BLOCK; line++) {
+      const here = `ctid = '(${block},${line})'`;
+      if (await reads(read_row, here)) continue;
+      const named = id && await reads(id, here) ? (await db.query<{ name: string }>(`SELECT concat_ws(' ', ${id}) AS name FROM ${table} WHERE ${here}`)).rows[0]?.name : null;
+      found.push(named ? `${id} ${named}` : `ctid (${block},${line})`);
+    }
+  }
+  return found;
+}
 
 const reason = (error: unknown): string => {
   const { message, detail } = error as { message?: string; detail?: string };
-  return `${message ?? String(error)}${detail ? ` ${detail}` : ''}`.replaceAll('\n', ' ');
+  return `${message ?? String(error)}${detail ? ` ${detail}` : ''}`.replace(/[\n\t]+/g, ' ');
 };
 
 /** What could not be put right or read is named on stderr and stays as it was, and the brain opens. Throws only when PGLite itself stops: the next open goes on after that step. */
@@ -87,16 +94,12 @@ export async function finishWalRepair(dataDir: string, db: Database): Promise<vo
     const top = table_name && column_name ? `(SELECT max(${column_name})::bigint AS id FROM ${table_name})` : `(SELECT last_value + ${LOST_VALUES} AS id FROM ${name})`;
     await step(`id counter ${name}`, async () => { await db.query(`SELECT setval($1::regclass, top.id) FROM ${top} top, ${name} s WHERE top.id > s.last_value OR (top.id = s.last_value AND NOT s.is_called)`, [name]); });
   }
-  await db.exec(READS_SQL);
-  await db.exec(UNREADABLE_SQL);
   const { rows: tables } = await db.query<{ name: string }>(`SELECT c.oid::regclass::text AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_temp%' ORDER BY c.oid`);
   for (const { name } of tables) await step(`table ${name}`, async () => {
-    const { rows: [row] } = await db.query<{ found: string[] }>('SELECT pg_temp.gbrain_unreadable($1::regclass) AS found', [name]);
-    const found = row!.found;
+    const found = await unreadableRows(db, name);
     if (found.length) return `can't be read: ${found.slice(0, 50).join('; ')}${found.length > 50 ? `; and ${found.length - 50} more` : ''}`;
   });
-  await db.exec('DROP FUNCTION pg_temp.gbrain_unreadable(regclass); DROP FUNCTION pg_temp.gbrain_reads(text)');
   const problems = [...done].filter(([, problem]) => problem).map(([name, problem]) => `${name}: ${problem}`);
   console.warn(problems.length
     ? `[pglite] WAL repair: these could not be read or put right, and stay as they are. The copy of the old folder has them too:\n  ${problems.join('\n  ')}`
