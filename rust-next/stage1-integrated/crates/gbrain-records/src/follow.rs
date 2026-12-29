@@ -354,9 +354,7 @@ impl Writer<'_> {
             done.push(match (&f.now, page) {
                 (None, Some(p)) => self.file_gone(*p, f.save, at, in_git, lsn)?,
                 (None, None) => nothing,
-                (Some(now), p) => {
-                    self.file_is(*p, f, &at_most(now, &cap), &its(now), in_git, lsn)?
-                }
+                (Some(now), p) => self.file_is(*p, f, &at_most(now, &cap), &its(now), in_git, lsn)?,
             });
         }
         // Once all pages are there, so that it doesn't matter which comes first.
@@ -548,12 +546,7 @@ impl Writer<'_> {
         self.put_links(id, &new, &shown.links)
     }
     /// What others get of a text without these claims. What they didn't get of it before, such as somebody's own takes in a copied page, they don't get now.
-    pub(crate) fn still_open(
-        &self,
-        row: &Page,
-        body: &Body,
-        is_private: &dyn Fn(&str) -> bool,
-    ) -> Shown {
+    pub(crate) fn still_open(&self, row: &Page, body: &Body, is_private: &dyn Fn(&str) -> bool) -> Shown {
         let (truth, timeline) = body.open.clone().unwrap_or_else(|| {
             let Body {
                 truth, timeline, ..
