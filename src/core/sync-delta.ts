@@ -34,7 +34,7 @@
 import { execFileSync, spawnSync } from './spawn.ts';
 import { execFileBounded } from './bounded-child-exec.ts';
 import { buildSyncManifest, type SyncManifest } from './sync.ts';
-import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
+import { GIT_READ_ENV, gitChildEnv, literalPathspecs } from './git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from './hardened-git.ts';
 import { classifyGitPathBytes, displayBytePath, probeBytePathGone, type UnsupportedPathReason } from './sync-byte-paths.ts';
 import { filterUncheckableWorkingTreeManifest, parseGitUnreadableDirs, type UncheckablePath } from '../commands/sync/uncheckable.ts';
@@ -204,11 +204,12 @@ export function computeSyncDelta(
 export type GitBytesRunner = (repoPath: string, args: string[]) => Buffer | Promise<Buffer>;
 
 /** GBRA-133 2b.3: async, so a classic sync a resident runs in-process never blocks its event loop on the diff or listing. */
-const DEFAULT_GIT_BYTES_RUNNER: GitBytesRunner = async (repoPath, args) => {
-  const r = await execFileBounded('git', ['-C', repoPath, ...args], { env: gitChildEnv(GIT_READ_ENV), timeout: 30_000, maxBuffer: 100 * 1024 * 1024, encoding: 'buffer' });
+async function gitBytes(repoPath: string, args: string[], env = GIT_READ_ENV, timeout = 30_000) {
+  const r = await execFileBounded('git', ['-C', repoPath, ...args], { env: gitChildEnv(env), timeout, maxBuffer: 100 * 1024 * 1024, encoding: 'buffer' });
   if (r.error) throw r.error;
-  return r.stdout;
-};
+  return r;
+}
+const DEFAULT_GIT_BYTES_RUNNER: GitBytesRunner = async (repoPath, args) => (await gitBytes(repoPath, args)).stdout;
 
 let _gitBytesRunner: GitBytesRunner = DEFAULT_GIT_BYTES_RUNNER;
 
@@ -302,21 +303,52 @@ export function parseRawDiffZ(out: Buffer): LosslessDelta {
   return delta;
 }
 
+/** Out-of-source paths can exhaust Git's rename search. Retry just the pinned source subtree,
+ * keeping the original diff for cross-boundary pairs and range-wide identity confirmation. */
+async function readCommitDelta(repo: string, args: string[], scope: string, run: GitBytesRunner): Promise<LosslessDelta> {
+  if (!scope || run !== DEFAULT_GIT_BYTES_RUNNER) return parseRawDiffZ(await run(repo, args));
+  const deadline = Date.now() + 30_000;
+  const { stdout, stderr } = await gitBytes(repo, args, { ...GIT_READ_ENV, LC_ALL: 'C' });
+  const delta = parseRawDiffZ(stdout);
+  if (!stderr.includes('rename detection was skipped due to too many files')) return delta;
+  const { manifest } = delta;
+  const inScope = (path: string) => path.startsWith(scope + '/');
+  const added = new Set(manifest.added.filter(inScope)), deleted = new Set(manifest.deleted.filter(inScope));
+  if (!added.size || !deleted.size) return delta;
+  if (added.size === manifest.added.length && deleted.size === manifest.deleted.length) {
+    // Unsupported names count toward Git's limit even though the page manifest omits them.
+    const prefix = Buffer.from(scope + '/');
+    const outsideScope = (raw: Buffer) => !raw.subarray(0, prefix.length).equals(prefix);
+    if (!delta.unsupported.some(({ raw }) => outsideScope(raw)) && !delta.gone.some(outsideScope)) return delta;
+  }
+
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return delta;
+  const scoped = await gitBytes(repo, [...args, '--', ...literalPathspecs([scope])], { ...GIT_READ_ENV, ...NO_LAZY_FETCH_ENV }, remaining)
+    .catch(() => null); // The full diff still carries every changed path.
+  if (!scoped) return delta;
+  const pairs = parseRawDiffZ(scoped.stdout).manifest.renamed.filter(r => added.has(r.to) && deleted.has(r.from));
+  const movedFrom = new Set(pairs.map(r => r.from)), movedTo = new Set(pairs.map(r => r.to));
+  manifest.renamed = manifest.renamed.concat(pairs);
+  manifest.deleted = manifest.deleted.filter(path => !movedFrom.has(path));
+  manifest.added = manifest.added.filter(path => !movedTo.has(path));
+  return delta;
+}
+
 /** `computeSyncDelta` read as bytes (classic sync); the same anchor and diff ladder. */
-export async function computeLosslessSyncDelta(repoPath: string, fromCommit: string, toCommit: string): Promise<LosslessDeltaResult> {
+export async function computeLosslessSyncDelta(repoPath: string, fromCommit: string, toCommit: string, scope = ''): Promise<LosslessDeltaResult> {
   const run = _gitBytesRunner;
   try {
     await run(repoPath, ['cat-file', '-t', fromCommit]);
   } catch {
     return { status: 'unavailable', reason: 'anchor_missing' };
   }
-  let out: Buffer;
   try {
-    out = await run(repoPath, ['diff', '--raw', '-z', '-M', `${fromCommit}..${toCommit}`]);
+    const delta = await readCommitDelta(repoPath, ['diff', '--raw', '-z', '-M', `${fromCommit}..${toCommit}`], scope, run);
+    return { status: 'ok', ...delta };
   } catch {
     return { status: 'unavailable', reason: 'diff_failed' };
   }
-  return { status: 'ok', ...parseRawDiffZ(out) };
 }
 
 /** `buildDetachedWorkingTreeManifest` read as bytes (classic sync): tracked changes against HEAD plus untracked files. */
