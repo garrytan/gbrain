@@ -97,9 +97,9 @@ export async function dropSourceFromGrants(tx: Tx, id: string): Promise<string[]
     const label = `OAuth client "${before.clientName}" (${before.clientId})`, fix = `gbrain auth rescope --client ${before.clientId} --sources <ids>`;
     if (!before.federatedRead.includes(id)) { say(label, false, fix); continue; }
     const federatedRead = before.federatedRead.filter(s => s !== id);
-    // Before migration v203 a client has no word for "no source".
+    // Before migration v203 a client has no word for "no source": an empty read list would read its write source instead.
     if (!('source_grant' in row)) {
-      await update(tx, 'oauth_clients', before.clientId, { federated_read: federatedRead });
+      if (federatedRead.length) await update(tx, 'oauth_clients', before.clientId, { federated_read: federatedRead });
       if (federatedRead.length && row.source_id !== id) say(label, false, fix);
       else lines.push(`${label} still names source '${id}', because this brain's upgrade is not finished. Finish it (gbrain upgrade), then: ${fix}`);
       continue;

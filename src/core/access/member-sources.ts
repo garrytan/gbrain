@@ -46,15 +46,17 @@ export async function bindMemberSource(engine: BrainEngine, rawMember: unknown, 
   const older = 'FROM access_member_sources b USING sources s WHERE s.id = $1 AND b.source_id = s.id AND b.created_at < s.created_at';
   const stale = (await engine.executeRaw<{ member_id: string }>(`SELECT b.member_id ${older.replace(' USING ', ', ')}`, [source])).map(r => r.member_id);
   const owners = (await sourceOwners(engine, source)).filter(o => !stale.includes(o));
-  const changed = !owners.includes(member.id);
+  const changed = !owners.includes(member.id) || stale.length > 0;
   if (changed && !opts.dryRun) {
-    // The new binding first, so the source is never without one.
-    await engine.executeRaw('INSERT INTO access_member_sources (member_id, source_id) VALUES ($1, $2) ON CONFLICT (member_id, source_id) DO UPDATE SET created_at = now()', [member.id, source]);
-    await engine.executeRaw(`DELETE ${older}`, [source]);
+    // Together, so the source is never without a binding and an older one never stays beside the new.
+    await engine.transaction(async tx => {
+      await tx.executeRaw('INSERT INTO access_member_sources (member_id, source_id) VALUES ($1, $2) ON CONFLICT (member_id, source_id) DO UPDATE SET created_at = now()', [member.id, source]);
+      await tx.executeRaw(`DELETE ${older}`, [source]);
+    });
   }
   const [row] = await engine.executeRaw<Record<string, unknown>>('SELECT member_id, source_id, created_at FROM access_member_sources WHERE member_id = $1 AND source_id = $2', [member.id, source]);
   return { binding: row ? toBinding(row) : { member_id: member.id, source_id: source, created_at: null }, applied: changed && !opts.dryRun, changed,
-    owners: !changed ? owners : opts.dryRun ? [...owners, member.id].sort() : await sourceOwners(engine, source) };
+    owners: !changed ? owners : opts.dryRun ? [...new Set([...owners, member.id])].sort() : await sourceOwners(engine, source) };
 }
 
 /**

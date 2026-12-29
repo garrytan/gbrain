@@ -145,6 +145,9 @@ for (const backend of testBackends()) {
       expect((await bindMemberSource(engine, 'alice-example', 'notes', { dryRun: true })).owners).toEqual(['alice-example']);
       expect(await bindMemberSource(engine, 'alice-example', 'notes')).toMatchObject({ owners: ['alice-example'], applied: true });
       expect(await bindMemberSource(engine, 'alice-example', 'notes')).toMatchObject({ owners: ['alice-example'], changed: false });
+      await engine.executeRaw("INSERT INTO access_member_sources (member_id, source_id, created_at) VALUES ('charlie-example', 'notes', now() - interval '1 day')");
+      expect(await bindMemberSource(engine, 'alice-example', 'notes')).toMatchObject({ owners: ['alice-example'], applied: true });
+      expect((await engine.executeRaw("SELECT member_id FROM access_member_sources WHERE source_id = 'notes'")).length).toBe(1);
     }), 60_000);
 
     test('a token whose stored grants disagree about sources is left with none, and any other token loses only this one', () => withEnv({ GBRAIN_HOME: home }, async () => {
@@ -198,6 +201,19 @@ for (const backend of testBackends()) {
       }
       await add(source); await page(source);
       expect(await reads(engine, key, source)).toBe(false);
+    }), 60_000);
+
+    test('a client on a brain whose upgrade is not finished gains no source', () => withEnv({ GBRAIN_HOME: home }, async () => {
+      await engine.executeRaw("UPDATE access_members SET disabled_at = now()");
+      for (const id of ['late', 'early']) await add(id);
+      const one = await client(engine, 'late-one', 'early', ['late']), two = await client(engine, 'late-two', 'other', ['other', 'late']);
+      await engine.executeRaw('ALTER TABLE oauth_clients DROP COLUMN source_grant');
+      await deleteSourceRow(engine, 'late');
+      // serve --http refuses every call of a client left without scopes.
+      expect((await provider(engine).verifyAccessToken(one)).scopes).toEqual([]);
+      expect(await reads(engine, two, 'other')).toBe(true);
+      const rows = await engine.executeRaw<{ federated_read: string[] }>("SELECT federated_read FROM oauth_clients WHERE client_name LIKE 'late-%' ORDER BY client_name");
+      expect(rows.map(row => row.federated_read)).toEqual([['late'], ['other']]);
     }), 60_000);
 
     test('removal on a managed brain', () => managedBrain(async brain => {
