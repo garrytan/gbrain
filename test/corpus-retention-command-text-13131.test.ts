@@ -65,15 +65,24 @@ describe('retention of a file read without the text typed after a slash command'
     expect([keptAfterRetention(adopted), existsSync(before)]).toEqual([true, false]);
   });
 
-  test('text captured while capture was off waits for nothing; a file read before that still does', async () => {
+  test('stays when capture went off after an older build read it, whatever that build recorded', async () => {
+    const retired = finishedByHand('retired.txt', session(command('note', NOTE)));
+    await retireCorpusFile(retired);
+    // Nothing but the command: the older build made no model call, so no window counts as done.
+    const nothingSent = finishedByHand('nothing-sent.txt', session(command('note', NOTE)));
+    writeFileSync(nothingSent + '.progress', JSON.stringify({ ...progressOf(nothingSent), windows_done: 0 }) + '\n');
+    await retireCorpusFile(nothingSent);
+    // Capture off and on again before the next sweep: the turns are retired without a skip reason.
+    const offAndOn = finishedByHand('off-and-on.txt', session(command('note', NOTE)));
+    await retireCorpusTurns(offAndOn, parseCorpusTurns(readFileSync(offAndOn, 'utf8')).map((t) => t.sha256));
+    expect([keptAfterRetention(retired), existsSync(nothingSent), existsSync(offAndOn)]).toEqual([true, true, true]);
+  });
+
+  test('a file captured while capture was off goes when nothing was typed after a command', async () => {
     const off = join(spool, 'off.txt');
-    writeFileSync(off, session(command('note', NOTE)));
+    writeFileSync(off, session(command('clear', ''), 'What is next?'));
     await retireCorpusFile(off);
-    const partly = finishedByHand('partly.txt', session('What is next?', command('note', NOTE)));
-    await retireCorpusTurns(partly, [parseCorpusTurns(readFileSync(partly, 'utf8'))[2]!.sha256]);
-    const readBefore = finishedByHand('read-before.txt', session(command('note', NOTE)));
-    await retireCorpusFile(readBefore);
-    expect([keptAfterRetention(readBefore), existsSync(off), existsSync(partly)]).toEqual([true, false, false]);
+    expect(keptAfterRetention(off)).toBe(false);
   });
 });
 

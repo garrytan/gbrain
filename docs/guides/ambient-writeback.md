@@ -214,9 +214,11 @@ the file's claim and before any provider call:
    files you don't need yourself. gbrain 0.60.817.0 to 0.60.894.0 left out
    what you typed after a slash command (`/note Alice moved to Acme`) and
    still marked the session as read; such a file is kept too, whatever its
-   age. The conversation archive, where it is on, has the same text word for
-   word. To have such a file read again (this costs one read of that session),
-   delete its `.ingested` and `.progress` files and leave the `.txt`. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
+   age, and also when capture is switched off. The conversation archive,
+   where it is on, has the same text word for word. To have such a file read
+   again (this costs one read of that session), delete its `.ingested` and
+   `.progress` files and leave the `.txt`. `GBRAIN_SWEEP=0` turns every serve
+   sweep and drain off.
    The drain writes its skip reasons and failures to serve's stderr.
 
    **Extraction that keeps failing stops costing money.** When a window's

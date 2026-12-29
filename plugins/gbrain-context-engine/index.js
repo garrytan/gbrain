@@ -27857,11 +27857,8 @@ function holdsUnreadCommandText(full, mark, progress) {
   const raw = readFileSync18(full, "utf8");
   if (!raw.includes("<command-args>"))
     return false;
-  const settled = new Set(progress?.turns.filter((t) => t.command_text).map((t) => t.sha256));
-  if (!(progress?.skipped_reason && progress.windows_done > 0))
-    for (const sha of progress?.retired_turns ?? [])
-      settled.add(sha);
-  return parseCorpusTurns(raw).some((t) => t.role === "user" && !settled.has(t.sha256) && holdsCommandText(t.body));
+  const read = new Set(progress?.turns.filter((t) => t.command_text).map((t) => t.sha256));
+  return parseCorpusTurns(raw).some((t) => t.role === "user" && !read.has(t.sha256) && holdsCommandText(t.body));
 }
 function recordsBearOutFinish(full, name) {
   let mark;

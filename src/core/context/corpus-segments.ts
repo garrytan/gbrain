@@ -946,16 +946,15 @@ const COMMAND_TEXT_DROPPED_SINCE_MS = Date.UTC(2026, 11, 7);
 
 /**
  * #13131: whether a finished file holds text typed after a slash command that no build is known to have read. A turn
- * read with that text says so in `.progress` (`command_text`). Text captured while capture was off waits for nothing,
- * unless the file was read before capture went off. Read errors throw.
+ * read with that text says so in `.progress` (`command_text`), and nothing else counts: the records of a file retired
+ * because capture is off cannot say whether an older build had read it before. Read errors throw.
  */
 function holdsUnreadCommandText(full: string, mark: { ingested_at?: string; skipped?: string }, progress: CorpusProgress | null | undefined): boolean {
   if (Date.parse(mark.ingested_at ?? '') < COMMAND_TEXT_DROPPED_SINCE_MS || mark.skipped === 'self_capture' || mark.skipped === 'dream_output') return false;
   const raw = readFileSync(full, 'utf8');
   if (!raw.includes('<command-args>')) return false;
-  const settled = new Set(progress?.turns.filter((t) => t.command_text).map((t) => t.sha256));
-  if (!(progress?.skipped_reason && progress.windows_done > 0)) for (const sha of progress?.retired_turns ?? []) settled.add(sha);
-  return parseCorpusTurns(raw).some((t) => t.role === 'user' && !settled.has(t.sha256) && holdsCommandText(t.body));
+  const read = new Set(progress?.turns.filter((t) => t.command_text).map((t) => t.sha256));
+  return parseCorpusTurns(raw).some((t) => t.role === 'user' && !read.has(t.sha256) && holdsCommandText(t.body));
 }
 
 /** Whether the records beside a finished file bear it out. A damaged one counts as finished elsewhere, but no file is deleted on its word (#13603). */
