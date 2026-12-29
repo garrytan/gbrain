@@ -10,8 +10,8 @@ important: security
 - `gbrain skillpack pack` leaves hidden files such as `.env` out of the tarball and names them. `.gitignore` goes in as before.
 - A skillpack from Git with a link that points outside the pack is refused before anything in it is read. The message names the link.
 - `gbrain schema use` and `gbrain schema downgrade` change only the schema pack in `config.json`. Your database address and keys from the environment are no longer written there.
-- `gbrain publish --password <password> <page>` publishes the page, whatever the order. Without a password, `--password <page>` makes one and prints it.
-- `gbrain decide enable --recommended` asks before it allows a kind of text you turned off for a provider.
+- `gbrain publish --password <password> <page>` publishes the page, whatever the order, and `--password=<password>` works too. Without a password, `--password <page>` makes one and prints it.
+- `gbrain decide enable --recommended` asks unless it changes nothing: also before it allows a kind of text you turned off, or names a provider that other slots wait for.
 - `gbrain init --help` says what `--key` is: an OpenAI key, not a Supabase key.
 
 Contributed by @DaCal90

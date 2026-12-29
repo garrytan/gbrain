@@ -213,6 +213,14 @@ describe('System One quickstart (docs/guides/system-one.md)', () => {
       await run(enable);
       expect({ prompts, facts: await engine.getConfig('decide.egress.typesafe.facts'), provider: await engine.getConfig('decide.slots.conflict.provider') })
         .toEqual({ prompts: 1, facts: 'deny', provider: 'llm:ollama:qwen3:8b' });
+      // Nor may it name a provider for every slot, which would start a slot that waits for one.
+      for (const key of Object.keys(own)) await engine.unsetConfig(key);
+      const waiting = { 'decide.provider': 'none', 'decide.slots.triage.mode': 'on', 'decide.slots.triage.provider': 'typesafe:jev-1.13.0',
+        'decide.slots.conflict.mode': 'on', 'decide.slots.conflict.provider': 'typesafe:jev-1.13.0', 'decide.slots.recall_needed.mode': 'on' };
+      for (const [key, value] of Object.entries(waiting)) await engine.setConfig(key, value);
+      prompts = 0;
+      await run(enable);
+      expect({ prompts, provider: await engine.getConfig('decide.provider') }).toEqual({ prompts: 1, provider: 'none' });
     } finally {
       reply = 'y';
       _resetCliExitVerdictForTests(); // a declined question leaves exit code 3

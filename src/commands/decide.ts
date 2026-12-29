@@ -479,18 +479,16 @@ async function enableRecommended(engine: BrainEngine, state: DecideState, args: 
     console.error(`no slot has a recorded win for ${model}; see docs/eval/system-one/`);
     return 1;
   }
-  // One ask covers every winner; the per-slot runs then carry the approval. Winners that all run already need none, unless a
-  // run would write `allow` over the owner's own `deny` of a data class or move a slot to another kind of provider (rerank
-  // writes neither: its consent is the reranker selection).
+  // One ask covers every winner; the per-slot runs then carry the approval. None is needed only when those runs change nothing:
+  // no `decide.provider` to write (other slots may wait on it) and no `allow` over the owner's own `deny` of a data class.
   const pin = state.cfg.provider === 'none' && !flagValue(args, '--provider') ? ['--provider', provider] : [];
-  const allOn = !flagValue(args, '--provider') && winners.every((slot) => {
-    const policy = policyFor(state, slot);
-    if (policy.effective !== 'on' || slot === 'rerank') return policy.effective === 'on';
-    const kind = providerKind(policy.provider);
-    if (pin.length && kind !== providerKind(provider)) return false;
-    return kind !== 'typesafe' || SLOT_SPECS[slot].egressClasses.every((c) => state.cfg.consent[c]);
+  const unchanged = !flagValue(args, '--provider') && winners.every((slot) => {
+    const { keyDefault, provider: own } = state.cfg.slots[slot];
+    if (policyFor(state, slot).effective !== 'on') return false;
+    if (keyDefault && (!pin.length || own === provider)) return true;
+    return !pin.length && (slot === 'rerank' || providerKind(own) !== 'typesafe' || SLOT_SPECS[slot].egressClasses.every((c) => state.cfg.consent[c]));
   });
-  if (!allOn && !has(args, '--yes')) {
+  if (!unchanged && !has(args, '--yes')) {
     const summary = [`Enable ${winners.join(', ')} with ${provider} (the slots with a recorded win; docs/eval/system-one/).`,
       `Data that leaves this machine: the query, candidate and fact text each slot scores, to ${provider.startsWith('typesafe:') ? `TypeSafe${privateLine(state)}` : 'your configured chat provider'}.`];
     if (!(await enableConsent(engine, args, { slots: winners, summary, dailyUsd: state.cfg.dailyUsd,
