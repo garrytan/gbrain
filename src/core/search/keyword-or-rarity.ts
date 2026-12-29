@@ -13,10 +13,11 @@
  * the limit, ranked with the full OR query, so rows the first retry's limit
  * cut come back with comparable scores.
  *
- * Every word weighs more the fewer chunks hold it, and rows sort by the share
- * of the question's weight they hold, then in retry order. That share also
- * decides whether a row counts beside a healthy vector arm (anyWordVote):
- * most of the question, in words too rare to meet by chance.
+ * Every word weighs more the fewer chunks hold it, and rows sort by the
+ * weight of the question's words in their text, then in retry order (titles
+ * have an arm of their own). The share of the question a row holds, its title
+ * included, decides whether it counts beside a healthy vector arm
+ * (anyWordVote): most of the question, in words too rare to meet by chance.
  */
 import { chunkVisibleFilter } from './safe-chunks.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
@@ -155,7 +156,7 @@ function wordWeights(terms: string[], read: RareTermPages[], shares: readonly Or
 }
 
 /**
- * Order the retry's rows by the share of the question they hold, then in retry order, after bringing back
+ * Order the retry's rows by the question's words in their text, then in retry order, after bringing back
  * the pages of the rarest words the limit cut. The rows' own words come from `words_held` (keyword-chunk-match.ts
  * wordsHeldSql); a rare word counts wherever on the page it stands.
  */
@@ -183,21 +184,20 @@ export async function rankOrFallbackByRarity<R>(args: {
   const rareRows = fetch.length ? await args.runRare(fetch.join(' OR ')).catch(err => { rethrowCapabilityRefusal(err); return [] as R[]; }) : [];
   const { weights, chance } = wordWeights(terms, read, args.shares ?? []);
   const whole = [...weights.values()].reduce((sum, w) => sum + w, 0);
-  const ids = (r: R) => r as { page_id?: unknown; chunk_id?: unknown; words_held?: unknown };
+  const ids = (r: R) => r as { page_id?: unknown; chunk_id?: unknown; words_held?: string[]; title_words?: string[] };
   const onPage = new Map<string, string[]>();
   for (const t of rare) for (const id of t.page_ids) onPage.set(String(id), [...onPage.get(String(id)) ?? [], t.term]);
+  const weigh = (words: Iterable<string>) => [...new Set(words)].reduce((sum, word) => sum + (weights.get(word) ?? 0), 0);
   const shareOf = (row: R) => {
-    const held = new Set([...onPage.get(String(ids(row).page_id)) ?? [], ...Array.isArray(ids(row).words_held) ? ids(row).words_held as string[] : []]);
-    let sum = 0;
-    for (const word of held) sum += weights.get(word) ?? 0;
-    const share = whole > 0 ? sum / whole : 0;
-    return { share, vote: share > 0.5 && sum > chance ? share : 0 };
+    const inText = [...onPage.get(String(ids(row).page_id)) ?? [], ...ids(row).words_held ?? []];
+    const held = weigh([...inText, ...ids(row).title_words ?? []]), share = whole > 0 ? held / whole : 0;
+    return { inText: weigh(inText), vote: share > 0.5 && held > chance ? share : 0 };
   };
   const seen = new Set(args.rows.map(r => `${ids(r).page_id}:${ids(r).chunk_id}`));
   const pool = [...args.rows, ...rareRows.filter(r => !seen.has(`${ids(r).page_id}:${ids(r).chunk_id}`))];
   return pool
     .map((row, i) => ({ row, i, ...shareOf(row) }))
-    .sort((a, b) => b.share - a.share || a.i - b.i)
+    .sort((a, b) => b.inText - a.inText || a.i - b.i)
     .slice(0, args.limit)
     .map(e => ({ ...e.row, [WORD_VOTE]: e.vote }));
 }
