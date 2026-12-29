@@ -21,7 +21,7 @@ Raw companion URLs: [AGENTS.md](https://raw.githubusercontent.com/garrytan/gbrai
 
 <!-- npm-trap + #218 recovery: canonical copy lives in README.md ("Install" warning) — sync edits. -->
 > **NEVER install from npm.** The npm `gbrain` package is unrelated; install only `github:garrytan/gbrain#stable` or the release binary below (if installed from npm, run `npm uninstall -g gbrain` / `bun remove -g gbrain`).
-> **Plugin option (Claude Code / Codex):** `codex plugin marketplace add garrytan/gbrain@codex-plugin` + `codex plugin add gbrain@gbrain` (Claude Code: `/plugin marketplace add garrytan/gbrain@codex-plugin` + `/plugin install gbrain@gbrain`).
+> **Plugin option (Claude Code / Codex):** `codex plugin marketplace add https://raw.githubusercontent.com/garrytan/gbrain/codex-plugin-git/gbrain.git` + `codex plugin add gbrain@gbrain` (Claude Code: `/plugin marketplace add garrytan/gbrain@codex-plugin` + `/plugin install gbrain@gbrain`).
 
 **Default (Bun 1.4.4+; needs `unzip` for the Bun installer):**
 
