@@ -16,7 +16,8 @@
  * Hard-exclude via env: GBRAIN_SEARCH_EXCLUDE="test/,scratch/"
  */
 
-export const DEFAULT_SOURCE_BOOSTS: Record<string, number> = {
+/** How curated each folder is, for choosing pages without a question (context/compile-view.ts) and naming curated and bulk pairs (eval-contradictions/cross-source.ts). */
+export const FOLDER_STANDING: Record<string, number> = {
   // Curated, opinionated, high-signal — Garry's own writing
   'originals/': 1.5,
   // Reusable knowledge frameworks
@@ -57,6 +58,25 @@ export const DEFAULT_SOURCE_BOOSTS: Record<string, number> = {
   // L2 action ledger entries and weekly digests: private bookkeeping of what agents did,
   // findable but ranked below the user's own pages.
   'actions/': 0.3,
+};
+
+/**
+ * The search defaults. The factor multiplies a cosine, and the cosines of a good and a poor match lie close together:
+ * at 1.5 any page under originals/ passed a better match elsewhere, and pages in daily/ went missing. So the folder of
+ * a person's own notes settles near-ties only. Bulk, archived and machine-written text keeps its full demotion.
+ */
+export const DEFAULT_SOURCE_BOOSTS: Record<string, number> = {
+  ...FOLDER_STANDING,
+  'originals/': 1.1,
+  'writing/': 1.08,
+  'concepts/': 1.06,
+  'people/': 1.04,
+  'companies/': 1.04,
+  'deals/': 1.04,
+  'meetings/': 1.02,
+  'media/articles/': 1.02,
+  'media/repos/': 1.02,
+  'daily/': 0.95,
 };
 
 /**
