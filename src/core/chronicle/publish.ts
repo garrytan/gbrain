@@ -575,7 +575,7 @@ export async function chronicleProposalPrivacyRefusal(
   const parsed = parseHeldChronicleProposal(depthSlug, proposal, pin.visibility, pin.contentHash);
   if (!parsed.ok) return parsed.reason;
   if (expectedInputPin && depthInputPin(pin) !== expectedInputPin) {
-    return `origin page ${depthSlug} changed since the chronicle generation was held; re-run chronicle extraction`;
+    return `origin page ${depthSlug} changed since the chronicle generation was held; its result can't publish until the page is judged again`;
   }
   return null;
 }
@@ -612,7 +612,7 @@ export async function releaseChronicleHold(
   const parsed = parseHeldChronicleProposal(depthSlug, opts.proposal, pin.visibility, pin.contentHash);
   if (!parsed.ok) return refused(parsed.reason);
   if (opts.inputPin && depthInputPin(pin) !== opts.inputPin) {
-    return { applied: false, outcome: 'changed_since_preview', reason: `${opts.ownerKey}: depth page ${depthSlug} changed since the chronicle generation was held; re-run chronicle extraction` };
+    return { applied: false, outcome: 'changed_since_preview', reason: `${opts.ownerKey}: depth page ${depthSlug} changed since the chronicle generation was held; its result can't publish until the page is judged again` };
   }
 
   const key = { kind: CHRONICLE_EVENT_KIND, sourceId: opts.sourceId, ownerKey: opts.ownerKey };
