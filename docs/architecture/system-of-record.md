@@ -244,7 +244,6 @@ or a physical projection that leaves attribution untouched):
 - `src/commands/migrate-engine.ts` (5): engine copy keeps the source rows' attribution values verbatim.
 - `src/commands/migrate-takes.ts`: engine copy keeps takes and their linked rows verbatim, apart from page and timeline ids, and only adds them to a target that has none.
 - `src/commands/migrate-needs-rederive.ts` (3): engine migration seeds marked `takes` rows the copy didn't bring, re-syncs plain `life-chronicle:event:*` rows, and copies event timeline rows preserving `event_page_id` on the unmanaged target.
-- `src/commands/sync/holds.ts` (1): a full sync's move of a held rename (`updateSlug` and its `source_path`) runs in one `maintenanceTransaction`; managed sources publish renames through the sync request preparer.
 - `src/commands/sync/rename-collision.ts` (2): the legacy sync rename (`updateSlug`, and the tombstone re-key when the destination slug is a soft-deleted row, #5431) runs with its `source_path` repair in one `maintenanceTransaction`; managed sources publish renames through the sync request preparer.
 - `src/core/calibration/undo-wave.ts` (1): the calibration wave undo of take resolutions runs in `maintenanceTransaction`. On a managed brain it publishes each page without the grade instead (`takes_resolve` with `undo_wave`, local callers only).
 - `src/core/company-brain/profile.ts` (1): legacy sync soft deletes (`softDeleteSyncPages`) run in `maintenanceTransaction`, inside the company-brain source check when one is active.
