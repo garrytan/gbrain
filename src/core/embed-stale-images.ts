@@ -20,8 +20,8 @@
  * import records the real-case path; two case-fold matches refuse. A sweep that
  * finds no file for any candidate is a failure (non-zero exit) that names the
  * paths it tried; `missing_samples` names them on a partial sweep too. Plain
- * `embed --stale` runs this sweep first on a multimodal install
- * (`runStaleImageSweepFirst`), inside the run's cost cap.
+ * `embed --stale` runs this sweep after its text on a multimodal install
+ * (`runTextThenImages`), inside the run's cost cap and time budget.
  */
 
 import { execFileSync } from './spawn.ts';
@@ -65,6 +65,8 @@ export interface StaleImageSweepResult extends EmbedCostStopFields {
   failure_samples: string[];
   /** Up to 5 `source:slug: no file at <path tried>` lines for the candidates without a source file. */
   missing_samples: string[];
+  /** Candidates the run's time budget left untouched; the next run starts at another one, so none waits behind a slow or broken image. */
+  remaining: number;
   /** #7193: the explicit `--images` sweep rebuilt none of its candidates (exit 1); `reason` says why, by cause. */
   status?: 'nothing_rebuilt';
   reason?: string;
@@ -100,13 +102,14 @@ export async function planStaleImageWork(engine: BrainEngine, opts: { sourceId?:
 }
 
 export type StaleImagePlan = Awaited<ReturnType<typeof planStaleImageWork>>;
-interface SweepOptions { sourceId?: string; dryRun: boolean; costCap?: EmbedCostCap | null; frozenPlan?: StaleImagePlan }
+interface SweepOptions { sourceId?: string; dryRun: boolean; costCap?: EmbedCostCap | null; frozenPlan?: StaleImagePlan;
+  /** Epoch ms after which no further image is started. */ deadline?: number }
 
 export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions): Promise<StaleImageSweepResult> {
   const { rows, counts } = opts.frozenPlan ?? await planStaleImageWork(engine, opts);
   const result: StaleImageSweepResult = { candidates: rows.length, rebuilt: 0, skipped: 0, missingFile: 0, missingSourcePath: rows.filter(row => row.source_path === null).length,
     failures: 0, failure_samples: [], missing_samples: [], reimport: Number(counts?.reimport ?? 0), incomplete_sealed: Number(counts?.incomplete_sealed ?? 0),
-    ocr_required: Number(counts?.ocr_required ?? 0), sealable: Number(counts?.sealable ?? 0), protected: Number(counts?.protected ?? 0), archived: Number(counts?.archived ?? 0) };
+    ocr_required: Number(counts?.ocr_required ?? 0), sealable: Number(counts?.sealable ?? 0), protected: Number(counts?.protected ?? 0), archived: Number(counts?.archived ?? 0), remaining: 0 };
   const fail = (row: { source_id: string; slug: string }, error: string) => {
     result.failures++;
     if (result.failure_samples.length < SAMPLE_CAP) result.failure_samples.push(`${row.source_id}:${row.slug}: ${error}`);
@@ -118,9 +121,12 @@ export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions):
   const gitRoots = new Map<string, string | null>();
   const listings: DirectoryListings = new Map();
   const cap = opts.costCap;
-  for (const row of rows) {
+  const deadline = opts.deadline ?? Infinity;
+  const first = deadline === Infinity ? 0 : Math.floor(Math.random() * rows.length);
+  for (const [done, row] of [...rows.slice(first), ...rows.slice(0, first)].entries()) {
     // Fix wave 13 P1.18: the approved cap stops the sweep before the next image; a refused image is not a failure.
     if (cap?.hit()) break;
+    if (Date.now() >= deadline) { result.remaining = rows.length - done; break; }
     const root = row.local_path ?? (row.source_id === 'default' ? repoPath : null);
     // An image slug is the lower-cased repo-relative path, so it names the file when the importer never recorded source_path.
     const located = root ? locateSourceFile(root, [row.source_path, row.slug], gitRoots, listings) : null;
@@ -168,15 +174,48 @@ function markNothingRebuilt(result: StaleImageSweepResult): void {
   if (!missingOnly) result.failure_samples.push(result.reason);
 }
 
+interface TextRun {
+  embedded: number; failures: number; failure_samples: string[]; total_chunks: number; pages_processed: number; chunkless_pages_healed: number;
+  healed_splits?: number; takes?: { embedded: number }; pacing?: { totalSleptMs: number }; lock_skipped?: boolean; lock_lost?: boolean;
+  images?: StaleImageSweepResult; reason?: string; remaining_images?: number; remaining_stale?: number; resume_command?: string;
+}
+
 /**
- * #6529: the image sweep plain `embed --stale` runs before its text drain on a
- * multimodal install (`GBRAIN_EMBEDDING_MULTIMODAL=true`), so image pages get
- * their image vector, OCR text and sealed projection in the same run instead of
- * a printed `--images` command; a text-only install gets null (and keeps the hint).
+ * Plain `embed --stale` on a multimodal install (`GBRAIN_EMBEDDING_MULTIMODAL=true`, #6529): the text first, then the
+ * incomplete image pages with what is left of the same time budget, then the text those images brought (OCR, captions).
+ * The images used to run first and without a deadline, so a slow or broken image service kept the text waiting for as
+ * long as it had images. A text-only install, or one without incomplete images, runs its text once, as `runText({})`.
  */
-export async function runStaleImageSweepFirst(engine: BrainEngine, opts: SweepOptions): Promise<StaleImageSweepResult | null> {
-  if (!isMultimodalEnabled()) return null;
-  return embedStaleImages(engine, opts);
+export async function runTextThenImages<T extends TextRun>(engine: BrainEngine, opts: SweepOptions & { budgetMs: number | null; resumeCommand: string },
+  runText: (run: { startedAt?: number; imagesFollow?: boolean; quiet?: boolean }) => Promise<T>): Promise<T> {
+  if (!isMultimodalEnabled()) return runText({});
+  const plan = opts.frozenPlan ?? await planStaleImageWork(engine, opts);
+  if (opts.dryRun || plan.candidates === 0) return foldImageSweep(await runText({}), await embedStaleImages(engine, { ...opts, frozenPlan: plan }));
+  const began = Date.now();
+  const first = await runText({ startedAt: began, imagesFollow: true });
+  if (opts.costCap?.hit() || first.lock_lost || first.reason === 'ask_first' || first.reason === 'stall_timeout') return first;
+  const startedAt = began + (first.pacing?.totalSleptMs ?? 0);
+  const deadline = opts.budgetMs === null ? undefined : startedAt + opts.budgetMs;
+  const images = await embedStaleImages(engine, { ...opts, frozenPlan: plan, deadline });
+  const last = first.reason || images.remaining || opts.costCap?.hit() ? null : await runText({ startedAt, quiet: true });
+  const result = foldImageSweep(last && !last.lock_skipped ? foldLastTextRun(first, last) : first, images);
+  if (images.remaining && (!result.reason || result.reason === 'time_budget')) {
+    result.reason = 'time_budget';
+    result.remaining_images = images.remaining;
+    result.resume_command ??= opts.resumeCommand;
+  }
+  return result;
+}
+
+/** The last text run retried everything still open, so its failures and its stop stand for the whole run; only finished work adds up. */
+function foldLastTextRun<T extends TextRun>(first: T, last: T): T {
+  const stopped = last.reason !== undefined && first.failures > last.failures;
+  return { ...first, ...last,
+    embedded: first.embedded + last.embedded, total_chunks: first.total_chunks + last.total_chunks, pages_processed: first.pages_processed + last.pages_processed,
+    chunkless_pages_healed: first.chunkless_pages_healed + last.chunkless_pages_healed,
+    ...((first.healed_splits || last.healed_splits) && { healed_splits: (first.healed_splits ?? 0) + (last.healed_splits ?? 0) }),
+    ...(first.takes && last.takes && { takes: { ...last.takes, embedded: first.takes.embedded + last.takes.embedded } }),
+    ...(stopped && { failures: first.failures, failure_samples: first.failure_samples }) };
 }
 
 /**
@@ -191,7 +230,7 @@ export function foldImageSweep<T extends { failures: number; failure_samples: st
   if (sweep.missingFile > 0) serr(`[embed] images: ${sweep.missingFile} image page(s) have no source file in the checkout and were not rebuilt (first: ${sweep.missing_samples[0]}); delete those pages or restore the files.`);
   if (sweep.failures > 0) {
     result.failures += sweep.failures;
-    result.failure_samples.push(`${sweep.failures} image page(s) could not be rebuilt by the image sweep (${sweep.failure_samples.slice(0, 3).join('; ')}); every other stale image was rebuilt first.`);
+    result.failure_samples.push(`${sweep.failures} image page(s) could not be rebuilt by the image sweep (${sweep.failure_samples.slice(0, 3).join('; ')}); every other image the run reached was rebuilt.`);
   }
   return result;
 }
