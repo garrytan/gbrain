@@ -37,7 +37,7 @@ import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, reg
 import { git } from '../core/git/git-run.ts';
 import { blockedNextStep, staysBehind } from '../core/git/fast-forward.ts';
 import { CHECKOUT_BLOCKED_EXIT_CODE } from '../core/exit-codes.ts';
-import { findCanonicalDuplicateOrigins, overlappingProtectedPaths, protectedBrainSubtreesForDuplicates, unpushedCommitsTouchingSubtrees, type DuplicateOriginMatch } from '../core/git/remote-origin.ts';
+import { findCanonicalDuplicateOrigins, hasBrainGitConfig, overlappingProtectedPaths, protectedBrainSubtreesForDuplicates, unpushedCommitsTouchingSubtrees, type DuplicateOriginMatch } from '../core/git/remote-origin.ts';
 
 const HELP = `Usage: gbrain git commit-push [--path <dir>] -m <msg> [--json] [--] <paths...>
        gbrain git commit-push --push-only [--path <dir>] [--branch <b>]
@@ -216,6 +216,8 @@ interface SourceCheckoutOpts {
   branch?: string;
   message?: string;
   dryRun?: boolean;
+  /** `--push-only --require-clean` without `--path`: the call of the post-commit hook `gbrain sources harden` installs. */
+  fromHook?: boolean;
 }
 
 function duplicateOriginCheckoutError(
@@ -276,7 +278,13 @@ async function refreshLegacyManagedRoots(
 
 async function assertSourceCheckout(repo: string, opts: SourceCheckoutOpts = {}): Promise<SiblingCheckoutGuard | undefined> {
   let registered = registeredManagedRootRecords(false, true);
-  if (!registered.length) return undefined;
+  if (!registered.length) {
+    // One core.hooksPath for every repository: Git runs that hook in all of them, and it pushes only those harden set up.
+    if (!opts.fromHook || hasBrainGitConfig(repo, repo) || existsSync(join(repo, 'scripts', 'brain-commit-push.sh'))) return undefined;
+    appendPushLog('not-set-up', '', '', repo); // the hook's own output goes to /dev/null
+    throw opError('checkout_not_a_source', `${repo} was not set up with gbrain sources harden, so the post-commit hook pushed nothing.`,
+      'Nothing to do if this repository is not a brain. If it is one, run gbrain sources harden <source-id>. To push it by hand, leave out --require-clean or name the repository with --path.');
+  }
   const top = canonicalFilesystemPath(repo);
   const within = (root: string, path: string) => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`); };
   const metadata = checkoutGitMetadata(top);
@@ -549,7 +557,7 @@ export async function runGit(args: string[]): Promise<number> {
     }
     const repo = checkoutRoot(p.path ?? process.cwd());
     const cwd = p.path ? realpathSync(p.path) : process.cwd();
-    const siblingGuard = await assertSourceCheckout(repo, { explicitPath: Boolean(p.path), cwd, paths: p.paths, pull: p.pull, pushOnly: p.pushOnly, untrack: p.untrack, pending: p.pending, branch: p.branch, message: p.message, dryRun: p.dryRun });
+    const siblingGuard = await assertSourceCheckout(repo, { explicitPath: Boolean(p.path), cwd, paths: p.paths, pull: p.pull, pushOnly: p.pushOnly, untrack: p.untrack, pending: p.pending, branch: p.branch, message: p.message, dryRun: p.dryRun, fromHook: p.pushOnly && p.requireClean && !p.path });
     const bases = new Map(p.base.map(spec => {
       const eq = spec.lastIndexOf('=');
       const [path, blob] = [spec.slice(0, eq), spec.slice(eq + 1)];

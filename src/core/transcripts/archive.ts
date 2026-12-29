@@ -83,6 +83,7 @@ import {
   type ArchiveChannel, type DayIndexEntry,
 } from './archive-day.ts';
 import { keepAddedText } from './saved-page.ts';
+import { archiveSourceChoice } from './archive-source-choice.ts';
 
 export type { ArchiveChannel } from './archive-day.ts';
 
@@ -599,6 +600,7 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
       if (!base) return null;
       const byId = new Map<string, number>();
       const messages: TranscriptMessage[] = [];
+      let cwd = base.session.meta.cwd;
       for (const m of base.session.messages) {
         const id = archiveMessageId(m);
         const existingIdx = byId.get(id);
@@ -611,6 +613,7 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
       }
       for (const f of files) {
         const conv = await f.load();
+        cwd ??= conv?.session.meta.cwd;
         for (const m of conv?.session.messages ?? []) {
           const id = archiveMessageId(m);
           const existingIdx = byId.get(id);
@@ -623,7 +626,7 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
         }
       }
       messages.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
-      const session = { ...base.session, messages };
+      const session = { ...base.session, meta: { ...base.session.meta, ...(cwd ? { cwd } : {}) }, messages };
       setFilteredMessages(session, filteredMessages(base.session));
       return { ...base, session };
     },
@@ -851,6 +854,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const pastDeadline = () => opts.deadlineAtMs !== undefined && Date.now() >= opts.deadlineAtMs && (result.stopped_at_deadline = true);
   const snapshotPool = opts.snapshotPool ?? createHermesSnapshotPool();
   const pending: ArchiveDayOutcome[] = [];
+  const choice = await archiveSourceChoice(engine, sourceId);
   const pendingKey = INDEX_PENDING_PREFIX + sourceId;
   const indexPending = readIndexDays(dryRun ? null : await engine.getConfig(`${INDEX_PENDING_PREFIX}${sourceId}`));
   const touched = new Set<string>(indexPending.days);
@@ -960,6 +964,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       continue;
     }
     const { session } = conv;
+    if (await choice.leavesOut(session.meta.cwd, outcomes, day => prior(day)?.slug)) continue;
     let secrets: KnownRedaction;
     try {
       secrets = await redactAgain(engine, { lane: 'archive', sourceId, harness: conv.harness, id: hash }, conv.session, redact, { write: !dryRun, pages: () => turnsOfLostDays(engine, daysOf(entry.harness, hash), entry.harness, entry.conversationKey, session) });
@@ -1092,7 +1097,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   }
   if (!dryRun && touched.size) await engine.setConfig(pendingKey, storeIndexDays(indexWrites.filter(w => w.outcome.status !== 'written' && w.outcome.status !== 'accepted' && w.outcome.status !== 'unchanged').map(w => w.outcome.day), indexHeld));
   recordArchiveOutcomes(result, pending, indexWrites);
-  result.info.push(...deletedDaysNote(result.days), ...stillThereNote((await readDeletedDays(engine, sourceId, ledger.values())).still_there));
+  result.info.push(...choice.info(), ...deletedDaysNote(result.days), ...stillThereNote((await readDeletedDays(engine, sourceId, ledger.values())).still_there));
   pastDeadline();
   if (result.stopped_at_deadline) result.info.push('the run reached its time limit; the conversations it did not reach wait for the next run');
   if (!dryRun && embedLive) await embedArchivedSlugs(engine, sourceId, embedSlugs, result, opts.embedFn, ctx.signal);

@@ -120,6 +120,11 @@ describe('destination-scoped configured roots', () => {
 });
 
 describe('runImport configured-root admission', () => {
+  test.each(['yes', 'on', '1', 'TRUE'])('strict mode set to %s refuses an outside directory too', async (value) => {
+    await engine.setConfig('import.require_configured_root', value);
+    await expect(runImport(engine, [outside, '--no-embed'], { sourceId: 'default' })).rejects.toBeInstanceOf(ImportAbortError);
+  });
+
   test('strict mode refuses an outside directory before importing', async () => {
     await expect(
       runImport(engine, [outside, '--no-embed'], { sourceId: 'default' }),
