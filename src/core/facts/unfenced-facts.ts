@@ -67,7 +67,9 @@ import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from 
 import { fenceCellReadBackProblem, formatFenceDate, hasRepeatedSectionFactsFence, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, type FactAttribution, type ParsedFact } from '../facts-fence.ts';
 import { fenceRefusal, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
-import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
+import { cellDetails, FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
+import { isExtractedSource } from './audit-sources.ts';
+import { saysAllOf } from './restatement.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { withPageLock } from '../page-lock.ts';
@@ -112,6 +114,7 @@ import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
 import { isTrustTier, minTrust, type TrustTier } from '../trust/tier.ts';
 import { waitingFactSql } from '../trust/deleted-lines.ts';
 import type { SegmentedPageMeta } from '../page-body/types.ts';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
 
 export interface UnfencedFactRow {
   id: string;
@@ -501,11 +504,15 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
   // GST-2492: on a holding page a row also names its entity, and two entities' rows with one claim are two facts.
   const cellEntity = (entity: string | null | undefined) => isHoldingSlug(entitySlug) && entity && entity !== entitySlug ? entity : '';
   const dupKey = (claim: string, source: string | undefined, visibility: string, entity: string) => `${claim}\u0000${source || FENCE_SOURCE_DEFAULT}\u0000${visibility}\u0000${entity}`;
-  const planned = new Set<string>();
-  const ownedKeys = new Set(existingFence.facts.filter(f => {
+  const says = new Map<string, ParsedFact[]>();
+  // The same words with another date, end or typed claim are another fact (restatement.ts), as the reconciler indexes them.
+  const carried = (key: string, cell: ParsedFact) => (says.get(key) ?? []).some(k => isExtractedSource(cell.source) || saysAllOf(cellDetails(k), cellDetails(cell)));
+  for (const f of existingFence.facts) {
     const owner = occupied.get(f.rowNum);
-    return f.active && owner !== undefined && owner.fact === f.claim && (owner.source ?? '') === (f.source ?? '');
-  }).map(f => dupKey(f.claim, f.source, f.visibility, f.entity ?? '')));
+    if (!f.active || owner === undefined || owner.fact !== f.claim || (owner.source ?? '') !== (f.source ?? '')) continue;
+    const key = dupKey(f.claim, f.source, f.visibility, f.entity ?? '');
+    says.set(key, [...(says.get(key) ?? []), f]);
+  }
   const reused = isHoldingSlug(entitySlug) ? new Set<number>() : await readReusedSlugFacts(engine, sourceId, entitySlug, group.map(row => row.id));
   for (const row of group) {
     if (reused.has(Number(row.id))) {
@@ -518,20 +525,23 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
       continue;
     }
     const key = dupKey(oracle.claim, row.source, row.visibility, cellEntity(row.entity_slug));
-    if (planned.has(key) || ownedKeys.has(key)) {
+    const cell = fenceRowOf(row, 0, oracle.claim);
+    if (carried(key, cell)) {
       rejected.push({ source_id: sourceId, slug: entitySlug, fact_id: Number(row.id), reason: 'duplicate_claim', class: 'duplicate_claim' });
       continue;
     }
-    planned.add(key);
+    says.set(key, [...(says.get(key) ?? []), cell]);
     // #6650: a leftover cell is reused only when re-rendering it from the
     // legacy row cannot widen its visibility (a private cell never becomes
     // world), and it is re-rendered from the row: publication refreshes the
     // fact's kind, validity and metadata from its fence cell, so a stale
-    // cell would otherwise overwrite them.
+    // cell would otherwise overwrite them. A cell with another date, end or
+    // figure is another fact whose index row is still to come: it stays.
     const existingAt = existingFence.facts.findIndex(f => {
       const owner = occupied.get(f.rowNum);
       return f.active && !claimed.has(f.rowNum) && f.claim === oracle.claim && (f.entity ?? '') === cellEntity(row.entity_slug) &&
         (f.source ?? '') === (row.source ?? '') && (f.visibility === row.visibility || row.visibility === 'private') &&
+        saysAllOf(cellDetails(cell), cellDetails(f)) &&
         (!owner || owner.fact !== f.claim || (owner.source ?? '') !== (f.source ?? ''));
     });
     if (existingAt >= 0) {
@@ -784,6 +794,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
     if (fence.assignments.length === 0) return;
     const durable = isDurabilityHardened(writeRoot);
     const prewrite = durable ? gitPathState(writeRoot, filePath) : 'clean';
+    if (lossyRewriteRefusal(filePath, fence.body)) { outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before')); return; }
     const tmpPath = `${filePath}.tmp`;
     let staged: SegmentedImport | null = null;
     let segCtx: { mode: string; corpusGeneration: string | null } | null = null;
