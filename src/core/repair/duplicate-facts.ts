@@ -36,6 +36,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
+import { claimMarks } from '../facts-fence.ts';
 import { AUDIT_ROW_SOURCES, isExtractedSource } from '../facts/audit-sources.ts';
 import { saysAllOf, type SavedFact } from '../facts/restatement.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
@@ -78,7 +79,7 @@ export interface DuplicateGroup {
 
 const STATED_COLUMNS = 'f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period';
 /** Whether retiring `row` in favor of `kept` loses nothing a caller stated; the date of an untyped extracted row is gbrain's own. */
-const foldsInto = (kept: SavedFact, row: SavedFact & { source: string | null }) => saysAllOf(kept, row) || isExtractedSource(row.source) && !row.claim_metric;
+const foldsInto = (kept: SavedFact, row: SavedFact & { source: string | null }) => saysAllOf(kept, row) || isExtractedSource(row.source) && !row.claim_metric && claimMarks(kept.fact) === claimMarks(row.fact);
 
 /** Every same-fingerprint group of active facts in these sources, in (source, visibility, fingerprint) order. Read-only. */
 export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[]): Promise<DuplicateGroup[]> {
