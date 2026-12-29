@@ -248,6 +248,14 @@ for (const kind of testBackends()) {
       expect((await grade(undefined, { verdict: 'incorrect' })).judged).toEqual([EDITED]);
     });
 
+    test('a claim reworded after its owner resolved it keeps that resolution', async () => {
+      await engine.addTakesBatch([row()]);
+      const pageId = (await engine.executeRaw<{ page_id: number }>('SELECT page_id FROM takes'))[0]!.page_id;
+      await engine.resolveTake(pageId, 1, { quality: 'partial', resolvedBy: 'alice-example' });
+      await engine.addTakesBatch([row({ claim: EDITED })]);
+      expect(await takes()).toEqual([{ row_num: 1, claim: EDITED, active: true, q: 'partial', by: 'alice-example' }]);
+    });
+
     test('#12366: a bet that becomes a fact while its evidence is read is not judged, and one that does during the judge call is not graded', async () => {
       const toFact = () => engine.addTakesBatch([row({ kind: 'fact' })]);
       await engine.addTakesBatch([row()]);

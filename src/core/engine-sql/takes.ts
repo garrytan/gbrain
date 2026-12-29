@@ -66,7 +66,8 @@ async function _addTakesBatchOnce(exec: SqlExecutor, rowsIn: TakeBatchInput[]): 
     // no updated_at bump) and still counts: every row is inserted, updated or
     // already current, else the statement throws.
     // A rewritten claim drops what was derived from the old one: its embedding,
-    // its grade_takes verdicts (#12739) and its resolution. The first statement
+    // its grade_takes verdicts and the grade that step gave it (#12739). A grade
+    // someone else gave stays: it may be kept nowhere but here. The first statement
     // waits for a grade being saved on such a row, so the second one sees it.
     // It locks pages before takes, in lockPageKeys order, as page edits and grades do.
     const { rows, weightClamped } = buildTakeRows(rowsIn);
@@ -98,13 +99,13 @@ async function _addTakesBatchOnce(exec: SqlExecutor, rowsIn: TakeBatchInput[]): 
          embedded_at        = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedded_at END,
          embedding_model    = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedding_model END,
          embedded_text_hash = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedded_text_hash END,
-         resolved_at      = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_at END,
-         resolved_quality = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_quality END,
-         resolved_outcome = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_outcome END,
-         resolved_source  = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_source END,
-         resolved_value   = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_value END,
-         resolved_unit    = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_unit END,
-         resolved_by      = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_by END,
+         resolved_at      = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim AND takes.resolved_by = 'gbrain:grade_takes' THEN NULL ELSE takes.resolved_at END,
+         resolved_quality = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim AND takes.resolved_by = 'gbrain:grade_takes' THEN NULL ELSE takes.resolved_quality END,
+         resolved_outcome = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim AND takes.resolved_by = 'gbrain:grade_takes' THEN NULL ELSE takes.resolved_outcome END,
+         resolved_source  = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim AND takes.resolved_by = 'gbrain:grade_takes' THEN NULL ELSE takes.resolved_source END,
+         resolved_value   = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim AND takes.resolved_by = 'gbrain:grade_takes' THEN NULL ELSE takes.resolved_value END,
+         resolved_unit    = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim AND takes.resolved_by = 'gbrain:grade_takes' THEN NULL ELSE takes.resolved_unit END,
+         resolved_by      = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim AND takes.resolved_by = 'gbrain:grade_takes' THEN NULL ELSE takes.resolved_by END,
          claim         = EXCLUDED.claim,
          kind          = EXCLUDED.kind,
          holder        = EXCLUDED.holder,
