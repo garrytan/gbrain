@@ -16,8 +16,9 @@ export async function withScopedEngineRead<T>(
       ? scope.sourceIds.join(',')
       : (scope.sourceId ?? '*');
     const nested = Boolean((engine as { _pageTransaction?: boolean })._pageTransaction);
+    // #13166: the private-page rule is priced past Postgres' JIT threshold, so this transaction runs with JIT off.
     const setScopes = (tx: BrainEngine, value: string) =>
-      tx.executeRaw("SELECT set_config('app.scopes', $1, true)", [value]);
+      tx.executeRaw(`SELECT set_config('app.scopes', $1, true)${nested ? '' : ", set_config('jit', 'off', true)"}`, [value]);
     return engine.transaction(async (tx) => {
       const prior = nested
         ? (await tx.executeRaw<{ v: string | null }>("SELECT current_setting('app.scopes', true) AS v", []))[0]?.v ?? ''
