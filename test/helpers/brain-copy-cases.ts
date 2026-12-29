@@ -236,6 +236,35 @@ export function brainCopyCases(get: () => BrainEngine): void {
     }
   });
 
+  test('names another program\'s table that gbrain may not read, and never counts it', async () => {
+    const run = (sql: string) => get().executeRaw(sql);
+    const role = `copy_case_${crypto.randomUUID().slice(0, 8)}`;
+    await run(`CREATE ROLE ${role} BYPASSRLS`);
+    try {
+      for (const what of ['TABLES', 'SEQUENCES']) await run(`GRANT ALL ON ALL ${what} IN SCHEMA public TO ${role}`);
+      await run('CREATE TABLE tweets (id int)');
+      const kinds = Object.keys(LEFT_OUT);
+      const lookAs = (...leaveOut: string[]) => atOnce(async tx => { await tx.executeRaw(`SET LOCAL ROLE ${role}`); return survey(tx, column, leaveOut); });
+      await expect(lookAs(...kinds)).rejects.toThrow(/tweets: gbrain may not read this table/);
+      expect((await lookAs(...kinds, 'other-tables')).leftOut.find(l => l.kind === 'other-tables')).toEqual({ kind: 'other-tables', what: 'tables that gbrain didn\'t make: tweets (not counted, because gbrain may not read it)', rows: 0 });
+    } finally {
+      await run('DROP TABLE IF EXISTS tweets');
+      await run(`DROP OWNED BY ${role}`);
+      await run(`DROP ROLE ${role}`);
+    }
+  });
+
+  test('what the retired shadow mode left counts as gbrain\'s own', async () => {
+    const own = ['engine_shadow_capture_gaps', 'engine_shadow_capture_state', 'engine_shadow_row_images'];
+    try {
+      for (const table of own) await get().executeRaw(`CREATE TABLE ${table} AS SELECT 1 AS id`);
+      const seen = await look(...Object.keys(LEFT_OUT));
+      expect(own.map(table => seen.notNeeded.find(t => t.table === table)?.rows)).toEqual([1, 1, 1]);
+    } finally {
+      await get().executeRaw(`DROP TABLE IF EXISTS ${own.join(', ')}`);
+    }
+  });
+
   test('what is limited to certain readers is for the owner alone in the copy, and only if he says so', async () => {
     const run = (sql: string, params: unknown[] = []) => get().executeRaw<{ id: number }>(sql, params);
     const page = async (slug: string, type: string, text: string, fields: object) => {

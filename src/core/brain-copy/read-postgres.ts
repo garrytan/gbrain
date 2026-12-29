@@ -113,11 +113,13 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
   noteSchemaVersion(tx, version);
   await readHonorAliases(tx);
   const count = async (sql: string) => n((await tx.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${sql}`))[0]?.n);
-  const names = await tx.executeRaw<{ name: string }>(`SELECT c.relname AS name FROM pg_class c
+  const names = await tx.executeRaw<{ name: string; readable: boolean }>(`SELECT c.relname AS name, has_table_privilege(c.oid, 'SELECT') AS readable FROM pg_class c
     WHERE c.relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = 'pages'::regclass) AND c.relkind IN ('r', 'p') AND NOT c.relispartition
       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e') ORDER BY 1`);
   const rows = new Map<string, number>();
-  for (const { name } of names) { const there = await count(quoted(name)); if (there > 0) rows.set(name, there); }
+  // Another program's table may belong to a role that lets nobody else read it, and counting it would end the transaction.
+  const closed = new Set(names.filter(t => !t.readable && !FATES.has(t.name)).map(t => t.name));
+  for (const { name } of names) { const there = closed.has(name) ? 0 : await count(quoted(name)); if (there > 0 || closed.has(name)) rows.set(name, there); }
 
   const refusals: string[] = [];
   const left = new Map<string, number>();
@@ -126,9 +128,9 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
   for (const [table, there] of rows) {
     const fate = FATES.get(table);
     if (fate === undefined) {
-      unknown.push(table);
+      unknown.push(closed.has(table) ? `${table} (not counted, because gbrain may not read it)` : table);
       left.set('other-tables', (left.get('other-tables') ?? 0) + there);
-      if (!leaveOut.includes('other-tables')) refusals.push(`${table} (${there} rows): this version doesn't know what is in this table.`);
+      if (!leaveOut.includes('other-tables')) refusals.push(closed.has(table) ? `${table}: gbrain may not read this table.` : `${table} (${there} rows): this version doesn't know what is in this table.`);
     }
     else if (fate === 'refused' && limitedAsPrivate && table === FOLDER_RULES) continue;
     else if (fate === 'refused') refusals.push(`${table} (${there} rows): ${REFUSED[table]}. A copy without them would show pages to people who may not read them.`);
