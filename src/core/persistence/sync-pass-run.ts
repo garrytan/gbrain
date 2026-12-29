@@ -76,6 +76,7 @@ import { SIZE_STATE_SAMPLE, type SyncSizeStates } from '../page-embedding-budget
 import { massReconcileAllowed } from '../sync-reconcile.ts';
 import { keepDbHeadroom } from '../repair/keep-db-policy.ts';
 import { removalPendingChanged } from './sync-removal-pending.ts';
+import { sameReaders } from './moved-pages.ts';
 import { rereadLimits, rereadOnly, rereadOrder } from './sync-pass-reread.ts';
 
 /** Rounds a pass runs before it stops `not_converged` (design §3.1). */
@@ -524,6 +525,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (!slug) { skipped.push(entry); continue; }
     claims.set(slug, [...claims.get(slug) ?? [], entry]);
   }
+  const ontoLive: Array<{ winner: ShadowPath; slug: string; pageId: number }> = [];
   const processClaimSlug = async (slug: string, claimants: ShadowPath[]) => {
     if (step.due()) await step.pause();
     const holder = holders.get(slug);
@@ -571,6 +573,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
         ...(undoneFrom ? { undoneFrom } : {}),
         ...(holder.source_path === null && !holder.deleted && !holder.unbound && !level.strict ? { drift: 'unknown' as const } : {}) });
       if (holderPath !== null && deleteEntries.delete(holderPath)) renamed.add(holderPath);
+      if (!holder.deleted) ontoLive.push({ winner, slug, pageId: Number(holder.id) });
       return;
     }
     const held = await matchHeldRename(winner);
@@ -612,6 +615,14 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   }
   if (deferredReserved.length) {
     await resolveDeferredReservedTwins(level, deferredReserved, { discovery, named, deletes, deleteEntries, renamed, entries, unmatchedPromoted, identity, commitTombstoneRename });
+  }
+  // #13241: a file renamed onto the name of a live page takes along what hangs on its old page. Decided last: a page the old one becomes itself goes first.
+  for (const { winner, slug, pageId } of ontoLive) {
+    const gone = (await matchLiveRename(winner))?.gone;
+    if (!gone) continue;
+    renamed.add(gone.path);
+    if (await sameReaders(engine, gone.pageId!, pageId)) deleteEntries.get(gone.path)!.movedTo = { slug, pageId };
+    else downgrades.push({ from: entryPaths(level, gone.path).sourcePath, to: entryPaths(level, winner.path).sourcePath, similarity: 100, reason: 'access_differs' });
   }
   const batch = [...deleteEntries.values(), ...entries.sort((a, b) => a.path.localeCompare(b.path))];
   // The drain freezes the batch's first entry (and reads its blob window) right after: it starts on a turn of its own too.

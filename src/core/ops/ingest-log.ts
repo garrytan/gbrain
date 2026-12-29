@@ -26,7 +26,7 @@ function isValidPagesUpdated(raw: unknown): raw is string[] {
 const PAGE_REF_TYPES = new Set(['facts:absorb', 'write-verify-guard']);
 
 /** A file URL or an absolute, home-relative, relative or Windows path in a free-form source_ref, to the end: a path may hold spaces. */
-const HOST_PATH_RE = /(^|\s)(?:file:\/\/|\.{1,2}[\\/]|~?\/|[A-Za-z]:[\\/])[\s\S]*/;
+const HOST_PATH_RE = /(^|\s)(?:file:\/\/|\.{1,2}[\\/]|~?\/(?=\S)|[A-Za-z]:[\\/])[\s\S]*/;
 
 /** A source_ref as a remote reader sees it: a sync row keeps only its commit, an import row names no directory. */
 function remoteSourceRef(sourceType: string, ref: string): string {

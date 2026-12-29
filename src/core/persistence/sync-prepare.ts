@@ -76,6 +76,9 @@ import { clearSyncSlice, writeSyncSlice, type SyncSliceState } from './sync-slic
 import { CHECKPOINT_MOVED_MESSAGE, emptySyncScope, pinnedSlugModeMismatch, slugModeMismatchCause } from './sync-slug-mode.ts';
 import { readPagePurgeTombstones } from './page-purge.ts';
 import { recordSyncDeleteTombstone } from './sync-delete-tombstones.ts';
+import { sameReaders } from './moved-pages.ts';
+import { markMovedOn } from './moved-on.ts';
+import { carryPageRecords } from '../page-state/carry-records.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
 import { recordSyncRunTrend } from '../fence-repair/census-store.ts';
 import { fencesNormalizeEnabled } from '../fence-repair/config.ts';
@@ -102,6 +105,8 @@ export interface SyncIntent extends Record<string, unknown> {
   unownedDeletion?: boolean;
   /** #13015: delete of a live page superseded by an undone rename; automatic purge holds it even with a live content twin. */
   keepWithTwin?: boolean;
+  /** #13241: Git renamed the deleted file onto the name of this live page, which gets everything that hangs on the deleted one. */
+  movedTo?: { slug: string; pageId: number };
   /** GBRA-133: a held committed deletion `sync.apply_held_deletions` proved: the deleting commit and the blob the page equals. */
   heldDeletion?: { commit: string; blob_oid: string };
   /** G3: a strict source's import or deletion, frozen from its commit alone: publication does not compare the working tree. */
@@ -919,10 +924,16 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       `A canonical file now occupies the path of page ${row.slug}, written while ${row.source_id} was unbound; neither copy was overwritten. Rename or remove the file and commit, or copy what you need into the page first.`);
   }
   if (p.kind === 'managed_sync_delete') return { observedRevision: snapshot?.revision ?? null, noop: !snapshot || snapshot.page.deleted_at != null,
+    ...(p.movedTo ? { additionalPageKeys: [{ sourceId: row.source_id, slug: p.movedTo.slug }] } : {}),
     trust: await ownerImportTrust(engine, row, snapshot?.page.frontmatter, p.sourcePath), validate, apply: async (tx, preimage) => {
       if (snapshot && snapshot.page.deleted_at == null) {
-        await tx.createVersion(row.slug, preimage ? { ...source, preimage } : source); await tx.softDeletePage(row.slug, source);
-        await recordSyncDeleteTombstone(tx, row, p); // #7130: the automatic purge holds this tombstone
+        await tx.createVersion(row.slug, preimage ? { ...source, preimage } : source);
+        // The page at the new name can be gone, or have other readers, since the pass read it: then everything stays here.
+        const onto = p.movedTo && Number((await tx.getPage(p.movedTo.slug, source))?.id) === p.movedTo.pageId && await sameReaders(tx, snapshot.page.id, p.movedTo.pageId);
+        const moved = onto ? await carryPageRecords(tx, row.source_id, row.slug, p.movedTo!.slug) : undefined;
+        await tx.softDeletePage(row.slug, source);
+        if (moved) await markMovedOn(tx, moved.from, moved.to);
+        await recordSyncDeleteTombstone(tx, row, p.movedTo && !moved ? { ...p, keepWithTwin: true } : p); // #7130: the automatic purge holds this tombstone
       }
       await releaseHold(tx);
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };

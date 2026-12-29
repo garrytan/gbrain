@@ -73,6 +73,7 @@ const REASON_TEXT: Record<RenameDowngradeReason, string> = {
   title_not_unique: 'their shared title is not unique',
   slug_not_unique: 'their shared slug: line is not unique',
   no_identity_signal: 'no frontmatter id, slug: or title matches',
+  access_differs: 'the page already at the new name has other readers',
 };
 export const identityDowngradeReasonText = (reason: RenameDowngradeReason): string => REASON_TEXT[reason];
 
@@ -126,7 +127,7 @@ export async function recordIdentityDowngrades(engine: BrainEngine, sourceId: st
     const owner = await canonicalOriginPage(engine, sourceId, pair.to);
     const fresh = owner && !('ambiguous' in owner) ? owner : null;
     // A move that fails leaves the facts where they are, and the count below says so.
-    const moved = fresh && pair.reason !== 'id_conflict' ? await moveKeptOutFacts(engine, sourceId, old.slug, fresh.slug).catch(() => 0) : 0;
+    const moved = fresh && pair.reason !== 'id_conflict' && pair.reason !== 'access_differs' ? await moveKeptOutFacts(engine, sourceId, old.slug, fresh.slug).catch(() => 0) : 0;
     const [counts] = await engine.executeRaw<{ facts: number | string; links: number | string; aliases: number | string }>(`SELECT
         (SELECT count(*) FROM facts WHERE source_id = $1 AND entity_slug = $2) AS facts,
         (SELECT count(*) FROM links WHERE from_page_id = $3 OR to_page_id = $3) AS links,
