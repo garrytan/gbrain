@@ -22,7 +22,7 @@ import { agentFix } from '../check-fix.ts';
 import { readGenerationsConfig } from '../../../core/generations/config.ts';
 import type { HeldReason } from '../../../core/generations/contract.ts';
 import { listHeldGenerationsForInspect, listOrphanedOriginHoldRows, ORPHANED_ORIGIN_KINDS } from '../../../core/engine-sql/generation-holds.ts';
-import { FENCE_GENERATION_KINDS, fenceHoldEntries, listOrphanedFenceHolds } from '../../../core/generations/fence.ts';
+import { answeredFenceHolds, FENCE_GENERATION_KINDS, fenceHoldEntries, fenceOwnerKey, listFenceHolds, listOrphanedFenceHolds } from '../../../core/generations/fence.ts';
 import { scanLostFenceGenerations } from '../../../core/generations/fence-lost.ts';
 import { evaluateHeldRefusals, generationsPreviewArgv } from '../../../core/generations/repair.ts';
 import { listOrphanCandidates, listPendingMembers } from '../../../core/generations/managed.ts';
@@ -75,13 +75,17 @@ export async function generationRetirementsCheck(engine: BrainEngine, sourceIds?
 export async function generationHeldCheck(engine: BrainEngine, sourceIds?: string[]): Promise<Check> {
   try {
     const sources = await activeSources(engine, sourceIds);
-    const heldRows = await listHeldGenerationsForInspect(engine.executeRaw.bind(engine), sources);
+    const answered = await answeredFenceHolds(engine, await listFenceHolds(engine, sources));
+    const answeredKeys = new Set(answered.map(hold => `${hold.source_id}\u0000${hold.kind}\u0000${fenceOwnerKey(hold.slug)}`));
+    const heldRows = (await listHeldGenerationsForInspect(engine.executeRaw.bind(engine), sources))
+      .filter(row => !answeredKeys.has(`${row.source_id}\u0000${row.kind}\u0000${row.owner_key}`));
     if (!heldRows.length) {
       return {
         name: 'generation_held',
         status: 'ok',
-        details: { count: 0, releasable: 0, by_reason: [], repair: 'generations', docs: DOCS },
-        message: 'No derived generation is held.',
+        details: { count: 0, releasable: 0, by_reason: [], ...(answered.length ? { answered_fence_holds: answered.length } : {}), repair: 'generations', docs: DOCS },
+        message: answered.length ? `No derived generation waits on you; ${answered.length} held fence result(s) clear when their page, which has the section, is next written or extracted.`
+          : 'No derived generation is held.',
       };
     }
     const config = await readGenerationsConfig(engine);
@@ -116,7 +120,7 @@ export async function generationHeldCheck(engine: BrainEngine, sourceIds?: strin
     const details = { count, releasable: releasableRows.length, by_reason: byReason, repair: 'generations', docs: DOCS };
 
     const orphanedFences = await listOrphanedFenceHolds(engine, sources);
-    const fences = await fenceHoldEntries(engine, sources, { excludeOrphaned: true });
+    const fences = await fenceHoldEntries(engine, sources);
     const orphanedOrigins = await listOrphanedOriginHoldRows(engine.executeRaw.bind(engine), sources, ORPHANED_ORIGIN_KINDS);
     const orphanDetails = {
       ...(orphanedFences.length ? {

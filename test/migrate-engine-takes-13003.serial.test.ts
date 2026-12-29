@@ -6,7 +6,9 @@
  * the Postgres directions are in test/e2e/migrate-engine-takes-13003.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
+import { configPath } from '../src/core/config.ts';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { seedTakes, SYNTH_PAGE, takeRows, TAKE_PAGE } from './helpers/migrate-takes-fixture.ts';
 import { activeEngine, beforeTargetStatement, failTargetStatement, migrate, noTargetYet, nonOwnerSees, onTarget, output, pageId, refuse23514, source, useTwoBrains } from './helpers/migrate-two-brains.ts';
@@ -50,6 +52,19 @@ describe('gbrain migrate keeps takes (#13003)', () => {
     await migrate();
     expect(activeEngine()).toBe('pglite');
     await onTarget(async target => { expect(await takeRows(target)).toEqual(before); });
+  }, 120_000);
+
+  for (const [what, edit, kept] of [
+    ['a setting another command saves', (file: string, saved: object) => writeFileSync(file, JSON.stringify({ ...saved, schema_pack: 'saved-meanwhile' })), 'saved-meanwhile'],
+    ['every setting when the file disappears', (file: string) => rmSync(file), 'saved-before'],
+  ] as const) test(`${what} while the takes copy is kept at the switch`, async () => {
+    await seedTakes(source);
+    const file = configPath(), saved = { ...JSON.parse(readFileSync(file, 'utf8')), schema_pack: 'saved-before' };
+    writeFileSync(file, JSON.stringify(saved));
+    const restore = beforeTargetStatement(sql => sql.startsWith('LOCK TABLE takes'), () => edit(file, saved));
+    try { await migrate(); } finally { restore(); }
+    expect(activeEngine()).toBe('pglite');
+    expect(JSON.parse(readFileSync(file, 'utf8')).schema_pack).toBe(kept);
   }, 120_000);
 
   test('a take that cannot be copied keeps the old brain active and is named', async () => {
@@ -172,7 +187,7 @@ describe('gbrain migrate keeps takes (#13003)', () => {
     });
   }, 120_000);
 
-  test('an input page recorded by name, or left behind, stays on the record', async () => {
+  test('an input page recorded by name, or deleted, stays on the record', async () => {
     const { graded, factId } = await seedTakes(source);
     const gone = await source.putPage('notes/gone-example', { type: 'note', title: 'Gone', compiled_truth: 'gone', timeline: '', frontmatter: {} });
     await source.executeRaw("INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, 'pages', $2, 'default'), ('takes', $3, 'pages', $4, 'default')",
@@ -182,7 +197,10 @@ describe('gbrain migrate keeps takes (#13003)', () => {
     await onTarget(async target => {
       expect(await target.executeRaw("SELECT derived_table, derived_id, input_id FROM derivation_inputs WHERE input_table = 'pages' AND input_id LIKE '%:%' ORDER BY 1")).toEqual([
         { derived_table: 'facts', derived_id: String(factId), input_id: `default:${SYNTH_PAGE}` },
-        { derived_table: 'takes', derived_id: String(graded), input_id: 'default:notes/gone-example' },
+      ]);
+      // The deleted page moved along, so the edge names it by its id there: a purge on the target finds it.
+      expect(await target.executeRaw("SELECT d.derived_id, p.slug, p.deleted_at IS NOT NULL AS deleted FROM derivation_inputs d JOIN pages p ON p.id::text = d.input_id WHERE d.derived_table = 'takes' AND d.input_table = 'pages' AND p.slug = 'notes/gone-example'")).toEqual([
+        { derived_id: String(graded), slug: 'notes/gone-example', deleted: true },
       ]);
     });
   }, 120_000);

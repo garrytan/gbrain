@@ -44,7 +44,7 @@ import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { openPassRequests, settleCarried } from './sync-pass-carried.ts';
 import { loopYield } from './sync-yield.ts';
 import { pathBlobHistories, recallWorkingStatCache, rememberWorkingStatCache, SyncTreeReadIncomplete } from './sync-git-stream.ts';
-import { DRIFT_HISTORY_DEPTH, DRIFT_HISTORY_VERSIONS, syncPassKind } from './sync-classify.ts';
+import { DRIFT_HISTORY_DEPTH, DRIFT_HISTORY_VERSIONS, leavingBlobs, syncPassKind } from './sync-classify.ts';
 import { passBanked, syncDeletesWithheld } from './sync-pass-status.ts';
 import { PASS_BATCH_KEY_PREFIX, readConvergedWatermark, SyncAdmissionPaused, type PassEntry } from './sync-pass-batch.ts';
 import { assertDrainLease, currentDrainLease } from './sync-lease.ts';
@@ -345,7 +345,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const twinsAt = new Map<string | null | undefined, number>();
   for (const entry of imports) if (!entry.state.page || !entry.state.page.live) twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
   const leavingAt = new Map<string, ShadowPath[]>();
-  for (const gone of leaving.values()) for (const oid of new Set(gone.state.record?.blobOids ?? [])) { const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]); }
+  for (const gone of leaving.values()) for (const oid of new Set(leavingBlobs(gone.state))) { const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]); }
   // A first sync's batch is every new file: each loop below yields between stretches, as a level's own loops do.
   const step = loopYield();
   const slugOf = new Map<string, string>();
@@ -621,6 +621,9 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   if (deferredReserved.length) {
     await resolveDeferredReservedTwins(level, deferredReserved, { discovery, named, deletes, deleteEntries, renamed, entries, unmatchedPromoted, identity, commitTombstoneRename });
   }
+  // #13358: a page whose last write moved passed the delete caps as a move, so when nothing here took it, it is not deleted. The next
+  // round reads it without that move: held, or a deletion the caps count.
+  for (const gone of deletes) if (gone.state.movedTo) deleteEntries.delete(gone.path);
   // #13241: a file renamed onto the name of a live page takes along what hangs on its old page. Decided last: a page the old one becomes itself goes first.
   // The old page leaves after the file is imported, and takes nothing along when it was not (sync-prepare.ts). An old page whose text is now in the
   // file of a live page keeps its records past the cleanup when it cannot join that page, and the sync says so. A page that had this file before (matched) is a plain copy.

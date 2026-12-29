@@ -46,6 +46,8 @@ interface Item {
   k: string; slug: string; revision: string;
   /** The last message of a thread, or the start of an event. */
   date?: string;
+  /** The calendar of an event. */
+  cal?: string;
   /** The page has something that isn't Google's, so it's read before it's written. */
   own?: true;
   /** We deleted the page, and it comes back with its item. */
@@ -124,11 +126,11 @@ function pagesOf(gbrain: GBrainConfig, dir: string, source: string, root: string
     items: items.all,
     get,
     isOf,
-    async save(k: string, wanted: string, render: string, date?: string) {
+    async save(k: string, wanted: string, render: string, date?: string, cal?: string) {
       const ours = items.all.get(k);
       if (ours?.left) return;
       const slug = ours?.slug ?? wanted;
-      const done = (revision: string, more: Partial<Item> = {}) => { items.set({ k, slug, revision, ...(date ? { date } : {}), ...more }); if (revision !== ours?.revision || ours.gone) ran.saved++; };
+      const done = (revision: string, more: Partial<Item> = {}) => { items.set({ k, slug, revision, ...(date ? { date } : {}), ...(cal ? { cal } : {}), ...more }); if (revision !== ours?.revision || ours.gone) ran.saved++; };
       // One that this file doesn't know is looked for first: it may have been deleted before the file was made.
       let page = ours ? null : await get(slug);
       if (ours ? !ours.gone && !ours.own : !page) try { done(await put(slug, render, ours?.revision)); return; } catch (e) {
@@ -238,33 +240,39 @@ async function readGoogle(gbrain: GBrainConfig, dir: string, source: string, roo
     save();
   }
   /** Pages whose item a complete list didn't name. */
-  const missing = <T extends Item>(what: string, items: T[]) => {
-    if (items.length <= MOST_DELETED || massReconcileAllowed()) return items;
+  const missing = (what: GoogleService, items: Item[]) => {
+    const again = (settings.again ?? []).filter(s => s !== what);
+    settings.again = again;
+    if (items.length <= MOST_DELETED || massReconcileAllowed()) return first(items.map(i => ({ k: i.k, unlisted: true as const })));
+    again.push(what);
     ran.errors[what] = `${items.length} ${what} pages would go, because Google's list doesn't have them. That's more than ${MOST_DELETED}, so none went. If it's right, run it again with GBRAIN_ALLOW_MASS_RECONCILE=1.`;
-    return [];
   };
 
   async function gmail() {
     const client = new GmailClient(...clients);
     const floor = Date.now() - cfg.historyDays * DAY;
-    const list = async (from: number, history?: string) => {
-      const at = history ?? (await client.getProfile()).historyId;
-      const ids = [...new Set((await client.listMessageIds(`after:${Math.floor(from / 1000) - 1}`, { maxPages: Infinity })).map(m => m.threadId))];
+    const threadsSince = async (from: number) => [...new Set((await client.listMessageIds(`after:${Math.floor(from / 1000) - 1}`, { maxPages: Infinity })).map(m => m.threadId))];
+    const compare = (ids: string[]) => { const listed = new Set(ids); missing('gmail', pages.live('t:').filter(i => Date.parse(i.date ?? '') >= floor && !listed.has(i.k.slice(2)))); };
+    const list = async (from: number) => {
+      const at = (await client.getProfile()).historyId;
+      const ids = await threadsSince(from);
       first(ids.map(id => ({ k: `t:${id}` })));
       settings.gmail = { history: at, since: Math.min(floor, settings.gmail?.since ?? floor), read: Date.now() };
-      return new Set(ids);
+      return ids;
     };
     const was = settings.gmail;
     if (!was || full || floor < was.since) {
-      const listed = await list(floor);
-      if (full) first(missing('mail', pages.live('t:').filter(i => Date.parse(i.date ?? '') >= floor && !listed.has(i.k.slice(2)))).map(i => ({ k: i.k, unlisted: true as const })));
+      compare(await list(floor));
     } else try {
       const { threadIds, newHistoryId } = await client.listHistoryThreadIds(was.history);
       first(threadIds.map(id => ({ k: `t:${id}` })));
       settings.gmail = { ...was, history: newHistoryId ?? was.history, read: Date.now() };
+      if (settings.again?.includes('gmail')) compare(await threadsSince(floor));
     } catch (e) {
       if (!(e instanceof GoogleCursorExpiredError)) throw e;
       await list(Math.max(floor, was.read - DAY));
+      // What was trashed meanwhile is in no list of changes.
+      compare(await threadsSince(floor));
     }
     save();
     await drain('t', async id => {
@@ -282,7 +290,7 @@ async function readGoogle(gbrain: GBrainConfig, dir: string, source: string, roo
   async function contacts() {
     const client = new PeopleClient(...clients);
     const was = settings.contacts;
-    let token = full || was?.fields !== CONTACT_PERSON_FIELDS ? null : was.token;
+    let token = full || settings.again?.includes('contacts') || was?.fields !== CONTACT_PERSON_FIELDS ? null : was.token;
     let list;
     try { list = token ? await client.listConnections({ syncToken: token }) : null; } catch (e) {
       if (!(e instanceof GoogleCursorExpiredError) && !(e instanceof GoogleSyncTokenRejectedError)) throw e;
@@ -314,7 +322,7 @@ async function readGoogle(gbrain: GBrainConfig, dir: string, source: string, roo
     for (const c of list.contacts) try { await apply(c); waiting.delete(`c:${c.resourceName}`); inARow = 0; } catch (e) { failed(`c:${c.resourceName}`, e, waiting.get(`c:${c.resourceName}`)); }
     if (!token) {
       const listed = new Set(list.contacts.map(c => `c:${c.resourceName}`));
-      first(missing('contacts', pages.live('c:').filter(i => !listed.has(i.k))).map(i => ({ k: i.k, unlisted: true as const })));
+      missing('contacts', pages.live('c:').filter(i => !listed.has(i.k)));
     }
     settings.contacts = { token: list.nextSyncToken ?? (token && was!.token), fields: CONTACT_PERSON_FIELDS, groups };
     save();
@@ -326,7 +334,7 @@ async function readGoogle(gbrain: GBrainConfig, dir: string, source: string, roo
     const range = new CalendarSyncWindow(Date.now(), cfg.historyDays, cfg.futureDays ?? CALENDAR_HORIZON_DAYS);
     const was = settings.calendar?.id === cfg.calendarId ? settings.calendar : undefined;
     const list = (how: { syncToken: string } | { timeMinIso: string; timeMaxIso: string }) => client.listEvents(cfg.account, { calendarId: cfg.calendarId, ...how });
-    let token = full || !was || !(range.floorMs >= was.since!) ? null : was.token;
+    let token = full || settings.again?.includes('calendar') || !was || !(range.floorMs >= was.since!) ? null : was.token;
     let events: CalendarEventData[], next: string | null;
     try {
       let got;
@@ -345,14 +353,15 @@ async function readGoogle(gbrain: GBrainConfig, dir: string, source: string, roo
       const ours = pages.items.get(k);
       const change = planCalendarPage(side, page && page.relPath, ours && !ours.gone ? ours.slug : null, calendarRelPath(e));
       if (change.kind === 'remove') await pages.remove(k);
-      if (change.kind === 'write') await pages.save(k, slugOf(page!.relPath), page!.markdown, e.startIso);
+      if (change.kind === 'write') await pages.save(k, slugOf(page!.relPath), page!.markdown, e.startIso, cfg.calendarId);
     };
     const each = async (some: CalendarEventData[]) => { for (const e of some) try { await apply(e); waiting.delete(`e:${e.id}`); inARow = 0; } catch (err) { failed(`e:${e.id}`, err, waiting.get(`e:${e.id}`)); } };
     await each(events);
     // A change list never names an event that only came into range.
     const from = range.coverageStartMs(was?.horizon, !token);
     if (from !== null) await each((await list(range.listBounds(from))).events);
-    if (full) first(missing('calendar', staleCalendarPages(pages.live('e:').map(i => ({ ...i, event_id: i.k.slice(2), start_iso: i.date ?? null })), new Set(events.map(e => e.id)), range)).map(i => ({ k: i.k, unlisted: true as const })));
+    // A complete list doesn't name what was cancelled. The pages of a calendar that this source had before go only when everything is asked for again.
+    if (!token) missing('calendar', staleCalendarPages(pages.live('e:').filter(i => full || i.cal === cfg.calendarId).map(i => ({ ...i, event_id: i.k.slice(2), start_iso: i.date ?? null })), new Set(events.map(e => e.id)), range));
     settings.calendar = { token: next ?? token, id: cfg.calendarId, since: token ? was!.since : range.floorMs, horizon: !token || from !== null ? range.ceilMs : was?.horizon };
     save();
     await drain('e', id => client.getEvent(cfg.account, cfg.calendarId, id), (_, e) => apply(e));

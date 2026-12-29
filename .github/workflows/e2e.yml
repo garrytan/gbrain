@@ -35,11 +35,15 @@ permissions:
 # push runs. Scheduled runs get their own `-nightly` group (as in test.yml):
 # sharing refs/heads/master with push runs let the next merge cancel the
 # nightly full corpus mid-shard (#6040).
-# A push to master is keyed by its commit, so a newer push never cancels it: the Release gate
-# (scripts/release-gate.ts) publishes only the release commit's own green runs.
+# Pushes to master run one at a time: a running run finishes, one more waits, and a newer push
+# replaces the waiting one. A replaced run shows as cancelled with no jobs and means "not run",
+# never red; the next run that starts tests a tree containing its commit.
+# Two kinds of push are keyed by commit instead, so nothing replaces them: a release commit
+# (titled `v<version> release`), because the Release gate (scripts/release-gate.ts) publishes only
+# that commit's own green runs, and a re-run, so it never takes the newest commit's waiting place.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.full_corpus && '-full-corpus' || '' }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && ((startsWith(github.event.head_commit.message, 'v0.') || startsWith(github.event.head_commit.message, 'v1.') || startsWith(github.event.head_commit.message, 'Release v') || github.run_attempt != 1) && github.sha || 'master-full')) || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.full_corpus && '-full-corpus' || '' }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   # Test results are never cached; selection and live-provider state vary by run.

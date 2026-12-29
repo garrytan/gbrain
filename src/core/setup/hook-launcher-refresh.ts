@@ -98,7 +98,9 @@ async function refreshSetup(log: (line: string) => void): Promise<void> {
         const receipt = readCodexSetupReceipt(record.path).setup;
         if (!receipt) continue;
         rerun = setupRerunArgv('codex', receipt).join(' ');
-        if (await startCodexServerWithSession(record.path)) log(`Codex: set ${CODEX_LAZY_START_KEY} = false under [features] in ${receipt.config_path}, so Codex starts gbrain with the session and its hooks can answer; set it to true to undo that.`);
+        const lazyStart = await startCodexServerWithSession(record.path);
+        if (lazyStart === 'removed') log(`Codex: took ${CODEX_LAZY_START_KEY} out of [features] in ${receipt.config_path}; the installed Codex does not know it and starts gbrain with the session anyway.`);
+        if (lazyStart === 'written') log(`Codex: set ${CODEX_LAZY_START_KEY} = false under [features] in ${receipt.config_path}, so Codex starts gbrain with the session and its hooks can answer; set it to true to undo that.`);
         const paths = codexSetupPaths(receipt.name);
         const hooks = codexHookCensus(paths.hooksPath).some((g) => g.lane === 'setup' && g.commands.some(needsLauncher));
         const mcp = !receipt.mcp_plugin && launcherLaneFindings().some((f) => f.harness === 'codex' && f.lane === 'mcp' && f.owner === 'setup' && f.detail.startsWith(`[mcp_servers.${receipt.name}]`));

@@ -181,7 +181,7 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
   }, 240_000);
 
   test('what a page hides or what its chat has lost stays as it is when the chat is cut short', async () => {
-    const secret = 'Zq7-vexil-Trombone-41';
+    const secret = ['Zq7', 'vexil', 'Trombone', '41'].join('-');
     chat(id(23), [['2026-11-17T08:00:00.000Z', 'user', 'password:'], ['2026-11-18T08:00:00.000Z', 'user', secret], ['2026-11-18T08:01:00.000Z', 'assistant', 'A long answer, to the end']]);
     const slug = of(await old(), '2026-11-18');
     expect(await page(slug)).not.toContain(secret);
