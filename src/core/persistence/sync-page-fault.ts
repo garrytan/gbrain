@@ -145,7 +145,7 @@ function base(entry: HoldEntry, slug: string, pageId: number | null, code: 'conc
  * page revision changes.
  */
 export function fileDriftHold(entry: HoldEntry, slug: string, pageId: number | null, intent: Pick<SyncIntent, 'content' | 'blobOid'>,
-  observed: { sides: 'database' | 'both' | 'unknown'; revision: string | null; proof: PageChangeProof | null; sharedOrigin: boolean; baseline?: string | null }): HeldEntry {
+  observed: { sides: 'database' | 'both' | 'unknown'; revision: string | null; proof: PageChangeProof | null; sharedOrigin: boolean; baseline?: string | null; differs?: string[] }): HeldEntry {
   const by = observed.proof ? `${observed.proof.operation} request ${observed.proof.request_id} wrote page ${slug} straight to the database` : `page ${slug} changed in the database`;
   const file = observed.sides === 'database' ? 'its file did not change in Git' : 'its file changed too';
   // GBRA-133: with no import record and no database write on record, nothing shows the database side changed.
@@ -153,11 +153,14 @@ export function fileDriftHold(entry: HoldEntry, slug: string, pageId: number | n
   const held = observed.sides === 'unknown' && !observed.proof
     ? `page ${slug} differs from its file and has no import record to tell whether the file or the database changed; the page also ${observed.baseline ? 'differs from the file at the last synced commit' : 'has no file at the last synced commit to compare with'}`
     : `${by} since the file was last imported and ${observed.sides === 'unknown' ? 'there is no import record to tell whether the file changed too' : file}`;
+  // #14544: `repair file-drift` can read the same page and file as equal, so the hold says what sync saw. Names only, never values.
+  const differs = (observed.differs ?? []).slice(0, 12).map(name => name.slice(0, 60));
   return base(entry, slug, pageId, 'file_drift',
-    `${entry.path}: ${held}, so sync held the import instead of overwriting the database version; the rest of the source synced.`,
+    `${entry.path}: ${held}, so sync held the import instead of overwriting the database version; the rest of the source synced.${differs.length ? ` Sync read a difference in: ${differs.join(', ')}.` : ''}`,
     intent.content ?? null, intent.blobOid, { sides: observed.sides, drift_version: FILE_DRIFT_VERSION, ...(entry.driftHistoryUnread ? { history_unread: true as const } : {}), ...(observed.sides !== 'database' ? { side: observed.sides } : {}), ...(observed.revision ? { page_revision: observed.revision } : {}),
       ...(observed.proof ? { competing_request_id: observed.proof.request_id, competing_operation: observed.proof.operation } : {}),
-      ...(observed.sharedOrigin ? { shared_origin: true as const } : {}) });
+      ...(observed.sharedOrigin ? { shared_origin: true as const } : {}),
+      ...(differs.length ? { differs } : {}) });
 }
 
 /**
