@@ -155,8 +155,15 @@ describe.skipIf(!PROGRAM)('sources with the real engine', () => {
     expect(sources.find((s: { source_id: string }) => s.source_id === 'notes')).toMatchObject({ status: 'error', error: expect.stringContaining(at('notes')) });
     expect(await found('quagswick', 'alice')).toEqual(['older']);
     expect((await gbrain(['sources', 'status', 'notes'])).out).toContain('trouble');
-    renameSync(at('away'), at('notes'));
-    expect((await gbrain(['sync'])).code).toBe(0);
+    // It was moved, and that can be said.
+    expect((await gbrain(['sources', 'add', 'notes', '--path', at('away')])).code).toBe(0);
+    commit('away', { 'three.md': 'The frobnitz fork\n' });
+    const back = await gbrain(['sync', '--source', 'notes']);
+    expect([back.code, back.err]).toEqual([0, '']);
+    expect(await found('frobnitz fork')).toContain('three');
+    expect((await listed()).notes).toMatchObject({ local_path: at('away'), federated: false });
+    await stop();
+    expect((await gbrain(['sync', '--source', 'notes'])).code).toBe(0);
   }, 60_000);
 
   test('what can\'t be followed is refused with what to do, and leaves nothing behind', async () => {

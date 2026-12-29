@@ -172,7 +172,7 @@ describe('gbrain query', () => {
     expect(gone.code).toBe(1);
     expect(gone.err).toContain('There is no rust-next brain');
     config();
-    for (const command of [['anomalies'], ['links', 'notes/kettle'], ['sources', 'list']]) {
+    for (const command of [['anomalies'], ['links', 'notes/kettle'], ['sources', 'remove', 'notes']]) {
       const refused = await gbrain(command);
       expect(refused.code).toBe(1);
       expect(refused.err).toContain('engine_capability_missing');

@@ -2105,6 +2105,15 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
+            "condition": "(command === 'sources' || command === 'sync') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
+            "thinClientCheck": false,
+            "unconditionalFor": []
+          },
+          {
             "condition": "command === 'capture' || command === 'forget' || command === 'call' || command === 'sources' && ['writer', 'reconcile', 'add', 'remove', 'archive', 'restore', 'purge', 'set-path', 'reclone'].includes(args[0]) || command === 'takes' && ['add', 'update', 'supersede', 'resolve', 'remove', 'rebuild'].includes(args[0]) && !hasHelpFlag(args)",
             "connectsEngine": true,
             "refusesThinClient": false,
@@ -2200,6 +2209,15 @@
         "hasSwitchCase": true,
         "phase": "post-connect",
         "preConnectRules": [
+          {
+            "condition": "(command === 'sources' || command === 'sync') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
+            "thinClientCheck": false,
+            "unconditionalFor": []
+          },
           {
             "condition": "command === 'sync' && (args.includes('--help') || args.includes('-h'))",
             "connectsEngine": false,

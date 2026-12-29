@@ -146,8 +146,10 @@ async function add(gbrain: GBrainConfig, config: RustNextConfig, args: string[])
   if (open && flags.has('--no-federated')) throw usage('--federated and --no-federated say opposite things.', 'Leave one of them out.');
   const there = (await all(config)).find(s => s.id === id);
   const root = resolve(path ?? clone ?? join(config.dir, 'files', id));
-  const same = !!there?.path && existsSync(root) && realpathSync(there.path) === realpathSync(root);
-  if (there?.path && !same) throw usage(`The source ${id} is ${there.path} already.`, 'Choose another name.');
+  const real = (folder?: string) => (folder && existsSync(folder) ? realpathSync(folder) : undefined);
+  const same = !!there?.path && real(there.path) === real(root) && real(root) !== undefined;
+  // One whose folder is gone can get another: that's how it's said that the folder was moved.
+  if (real(there?.path) && !same) throw usage(`The source ${id} is ${there!.path} already.`, 'Choose another name.');
   let made = false;
   if (!path && !same) {
     if (url) {
@@ -162,7 +164,7 @@ async function add(gbrain: GBrainConfig, config: RustNextConfig, args: string[])
   }
   let added: { added: boolean; open: boolean };
   try {
-    added = await ask(config, { op: 'add_source', place: { source: id, root, branch: there?.branch ?? branchOf(root), push: flags.has('--push') ? 'usual' : 'never' }, open }) as typeof added;
+    added = await ask(config, { op: 'add_source', place: { source: id, root, branch: same && there?.branch ? there.branch : branchOf(root), push: flags.has('--push') ? 'usual' : 'never' }, open }) as typeof added;
   } catch (e) {
     // Only what this made, and only once the engine has said that it doesn't have it.
     if (made && (e as OperationError).contractVersion === 1 && (e as OperationError).reason !== undefined) rmSync(root, { recursive: true, force: true });
