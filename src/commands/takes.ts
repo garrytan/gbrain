@@ -954,7 +954,7 @@ async function cmdRevisit(engine: BrainEngine, rest: string[]): Promise<void> {
     process.stderr.write('Usage: gbrain takes revisit <slug>\n');
     process.exit(1);
   }
-  const { existsSync, readFileSync, writeFileSync } = await import('node:fs');
+  const { appendFileSync, existsSync, readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
   const { execFileSync, spawnSync } = await import('node:child_process');
   const { loadConfig } = await import('../core/config.ts');
@@ -982,7 +982,7 @@ async function cmdRevisit(engine: BrainEngine, rest: string[]): Promise<void> {
   const existing = readFileSync(filePath, 'utf8');
   const marker = '\n<!-- gbrain:revisit -->\n';
   if (!existing.includes('<!-- gbrain:revisit -->')) {
-    writeFileSync(filePath, existing + marker);
+    appendFileSync(filePath, marker);
   }
   const editor = process.env.EDITOR || process.env.VISUAL || 'vi';
   process.stderr.write(`Opening ${filePath} in ${editor}...\n`);
