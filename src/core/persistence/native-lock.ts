@@ -62,6 +62,17 @@ export function nativeLockOsError(cause: unknown): string | undefined {
   return Object.entries(osConstants.errno).find(([, value]) => value === errno)?.[0] ?? `os_error_${errno}`;
 }
 
+/**
+ * #10967: why the addon did not load. When the operating system refused the file (Windows Smart App Control, a missing
+ * shared library), the same version reinstalled is refused again, so the message says what the system said. Paths are
+ * left out: a remote caller can read this message.
+ */
+export function nativeLockLoadMessage(cause: unknown, target: string): string {
+  if ((cause as { code?: unknown } | null)?.code !== 'ERR_DLOPEN_FAILED') return 'Cannot load the native writer lock addon; reinstall this GBrain version';
+  const said = (cause instanceof Error ? cause.message : '').replace(/\S*[\\/]\S*/g, '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  return `The operating system refused to load the native writer lock addon for ${target}${said ? `: ${said}` : ''}. Reinstalling the same version does not change that; see docs/ENGINES.md#native-lock-addon-refused`;
+}
+
 export interface NativeLockHandle {
   /** True after release. A released handle must not authorize further work. */
   readonly released: boolean;
@@ -131,7 +142,7 @@ function loadBindingSync(): NativeBinding {
     return binding;
   } catch (cause) {
     if (cause instanceof NativeLockUnavailableError) throw cause;
-    throw new NativeLockUnavailableError('Cannot load the native writer lock addon; reinstall this GBrain version', cause);
+    throw new NativeLockUnavailableError(nativeLockLoadMessage(cause, `${process.platform}-${process.arch}`), cause);
   }
 }
 
