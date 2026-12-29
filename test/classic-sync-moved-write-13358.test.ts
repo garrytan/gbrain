@@ -69,6 +69,7 @@ describe('classic sync, a note gbrain wrote and a commit held, moved before the 
       renameSync(join(b.root, 'inbox/idea.md'), join(b.root, 'projects/hiring.md')); b.commit();
     }, ['projects/hiring']],
     ['another note replaced it at its new place', b => { b.move(); writeFileSync(join(b.root, 'projects/idea.md'), HIRING); b.commit(); }, ['projects/idea']],
+    ['another note replaced it before the move', b => { writeFileSync(join(b.root, 'inbox/idea.md'), HIRING); b.commit(); b.move(); }, ['projects/idea']],
     ['another note replaced it there in a merge', b => {
       const git = (...args: string[]) => execFileSync('git', ['-C', b.root, '-c', 'user.name=Example', '-c', 'user.email=writer@example.invalid', ...args], { stdio: 'pipe' });
       git('branch', 'other'); b.move(); git('checkout', '-q', 'other');

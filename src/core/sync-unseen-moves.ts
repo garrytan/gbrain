@@ -31,7 +31,7 @@ interface Move { from: string; commit: string; similarity: number }
 async function readMoves(repo: string, from: string, to: string): Promise<Map<string, Move>> {
   const log = await gitAsync(repo, ['log', '--reverse', '--first-parent', '-m', '-z', '--format=%x1e%H %P', '-M', '--name-status', `${from}..${to}`], { raw: true, silenceStderr: true })
     .catch((error: Error) => { serr(`[sync] the moves between ${from.slice(0, 8)} and ${to.slice(0, 8)} could not be read from Git (${error.message.slice(0, 160)}): a note moved right after it was written may become a new page.`); return ''; });
-  const moves = new Map<string, Move>(), uses = new Map<string, string>(), tokens = log.split('\0');
+  const moves = new Map<string, Move>(), uses = new Map<string, string>(), edited = new Set<string>(), tokens = log.split('\0');
   const use = (path: string, what: string) => uses.set(path, (uses.get(path) ?? '') + what);
   let commit = '';
   for (let index = 0; index < tokens.length; index++) {
@@ -42,9 +42,9 @@ async function readMoves(repo: string, from: string, to: string): Promise<Map<st
       commit = hash;
     } else if (/^[A-Z]\d*$/.test(token)) {
       const path = tokens[++index]!, move = moves.get(path);
-      if (token === 'M') { if (move) move.similarity = Math.min(move.similarity, 99); continue; }
+      if (token === 'M') { edited.add(path); if (move) move.similarity = Math.min(move.similarity, 99); continue; }
       if (token[0] !== 'R') { use(path, token[0]!); continue; }
-      const now = tokens[++index]!, similarity = Number(token.slice(1));
+      const now = tokens[++index]!, similarity = Math.min(Number(token.slice(1)), edited.has(path) ? 99 : 100);
       use(path, 'o'); use(now, 'i');
       moves.delete(path);
       moves.set(now, move ? { ...move, similarity: Math.min(move.similarity, similarity) } : { from: path, commit, similarity });
