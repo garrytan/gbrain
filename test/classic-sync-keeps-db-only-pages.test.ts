@@ -55,15 +55,15 @@ for (const backend of testBackends()) describe(`[${backend}] a classic sync and 
   const many = (folder: string, n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`${folder}/n${i}.md`, note(`${folder} ${i}`)]));
 
   test('folders taken out of Git keep their pages, in a plain and a full sync; another removed note goes', async () => {
-    const { id, repo, sync, live } = await source({ 'people/alice-example.md': note('Alice'), 'people/gone.md': note('Gone'), 'meetings/m1.md': note('M1'), 'meetings/m2.md': note('M2'), 'Meeting Notes/m3.md': note('M3') });
-    put(repo, { 'gbrain.yml': declare('meetings/', 'Meeting Notes/') }); commit(repo, 'declare');
+    const { id, repo, sync, live } = await source({ 'people/alice-example.md': note('Alice'), 'people/gone.md': note('Gone'), 'meetings/m1.md': note('M1'), 'meetings/m2.md': note('M2'), 'Meeting Notes/m3.md': note('M3'), 'Réunions/m4.md': note('M4') });
+    put(repo, { 'gbrain.yml': declare('meetings/', 'Meeting Notes/', 'Réunions/') }); commit(repo, 'declare');
     await sync();
-    git(repo, 'rm', '-rq', '--cached', 'meetings', 'Meeting Notes', 'people/gone.md'); rmSync(join(repo, 'people/gone.md')); rmSync(join(repo, 'meetings/m1.md')); git(repo, 'commit', '-qm', 'untrack');
-    const kept = ['meeting-notes/m3', 'meetings/m1', 'meetings/m2', 'people/alice-example'];
+    git(repo, 'rm', '-rq', '--cached', 'meetings', 'Meeting Notes', 'Réunions', 'people/gone.md'); rmSync(join(repo, 'people/gone.md')); rmSync(join(repo, 'meetings/m1.md')); git(repo, 'commit', '-qm', 'untrack');
+    const kept = ['meeting-notes/m3', 'meetings/m1', 'meetings/m2', 'people/alice-example', 'reunions/m4'];
     expect((await sync({ dryRun: true })).result.deleted).toBe(1);
     const { result, said } = await sync();
     expect(result.deleted).toBe(1);
-    expect(said).toContain('Kept 3 page(s) of storage.db_only folders');
+    expect(said).toContain('Kept 4 page(s) of storage.db_only folders');
     expect(await live()).toEqual(kept);
     expect((await scanMissingRecordedFiles(engine, id))!.pages).toEqual([]);
     await sync({ full: true });
