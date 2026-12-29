@@ -107,7 +107,7 @@ for (const backend of testBackends()) {
       await allThere(engine, gone, STAYS);
     }
 
-    test('a file renamed onto a page that is there already, without managed writes', async () => {
+    async function unmanaged(body: (engine: BrainEngine, root: string) => Promise<void>): Promise<void> {
       const root = mkdtempSync(join(tmpdir(), 'gbrain-records-root-'));
       setup({ root });
       const pglite = new PGLiteEngine();
@@ -115,11 +115,45 @@ for (const backend of testBackends()) {
       try {
         if (!databaseUrl) { await pglite.connect({}); await pglite.initSchema(); }
         await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [root]);
-        await renamed(engine, root);
+        await body(engine, root);
       } finally { await close(); rmSync(root, { recursive: true, force: true }); }
-    }, 180_000);
+    }
 
+    test('a file renamed onto a page that is there already, without managed writes', () => unmanaged(renamed), 180_000);
     test('a file renamed onto a page that is there already, with managed writes', () => managed(({ engine, root }) => renamed(engine, root)), 180_000);
+
+    /** The name's page has a file of its own, which the renamed one replaces. Git reports a rename only when that file was never committed. */
+    const OWN_FILE = [['committed', true], ['never committed', false]] as const;
+    async function renamedOver(engine: BrainEngine, root: string, committed: boolean): Promise<void> {
+      if (committed) { writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.')); commit(root, 'second page'); }
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      if (!committed) await write(engine, async tx => {
+        await tx.putPage(STAYS, { type: 'person', title: 'Alice', compiled_truth: 'Alice leads design.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await tx.executeRaw("UPDATE pages SET source_path = $1 WHERE source_id = 'default' AND slug = $2", [`${STAYS}.md`, STAYS]);
+      });
+      const gone = await id(engine, GONE);
+      await records(engine, gone, GONE, STAYS);
+      renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`));
+      commit(root, 'rename');
+      expect((await sync(engine, root)).status).toBe('synced');
+      const again = await sync(engine, root);
+      expect([again.status, again.held ?? []]).toEqual(['up_to_date', []]);
+      await allThere(engine, gone, STAYS);
+    }
+    for (const [name, committed] of OWN_FILE) test(`a file renamed over the ${name} file of another page, with managed writes`, () => managed(({ engine, root }) => renamedOver(engine, root, committed)), 180_000);
+    for (const [name, committed] of OWN_FILE) test(`a file renamed over the ${name} file of another page, without managed writes`, () => unmanaged((engine, root) => renamedOver(engine, root, committed)), 180_000);
+
+    test('a page deleted while another page changes to something else takes nothing along', () => managed(async ({ engine, root }) => {
+      writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.')); commit(root, 'second page');
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      await records(engine, await id(engine, GONE), GONE, STAYS);
+      rmSync(join(root, `${GONE}.md`));
+      writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design and research.'));
+      commit(root, 'one deleted, one changed');
+      expect((await sync(engine, root)).status).toBe('synced');
+      expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [await id(engine, STAYS)])).toEqual([]);
+      expect(await engine.executeRaw("SELECT fact FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL", [STAYS])).toEqual([{ fact: 'Plays the cello' }]);
+    }), 180_000);
 
     test('a rename back and a rename again: the page keeps everything', () => managed(async ({ engine, root }) => {
       await renamed(engine, root);

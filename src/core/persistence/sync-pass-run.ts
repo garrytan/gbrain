@@ -393,6 +393,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const recheckOf = (entry: ShadowPath) => ({ ...(entry.state.hold?.moved ? { basisMoved: true as const } : {}), ...(entry.state.hold?.retryOnly ? { retryOnly: true as const } : {}) });
   const entries: PassEntry[] = [], collisions: SyncSlugCollision[] = [], skipped: ShadowPath[] = [], identity: Array<PassIdentityHoldItem & { origin: ShadowPath | null }> = [];
   const renamed = new Set<string>();
+  /** #13241: files that go onto a live page; the page of the deleted file each was renamed from, if any, joins that page. */
+  const ontoLive: Array<{ winner: ShadowPath; slug: string; pageId: number }> = [];
   let renames: Promise<{ map: Map<string, { from: string; identityHead?: string }> | null; reservedDest: Map<string, string> }> | null = null;
   const downgrades: DowngradedRename[] = [];
   const importByPath = new Map(imports.map(entry => [entry.path, entry]));
@@ -431,7 +433,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const inexact = map?.get(entry.path);
     const gitMoved = inexact && deleteEntries.has(inexact.from) && !renamed.has(inexact.from) ? leaving.get(inexact.from) : undefined;
     if (gitMoved?.pageId != null) return { gone: gitMoved, ...(inexact?.identityHead ? { identityHead: inexact.identityHead } : {}) };
-    if (moved.length === 1 && twins === 1 && moved[0]!.pageId != null) {
+    // `twins` counts files without a live page: this one, unless it goes onto its own.
+    if (moved.length === 1 && twins === (entry.state.page?.live ? 0 : 1) && moved[0]!.pageId != null) {
       const reserved = reservedDest.get(moved[0]!.path);
       if (!reserved || reserved === entry.path) return { gone: moved[0]! };
       return { deferred: moved[0]!, reserved };
@@ -519,13 +522,13 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision, ...(undoneFrom ? { undoneFrom } : {}) };
       if (entry.result.cls === 'drift' && entry.result.side === 'unknown' && entry.pageId !== null) historyOwed.set(built, entry);
       if (entry.slug) directSlugOwner.set(entry.slug, paths.sourcePath);
+      if (deleteEntries.size && entry.state.page.live && entry.pageId !== null) ontoLive.push({ winner: entry, slug: entry.slug!, pageId: entry.pageId });
       entries.push(built); continue;
     }
     const slug = slugOf.get(entry.path);
     if (!slug) { skipped.push(entry); continue; }
     claims.set(slug, [...claims.get(slug) ?? [], entry]);
   }
-  const ontoLive: Array<{ winner: ShadowPath; slug: string; pageId: number }> = [];
   const processClaimSlug = async (slug: string, claimants: ShadowPath[]) => {
     if (step.due()) await step.pause();
     const holder = holders.get(slug);
