@@ -3339,10 +3339,11 @@ for (const backend of backends) {
             const rlsRole = `gbrain_rls_probe_${randomUUID().slice(0, 8)}`;
             await peer.transaction(async tx => {
               await tx.executeRaw(`CREATE ROLE "${rlsRole}" NOSUPERUSER NOBYPASSRLS`);
-              await tx.executeRaw(`GRANT USAGE ON SCHEMA public TO "${rlsRole}"`);
-              await tx.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "${rlsRole}"`);
+              // Both table locks come before the grants: autovacuum holding `pages` waits for a granted table's catalog row, and a lock after it deadlocks.
               await tx.executeRaw('ALTER TABLE raw_data ENABLE ROW LEVEL SECURITY');
               await tx.executeRaw(`CREATE POLICY "p_${rlsRole}" ON pages FOR SELECT TO "${rlsRole}" USING (true)`);
+              await tx.executeRaw(`GRANT USAGE ON SCHEMA public TO "${rlsRole}"`);
+              await tx.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "${rlsRole}"`);
               await tx.executeRaw(`SET LOCAL ROLE "${rlsRole}"`);
               // Even though raw_data and slug_aliases have 0 policies for rlsRole (invisible rows), all 3 SQL guards MUST fail closed!
               expect(await phantomHasUnmovedRows(tx, koraStub2.page.id, sourceId, 'kora')).toBe(true);
