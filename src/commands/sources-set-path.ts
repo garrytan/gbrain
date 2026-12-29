@@ -20,6 +20,7 @@ import { msysToNativePath } from '../core/path-confine.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { assertNoOverlappingPath, SourceOpError } from '../core/sources-ops.ts';
 import { parseSourceConfig } from '../core/sources-load.ts';
+import { automaticSyncLine } from '../core/sync-policy.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../core/source-config-sql.ts';
 import { defaultCloneDir, isInsideManagedClonesDir } from '../core/url-clone.ts';
 import { OperationError } from '../core/ops/contract.ts';
@@ -138,6 +139,8 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
   if (clearManagedClone) {
     console.log(`Cleared managed_clone on source "${id}": sync and sources restore will not re-clone over ${path}.`);
   }
+  const syncOff = automaticSyncLine(id, existingConfig);
+  if (syncOff) console.log(syncOff);
   console.log('Run `gbrain doctor` to confirm the change resolves any related warning.');
 }
 
