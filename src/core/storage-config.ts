@@ -1,6 +1,6 @@
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join } from 'path';
-import { slugifyPath } from './sync.ts';
+import { slugifyPath, slugifySegment } from './sync.ts';
 
 /**
  * Storage tier configuration loaded from gbrain.yml.
@@ -284,6 +284,7 @@ export function validateStorageConfig(config: StorageConfig): string[] {
  *   1. Cosmetic fixups are applied silently with a one-time info message
  *      naming what changed:
  *        - missing trailing `/` is added
+ *        - `*` and `**` at the end are dropped: they say what is in the folder
  *        - `./` or `/` in front is dropped (the paths are relative to the source root either way), and so are `//` and `/./`
  *      The message helps the user learn the canonical form without nagging.
  *   2. Semantic problems THROW (don't return warnings):
@@ -294,10 +295,11 @@ export function validateStorageConfig(config: StorageConfig): string[] {
  */
 let _normalizationInfoEmitted = false;
 
-/** `./Meeting Notes` as `Meeting Notes/`; '' when it names no directory. The name on disk stays: .gitignore and `git add` match that one. */
+/** `./Meeting Notes` as `Meeting Notes/`, and `drafts/*` or `drafts/**`, all that is in a folder, as `drafts/`; '' when it names no directory of the source, as with `..`. The name on disk stays: .gitignore and `git add` match that one. */
 function canonicalDir(dir: string): string {
   const parts = dir.split('/').filter(part => part && part !== '.');
-  return parts.length ? `${parts.join('/')}/` : '';
+  while (/^\*+$/.test(parts.at(-1) ?? '')) parts.pop();
+  return parts.length && !parts.includes('..') ? `${parts.join('/')}/` : '';
 }
 
 export function normalizeAndValidateStorageConfig(input: StorageConfig): StorageConfig {
@@ -350,6 +352,18 @@ function slugPrefixes(dir: string): string[] {
     tierDirPrefixes.set(dir, prefixes);
   }
   return prefixes;
+}
+
+/** The folders on disk that hold a declared directory's pages: of its name, or with a name that gives the same slugs. A symbolic link isn't one. */
+export function foldersOnDisk(root: string, dir: string): string[] {
+  let found = [''];
+  for (const part of dir.split('/').filter(Boolean)) {
+    const slug = slugifySegment(part);
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- root is the operator-configured local sync repo and `base` is built from names this loop listed under it; listing only
+    found = found.flatMap(base => readdirSync(join(root, base), { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && (entry.name === part || (slug !== '' && slugifySegment(entry.name) === slug))).map(entry => `${base}${entry.name}/`));
+  }
+  return found;
 }
 
 /**

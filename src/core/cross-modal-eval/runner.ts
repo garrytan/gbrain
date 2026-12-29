@@ -31,7 +31,7 @@ import {
 import { priceFor, type PricingOverrides } from '../budget/reservation-cost.ts';
 import { noPricingGuidance, noPricingMessage } from '../budget/no-pricing.ts';
 import { estimateTokens } from '../search/token-budget.ts';
-import { TIER_DEFAULTS } from '../model-config.ts';
+import { frontierModel } from '../eval/frontier-models.ts';
 
 export const RECEIPT_SCHEMA_VERSION = 1;
 
@@ -45,8 +45,8 @@ export const DEFAULT_DIMENSIONS: string[] = [
 ];
 
 /**
- * Default 3-provider slot configuration. Implementer should refresh the
- * model strings alongside model-family bumps in CLAUDE.md.
+ * Default 3-provider slot configuration. The Google, Anthropic and OpenAI
+ * models come from the eval list (`../eval/frontier-models.json`).
  *
  * The model strings here resolve through `src/core/ai/recipes/`. Each slot
  * uses a distinct family so blind spots don't correlate. Override via
@@ -56,8 +56,8 @@ export const DEFAULT_SLOTS: SlotConfig[] = [
   // Three distinct provider families (Google, Anthropic, DeepSeek).
   // Every default MUST be listed in its recipe's chat touchpoint and priced
   // canonically (pinned by test/cross-modal-default-slots.test.ts).
-  { id: 'A', model: 'google:gemini-4-neon' },
-  { id: 'B', model: TIER_DEFAULTS.deep },
+  { id: 'A', model: frontierModel('google/frontier') },
+  { id: 'B', model: frontierModel('anthropic/opus') },
   { id: 'C', model: 'deepseek:deepseek-v4-pro' },
 ];
 
@@ -66,7 +66,7 @@ export const DEFAULT_SLOTS: SlotConfig[] = [
  * provider substitute for an unkeyed default slot (GST-6499). Must stay listed
  * in the OpenAI recipe chat touchpoint and priced in CANONICAL_PRICING.
  */
-export const CROSS_MODAL_OPENAI_FRONTIER_MODEL = 'openai:gpt-6.3-astra';
+export const CROSS_MODAL_OPENAI_FRONTIER_MODEL = frontierModel('openai/frontier');
 
 export interface SlotConfig {
   id: string;

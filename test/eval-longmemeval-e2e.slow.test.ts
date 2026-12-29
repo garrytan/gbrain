@@ -21,14 +21,15 @@ import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
+import { frontierModel } from '../src/core/eval/frontier-models.ts';
 import { runEvalLongMemEval } from '../src/commands/eval-longmemeval.ts';
 import type { LongMemEvalQuestion } from '../src/eval/longmemeval/adapter.ts';
 import { createBenchmarkBrain } from '../src/eval/longmemeval/harness.ts';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { makeStubClient } from './helpers/longmemeval-stub.ts';
-import { readerConfigHash, resolveReaderConfig } from '../src/eval/longmemeval/reader.ts';
+import { readerConfigHash, resolveReaderConfig, withThinkingRoom } from '../src/eval/longmemeval/reader.ts';
 
-const READER_PINS = { reader_config_hash: readerConfigHash(resolveReaderConfig(), 'anthropic:claude-sonnet-5-5') };
+const READER_PINS = { reader_config_hash: readerConfigHash(withThinkingRoom(resolveReaderConfig(), frontierModel('anthropic/sonnet')), frontierModel('anthropic/sonnet')) };
 
 /** Run with process.exit + stderr captured (the harness exits non-zero on gates). */
 async function runCapturing(args: string[], runOpts: Parameters<typeof runEvalLongMemEval>[1]): Promise<{ code: number | null; stderr: string }> {

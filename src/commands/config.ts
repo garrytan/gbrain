@@ -1189,7 +1189,9 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         // mount must not opt the host's conversations into banking.
         console.log(`[config] mounted brain selected — the machine-local mirror belongs to the host brain and is untouched (DB row only; the mount's serve reads the DB plane).`);
       }
+      let wasOff = false;
       try {
+        wasOff = await engine.getConfig('memory.auto_writeback') === 'off';
         await engine.setConfig(key, normalized);
       } catch (e) {
         // Non-zero exit (adversarial review, this wave): the serve-side gate
@@ -1205,6 +1207,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       if (key === 'memory.auto_writeback' && normalized !== 'off') {
         console.log('Ambient writeback enabled. Running stdio serves pick it up on restart; HTTP serves on the next request.');
         console.log('To install the managed harness instruction blocks: gbrain bootstrap harness --yes');
+        if (wasOff) console.log((await import('../core/facts/writeback-config.ts')).WRITEBACK_OPEN_SESSION_NOTE);
       }
       if (key === 'memory.auto_writeback' && normalized === 'off') {
         // The off switch gates instructions + extraction immediately, but
