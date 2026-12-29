@@ -1,0 +1,110 @@
+// A full sync of a source whose last synced commit is in no branch of the checkout any more keeps the pages whose files are
+// gone, names them, and writes nothing into the checkout. PGLite, and Postgres when DATABASE_URL names an empty test database.
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { performSync } from '../src/commands/sync.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...a], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+const note = (title: string) => `---\ntitle: ${title}\ntype: note\n---\nThe text of ${title}.\n`;
+const commit = (repo: string, files: Record<string, string>, message: string) => {
+  for (const [path, title] of Object.entries(files)) { mkdirSync(join(repo, path, '..'), { recursive: true }); writeFileSync(join(repo, path), note(title)); }
+  git(repo, 'add', '-A'); git(repo, 'commit', '-qm', message);
+};
+
+for (const backend of testBackends()) describe(`[${backend}] full sync without the last synced commit in a branch`, () => {
+  let engine: PGLiteEngine | PostgresEngine;
+  let home: string;
+  beforeAll(async () => {
+    home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-removed-note-')));
+    engine = backend === 'postgres' ? new PostgresEngine() : new PGLiteEngine();
+    await engine.connect(backend === 'postgres' ? { database_url: requirePostgresTestDatabase() } : {});
+    await engine.initSchema();
+  }, 120_000);
+  afterAll(async () => { await engine.disconnect(); rmSync(home, { recursive: true, force: true }); });
+
+  /** A new Git source `id` with notes/plan.md, synced once per later call of `sync`. */
+  async function source(id: string) {
+    const repo = join(home, id);
+    mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    commit(repo, { 'notes/plan.md': 'Plan' }, 'plan');
+    await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', [id, repo]);
+    const sync = (extra: Record<string, unknown> = {}, repoPath = repo) => withEnv({ GBRAIN_HOME: home }, () =>
+      performSync(engine, { repoPath, sourceId: id, noPull: true, noEmbed: true, concurrency: 1, ...extra } as never));
+    const live = async () => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY slug', [id])).map(r => r.slug);
+    return { repo, sync, live };
+  }
+
+  test('a folder purged from the whole history (rewrite, reflog expire, gc) is not written back', async () => {
+    const { repo, sync, live } = await source('alpha-example');
+    commit(repo, { 'private/journal.md': 'Journal' }, 'journal');
+    await sync();
+    git(repo, 'checkout', '-q', '--orphan', 'clean');
+    git(repo, 'rm', '-r', '-q', '-f', 'private');
+    git(repo, 'commit', '-qm', 'history without private/');
+    git(repo, 'branch', '-D', 'main'); git(repo, 'branch', '-m', 'main');
+    git(repo, 'reflog', 'expire', '--expire=now', '--all'); git(repo, 'gc', '-q', '--prune=now');
+    await sync();
+    expect(existsSync(join(repo, 'private', 'journal.md'))).toBe(false);
+    await sync({ full: true });
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+    expect(await live()).toEqual(['notes/plan', 'private/journal']); // the text is still in the brain; deleting it is the owner's call
+  }, 60_000);
+
+  test('a commit dropped by a rebase: its note keeps its page and is not written back; a note never committed still is', async () => {
+    const { repo, sync, live } = await source('bravo-example');
+    commit(repo, { 'notes/idea.md': 'Idea' }, 'idea');
+    writeFileSync(join(repo, 'notes', 'draft.md'), note('Draft'));
+    await sync();
+    await sync({ full: true, includeGitignored: true });
+    expect(await live()).toEqual(['notes/draft', 'notes/idea', 'notes/plan']);
+    rmSync(join(repo, 'notes', 'draft.md'));
+    git(repo, 'rebase', '-q', '--onto', 'HEAD~1', 'HEAD', 'main');
+    await sync({ full: true });
+    expect(git(repo, 'status', '--porcelain')).toBe('?? notes/draft.md');
+    expect(await live()).toEqual(['notes/draft', 'notes/idea', 'notes/plan']);
+    await sync({ full: true });
+    expect(existsSync(join(repo, 'notes', 'idea.md'))).toBe(false);
+    expect(await live()).toContain('notes/idea');
+  }, 60_000);
+
+  test('a source pointed at another repository: its notes are not written into that project', async () => {
+    const { sync, live } = await source('charlie-example');
+    await sync();
+    const other = join(home, 'other-project');
+    mkdirSync(other);
+    git(other, 'init', '-q', '-b', 'main');
+    commit(other, { 'docs/readme-example.md': 'Readme' }, 'other project');
+    await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'charlie-example'", [other]);
+    await sync({}, other);
+    expect(git(other, 'status', '--porcelain')).toBe('');
+    expect(await live()).toContain('notes/plan');
+  }, 60_000);
+
+  test('notes another computer committed and has not pushed: sync --full does not write them here, and the later pull links them again', async () => {
+    const { repo: laptop, sync, live } = await source('delta-example');
+    const origin = join(home, 'delta-origin.git'), desktop = join(home, 'delta-desktop');
+    git(home, 'clone', '-q', '--bare', laptop, origin); git(home, 'clone', '-q', origin, desktop);
+    git(laptop, 'remote', 'add', 'origin', origin);
+    const journal = async () => (await engine.executeRaw("SELECT source_path, database_only_reason FROM pages WHERE source_id = 'delta-example' AND slug = 'private/journal' AND deleted_at IS NULL"))[0];
+    const linked = { source_path: 'private/journal.md', database_only_reason: null };
+    commit(laptop, { 'private/journal.md': 'Journal' }, 'journal, not pushed');
+    await sync();
+    await sync({ full: true }, desktop); // not the source's directory: nothing about the page changes
+    expect(await journal()).toEqual(linked);
+    await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'delta-example'", [desktop]);
+    await sync({ full: true }, desktop);
+    expect(git(desktop, 'status', '--porcelain')).toBe('');
+    git(laptop, 'push', '-q', 'origin', 'main'); git(desktop, 'pull', '-q', '--ff-only');
+    await sync({}, desktop);
+    expect(await live()).toEqual(['notes/plan', 'private/journal']);
+    expect(await journal()).toEqual(linked);
+  }, 60_000);
+});

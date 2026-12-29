@@ -50,6 +50,7 @@ import { embedMultimodal, currentEmbeddingSignature } from './embedding.ts';
 import { embedBatchKeepingUsable, embedBatchWithBackoff } from './embed-retry.ts';
 import { keptEmbedVectors } from './ai/embed-batch-plan.ts';
 import { slugifyPath, slugifyCodePath, isCodeFilePath, hasMalformedPathSegment } from './sync.ts';
+import { STORAGE_PATH_HELD } from './engine-sql/files.ts';
 import { addCodeReferenceLinks } from './engine-sql/links.ts';
 import type { ChunkInput, Page, PageInput, PageType } from './types.ts';
 import { assertPageRevision, type PageSnapshot } from './page-state/types.ts';
@@ -1577,12 +1578,17 @@ async function applyImportTransaction(tx: BrainEngine, spec: ImportTransactionSp
   if (spec.file) {
     // page_id resolution after putPage so the new row's id is available.
     const stored = await tx.getPage(spec.slug, txOpts);
-    await tx.upsertFile({
-      ...spec.file,
-      source_id: sourceId,
-      page_slug: spec.slug,
-      page_id: stored?.id ?? null,
-    });
+    try {
+      await tx.upsertFile({
+        ...spec.file,
+        source_id: sourceId,
+        page_slug: spec.slug,
+        page_id: stored?.id ?? null,
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code !== STORAGE_PATH_HELD) throw error;
+      process.stderr.write(`[import] ${spec.slug}: saved without a file record, because ${spec.file.storage_path} is the attachment of another page or source\n`);
+    }
   }
   if (spec.chunks !== undefined) {
     await tx.deleteChunks(spec.slug, txOpts);
