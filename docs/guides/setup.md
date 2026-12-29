@@ -282,6 +282,17 @@ already names a member, one a plugin serves, or one on a host running OpenClaw o
 Hermes; `--no-stdio-member` leaves the entry unbound. With `--transcripts`, setup
 prints one line per imported call with its readers, and each name it could not
 match with the `gbrain repair visibility` command that adds a reader.
+<a id="own-agent"></a>
+**On a brain only you use, your agent reads what is marked private.** When setup creates the brain, it
+names you the owner (your login name as a member id) and ties the entry to you, so your agent finds
+private pages, also the ones it saved itself. A harness you add later on that brain is tied too. On a
+brain you already have, setup changes nothing by itself and prints a note:
+`gbrain setup claude-code --as-owner` (or `codex`) is your yes. Setup never does this where OpenClaw,
+Hermes or a Claude Code chat-channel plugin runs, where a gbrain plugin serves the harness, or on a brain
+with other members; `--no-stdio-member` leaves the entry bound to nobody. If you let other people talk to
+that harness later, for example through a chat channel, run setup again with `--no-stdio-member`. A tied entry always opens the
+brain it was set up for, so if you later mount other brains, name one with `--brain` to reach it.
+
 For a Claude Code or Codex install only one person uses, bind that harness alone:
 `gbrain setup claude-code --stdio-member <member>` (or `codex`) writes
 `serve --stdio-member <member>` into that harness's MCP entry, so its sessions read
@@ -289,7 +300,7 @@ as that member, including pages only that member may read. Other harnesses on th
 machine, and other machines that open the same brain (PGLite or Postgres), are
 unchanged. The member must be enabled (or one of `--members` in the same run).
 Re-runs, `gbrain post-upgrade` and doctor fixes keep the entry's member and never
-add one outside that company case; `--no-stdio-member` removes it, also on a brain that serves several
+add one outside these cases; `--no-stdio-member` removes it, also on a brain that serves several
 people. Setup refuses `--stdio-member` where OpenClaw or Hermes is installed,
 because those harnesses serve several people, and `gbrain serve` refuses to start
 with the flag there too: a bot that answers several people runs

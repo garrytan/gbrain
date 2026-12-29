@@ -655,6 +655,12 @@ export async function preparePageAdmission(ctx: OperationContext,
     throw new OperationError('invalid_params', 'keep_hidden_rows is reserved for trusted local ingestion.',
       'Drop keep_hidden_rows and submit the page without it; a remote put_page already keeps the rows its caller could not read.');
   }
+  // The way back from the Rust engine (brain-copy/bring-back.ts) has every fact of the page from there, so its table alone says which are over. It names
+  // the file it may write over by its hash, once it has kept a copy (page-prepare.ts, compareFileTarget).
+  if (Object.hasOwn(input.params, 'brought_back') && (!['put_page', 'delete_page', 'restore_page'].includes(input.operation) || ctx.remote !== false || input.params.brought_back !== true && !/^[0-9a-f]{64}$/.test(String(input.params.brought_back)))) {
+    throw new OperationError('invalid_params', 'brought_back is reserved for the way back from the Rust engine.',
+      'Drop brought_back and submit the page without it; to remove a fact, use forget.');
+  }
   if (Object.hasOwn(input.params, 'defer_embedding') && (input.operation !== 'put_page' || ctx.remote !== false || typeof input.params.defer_embedding !== 'boolean')) {
     throw new OperationError('invalid_params', 'defer_embedding is reserved for trusted local imports.',
       'Drop defer_embedding and submit the page without it; deferred embedding is reserved for local CLI imports.');

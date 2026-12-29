@@ -18,7 +18,7 @@ import { acquireNativeLock, tryAcquireNativeLock, type NativeLockHandle } from '
 import { acquireShared, deferToLease, exclusiveAcquired, foreignWaiterAhead, joinLease, noteWaiting, yieldLease } from './worktree-lease.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots, withFilesystemPublication } from './filesystem-guard.ts';
 import { assertPhysicalRoot, claimPhysicalRoot, preparePhysicalRootTransfer, readPhysicalRootReservation, restampPhysicalRoot } from './physical-root.ts';
-import { assertPhysicalRootReservation, lostReservationStamp, physicalRootDirectoryChangedError, readPhysicalRootStamp, takenOverElsewhere } from './physical-root-record.ts';
+import { adoptTransferredRootStamp, assertPhysicalRootReservation, lostReservationStamp, physicalRootDirectoryChangedError, readPhysicalRootStamp, replacePhysicalRootReservation, takenOverElsewhere } from './physical-root-record.ts';
 import { checkoutGitMetadata, nativeFilesystemPath } from './root-registry.ts';
 import { assertWriterAdminState } from './admin-intent.ts';
 import { readGraduationRow } from './graduation-schema.ts';
@@ -33,6 +33,7 @@ import type { RawSqlEngine } from './model.ts';
 import { readWedgedPhysicalRootReservation } from './physical-root-record.ts';
 import { getWorktreeBindingRaw, type GitDurabilitySetting, type WorktreeBinding } from '../engine-sql/write-misc.ts';
 import { claimWorktreeBinding } from '../engine-sql/worktree-claim.ts';
+import { recordAdoption } from '../engine-sql/checkout-copy.ts';
 import { writerAdminTransaction } from '../engine-sql/writer-admin.ts';
 
 const writerStatusFix = (sourceId: string): Action => readFix(
@@ -509,6 +510,8 @@ export async function acceptWriterTransfer(engine: BrainEngine, sourceId: string
   const crossHost = binding.owner_host_id !== hostId;
   const ownerDurability = async (sql: SqlEngine): Promise<GitDurabilitySetting> => (await getWorktreeBinding(sql, sourceId, binding.owner_host_id))?.git_durability ?? null;
   let probed = false, probeFailure: string | undefined;
+  // #7671: after a takeover (`set-path`) the new epoch names one folder too, or a copy on another computer that answers to this host could write again.
+  const adoption = !opts.dryRun && binding.adoption ? `${BigInt(expectedEpoch) + 1n}:${randomUUID()}` : null;
   const lock = await acquireNativeLock(coordination, { timeoutMs: 5000 });
   if (!lock) throw opError('write_pending', 'Successor worktree is busy.',
     `Another gbrain process holds the successor checkout's coordination lock, so source ${sourceId}'s transfer was not accepted. Run transfer accept again once that process has finished.`,
@@ -554,9 +557,16 @@ export async function acceptWriterTransfer(engine: BrainEngine, sourceId: string
       await store.upsertHostBinding({ worktreeId: binding.worktree_id, hostId, localPath: root, coordinationPath: coordination, gitDurability: carried, carryDurability: crossHost });
       const contentReceipts = await (await import('../shared-skills/receipt-root.ts')).rebindContentReceipts(store, [binding.worktree_id], hostId);
       await store.acceptWorktreeOwner(binding.worktree_id, hostId);
+      if (adoption) await recordAdoption(tx, binding.worktree_id, adoption);
       await refreshManagedFilesystemRoots(tx, managedFilesystemDatastorePath(engine));
       return { content_receipts: contentReceipts, ...(from === 'enabled' && probeFailure ? { durability_probe_failure: probeFailure } : {}) };
     });
+    const reservation = adoption && readPhysicalRootReservation(root);
+    if (reservation) {
+      const next = { ...reservation, adoption };
+      replacePhysicalRootReservation(root, reservation, next);
+      adoptTransferredRootStamp(root, next); // the stamp names it too: a reservation that is lost is written again from it
+    }
     if (!opts.dryRun) await refreshManagedFilesystemRoots(engine, managedFilesystemDatastorePath(engine)).catch(() => {});
     return accepted;
   } finally { await lock.release(); }

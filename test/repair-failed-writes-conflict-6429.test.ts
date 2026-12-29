@@ -77,7 +77,7 @@ async function retryCase(engine: BrainEngine): Promise<void> {
       const scope = await resolveRepairScope(engine, sourceId);
       const preview = await (await repairRunner(engine, { apply: false, logger })).run('failed-writes', scope, { explicit: true, sourceFlag: sourceId });
       // The replay attempt is refused too: two conflict rows (the original and its attempt, which carries a different digest).
-      await (await repairRunner(engine, { apply: true, logger })).run('failed-writes', scope, { explicit: true, sourceFlag: sourceId, expect: preview.apply_command.split('--expect ')[1] });
+      await (await repairRunner(engine, { apply: true, logger })).run('failed-writes', scope, { explicit: true, sourceFlag: sourceId, expect: preview.apply_command!.split('--expect ')[1] });
       const [conflicts] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM persistence_requests WHERE source_id=$1 AND operation='remember' AND state='conflict'`, [sourceId]);
       expect(conflicts.n).toBe(2);
       expect((await lostCallerWritesCheck(engine, [sourceId])).details).toMatchObject({ count: 1 });
@@ -135,7 +135,7 @@ async function conflictCase(engine: BrainEngine): Promise<void> {
 
       // Replaying while the file still differs refuses the same way and is classified, not retried blindly (W4.11).
       const stillDrifted = await (await repairRunner(engine, { apply: true, logger })).run('failed-writes', scope,
-        { explicit: true, sourceFlag: sourceId, expect: preview.apply_command.split('--expect ')[1] });
+        { explicit: true, sourceFlag: sourceId, expect: preview.apply_command!.split('--expect ')[1] });
       expect(stillDrifted.outcomes).toEqual({ file_database_drift: 1 });
       const classified = await (await repairRunner(engine, { apply: false, logger })).run('failed-writes', scope, { explicit: true, sourceFlag: sourceId });
       expect((classified.listing ?? []).map(entry => entry.class)).toEqual(['file_database_drift']);
@@ -148,7 +148,7 @@ async function conflictCase(engine: BrainEngine): Promise<void> {
       const again = await (await repairRunner(engine, { apply: false, logger })).run('failed-writes', scope, { explicit: true, sourceFlag: sourceId });
       expect((again.listing ?? []).map(entry => entry.class)).toEqual(['replay']);
       const applied = await (await repairRunner(engine, { apply: true, logger })).run('failed-writes', scope,
-        { explicit: true, sourceFlag: sourceId, expect: again.apply_command.split('--expect ')[1] });
+        { explicit: true, sourceFlag: sourceId, expect: again.apply_command!.split('--expect ')[1] });
       expect(applied.outcomes).toEqual({ replayed: 1 });
       const [fact] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM facts WHERE source_id=$1 AND fact LIKE 'Acme Example moved to Austin%'`, [sourceId]);
       expect(fact.n).toBe(1);

@@ -72,6 +72,7 @@ import { memoryLine, type MemoryCheck } from './init-first-value.ts';
 import { parseTeamRoster, teamBlocked, teamPreflight, teamRules } from './access-team.ts';
 import { hostBrainChosen, runTeamServerSetup } from './setup-team-server.ts';
 import { ensureSoloSetupAudience, isMultiUserSetup, loginOwnerId, readServesStatus, sharedStdioHarness, servesAfterLayout, servesApply, servesLines, servesOk, servesPreflight, type EntryBinding, type ServesOutcome, type ServesPlan } from './setup-serves.ts';
+import { nameOwner, ownAgentTie, ownForms } from './setup-owner-tie.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import { SETUP_CAPABILITIES, SETUP_CAPABILITY_TABLE_VERSION, SETUP_HARNESSES, capabilityRows, isSetupHarness } from '../core/setup/capabilities.ts';
 import {
@@ -196,6 +197,8 @@ interface SetupFlags {
   /** GST-363: written into this harness's MCP entry as serve --stdio-member; never into config. */
   stdioMember?: string;
   noStdioMember: boolean;
+  /** The user's yes: this harness's agent may read what the brain keeps private (setup-owner-tie.ts). */
+  asOwner?: boolean;
   /** GST-2731: the brain's shape (setup-brain-layout.ts); unset leaves it as it is. */
   brain?: BrainShape;
   /** GST-2731: the notes folder imported read only with --shape personal; null for --notes none. */
@@ -283,6 +286,8 @@ function parseFlags(args: string[]): SetupFlags | string {
   let stdioMember: string | undefined;
   try { stdioMember = parseStdioMemberFlag(args); } catch (e) { return `${(e as Error).message}; nothing was written`; }
   const noStdioMember = args.includes('--no-stdio-member');
+  const asOwner = args.includes('--as-owner');
+  if (asOwner && (noStdioMember || stdioMember !== undefined || !['claude-code', 'codex'].includes(positionals[0] ?? '') || args.includes('--instructions-only') || args.includes('--remove'))) return '--as-owner ties the MCP entry setup writes for claude-code or codex to the brain owner (not with --stdio-member, --no-stdio-member, --instructions-only or --remove); nothing was written';
   if (stdioMember !== undefined && noStdioMember) return 'pass --stdio-member or --no-stdio-member, not both';
   const memberFlag = stdioMember !== undefined ? '--stdio-member' : noStdioMember ? '--no-stdio-member' : null;
   if (memberFlag && (!['claude-code', 'codex'].includes(positionals[0] ?? '') || args.includes('--instructions-only') || args.includes('--remove'))) return `${memberFlag} changes the stdio MCP entry setup writes for claude-code or codex (not --instructions-only or --remove); nothing was written`;
@@ -394,6 +399,7 @@ function parseFlags(args: string[]): SetupFlags | string {
     ...(owner !== undefined ? { owner } : {}),
     ...(stdioMember !== undefined ? { stdioMember } : {}),
     noStdioMember,
+    ...(asOwner ? { asOwner } : {}),
     ...layout,
     ...(household ? { householdRun: { members: value('--household-members'), status: args.includes('--status'), resume: value('--resume'), receipt: value('--receipt') } } : {}),
     ...(team ? { teamRun: { members: value('--members')!, ...(value('--groups') !== undefined ? { groups: value('--groups') } : {}) } } : {}),
@@ -657,10 +663,11 @@ async function runSetupBranches(argv: string[], deps: { openclaw?: { bin?: strin
     };
     let found = inspectClaudeSetup(plan);
     // An entry identical to setup's own except that it lists everything (the form before the verbs listing default) is kept as it is.
-    if (found.mcp.state === 'unowned' && !prior && chosenSurface === undefined && plan.advertise) {
-      const listed: ClaudeSetupPlan = { ...plan, advertise: null };
-      const again = inspectClaudeSetup(listed);
-      if (again.mcp.state === 'current') { plan = listed; found = again; }
+    if (found.mcp.state === 'unowned' && !prior) {
+      for (const listed of [plan, ...(chosenSurface === undefined && plan.advertise ? [{ ...plan, advertise: null }] : [])].flatMap(p => ownForms(p, flags))) {
+        const again = inspectClaudeSetup(listed);
+        if (again.mcp.state === 'current') { plan = listed; found = again; break; }
+      }
     } else if (found.mcp.state === 'adoptable' && chosenSurface === undefined) { surface = isRegistrationSurface(cfg?.mcp_surface) ? cfg.mcp_surface : 'full'; plan = { ...plan, surface, advertise: null }; }
     let binding = entryBinding(flags, found.mcp.stdioMember);
     const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, binding));
@@ -703,6 +710,18 @@ async function runSetupBranches(argv: string[], deps: { openclaw?: { bin?: strin
     const unbound = householdTieRefusal(flags, servesPlan, binding, !!pluginOwner, tie, 'claude-code');
     if (unbound) return refuse(unbound, out);
     if (tie) { binding = { member: tie, previous: binding.previous }; plan = { ...plan, stdioMember: tie }; found = inspectClaudeSetup(plan); target.stdio_member = tie; say(out, `note: ${tieNote(tie)}`); }
+    const own = tie ? null : ownAgentTie({ harness: 'claude-code', flags, binding, hasBrain: !!cfg, status: servesPlan.status, plugin: !!pluginOwner, entry: found.mcp.state === 'absent' ? 'none' : prior ? 'setup' : 'by-hand' });
+    if (own instanceof OperationError) return refuse(own, out);
+    if (own?.note) { notes.push(own.note); say(out, `note: ${own.note}`); }
+    if (own?.owner) {
+      if (own.name && cfg && !flags.dryRun) nameOwner(launcher, own.owner, servesPlan.status);
+      const pin = brainId ?? pinSetupBrain(prior?.brain_id, true);
+      binding = { member: own.owner, previous: binding.previous };
+      plan = { ...plan, stdioMember: own.owner, ...(pin ? { brainId: pin } : {}) };
+      found = inspectClaudeSetup(plan);
+      Object.assign(target, { stdio_member: own.owner, brain: { ...target.brain, ...(pin ? { id: pin } : {}) } });
+      if (servesPlan.status) servesPlan.status = { ...servesPlan.status, owner: own.owner, enabled_members: [...new Set([...servesPlan.status.enabled_members, own.owner])] };
+    }
 
     const brainCreate = !cfg;
     const initArgv = [launcher, 'init', '--pglite', ...(consent.providers.value === 'accepted' ? [] : ['--no-embedding']), '--json'];
@@ -728,7 +747,7 @@ async function runSetupBranches(argv: string[], deps: { openclaw?: { bin?: strin
     const multiUser = isMultiUserSetup(flags);
     const result = await applyClaudeSetup(plan, consent, {
       pluginOwner, brainCreated: brainCreate, abortAfter: process.env.GBRAIN_SETUP_ABORT_AFTER,
-      beforeMcp: brainCreate ? async () => { notices = runBrainInit(initArgv, out, 'claude-code', harnessBinary, multiUser); historyReceipt(launcher, 'claude-code', flags, out); } : undefined,
+      beforeMcp: brainCreate ? async () => { notices = runBrainInit(initArgv, out, 'claude-code', harnessBinary, multiUser); if (own?.owner) nameOwner(launcher, own.owner, null); historyReceipt(launcher, 'claude-code', flags, out); } : undefined,
     });
     if (!brainCreate) ensureSoloSetupAudience(launcher, { dryRun: false, multiUser, servesStatus: servesPlan.status, liveServe: !!liveOwner });
     for (const s of result.steps) say(out, `  ${s.action.padEnd(8)} ${s.step.padEnd(7)} ${s.detail}`);
@@ -891,6 +910,7 @@ const setupChoices = (f: SetupFlags): string[] => [
   ...(f.gbrainBin ? ['--gbrain-bin', f.gbrainBin] : []),
   ...(f.source ? ['--source', f.source] : []),
   ...(f.noStdioMember ? ['--no-stdio-member'] : []),
+  ...(f.asOwner ? ['--as-owner'] : []),
 ];
 
 async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainConfig | null, brainHome: string, out: Out, harnessBinary: HarnessBinaryCheck): Promise<number> {
@@ -930,10 +950,9 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     };
     let found = inspectCodexSetup(plan);
     // An entry identical to one setup writes in an earlier profile (starter or full) is adopted as it is.
-    if (found.mcp.state === 'unowned' && !prior && chosenSurface === undefined) {
-      for (const candidate of [STARTER_PROFILE, { surface: 'starter' as const, advertise: null }, { surface: 'full' as const, advertise: null }]) {
-        if (sameProfile(candidate, picked.profile)) continue;
-        const listed: CodexSetupPlan = { ...plan, surface: candidate.surface, advertise: candidate.advertise };
+    if (found.mcp.state === 'unowned' && !prior) {
+      const earlier: RegistrationProfile[] = chosenSurface === undefined ? [STARTER_PROFILE, { surface: 'starter', advertise: null }, { surface: 'full', advertise: null }] : [];
+      for (const listed of [picked.profile, ...earlier].flatMap(p => ownForms({ ...plan, surface: p.surface, advertise: p.advertise }, flags))) {
         const again = inspectCodexSetup(listed);
         if (again.mcp.state === 'current') { plan = listed; found = again; break; }
       }
@@ -986,6 +1005,18 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     const unbound = householdTieRefusal(flags, servesPlan, binding, !!pluginOwner, tie, 'codex');
     if (unbound) return refuse(unbound, out);
     if (tie) { binding = { member: tie, previous: binding.previous }; plan = { ...plan, stdioMember: tie }; found = inspectCodexSetup(plan); target.stdio_member = tie; say(out, `note: ${tieNote(tie)}`); }
+    const own = tie ? null : ownAgentTie({ harness: 'codex', flags, binding, hasBrain: !!cfg, status: servesPlan.status, plugin: !!pluginOwner, entry: found.mcp.state === 'absent' ? 'none' : prior ? 'setup' : 'by-hand' });
+    if (own instanceof OperationError) return refuse(own, out);
+    if (own?.note) { notes.push(own.note); say(out, `note: ${own.note}`); }
+    if (own?.owner) {
+      if (own.name && cfg && !flags.dryRun) nameOwner(launcher, own.owner, servesPlan.status);
+      const pin = brainId ?? pinSetupBrain(prior?.brain_id, true);
+      binding = { member: own.owner, previous: binding.previous };
+      plan = { ...plan, stdioMember: own.owner, ...(pin ? { brainId: pin } : {}) };
+      found = inspectCodexSetup(plan);
+      Object.assign(target, { stdio_member: own.owner, brain: { ...target.brain, ...(pin ? { id: pin } : {}) } });
+      if (servesPlan.status) servesPlan.status = { ...servesPlan.status, owner: own.owner, enabled_members: [...new Set([...servesPlan.status.enabled_members, own.owner])] };
+    }
 
     const brainCreate = !cfg;
     const initArgv = [launcher, 'init', '--pglite', ...(consent.providers.value === 'accepted' ? [] : ['--no-embedding']), '--json'];
@@ -1013,7 +1044,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     const multiUser = isMultiUserSetup(flags);
     const result = await applyCodexSetup(plan, consent, {
       pluginOwner, brainCreated: brainCreate, abortAfter: process.env.GBRAIN_SETUP_ABORT_AFTER,
-      beforeMcp: brainCreate ? async () => { notices = runBrainInit(initArgv, out, 'codex', harnessBinary, multiUser); historyReceipt(launcher, 'codex', flags, out); } : undefined,
+      beforeMcp: brainCreate ? async () => { notices = runBrainInit(initArgv, out, 'codex', harnessBinary, multiUser); if (own?.owner) nameOwner(launcher, own.owner, null); historyReceipt(launcher, 'codex', flags, out); } : undefined,
     });
     if (!brainCreate) ensureSoloSetupAudience(launcher, { dryRun: false, multiUser, servesStatus: servesPlan.status, liveServe: !!liveOwner });
     for (const s of result.steps) say(out, `  ${s.action.padEnd(8)} ${s.step.padEnd(7)} ${s.detail}`);

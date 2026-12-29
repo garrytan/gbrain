@@ -106,7 +106,7 @@ async function gitEffectsSettled(sourceId: string) {
 }
 
 const details = (result: RepairResult) => result.details as unknown as SlugConflictsPreviewDetails;
-const hashOf = (result: RepairResult) => result.apply_command.split('--expect ')[1]!.split(' ')[0]!;
+const hashOf = (result: RepairResult) => result.apply_command!.split('--expect ')[1]!.split(' ')[0]!;
 const receipts = (sourceId: string) => engine.executeRaw<{ outcome: Record<string, any> }>("SELECT outcome FROM persistence_requests WHERE source_id=$1 AND outcome ? 'content_repair' ORDER BY sequence", [sourceId]);
 const expectNoSecrets = (value: unknown) => { const text = typeof value === 'string' ? value : JSON.stringify(value); expect(text).not.toContain('Sentinelbodyzr9'); };
 /** Result fields that carry no diff: the preview's diffs show file lines to the operator by design. */

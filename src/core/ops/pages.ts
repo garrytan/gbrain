@@ -39,7 +39,6 @@ import { appliesRemoteReadPolicy, callerIsOwner, ownerFenceView, resolveExcludeP
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { savedClaimsOf } from '../eligibility/saved-claims.ts';
 import { unquoteAnyTranscriptText } from '../search/transcript-quote.ts';
-import { withIgnoredPrivacyLabelNotice } from '../search/ignored-privacy-labels.ts';
 import { withImplicitPlacement } from '../access/implicit-placement.ts';
 import { CAPTURE_DESCRIPTION } from '../operations-descriptions.ts';
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
@@ -387,7 +386,7 @@ const put_page: Operation = {
     }
     (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
     const { copyWriteAdvisoryMarkers } = await import('../persistence/page-advisories.ts');
-    return submitPageMutation(ctx, { operation: 'put_page', params: p, sentText: {}, unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, await withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result))));
+    return submitPageMutation(ctx, { operation: 'put_page', params: p, sentText: {}, unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, result)));
   },
   cliHints: { name: 'put', positional: ['slug'], stdin: 'content' },
 };
