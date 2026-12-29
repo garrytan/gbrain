@@ -30,8 +30,8 @@ function gbrain(args: string[], input?: string): string {
   return done.stdout;
 }
 const note = (title: string, text: string) => `---\ntitle: ${title}\ntype: note\n---\n\n${text}\n`;
-const finds = (words: string, slug: string) => assert.match(gbrain(['search', words]), new RegExp(slug), `A search for "${words}" doesn't find ${slug}.`);
-const isOn = (engine: string) => assert.match(gbrain(['doctor']), new RegExp(`Engine: ${engine}\\b`));
+const finds = (words: string, slug: string) => assert.ok(gbrain(['search', words]).includes(slug), `A search for "${words}" doesn't find ${slug}.`);
+const isOn = (engine: string) => assert.ok(gbrain(['doctor']).includes(`Engine: ${engine}`), `gbrain doctor doesn't say that the brain is on ${engine}.`);
 
 try {
   gbrain(['init', '--pglite', '--no-embedding', '--non-interactive']);
