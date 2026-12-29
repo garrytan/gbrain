@@ -99,6 +99,7 @@ shared with helpers, so it is refused until the replace runs. Explicitly passing
 `--about`, `--role`, or `--source` selector (or an empty or `null` `source_id`, `about`, or `role` on `household_replace`) fails closed with
 `invalid_params` before changing any record instead of falling back to the ambient source or a whole-source replace; `gbrain household due`,
 `add`, `mark`, and `list` likewise reject blank scoping flags (and `due` rejects multi-slug `--about`).
+Without `--source`, every `gbrain household` command works in the source `default`, also when `gbrain sources current` names another one.
 
 To set up the people, groups, folder rules and keys in one step, run `gbrain setup <harness> --shape household`
 ([tutorial](../tutorials/household-brain.md)).

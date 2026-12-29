@@ -32,7 +32,6 @@ export const GUEST_DERIVED_PRODUCERS = {
   patterns: { guest: 'none', reason: 'A mixed phase: it runs only in the default lane and reads reflections in its own source.' },
   synthesize_concepts: { guest: 'none', reason: 'Aggregates atom pages, which extract_atoms never derives from a guest page.' },
   recompute_emotional_weight: { guest: 'none', reason: "Scores a page from its own takes and tags into that page's emotional_weight column; a guest page has no takes." },
-  consolidate: { guest: 'none', reason: NO_ROWS },
   propose_takes: { guest: 'skip', sites: [CYCLE, 'src/core/cycle/propose-takes.ts'] },
   grade_takes: { guest: 'none', reason: NO_ROWS },
   calibration_profile: { guest: 'none', reason: NO_ROWS },

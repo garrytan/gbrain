@@ -507,6 +507,7 @@ fingerprint. Each non-dry-run action requires both an exact `--admin-intent` and
 | `transfer prepare` | `writer_transfer_prepare` |
 | `transfer accept` | `writer_transfer_accept` |
 | `transfer cancel` | `writer_transfer_cancel` |
+| `release` | `writer_release` |
 
 For example, after reviewing the target host and canonical directory:
 
@@ -562,6 +563,17 @@ writer_transfer_cancel --expected-state <admin_state>` (preview with `--dry-run`
 coordination lock, requires the worktree draining at that epoch under this owner, sets it back to
 `active` and clears the prepared manifest; the epoch is kept, so an accept bound to it refuses
 `writer_transfer_conflict`, and the owner may prepare again. Nothing cancels a transfer on its own.
+
+<a id="lost-owner"></a>**Releasing a computer that is gone.** `gbrain sources writer release --lost-owner <host-id>`
+is the user's word that the owner of a set of worktrees won't come back; nothing infers it from silence.
+It refuses for this host, for a host that owns nothing here, and while that host has a live consumer or a
+current claim. In one transaction it retires that host's worktrees with a new epoch, removes their
+bindings and the sources' `local_path`, moves the waiting saves and their effects to the database lane,
+ends imports and skill work that needed the lost files (`source_changed`), and records the change as a
+topology receipt. The command then waits up to 60 seconds for the moved saves and names any that are
+unfinished. A returning host finds its bindings gone: its sync refuses and its page writes publish to the
+database only. The steps for a user are in
+[When the computer with your folders is gone](../guides/move-to-postgres.md#lost-computer).
 
 **Content receipts follow the root.** An accept and a `sources set-path` rebind the shared-skills
 content receipt of every moved gbrain-owned content source (nested sources by relative path) in
@@ -1063,7 +1075,7 @@ left for you to commit, so a clean-tree check fails until you do.
 ### Supported managed work and explicit repair
 
 Once active, ordinary authorized local atom extraction, fact fences/backstop,
-synthesis, patterns and consolidation use journaled resident publication. Atom
+synthesis and patterns use journaled resident publication. Atom
 admission retains output for provider-free publication replay; a malformed
 extraction needs a separately approved retry identity. After inspecting the
 failed receipt, a trusted local operator can submit:
@@ -1119,11 +1131,7 @@ Fact NULL-vector backfill is a separate
 source-scoped preview/approved-cost operation in
 [embedding migrations](../embedding-migrations.md).
 
-Local enabled synthesis and patterns publish through the admitted page path;
-consolidation uses a single source-scoped take/fact transaction. A retired or
-resolved matching take is skipped, not silently reopened. Only world-visible
-facts backed by live non-private evidence are eligible for public consolidation;
-this is no guarantee that private facts will be consolidated. Remote maintenance
+Local enabled synthesis and patterns publish through the admitted page path. Remote maintenance
 authority is not added. Fence reconciliation (`dream --phase extract_facts`,
 including its expiry of deleted pages' facts), bulk `extract-conversation-facts`
 and `conversation_facts_backfill` run on managed brains: their database-only

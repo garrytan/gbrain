@@ -36,7 +36,7 @@ A brain whose pages are files in Git repositories, one for each source: a save i
 
 **A page goes to another source** with `Brain::move_page`, in one save, for example from everybody's source to a private one or back:
 - Everybody reads it at its new place at once, and its number, facts and withdrawn claims go with it. In Git, the new file comes first and the old one goes after it, as the save `<id>:out`. What the old source's Git doesn't have yet never gets there.
-- **The old source's Git history keeps the text.** Say so before the move if `Brain::is_in_git`.
+- **The old source's Git history keeps the text.** Say so before the move if `Brain::is_in_git`. There it's no deleted page: `last` still has the text, so the host asks `went_elsewhere` before it hands that out or brings it back.
 - A page that leaves a private source gets `visibility: private` in its file, unless its owner opens it. The same call moves it back.
 - Whoever moves it has to be able to read all of it, private facts included.
 - A private page belongs to whoever owns the source it's in now. So the host refuses a move by somebody who couldn't read it there (`Access::owners_of`).
