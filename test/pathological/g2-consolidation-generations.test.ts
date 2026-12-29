@@ -19,6 +19,7 @@ import { repairRunner } from '../../src/core/repair/registry.ts';
 import { handleToolCall } from '../../src/mcp/server.ts';
 import { managedPersistenceEnabled } from '../../src/core/persistence/ownership.ts';
 import { _resetWriteThroughCacheForTest } from '../../src/core/write-through.ts';
+import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { isolatedSharedSkillsEngine } from '../helpers/shared-skills-engine.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { pathologicalArms } from './harness.ts';
@@ -26,7 +27,13 @@ import { pathologicalArms } from './harness.ts';
 const SLUG = 'companies/probe-example';
 const VECTOR = '[' + [1, ...Array(1535).fill(0)].join(',') + ']';
 
+/** `gbrain init` makes a brain with managed writes, so the restore has to work there too: each case runs on both kinds. */
+let managed = false;
 async function withBrain(databaseUrl: string | undefined, run: (engine: BrainEngine) => Promise<void>): Promise<void> {
+  for (managed of [false, true]) await withFreshBrain(databaseUrl, run);
+}
+
+async function withFreshBrain(databaseUrl: string | undefined, run: (engine: BrainEngine) => Promise<void>): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-g2c-'));
   try {
     await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
@@ -36,7 +43,7 @@ async function withBrain(databaseUrl: string | undefined, run: (engine: BrainEng
         expect(await managedPersistenceEnabled(engine)).toBe(false);
         await engine.executeRaw("INSERT INTO pages(slug,type,title) VALUES($1,'company','Probe Example') ON CONFLICT DO NOTHING", [SLUG]);
         await run(engine);
-      } finally { await close(); }
+      } finally { await disposePersistenceConsumer(engine); await close(); }
     });
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
@@ -54,6 +61,7 @@ const facts = (engine: BrainEngine) => engine.executeRaw<{ id: number; valid_unt
   'SELECT id::int AS id, valid_until::text AS valid_until, consolidated_at IS NOT NULL AS consolidated, consolidated_into::int AS "into" FROM facts ORDER BY id');
 
 async function repair(engine: BrainEngine, selection: GenerationsSelection, expectHash?: string): Promise<RepairResult> {
+  if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
   const scope = await resolveRepairScope(engine, 'default');
   const quiet = { info: () => {}, warn: () => {}, error: () => {} };
   return (await repairRunner(engine, { apply: expectHash !== undefined, noEmbed: true, logger: quiet })).run('generations', scope,

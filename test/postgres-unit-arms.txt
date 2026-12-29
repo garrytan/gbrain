@@ -104,6 +104,7 @@ test/cli-writes-reach-git.test.ts
 test/code-edges-parity.test.ts
 test/colon-slug-windows-5032.test.ts
 test/comm-feat-1211-f1-source-boosts-post-rerank.test.ts
+test/commands-use-the-current-source-13503.test.ts
 test/company-brain-policy.test.ts
 test/company-brain-runtime.test.ts
 test/company-two-member-first-use.test.ts
@@ -934,6 +935,8 @@ test/origin-twins-6948.test.ts
 test/orphan-effect-diagnostics-7985.test.ts
 test/outside-wave-dec14-doctor-db.test.ts
 test/overwritten-edits-6712.test.ts
+test/own-session-private-notes.test.ts
+test/own-session-server-turn.serial.test.ts
 test/owned-folder-guards.test.ts
 test/owner-facts-d1-gst2346.test.ts
 test/owner-facts-review-gst3216.test.ts
@@ -1311,6 +1314,7 @@ test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/revert-keeps-later-rows.test.ts
 test/rules-approve-rerun-13264.test.ts
+test/rules-retire-ends-the-saved-fact-13562.test.ts
 test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
 test/save-names-purged-rows.test.ts

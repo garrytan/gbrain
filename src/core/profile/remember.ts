@@ -60,9 +60,10 @@ export interface ProfileSelf {
 /**
  * Whose profile this caller reads and writes: a member credential its own member page, the brain owner (a trusted local
  * caller, or the owner's credential speaking for itself) the owner entity, and on a brain with no person members any
- * credential, which is the owner's. Any other caller has no profile (null).
+ * credential, which is the owner's. Any other caller has no profile (null). `asOwner`: the owner's own read that left
+ * private notes out, so its access record no longer says whose it is.
  */
-export async function profileSelf(ctx: OperationContext): Promise<ProfileSelf | null> {
+export async function profileSelf(ctx: OperationContext, asOwner = false): Promise<ProfileSelf | null> {
   sqlEngineKind(ctx.engine.kind, 'profile');
   const [{ callerMember, memberPageSlug, ownerSpeaksForItself }, { appliesRemoteReadPolicy, currentCallerAccess }, { ownerIdentity, RESERVED_OWNER_SLUG }] = await Promise.all([
     import('../access/member-facts.ts'), import('../search/private-visibility.ts'), import('../identity/owner.ts')]);
@@ -71,7 +72,7 @@ export async function profileSelf(ctx: OperationContext): Promise<ProfileSelf | 
     const homes = [RESERVED_OWNER_SLUG, ...(id.member ? [memberPageSlug(id.member)] : [])].filter(s => s !== id.entity.slug);
     return { slug: id.entity.slug, basis: id.entity.basis, kind: 'owner', source_id: id.entity.source_id, homes };
   };
-  if (!appliesRemoteReadPolicy(ctx.remote)) return owner();
+  if (asOwner || !appliesRemoteReadPolicy(ctx.remote)) return owner();
   if (ownerSpeaksForItself(ctx)) return owner();
   const access = currentCallerAccess();
   if (access.audienceIdentities.length || access.audience !== null) return null;
