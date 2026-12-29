@@ -588,7 +588,7 @@ const scanWholeHistory = (timeoutMs?: number): HistoryScan => (workspaceDir, tar
 
 /** Imported chats never go to a public repo. Runs after the commit, on exactly what the push would send; what Git cannot tell counts as chats. */
 async function assertNoChatsToPublic(runner: ExecRunner, workspaceDir: string, owner: string, name: string, urls: string[]): Promise<void> {
-  const chats = await runner(['git', '-C', workspaceDir, 'rev-list', '--count', 'HEAD', '--', OWNED_FOLDER_PATHSPEC]);
+  const chats = await runner(['git', '-C', workspaceDir, 'rev-list', '--count', 'HEAD', '--full-history', '--', OWNED_FOLDER_PATHSPEC]);
   if (chats.code === 0 && chats.stdout.trim() === '0') return;
   for (const originUrl of urls) {
     if (!await remoteIsPublic({ originUrl, repoDir: workspaceDir, runner })) continue;

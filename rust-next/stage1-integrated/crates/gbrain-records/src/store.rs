@@ -6,7 +6,7 @@ use crate::files::Pages;
 use crate::follow::{Commit, File as InGit, Followed};
 use crate::log;
 use crate::rows::{
-    Body, Change, Chunk, Link, Loading, Member, OtherNames, Page, Row, Settings, Source,
+    Body, Change, Chunk, Fact, Link, Loading, Member, OtherNames, Page, Row, Settings, Source,
     TimelineEntry,
 };
 use crate::saved::{self, Saved, State};
@@ -679,6 +679,8 @@ pub struct Store {
     newest: RwLock<Newest>,
     /// Pages whose text, names or fields have changed since the search indexes last took them.
     pub changed: Mutex<RoaringBitmap>,
+    /// The same for facts. A number in it can also be a page's.
+    pub changed_facts: Mutex<RoaringBitmap>,
     /// The same access as in `newest`, and its version. A read that holds `newest` can ask for it without waiting for a save.
     access: Mutex<(u64, Arc<Access>)>,
     pub(crate) writer: Mutex<()>,
@@ -786,6 +788,7 @@ pub struct Writer<'t> {
     pub(crate) access: Arc<Access>,
     pub(crate) access_changed: bool,
     pub(crate) changed: RoaringBitmap,
+    changed_facts: RoaringBitmap,
     pub(crate) moved: Vec<Moved>,
     /// Something has been written since this was last set to false.
     pub(crate) wrote: bool,
@@ -820,13 +823,20 @@ impl Writer<'_> {
     pub(crate) fn put<R: Row>(&mut self, owner: u64, id: u64, row: &R) -> Result<()> {
         let (at, row) = (row_key(R::KIND, owner, id), pack(row)?);
         self.wrote = true;
+        self.note_fact::<R>(owner);
         self.r.t.rows.insert(&at[..], &row[..])?;
         Ok(())
+    }
+    fn note_fact<R: Row>(&mut self, id: u64) {
+        if R::KIND == Fact::KIND {
+            self.changed_facts.insert(small(id));
+        }
     }
     /// Whether it was there.
     pub(crate) fn drop_row<R: Row>(&mut self, owner: u64, id: u64) -> Result<bool> {
         let at = row_key(R::KIND, owner, id);
         self.wrote = true;
+        self.note_fact::<R>(owner);
         let was_there = self.r.t.rows.remove(&at[..])?.is_some();
         Ok(was_there)
     }
@@ -838,6 +848,7 @@ impl Writer<'_> {
             rows.retain_in(&from[..]..&after(&from)[..], |_, _| false)?;
         }
         self.wrote = true;
+        self.note_fact::<Fact>(owner);
         Ok(())
     }
     pub(crate) fn note(&mut self, at: &[u8], value: u64) -> Result<()> {
@@ -1056,6 +1067,7 @@ impl Store {
             access: Mutex::new((version, newest.access.clone())),
             newest: RwLock::new(newest),
             changed: Mutex::default(),
+            changed_facts: Mutex::default(),
             writer: Mutex::default(),
             _only: only,
         })
@@ -1142,6 +1154,7 @@ impl Store {
             access: self.access.lock().unwrap().1.clone(),
             access_changed: false,
             changed: RoaringBitmap::new(),
+            changed_facts: RoaringBitmap::new(),
             moved: Vec::new(),
             wrote: false,
             saving: false,
@@ -1156,6 +1169,7 @@ impl Store {
         };
         let moved = std::mem::take(&mut w.moved);
         let changed = std::mem::take(&mut w.changed);
+        let changed_facts = std::mem::take(&mut w.changed_facts);
         drop(w);
         tx.commit()?;
         // The next writer waits for this, and this change isn't confirmed until it is done, so no confirmed change is missing from a search.
@@ -1164,6 +1178,9 @@ impl Store {
         }
         if !changed.is_empty() {
             *self.changed.lock().unwrap() |= changed;
+        }
+        if !changed_facts.is_empty() {
+            *self.changed_facts.lock().unwrap() |= changed_facts;
         }
         Ok(out)
     }
@@ -1256,7 +1273,7 @@ fn load(r: &Reader<ReadTables>) -> Result<Newest> {
     Ok(newest)
 }
 
-pub use crate::reads::{Part, Replaced, Way};
+pub use crate::reads::{Part, Remembered, Replaced, Way};
 
 #[cfg(test)]
 mod tests {
