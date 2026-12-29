@@ -926,21 +926,23 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
         const held = await step('held', contestHeld);
         return { timelineRowsRemoved: removedSummary(removedDates), ...(held.length ? { contested: held } : {}) };
       }
-      // A body without a facts fence retires nothing by itself, but an automatic fact goes with the text it came from.
-      const retireGone = prior && !exampleAgain && fenceReads.facts.state === 'absent' ? async (rows: readonly FactPreimage[]) => {
-        if (!rows.some(row => PAGE_EXTRACTION_SOURCE_LIST.some(source => source === row.source))) return new Set<number>();
-        const gone = await goneAutomaticFacts(tx, { sourceId, slug, before: prior.page, after: page, writer: (await currentWriteTrust(tx))?.tier ?? 'unknown' });
-        if (!gone.length) return new Set<number>();
-        await tx.executeRaw('UPDATE facts SET expired_at=COALESCE(expired_at,now()),row_num=NULL WHERE source_id=$1 AND id=ANY($2::bigint[])', [sourceId, gone.map(row => row.id)]);
+      // An automatic fact goes with the text it came from, also one no fence of the page ever held. A body without a facts fence
+      // publishes no generation, so there it is retired here.
+      const goneFacts = prior && !exampleAgain ? async (rows: readonly FactPreimage[]) => new Set(!rows.some(row => PAGE_EXTRACTION_SOURCE_LIST.some(source => source === row.source)) ? []
+        : (await goneAutomaticFacts(tx, { sourceId, slug, before: prior.page, after: page, writer: await currentWriteTrust(tx) })).map(row => row.id)) : undefined;
+      const retireGone = goneFacts && fenceReads.facts.state === 'absent' ? async (rows: readonly FactPreimage[]) => {
+        const gone = await goneFacts(rows);
+        if (!gone.size) return gone;
+        await tx.executeRaw('UPDATE facts SET expired_at=COALESCE(expired_at,now()),row_num=NULL WHERE source_id=$1 AND id=ANY($2::bigint[])', [sourceId, [...gone]]);
         if (!(await tx.executeRaw('SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL LIMIT 1', [sourceId, slug])).length) {
           await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId, ownerKey: fenceOwnerKey(slug) });
         }
-        return new Set(gone.map(row => row.id));
+        return gone;
       } : undefined;
       // GBRA-161 PR 2: the fact and take generations decide first. A held one (its fence absent from this body) retires and
       // overwrites nothing, so its rows stay as they are; every row a published one retires is recorded with its before-state.
       const factGeneration = await step('fact_generation', () => projectFactFenceGeneration(tx, { sourceId, slug, read: exampleAgain ? { state: 'parsed', blocks: { body: null, timeline: null } } : fenceReads.facts, incoming, rows: factRows,
-        writer: 'projection', prior: priorFenceKeys, keepUnseen: writer === 'file', retireGone }));
+        writer: 'projection', prior: priorFenceKeys, keepUnseen: writer === 'file', retireGone, goneFacts: retireGone ? undefined : goneFacts }));
       const factsHeld = factGeneration.state === 'held';
       // #8819: a row the fence never held stays active; a fence row claiming its number takes it, and the row moves past the page's rows.
       const kept = factsHeld ? [] : factGeneration.kept;
@@ -962,7 +964,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       // #5575: rows more trusted than the writer are never expired by it, and new rows pass the write gate (trust/fence-guard.ts).
       // The timeline rows are independent of the fact and take rows, so they ride in the first pipeline. The expire uses the
       // generation's retire predicate under the page lock, so it runs only when that generation found rows to retire.
-      const guard = factsHeld ? { rows: [] as typeof factRows, finish: async () => [] as string[] } : await step('timeline', () => guardFenceRows(tx, { sourceId, slug, pageId: id, incoming, rows: factRows, cfg: loadWriteGateConfig, kept },
+      const guard = factsHeld ? { rows: [] as typeof factRows, finish: async () => [] as string[] } : await step('timeline', () => guardFenceRows(tx, { sourceId, slug, pageId: id, incoming, rows: factRows, cfg: loadWriteGateConfig, kept: [...kept, ...factGeneration.gone] },
         () => pipelined(tx, factGeneration.retiring ? [expireFacts(factGeneration.retireIds), ...timelineRows] : timelineRows)));
       if (factsHeld) await step('timeline', () => pipelined(tx, timelineRows));
       if (guard.rows.length) await step('facts', () => tx.insertFacts(guard.rows, { source_id: sourceId })); // gbrain-allow-direct-insert: canonical fence projection shares the journal publication transaction

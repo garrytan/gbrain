@@ -526,6 +526,24 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
     }, 300_000);
   }
 
+  for (const secret of [false, true]) {
+    test(`an agent's guess ends no fact the user may have said, on the page or beside it${secret ? ', beside a private fact' : ''}`, async () => {
+      await brain(databaseUrl, async b => {
+        const save = async (body: string, origin?: string) => expect((await b.op('put_page', { slug: SLUG, content: PAGE(body), ...(origin ? { content_origin: origin } : {}), request_id: randomUUID(),
+          expected_revision: (await b.engine.readPageSnapshot(SLUG, { sourceId: b.sourceId }))!.revision }, true)).state).toBe('committed');
+        await b.save(PAGE('Steps today were 1000. Sleep today was 7 hours.'));
+        await b.extract(['Steps were 1000 today', 'Sleep was 7 hours today']);
+        if (secret) await b.op('remember', { fact: OWNER, entity: SLUG, provenance: 'test', content_origin: 'user_said', visibility: 'private', request_id: randomUUID() });
+        const mine = secret ? [OWNER] : [];
+        await save('Steps today were 2000. Sleep today was 7 hours.', 'inferred');
+        expect((await b.active()).sort()).toEqual([...mine, 'Sleep was 7 hours today', 'Steps were 1000 today'].sort());
+        if (secret) expect(await b.onPage()).toContain('Steps were 1000 today');
+        await save('Steps today were 2000. Sleep today was 8 hours.');
+        expect((await b.active()).sort()).toEqual([...mine, 'Steps were 1000 today'].sort());
+      });
+    }, 300_000);
+  }
+
   test('a fact lowered twice keeps the highest trust it had', async () => {
     await brain(databaseUrl, async b => {
       const report = async (body: string, tier: string) => b.op('put_page', { slug: SLUG, content: PAGE(body).replace('type: note', `type: note\ntrust_tier: ${tier}`), request_id: randomUUID(),

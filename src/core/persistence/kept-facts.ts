@@ -9,7 +9,7 @@ import { storedWriterReadsHeld } from './page-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { READ_POLICY_KEY, resolveReadEligibility } from '../eligibility/policy.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
-import type { TrustTier } from '../trust/tier.ts';
+import type { WriteTrust } from '../trust/tier.ts';
 import { factVisibilitySql } from '../access/member-facts.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 
@@ -20,7 +20,7 @@ const KEPT = 'Your save left out something that was added to this page separatel
  * outcome says only that something was, because every reader of the receipt gets it as it is, and the ids go into the
  * stored authority, which no version of gbrain serves. An enforced member's save (`keep_hidden_rows`) records none.
  */
-export function savedPageFacts(engine: BrainEngine, row: WriteRequest, prior: Body, writer: TrustTier): { settle(page: { compiled_truth: string; timeline: string }): Promise<SettledPageFacts | null>; record(tx: BrainEngine): Promise<Record<string, unknown>> } | null {
+export function savedPageFacts(engine: BrainEngine, row: WriteRequest, prior: Body, writer: WriteTrust | null): { settle(page: { compiled_truth: string; timeline: string }): Promise<SettledPageFacts | null>; record(tx: BrainEngine): Promise<Record<string, unknown>> } | null {
   const p = row.intent ?? {};
   if (p.kind || row.operation !== 'put_page' && row.operation !== 'capture') return null;
   let kept: number[] = [];

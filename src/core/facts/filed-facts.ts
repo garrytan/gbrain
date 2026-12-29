@@ -3,14 +3,15 @@ import type { BrainEngine } from '../engine.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { stripManagedFencesForExtraction } from './durable-coverage.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST } from './gone-page-facts.ts';
-import { compareTrust, maxTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
+import { compareTrust, guessKeepsFact, maxTrust, storedTrustTier, type TrustTier, type WriteTrust } from '../trust/tier.ts';
 
 export type Body = { compiled_truth?: string | null; timeline?: string | null; body_storage?: 'inline' | 'segmented' | null };
 export interface FiledFact { id: number; row_num: number; fact: string; visibility: string; source: string; /** Extracted by gbrain and touched by nobody since. */ automatic: boolean;
   /** Extracted from this page's own text. */ own_text: boolean; /** Written by a whole-page save, so its program knows it without reading the page. */ by_save: boolean;
   /** Not known to come from a whole-page save (remember, a file edit, a row edit), or confirmed by the owner. */ added: boolean;
   /** Confirmed by the owner now, so no page save expires it. */ trusted: boolean;
-  /** The highest trust it had. A less trusted save lowers the page and the facts taken from it before this is asked, and they stay lowered (trust/propagation.ts). */ tier: TrustTier }
+  /** The highest trust it had. A less trusted save lowers the page and the facts taken from it before this is asked, and they stay lowered (trust/propagation.ts). */ tier: TrustTier;
+  /** The `content_origin` it was saved with. */ origin: string | null }
 
 /**
  * The page's live, numbered facts and where each came from. `write_origin` names the channel that first wrote a row and
@@ -31,7 +32,7 @@ export async function filedFacts(engine: BrainEngine, sourceId: string, slug: st
         WHERE a.id = f.write_request_id AND f.write_origin IS NULL AND a.operation IN ('put_page', 'capture') AND a.intent IS NOT NULL))
         AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND (a.operation NOT IN ('put_page', 'capture')
           OR starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_') OR a.outcome->>'imported_file' = 'true')) AS by_save,
-      COALESCE(f.write_origin ? 'owner_decision', false) AS confirmed, f.trust_tier IS NOT DISTINCT FROM 'user_confirmed' AS trusted,
+      COALESCE(f.write_origin ? 'owner_decision', false) AS confirmed, f.write_origin->>'content_origin' AS origin, f.trust_tier IS NOT DISTINCT FROM 'user_confirmed' AS trusted,
       f.trust_tier AS now_tier, COALESCE(f.write_origin->'input_lowered'->>'highest', f.write_origin->'input_lowered'->>'from') AS highest_tier,
       COALESCE(f.source, '') LIKE 'cli:extract-conversation-facts%' AND COALESCE(f.write_origin->>'channel', '') !~ ':remember$'
         AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND a.operation = 'remember') AS extractor
@@ -106,13 +107,15 @@ const prose = (page: Body) => stripManagedFencesForExtraction(page.compiled_trut
 
 /**
  * The automatic facts extracted from this page whose text the new body no longer has; none when a body was not read
- * whole. #5575: a writer never expires a fact more trusted than itself, so those stay.
+ * whole. #5575: a writer never expires a fact more trusted than itself, so those stay. So does one the user may have said when
+ * the save is an agent's guess (guessKeepsFact); what came from a tool's text was never that.
  */
-export async function goneAutomaticFacts(engine: BrainEngine, input: { sourceId: string; slug: string; before: Body | null; after: Body; writer: TrustTier }): Promise<Array<{ id: number; row_num: number }>> {
+export async function goneAutomaticFacts(engine: BrainEngine, input: { sourceId: string; slug: string; before: Body | null; after: Body; writer: WriteTrust | null }): Promise<Array<{ id: number; row_num: number }>> {
   if (!input.before || bodyUnread(input.before) || bodyUnread(input.after)) return [];
   const before = prose(input.before), after = prose(input.after);
   if (before === after) return [];
-  const gone = (await filedFacts(engine, input.sourceId, input.slug)).filter(row => row.automatic && row.own_text && compareTrust(row.tier, input.writer) <= 0 && factTextGone(row.fact, before, after));
+  const gone = (await filedFacts(engine, input.sourceId, input.slug)).filter(row => row.automatic && row.own_text && compareTrust(row.tier, input.writer?.tier ?? 'unknown') <= 0
+    && !(compareTrust(row.tier, 'external_untrusted') > 0 && guessKeepsFact(input.writer?.origin?.content_origin, { content_origin: row.origin })) && factTextGone(row.fact, before, after));
   const remembered = await rememberedIds(engine, input.sourceId, gone.map(row => row.id));
   return gone.filter(row => !remembered.has(row.id)).map(({ id, row_num }) => ({ id, row_num }));
 }
