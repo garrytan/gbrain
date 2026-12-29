@@ -4,6 +4,7 @@
  * that was stopped is simply done again.
  */
 import { withdrawnFact } from '../facts/withdrawal-overlay.ts';
+import { withdrawalCoversRowSql } from '../facts/withdrawal-schema.ts';
 import { insertWithdrawals, type FiledWithdrawal } from '../facts/withdrawal-files.ts';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
@@ -21,7 +22,6 @@ import { opError, OperationError } from '../ops/contract.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite, withTrustKeep } from '../persistence/context.ts';
 import { sha256 } from '../persistence/digest.ts';
-import { submitForgetMutation } from '../persistence/memory-mutations.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { rehomeRows } from '../persistence/page-move-rows.ts';
 import { purgeDeletedPagesCoordinated } from '../persistence/purge-deleted.ts';
@@ -144,44 +144,40 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   }
 
   // What somebody forgot there is forgotten here first, so that no page saved below and nobody afterwards says it again.
-  const areForgotten = async (claims: Array<{ source: string; subject: string; visibility: string; text: string }>) => (claims.length ? await there.areForgotten(claims) : []);
-  const says = new Map<number, { live: Set<string>; forgotten: Set<string> }>();
-  for await (const c of pages()) {
-    if (!c.facts?.length && typeof c.file !== 'string') continue;
-    const live = new Set((c.facts ?? []).filter(([, f]) => !f.expired_at).map(([, f]) => factKey(c.page.slug, f.text, f.subject)));
-    const rows = (typeof c.file === 'string' ? factsIn(c.file, c.page.slug).facts : []).filter(f => f.active && !live.has(factKey(c.page.slug, f.claim, f.entity)));
-    const asked = rows.flatMap(f => ['world', 'private'].map(visibility => ({ source: c.page.source, subject: f.entity ?? c.page.slug, visibility, text: f.claim, key: factKey(c.page.slug, f.claim, f.entity) })));
-    const are = await areForgotten(asked.map(({ key: _, ...claim }) => claim));
-    if (c.facts?.length || asked.length) says.set(c.number, { live, forgotten: new Set(asked.filter((_, i) => are[i]).map(a => a.key)) });
-  }
-  const notYet = new Set<number>();
+  const withdrawn = new Map<string, FiledWithdrawal[]>();
+  for await (const { source, ...w } of there.withdrawals()) withdrawn.set(source, [...withdrawn.get(source) ?? [], w]);
+  const leaves = new Map<string, Set<string>>();
+  for (const p of all) if (isCopied(p.id) && !light.get(p.id)!.gone && light.get(p.id)!.source !== p.source) leaves.set(p.source, (leaves.get(p.source) ?? new Set()).add(p.slug));
   const forget = async (isLast: boolean) => {
+    const ended: number[] = [], sources = new Set((await engine.executeRaw<Raw>('SELECT id FROM sources')).map(o => s(o.id)));
     for await (const c of changes()) {
       const id = c.number - seen.factsAfter;
-      if (id <= 0 || id > n(of.facts) || !(c.gone || c.fact?.expired_at)) continue;
-      const [fact] = await engine.executeRaw<Raw>(`SELECT f.source_id, f.source_markdown_slug, f.entity_slug, f.fact, f.visibility, p.id AS page FROM facts f
-        LEFT JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug WHERE f.id = $1 AND f.expired_at IS NULL`, [id]);
-      if (!fact) continue;
-      const page = fact.page == null ? undefined : light.get(n(fact.page)), source = page?.source || s(fact.source_id);
-      // Before the pages are moved, one that leaves would take nothing along that is only forgotten where it goes.
-      if (!isLast && source !== s(fact.source_id)) continue;
-      const slug = s(fact.source_markdown_slug);
-      if (fact.page != null && says.get(n(fact.page))?.live.has(factKey(slug, fact.fact, fact.entity_slug))) continue;
-      const readers = page?.private ? [s(fact.visibility), 'private'] : [s(fact.visibility)];
-      const is = await areForgotten(readers.map(visibility => ({ source, subject: s(fact.entity_slug) || slug, visibility, text: s(fact.fact) })));
-      if (!is.includes(true) && !(isLast && fact.page == null)) continue;
-      try {
-        await submitForgetMutation(ctx(s(fact.source_id)), 'forget', { id: String(id), request_id: `move-back-${run}-${++writes}`, reason: 'forgotten on the Rust engine' });
-      } catch (e) {
-        // Its page may have a file that somebody changed. The page is saved below, and then it goes.
-        if (isLast || !(e instanceof OperationError)) throw e;
-        notYet.add(id);
-        continue;
-      }
-      brought.forgotten++;
+      if (id > 0 && id <= n(of.facts) && (c.gone || c.fact?.expired_at)) ended.push(id);
+    }
+    for (const [source, every] of withdrawn) {
+      // Here such a page is still another one than the page that has its name there.
+      const some = isLast ? every : every.filter(w => !(w.subject.includes('/') ? leaves.get(source)?.has(w.subject) : leaves.has(source)));
+      if (!some.length || !sources.has(source)) continue;
+      brought.forgotten += await writeRows(engine, async tx => {
+        const over = await tx.executeRaw(`UPDATE facts f SET expired_at = now(), valid_until = LEAST(COALESCE(f.valid_until, now()), now()) FROM jsonb_to_recordset($2::text::jsonb) AS w(visibility text, subject text, fact_hash text)
+          WHERE f.source_id = $1 AND f.id = ANY($3::bigint[]) AND f.expired_at IS NULL AND f.visibility = w.visibility AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversRowSql('w', 'f')} RETURNING f.id`, [source, JSON.stringify(some), ended]);
+        await insertWithdrawals(tx, source, isLast ? await forWhom(tx, source, some) : some);
+        return over.length;
+      });
     }
   };
   await forget(false);
+  // Rows that say something as valid although no fact there does, because it was forgotten.
+  const forgotten = new Map<number, Set<string>>();
+  for await (const c of pages()) {
+    if (typeof c.file !== 'string') continue;
+    const slug = c.page.slug, live = new Set((c.facts ?? []).filter(([, f]) => !f.expired_at).map(([, f]) => factKey(slug, f.text, f.subject)));
+    const rows = factsIn(c.file, slug).facts.filter(f => f.active && !live.has(factKey(slug, f.claim, f.entity)));
+    const claims = rows.flatMap(f => ['world', 'private'].map(visibility => ({ source: c.page.source, subject: f.entity ?? slug, visibility, text: f.claim })));
+    const are = claims.length ? await there.areForgotten(claims) : [];
+    const some = rows.filter((_, i) => are[2 * i] || are[2 * i + 1]);
+    if (some.length) forgotten.set(c.number, new Set(some.map(f => factKey(slug, f.claim, f.entity))));
+  }
 
   const read = (id: number) => reading(async tx => {
     const [p] = await readPages(tx, seen, [id]);
@@ -194,7 +190,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   const bring = async ({ page, ...c }: Change & { page: NonNullable<Change['page']> }, at: { source: string; slug: string; id?: number; deleted?: boolean }) => {
     if (++done % 100 === 0) say(`${done} pages are back.`);
     const before = at.id === undefined ? undefined : await read(at.id);
-    const { file, hidden, torn } = saidOf(page, c, before, says.get(c.number)?.forgotten);
+    const { file, hidden, torn } = saidOf(page, c, before, forgotten.get(c.number));
     const isSame = before !== undefined && before.private === c.private && (file === undefined || differs(file, s(before.file), hidden, before.body, page.slug) === null);
     if (isSame && at.deleted === Boolean(page.deleted_at)) return;
     let isLive = at.id !== undefined && !at.deleted;
@@ -225,13 +221,6 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   for await (const c of changes()) if (c.page) brought.versions += await keepVersions(engine, reading, c as never, since, isCopied(c.number));
 
   await forget(true);
-  await writeRows(engine, tx => tx.executeRaw(`INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash, withdrawn_at)
-    SELECT source_id, visibility, COALESCE(NULLIF(entity_slug, ''), '*'), gbrain_fact_fingerprint(fact), now() FROM facts WHERE id = ANY($1::bigint[]) ON CONFLICT DO NOTHING`, [[...notYet]]));
-  // Also what was only said there, or is on no page any more.
-  const sources = new Set((await engine.executeRaw<Raw>('SELECT id FROM sources')).map(o => s(o.id)));
-  const withdrawn = new Map<string, FiledWithdrawal[]>();
-  for await (const { source, ...w } of there.withdrawals()) if (sources.has(source)) withdrawn.set(source, [...withdrawn.get(source) ?? [], w]);
-  for (const [source, all] of withdrawn) await writeRows(engine, tx => insertWithdrawals(tx, source, all));
   const gone = [...light].filter(([id, p]) => p.gone && isCopied(id)).map(([id]) => id);
   for (const p of await engine.executeRaw<Raw>('SELECT source_id AS source, slug FROM pages WHERE id = ANY($1::int[])', [gone])) brought.differences.push({ name: `${s(p.source)}/${s(p.slug)}`, how: 'it was purged there and is still here', what: 'lost' });
   for (const { source, path, text } of await there.held()) {
@@ -247,7 +236,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   for await (const { page, ...c } of pages()) {
     const now = await named(page);
     const p = now ? await read(now.id) : undefined;
-    const { file, hidden } = saidOf(page, c, p, says.get(c.number)?.forgotten);
+    const { file, hidden } = saidOf(page, c, p, forgotten.get(c.number));
     const differ = (how: string, what: Difference['what'], text?: string) => brought.differences.push({ name: nameOf(page), how, what, ...(text === undefined ? {} : { file: text }) });
     const saysActive = new Set(file === undefined ? [] : factsIn(file, page.slug).facts.filter(f => f.active).map(f => factKey(page.slug, f.claim, f.entity)));
     const why = refused.get(nameOf(page));
@@ -270,6 +259,18 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     for (const t of hidden.takes) if (t.active && !claims.some(o => o.active === true && takeKey(o) === takeKey(t))) differ(`what ${t.holder} thinks, "${t.claim}", is missing`, 'lost');
   }
   return brought;
+}
+
+/** A name without a page is nobody in particular, so Postgres withdraws what was said about it for everybody. Not while somebody else's fact says the same. */
+async function forWhom(tx: BrainEngine, source: string, all: FiledWithdrawal[]): Promise<FiledWithdrawal[]> {
+  const bare = [...new Set(all.map(w => w.subject).filter(w => w !== '*' && !w.includes('/')))];
+  if (!bare.length) return all;
+  const known = new Set((await tx.executeRaw<Raw>('SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [source, bare])).map(p => s(p.slug)));
+  const free = all.filter(w => w.subject !== '*' && !w.subject.includes('/') && !known.has(w.subject));
+  const said = new Set((await tx.executeRaw<Raw>(`SELECT w.at FROM jsonb_to_recordset($2::text::jsonb) AS w(at int, visibility text, fact_hash text)
+    WHERE EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND f.expired_at IS NULL AND f.visibility = w.visibility AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)))`,
+  [source, JSON.stringify(free.map((w, at) => ({ at, visibility: w.visibility, fact_hash: w.fact_hash })))])).map(o => n(o.at)));
+  return [...all, ...free.filter((_, at) => !said.has(at)).map(w => ({ ...w, subject: '*' }))];
 }
 
 type Save = (operation: string, page: { source: string; slug: string }, params: Raw) => Promise<void>;
@@ -334,7 +335,7 @@ function saidOf(page: NonNullable<Change['page']>, { file, facts, ...c }: Pick<C
   const open = new Set((facts ?? []).filter(([, f]) => f.visibility === 'world').map(([, f]) => factKey(page.slug, f.text, f.subject)));
   const whole = said === undefined || c.private ? said : withPrivateCells(said, inFile, open, shownOf(here), page.slug);
   return {
-    ...(said === undefined ? {} : { file: whole ?? said }), torn: whole === null && (mine.length > 0 || here?.facts.some(f => f.private) === true),
+    ...(said === undefined ? {} : { file: whole ?? said }), torn: whole === null && (mine.length > 0 || forgotten.size > 0 || here?.facts.some(f => f.private) === true),
     hidden: { facts: new Set(mine.map(f => factKey(page.slug, f.text, f.subject))), takes: (page.kept?.rows?.takes ?? []).map(row => JSON.parse(row) as Raw).map(t => ({ claim: s(t.claim), holder: s(t.holder), active: t.active === true })) },
   };
 }

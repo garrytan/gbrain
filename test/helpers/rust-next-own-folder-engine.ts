@@ -318,24 +318,55 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     }
   }, 300_000);
 
+  /** Somebody writes a row into the page's file there and commits it. */
+  const tableByHand = async (home: string, page: string, sells: string, text: string, between = '') => {
+    const repo = join(home, 'rust', 'files', 'default'), file = join(repo, `${page}.md`);
+    const start = readFileSync(file, 'utf8').split('## Facts')[0]!.replace(/sells \w+/, `sells ${sells}`);
+    writeFileSync(file, `${start}\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n`
+      + `| 2 | ${text} | fact | 1.0 | world | medium |  |  | chat | told in confidence |\n${between}<!--- gbrain:facts:end -->\n`);
+    const p = Bun.spawnSync(['git', '-c', 'user.name=A', '-c', 'user.email=a@example.com', '-C', repo, 'commit', '-qm', 'by hand', '--', `${page}.md`]);
+    expect(p.exitCode, p.stderr.toString()).toBe(0);
+    for (let i = 0; i < 100 && !(await shownOf(home, page)).includes(`sells ${sells}`); i++) await Bun.sleep(200);
+    expect(await shownOf(home, page)).toContain(`sells ${sells}`);
+  };
+
+  test('a fact that was made and forgotten on the Rust engine stays forgotten, whomever it was about and whatever its page says now', async () => {
+    const home = await empty(), page = 'companies/widget-co', twin = 'companies/acme-example', torn = 'companies/torn', text = 'Works at Acme';
+    for (const slug of [page, twin, torn]) await put(home, slug, `---\ntitle: ${slug}\ntype: company\n---\n\nIt sells paper.\n`);
+    await done(home, remember(twin, 'Acme closes on Sundays'));
+    await done(home, remember(twin, 'Acme closes on Sundays', '--visibility', 'private'));
+    expect((await factsOf(home)).map(f => f.visibility)).toEqual(['world', 'private']);
+    const older = await shownOf(home, twin);
+    expect((await over(home)).code).toBe(0);
+    await done(home, remember('alice', text));
+    await forgetThere(home, 'alice', text);
+    await done(home, remember(torn, 'It hires in June'));
+    await forgetThere(home, torn, 'It hires in June');
+    const log = () => Bun.spawnSync(['git', '-C', join(home, 'rust', 'files', 'default'), 'show', `HEAD:${torn}.md`]).stdout.toString();
+    for (let i = 0; i < 100 && !log().includes('~~It hires in June~~'); i++) await Bun.sleep(200);
+    await tableByHand(home, torn, 'glue', 'It hires in June', 'A note between the rows.\n');
+    const facts = (JSON.parse(await done(home, ['recall', '--entity', twin, '--json'])) as { facts: Row[] }).facts;
+    await done(home, ['forget', String(facts.find(f => f.visibility === 'world')!.id)]);
+    await put(home, twin, older.split('\n').filter(l => !l.includes('| private |')).join('\n').replace('sells paper', 'sells ink'));
+    const back = await gbrain(home, ['engine', 'back', '--keep-beside']);
+    expect([back.code, back.err]).toEqual([0, expect.stringContaining(`default/${torn}: this brain doesn't take it`)]);
+    expect((await factsOf(home)).filter(f => !f.ended)).toEqual([expect.objectContaining({ fact: 'Acme closes on Sundays', visibility: 'private' })]);
+    await put(home, 'people/alice', '# Alice\n');
+    for (const [slug, said] of [['people/alice', text], [torn, 'It hires in June'], [twin, 'Acme closes on Sundays']] as const) {
+      const again = await gbrain(home, remember(slug, said));
+      expect([said, again.code === 0, again.err + again.out]).toEqual([said, false, expect.stringContaining('fact_withdrawn')]);
+    }
+  }, 300_000);
+
   test('a private fact that was forgotten before the move doesn\'t open by a table that can\'t be read whole', async () => {
     const home = await empty(), page = 'companies/widget-co', text = 'Widget gives an 8% discount';
     await put(home, page, '---\ntitle: Widget\ntype: company\n---\n\nWidget sells paper.\n');
     await done(home, remember(page, text, '--visibility', 'private'));
     await done(home, ['forget', String((await factsOf(home))[0]!.id)]);
     expect((await over(home)).code).toBe(0);
-    const repo = join(home, 'rust', 'files', 'default'), file = join(repo, `${page}.md`);
-    const table = (between: string) => '## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n'
-      + `| 2 | ${text} | fact | 1.0 | world | medium |  |  | chat | told in confidence |\n${between}<!--- gbrain:facts:end -->\n`;
-    const start = readFileSync(file, 'utf8').split('## Facts')[0]!;
     // The first one takes the number away that the fact had there, and the second one can't be read whole.
-    for (const [between, ink] of [['', 'ink'], ['A note between the rows.\n', 'glue']]) {
-      writeFileSync(file, `${start.replace('sells paper', `sells ${ink}`)}\n${table(between!)}`);
-      const p = Bun.spawnSync(['git', '-c', 'user.name=A', '-c', 'user.email=a@example.com', '-C', repo, 'commit', '-qm', 'by hand', '--', `${page}.md`]);
-      expect(p.exitCode, p.stderr.toString()).toBe(0);
-      for (let i = 0; i < 100 && !(await shownOf(home, page)).includes(`sells ${ink}`); i++) await Bun.sleep(200);
-      expect(await shownOf(home, page)).toContain(`sells ${ink}`);
-    }
+    await tableByHand(home, page, 'ink', text);
+    await tableByHand(home, page, 'glue', text, 'A note between the rows.\n');
     const back = await gbrain(home, ['engine', 'back', '--keep-beside']);
     expect([back.code, back.err]).toEqual([0, expect.stringContaining(`default/${page}: this brain doesn't take it`)]);
     const [now] = await inOld(home, e => e.executeRaw<Row>(`SELECT compiled_truth AS text FROM pages WHERE slug = '${page}'`));
