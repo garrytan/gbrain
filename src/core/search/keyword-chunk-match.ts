@@ -96,16 +96,31 @@ export function wordsHeldSql(ftsLang: string, rankParam: string | null, rows: st
   };
 }
 
-export function buildKeywordChunkMatch(ftsLang: string, excludePrivate: boolean | undefined): { from: string; match: string; modality: string } {
+/** Dates that keep at most this many pages also bound the match itself (buildKeywordChunkMatch). */
+const DATED_MATCH_PAGES = 10_000;
+
+/**
+ * `dates` (the statement's date clauses on `p`): behind the fence the planner can't see them, and read every chunk of
+ * the brain that matches to keep the few of one week. When they keep few pages, the match runs with those pages inside
+ * the fence, where the planner starts from whichever side is smaller. A one-time filter leaves the other arm unread.
+ */
+export function buildKeywordChunkMatch(ftsLang: string, excludePrivate: boolean | undefined, dates = ''): { from: string; match: string; modality: string } {
   const tsq = `websearch_to_tsquery('${ftsLang}', $1)`;
   if (!excludePrivate) return { from: 'content_chunks cc', match: `cc.search_vector @@ ${tsq}`, modality: `AND cc.modality = 'text'` };
-  return {
-    // chunk-visibility-ok: the outer search statement applies buildVisibilityClause(..., { chunkAlias: 'cc' }) to the generation columns this subquery projects
-    from: `(
+  // chunk-visibility-ok: the outer search statement applies buildVisibilityClause(..., { chunkAlias: 'cc' }) to the generation columns this subquery projects
+  const fenced = (filter = '') => `(
           SELECT id, page_id, chunk_index, chunk_text, chunk_source, search_vector, language, symbol_type, body_generation, occurrence_id
           FROM content_chunks
-          WHERE search_vector @@ ${tsq} AND modality = 'text'
+          WHERE search_vector @@ ${tsq} AND modality = 'text'${filter}
           OFFSET 0
+        )`;
+  if (!dates.trim()) return { from: `${fenced()} cc`, match: 'true', modality: '' };
+  const few = `(SELECT count(*) <= ${DATED_MATCH_PAGES} FROM (SELECT 1 FROM pages p WHERE true ${dates} LIMIT ${DATED_MATCH_PAGES + 1}) dated)`;
+  return {
+    from: `(
+        SELECT * FROM ${fenced(` AND page_id IN (SELECT p.id FROM pages p WHERE true ${dates})`)} near WHERE ${few}
+        UNION ALL
+        SELECT * FROM ${fenced()} far WHERE NOT ${few}
         ) cc`,
     match: 'true',
     modality: '',

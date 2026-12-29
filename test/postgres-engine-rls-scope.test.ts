@@ -141,7 +141,7 @@ describe('withScopedReadTransaction / flag on', () => {
       const sc = setConfigQueries(fake.queries);
       // Top level: one settings statement, nothing read first or restored after.
       expect(sc).toHaveLength(1);
-      expect(sc[0].params).toEqual(['src-a']);
+      expect(sc[0].params).toEqual(['src-a', 'off']);
       expect(fake.queries).toHaveLength(1);
       // set_config was emitted before the callback ran
       expect(queriesAtCallback).toBe(1);
@@ -163,7 +163,7 @@ describe('withScopedReadTransaction / flag on', () => {
       const fake = makeFakeSql();
       const engine = makeEngine(fake);
       await engine.withScopedReadTransaction(['a', 'b', 'c'], 'ignored-scalar', async () => null);
-      expect(setConfigQueries(fake.queries)[0].params).toEqual(['a,b,c']);
+      expect(setConfigQueries(fake.queries)[0].params).toEqual(['a,b,c', 'off']);
     });
   });
 
@@ -172,7 +172,7 @@ describe('withScopedReadTransaction / flag on', () => {
       const fake = makeFakeSql();
       const engine = makeEngine(fake);
       await engine.withScopedReadTransaction([], 'src-b', async () => null);
-      expect(setConfigQueries(fake.queries)[0].params).toEqual(['src-b']);
+      expect(setConfigQueries(fake.queries)[0].params).toEqual(['src-b', 'off']);
     });
   });
 
@@ -181,7 +181,7 @@ describe('withScopedReadTransaction / flag on', () => {
       const fake = makeFakeSql();
       const engine = makeEngine(fake);
       await engine.withScopedReadTransaction(undefined, undefined, async () => null);
-      expect(setConfigQueries(fake.queries)[0].params).toEqual(['*']);
+      expect(setConfigQueries(fake.queries)[0].params).toEqual(['*', 'off']);
     });
   });
 
@@ -193,8 +193,8 @@ describe('withScopedReadTransaction / flag on', () => {
       await engine.withScopedReadTransaction(undefined, hostile, async () => null);
       const sc = setConfigQueries(fake.queries)[0];
       // Exact literal-segment shape: the value slot is the tagged-template hole.
-      expect(sc.text).toBe("SELECT set_config('app.scopes', $1, true)");
-      expect(sc.params).toEqual([hostile]);
+      expect(sc.text).toBe("SELECT set_config('app.scopes', $1, true), set_config('jit', $2, true)");
+      expect(sc.params).toEqual([hostile, 'off']);
       expect(sc.text).not.toContain(hostile);
     });
   });
