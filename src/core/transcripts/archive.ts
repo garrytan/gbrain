@@ -600,6 +600,7 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
       if (!base) return null;
       const byId = new Map<string, number>();
       const messages: TranscriptMessage[] = [];
+      let cwd = base.session.meta.cwd;
       for (const m of base.session.messages) {
         const id = archiveMessageId(m);
         const existingIdx = byId.get(id);
@@ -612,6 +613,7 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
       }
       for (const f of files) {
         const conv = await f.load();
+        cwd ??= conv?.session.meta.cwd;
         for (const m of conv?.session.messages ?? []) {
           const id = archiveMessageId(m);
           const existingIdx = byId.get(id);
@@ -624,7 +626,7 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
         }
       }
       messages.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
-      const session = { ...base.session, messages };
+      const session = { ...base.session, meta: { ...base.session.meta, ...(cwd ? { cwd } : {}) }, messages };
       setFilteredMessages(session, filteredMessages(base.session));
       return { ...base, session };
     },

@@ -2,7 +2,7 @@
 // the conversation archive must not copy the sessions worked inside its checkout into a source unqualified searches read.
 // When the archive source itself is kept out of default search, nothing leaks and the session is archived as before.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -87,6 +87,26 @@ test('days that hold only kept-out sessions do not use up the backfill cap', asy
     on('2026-11-03', session('session-wiki-old', wiki, 'WIKICANARYSEVEN notes about acme-example.'))];
   const result = await withEnv({ GBRAIN_HOME: home }, () => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-11-01', to: '2026-11-07', readers: [staticReader('claude-code', convs)], now: new Date('2026-11-10T12:00:00Z') }));
   expect(result).toMatchObject({ written: 1, deferred_days: [] });
+}, 60_000);
+
+test('a private source, a folder deleted since, a longer link to an outer folder and a Gateway copy change nothing', async () => {
+  const outer = join(home, 'm'), inner = join(outer, 'secret'), link = join(home, 'a-much-longer-name-for-the-same-folder');
+  mkdirSync(join(inner, 'gone'), { recursive: true }); mkdirSync(join(outer, 'open'), { recursive: true });
+  if (!existsSync(link)) symlinkSync(outer, link);
+  await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('mono', 'mono', $1, '{"federated":true}'::jsonb), ('secret', 'secret', $2, '{"private_to":"owner"}'::jsonb)`, [link, inner]);
+  const deleted = session('session-gone', join(link, 'secret', 'gone'), 'ISOCANARYEIGHT embargoed.');
+  rmSync(join(inner, 'gone'), { recursive: true });
+  await archive([session('session-linked', join(link, 'secret'), 'ISOCANARYEIGHT embargoed.'), deleted, session('session-open', join(outer, 'open'), 'ISOCANARYNINE open notes.')]);
+  expect(await unqualifiedSearch('ISOCANARYEIGHT')).toEqual([]);
+  expect((await unqualifiedSearch('ISOCANARYNINE')).length).toBe(1);
+
+  const file = session('session-gateway', newsDesk, 'ISOCANARYTEN embargoed.');
+  file.harness = 'openclaw'; file.session.meta.harness = 'openclaw';
+  const { cwd: _cwd, ...meta } = file.session.meta;
+  const gateway = { ...staticReader('openclaw', [{ ...file, session: { ...file.session, meta }, via: 'gateway' as const }]), name: 'openclaw-gateway' };
+  const files = staticReader('openclaw', [{ ...file, via: 'file' as const }]);
+  const result = await withEnv({ GBRAIN_HOME: home }, () => runTranscriptArchive(engine, { mode: 'run', readers: [gateway, files], now: new Date('2026-11-10T12:00:00Z') }));
+  expect(result.days).toMatchObject([{ status: 'kept', code: 'archive_source_not_searched' }]);
 }, 60_000);
 
 test('control: the isolated source\'s own pages stay out of unqualified search', async () => {
