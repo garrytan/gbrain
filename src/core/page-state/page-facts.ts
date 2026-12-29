@@ -21,13 +21,13 @@ interface FactRow { id: number; row_num: number; fact: string; about: string | n
 const PLACE = ['id', 'row_num', 'source_markdown_slug', 'entity_slug', 'visibility', 'expired_at', 'superseded_by', 'consolidated_at', 'consolidated_into', 'embedding', 'embedding_model', 'embedded_at', 'embedded_text_hash',
   'source_session', 'write_request_id', 'write_principal_kind', 'write_principal_id', 'last_write_request_id', 'last_write_principal_kind', 'last_write_principal_id', 'last_written_at', 'created_at', 'trust_tier', 'write_origin'];
 
-/** Settles the row numbers both pages use, inside the caller's transaction, whose facts keep their trust. Both page rows exist. */
-export async function settlePageFacts(tx: BrainEngine, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
+/** Settles the row numbers both pages use, inside the caller's transaction, whose facts keep their trust. Both page rows exist. `staying`: facts that stay with the old page and are left as they are. */
+export async function settlePageFacts(tx: BrainEngine, sourceId: string, oldSlug: string, newSlug: string, staying: readonly number[]): Promise<void> {
   const read = async (slug: string) => (await tx.executeRaw<FactRow>(`SELECT f.id, f.row_num, f.fact, CASE WHEN f.entity_slug = $4 THEN $5 ELSE f.entity_slug END AS about, f.visibility, f.expired_at IS NOT NULL AS ended, to_jsonb(f)->>'trust_tier' AS trust,
       ((to_jsonb(f) - $3::text[]) || jsonb_build_object('about', CASE WHEN f.entity_slug = $4 THEN $5 ELSE f.entity_slug END))::text AS says
     FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL ORDER BY f.row_num, f.id`, [sourceId, slug, PLACE, oldSlug, newSlug]))
     .map(row => ({ ...row, id: Number(row.id), row_num: Number(row.row_num) }));
-  const old = await read(oldSlug);
+  const old = (await read(oldSlug)).filter(row => !staying.includes(row.id));
   if (!old.length) return;
   const now = await read(newSlug);
   /** What each page's text states, as `row number, claim`. */

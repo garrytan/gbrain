@@ -383,6 +383,16 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
       expect((await rows('SELECT id, dimension FROM facts WHERE source_id = $1 AND entity_slug = $2', [p.source, p.nowSlug])).map((r): Row => ({ ...r, id: Number(r.id) }))).toEqual([{ id: kept, dimension: 'employer' }]);
     }, 120_000);
 
+    test(`facts: a private one purged under the surviving name takes no open one with it${by}`, async () => {
+      const p = await pair(way);
+      const theirs = await addFact(p.source, p.oldSlug, 1, 'Has a peanut allergy', { visibility: 'private' }), kept = await addFact(p.source, p.nowSlug, 1, 'Has a peanut allergy');
+      await run("INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', $2, gbrain_fact_fingerprint('Has a peanut allergy'))", [p.source, p.nowSlug]);
+      await p.move();
+      expect((await factsOn(p.source, p.oldSlug)).map(f => f.id)).toEqual([theirs]);
+      await p.purge();
+      expect(await factsOn(p.source, p.nowSlug)).toEqual([{ id: kept, n: 1, fact: 'Has a peanut allergy', active: true, by: null }]);
+    }, 120_000);
+
     test(`facts: one that still holds is not marked as replaced because its double was${by}`, async () => {
       const p = await pair(way);
       const slot = { dimension: 'employer', value: 'widget-co', value_hash: 'w' };
@@ -419,12 +429,14 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     expect(await same()).toBe(false);
     await madeFrom(p.now, 'people/peer-example');
     expect(await same()).toBe(true);
-    await run("UPDATE pages SET frontmatter = frontmatter || '{\"visibility\": \"private\"}' WHERE id = $1", [p.other]);
-    await madeFrom(p.now, 'companies/other-example');
+    await madeFrom(p.old, null); await madeFrom(p.now, null);
+    expect(await same()).toBe(true);
+    await rows("UPDATE pages SET frontmatter = '{\"readable_by\": [\"alice-example\"]}' WHERE id = $1", [p.other]);
+    await madeFrom(p.old, 'companies/other-example'); await madeFrom(p.now, 'companies/other-example');
     expect(await same()).toBe(false);
     await madeFrom(p.old, null); await madeFrom(p.now, null);
     await run('INSERT INTO access_policy_state (source_id) VALUES ($1)', [p.source]);
-    await run("INSERT INTO access_pending_coverage (source_id, prefix, reason, revision) VALUES ($1, $2, 'pending', 1)", [p.source, p.oldSlug]);
+    await run("INSERT INTO access_pending_coverage (source_id, prefix, reason, revision) VALUES ($1, $2, 'pending', 1), ($1, $3, 'pending', 1)", [p.source, p.oldSlug, p.nowSlug]);
     expect(await same()).toBe(false);
   }, 120_000);
 

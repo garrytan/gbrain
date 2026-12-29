@@ -116,10 +116,10 @@ export async function moveSlugBindings(
  */
 export async function mergeSlugBindings(tx: BrainEngine, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
   await withTrustKeep(tx, ['facts'], async () => {
-    await settlePageFacts(tx, sourceId, oldSlug, newSlug);
-    const purged = await tx.executeRaw<{ id: number | string }>(`SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.entity_slug = $2 AND EXISTS (SELECT 1 FROM fact_purges p
-      WHERE p.source_id = $1 AND p.visibility = f.visibility AND p.subject IN ('*', $3) AND p.fact_hash = gbrain_fact_fingerprint(f.fact))`, [sourceId, oldSlug, newSlug]);
-    await moveBindings(tx, sourceId, oldSlug, newSlug, purged.map(row => Number(row.id)));
+    const purged = (await tx.executeRaw<{ id: number | string }>(`SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.entity_slug = $2 AND EXISTS (SELECT 1 FROM fact_purges p
+      WHERE p.source_id = $1 AND p.visibility = f.visibility AND p.subject IN ('*', $3) AND p.fact_hash = gbrain_fact_fingerprint(f.fact))`, [sourceId, oldSlug, newSlug])).map(row => Number(row.id));
+    await settlePageFacts(tx, sourceId, oldSlug, newSlug, purged);
+    await moveBindings(tx, sourceId, oldSlug, newSlug, purged);
   });
 }
 
@@ -130,8 +130,8 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
   const statements: Array<(savepoint: Savepoint) => Promise<unknown>> = [
     savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.entity_slug = $2 AND NOT (f.id = ANY($4::bigint[]))', entity: '$3::text', sms: 'f.source_markdown_slug', params: [oldSlug, newSlug, staying] }),
     savepoint => savepoint.executeRaw('UPDATE facts SET entity_slug = $3 WHERE source_id = $1 AND entity_slug = $2 AND NOT (id = ANY($4::bigint[]))', [sourceId, oldSlug, newSlug, staying]),
-    sql(`DELETE FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $3 AND f.row_num IS NOT NULL
-       AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num)`),
+    savepoint => savepoint.executeRaw(`DELETE FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $3 AND f.row_num IS NOT NULL
+       AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num AND NOT (o.id = ANY($4::bigint[])))`, [sourceId, oldSlug, newSlug, staying]),
     savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2 AND NOT (f.id = ANY($4::bigint[]))', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug, staying] }),
     savepoint => savepoint.executeRaw('UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2 AND NOT (id = ANY($4::bigint[]))', [sourceId, oldSlug, newSlug, staying]),
     // A claim forgotten under the old name is forgotten where it already stood under the new one: the database ends a withdrawn fact when it is written.
