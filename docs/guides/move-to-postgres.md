@@ -446,13 +446,14 @@ DO $restore$ DECLARE
 BEGIN
   IF to_regnamespace(kept) IS NULL THEN RAISE EXCEPTION 'there is no schema %', kept; END IF;
   PERFORM set_config('session_replication_role', 'replica', true);
+  PERFORM set_config('row_security', 'off', true);
   FOR r IN SELECT tgrelid::regclass AS tbl FROM pg_trigger WHERE tgname = 'gbrain_graduation_fence' LOOP
     EXECUTE format('DROP TRIGGER gbrain_graduation_fence ON %s', r.tbl);
   END LOOP;
   DELETE FROM public.persistence_graduation;
   EXECUTE (SELECT 'TRUNCATE ' || string_agg(format('public.%I', p.tablename), ', ')
-    FROM pg_tables p JOIN pg_tables k USING (tablename) WHERE p.schemaname = 'public' AND k.schemaname = kept);
-  FOR r IN SELECT p.tablename AS tbl FROM pg_tables p JOIN pg_tables k USING (tablename) WHERE p.schemaname = 'public' AND k.schemaname = kept LOOP
+    FROM pg_tables p JOIN pg_tables k USING (tablename) WHERE p.schemaname = 'public' AND k.schemaname = kept AND tablename <> '_sequences');
+  FOR r IN SELECT p.tablename AS tbl FROM pg_tables p JOIN pg_tables k USING (tablename) WHERE p.schemaname = 'public' AND k.schemaname = kept AND tablename <> '_sequences' LOOP
     SELECT string_agg(quote_ident(k.attname), ', ') INTO cols FROM pg_attribute k JOIN pg_attribute p USING (attname)
       WHERE k.attrelid = to_regclass(format('%I.%I', kept, r.tbl)) AND p.attrelid = to_regclass(format('public.%I', r.tbl))
         AND k.attnum > 0 AND NOT k.attisdropped AND p.attnum > 0 AND p.attgenerated = '';
