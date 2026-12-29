@@ -24,6 +24,7 @@
  */
 
 import { onOffWord } from '../config-switches.ts';
+import { anyEmbedSkippedByOwner } from '../embed-skip.ts';
 import { observationDateLine, observationDateRule, parseExtractedEventDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { isSpendHookStop } from '../spend-hook/setting.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
@@ -295,6 +296,8 @@ export interface ExtractInput {
   /** Abort signal for shutdown propagation. */
   abortSignal?: AbortSignal;
   embedding?: FactEmbeddingSignature | null;
+  /** The pages the turn comes from: while the owner's `embed_skip` is on one of them, the facts get no vector (#13533). */
+  origin?: { sourceId: string; slugs: ReadonlyArray<string | null | undefined> };
   /** Cap on number of facts returned per turn. Defaults to 10. */
   maxFactsPerTurn?: number;
   /**
@@ -934,7 +937,7 @@ export async function extractFactsFromTurnWithOutcome(
     });
   }
 
-  if (embedFacts && facts.length > 0) {
+  if (embedFacts && facts.length > 0 && !(input.engine && input.origin && await anyEmbedSkippedByOwner(input.engine, input.origin.sourceId, input.origin.slugs))) {
     const vectors = await embedFactTexts(facts.map(f => f.fact), input);
     const embeddingModel = vectors.some(Boolean) ? input.embedding?.model ?? getEmbeddingModel() : null;
     facts.forEach((f, i) => {

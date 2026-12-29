@@ -67,6 +67,7 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
 };
 
 const VETTED_BUILDERS: Record<string, string> = {
+  embedSkippedByOwnerSql: 'src/core/embed-skip.ts: constant embed_skip predicate over a caller alias; no values',
   factVisibilityCandidateSql: 'src/core/access/member-facts.ts: own-column visibility predicate over a caller alias; the member id (ACCESS_ID_RE) and source ids (isValidSourceId) carry no quote',
   trustFloorSql: 'src/core/eligibility/sql.ts: trust_tier IN list over a caller alias, built from the code-constant TRUST_TIERS; the floor is checked by isTrustTier, which throws on anything else',
   callerAccessAllowedSql: 'src/core/search/private-visibility.ts: mandatory member-access predicate used by privatePagesFilterForCaller; identities and rules follow the same validated and escaped construction',
