@@ -80,7 +80,11 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   its external label wherever it is read. External content is flagged too
   (`write_gate.external_mode` is `flag`; `write_gate.agent_mode` is `flag`).
   `gbrain trust review` lists flagged items; confirming one promotes it to
-  `user_confirmed` and clears its flag, while `gbrain trust acknowledge <ref>`
+  `user_confirmed` and clears its flag. On a synced page whose file carries
+  keys that lower its tier (`trust_tier: external_untrusted`,
+  `ingested_via: put_page`), the next change to that file is judged by those
+  keys again: it drops a `quarantine clear --force` and can flag the page
+  again. Remove those keys from the file to keep it unflagged. `gbrain trust acknowledge <ref>`
   (interactive TTY only) dismisses a flagged page or unconfirmed standing
   preference at its current revision without promoting `trust_tier` or changing
   activation eligibility (any material content edit re-surfaces it). Imported

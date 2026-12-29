@@ -5,7 +5,8 @@
  * phase under the cycle lock executes `chronicle_page_state` ledger rows:
  *
  *   1. Housekeeping: rows whose content is no longer live become
- *      `superseded`; reservations older than two days are pruned.
+ *      `superseded`; reservations older than two days are pruned; a held result goes
+ *      once the page as it is now was judged to have no events (#14756).
  *   2. Discovery per active source (bounded): pages changed since activation
  *      with no row for their current content. Unmanaged brains (trusted
  *      local writers) get a decision here; managed brains, where every
@@ -40,6 +41,7 @@ import { CHRONICLE_TYPES, RESCUE_SLUG_PREFIXES } from '../chronicle/eligibility.
 import { claimChronicleRow, executeChronicleRow } from '../chronicle/execute.ts';
 import { retireOrphanedChronicleEvents } from '../chronicle/publish.ts';
 import { takeOverRenamedChronicle } from '../engine-sql/chronicle-rename-takeover.ts';
+import { dropAnsweredChronicleHolds } from '../engine-sql/generation-holds.ts';
 import { failExhaustedCampaignRows } from '../chronicle/campaign.ts';
 import { defaultJudge, type ChronicleDropReason, type ChronicleJudge } from '../chronicle/extract-events.ts';
 import {
@@ -160,6 +162,7 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
     await pruneChronicleReservations(engine);
     await sweepPaidCalls(engine);
     await failExhaustedCampaignRows(engine);
+    await dropAnsweredChronicleHolds(engine.executeRaw.bind(engine), CHRONICLE_EXTRACTOR_VERSION);
     await engine.executeRaw(
       `UPDATE chronicle_page_state c SET state='skipped', reason='superseded', next_attempt_at=NULL, updated_at=now()
         WHERE c.state IN ('pending','failed') AND NOT EXISTS (SELECT 1 FROM pages p

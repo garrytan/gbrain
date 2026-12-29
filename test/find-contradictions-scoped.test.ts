@@ -92,7 +92,7 @@ async function remoteCall(params: Record<string, unknown>, opts: DispatchOpts = 
   const res = await dispatchToolCall(engine as never, 'find_contradictions', params, { remote: true, transport: 'stdio', sourceId: 'default', ...opts });
   const text = res.content.map(c => (c as { text?: string }).text ?? '').join('\n');
   return { text, body: JSON.parse((res.content[0] as { text: string }).text) as {
-    contradictions: Array<{ a: { slug: string; source_id: string; text: string; trust_tier: string }; b: { slug: string; source_id: string; text: string; trust_tier: string }; resolution_kind: string; resolution_command: string; supersede_withheld?: string; axis: string }>;
+    contradictions: Array<{ a: { slug: string; source_id: string; text: string; trust_tier: string }; b: { slug: string; source_id: string; text: string; trust_tier: string }; severity: string; resolution_kind: string; resolution_command: string; supersede_withheld?: string; axis: string }>;
     total_visible?: number; total_in_run?: number; note?: string;
   }, isError: res.isError === true };
 }
@@ -303,4 +303,19 @@ describe('the real probe path', () => {
     expect(body.contradictions.length).toBeGreaterThan(0);
     for (const m of protectedMarkers) expect(text).not.toContain(m);
   });
+});
+
+test('a finding stays readable when a forgotten fact was left out of the judged piece, and one judged with it goes', async () => {
+  const claim = 'Acme sells the harbour office';
+  const row = `| 4 | ${claim} | fact | 1.0 | world | medium |  |  | test |  |`;
+  const a = await importPage('notes/older-piece', 'OLDERPIECEMARK', { frontmatter: '' });
+  const b = await importPage('notes/other-piece', 'OTHERPIECEMARK');
+  await engine.executeRaw('UPDATE content_chunks SET chunk_text = $2 WHERE id = $1', [a.chunkId, `${a.text}\n${row}\nEnd`]);
+  await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1))", [claim]);
+  const side = (text: string): Member => ({ marker: 'OLDERPIECEMARK', member: chunkMember('notes/older-piece', a.chunkId, text), visibleRemote: true, source: 'default' });
+  const other: Member = { marker: 'OTHERPIECEMARK', member: chunkMember('notes/other-piece', b.chunkId, b.text), visibleRemote: true, source: 'default' };
+  await writeReport([finding(side(`${a.text}\nEnd`), other), finding(side(`${a.text}\n${row}\nEnd`), other, 'temporal_supersede', 'low')], 'older-piece-run');
+  const { body, text } = await remoteCall({});
+  expect(body.contradictions.map(c => [c.severity, c.a.text])).toEqual([['high', expect.stringContaining('OLDERPIECEMARK')]]);
+  expect(text).not.toContain(claim);
 });
