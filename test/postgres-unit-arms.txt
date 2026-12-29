@@ -539,6 +539,7 @@ test/facts-insert-guards-7105.test.ts
 test/facts-kept-when-a-save-fails.test.ts
 test/facts-multi-fence-safety-11003.test.ts
 test/facts-name-keys-7207.test.ts
+test/facts-numbers-stay-13567.test.ts
 test/facts-publication-large-fence-6898.test.ts
 test/facts-relink-owner-gst3216.test.ts
 test/facts-saved-about-a-page.test.ts
