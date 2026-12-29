@@ -1,4 +1,4 @@
-/** `list_pages`, `resolve_slugs`, `get_backlinks`, `traverse_graph` and `whoami` on the opt-in Rust engine, with the names, arguments and answers that they have on the others. */
+/** `list_pages`, `resolve_slugs`, `get_backlinks`, `traverse_graph` and `whoami`, and the way to those in cards.ts, on the opt-in Rust engine, with the names, arguments and answers that they have on the others. */
 import type { GBrainConfig } from '../../core/config.ts';
 import type { Notice, Transport } from '../../core/agent-output.ts';
 import type { Link } from '../../core/types.ts';
@@ -16,7 +16,7 @@ import { ALL_SOURCES } from '../../core/source-resolver.ts';
 import { ask, rustNextConfig } from './client.ts';
 import { checkKnown, invalid, keptTo, type Caller } from './query.ts';
 import { runRustNextCommand, type Key } from './save.ts';
-import { iso } from './recall.ts';
+import { entity, NO_MENTIONS, referrer, salience, timeline } from './cards.ts';
 
 const DEPTH_MOST = 10;
 const PAGES_DEFAULT = 50;
@@ -25,11 +25,11 @@ const LINKS_MOST = 5000;
 const TYPES_NAMED = 20;
 
 export interface LinksAnswer { answer: unknown; notices: Notice[]; meta: Record<string, unknown>; /** What a person at the terminal reads beside it. */ lines: string[] }
-interface Told { rows: unknown[]; hidden?: number; total?: number; next?: string[]; cut?: boolean; /** Types of the pages that link there, and of all that he can read. */ kinds?: [string[], string[]]; types?: Array<[string, number]> }
-interface Call { config: GBrainConfig; caller: Caller; params: Record<string, unknown>; ctx: OperationContext; out: LinksAnswer; tell: (ask: object) => Promise<Told> }
+export interface Told { rows: unknown[]; hidden?: number; total?: number; next?: string[]; cut?: boolean; /** Types of the pages that link there, and of all that he can read. */ kinds?: [string[], string[]]; types?: Array<[string, number]> }
+export interface Call { config: GBrainConfig; caller: Caller; /** The source that this session is kept to, and the one that is asked first. */ pinned?: string; home?: string; params: Record<string, unknown>; ctx: OperationContext; out: LinksAnswer; tell: (ask: object) => Promise<Told> }
 
 /** The last row, as the engine names it. */
-const isPlace = (names: number) => (i: unknown): i is string[] => Array.isArray(i) && i.length === names && i.every(s => typeof s === 'string');
+export const isPlace = (names: number) => (i: unknown): i is string[] => Array.isArray(i) && i.length === names && i.every(s => typeof s === 'string');
 
 /** What was given, if it is all known. */
 function known(name: string, params: Record<string, unknown>, names: string[]): Record<string, unknown> {
@@ -38,7 +38,7 @@ function known(name: string, params: Record<string, unknown>, names: string[]): 
   if (unknown.length > 0) throw invalid(`The rust-next engine doesn't support ${unknown.join(', ')} in ${name} yet.`, `Leave it out. Supported: ${names.join(', ')}.`);
   return given;
 }
-function text(name: string, value: unknown): string {
+export function text(name: string, value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) throw invalid(`${name} must be text.`, `Correct ${name}.`);
   return value;
 }
@@ -85,8 +85,8 @@ async function backlinks(c: Call): Promise<void> {
   // The pages that only name it aren't found through links here.
   ctx.emitNotice?.({ code: 'mention_index', kind: 'degraded', why: 'Only pages with a link are listed, not pages that name this one without a link: query finds those.' });
   out.answer = {
-    rows: rows.map(r => { const { date, ...row } = r as unknown as { date: string | null }; return { ...row, date: iso(date)?.replace(/\.(\d{3})Z$/, '.$1000Z') ?? null, origin: 'unrecorded' }; }),
-    total: told.total ?? 0, truncated: next !== undefined, cursor: next ?? null, coverage: { state: 'disabled', pending_pages: 0, last_pass_at: null, degraded: true },
+    rows: rows.map(referrer),
+    total: told.total ?? 0, truncated: next !== undefined, cursor: next ?? null, coverage: NO_MENTIONS,
   };
 }
 
@@ -168,17 +168,20 @@ async function list(c: Call): Promise<void> {
   out.answer = rows;
 }
 
-const PARAMS = { list_pages: ['type', 'tag', 'limit', 'offset', 'updated_after', 'updated_after_slug', 'updated_after_source_id', 'sort', 'slug_prefix', 'where', 'source_ids'], resolve_slugs: ['partial'], get_backlinks: ['slug', 'status', 'as_of', 'type', 'group', 'limit', 'cursor', 'all'], traverse_graph: ['slug', 'depth', 'link_type', 'direction'] };
-const RUNS = { list_pages: list, resolve_slugs: slugs, get_backlinks: backlinks, traverse_graph: graph };
+const PARAMS = { list_pages: ['type', 'tag', 'limit', 'offset', 'updated_after', 'updated_after_slug', 'updated_after_source_id', 'sort', 'slug_prefix', 'where', 'source_ids'], resolve_slugs: ['partial'], get_backlinks: ['slug', 'status', 'as_of', 'type', 'group', 'limit', 'cursor', 'all'], traverse_graph: ['slug', 'depth', 'link_type', 'direction'],
+  entity: ['name', 'names', 'include_meta', 'prefer_source_id', 'variants'], entity_timeline: ['slug', 'after', 'before', 'limit'], get_recent_salience: ['days', 'limit', 'slugPrefix', 'recency_bias'] };
+const RUNS = { list_pages: list, resolve_slugs: slugs, get_backlinks: backlinks, traverse_graph: graph, entity, entity_timeline: timeline, get_recent_salience: salience };
+/** They take a graph's `all_sources` too. */
+const ALL = ['get_backlinks', 'traverse_graph'];
 export type LinksOp = keyof typeof RUNS;
 export const isLinksOp = (name: string): name is LinksOp => name in RUNS;
 
-/** `transport` is `cli` for a command on the brain's own machine: it has today's defaults of the local commands. */
-export async function runRustNextLinks(config: GBrainConfig, given: Caller, name: LinksOp, asked: Record<string, unknown>, transport: Transport, pinned?: string): Promise<LinksAnswer> {
-  const params = known(name, asked, [...PARAMS[name], 'source_id', ...(name === 'resolve_slugs' || name === 'list_pages' ? [] : ['all_sources'])]);
+/** `writes` is the source that this key saves to. `transport` is `cli` for a command on the brain's own machine: it has today's defaults of the local commands. */
+export async function runRustNextLinks(config: GBrainConfig, given: Caller, name: LinksOp, asked: Record<string, unknown>, transport: Transport, pinned?: string, writes?: string): Promise<LinksAnswer> {
+  const params = known(name, asked, [...PARAMS[name], 'source_id', ...(ALL.includes(name) ? ['all_sources'] : [])]);
   if (params.all_sources !== undefined && typeof params.all_sources !== 'boolean') throw invalid('all_sources must be true or false.', 'Correct all_sources.');
   if (params.all_sources === true && params.source_id !== undefined) throw invalid(`${name}: pass source_id or all_sources, not both.`, 'Drop one of them.');
-  const caller = keptTo(given, params.all_sources === true ? { source_id: ALL_SOURCES } : params, pinned);
+  const caller = keptTo(given, params.all_sources === true ? { source_id: ALL_SOURCES } : params, name === 'entity' ? undefined : pinned);
   const out: LinksAnswer = { answer: null, notices: [], meta: {}, lines: [] };
   const say = (line: string) => { out.lines.push(line); };
   const ctx = {
@@ -190,7 +193,7 @@ export async function runRustNextLinks(config: GBrainConfig, given: Caller, name
     checkKnown(caller, reply);
     return reply.told as Told;
   };
-  await RUNS[name]({ config, caller, params, ctx, out, tell });
+  await RUNS[name]({ config, caller, pinned, home: pinned ?? writes, params, ctx, out, tell });
   return out;
 }
 

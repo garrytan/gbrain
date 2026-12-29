@@ -104,10 +104,12 @@ fn a_list_goes_on_where_it_stopped() {
 
     let by_page = |limit, after| t.links("bob", &Ask::Backlinks(Backlinks { by_page: true, limit, after, ..to("companies/acme-example") }));
     let told = by_page(10, None);
-    let rows: Vec<_> = told.rows.iter().map(|r| (text(r, "slug"), text(r, "date"), text(r, "preview"))).collect();
-    assert_eq!((told.total, rows[0]), (3, ("meetings/kickoff", "2026-03-01", "About [Acme](../companies/acme-example.md).")));
-    assert_eq!(rows[1..], [("people/alice-example", "-", "She met [[people/bob-example]] in Lisbon."), rows[2]]);
-    assert!(rows[2].0 == "people/bob-example" && rows[2].2.starts_with("Builds things. "), "{:?}", rows[2]);
+    let row = |slug: &str| told.rows.iter().find(|r| r["slug"] == slug).unwrap();
+    // The day a page has of its own, or else the one it was made on.
+    assert_eq!((told.total, &told.rows[2], text(row("meetings/kickoff"), "date"), text(row("meetings/kickoff"), "date_source")), (3, row("meetings/kickoff"), "2026-03-01", "date"));
+    assert!(text(row("people/alice-example"), "date") > "2026-03-01" && row("people/alice-example")["date_source"] == "fallback", "{:?}", told.rows);
+    assert_eq!((text(row("meetings/kickoff"), "preview"), text(row("people/alice-example"), "preview")), ("About [Acme](../companies/acme-example.md).", "She met [[people/bob-example]] in Lisbon."));
+    assert!(text(row("people/bob-example"), "preview").starts_with("Builds things. "));
     let first = by_page(1, None);
     assert_eq!((first.total, &first.rows[..]), (3, &told.rows[..1]));
     assert_eq!(by_page(10, first.next).rows, told.rows[1..]);

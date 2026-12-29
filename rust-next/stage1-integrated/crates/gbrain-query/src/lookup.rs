@@ -77,7 +77,7 @@ pub fn dated(page: &Page) -> Option<(&'static str, &str)> {
 }
 
 /// A moment as the store writes it, in microseconds since 1970.
-fn micros(text: &str) -> Option<i64> {
+pub(crate) fn micros(text: &str) -> Option<i64> {
     let day = Day::parse(text)?;
     let (time, part) = text.get(11..)?.strip_suffix('Z')?.split_at_checked(8)?;
     let of = |n: usize| time.get(n..n + 2)?.parse::<i64>().ok();

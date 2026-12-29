@@ -4,6 +4,7 @@
 //! that says so. No answer has a number of a page or link in it, and no order comes from one: they tell how much there is that he doesn't see.
 
 use crate::brain::Brain;
+use crate::cards::{Cards, History, Salient};
 use crate::catalog::Listing;
 use crate::lookup::dated;
 use crate::{TRIES, still_open};
@@ -28,12 +29,14 @@ use std::time::UNIX_EPOCH;
 const NAMES_MOST: usize = 5;
 /// Rows that one answer can have.
 const ROWS_MOST: usize = 5000;
+/// Names that one question can have.
+const NAMED_MOST: usize = 50;
 const DEPTH_MOST: usize = 10;
 /// A walk stops at so many links, and a walk that lists pages at so many pages.
 const EDGES_MOST: usize = 5000;
 const PAGES_MOST: usize = 20_000;
 /// Characters of the text around a link, and of the page that has it.
-const CONTEXT: usize = 2000;
+pub(crate) const CONTEXT: usize = 2000;
 const PREVIEW: usize = 160;
 /// What GBrain finds by itself in a page. Links from anywhere else are rows of its links table.
 const FOUND: [&str; 5] = ["markdown", "frontmatter", "mentions", "wikilink-resolved", "mcp-remote-mention"];
@@ -53,7 +56,7 @@ const TURNED: [(&str, &str); 9] = [
     ("sources", "discussed_in"),
 ];
 /// What can end. What happened once stays true from its day on, and every other link is only a mention.
-const STATES: [&str; 3] = ["works_at", "advises", "yc_partner"];
+pub(crate) const STATES: [&str; 3] = ["works_at", "advises", "yc_partner"];
 const EVENTS: [&str; 6] = ["founded", "invested_in", "led_round", "attended", "discussed_in", "cited"];
 
 #[derive(Clone, Debug, Deserialize)]
@@ -65,6 +68,12 @@ pub enum Ask {
     Graph(Graph),
     /// Pages by when they were changed, or by name.
     Pages(Listing),
+    /// What there is to say about people and things at a glance.
+    Cards(Cards),
+    /// What happened to one of them, and when.
+    History(History),
+    /// What was changed lately, with what somebody has an opinion on first.
+    Salient(Salient),
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -131,13 +140,13 @@ fn is_none(n: &usize) -> bool {
 
 /// What an answer says of a page.
 #[derive(Clone, Debug, Default)]
-struct Head {
-    source: String,
-    slug: String,
-    title: String,
-    kind: String,
+pub(crate) struct Head {
+    pub source: String,
+    pub slug: String,
+    pub title: String,
+    pub kind: String,
     trust: String,
-    status: Option<String>,
+    pub status: Option<String>,
     day: Option<(&'static str, String)>,
     /// It is read from its file.
     has_file: bool,
@@ -145,12 +154,12 @@ struct Head {
 
 /// A link as it is meant, from whom to what.
 #[derive(Clone, Debug)]
-struct Edge {
-    from: u64,
-    to: u64,
-    kind: String,
-    context: String,
-    source: String,
+pub(crate) struct Edge {
+    pub from: u64,
+    pub to: u64,
+    pub kind: String,
+    pub context: String,
+    pub source: String,
     /// The page that says so, if it isn't clear from the link.
     origin: Option<u64>,
     field: Option<String>,
@@ -173,13 +182,17 @@ impl Edge {
     }
 }
 
-type Stint = (Option<String>, Option<String>);
+/// The day of a page that links somewhere, its source, its slug and its number.
+pub(crate) type Linking = (Reverse<(Option<Day>, String)>, String, String, u64);
+pub(crate) type Stint = (Option<String>, Option<String>);
 
 /// How a relationship stands on a day, and from when to when it held.
 #[derive(Clone, Debug, PartialEq)]
-struct Stand {
-    status: &'static str,
-    stints: Option<Vec<Stint>>,
+pub(crate) struct Stand {
+    pub status: &'static str,
+    pub stints: Option<Vec<Stint>>,
+    /// Nobody wrote down when it ended. It was over by then.
+    pub by_then: bool,
 }
 
 /// What pages say about one relationship: whether it is or was, with the page that says it, and when it began or ended. `true` is an end that nobody
@@ -205,7 +218,7 @@ impl Said {
         if is_event {
             let first = self.turns.keys().next().map(|t| t.0.clone());
             let status = if first.as_deref().is_none_or(|f| f <= day) { "event" } else { "not_started" };
-            return Stand { status, stints: Some(vec![(first, None)]) };
+            return Stand { status, stints: Some(vec![(first, None)]), by_then: false };
         }
         let mut stints: Vec<Stint> = Vec::new();
         let mut is_open = false;
@@ -239,7 +252,9 @@ impl Said {
         } else {
             "ended"
         };
-        Stand { status, stints: Some(stints) }
+        let end = stints.last().and_then(|s| s.1.clone());
+        let by_then = end.is_some_and(|day| self.turns.get(&(day, false)) == Some(&true));
+        Stand { status, stints: Some(stints), by_then }
     }
     /// Without the ends that were worked out, where somebody wrote down when it ended.
     fn held_turns(&self) -> Vec<(&str, bool)> {
@@ -297,8 +312,11 @@ impl Brain {
                 }
             }
             Ask::Graph(g) if g.depth == 0 || g.depth > DEPTH_MOST => return Err(Error::Refused("depth_out_of_range".into())),
+            Ask::Cards(c) if c.names.len() > NAMED_MOST => return Err(Error::Refused("too_many_names".into())),
+            Ask::History(History { limit: n, .. }) | Ask::Salient(Salient { limit: n, .. }) => limit(*n)?,
             _ => {}
         }
+        let now = UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
         self.twice(who, |caller| {
             let r = || Reading::new(self, caller);
             match ask {
@@ -307,17 +325,20 @@ impl Brain {
                 Ask::Backlinks(b) => r()?.backlinks(b),
                 Ask::Graph(g) => r()?.graph(g),
                 Ask::Pages(l) => self.listing(caller, l),
+                Ask::Cards(c) => r()?.cards(c, now),
+                Ask::History(h) => r()?.history(h, now),
+                Ask::Salient(s) => r()?.salient(s, now),
             }
         })
     }
 }
 
 /// One caller's look at one moment. It remembers what it has read.
-struct Reading<'a> {
-    brain: &'a Brain,
-    caller: &'a Caller,
-    snapshot: Snapshot<'a>,
-    readable: Arc<Pages>,
+pub(crate) struct Reading<'a> {
+    pub brain: &'a Brain,
+    pub caller: &'a Caller,
+    pub snapshot: Snapshot<'a>,
+    pub readable: Arc<Pages>,
     heads: RefCell<HashMap<u64, Option<Rc<Head>>>>,
     turns: RefCell<HashMap<u64, Rc<Vec<Turn>>>>,
 }
@@ -330,7 +351,7 @@ impl<'a> Reading<'a> {
         Ok(Self { brain, caller, snapshot, readable, heads: RefCell::default(), turns: RefCell::default() })
     }
 
-    fn head(&self, page: u64) -> Result<Option<Rc<Head>>> {
+    pub fn head(&self, page: u64) -> Result<Option<Rc<Head>>> {
         if let Some(known) = self.heads.borrow().get(&page) {
             return Ok(known.clone());
         }
@@ -338,7 +359,11 @@ impl<'a> Reading<'a> {
             let status = p.frontmatter["status"].as_str().filter(|s| !s.is_empty() && s.chars().count() <= STATUS);
             Rc::new(Head {
                 status: status.map(str::to_owned),
-                day: dated(&p).map(|(of, day)| (of, day.to_owned())),
+                day: match dated(&p) {
+                    Some((of, day)) => Some((of, day.to_owned())),
+                    // Without one of its own, a page has the day it was made.
+                    None => [&p.created_at, &p.updated_at].into_iter().find(|t| !t.is_empty()).map(|t| ("fallback", t.clone())),
+                },
                 has_file: !p.path.is_empty(),
                 source: p.source,
                 slug: p.slug,
@@ -352,7 +377,7 @@ impl<'a> Reading<'a> {
     }
 
     /// The pages of this name: those that are called so now, or else those that were.
-    fn called(&self, slug: &str) -> Result<Vec<u64>> {
+    pub fn called(&self, slug: &str) -> Result<Vec<u64>> {
         let (mut now, mut before) = (Vec::new(), Vec::new());
         for page in &self.brain.lookup.named(&name_key(slug), &self.readable) {
             let Some(p) = self.snapshot.read_page(self.caller, page.into())? else { continue };
@@ -385,7 +410,7 @@ impl<'a> Reading<'a> {
     }
 
     /// The links that start at the page or point at it, each once.
-    fn edges(&self, page: u64, ways: Ways) -> Result<Vec<Edge>> {
+    pub fn edges(&self, page: u64, ways: Ways) -> Result<Vec<Edge>> {
         let turned = TURNED.map(|t| t.0);
         let of = |way, all: bool| self.snapshot.read_links(self.caller, page, way, if all { &[] } else { &turned }, usize::MAX);
         let mut all: Vec<Edge> = Vec::new();
@@ -407,7 +432,7 @@ impl<'a> Reading<'a> {
     }
 
     /// How each of these links stands on a day. They have to be all that he can read from one page to another.
-    fn stands(&self, edges: &[Edge], day: &str) -> Result<Vec<Stand>> {
+    pub fn stands(&self, edges: &[Edge], day: &str) -> Result<Vec<Stand>> {
         let mut said: HashMap<(u64, u64, &str), Said> = HashMap::new();
         for e in edges {
             if !STATES.contains(&&*e.kind) && !EVENTS.contains(&&*e.kind) {
@@ -424,7 +449,7 @@ impl<'a> Reading<'a> {
         }
         let stand = |e: &Edge| match said.get(&(e.from, e.to, &*e.kind)) {
             Some(it) => it.stand(EVENTS.contains(&&*e.kind), day),
-            None => Stand { status: "reference", stints: None },
+            None => Stand { status: "reference", stints: None, by_then: false },
         };
         Ok(edges.iter().map(stand).collect())
     }
@@ -517,14 +542,8 @@ impl<'a> Reading<'a> {
         Ok(Some((kinds, all)))
     }
 
-    fn pages_linking(&self, ask: &Backlinks) -> Result<Told> {
-        let called = self.called(&ask.slug)?;
-        let mut edges = Vec::new();
-        for page in &called {
-            edges.extend(self.edges(*page, Ways::In)?);
-        }
-        edges.retain(|e| !called.contains(&e.from));
-        let kinds = self.only(ask.kind.as_deref(), &mut edges)?;
+    /// The pages that these links start at, each once and the newest first, with their place in that order.
+    pub fn linking(&self, edges: &[Edge]) -> Result<Vec<Linking>> {
         let mut pages = Vec::new();
         for page in edges.iter().map(|e| e.from).collect::<BTreeSet<_>>() {
             if let Some(h) = self.head(page)? {
@@ -533,6 +552,31 @@ impl<'a> Reading<'a> {
             }
         }
         pages.sort_unstable();
+        Ok(pages)
+    }
+    pub fn linking_row(&self, page: u64) -> Result<Option<Value>> {
+        let Some(h) = self.head(page)? else { return Ok(None) };
+        let first = self.snapshot.read_chunks(self.caller, page)?.into_iter().next().map(|c| c.text).unwrap_or_default();
+        let mut row = json!({
+            "slug": h.slug, "source_id": h.source, "title": h.title, "type": Some(&h.kind).filter(|k| !k.is_empty()), "canonical_type": kind_of(&h),
+            "date": h.day.as_ref().map(|d| &d.1), "date_source": h.day.as_ref().map_or("fallback", |d| d.0), "preview": preview(&first),
+            "trust_tier": if h.trust.is_empty() { "unknown" } else { &h.trust },
+        });
+        if let Some(status) = &h.status {
+            row["page_status"] = json!(status);
+        }
+        Ok(Some(row))
+    }
+
+    fn pages_linking(&self, ask: &Backlinks) -> Result<Told> {
+        let called = self.called(&ask.slug)?;
+        let mut edges = Vec::new();
+        for page in &called {
+            edges.extend(self.edges(*page, Ways::In)?);
+        }
+        edges.retain(|e| !called.contains(&e.from));
+        let kinds = self.only(ask.kind.as_deref(), &mut edges)?;
+        let pages = self.linking(&edges)?;
         let mut told = Told { total: pages.len(), kinds, ..Told::default() };
         let after = match ask.after.as_deref() {
             None => None,
@@ -542,16 +586,7 @@ impl<'a> Reading<'a> {
         let mut left = pages.into_iter().filter(|p| after.as_ref().is_none_or(|a| (&p.0, &p.1, &p.2) > (&a.0, &a.1, &a.2)));
         let mut last = None;
         for (Reverse((_, day)), source, slug, page) in left.by_ref().take(ask.limit) {
-            let Some(h) = self.head(page)? else { continue };
-            let first = self.snapshot.read_chunks(self.caller, page)?.into_iter().next().map(|c| c.text).unwrap_or_default();
-            let mut row = json!({
-                "slug": h.slug, "source_id": h.source, "title": h.title, "type": Some(&h.kind).filter(|k| !k.is_empty()), "canonical_type": kind_of(&h),
-                "date": h.day.as_ref().map(|d| &d.1), "date_source": h.day.as_ref().map(|d| d.0), "preview": preview(&first),
-                "trust_tier": if h.trust.is_empty() { "unknown" } else { &h.trust },
-            });
-            if let Some(status) = &h.status {
-                row["page_status"] = json!(status);
-            }
+            let Some(row) = self.linking_row(page)? else { continue };
             told.rows.push(row);
             last = Some(vec![day, source, slug]);
         }
@@ -617,10 +652,10 @@ impl<'a> Reading<'a> {
     }
 }
 
-fn kind_of(h: &Head) -> &str {
+pub(crate) fn kind_of(h: &Head) -> &str {
     if h.kind.is_empty() { "untyped" } else { &h.kind }
 }
-fn short(text: &str, most: usize) -> String {
+pub(crate) fn short(text: &str, most: usize) -> String {
     text.chars().take(most).collect()
 }
 /// How a page begins, without its heading.

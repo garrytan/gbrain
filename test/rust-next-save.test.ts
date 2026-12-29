@@ -149,8 +149,8 @@ test('over stdio the caller, the source and the right to save come from how it w
   expect(requests.map(r => r.key.source)).toEqual(['pinned', 'mine']);
   const [all, reads] = await Promise.all([[], ['--access', 'read-only']].map(args => stdio(args, [rpc(2, 'tools/list', {})])));
   const names = (r: any[]) => r[0].result.tools.map((t: any) => t.name);
-  expect(names(reads!)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'whoami', 'get_page', 'get_write_request', 'list_write_conflicts']);
-  expect(names(all!)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'whoami', 'get_page', 'put_page', 'capture', 'add_timeline_entry', 'edit_page', 'delete_page', 'restore_page', 'remember', 'correct', 'memory_conversation_mode', 'forget', 'get_write_request', 'list_write_conflicts', 'cancel_write_request']);
+  expect(names(reads!)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'whoami', 'get_page', 'get_write_request', 'list_write_conflicts']);
+  expect(names(all!)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'whoami', 'get_page', 'put_page', 'capture', 'add_timeline_entry', 'edit_page', 'delete_page', 'restore_page', 'remember', 'correct', 'memory_conversation_mode', 'forget', 'get_write_request', 'list_write_conflicts', 'cancel_write_request']);
 }, 60_000);
 
 test('over HTTP they come from the entry of the token, as it is in config.json then', async () => {
@@ -168,7 +168,7 @@ test('over HTTP they come from the entry of the token, as it is in config.json t
     config(entry({ read_only: true }));
     await post(put);
     expect(requests.map(r => [r.caller, r.key])).toEqual([undefined, true].map(read_only => [{ member: 'alice' }, { name: 'Alice\'s phone', source: 'mine', ...(read_only ? { read_only } : {}) }]));
-    expect((await post(rpc(3, 'tools/list', {}))).tools).toHaveLength(11);
+    expect((await post(rpc(3, 'tools/list', {}))).tools).toHaveLength(14);
     reply = { answer: { member: 'alice', is_owner: false, shared: true, write_source: 'mine', read_sources: ['mine', 'team'] } };
     expect(JSON.parse((await post(rpc(4, 'tools/call', { name: 'whoami', arguments: {} }))).content[0].text)).toMatchObject({ transport: 'legacy', token_name: 'Alice\'s phone', scopes: ['read'], write_source: null, read_sources: ['mine', 'team'], access: { member: 'alice', bound_by: 'credential' } });
     config(entry({ readOnly: true }));

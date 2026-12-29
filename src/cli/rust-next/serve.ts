@@ -106,6 +106,26 @@ const TOOLS = [
     direction: { type: 'string', enum: ['in', 'out', 'both'], description: 'Default both.' },
     source_id: SOURCES.source_id,
   }, ['slug']),
+  reads('entity', 'Who or what somebody or something is, at a glance: a card with how the page begins, what is open, relationships with their dates, and the newest facts. Read the page before you state its details. found: false comes with the names that are most alike.', {
+    name: { type: 'string', description: 'A name, an alias or a slug.' },
+    names: { type: 'array', items: { type: 'string' }, description: 'Up to 50 names, for a short row each.' },
+    include_meta: { type: 'boolean', description: 'true: also the pages that link to it, and the text around each link.' },
+    source_id: { type: 'string', description: 'Only this source. Default: yours first, then every one you can read.' },
+    prefer_source_id: { type: 'string', description: 'The source to look in first.' },
+  }),
+  reads('entity_timeline', 'What happened to somebody or something, and when: timeline entries, also on pages that link there and name it, and facts with a date. The oldest first, each with where it is from.', {
+    slug: { type: 'string', description: 'The page, such as people/alice-example.' },
+    after: { type: 'string', description: 'From this day on: YYYY-MM-DD.' },
+    before: { type: 'string', description: 'Up to this day: YYYY-MM-DD.' },
+    limit: { type: 'integer', description: 'Most events, up to 200. The newest are kept. Default 50.' },
+    source_id: SOURCES.source_id,
+  }, ['slug']),
+  reads('get_recent_salience', 'Pages that were changed lately, with those first that somebody holds a take on.', {
+    days: { type: 'number', description: 'How far back. Default 14.' },
+    limit: { type: 'integer', description: 'Most pages, up to 100. Default 20.' },
+    slugPrefix: { type: 'string', description: 'Only pages whose slug begins with this.' },
+    source_id: SOURCES.source_id,
+  }),
   reads('whoami', 'Who you are to this brain, where your saves go and what you can read.', {}),
 ];
 
@@ -148,7 +168,7 @@ function server(config: GBrainConfig, caller: Caller, key: Key, { transport, hea
         return { content: [{ type: 'text' as const, text: JSON.stringify(await runRustNextWhoami(config, caller, key, params.arguments ?? {}, transport)) }] };
       }
       if (isLinksOp(params.name)) {
-        const { answer, notices, meta } = await runRustNextLinks(config, caller, params.name, params.arguments ?? {}, transport, pinned);
+        const { answer, notices, meta } = await runRustNextLinks(config, caller, params.name, params.arguments ?? {}, transport, pinned, key.source);
         const result = toolResultWithNotices(answer, notices, { transport, isCallable: name => TOOLS.some(t => t.name === name), preapproved: () => false });
         return { ...result, _meta: { ...result._meta, ...meta } };
       }
