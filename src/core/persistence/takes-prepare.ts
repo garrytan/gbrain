@@ -25,6 +25,7 @@ import { contestHeldRows } from '../trust/fence-guard.ts';
 import { ownerAcceptedRemoval } from '../trust/held-removals.ts';
 import { transitionTrustProposal } from '../trust/proposals.ts';
 import { tierRaiseFix } from '../trust/confirm.ts';
+import { brainToday } from '../effective-date.ts';
 import { requestAttribution } from './attribution.ts';
 import { withWriteAttribution } from './context.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold } from '../write-gate-store.ts';
@@ -34,7 +35,7 @@ import { clearFenceHold, fenceOwnerKey, readFenceBlocks, TAKE_FENCE_KIND } from 
 
 /** Server-derived values are frozen after replay lookup, before admission. */
 export async function normalizeTakesIntent(ctx: OperationContext, params: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const date = new Date().toISOString().slice(0,10);
+  const date = await brainToday(ctx.engine);
   let resolvedBy = params.resolved_by;
   if (ctx.remote !== false) {
     const id = (ctx.auth?.clientId ?? ctx.transport ?? 'remote').replace(/[^\w.:-]/g,'_').slice(0,64);

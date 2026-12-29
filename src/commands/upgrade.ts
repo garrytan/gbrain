@@ -953,6 +953,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
 
   (await import('../core/setup/brain-first-upgrade-notice.ts')).printBrainFirstUpgradeNotice(); // GBRA-188: the command that writes a missing brain-first block
   await (await import('../core/setup/hook-launcher-refresh.ts')).refreshHookLaunchers(); // #8424: hooks that start gbrain in the session's directory move onto the launcher
+  (await import('../core/setup/codex-plugin-source.ts')).moveCodexPluginSource(); // GBRA-2357: a Codex plugin that could never update gets a source that can
   (await import('../core/post-upgrade-notice.ts')).writePostUpgradeCliNotice(); // F7: safety notice ([AGENT] block for agents)
   const rustWarning = (await import('./rust-addon-upgrade.ts')).warnRustEngineRetiredAfterUpgrade(); // Rust brain or shadow on only
   if (rustWarning) report.warnings.push(rustWarning);
